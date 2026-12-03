@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 // Only `createJobApi` is replaced, and only where a test asks: no Hyperdrive or postgres is opened.
 vi.mock("./job-db", async (importOriginal) => {
@@ -16,6 +16,12 @@ import {
 import { createJobApi } from "./job-db";
 import { DEFAULT_LEASE_SECONDS, type ExtractorPort, type JobApiPort, type LeaseRow } from "./ocr-pull";
 import type { IndexEmbedPort } from "./index-pull";
+
+// A queued `mockReturnValueOnce` left unconsumed by a failing test must not leak into the next one;
+// `mockReset` drops it and restores the wrapped real `createJobApi`.
+afterEach(() => {
+  vi.mocked(createJobApi).mockReset();
+});
 
 const idleExtractor: ExtractorPort = {
   extract: async () => ({ outcome: "unsupported", reason: "unsupported_document" }),

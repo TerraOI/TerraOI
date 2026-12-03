@@ -297,9 +297,56 @@ describe("localbox/box-extractor.ts — default command runner output cap (T-211
 
     await expect(pending).rejects.toThrow("ocr_command_output_too_large");
     expect(child.kill).toHaveBeenCalledTimes(1);
-    // A late close after the kill does not turn the refusal into a result.
+    // Output still arriving after the refusal is dropped, not counted again: no second kill.
+    child.stdout.emit("data", Buffer.from("more"));
     child.emit("close", 0);
+    expect(child.kill).toHaveBeenCalledTimes(1);
+  });
+
+  it("the runner built with no options is capped at the default ceiling", async () => {
+    const child = nextFakeChild();
+    const run = createDefaultCommandRunner();
+    const pending = run({ command: "ocr-engine", stdin: new Uint8Array([1]), timeoutMs: 60_000 });
+    pending.catch(() => undefined);
+
+    // One shared allocation, emitted twice, puts the run exactly at the default cap.
+    const half = Buffer.alloc(DEFAULT_OCR_COMMAND_MAX_OUTPUT_BYTES / 2);
+    child.stdout.emit("data", half);
+    child.stderr.emit("data", half);
+    expect(child.kill).not.toHaveBeenCalled();
+
+    child.stdout.emit("data", Buffer.from("x"));
+
     await expect(pending).rejects.toThrow("ocr_command_output_too_large");
+    expect(child.kill).toHaveBeenCalledTimes(1);
+  });
+
+  it("the command extractor's default runner (no injected run) applies the default cap", async () => {
+    const child = nextFakeChild();
+    const port = createCommandBoxExtractor({
+      commandFromEnv: () => "ocr-engine",
+      // Far beyond the test timeout: only the output cap can settle this run in time.
+      timeoutMs: 60_000,
+    });
+    const pending = port.extract({
+      bytes: new TextEncoder().encode("synthetic scanned page"),
+      mediaType: "application/pdf",
+      sourceVersionId: VERSION_ID,
+    });
+
+    const half = Buffer.alloc(DEFAULT_OCR_COMMAND_MAX_OUTPUT_BYTES / 2);
+    child.stdout.emit("data", half);
+    child.stderr.emit("data", half);
+    expect(child.kill).not.toHaveBeenCalled();
+    child.stdout.emit("data", Buffer.from("x"));
+
+    await expect(pending).resolves.toEqual({
+      ok: false,
+      abortReason: "quality_failed",
+      notes: ["ocr_command_unavailable"],
+    });
+    expect(spawnMock).toHaveBeenLastCalledWith("ocr-engine", expect.anything());
+    expect(child.kill).toHaveBeenCalledTimes(1);
   });
 
   it("returns output that is exactly at the cap", async () => {
