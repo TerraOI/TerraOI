@@ -4,7 +4,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(32);
+select plan(38);
 
 select has_schema('budget_ledger', '1 budget_ledger schema exists');
 select has_role('toi_budget_ledger', '2 toi_budget_ledger NOLOGIN role exists');
@@ -355,6 +355,40 @@ select ok(
     where id = (select reservation_id from t_ambig)::uuid) = 100,
   '32 retry books a new attempt; duplicate ambiguous reconcile does not double-book'
 );
+
+-- 33-38 (#255 N4): a tenant that is not `active` opens no new liability. reserve_v1 reads
+-- organisations.status only (the tenant stop, T-304), never a lifecycle switch. Existing liability
+-- still closes: a replay of a booked attempt returns its id and books nothing, and reconcile settles.
+-- y-1 is still open from test 28. The counters are snapshotted before the suspension.
+create temporary table t_before_suspend on commit drop as
+  select (pg_temp.acct()).day_reserved_units as day_reserved,
+         (pg_temp.acct()).month_reserved_units as month_reserved,
+         (select count(*) from public.budget_reservations
+           where organisation_id = '11111111-1111-4111-8111-111111111111') as n_rows;
+update public.organisations set status = 'suspended' where id = '11111111-1111-4111-8111-111111111111';
+
+select is(pg_temp.res('00000000-0000-4000-8000-00000000f001', 'z-1', null, 10), '55000',
+  '33 a suspended tenant cannot open a new reservation (55000, not a ceiling P0001)');
+select ok(
+  (pg_temp.acct()).day_reserved_units = (select day_reserved from t_before_suspend)
+  and (pg_temp.acct()).month_reserved_units = (select month_reserved from t_before_suspend)
+  and (select count(*) from public.budget_reservations
+        where organisation_id = '11111111-1111-4111-8111-111111111111') = (select n_rows from t_before_suspend),
+  '34 …and the refusal books nothing: no row, no reserved units');
+select is(pg_temp.res('00000000-0000-4000-8000-00000000e002', 'y-1', null, 100),
+  (select id::text from public.budget_reservations
+    where organisation_id = '11111111-1111-4111-8111-111111111111' and attempt_id = 'y-1'),
+  '35 a replay of an attempt booked before the suspension still returns its reservation id');
+select is(pg_temp.rec('y-1', 'settled', 60), 'ok',
+  '36 reconcile still runs for a reservation opened before the suspension');
+select is((select (state, used_units)::text from public.budget_reservations
+            where organisation_id = '11111111-1111-4111-8111-111111111111' and attempt_id = 'y-1'),
+  '(settled,60)',
+  '37 …and settles it with its reported usage, so existing liability closes');
+
+update public.organisations set status = 'provisioning' where id = '11111111-1111-4111-8111-111111111111';
+select is(pg_temp.res('00000000-0000-4000-8000-00000000f002', 'z-2', null, 10), '55000',
+  '38 a tenant that is not yet active (provisioning) cannot open a reservation either');
 
 select * from finish();
 rollback;
