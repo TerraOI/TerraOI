@@ -1,7 +1,7 @@
 import type { TenantContext } from "@/contracts/tenant-context";
 import { SAFE_FAILURE_MESSAGE, type TenantFailureReason } from "@/platform/tenancy/resolve-tenant-context";
 
-import { FEEDBACK_MESSAGE, FeedbackRequest, rateAnswer, type FeedbackDeps } from "./feedback";
+import { FEEDBACK_MESSAGE, FeedbackRequest, MAX_CORRECTION_CHARS, rateAnswer, type FeedbackDeps } from "./feedback";
 
 /**
  * `POST /chat/feedback`: the handler behind the answer rating controls (T-302 PR-2), kept free of
@@ -14,7 +14,20 @@ import { FEEDBACK_MESSAGE, FeedbackRequest, rateAnswer, type FeedbackDeps } from
  * one safe sentence: no SQLSTATE, tenant id, table or stack (plan §8.2).
  */
 
-export const MAX_FEEDBACK_BODY_BYTES = 8 * 1024;
+/**
+ * Derived from the correction limit so every valid correction fits (PR #309 Round 1 B1): at most
+ * 4 UTF-8 bytes per character, doubled as headroom for JSON escaping (a control character escapes
+ * to six bytes, `\uXXXX`, which is still under 4 × 2), plus 1 KiB for the run id, kind and keys.
+ * 4000 CJK characters are about 12 KB on the wire, which the old 8 KiB cap refused.
+ */
+export const MAX_FEEDBACK_BODY_BYTES = MAX_CORRECTION_CHARS * 4 * 2 + 1024;
+
+function declaredLength(request: Request): number | null {
+  const raw = request.headers.get("content-length");
+  if (raw === null) return null;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isFinite(parsed) ? parsed : null;
+}
 
 export type FeedbackSessionRead =
   | { ok: true; context: TenantContext; accessToken: string | null }
@@ -57,6 +70,12 @@ export async function handleFeedbackPost(request: Request, deps: FeedbackHttpDep
   }
   const media = request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
   if (media !== "application/json") return fail(415, "unsupported_media_type", "Send a JSON body.");
+
+  // A declared oversize is refused before the body is read, as in `http.ts`.
+  const declared = declaredLength(request);
+  if (declared !== null && declared > MAX_FEEDBACK_BODY_BYTES) {
+    return fail(413, "invalid", FEEDBACK_MESSAGE.invalid);
+  }
 
   let raw: string;
   try {

@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { FetchImpl } from "@/platform/tenancy/tenant-rpc";
 
 import { ORG_COMPANY1, RUN_ID, USER_ACCESS_TOKEN, contextFor } from "./chat-fixtures";
-import { handleFeedbackPost, type FeedbackSessionRead } from "./feedback-http";
+import { MAX_FEEDBACK_BODY_BYTES, handleFeedbackPost, type FeedbackSessionRead } from "./feedback-http";
 
 const URL_ = "https://company1.terraoi.app/chat/feedback";
 const ORIGIN = "https://company1.terraoi.app";
@@ -118,5 +118,35 @@ describe("POST /chat/feedback", () => {
 
     const guest = setup({ session: { ok: false, reason: "not_a_member" } });
     expect((await handleFeedbackPost(post({ runId: RUN_ID, kind: "useful" }), guest.deps)).status).toBe(403);
+  });
+
+  it("accepts a 4000-character CJK correction with quotes and newlines (Round 1 B1)", async () => {
+    // 3 UTF-8 bytes per CJK character, plus escaped quotes and newlines: well over the old 8 KiB cap.
+    const correctionText = "地\"下\n".repeat(1000);
+    expect(correctionText).toHaveLength(4000);
+    const request = post({ runId: RUN_ID, kind: "suggest_correction", correctionText });
+    const size = new TextEncoder().encode(JSON.stringify({ runId: RUN_ID, kind: "suggest_correction", correctionText })).length;
+    expect(size).toBeGreaterThan(8 * 1024);
+    const { deps, rpcCalls } = setup();
+    const response = await handleFeedbackPost(request, deps);
+    expect(response.status).toBe(200);
+    expect(rpcCalls[0]?.rpc).toBe("rate_answer_v1");
+    expect(rpcCalls[0]?.body.p_correction_text).toBe(correctionText.trim());
+  });
+
+  it("a body over the cap is 413 before any lookup, declared or not", async () => {
+    const huge = JSON.stringify({ runId: RUN_ID, kind: "suggest_correction", correctionText: "x".repeat(MAX_FEEDBACK_BODY_BYTES) });
+    const undeclared = setup();
+    const response = await handleFeedbackPost(post(huge), undeclared.deps);
+    expect(response.status).toBe(413);
+    expect(await response.json()).toEqual({ ok: false, error: "invalid", message: "Check the feedback and try again." });
+    expect(undeclared.sessionCalls()).toBe(0);
+    expect(undeclared.rpcCalls).toHaveLength(0);
+
+    // A declared oversize is refused from the header alone, before the body is read.
+    const declared = setup();
+    const small = post({ runId: RUN_ID, kind: "useful" }, { "content-length": String(MAX_FEEDBACK_BODY_BYTES + 1) });
+    expect((await handleFeedbackPost(small, declared.deps)).status).toBe(413);
+    expect(declared.sessionCalls()).toBe(0);
   });
 });
