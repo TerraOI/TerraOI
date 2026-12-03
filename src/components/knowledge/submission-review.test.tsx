@@ -62,6 +62,19 @@ describe("SubmissionReview (T-302)", () => {
     expect(onSubmit).not.toHaveBeenCalled();
   });
 
+  it("refuses an audience whose breadth is not a number, or when a source's breadth is not (fail-closed)", () => {
+    const onSubmit = setup({ audiences: [{ id: "aud-nan", label: "Unknown reach", breadth: Number.NaN }] });
+    const nan = screen.getByLabelText(/Unknown reach/) as HTMLInputElement;
+    expect(nan.disabled).toBe(true);
+    fireEvent.click(nan);
+    expect(submitButton().disabled).toBe(true);
+    expect(onSubmit).not.toHaveBeenCalled();
+    cleanup();
+
+    setup({ sources: [...SOURCES, { title: "Odd", locator: "p 1", audienceBreadth: Number.NaN }] });
+    expect(screen.getByLabelText(/Site A team/).matches(":disabled")).toBe(true);
+  });
+
   it("clears the confirmation when the audience changes", () => {
     setup({ audiences: [...AUDIENCES, { id: "aud-b", label: "Site B", breadth: 1 }] });
     fireEvent.click(screen.getByLabelText("Site A team"));

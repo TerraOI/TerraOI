@@ -10,8 +10,10 @@ import styles from "./submission-review.module.css";
  * Props-driven: it shows the answer's cited sources (title and locator only, never internal ids),
  * asks the employee to pick and confirm an audience, then calls the injected `onSubmit`. It does no
  * fetch and carries no tenant: the caller supplies the options and the server decides (AGENTS.md §4.1).
- * An audience wider than the narrowest cited source is refused here and again by the server; a save
- * can never widen access (T-302 acceptance tests).
+ * An audience wider than the narrowest cited source is refused here, fail-closed (a breadth that is
+ * not a number counts as too wide). This is a UI guard only: `submit_employee_knowledge_v1` does not
+ * yet check audience breadth, because how breadth is computed for sources and collections is still
+ * open (backlog D-45). Until that lands, the server-side check is tracked there, not assumed here.
  */
 
 export interface CitedSource {
@@ -53,7 +55,8 @@ export function SubmissionReview({ sources, audiences, onSubmit, disabled = fals
 
   // No cited sources means no audience can be justified, so every option is too wide.
   const ceiling = sources.length === 0 ? -Infinity : Math.min(...sources.map((source) => source.audienceBreadth));
-  const tooWide = (option: AudienceOption) => option.breadth > ceiling;
+  // Fail closed: `!(a <= b)` is true when either side is NaN, where `a > b` would let it through.
+  const tooWide = (option: AudienceOption) => !(option.breadth <= ceiling);
   const chosen = audiences.find((option) => option.id === audienceId);
   const pending = status === "pending";
   const locked = disabled || pending || status === "saved";
