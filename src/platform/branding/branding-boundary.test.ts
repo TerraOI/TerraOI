@@ -78,6 +78,9 @@ describe("a surface that renders a brand cannot read a session", () => {
     for (const file of brandingCode) {
       const text = readFileSync(join(ROOT, file), "utf8");
       expect(text, file).not.toMatch(/from "@\/platform\/identity/);
+      // #325: the only chat module branding may import is the import-free PostgREST base helper;
+      // chat/adapters reaches identity and session code transitively.
+      expect(text, file).not.toMatch(/from "@\/platform\/chat\/(?!postgrest-base")/);
       expect(text, file).not.toMatch(/from "@\/app/);
       expect(text, file).not.toMatch(/from "@\/components/);
       expect(text, file).not.toMatch(/from "@\/platform\/gateway/);

@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import { chatPostgrestBase } from "@/platform/chat/adapters";
+import { chatPostgrestBase } from "@/platform/chat/postgrest-base";
 
 import type { BrandSource } from "./tenant-brand";
 import type { BrandSourceReader } from "./load-tenant-brand";
