@@ -3,7 +3,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(51);
+select plan(54);
 
 -- ---------------------------------------------------------------- helpers
 create function pg_temp.try_submit(
@@ -367,6 +367,18 @@ insert into public.source_versions (
 insert into public.source_acl_bindings (organisation_id, source_id, project_id) values
   ('11111111-1111-4111-8111-111111111111', 'd3020000-0000-4000-8000-000000000012',
    '41000000-0000-4000-8000-000000000001');
+-- A second Field-notes version, revoked: F14 says it stops being readable at once (test 53).
+insert into public.source_versions (
+  id, organisation_id, source_id, collection_id, version_number, uploaded_by, data_class, content_hash,
+  object_ref, state, parser_generation, body_text
+) values
+  ('d3020000-0000-4000-8000-000000000023', '11111111-1111-4111-8111-111111111111',
+   'd3020000-0000-4000-8000-000000000011', 'd3020000-0000-4000-8000-000000000001', 2,
+   '00000000-0000-4000-8000-0000000000a1', 'internal',
+   'd302d302d302d302d302d302d302d302d302d302d302d302d302d302d302d303',
+   'knowledge/11111111-1111-4111-8111-111111111111/d3020000-0000-4000-8000-000000000011/v2.json',
+   'received', 'v1', 'Synthetic revoked Field-notes fixture for FAQ-0018.');
+update public.source_versions set state = 'revoked' where id = 'd3020000-0000-4000-8000-000000000023';
 
 -- ---------------------------------------------------------------- 32-41 submit re-check (owner a1:
 -- member of Site A and, from the fixture above, Field notes)
@@ -481,6 +493,28 @@ set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a3';
 select is(pg_temp.try_audiences('11111111-1111-4111-8111-111111111111',
   array['71000000-0000-4000-8000-000000000001'::uuid]), '28000',
   '51 a deactivated member cannot read the allowed audiences');
+reset role;
+
+-- ---------------------------------------------------------------- 52-54 submit refuses unreadable citations
+-- before containment runs. Both refusals are 42501 with no detail, the same as an unreadable
+-- target collection, so 52 is the control: a2 can save into the tenant-wide collection, which
+-- makes 53's refusal the citation's, not the collection's. These run after 41 and 47 on purpose:
+-- 52 stores a row, and none of them belongs in aud_cases.
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a2';
+select is(pg_temp.try_submit_reason('d3020000-0000-4000-8000-000000000002',
+  array['71000000-0000-4000-8000-000000000001'::uuid]), 'ok',
+  '52 control: a2 may save to the tenant-wide collection citing a tenant-wide source');
+select is(pg_temp.try_submit_reason('d3020000-0000-4000-8000-000000000002',
+  array['71000000-0000-4000-8000-000000000002'::uuid]), '42501',
+  '53 a cited Site A version a2 cannot read is refused as unreadable, not as a containment failure');
+reset role;
+
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+select is(pg_temp.try_submit_reason('d3020000-0000-4000-8000-000000000001',
+  array['d3020000-0000-4000-8000-000000000023'::uuid]), '42501',
+  '54 a revoked cited version is refused even into its own project (F14; 33 is the control)');
 reset role;
 
 select * from finish();
