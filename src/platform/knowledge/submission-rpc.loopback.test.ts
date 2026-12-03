@@ -18,6 +18,18 @@ const USER_1 = "00000000-0000-4000-8000-0000000000a1";
 const USER_2 = "00000000-0000-4000-8000-0000000000b2";
 const COLLECTION = "51000000-0000-4000-8000-000000000001";
 const SUBMISSION = "cccccccc-cccc-4ccc-8ccc-ccccccccccc1";
+const PROJECT = "61000000-0000-4000-8000-000000000001";
+const VERSION = "71000000-0000-4000-8000-000000000001";
+const AUDIENCE_ROWS = [
+  {
+    collection_id: "51000000-0000-4000-8000-000000000009",
+    collection_name: "Company",
+    project_id: null,
+    allowed: false,
+    refused_reason: "audience_wider_than_sources",
+  },
+  { collection_id: COLLECTION, collection_name: "Project", project_id: PROJECT, allowed: true, refused_reason: null },
+];
 
 function contextFor(organisationId: string, userId: string, host: string): TenantContext {
   return createTenantContext({
@@ -81,6 +93,10 @@ beforeAll(async () => {
       .flatMap(([k, v]) => (Array.isArray(v) ? v.map((x) => `${k}: ${x}`) : [`${k}: ${v ?? ""}`]))
       .join("\n");
     captured.push({ method: req.method ?? "", url: req.url ?? "", headerText, body });
+    if (req.url === "/rpc/knowledge_submission_audiences_v1") {
+      json(res, 200, AUDIENCE_ROWS);
+      return;
+    }
     json(res, 200, SUBMISSION);
   });
   await new Promise<void>((resolve) => {
@@ -122,6 +138,37 @@ describe("submission-rpc loopback (COORDINATION §6a)", () => {
     expect(hit.body).not.toContain(SERVICE_ROLE_CANARY);
     const body = JSON.parse(hit.body) as Record<string, unknown>;
     expect(body.p_organisation_id).toBe(ORG_A);
+  });
+
+  it("the FAQ-0018 audience read carries the user bearer and context org, and parses the rows", async () => {
+    captured.length = 0;
+    const client = createSubmissionRpcClient({ postgrestBaseUrl: origin });
+    const outcome = await client.audiences({
+      context: CTX_A,
+      accessToken: USER_TOKEN,
+      citedSourceVersionIds: [VERSION],
+    });
+    expect(outcome).toEqual({
+      ok: true,
+      audiences: [
+        {
+          collectionId: "51000000-0000-4000-8000-000000000009",
+          collectionName: "Company",
+          projectId: null,
+          allowed: false,
+          refusedReason: "audience_wider_than_sources",
+        },
+        { collectionId: COLLECTION, collectionName: "Project", projectId: PROJECT, allowed: true },
+      ],
+    });
+    expect(captured).toHaveLength(1);
+    const hit = captured[0]!;
+    expect(hit.method).toBe("POST");
+    expect(hit.url).toBe("/rpc/knowledge_submission_audiences_v1");
+    expect(hit.headerText).toContain(USER_TOKEN);
+    expect(hit.headerText).not.toContain(SERVICE_ROLE_CANARY);
+    expect(hit.headerText).not.toContain(ANON_KEY_CANARY);
+    expect(JSON.parse(hit.body)).toEqual({ p_cited_source_version_ids: [VERSION], p_organisation_id: ORG_A });
   });
 
   it("interleaved tenants keep their own org on the wire", async () => {
