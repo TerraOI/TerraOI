@@ -2,8 +2,10 @@ name: Eval nightly
 
 # T-312 / #74: the full F35 eval set, nightly, against staging. repo-hygiene.yml schedule
 # pattern: schedule and workflow_dispatch only, never on a PR (PRs run the `pnpm eval:ci`
-# subset). scripts/eval-nightly.mjs reports `unavailable` and exits 0 until T-004 sets the
-# staging secrets, so an unprovisioned environment is never a red X.
+# subset). The staging secrets are set, so scripts/eval-nightly.mjs runs the local Vitest F35
+# suite (the M1 stand-in; it does not call staging until T-315/T-403) and its exit code is the
+# job's. Only if a staging secret is removed does it report `unavailable` and exit 0, so an
+# unprovisioned environment is never a red X.
 on:
   schedule:
     - cron: "23 5 * * *" # daily 05:23 UTC

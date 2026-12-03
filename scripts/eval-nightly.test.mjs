@@ -82,7 +82,33 @@ describe(".github/workflows/eval-nightly.yml (#74)", () => {
     const flags = gateFlags(yml);
     expect(Object.keys(flags)).toEqual([...STAGING_READY_FLAGS]);
     expect(flags).toEqual(gateFlags(read("deploy-staging.yml")));
-    // Every secrets.* reference is one of those `!= ''` tests.
-    expect(yml.match(/secrets\./g)).toHaveLength(STAGING_READY_FLAGS.length);
+    // Every `secrets` reference outside a comment (dot, bracket or toJSON(secrets)) is one of
+    // those `!= ''` tests.
+    expect(withoutComments(yml).match(/\bsecrets\b/g)).toHaveLength(STAGING_READY_FLAGS.length);
+  });
+
+  it("reads the staging environment, with a read-only token", () => {
+    const yml = withoutComments(read("eval-nightly.yml"));
+    // Without the environment the job cannot see the staging secrets: every HAS_* is false and the
+    // nightly silently reports `unavailable` forever.
+    expect(yml).toMatch(/^ {4}environment: staging *$/m);
+    expect(yml).toMatch(/^permissions:\n {2}contents: read *\n(?! )/m);
+  });
+
+  it("fails the step when the eval fails, even though its output is piped through tee", () => {
+    const yml = withoutComments(read("eval-nightly.yml"));
+    const step = yml.split(/^ {6}- /m).find((s) => /node scripts\/eval-nightly\.mjs\s*\|/.test(s)) ?? "";
+    expect(step).not.toBe("");
+    // The default `bash -e {0}` has no pipefail, so `node ... | tee` would return tee's 0.
+    // `shell: bash` is `bash --noprofile --norc -eo pipefail {0}`; otherwise set it before the pipe.
+    const pipe = step.search(/node scripts\/eval-nightly\.mjs\s*\|/);
+    const pipefail = step.search(/^\s*set -\w*o pipefail\b/m);
+    const bashShell = /^ {8}shell: bash *$/m.test(step);
+    expect(bashShell || (pipefail !== -1 && pipefail < pipe)).toBe(true);
   });
 });
+
+/** Drop YAML `#` comments (whole-line and trailing) so prose cannot satisfy or trip a check. */
+function withoutComments(yml) {
+  return yml.replace(/(^|\s)#.*$/gm, "$1");
+}
