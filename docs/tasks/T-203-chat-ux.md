@@ -10,7 +10,7 @@ and resumes their own conversation history — the same surface working in a mob
 leaking anything a later access change has taken away.
 
 ## Owns (may edit)
-- `src/app/(tenant)/chat/`, `src/app/api/evidence/` (the citation access route, F24),
+- `src/app/(tenant)/chat/` except `chat/feedback/` (T-302, [FAQ-0016](../FAQ.md)), `src/app/api/evidence/` (the citation access route, F24),
   `src/platform/chat/` (history loading, conversation listing)
 - `src/components/chat/`, `src/components/citations/`, `src/components/tenant-shell/` (nav collapse)
 - `src/platform/chat/*.test.ts`, `src/components/chat/*.test.ts`
