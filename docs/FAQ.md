@@ -12,7 +12,12 @@ Source: #<issue> · Date: YYYY-MM-DD · Applies to: <lane / module / all>
 
 ## Stack and tooling
 
+### FAQ-0020: Where and how does the eval client-name check run?
+**Answer:** Only in the trusted `client-names` workflow (`.github/workflows/client-names.yml`), never in PR CI. It runs on `pull_request_target` from the base branch, fetches the PR head and reads its `evals/` files as git blobs (data only: never checked out, installed or run), and scans them with `scripts/check-client-names.mjs`; a push to `main` scans `evals/` again. `EVAL_CLIENT_DENYLIST` is an environment secret of the `eval-denylist` environment, whose deployment branches are limited to `main`; a repository- or org-level copy must not exist. The job fails closed if the secret is missing or unusable, and prints pass/fail and file paths only: no name, entry number or snippet. `pnpm test` runs the name check only when a developer sets the variable locally, and skips it otherwise. **Why:** for a same-repo PR, `pull_request` CI runs the PR's own workflow and code with the repository's secrets, so any PR could print a secret given to it, and per-entry messages would let a PR probe the list one guess at a time.
+Source: #315 · Date: 2026-12-03 · Applies to: Lane 2, T-315, `evals/`, `.github/workflows/`
+
 ### FAQ-0019: Where does the eval validator's client-name deny list live, and what else must it refuse?
+Superseded in part by FAQ-0020 (where the deny list runs): the first two sentences. The 11-word quote rule and the SharePoint/OneDrive rules stand.
 **Answer:** Client names live only in the `EVAL_CLIENT_DENYLIST` GitHub Actions secret (owner-maintained), never in the repo. CI fails closed if it is missing, and local runs skip only the name check, with a visible warning. A double-quoted run over 11 words fails as a quoted document sentence (a heuristic: single quotes and blockquotes are not caught). SharePoint Graph site ids, tenant URLs under `/sites/`, `/teams/` and `/:` share links, and `*-my.sharepoint.com` OneDrive URLs fail. **Why:** the name list itself identifies clients, so committing it would break AGENTS.md §4.7.
 Source: #315 (backlog D-25) · Date: 2026-12-03 · Applies to: Lane 2, T-315, `evals/`
 

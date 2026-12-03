@@ -7,9 +7,8 @@ import { describe, expect, it } from "vitest";
 import type { EvalCase } from "@/contracts/eval-case";
 
 import {
-  DENYLIST_MISSING_IN_CI,
+  CLIENT_NAME_HIT,
   DENYLIST_SKIPPED_LOCALLY,
-  DENYLIST_UNUSABLE_IN_CI,
   assertSourceAndLocator,
   findClientIdentifyingHits,
   findClientNameHits,
@@ -78,75 +77,57 @@ describe("findClientIdentifyingHits planted violations", () => {
   });
 });
 
-describe("client-name deny list (FAQ-0019)", () => {
-  // Invented names only; real client names live in the EVAL_CLIENT_DENYLIST secret, never here.
+describe("client-name deny list (FAQ-0019, FAQ-0020)", () => {
+  // Invented names only; real client names live in the eval-denylist environment secret, never here.
   const RAW = "Synthetic Client Zeta, Omicron (Pty) Ltd\n\n  ,Ab,  Q.R.S Holdings \r\nPlaceholder Co.";
+  const hit = (where: string) => [`${where}: ${CLIENT_NAME_HIT}`];
 
   it("parses comma- and newline-separated entries, trimmed, dropping empty and short ones", () => {
-    const { entries, droppedShort } = parseClientDenylist(RAW);
-    // "Ab" is entry #3 of the non-empty list and is dropped; numbering keeps the owner's count.
-    expect(entries.map((e) => e.number)).toEqual([1, 2, 4, 5]);
-    expect(droppedShort).toBe(1);
-    expect(parseClientDenylist(" , \n ,").entries).toEqual([]);
+    // "Ab" is dropped as too short; four usable entries remain.
+    expect(parseClientDenylist(RAW)).toHaveLength(4);
+    expect(parseClientDenylist(" , \n ,")).toEqual([]);
   });
 
-  const { entries } = parseClientDenylist(RAW);
+  const patterns = parseClientDenylist(RAW);
 
   it("matches case-insensitively on word boundaries, with any inner whitespace", () => {
-    expect(findClientNameHits("met SYNTHETIC client\nzeta on site", entries, "f")).toEqual([
-      "f: client-name deny list entry #1 matched",
-    ]);
-    expect(findClientNameHits("synthetic client zetas", entries, "f")).toEqual([]);
-    expect(findClientNameHits("presynthetic client zeta", entries, "f")).toEqual([]);
+    expect(findClientNameHits("met SYNTHETIC client\nzeta on site", patterns, "f")).toEqual(hit("f"));
+    expect(findClientNameHits("synthetic client zetas", patterns, "f")).toEqual([]);
+    expect(findClientNameHits("presynthetic client zeta", patterns, "f")).toEqual([]);
   });
 
   it("matches names as literals: metacharacters are escaped, never interpreted", () => {
-    expect(findClientNameHits("Omicron (Pty) Ltd survey", entries, "f")).toEqual([
-      "f: client-name deny list entry #2 matched",
-    ]);
-    expect(findClientNameHits("Omicron Pty Ltd survey", entries, "f")).toEqual([]);
-    expect(findClientNameHits("q.r.s holdings", entries, "f")).toEqual(["f: client-name deny list entry #4 matched"]);
-    expect(findClientNameHits("QxRxS Holdings", entries, "f")).toEqual([]);
-    expect(findClientNameHits("by Placeholder Co. today", entries, "f")).toEqual([
-      "f: client-name deny list entry #5 matched",
-    ]);
+    expect(findClientNameHits("Omicron (Pty) Ltd survey", patterns, "f")).toEqual(hit("f"));
+    expect(findClientNameHits("Omicron Pty Ltd survey", patterns, "f")).toEqual([]);
+    expect(findClientNameHits("q.r.s holdings", patterns, "f")).toEqual(hit("f"));
+    expect(findClientNameHits("QxRxS Holdings", patterns, "f")).toEqual([]);
+    expect(findClientNameHits("by Placeholder Co. today", patterns, "f")).toEqual(hit("f"));
     expect(() => parseClientDenylist("a[b(c*")).not.toThrow();
   });
 
-  it("never puts the matched name in the hit message", () => {
-    const hits = findClientNameHits('{"question":"what did Synthetic Client Zeta log?"}', entries, "evals/x.json");
-    expect(hits).toEqual(["evals/x.json: client-name deny list entry #1 matched"]);
-    for (const hit of hits) {
-      expect(hit.toLowerCase()).not.toContain("synthetic");
-      expect(hit.toLowerCase()).not.toContain("zeta");
+  it("reports one hit per location with no name, entry index or count", () => {
+    const text = '{"question":"did Synthetic Client Zeta or Placeholder Co. log it?"}';
+    const hits = findClientNameHits(text, patterns, "evals/x.json");
+    expect(hits).toEqual(["evals/x.json: a client-name deny list entry matched"]);
+    for (const line of hits) {
+      expect(line.toLowerCase()).not.toMatch(/synthetic|zeta|placeholder/);
+      expect(line).not.toMatch(/#|\d/);
     }
   });
 
-  it("fails closed in CI when the secret is missing, empty or unusable", () => {
-    expect(loadClientDenylist({ CI: "true" })).toEqual({ kind: "missing", message: DENYLIST_MISSING_IN_CI });
-    expect(loadClientDenylist({ CI: "1", EVAL_CLIENT_DENYLIST: " \n " })).toEqual({
-      kind: "missing",
-      message: DENYLIST_MISSING_IN_CI,
-    });
-    expect(loadClientDenylist({ CI: "true", EVAL_CLIENT_DENYLIST: "Ab, c" })).toEqual({
-      kind: "missing",
-      message: DENYLIST_UNUSABLE_IN_CI,
-    });
-    expect(DENYLIST_MISSING_IN_CI).toContain(
-      "EVAL_CLIENT_DENYLIST secret is not set: add it in the repository's Actions secrets",
-    );
+  it("is local opt-in: skipped with a warning when unset or unusable, even in CI", () => {
+    const envs = [{}, { CI: "true" }, { CI: "true", EVAL_CLIENT_DENYLIST: " \n " }, { EVAL_CLIENT_DENYLIST: "Ab, c" }];
+    for (const env of envs) {
+      expect(loadClientDenylist(env)).toEqual({ kind: "skip", warning: DENYLIST_SKIPPED_LOCALLY });
+    }
+    expect(DENYLIST_SKIPPED_LOCALLY).toContain("FAQ-0020");
   });
 
-  it("skips with a warning locally (no CI, or CI=false)", () => {
-    expect(loadClientDenylist({})).toEqual({ kind: "skip", warning: DENYLIST_SKIPPED_LOCALLY });
-    expect(loadClientDenylist({ CI: "false" })).toEqual({ kind: "skip", warning: DENYLIST_SKIPPED_LOCALLY });
-  });
-
-  it("uses the list whenever it is set, in CI or not", () => {
+  it("runs the check whenever the variable holds a usable entry", () => {
     for (const env of [{ CI: "true" }, {}]) {
       const result = loadClientDenylist({ ...env, EVAL_CLIENT_DENYLIST: "Synthetic Client Zeta" });
       expect(result.kind).toBe("ok");
-      if (result.kind === "ok") expect(result.entries.map((e) => e.number)).toEqual([1]);
+      if (result.kind === "ok") expect(result.patterns).toHaveLength(1);
     }
   });
 });
@@ -201,12 +182,12 @@ describe("committed eval text files (retrieval fixtures and markdown)", () => {
     }
   });
 
-  // The cases tests fail closed or warn when the secret is absent (FAQ-0019); here the name check
-  // simply runs whenever the list is available.
+  // Local opt-in (FAQ-0020): runs only when EVAL_CLIENT_DENYLIST is set. The cases tests print the
+  // skip warning; the trusted client-names workflow is the fail-closed check.
   const denylist = loadClientDenylist(process.env);
-  it.skipIf(denylist.kind !== "ok")("names no client on the deny list (FAQ-0019)", () => {
-    const entries = denylist.kind === "ok" ? denylist.entries : [];
-    const hits = files.flatMap((path) => findClientNameHits(readFileSync(path, "utf8"), entries, path));
+  it.skipIf(denylist.kind !== "ok")("names no client on the deny list (local opt-in, FAQ-0020)", () => {
+    const patterns = denylist.kind === "ok" ? denylist.patterns : [];
+    const hits = files.flatMap((path) => findClientNameHits(readFileSync(path, "utf8"), patterns, path));
     expect(hits).toEqual([]);
   });
 });

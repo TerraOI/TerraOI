@@ -1,0 +1,59 @@
+name: Client names
+
+# FAQ-0020: the eval client-name deny list check. It runs only here, never in PR CI: a secret that
+# `pull_request` CI can read can be printed by any same-repo PR, which runs its own workflow and code.
+#
+# `pull_request_target` runs this file and scripts/ from the base branch, so a PR cannot change what
+# runs here. The PR's evals/ files are fetched and read as git blobs (data) only: never checked out,
+# installed, imported or executed. The secret is an environment secret of `eval-denylist`, whose
+# deployment branches are limited to main. Output is pass/fail and file paths only.
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: client-names-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  client-names:
+    name: client-names
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: eval-denylist
+    steps:
+      # No `ref`: for pull_request_target this is the base branch, for push the pushed main commit.
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Fetch the PR head as data (never checked out)
+        if: github.event_name == 'pull_request_target'
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          case "$PR_NUMBER" in ''|*[!0-9]*) echo "invalid PR number; failing closed"; exit 1 ;; esac
+          git fetch --no-tags --depth=1 origin "+refs/pull/${PR_NUMBER}/head:refs/remotes/pr/head"
+          if [ "$(git rev-parse refs/remotes/pr/head)" != "$HEAD_SHA" ]; then
+            echo "The PR head moved after this run started; the newer run checks it. Failing closed."
+            exit 1
+          fi
+
+      - name: Scan the PR's evals/ files for deny-listed client names
+        if: github.event_name == 'pull_request_target'
+        env:
+          EVAL_CLIENT_DENYLIST: ${{ secrets.EVAL_CLIENT_DENYLIST }}
+        run: node scripts/check-client-names.mjs --git-ref refs/remotes/pr/head
+
+      - name: Scan evals/ on main for deny-listed client names
+        if: github.event_name == 'push'
+        env:
+          EVAL_CLIENT_DENYLIST: ${{ secrets.EVAL_CLIENT_DENYLIST }}
+        run: node scripts/check-client-names.mjs --dir evals
