@@ -26,9 +26,15 @@ const buildLoginView = vi.fn();
 vi.mock("@/platform/identity/login-view", () => ({
   buildLoginView: (...args: unknown[]) => buildLoginView(...args),
 }));
+// The surface tests stub the gate; the composition tests below hand the real gate these fake ports.
+let identityPorts: unknown = { mocked: true };
 vi.mock("@/platform/identity/adapters", () => ({
-  buildIdentityPorts: () => ({ mocked: true }),
+  buildIdentityPorts: () => identityPorts,
 }));
+
+import type { LoginViewPorts } from "@/platform/identity/login-view";
+import { issueSession } from "@/platform/identity/session";
+import { createTokenCipher, type SessionStore, type StoredSession } from "@/platform/identity/session-store";
 
 import LoginPage, { loginPageRequest, renderLoginSurface } from "./page";
 
@@ -37,6 +43,7 @@ afterEach(() => {
   requestHeaders = new Headers();
   searchParams = {};
   buildLoginView.mockReset();
+  identityPorts = { mocked: true };
   vi.unstubAllEnvs();
 });
 
@@ -106,6 +113,19 @@ describe("/login surface selection", () => {
     expect(screen.getByRole("status").textContent).toMatch(/temporarily unavailable/i);
   });
 
+  it("keeps the form after an untrusted ?outcome=unavailable, so an expired-link user can ask again", async () => {
+    // The callback redirects here with `unavailable` for an expired or used link (#44); the gate did
+    // not fail, it issued a token, so the page shows the status and still lets the user retry.
+    buildLoginView.mockResolvedValue({
+      kind: "sign_in",
+      csrfToken: "csrf-test-token",
+      outcome: "unavailable",
+    });
+    await renderPage({ [ROUTED_HOST_HEADER]: "company1.terraoi.app" }, "unavailable");
+    expect(screen.getByLabelText("Work email").closest("form")?.getAttribute("action")).toBe("/auth/magic-link");
+    expect(screen.getByRole("status").textContent).toMatch(/temporarily unavailable/i);
+  });
+
   it("shows check-email after a link_sent outcome", async () => {
     buildLoginView.mockResolvedValue({
       kind: "sign_in",
@@ -122,6 +142,20 @@ describe("/login surface selection", () => {
     await renderPage({ [ROUTED_HOST_HEADER]: "company1.terraoi.app" });
     expect(screen.getByRole("heading", { name: "No access" })).toBeTruthy();
     expect(screen.queryByLabelText("Work email")).toBeNull();
+  });
+
+  it("does not promote a sign_in view carrying not_a_member to the no-access page", async () => {
+    // A bare `?outcome=not_a_member` is query input. The real non-member case is `kind: "no_access"`,
+    // which the gate returns only from a live session plus the membership read.
+    buildLoginView.mockResolvedValue({
+      kind: "sign_in",
+      csrfToken: "csrf-test-token",
+      outcome: "not_a_member",
+    });
+    await renderPage({ [ROUTED_HOST_HEADER]: "company1.terraoi.app" }, "not_a_member");
+    expect(screen.queryByRole("heading", { name: "No access" })).toBeNull();
+    expect(screen.getByRole("heading", { name: /^Sign in to / })).toBeTruthy();
+    expect(screen.getByLabelText("Work email")).toBeTruthy();
   });
 
   it("redirects signed-in members away from /login", async () => {
@@ -141,5 +175,124 @@ describe("/login surface selection", () => {
       expect.objectContaining({ outcome: "rate_limited" }),
     );
     expect(screen.getByRole("status").textContent).toMatch(/Too many requests/i);
+  });
+});
+
+// #172 review N2, extended (ports 35f87fd by wyuinline): the page and the real gate together, with
+// only the ports faked. These pin what the page renders for what the gate decides, so a change on
+// either side that re-opens a forged surface fails here rather than only in a unit test of one half.
+describe("LoginPage → real buildLoginView composition", () => {
+  const SECRET = "synthetic-test-secret-not-a-real-key-0000000000";
+  const NOW = 1_800_000_000;
+  const CIPHER = { currentVersion: "v1", keys: { v1: "synthetic-keyring-v1-not-a-real-key-0000000000" } };
+  const C1 = "11111111-1111-4111-8111-111111111111";
+  const OUTSIDER = "00000000-0000-4000-8000-0000000000b1";
+
+  function memoryStore(): SessionStore {
+    const rows = new Map<string, StoredSession>();
+    return {
+      async insert({ sessionKey, session }) {
+        rows.set(sessionKey, session);
+      },
+      async find({ sessionKey }) {
+        return rows.get(sessionKey) ?? null;
+      },
+      async revoke(sessionKey, at) {
+        const row = rows.get(sessionKey);
+        if (row) rows.set(sessionKey, { ...row, revokedAt: at });
+      },
+      async replaceTokens() {
+        return false;
+      },
+    };
+  }
+
+  function fakePorts(overrides: Partial<LoginViewPorts> = {}): LoginViewPorts {
+    return {
+      now: () => NOW,
+      signingSecret: () => SECRET,
+      sessionStore: () => null,
+      tokenCipher: () => createTokenCipher(CIPHER),
+      findHost: async (host) =>
+        host === "company1.terraoi.app" ? { organisationId: C1, organisationStatus: "active" } : null,
+      findMembership: async () => null,
+      policyRevision: async () => 1,
+      ...overrides,
+    };
+  }
+
+  async function useRealGate(ports: LoginViewPorts) {
+    const actual = await vi.importActual<typeof import("@/platform/identity/login-view")>(
+      "@/platform/identity/login-view",
+    );
+    identityPorts = ports;
+    buildLoginView.mockImplementation(actual.buildLoginView);
+  }
+
+  /** No posting surface of any sign-in method: no form that posts, no Microsoft start, no fields. */
+  function expectNoPostingSurface() {
+    expect(document.querySelector("form")).toBeNull();
+    expect(screen.queryByLabelText("Work email")).toBeNull();
+    expect(screen.queryByLabelText("Password")).toBeNull();
+    expect(screen.queryByText("Sign in with Microsoft")).toBeNull();
+  }
+
+  it("a missing proxy stamp fails closed as unknown_address through the real gate", async () => {
+    await useRealGate(fakePorts());
+    await renderPage({});
+    expect(screen.getByRole("heading", { name: "Workspace not found" })).toBeTruthy();
+    expectNoPostingSurface();
+  });
+
+  it("a forged ?outcome=not_a_member with no session shows the sign-in form, not no-access", async () => {
+    await useRealGate(fakePorts());
+    await renderPage({ [ROUTED_HOST_HEADER]: "company1.terraoi.app" }, "not_a_member");
+    expect(screen.queryByRole("heading", { name: "No access" })).toBeNull();
+    expect(screen.getByRole("heading", { name: /^Sign in to / })).toBeTruthy();
+    expect(screen.getByLabelText("Work email").closest("form")?.getAttribute("action")).toBe("/auth/magic-link");
+  });
+
+  it("a live session with no membership row is what reaches no-access", async () => {
+    const store = memoryStore();
+    const session = await issueSession({
+      userId: OUTSIDER,
+      host: "company1.terraoi.app",
+      now: NOW,
+      secureTransport: true,
+      store,
+      cipher: createTokenCipher(CIPHER),
+      tokens: { accessToken: "synthetic-access-token", refreshToken: "synthetic-refresh-token", expiresAt: NOW + 3600 },
+    });
+    await useRealGate(fakePorts({ sessionStore: () => store }));
+    await renderPage({
+      [ROUTED_HOST_HEADER]: "company1.terraoi.app",
+      cookie: `${session.cookie.name}=${session.cookie.value}`,
+    });
+    expect(screen.getByRole("heading", { name: "No access" })).toBeTruthy();
+    expectNoPostingSurface();
+  });
+
+  it("a host lookup failure renders unavailable with no form that would post into it", async () => {
+    await useRealGate(
+      fakePorts({
+        findHost: async () => {
+          throw new Error("database down");
+        },
+      }),
+    );
+    await renderPage({ [ROUTED_HOST_HEADER]: "company1.terraoi.app" });
+    expect(screen.getByRole("status").textContent).toMatch(/temporarily unavailable/i);
+    expectNoPostingSurface();
+  });
+
+  it("an untrusted ?outcome=unavailable on a healthy host still offers the form", async () => {
+    await useRealGate(fakePorts());
+    await renderPage({ [ROUTED_HOST_HEADER]: "company1.terraoi.app" }, "unavailable");
+    expect(screen.getByRole("status").textContent).toMatch(/temporarily unavailable/i);
+    const form = screen.getByLabelText("Work email").closest("form");
+    expect(form?.getAttribute("action")).toBe("/auth/magic-link");
+    expect((form?.querySelector('input[name="csrf_token"]') as HTMLInputElement | null)?.value).toMatch(
+      /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/,
+    );
   });
 });

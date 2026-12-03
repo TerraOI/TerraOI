@@ -238,6 +238,50 @@ describe("buildLoginView (the surface F02 chooses, plan §4.1 step 4, §4.2)", (
     expect(view.outcome).toBe("unavailable");
   });
 
+  // #172 review follow-up (ports 35f87fd): every sign-in POST — magic link, password, password reset,
+  // Entra start — runs `readGuardedFormRequest`, whose first read is the same `findHost` that just
+  // failed here, so a form posted from this page would fall into the same failure. No CSRF token means
+  // the page renders no posting surface. A query-string `?outcome=unavailable` is a different case:
+  // the gate did not fail, and it keeps its token (next test).
+  it("a backend failure issues no CSRF token, so no form posts into the same failure", async () => {
+    const hostDown = await buildLoginView({
+      request: makeRequest("company1.terraoi.app", null),
+      ports: ports({ findHost: async () => { throw new Error("database down"); } }),
+    });
+    expect(hostDown).toEqual({ kind: "sign_in", csrfToken: null, outcome: "unavailable" });
+
+    const store = memoryStore();
+    const membershipDown = await buildLoginView({
+      request: makeRequest("company1.terraoi.app", await sessionCookieFor(store, OWNER1)),
+      ports: ports({ sessionStore: () => store, findMembership: async () => { throw new Error("database down"); } }),
+    });
+    expect(membershipDown).toEqual({ kind: "sign_in", csrfToken: null, outcome: "unavailable" });
+  });
+
+  it("an untrusted ?outcome=unavailable on a healthy host keeps the CSRF token, so the user can retry", async () => {
+    const view = await buildLoginView({
+      request: makeRequest("company1.terraoi.app", null),
+      outcome: "unavailable",
+      ports: ports(),
+    });
+    expect(view.kind).toBe("sign_in");
+    if (view.kind !== "sign_in") return;
+    expect(view.outcome).toBe("unavailable");
+    expect(view.csrfToken).toMatch(/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/);
+  });
+
+  // The gate never turns a query value into the no-access surface: that comes only from a live
+  // session plus the membership read (`kind: "no_access"` above). Without a session the
+  // whitelisted value passes through as an outcome, and the page must not promote it.
+  it("a bare ?outcome=not_a_member with no session stays a sign_in view", async () => {
+    const view = await buildLoginView({
+      request: makeRequest("company1.terraoi.app", null),
+      outcome: "not_a_member",
+      ports: ports(),
+    });
+    expect(view.kind).toBe("sign_in");
+  });
+
   // #37 option (b) means a session only exists as a row. With no store wired — the state of every
   // deployment until #75 settles how the row is reached — a presented cookie must not be trusted.
   it("with no session store wired, a presented session cookie signs nobody in", async () => {

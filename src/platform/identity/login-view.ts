@@ -126,14 +126,19 @@ export async function buildLoginView(input: BuildLoginViewInput): Promise<LoginV
       return { kind: "no_access", reason: "membership_not_active" };
     case "tenant_not_live":
       return { kind: "tenant_not_live" };
-    case "no_session":
-    case "backend_failure": {
+    case "backend_failure":
+      // No CSRF token, so the page renders no form. Every sign-in POST (magic link, password, reset,
+      // Entra start) first runs `readGuardedFormRequest`, which reads the same host registry that may
+      // have just failed: a form here would only post into that failure (#172 review follow-up).
+      return { kind: "sign_in", csrfToken: null, outcome: "unavailable" };
+    case "no_session": {
       const csrfToken =
         host !== null && hasUsableSecret(secret)
           ? await issueCsrfToken({ host, secret: secret as string, now: ports.now() })
           : null;
-      const outcome = resolution.reason === "backend_failure" ? "unavailable" : safeOutcome(input.outcome);
-      return { kind: "sign_in", csrfToken, outcome };
+      // A whitelisted query value is still query input. `not_a_member` here is never a membership
+      // decision: that is `kind: "no_access"` above, from a live session plus the membership read.
+      return { kind: "sign_in", csrfToken, outcome: safeOutcome(input.outcome) };
     }
     default:
       // Unknown, malformed, reserved, preview alias, IP literal: one generic page, and it never
