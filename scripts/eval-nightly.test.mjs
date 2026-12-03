@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -56,5 +58,31 @@ describe("main CLI exit codes", () => {
     expect(main({})).toBe(0);
     expect(log.mock.calls[0]?.[0]).toMatch(/^unavailable:/);
     log.mockRestore();
+  });
+});
+
+describe(".github/workflows/eval-nightly.yml (#74)", () => {
+  const read = (name) => readFileSync(new URL(`../.github/workflows/${name}`, import.meta.url), "utf8");
+  // `HAS_X: ${{ secrets.Y != '' }}` lines: the flag name and the secret it tests.
+  const gateFlags = (yml) =>
+    Object.fromEntries(
+      [...yml.matchAll(/^\s*(HAS_\w+): \$\{\{ secrets\.(\w+) != '' \}\}\s*$/gm)].map((m) => [m[1], m[2]]),
+    );
+
+  it("runs on a schedule and by hand only, never on a PR or a push", () => {
+    const yml = read("eval-nightly.yml");
+    const on = yml.match(/^on:\n((?: {2}.*\n|\s*\n)*)/m)?.[1] ?? "";
+    const triggers = [...on.matchAll(/^ {2}(\w+):/gm)].map((m) => m[1]);
+    expect(triggers).toEqual(["schedule", "workflow_dispatch"]);
+    expect(yml).toMatch(/node scripts\/eval-nightly\.mjs/);
+  });
+
+  it("gates on exactly the deploy-staging secrets, as booleans, and never reads a secret value", () => {
+    const yml = read("eval-nightly.yml");
+    const flags = gateFlags(yml);
+    expect(Object.keys(flags)).toEqual([...STAGING_READY_FLAGS]);
+    expect(flags).toEqual(gateFlags(read("deploy-staging.yml")));
+    // Every secrets.* reference is one of those `!= ''` tests.
+    expect(yml.match(/secrets\./g)).toHaveLength(STAGING_READY_FLAGS.length);
   });
 });
