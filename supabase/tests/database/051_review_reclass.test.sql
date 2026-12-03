@@ -254,6 +254,9 @@ reset role;
 -- lacks is an active membership: the refusal below is the membership gate, not a missing permission.
 -- The transaction-local scope is still company1 (set by the active callers above) and two audit rows
 -- exist there (tests 12 and 18), so a 0 below is RLS refusing a3, not an empty table or a lost scope.
+-- These pin results, not one clause: 28000 comes from set_tenant_scope and from review_reclass_v1's own
+-- check (user_may_review_knowledge also re-checks status = 'active', so without both it is 42501), and
+-- the policy refuses a3 through its is_active_member clause and again inside collection_is_readable.
 insert into public.membership_roles (organisation_id, membership_id, role_id)
 select m.organisation_id, m.id, '31000000-0000-4000-8000-0000000000f1'::uuid
   from public.organisation_memberships m
