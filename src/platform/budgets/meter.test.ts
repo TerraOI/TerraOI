@@ -200,4 +200,28 @@ describe("createBoundMeterPortFromBudgetLedger (F19 seam)", () => {
       }),
     ).rejects.toThrow(/daily budget ceiling/i);
   });
+
+  it("admits exactly the allowed number of concurrent runs at the ceiling", async () => {
+    const allowed = 5;
+    const ledger = createInMemoryBudgetLedger({ dailyCeiling: allowed * 100 });
+    const meter = createBoundMeterPortFromBudgetLedger(ledger);
+
+    const results = await Promise.allSettled(
+      Array.from({ length: 20 }, (_, i) =>
+        meter.reserve({
+          organisationId: ORG,
+          runId: `aaaaaaaa-aaaa-4aaa-8aaa-${String(i).padStart(12, "0")}`,
+          attemptId: `concurrent-${i}`,
+          task: "compose",
+          providerKey: "local_box",
+          maxInputUnits: 50,
+          maxOutputUnits: 50,
+        }),
+      ),
+    );
+
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(allowed);
+    expect(results.filter((r) => r.status === "rejected")).toHaveLength(20 - allowed);
+    expect(ledger.reservedUnits()).toBe(allowed * 100);
+  });
 });
