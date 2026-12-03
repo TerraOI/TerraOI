@@ -21,6 +21,9 @@ import { createChatStore, type ChatStore } from "./store";
  * - Correction text is data: stored and shown to reviewers, never interpreted (AGENTS.md §4.8).
  */
 
+/** The longest correction, in characters; the UI and `rate_answer_v1` enforce the same limit. */
+export const MAX_CORRECTION_CHARS = 4000;
+
 /** `strictObject`: a question, expert, class or organisation in the input is a validation error. */
 export const FeedbackRequest = z.discriminatedUnion("kind", [
   z.strictObject({ runId: z.uuid(), kind: z.literal("useful") }),
@@ -28,7 +31,7 @@ export const FeedbackRequest = z.discriminatedUnion("kind", [
   z.strictObject({
     runId: z.uuid(),
     kind: z.literal("suggest_correction"),
-    correctionText: z.string().trim().min(1).max(4000),
+    correctionText: z.string().trim().min(1).max(MAX_CORRECTION_CHARS),
   }),
 ]);
 export type FeedbackRequest = z.infer<typeof FeedbackRequest>;
