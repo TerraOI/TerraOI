@@ -21,6 +21,9 @@ concurrency:
 jobs:
   eval:
     name: eval-nightly
+    # Same ref gate as deploy-staging.yml: a manual dispatch from any other branch must not run
+    # with the staging environment bound (automated security review, 2026-12-03).
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     # The staging secrets are environment secrets (deploy-staging.yml). Only whether they exist
     # reaches this job, as the HAS_* booleans below; no secret value is read.

@@ -95,6 +95,12 @@ describe(".github/workflows/eval-nightly.yml (#74)", () => {
     expect(yml).toMatch(/^permissions:\n {2}contents: read *\n(?! )/m);
   });
 
+  it("binds the staging environment only on main, like deploy-staging.yml", () => {
+    // A manual dispatch from any other branch must not run with the staging environment bound.
+    const yml = withoutComments(read("eval-nightly.yml"));
+    expect(yml).toMatch(/^ {4}if: github\.ref == 'refs\/heads\/main' *$/m);
+  });
+
   it("fails the step when the eval fails, even though its output is piped through tee", () => {
     const yml = withoutComments(read("eval-nightly.yml"));
     const step = yml.split(/^ {6}- /m).find((s) => /node scripts\/eval-nightly\.mjs\s*\|/.test(s)) ?? "";
