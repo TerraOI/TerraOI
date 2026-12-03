@@ -3,7 +3,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(76);
+select plan(81);
 
 -- ---------------------------------------------------------------- helpers
 create function pg_temp.try_submit(
@@ -110,6 +110,8 @@ select is(has_function_privilege('anon',
   '6 anon cannot review');
 
 -- ---------------------------------------------------------------- 7-10 submit + approve happy path
+-- A note with no run (FAQ-0025): a note that names a run is held to that run, and 77 shows a run
+-- that does not exist is refused, so this happy path names none.
 set local role authenticated;
 set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
 create temporary table sub_ids (id uuid);
@@ -121,7 +123,7 @@ select public.submit_employee_knowledge_v1(
   'Synthetic F15 note for approval path.',
   'public',
   array['71000000-0000-4000-8000-000000000001'::uuid],
-  'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1', null
+  null, null
 );
 select ok((select id is not null from sub_ids limit 1),
   '7 owner can submit into a readable public collection');
@@ -698,6 +700,41 @@ reset role;
 
 select hasnt_function('public', 'knowledge_submission_audiences_v1', array['uuid', 'uuid[]'],
   '76 the run-less two-argument read is gone, so PostgREST has one function to call');
+
+-- ---------------------------------------------------------------- 77-81 a note that names a run is held to it
+-- Only a note with no run keeps the client's citations (FAQ-0025). The read derives from any run it
+-- is given and has no kind, so a submit that names a run derives too, whatever its kind; otherwise
+-- `note` plus the same run would skip the derivation the read applies (74).
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+select is(pg_temp.try_submit_reason('d3020000-0000-4000-8000-000000000001',
+  array['71000000-0000-4000-8000-000000000001'::uuid], 'd3020000-0000-4000-8000-0000000001ff', 'note'),
+  '22023',
+  '77 a note that names a run that does not exist is refused, as an answer is (57)');
+select is(pg_temp.try_submit_reason('d3020000-0000-4000-8000-000000000002',
+  array['71000000-0000-4000-8000-000000000001'::uuid], (select id from fx_runs where name = 'a2_tw'), 'note'),
+  '22023',
+  '78 a note that names another user''s run is refused, as an answer is (58)');
+select is(pg_temp.try_submit_reason('d3020000-0000-4000-8000-000000000002',
+  array['71000000-0000-4000-8000-000000000001'::uuid], (select id from fx_runs where name = 'a1_tw_fn'), 'note'),
+  (select case when a.allowed then 'ok' else '23514 ' || a.refused_reason end
+     from public.knowledge_submission_audiences_v1(
+            '11111111-1111-4111-8111-111111111111',
+            array['71000000-0000-4000-8000-000000000001'::uuid],
+            (select id from fx_runs where name = 'a1_tw_fn')) a
+    where a.collection_id = 'd3020000-0000-4000-8000-000000000002'),
+  '79 a note with a run and a short list gets the read''s decision: tenant-wide is refused (74)');
+select is(pg_temp.try_submit_reason('d3020000-0000-4000-8000-000000000001',
+  array['71000000-0000-4000-8000-000000000001'::uuid], (select id from fx_runs where name = 'a1_tw_fn'),
+  'note', 'FAQ-0025 note with a run fixture.'), 'ok',
+  '80 the same note may be saved to Field notes (control for 79)');
+reset role;
+
+select is((select array(select x from unnest(cited_source_version_ids) as u(x) order by x)
+             from public.knowledge_submissions
+            where proposed_text = 'FAQ-0025 note with a run fixture.'),
+  array['71000000-0000-4000-8000-000000000001', 'd3020000-0000-4000-8000-000000000021']::uuid[],
+  '81 a note that names a run stores the run''s distinct evidence, not the client''s shorter list');
 
 select * from finish();
 rollback;
