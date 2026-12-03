@@ -10,25 +10,28 @@ import styles from "./submission-review.module.css";
  * Props-driven: it shows the answer's cited sources (title and locator only, never internal ids),
  * asks the employee to pick and confirm an audience, then calls the injected `onSubmit`. It does no
  * fetch and carries no tenant: the caller supplies the options and the server decides (AGENTS.md §4.1).
- * An audience wider than the narrowest cited source is refused here, fail-closed (a breadth that is
- * not a number counts as too wide). This is a UI guard only: `submit_employee_knowledge_v1` does not
- * yet check audience breadth, because how breadth is computed for sources and collections is still
- * open (backlog D-45). Until that lands, the server-side check is tracked there, not assumed here.
+ *
+ * Which audiences are allowed is the server's decision, by containment (FAQ-0018): tenant-wide only if
+ * every cited source is tenant-wide, project P only if every project-scoped cited source is P, and none
+ * if the sources span two projects. This component never computes that; it only renders each option's
+ * `allowed` flag, fail-closed (anything but `allowed === true` is not allowed), and the server's
+ * `refusal` when no audience can be justified. This is a display-only guard, not a security boundary:
+ * the server re-check of the chosen audience in `submit_employee_knowledge_v1` is owed as T-302 wiring.
  */
 
 export interface CitedSource {
   title: string;
   /** Page, section or similar position inside the source. */
   locator: string;
-  /** Larger means a wider audience can read this source. */
-  audienceBreadth: number;
 }
 
 export interface AudienceOption {
   id: string;
   label: string;
-  /** Same scale as `CitedSource.audienceBreadth`. */
-  breadth: number;
+  /** Server's containment decision (FAQ-0018). Only `true` allows the option; anything else refuses it. */
+  allowed: boolean;
+  /** Safe, human-readable reason from the server when the option is refused. */
+  refusedReason?: string;
 }
 
 export interface SubmissionInput {
@@ -38,29 +41,38 @@ export interface SubmissionInput {
 export type SubmissionOutcome = { ok: true } | { ok: false };
 
 export const SUBMISSION_FAILED_MESSAGE = "This could not be saved as knowledge. Please try again.";
+export const NO_AUDIENCE_MESSAGE = "No audience can be chosen for this answer, so it cannot be saved.";
 
 export interface SubmissionReviewProps {
   sources: readonly CitedSource[];
   audiences: readonly AudienceOption[];
   onSubmit: (input: SubmissionInput) => Promise<SubmissionOutcome>;
+  /** Safe, human-readable reason from the server when no audience can be justified (FAQ-0018). */
+  refusal?: string;
   disabled?: boolean;
 }
 
 type Status = "idle" | "pending" | "failed" | "saved";
 
-export function SubmissionReview({ sources, audiences, onSubmit, disabled = false }: SubmissionReviewProps) {
+export function SubmissionReview({
+  sources,
+  audiences,
+  onSubmit,
+  refusal,
+  disabled = false,
+}: SubmissionReviewProps) {
   const [audienceId, setAudienceId] = useState<string | null>(null);
   const [confirmed, setConfirmed] = useState(false);
   const [status, setStatus] = useState<Status>("idle");
 
-  // No cited sources means no audience can be justified, so every option is too wide.
-  const ceiling = sources.length === 0 ? -Infinity : Math.min(...sources.map((source) => source.audienceBreadth));
-  // Fail closed: `!(a <= b)` is true when either side is NaN, where `a > b` would let it through.
-  const tooWide = (option: AudienceOption) => !(option.breadth <= ceiling);
+  // Fail closed: a server refusal, no cited sources, or an `allowed` that is not exactly `true` refuses.
+  const refused = refusal !== undefined || sources.length === 0;
+  const isAllowed = (option: AudienceOption) => !refused && option.allowed === true;
+  const noneAllowed = !audiences.some(isAllowed);
   const chosen = audiences.find((option) => option.id === audienceId);
   const pending = status === "pending";
   const locked = disabled || pending || status === "saved";
-  const canSubmit = !locked && chosen !== undefined && !tooWide(chosen) && confirmed;
+  const canSubmit = !locked && chosen !== undefined && isAllowed(chosen) && confirmed;
 
   async function submit(): Promise<void> {
     if (!canSubmit || chosen === undefined) return;
@@ -99,21 +111,22 @@ export function SubmissionReview({ sources, audiences, onSubmit, disabled = fals
 
       <fieldset className={styles.fieldset} disabled={locked}>
         <legend>Who should be able to read this?</legend>
+        {sources.length > 0 && noneAllowed ? <p className={styles.note}>{refusal ?? NO_AUDIENCE_MESSAGE}</p> : null}
         {audiences.map((option) => (
           <label key={option.id}>
+            {/* No `value` attribute: the audience id stays out of the DOM; the choice lives in state. */}
             <input
               type="radio"
               name="audience"
-              value={option.id}
               checked={audienceId === option.id}
-              disabled={tooWide(option)}
+              disabled={!isAllowed(option)}
               onChange={() => {
                 setAudienceId(option.id);
                 setConfirmed(false);
               }}
             />{" "}
             {option.label}
-            {tooWide(option) ? " (wider than the sources allow)" : ""}
+            {isAllowed(option) ? "" : ` (${option.refusedReason ?? "not allowed for these sources"})`}
           </label>
         ))}
         <label>
