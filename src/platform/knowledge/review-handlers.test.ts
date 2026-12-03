@@ -398,6 +398,24 @@ describe.each(ROUTES)("review $name refusals", ({ handler, path, body }) => {
     expect(calls()).toBe(0);
   });
 
+  it("accepts a body of exactly 8 KiB, declared and actual, so the limit is not tighter", async () => {
+    const { deps: d, calls } = countingDeps();
+    const json = JSON.stringify(body);
+    // Trailing whitespace is valid JSON and keeps the strict schemas happy.
+    const atLimit = json + " ".repeat(8_192 - json.length);
+    expect(atLimit.length).toBe(8_192);
+    const res = await handler(
+      rawRequest(path, atLimit, {
+        "content-type": "application/json",
+        "content-length": "8192",
+        origin: ORIGIN,
+      }),
+      d,
+    );
+    expect(res.status).toBe(200);
+    expect(calls()).toBe(1);
+  });
+
   it.each([
     ["a null", null],
     ["an empty", ""],
