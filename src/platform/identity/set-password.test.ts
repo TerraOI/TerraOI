@@ -220,9 +220,47 @@ describe("buildSetPasswordView", () => {
     if (view.kind !== "redirect") return;
     expect(outcomeOf(view.response)).toBe("unavailable");
   });
+
+  it("gives a host that is not a live tenant a bare 404, even with a live session and grant", async () => {
+    const h = await harness();
+    const view = await buildSetPasswordView({
+      request: new Request(`https://nosuch.terraoi.app${SET_PASSWORD_PATH}`, {
+        headers: { cookie: `${h.sessionCookie}; ${h.grantCookie}` },
+      }),
+      ports: h.ports,
+    });
+    expect(view.kind).toBe("redirect");
+    if (view.kind !== "redirect") return;
+    expect(view.response.status).toBe(404);
+    expect(view.response.headers.get("location")).toBeNull();
+    expect(view.response.headers.getSetCookie()).toHaveLength(0);
+  });
 });
 
 describe("handleSetPassword (POST /auth/set-password)", () => {
+  it("gives a host that is not a live tenant a bare 404 before any session, limiter or provider work", async () => {
+    const h = await harness();
+    const host = "nosuch.terraoi.app";
+    const csrf = await issueCsrfToken({ host, secret: SECRET, now: NOW });
+    const response = await handleSetPassword({
+      request: new Request(`https://${host}/auth/set-password`, {
+        method: "POST",
+        headers: {
+          origin: `https://${host}`,
+          "content-type": "application/x-www-form-urlencoded",
+          cookie: `${h.sessionCookie}; ${h.grantCookie}`,
+        },
+        body: new URLSearchParams({ csrf_token: csrf, password: NEW_PASSWORD, confirm: NEW_PASSWORD }).toString(),
+      }),
+      ports: h.ports,
+    });
+    expect(response.status).toBe(404);
+    expect(response.headers.get("location")).toBeNull();
+    expect(response.headers.getSetCookie()).toHaveLength(0);
+    expect(h.updates).toHaveLength(0);
+    expect(h.limiterKeys).toHaveLength(0);
+  });
+
   it("updates the password through GoTrue with the session access token and sends an active member home", async () => {
     const { response, h } = await post();
     expect(response.status).toBe(303);
