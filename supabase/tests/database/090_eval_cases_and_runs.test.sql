@@ -3,7 +3,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(53);
+select plan(57);
 
 -- ---------------------------------------------------------------- fixture helpers
 -- Prefer `set local` (same pattern as 010/013) so auth.uid() and role stick for the transaction.
@@ -154,22 +154,17 @@ select is(
   '19 company2 cannot approve a company1 case');
 
 -- ---------------------------------------------------------------- 20–22 pilot export refusal
+-- Pilot rows come only from draft_eval_case_from_feedback_v1; the create RPC refuses origin=pilot
+-- (54). This one is seeded as postgres, authored by a1, so the export rule is tested on its own.
+reset role;
+insert into public.eval_cases (id, organisation_id, case_key, expert_key, status, origin, case_type,
+                               question, data_class, created_by, drafted_by, drafted_on)
+values ('eeeeeeee-eeee-4eee-8eee-eeeeeeeee090', '11111111-1111-4111-8111-111111111111', 'UAV-PILOT-090',
+        'uav-expert', 'drafted', 'pilot', 'answerable', 'Pilot pilot-feedback draft case for export refusal.',
+        'internal', '00000000-0000-4000-8000-0000000000a1', 'pilot-loop', '2026-11-21');
 select pg_temp.set_jwt('00000000-0000-4000-8000-0000000000a1');
 create temporary table t_pilot on commit drop as
-  select public.create_eval_case_draft_v1(
-    '11111111-1111-4111-8111-111111111111',
-    jsonb_build_object(
-      'case_key', 'UAV-PILOT-090',
-      'expert_key', 'uav-expert',
-      'origin', 'pilot',
-      'case_type', 'answerable',
-      'question', 'Pilot pilot-feedback draft case for export refusal.',
-      'data_class', 'internal',
-      'drafted_by', 'pilot-loop',
-      'drafted_on', '2026-11-21',
-      'payload', '{}'::jsonb
-    )
-  ) as case_id;
+  select 'eeeeeeee-eeee-4eee-8eee-eeeeeeeee090'::uuid as case_id;
 
 select pg_temp.set_jwt('00000000-0000-4000-8000-0000000000a2');
 select lives_ok(
@@ -307,7 +302,13 @@ select is(
   )),
   '28000',
   '33 a suspended member cannot review');
+-- Reactivate a2 so 34-41 score a case whose approval is valid again: the run writer refuses a case
+-- approved by a suspended member (56).
 reset role;
+update public.organisation_memberships
+   set status = 'active'
+ where organisation_id = '11111111-1111-4111-8111-111111111111'
+   and user_id = '00000000-0000-4000-8000-0000000000a2';
 
 -- ---------------------------------------------------------------- 34–41 record_eval_run_v1 (append-only)
 select pg_temp.set_jwt('00000000-0000-4000-8000-0000000000a1');
@@ -559,11 +560,6 @@ select is(
 );
 
 -- a2 is an active member of the same organization but does not own the conversation.
-reset role;
-update public.organisation_memberships
-   set status = 'active'
- where organisation_id = '11111111-1111-4111-8111-111111111111'
-   and user_id = '00000000-0000-4000-8000-0000000000a2';
 select pg_temp.set_jwt('00000000-0000-4000-8000-0000000000a2');
 select is(
   pg_temp.try_sql($$
@@ -602,7 +598,7 @@ select is(
   '51 company2 member cannot draft into company1'
 );
 
--- a2 was suspended for 32-33 and reactivated above for 50; still holds eval_reviewer from 31.
+-- a2 was suspended for 32-33 and reactivated after 33; still holds eval_reviewer from 31.
 select pg_temp.set_jwt('00000000-0000-4000-8000-0000000000a2');
 select lives_ok(
   format(
@@ -620,6 +616,79 @@ select ok(
   ),
   '53 export still omits approved origin=pilot feedback drafts (#102)'
 );
+
+-- ---------------------------------------------------------------- 54–57 eval case guards (follow-up to #287, #243 N1)
+-- 54 the create RPC never writes a pilot row: those come only from the feedback RPC, which checks
+-- the rated answer's ownership and data class (#254).
+select pg_temp.set_jwt('00000000-0000-4000-8000-0000000000a1');
+select is(
+  pg_temp.try_sql($$
+    select public.create_eval_case_draft_v1('11111111-1111-4111-8111-111111111111', jsonb_build_object(
+      'case_key', 'UAV-T090-PILOT', 'expert_key', 'uav-expert', 'origin', 'pilot',
+      'case_type', 'answerable', 'question', 'Synthetic question.', 'data_class', 'internal',
+      'drafted_by', 'a1', 'drafted_on', '2026-11-21'))
+  $$),
+  '22023',
+  '54 create_eval_case_draft_v1 refuses origin=pilot');
+
+select lives_ok(
+  $$
+    select public.create_eval_case_draft_v1('11111111-1111-4111-8111-111111111111', jsonb_build_object(
+      'case_key', 'UAV-T090-AGENT', 'expert_key', 'uav-expert', 'origin', 'agent_drafted',
+      'case_type', 'answerable', 'question', 'Synthetic question.', 'data_class', 'internal',
+      'drafted_by', 'builder-agent', 'drafted_on', '2026-11-21'))
+  $$,
+  '55 create_eval_case_draft_v1 still accepts origin=agent_drafted');
+
+-- 56 the run writer applies export's approval rule: t_draft's approver (a2) is suspended, so the
+-- case is out of the scored set and the run is refused.
+reset role;
+update public.organisation_memberships
+   set status = 'suspended'
+ where organisation_id = '11111111-1111-4111-8111-111111111111'
+   and user_id = '00000000-0000-4000-8000-0000000000a2';
+select pg_temp.set_jwt('00000000-0000-4000-8000-0000000000a1');
+select is(
+  pg_temp.try_sql(format(
+    $$ select public.record_eval_run_v1('11111111-1111-4111-8111-111111111111',
+         jsonb_build_object('expert_key', 'uav-expert', 'expert_version', '1', 'corpus_generation', 'synth-corpus-090-suspended', 'status', 'completed'),
+         jsonb_build_array(jsonb_build_object('case_id', %L::uuid, 'score', 1))) $$,
+    (select case_id from t_draft)
+  )),
+  '42501',
+  '56 a run cannot score a case approved by a now-suspended member');
+
+-- 57 the same when the approver stays active but loses evals.review (a2 has no other grant).
+reset role;
+update public.organisation_memberships
+   set status = 'active'
+ where organisation_id = '11111111-1111-4111-8111-111111111111'
+   and user_id = '00000000-0000-4000-8000-0000000000a2';
+delete from public.membership_roles mr
+ using public.organisation_memberships m, public.organisation_roles r
+ where mr.membership_id = m.id
+   and mr.role_id = r.id
+   and m.organisation_id = '11111111-1111-4111-8111-111111111111'
+   and m.user_id = '00000000-0000-4000-8000-0000000000a2'
+   and r.key = 'eval_reviewer';
+select pg_temp.set_jwt('00000000-0000-4000-8000-0000000000a1');
+select is(
+  pg_temp.try_sql(format(
+    $$ select public.record_eval_run_v1('11111111-1111-4111-8111-111111111111',
+         jsonb_build_object('expert_key', 'uav-expert', 'expert_version', '1', 'corpus_generation', 'synth-corpus-090-norole', 'status', 'completed'),
+         jsonb_build_array(jsonb_build_object('case_id', %L::uuid, 'score', 1))) $$,
+    (select case_id from t_draft)
+  )),
+  '42501',
+  '57 a run cannot score a case approved by a member who lost evals.review');
+-- Restore a2's role so the approval is valid again for anything after this block.
+reset role;
+insert into public.membership_roles (organisation_id, membership_id, role_id)
+select m.organisation_id, m.id, r.id
+  from public.organisation_memberships m
+  join public.organisation_roles r on r.organisation_id = m.organisation_id and r.key = 'eval_reviewer'
+ where m.organisation_id = '11111111-1111-4111-8111-111111111111'
+   and m.user_id = '00000000-0000-4000-8000-0000000000a2';
 
 select * from finish();
 rollback;
