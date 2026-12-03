@@ -5,13 +5,13 @@
 --     search_path, the organisation as its only argument, the scope live for the work;
 --   * the lists: enabled tenant_services only, the caller's memberships in active projects only
 --     (parity with T-214's collection_is_readable), nothing from another tenant;
---   * negatives per AGENTS.md §4.2: another tenant, a deactivated member, an anonymous caller — each
---     refused, never answered with empty lists;
+--   * negatives per AGENTS.md §4.2: another tenant, a deactivated member, a suspended tenant, an
+--     anonymous caller — each refused, never answered with empty lists;
 --   * an entitlement change moves the revision and empties the list without turning into an error.
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(25);
+select plan(26);
 
 -- ---------------------------------------------------------------- fixtures (this transaction only)
 -- Company1: uav-compliance enabled, gpr entitled but disabled. Company2: gpr enabled. The seed holds no
@@ -202,6 +202,20 @@ select cmp_ok(
   '>',
   (select policy_revision from t_access where case_name = 'a1_org1'),
   '25 the revision returned after the change is later than the one stamped before it');
+
+-- ---------------------------------------------------------------- a suspended tenant
+-- Suspending Company2 (organisations.status, the column suspend_tenant_v1 moves; 026 sets it the same
+-- way) refuses its member even though the membership row itself stays active: is_active_member also
+-- reads the organisation's status, so set_tenant_scope answers 28000 before any list is read.
+update public.organisations set status = 'suspended' where id = '22222222-2222-4222-8222-222222222222';
+
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a4';
+insert into t_probe values ('a4_org2_suspended', pg_temp.try_access('22222222-2222-4222-8222-222222222222'));
+reset role;
+
+select is((select result from t_probe where case_name = 'a4_org2_suspended'), '28000',
+  '26 a member of a suspended tenant is refused, never answered with empty lists');
 
 select * from finish();
 rollback;
