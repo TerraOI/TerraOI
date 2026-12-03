@@ -794,6 +794,20 @@ begin
   end;
 end;
 $fn$;
+-- publish_knowledge_version_v1 raises 22023 from three separate guards (state, approval, chunks), so
+-- the SQLSTATE alone cannot say which one refused. This variant returns SQLSTATE and message, so each
+-- refusal below is pinned to exactly the guard it names.
+create function pg_temp.try_publish_msg(p_org uuid, p_version uuid) returns text
+language plpgsql security invoker as $fn$
+begin
+  begin
+    perform public.publish_knowledge_version_v1(p_org, p_version);
+    return 'ok';
+  exception when others then
+    return sqlstate::text || ': ' || sqlerrm;
+  end;
+end;
+$fn$;
 
 insert into pg_temp.drafts (tag, result)
 select t.tag, s.source_version_id::text
@@ -834,17 +848,20 @@ set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a4';
 select is(pg_temp.try_review('11111111-1111-4111-8111-111111111111',
           (select result::uuid from pg_temp.drafts where tag = 'sv_recv'), 'approve', null), '22023',
   '113 a version still at received cannot be reviewed: only awaiting_review can');
-select is(pg_temp.try_publish('11111111-1111-4111-8111-111111111111',
-          (select result::uuid from pg_temp.drafts where tag = 'sv_recv')), '22023',
+select is(pg_temp.try_publish_msg('11111111-1111-4111-8111-111111111111',
+          (select result::uuid from pg_temp.drafts where tag = 'sv_recv')),
+          '22023: version is not publishable',
   '114 nor published from received');
-select is(pg_temp.try_publish('11111111-1111-4111-8111-111111111111',
-          (select result::uuid from pg_temp.drafts where tag = 'sv_uav')), '22023',
+select is(pg_temp.try_publish_msg('11111111-1111-4111-8111-111111111111',
+          (select result::uuid from pg_temp.drafts where tag = 'sv_uav')),
+          '22023: version requires an approve decision before publish',
   '115 an awaiting_review form version cannot be published without an approve decision');
 select is(pg_temp.try_review('11111111-1111-4111-8111-111111111111',
           (select result::uuid from pg_temp.drafts where tag = 'sv_site'), 'approve', null), 'ok',
   '116 a reviewer other than the submitter approves the Site A form (so 112 is the independence rule)');
-select is(pg_temp.try_publish('11111111-1111-4111-8111-111111111111',
-          (select result::uuid from pg_temp.drafts where tag = 'sv_site')), '22023',
+select is(pg_temp.try_publish_msg('11111111-1111-4111-8111-111111111111',
+          (select result::uuid from pg_temp.drafts where tag = 'sv_site')),
+          '22023: version embedding is incomplete',
   '117 an approved version with no chunks is not publishable: approval alone is not publication');
 select is(pg_temp.try_review('11111111-1111-4111-8111-111111111111',
           (select result::uuid from pg_temp.drafts where tag = 'sv_rej'), 'reject', 'synthetic reject'),
@@ -876,8 +893,9 @@ set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a4';
 select is(pg_temp.try_publish('11111111-1111-4111-8111-111111111111',
           (select result::uuid from pg_temp.drafts where tag = 'sv_site')), 'ok',
   '122 approved and embedded, the Site A form version publishes');
-select is(pg_temp.try_publish('11111111-1111-4111-8111-111111111111',
-          (select result::uuid from pg_temp.drafts where tag = 'sv_rej')), '22023',
+select is(pg_temp.try_publish_msg('11111111-1111-4111-8111-111111111111',
+          (select result::uuid from pg_temp.drafts where tag = 'sv_rej')),
+          '22023: version is not publishable',
   '123 a rejected (failed) form version cannot be published afterwards');
 select is(pg_temp.try_review('11111111-1111-4111-8111-111111111111',
           (select result::uuid from pg_temp.drafts where tag = 'sv_rej'), 'approve', null), '22023',
