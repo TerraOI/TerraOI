@@ -2,7 +2,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(21);
+select plan(24);
 
 create function pg_temp.try_reclass(
   p_organisation_id uuid, p_collection_id uuid, p_new_class text
@@ -247,6 +247,35 @@ select is(pg_temp.try_reclass(
   '51000000-0000-4000-8000-0000000000b1',
   'client_confidential'), '42501',
   '21 a contributor with knowledge.write alone cannot reclass');
+reset role;
+
+-- ---------------------------------------------------------------- 22-24 deactivated member (AGENTS.md §4.2)
+-- Seeded a3 is suspended in company1. Give that membership the reviewer role, so the only thing a3
+-- lacks is an active membership: the refusal below is the membership gate, not a missing permission.
+-- The transaction-local scope is still company1 (set by the active callers above) and two audit rows
+-- exist there (tests 12 and 18), so a 0 below is RLS refusing a3, not an empty table or a lost scope.
+insert into public.membership_roles (organisation_id, membership_id, role_id)
+select m.organisation_id, m.id, '31000000-0000-4000-8000-0000000000f1'::uuid
+  from public.organisation_memberships m
+ where m.user_id = '00000000-0000-4000-8000-0000000000a3'
+   and m.organisation_id = '11111111-1111-4111-8111-111111111111';
+
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a3';
+select is(pg_temp.try_reclass(
+  '11111111-1111-4111-8111-111111111111',
+  '51000000-0000-4000-8000-0000000000b1',
+  'client_confidential'), '28000',
+  '22 a suspended member who still holds knowledge.review cannot reclass');
+select is((select count(*)::int from public.knowledge_reclass_audits), 0,
+  '23 a suspended member sees no reclass audit rows under a scope an active member established');
+reset role;
+
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+select is((select count(*)::int from public.knowledge_reclass_audits
+            where collection_id = '51000000-0000-4000-8000-0000000000b1'), 1,
+  '24 an active member still sees exactly the one tenant-wide audit in the same transaction, so 23 is the membership gate and 22 wrote nothing');
 reset role;
 
 select * from finish();
