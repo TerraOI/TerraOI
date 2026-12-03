@@ -1,5 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 
+// Only `createJobApi` is replaced, and only where a test asks: no Hyperdrive or postgres is opened.
+vi.mock("./job-db", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./job-db")>();
+  return { ...actual, createJobApi: vi.fn(actual.createJobApi) };
+});
+
 import {
   resolveCloudExtractor,
   runScheduledCloudPull,
@@ -7,7 +13,8 @@ import {
   runScheduledPublishPull,
   runScheduledTick,
 } from "./scheduled";
-import type { ExtractorPort } from "./ocr-pull";
+import { createJobApi } from "./job-db";
+import { DEFAULT_LEASE_SECONDS, type ExtractorPort, type JobApiPort, type LeaseRow } from "./ocr-pull";
 import type { IndexEmbedPort } from "./index-pull";
 
 const idleExtractor: ExtractorPort = {
@@ -43,6 +50,122 @@ describe("runScheduledCloudPull (#170 cron)", () => {
       { extractor: idleExtractor },
     );
     expect(result).toEqual({ skipped: "job_db_unbound" });
+  });
+});
+
+describe("runScheduledCloudPull runs the pull when wired (T-211, #230 N1)", () => {
+  const BINDING = { connectionString: "postgres://x" };
+  const LEASED: LeaseRow = {
+    jobId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    organisationId: "11111111-1111-4111-8111-111111111111",
+    sourceVersionId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+    stage: "extract",
+    executor: "cloud_worker",
+    parserGeneration: "v1",
+    indexGeneration: 1,
+    dataClass: "internal",
+    leaseToken: "synthetic-lease-token-01",
+    fence: 1,
+    attempt: 1,
+  };
+
+  function fakeJobApi(overrides: Partial<JobApiPort> = {}): JobApiPort {
+    const refuse = async () => {
+      throw new Error("not expected in this test");
+    };
+    return {
+      lease: vi.fn(async () => null),
+      renew: vi.fn(refuse),
+      objectRefForLease: vi.fn(refuse),
+      complete: vi.fn(refuse),
+      abort: vi.fn(refuse),
+      retarget: vi.fn(refuse),
+      ...overrides,
+    };
+  }
+
+  function spyExtractor(): ExtractorPort & { extract: ReturnType<typeof vi.fn> } {
+    return { extract: vi.fn(idleExtractor.extract) };
+  }
+
+  it("binds the job API from JOB_DB and leases extract work with the worker token", async () => {
+    const jobApi = fakeJobApi();
+    vi.mocked(createJobApi).mockReturnValueOnce(jobApi);
+    const extractor = spyExtractor();
+    const log = vi.fn();
+
+    const result = await runScheduledCloudPull(
+      { JOB_DB: BINDING, TOI_WORKER_TOKEN: "tok" },
+      { extractor, log },
+    );
+
+    expect(result).toEqual([{ action: "no_work" }]);
+    expect(createJobApi).toHaveBeenLastCalledWith({ binding: BINDING });
+    expect(jobApi.lease).toHaveBeenCalledTimes(1);
+    expect(jobApi.lease).toHaveBeenCalledWith({
+      credential: "tok",
+      stage: "extract",
+      leaseSeconds: DEFAULT_LEASE_SECONDS,
+    });
+    expect(extractor.extract).not.toHaveBeenCalled();
+    expect(log).not.toHaveBeenCalled();
+  });
+
+  it("returns every iteration outcome until the queue is empty", async () => {
+    const lease = vi.fn<JobApiPort["lease"]>().mockResolvedValueOnce(LEASED).mockResolvedValueOnce(null);
+    const jobApi = fakeJobApi({
+      lease,
+      objectRefForLease: vi.fn(async () => ({ found: false as const })),
+      renew: vi.fn(async () => ({
+        outcome: "renewed" as const,
+        expiresAt: "2026-12-03T12:00:00.000Z",
+        fence: 1,
+      })),
+      abort: vi.fn(async () => ({ outcome: "aborted" as const })),
+    });
+    vi.mocked(createJobApi).mockReturnValueOnce(jobApi);
+    const extractor = spyExtractor();
+
+    const result = await runScheduledCloudPull(
+      { JOB_DB: BINDING, TOI_WORKER_TOKEN: "tok" },
+      { extractor },
+    );
+
+    expect(result).toEqual([
+      { action: "aborted", reason: "object_missing" },
+      { action: "no_work" },
+    ]);
+    expect(jobApi.abort).toHaveBeenCalledWith({
+      credential: "tok",
+      jobId: LEASED.jobId,
+      leaseToken: LEASED.leaseToken,
+      fence: LEASED.fence,
+      reason: "object_missing",
+    });
+    expect(extractor.extract).not.toHaveBeenCalled();
+  });
+
+  it("reports a missing worker token from inside the pull, without leasing", async () => {
+    const jobApi = fakeJobApi();
+    vi.mocked(createJobApi).mockReturnValueOnce(jobApi);
+
+    const result = await runScheduledCloudPull({ JOB_DB: BINDING }, { extractor: spyExtractor() });
+
+    expect(result).toEqual([{ action: "credential_missing" }]);
+    expect(jobApi.lease).not.toHaveBeenCalled();
+  });
+
+  it("skips when the job API cannot be bound from JOB_DB", async () => {
+    vi.mocked(createJobApi).mockReturnValueOnce(null);
+    const log = vi.fn();
+
+    const result = await runScheduledCloudPull(
+      { JOB_DB: BINDING, TOI_WORKER_TOKEN: "tok" },
+      { extractor: spyExtractor(), log },
+    );
+
+    expect(result).toEqual({ skipped: "job_db_unbound" });
+    expect(log).toHaveBeenCalledWith({ kind: "scheduled_skip", reason: "job_db_unbound" });
   });
 });
 

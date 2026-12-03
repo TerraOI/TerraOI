@@ -1,17 +1,37 @@
+import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
 
 import { describe, expect, it, vi } from "vitest";
 
+// The default runner's only seam is `spawn`; a fake child keeps these tests off the real shell.
+const spawnMock = vi.hoisted(() => vi.fn());
+vi.mock("node:child_process", () => ({ spawn: spawnMock }));
+
 import {
   asPullLoopExtractor,
   createCommandBoxExtractor,
+  createDefaultCommandRunner,
   createFixedBoxExtractor,
   createUnavailableBoxExtractor,
+  DEFAULT_OCR_COMMAND_MAX_OUTPUT_BYTES,
   resolveBoxExtractor,
   type BoxExtractorPort,
   type CommandRunner,
 } from "./box-extractor";
 import type { ArtifactInput } from "./ocr-pull";
+
+class FakeChild extends EventEmitter {
+  readonly stdout = new EventEmitter();
+  readonly stderr = new EventEmitter();
+  readonly stdin = Object.assign(new EventEmitter(), { end: vi.fn() });
+  readonly kill = vi.fn(() => true);
+}
+
+function nextFakeChild(): FakeChild {
+  const child = new FakeChild();
+  spawnMock.mockReturnValueOnce(child);
+  return child;
+}
 
 const VERSION_ID = "44444444-4444-4444-8444-444444444444";
 const ONE_ARTIFACT: ArtifactInput[] = [
@@ -259,5 +279,65 @@ describe("localbox/box-extractor.ts — BoxExtractorPort (T-211 PR-3f)", () => {
       reason: "unsupported_document",
       notes: ["ocr_command_unbound"],
     });
+  });
+});
+
+describe("localbox/box-extractor.ts — default command runner output cap (T-211, #281 N1)", () => {
+  it("caps OCR output at 64 MiB by default", () => {
+    expect(DEFAULT_OCR_COMMAND_MAX_OUTPUT_BYTES).toBe(64 * 1024 * 1024);
+  });
+
+  it("kills the child and rejects once stdout and stderr together pass the cap", async () => {
+    const child = nextFakeChild();
+    const run = createDefaultCommandRunner({ maxOutputBytes: 8 });
+    const pending = run({ command: "ocr-engine", stdin: new Uint8Array([1]), timeoutMs: 1_000 });
+
+    child.stdout.emit("data", Buffer.from("12345"));
+    child.stderr.emit("data", Buffer.from("6789"));
+
+    await expect(pending).rejects.toThrow("ocr_command_output_too_large");
+    expect(child.kill).toHaveBeenCalledTimes(1);
+    // A late close after the kill does not turn the refusal into a result.
+    child.emit("close", 0);
+    await expect(pending).rejects.toThrow("ocr_command_output_too_large");
+  });
+
+  it("returns output that is exactly at the cap", async () => {
+    const child = nextFakeChild();
+    const run = createDefaultCommandRunner({ maxOutputBytes: 8 });
+    const pending = run({ command: "ocr-engine", stdin: new Uint8Array([1]), timeoutMs: 1_000 });
+
+    child.stdout.emit("data", Buffer.from("[1,2,3]"));
+    child.stderr.emit("data", Buffer.from("x"));
+    child.emit("close", 0);
+
+    await expect(pending).resolves.toEqual({ exitCode: 0, stdout: "[1,2,3]", stderr: "x" });
+    expect(child.kill).not.toHaveBeenCalled();
+  });
+
+  it("an over-cap engine aborts the job as quality_failed without echoing its output", async () => {
+    const child = nextFakeChild();
+    const port = createCommandBoxExtractor({
+      commandFromEnv: () => "ocr-engine",
+      run: createDefaultCommandRunner({ maxOutputBytes: 4 }),
+      // Far beyond the test timeout: only the output cap can settle this run in time.
+      timeoutMs: 60_000,
+    });
+    const pending = port.extract({
+      bytes: new TextEncoder().encode("synthetic scanned page"),
+      mediaType: "application/pdf",
+      sourceVersionId: VERSION_ID,
+    });
+
+    child.stdout.emit("data", Buffer.from("synthetic document words"));
+
+    const result = await pending;
+    expect(result).toEqual({
+      ok: false,
+      abortReason: "quality_failed",
+      notes: ["ocr_command_unavailable"],
+    });
+    expect(JSON.stringify(result)).not.toContain("synthetic document words");
+    expect(child.kill).toHaveBeenCalledTimes(1);
   });
 });
