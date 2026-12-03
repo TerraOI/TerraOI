@@ -20,6 +20,8 @@ normal versioned source. Chat text never becomes company fact by itself (§7.4).
 ## Owns (may edit)
 - `src/components/chat/` (the four controls, their disabled/failed states), `src/components/knowledge/`
   (submission list and the review queue page), `src/app/(tenant)/knowledge/submissions/`
+- `src/app/(tenant)/chat/feedback/` (the `POST /chat/feedback` route only; the rest of `src/app/(tenant)/chat/`
+  stays T-203's — owner ruling 2026-12-03, [FAQ-0016](../FAQ.md))
 - `src/platform/chat/` (feedback read/write calls over [T-104](./T-104-chat-skeleton.md)'s tables)
 - one migration `supabase/migrations/YYYYMMDDHHMMSS_chat_feedback.sql` for the rating rows only —
   `(run_id, user, kind, correction_text?)`, one rating per user per run, under RLS; timestamp agreed in
@@ -62,7 +64,8 @@ session plus the user's own access token, so a submission is written as the user
       (`left@company1.test`) can neither rate, save nor review
 - [ ] negative: a member of neither project cannot save an answer whose evidence is Site A-only; the reviewer of
       a `client_confidential` submission must belong to the bound project; the author never appears as an
-      eligible approver of their own submission; a save cannot widen an audience or lower a class, and the
+      eligible approver of their own submission; a save cannot widen an audience or lower a class (audiences
+      are compared by containment, computed and re-checked on the server: [FAQ-0018](../FAQ.md)), and the
       stored class equals the highest class of the answer's dependencies even when a "public" collection is
       picked
 - [ ] failure: saving after the cited source was revoked (T-213) or project membership was removed (T-214) is

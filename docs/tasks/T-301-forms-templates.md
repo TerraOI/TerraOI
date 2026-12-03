@@ -55,8 +55,10 @@ its RPC and its grants change before this packet is claimed.
       draft and no submission
 - [ ] negative: a template with a script key, a `data:`/`https:` value, a CSS key or a `$ref` is refused at
       write; unknown or oversized values fail validation and create no source version
-- [ ] failure: the template is retired or re-versioned mid-draft → refusal naming the version validated,
-      never a silent re-validation against the new one (§16 Forms/OCR row); a replayed submit is one
+- [ ] failure: the template is retired mid-draft → refusal naming the version validated; re-versioned
+      mid-draft while that version is still published → accepted against the draft's own pinned version.
+      Never a silent re-validation against the new one (§16 Forms/OCR row; owner ruling 2026-12-03,
+      [FAQ-0017](../FAQ.md)). A replayed submit is one
       submission; a collection whose policy requires review lands in `awaiting_review`, never published
 
 ## Done evidence
