@@ -211,19 +211,35 @@ describe("checkClientNames, local (non-summary) mode", () => {
 });
 
 describe("parseRawDiff", () => {
-  it("keeps the new blob of added and modified files, skips gitlinks, takes -z paths verbatim", () => {
-    const z = "0".repeat(40);
-    const a = "a".repeat(40);
-    const b = "b".repeat(40);
+  const z = "0".repeat(40);
+  const a = "a".repeat(40);
+  const b = "b".repeat(40);
+
+  it("keeps the new blob of added, modified and type-changed files, taking -z paths verbatim", () => {
     const out =
       `:000000 100644 ${z} ${a} A\0evals/a b.json\0` +
-      `:160000 160000 ${a} ${b} M\0evals/sub\0` +
-      `:100644 100644 ${a} ${b} M\0evals/x\ty.md\0`;
+      `:100644 100755 ${a} ${b} M\0evals/x\ty.md\0` +
+      // A symlink replaced by a regular file: status T. --diff-filter=AM used to skip it.
+      `:120000 100644 ${a} ${b} T\0evals/was-a-link.md\0` +
+      `:100644 120000 ${b} ${a} T\0evals/now-a-link.md\0`;
     expect(parseRawDiff(out)).toEqual([
       { sha: a, path: "evals/a b.json" },
       { sha: b, path: "evals/x\ty.md" },
+      { sha: b, path: "evals/was-a-link.md" },
+      { sha: a, path: "evals/now-a-link.md" },
     ]);
     expect(parseRawDiff("")).toEqual([]);
+  });
+
+  it("fails closed on a status it does not handle, a gitlink, or a malformed record", () => {
+    for (const status of ["D", "R100", "C100", "U", "X", "B"]) {
+      expect(() => parseRawDiff(`:100644 100644 ${a} ${b} ${status}\0evals/x.md\0`), status).toThrow();
+    }
+    expect(() => parseRawDiff(`:000000 160000 ${z} ${a} A\0evals/sub\0`)).toThrow();
+    expect(() => parseRawDiff(`:100644 100644 ${a} ${b} T\0evals/x.md\0`)).not.toThrow();
+    expect(() => parseRawDiff(`:100644 100644 ${a} M\0evals/x.md\0`)).toThrow();
+    expect(() => parseRawDiff(`:100644 100644 ${a} ${b} M\0`)).toThrow();
+    expect(() => parseRawDiff(`garbage\0evals/x.md\0`)).toThrow();
   });
 });
 

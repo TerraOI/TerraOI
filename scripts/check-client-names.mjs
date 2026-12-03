@@ -25,7 +25,7 @@ const git = (args) =>
   execFileSync("git", args, { maxBuffer: 256 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] });
 
 function changedEntries(base, head) {
-  const diff = git(["diff", "--raw", "-z", "--no-abbrev", "--no-renames", "--diff-filter=AM", base, head, "--", "evals/"]);
+  const diff = git(["diff", "--raw", "-z", "--no-abbrev", "--no-renames", "--diff-filter=d", base, head, "--", "evals/"]);
   return parseRawDiff(diff.toString("utf8"));
 }
 

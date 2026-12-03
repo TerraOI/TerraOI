@@ -11,9 +11,13 @@ name: Client names
 # The result is still an oracle: each run says whether the change names someone on the list. The
 # repo is public, so any fork can open a PR, and pull_request_target would run for it. So:
 # - only repository collaborators reach the job that holds the secret; any other author gets the
-#   `client-names-untrusted` job, which has no environment and no secret, and fails;
+#   fail-only job, which has no environment and no secret;
 # - each run prints one line, `pass` or `fail: ...`, never a path, count, name or index;
 # - a change with more than 200 evals/ files is refused before anything is matched.
+#
+# Both jobs are named `client-names` and their `if:` conditions are exact complements, so every PR
+# and push gets exactly one check called `client-names` that passes or fails (a skipped job would
+# report as neutral). `client-names` is the check to require once branch protection exists (#63).
 
 on:
   pull_request_target:
@@ -32,7 +36,7 @@ jobs:
   client-names:
     name: client-names
     # Trusted authors only (and pushes to main). A fork PR never reaches the secret step.
-    if: github.event_name == 'push' || contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.pull_request.author_association)
+    if: ${{ github.event_name == 'push' || contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.pull_request.author_association) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     environment: eval-denylist
@@ -68,11 +72,10 @@ jobs:
         run: node scripts/check-client-names.mjs --dir evals --summary
 
   client-names-untrusted:
-    name: client-names-untrusted
+    name: client-names
     # Every other PR author (forks, first-time contributors): no environment, no secret, no checkout.
-    # A skipped job counts as passing, so a required check must list both jobs: each PR runs exactly
-    # one of them, and the other is skipped.
-    if: github.event_name == 'pull_request_target' && !contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.pull_request.author_association)
+    # Same check name as the trusted job; this `if:` is the exact negation of that one.
+    if: ${{ !(github.event_name == 'push' || contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.pull_request.author_association)) }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:

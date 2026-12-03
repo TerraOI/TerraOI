@@ -164,19 +164,28 @@ export function checkClientNames(raw, files, { summary = true, cap = summary } =
 }
 
 /**
- * Parses `git diff --raw -z --no-abbrev --no-renames --diff-filter=AM <base> <head> -- evals/`
- * into the new blobs: `[{ sha, path }]`. Submodule (gitlink) entries are skipped.
+ * Parses `git diff --raw -z --no-abbrev --no-renames --diff-filter=d <base> <head> -- evals/`
+ * into the new blobs: `[{ sha, path }]`. Fails closed: it throws on any record it does not fully
+ * understand, on a status other than A (added), M (modified) or T (type changed, e.g. symlink to
+ * file), and on a new entry that is not a regular file, executable or symlink blob (a gitlink).
  */
 export function parseRawDiff(output) {
   const fields = output.split("\0");
+  if (fields.at(-1) === "") fields.pop();
+  if (fields.length % 2 !== 0) throw new Error("unexpected git diff --raw output");
   const entries = [];
-  for (let i = 0; i + 1 < fields.length; i += 2) {
+  for (let i = 0; i < fields.length; i += 2) {
     const meta = fields[i];
     const path = fields[i + 1];
-    if (!meta.startsWith(":")) continue;
-    const [, newMode, , newSha] = meta.slice(1).split(" ");
-    if (newMode === "160000") continue;
+    const parts = meta.startsWith(":") ? meta.slice(1).split(" ") : [];
+    if (parts.length !== 5) throw new Error("unexpected git diff --raw record");
+    const [, newMode, , newSha, status] = parts;
+    if (!HANDLED_STATUSES.has(status)) throw new Error("unhandled git diff status");
+    if (!BLOB_MODES.has(newMode) || !/^[0-9a-f]{40,64}$/.test(newSha)) throw new Error("unhandled git diff entry");
     entries.push({ sha: newSha, path });
   }
   return entries;
 }
+
+const HANDLED_STATUSES = new Set(["A", "M", "T"]);
+const BLOB_MODES = new Set(["100644", "100755", "120000"]);
