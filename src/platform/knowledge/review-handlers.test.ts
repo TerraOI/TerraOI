@@ -256,3 +256,160 @@ describe("review handlers", () => {
     expect(invalid.status).toBe(400);
   });
 });
+
+type Handler = (request: Request, deps: ReviewDeps) => Promise<Response>;
+
+const ROUTES: ReadonlyArray<{
+  name: string;
+  handler: Handler;
+  path: string;
+  body: Record<string, unknown>;
+}> = [
+  {
+    name: "decision",
+    handler: handleReviewDecision,
+    path: "/api/knowledge/review/decision",
+    body: { sourceVersionId: VERSION, decision: "approve" },
+  },
+  {
+    name: "publish",
+    handler: handlePublishKnowledgeVersion,
+    path: "/api/knowledge/review/publish",
+    body: { sourceVersionId: VERSION },
+  },
+  {
+    name: "revoke",
+    handler: handleRevokeSource,
+    path: "/api/knowledge/review/revoke",
+    body: { sourceId: SOURCE },
+  },
+  {
+    name: "reclass",
+    handler: handleReclassCollection,
+    path: "/api/knowledge/review/reclass",
+    body: { collectionId: COLLECTION, newDataClass: "internal" },
+  },
+];
+
+/** Deps whose four client methods count calls, so a refusal can prove no RPC ran. */
+function countingDeps(token?: string | null): {
+  deps: ReviewDeps;
+  calls: () => number;
+} {
+  let calls = 0;
+  const d = deps({
+    token,
+    client: {
+      reviewDecision: async () => {
+        calls += 1;
+        return { ok: true, id: DECISION_ID };
+      },
+      publishKnowledgeVersion: async () => {
+        calls += 1;
+        return { ok: true, id: VERSION };
+      },
+      revokeSource: async () => {
+        calls += 1;
+        return { ok: true };
+      },
+      reclassCollection: async () => {
+        calls += 1;
+        return { ok: true, id: AUDIT_ID };
+      },
+    },
+  });
+  return { deps: d, calls: () => calls };
+}
+
+function rawRequest(
+  path: string,
+  body: string,
+  headers: Record<string, string>,
+): Request {
+  return new Request(`https://company1.terraoi.test${path}`, {
+    method: "POST",
+    headers,
+    body,
+  });
+}
+
+describe.each(ROUTES)("review $name refusals", ({ handler, path, body }) => {
+  it("accepts the well-formed request (baseline for the refusals below)", async () => {
+    const { deps: d, calls } = countingDeps();
+    const res = await handler(request(path, body), d);
+    expect(res.status).toBe(200);
+    expect(calls()).toBe(1);
+  });
+
+  it("refuses a request with no Origin header as 403 origin_mismatch and never calls the client", async () => {
+    const { deps: d, calls } = countingDeps();
+    const res = await handler(
+      rawRequest(path, JSON.stringify(body), {
+        "content-type": "application/json",
+      }),
+      d,
+    );
+    expect(res.status).toBe(403);
+    expect((await res.json()).error.code).toBe("origin_mismatch");
+    expect(calls()).toBe(0);
+  });
+
+  it("refuses a text/plain body as 415 unsupported_media_type and never calls the client", async () => {
+    const { deps: d, calls } = countingDeps();
+    const res = await handler(
+      rawRequest(path, JSON.stringify(body), {
+        "content-type": "text/plain",
+        origin: ORIGIN,
+      }),
+      d,
+    );
+    expect(res.status).toBe(415);
+    expect((await res.json()).error.code).toBe("unsupported_media_type");
+    expect(calls()).toBe(0);
+  });
+
+  it("refuses a declared Content-Length over 8 KiB as 413 and never calls the client", async () => {
+    const { deps: d, calls } = countingDeps();
+    const res = await handler(
+      rawRequest(path, JSON.stringify(body), {
+        "content-type": "application/json",
+        "content-length": "8193",
+        origin: ORIGIN,
+      }),
+      d,
+    );
+    expect(res.status).toBe(413);
+    expect((await res.json()).error.code).toBe("payload_too_large");
+    expect(calls()).toBe(0);
+  });
+
+  it("refuses an actual body over 8 KiB as 413 even without a declared length", async () => {
+    const { deps: d, calls } = countingDeps();
+    const oversized = JSON.stringify({ ...body, pad: "x".repeat(8_192) });
+    const res = await handler(
+      rawRequest(path, oversized, {
+        "content-type": "application/json",
+        origin: ORIGIN,
+      }),
+      d,
+    );
+    expect(res.status).toBe(413);
+    expect((await res.json()).error.code).toBe("payload_too_large");
+    expect(calls()).toBe(0);
+  });
+
+  it.each([
+    ["a null", null],
+    ["an empty", ""],
+    ["a whitespace-only", "   "],
+  ])(
+    "refuses %s access token as 401 unauthorized and never calls the client",
+    async (_label, token) => {
+      const { deps: d, calls } = countingDeps(token);
+      const res = await handler(request(path, body), d);
+      expect(res.status).toBe(401);
+      expect((await res.json()).error.code).toBe("unauthorized");
+      expect(calls()).toBe(0);
+    },
+  );
+});
