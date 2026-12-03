@@ -23,8 +23,11 @@ vi.mock("@/platform/branding/load-tenant-brand", () => ({
   loadTenantBrand: (...args: unknown[]) => loadTenantBrand(...args),
 }));
 
+import { checkProductContent } from "@/platform/branding/brand-modes";
 import { platformBrand } from "@/platform/branding/kit-brand";
-import TenantLayout from "./layout";
+import type { LoadBrandOptions } from "@/platform/branding/load-tenant-brand";
+import { parseTenantBrand, type BrandSource, type LoadedBrand } from "@/platform/branding/tenant-brand";
+import TenantLayout, { generateMetadata } from "./layout";
 
 afterEach(() => {
   cleanup();
@@ -66,5 +69,122 @@ describe("tenant layout brand host", () => {
     render(await TenantLayout({ children: <p>Shell child</p> }));
     const arg = loadTenantBrand.mock.calls[0]?.[0] as { readSource?: unknown };
     expect(typeof arg.readSource).toBe("function");
+  });
+});
+
+const TENANT_HOST = "company1.terraoi.app";
+
+/** A validated tenant brand (synthetic Company1 fixture) with a versioned favicon path (FAQ-0008). */
+function tenantBrand(mode: "powered" | "customer", overrides: Partial<BrandSource> = {}): LoadedBrand {
+  const parsed = parseTenantBrand(TENANT_HOST, {
+    mode,
+    displayName: "Company1",
+    descriptor: "Operational Intelligence",
+    tagline: "Company1 operations.",
+    favicon: { path: "7/company1-favicon.png", bytes: 1024 },
+    primary: "#183B66",
+    onPrimary: "#FFFFFF",
+    accent: "#637D99",
+    showPoweredBy: mode === "powered",
+    supportLabel: "Contact your workspace administrator",
+    reportOwner: "Company1",
+    emailSenderName: "Company1 Workspace",
+    documentPrefix: "C1OPS",
+    ...overrides,
+  });
+  if (!parsed.ok) throw new Error(`fixture brand refused: ${parsed.reasons.join(", ")}`);
+  return parsed.brand;
+}
+
+function resolvedTenant(brand: LoadedBrand) {
+  return { brand, origin: "tenant" as const, fallback: null };
+}
+
+function titleOf(metadata: Awaited<ReturnType<typeof generateMetadata>>): string {
+  expect(typeof metadata.title).toBe("string");
+  return metadata.title as string;
+}
+
+describe("tenant layout metadata (T-204 'layout metadata', #65 category 1)", () => {
+  it("titles a customer-mode workspace with its own product name, with no provider identity", async () => {
+    const brand = tenantBrand("customer");
+    loadTenantBrand.mockResolvedValue(resolvedTenant(brand));
+    requestHeaders = new Headers({ [ROUTED_HOST_HEADER]: TENANT_HOST });
+    const title = titleOf(await generateMetadata());
+    expect(title).toBe("Company1");
+    expect(title).not.toMatch(/terraoi/i);
+    expect(checkProductContent(brand, "metadata", title).ok).toBe(true);
+  });
+
+  it("serves the tenant favicon from the versioned /brand-assets/ route", async () => {
+    loadTenantBrand.mockResolvedValue(resolvedTenant(tenantBrand("customer")));
+    requestHeaders = new Headers({ [ROUTED_HOST_HEADER]: TENANT_HOST });
+    const metadata = await generateMetadata();
+    expect(metadata.icons).toEqual({ icon: "/brand-assets/7/company1-favicon.png" });
+  });
+
+  it("titles a powered-mode workspace with its product name and passes the metadata check", async () => {
+    const brand = tenantBrand("powered");
+    loadTenantBrand.mockResolvedValue(resolvedTenant(brand));
+    requestHeaders = new Headers({ [ROUTED_HOST_HEADER]: TENANT_HOST });
+    const title = titleOf(await generateMetadata());
+    expect(title).toBe("Company1");
+    expect(checkProductContent(brand, "metadata", title).ok).toBe(true);
+  });
+
+  it("titles the platform brand TerraOI in terraoi mode and sets no tenant icon", async () => {
+    const brand = platformBrand();
+    loadTenantBrand.mockResolvedValue({ brand, origin: "platform", fallback: null });
+    requestHeaders = new Headers({ [ROUTED_HOST_HEADER]: "terraoi.app" });
+    const metadata = await generateMetadata();
+    expect(titleOf(metadata)).toBe("TerraOI");
+    expect(checkProductContent(brand, "metadata", titleOf(metadata)).ok).toBe(true);
+    expect(metadata.icons).toBeUndefined();
+  });
+
+  it("leaves icons to the platform default when the favicon path is missing or not versioned", async () => {
+    requestHeaders = new Headers({ [ROUTED_HOST_HEADER]: TENANT_HOST });
+    loadTenantBrand.mockResolvedValue(resolvedTenant(tenantBrand("customer", { favicon: undefined })));
+    expect((await generateMetadata()).icons).toBeUndefined();
+
+    loadTenantBrand.mockResolvedValue(
+      resolvedTenant(tenantBrand("customer", { favicon: { path: "assets/company1-favicon.png", bytes: 1024 } })),
+    );
+    expect((await generateMetadata()).icons).toBeUndefined();
+  });
+
+  it("falls closed to platform metadata when the Worker bindings are missing", async () => {
+    const actual = await vi.importActual<typeof import("@/platform/branding/load-tenant-brand")>(
+      "@/platform/branding/load-tenant-brand",
+    );
+    loadTenantBrand.mockImplementation((options: LoadBrandOptions) => actual.loadTenantBrand(options));
+    requestHeaders = new Headers({ [ROUTED_HOST_HEADER]: TENANT_HOST });
+    const metadata = await generateMetadata();
+    expect(titleOf(metadata)).toBe(platformBrand().displayName);
+    expect(metadata.icons).toBeUndefined();
+  });
+
+  it("selects the brand by the proxy-stamped host only, never a client host header or a query", async () => {
+    loadTenantBrand.mockResolvedValue(resolvedTenant(tenantBrand("customer")));
+    requestHeaders = new Headers({
+      [ROUTED_HOST_HEADER]: TENANT_HOST,
+      host: "company2.terraoi.app",
+      "x-forwarded-host": "company2.terraoi.app",
+    });
+    // A layout receives no searchParams; anything a caller passes is ignored, not read.
+    const callWithProps = generateMetadata as (props?: unknown) => ReturnType<typeof generateMetadata>;
+    const metadata = await callWithProps({
+      searchParams: Promise.resolve({ brand: "terraoi", host: "company2.terraoi.app" }),
+    });
+    expect(loadTenantBrand).toHaveBeenCalledTimes(1);
+    expect(loadTenantBrand).toHaveBeenCalledWith({ host: TENANT_HOST, readSource: expect.any(Function) });
+    expect(titleOf(metadata)).toBe("Company1");
+  });
+
+  it("asks the loader for the empty host when the proxy stamped none", async () => {
+    loadTenantBrand.mockResolvedValue({ brand: platformBrand(), origin: "platform", fallback: null });
+    requestHeaders = new Headers({ host: TENANT_HOST });
+    await generateMetadata();
+    expect(loadTenantBrand).toHaveBeenCalledWith({ host: "", readSource: expect.any(Function) });
   });
 });
