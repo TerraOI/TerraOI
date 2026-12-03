@@ -367,7 +367,7 @@ insert into public.source_versions (
 insert into public.source_acl_bindings (organisation_id, source_id, project_id) values
   ('11111111-1111-4111-8111-111111111111', 'd3020000-0000-4000-8000-000000000012',
    '41000000-0000-4000-8000-000000000001');
--- A second Field-notes version, revoked: F14 says it stops being readable at once (test 53).
+-- A second Field-notes version, revoked: F14 says it stops being readable at once (test 54).
 insert into public.source_versions (
   id, organisation_id, source_id, collection_id, version_number, uploaded_by, data_class, content_hash,
   object_ref, state, parser_generation, body_text
