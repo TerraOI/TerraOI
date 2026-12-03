@@ -119,6 +119,21 @@ describe("reviewDeps / reviewDepsForRequest", () => {
     expect(await reviewDepsForRequest(request("/api/knowledge/review/publish"), {})).toBeNull();
   });
 
+  it("unbound: empty env returns null even when the ports are fully bound", async () => {
+    // Pins the SUPABASE_URL guard itself: store and cipher are present, only the URL is missing.
+    expect(
+      await reviewDepsForRequest(request("/api/knowledge/review/publish"), {}, {}, ports(memoryStore())),
+    ).toBeNull();
+    expect(
+      await reviewDepsForRequest(
+        request("/api/knowledge/review/publish"),
+        { SUPABASE_URL: "   " },
+        {},
+        ports(memoryStore()),
+      ),
+    ).toBeNull();
+  });
+
   it("unbound: URL without session store / cipher returns null", async () => {
     expect(
       await reviewDepsForRequest(request("/api/knowledge/review/publish"), {
@@ -178,6 +193,21 @@ describe("reviewDeps / reviewDepsForRequest", () => {
     expect(resolution.context.userId).toBe(USER);
     expect(await deps!.accessToken(req)).toBe(ACCESS);
     expect(deps!.client).toBeDefined();
+  });
+
+  it("a refused membership seals no access token", async () => {
+    const store = memoryStore();
+    const cookieHeader = await signedInCookie(store);
+    const req = request("/api/knowledge/review/publish", { cookieHeader });
+    const deps = await reviewDepsForRequest(
+      req,
+      { SUPABASE_URL },
+      {},
+      ports(store, { findMembership: async () => null }),
+    );
+    expect(deps).not.toBeNull();
+    expect(await deps!.resolveContext(req)).toEqual({ ok: false, reason: "not_a_member" });
+    expect(await deps!.accessToken(req)).toBeNull();
   });
 
   it("membership is read with the caller's token, never without one", async () => {
