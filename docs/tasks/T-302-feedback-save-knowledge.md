@@ -1,6 +1,6 @@
 # T-302 Feedback buttons, "Save as knowledge" (F15) and the reviewer queue UI
 
-Lane: 1 · Week: 3 · Protected: yes (`supabase/migrations/` — the feedback rows only, see Contract) · Depends on: T-111, T-104 (unclaimed), T-202, T-203, T-213 · Status: ready
+Lane: 1 · Week: 3 · Protected: yes (`supabase/migrations/` — the feedback rows only, see Contract) · Depends on: T-111, T-104 (unclaimed), T-202, T-203, T-213 · Status: in progress (wyu610) — slice PR-1: rating rows (chat_feedback, rate_answer_v1, 085, client); controls and review queue wait on T-203 (#304)
 Decided (rulings below): [#41](https://github.com/TerraOI/TerraOI/issues/41) (`create_collection_v1` has no owner), [#39](https://github.com/TerraOI/TerraOI/issues/39) (who may publish, hence who may approve), [#21](https://github.com/TerraOI/TerraOI/issues/21) (whether a data-class raise cascades to derived rows)
 Plan refs: §7.4, §6.1 (Employee knowledge capture), §6.2, §15.0 ("Feedback buttons + Save as knowledge"),
 §16 (Tenant/source ACL row); F15 (the review decision itself is [T-213](./T-213-review-publish-revoke.md)'s F13/F14)
