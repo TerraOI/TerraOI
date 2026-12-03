@@ -5,8 +5,10 @@
 -- Rulings applied: **#74** / **#199 §4** (M1 stores expert and provider only; tenant is
 -- organisations.status), **#98** (policy_revision writer is T-202 / #179 — merge-order coupling:
 -- test 40 turns red when that writer merges), **#45** answered (T-116 owns the provider registry;
--- #143 carries the FK; no FK here), **#62**, **#67**. FAQ-0010: every function revoked by full
--- signature; objects live in non-exposed `toi_control` (#75 toi_identity pattern).
+-- #143 carries the registry), **#62**, **#67**. FAQ-0010: every function revoked by full
+-- signature; objects live in non-exposed `toi_control` (#75 toi_identity pattern). Since #143 merged,
+-- a provider switch references `public.model_providers` (#45 / #199; 20261203213000_provider_switch_fk.sql,
+-- asserted at 34b-34i).
 --
 -- FAQ-0011 does **not** apply. The gate is EXECUTE to `toi_control_plane` plus an in-body login
 -- check (ADR-0012). `provider_switch_state_v1` is the #199 server-path read for the gateway; it is
@@ -20,7 +22,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(92);
+select plan(100);
 
 -- ---------------------------------------------------------------- helpers (pg_temp, security invoker)
 create function pg_temp.try_switch(p_scope_kind text, p_organisation_id uuid, p_scope_key text,
@@ -117,6 +119,29 @@ returns text language plpgsql security invoker as $fn$
 begin
   begin
     perform toi_control.provider_switch_state_v1(p_key);
+    return 'ok';
+  exception when others then
+    return sqlstate::text;
+  end;
+end;
+$fn$;
+
+-- #45 / #199: a provider switch names a registered provider. Nothing seeds model_providers (046 owns
+-- the registry rows; 105 registers only what it writes against), so register the one provider this
+-- suite switches off, at 046's reviewed tier and ceiling. Rank and revision follow whatever is already
+-- registered, so the unique cost_rank and model_providers_one_revision both hold.
+insert into public.model_providers (
+  provider_key, capability_tier, cost_rank, max_cleared_class, clearance_revision
+)
+select 'deepseek', 'large', coalesce(max(cost_rank), 0) + 1, 'public', coalesce(max(clearance_revision), 1)
+  from public.model_providers
+on conflict (provider_key) do nothing;
+
+create function pg_temp.try_delete_provider(p_key text)
+returns text language plpgsql security invoker as $fn$
+begin
+  begin
+    delete from public.model_providers where provider_key = p_key;
     return 'ok';
   exception when others then
     return sqlstate::text;
@@ -251,6 +276,42 @@ select is(has_function_privilege('anon',
   '33 anon cannot execute provider_switch_state_v1');
 select is((select result from t_user where case_name = 'provider_read_as_authenticated'), '42501',
   '34 authenticated cannot execute provider_switch_state_v1 either');
+
+-- ---------------------------------------------------------------- 34b-34i provider key integrity (#45 / #199)
+-- The switch row carries a provider-only generated key with a foreign key to the registry, so an
+-- operator cannot stop a misspelled provider while the real one keeps reading on. Read through
+-- to_jsonb so a missing column fails these assertions rather than the whole file.
+select is((select attgenerated::text from pg_attribute
+            where attrelid = 'toi_control.lifecycle_switches'::regclass
+              and attname = 'provider_key' and not attisdropped), 's',
+  '34b lifecycle_switches.provider_key is a stored generated column, so no writer sets it by hand');
+select ok(
+  exists (select 1 from pg_constraint
+           where conrelid = 'toi_control.lifecycle_switches'::regclass
+             and contype = 'f'
+             and confrelid = 'public.model_providers'::regclass
+             and confdeltype = 'r'),
+  '34c and it references public.model_providers with ON DELETE RESTRICT');
+select is(pg_temp.try_switch('provider', null, 'deepseak', 'off',
+                             'outage: typo for deepseek', 'ops@terraoi.test'),
+  '23503', '34d switching off an unregistered provider key is refused (foreign key), not stored');
+select is((select count(*) from toi_control.lifecycle_switch_flips
+            where scope_kind = 'provider' and scope_key = 'deepseak')::text, '0',
+  '34e and the refused flip left no history row behind');
+select is((select to_jsonb(s) ->> 'provider_key' from toi_control.lifecycle_switches s
+            where s.scope_kind = 'provider' and s.scope_key = 'deepseek'), 'deepseek',
+  '34f the registered provider''s switch row carries its registry key');
+select is((select to_jsonb(s) ->> 'provider_key' from toi_control.lifecycle_switches s
+            where s.scope_kind = 'expert' and s.scope_key = 'geotech_screening'), null,
+  '34g an expert switch carries no provider key, so expert keys never meet the provider registry');
+select is_empty(
+  $$ select conname from pg_constraint
+      where conrelid = 'toi_control.lifecycle_switch_flips'::regclass
+        and contype = 'f'
+        and confrelid = 'public.model_providers'::regclass $$,
+  '34h the append-only flip history has no provider foreign key: history outlives the registry row');
+select is(pg_temp.try_delete_provider('deepseek'), '23503',
+  '34i a provider with a switch row cannot be deleted from the registry underneath it');
 
 -- ---------------------------------------------------------------- 35-47 suspend and resume
 -- Capture the stamp before suspend: seed and this suite's setup already write membership/
