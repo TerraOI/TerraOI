@@ -197,6 +197,7 @@ export function buildChatHttpDeps(
   const session = buildSessionReader(env, options.hostOptions ?? DEV_HOST_OPTIONS);
   const gateway = chatGatewayBundle();
   const postgrestBaseUrl = env.SUPABASE_URL;
+  const ports = buildIdentityPorts(env);
 
   return {
     session,
@@ -205,6 +206,12 @@ export function buildChatHttpDeps(
     catalog: NOT_WIRED_CATALOG,
     ...(options.waitUntil === undefined ? {} : { waitUntil: options.waitUntil }),
     runDeps: (context: TenantContext, accessToken: string | null): Omit<ChatRunDeps, "emit" | "grants"> => ({
+      // `current_policy_revision_v1` opens with `set_tenant_scope`, so a suspended tenant makes it
+      // throw (fail closed in `runChat`); success therefore means the tenant switch is on.
+      recheck: async (ctx) => {
+        if (accessToken === null) throw new Error("chat re-check requires the session access token");
+        return { policyRevision: await ports.policyRevision(ctx.organisationId, accessToken), tenantOn: true };
+      },
       // Per request, per context: the only credential that can reach Postgres is this caller's own.
       store: createChatStore({ accessToken }, { postgrestBaseUrl }),
       search: chatSearch(),
