@@ -1113,7 +1113,7 @@ select is(
 -- Each negative probe runs its setup inside a subtransaction that is always rolled back, so probes
 -- cannot leak state into each other (108 checks that).
 
--- 105's idiom: SET ROLE only works for roles the session is a member of.
+-- 105_provider_health.test.sql's idiom: SET ROLE only works for roles the session is a member of.
 grant toi_gateway_config to postgres;
 
 -- Runs p_setup as postgres, then p_query as toi_gateway_config, then rolls both back by raising.
@@ -1138,11 +1138,15 @@ begin
 end;
 $fn$;
 
--- Calls the loader as a request role; returns 'ok' or the SQLSTATE.
+-- Calls the loader as a request role; returns 'ok' or the SQLSTATE. Request roles have no USAGE on
+-- `gateway_config` (20261126150000_provider_health_writer.sql), which alone would give 42501. So that
+-- the function's own EXECUTE revoke is what is tested, the helper grants schema USAGE first, inside
+-- the same subtransaction that is always rolled back.
 create function pg_temp.call_as(p_role text)
 returns text language plpgsql security invoker as $fn$
 begin
   begin
+    execute format('grant usage on schema gateway_config to %I', p_role);
     execute format('set local role %I', p_role);
     perform 1 from gateway_config.load_expert_release_v1(
       '11111111-1111-4111-8111-111111111111', 'uav-expert', '9.0.0');
@@ -1211,9 +1215,9 @@ select is(
   '90 PUBLIC, anon, authenticated and service_role cannot execute the loader (FAQ-0010)'
 );
 
-select is(pg_temp.call_as('anon'), '42501', '91 anon calling the loader gets 42501');
-select is(pg_temp.call_as('authenticated'), '42501', '92 authenticated calling the loader gets 42501');
-select is(pg_temp.call_as('service_role'), '42501', '93 service_role calling the loader gets 42501');
+select is(pg_temp.call_as('anon'), '42501', '91 anon calling the loader gets 42501 even with schema USAGE: the EXECUTE revoke holds');
+select is(pg_temp.call_as('authenticated'), '42501', '92 authenticated calling the loader gets 42501 even with schema USAGE: the EXECUTE revoke holds');
+select is(pg_temp.call_as('service_role'), '42501', '93 service_role calling the loader gets 42501 even with schema USAGE: the EXECUTE revoke holds');
 
 select is(
   (select bool_or(has_table_privilege('toi_gateway_config', t.rel, 'select'))
@@ -1233,9 +1237,19 @@ update public.organisations set status = 'active'
 update public.tenant_experts set enabled = false
  where organisation_id in ('11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222')
    and expert_key = 'uav-expert';
+-- company1 also gets a second enabled service, so the service join must match on service_key (104).
 insert into public.tenant_services (organisation_id, service_key, enabled)
-values ('11111111-1111-4111-8111-111111111111', 'uav-compliance', true)
+values ('11111111-1111-4111-8111-111111111111', 'uav-compliance', true),
+       ('11111111-1111-4111-8111-111111111111', 'gpr', true)
 on conflict (organisation_id, service_key) do update set enabled = true;
+
+-- A second published version of the release's prompt, so the prompt join must match on version
+-- (95 counts one row; 96 checks the 1.0.0 body and hash).
+insert into public.prompt_templates (id, version, body, body_hash, owner, status)
+select 'uav-expert-system', '1.0.1', b.body,
+       encode(extensions.digest(convert_to(b.body, 'utf8'), 'sha256'), 'hex'),
+       'platform:uav-domain', 'published'
+  from (values ('075 PR-4b probe: a newer prompt version the 9.0.0 release does not reference.')) as b(body);
 
 insert into public.expert_definitions (
   expert_key, version, service_key, instruction_template_version, retrieval_profile_version,
@@ -1306,8 +1320,9 @@ select is(
   pg_temp.as_gateway(
     $s$ update public.tenant_experts set enabled = false
          where organisation_id = '11111111-1111-4111-8111-111111111111' and expert_key = 'uav-expert';
-        insert into public.tenant_experts (organisation_id, service_key, expert_key, expert_version, enabled)
-        values ('11111111-1111-4111-8111-111111111111', 'uav-compliance', 'uav-expert', '1.0.0', true) $s$,
+        update public.tenant_experts set enabled = true
+         where organisation_id = '11111111-1111-4111-8111-111111111111'
+           and expert_key = 'uav-expert' and expert_version = '1.0.0' $s$,
     $q$ select count(*)::text from gateway_config.load_expert_release_v1(
           '11111111-1111-4111-8111-111111111111', 'uav-expert', '1.0.0') $q$),
   '0',
@@ -1382,7 +1397,7 @@ select is(
     $q$ select count(*)::text from gateway_config.load_expert_release_v1(
           null, 'uav-expert', '9.0.0') $q$),
   '0',
-  '106 a null organisation returns zero rows (STRICT)'
+  '106 a null organisation returns zero rows (STRICT itself is pinned by 86)'
 );
 
 -- ---------------------------------------------------------------- 107-108 isolation controls
