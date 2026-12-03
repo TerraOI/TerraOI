@@ -1,3 +1,7 @@
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
 import { describe, expect, it } from "vitest";
 
 import { createTenantContext } from "@/contracts/tenant-context";
@@ -12,8 +16,11 @@ import type { ListedAuthorizedExpert } from "./list-authorized-experts";
 
 /**
  * T-117 PR-3b: CONFIG_DB reader for `gateway_config.load_expert_release_v1` (FAQ-0021).
- * Fake `openSql` only; the SQL side is pinned by pgTAP 075 and expert-release-row.test.ts.
+ * Fake `openSql` only; the SQL side is pinned by pgTAP 075. The fixture row's columns are pinned to
+ * the migration's `returns table` list below, so a column change there fails here first.
  */
+
+const MIGRATION = join(process.cwd(), "supabase/migrations/20261203120000_expert_release_read.sql");
 
 const ORG_1 = "11111111-1111-4111-8111-111111111111";
 const ORG_2 = "22222222-2222-4222-8222-222222222222";
@@ -21,6 +28,7 @@ const USER_1 = "00000000-0000-4000-8000-0000000000a1";
 const MEM_1 = "31000000-0000-4000-8000-0000000000a1";
 const COLL_UAV = "51000000-0000-4000-8000-000000000001";
 const PROMPT_BODY = "SYNTHETIC_PROMPT_BODY_DO_NOT_LEAK";
+const PROMPT_BODY_HASH = createHash("sha256").update(PROMPT_BODY, "utf8").digest("hex");
 const CHAIN_SENTINEL = "chain-sentinel-provider";
 
 function company1Context(permittedServiceKeys: string[] = ["uav-compliance"]) {
@@ -86,6 +94,7 @@ function loadedRow(overrides: Record<string, unknown> = {}): Record<string, unkn
     collection_bindings: [COLL_UAV],
     vocabulary_override: { tone: "concise" },
     prompt_body: PROMPT_BODY,
+    prompt_body_hash: PROMPT_BODY_HASH,
     ...overrides,
   };
 }
@@ -140,12 +149,45 @@ async function thrownBy(run: () => Promise<unknown>): Promise<Error> {
 function expectScrubbed(error: Error): void {
   const text = `${error.message} ${error.name} ${String(error.stack ?? "")}`;
   expect(text).not.toContain(PROMPT_BODY);
+  expect(text).not.toContain(PROMPT_BODY_HASH);
   expect(text).not.toContain(CHAIN_SENTINEL);
   expect(text).not.toContain(COLL_UAV);
   expect(text).not.toContain("model_chains");
   expect(text).not.toMatch(/postgres(ql)?:\/\//i);
   expect((error as { cause?: unknown }).cause).toBeUndefined();
 }
+
+/** Column names and types of `load_expert_release_v1`'s `returns table (...)`, in declared order. */
+function migrationColumns(): { name: string; type: string }[] {
+  const text = readFileSync(MIGRATION, "utf8");
+  const match = /load_expert_release_v1\([^)]*\)\s*returns table \(([\s\S]*?)\n\)/i.exec(text);
+  if (!match?.[1]) throw new Error("returns table not found in the migration");
+  return match[1]
+    .split(",")
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0)
+    .map((line) => {
+      const [name, ...type] = line.split(/\s+/);
+      return { name: name ?? "", type: type.join(" ") };
+    });
+}
+
+describe("load_expert_release_v1 row shape (T-311 PR-4b)", () => {
+  it("the fixture row has exactly the function's 24 columns, in order", () => {
+    const columns = migrationColumns();
+    expect(columns).toHaveLength(24);
+    expect(Object.keys(loadedRow())).toEqual(columns.map((c) => c.name));
+  });
+
+  it("ends with the binding and prompt columns at the declared types", () => {
+    expect(migrationColumns().slice(-4)).toEqual([
+      { name: "collection_bindings", type: "uuid[]" },
+      { name: "vocabulary_override", type: "jsonb" },
+      { name: "prompt_body", type: "text" },
+      { name: "prompt_body_hash", type: "text" },
+    ]);
+  });
+});
 
 describe("createExpertReleaseReaderFromSql (T-117 PR-3b, FAQ-0021)", () => {
   it("returns null when CONFIG_DB is not bound (fail closed, never an in-code fallback)", () => {
@@ -186,7 +228,9 @@ describe("createExpertReleaseReaderFromSql (T-117 PR-3b, FAQ-0021)", () => {
     expect(outcome.expert.definition.collectionBindings).toEqual([COLL_UAV]);
     expect(outcome.expert.vocabularyOverride).toEqual({ tone: "concise" });
     expect(outcome.promptBody).toBe(PROMPT_BODY);
+    expect(outcome.promptBodyHash).toBe(PROMPT_BODY_HASH);
     expect(JSON.stringify(outcome.expert)).not.toContain(PROMPT_BODY);
+    expect(JSON.stringify(outcome.expert)).not.toContain(PROMPT_BODY_HASH);
     expect(Object.isFrozen(outcome)).toBe(true);
   });
 
@@ -222,6 +266,11 @@ describe("createExpertReleaseReaderFromSql (T-117 PR-3b, FAQ-0021)", () => {
   it.each([
     ["missing prompt body", { prompt_body: undefined }],
     ["empty prompt body", { prompt_body: "" }],
+    ["missing prompt body hash", { prompt_body_hash: undefined }],
+    ["uppercase prompt body hash", { prompt_body_hash: PROMPT_BODY_HASH.toUpperCase() }],
+    ["short prompt body hash", { prompt_body_hash: PROMPT_BODY_HASH.slice(1) }],
+    ["prompt body hash of another body", { prompt_body_hash: "0".repeat(64) }],
+    ["prompt body changed under its hash", { prompt_body: `${PROMPT_BODY} ` }],
     ["collection_bindings not an array", { collection_bindings: COLL_UAV }],
     ["non-uuid collection binding", { collection_bindings: [`${COLL_UAV}x`] }],
     ["model_chains not an object", { model_chains: [CHAIN_SENTINEL] }],

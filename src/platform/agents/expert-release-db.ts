@@ -25,8 +25,15 @@ import {
  * `context.permittedServiceKeys` (FAQ-0022) and its status must be `published` before CONFIG_DB is
  * opened; `version_withdrawn` / `version_not_published` come from the grant status (FAQ-0021).
  *
+ * Row shape: the 24 columns of T-311 PR-4b's function (`20261203120000_expert_release_read.sql`):
+ * `ExpertDefinitionRow` plus `collection_bindings`, `vocabulary_override`, `prompt_body` and
+ * `prompt_body_hash`. The hash is re-checked here as the SHA-256 of the body (the same rule the
+ * `prompt_templates` guard trigger enforces) and returned beside the body, so the composer can record
+ * which prompt it used by hash without ever carrying the body into a frame, log or run record.
+ *
  * Outputs: zero rows is a typed refusal (`not_authorized`), never an in-code fallback. A malformed
- * row, more than one row, or a row for another org, key, version or service raises
+ * row, a body whose hash does not match, more than one row, or a row for another org, key, version
+ * or service raises
  * `EXPERT_RELEASE_ROW_MALFORMED`; a driver error raises `EXPERT_RELEASE_READ_FAILED`. Both messages
  * are fixed strings, so a prompt body, model chain, collection id or connection string never reaches
  * an error. This module never logs. Returns `null` when CONFIG_DB is unbound (fail closed).
@@ -41,6 +48,11 @@ export type LoadExpertReleaseOutcome =
       readonly expert: ResolvedTenantExpert;
       /** The published prompt body. Never put it in a frame, a log or an error (FAQ-0021). */
       readonly promptBody: string;
+      /**
+       * Lower-case hex SHA-256 of `promptBody`, verified against the body on read. Safe to record as
+       * the prompt's identity; never log it next to the body.
+       */
+      readonly promptBodyHash: string;
     }
   | Extract<ResolveExpertOutcome, { ok: false }>;
 
@@ -74,7 +86,13 @@ const LoadedReleaseRow = z.object({
   collection_bindings: z.array(z.uuid()),
   vocabulary_override: z.unknown(),
   prompt_body: z.string().min(1),
+  prompt_body_hash: z.string().regex(/^[0-9a-f]{64}$/),
 });
+
+async function sha256Hex(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
 
 function openFromBinding(connectionString: string): ConfigSql {
   return postgres(connectionString, { prepare: false, max: 1 }) as unknown as ConfigSql;
@@ -121,11 +139,11 @@ function refuseGrant(
   }
 }
 
-function toOutcome(
+async function toOutcome(
   context: TenantContext,
   grant: ListedAuthorizedExpert,
   rows: readonly Record<string, unknown>[],
-): LoadExpertReleaseOutcome {
+): Promise<LoadExpertReleaseOutcome> {
   if (rows.length === 0) {
     return { ok: false, reason: "not_authorized", expertKey: grant.expertKey };
   }
@@ -144,6 +162,8 @@ function toOutcome(
   ) {
     malformed();
   }
+  // Integrity: the hash must identify exactly this body before either is handed on.
+  if ((await sha256Hex(row.prompt_body)) !== row.prompt_body_hash) malformed();
 
   const definition: ExpertDefinitionRow = {
     expert_key: row.expert_key,
@@ -189,7 +209,12 @@ function toOutcome(
     malformed();
   }
   if (!resolved.ok) return resolved;
-  return Object.freeze({ ok: true as const, expert: resolved.expert, promptBody: row.prompt_body });
+  return Object.freeze({
+    ok: true as const,
+    expert: resolved.expert,
+    promptBody: row.prompt_body,
+    promptBodyHash: row.prompt_body_hash,
+  });
 }
 
 /**
@@ -245,7 +270,7 @@ export function createExpertReleaseReaderFromSql(deps: ConfigDbDeps): LoadExpert
     }
 
     try {
-      return toOutcome(context, grant, rows);
+      return await toOutcome(context, grant, rows);
     } catch (error) {
       throw scrubbed(EXPERT_RELEASE_ROW_MALFORMED, error);
     }
