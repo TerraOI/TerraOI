@@ -2,6 +2,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join, posix, relative, sep } from "node:path";
 
+import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
 /**
@@ -22,6 +23,8 @@ const ROOT = fileURLToPath(new URL("../../..", import.meta.url));
 const SRC = join(ROOT, "src");
 const BRANDING = join(SRC, "platform", "branding");
 
+const SOURCE_FILE = /\.(c|m)?(t|j)sx?$/;
+
 function sourceFiles(dir: string): string[] {
   const found: string[] = [];
   for (const name of readdirSync(dir)) {
@@ -30,7 +33,8 @@ function sourceFiles(dir: string): string[] {
       found.push(...sourceFiles(full));
       continue;
     }
-    if (/\.(ts|tsx)$/.test(name)) found.push(relative(ROOT, full).split(sep).join("/"));
+    // Every JS/TS flavour a bundler resolves, so a `.mts` or `.cjs` helper is scanned too (#341 R2 N1).
+    if (SOURCE_FILE.test(name)) found.push(relative(ROOT, full).split(sep).join("/"));
   }
   return found;
 }
@@ -73,24 +77,44 @@ describe("only this module reads the kit (brand/README.md rule 1, FAQ-0001)", ()
   });
 });
 
+/** Stands in for an `import()` or `require()` whose argument is not a plain string literal. */
+const NON_LITERAL = "<non-literal module specifier>";
+
 /**
- * Every module specifier a file names: `import … from`, `export … from`, a bare `import "x"`,
- * a dynamic `import("x")` and `require("x")`, in single or double quotes (#341 review N1).
+ * Every module specifier a file names, read from the TypeScript syntax tree rather than with
+ * regexes, so comments, line breaks and escape sequences cannot hide a path (#341 Round 2 B1):
+ * `import`/`export … from`, a bare `import "x"`, `import x = require("x")`, type-level
+ * `import("x")`, a dynamic `import("x")` and `require("x")`. A dynamic import or require whose
+ * argument is not a plain string literal (a template with substitutions, a variable) is reported
+ * as NON_LITERAL and always fails the boundary.
  */
-export function importSpecifiers(text: string): string[] {
-  const patterns = [
-    /\bfrom\s*["']([^"']+)["']/g,
-    /\bimport\s*["']([^"']+)["']/g,
-    /\bimport\s*\(\s*["']([^"']+)["']\s*\)/g,
-    /\brequire\s*\(\s*["']([^"']+)["']\s*\)/g,
-  ];
+function importSpecifiers(text: string, fileName = "file.ts"): string[] {
+  const source = ts.createSourceFile(fileName, text, ts.ScriptTarget.Latest, true);
   const found: string[] = [];
-  for (const re of patterns) for (const m of text.matchAll(re)) found.push(m[1] as string);
+  const literal = (node: ts.Node | undefined): string =>
+    node !== undefined && (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) ? node.text : NON_LITERAL;
+  const visit = (node: ts.Node): void => {
+    if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier !== undefined) {
+      found.push(literal(node.moduleSpecifier));
+    } else if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) {
+      found.push(literal(node.moduleReference.expression));
+    } else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) {
+      found.push(literal(node.argument.literal));
+    } else if (
+      ts.isCallExpression(node) &&
+      (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
+        (ts.isIdentifier(node.expression) && node.expression.text === "require"))
+    ) {
+      found.push(literal(node.arguments[0]));
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
   return found;
 }
 
 /** Resolves an alias (`@/…`) or relative specifier to a repo path; package names stay as they are. */
-export function resolveSpecifier(fromFile: string, spec: string): string {
+function resolveSpecifier(fromFile: string, spec: string): string {
   if (spec.startsWith("@/")) return posix.normalize(`src/${spec.slice(2)}`);
   if (spec.startsWith(".")) return posix.normalize(posix.join(posix.dirname(fromFile), spec));
   return spec;
@@ -100,11 +124,13 @@ const POSTGREST_BASE = "src/platform/chat/postgrest-base";
 const FORBIDDEN_FROM_BRANDING = ["src/platform/identity", "src/platform/gateway", "src/platform/chat", "src/app", "src/components"];
 
 /** The repo paths a branding file may not reach. The one chat exception is the import-free helper. */
-export function forbiddenBrandingImports(fromFile: string, text: string): string[] {
-  return importSpecifiers(text)
-    .map((spec) => resolveSpecifier(fromFile, spec).replace(/\.(ts|tsx)$/, ""))
+function forbiddenBrandingImports(fromFile: string, text: string): string[] {
+  return importSpecifiers(text, fromFile)
+    .map((spec) => (spec === NON_LITERAL ? spec : resolveSpecifier(fromFile, spec).replace(SOURCE_FILE, "")))
     .filter((path) => path !== POSTGREST_BASE)
-    .filter((path) => FORBIDDEN_FROM_BRANDING.some((root) => path === root || path.startsWith(`${root}/`)));
+    .filter(
+      (path) => path === NON_LITERAL || FORBIDDEN_FROM_BRANDING.some((root) => path === root || path.startsWith(`${root}/`)),
+    );
 }
 
 describe("a surface that renders a brand cannot read a session", () => {
@@ -127,6 +153,19 @@ describe("a surface that renders a brand cannot read a session", () => {
       'import "../chat/adapters";',
       'const m = await import("@/platform/identity/session");',
       "const m = require('../gateway/call');",
+      // #341 Round 2 B1: comments, line breaks, escapes and non-literal arguments.
+      'import { x } from /* x */ "@/platform/identity/session";',
+      'import { x } from // why\n  "@/platform/identity/session";',
+      'import /* x */ "../identity/session";',
+      'import { x } from "@/platform/\\x69dentity/session";',
+      "const m = await import(`@/platform/identity/session`);",
+      "const leaf = 'session'; const m = await import(`../identity/${leaf}`);",
+      "const p = '../identity/session'; const m = await import(p);",
+      "const m = require(`../gateway/${'call'}`);",
+      'import x = require("../identity/session");',
+      'export * from "../identity/session";',
+      'type T = import("@/platform/identity/session").Session;',
+      'import { x } from "../chat/adapters.mjs";',
     ]) {
       expect(forbiddenBrandingImports(file, line), line).not.toEqual([]);
     }
@@ -142,7 +181,8 @@ describe("a surface that renders a brand cannot read a session", () => {
 
   it("never touches the filesystem or node builtins, because this runs on Workers", () => {
     for (const file of brandingCode) {
-      expect(readFileSync(join(ROOT, file), "utf8"), file).not.toMatch(/from "node:/);
+      const specs = importSpecifiers(readFileSync(join(ROOT, file), "utf8"), file);
+      expect(specs.filter((spec) => spec.startsWith("node:")), file).toEqual([]);
     }
   });
 });
