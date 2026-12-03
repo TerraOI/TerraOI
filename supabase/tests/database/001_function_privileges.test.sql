@@ -248,7 +248,12 @@ select is_empty($$
            -- T-311 PR-4 (#221 N1): scoped Auto/routing expert list. SECURITY DEFINER so
            -- expert_definitions.status is readable without granting the table (#143 B8).
            -- Returns only key/version/service/status — no model_chains or collection_bindings.
-           ('public.list_authorized_experts_v1(uuid)'::regprocedure)
+           ('public.list_authorized_experts_v1(uuid)'::regprocedure),
+           -- T-102 D-4 (`20261203100000_current_access.sql`, FAQ-0022): the scoped SECURITY INVOKER
+           -- read behind TenantContext.permittedServiceKeys / permittedProjectIds and the revision
+           -- stamped with them. `p_organisation_id` first, set_tenant_scope inside (FAQ-0011);
+           -- `018_current_access.test.sql` pins its privileges and behaviour.
+           ('public.current_access_v1(uuid)'::regprocedure)
          ) as allowed(proc)
      )
 $$, '32 no function in public is executable by authenticated beyond the named allow-list (§4.3, #60)');

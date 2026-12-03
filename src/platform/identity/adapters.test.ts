@@ -205,6 +205,27 @@ describe("buildIdentityPorts — limiter, secrets and the #37 seam", () => {
     }
   });
 
+  it("currentAccess (D-4, FAQ-0022) goes to current_access_v1 as the user, and refuses with no binding", async () => {
+    const { calls, fetchImpl } = recorder({
+      ok: true,
+      status: 200,
+      json: async () => [{ service_keys: ["uav-compliance"], project_ids: [], policy_revision: 5 }],
+    });
+    const ports = buildIdentityPorts(env, { fetchImpl });
+    await expect(ports.currentAccess("11111111-1111-4111-8111-111111111111", "user-access-token")).resolves.toEqual({
+      permittedServiceKeys: ["uav-compliance"],
+      permittedProjectIds: [],
+      policyRevision: 5,
+    });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.url).toBe(`${BASE}/rpc/current_access_v1`);
+    expect(calls[0]?.init.headers.authorization).toBe("Bearer user-access-token");
+
+    await expect(buildIdentityPorts({}).currentAccess("11111111-1111-4111-8111-111111111111", "user-access-token")).rejects.toThrow(
+      /SUPABASE_URL/,
+    );
+  });
+
   it("invite redemption is not silently available before its RPC lands", async () => {
     const ports = buildIdentityPorts(env);
     await expect(
