@@ -15,6 +15,8 @@ create table public.chat_feedback (
   organisation_id uuid not null,
   run_id uuid not null,
   user_id uuid not null references public.profiles (id) on delete cascade,
+  -- The rated run's class, set by rate_answer_v1: correction text can quote the answer (AGENTS.md §4.4, §6.2).
+  data_class text not null check (public.data_class_is_valid(data_class)),
   kind text not null check (kind in ('useful', 'incorrect', 'suggest_correction')),
   correction_text text check (correction_text is null or char_length(correction_text) between 1 and 4000),
   created_at timestamptz not null default now(),
@@ -82,11 +84,12 @@ begin
     raise exception 'the answer has not been delivered yet' using errcode = '22023';
   end if;
 
-  insert into public.chat_feedback (organisation_id, run_id, user_id, kind, correction_text)
-  values (v_org, p_run_id, v_user, p_kind, v_text)
+  insert into public.chat_feedback (organisation_id, run_id, user_id, kind, correction_text, data_class)
+  values (v_org, p_run_id, v_user, p_kind, v_text, v_run.data_class)
   on conflict (run_id, user_id) do update
      set kind = excluded.kind,
          correction_text = excluded.correction_text,
+         data_class = excluded.data_class,
          updated_at = now()
   returning id into v_id;
   return v_id;

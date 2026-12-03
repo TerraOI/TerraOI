@@ -3,7 +3,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(19);
+select plan(21);
 
 create or replace function pg_temp.as_user(p_sub uuid) returns void
 language plpgsql as $$
@@ -31,7 +31,7 @@ insert into public.conversations (id, organisation_id, user_id, project_id, expe
 insert into public.agent_runs (id, organisation_id, conversation_id, requested_by, idempotency_key, expert_key,
                                status, data_class, policy_revision, completed_at) values
   ('85b00000-0000-4000-8000-000000000001', '11111111-1111-4111-8111-111111111111', '85a00000-0000-4000-8000-000000000001',
-   '00000000-0000-4000-8000-0000000000a2', 'idem-85-1', 'uav-doc-expert', 'refused', 'internal', 1, now()),
+   '00000000-0000-4000-8000-0000000000a2', 'idem-85-1', 'uav-doc-expert', 'refused', 'client_confidential', 1, now()),
   ('85b00000-0000-4000-8000-000000000002', '11111111-1111-4111-8111-111111111111', '85a00000-0000-4000-8000-000000000001',
    '00000000-0000-4000-8000-0000000000a2', 'idem-85-2', 'uav-doc-expert', 'running', 'internal', 1, null),
   ('85b00000-0000-4000-8000-000000000003', '11111111-1111-4111-8111-111111111111', '85a00000-0000-4000-8000-000000000002',
@@ -111,6 +111,11 @@ reset role;
 select pg_temp.as_user('00000000-0000-4000-8000-0000000000b1');
 select is((select count(*)::int from public.chat_feedback), 0, '19 another tenant sees no rating rows');
 reset role;
+
+-- ---------------------------------------------------------------- 20-21 data class travels with the text (AGENTS.md §4.4)
+select has_column('public', 'chat_feedback', 'data_class', '20 chat_feedback has a data_class column');
+select is((select data_class from public.chat_feedback where run_id = '85b00000-0000-4000-8000-000000000001'),
+  'client_confidential', '21 the rating row carries the rated run''s data class, set by the server');
 
 select * from finish();
 rollback;

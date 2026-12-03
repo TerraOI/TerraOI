@@ -141,14 +141,14 @@ isOneToOne: false
                   ]
                 },"chat_feedback": {
                   Row: {
-                    "correction_text": string | null,"created_at": string,"id": string,"kind": string,"organisation_id": string,"run_id": string,"updated_at": string,"user_id": string
+                    "correction_text": string | null,"created_at": string,"data_class": string,"id": string,"kind": string,"organisation_id": string,"run_id": string,"updated_at": string,"user_id": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "correction_text"?: string | null,"created_at"?: string,"id"?: string,"kind": string,"organisation_id": string,"run_id": string,"updated_at"?: string,"user_id": string
+                    "correction_text"?: string | null,"created_at"?: string,"data_class": string,"id"?: string,"kind": string,"organisation_id": string,"run_id": string,"updated_at"?: string,"user_id": string
                   }
                   Update: {
-                    "correction_text"?: string | null,"created_at"?: string,"id"?: string,"kind"?: string,"organisation_id"?: string,"run_id"?: string,"updated_at"?: string,"user_id"?: string
+                    "correction_text"?: string | null,"created_at"?: string,"data_class"?: string,"id"?: string,"kind"?: string,"organisation_id"?: string,"run_id"?: string,"updated_at"?: string,"user_id"?: string
                   }
                   Relationships: [
                     {
