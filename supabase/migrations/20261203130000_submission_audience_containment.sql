@@ -117,7 +117,7 @@ begin
              when exists (select 1 from public.source_acl_bindings b0
                            where b0.source_id = s.id and b0.organisation_id = s.organisation_id)
                then coalesce((
-                 select array_agg(b.project_id)
+                 select array_agg(b.project_id order by b.project_id)
                    from public.source_acl_bindings b
                    join public.projects p
                      on p.id = b.project_id and p.organisation_id = b.organisation_id
@@ -226,7 +226,7 @@ begin
              when exists (select 1 from public.source_acl_bindings b0
                            where b0.source_id = s.id and b0.organisation_id = s.organisation_id)
                then coalesce((
-                 select array_agg(b.project_id)
+                 select array_agg(b.project_id order by b.project_id)
                    from public.source_acl_bindings b
                    join public.projects p
                      on p.id = b.project_id and p.organisation_id = b.organisation_id
