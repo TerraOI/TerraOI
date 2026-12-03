@@ -121,6 +121,7 @@ One file per packet under `supabase/tests/database/`. Claim a new number in the 
 | 015 | locale and timezone | [#67](https://github.com/TerraOI/TerraOI/issues/67) |
 | 016 | session worker role | [#171](https://github.com/TerraOI/TerraOI/pull/171) |
 | 017 | scoped identity reads (`current_membership_v1`, `current_policy_revision_v1`) | [#175](https://github.com/TerraOI/TerraOI/pull/175) |
+| 018 | `018_current_access` | T-102 (D-4 ruling, [#297 ruling](https://github.com/TerraOI/TerraOI/issues/297#issuecomment-7384587735); FAQ-0022) |
 | 020 | `020_knowledge` | T-111 (merged) |
 | 025 | `025_collection_admin` | T-111b |
 | 026 | `026_brand_config` | T-103 (brand configuration and assets) |
