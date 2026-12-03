@@ -16,12 +16,15 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  ENTITLEMENT_RULES,
   HOST_MAX_DOTS,
   RESERVED_SLUGS,
   RULES,
   connectFromEnv,
   connectWithPostgres,
+  entitleTenant,
   parseArgs,
+  planEntitlements,
   provisionTenant,
   run,
   validateRequest,
@@ -37,6 +40,18 @@ const migrationPath = path.join(
   // take this test down with it.
   readdirSync(path.join(here, "..", "supabase", "migrations"))
     .filter((f) => f.endsWith("_lifecycle_switches.sql"))
+    .sort()
+    .at(-1),
+);
+// T-311's migration holds entitle_tenant_service_v1 and the key/version CHECKs it relies on. Located
+// by suffix for the same reason as the lifecycle migration above.
+const expertsMigrationPath = path.join(
+  here,
+  "..",
+  "supabase",
+  "migrations",
+  readdirSync(path.join(here, "..", "supabase", "migrations"))
+    .filter((f) => f.endsWith("_experts_and_prompts.sql"))
     .sort()
     .at(-1),
 );
@@ -464,4 +479,307 @@ describe("run", () => {
     expect(end).toHaveBeenCalledTimes(1);
   });
 
+});
+
+// ---------------------------------------------------------------- E3: entitlements through T-311's definer
+// #193 E3: provisioning entitles services and expert versions only by calling
+// toi_control.entitle_tenant_service_v1 (granted to toi_control_plane), never by writing T-311's tables.
+// Without this slice a script-provisioned tenant has no tenant_services row, permittedServiceKeys is
+// empty, and chat refuses every turn.
+const ORG = "9b8d0000-0000-4000-8000-0000000000e3";
+const BASE_ARGV = ["--slug", "acme", "--host", "acme.terraoi.app", "--name", "Acme",
+  "--reason", "pilot", "--requested-by", "ops@terraoi.test"];
+
+const entitleRow = (overrides = {}) => [{
+  organisation_id: ORG,
+  service_key: "uav-compliance",
+  service_enabled: true,
+  expert_key: null,
+  expert_version: null,
+  expert_enabled: false,
+  ...overrides,
+}];
+
+// Answers provision_tenant_v1 with a healthy row and each entitle call with a read-back that echoes
+// its own parameters, unless `onEntitle` says otherwise.
+const scriptedQuery = (onEntitle) => vi.fn(async (sqlText, params) => {
+  if (/provision_tenant_v1/.test(sqlText)) return provisionRow({ organisation_id: ORG });
+  if (onEntitle) return onEntitle(params);
+  const [organisationId, serviceKey, expertKey, expertVersion] = params;
+  return entitleRow({
+    organisation_id: organisationId,
+    service_key: serviceKey,
+    expert_key: expertKey,
+    expert_version: expertVersion,
+    expert_enabled: expertKey !== null,
+  });
+});
+
+const sqlError = (code, text) => Object.assign(new Error(text), { code });
+
+describe("parseArgs and planEntitlements: --service and --expert", () => {
+  it("37 --service is repeatable, kept apart from the provisioning request, and absent means none", () => {
+    const parsed = parseArgs([...BASE_ARGV, "--service", "uav-compliance", "--service", "gpr"]);
+    expect(parsed.ok).toBe(true);
+    expect(parsed.entitlements).toEqual({ services: ["uav-compliance", "gpr"], experts: [] });
+    expect(parsed.request).not.toHaveProperty("services");
+    expect(parseArgs(BASE_ARGV).entitlements).toEqual({ services: [], experts: [] });
+  });
+
+  it("38 --expert is repeatable and needs a value", () => {
+    const parsed = parseArgs([...BASE_ARGV, "--service", "gpr", "--expert", "gpr:gpr-expert@1.0.0"]);
+    expect(parsed.ok).toBe(true);
+    expect(parsed.entitlements.experts).toEqual(["gpr:gpr-expert@1.0.0"]);
+    const bare = parseArgs([...BASE_ARGV, "--service"]);
+    expect(bare.ok).toBe(false);
+    expect(bare.errors.join(" ")).toMatch(/--service needs a value/);
+  });
+
+  it("39 plans one service-only call per service, and one pinned call per expert in place of it", () => {
+    const planned = planEntitlements({
+      services: ["uav-compliance", "gpr"],
+      experts: ["gpr:gpr-expert@1.0.0"],
+    });
+    expect(planned.ok).toBe(true);
+    expect(planned.plan).toEqual([
+      { serviceKey: "uav-compliance", expertKey: null, expertVersion: null },
+      { serviceKey: "gpr", expertKey: "gpr-expert", expertVersion: "1.0.0" },
+    ]);
+    expect(planEntitlements({ services: [], experts: [] })).toEqual({ ok: true, plan: [] });
+  });
+
+  it("40 an expert naming a service that was not given with --service is refused before anything is dialled", () => {
+    const planned = planEntitlements({ services: ["uav-compliance"], experts: ["gpr:gpr-expert@1.0.0"] });
+    expect(planned.ok).toBe(false);
+    expect(planned.errors.join(" ")).toMatch(/gpr.*--service/);
+  });
+
+  it("41 an expert spec that is not <service>:<expert>@<version> is refused", () => {
+    for (const spec of ["gpr-expert@1.0.0", "gpr:gpr-expert", "gpr:gpr-expert@", "gpr:GPR@1.0.0", "gpr:gpr-expert@1.0.0'; --"]) {
+      const planned = planEntitlements({ services: ["gpr"], experts: [spec] });
+      expect(planned.ok, spec).toBe(false);
+      expect(planned.errors.join(" "), spec).toMatch(/--expert/);
+    }
+  });
+
+  it("42 a service key the merged CHECK rejects is refused by shape", () => {
+    const planned = planEntitlements({ services: ["UAV Compliance"], experts: [] });
+    expect(planned.ok).toBe(false);
+    expect(planned.errors.join(" ")).toMatch(/service/);
+  });
+
+  it("43 a repeated service or a second version of one expert is refused, since the definer would let the last one win silently", () => {
+    expect(planEntitlements({ services: ["gpr", "gpr"], experts: [] }).ok).toBe(false);
+    const twoVersions = planEntitlements({
+      services: ["gpr"],
+      experts: ["gpr:gpr-expert@1.0.0", "gpr:gpr-expert@1.1.0"],
+    });
+    expect(twoVersions.ok).toBe(false);
+    expect(twoVersions.errors.join(" ")).toMatch(/gpr-expert/);
+  });
+
+  it("44 the key and version shapes here are the shapes in T-311's migration, character for character", () => {
+    const sql = readFileSync(expertsMigrationPath, "utf8");
+    const definerService = sql.match(/p_service_key !~ '(.*?)'/);
+    expect(definerService, "entitle_tenant_service_v1's service-key check was not found").not.toBeNull();
+    expect(ENTITLEMENT_RULES.serviceKey.source).toBe(definerService[1]);
+    const expertKey = sql.match(/check \(expert_key ~ '(.*?)'\)/);
+    expect(expertKey, "expert_definitions.expert_key CHECK was not found").not.toBeNull();
+    expect(ENTITLEMENT_RULES.expertKey.source).toBe(expertKey[1]);
+    const version = sql.match(/create table public\.expert_definitions[\s\S]*?check \(version ~ '(.*?)'\)/);
+    expect(version, "expert_definitions.version CHECK was not found").not.toBeNull();
+    expect(ENTITLEMENT_RULES.expertVersion.source).toBe(version[1]);
+  });
+});
+
+describe("entitleTenant", () => {
+  const PLAN = [
+    { serviceKey: "uav-compliance", expertKey: null, expertVersion: null },
+    { serviceKey: "gpr", expertKey: "gpr-expert", expertVersion: "1.0.0" },
+  ];
+  const call = (query, plan = PLAN) => entitleTenant({
+    organisationId: ORG, plan, reason: VALID.reason, requestedBy: VALID.requestedBy, query,
+  });
+
+  it("45 calls toi_control.entitle_tenant_service_v1 once per entitlement, by full signature, with the read-back organisation id", async () => {
+    const query = scriptedQuery();
+    const r = await call(query);
+    expect(r.ok).toBe(true);
+    expect(query).toHaveBeenCalledTimes(2);
+    for (const [sqlText] of query.mock.calls) {
+      expect(sqlText).toMatch(/toi_control\.entitle_tenant_service_v1\(\$1::uuid, \$2::text, \$3::text, \$4::text, '\{\}'::uuid\[\], \$5::text, \$6::text\)/);
+      expect(sqlText).not.toMatch(/(insert|update|delete)\s/i);
+      expect(sqlText).not.toMatch(/public\.tenant_(services|experts)/);
+    }
+    expect(query.mock.calls[0][1]).toEqual([ORG, "uav-compliance", null, null, VALID.reason, VALID.requestedBy]);
+    expect(query.mock.calls[1][1]).toEqual([ORG, "gpr", "gpr-expert", "1.0.0", VALID.reason, VALID.requestedBy]);
+    expect(r.entitled).toEqual([
+      { serviceKey: "uav-compliance", expertKey: null, expertVersion: null },
+      { serviceKey: "gpr", expertKey: "gpr-expert", expertVersion: "1.0.0" },
+    ]);
+  });
+
+  it("46 an unknown service (23503) is a typed refusal that keeps the code and loses the driver text, and stops the run", async () => {
+    const query = vi.fn(async () => {
+      throw sqlError("23503", "no such service_key: uav-compliance at entitle_tenant_service_v1");
+    });
+    const r = await call(query);
+    expect(r.ok).toBe(false);
+    expect(r.sqlState).toBe("23503");
+    expect(r.kind).toBe("unknown_reference");
+    expect(r.failed).toEqual(PLAN[0]);
+    expect(r.entitled).toEqual([]);
+    expect(r.problem).not.toMatch(/entitle_tenant_service_v1|no such service_key/);
+    expect(query).toHaveBeenCalledTimes(1);
+  });
+
+  it("47 a withdrawn expert version (23514) is its own typed refusal, and what was already entitled is reported", async () => {
+    const query = scriptedQuery((params) => {
+      if (params[2] === "gpr-expert") throw sqlError("23514", "cannot entitle withdrawn expert version gpr-expert@1.0.0");
+      return entitleRow();
+    });
+    const r = await call(query);
+    expect(r.ok).toBe(false);
+    expect(r.sqlState).toBe("23514");
+    expect(r.kind).toBe("withdrawn_expert");
+    expect(r.problem).toMatch(/withdrawn/);
+    expect(r.failed).toEqual(PLAN[1]);
+    expect(r.entitled).toEqual([PLAN[0]]);
+  });
+
+  it("48 an expert that belongs to another service (22023, #83) is a typed refusal", async () => {
+    const query = vi.fn(async () => {
+      throw sqlError("22023", "expert uav-expert belongs to service uav-compliance, not gpr (#83)");
+    });
+    const r = await call(query, [{ serviceKey: "gpr", expertKey: "uav-expert", expertVersion: "1.0.0" }]);
+    expect(r.ok).toBe(false);
+    expect(r.sqlState).toBe("22023");
+    expect(r.kind).toBe("refused_entitlement");
+    expect(r.problem).toMatch(/#83/);
+    expect(r.problem).not.toMatch(/belongs to service uav-compliance/);
+  });
+
+  it("49 a connection failure is unavailable, not a refusal", async () => {
+    const query = vi.fn(async () => {
+      throw Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" });
+    });
+    const r = await call(query);
+    expect(r.ok).toBe(false);
+    expect(r.reason).toBe("unavailable");
+  });
+
+  it("50 the returned read-back is checked: no row, another organisation, another service or a disabled service fails", async () => {
+    for (const [label, rows] of [
+      ["no row", []],
+      ["other org", entitleRow({ organisation_id: "9b8d0000-0000-4000-8000-0000000000ff" })],
+      ["other service", entitleRow({ service_key: "gpr" })],
+      ["disabled", entitleRow({ service_enabled: false })],
+    ]) {
+      const r = await call(vi.fn(async () => rows), [PLAN[0]]);
+      expect(r.ok, label).toBe(false);
+      expect(r.problem, label).toMatch(/read back/i);
+      expect(r.failed, label).toEqual(PLAN[0]);
+    }
+  });
+
+  it("51 a pinned expert must come back enabled at exactly the requested version", async () => {
+    for (const [label, rows] of [
+      ["not enabled", entitleRow({ service_key: "gpr", expert_key: "gpr-expert", expert_version: "1.0.0", expert_enabled: false })],
+      ["other version", entitleRow({ service_key: "gpr", expert_key: "gpr-expert", expert_version: "0.9.0", expert_enabled: true })],
+      ["no expert", entitleRow({ service_key: "gpr" })],
+    ]) {
+      const r = await call(vi.fn(async () => rows), [PLAN[1]]);
+      expect(r.ok, label).toBe(false);
+      expect(r.failed, label).toEqual(PLAN[1]);
+    }
+  });
+});
+
+describe("run with entitlements", () => {
+  const env = { CONTROL_PLANE_DB: dsnWith("supersecretvalue") };
+
+  it("52 provisions, then entitles with the read-back organisation id, and prints what was entitled", async () => {
+    const query = scriptedQuery();
+    const out = [];
+    const code = await run({
+      argv: [...BASE_ARGV, "--service", "uav-compliance", "--service", "gpr", "--expert", "gpr:gpr-expert@1.0.0"],
+      env,
+      connect: () => ({ query, end: vi.fn() }),
+      log: (l) => out.push(l),
+    });
+    expect(code).toBe(0);
+    expect(query).toHaveBeenCalledTimes(3);
+    expect(query.mock.calls[0][0]).toMatch(/provision_tenant_v1/);
+    expect(query.mock.calls[1][1][0]).toBe(ORG);
+    expect(query.mock.calls[2][1][0]).toBe(ORG);
+    const printed = out.join("\n");
+    expect(printed).toMatch(/entitled service uav-compliance/);
+    expect(printed).toMatch(/entitled service gpr with expert gpr-expert@1\.0\.0/);
+    expect(printed).toMatch(/no collection bindings/);
+    expect(printed).not.toContain("supersecretvalue");
+  });
+
+  it("53 an invalid entitlement exits 2 without dialling", async () => {
+    const connect = vi.fn();
+    const out = [];
+    const code = await run({
+      argv: [...BASE_ARGV, "--service", "uav-compliance", "--expert", "gpr:gpr-expert@1.0.0"],
+      env,
+      connect,
+      log: (l) => out.push(l),
+    });
+    expect(code).toBe(2);
+    expect(connect).not.toHaveBeenCalled();
+    expect(out.join("\n")).toMatch(/--service/);
+  });
+
+  it("54 a failed provisioning makes no entitlement call", async () => {
+    const query = vi.fn(async () => {
+      throw sqlError("23505", "duplicate key");
+    });
+    const code = await run({
+      argv: [...BASE_ARGV, "--service", "uav-compliance"],
+      env,
+      connect: () => ({ query, end: vi.fn() }),
+      log: () => {},
+    });
+    expect(code).toBe(1);
+    expect(query).toHaveBeenCalledTimes(1);
+  });
+
+  it("55 a refused entitlement exits 1, prints the code not the driver text, and closes the connection", async () => {
+    const end = vi.fn();
+    const out = [];
+    const code = await run({
+      argv: [...BASE_ARGV, "--service", "no-such-service"],
+      env,
+      connect: () => ({
+        query: scriptedQuery(() => {
+          throw sqlError("23503", "no such service_key: no-such-service");
+        }),
+        end,
+      }),
+      log: (l) => out.push(l),
+    });
+    expect(code).toBe(1);
+    expect(end).toHaveBeenCalledTimes(1);
+    const printed = out.join("\n");
+    expect(printed).toMatch(/23503/);
+    expect(printed).toMatch(/no-such-service/);
+    expect(printed).not.toMatch(/no such service_key/);
+  });
+
+  it("56 with no --service the run still succeeds and says the tenant has no service yet", async () => {
+    const query = scriptedQuery();
+    const out = [];
+    const code = await run({
+      argv: BASE_ARGV,
+      env,
+      connect: () => ({ query, end: vi.fn() }),
+      log: (l) => out.push(l),
+    });
+    expect(code).toBe(0);
+    expect(query).toHaveBeenCalledTimes(1);
+    expect(out.join("\n")).toMatch(/no service entitled/i);
+  });
 });
