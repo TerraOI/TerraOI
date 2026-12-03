@@ -126,6 +126,13 @@ export async function buildLoginView(input: BuildLoginViewInput): Promise<LoginV
       ? await issueCsrfToken({ host, secret: secret as string, now: ports.now() })
       : null;
 
+  // A sign-in only ends in a session through the carrier: every completion refuses with
+  // `unavailable` when the store or the cipher is not wired (`signInCarrierReady`), so a form here
+  // would only send a link whose callback is known to fail. Same answer as a failed host read: no
+  // CSRF token, no form, `unavailable`. Only the sign-in branches read this; a signed-in user's
+  // no-access or redirect never depends on it.
+  const carrierReady = sessionStore !== null && tokenCipher !== null;
+
   const resolution = await resolveTenantContext({
     request: { url: input.request.url },
     hostOptions: input.hostOptions,
@@ -146,14 +153,16 @@ export async function buildLoginView(input: BuildLoginViewInput): Promise<LoginV
       // `readGuardedFormRequest`, whose only tenancy read is the host registry. If that read just
       // failed, a form would only post into the same failure, so no CSRF token and no form (#172
       // review follow-up). A failure after the host read (membership or policy, or a session token
-      // that is expired or unreadable) never touches the POST path: withholding the form there would
-      // lock a stale session out of signing in again until the session ends, so it keeps the token.
+      // that is expired) never touches the POST path: withholding the form there would lock a stale
+      // session out of signing in again until the session ends, so it keeps the token, unless the
+      // carrier itself is missing and signing in again would fail the same way.
       return {
         kind: "sign_in",
-        csrfToken: hostReadFailed ? null : await signInToken(),
+        csrfToken: hostReadFailed || !carrierReady ? null : await signInToken(),
         outcome: "unavailable",
       };
     case "no_session":
+      if (!carrierReady) return { kind: "sign_in", csrfToken: null, outcome: "unavailable" };
       // A whitelisted query value is still query input. `not_a_member` here is never a membership
       // decision: that is `kind: "no_access"` above, from a live session plus the membership read.
       return { kind: "sign_in", csrfToken: await signInToken(), outcome: safeOutcome(input.outcome) };

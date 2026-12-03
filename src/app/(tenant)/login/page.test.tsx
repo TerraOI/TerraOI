@@ -211,7 +211,8 @@ describe("LoginPage → real buildLoginView composition", () => {
     return {
       now: () => NOW,
       signingSecret: () => SECRET,
-      sessionStore: () => null,
+      // A wired sign-in carrier by default; the unwired carrier is its own case below.
+      sessionStore: () => memoryStore(),
       tokenCipher: () => createTokenCipher(CIPHER),
       findHost: async (host) =>
         host === "company1.terraoi.app" ? { organisationId: C1, organisationStatus: "active" } : null,
@@ -317,6 +318,21 @@ describe("LoginPage → real buildLoginView composition", () => {
       /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/,
     );
   });
+
+  // `completeMagicLink` refuses with `unavailable` when the store or the cipher is missing, so a form
+  // here would only send a link whose callback is known to fail.
+  it.each([
+    ["no session store", { sessionStore: () => null }],
+    ["no token cipher", { tokenCipher: () => null }],
+  ] satisfies Array<[string, Partial<LoginViewPorts>]>)(
+    "an unwired sign-in carrier (%s) renders unavailable with no form",
+    async (_name, overrides) => {
+      await useRealGate(fakePorts(overrides));
+      await renderPage({ [ROUTED_HOST_HEADER]: "company1.terraoi.app" });
+      expect(screen.getByRole("status").textContent).toMatch(/temporarily unavailable/i);
+      expectNoPostingSurface();
+    },
+  );
 
   it("an untrusted ?outcome=unavailable on a healthy host still offers the form", async () => {
     await useRealGate(fakePorts());

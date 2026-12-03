@@ -106,8 +106,9 @@ export async function renderLoginSurface(input: {
       if (view.outcome === "link_sent") return <CheckEmailPage brand={brand} />;
       const status = statusFromOutcome(view.outcome, view.csrfToken);
       // The one switch for every posting surface. The gate withholds the token when sign-in cannot
-      // work here (no signing secret, or a backend failure the guard chain would hit again), and a
-      // method wired onto this page later (password, reset, Entra start: T-201) must hang off it too.
+      // work here (no signing secret, no session store or token cipher to complete it, or a backend
+      // failure the guard chain would hit again), and a method wired onto this page later (password,
+      // reset, Entra start: T-201) must hang off it too.
       const canPost = view.csrfToken !== null;
       return (
         <SignInPage

@@ -42,12 +42,14 @@ function memoryStore(rows: Map<string, StoredSession> = new Map()): SessionStore
 }
 
 // The seeded identities and hosts of supabase/seed.sql: the gate is the thing that decides who sees
-// the no-access surface, so the fixtures are the ones the staging demo will use.
+// the no-access surface, so the fixtures are the ones the staging demo will use. The default is a
+// deployment whose sign-in carrier is wired (an empty store and a cipher); the unwired carrier is a
+// case of its own below, because the gate withholds the form there.
 function ports(overrides: Partial<LoginViewPorts> = {}): LoginViewPorts {
   return {
     now: () => NOW,
     signingSecret: () => SECRET,
-    sessionStore: () => null,
+    sessionStore: () => memoryStore(),
     tokenCipher: () => createTokenCipher(CIPHER),
     findHost: async (host) =>
       host === "company1.terraoi.app" || host === "company2.terraoi.app"
@@ -260,7 +262,6 @@ describe("buildLoginView (the surface F02 chooses, plan §4.1 step 4, §4.2)", (
     const cases: Array<{ name: string; overrides: Partial<LoginViewPorts> }> = [
       { name: "membership read throws", overrides: { findMembership: async () => { throw new Error("JWT expired"); } } },
       { name: "policy read throws", overrides: { policyRevision: async () => { throw new Error("JWT expired"); } } },
-      { name: "token unreadable (no cipher)", overrides: { tokenCipher: () => null } },
     ];
     for (const { name, overrides } of cases) {
       const store = memoryStore();
@@ -273,6 +274,43 @@ describe("buildLoginView (the surface F02 chooses, plan §4.1 step 4, §4.2)", (
       expect(view.outcome, name).toBe("unavailable");
       expect(view.csrfToken, name).toMatch(csrfShape);
     }
+  });
+
+  // A sign-in POST only ends in a session through the carrier: `completeMagicLink` (and every other
+  // completion, `signInCarrierReady`) refuses with `unavailable` when the store or the cipher is not
+  // wired. A form here would send a link whose callback is known to fail, so the gate withholds the
+  // token and says `unavailable`, whatever the query string asked for.
+  it("with no session store wired, a signed-out visitor gets no CSRF token and an unavailable outcome", async () => {
+    for (const outcome of [undefined, "rate_limited", "link_sent"]) {
+      const view = await buildLoginView({
+        request: makeRequest("company1.terraoi.app", null),
+        outcome,
+        ports: ports({ sessionStore: () => null }),
+      });
+      expect(view, String(outcome)).toEqual({ kind: "sign_in", csrfToken: null, outcome: "unavailable" });
+    }
+  });
+
+  it("with no token cipher wired, a signed-out visitor gets no CSRF token and an unavailable outcome", async () => {
+    for (const outcome of [undefined, "rate_limited", "link_sent"]) {
+      const view = await buildLoginView({
+        request: makeRequest("company1.terraoi.app", null),
+        outcome,
+        ports: ports({ tokenCipher: () => null }),
+      });
+      expect(view, String(outcome)).toEqual({ kind: "sign_in", csrfToken: null, outcome: "unavailable" });
+    }
+  });
+
+  // The backend_failure-with-host-ok case: a live session whose token pair cannot be read because no
+  // cipher is wired. Signing in again would hit the same missing cipher, so no form either.
+  it("a live session with no token cipher wired gets no CSRF token", async () => {
+    const store = memoryStore();
+    const view = await buildLoginView({
+      request: makeRequest("company1.terraoi.app", await sessionCookieFor(store, OWNER1)),
+      ports: ports({ sessionStore: () => store, tokenCipher: () => null }),
+    });
+    expect(view).toEqual({ kind: "sign_in", csrfToken: null, outcome: "unavailable" });
   });
 
   it("a membership read failure without a signing secret still issues no CSRF token", async () => {
