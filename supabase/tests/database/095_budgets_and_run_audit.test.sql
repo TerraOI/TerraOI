@@ -359,7 +359,8 @@ select ok(
 -- 33-35 (T-313 PR-5): the keys that stop double-booking. A duplicate reserve_v1 delivery for a known
 -- (organisation_id, attempt_id) returns the first reservation and books nothing new; the live stage key of
 -- the ingestion outbox is ingestion_jobs' unnamed unique key, so a duplicate delivery of the same stage
--- raises unique_violation (matched by SQLSTATE, never by a constraint name).
+-- raises unique_violation. The assertion matches SQLSTATE plus the violated key's column list, read from
+-- pg_constraint through the constraint name the error reports, so the test never hard-codes a name.
 create temporary table t_dup_before on commit drop as
   select (pg_temp.acct()).day_reserved_units as reserved,
          (select count(*) from public.budget_reservations
@@ -390,6 +391,8 @@ select ok(
 
 create or replace function pg_temp.dup_job() returns text
 language plpgsql as $$
+declare
+  v_con text;
 begin
   insert into public.ingestion_jobs (
     organisation_id, source_version_id, stage, executor, status, data_class, parser_generation, index_generation
@@ -398,11 +401,20 @@ begin
     'index', 'cloud_worker', 'queued', 'public', 'v-t313', 1);
   return 'ok';
 exception when others then
-  return sqlstate;
+  get stacked diagnostics v_con = constraint_name;
+  return sqlstate || ':' || coalesce((
+    select string_agg(a.attname, ',' order by k.ord)
+      from pg_constraint c
+      cross join lateral unnest(c.conkey) with ordinality as k(attnum, ord)
+      join pg_attribute a on a.attrelid = c.conrelid and a.attnum = k.attnum
+     where c.conrelid = 'public.ingestion_jobs'::regclass
+       and c.contype = 'u'
+       and c.conname = v_con), '?');
 end;
 $$;
-select is(pg_temp.dup_job() || ',' || pg_temp.dup_job(), 'ok,23505',
-  '35 a duplicate delivery of the same ingestion stage key raises unique_violation');
+select is(pg_temp.dup_job() || ',' || pg_temp.dup_job(),
+  'ok,23505:organisation_id,source_version_id,stage,parser_generation,index_generation',
+  '35 a duplicate delivery of the same ingestion stage key raises unique_violation on that column list');
 
 select * from finish();
 rollback;

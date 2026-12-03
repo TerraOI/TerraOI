@@ -201,7 +201,12 @@ describe("createBoundMeterPortFromBudgetLedger (F19 seam)", () => {
     ).rejects.toThrow(/daily budget ceiling/i);
   });
 
-  it("admits exactly the allowed number of concurrent runs at the ceiling", async () => {
+  // This exercises only the in-memory double: its reserve() has no await between the ceiling check and
+  // the booking, so these calls run one after another even under Promise.allSettled. It is NOT evidence
+  // that N concurrent runs cannot exceed the ceiling. That authority is the `for update` row lock in
+  // reserve_v1 (20261124120000_budget_reserve.sql), which no test exercises yet: it needs a
+  // multi-session database harness.
+  it("ceiling holds across sequential reserves on the in-memory double", async () => {
     const allowed = 5;
     const ledger = createInMemoryBudgetLedger({ dailyCeiling: allowed * 100 });
     const meter = createBoundMeterPortFromBudgetLedger(ledger);
@@ -211,7 +216,7 @@ describe("createBoundMeterPortFromBudgetLedger (F19 seam)", () => {
         meter.reserve({
           organisationId: ORG,
           runId: `aaaaaaaa-aaaa-4aaa-8aaa-${String(i).padStart(12, "0")}`,
-          attemptId: `concurrent-${i}`,
+          attemptId: `sequential-${i}`,
           task: "compose",
           providerKey: "local_box",
           maxInputUnits: 50,
