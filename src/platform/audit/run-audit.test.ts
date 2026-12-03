@@ -72,6 +72,29 @@ describe("commitRunResult (F22 / F40)", () => {
     expect(await store.listAttempts(ORG, RUN)).toHaveLength(1);
   });
 
+  it("returns persist_failed, not an exception, when an attempt cannot be appended", async () => {
+    const inner = createInMemoryRunAuditStore();
+    let commitCalls = 0;
+    const store = {
+      ...inner,
+      async appendAttempt() {
+        throw new Error("audit store unreachable");
+      },
+      async commit(input: CommitRunResultInput) {
+        commitCalls += 1;
+        return inner.commit(input);
+      },
+    };
+
+    await expect(commitRunResult(store, commitInput())).resolves.toEqual({
+      ok: false,
+      reason: "persist_failed",
+    });
+    // The run is not committed on a partial attempt ledger.
+    expect(commitCalls).toBe(0);
+    expect(inner.commits()).toHaveLength(0);
+  });
+
   it("is append-only: a second commit for the same run is refused", async () => {
     const store = createInMemoryRunAuditStore();
     expect((await commitRunResult(store, commitInput())).ok).toBe(true);
