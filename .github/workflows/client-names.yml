@@ -4,9 +4,16 @@ name: Client names
 # `pull_request` CI can read can be printed by any same-repo PR, which runs its own workflow and code.
 #
 # `pull_request_target` runs this file and scripts/ from the base branch, so a PR cannot change what
-# runs here. The PR's evals/ files are fetched and read as git blobs (data) only: never checked out,
-# installed, imported or executed. The secret is an environment secret of `eval-denylist`, whose
-# deployment branches are limited to main. Output is pass/fail and file paths only.
+# runs here. The PR's changed evals/ files are fetched and read as git blobs (data) only: never
+# checked out, installed, imported or executed. The secret is an environment secret of
+# `eval-denylist`, whose deployment branches are limited to main.
+#
+# The result is still an oracle: each run says whether the change names someone on the list. The
+# repo is public, so any fork can open a PR, and pull_request_target would run for it. So:
+# - only repository collaborators reach the job that holds the secret; any other author gets the
+#   `client-names-untrusted` job, which has no environment and no secret, and fails;
+# - each run prints one line, `pass` or `fail: ...`, never a path, count, name or index;
+# - a change with more than 200 evals/ files is refused before anything is matched.
 
 on:
   pull_request_target:
@@ -24,6 +31,8 @@ concurrency:
 jobs:
   client-names:
     name: client-names
+    # Trusted authors only (and pushes to main). A fork PR never reaches the secret step.
+    if: github.event_name == 'push' || contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.pull_request.author_association)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     environment: eval-denylist
@@ -39,21 +48,35 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          case "$PR_NUMBER" in ''|*[!0-9]*) echo "invalid PR number; failing closed"; exit 1 ;; esac
-          git fetch --no-tags --depth=1 origin "+refs/pull/${PR_NUMBER}/head:refs/remotes/pr/head"
+          case "$PR_NUMBER" in ''|*[!0-9]*) echo "fail: invalid PR number"; exit 1 ;; esac
+          git fetch --quiet --no-tags --depth=1 origin "+refs/pull/${PR_NUMBER}/head:refs/remotes/pr/head"
           if [ "$(git rev-parse refs/remotes/pr/head)" != "$HEAD_SHA" ]; then
-            echo "The PR head moved after this run started; the newer run checks it. Failing closed."
+            echo "fail: the PR head moved after this run started; the newer run checks it"
             exit 1
           fi
 
-      - name: Scan the PR's evals/ files for deny-listed client names
+      - name: Scan the PR's changed evals/ files for deny-listed client names
         if: github.event_name == 'pull_request_target'
         env:
           EVAL_CLIENT_DENYLIST: ${{ secrets.EVAL_CLIENT_DENYLIST }}
-        run: node scripts/check-client-names.mjs --git-ref refs/remotes/pr/head
+        run: node scripts/check-client-names.mjs --git-ref refs/remotes/pr/head --base HEAD
 
       - name: Scan evals/ on main for deny-listed client names
         if: github.event_name == 'push'
         env:
           EVAL_CLIENT_DENYLIST: ${{ secrets.EVAL_CLIENT_DENYLIST }}
-        run: node scripts/check-client-names.mjs --dir evals
+        run: node scripts/check-client-names.mjs --dir evals --summary
+
+  client-names-untrusted:
+    name: client-names-untrusted
+    # Every other PR author (forks, first-time contributors): no environment, no secret, no checkout.
+    # A skipped job counts as passing, so a required check must list both jobs: each PR runs exactly
+    # one of them, and the other is skipped.
+    if: github.event_name == 'pull_request_target' && !contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.pull_request.author_association)
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Refuse untrusted authors
+        run: |
+          echo "client-name check runs only for repository collaborators; a maintainer must review evals/ changes from forks"
+          exit 1
