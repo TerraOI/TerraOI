@@ -60,6 +60,20 @@ const TENANCY_IMPORT = "@/platform/tenancy/host";
 /** What this module may import: the schema library, its own files, and the two merged helpers. */
 const ALLOWED_IMPORTS = new Set(["zod", "./email", TENANCY_IMPORT, "@/platform/identity/email"]);
 
+/**
+ * `email-branding.ts` is the one pure builder that reads the validated brand (T-204): it may import
+ * the brand contract and the branding module's loaded-brand surface, and nothing else beyond the list
+ * above. No other file in this module gets these.
+ */
+const BRANDING_BUILDER = `${MODULE}/email-branding.ts`;
+const BRANDING_BUILDER_IMPORTS = new Set([
+  "@/contracts/tenant-brand",
+  "@/platform/branding/brand-modes",
+  "@/platform/branding/brand-source",
+  "@/platform/branding/kit-brand",
+  "@/platform/branding/tenant-brand",
+]);
+
 function importSpecifiers(source: string): string[] {
   const found: string[] = [];
   for (const match of source.matchAll(/(?:^|\n)\s*(?:import|export)[\s\S]*?from\s+"([^"]+)"/g)) {
@@ -114,7 +128,7 @@ function violations(path: string, source: string): string[] {
   }
   if (code.includes("platform/gateway")) findings.push(`${path} reaches for the model gateway (AGENTS.md §4.3)`);
   for (const specifier of importSpecifiers(code)) {
-    if (!ALLOWED_IMPORTS.has(specifier)) findings.push(`${path} imports ${specifier}`);
+    if (!ALLOWED_IMPORTS.has(specifier) && !(path === BRANDING_BUILDER && BRANDING_BUILDER_IMPORTS.has(specifier))) findings.push(`${path} imports ${specifier}`);
   }
   return findings;
 }
@@ -163,6 +177,7 @@ describe("the module has no way to ask whether an address belongs to a person", 
 describe("the scans are looking at real text (a guard that saw nothing is not a guard)", () => {
   it("the module actually has the three code files this packet owns", () => {
     expect(codeFiles).toEqual([
+      `${MODULE}/email-branding.ts`,
       `${MODULE}/email-fixtures.ts`,
       `${MODULE}/email.ts`,
       `${MODULE}/postmark-adapter.ts`,
