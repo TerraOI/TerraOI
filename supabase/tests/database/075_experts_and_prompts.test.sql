@@ -162,11 +162,12 @@ select is_empty(
 
 select is(
   (select count(*)::integer
-     from (values ('public.service_definitions'), ('public.tenant_services'), ('public.tenant_experts')) as t(name)
-    where has_any_column_privilege('authenticated', t.name, 'SELECT')),
+     from (values ('public.service_definitions'), ('public.tenant_services')) as t(name)
+    where has_table_privilege('authenticated', t.name, 'SELECT'))
+  + (case when has_any_column_privilege('authenticated', 'public.tenant_experts', 'SELECT') then 1 else 0 end),
   3,
-  '12 authenticated holds SELECT on service_definitions, tenant_services and tenant_experts '
-  || '(tenant_experts column-level only since #330; see 112-118)'
+  '12 authenticated holds table SELECT on service_definitions and tenant_services, and '
+  || 'column-level SELECT on tenant_experts (since #330; see 112-118)'
 );
 
 select is_empty(

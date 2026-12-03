@@ -12,8 +12,8 @@
 --      vocabulary_override, created_at, updated_at;
 --   3. revokes SELECT (collection_bindings) explicitly as well, so the intent is on record.
 --
--- Nothing else changes. authenticated held only SELECT on this table (075 test 10), anon,
--- service_role and toi_control_plane hold nothing (075 tests 9 and 13), and the RLS policy
+-- Nothing else changes: grants to other roles are untouched (this migration names only
+-- authenticated; see 075 tests 9, 10 and 13 for the roles they pin), and the RLS policy
 -- `tenant_experts_scoped_read` is untouched. New columns added later are NOT readable by members
 -- until a migration grants them by name.
 --
