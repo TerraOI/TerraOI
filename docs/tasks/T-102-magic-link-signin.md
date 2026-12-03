@@ -7,6 +7,7 @@ Plan refs: §4.2, §4.4; F02, F05 (invite part)
 These supersede anything below that disagrees.
 - **Staging evidence is owed, not waived** ([#94](https://github.com/TerraOI/TerraOI/issues/94), COORDINATION.md §6a): status reads "code complete; staging evidence owed" until T-105 ([#64](https://github.com/TerraOI/TerraOI/issues/64)) and `SESSION_DB` ([#75](https://github.com/TerraOI/TerraOI/issues/75)) land and the run is recorded. Until then `unresolvedSessionStore()` answering "unavailable" is correct behaviour.
 - **Add a loopback test now:** the real callback and sign-out handlers over Node `http` (`listen(0)` on `127.0.0.1`) with the in-memory session store and email fakes; assert the `Set-Cookie` attributes on the wire (host-only, `Secure`, `HttpOnly`, `SameSite`, path) and the no-access response for `left@company1.test`.
+- **Tenant context access lists, D-4** ([#297 ruling](https://github.com/TerraOI/TerraOI/issues/297#issuecomment-7384587735), 2026-12-03; FAQ-0022): this packet populates `TenantContext.permittedServiceKeys` and `permittedProjectIds` from one new scoped SECURITY INVOKER RPC (for example `current_access_v1(p_organisation_id)`). In one transaction it returns the enabled `tenant_services` keys, the caller's memberships in active projects, and `policy_revision`. It is called only after `current_membership_v1` returns `active`. `resolveTenantContext` stamps the revision this RPC returns, so the pre-delivery recheck catches a mid-run revocation. A failed or malformed read raises `backend_failure`, never `[]`; a genuinely empty result is `[]` and is refused `out_of_scope`. `roles` stays `[]`, recorded as owed (FAQ-0022). The same PR corrects the stale attribution at `tenancy-data-api.ts:179-181`. Whether this slice is handed over from its current claimant is a separate owner call.
 
 ## Goal
 An invited person signs in on their tenant origin with an email magic link; a verified identity
@@ -16,10 +17,12 @@ cookies, and state-changing requests require exact-Origin plus CSRF checks.
 ## Owns (may edit)
 - `src/platform/identity/`, `src/app/(tenant)/login/`, `src/app/auth/` callback routes
 - `src/platform/identity/*.test.ts`, `supabase/tests/database/011_identity*.test.sql`
+- D-4 ruling: one new migration (`<timestamp after main's newest>_current_access.sql`, the RPC with full-signature revokes, a grant to `authenticated` and a `001` allow-list row), `supabase/tests/database/018_current_access.test.sql`, and, under a FAQ-0007 authorization named in the PR, `src/platform/tenancy/resolve-tenant-context.ts` and its test (T-101's merged files)
 
 ## Must not edit
-- `src/contracts/`, `src/platform/tenancy/` (T-101), `supabase/migrations/` unless this packet
-  lands its own `YYYYMMDDHHMMSS_identity.sql` (protected, timestamp agreed in the daily sync)
+- `src/contracts/`, `src/platform/tenancy/` (T-101) except `resolve-tenant-context.ts` and its test under the
+  FAQ-0007 authorization named in the D-4 PR, `supabase/migrations/` unless this packet lands its own
+  `YYYYMMDDHHMMSS_identity.sql` or the D-4 `<timestamp>_current_access.sql` (protected, timestamp agreed in the daily sync)
 
 ## Contract
 `TenantContext.membershipStatus` must be the literal `"active"`
