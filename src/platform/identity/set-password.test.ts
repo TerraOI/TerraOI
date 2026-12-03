@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { issueCsrfToken } from "./csrf";
 import { issueSession } from "./session";
@@ -274,4 +274,91 @@ describe("handleSetPassword (POST /auth/set-password)", () => {
     const boom = await post({ configure: (s) => { s.boom = true; } });
     expect(outcomeOf(boom.response)).toBe("unavailable");
   });
+});
+
+// T-102 (ports dc71121, AUD-001, by wyuinline): on a partial deploy the real `findHost` throws (no
+// Supabase bindings) and `allowRequest` throws (no `IDENTITY_RATE_LIMITER`). Both surfaces answer
+// "unavailable" instead of a 500; nothing reaches GoTrue and the recovery grant is left in place.
+describe("set-password with unbound bindings (T-102, AUD-001)", () => {
+  const BINDING_ERROR = "SUPABASE_URL and SUPABASE_ANON_KEY bindings are required";
+  const LIMITER_ERROR = "IDENTITY_RATE_LIMITER binding missing";
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  function expectOneFixedLine(errors: { mock: { calls: unknown[][] } }, step: string) {
+    expect(errors.mock.calls).toHaveLength(1);
+    expect(errors.mock.calls[0]?.[1]).toEqual({ host: HOST_A, step });
+    const logged = JSON.stringify(errors.mock.calls);
+    expect(logged).not.toContain(BINDING_ERROR);
+    expect(logged).not.toContain(LIMITER_ERROR);
+  }
+
+  it("the view redirects to login as unavailable when the host lookup throws", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const h = await harness();
+    const view = await buildSetPasswordView({
+      request: new Request(`https://${HOST_A}${SET_PASSWORD_PATH}`, {
+        headers: { cookie: `${h.sessionCookie}; ${h.grantCookie}` },
+      }),
+      ports: {
+        ...h.ports,
+        findHost: async () => {
+          throw new Error(BINDING_ERROR);
+        },
+      },
+    });
+    expect(view.kind).toBe("redirect");
+    if (view.kind !== "redirect") return;
+    expect(locationOf(view.response).pathname).toBe("/login");
+    expect(outcomeOf(view.response)).toBe("unavailable");
+    expect(view.response.headers.getSetCookie()).toHaveLength(0);
+    expectOneFixedLine(errors, "findHost");
+  });
+
+  it("the POST answers unavailable when the host lookup throws, before any session or provider work", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { response, h } = await post({
+      configure: (s) => {
+        s.ports = {
+          ...s.ports,
+          findHost: async () => {
+            throw new Error(BINDING_ERROR);
+          },
+        };
+      },
+    });
+    expect(response.status).toBe(303);
+    expect(locationOf(response).pathname).toBe("/login");
+    expect(outcomeOf(response)).toBe("unavailable");
+    expect(response.headers.getSetCookie()).toHaveLength(0);
+    expect(h.updates).toHaveLength(0);
+    expect(h.limiterKeys).toHaveLength(0);
+    expectOneFixedLine(errors, "findHost");
+  });
+
+  it.each(["rateLimitKey", "allowRequest"] as const)(
+    "a throwing %s answers unavailable on the set-password surface and never reaches GoTrue",
+    async (broken) => {
+      const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+      const { response, h } = await post({
+        configure: (s) => {
+          s.ports = {
+            ...s.ports,
+            [broken]: async () => {
+              throw new Error(LIMITER_ERROR);
+            },
+          };
+        },
+      });
+      expect(response.status).toBe(303);
+      expect(locationOf(response).pathname).toBe(SET_PASSWORD_PATH);
+      expect(outcomeOf(response)).toBe("unavailable");
+      // The grant is not cleared: the user can retry once the limiter is bound.
+      expect(response.headers.getSetCookie()).toHaveLength(0);
+      expect(h.updates).toHaveLength(0);
+      expectOneFixedLine(errors, broken);
+    },
+  );
 });
