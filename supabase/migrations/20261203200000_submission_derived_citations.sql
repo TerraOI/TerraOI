@@ -10,17 +10,19 @@
 -- set is then the distinct non-null `source_version_id` of that run's `agent_run_evidence`, which the
 -- server wrote from the cited source rows at delivery (chat_complete_run_v1, §6.2). A client-sent id
 -- outside that set is 22023. The derived set, not the client's list, feeds the readability check,
--- the class rule, FAQ-0018 containment and the stored `cited_source_version_ids`. A `note` keeps the
--- client's citations: it is the employee's own words, and no evidence exists to derive from. A
--- note's `p_agent_run_id` stays the opaque provenance it was (087 test 7 names a run that does not
--- exist).
+-- the class rule, FAQ-0018 containment and the stored `cited_source_version_ids`. A `note` with no
+-- run keeps the client's citations: it is the employee's own words, and no evidence exists to derive
+-- from. A `note` that names a run is held to that run exactly as an answer is (the same run rule,
+-- the same derived set), because the read has no kind and derives from any run it is given; a note
+-- could otherwise send the same run and a shorter list to get past the read's decision (087 tests
+-- 77-81). Before this, a note's run id was unchecked provenance.
 --
 -- Order of refusals, the same in the submit and the read so that they agree (087 test 47):
 --   28000 scope or membership
 --   22023 kind / text / context class (submit only: the read takes none of them)
 --   22023 no run for an answer or correction (submit only: the read has no kind; a read without a
---         run is a note's read), a run that is not the caller's answered or partial run in this
---         organisation
+--         run is a note's read), a run (named by any kind) that is not the caller's answered or
+--         partial run in this organisation
 --   42501 a version in the run's evidence the caller can no longer read (F24, F14, T-214)
 --   22023 a client id outside the run's evidence
 --   42501 target collection not readable (submit only), then a cited version not readable (note)
@@ -83,12 +85,14 @@ begin
     raise exception 'context data class is invalid' using errcode = '22023';
   end if;
 
-  -- FAQ-0025: an answer or a correction cites what its run's evidence cites, nothing else.
-  if p_kind in ('answer', 'correction') then
-    if p_agent_run_id is null then
-      raise exception 'an answer or correction must name the run it came from (FAQ-0025)'
-        using errcode = '22023';
-    end if;
+  -- FAQ-0025: an answer or a correction cites what its run's evidence cites, nothing else. A
+  -- submit that names a run derives from it whatever its kind, as the read (which has no kind)
+  -- does; only a note with no run keeps the client's list.
+  if p_kind in ('answer', 'correction') and p_agent_run_id is null then
+    raise exception 'an answer or correction must name the run it came from (FAQ-0025)'
+      using errcode = '22023';
+  end if;
+  if p_agent_run_id is not null then
     if not exists (
       select 1
         from public.agent_runs r
@@ -222,7 +226,7 @@ end;
 $$;
 
 comment on function public.submit_employee_knowledge_v1(uuid, uuid, text, text, text, uuid[], uuid, timestamptz) is
-  'F15: create a knowledge_submissions row. An answer or correction must name the caller''s own answered or partial run in this organisation (22023 otherwise), and its cited set is that run''s evidence; a client id outside it is 22023 (FAQ-0025). A note keeps the client''s citations. Class is max(context, cited versions); collection must clear it. Audience (the collection''s project, or tenant-wide) must be contained in every cited source''s audience (FAQ-0018): 23514 with DETAIL sources_span_projects or audience_wider_than_sources. No knowledge.write required (#39).';
+  'F15: create a knowledge_submissions row. An answer or correction must name the caller''s own answered or partial run in this organisation (22023 otherwise), and its cited set is that run''s evidence; a client id outside it is 22023 (FAQ-0025). A note that names a run is held to the same rule; a note with no run keeps the client''s citations. Class is max(context, cited versions); collection must clear it. Audience (the collection''s project, or tenant-wide) must be contained in every cited source''s audience (FAQ-0018): 23514 with DETAIL sources_span_projects or audience_wider_than_sources. No knowledge.write required (#39).';
 
 -- ---------------------------------------------------------------- knowledge_submission_audiences_v1
 drop function public.knowledge_submission_audiences_v1(uuid, uuid[]);
