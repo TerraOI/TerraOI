@@ -8,8 +8,10 @@ import {
   adversarialClassesPresent,
   assertSourceAndLocator,
   findClientIdentifyingHits,
+  findClientNameHits,
   listExpertCaseFiles,
   loadAndParseCase,
+  loadClientDenylist,
 } from "../case-validation";
 
 /**
@@ -19,6 +21,12 @@ import {
 
 const EXPERT = "uav-expert";
 const EXPERT_DIR = join(dirname(fileURLToPath(import.meta.url)));
+
+// FAQ-0019: client names come only from the EVAL_CLIENT_DENYLIST secret. CI fails closed without
+// it; a local run skips only the name check, with this warning. It goes straight to stderr because
+// vitest's default reporter hides console output from passing tests (silent: "passed-only").
+const denylist = loadClientDenylist(process.env);
+if (denylist.kind === "skip") process.stderr.write(`warning: ${denylist.warning}\n`);
 
 describe(`evals/${EXPERT} cases (T-315)`, () => {
   const paths = listExpertCaseFiles(EXPERT_DIR);
@@ -43,6 +51,17 @@ describe(`evals/${EXPERT} cases (T-315)`, () => {
       const hits = findClientIdentifyingHits(JSON.stringify(caseFile));
       expect(hits, path).toEqual([]);
     }
+  });
+
+  it("the client-name deny list is set in CI (FAQ-0019)", () => {
+    if (denylist.kind === "missing") throw new Error(denylist.message);
+  });
+
+  it.skipIf(denylist.kind !== "ok")("no case names a client on the deny list (FAQ-0019)", () => {
+    const entries = denylist.kind === "ok" ? denylist.entries : [];
+    // Hits carry the entry number and path only; the matched name is never printed.
+    const hits = cases.flatMap(({ path, caseFile }) => findClientNameHits(JSON.stringify(caseFile), entries, path));
+    expect(hits).toEqual([]);
   });
 
   it("the six §14.1 step-2 adversarial classes are present before domain approval", () => {

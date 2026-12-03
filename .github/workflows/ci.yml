@@ -28,6 +28,10 @@ jobs:
       - run: pnpm lint
       - run: pnpm typecheck
       - run: pnpm test
+        env:
+          # FAQ-0019: client names for the eval validator; owner-maintained, never in the repo.
+          # The evals cases tests fail closed in CI when it is missing. Never echo it.
+          EVAL_CLIENT_DENYLIST: ${{ secrets.EVAL_CLIENT_DENYLIST }}
       - run: pnpm check:structure
       - run: pnpm check:docs
       - run: pnpm build
