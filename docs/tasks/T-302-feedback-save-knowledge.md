@@ -8,6 +8,7 @@ Plan refs: §7.4, §6.1 (Employee knowledge capture), §6.2, §15.0 ("Feedback b
 ## Supervisor rulings to apply (2026-11-09)
 These supersede anything below that disagrees.
 - **Split decided** ([#73](https://github.com/TerraOI/TerraOI/issues/73)): this packet owns the four answer controls, the submission form and the reviewer queue screens, and calls [T-302b](./T-302b-knowledge-submissions.md)'s routes; it writes no knowledge table. Gates #41, #39 and #21 are answered.
+- **Audience containment** (owner ruling 2026-12-03, [FAQ-0024](../FAQ.md), [#337](https://github.com/TerraOI/TerraOI/pull/337)): this packet owns the server half of [FAQ-0018](../FAQ.md) as well as the screens. That covers the containment re-check in `submit_employee_knowledge_v1` and the `knowledge_submission_audiences_v1` read, in one migration, together with their `087` cases. The rest of the submission table, the RPC and the routes stay [T-302b](./T-302b-knowledge-submissions.md)'s. The amendment to "Writes no knowledge table" is narrow: T-302 writes no table it does not own and adds no route under `src/app/api/knowledge/`.
 - **Eval drafts** ([#102](https://github.com/TerraOI/TerraOI/issues/102)): when an `Incorrect` or `Suggest correction` rating is saved, call T-312's `draft_eval_case_from_feedback_v1`; the draft itself is T-312's.
 
 ## Goal
@@ -26,12 +27,19 @@ normal versioned source. Chat text never becomes company fact by itself (§7.4).
 - one migration `supabase/migrations/YYYYMMDDHHMMSS_chat_feedback.sql` for the rating rows only —
   `(run_id, user, kind, correction_text?)`, one rating per user per run, under RLS; timestamp agreed in
   the daily sync; merged migrations are never edited
+- one migration `supabase/migrations/20261203130000_submission_audience_containment.sql`
+  (FAQ-0018 containment and its read; owner ruling 2026-12-03, [FAQ-0024](../FAQ.md)), plus its two
+  functions' rows in `supabase/tests/database/001_function_privileges.test.sql`
+- the FAQ-0018 audience-containment cases in `supabase/tests/database/087_knowledge_submissions.test.sql`
+  (shared with T-302b, which keeps the file's other cases)
+- `src/contracts/database.types.ts` regenerated from CI only ([FAQ-0009](../FAQ.md)); no hand edits
 - `supabase/tests/database/085_chat_feedback.test.sql`, `src/components/chat/feedback.test.tsx`,
   `src/components/knowledge/submission-review.test.tsx`
 
 ## Must not edit
 `src/platform/knowledge/` and `src/app/api/knowledge/` (Lane 2 owns knowledge writes and its route
-folders, [FAQ-0005](../../docs/FAQ.md)); `src/contracts/`; merged migrations; the chat tables T-104
+folders, [FAQ-0005](../../docs/FAQ.md)); `src/contracts/` other than the CI-generated
+`database.types.ts`; merged migrations; the chat tables T-104
 creates beyond adding this packet's own feedback table. Ask for anything outside this list through
 [COORDINATION.md §2](../../docs/COORDINATION.md) rather than editing it.
 
