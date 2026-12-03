@@ -28,7 +28,7 @@
 --
 -- Timestamp: later than main's newest (`20261126200000_publish_stage_lease.sql`) and every open PR's
 -- migration (`20261127100000_chat_feedback.sql`, #305), per COORDINATION §3.
--- pgTAP: `075_experts_and_prompts` 85-108. Function privileges: `001` test 33 already asserts that
+-- pgTAP: `075_experts_and_prompts` 85-111. Function privileges: `001` test 33 already asserts that
 -- no request role can execute anything in `gateway_config`; no allow-list row (FAQ-0010).
 
 begin;

@@ -21,7 +21,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(108);
+select plan(111);
 
 -- ---------------------------------------------------------------- helpers (pg_temp, security invoker)
 create function pg_temp.try_sql(p_sql text)
@@ -1105,13 +1105,13 @@ select is(
   '84 delete tenant_experts (+1), disable tenant_services (+1), identical update (0), delete tenant_services (+1) move only company2 policy_revision'
 );
 
--- ================================================================ 85-108 T-117 PR-4b: server-path expert release read
+-- ================================================================ 85-111 T-117 PR-4b: server-path expert release read
 -- `gateway_config.load_expert_release_v1` (T-117 D-3 ruling, #297 issuecomment-7384587735; FAQ-0021).
 -- SECURITY DEFINER for `toi_gateway_config` over CONFIG_DB, no table grants. It re-derives scope and
 -- entitlement inside the function (plan §4.3: a read that bypasses RLS scopes itself) and returns at
 -- most one `published` row carrying the STORED organisation_id. Every other case is zero rows.
 -- Each negative probe runs its setup inside a subtransaction that is always rolled back, so probes
--- cannot leak state into each other (108 checks that).
+-- cannot leak state into each other (111 checks that).
 
 -- 105_provider_health.test.sql's idiom: SET ROLE only works for roles the session is a member of.
 grant toi_gateway_config to postgres;
@@ -1400,7 +1400,50 @@ select is(
   '106 a null organisation returns zero rows (STRICT itself is pinned by 86)'
 );
 
--- ---------------------------------------------------------------- 107-108 isolation controls
+-- ---------------------------------------------------------------- 107-109 each remaining condition has a decoy
+-- Each setup adds a row that only one condition of the loader excludes, so removing that condition
+-- changes the count.
+select is(
+  pg_temp.as_gateway(null,
+    $q$ select count(*)::text from gateway_config.load_expert_release_v1(
+          '11111111-1111-4111-8111-111111111111', 'gpr-expert', '9.0.0') $q$),
+  '0',
+  '107 another expert key at the tenant''s pinned version returns zero rows: the requested key is matched, not just org and version'
+);
+
+select is(
+  pg_temp.as_gateway(
+    $s$ insert into public.expert_definitions (
+          expert_key, version, service_key, instruction_template_version, retrieval_profile_version,
+          tool_keys, workflow_keys, answer_schema_version, evaluation_set_version, risk_class,
+          prompt_template_id, prompt_template_version, model_chains, embedding_index_key, limits,
+          clarification_policy, refusal_templates, min_verifier_tier, status)
+        select 'uav-ops-expert', ed.version, ed.service_key, ed.instruction_template_version,
+               ed.retrieval_profile_version, ed.tool_keys, ed.workflow_keys, ed.answer_schema_version,
+               ed.evaluation_set_version, ed.risk_class, ed.prompt_template_id, ed.prompt_template_version,
+               ed.model_chains, ed.embedding_index_key, ed.limits, ed.clarification_policy,
+               ed.refusal_templates, ed.min_verifier_tier, 'published'
+          from public.expert_definitions ed
+         where ed.expert_key = 'uav-expert' and ed.version = '9.0.0' $s$,
+    $q$ select count(*)::text || '|' || string_agg(expert_key, ',')
+          from gateway_config.load_expert_release_v1(
+            '11111111-1111-4111-8111-111111111111', 'uav-expert', '9.0.0') $q$),
+  '1|uav-expert',
+  '108 a second published expert under the same service at the same version is never joined in: the release is matched by expert key'
+);
+
+select is(
+  pg_temp.as_gateway(
+    $s$ insert into toi_control.lifecycle_switches (scope_kind, scope_key, state, reason, actor_role, requested_by)
+        values ('expert', 'uav-expert', 'on', '075 PR-4b switched back on', current_user, 'supervisor@terraoi.test'),
+               ('provider', 'uav-expert', 'off', '075 PR-4b provider scope', current_user, 'supervisor@terraoi.test') $s$,
+    $q$ select count(*)::text from gateway_config.load_expert_release_v1(
+          '11111111-1111-4111-8111-111111111111', 'uav-expert', '9.0.0') $q$),
+  '1',
+  '109 an expert switch row in state on, or an off switch of another scope kind with the same key, still serves the release'
+);
+
+-- ---------------------------------------------------------------- 110-111 isolation controls
 select is(
   pg_temp.as_gateway(
     $s$ insert into public.tenant_services (organisation_id, service_key, enabled)
@@ -1414,7 +1457,7 @@ select is(
           from gateway_config.load_expert_release_v1(
             '22222222-2222-4222-8222-222222222222', 'uav-expert', '9.0.0') $q$),
   '22222222-2222-4222-8222-222222222222|{}',
-  '107 when another org is entitled to the same release it gets only its own stored row and bindings, never company1''s; '
+  '110 when another org is entitled to the same release it gets only its own stored row and bindings, never company1''s; '
   || 'a switch on a different expert has no effect'
 );
 
@@ -1423,7 +1466,7 @@ select is(
     $q$ select count(*)::text from gateway_config.load_expert_release_v1(
           '11111111-1111-4111-8111-111111111111', 'uav-expert', '9.0.0') $q$),
   '1',
-  '108 after every probe the positive case still returns one row: probe setups were rolled back'
+  '111 after every probe the positive case still returns one row: probe setups were rolled back'
 );
 
 select * from finish();
