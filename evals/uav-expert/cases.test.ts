@@ -22,7 +22,7 @@ import {
 const EXPERT = "uav-expert";
 const EXPERT_DIR = join(dirname(fileURLToPath(import.meta.url)));
 
-// FAQ-0020: the client-name check here is local opt-in. It runs when EVAL_CLIENT_DENYLIST is set and
+// FAQ-0023: the client-name check here is local opt-in. It runs when EVAL_CLIENT_DENYLIST is set and
 // is skipped otherwise, with this warning; the trusted client-names workflow owns fail-closed. The
 // warning goes straight to stderr because vitest's default reporter hides console output from
 // passing tests (silent: "passed-only").
@@ -54,7 +54,7 @@ describe(`evals/${EXPERT} cases (T-315)`, () => {
     }
   });
 
-  it.skipIf(denylist.kind !== "ok")("no case names a client on the deny list (local opt-in, FAQ-0020)", () => {
+  it.skipIf(denylist.kind !== "ok")("no case names a client on the deny list (local opt-in, FAQ-0023)", () => {
     const patterns = denylist.kind === "ok" ? denylist.patterns : [];
     // Hits carry the path only; the matched name is never printed.
     const hits = cases.flatMap(({ path, caseFile }) => findClientNameHits(JSON.stringify(caseFile), patterns, path));

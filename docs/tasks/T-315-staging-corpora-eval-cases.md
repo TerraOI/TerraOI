@@ -70,7 +70,7 @@ points may be committed **at all** (§4.7 + §6.2) is a decision owed, not made 
 - [ ] negative: nothing client-identifying is committed — the validator fails on a client name, object key, site
       identifier or quoted document sentence in any `evals/` file (AGENTS.md §4.7). Client names come from
       the `EVAL_CLIENT_DENYLIST` secret of the `eval-denylist` environment, never the repo, and are checked
-      only by the trusted `client-names` workflow, never in PR CI ([FAQ-0020](../FAQ.md)); quotes over 11 words
+      only by the trusted `client-names` workflow, never in PR CI ([FAQ-0023](../FAQ.md)); quotes over 11 words
       fail; SharePoint site ids, tenant URLs and `-my.sharepoint.com` OneDrive URLs fail (owner ruling
       2026-12-03, [FAQ-0019](../FAQ.md))
 - [ ] failure: a scanned PDF with the box offline stays in `extracting` as "queued for OCR" (T-211) and the

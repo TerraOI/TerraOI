@@ -1,6 +1,6 @@
 name: Client names
 
-# FAQ-0020: the eval client-name deny list check. It runs only here, never in PR CI: a secret that
+# FAQ-0023: the eval client-name deny list check. It runs only here, never in PR CI: a secret that
 # `pull_request` CI can read can be printed by any same-repo PR, which runs its own workflow and code.
 #
 # `pull_request_target` runs this file and scripts/ from the base branch, so a PR cannot change what

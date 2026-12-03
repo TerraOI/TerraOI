@@ -77,7 +77,7 @@ describe("findClientIdentifyingHits planted violations", () => {
   });
 });
 
-describe("client-name deny list (FAQ-0019, FAQ-0020)", () => {
+describe("client-name deny list (FAQ-0019, FAQ-0023)", () => {
   // Invented names only; real client names live in the eval-denylist environment secret, never here.
   const RAW = "Synthetic Client Zeta, Omicron (Pty) Ltd\n\n  ,Ab,  Q.R.S Holdings \r\nPlaceholder Co.";
   const hit = (where: string) => [`${where}: ${CLIENT_NAME_HIT}`];
@@ -120,7 +120,7 @@ describe("client-name deny list (FAQ-0019, FAQ-0020)", () => {
     for (const env of envs) {
       expect(loadClientDenylist(env)).toEqual({ kind: "skip", warning: DENYLIST_SKIPPED_LOCALLY });
     }
-    expect(DENYLIST_SKIPPED_LOCALLY).toContain("FAQ-0020");
+    expect(DENYLIST_SKIPPED_LOCALLY).toContain("FAQ-0023");
   });
 
   it("runs the check whenever the variable holds a usable entry", () => {
@@ -182,10 +182,10 @@ describe("committed eval text files (retrieval fixtures and markdown)", () => {
     }
   });
 
-  // Local opt-in (FAQ-0020): runs only when EVAL_CLIENT_DENYLIST is set. The cases tests print the
+  // Local opt-in (FAQ-0023): runs only when EVAL_CLIENT_DENYLIST is set. The cases tests print the
   // skip warning; the trusted client-names workflow is the fail-closed check.
   const denylist = loadClientDenylist(process.env);
-  it.skipIf(denylist.kind !== "ok")("names no client on the deny list (local opt-in, FAQ-0020)", () => {
+  it.skipIf(denylist.kind !== "ok")("names no client on the deny list (local opt-in, FAQ-0023)", () => {
     const patterns = denylist.kind === "ok" ? denylist.patterns : [];
     const hits = files.flatMap((path) => findClientNameHits(readFileSync(path, "utf8"), patterns, path));
     expect(hits).toEqual([]);

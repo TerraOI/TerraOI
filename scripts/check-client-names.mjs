@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Trusted pre-merge check: no file under evals/ names a client on the deny list (FAQ-0020).
+// Trusted pre-merge check: no file under evals/ names a client on the deny list (FAQ-0023).
 // Usage:
 //   node scripts/check-client-names.mjs --git-ref <head> --base <base>
 //       CI, PR: scan the evals/ files the head adds or modifies against base, read as git blobs

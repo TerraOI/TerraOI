@@ -147,7 +147,7 @@ export function listEvalTextFiles(evalsDir: string): string[] {
 }
 
 /**
- * Client-name deny list (FAQ-0019, FAQ-0020). The names live only in the `EVAL_CLIENT_DENYLIST`
+ * Client-name deny list (FAQ-0019, FAQ-0023). The names live only in the `EVAL_CLIENT_DENYLIST`
  * secret of the `eval-denylist` GitHub environment, never in the repo, because the list itself
  * identifies clients (AGENTS.md §4.7). The authoritative, fail-closed check is the trusted
  * `client-names` workflow (`scripts/check-client-names.mjs`); PR CI never sees the secret. Here the
@@ -185,7 +185,7 @@ export function parseClientDenylist(raw: string): DenylistPattern[] {
 }
 
 export const DENYLIST_SKIPPED_LOCALLY =
-  `${CLIENT_DENYLIST_ENV} is not set: skipping the local client-name check (the trusted client-names job runs it before merge, FAQ-0020)`;
+  `${CLIENT_DENYLIST_ENV} is not set: skipping the local client-name check (the trusted client-names job runs it before merge, FAQ-0023)`;
 
 export type ClientDenylist =
   | { readonly kind: "ok"; readonly patterns: readonly DenylistPattern[] }

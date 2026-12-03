@@ -24,7 +24,7 @@ import {
   prepareFile,
 } from "./client-names.mjs";
 
-// FAQ-0020. Invented names only: real client names live in the eval-denylist environment secret.
+// FAQ-0023. Invented names only: real client names live in the eval-denylist environment secret.
 const RAW = "Synthetic Client Zeta, Omicron (Pty) Ltd\n\n  ,Ab,  Q.R.S Holdings \r\nPlaceholder Co.";
 const NAME_FRAGMENTS = /synthetic|zeta|omicron|placeholder|holdings/i;
 const ZETA = "Synthetic Client Zeta";
@@ -136,7 +136,7 @@ describe("checkClientNames, summary (CI) mode: one line, pass or fail", () => {
     for (const raw of [undefined, "", " \n ", "Ab, c"]) {
       expect(checkClientNames(raw, files)).toEqual({ ok: false, lines: [DENYLIST_MISSING] });
     }
-    expect(DENYLIST_MISSING).toBe("EVAL_CLIENT_DENYLIST is not set in the eval-denylist environment (FAQ-0020)");
+    expect(DENYLIST_MISSING).toBe("EVAL_CLIENT_DENYLIST is not set in the eval-denylist environment (FAQ-0023)");
   });
 
   it("prints exactly `pass` when nothing matches", () => {
@@ -243,7 +243,7 @@ describe("parseRawDiff", () => {
   });
 });
 
-describe("the TypeScript copy in evals/case-validation.ts stays in step (FAQ-0020)", () => {
+describe("the TypeScript copy in evals/case-validation.ts stays in step (FAQ-0023)", () => {
   const samples = [
     "met SYNTHETIC client\nzeta on site",
     "synthetic client zetas",

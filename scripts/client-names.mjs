@@ -1,4 +1,4 @@
-// Client-name deny list check for `evals/` (FAQ-0019, FAQ-0020).
+// Client-name deny list check for `evals/` (FAQ-0019, FAQ-0023).
 //
 // The names live only in the `EVAL_CLIENT_DENYLIST` secret of the `eval-denylist` GitHub
 // environment, never in the repo, because the list itself identifies clients (AGENTS.md §4.7).
@@ -25,7 +25,7 @@ export const MAX_CHANGED_FILES = 200;
 export const MAX_JSON_DEPTH = 256;
 
 export const DENYLIST_MISSING =
-  `${CLIENT_DENYLIST_ENV} is not set in the eval-denylist environment (FAQ-0020)`;
+  `${CLIENT_DENYLIST_ENV} is not set in the eval-denylist environment (FAQ-0023)`;
 export const TOO_MANY_FILES =
   `too many evals/ files in one change for the client-name check (max ${MAX_CHANGED_FILES})`;
 export const PASS = "pass";
