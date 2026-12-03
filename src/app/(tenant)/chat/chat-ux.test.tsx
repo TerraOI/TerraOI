@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 import { answeredFixture, RUN_ID } from "@/platform/chat/chat-fixtures";
+import type { ChatFrame } from "@/platform/chat/envelope";
 import type { ConversationHistory as History, StoredConversation } from "@/platform/chat/store";
 import { createFrameChannel, sseResponse } from "@/platform/chat/stream";
 import { transcriptTurns } from "@/platform/chat/transcript";
@@ -19,7 +20,7 @@ import { ChatPanel } from "./chat-panel";
 import { ConversationHistory } from "./history";
 
 /**
- * T-203 chat UX: resume from server history, the history list, and what must never reach the DOM.
+ * T-203 chat UX: resume from server history, the evidence panel, and what must never reach the DOM.
  * Isolation of the rows themselves is SQL's (pgTAP 035); these tests pin what the browser shows.
  */
 
@@ -128,6 +129,36 @@ describe("resume from server history (F17)", () => {
   });
 });
 
+describe("evidence panel (T-203)", () => {
+  it("shows freshness, numbered citations with locators, and nothing that names a provider or a record id", async () => {
+    const channel = createFrameChannel();
+    vi.stubGlobal("fetch", async () => sseResponse(channel).response);
+    const view = render(<ChatPanel experts={EXPERTS} />);
+    fireEvent.change(view.container.querySelector("textarea") as HTMLTextAreaElement, { target: { value: "q?" } });
+    fireEvent.click(view.container.querySelector('button[type="submit"]') as HTMLButtonElement);
+
+    const base = { runId: RUN_ID, conversationId: CONVERSATION, emittedAt: "2026-11-25T09:00:00.000Z" };
+    const frames: ChatFrame[] = [
+      { kind: "progress", event: { ...base, type: "tier_changed", fromTier: 1, toTier: 2, reason: "provider_unavailable" } },
+      { kind: "answer", answer: answeredFixture(RUN_ID), persisted: true },
+    ];
+    for (const frame of frames) channel.push(frame);
+    channel.close();
+
+    await waitFor(() => expect(screen.getByRole("region", { name: "Evidence" })).toBeTruthy());
+    expect(screen.getByText(/as of \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC/)).toBeTruthy();
+    expect(screen.getByText("[1.1]")).toBeTruthy();
+    expect(screen.getAllByText(/characters \d+–\d+/).length).toBeGreaterThan(0);
+    const text = document.body.textContent ?? "";
+    for (const forbidden of ["claude", "deepseek", "openrouter", "workers_ai", "local_box", "anthropic", RUN_ID]) {
+      expect(text.toLowerCase()).not.toContain(forbidden);
+    }
+    // Citation open is a later slice (#296): no link, and no storage path or token, reaches the DOM.
+    expect(document.querySelectorAll("a")).toHaveLength(0);
+    expect(document.body.innerHTML).not.toMatch(/storage\/v1|token=|knowledge\//);
+  });
+});
+
 describe("history list", () => {
   const conversation: StoredConversation = {
     id: CONVERSATION,
@@ -148,5 +179,34 @@ describe("history list", () => {
   it("shows an empty state for someone with no history", () => {
     render(<ConversationHistory conversations={[]} activeId={null} />);
     expect(screen.getByText("No conversations yet.")).toBeTruthy();
+  });
+});
+
+describe("progress wording (T-203)", () => {
+  async function progressText(event: Record<string, unknown>) {
+    const channel = createFrameChannel();
+    vi.stubGlobal("fetch", async () => sseResponse(channel).response);
+    const view = render(<ChatPanel experts={EXPERTS} />);
+    fireEvent.change(view.container.querySelector("textarea") as HTMLTextAreaElement, { target: { value: "q?" } });
+    fireEvent.click(view.container.querySelector('button[type="submit"]') as HTMLButtonElement);
+    const base = { runId: RUN_ID, conversationId: CONVERSATION, emittedAt: "2026-11-25T09:00:00.000Z" };
+    channel.push({ kind: "progress", event: { ...base, ...event } } as ChatFrame);
+    await waitFor(() => expect(view.container.querySelectorAll('ul[aria-label="Progress"] li')).toHaveLength(1));
+    const text = view.container.querySelector('ul[aria-label="Progress"] li')?.textContent ?? "";
+    channel.close();
+    return text;
+  }
+
+  it("states lexical_only as reduced search quality", async () => {
+    expect(await progressText({ type: "searching", retrievalMode: "lexical_only" })).toMatch(/reduced search quality/);
+  });
+
+  it("hybrid search carries no degraded wording", async () => {
+    expect(await progressText({ type: "searching", retrievalMode: "hybrid" })).not.toMatch(/reduced/);
+  });
+
+  it("tier_changed shows chain-position wording only", async () => {
+    const text = await progressText({ type: "tier_changed", fromTier: 1, toTier: 2, reason: "provider_unavailable" });
+    expect(text).toBe("Trying another route for this question…");
   });
 });

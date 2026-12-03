@@ -47,6 +47,21 @@ const PROGRESS_LABEL: Record<ProgressEvent["type"], string> = {
   tier_changed: "Trying another route for this question…",
 };
 
+/**
+ * Progress wording. `searching` in the lexical-only lane is stated as reduced search quality (§8.1),
+ * and a tier change says only that another route is being tried, never which provider (§9.3).
+ */
+function progressLabel(event: ProgressEvent): string {
+  if (event.type === "searching" && event.retrievalMode === "lexical_only") {
+    return "Searching the documents you are allowed to read (reduced search quality: keyword search only)…";
+  }
+  return PROGRESS_LABEL[event.type];
+}
+
+function reducedSearch(progress: readonly ProgressEvent[]): boolean {
+  return progress.some((event) => event.type === "searching" && event.retrievalMode === "lexical_only");
+}
+
 function newId(): string {
   return crypto.randomUUID();
 }
@@ -196,7 +211,7 @@ export function ChatPanel({ experts, notice, initial }: ChatPanelProps) {
                 {turn.answer === null && turn.notice === undefined && (
                   <ul className={styles.progress} aria-label="Progress">
                     {turn.progress.map((event, position) => (
-                      <li key={`${event.type}-${position}`}>{PROGRESS_LABEL[event.type]}</li>
+                      <li key={`${event.type}-${position}`}>{progressLabel(event)}</li>
                     ))}
                   </ul>
                 )}
@@ -209,7 +224,7 @@ export function ChatPanel({ experts, notice, initial }: ChatPanelProps) {
                     </p>
                   </div>
                 )}
-                {turn.answer !== null && <AnswerBlock answer={turn.answer} />}
+                {turn.answer !== null && <AnswerBlock answer={turn.answer} reducedSearch={reducedSearch(turn.progress)} />}
               </>
             )}
           </li>
@@ -220,51 +235,81 @@ export function ChatPanel({ experts, notice, initial }: ChatPanelProps) {
 }
 
 /**
- * One delivered answer: the summary, its status, its data class, and each claim with the passage it
- * rests on. There is deliberately no link to open a document here — citation preview has to be
- * re-authorized on click (T-203), so a locator without access would be a leak.
+ * One delivered answer and its evidence panel (T-203, plan §9.1, §12.1): the summary, status, data
+ * class and freshness; each claim with the passage it rests on and its locator; and the answer's
+ * unknowns, conflicts, limitations and truncation. There is deliberately no link to open a document
+ * here: citation open must be re-authorized on click (F24, #296), so a locator without access would
+ * be a leak. Only the platform-derived span is shown, never a chunk, record or run id.
  */
-function AnswerBlock({ answer }: { answer: Answer }) {
+function AnswerBlock({ answer, reducedSearch: reduced }: { answer: Answer; reducedSearch: boolean }) {
+  const limitations = answer.claims.flatMap((claim) => claim.limitations);
   return (
     <div className={styles.answer} data-status={answer.status}>
       <p className={styles.summary}>{answer.summary}</p>
       <p className={styles.meta}>
         <span>{answerStatusLabel(answer.status)}</span>
         <span> · class {answer.dataClass}</span>
-        {answer.truncation.length > 0 && <span> · {answer.truncation.length} part(s) left out</span>}
+        <span> · as of {formatAsOf(answer.asOf)}</span>
+        {reduced && <span> · reduced search quality (keyword search only)</span>}
       </p>
       {answer.claims.length > 0 && (
-        <ol className={styles.claims}>
-          {answer.claims.map((claim) => (
-            <li key={claim.id}>
-              <p>{claim.text}</p>
-              <ul className={styles.citations}>
-                {claim.evidence.map((evidence, position) => (
-                  <li key={`${claim.id}-${position}`}>
-                    {evidence.kind === "chunk"
-                      ? `“${evidence.quotedText}”`
-                      : evidence.kind === "record"
-                        ? `Record ${evidence.recordType} v${evidence.recordVersion}`
-                        : `Form field ${evidence.fieldPath}`}
-                  </li>
-                ))}
-              </ul>
-            </li>
-          ))}
-        </ol>
+        <section className={styles.evidence} aria-label="Evidence">
+          <h3 className={styles.evidenceHeading}>Evidence</h3>
+          <ol className={styles.claims}>
+            {answer.claims.map((claim, claimIndex) => (
+              <li key={claim.id}>
+                <p>{claim.text}</p>
+                <ul className={styles.citations}>
+                  {claim.evidence.map((evidence, position) => (
+                    <li key={`${claim.id}-${position}`}>
+                      <span className={styles.citationMarker}>
+                        [{claimIndex + 1}.{position + 1}]
+                      </span>{" "}
+                      {evidence.kind === "chunk"
+                        ? `“${evidence.quotedText}”`
+                        : evidence.kind === "record"
+                          ? `Record ${evidence.recordType} v${evidence.recordVersion}`
+                          : `Form field ${evidence.fieldPath}`}
+                      {evidence.kind === "chunk" && (
+                        <span className={styles.locator}>
+                          {" "}
+                          · characters {evidence.span.startChar}–{evidence.span.endChar}
+                        </span>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              </li>
+            ))}
+          </ol>
+        </section>
       )}
-      {answer.unknowns.length > 0 && (
+      {(answer.unknowns.length > 0 || answer.conflicts.length > 0 || limitations.length > 0 || answer.truncation.length > 0) && (
         <details className={styles.unknowns}>
           <summary>What this answer does not cover</summary>
           <ul>
             {answer.unknowns.map((unknown, position) => (
               <li key={`unknown-${position}`}>{unknown}</li>
             ))}
+            {answer.conflicts.map((conflict, position) => (
+              <li key={`conflict-${position}`}>Conflicting sources: {conflict}</li>
+            ))}
+            {limitations.map((limitation, position) => (
+              <li key={`limitation-${position}`}>Limitation: {limitation}</li>
+            ))}
+            {answer.truncation.map((part, position) => (
+              <li key={`truncation-${position}`}>Left out: {part}</li>
+            ))}
           </ul>
         </details>
       )}
     </div>
   );
+}
+
+function formatAsOf(iso: string): string {
+  const parsed = new Date(iso);
+  return Number.isNaN(parsed.getTime()) ? "unknown" : `${parsed.toISOString().slice(0, 16).replace("T", " ")} UTC`;
 }
 
 /** The four statuses of the merged contract, in words an employee can act on. */
