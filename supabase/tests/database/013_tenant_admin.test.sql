@@ -343,7 +343,7 @@ on conflict (organisation_id, user_id) do nothing;
 -- 176 numbered assertions below; pgTAP fails if plan and finish() disagree.
 -- PR-1b grows this slot (COORDINATION §6b): invite_member_v1 + tenant_invitations bump watch; #229
 -- adds the last-admin guard (186-194).
-select plan(176);
+select plan(180);
 
 -- ================================================================ privileges, shape, no activate
 -- PostgreSQL hands EXECUTE on a new function in `public` to PUBLIC, and a migration cannot close that
@@ -1547,6 +1547,45 @@ reset role;
 
 select is((select result from t_out where case_name = 'suspend_does_not_count'), '23514',
   '194 a suspended admin does not count: …a1 is still the only **active** members.admin holder and cannot leave');
+
+-- ---------------------------------------------------------------- 195-198 policy_revision on projects
+-- Owner ruling 2026-12-03 (#98, from the #335 review): archiving a project or changing its visibility
+-- changes who can read and which project ids current_access_v1 returns, so it must move the revision.
+do $proj$
+declare
+  v_org constant uuid := '11111111-1111-4111-8111-111111111111';
+  v_before bigint;
+begin
+  v_before := pg_temp.rev_of(v_org);
+  update public.projects set status = 'archived' where id = '41000000-0000-4000-8000-000000000001';
+  insert into t_out values ('proj_archive_delta', (pg_temp.rev_of(v_org) - v_before)::text);
+
+  v_before := pg_temp.rev_of(v_org);
+  update public.projects set status = 'archived' where id = '41000000-0000-4000-8000-000000000001';
+  insert into t_out values ('proj_noop_delta', (pg_temp.rev_of(v_org) - v_before)::text);
+
+  v_before := pg_temp.rev_of(v_org);
+  insert into public.projects (organisation_id, key, name)
+    values (v_org, 'rev-test', 'Revision test project');
+  insert into t_out values ('proj_insert_delta', (pg_temp.rev_of(v_org) - v_before)::text);
+end;
+$proj$;
+
+select is((select result::bigint from t_out where case_name = 'proj_archive_delta'), 1::bigint,
+  '195 archiving a project moves policy_revision by one (#98, owner ruling 2026-12-03)');
+select is((select result::bigint from t_out where case_name = 'proj_noop_delta'), 0::bigint,
+  '196 an identical project update is a no-op for policy_revision');
+select is((select result::bigint from t_out where case_name = 'proj_insert_delta'), 1::bigint,
+  '197 creating a project moves policy_revision by one');
+select ok(
+  (select count(*)
+     from pg_trigger t
+     join pg_class c on c.oid = t.tgrelid
+     join pg_proc p on p.oid = t.tgfoid
+    where c.relname = 'projects'
+      and p.proname = 'bump_policy_revision'
+      and not t.tgisinternal) = 3,
+  '198 projects carries insert/update/delete policy_revision triggers (#98)');
 
 select * from finish();
 rollback;
