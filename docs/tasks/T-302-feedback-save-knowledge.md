@@ -9,6 +9,7 @@ Plan refs: §7.4, §6.1 (Employee knowledge capture), §6.2, §15.0 ("Feedback b
 These supersede anything below that disagrees.
 - **Split decided** ([#73](https://github.com/TerraOI/TerraOI/issues/73)): this packet owns the four answer controls, the submission form and the reviewer queue screens, and calls [T-302b](./T-302b-knowledge-submissions.md)'s routes; it writes no knowledge table. Gates #41, #39 and #21 are answered.
 - **Audience containment** (owner ruling 2026-12-03, [FAQ-0024](../FAQ.md), [#337](https://github.com/TerraOI/TerraOI/pull/337)): this packet owns the server half of [FAQ-0018](../FAQ.md) as well as the screens. That covers the containment re-check in `submit_employee_knowledge_v1` and the `knowledge_submission_audiences_v1` read, in one migration, together with their `087` cases. The rest of the submission table, the RPC and the routes stay [T-302b](./T-302b-knowledge-submissions.md)'s. The amendment to "Writes no knowledge table" is narrow: T-302 writes no table it does not own and adds no route under `src/app/api/knowledge/`.
+- **Audience client** (owner ruling 2026-12-03, [FAQ-0026](../FAQ.md), [#340](https://github.com/TerraOI/TerraOI/pull/340)): this packet also owns the TypeScript client for the audience read and the typed `audience_refused` refusal, in the named parts of `src/platform/knowledge/` listed under Owns. T-302b keeps the rest of that folder and the routes.
 - **Server-derived citations** (owner ruling 2026-12-03, [FAQ-0025](../FAQ.md)): a follow-up to [#337](https://github.com/TerraOI/TerraOI/pull/337), in this packet's containment migration scope (FAQ-0024). For `answer` and `correction`, the submit and the audience read derive the cited set from the caller's own run's `agent_run_evidence` and refuse client ids outside it. The form sends the run id, not a citation list. It does not block #337.
 - **Eval drafts** ([#102](https://github.com/TerraOI/TerraOI/issues/102)): when an `Incorrect` or `Suggest correction` rating is saved, call T-312's `draft_eval_case_from_feedback_v1`; the draft itself is T-312's.
 
@@ -33,12 +34,18 @@ normal versioned source. Chat text never becomes company fact by itself (§7.4).
   functions' rows in `supabase/tests/database/001_function_privileges.test.sql`
 - the FAQ-0018 audience-containment cases in `supabase/tests/database/087_knowledge_submissions.test.sql`
   (shared with T-302b, which keeps the file's other cases)
+- in `src/platform/knowledge/` ([FAQ-0026](../FAQ.md)), shared with T-302b:
+  - the `knowledge_submission_audiences_v1` client and the `audience_refused` DETAIL classifier in
+    `submission-rpc.ts`;
+  - the `audience_refused` status mapping in `submission-handlers.ts`;
+  - `submission-audience.test.ts`, and the cases for these in `submission-handlers.test.ts` and
+    `submission-rpc.loopback.test.ts`
 - `src/contracts/database.types.ts` regenerated from CI only ([FAQ-0009](../FAQ.md)); no hand edits
 - `supabase/tests/database/085_chat_feedback.test.sql`, `src/components/chat/feedback.test.tsx`,
   `src/components/knowledge/submission-review.test.tsx`
 
 ## Must not edit
-`src/platform/knowledge/` and `src/app/api/knowledge/` (Lane 2 owns knowledge writes and its route
+`src/platform/knowledge/` other than the named parts under Owns ([FAQ-0026](../FAQ.md)), and `src/app/api/knowledge/` (Lane 2 owns knowledge writes and its route
 folders, [FAQ-0005](../../docs/FAQ.md)); `src/contracts/` other than the CI-generated
 `database.types.ts`; merged migrations; the chat tables T-104
 creates beyond adding this packet's own feedback table. Ask for anything outside this list through
