@@ -3,7 +3,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(54);
+select plan(76);
 
 -- ---------------------------------------------------------------- helpers
 create function pg_temp.try_submit(
@@ -50,6 +50,43 @@ begin
   exception when others then
     return sqlstate::text;
   end;
+end;
+$fn$;
+
+-- FAQ-0025: an `answer` or `correction` names the caller's own completed run, and its cited set is
+-- that run's evidence. This makes one, as the migration owner (the chat RPCs are T-104's; 090 seeds
+-- runs the same way): a conversation, a completed run of p_user, and one chunk evidence row per id
+-- in p_cited, in order, duplicates kept. The run id is recorded in fx_runs under p_name.
+create temp table fx_runs (name text primary key, id uuid not null);
+grant select on fx_runs to authenticated;
+
+create function pg_temp.make_run(
+  p_name text,
+  p_user uuid,
+  p_cited uuid[],
+  p_status text default 'answered',
+  p_organisation_id uuid default '11111111-1111-4111-8111-111111111111'
+) returns uuid
+language plpgsql as $fn$
+declare
+  v_conversation uuid := gen_random_uuid();
+  v_run uuid := gen_random_uuid();
+begin
+  insert into public.conversations (id, organisation_id, user_id, expert_key)
+  values (v_conversation, p_organisation_id, p_user, 'uav-expert');
+  insert into public.agent_runs (id, organisation_id, conversation_id, requested_by, idempotency_key,
+                                 expert_key, status, data_class, policy_revision, completed_at)
+  values (v_run, p_organisation_id, v_conversation, p_user, 'idem-302-' || replace(v_run::text, '-', ''),
+          'uav-expert', p_status, 'internal', 1,
+          case when p_status = 'running' then null else now() end);
+  insert into public.agent_run_evidence (organisation_id, run_id, claim_id, evidence_kind,
+                                         source_version_id, chunk_id, quoted_text, data_class)
+  select p_organisation_id, v_run, 'claim-' || c.ord, 'chunk', c.id, 'chunk-' || c.ord,
+         'Synthetic quoted text for FAQ-0025.', sv.data_class
+    from unnest(coalesce(p_cited, '{}'::uuid[])) with ordinality as c(id, ord)
+    join public.source_versions sv on sv.id = c.id;
+  insert into fx_runs (name, id) values (p_name, v_run);
+  return v_run;
 end;
 $fn$;
 
@@ -148,6 +185,8 @@ select is((select kind from public.knowledge_sources
   'note', '14 promoted source kind is note');
 
 -- ---------------------------------------------------------------- 12 author cannot approve self
+-- A correction names the author's own completed run (FAQ-0025); this one cites nothing.
+select pg_temp.make_run('self_review', '00000000-0000-4000-8000-0000000000a1', '{}'::uuid[]);
 set local role authenticated;
 set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
 create temporary table self_ids (id uuid);
@@ -157,7 +196,7 @@ select public.submit_employee_knowledge_v1(
   '51000000-0000-4000-8000-000000000001',
   'correction',
   'Synthetic self-review refusal body.',
-  'public', '{}'::uuid[], null, null
+  'public', '{}'::uuid[], (select id from fx_runs where name = 'self_review'), null
 );
 select is(pg_temp.try_review(
   '11111111-1111-4111-8111-111111111111',
@@ -200,6 +239,9 @@ select is(pg_temp.try_submit(
 reset role;
 
 -- ---------------------------------------------------------------- 17-18 class rules
+-- 21's answer cites through its run (FAQ-0025): a1's run whose evidence is the confidential version.
+select pg_temp.make_run('class_rule', '00000000-0000-4000-8000-0000000000a1',
+  array['71000000-0000-4000-8000-000000000002'::uuid]);
 set local role authenticated;
 set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
 select is(pg_temp.try_submit(
@@ -212,7 +254,8 @@ select is(pg_temp.try_submit(
   '11111111-1111-4111-8111-111111111111',
   '51000000-0000-4000-8000-000000000001',
   'answer', 'citing confidential', 'public',
-  array['71000000-0000-4000-8000-000000000002'::uuid]), '23514',
+  array['71000000-0000-4000-8000-000000000002'::uuid],
+  (select id from fx_runs where name = 'class_rule')), '23514',
   '21 citing a higher-class version raises class and public collection refuses');
 reset role;
 
@@ -275,11 +318,16 @@ select is(has_function_privilege('authenticated',
 -- tenant-wide or one project. Tenant-wide only if every cited source is tenant-wide; project P only
 -- if every project-scoped cited source admits P; sources from two projects allow no audience. The
 -- submit re-checks it (23514, detail = the reason code) and the read returns the same decisions.
+-- FAQ-0025 (`20261203200000_submission_derived_citations.sql`): for an `answer` or `correction` the
+-- cited set is the caller's own run's evidence, not the client's list, so each case below is a run.
 
 -- Helpers: the submit answer as `ok`, or `sqlstate detail`; the read's row count or its sqlstate.
 create function pg_temp.try_submit_reason(
   p_collection_id uuid,
-  p_cited uuid[]
+  p_cited uuid[],
+  p_run uuid default null,
+  p_kind text default 'answer',
+  p_text text default 'FAQ-0018 containment fixture answer.'
 ) returns text
 language plpgsql security invoker as $fn$
 declare
@@ -287,8 +335,8 @@ declare
 begin
   begin
     perform public.submit_employee_knowledge_v1(
-      '11111111-1111-4111-8111-111111111111', p_collection_id, 'answer',
-      'FAQ-0018 containment fixture answer.', 'public', p_cited, null, null
+      '11111111-1111-4111-8111-111111111111', p_collection_id, p_kind,
+      p_text, 'public', p_cited, p_run, null
     );
     return 'ok';
   exception when others then
@@ -298,14 +346,15 @@ begin
 end;
 $fn$;
 
-create function pg_temp.try_audiences(p_organisation_id uuid, p_cited uuid[]) returns text
+create function pg_temp.try_audiences(p_organisation_id uuid, p_cited uuid[], p_run uuid default null)
+returns text
 language plpgsql security invoker as $fn$
 declare
   v_rows int;
 begin
   begin
     select count(*)::int into v_rows
-      from public.knowledge_submission_audiences_v1(p_organisation_id, p_cited);
+      from public.knowledge_submission_audiences_v1(p_organisation_id, p_cited, p_run);
     return 'rows=' || v_rows;
   exception when others then
     return sqlstate::text;
@@ -313,20 +362,20 @@ begin
 end;
 $fn$;
 
-create temp table aud_cases (case_name text, collection_id uuid, cited uuid[], submit_result text);
+create temp table aud_cases (case_name text, collection_id uuid, cited uuid[], run_id uuid, submit_result text);
 grant insert, select, update on aud_cases to authenticated;
 
 -- ---------------------------------------------------------------- 28-31 shape and grants
-select has_function('public', 'knowledge_submission_audiences_v1', array['uuid', 'uuid[]'],
+select has_function('public', 'knowledge_submission_audiences_v1', array['uuid', 'uuid[]', 'uuid'],
   '28 knowledge_submission_audiences_v1 takes p_organisation_id first (FAQ-0011)');
 select is((select prosecdef from pg_proc
-            where oid = 'public.knowledge_submission_audiences_v1(uuid,uuid[])'::regprocedure),
+            where oid = 'public.knowledge_submission_audiences_v1(uuid,uuid[],uuid)'::regprocedure),
   false, '29 the audience read is SECURITY INVOKER: it reads through the caller''s RLS');
 select is(has_function_privilege('authenticated',
-  'public.knowledge_submission_audiences_v1(uuid,uuid[])', 'execute'), true,
+  'public.knowledge_submission_audiences_v1(uuid,uuid[],uuid)', 'execute'), true,
   '30 authenticated may read the allowed audiences');
 select is(has_function_privilege('anon',
-  'public.knowledge_submission_audiences_v1(uuid,uuid[])', 'execute'), false,
+  'public.knowledge_submission_audiences_v1(uuid,uuid[],uuid)', 'execute'), false,
   '31 anon cannot read the allowed audiences');
 
 -- ---------------------------------------------------------------- fixtures (as the migration owner)
@@ -381,9 +430,8 @@ insert into public.source_versions (
 update public.source_versions set state = 'revoked' where id = 'd3020000-0000-4000-8000-000000000023';
 
 -- ---------------------------------------------------------------- 32-41 submit re-check (owner a1:
--- member of Site A and, from the fixture above, Field notes)
-set local role authenticated;
-set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+-- member of Site A and, from the fixture above, Field notes). Each case is a1's own answered run
+-- whose evidence is `cited`; the submit sends the run and no citation list (FAQ-0025).
 insert into aud_cases (case_name, collection_id, cited) values
   -- tenant-wide target, tenant-wide source only
   ('tw_tw', 'd3020000-0000-4000-8000-000000000002', array['71000000-0000-4000-8000-000000000001'::uuid]),
@@ -403,7 +451,10 @@ insert into aud_cases (case_name, collection_id, cited) values
   -- a tenant-wide collection's source bound to Site A is Site A-scoped
   ('tw_bnd', 'd3020000-0000-4000-8000-000000000002', array['d3020000-0000-4000-8000-000000000022'::uuid]),
   ('sa_bnd', '51000000-0000-4000-8000-000000000002', array['d3020000-0000-4000-8000-000000000022'::uuid]);
-update aud_cases set submit_result = pg_temp.try_submit_reason(collection_id, cited);
+update aud_cases set run_id = pg_temp.make_run('case_' || case_name, '00000000-0000-4000-8000-0000000000a1', cited);
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+update aud_cases set submit_result = pg_temp.try_submit_reason(collection_id, '{}'::uuid[], run_id);
 reset role;
 
 select is((select submit_result from aud_cases where case_name = 'tw_tw'), 'ok',
@@ -413,7 +464,7 @@ select is((select submit_result from aud_cases where case_name = 'fn_fn'), 'ok',
 select is((select data_class from public.knowledge_submissions
             where collection_id = 'd3020000-0000-4000-8000-000000000001'
               and proposed_text = 'FAQ-0018 containment fixture answer.'
-              and cited_source_version_ids = (select cited from aud_cases where case_name = 'fn_fn')),
+              and agent_run_id = (select run_id from aud_cases where case_name = 'fn_fn')),
   'internal', '34 the class rule is unchanged: the stored class is the highest of the dependencies');
 select is((select submit_result from aud_cases where case_name = 'fn_sa'), '23514 audience_wider_than_sources',
   '35 project P is refused when a cited source belongs to another project');
@@ -433,6 +484,7 @@ select is((select count(*)::int from public.knowledge_submissions
   '41 a refused save writes no row: only the three allowed saves (32, 33, 40) were stored');
 
 -- ---------------------------------------------------------------- 42-47 the read gives the same decisions
+-- 42-46 send a citation list and no run (a note's read); 47 reads each case's run, as the form does.
 set local role authenticated;
 set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
 select is((select allowed from public.knowledge_submission_audiences_v1(
@@ -465,7 +517,7 @@ select is((select count(*)::int from aud_cases c
             where c.submit_result is distinct from (
               select case when a.allowed then 'ok' else '23514 ' || a.refused_reason end
                 from public.knowledge_submission_audiences_v1(
-                       '11111111-1111-4111-8111-111111111111', c.cited) a
+                       '11111111-1111-4111-8111-111111111111', '{}'::uuid[], c.run_id) a
                where a.collection_id = c.collection_id)),
   0, '47 for every submit case above, the read returned the same decision and reason');
 reset role;
@@ -499,23 +551,153 @@ reset role;
 -- before containment runs. Both refusals are 42501 with no detail, the same as an unreadable
 -- target collection, so 52 is the control: a2 can save into the tenant-wide collection, which
 -- makes 53's refusal the citation's, not the collection's. These run after 41 and 47 on purpose:
--- 52 stores a row, and none of them belongs in aud_cases.
+-- 52 stores a row, and none of them belongs in aud_cases. Each cites through the caller's own run
+-- (FAQ-0025): a2's runs cite the tenant-wide and the Site A version, a1's the revoked one.
+select pg_temp.make_run('a2_tw', '00000000-0000-4000-8000-0000000000a2',
+  array['71000000-0000-4000-8000-000000000001'::uuid]);
+select pg_temp.make_run('a2_sa', '00000000-0000-4000-8000-0000000000a2',
+  array['71000000-0000-4000-8000-000000000002'::uuid]);
+select pg_temp.make_run('a1_revoked', '00000000-0000-4000-8000-0000000000a1',
+  array['d3020000-0000-4000-8000-000000000023'::uuid]);
 set local role authenticated;
 set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a2';
 select is(pg_temp.try_submit_reason('d3020000-0000-4000-8000-000000000002',
-  array['71000000-0000-4000-8000-000000000001'::uuid]), 'ok',
+  array['71000000-0000-4000-8000-000000000001'::uuid], (select id from fx_runs where name = 'a2_tw')), 'ok',
   '52 control: a2 may save to the tenant-wide collection citing a tenant-wide source');
 select is(pg_temp.try_submit_reason('d3020000-0000-4000-8000-000000000002',
-  array['71000000-0000-4000-8000-000000000002'::uuid]), '42501',
+  array['71000000-0000-4000-8000-000000000002'::uuid], (select id from fx_runs where name = 'a2_sa')), '42501',
   '53 a cited Site A version a2 cannot read is refused as unreadable, not as a containment failure');
 reset role;
 
 set local role authenticated;
 set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
 select is(pg_temp.try_submit_reason('d3020000-0000-4000-8000-000000000001',
-  array['d3020000-0000-4000-8000-000000000023'::uuid]), '42501',
+  array['d3020000-0000-4000-8000-000000000023'::uuid], (select id from fx_runs where name = 'a1_revoked')), '42501',
   '54 a revoked cited version is refused even into its own project (F14; 33 is the control)');
 reset role;
+
+-- ================================================================ FAQ-0025 server-derived citations
+-- `20261203200000_submission_derived_citations.sql`. An `answer` or `correction` must name a run of
+-- the caller's, in the scoped organisation, whose status is `answered` or `partial`; anything else is
+-- 22023. The cited set is the distinct non-null source_version_id of that run's evidence; a client
+-- id outside it is 22023. The derived set feeds readability, the class rule, containment and the
+-- stored cited_source_version_ids. A `note` with no run keeps the client's citations.
+-- Fixtures (as the migration owner): a1's runs, one with Field-notes and tenant-wide evidence (the
+-- Field-notes version cited twice), one partial, one still running, one refused, and one of a1's in
+-- company2.
+select pg_temp.make_run('a1_tw_fn', '00000000-0000-4000-8000-0000000000a1',
+  array['d3020000-0000-4000-8000-000000000021', '71000000-0000-4000-8000-000000000001',
+        'd3020000-0000-4000-8000-000000000021']::uuid[]);
+select pg_temp.make_run('a1_partial', '00000000-0000-4000-8000-0000000000a1',
+  array['d3020000-0000-4000-8000-000000000021'::uuid], 'partial');
+select pg_temp.make_run('a1_running', '00000000-0000-4000-8000-0000000000a1',
+  array['71000000-0000-4000-8000-000000000001'::uuid], 'running');
+select pg_temp.make_run('a1_refused', '00000000-0000-4000-8000-0000000000a1',
+  array['71000000-0000-4000-8000-000000000001'::uuid], 'refused');
+select pg_temp.make_run('a1_company2', '00000000-0000-4000-8000-0000000000a1', '{}'::uuid[], 'answered',
+  '22222222-2222-4222-8222-222222222222');
+
+-- ---------------------------------------------------------------- 55-63 which run an answer may name
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+select is(pg_temp.try_submit_reason('d3020000-0000-4000-8000-000000000002',
+  array['71000000-0000-4000-8000-000000000001'::uuid], null), '22023',
+  '55 an answer that names no run is refused, even with a citation list');
+select is(pg_temp.try_submit_reason('d3020000-0000-4000-8000-000000000002',
+  '{}'::uuid[], null, 'correction'), '22023',
+  '56 a correction that names no run is refused');
+select is(pg_temp.try_submit_reason('d3020000-0000-4000-8000-000000000002',
+  '{}'::uuid[], 'd3020000-0000-4000-8000-0000000001ff'), '22023',
+  '57 a run id that does not exist is refused');
+select is(pg_temp.try_submit_reason('d3020000-0000-4000-8000-000000000002',
+  '{}'::uuid[], (select id from fx_runs where name = 'a2_tw')), '22023',
+  '58 another user''s run is refused (requested_by is not the caller)');
+select is(pg_temp.try_submit_reason('d3020000-0000-4000-8000-000000000002',
+  '{}'::uuid[], (select id from fx_runs where name = 'a1_company2')), '22023',
+  '59 the caller''s own run in another organisation is refused under this one''s scope');
+select is(pg_temp.try_submit_reason('d3020000-0000-4000-8000-000000000002',
+  '{}'::uuid[], (select id from fx_runs where name = 'a1_running')), '22023',
+  '60 a run still running is refused');
+select is(pg_temp.try_submit_reason('d3020000-0000-4000-8000-000000000002',
+  '{}'::uuid[], (select id from fx_runs where name = 'a1_refused')), '22023',
+  '61 a refused run is refused: only answered or partial runs may be saved');
+select is(pg_temp.try_submit_reason('d3020000-0000-4000-8000-000000000001',
+  '{}'::uuid[], (select id from fx_runs where name = 'a1_partial')), 'ok',
+  '62 a partial run may be saved (control for 60-61)');
+select is(pg_temp.try_submit_reason('d3020000-0000-4000-8000-000000000001',
+  array['d3020000-0000-4000-8000-000000000021', '71000000-0000-4000-8000-000000000001']::uuid[],
+  (select id from fx_runs where name = 'a1_partial')), '22023',
+  '63 a readable client id outside the run''s evidence is refused');
+
+-- ---------------------------------------------------------------- 64-66 the derived set is the one used
+select is(pg_temp.try_submit_reason('d3020000-0000-4000-8000-000000000002',
+  array['71000000-0000-4000-8000-000000000001'::uuid], (select id from fx_runs where name = 'a1_tw_fn')),
+  '23514 audience_wider_than_sources',
+  '64 dropping the Field-notes citation does not widen the audience: tenant-wide is still refused');
+select is(pg_temp.try_submit_reason('d3020000-0000-4000-8000-000000000001',
+  array['71000000-0000-4000-8000-000000000001'::uuid], (select id from fx_runs where name = 'a1_tw_fn'),
+  'answer', 'FAQ-0025 derived citations fixture.'), 'ok',
+  '65 the same run and the same short list may be saved to Field notes');
+reset role;
+
+select is((select array(select x from unnest(cited_source_version_ids) as u(x) order by x)
+             from public.knowledge_submissions
+            where agent_run_id = (select id from fx_runs where name = 'a1_tw_fn')),
+  array['71000000-0000-4000-8000-000000000001', 'd3020000-0000-4000-8000-000000000021']::uuid[],
+  '66 the stored cited ids are the run''s distinct evidence, not the client''s shorter list');
+
+-- ---------------------------------------------------------------- 67-69 a note with no run keeps client citations
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+select is(pg_temp.try_submit_reason('d3020000-0000-4000-8000-000000000002',
+  array['d3020000-0000-4000-8000-000000000021'::uuid], null, 'note'),
+  '23514 audience_wider_than_sources',
+  '67 a note with no run is held to its own citations: a Field-notes citation refuses tenant-wide');
+select is(pg_temp.try_submit_reason('d3020000-0000-4000-8000-000000000001',
+  array['d3020000-0000-4000-8000-000000000021', '71000000-0000-4000-8000-000000000001']::uuid[], null,
+  'note', 'FAQ-0025 note fixture.'), 'ok',
+  '68 a note with no run may cite what the employee chose');
+reset role;
+
+select is((select cited_source_version_ids from public.knowledge_submissions
+            where proposed_text = 'FAQ-0025 note fixture.'),
+  array['d3020000-0000-4000-8000-000000000021', '71000000-0000-4000-8000-000000000001']::uuid[],
+  '69 a note stores the client''s citations as sent');
+
+-- ---------------------------------------------------------------- 70-75 the read takes the run the same way
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+select is(pg_temp.try_audiences('11111111-1111-4111-8111-111111111111', '{}'::uuid[],
+  (select id from fx_runs where name = 'a2_tw')), '22023',
+  '70 the read refuses another user''s run, as submit does (58)');
+select is(pg_temp.try_audiences('11111111-1111-4111-8111-111111111111', '{}'::uuid[],
+  (select id from fx_runs where name = 'a1_company2')), '22023',
+  '71 the read refuses the caller''s run from another organisation, as submit does (59)');
+select is(pg_temp.try_audiences('11111111-1111-4111-8111-111111111111', '{}'::uuid[],
+  (select id from fx_runs where name = 'a1_running')), '22023',
+  '72 the read refuses a run still running, as submit does (60)');
+select is(pg_temp.try_audiences('11111111-1111-4111-8111-111111111111',
+  array['71000000-0000-4000-8000-000000000001'::uuid],
+  (select id from fx_runs where name = 'a1_partial')), '22023',
+  '73 the read refuses a client id outside the run''s evidence, as submit does (63)');
+select is((select refused_reason from public.knowledge_submission_audiences_v1(
+             '11111111-1111-4111-8111-111111111111',
+             array['71000000-0000-4000-8000-000000000001'::uuid],
+             (select id from fx_runs where name = 'a1_tw_fn'))
+            where collection_id = 'd3020000-0000-4000-8000-000000000002'),
+  'audience_wider_than_sources',
+  '74 the read uses the run''s evidence too: the short list does not unlock tenant-wide (64; 44 is the contrast)');
+reset role;
+
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a2';
+select is(pg_temp.try_audiences('11111111-1111-4111-8111-111111111111', '{}'::uuid[],
+  (select id from fx_runs where name = 'a2_sa')), '42501',
+  '75 a run whose evidence the caller can no longer read refuses the read, as submit does (53)');
+reset role;
+
+select hasnt_function('public', 'knowledge_submission_audiences_v1', array['uuid', 'uuid[]'],
+  '76 the run-less two-argument read is gone, so PostgREST has one function to call');
 
 select * from finish();
 rollback;

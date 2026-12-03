@@ -20,6 +20,7 @@ const COLLECTION = "51000000-0000-4000-8000-000000000001";
 const SUBMISSION = "cccccccc-cccc-4ccc-8ccc-ccccccccccc1";
 const PROJECT = "61000000-0000-4000-8000-000000000001";
 const VERSION = "71000000-0000-4000-8000-000000000001";
+const RUN = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1";
 const AUDIENCE_ROWS = [
   {
     collection_id: "51000000-0000-4000-8000-000000000009",
@@ -169,6 +170,23 @@ describe("submission-rpc loopback (COORDINATION §6a)", () => {
     expect(hit.headerText).not.toContain(SERVICE_ROLE_CANARY);
     expect(hit.headerText).not.toContain(ANON_KEY_CANARY);
     expect(JSON.parse(hit.body)).toEqual({ p_cited_source_version_ids: [VERSION], p_organisation_id: ORG_A });
+  });
+
+  it("an answer's audience read carries the run id on the wire, with the context org (FAQ-0025)", async () => {
+    captured.length = 0;
+    const client = createSubmissionRpcClient({ postgrestBaseUrl: origin });
+    const outcome = await client.audiences({ context: CTX_B, accessToken: USER_TOKEN_2, agentRunId: RUN });
+    expect(outcome.ok).toBe(true);
+    expect(captured).toHaveLength(1);
+    const hit = captured[0]!;
+    expect(hit.url).toBe("/rpc/knowledge_submission_audiences_v1");
+    expect(hit.headerText).toContain(USER_TOKEN_2);
+    expect(hit.headerText).not.toContain(SERVICE_ROLE_CANARY);
+    expect(JSON.parse(hit.body)).toEqual({
+      p_agent_run_id: RUN,
+      p_cited_source_version_ids: [],
+      p_organisation_id: ORG_B,
+    });
   });
 
   it("interleaved tenants keep their own org on the wire", async () => {
