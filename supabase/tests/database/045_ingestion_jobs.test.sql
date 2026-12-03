@@ -26,11 +26,12 @@ create extension if not exists pgtap with schema extensions;
 
 -- Each pgTAP file is its own `begin; … rollback;`, and `supabase test db` runs the directory in file
 -- name order (000 → 045 → 050), so this file sees the seed and every earlier file's rollback.
--- `plan(164)` equals the number of assertions this file executes: 164 numbered messages, 1..164, each
+-- `plan(166)` equals the number of assertions this file executes: 166 numbered messages, 1..166, each
 -- one top-level assertion statement. Verified mechanically against the file before pushing; #143's
 -- review was the plan-count trap, and `is(have, want)` is the argument order used here. 134-139 are
--- the #152 byte-path policy; 140-154 are Round-1 B1–B3 / N1 on #149.
-select plan(164);
+-- the #152 byte-path policy; 140-154 are Round-1 B1–B3 / N1 on #149; 165-166 enumerate the worker
+-- role's whole privilege surface (T-211 box "worker role selects only its own views/functions").
+select plan(166);
 
 -- ---------------------------------------------------------------- helpers
 create function pg_temp.syn_hash(p_seed text) returns text
@@ -1342,6 +1343,32 @@ select is((select count(*)::text from public.ingestion_jobs
 select is(has_function_privilege('toi_job_api',
            'job_api.dispatch_outbox_v1(text, integer)', 'execute'), true,
   '164 toi_job_api alone executes dispatch_outbox_v1; request roles stay shut (FAQ-0010 / #134)');
+
+-- 165-166 enumerate, not spot-check: toi_job_api (the only worker login role of this path) holds no
+-- privilege of any kind on any `public` relation, and EXECUTE only on job_api functions. A failure
+-- lists the offenders. `has_*_privilege` counts PUBLIC and inherited grants, so a default grant
+-- cannot hide. The pg_temp schemas are skipped (this file's own helpers live there) and so are the
+-- catalogue and extension schemas, whose PUBLIC EXECUTE is Postgres's and not this repo's.
+select is_empty($workertbl$
+  select c.relname::text as offending_relation
+    from pg_class c
+    join pg_namespace n on n.oid = c.relnamespace
+   where n.nspname = 'public' and c.relkind in ('r', 'p', 'v', 'm', 'f')
+     and has_table_privilege('toi_job_api', c.oid,
+           'select, insert, update, delete, truncate, references, trigger')
+$workertbl$, '165 toi_job_api holds no table or view privilege on any public relation: the worker '
+   || 'reaches data only through the job_api functions (ADR-0005 §6)');
+select is_empty($workerfn$
+  select n.nspname || '.' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')'
+           as offending_function
+    from pg_proc p
+    join pg_namespace n on n.oid = p.pronamespace
+   where n.nspname <> 'job_api'
+     and n.nspname not in ('pg_catalog', 'information_schema', 'pg_toast', 'extensions')
+     and n.nspname not like 'pg\_temp%' and n.nspname not like 'pg\_toast\_temp%'
+     and has_function_privilege('toi_job_api', p.oid, 'EXECUTE')
+$workerfn$, '166 toi_job_api can execute no function outside job_api: its EXECUTE grants are the '
+   || 'job_api functions by name and nothing else (FAQ-0010, #134)');
 
 select * from finish();
 rollback;
