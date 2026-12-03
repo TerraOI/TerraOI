@@ -1348,7 +1348,8 @@ select is(has_function_privilege('toi_job_api',
 -- privilege of any kind on any `public` relation, and EXECUTE only on job_api functions. A failure
 -- lists the offenders. `has_*_privilege` counts PUBLIC and inherited grants, so a default grant
 -- cannot hide. The pg_temp schemas are skipped (this file's own helpers live there) and so are the
--- catalogue and extension schemas, whose PUBLIC EXECUTE is Postgres's and not this repo's.
+-- catalogue, extension and Supabase platform schemas, whose PUBLIC EXECUTE is the
+-- platform's and not this repo's (CI listed auth/storage/realtime/cron/graphql_public on the first run).
 select is_empty($workertbl$
   select c.relname::text as offending_relation
     from pg_class c
@@ -1364,7 +1365,11 @@ select is_empty($workerfn$
     from pg_proc p
     join pg_namespace n on n.oid = p.pronamespace
    where n.nspname <> 'job_api'
-     and n.nspname not in ('pg_catalog', 'information_schema', 'pg_toast', 'extensions')
+     -- Supabase platform schemas carry PUBLIC EXECUTE from the platform, not from this repo.
+     and n.nspname not in ('pg_catalog', 'information_schema', 'pg_toast', 'extensions',
+                           'auth', 'storage', 'realtime', 'cron', 'graphql', 'graphql_public',
+                           'vault', 'pgbouncer', 'net', 'supabase_functions', 'pgsodium',
+                           'pgsodium_masks', 'supabase_migrations', '_realtime', '_analytics')
      and n.nspname not like 'pg\_temp%' and n.nspname not like 'pg\_toast\_temp%'
      and has_function_privilege('toi_job_api', p.oid, 'EXECUTE')
 $workerfn$, '166 toi_job_api can execute no function outside job_api: its EXECUTE grants are the '
