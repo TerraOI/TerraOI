@@ -265,7 +265,8 @@ describe("createExpertReleaseReaderFromSql (T-117 PR-3b, FAQ-0021)", () => {
 
   it.each([
     ["missing prompt body", { prompt_body: undefined }],
-    ["empty prompt body", { prompt_body: "" }],
+    // The hash matches the empty body, so only the body's min(1) guard can reject this row.
+    ["empty prompt body", { prompt_body: "", prompt_body_hash: createHash("sha256").update("", "utf8").digest("hex") }],
     ["missing prompt body hash", { prompt_body_hash: undefined }],
     ["uppercase prompt body hash", { prompt_body_hash: PROMPT_BODY_HASH.toUpperCase() }],
     ["short prompt body hash", { prompt_body_hash: PROMPT_BODY_HASH.slice(1) }],
