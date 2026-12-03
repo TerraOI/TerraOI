@@ -19,6 +19,7 @@ These supersede anything below that disagrees.
 - **Binding writes:** no write path exists in PR-1 (insert, update and delete are revoked, and there is no RPC).
   `bind_source_to_project_v1` lands in T-214 PR-2 with the admin UI. Until then, 060's owner-side
   inserts are the only writers.
+- **`permittedProjectIds` parity, D-4** ([#297 ruling](https://github.com/TerraOI/TerraOI/issues/297#issuecomment-7384587735), 2026-12-03; FAQ-0022): in M1, `TenantContext.permittedProjectIds` means the caller's memberships in **active** projects, not every organisation-visible project. That matches `collection_is_readable` and `source_audience_allows`, so the context filter and retrieval give one answer (F08). Widening it later needs parity in this packet's SQL first. A `projects.status` or `projects.visibility` change does not bump `policy_revision` today: tracked with T-202's archive work.
 
 ## Goal
 Project is a real information boundary, not a label: one access decision decides what retrieval
