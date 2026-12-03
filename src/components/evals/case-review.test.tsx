@@ -18,6 +18,19 @@ const draft: CaseReviewCase = {
   sourceVersion: "Survey procedure, version 3",
   locator: "section 4.2, page 7",
   caseType: "answerable",
+  dataClass: "internal",
+  origin: "agent_drafted",
+};
+
+const pilotDraft: CaseReviewCase = {
+  id: "22222222-2222-4222-8222-222222222222",
+  question: "Which antenna frequency suits the slab scan?",
+  expectedAnswerPoints: ["Use the 1.6 GHz antenna"],
+  sourceVersion: "Antenna guide, version 2",
+  locator: "table 3",
+  caseType: "needs_clarification",
+  dataClass: "client_confidential",
+  origin: "pilot",
 };
 
 const ok = async (): Promise<CaseReviewOutcome> => ({ ok: true });
@@ -36,6 +49,31 @@ describe("CaseReview (T-303)", () => {
     expect(screen.getByText("section 4.2, page 7")).toBeTruthy();
     expect(screen.getByText("answerable")).toBeTruthy();
     expect(document.body.textContent).not.toContain(draft.id);
+  });
+
+  it("shows each case's data class and origin", () => {
+    setup(ok);
+    expect(screen.getByText("Data class")).toBeTruthy();
+    expect(screen.getByText("Internal")).toBeTruthy();
+    expect(screen.getByText("Origin")).toBeTruthy();
+    expect(screen.getByText("Agent drafted")).toBeTruthy();
+  });
+
+  it("shows a pilot draft with its origin and data class (#102)", () => {
+    render(<CaseReview cases={[draft, pilotDraft]} onDecide={ok} />);
+    const pilotCard = screen.getByText(pilotDraft.question).closest("li");
+    expect(pilotCard).toBeTruthy();
+    expect(pilotCard?.textContent).toContain("Pilot feedback");
+    expect(pilotCard?.textContent).toContain("Client confidential");
+  });
+
+  it("never puts a case id into the rendered HTML, including label wiring", () => {
+    const { container } = render(<CaseReview cases={[draft, pilotDraft]} onDecide={ok} />);
+    expect(container.innerHTML).not.toContain(draft.id);
+    expect(container.innerHTML).not.toContain(pilotDraft.id);
+    const inputs = screen.getAllByLabelText("Reason for rejecting");
+    expect(inputs).toHaveLength(2);
+    expect(inputs[0]?.id).not.toBe(inputs[1]?.id);
   });
 
   it("approves without a reason and sends no reviewer identity or time", async () => {
