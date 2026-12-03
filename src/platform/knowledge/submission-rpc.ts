@@ -188,12 +188,15 @@ function parseAudienceRows(data: unknown): SubmissionAudiencesOutcome {
   if (!parsed.success) {
     return { ok: false, kind: "backend_failure", message: SAFE_SUBMISSION_RPC_MESSAGE.backend_failure };
   }
-  const audiences = parsed.data.map((r): SubmissionAudience => {
+  const audiences: SubmissionAudience[] = [];
+  for (const r of parsed.data) {
     const base = { collectionId: r.collection_id, collectionName: r.collection_name, projectId: r.project_id };
-    // Only `allowed === true` allows; the refine above guarantees a reason on every other row.
-    if (r.allowed === true && r.refused_reason === null) return { ...base, allowed: true };
-    return { ...base, allowed: false, refusedReason: r.refused_reason ?? "audience_wider_than_sources" };
-  });
+    // Only `allowed === true` allows. A refused row without a reason is schema drift: fail the whole
+    // read rather than invent a reason (the refine above should already have rejected it).
+    if (r.allowed === true && r.refused_reason === null) audiences.push({ ...base, allowed: true });
+    else if (r.refused_reason !== null) audiences.push({ ...base, allowed: false, refusedReason: r.refused_reason });
+    else return { ok: false, kind: "backend_failure", message: SAFE_SUBMISSION_RPC_MESSAGE.backend_failure };
+  }
   return { ok: true, audiences };
 }
 
