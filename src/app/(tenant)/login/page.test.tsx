@@ -285,6 +285,39 @@ describe("LoginPage → real buildLoginView composition", () => {
     expectNoPostingSurface();
   });
 
+  it("a live session whose membership read fails still offers the form, so the user can sign in again", async () => {
+    // An expired session JWT makes the membership read fail while the host read works; the sign-in
+    // POST reads only the host, so withholding the form here would lock the user out for the session.
+    const store = memoryStore();
+    const session = await issueSession({
+      userId: OUTSIDER,
+      host: "company1.terraoi.app",
+      now: NOW,
+      secureTransport: true,
+      store,
+      cipher: createTokenCipher(CIPHER),
+      tokens: { accessToken: "synthetic-access-token", refreshToken: "synthetic-refresh-token", expiresAt: NOW + 3600 },
+    });
+    await useRealGate(
+      fakePorts({
+        sessionStore: () => store,
+        findMembership: async () => {
+          throw new Error("JWT expired");
+        },
+      }),
+    );
+    await renderPage({
+      [ROUTED_HOST_HEADER]: "company1.terraoi.app",
+      cookie: `${session.cookie.name}=${session.cookie.value}`,
+    });
+    expect(screen.getByRole("status").textContent).toMatch(/temporarily unavailable/i);
+    const form = screen.getByLabelText("Work email").closest("form");
+    expect(form?.getAttribute("action")).toBe("/auth/magic-link");
+    expect((form?.querySelector('input[name="csrf_token"]') as HTMLInputElement | null)?.value).toMatch(
+      /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/,
+    );
+  });
+
   it("an untrusted ?outcome=unavailable on a healthy host still offers the form", async () => {
     await useRealGate(fakePorts());
     await renderPage({ [ROUTED_HOST_HEADER]: "company1.terraoi.app" }, "unavailable");

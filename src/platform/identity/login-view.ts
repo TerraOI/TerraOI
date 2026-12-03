@@ -95,8 +95,18 @@ export async function buildLoginView(input: BuildLoginViewInput): Promise<LoginV
     }
   }
 
+  // Which read failed decides whether a form may be offered: only the host read is shared with the
+  // guarded sign-in POST, so only its failure withholds the CSRF token (see `backend_failure` below).
+  let hostReadFailed = false;
   const store: TenancyStore = {
-    findHost: (h) => ports.findHost(h),
+    findHost: async (h) => {
+      try {
+        return await ports.findHost(h);
+      } catch (error) {
+        hostReadFailed = true;
+        throw error;
+      }
+    },
     // `TenancyStore` still names a user, and this implementation deliberately takes less: the read
     // has no user argument, because `current_membership_v1` keys on `auth.uid()` and the token decides
     // whose row it is. Narrowing that merged interface belongs to the page path (T-101c /
@@ -110,6 +120,11 @@ export async function buildLoginView(input: BuildLoginViewInput): Promise<LoginV
       return ports.policyRevision(organisationId, accessToken);
     },
   };
+
+  const signInToken = async (): Promise<string | null> =>
+    host !== null && hasUsableSecret(secret)
+      ? await issueCsrfToken({ host, secret: secret as string, now: ports.now() })
+      : null;
 
   const resolution = await resolveTenantContext({
     request: { url: input.request.url },
@@ -127,19 +142,21 @@ export async function buildLoginView(input: BuildLoginViewInput): Promise<LoginV
     case "tenant_not_live":
       return { kind: "tenant_not_live" };
     case "backend_failure":
-      // No CSRF token, so the page renders no form. Every sign-in POST (magic link, password, reset,
-      // Entra start) first runs `readGuardedFormRequest`, which reads the same host registry that may
-      // have just failed: a form here would only post into that failure (#172 review follow-up).
-      return { kind: "sign_in", csrfToken: null, outcome: "unavailable" };
-    case "no_session": {
-      const csrfToken =
-        host !== null && hasUsableSecret(secret)
-          ? await issueCsrfToken({ host, secret: secret as string, now: ports.now() })
-          : null;
+      // Every sign-in POST (magic link, password, reset, Entra start) first runs
+      // `readGuardedFormRequest`, whose only tenancy read is the host registry. If that read just
+      // failed, a form would only post into the same failure, so no CSRF token and no form (#172
+      // review follow-up). A failure after the host read (membership or policy, or a session token
+      // that is expired or unreadable) never touches the POST path: withholding the form there would
+      // lock a stale session out of signing in again until the session ends, so it keeps the token.
+      return {
+        kind: "sign_in",
+        csrfToken: hostReadFailed ? null : await signInToken(),
+        outcome: "unavailable",
+      };
+    case "no_session":
       // A whitelisted query value is still query input. `not_a_member` here is never a membership
       // decision: that is `kind: "no_access"` above, from a live session plus the membership read.
-      return { kind: "sign_in", csrfToken, outcome: safeOutcome(input.outcome) };
-    }
+      return { kind: "sign_in", csrfToken: await signInToken(), outcome: safeOutcome(input.outcome) };
     default:
       // Unknown, malformed, reserved, preview alias, IP literal: one generic page, and it never
       // says which of them it was, so the surface cannot be used to probe which workspaces exist.

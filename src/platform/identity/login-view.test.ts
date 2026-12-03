@@ -242,20 +242,50 @@ describe("buildLoginView (the surface F02 chooses, plan §4.1 step 4, §4.2)", (
   // Entra start — runs `readGuardedFormRequest`, whose first read is the same `findHost` that just
   // failed here, so a form posted from this page would fall into the same failure. No CSRF token means
   // the page renders no posting surface. A query-string `?outcome=unavailable` is a different case:
-  // the gate did not fail, and it keeps its token (next test).
-  it("a backend failure issues no CSRF token, so no form posts into the same failure", async () => {
+  // the gate did not fail, and it keeps its token (below).
+  it("a host lookup failure issues no CSRF token, so no form posts into the same failure", async () => {
     const hostDown = await buildLoginView({
       request: makeRequest("company1.terraoi.app", null),
       ports: ports({ findHost: async () => { throw new Error("database down"); } }),
     });
     expect(hostDown).toEqual({ kind: "sign_in", csrfToken: null, outcome: "unavailable" });
+  });
 
+  // The guarded POST reads only `findHost`, never membership or policy. A session whose JWT has
+  // expired (it is never refreshed within the 8 h session) makes the membership read fail while the
+  // host read works, and withholding the token there would lock the user out of signing in again
+  // until the session ends. So a failure after the host read keeps the form.
+  it("a membership or policy read failure on a live session still issues a CSRF token", async () => {
+    const csrfShape = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
+    const cases: Array<{ name: string; overrides: Partial<LoginViewPorts> }> = [
+      { name: "membership read throws", overrides: { findMembership: async () => { throw new Error("JWT expired"); } } },
+      { name: "policy read throws", overrides: { policyRevision: async () => { throw new Error("JWT expired"); } } },
+      { name: "token unreadable (no cipher)", overrides: { tokenCipher: () => null } },
+    ];
+    for (const { name, overrides } of cases) {
+      const store = memoryStore();
+      const view = await buildLoginView({
+        request: makeRequest("company1.terraoi.app", await sessionCookieFor(store, OWNER1)),
+        ports: ports({ sessionStore: () => store, ...overrides }),
+      });
+      expect(view.kind, name).toBe("sign_in");
+      if (view.kind !== "sign_in") continue;
+      expect(view.outcome, name).toBe("unavailable");
+      expect(view.csrfToken, name).toMatch(csrfShape);
+    }
+  });
+
+  it("a membership read failure without a signing secret still issues no CSRF token", async () => {
     const store = memoryStore();
-    const membershipDown = await buildLoginView({
+    const view = await buildLoginView({
       request: makeRequest("company1.terraoi.app", await sessionCookieFor(store, OWNER1)),
-      ports: ports({ sessionStore: () => store, findMembership: async () => { throw new Error("database down"); } }),
+      ports: ports({
+        sessionStore: () => store,
+        signingSecret: () => null,
+        findMembership: async () => { throw new Error("JWT expired"); },
+      }),
     });
-    expect(membershipDown).toEqual({ kind: "sign_in", csrfToken: null, outcome: "unavailable" });
+    expect(view).toEqual({ kind: "sign_in", csrfToken: null, outcome: "unavailable" });
   });
 
   it("an untrusted ?outcome=unavailable on a healthy host keeps the CSRF token, so the user can retry", async () => {
