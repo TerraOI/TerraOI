@@ -1258,12 +1258,18 @@ select is_empty($$
      and tr.tgname = 'projects_touch_updated' and not tr.tgisinternal
 $$, '152 the merged defect this migration undoes is a trigger, so the trigger is the fact: '
   || 'projects_touch_updated is no longer attached to public.projects');
-select is((select count(*)::int from pg_trigger tr
-             join pg_class c on c.oid = tr.tgrelid
-             join pg_namespace n on n.oid = c.relnamespace
-            where n.nspname = 'public' and c.relname = 'projects' and not tr.tgisinternal), 0::int,
-  '153 …and public.projects now carries no user trigger at all, so the pin is not only the name of the one that '
-  || 'was dropped: a project row is written by create_project_v1 and answered by nothing that fires on it');
+-- Since 20261203180000 (owner ruling 2026-12-03, #339) projects also carries the three #98
+-- policy_revision triggers, so this pin names the exact set: anything else, including a returning
+-- projects_touch_updated, still fails it.
+select set_eq($$
+  select tr.tgname::text from pg_trigger tr
+    join pg_class c on c.oid = tr.tgrelid
+    join pg_namespace n on n.oid = c.relnamespace
+   where n.nspname = 'public' and c.relname = 'projects' and not tr.tgisinternal
+$$, $$ values ('projects_bump_policy_rev_insert'), ('projects_bump_policy_rev_update'),
+              ('projects_bump_policy_rev_delete') $$,
+  '153 …and public.projects carries only the three #98 policy_revision triggers, so the pin is not only '
+  || 'the name of the one that was dropped: nothing else fires on a project row');
 select is(pg_temp.try_owner_sql(
   'update public.projects set name = ''Site A survey (renamed by 013)'' where id = '
   || '''41000000-0000-4000-8000-000000000001'''), 'ok',
