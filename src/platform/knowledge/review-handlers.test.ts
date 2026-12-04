@@ -292,13 +292,17 @@ const ROUTES: ReadonlyArray<{
 ];
 
 /** Deps whose four client methods count calls, so a refusal can prove no RPC ran. */
-function countingDeps(token?: string | null): {
+function countingDeps(
+  token?: string | null,
+  resolution?: TenantResolution,
+): {
   deps: ReviewDeps;
   calls: () => number;
 } {
   let calls = 0;
   const d = deps({
     token,
+    resolution,
     client: {
       reviewDecision: async () => {
         calls += 1;
@@ -428,6 +432,89 @@ describe.each(ROUTES)("review $name refusals", ({ handler, path, body }) => {
       expect(res.status).toBe(401);
       expect((await res.json()).error.code).toBe("unauthorized");
       expect(calls()).toBe(0);
+    },
+  );
+});
+
+/** Bodies readJsonBody would refuse (415, 413, 413, 400) if it ran before the gate. */
+const BAD_BODIES: ReadonlyArray<{
+  label: string;
+  body: (good: Record<string, unknown>) => string;
+  headers: Record<string, string>;
+}> = [
+  {
+    label: "a text/plain body",
+    body: (good) => JSON.stringify(good),
+    headers: { "content-type": "text/plain" },
+  },
+  {
+    label: "a declared Content-Length over 8 KiB",
+    body: (good) => JSON.stringify(good),
+    headers: { "content-type": "application/json", "content-length": "8193" },
+  },
+  {
+    label: "an actual body over 8 KiB",
+    body: (good) => JSON.stringify({ ...good, pad: "x".repeat(8_192) }),
+    headers: { "content-type": "application/json" },
+  },
+  {
+    label: "malformed JSON",
+    body: () => "{",
+    headers: { "content-type": "application/json" },
+  },
+];
+
+/** Gate refusals that must win over any body refusal. */
+const GATE_FAILURES: ReadonlyArray<{
+  label: string;
+  origin: string;
+  token: string | null | undefined;
+  resolution: TenantResolution | undefined;
+  status: number;
+  code: string;
+}> = [
+  {
+    label: "no session",
+    origin: ORIGIN,
+    token: undefined,
+    resolution: { ok: false, reason: "no_session" },
+    status: 401,
+    code: "unauthorized",
+  },
+  {
+    label: "a cross-origin request",
+    origin: "https://evil.test",
+    token: undefined,
+    resolution: undefined,
+    status: 403,
+    code: "origin_mismatch",
+  },
+  {
+    label: "no access token",
+    origin: ORIGIN,
+    token: null,
+    resolution: undefined,
+    status: 401,
+    code: "unauthorized",
+  },
+];
+
+describe.each(ROUTES)("review $name gate order", ({ handler, path, body }) => {
+  describe.each(GATE_FAILURES)(
+    "with $label",
+    ({ origin, token, resolution, status, code }) => {
+      it.each(BAD_BODIES)(
+        "refuses $label with the gate's status, without reading the body",
+        async ({ body: makeBody, headers }) => {
+          const { deps: d, calls } = countingDeps(token, resolution);
+          const req = rawRequest(path, makeBody(body), { ...headers, origin });
+          const res = await handler(req, d);
+          expect(res.status).toBe(status);
+          expect((await res.json()).error.code).toBe(code);
+          expect(req.bodyUsed).toBe(false);
+          expect(calls()).toBe(0);
+        },
+      );
     },
   );
 });
