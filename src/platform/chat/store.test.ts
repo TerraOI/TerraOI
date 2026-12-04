@@ -11,11 +11,13 @@ import { CHAT_RPCS, createChatStore, type StoreFailure } from "./store";
  * three ways a persistence layer quietly becomes an authorization layer.
  *
  * pgTAP `035` is where the SQL's own decisions are pinned; nothing here repeats a policy claim. These
- * cases read the wire: one request per call, one credential, one tenant argument, and the failure
- * vocabulary on the way back.
+ * cases read the wire: one request per call, one user credential beside the publishable key (#366
+ * ruling, FAQ-0027), one tenant argument, and the failure vocabulary on the way back.
  */
 
 const BASE = "https://synthetic-project.example";
+// Synthetic, never a real key: stands for the project's publishable key (#366 ruling, FAQ-0027).
+const PUBLISHABLE_KEY = "synthetic-publishable-key-not-a-real-key";
 
 interface Recorded {
   url: string;
@@ -39,7 +41,7 @@ function recordingFetch(responses: Array<{ status: number; body: string }>) {
 
 function storeFor(responses: Array<{ status: number; body: string }>, accessToken: string | null = USER_ACCESS_TOKEN) {
   const transport = recordingFetch(responses);
-  const store = createChatStore({ accessToken }, { postgrestBaseUrl: BASE, fetchImpl: transport.fetchImpl });
+  const store = createChatStore({ accessToken }, { postgrestBaseUrl: BASE, publishableKey: PUBLISHABLE_KEY, fetchImpl: transport.fetchImpl });
   return { store, transport };
 }
 
@@ -72,15 +74,18 @@ describe("one call, one RPC, one tenant argument", () => {
     });
   });
 
-  it("carries exactly one credential: the signed-in user's own access token", async () => {
+  it("carries the signed-in user's own access token and the configured publishable key, nothing privileged", async () => {
     const { store, transport } = storeFor([{ status: 200, body: JSON.stringify(RUN_ID) }]);
     await store.getRun(context, { runId: RUN_ID });
     const headers = transport.calls[0]?.headers ?? {};
     expect(headers.authorization).toBe(`Bearer ${USER_ACCESS_TOKEN}`);
-    // No privileged key, no anon key, no apikey header: `withTenantRpc` sends one credential and this
-    // module adds none (ADR-0003 §7). A hosted gateway that needs a second header is the supervisor's
-    // call, and adding one here would be making it.
-    expect(Object.keys(headers)).toEqual(["accept", "content-type", "authorization"]);
+    // `apikey` is the configured publishable key the hosted gateway admits on (#366 ruling, FAQ-0027);
+    // this module adds no header of its own (ADR-0003 §7), and nothing privileged- or secret-key-shaped
+    // rides along. The order is `withTenantRpc`'s insertion order.
+    expect(headers.apikey).toBe(PUBLISHABLE_KEY);
+    expect(Object.keys(headers)).toEqual(["accept", "content-type", "apikey", "authorization"]);
+    const wire = `${JSON.stringify(headers)}\n${JSON.stringify(transport.calls[0]?.body)}`;
+    expect(wire).not.toMatch(/service[_-]?role|sb_secret_/i);
   });
 
   it("names no user parameter on any call: the actor comes from the bearer, not from a field", async () => {
@@ -204,7 +209,7 @@ describe("one call, one RPC, one tenant argument", () => {
 describe("the tenant cannot be chosen by the caller", () => {
   it("a `p_organisation_id` in the arguments is a compile error, pinned so the pin cannot rot", async () => {
     // `TenantRpcArgs` types that key as `never` (tenant-rpc.ts:58-64), and the helper spreads the
-    // context's value last (tenant-rpc.ts:200-202). An unused directive is itself a typecheck failure,
+    // context's value last (tenant-rpc.ts:224-226). An unused directive is itself a typecheck failure,
     // so this line keeps failing if the compile-time guard is ever loosened.
     let sent: Record<string, unknown> | null = null;
     const outcome = await withTenantRpc(
@@ -220,6 +225,7 @@ describe("the tenant cannot be chosen by the caller", () => {
       // what is under test here.
       {
         postgrestBaseUrl: BASE,
+        publishableKey: PUBLISHABLE_KEY,
         fetchImpl: async (_url: string, init?: RequestInit) => {
           sent = JSON.parse(String(init?.body)) as Record<string, unknown>;
           return new Response("null", { status: 200 });
@@ -228,13 +234,13 @@ describe("the tenant cannot be chosen by the caller", () => {
     );
     expect(outcome.ok).toBe(true);
     // Even reached through a cast, the context's organisation is what leaves the process: the helper
-    // spreads the caller's arguments first and the tenant last (tenant-rpc.ts:200-202).
+    // spreads the caller's arguments first and the tenant last (tenant-rpc.ts:224-226).
     expect(sent).toEqual({ p_run_id: RUN_ID, p_organisation_id: ORG_COMPANY1 });
     expect(JSON.stringify(sent)).not.toContain(ORG_COMPANY2);
   });
 
   it("no ChatStore method takes an organisation at all", () => {
-    const methodNames = Object.keys(createChatStore({ accessToken: null }, { postgrestBaseUrl: BASE }));
+    const methodNames = Object.keys(createChatStore({ accessToken: null }, { postgrestBaseUrl: BASE, publishableKey: PUBLISHABLE_KEY }));
     expect(methodNames.sort()).toEqual([
       "appendUserMessage",
       "completeRun",
@@ -248,7 +254,7 @@ describe("the tenant cannot be chosen by the caller", () => {
 
   it("an unbound PostgREST base is a named refusal with nothing dialled", async () => {
     const { transport } = storeFor([]);
-    const unbound = createChatStore({ accessToken: USER_ACCESS_TOKEN }, { postgrestBaseUrl: undefined, fetchImpl: transport.fetchImpl });
+    const unbound = createChatStore({ accessToken: USER_ACCESS_TOKEN }, { postgrestBaseUrl: undefined, publishableKey: PUBLISHABLE_KEY, fetchImpl: transport.fetchImpl });
     const result = await unbound.getRun(context, { runId: RUN_ID });
     expect(result).toEqual({ ok: false, kind: "not_configured", detail: "chat_get_run_v1:postgrest_base_unbound" });
     expect(transport.calls).toHaveLength(0);

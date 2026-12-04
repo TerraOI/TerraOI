@@ -15,6 +15,8 @@ import {
  * (23514 + DETAIL `sources_span_projects` | `audience_wider_than_sources`).
  */
 
+// Synthetic publishable key (#366 ruling, FAQ-0027): not a real key, not JWT-shaped, not a canary.
+const PUBLISHABLE_KEY = "synthetic-publishable-key-not-a-real-key";
 const ORG_A = "11111111-1111-4111-8111-111111111111";
 const ORG_B = "22222222-2222-4222-8222-222222222222";
 const USER = "00000000-0000-4000-8000-0000000000a1";
@@ -75,7 +77,7 @@ const BACKEND = { ok: false, kind: "backend_failure", message: SAFE_SUBMISSION_R
 describe("audiences (knowledge_submission_audiences_v1)", () => {
   it("dials the read with the context's organisation and the cited versions only", async () => {
     const t = recordingFetch(200, [row()]);
-    const client = createSubmissionRpcClient({ postgrestBaseUrl: BASE, fetchImpl: t.fetchImpl });
+    const client = createSubmissionRpcClient({ postgrestBaseUrl: BASE, publishableKey: PUBLISHABLE_KEY, fetchImpl: t.fetchImpl });
     await client.audiences({
       context: context(ORG_A),
       accessToken: TOKEN,
@@ -90,7 +92,7 @@ describe("audiences (knowledge_submission_audiences_v1)", () => {
     });
 
     const t2 = recordingFetch(200, []);
-    await createSubmissionRpcClient({ postgrestBaseUrl: BASE, fetchImpl: t2.fetchImpl }).audiences({
+    await createSubmissionRpcClient({ postgrestBaseUrl: BASE, publishableKey: PUBLISHABLE_KEY, fetchImpl: t2.fetchImpl }).audiences({
       context: context(ORG_B),
       accessToken: TOKEN,
     });
@@ -104,7 +106,7 @@ describe("audiences (knowledge_submission_audiences_v1)", () => {
   // that run's evidence. The organisation still comes only from the context.
   it("sends the run id for an answer's read, with the context's organisation", async () => {
     const t = recordingFetch(200, [row()]);
-    const client = createSubmissionRpcClient({ postgrestBaseUrl: BASE, fetchImpl: t.fetchImpl });
+    const client = createSubmissionRpcClient({ postgrestBaseUrl: BASE, publishableKey: PUBLISHABLE_KEY, fetchImpl: t.fetchImpl });
     const outcome = await client.audiences({ context: context(ORG_A), accessToken: TOKEN, agentRunId: RUN });
     expect(outcome.ok).toBe(true);
     expect(t.calls).toHaveLength(1);
@@ -117,7 +119,7 @@ describe("audiences (knowledge_submission_audiences_v1)", () => {
 
     // The run and a (subset) citation list travel together; the server refuses ids outside the run.
     const t2 = recordingFetch(200, []);
-    await createSubmissionRpcClient({ postgrestBaseUrl: BASE, fetchImpl: t2.fetchImpl }).audiences({
+    await createSubmissionRpcClient({ postgrestBaseUrl: BASE, publishableKey: PUBLISHABLE_KEY, fetchImpl: t2.fetchImpl }).audiences({
       context: context(ORG_B),
       accessToken: TOKEN,
       agentRunId: RUN,
@@ -133,7 +135,7 @@ describe("audiences (knowledge_submission_audiences_v1)", () => {
   it("a note's read (no run) sends no run id at all", async () => {
     for (const agentRunId of [undefined, null]) {
       const t = recordingFetch(200, []);
-      await createSubmissionRpcClient({ postgrestBaseUrl: BASE, fetchImpl: t.fetchImpl }).audiences({
+      await createSubmissionRpcClient({ postgrestBaseUrl: BASE, publishableKey: PUBLISHABLE_KEY, fetchImpl: t.fetchImpl }).audiences({
         context: context(ORG_A),
         accessToken: TOKEN,
         citedSourceVersionIds: [VERSION_1],
@@ -146,7 +148,7 @@ describe("audiences (knowledge_submission_audiences_v1)", () => {
 
   it("rejects a malformed run id without dialling", async () => {
     const t = recordingFetch(200, []);
-    const client = createSubmissionRpcClient({ postgrestBaseUrl: BASE, fetchImpl: t.fetchImpl });
+    const client = createSubmissionRpcClient({ postgrestBaseUrl: BASE, publishableKey: PUBLISHABLE_KEY, fetchImpl: t.fetchImpl });
     for (const agentRunId of ["not-a-uuid", "", ` ${RUN}`, `${RUN}x`]) {
       expect(await client.audiences({ context: context(ORG_A), accessToken: TOKEN, agentRunId })).toEqual({
         ok: false,
@@ -164,7 +166,7 @@ describe("audiences (knowledge_submission_audiences_v1)", () => {
       details: null,
       hint: null,
     });
-    const outcome = await createSubmissionRpcClient({ postgrestBaseUrl: BASE, fetchImpl: t.fetchImpl }).audiences({
+    const outcome = await createSubmissionRpcClient({ postgrestBaseUrl: BASE, publishableKey: PUBLISHABLE_KEY, fetchImpl: t.fetchImpl }).audiences({
       context: context(ORG_A),
       accessToken: TOKEN,
       agentRunId: RUN,
@@ -175,7 +177,7 @@ describe("audiences (knowledge_submission_audiences_v1)", () => {
 
   it("ignores an organisation smuggled into the input", async () => {
     const t = recordingFetch(200, []);
-    const client = createSubmissionRpcClient({ postgrestBaseUrl: BASE, fetchImpl: t.fetchImpl });
+    const client = createSubmissionRpcClient({ postgrestBaseUrl: BASE, publishableKey: PUBLISHABLE_KEY, fetchImpl: t.fetchImpl });
     const input = {
       context: context(ORG_A),
       accessToken: TOKEN,
@@ -195,7 +197,7 @@ describe("audiences (knowledge_submission_audiences_v1)", () => {
       row(),
       row({ collection_id: COLLECTION_P2, collection_name: "Project 2", project_id: PROJECT_2, allowed: false, refused_reason: "sources_span_projects" }),
     ]);
-    const outcome = await createSubmissionRpcClient({ postgrestBaseUrl: BASE, fetchImpl: t.fetchImpl }).audiences({
+    const outcome = await createSubmissionRpcClient({ postgrestBaseUrl: BASE, publishableKey: PUBLISHABLE_KEY, fetchImpl: t.fetchImpl }).audiences({
       context: context(ORG_A),
       accessToken: TOKEN,
       citedSourceVersionIds: [VERSION_1],
@@ -225,7 +227,7 @@ describe("audiences (knowledge_submission_audiences_v1)", () => {
   it("an empty list is an answer, not a failure", async () => {
     const t = recordingFetch(200, []);
     expect(
-      await createSubmissionRpcClient({ postgrestBaseUrl: BASE, fetchImpl: t.fetchImpl }).audiences({
+      await createSubmissionRpcClient({ postgrestBaseUrl: BASE, publishableKey: PUBLISHABLE_KEY, fetchImpl: t.fetchImpl }).audiences({
         context: context(ORG_A),
         accessToken: TOKEN,
       }),
@@ -252,7 +254,7 @@ describe("audiences (knowledge_submission_audiences_v1)", () => {
   for (const [label, body] of malformed) {
     it(`treats ${label} as a failure, not a partial list`, async () => {
       const t = recordingFetch(200, body);
-      const outcome = await createSubmissionRpcClient({ postgrestBaseUrl: BASE, fetchImpl: t.fetchImpl }).audiences({
+      const outcome = await createSubmissionRpcClient({ postgrestBaseUrl: BASE, publishableKey: PUBLISHABLE_KEY, fetchImpl: t.fetchImpl }).audiences({
         context: context(ORG_A),
         accessToken: TOKEN,
       });
@@ -262,7 +264,7 @@ describe("audiences (knowledge_submission_audiences_v1)", () => {
 
   it("rejects invalid cited version ids without dialling", async () => {
     const t = recordingFetch(200, []);
-    const client = createSubmissionRpcClient({ postgrestBaseUrl: BASE, fetchImpl: t.fetchImpl });
+    const client = createSubmissionRpcClient({ postgrestBaseUrl: BASE, publishableKey: PUBLISHABLE_KEY, fetchImpl: t.fetchImpl });
     const bad = await client.audiences({ context: context(ORG_A), accessToken: TOKEN, citedSourceVersionIds: ["nope"] });
     const tooMany = await client.audiences({
       context: context(ORG_A),
@@ -276,7 +278,7 @@ describe("audiences (knowledge_submission_audiences_v1)", () => {
 
   it("an unreadable cited version (42501) is a tenancy refusal, never an empty list", async () => {
     const t = recordingFetch(403, { code: "42501", message: "a cited source version is not readable", details: null });
-    const outcome = await createSubmissionRpcClient({ postgrestBaseUrl: BASE, fetchImpl: t.fetchImpl }).audiences({
+    const outcome = await createSubmissionRpcClient({ postgrestBaseUrl: BASE, publishableKey: PUBLISHABLE_KEY, fetchImpl: t.fetchImpl }).audiences({
       context: context(ORG_A),
       accessToken: TOKEN,
       citedSourceVersionIds: [VERSION_1],
@@ -287,7 +289,7 @@ describe("audiences (knowledge_submission_audiences_v1)", () => {
 
   it("an unbound base is not_configured and dials nothing", async () => {
     const t = recordingFetch(200, []);
-    const outcome = await createSubmissionRpcClient({ fetchImpl: t.fetchImpl }).audiences({
+    const outcome = await createSubmissionRpcClient({ publishableKey: PUBLISHABLE_KEY, fetchImpl: t.fetchImpl }).audiences({
       context: context(ORG_A),
       accessToken: TOKEN,
     });
@@ -325,7 +327,7 @@ describe("classifySubmitAudienceRefusal", () => {
 describe("submit refusals (FAQ-0018)", () => {
   async function submitAgainst(status: number, body: unknown) {
     const t = recordingFetch(status, body);
-    return createSubmissionRpcClient({ postgrestBaseUrl: BASE, fetchImpl: t.fetchImpl }).submit({
+    return createSubmissionRpcClient({ postgrestBaseUrl: BASE, publishableKey: PUBLISHABLE_KEY, fetchImpl: t.fetchImpl }).submit({
       context: context(ORG_A),
       accessToken: TOKEN,
       collectionId: COLLECTION_P1,

@@ -227,10 +227,13 @@ function sqlstateTransport(code: string, message: string): { fetchImpl: FetchImp
 
 /** PostgREST base already includes `/rest/v1`; withTenantRpc appends `/rpc/<name>`. */
 const POSTGREST_BASE = "https://synthetic.supabase.co/rest/v1";
+// Synthetic publishable key (#366 ruling, FAQ-0027): not JWT-shaped, not a real key of any project.
+const PUBLISHABLE_KEY = "synthetic-publishable-key-not-a-real-key";
 
 function client(fetchImpl: FetchImpl) {
   return createSearchCorpusClient({
     postgrestBaseUrl: POSTGREST_BASE,
+    publishableKey: PUBLISHABLE_KEY,
     fetchImpl,
   });
 }
@@ -333,8 +336,16 @@ describe("search_corpus_v1 client: local refusals (no socket opened)", () => {
   });
 
   it("a missing PostgREST base is not_configured/unwired, never a throw (N5)", async () => {
-    const search = createSearchCorpusClient({});
+    const search = createSearchCorpusClient({ publishableKey: PUBLISHABLE_KEY });
     const result = await search.search(baseCall());
+    expect(failureOf(result)).toMatchObject({ status: "backend_failure", reason: "unwired", origin: "local" });
+  });
+
+  it("a missing publishable key is not_configured/unwired with no request (#366 ruling, FAQ-0027)", async () => {
+    const { fetchImpl, calls } = rowsTransport([chunkRow()]);
+    const search = createSearchCorpusClient({ postgrestBaseUrl: POSTGREST_BASE, publishableKey: undefined, fetchImpl });
+    const result = await search.search(baseCall());
+    expect(calls).toHaveLength(0);
     expect(failureOf(result)).toMatchObject({ status: "backend_failure", reason: "unwired", origin: "local" });
   });
 });
@@ -360,9 +371,12 @@ describe("search_corpus_v1 client: what the call asks for", () => {
       p_authority_filters: null,
       p_limit: 5,
     });
-    // Exactly one credential: the user's bearer. No apikey (withTenantRpc sends one credential).
+    // The user's bearer, plus the configured publishable key as apikey (#366 ruling, FAQ-0027); no
+    // header or body carries a service-role-shaped or sb_secret_ value.
     expect(call?.headers.authorization).toMatch(/^Bearer /);
-    expect(call?.headers.apikey).toBeUndefined();
+    expect(call?.headers.apikey).toBe(PUBLISHABLE_KEY);
+    const sent = `${Object.entries(call?.headers ?? {}).map(([k, v]) => `${k}:${v}`).join("\n")}${call?.body ?? ""}`;
+    expect(sent).not.toMatch(/service[_-]?role|sb_secret_/i);
   });
 
   it("takes the tenant only from TenantContext: no call shape carries another organisation", async () => {
@@ -604,6 +618,7 @@ describe("search_corpus_v1 client: refusals and transport", () => {
     const { fetchImpl, calls } = rowsTransport([chunkRow()]);
     const search = createSearchCorpusClient({
       postgrestBaseUrl: "http://evil.example.com/rest/v1",
+      publishableKey: PUBLISHABLE_KEY,
       fetchImpl,
     });
     const result = await search.search(baseCall());
@@ -655,7 +670,7 @@ describe("the client against a loopback listener: what actually crossed the sock
     process.env.SUPABASE_SERVICE_ROLE_KEY = SERVICE_ROLE_CANARY;
     replyStatus = 200;
     replyBody = [chunkRow()];
-    const search = createSearchCorpusClient({ postgrestBaseUrl: base });
+    const search = createSearchCorpusClient({ postgrestBaseUrl: base, publishableKey: PUBLISHABLE_KEY });
     const result = await search.search(
       baseCall({ accessToken: USER_TOKEN, collectionIds: [], serviceKeys: ["uav"], projectId: PROJECT }),
     );
@@ -665,11 +680,12 @@ describe("the client against a loopback listener: what actually crossed the sock
     expect(call.method).toBe("POST");
     expect(call.url).toBe("/rpc/search_corpus_v1");
     expect(call.headers.authorization).toBe(`Bearer ${USER_TOKEN}`);
-    // withTenantRpc sends exactly one credential — no apikey.
-    expect(call.headers.apikey).toBeUndefined();
+    // Beside the bearer, the configured publishable key as apikey (#366 ruling, FAQ-0027); no header
+    // or body carries a service-role-shaped or sb_secret_ value.
+    expect(call.headers.apikey).toBe(PUBLISHABLE_KEY);
     const crossed = `${Object.entries(call.headers).map(([k, v]) => `${k}:${v}`).join("\n")}${call.url}${call.body}`;
     expect(crossed).not.toContain(SERVICE_ROLE_CANARY);
-    expect(crossed).not.toMatch(/service_role|sb_secret_|postgres:\/\//);
+    expect(crossed).not.toMatch(/service[_-]?role|sb_secret_|postgres:\/\//i);
     // The tenant on the wire is the one TenantContext resolved, and the empty collection list stayed
     // empty on the wire — both facts are read off the socket, not off the client's own state.
     const body = JSON.parse(call.body) as Record<string, unknown>;
@@ -683,7 +699,7 @@ describe("the client against a loopback listener: what actually crossed the sock
   it("a SQLSTATE refusal over the socket answers with the taxonomy name, and the query text stays in the body", async () => {
     replyStatus = 400;
     replyBody = { code: "42501", message: "search_corpus_v1: project is not readable in this scope (§4.2)" };
-    const search = createSearchCorpusClient({ postgrestBaseUrl: base });
+    const search = createSearchCorpusClient({ postgrestBaseUrl: base, publishableKey: PUBLISHABLE_KEY });
     const result = await search.search(baseCall({ accessToken: USER_TOKEN, projectId: PROJECT }));
     expect(failureOf(result)).toMatchObject({ status: "backend_failure", reason: "scope_claim", sqlState: "42501" });
     expect(JSON.stringify(result)).not.toContain("SYNTH-KX-9");

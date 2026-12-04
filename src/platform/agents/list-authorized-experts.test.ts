@@ -14,6 +14,8 @@ const ORG = "11111111-1111-4111-8111-111111111111";
 const OTHER_ORG = "22222222-2222-4222-8222-222222222222";
 const TOKEN =
   "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJleHAiOjE4MDAwMDM2MDB9.c2ln";
+// Synthetic publishable key for tests only (#366 ruling, FAQ-0027): not JWT-shaped, not a real key.
+const PUBLISHABLE_KEY = "synthetic-publishable-key-not-a-real-key";
 
 const CTX = createTenantContext({
   organisationId: ORG,
@@ -97,6 +99,7 @@ describe("listAuthorizedExperts", () => {
 
     const outcome = await listAuthorizedExperts(CTX, TOKEN, {
       postgrestBaseUrl: "http://127.0.0.1:1",
+      publishableKey: PUBLISHABLE_KEY,
       fetchImpl,
     });
 
@@ -141,6 +144,7 @@ describe("listAuthorizedExperts", () => {
 
     const outcome = await listAuthorizedExperts(CTX, TOKEN, {
       postgrestBaseUrl: "http://127.0.0.1:1",
+      publishableKey: PUBLISHABLE_KEY,
       fetchImpl,
     });
 
@@ -158,6 +162,7 @@ describe("listAuthorizedExperts", () => {
 
     const outcome = await listAuthorizedExperts(CTX, TOKEN, {
       postgrestBaseUrl: "http://127.0.0.1:1",
+      publishableKey: PUBLISHABLE_KEY,
       fetchImpl,
     });
 
@@ -178,6 +183,7 @@ describe("listAuthorizedExperts", () => {
 
     await listAuthorizedExperts(CTX, TOKEN, {
       postgrestBaseUrl: "http://127.0.0.1:1",
+      publishableKey: PUBLISHABLE_KEY,
       fetchImpl,
     });
 
@@ -199,6 +205,7 @@ describe("listAuthorizedExperts", () => {
 
     const outcome = await listAuthorizedExperts(CTX, TOKEN, {
       postgrestBaseUrl: "http://127.0.0.1:1",
+      publishableKey: PUBLISHABLE_KEY,
       fetchImpl,
     });
 
@@ -226,6 +233,7 @@ describe("listAuthorizedExperts", () => {
 
     const outcome = await listAuthorizedExperts(CTX, TOKEN, {
       postgrestBaseUrl: "http://127.0.0.1:1",
+      publishableKey: PUBLISHABLE_KEY,
       fetchImpl,
     });
 

@@ -33,6 +33,11 @@ const LAST_ADMIN_RPCS: ReadonlySet<string> = new Set(["revoke_membership_role_v1
 
 export interface AdminRpcDeps {
   postgrestBaseUrl?: string;
+  /**
+   * The project's publishable key, sent as `apikey` (#366 ruling, FAQ-0027). Never a secret or
+   * privileged key; an empty or missing value is refused by `withTenantRpc` with no request.
+   */
+  publishableKey: string | undefined;
   fetchImpl?: FetchImpl;
 }
 
@@ -179,6 +184,7 @@ export interface AdminRpcClient {
 export function createAdminRpcClient(deps: AdminRpcDeps): AdminRpcClient {
   const config = {
     postgrestBaseUrl: deps.postgrestBaseUrl,
+    publishableKey: deps.publishableKey,
     ...(deps.fetchImpl === undefined ? {} : { fetchImpl: deps.fetchImpl }),
   };
 

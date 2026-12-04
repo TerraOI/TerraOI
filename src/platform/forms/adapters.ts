@@ -30,6 +30,7 @@ export function buildFormsPorts(env: FormsEnv, options: FormsAdapterOptions = {}
   const identity = buildIdentityPorts(env);
   const formsRpc = createFormsRpcClient({
     postgrestBaseUrl: resolvePostgrestBase(env),
+    publishableKey: env.SUPABASE_ANON_KEY,
     ...(options.fetchImpl === undefined ? {} : { fetchImpl: options.fetchImpl }),
   });
 

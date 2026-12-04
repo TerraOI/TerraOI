@@ -76,7 +76,14 @@ export function createSessionStore(deps: SessionDbDeps): SessionStore | null {
     try {
       return await run(sql);
     } finally {
-      await sql.end({ timeout: 5 });
+      // A close failure must not replace the result: insert_session_v1 may already have committed,
+      // and reporting that as a failure would leave a session row the caller never hands out.
+      // The error text is not logged (it can carry connection detail).
+      try {
+        await sql.end({ timeout: 5 });
+      } catch {
+        console.error("session store client close failed", { step: "end" });
+      }
     }
   }
 

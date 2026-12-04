@@ -10,6 +10,8 @@ const ORG = "11111111-1111-4111-8111-111111111111";
 const OTHER_ORG = "22222222-2222-4222-8222-222222222222";
 const TOKEN =
   "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJleHAiOjE4MDAwMDM2MDB9.c2ln";
+// Synthetic publishable key for tests only (#366 ruling, FAQ-0027): not JWT-shaped, not a real key.
+const PUBLISHABLE_KEY = "synthetic-publishable-key-not-a-real-key";
 const CASE_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 
 const CTX = createTenantContext({
@@ -61,6 +63,7 @@ describe("createEvalCaseDraft", () => {
 
     const outcome = await createEvalCaseDraft(CTX, TOKEN, PAYLOAD, {
       postgrestBaseUrl: "http://127.0.0.1:1",
+      publishableKey: PUBLISHABLE_KEY,
       fetchImpl,
     });
 
@@ -80,6 +83,7 @@ describe("createEvalCaseDraft", () => {
 
     await createEvalCaseDraft(CTX, TOKEN, PAYLOAD, {
       postgrestBaseUrl: "http://127.0.0.1:1",
+      publishableKey: PUBLISHABLE_KEY,
       fetchImpl,
     });
 
@@ -121,6 +125,7 @@ describe("createEvalCaseDraft", () => {
 
     await createEvalCaseDraft(CTX, TOKEN, withoutPayload, {
       postgrestBaseUrl: "http://127.0.0.1:1",
+      publishableKey: PUBLISHABLE_KEY,
       fetchImpl,
     });
 
@@ -139,6 +144,7 @@ describe("createEvalCaseDraft", () => {
 
     const outcome = await createEvalCaseDraft(CTX, TOKEN, PAYLOAD, {
       postgrestBaseUrl: "http://127.0.0.1:1",
+      publishableKey: PUBLISHABLE_KEY,
       fetchImpl,
     });
 
@@ -160,6 +166,7 @@ describe("createEvalCaseDraft", () => {
 
     const outcome = await createEvalCaseDraft(CTX, TOKEN, PAYLOAD, {
       postgrestBaseUrl: "http://127.0.0.1:1",
+      publishableKey: PUBLISHABLE_KEY,
       fetchImpl,
     });
 

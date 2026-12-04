@@ -127,6 +127,19 @@ const HEADER_CONTROL_CHARS = /[\u0000-\u001F\u007F]/;
 // address (`Company1 <attacker@other.example>`), and `"\;:@` are the delimiters RFC 5322 reads.
 const DISPLAY_NAME_UNSAFE = /[<>"\\@;:]/;
 
+/**
+ * The one sender display name rule, shared with `email-branding.ts` so a brand whose sender name this
+ * transport would refuse falls back to the platform brand instead of sending nothing at all.
+ */
+export function senderDisplayNameIsSendable(displayName: string): boolean {
+  return (
+    displayName.trim().length > 0 &&
+    displayName.length <= EMAIL_LIMITS.displayName &&
+    !HEADER_CONTROL_CHARS.test(displayName) &&
+    !DISPLAY_NAME_UNSAFE.test(displayName)
+  );
+}
+
 /** The body is content: line breaks are allowed, everything else in the C0 range is not. */
 function normalizeBody(raw: string): string {
   return raw.replace(/\r\n?/g, "\n");
@@ -312,14 +325,7 @@ export async function sendEmail(message: EmailMessage, transport: EmailTransport
   if (tenantHost === null) return reject("link_host");
 
   const displayName = parsed.data.senderDisplayName;
-  if (
-    displayName.trim().length === 0 ||
-    displayName.length > EMAIL_LIMITS.displayName ||
-    HEADER_CONTROL_CHARS.test(displayName) ||
-    DISPLAY_NAME_UNSAFE.test(displayName)
-  ) {
-    return reject("sender");
-  }
+  if (!senderDisplayNameIsSendable(displayName)) return reject("sender");
 
   // Recipients are single-line header fields, so any CR or LF is refused before it is canonicalized:
   // trimming would quietly delete a trailing CRLF and leave the second header line behind.

@@ -28,6 +28,7 @@ export function buildAdminPorts(env: AdminEnv, options: AdminAdapterOptions = {}
   const identity = buildIdentityPorts(env);
   const adminRpc = createAdminRpcClient({
     postgrestBaseUrl: resolvePostgrestBase(env),
+    publishableKey: env.SUPABASE_ANON_KEY,
     ...(options.fetchImpl === undefined ? {} : { fetchImpl: options.fetchImpl }),
   });
 
