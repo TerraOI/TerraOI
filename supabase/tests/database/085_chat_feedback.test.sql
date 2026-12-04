@@ -1,9 +1,9 @@
--- T-302 PR-1: chat_feedback + rate_answer_v1 (20261127100000_chat_feedback.sql). Slot 085.
+-- T-302 PR-1: chat_feedback + rate_answer_v1 (20261203218000_chat_feedback.sql). Slot 085.
 -- Synthetic fixtures only (AGENTS.md §4.7).
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(21);
+select plan(22);
 
 create or replace function pg_temp.as_user(p_sub uuid) returns void
 language plpgsql as $$
@@ -23,11 +23,13 @@ exception when others then
 end;
 $$;
 
--- Fixtures, as the owner: a2's delivered run and a running one, a4's run, company2 b1's run.
+-- Fixtures, as the owner: a2's delivered run and a running one, a4's run, company2 b1's run,
+-- and suspended a3's run with a rating a3 left before the suspension.
 insert into public.conversations (id, organisation_id, user_id, project_id, expert_key) values
   ('85a00000-0000-4000-8000-000000000001', '11111111-1111-4111-8111-111111111111', '00000000-0000-4000-8000-0000000000a2', null, 'uav-doc-expert'),
   ('85a00000-0000-4000-8000-000000000002', '11111111-1111-4111-8111-111111111111', '00000000-0000-4000-8000-0000000000a4', null, 'uav-doc-expert'),
-  ('85a00000-0000-4000-8000-000000000003', '22222222-2222-4222-8222-222222222222', '00000000-0000-4000-8000-0000000000b1', null, 'gpr-doc-expert');
+  ('85a00000-0000-4000-8000-000000000003', '22222222-2222-4222-8222-222222222222', '00000000-0000-4000-8000-0000000000b1', null, 'gpr-doc-expert'),
+  ('85a00000-0000-4000-8000-000000000004', '11111111-1111-4111-8111-111111111111', '00000000-0000-4000-8000-0000000000a3', null, 'uav-doc-expert');
 insert into public.agent_runs (id, organisation_id, conversation_id, requested_by, idempotency_key, expert_key,
                                status, data_class, policy_revision, completed_at) values
   ('85b00000-0000-4000-8000-000000000001', '11111111-1111-4111-8111-111111111111', '85a00000-0000-4000-8000-000000000001',
@@ -37,7 +39,12 @@ insert into public.agent_runs (id, organisation_id, conversation_id, requested_b
   ('85b00000-0000-4000-8000-000000000003', '11111111-1111-4111-8111-111111111111', '85a00000-0000-4000-8000-000000000002',
    '00000000-0000-4000-8000-0000000000a4', 'idem-85-3', 'uav-doc-expert', 'refused', 'internal', 1, now()),
   ('85b00000-0000-4000-8000-000000000004', '22222222-2222-4222-8222-222222222222', '85a00000-0000-4000-8000-000000000003',
-   '00000000-0000-4000-8000-0000000000b1', 'idem-85-4', 'gpr-doc-expert', 'refused', 'internal', 1, now());
+   '00000000-0000-4000-8000-0000000000b1', 'idem-85-4', 'gpr-doc-expert', 'refused', 'internal', 1, now()),
+  ('85b00000-0000-4000-8000-000000000005', '11111111-1111-4111-8111-111111111111', '85a00000-0000-4000-8000-000000000004',
+   '00000000-0000-4000-8000-0000000000a3', 'idem-85-5', 'uav-doc-expert', 'refused', 'internal', 1, now());
+insert into public.chat_feedback (organisation_id, run_id, user_id, kind, data_class) values
+  ('11111111-1111-4111-8111-111111111111', '85b00000-0000-4000-8000-000000000005',
+   '00000000-0000-4000-8000-0000000000a3', 'useful', 'internal');
 
 -- ---------------------------------------------------------------- 1-3 shape and privileges
 select ok((select relrowsecurity from pg_class where oid = 'public.chat_feedback'::regclass),
@@ -102,20 +109,27 @@ select is(pg_temp.try_sql($q$ select public.rate_answer_v1('11111111-1111-4111-8
   '17 a forged run id that names no run is refused');
 reset role;
 
--- ---------------------------------------------------------------- 18-19 suspended member and other tenant
+-- ---------------------------------------------------------------- 18-20 suspended member and other tenant
 select pg_temp.as_user('00000000-0000-4000-8000-0000000000a3');
 select is(pg_temp.try_sql($q$ select public.rate_answer_v1('11111111-1111-4111-8111-111111111111',
             '85b00000-0000-4000-8000-000000000001', 'useful', null) $q$), '28000',
   '18 a suspended membership cannot rate');
 reset role;
+-- 19: a3 owns a row (fixtures) and company1's scope is in force, so only the policy's
+-- is_active_member clause stands between a3 and that row. The policy filters: 0 rows, no error.
+do $$ begin perform set_config('app.organisation_id', '11111111-1111-4111-8111-111111111111', true); end $$;
+select pg_temp.as_user('00000000-0000-4000-8000-0000000000a3');
+select is((select count(*)::int from public.chat_feedback), 0,
+  '19 a suspended member reads none of their own earlier rating rows');
+reset role;
 select pg_temp.as_user('00000000-0000-4000-8000-0000000000b1');
-select is((select count(*)::int from public.chat_feedback), 0, '19 another tenant sees no rating rows');
+select is((select count(*)::int from public.chat_feedback), 0, '20 another tenant sees no rating rows');
 reset role;
 
--- ---------------------------------------------------------------- 20-21 data class travels with the text (AGENTS.md §4.4)
-select has_column('public', 'chat_feedback', 'data_class', '20 chat_feedback has a data_class column');
+-- ---------------------------------------------------------------- 21-22 data class travels with the text (AGENTS.md §4.4)
+select has_column('public', 'chat_feedback', 'data_class', '21 chat_feedback has a data_class column');
 select is((select data_class from public.chat_feedback where run_id = '85b00000-0000-4000-8000-000000000001'),
-  'client_confidential', '21 the rating row carries the rated run''s data class, set by the server');
+  'client_confidential', '22 the rating row carries the rated run''s data class, set by the server');
 
 select * from finish();
 rollback;
