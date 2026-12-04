@@ -85,8 +85,9 @@ export async function completeMagicLink(input: MagicLinkCallbackInput): Promise<
   if (sessionStore === null || tokenCipher === null) {
     // No row, no session. This is checked **before** the provider is contacted so an unwired
     // deployment neither burns a single-use code nor leaves a browser half-signed-in: the alternative
-    // would be the self-contained cookie #37 rejected. Issue #75 decides how the row is reached; until
-    // then the adapter returns null here and sign-in says "unavailable".
+    // would be the self-contained cookie #37 rejected. The adapter returns null here when the
+    // `SESSION_DB` binding is absent on this deployment (ADR-0003 §3a, #171), and sign-in says
+    // "unavailable".
     return loginRedirect(host, "unavailable", consumedState);
   }
 
