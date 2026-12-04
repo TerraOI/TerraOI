@@ -196,4 +196,33 @@ describe("handleSignOut (POST /auth/sign-out)", () => {
     expect(response.headers.getSetCookie()).toHaveLength(0);
     expect([...store.rows.values()][0]?.revokedAt).toBeNull();
   });
+
+  // T-102 (ports dc71121, AUD-001, by wyuinline): without the Supabase bindings the real `findHost`
+  // throws. Sign-out answers that like a missing signing secret: "unavailable", nothing revoked and
+  // nothing cleared, rather than a 500.
+  it("a throwing host lookup fails closed as unavailable and clears nothing", async () => {
+    const store = memoryStore();
+    const { cookieHeader } = await signedIn(store);
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const response = await handleSignOut({
+      request: await post(HOST, { cookie: cookieHeader }),
+      ports: {
+        ...ports(store),
+        findHost: async () => {
+          throw new Error("SUPABASE_URL and SUPABASE_ANON_KEY bindings are required");
+        },
+      },
+    });
+    expect(response.status).toBe(303);
+    const location = new URL(response.headers.get("location") as string);
+    expect(location.host).toBe(HOST);
+    expect(location.pathname).toBe("/login");
+    expect(location.searchParams.get("outcome")).toBe("unavailable");
+    expect(response.headers.getSetCookie()).toHaveLength(0);
+    expect([...store.rows.values()][0]?.revokedAt).toBeNull();
+    expect(errors).toHaveBeenCalledTimes(1);
+    expect(errors.mock.calls[0]?.[1]).toEqual({ host: HOST, step: "findHost" });
+    expect(JSON.stringify(errors.mock.calls)).not.toContain("SUPABASE_URL and SUPABASE_ANON_KEY bindings are required");
+    errors.mockRestore();
+  });
 });

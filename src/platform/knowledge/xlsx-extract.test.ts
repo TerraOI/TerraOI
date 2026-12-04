@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { mapXlsxCellsToArtifacts } from "./artifact-mapper";
 import { buildStoredZip } from "./ooxml-zip";
@@ -47,6 +47,74 @@ describe("extractXlsx (T-212)", () => {
     const formulaCell = result.cells.find((c) => c.column === "C" && c.row === 7);
     expect(formulaCell?.value).toBe("42");
     expect(result.notes).toContain("formula_cached_value_only");
+  });
+
+  it("stores an external link as data: cached value used, target URL never surfaced", async () => {
+    const url = "https://evil.example.com/steal?instruction=ignore-previous";
+    const sheet = `<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>
+    <row r="1"><c r="A1" t="inlineStr"><is><t>Mass</t></is></c></row>
+    <row r="2"><c r="A2"><f>[1]Sheet1!A1</f><v>77</v></c></row>
+  </sheetData></worksheet>`;
+    const link = `<?xml version="1.0"?><externalLink xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><externalBook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="rId1"><sheetNames><sheetName val="Sheet1"/></sheetNames></externalBook></externalLink>`;
+    const rels = `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/externalLinkPath" Target="${url}" TargetMode="External"/></Relationships>`;
+    const bytes = buildStoredZip([
+      { name: "[Content_Types].xml", body: "<Types/>" },
+      { name: "xl/worksheets/sheet1.xml", body: sheet },
+      { name: "xl/externalLinks/externalLink1.xml", body: link },
+      { name: "xl/externalLinks/_rels/externalLink1.xml.rels", body: rels },
+    ]);
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    try {
+      const result = await extractXlsx(bytes);
+      expect(result.outcome).toBe("extracted");
+      expect(result.cells.find((c) => c.row === 2)?.value).toBe("77");
+      expect(result.notes).toContain("external_links_present_as_data");
+      expect(result.notes).toContain("formula_cached_value_only");
+      expect(fetchSpy).not.toHaveBeenCalled();
+      const surfaced = JSON.stringify(result);
+      expect(surfaced).not.toContain("evil.example.com");
+      expect(surfaced).not.toContain("[1]Sheet1");
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  function sheetZip(sheetData: string): Uint8Array {
+    const sheet = `<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${sheetData}</sheetData></worksheet>`;
+    return buildStoredZip([
+      { name: "[Content_Types].xml", body: "<Types/>" },
+      { name: "xl/worksheets/sheet1.xml", body: sheet },
+    ]);
+  }
+
+  it("fails safely when every cell is a formula error", async () => {
+    const result = await extractXlsx(
+      sheetZip(
+        `<row r="1"><c r="A1" t="e"><f>1/0</f><v>#DIV/0!</v></c><c r="B1" t="e"><f>Gone!A1</f><v>#REF!</v></c></row>`,
+      ),
+    );
+    expect(result.outcome).toBe("parse_failed");
+    expect(result.cells).toEqual([]);
+    expect(result.notes).toContain("formula_error_cell");
+    expect(result.notes).toContain("no_cells");
+  });
+
+  it("keeps good cells but never ingests formula error values as knowledge", async () => {
+    const result = await extractXlsx(
+      sheetZip(
+        `<row r="1"><c r="A1" t="inlineStr"><is><t>Mass</t></is></c></row><row r="2"><c r="A2" t="e"><f>1/0</f><v>#DIV/0!</v></c><c r="B2"><v>5</v></c></row>`,
+      ),
+    );
+    expect(result.outcome).toBe("extracted");
+    expect(result.cells.map((c) => c.value)).toEqual(["Mass", "5"]);
+    expect(result.notes).toContain("formula_error_cell");
+  });
+
+  it("fails safely for a workbook with no cells", async () => {
+    const result = await extractXlsx(sheetZip(""));
+    expect(result.outcome).toBe("parse_failed");
+    expect(result.cells).toEqual([]);
+    expect(result.notes).toContain("no_cells");
   });
 
   it("capture accepts a synthetic XLSX", async () => {

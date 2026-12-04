@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { completeMagicLink, type MagicLinkCallbackPorts } from "./complete-magic-link";
 import { createLoginState, LOGIN_STATE_COOKIE_BASE } from "./login-state";
@@ -462,6 +462,35 @@ describe("completeMagicLink (GET /auth/callback)", () => {
     expect(h.store.rows.size).toBe(0);
     // The guard runs before the provider is contacted, so an unwired deployment never burns a code.
     expect(h.exchanges).toHaveLength(0);
+  });
+
+  // T-102 (ports dc71121, AUD-001, by wyuinline): a partial deploy without the Supabase bindings makes
+  // the real `findHost` throw. That is the same service fault as a missing signing secret, so it gets
+  // the same answer — not a 500 — and the single-use state is left alone for a retry once fixed.
+  it("a throwing host lookup fails closed as unavailable: no session, no provider call, no state consumed", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { response, h } = await callback({
+      configure: (state) => {
+        state.ports = {
+          ...state.ports,
+          findHost: async () => {
+            throw new Error("SUPABASE_URL and SUPABASE_ANON_KEY bindings are required");
+          },
+        };
+      },
+    });
+    expect(response.status).toBe(303);
+    expect(locationOf(response).host).toBe(HOST_A);
+    expect(locationOf(response).pathname).toBe("/login");
+    expect(locationOf(response).searchParams.get("outcome")).toBe("unavailable");
+    expect(cookies(response)).toHaveLength(0);
+    expect(h.store.rows.size).toBe(0);
+    expect(h.exchanges).toHaveLength(0);
+    expect(h.memberships).toHaveLength(0);
+    expect(errors).toHaveBeenCalledTimes(1);
+    expect(errors.mock.calls[0]?.[1]).toEqual({ host: HOST_A, step: "findHost" });
+    expect(JSON.stringify(errors.mock.calls)).not.toContain("SUPABASE_URL and SUPABASE_ANON_KEY bindings are required");
+    errors.mockRestore();
   });
 
   it("with no token cipher wired, no session is minted either: tokens are never stored in the clear", async () => {

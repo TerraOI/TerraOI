@@ -324,11 +324,11 @@ select is(has_function_privilege('authenticated',
   '27 authenticated may withdraw via RPC');
 
 -- ================================================================ FAQ-0018 audience containment
--- T-302 server half (`20261203130000_submission_audience_containment.sql`). An audience is
+-- T-302 server half (`20261203216000_submission_audience_containment.sql`). An audience is
 -- tenant-wide or one project. Tenant-wide only if every cited source is tenant-wide; project P only
 -- if every project-scoped cited source admits P; sources from two projects allow no audience. The
 -- submit re-checks it (23514, detail = the reason code) and the read returns the same decisions.
--- FAQ-0025 (`20261203200000_submission_derived_citations.sql`): for an `answer` or `correction` the
+-- FAQ-0025 (`20261203219000_submission_derived_citations.sql`): for an `answer` or `correction` the
 -- cited set is the caller's own run's evidence, not the client's list, so each case below is a run.
 
 -- Helpers: the submit answer as `ok`, or `sqlstate detail`; the read's row count or its sqlstate.
@@ -587,7 +587,7 @@ select is(pg_temp.try_submit_reason('d3020000-0000-4000-8000-000000000001',
 reset role;
 
 -- ================================================================ FAQ-0025 server-derived citations
--- `20261203200000_submission_derived_citations.sql`. An `answer` or `correction` must name a run of
+-- `20261203219000_submission_derived_citations.sql`. An `answer` or `correction` must name a run of
 -- the caller's, in the scoped organisation, whose status is `answered` or `partial`; anything else is
 -- 22023. The cited set is the distinct non-null source_version_id of that run's evidence; a client
 -- id outside it is 22023. The derived set feeds readability, the class rule, containment and the

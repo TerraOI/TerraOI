@@ -1,5 +1,5 @@
 -- T-302, FAQ-0025 (owner ruling 2026-12-03, backlog D-49): server-derived citations for "Save as
--- knowledge". Follows 20261203130000_submission_audience_containment.sql (FAQ-0018, #337).
+-- knowledge". Follows 20261203216000_submission_audience_containment.sql (FAQ-0018, #337).
 --
 -- The cited source versions of a saved `answer` or `correction` are no longer taken from the client.
 -- The submit must name `p_agent_run_id`, and that run must
@@ -157,7 +157,7 @@ begin
     raise exception 'collection does not clear the submission data class' using errcode = '23514';
   end if;
 
-  -- FAQ-0018 containment over the cited set above (unchanged from 20261203130000 apart from reading
+  -- FAQ-0018 containment over the cited set above (unchanged from 20261203216000 apart from reading
   -- v_cited_ids). Every cited version was checked readable above, so each row below exists.
   -- `projects` is null for a tenant-wide source, else the projects whose members it admits.
   with cited as (
