@@ -83,15 +83,13 @@ export async function readGuardedFormRequest(input: {
   const { ports } = input;
   if (input.request.method !== "POST") return { ok: false, response: statusOnly(405) };
 
-  const host = requestHost({ url: input.request.url }, input.hostOptions);
-  const parsed = parseHost(host);
-  if (!parsed.ok || parsed.class !== "tenant") return { ok: false, response: statusOnly(404) };
-  const organisation = await ports.findHost(parsed.host);
-  if (organisation === null || organisation.organisationStatus !== "active") return { ok: false, response: statusOnly(404) };
+  const tenant = await resolveActiveTenantHost({ request: input.request, hostOptions: input.hostOptions, ports });
+  if (!tenant.ok) return tenant;
+  const { host, organisation } = tenant;
 
   // Exact Origin: `https://<the host the edge delivered us to>` and nothing else. SameSite would not
   // stop a request from a sibling subdomain, and Origin alone would not stop a forged form.
-  if (input.request.headers.get("origin") !== `https://${parsed.host}`) return { ok: false, response: statusOnly(403) };
+  if (input.request.headers.get("origin") !== `https://${host}`) return { ok: false, response: statusOnly(403) };
 
   const contentType = (input.request.headers.get("content-type") ?? "").split(";")[0]?.trim().toLowerCase();
   if (contentType !== "application/x-www-form-urlencoded") return { ok: false, response: statusOnly(415) };
@@ -99,10 +97,10 @@ export async function readGuardedFormRequest(input: {
   if (body === null) return { ok: false, response: statusOnly(413) };
 
   const secret = ports.signingSecret();
-  if (!hasUsableSecret(secret)) return { ok: false, response: loginRedirect(parsed.host, "unavailable", []) };
+  if (!hasUsableSecret(secret)) return { ok: false, response: loginRedirect(host, "unavailable", []) };
 
   const form = new URLSearchParams(body);
-  const csrf = await verifyCsrfToken({ token: form.get("csrf_token"), host: parsed.host, secret, now: ports.now() });
+  const csrf = await verifyCsrfToken({ token: form.get("csrf_token"), host, secret, now: ports.now() });
   if (!csrf.ok) return { ok: false, response: statusOnly(403) };
 
   // Canonical form first: the provider sees the canonical address, so `USER@Example.test` cannot buy
@@ -110,18 +108,79 @@ export async function readGuardedFormRequest(input: {
   // and per-method budgets do not collapse onto HMAC(host|"invalid-address").
   const email = canonicalEmail(form.get("email"));
   const material = limitMaterial(input.limitMethod, email, input.request);
-  const key = await ports.rateLimitKey({ host: parsed.host, material });
-  if (!(await ports.allowRequest(key))) return { ok: false, response: loginRedirect(parsed.host, "rate_limited", []) };
+  // A limiter that cannot answer is not a "rate_limited" answer about this address (T-102, AUD-001).
+  const limit = await checkRateLimit({ host, material, ports });
+  if (limit === "limited") return { ok: false, response: loginRedirect(host, "rate_limited", []) };
+  if (limit === "unavailable") return { ok: false, response: loginRedirect(host, "unavailable", []) };
 
   return {
     ok: true,
-    host: parsed.host,
+    host,
     organisation,
     form,
     email,
     secureTransport: isHttpsUrl(input.request.url),
     secret,
   };
+}
+
+/**
+ * The one log line a backend fault on the guard chain writes (T-102; ports dc71121, AUD-001, by
+ * wyuinline): a fixed message, the step that failed and the routed host. Never the adapter's error
+ * text — on a partial deploy it names a binding, and on a live one it can carry a provider's detail.
+ */
+export function logIdentityBackendFault(host: string, step: string): void {
+  console.error("identity backend unavailable", { host, step });
+}
+
+export type ActiveTenantHost = { ok: true; host: string; organisation: HostRecord } | { ok: false; response: Response };
+
+/**
+ * Steps 1–2 of the chain, shared with the endpoints that are not sign-in form posts (callback,
+ * sign-out, set-password): a tenant-class host from the routed URL, then a live registry row. An
+ * unknown, reserved or suspended host gets a bare 404, as before. A registry read that **throws** —
+ * the real adapter does when `SUPABASE_URL`/`SUPABASE_ANON_KEY` are unbound on a partial deploy — is
+ * a service fault, not an answer about the host, so it gets the same "unavailable" outcome as a
+ * missing signing secret, on the host the request was routed to, with no cookie: never a 500.
+ */
+export async function resolveActiveTenantHost(input: {
+  request: Request;
+  hostOptions?: HostAdapterOptions;
+  ports: Pick<HostLookupPorts, "findHost">;
+}): Promise<ActiveTenantHost> {
+  const parsed = parseHost(requestHost({ url: input.request.url }, input.hostOptions));
+  if (!parsed.ok || parsed.class !== "tenant") return { ok: false, response: statusOnly(404) };
+  let organisation: HostRecord | null;
+  try {
+    organisation = await input.ports.findHost(parsed.host);
+  } catch {
+    logIdentityBackendFault(parsed.host, "findHost");
+    return { ok: false, response: loginRedirect(parsed.host, "unavailable", []) };
+  }
+  if (organisation === null || organisation.organisationStatus !== "active") return { ok: false, response: statusOnly(404) };
+  return { ok: true, host: parsed.host, organisation };
+}
+
+/**
+ * Key derivation plus the limiter call. `limited` is the limiter's own answer; `unavailable` means it
+ * could not answer — the real adapter throws when `IDENTITY_RATE_LIMITER` is unbound — and must never
+ * read as `limited` (a false statement about the address) or escape as a 500. Either way the caller
+ * refuses, and no provider call follows.
+ */
+export async function checkRateLimit(input: {
+  host: string;
+  material: string;
+  ports: Pick<SignInRequestPorts, "rateLimitKey" | "allowRequest">;
+}): Promise<"allowed" | "limited" | "unavailable"> {
+  let step = "rateLimitKey";
+  try {
+    const key = await input.ports.rateLimitKey({ host: input.host, material: input.material });
+    step = "allowRequest";
+    return (await input.ports.allowRequest(key)) ? "allowed" : "limited";
+  } catch {
+    logIdentityBackendFault(input.host, step);
+    return "unavailable";
+  }
 }
 
 /** Limiting material only — never fed into tenancy, membership or provider calls. */
