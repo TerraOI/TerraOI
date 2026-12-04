@@ -22,6 +22,11 @@ import { mapFormTemplateRow, validateFormValues } from "./template-schema";
 
 export interface FormsRpcDeps {
   postgrestBaseUrl?: string;
+  /**
+   * The project's publishable key, sent as `apikey` by `withTenantRpc` (#366 ruling, FAQ-0027).
+   * Never a secret or privileged key.
+   */
+  publishableKey: string | undefined;
   fetchImpl?: FetchImpl;
 }
 
@@ -142,6 +147,7 @@ function parseTemplateRows(data: unknown): FormTemplate[] | null {
 export function createFormsRpcClient(deps: FormsRpcDeps): FormsRpcClient {
   const config = {
     postgrestBaseUrl: deps.postgrestBaseUrl,
+    publishableKey: deps.publishableKey,
     ...(deps.fetchImpl === undefined ? {} : { fetchImpl: deps.fetchImpl }),
   };
 

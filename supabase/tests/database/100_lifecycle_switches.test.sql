@@ -5,22 +5,26 @@
 -- Rulings applied: **#74** / **#199 §4** (M1 stores expert and provider only; tenant is
 -- organisations.status), **#98** (policy_revision writer is T-202 / #179 — merge-order coupling:
 -- test 40 turns red when that writer merges), **#45** answered (T-116 owns the provider registry;
--- #143 carries the FK; no FK here), **#62**, **#67**. FAQ-0010: every function revoked by full
--- signature; objects live in non-exposed `toi_control` (#75 toi_identity pattern).
+-- #143 carries the registry), **#62**, **#67**. FAQ-0010: every function revoked by full
+-- signature; objects live in non-exposed `toi_control` (#75 toi_identity pattern). Since #143 merged,
+-- a provider switch references `public.model_providers` (#45 / #199; 20261203221000_provider_switch_fk.sql,
+-- asserted at 34b-34i). **#193 E3**: provisioning writes no entitlement (79); the follow-up slice
+-- entitles a just-provisioned tenant through T-311's `entitle_tenant_service_v1` (79b-79i).
 --
 -- FAQ-0011 does **not** apply. The gate is EXECUTE to `toi_control_plane` plus an in-body login
 -- check (ADR-0012). `provider_switch_state_v1` is the #199 server-path read for the gateway; it is
 -- not granted to request roles and not to `toi_control_plane`.
 --
 -- A missing switch row means "not switched off". Role flow: writes as postgres (IN ROLE
--- toi_control_plane); one write under `set local role toi_control_plane`; tenant-scope reads as
+-- toi_control_plane); one write, the B2 provision and the 79b-79i entitlements under
+-- `set local role toi_control_plane`; tenant-scope reads as
 -- authenticated. Table assertions run as the owner — the only role with table privilege.
 --
 -- Fixtures: seed.sql company1 / company2. Transaction-local; ends with `rollback;`.
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(114);
+select plan(130);
 
 -- ---------------------------------------------------------------- helpers (pg_temp, security invoker)
 create function pg_temp.try_switch(p_scope_kind text, p_organisation_id uuid, p_scope_key text,
@@ -117,6 +121,44 @@ returns text language plpgsql security invoker as $fn$
 begin
   begin
     perform toi_control.provider_switch_state_v1(p_key);
+    return 'ok';
+  exception when others then
+    return sqlstate::text;
+  end;
+end;
+$fn$;
+
+-- #45 / #199: a provider switch names a registered provider. Nothing seeds model_providers (046 owns
+-- the registry rows; 105 registers only what it writes against), so register the one provider this
+-- suite switches off, at 046's reviewed tier and ceiling. Rank and revision follow whatever is already
+-- registered, so the unique cost_rank and model_providers_one_revision both hold.
+insert into public.model_providers (
+  provider_key, capability_tier, cost_rank, max_cleared_class, clearance_revision
+)
+select 'deepseek', 'large', coalesce(max(cost_rank), 0) + 1, 'public', coalesce(max(clearance_revision), 1)
+  from public.model_providers
+on conflict (provider_key) do nothing;
+
+create function pg_temp.try_delete_provider(p_key text)
+returns text language plpgsql security invoker as $fn$
+begin
+  begin
+    delete from public.model_providers where provider_key = p_key;
+    return 'ok';
+  exception when others then
+    return sqlstate::text;
+  end;
+end;
+$fn$;
+
+-- #193 E3: the follow-up slice entitles a provisioned tenant through T-311's definer (075 idiom).
+create function pg_temp.try_entitle(p_organisation_id uuid, p_service_key text, p_expert_key text,
+                                    p_expert_version text, p_reason text)
+returns text language plpgsql security invoker as $fn$
+begin
+  begin
+    perform 1 from toi_control.entitle_tenant_service_v1(p_organisation_id, p_service_key, p_expert_key,
+                                       p_expert_version, '{}'::uuid[], p_reason, 'ops@terraoi.test');
     return 'ok';
   exception when others then
     return sqlstate::text;
@@ -251,6 +293,44 @@ select is(has_function_privilege('anon',
   '33 anon cannot execute provider_switch_state_v1');
 select is((select result from t_user where case_name = 'provider_read_as_authenticated'), '42501',
   '34 authenticated cannot execute provider_switch_state_v1 either');
+
+-- ---------------------------------------------------------------- 34b-34i provider key integrity (#45 / #199)
+-- The switch row carries a provider-only generated key with a foreign key to the registry, so an
+-- operator cannot stop a misspelled provider while the real one keeps reading on. Read through
+-- to_jsonb so a missing column fails these assertions rather than the whole file.
+select is((select attgenerated::text from pg_attribute
+            where attrelid = 'toi_control.lifecycle_switches'::regclass
+              and attname = 'provider_key' and not attisdropped), 's',
+  '34b lifecycle_switches.provider_key is a stored generated column, so no writer sets it by hand');
+select ok(
+  exists (select 1 from pg_constraint
+           where conrelid = 'toi_control.lifecycle_switches'::regclass
+             and contype = 'f'
+             and confrelid = 'public.model_providers'::regclass
+             and confdeltype = 'r'),
+  '34c and it references public.model_providers with ON DELETE RESTRICT');
+select is(pg_temp.try_switch('provider', null, 'deepseak', 'off',
+                             'outage: typo for deepseek', 'ops@terraoi.test'),
+  '23503', '34d switching off an unregistered provider key is refused (foreign key), not stored');
+select is((select count(*) from toi_control.lifecycle_switch_flips
+            where scope_kind = 'provider' and scope_key = 'deepseak')::text, '0',
+  '34e and the refused flip left no history row behind');
+select is((select to_jsonb(s) ->> 'provider_key' from toi_control.lifecycle_switches s
+            where s.scope_kind = 'provider' and s.scope_key = 'deepseek'), 'deepseek',
+  '34f the registered provider''s switch row carries its registry key');
+-- 34g reads the jsonb value, not ->>: JSON null renders as the text 'null', while a missing row or a
+-- missing column reads SQL NULL, so this cannot pass vacuously when the expert row (27) is absent.
+select is((select (to_jsonb(s) -> 'provider_key')::text from toi_control.lifecycle_switches s
+            where s.scope_kind = 'expert' and s.scope_key = 'geotech_screening'), 'null',
+  '34g the expert switch row exists and carries no provider key, so expert keys never meet the provider registry');
+select is_empty(
+  $$ select conname from pg_constraint
+      where conrelid = 'toi_control.lifecycle_switch_flips'::regclass
+        and contype = 'f'
+        and confrelid = 'public.model_providers'::regclass $$,
+  '34h the append-only flip history has no provider foreign key: history outlives the registry row');
+select is(pg_temp.try_delete_provider('deepseek'), '23503',
+  '34i a provider with a switch row cannot be deleted from the registry underneath it');
 
 -- ---------------------------------------------------------------- 35-47 suspend and resume
 -- Capture the stamp before suspend: seed and this suite's setup already write membership/
@@ -458,8 +538,76 @@ select is(pg_temp.try_provision('company2', 'acme-surveys.terraoi.app', 'Host St
   '23505', '77 a host another tenant already owns is refused');
 select is((select count(*) from public.organisations where slug = 'company2')::text, '1',
   '78 and that refusal created nothing for company2 beyond the seeded row');
-select is((select count(*) from pg_tables where schemaname = 'public' and tablename ilike '%entitlement%')::text, '0',
-  '79 F05 names entitlements: no entitlement table exists, so provisioning seeds none');
+-- #193 E3: T-311's tables exist now, so 79 asserts on tenant_services / tenant_experts for both tenants
+-- provisioned above (59 and B2), not on a table name. The leading 2 keeps it from passing on a missing slug.
+select is((select count(*) from public.organisations where slug in ('acme-surveys', 'ctl-readback'))::text
+          || ':' || (select count(*) from public.tenant_services ts
+                       join public.organisations o on o.id = ts.organisation_id
+                      where o.slug in ('acme-surveys', 'ctl-readback'))::text
+          || ':' || (select count(*) from public.tenant_experts te
+                       join public.organisations o on o.id = te.organisation_id
+                      where o.slug in ('acme-surveys', 'ctl-readback'))::text,
+  '2:0:0', '79 F05 / #193 E3: provisioning itself writes no tenant_services and no tenant_experts row');
+
+-- ---------------------------------------------------------------- 79b-79i provisioning then entitlement (#193 E3)
+-- The follow-up slice of the first positive box. scripts/provision-tenant.mjs provisions, then entitles
+-- with the organisation id from the provisioning read-back, as toi_control_plane, through T-311's
+-- definer and never by writing T-311's tables. The B2 tenant was provisioned under that role, so its
+-- read-back row (t_prov_read) carries the id. Seeded definitions only (20261120218000 §7).
+set local role toi_control_plane;
+create temp table t_entitle_read as
+  select * from toi_control.entitle_tenant_service_v1(
+    (select organisation_id from t_prov_read), 'uav-compliance', 'uav-expert', '1.0.0', '{}'::uuid[],
+    'pilot entitlement after provisioning', 'ops@terraoi.test');
+insert into t_ctl values
+  ('entitle_replay', pg_temp.try_entitle((select organisation_id from t_prov_read),
+                                         'uav-compliance', 'uav-expert', '1.0.0', 'resumed provisioning run'));
+create temp table t_entitle_svc as
+  select * from toi_control.entitle_tenant_service_v1(
+    (select organisation_id from t_prov_read), 'gpr', null, null, '{}'::uuid[],
+    'service-only entitlement after provisioning', 'ops@terraoi.test');
+reset role;
+
+select is((select (r.organisation_id = p.organisation_id)::text || ':' || r.service_key || ':'
+                  || r.service_enabled::text || ':' || r.expert_key || ':' || r.expert_version || ':'
+                  || r.expert_enabled::text
+             from t_entitle_read r cross join t_prov_read p),
+  'true:uav-compliance:true:uav-expert:1.0.0:true',
+  '79b a just-provisioned tenant is entitled under toi_control_plane, by the id its provisioning read-back returned');
+select is((select result from t_ctl where case_name = 'entitle_replay')
+          || ':' || (select count(*) from public.tenant_services
+                      where organisation_id = (select organisation_id from t_prov_read)
+                        and service_key = 'uav-compliance')::text
+          || ':' || (select count(*) from public.tenant_experts
+                      where organisation_id = (select organisation_id from t_prov_read)
+                        and expert_key = 'uav-expert')::text,
+  'ok:1:1', '79c a resumed run repeats the entitlement and writes no duplicate service or expert row');
+select is((select r.service_key || ':' || r.service_enabled::text || ':'
+                  || coalesce(r.expert_key, '<none>') || ':' || r.expert_enabled::text
+             from t_entitle_svc r),
+  'gpr:true:<none>:false', '79d a service with no expert pin is entitled by a service-only call');
+select is((select count(*) from public.tenant_services
+            where organisation_id = (select organisation_id from t_prov_read) and enabled)::text
+          || ':' || (select count(*) from public.tenant_experts
+                      where organisation_id = (select organisation_id from t_prov_read) and enabled)::text,
+  '2:1', '79e and it added a service row only: two services, one pinned expert');
+select is(status, 'provisioning',
+  '79f entitling does not activate the tenant; it stays provisioning')
+  from public.organisations where id = (select organisation_id from t_prov_read);
+select is((select count(*) from public.organisation_memberships
+            where organisation_id = (select organisation_id from t_prov_read))::text, '0',
+  '79g F05: provisioning plus entitlement still creates no membership, so no platform admin gets tenant access');
+select is((select count(*) from toi_control.tenant_entitlement_events
+            where organisation_id = (select organisation_id from t_prov_read))::text
+          || ':' || (select count(*) from toi_control.tenant_entitlement_events
+                      where organisation_id = (select organisation_id from t_prov_read)
+                        and actor_role = 'postgres' and requested_by = 'ops@terraoi.test'
+                        and btrim(reason) <> '')::text,
+  '3:3', '79h every entitlement call, the replay included, records actor and reason (ADR-0012 §5)');
+select is((select count(*) from public.tenant_services ts
+             join public.organisations o on o.id = ts.organisation_id
+            where o.slug = 'acme-surveys')::text, '0',
+  '79i entitling one tenant entitled nothing for the other tenant provisioned in this run');
 
 select is(pg_temp.try_resume('22222222-2222-4222-8222-222222222222'), 'ok',
   '80 company2 is resumed first (test 46 suspended it)');

@@ -23,6 +23,11 @@ const UUID = z.uuid();
 
 export interface SubmissionRpcDeps {
   postgrestBaseUrl?: string;
+  /**
+   * The project's publishable key, sent as `apikey` (#366 ruling, FAQ-0027). Never a secret or
+   * privileged key; an empty or missing value is refused by `withTenantRpc` with no request.
+   */
+  publishableKey: string | undefined;
   fetchImpl?: FetchImpl;
 }
 
@@ -217,6 +222,7 @@ export interface SubmissionRpcClient {
 export function createSubmissionRpcClient(deps: SubmissionRpcDeps): SubmissionRpcClient {
   const config = {
     postgrestBaseUrl: deps.postgrestBaseUrl,
+    publishableKey: deps.publishableKey,
     ...(deps.fetchImpl === undefined ? {} : { fetchImpl: deps.fetchImpl }),
   };
 

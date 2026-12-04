@@ -29,7 +29,7 @@ import { SAFE_UPLOAD_MESSAGES } from "./upload-session";
 
 export type UploadEnv = Pick<
   IdentityEnv,
-  "SUPABASE_URL" | "IDENTITY_SESSION_KEY" | "SESSION_TOKEN_KEY" | "SESSION_TOKEN_KEY_PREVIOUS" | "SESSION_DB"
+  "SUPABASE_URL" | "IDENTITY_SESSION_KEY" | "SESSION_TOKEN_KEY" | "SESSION_TOKEN_KEY_PREVIOUS" | "SESSION_DB" | "SUPABASE_ANON_KEY"
 >;
 
 export function uploadEnv(): Partial<UploadEnv> {
@@ -46,8 +46,9 @@ const DEV_HOST_OPTIONS: HostAdapterOptions = {
     : {}),
 };
 
-function postgrestConfig(supabaseUrl: string): TenantRpcConfig {
-  return { postgrestBaseUrl: `${supabaseUrl.replace(/\/+$/, "")}/rest/v1` };
+function postgrestConfig(supabaseUrl: string, publishableKey: string | undefined): TenantRpcConfig {
+  // #366 ruling, FAQ-0027: the binding goes through as it is; `withTenantRpc` refuses an unbound key.
+  return { postgrestBaseUrl: `${supabaseUrl.replace(/\/+$/, "")}/rest/v1`, publishableKey };
 }
 
 function tenancyStoreForToken(
@@ -124,7 +125,7 @@ export async function uploadDepsForRequest(
     return depsForResolution(resolution);
   }
 
-  const rpc = postgrestConfig(supabaseUrl);
+  const rpc = postgrestConfig(supabaseUrl, env.SUPABASE_ANON_KEY);
   const store = createPostgresUploadStore({
     context: resolution.context,
     accessToken: tokens.tokens.accessToken,
