@@ -84,8 +84,13 @@ export async function commitRunResult(
   if (await store.isCommitted(input.organisationId, input.runId)) {
     return { ok: false, reason: "already_committed" };
   }
-  for (const attempt of input.attempts) {
-    await store.appendAttempt(input.organisationId, input.runId, attempt);
+  try {
+    for (const attempt of input.attempts) {
+      await store.appendAttempt(input.organisationId, input.runId, attempt);
+    }
+  } catch {
+    // A partial attempt ledger is not committed; the caller gets the typed refusal, not an exception.
+    return { ok: false, reason: "persist_failed" };
   }
   return store.commit(input);
 }

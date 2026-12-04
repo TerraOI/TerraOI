@@ -15,13 +15,15 @@
 --     granted `EXECUTE` only to `toi_control_plane` (non-exposed schema `toi_control`, FAQ-0010).
 --   * §9.3 / #143 B8: `prompt_templates` and `expert_definitions` (carrying prompt bodies and
 --     provider `model_chains`) grant zero privileges to request roles.
+--   * #330 / #221 N1 / D-3 (FAQ-0021): `tenant_experts.collection_bindings` stays server-side, so
+--     `authenticated` holds column-level SELECT on every other column and none on that one (112-118).
 --
 -- Written first (TDD); CI `database` job is the runner (no Docker locally, FAQ-0009).
 -- Fixtures: seed.sql company1 / company2. Transaction-local; ends with `rollback;`.
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(84);
+select plan(118);
 
 -- ---------------------------------------------------------------- helpers (pg_temp, security invoker)
 create function pg_temp.try_sql(p_sql text)
@@ -87,7 +89,15 @@ insert into t_auth_probes values
   ('update_tenant_experts', pg_temp.try_sql(
     $$ update public.tenant_experts set enabled = false where true $$)),
   ('select_prompt_templates', pg_temp.try_select_count('public.prompt_templates')),
-  ('select_expert_definitions', pg_temp.try_select_count('public.expert_definitions'));
+  ('select_expert_definitions', pg_temp.try_select_count('public.expert_definitions')),
+  ('select_tenant_experts_bindings', pg_temp.try_sql(
+    $$ select collection_bindings from public.tenant_experts $$)),
+  ('select_tenant_experts_star', pg_temp.try_sql(
+    $$ select * from public.tenant_experts $$)),
+  ('select_tenant_experts_member_columns', pg_temp.try_sql(
+    $$ select id, organisation_id, service_key, expert_key, expert_version, enabled,
+              vocabulary_override, created_at, updated_at
+         from public.tenant_experts $$));
 reset role;
 
 -- ---------------------------------------------------------------- 1-16 tables, RLS, and privileges
@@ -152,10 +162,12 @@ select is_empty(
 
 select is(
   (select count(*)::integer
-     from (values ('public.service_definitions'), ('public.tenant_services'), ('public.tenant_experts')) as t(name)
-    where has_table_privilege('authenticated', t.name, 'SELECT')),
+     from (values ('public.service_definitions'), ('public.tenant_services')) as t(name)
+    where has_table_privilege('authenticated', t.name, 'SELECT'))
+  + (case when has_any_column_privilege('authenticated', 'public.tenant_experts', 'SELECT') then 1 else 0 end),
   3,
-  '12 authenticated holds SELECT on service_definitions, tenant_services and tenant_experts'
+  '12 authenticated holds table SELECT on service_definitions and tenant_services, and '
+  || 'column-level SELECT on tenant_experts (since #330; see 112-118)'
 );
 
 select is_empty(
@@ -1104,6 +1116,422 @@ select is(
   '1/1/0/1/0',
   '84 delete tenant_experts (+1), disable tenant_services (+1), identical update (0), delete tenant_services (+1) move only company2 policy_revision'
 );
+
+-- ================================================================ 85-111 T-117 PR-4b: server-path expert release read
+-- `gateway_config.load_expert_release_v1` (T-117 D-3 ruling, #297 issuecomment-7384587735; FAQ-0021).
+-- SECURITY DEFINER for `toi_gateway_config` over CONFIG_DB, no table grants. It re-derives scope and
+-- entitlement inside the function (plan §4.3: a read that bypasses RLS scopes itself) and returns at
+-- most one `published` row carrying the STORED organisation_id. Every other case is zero rows.
+-- Each negative probe runs its setup inside a subtransaction that is always rolled back, so probes
+-- cannot leak state into each other (111 checks that).
+
+-- 105_provider_health.test.sql's idiom: SET ROLE only works for roles the session is a member of.
+grant toi_gateway_config to postgres;
+
+-- Runs p_setup as postgres, then p_query as toi_gateway_config, then rolls both back by raising.
+create function pg_temp.as_gateway(p_setup text, p_query text)
+returns text language plpgsql security invoker as $fn$
+declare
+  v text;
+begin
+  begin
+    if p_setup is not null then
+      execute p_setup;
+    end if;
+    execute 'set local role toi_gateway_config';
+    execute p_query into v;
+    raise exception using errcode = 'P0001', message = 'RESULT:' || coalesce(v, '<null>');
+  exception when others then
+    if sqlstate = 'P0001' and sqlerrm like 'RESULT:%' then
+      return substr(sqlerrm, 8);
+    end if;
+    return 'ERR:' || sqlstate;
+  end;
+end;
+$fn$;
+
+-- Calls the loader as a request role; returns 'ok' or the SQLSTATE. Request roles have no USAGE on
+-- `gateway_config` (20261126150000_provider_health_writer.sql), which alone would give 42501. So that
+-- the function's own EXECUTE revoke is what is tested, the helper grants schema USAGE first, inside
+-- the same subtransaction that is always rolled back.
+create function pg_temp.call_as(p_role text)
+returns text language plpgsql security invoker as $fn$
+begin
+  begin
+    execute format('grant usage on schema gateway_config to %I', p_role);
+    execute format('set local role %I', p_role);
+    perform 1 from gateway_config.load_expert_release_v1(
+      '11111111-1111-4111-8111-111111111111', 'uav-expert', '9.0.0');
+    raise exception using errcode = 'P0001', message = 'CALLED';
+  exception when others then
+    if sqlstate = 'P0001' and sqlerrm = 'CALLED' then
+      return 'ok';
+    end if;
+    return sqlstate::text;
+  end;
+end;
+$fn$;
+
+-- ---------------------------------------------------------------- 85-94 shape and privileges
+select has_function(
+  'gateway_config', 'load_expert_release_v1', array['uuid', 'text', 'text'],
+  '85 gateway_config.load_expert_release_v1(uuid, text, text) exists (FAQ-0021)'
+);
+
+select is(
+  (select prosecdef::text || '/' || proisstrict::text || '/' || provolatile::text
+     from pg_proc where oid = 'gateway_config.load_expert_release_v1(uuid, text, text)'::regprocedure),
+  'true/true/s',
+  '86 the loader is SECURITY DEFINER, STRICT (a null argument returns no row) and STABLE'
+);
+
+select ok(
+  (select exists (
+     select 1 from unnest(proconfig) as c(setting) where c.setting like 'search_path=%')
+     from pg_proc where oid = 'gateway_config.load_expert_release_v1(uuid, text, text)'::regprocedure),
+  '87 the loader pins search_path'
+);
+
+-- Index-loop + string_agg (076's idiom; avoids results_eq collation trouble on name columns).
+select is(
+  (select string_agg(p.proargnames[i], ',' order by i)
+     from pg_proc p
+     cross join lateral generate_subscripts(p.proargnames, 1) as i
+    where p.oid = 'gateway_config.load_expert_release_v1(uuid, text, text)'::regprocedure
+      and p.proargmodes[i] = 't'),
+  'organisation_id,service_key,expert_key,version,instruction_template_version,'
+  || 'retrieval_profile_version,tool_keys,workflow_keys,answer_schema_version,evaluation_set_version,'
+  || 'risk_class,prompt_template_id,prompt_template_version,model_chains,embedding_index_key,limits,'
+  || 'clarification_policy,refusal_templates,min_verifier_tier,status,collection_bindings,'
+  || 'vocabulary_override,prompt_body,prompt_body_hash',
+  '88 return shape: the stored organisation_id, the ExpertDefinitionRow columns, the binding and the prompt body'
+);
+
+select is(
+  has_function_privilege('toi_gateway_config',
+    'gateway_config.load_expert_release_v1(uuid, text, text)', 'execute'),
+  true,
+  '89 toi_gateway_config may execute the loader'
+);
+
+select is(
+  (has_function_privilege('anon', 'gateway_config.load_expert_release_v1(uuid, text, text)', 'execute')
+   or has_function_privilege('authenticated', 'gateway_config.load_expert_release_v1(uuid, text, text)', 'execute')
+   or has_function_privilege('service_role', 'gateway_config.load_expert_release_v1(uuid, text, text)', 'execute')
+   or exists (
+     select 1
+       from pg_proc p, aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+      where p.oid = 'gateway_config.load_expert_release_v1(uuid, text, text)'::regprocedure
+        and a.grantee = 0 and a.privilege_type = 'EXECUTE')),
+  false,
+  '90 PUBLIC, anon, authenticated and service_role cannot execute the loader (FAQ-0010)'
+);
+
+select is(pg_temp.call_as('anon'), '42501', '91 anon calling the loader gets 42501 even with schema USAGE: the EXECUTE revoke holds');
+select is(pg_temp.call_as('authenticated'), '42501', '92 authenticated calling the loader gets 42501 even with schema USAGE: the EXECUTE revoke holds');
+select is(pg_temp.call_as('service_role'), '42501', '93 service_role calling the loader gets 42501 even with schema USAGE: the EXECUTE revoke holds');
+
+select is(
+  (select bool_or(has_table_privilege('toi_gateway_config', t.rel, 'select'))
+     from unnest(array[
+       'public.organisations', 'public.tenant_services', 'public.tenant_experts',
+       'public.expert_definitions', 'public.prompt_templates', 'toi_control.lifecycle_switches'
+     ]) as t(rel)),
+  false,
+  '94 toi_gateway_config has no SELECT on any table the loader reads: it reads only through the function'
+);
+
+-- ---------------------------------------------------------------- fixtures (as postgres; rolled back with the file)
+-- Normalise what earlier assertions in this file may have left behind, then publish two test releases
+-- that reuse the seeded uav-expert 1.0.0 specification and its published prompt.
+update public.organisations set status = 'active'
+ where id = '11111111-1111-4111-8111-111111111111';
+update public.tenant_experts set enabled = false
+ where organisation_id in ('11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222')
+   and expert_key = 'uav-expert';
+-- company1 also gets a second enabled service, so the service join must match on service_key (104).
+insert into public.tenant_services (organisation_id, service_key, enabled)
+values ('11111111-1111-4111-8111-111111111111', 'uav-compliance', true),
+       ('11111111-1111-4111-8111-111111111111', 'gpr', true)
+on conflict (organisation_id, service_key) do update set enabled = true;
+
+-- A second published version of the release's prompt, so the prompt join must match on version
+-- (95 counts one row; 96 checks the 1.0.0 body and hash).
+insert into public.prompt_templates (id, version, body, body_hash, owner, status)
+select 'uav-expert-system', '1.0.1', b.body,
+       encode(extensions.digest(convert_to(b.body, 'utf8'), 'sha256'), 'hex'),
+       'platform:uav-domain', 'published'
+  from (values ('075 PR-4b probe: a newer prompt version the 9.0.0 release does not reference.')) as b(body);
+
+insert into public.expert_definitions (
+  expert_key, version, service_key, instruction_template_version, retrieval_profile_version,
+  tool_keys, workflow_keys, answer_schema_version, evaluation_set_version, risk_class,
+  prompt_template_id, prompt_template_version, model_chains, embedding_index_key, limits,
+  clarification_policy, refusal_templates, min_verifier_tier, status
+)
+select
+  ed.expert_key, v.version, ed.service_key, ed.instruction_template_version, ed.retrieval_profile_version,
+  ed.tool_keys, ed.workflow_keys, ed.answer_schema_version, ed.evaluation_set_version, ed.risk_class,
+  ed.prompt_template_id, ed.prompt_template_version, ed.model_chains, ed.embedding_index_key, ed.limits,
+  ed.clarification_policy, ed.refusal_templates, ed.min_verifier_tier, 'published'
+  from public.expert_definitions ed
+  cross join (values ('9.0.0'), ('9.0.1')) as v(version)
+ where ed.expert_key = 'uav-expert' and ed.version = '1.0.0';
+
+-- company1 pins 9.0.0 (not 9.0.1) with one collection binding.
+insert into public.tenant_experts (
+  organisation_id, service_key, expert_key, expert_version, enabled, collection_bindings
+) values (
+  '11111111-1111-4111-8111-111111111111', 'uav-compliance', 'uav-expert', '9.0.0', true,
+  array['51000000-0000-4000-8000-000000000001']::uuid[]
+);
+
+-- ---------------------------------------------------------------- 95-96 positive
+select is(
+  pg_temp.as_gateway(null,
+    $q$ select count(*)::text from gateway_config.load_expert_release_v1(
+          '11111111-1111-4111-8111-111111111111', 'uav-expert', '9.0.0') $q$),
+  '1',
+  '95 an active org, enabled service, enabled binding pinned to a published release with a published prompt returns exactly one row'
+);
+
+select is(
+  pg_temp.as_gateway(null,
+    $q$ select organisation_id::text || '|' || service_key || '|' || expert_key || '@' || version
+               || '|' || status || '|' || collection_bindings::text || '|' || prompt_template_id
+               || '|' || prompt_body_hash || '|' || md5(prompt_body)
+          from gateway_config.load_expert_release_v1(
+            '11111111-1111-4111-8111-111111111111', 'uav-expert', '9.0.0') $q$),
+  (select '11111111-1111-4111-8111-111111111111|uav-compliance|uav-expert@9.0.0|published|'
+          || '{51000000-0000-4000-8000-000000000001}|' || pt.id || '|' || pt.body_hash || '|' || md5(pt.body)
+     from public.expert_definitions ed
+     join public.prompt_templates pt
+       on pt.id = ed.prompt_template_id and pt.version = ed.prompt_template_version
+    where ed.expert_key = 'uav-expert' and ed.version = '9.0.0'),
+  '96 the row carries the stored organisation, the pinned release, the binding, and the published prompt body with its hash'
+);
+
+-- ---------------------------------------------------------------- 97-106 zero rows
+select is(
+  pg_temp.as_gateway(null,
+    $q$ select count(*)::text from gateway_config.load_expert_release_v1(
+          '22222222-2222-4222-8222-222222222222', 'uav-expert', '9.0.0') $q$),
+  '0',
+  '97 another org with no entitlement gets zero rows for the same key and version'
+);
+
+select is(
+  pg_temp.as_gateway(null,
+    $q$ select count(*)::text from gateway_config.load_expert_release_v1(
+          '11111111-1111-4111-8111-111111111111', 'uav-expert', '9.0.1') $q$),
+  '0',
+  '98 a published version the tenant has not pinned returns zero rows: never a newer or different version'
+);
+
+select is(
+  pg_temp.as_gateway(
+    $s$ update public.tenant_experts set enabled = false
+         where organisation_id = '11111111-1111-4111-8111-111111111111' and expert_key = 'uav-expert';
+        update public.tenant_experts set enabled = true
+         where organisation_id = '11111111-1111-4111-8111-111111111111'
+           and expert_key = 'uav-expert' and expert_version = '1.0.0' $s$,
+    $q$ select count(*)::text from gateway_config.load_expert_release_v1(
+          '11111111-1111-4111-8111-111111111111', 'uav-expert', '1.0.0') $q$),
+  '0',
+  '99 a registered (unpublished) release returns zero rows even when it is the enabled pin'
+);
+
+select is(
+  pg_temp.as_gateway(
+    $s$ update public.expert_definitions set status = 'withdrawn'
+         where expert_key = 'uav-expert' and version = '9.0.0' $s$,
+    $q$ select count(*)::text from gateway_config.load_expert_release_v1(
+          '11111111-1111-4111-8111-111111111111', 'uav-expert', '9.0.0') $q$),
+  '0',
+  '100 a withdrawn release returns zero rows'
+);
+
+select is(
+  pg_temp.as_gateway(
+    $s$ update public.prompt_templates set status = 'retired'
+         where (id, version) = (select prompt_template_id, prompt_template_version
+                                  from public.expert_definitions
+                                 where expert_key = 'uav-expert' and version = '9.0.0') $s$,
+    $q$ select count(*)::text from gateway_config.load_expert_release_v1(
+          '11111111-1111-4111-8111-111111111111', 'uav-expert', '9.0.0') $q$),
+  '0',
+  '101 a release whose prompt is no longer published (retired) returns zero rows (#221 N2 re-checked at read time)'
+);
+
+select is(
+  pg_temp.as_gateway(
+    $s$ insert into toi_control.lifecycle_switches (scope_kind, scope_key, state, reason, actor_role, requested_by)
+        values ('expert', 'uav-expert', 'off', '075 PR-4b probe', current_user, 'supervisor@terraoi.test') $s$,
+    $q$ select count(*)::text from gateway_config.load_expert_release_v1(
+          '11111111-1111-4111-8111-111111111111', 'uav-expert', '9.0.0') $q$),
+  '0',
+  '102 an expert switched off (lifecycle switch, D-14) returns zero rows'
+);
+
+select is(
+  pg_temp.as_gateway(
+    $s$ update public.organisations set status = 'suspended'
+         where id = '11111111-1111-4111-8111-111111111111' $s$,
+    $q$ select count(*)::text from gateway_config.load_expert_release_v1(
+          '11111111-1111-4111-8111-111111111111', 'uav-expert', '9.0.0') $q$),
+  '0',
+  '103 a suspended organisation returns zero rows'
+);
+
+select is(
+  pg_temp.as_gateway(
+    $s$ update public.tenant_services set enabled = false
+         where organisation_id = '11111111-1111-4111-8111-111111111111' and service_key = 'uav-compliance' $s$,
+    $q$ select count(*)::text from gateway_config.load_expert_release_v1(
+          '11111111-1111-4111-8111-111111111111', 'uav-expert', '9.0.0') $q$),
+  '0',
+  '104 a disabled service returns zero rows'
+);
+
+select is(
+  pg_temp.as_gateway(
+    $s$ update public.tenant_experts set enabled = false
+         where organisation_id = '11111111-1111-4111-8111-111111111111'
+           and expert_key = 'uav-expert' and expert_version = '9.0.0' $s$,
+    $q$ select count(*)::text from gateway_config.load_expert_release_v1(
+          '11111111-1111-4111-8111-111111111111', 'uav-expert', '9.0.0') $q$),
+  '0',
+  '105 a disabled binding returns zero rows'
+);
+
+select is(
+  pg_temp.as_gateway(null,
+    $q$ select count(*)::text from gateway_config.load_expert_release_v1(
+          null, 'uav-expert', '9.0.0') $q$),
+  '0',
+  '106 a null organisation returns zero rows (STRICT itself is pinned by 86)'
+);
+
+-- ---------------------------------------------------------------- 107-109 each remaining condition has a decoy
+-- Each setup adds a row that only one condition of the loader excludes, so removing that condition
+-- changes the count.
+select is(
+  pg_temp.as_gateway(null,
+    $q$ select count(*)::text from gateway_config.load_expert_release_v1(
+          '11111111-1111-4111-8111-111111111111', 'gpr-expert', '9.0.0') $q$),
+  '0',
+  '107 another expert key at the tenant''s pinned version returns zero rows: the requested key is matched, not just org and version'
+);
+
+select is(
+  pg_temp.as_gateway(
+    $s$ insert into public.expert_definitions (
+          expert_key, version, service_key, instruction_template_version, retrieval_profile_version,
+          tool_keys, workflow_keys, answer_schema_version, evaluation_set_version, risk_class,
+          prompt_template_id, prompt_template_version, model_chains, embedding_index_key, limits,
+          clarification_policy, refusal_templates, min_verifier_tier, status)
+        select 'uav-ops-expert', ed.version, ed.service_key, ed.instruction_template_version,
+               ed.retrieval_profile_version, ed.tool_keys, ed.workflow_keys, ed.answer_schema_version,
+               ed.evaluation_set_version, ed.risk_class, ed.prompt_template_id, ed.prompt_template_version,
+               ed.model_chains, ed.embedding_index_key, ed.limits, ed.clarification_policy,
+               ed.refusal_templates, ed.min_verifier_tier, 'published'
+          from public.expert_definitions ed
+         where ed.expert_key = 'uav-expert' and ed.version = '9.0.0' $s$,
+    $q$ select count(*)::text || '|' || string_agg(expert_key, ',')
+          from gateway_config.load_expert_release_v1(
+            '11111111-1111-4111-8111-111111111111', 'uav-expert', '9.0.0') $q$),
+  '1|uav-expert',
+  '108 a second published expert under the same service at the same version is never joined in: the release is matched by expert key'
+);
+
+-- A provider switch row must name a registered provider (20261203221000_provider_switch_fk.sql,
+-- #45 / #199), so the setup registers 'uav-expert' as a provider first, at 100's fixture values (rank
+-- and revision follow what is registered). The decoy still shares the expert's key, and the
+-- subtransaction rolls both rows back.
+select is(
+  pg_temp.as_gateway(
+    $s$ insert into public.model_providers (
+          provider_key, capability_tier, cost_rank, max_cleared_class, clearance_revision)
+        select 'uav-expert', 'large', coalesce(max(cost_rank), 0) + 1, 'public', coalesce(max(clearance_revision), 1)
+          from public.model_providers
+        on conflict (provider_key) do nothing;
+        insert into toi_control.lifecycle_switches (scope_kind, scope_key, state, reason, actor_role, requested_by)
+        values ('expert', 'uav-expert', 'on', '075 PR-4b switched back on', current_user, 'supervisor@terraoi.test'),
+               ('provider', 'uav-expert', 'off', '075 PR-4b provider scope', current_user, 'supervisor@terraoi.test') $s$,
+    $q$ select count(*)::text from gateway_config.load_expert_release_v1(
+          '11111111-1111-4111-8111-111111111111', 'uav-expert', '9.0.0') $q$),
+  '1',
+  '109 an expert switch row in state on, or an off switch of another scope kind with the same key, still serves the release'
+);
+
+-- ---------------------------------------------------------------- 110-111 isolation controls
+select is(
+  pg_temp.as_gateway(
+    $s$ insert into public.tenant_services (organisation_id, service_key, enabled)
+        values ('22222222-2222-4222-8222-222222222222', 'uav-compliance', true)
+        on conflict (organisation_id, service_key) do update set enabled = true;
+        insert into public.tenant_experts (organisation_id, service_key, expert_key, expert_version, enabled)
+        values ('22222222-2222-4222-8222-222222222222', 'uav-compliance', 'uav-expert', '9.0.0', true);
+        insert into toi_control.lifecycle_switches (scope_kind, scope_key, state, reason, actor_role, requested_by)
+        values ('expert', 'gpr-expert', 'off', '075 PR-4b control', current_user, 'supervisor@terraoi.test') $s$,
+    $q$ select string_agg(organisation_id::text || '|' || collection_bindings::text, ',')
+          from gateway_config.load_expert_release_v1(
+            '22222222-2222-4222-8222-222222222222', 'uav-expert', '9.0.0') $q$),
+  '22222222-2222-4222-8222-222222222222|{}',
+  '110 when another org is entitled to the same release it gets only its own stored row and bindings, never company1''s; '
+  || 'a switch on a different expert has no effect'
+);
+
+select is(
+  pg_temp.as_gateway(null,
+    $q$ select count(*)::text from gateway_config.load_expert_release_v1(
+          '11111111-1111-4111-8111-111111111111', 'uav-expert', '9.0.0') $q$),
+  '1',
+  '111 after every probe the positive case still returns one row: probe setups were rolled back'
+);
+
+-- ---------------------------------------------------------------- 112-118 collection_bindings stay server-side (#330)
+-- #221 N1 and the D-3 ruling (FAQ-0021): members never read `tenant_experts.collection_bindings`
+-- with their own token; only `gateway_config.load_expert_release_v1` returns them. A table-level
+-- SELECT would cover every column, so 20261203190000 replaced it with column-level grants.
+select is(
+  has_column_privilege('authenticated', 'public.tenant_experts', 'collection_bindings', 'SELECT'),
+  false,
+  '112 authenticated holds no SELECT on tenant_experts.collection_bindings (#330, #221 N1)'
+);
+
+select is(
+  (select count(*)::integer
+     from (values ('id'), ('organisation_id'), ('service_key'), ('expert_key'), ('expert_version'),
+                  ('enabled'), ('vocabulary_override'), ('created_at'), ('updated_at')) as c(col)
+    where has_column_privilege('authenticated', 'public.tenant_experts', c.col, 'SELECT')),
+  9,
+  '113 authenticated still holds SELECT on each of the nine member columns of tenant_experts'
+);
+
+select is(
+  has_table_privilege('authenticated', 'public.tenant_experts', 'SELECT'),
+  false,
+  '114 authenticated holds no table-level SELECT on tenant_experts, which would override the column revoke'
+);
+
+select is_empty(
+  $$ select a.attname || ' ' || x.privilege_type
+       from pg_attribute a
+       cross join lateral aclexplode(a.attacl) x
+      where a.attrelid = 'public.tenant_experts'::regclass
+        and a.attnum > 0 and not a.attisdropped
+        and x.grantee = 'authenticated'::regrole
+        and x.privilege_type <> 'SELECT' $$,
+  '115 the column-level grants to authenticated on tenant_experts are SELECT only (no column INSERT or UPDATE)'
+);
+
+select is((select result from t_auth_probes where case_name = 'select_tenant_experts_bindings'), '42501',
+  '116 authenticated selecting tenant_experts.collection_bindings at runtime fails with 42501');
+select is((select result from t_auth_probes where case_name = 'select_tenant_experts_star'), '42501',
+  '117 authenticated select * from tenant_experts fails with 42501: the hidden column cannot ride along');
+select is((select result from t_auth_probes where case_name = 'select_tenant_experts_member_columns'), 'ok',
+  '118 authenticated selecting the nine member columns of tenant_experts still succeeds');
 
 select * from finish();
 rollback;

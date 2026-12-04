@@ -45,6 +45,8 @@ function asBudgetTask(task: TaskClass): BudgetTask {
 /**
  * MeterPort that remembers organisationId from reserve() for reconcile() — the gateway MeterPort
  * reconcile shape does not repeat organisationId (call.ts), so the adapter binds it per attempt.
+ * The binding lives in this port only: reserve and reconcile must use the same instance, so build one
+ * meter per gateway call (or per isolate), never one per stage.
  */
 export function createBoundMeterPortFromBudgetLedger(
   exec: BudgetLedgerExec,

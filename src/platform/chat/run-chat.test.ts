@@ -19,6 +19,7 @@ import {
   searchReturning,
 } from "./chat-fixtures";
 import type { ChatFrame } from "./envelope";
+import type { PreDeliveryState } from "./deps";
 import type { ChatRunDeps, ChatRunOutcome } from "./run-chat";
 import { runChat } from "./run-chat";
 
@@ -68,6 +69,7 @@ interface Harness {
   searches: unknown[];
   adapterCalls: () => number;
   reservations: () => number;
+  rechecks: unknown[];
   run: (req?: ChatRequest) => Promise<ChatRunOutcome>;
 }
 
@@ -77,6 +79,7 @@ function harness(
     store?: RecordingStore;
     scripts?: Parameters<typeof gatewayBundle>[0];
     withGrant?: boolean;
+    recheck?: ChatRunDeps["recheck"];
   } = {},
 ): Harness {
   const store = options.store ?? new RecordingStore();
@@ -89,8 +92,16 @@ function harness(
   });
   const gateway = options.scripts === undefined ? null : gatewayBundle(options.scripts);
   const frames: ChatFrame[] = [];
+  const rechecks: unknown[] = [];
   const deps: ChatRunDeps = {
     store,
+    recheck:
+      options.recheck ??
+      (async (context) => {
+        rechecks.push(context);
+        // The run started under revision 1 (chat-fixtures `contextFor`) and nothing has changed.
+        return { policyRevision: 1, tenantOn: true };
+      }),
     search,
     gateway: gateway?.bundle ?? null,
     emit: (frame) => frames.push(frame),
@@ -104,6 +115,7 @@ function harness(
     searches: search.searches,
     adapterCalls: () => gateway?.adapterCalls() ?? 0,
     reservations: () => gateway?.meter.reserveCalls.length ?? 0,
+    rechecks,
     run: (req?: ChatRequest) => runChat({ context: contextFor(), request: req ?? request() }, deps),
   };
 }
@@ -222,6 +234,78 @@ describe("the durable write is the delivery gate (F22)", () => {
     await h.run();
     expect(answerFrame(h.frames).answer.dataClass).toBe("client_confidential");
     expect(store.completed[0]?.dataClass).toBe("internal");
+  });
+});
+
+describe("the pre-delivery re-check (T-214 policyRevision, T-304 tenant switch)", () => {
+  const composing = () => ({ local_box: fakeAdapter("local_box", [answered(candidateJson(), "open-weights-alpha")]) });
+
+  function withheldRun(h: Harness, outcome: ChatRunOutcome) {
+    expect(outcome.kind).toBe("delivered");
+    if (outcome.kind !== "delivered") return;
+    expect(outcome.persisted).toBe(false);
+    // Never persisted as the delivered answer, and the composed text never reaches the wire.
+    expect(h.store.completed).toHaveLength(0);
+    const frame = answerFrame(h.frames);
+    expect(frame.persisted).toBe(false);
+    expect(frame.answer.claims).toEqual([]);
+    expect(JSON.stringify(h.frames)).not.toContain(COMPOSED_PHRASE);
+    return frame.answer;
+  }
+
+  it("unchanged revision and an active tenant: the answer is persisted and delivered", async () => {
+    const h = harness({ packs: evidencePack(), scripts: composing() });
+    const outcome = await h.run();
+
+    expect(outcome.kind).toBe("delivered");
+    expect(h.rechecks).toHaveLength(1);
+    expect(h.store.completed).toHaveLength(1);
+    const frame = answerFrame(h.frames);
+    expect(frame.persisted).toBe(true);
+    expect(frame.answer.status).toBe("answered");
+  });
+
+  it("a policyRevision bump mid-run withholds the answer as refused/no_evidence", async () => {
+    const h = harness({
+      packs: evidencePack(),
+      scripts: composing(),
+      recheck: async () => ({ policyRevision: 2, tenantOn: true }),
+    });
+    const answer = withheldRun(h, await h.run());
+    expect(answer?.status).toBe("refused");
+    expect(answer?.refusalKey).toBe("no_evidence");
+  });
+
+  it("a tenant switched off mid-run withholds the answer as unavailable", async () => {
+    const h = harness({
+      packs: evidencePack(),
+      scripts: composing(),
+      recheck: async () => ({ policyRevision: 1, tenantOn: false }),
+    });
+    const answer = withheldRun(h, await h.run());
+    expect(answer?.status).toBe("unavailable");
+    expect(answer?.refusalKey).toBe("unavailable");
+  });
+
+  it("a re-check that cannot be read fails closed and withholds", async () => {
+    const h = harness({
+      packs: evidencePack(),
+      scripts: composing(),
+      recheck: async () => {
+        throw new Error("boom");
+      },
+    });
+    const answer = withheldRun(h, await h.run());
+    expect(answer?.status).toBe("unavailable");
+  });
+
+  it("a malformed re-check result fails closed", async () => {
+    const h = harness({
+      packs: evidencePack(),
+      scripts: composing(),
+      recheck: async () => ({ policyRevision: Number.NaN, tenantOn: true }) as PreDeliveryState,
+    });
+    withheldRun(h, await h.run());
   });
 });
 

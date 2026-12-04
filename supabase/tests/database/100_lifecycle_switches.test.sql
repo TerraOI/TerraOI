@@ -7,7 +7,7 @@
 -- test 40 turns red when that writer merges), **#45** answered (T-116 owns the provider registry;
 -- #143 carries the registry), **#62**, **#67**. FAQ-0010: every function revoked by full
 -- signature; objects live in non-exposed `toi_control` (#75 toi_identity pattern). Since #143 merged,
--- a provider switch references `public.model_providers` (#45 / #199; 20261203213000_provider_switch_fk.sql,
+-- a provider switch references `public.model_providers` (#45 / #199; 20261203221000_provider_switch_fk.sql,
 -- asserted at 34b-34i).
 --
 -- FAQ-0011 does **not** apply. The gate is EXECUTE to `toi_control_plane` plus an in-body login
@@ -22,7 +22,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(100);
+select plan(115);
 
 -- ---------------------------------------------------------------- helpers (pg_temp, security invoker)
 create function pg_temp.try_switch(p_scope_kind text, p_organisation_id uuid, p_scope_key text,
@@ -478,6 +478,23 @@ select is((select count(*) from public.tenant_domains d
             where o.slug = 'acme-surveys')::text, '1',
   '76 no duplicate domain row from a re-run');
 
+-- A second provisioning call with a different host for the same slug is supported by design: the
+-- organisation is found by slug, the new host is inserted for it (host unique, owner is this org),
+-- and roles / permissions are on-conflict no-ops. Both hosts are kind 'tenant'.
+select is(pg_temp.try_provision('acme-surveys', 'acme-surveys-alt.terraoi.app', 'Acme Surveys', 'en', 'UTC'),
+  'ok', '76b a second call with a different host for the same slug is accepted');
+select is((select count(*) from public.organisations where slug = 'acme-surveys')::text, '1',
+  '76c and it still created no second organisation');
+select is((select count(*) from public.tenant_domains d
+             join public.organisations o on o.id = d.organisation_id
+            where o.slug = 'acme-surveys'
+              and d.host in ('acme-surveys.terraoi.app', 'acme-surveys-alt.terraoi.app'))::text, '2',
+  '76d the new host is registered to that same organisation, next to the first');
+select is((select count(*) from public.organisation_roles r
+             join public.organisations o on o.id = r.organisation_id
+            where o.slug = 'acme-surveys')::text, '2',
+  '76e and the default roles were not duplicated');
+
 -- ---------------------------------------------------------------- 77-88 entry points + grant wall
 select is(pg_temp.try_provision('company2', 'acme-surveys.terraoi.app', 'Host Steal', 'en', 'UTC'),
   '23505', '77 a host another tenant already owns is refused');
@@ -536,6 +553,74 @@ select is((select result from t_user where case_name = 'table_switches_as_user')
   '89 a signed-in user cannot select toi_control.lifecycle_switches');
 select is((select result from t_user where case_name = 'table_flips_as_user'), '42501',
   '90 nor toi_control.lifecycle_switch_flips');
+
+-- ---------------------------------------------------------------- 91-93 a suspended membership flips nothing
+-- Seed user ...a3 holds a `suspended` membership in company1. The write path is gated by the
+-- EXECUTE grant to toi_control_plane (42501), whatever membership the caller has.
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a3';
+insert into t_user values
+  ('switch_as_suspended_member', pg_temp.try_switch('provider', null, 'openrouter', 'off',
+                                                    'suspended member tries a flip', 'ops@terraoi.test')),
+  ('suspend_as_suspended_member', pg_temp.try_suspend('11111111-1111-4111-8111-111111111111'));
+reset role;
+select is((select result from t_user where case_name = 'switch_as_suspended_member'), '42501',
+  '91 a user whose membership is suspended cannot flip a switch');
+select is((select result from t_user where case_name = 'suspend_as_suspended_member'), '42501',
+  '92 nor suspend a tenant');
+select is(toi_control.lifecycle_switch_state_v1('provider', null, 'openrouter'), 'on',
+  '93 and the refused flip left the switch where it was');
+
+-- ---------------------------------------------------------------- 94-101 tenant off: rows intact (§17.1)
+create temp table t_rows (phase text primary key, memberships bigint not null, sources bigint not null);
+insert into t_rows
+  select 'before',
+         (select count(*) from public.organisation_memberships
+           where organisation_id = '11111111-1111-4111-8111-111111111111'),
+         (select count(*) from public.knowledge_sources
+           where organisation_id = '11111111-1111-4111-8111-111111111111');
+select is(pg_temp.try_suspend('11111111-1111-4111-8111-111111111111'), 'ok',
+  '94 the tenant switch goes off for company1');
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+insert into t_user values ('scope_while_off', pg_temp.try_scope('11111111-1111-4111-8111-111111111111'));
+reset role;
+set local role anon;
+insert into t_anon_hosts values
+  ('company1_while_off', (select count(*) from public.resolve_tenant_host('company1.terraoi.app')));
+reset role;
+insert into t_rows
+  select 'off',
+         (select count(*) from public.organisation_memberships
+           where organisation_id = '11111111-1111-4111-8111-111111111111'),
+         (select count(*) from public.knowledge_sources
+           where organisation_id = '11111111-1111-4111-8111-111111111111');
+select is((select result from t_user where case_name = 'scope_while_off'), '28000',
+  '95 while it is off, set_tenant_scope grants its admin nothing');
+select is((select row_count::text from t_anon_hosts where case_name = 'company1_while_off'), '0',
+  '96 and resolve_tenant_host returns nothing');
+select ok(
+  (select b.memberships > 0 and b.memberships = o.memberships
+     from t_rows b join t_rows o on o.phase = 'off' where b.phase = 'before'),
+  '97 the tenant''s membership rows are all still there (the record system is never disabled)');
+select ok(
+  (select b.sources > 0 and b.sources = o.sources
+     from t_rows b join t_rows o on o.phase = 'off' where b.phase = 'before'),
+  '98 and so are its knowledge sources');
+select is(pg_temp.try_resume('11111111-1111-4111-8111-111111111111'), 'ok',
+  '99 turning the tenant switch back on is accepted');
+set local role anon;
+insert into t_anon_hosts values
+  ('company1_restored', (select count(*) from public.resolve_tenant_host('company1.terraoi.app')));
+reset role;
+select is((select row_count::text from t_anon_hosts where case_name = 'company1_restored'), '1',
+  '100 resolution is restored');
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+insert into t_user values ('scope_restored', pg_temp.try_scope('11111111-1111-4111-8111-111111111111'));
+reset role;
+select is((select result from t_user where case_name = 'scope_restored'), 'ok',
+  '101 and set_tenant_scope grants its admin the tenant again');
 
 select * from finish();
 rollback;

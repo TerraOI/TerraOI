@@ -17,6 +17,7 @@ import { NOT_WIRED_CATALOG, NOT_WIRED_SEARCH, type CorpusSearch, type GatewayBun
 import type { ChatHttpDeps, ChatSessionRead } from "./http";
 import type { ChatRunDeps } from "./run-chat";
 import { createChatStore } from "./store";
+import { chatPostgrestBase } from "./postgrest-base";
 
 /**
  * Production wiring for `/api/chat`: bindings in, `ChatHttpDeps` out. No decisions here — every rule
@@ -42,6 +43,8 @@ export type ChatEnv = Pick<
   IdentityEnv,
   "SUPABASE_URL" | "IDENTITY_SESSION_KEY" | "SESSION_TOKEN_KEY" | "SESSION_TOKEN_KEY_PREVIOUS" | "SESSION_DB"
 >;
+
+export { chatPostgrestBase };
 
 /** Bindings are absent under plain `next dev` and on staging before the human steps (ADR-0002). */
 export function chatEnv(): Partial<ChatEnv> {
@@ -196,7 +199,8 @@ export function buildChatHttpDeps(
 ): ChatHttpDeps {
   const session = buildSessionReader(env, options.hostOptions ?? DEV_HOST_OPTIONS);
   const gateway = chatGatewayBundle();
-  const postgrestBaseUrl = env.SUPABASE_URL;
+  const postgrestBaseUrl = chatPostgrestBase(env);
+  const ports = buildIdentityPorts(env);
 
   return {
     session,
@@ -205,6 +209,12 @@ export function buildChatHttpDeps(
     catalog: NOT_WIRED_CATALOG,
     ...(options.waitUntil === undefined ? {} : { waitUntil: options.waitUntil }),
     runDeps: (context: TenantContext, accessToken: string | null): Omit<ChatRunDeps, "emit" | "grants"> => ({
+      // `current_policy_revision_v1` opens with `set_tenant_scope`, so a suspended tenant makes it
+      // throw (fail closed in `runChat`); success therefore means the tenant switch is on.
+      recheck: async (ctx) => {
+        if (accessToken === null) throw new Error("chat re-check requires the session access token");
+        return { policyRevision: await ports.policyRevision(ctx.organisationId, accessToken), tenantOn: true };
+      },
       // Per request, per context: the only credential that can reach Postgres is this caller's own.
       store: createChatStore({ accessToken }, { postgrestBaseUrl }),
       search: chatSearch(),

@@ -26,11 +26,14 @@
 -- it deletes nothing, because silently dropping a kill switch is worse than a failed deploy.
 --
 -- Acceptance tests: supabase/tests/database/100_lifecycle_switches.test.sql 34b-34i. No Docker on the
--- authoring machine; the pgTAP file runs in CI's `database` job (FAQ-0009).
+-- authoring machine; the pgTAP file runs in CI's `database` job (FAQ-0009). The one other suite that
+-- writes a provider switch row, 075 test 109 (an owner-role insert under a key shared with an expert),
+-- now registers that key in its own rolled-back setup, so it keeps probing the scope-kind filter.
 --
--- Timestamp 20261203213000 sorts after every open PR's migration (newest open: 20261203200000, #349),
--- COORDINATION §3. Named so it does not end in `_lifecycle_switches.sql`, which
--- scripts/provision-tenant.test.mjs locates by suffix.
+-- Timestamp 20261203221000 sorts after every merged migration (newest on main:
+-- 20261203215000_current_access.sql) and is unique among open PRs, COORDINATION §3. Named so it
+-- does not end in `_lifecycle_switches.sql`, which scripts/provision-tenant.test.mjs locates by
+-- suffix.
 
 -- ---------------------------------------------------------------- preflight: no unregistered provider row
 do $$
@@ -70,4 +73,4 @@ comment on function toi_control.set_lifecycle_switch_v1(text, uuid, text, text, 
   'F05/§972: flip an expert or provider switch, with a reason. A provider key must be registered in public.model_providers (23503 otherwise; nothing is written, history included). Tenant is refused here on purpose (use suspend_tenant_v1). Same-state retries write nothing. Control-plane only.';
 
 comment on function toi_control.provider_switch_state_v1(text) is
-  'Server-path provider switch read for the gateway (#199 option A). Missing row means on. A stored provider switch references public.model_providers (FK since 20261203213000; #45 / #199), so a row exists only for a registered provider. EXECUTE goes to toi_gateway_config when that role exists; otherwise the grant moves to T-116.';
+  'Server-path provider switch read for the gateway (#199 option A). Missing row means on. A stored provider switch references public.model_providers (FK since 20261203221000; #45 / #199), so a row exists only for a registered provider. EXECUTE goes to toi_gateway_config when that role exists; otherwise the grant moves to T-116.';
