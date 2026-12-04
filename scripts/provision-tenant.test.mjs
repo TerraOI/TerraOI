@@ -850,3 +850,75 @@ describe("run with entitlements", () => {
     expect(out.join("\n")).toMatch(/no service entitled/i);
   });
 });
+
+// A close failure must not replace the result (the #357 N3 pattern, fixed in src/ by #371 and #372):
+// provision_tenant_v1 and entitle_tenant_service_v1 may already have committed, and a rejected
+// end() would otherwise turn exit 0 or 1 into an unhandled top-level rejection whose message and
+// stack node prints. The close error's text is not logged (it can carry connection detail).
+describe("run when the client fails to close", () => {
+  const env = { CONTROL_PLANE_DB: dsnWith("supersecretvalue") };
+  const closeError = () => new Error("secret-dsn-detail: connection to toi_provisioner@db.internal reset");
+  const closeWarnings = (out) => out.filter((l) => /did not close cleanly/.test(l));
+
+  it("57 a completed provisioning still exits 0 and logs one sanitized close warning", async () => {
+    const end = vi.fn().mockRejectedValue(closeError());
+    const out = [];
+    const code = await run({
+      argv: [...BASE_ARGV, "--service", "uav-compliance"],
+      env,
+      connect: () => ({ query: scriptedQuery(), end }),
+      log: (l) => out.push(l),
+    });
+    expect(code).toBe(0);
+    expect(end).toHaveBeenCalledTimes(1);
+    const printed = out.join("\n");
+    expect(printed).toMatch(new RegExp(`provisioned tenant ${ORG}`));
+    expect(printed).toMatch(/entitled service uav-compliance/);
+    expect(closeWarnings(out)).toHaveLength(1);
+    expect(printed).not.toMatch(/secret-dsn-detail|toi_provisioner|db\.internal|supersecretvalue/);
+  });
+
+  it("58 a provisioning failure still exits 1 with its own error line, not the close error", async () => {
+    const end = vi.fn().mockRejectedValue(closeError());
+    const out = [];
+    const code = await run({
+      argv: BASE_ARGV,
+      env,
+      connect: () => ({
+        query: vi.fn(async () => {
+          throw sqlError("23505", "duplicate key");
+        }),
+        end,
+      }),
+      log: (l) => out.push(l),
+    });
+    expect(code).toBe(1);
+    expect(end).toHaveBeenCalledTimes(1);
+    expect(out[0]).toBe("error: the database refused the provisioning call (23505)");
+    expect(closeWarnings(out)).toHaveLength(1);
+    expect(out.join("\n")).not.toMatch(/secret-dsn-detail|toi_provisioner|db\.internal/);
+  });
+
+  it("59 an entitlement failure still exits 1 and keeps its resume hint", async () => {
+    const end = vi.fn().mockRejectedValue(closeError());
+    const out = [];
+    const code = await run({
+      argv: [...BASE_ARGV, "--service", "no-such-service"],
+      env,
+      connect: () => ({
+        query: scriptedQuery(() => {
+          throw sqlError("23503", "no such service_key: no-such-service");
+        }),
+        end,
+      }),
+      log: (l) => out.push(l),
+    });
+    expect(code).toBe(1);
+    expect(end).toHaveBeenCalledTimes(1);
+    const printed = out.join("\n");
+    expect(printed).toMatch(/23503/);
+    expect(printed).toMatch(/re-running the same command resumes it/);
+    expect(closeWarnings(out)).toHaveLength(1);
+    expect(printed).not.toMatch(/secret-dsn-detail|toi_provisioner|db\.internal/);
+  });
+});
