@@ -1,9 +1,11 @@
 import { showPoweredByFor, type BrandMode } from "@/contracts/tenant-brand";
 import { brandSurfaceContract } from "@/platform/branding/brand-modes";
 import { brandAssetUrl } from "@/platform/branding/brand-source";
-import { PLATFORM_BRAND_HOST, platformBrandForHost } from "@/platform/branding/kit-brand";
+import { platformBrandForHost } from "@/platform/branding/kit-brand";
 import { LoadedBrandSchema, type LoadedBrand } from "@/platform/branding/tenant-brand";
-import { parseHost } from "@/platform/tenancy/host";
+import { parseHost, type HostClass } from "@/platform/tenancy/host";
+
+import { senderDisplayNameIsSendable } from "./email";
 
 /**
  * T-204 email slice: the validated brand plus the surface's mode become the header/footer brand
@@ -14,9 +16,16 @@ import { parseHost } from "@/platform/tenancy/host";
  * is T-105's transport configuration (#64), and `EmailMessage.senderDisplayName` takes
  * `senderDisplayName` from here.
  *
- * Fail closed: anything that does not parse as a `LoadedBrand` on a host that agrees with its mode
- * yields the reviewed platform brand, whole. Fields are never merged, so no tenant value can ride
- * along into a fallback email.
+ * The caller passes the host the email is sent for: the same F01-resolved host the transport's link
+ * scan holds (`email.ts`, #64). The brand must be stamped with exactly that host, and every origin in
+ * the result is built from it, never from a global site URL.
+ *
+ * Valid: a tenant mode on a tenant host, or the kit platform brand unchanged on any host. The second
+ * is what `loadTenantBrand` returns for a tenant with a missing or invalid row (the platform brand
+ * stamped with the tenant host), so it is accepted as-is rather than treated as corrupt.
+ *
+ * Fail closed: anything else yields the reviewed platform brand, whole, on the caller's host. Fields
+ * are never merged, so no tenant value can ride along into a fallback email.
  */
 
 export const EMAIL_SURFACES = ["invite", "reset", "magicLink", "knowledge"] as const;
@@ -45,22 +54,39 @@ export interface EmailBrandFields {
   attributionHtml: string;
 }
 
-function usable(candidate: unknown): LoadedBrand | null {
+/** The kit platform brand, unchanged apart from the host stamp: what the loader falls back to. */
+function isKitPlatformBrand(brand: LoadedBrand, host: string): boolean {
+  const kit: Record<string, unknown> = platformBrandForHost(host);
+  const candidate: Record<string, unknown> = brand;
+  const keys = Object.keys(kit);
+  return keys.length === Object.keys(candidate).length && keys.every((key) => Object.is(kit[key], candidate[key]));
+}
+
+function usable(candidate: unknown, expected: { host: string; class: HostClass }): LoadedBrand | null {
   const parsed = LoadedBrandSchema.safeParse(candidate);
   if (!parsed.success) return null;
   const brand = parsed.data;
-  const host = parseHost(brand.host);
-  if (!host.ok) return null;
-  // A tenant mode belongs on a tenant host, and the platform identity on a platform host.
-  if (brand.mode === "terraoi" ? host.class !== "platform" : host.class !== "tenant") return null;
+  // A brand stamped for another host is another surface's brand, whatever else it says.
+  if (brand.host !== expected.host) return null;
+  // The platform identity is only ever the reviewed kit brand; a tenant mode belongs on a tenant host.
+  if (brand.mode === "terraoi") return isKitPlatformBrand(brand, expected.host) ? brand : null;
+  if (expected.class !== "tenant") return null;
   // Attribution is derived from the mode, never stored: a disagreeing flag means a corrupt brand.
   if (brand.showPoweredBy !== showPoweredByFor(brand.mode)) return null;
+  // A sender name the transport would refuse means no email at all; the platform brand still sends.
+  if (!senderDisplayNameIsSendable(brand.emailSenderName)) return null;
   return brand;
 }
 
-export function emailBrandFields(candidate: unknown, surface: EmailSurface): EmailBrandFields {
-  const valid = usable(candidate);
-  const brand = valid ?? platformBrandForHost(PLATFORM_BRAND_HOST);
+/**
+ * @param host The F01-resolved host the email is sent for. Throws if it is not a recognized host:
+ *   there is then no origin an email could link to, and inventing one is the bug #64 forbids.
+ */
+export function emailBrandFields(candidate: unknown, surface: EmailSurface, host: string): EmailBrandFields {
+  const expected = parseHost(host);
+  if (!expected.ok) throw new Error(`email branding needs a recognized host (${expected.reason})`);
+  const valid = usable(candidate, expected);
+  const brand = valid ?? platformBrandForHost(expected.host);
   const powered = brandSurfaceContract(brand, "email").showPoweredBy;
   const logo = brandAssetUrl(brand.logoPath);
   return {

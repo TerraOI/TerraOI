@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import type { BrandMode } from "@/contracts/tenant-brand";
-import { platformBrand } from "@/platform/branding/kit-brand";
+import { PLATFORM_BRAND_HOST, platformBrand } from "@/platform/branding/kit-brand";
+import { loadTenantBrand } from "@/platform/branding/load-tenant-brand";
 import { parseTenantBrand, type BrandSource, type LoadedBrand } from "@/platform/branding/tenant-brand";
 
 import { EMAIL_SURFACES, POWERED_BY_TEXT, emailBrandFields, type EmailSurface } from "./email-branding";
@@ -11,6 +12,9 @@ import { EMAIL_SURFACES, POWERED_BY_TEXT, emailBrandFields, type EmailSurface } 
  * colours, logo and the per-mode attribution, and a brand that is not valid yields the platform brand
  * with nothing of the tenant left in it. The verified sender address and reply-to are T-105's
  * transport configuration, not tested here.
+ *
+ * The caller passes the host the email is sent for (the same F01-resolved host the transport's link
+ * scan uses, #64), so a fallback stays on that host's origin and never on a global site URL.
  */
 
 function source(overrides: Partial<BrandSource> = {}): BrandSource {
@@ -46,6 +50,10 @@ function brandForMode(mode: BrandMode): LoadedBrand {
   return mode === "terraoi" ? platformBrand() : tenantBrand(mode);
 }
 
+function hostForMode(mode: BrandMode): string {
+  return mode === "terraoi" ? PLATFORM_BRAND_HOST : TENANT_HOST;
+}
+
 const TABLE: readonly (readonly [BrandMode, EmailSurface])[] = MODES.flatMap((mode) =>
   EMAIL_SURFACES.map((surface) => [mode, surface] as const),
 );
@@ -53,7 +61,7 @@ const TABLE: readonly (readonly [BrandMode, EmailSurface])[] = MODES.flatMap((mo
 describe("email brand fields, one row per mode per email surface", () => {
   it.each(TABLE)("%s mode, %s email", (mode, surface) => {
     const brand = brandForMode(mode);
-    const fields = emailBrandFields(brand, surface);
+    const fields = emailBrandFields(brand, surface, hostForMode(mode));
 
     expect(fields.fallback).toBe(false);
     expect(fields.surface).toBe(surface);
@@ -83,7 +91,7 @@ describe("email brand fields, one row per mode per email surface", () => {
 
   it("customer mode puts no provider identity in any field", () => {
     for (const surface of EMAIL_SURFACES) {
-      const fields = emailBrandFields(tenantBrand("customer"), surface);
+      const fields = emailBrandFields(tenantBrand("customer"), surface, TENANT_HOST);
       const strings = [
         fields.displayName,
         fields.senderDisplayName,
@@ -97,7 +105,42 @@ describe("email brand fields, one row per mode per email surface", () => {
   });
 });
 
-describe("fail closed: an invalid brand yields the platform brand, whole", () => {
+describe("the loader's own fallback is a valid brand, on the tenant's origin", () => {
+  const platform = platformBrand();
+
+  it.each(EMAIL_SURFACES)("a tenant with no brand row, %s email", async (surface) => {
+    // The real F04 output for a tenant with nothing configured: the kit platform brand stamped with
+    // the tenant host. Links in this email must stay on that host, or email.ts refuses them.
+    const resolved = await loadTenantBrand({ host: TENANT_HOST });
+    expect(resolved.fallback?.reason).toBe("no_brand_row");
+
+    const fields = emailBrandFields(resolved.brand, surface, TENANT_HOST);
+    expect(fields.fallback).toBe(false);
+    expect(fields.mode).toBe("terraoi");
+    expect(fields.origin).toBe(`https://${TENANT_HOST}`);
+    expect(fields.displayName).toBe(platform.displayName);
+    expect(fields.senderDisplayName).toBe(platform.emailSenderName);
+    expect(fields.logoUrl).toBeNull();
+    expect(fields.attributionText).toBe("");
+  });
+
+  it("a tenant whose stored brand is invalid gets the same platform brand on its own origin", async () => {
+    const resolved = await loadTenantBrand({ host: TENANT_HOST, readSource: () => ({ mode: "customer" }) });
+    expect(resolved.fallback?.reason).toBe("invalid_brand");
+    const fields = emailBrandFields(resolved.brand, "invite", TENANT_HOST);
+    expect(fields.fallback).toBe(false);
+    expect(fields.origin).toBe(`https://${TENANT_HOST}`);
+  });
+
+  it("terraoi mode on a tenant host is the platform brand on the tenant origin", () => {
+    const fields = emailBrandFields({ ...platform, host: TENANT_HOST }, "magicLink", TENANT_HOST);
+    expect(fields.fallback).toBe(false);
+    expect(fields.mode).toBe("terraoi");
+    expect(fields.origin).toBe(`https://${TENANT_HOST}`);
+  });
+});
+
+describe("fail closed: an invalid brand yields the platform brand, whole, on the caller's origin", () => {
   const good = tenantBrand("customer");
   const platform = platformBrand();
 
@@ -111,35 +154,56 @@ describe("fail closed: an invalid brand yields the platform brand, whole", () =>
     ["an unknown extra key", { ...good, replyTo: "x@evil.example" }],
     ["customer mode on the platform host", { ...good, host: "terraoi.app" }],
     ["a workers.dev alias host", { ...good, host: "company1.example.workers.dev" }],
+    ["another tenant's host", { ...good, host: "company2.terraoi.app" }],
     ["a mode that is not a mode", { ...good, mode: "enterprise" }],
     ["powered mode with attribution off", { ...good, mode: "powered", showPoweredBy: false }],
     ["customer mode with attribution on", { ...good, showPoweredBy: true }],
-    ["terraoi mode on a tenant host", { ...platform, host: TENANT_HOST }],
+    ["terraoi mode carrying tenant text", { ...platform, host: TENANT_HOST, displayName: "Company1" }],
+    ["terraoi mode carrying tenant colours", { ...platform, host: TENANT_HOST, primary: "#183B66" }],
+    ["a sender name the transport refuses", { ...good, emailSenderName: "Company1 <x@evil.example>" }],
+    ["a sender name with header punctuation", { ...good, emailSenderName: "Company1: Support" }],
   ];
 
   it.each(BAD)("%s", (_name, candidate) => {
     for (const surface of EMAIL_SURFACES) {
-      const fields = emailBrandFields(candidate, surface);
+      const fields = emailBrandFields(candidate, surface, TENANT_HOST);
       expect(fields.fallback).toBe(true);
       expect(fields.mode).toBe("terraoi");
       expect(fields.displayName).toBe(platform.displayName);
       expect(fields.senderDisplayName).toBe(platform.emailSenderName);
-      expect(fields.origin).toBe(`https://${platform.host}`);
+      // The fallback stays on the host the email is sent for: never a global site URL (#64).
+      expect(fields.origin).toBe(`https://${TENANT_HOST}`);
       expect(fields.logoUrl).toBeNull();
       expect(fields.attributionText).toBe("");
       expect(fields.attributionHtml).toBe("");
-      const serialized = JSON.stringify(fields);
-      expect(serialized).not.toContain("Company1");
-      expect(serialized).not.toContain("company1");
+      // Nothing of the tenant's configuration rides along; the origin is a routing fact, not scanned.
+      const serialized = JSON.stringify({ ...fields, origin: undefined });
+      expect(serialized).not.toMatch(/company1/i);
       expect(serialized).not.toContain("#183B66");
     }
   });
 
+  it("a tenant brand handed to a platform-host email falls back on the platform origin", () => {
+    const fields = emailBrandFields(good, "reset", PLATFORM_BRAND_HOST);
+    expect(fields.fallback).toBe(true);
+    expect(fields.origin).toBe(`https://${PLATFORM_BRAND_HOST}`);
+    expect(JSON.stringify(fields)).not.toMatch(/company1/i);
+  });
+
   it("platform mode never carries tenant fields, even when handed a logo path", () => {
-    const fields = emailBrandFields({ ...platform, logoPath: "1/logo.svg" }, "invite");
+    const fields = emailBrandFields({ ...platform, logoPath: "1/logo.svg" }, "invite", PLATFORM_BRAND_HOST);
     // A platform brand with a logo is still the platform's own: the URL is on the platform origin.
     expect(fields.origin).toBe("https://terraoi.app");
     expect(fields.logoUrl === null || fields.logoUrl.startsWith("https://terraoi.app/")).toBe(true);
     expect(JSON.stringify(fields)).not.toMatch(/company1/i);
+  });
+
+  it.each([
+    ["an empty host", ""],
+    ["a workers.dev alias", "company1.example.workers.dev"],
+    ["an IP literal", "127.0.0.1"],
+    ["a host with a path", "company1.terraoi.app/evil"],
+  ])("refuses to build an email for %s rather than invent an origin", (_name, host) => {
+    expect(() => emailBrandFields(good, "invite", host)).toThrow(/host/);
   });
 });
