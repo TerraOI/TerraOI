@@ -30,7 +30,7 @@ function setup(options: { rpcStatus?: number; rpcBody?: unknown; session?: Feedb
       sessionCalls += 1;
       return options.session ?? { ok: true, context: contextFor(), accessToken: USER_ACCESS_TOKEN };
     },
-    rpc: { postgrestBaseUrl: "http://127.0.0.1:1", fetchImpl },
+    rpc: { postgrestBaseUrl: "http://127.0.0.1:1", publishableKey: "synthetic-publishable-key-not-a-real-key", fetchImpl },
   };
   return { deps, rpcCalls, sessionCalls: () => sessionCalls };
 }
@@ -162,17 +162,24 @@ describe("feedbackHttpDeps: the production wiring (PR #309 Round 2 B1, R-5)", ()
   for (const supabaseUrl of ["https://ref.supabase.co", "https://ref.supabase.co/rest/v1/"]) {
     it(`dials <root>/rest/v1/rpc/rate_answer_v1 for SUPABASE_URL=${supabaseUrl}`, async () => {
       const urls: string[] = [];
-      const fetchImpl: FetchImpl = async (input) => {
+      const apikeys: (string | undefined)[] = [];
+      const fetchImpl: FetchImpl = async (input, init) => {
         urls.push(input);
+        apikeys.push((init?.headers as Record<string, string> | undefined)?.apikey);
         return new Response(JSON.stringify(FEEDBACK_ID), { status: 200, headers: { "content-type": "application/json" } });
       };
-      const deps = feedbackHttpDeps({ SUPABASE_URL: supabaseUrl }, { fetchImpl });
+      const deps = feedbackHttpDeps(
+        { SUPABASE_URL: supabaseUrl, SUPABASE_ANON_KEY: "synthetic-publishable-key-not-a-real-key" },
+        { fetchImpl },
+      );
       const response = await handleFeedbackPost(post({ runId: RUN_ID, kind: "useful" }), {
         ...deps,
         session: async () => ({ ok: true, context: contextFor(), accessToken: USER_ACCESS_TOKEN }),
       });
       expect(response.status).toBe(200);
       expect(urls).toEqual(["https://ref.supabase.co/rest/v1/rpc/rate_answer_v1"]);
+      // FAQ-0027 (#366): the builder forwards SUPABASE_ANON_KEY, so the call carries it as apikey.
+      expect(apikeys).toEqual(["synthetic-publishable-key-not-a-real-key"]);
     });
   }
 });

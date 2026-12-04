@@ -45,6 +45,8 @@ export const FEEDBACK_MESSAGE = {
 
 export interface FeedbackDeps {
   postgrestBaseUrl: string | undefined;
+  /** The project's publishable key, sent as `apikey` on every tenant RPC (FAQ-0027, #366). */
+  publishableKey: string | undefined;
   fetchImpl?: FetchImpl;
 }
 
@@ -97,6 +99,7 @@ export async function rateAnswer(
 
   const rpcConfig = {
     postgrestBaseUrl: deps.postgrestBaseUrl,
+    publishableKey: deps.publishableKey,
     ...(deps.fetchImpl === undefined ? {} : { fetchImpl: deps.fetchImpl }),
   };
   const rated = await withTenantRpc(
