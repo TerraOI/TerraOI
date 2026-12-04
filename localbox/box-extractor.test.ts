@@ -298,9 +298,29 @@ describe("localbox/box-extractor.ts — default command runner output cap (T-211
     await expect(pending).rejects.toThrow("ocr_command_output_too_large");
     expect(child.kill).toHaveBeenCalledTimes(1);
     // Output still arriving after the refusal is dropped, not counted again: no second kill.
+    // The close a killed child emits is replayed to mirror the real sequence; the rejected promise
+    // cannot settle again, so the kill count is what this checks.
     child.stdout.emit("data", Buffer.from("more"));
     child.emit("close", 0);
     expect(child.kill).toHaveBeenCalledTimes(1);
+  });
+
+  it("the cap refusal clears its timeout, so no timer outlives the run", async () => {
+    vi.useFakeTimers();
+    try {
+      const child = nextFakeChild();
+      const run = createDefaultCommandRunner({ maxOutputBytes: 4 });
+      const pending = run({ command: "ocr-engine", stdin: new Uint8Array([1]), timeoutMs: 60_000 });
+      expect(vi.getTimerCount()).toBe(1);
+
+      child.stdout.emit("data", Buffer.from("12345"));
+
+      await expect(pending).rejects.toThrow("ocr_command_output_too_large");
+      expect(vi.getTimerCount()).toBe(0);
+      expect(child.kill).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("the runner built with no options is capped at the default ceiling", async () => {
