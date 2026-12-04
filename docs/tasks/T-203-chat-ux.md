@@ -1,6 +1,6 @@
 # T-203 Chat UX: expert picker, evidence panel, citation open, history
 
-Lane: 1 · Week: 2 · Protected: no · Depends on: T-103, T-104, T-114, T-115 · Status: ready
+Lane: 1 · Week: 2 · Protected: no · Depends on: T-103, T-104, T-114, T-115 · Status: in progress (wyu610) — slice: history/resume and evidence panel; expert picker blocked on #297, citation open blocked on #296
 Plan refs: §9.1, §9.3, §4.4, §6.2, §8.2, §16 (chat and white-label rows); F17, F23, F24, F29 (picker half)
 
 ## Goal
