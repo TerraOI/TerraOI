@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { isPrivilegedKey } from "@/platform/tenancy/publishable-key";
 import type { AccessRecord, TenancyStore } from "@/platform/tenancy/resolve-tenant-context";
 
 import type { MagicLinkCallbackPorts } from "./complete-magic-link";
@@ -230,7 +231,11 @@ function issuerTenantIdOf(user: { app_metadata?: unknown; identities?: unknown }
 export function buildIdentityPorts(env: Partial<IdentityEnv>, options: { fetchImpl?: FetchImpl } = {}): IdentityPorts {
   const fetchImpl: FetchImpl = options.fetchImpl ?? ((fetch as unknown) as FetchImpl);
   const baseUrl = typeof env.SUPABASE_URL === "string" ? env.SUPABASE_URL.replace(/\/+$/, "") : "";
-  const anonKey = typeof env.SUPABASE_ANON_KEY === "string" ? env.SUPABASE_ANON_KEY : "";
+  const boundKey = typeof env.SUPABASE_ANON_KEY === "string" ? env.SUPABASE_ANON_KEY : "";
+  // A privileged key is never a legal value for this binding (#385 ruling, FAQ-0027): it is treated
+  // as unbound, so Auth REST, `updatePassword` and the tenancy reads refuse exactly as for a missing
+  // binding, before any request. The value itself is never logged or thrown.
+  const anonKey = isPrivilegedKey(boundKey) ? "" : boundKey;
 
   const authHeaders = (): Record<string, string> => {
     if (baseUrl.length === 0 || anonKey.length === 0) {
