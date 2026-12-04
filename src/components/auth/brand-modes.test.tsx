@@ -64,7 +64,7 @@ describe("brand modes", () => {
 describe("secondary pages", () => {
   it("no-access page uses the T-101 safe message", () => {
     expect(NO_ACCESS_COPY).toBe("You do not have access to this workspace.");
-    // The copy is kept local to the client component; this pins it to the tenancy source of truth.
+    // The copy is a local constant in the component; this pins it to the tenancy source of truth.
     expect(NO_ACCESS_COPY).toBe(SAFE_FAILURE_MESSAGE.not_a_member);
     render(<NoAccessPage brand={company1Powered} />);
     expect(screen.getByText(NO_ACCESS_COPY)).toBeTruthy();
