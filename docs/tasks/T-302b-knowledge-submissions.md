@@ -14,7 +14,12 @@ the screens and calls these routes.
 - `src/app/api/knowledge/submissions/` (`POST /api/knowledge/submissions`,
   `POST /api/knowledge/submissions/:id/review`)
 - the submission payload contract in `src/contracts/`, with its ADR
-- `supabase/tests/database/087_knowledge_submissions.test.sql` ([COORDINATION.md §6b](../COORDINATION.md))
+- `supabase/tests/database/087_knowledge_submissions.test.sql` ([COORDINATION.md §6b](../COORDINATION.md)),
+  except its FAQ-0018 audience-containment cases, which [T-302](./T-302-feedback-save-knowledge.md) owns
+  together with the containment migration (owner ruling 2026-12-03, [FAQ-0024](../FAQ.md))
+- note: in `src/platform/knowledge/`, T-302 owns the audience-read client, the `audience_refused`
+  classifier and status mapping, `submission-audience.test.ts` and those cases in the handler and
+  loopback tests ([FAQ-0026](../FAQ.md)); this packet keeps the rest of those files
 
 ## Must not edit
 `src/components/`, `src/app/` outside `api/knowledge/submissions/`; merged migrations; T-213's

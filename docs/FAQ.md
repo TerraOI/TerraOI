@@ -38,6 +38,30 @@ Source: PR #1 · Date: 2026-11-04 · Applies to: Lane 1
 
 ## Repository and assets
 
+### FAQ-0026: Who owns the TypeScript client for FAQ-0018's audience read and the typed `audience_refused` submit failure?
+**Answer:** T-302. It extends FAQ-0024 from the SQL to the client wiring that calls it.
+- **In `src/platform/knowledge/`, T-302 owns:**
+  - in `submission-rpc.ts`, the `knowledge_submission_audiences_v1` client and the classifier that maps a 23514 DETAIL to `audience_refused`;
+  - in `submission-handlers.ts`, the `audience_refused` status mapping;
+  - `submission-audience.test.ts`;
+  - the cases for these in `submission-handlers.test.ts` and `submission-rpc.loopback.test.ts`;
+  - the later FAQ-0025 change in these same places, from a citation list to the run id.
+- **T-302b keeps** the rest of those files, the submission payload contract in `src/contracts/`, and every route under `src/app/api/knowledge/`.
+- **Still open:** who adds the route for the read (backlog D-53).
+- **Labelling:** a PR under this carve-out carries the `cross-lane` label.
+
+**Why:** the client only serves the audience picker and the containment rule that T-302 already owns, so one packet holds the rule, its read and their display. Shared files are split by named parts, recorded in both packets ([COORDINATION.md §3](COORDINATION.md)).
+Source: [#340](https://github.com/TerraOI/TerraOI/pull/340) · Date: 2026-12-03 · Applies to: Lane 1, Lane 2, T-302, T-302b
+
+### FAQ-0025: Should containment and the class rule trust the cited source versions the client sends with a saved answer?
+**Answer:** No. The server works them out. In `submit_employee_knowledge_v1`, an `answer` or `correction` must name `p_agent_run_id`, and that run must exist in the caller's organization, have `requested_by` = the caller, and have status `answered` or `partial`. The cited set is then the distinct non-null `source_version_id` of that run's `agent_run_evidence`. A client-sent id outside that set is refused with `22023`. The derived set, not the client's, feeds the readability check, the class rule, FAQ-0018 containment and the stored `cited_source_version_ids`. `knowledge_submission_audiences_v1` takes the run id the same way, so the read and the submit still agree (`087` test 47). A `note` with no run keeps client-sent citations: it is the employee's own words, and no evidence exists to work from. **Why:** a client that drops or swaps a citation, or names someone else's run, could otherwise widen the audience or lower the class. The run's evidence is written by the server from the cited source rows (§6.2), so it is the record to trust.
+Source: [#337](https://github.com/TerraOI/TerraOI/pull/337) (backlog D-49) · Date: 2026-12-03 · Applies to: Lane 1, Lane 2, T-302, T-302b
+
+### FAQ-0024: Who owns the server half of FAQ-0018's audience containment: T-302 (the screens) or T-302b (the submission RPC)?
+**Superseded in part by FAQ-0026** (T-302 also owns the TypeScript client for the read and the typed refusal).
+**Answer:** T-302. Its Owns list adds one migration, which holds the containment re-check in `submit_employee_knowledge_v1` and the `knowledge_submission_audiences_v1` read, together with that migration's `001` rows and its `087` cases. `database.types.ts` is regenerated from CI. T-302b keeps the submission table, the rest of `087` and the routes. A PR that edits another packet's function body still carries the `cross-lane` label. **Why:** containment is the rule behind the audience picker T-302 builds, so one packet owns both the decision and its display. Each file still has one owner per part, recorded in both packets ([COORDINATION.md §3](COORDINATION.md)).
+Source: [#337](https://github.com/TerraOI/TerraOI/pull/337) · Date: 2026-12-03 · Applies to: Lane 1, Lane 2, T-302, T-302b
+
 ### FAQ-0020: Another packet needs the production `GatewayDeps` builder, the CONFIG_DB configuration repository or the tenant-provider-policy read. Who builds them?
 **Answer:** T-116, always. It owns the one production `GatewayDeps` builder, the configuration repository and the platform-configuration and tenant-policy reads in the non-exposed `gateway_config` schema ([T-116](tasks/T-116-provider-configuration.md); [#178 ruling](https://github.com/TerraOI/TerraOI/pull/178#issuecomment-6985784215)). A consumer such as T-117 never builds them, not even under FAQ-0007, which covers small edits to merged files and not moving a packet's unbuilt scope. The consumer writes `Consumes: T-116 PR-n (#…)` in the slice that uses the bundle, and `Does not consume:` until that slice merges (FAQ-0012). Until then it binds no stub bundle, default chain, no-op meter or in-memory audit store: no bundle means the turn answers `unavailable`. Expert definitions and prompt bodies are not provider configuration: their server-path loader belongs to the expert-registry owner, T-311 (FAQ-0021). If T-116's claimant is idle, the owner may hand the packet over, as in [#327](https://github.com/TerraOI/TerraOI/pull/327), but the scope does not move. **Why:** fail-closed holds only if one function assembles the bundle, and each file has one owner ([COORDINATION.md §3](COORDINATION.md)).
 Source: [#297](https://github.com/TerraOI/TerraOI/issues/297#issuecomment-7384587735) (T-117 D-1) · Date: 2026-12-03 · Applies to: Lane 2, `src/platform/gateway/`; any packet that consumes the gateway bundle

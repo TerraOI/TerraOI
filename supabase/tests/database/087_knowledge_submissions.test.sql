@@ -271,7 +271,7 @@ select is(has_function_privilege('authenticated',
   '27 authenticated may withdraw via RPC');
 
 -- ================================================================ FAQ-0018 audience containment
--- T-302 server half (`20261203130000_submission_audience_containment.sql`). An audience is
+-- T-302 server half (`20261203216000_submission_audience_containment.sql`). An audience is
 -- tenant-wide or one project. Tenant-wide only if every cited source is tenant-wide; project P only
 -- if every project-scoped cited source admits P; sources from two projects allow no audience. The
 -- submit re-checks it (23514, detail = the reason code) and the read returns the same decisions.
