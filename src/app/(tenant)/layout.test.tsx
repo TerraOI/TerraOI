@@ -224,7 +224,8 @@ describe("tenant layout metadata (T-204 'layout metadata', #65 category 1)", () 
     await expect(readSource(TENANT_HOST)).resolves.toBeUndefined();
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
-    expect(url).toBe("https://brand-project.supabase.test/rpc/load_public_brand");
+    // PostgREST answers under `<root>/rest/v1`, not the project root (#325).
+    expect(url).toBe("https://brand-project.supabase.test/rest/v1/rpc/load_public_brand");
     expect(init.headers).toMatchObject({ apikey: "anon-publishable-key", authorization: "Bearer anon-publishable-key" });
     expect(JSON.stringify(init)).not.toContain("service-role-key-never-sent");
     expect(JSON.parse(init.body as string)).toEqual({ p_host: TENANT_HOST });
