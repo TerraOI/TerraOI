@@ -9,14 +9,17 @@
 --
 -- Slot 015, the tenancy range the #67 ruling assigned (010 tenancy … 014 identity session, 016, 017).
 -- Every positive and negative the ruling lists is one assertion below, plus the 64-character boundary
--- on both sides and one three-letter language for the {2,3} half of the locale rule.
+-- on both sides and one three-letter language for the {2,3} half of the locale rule. The negatives
+-- after those pin each upper bound and character class of the ruled shape (four-letter language,
+-- three-letter region, two-digit region, four levels, a dot in either segment class, a non-letter
+-- first character), so a loosened regex fails here rather than in review.
 --
 -- Fixtures are synthetic rows inserted inside this transaction, which rolls back (AGENTS.md §4.7);
 -- supabase/seed.sql is not touched.
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(24);
+select plan(34);
 
 -- Helpers report an error as its SQLSTATE instead of aborting the test transaction, the pattern
 -- 010_tenancy.test.sql established. Each call inserts a fresh synthetic tenant, so the only column
@@ -67,22 +70,42 @@ select is(pg_temp.try_org('en-Gbr', 'UTC'), '23514',
 select is(pg_temp.try_org('en--GB', 'UTC'), '23514', '11 locale en--GB is refused');
 select is(pg_temp.try_org('en_US', 'UTC'), '23514', '12 locale en_US is refused (underscore is not BCP-47)');
 select is(pg_temp.try_org('e', 'UTC'), '23514', '13 locale e is refused (too short)');
+select is(pg_temp.try_org('engl', 'UTC'), '23514',
+  '14 locale engl is refused (the language is two or three letters)');
+select is(pg_temp.try_org('en-GBR', 'UTC'), '23514',
+  '15 locale en-GBR is refused (an alphabetic region is exactly two capitals)');
+select is(pg_temp.try_org('es-41', 'UTC'), '23514',
+  '16 locale es-41 is refused (a numeric region is exactly three digits)');
 
 -- ---------------------------------------------------------------- timezone: accepted
-select is(pg_temp.try_org('en', 'UTC'), 'ok', '14 timezone UTC (the column default) is accepted');
-select is(pg_temp.try_org('en', 'Europe/London'), 'ok', '15 timezone Europe/London is accepted');
-select is(pg_temp.try_org('en', 'Etc/GMT+6'), 'ok', '16 timezone Etc/GMT+6 is accepted');
+select is(pg_temp.try_org('en', 'UTC'), 'ok', '17 timezone UTC (the column default) is accepted');
+select is(pg_temp.try_org('en', 'Europe/London'), 'ok', '18 timezone Europe/London is accepted');
+select is(pg_temp.try_org('en', 'Etc/GMT+6'), 'ok', '19 timezone Etc/GMT+6 is accepted');
 select is(pg_temp.try_org('en', 'America/Argentina/Buenos_Aires'), 'ok',
-  '17 timezone America/Argentina/Buenos_Aires (two slashes) is accepted: the old CHECK allowed one (#67)');
+  '20 timezone America/Argentina/Buenos_Aires (two slashes) is accepted: the old CHECK allowed one (#67)');
 select is(pg_temp.try_org('en', 'A' || repeat('b', 63)), 'ok',
-  '18 a 64-character timezone is accepted (the length ceiling is inclusive)');
+  '21 a 64-character timezone is accepted (the length ceiling is inclusive)');
 
 -- ---------------------------------------------------------------- timezone: refused
-select is(pg_temp.try_org('en', '../etc'), '23514', '19 timezone ../etc is refused (path-shaped)');
-select is(pg_temp.try_org('en', 'Europe//London'), '23514', '20 timezone Europe//London is refused');
-select is(pg_temp.try_org('en', '/Europe/London'), '23514', '21 a timezone with a leading slash is refused');
+select is(pg_temp.try_org('en', '../etc'), '23514', '22 timezone ../etc is refused (path-shaped)');
+select is(pg_temp.try_org('en', 'Europe//London'), '23514', '23 timezone Europe//London is refused');
+select is(pg_temp.try_org('en', '/Europe/London'), '23514', '24 a timezone with a leading slash is refused');
 select is(pg_temp.try_org('en', 'A' || repeat('b', 64)), '23514',
-  '22 a 65-character timezone is refused even though it matches the pattern (char_length <= 64)');
+  '25 a 65-character timezone is refused even though it matches the pattern (char_length <= 64)');
+select is(pg_temp.try_org('en', 'America/A/B/C'), '23514',
+  '26 timezone America/A/B/C is refused (four levels; the rule admits three)');
+select is(pg_temp.try_org('en', 'Europe/../etc'), '23514',
+  '27 timezone Europe/../etc is refused (a later segment admits no dot either, so no path hides there)');
+select is(pg_temp.try_org('en', 'Europe.London'), '23514',
+  '28 timezone Europe.London is refused (no dot in the first segment)');
+select is(pg_temp.try_org('en', '+UTC'), '23514',
+  '29 timezone +UTC is refused (the first character must be a letter)');
+select is(pg_temp.try_org('en', '-UTC'), '23514',
+  '30 timezone -UTC is refused (the first character must be a letter)');
+select is(pg_temp.try_org('en', '_UTC'), '23514',
+  '31 timezone _UTC is refused (the first character must be a letter)');
+select is(pg_temp.try_org('en', '0UTC'), '23514',
+  '32 timezone 0UTC is refused (the first character must be a letter)');
 
 -- ---------------------------------------------------------------- validated, not NOT VALID
 select is((select bool_and(c.convalidated)
@@ -91,9 +114,9 @@ select is((select bool_and(c.convalidated)
             where c.conrelid = 'public.organisations'::regclass
               and c.contype = 'c'
               and a.attname in ('locale', 'timezone')), true,
-  '23 both CHECKs are validated, so existing rows were checked when the migration ran (no NOT VALID)');
+  '33 both CHECKs are validated, so existing rows were checked when the migration ran (no NOT VALID)');
 select is(pg_temp.try_org('en-GB', 'America/Argentina/Buenos_Aires'), 'ok',
-  '24 a UK-style locale and a three-level zone are accepted together');
+  '34 a UK-style locale and a three-level zone are accepted together');
 
 select * from finish();
 rollback;
