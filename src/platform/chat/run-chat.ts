@@ -5,7 +5,14 @@ import type { TenantContext } from "@/contracts/tenant-context";
 import { composeAnswer, type ComposeAudit, type EvidencePackEntry } from "@/platform/agents/compose";
 
 import type { ChatFrame } from "./envelope";
-import type { ChatRefusalKey, CorpusSearch, ExpertGrant, GatewayBundle, RetrievalOutcome } from "./deps";
+import type {
+  ChatRefusalKey,
+  CorpusSearch,
+  ExpertGrant,
+  GatewayBundle,
+  PreDeliveryRecheck,
+  RetrievalOutcome,
+} from "./deps";
 import { QUESTION_DATA_CLASS } from "./deps";
 import { composePolicy, instructionFor, resolveExpertAccess, type ExpertAccess } from "./experts";
 import { CHAT_RPCS, type ChatStore, type StoreFailure } from "./store";
@@ -47,6 +54,8 @@ export interface ChatRunDeps {
   now?: () => Date;
   /** The catalog read (T-102c's `expert_grants` when it exists). */
   grants: (context: TenantContext) => Promise<readonly ExpertGrant[]>;
+  /** Read just before the answer is persisted as delivered: policy revision and tenant switch (T-214, T-304). */
+  recheck: PreDeliveryRecheck;
 }
 
 export type ChatRunOutcome =
@@ -112,6 +121,23 @@ function progress(
   // Built here, never parsed from anything the client or the model said, and every field that could
   // name a provider or a record is absent from `extra` by construction at the call sites below.
   return { kind: "progress", event: { type, runId, conversationId, emittedAt, ...extra } as ProgressEvent };
+}
+
+/** Why the pre-delivery re-check withholds the answer, or `null` when nothing changed. */
+async function withholdReason(
+  context: TenantContext,
+  recheck: PreDeliveryRecheck,
+): Promise<"policy_changed" | "tenant_off" | "unreadable" | null> {
+  let state: Awaited<ReturnType<PreDeliveryRecheck>>;
+  try {
+    state = await recheck(context);
+  } catch {
+    return "unreadable";
+  }
+  if (!Number.isInteger(state.policyRevision) || typeof state.tenantOn !== "boolean") return "unreadable";
+  if (state.policyRevision !== context.policyRevision) return "policy_changed";
+  if (!state.tenantOn) return "tenant_off";
+  return null;
 }
 
 export async function runChat(
@@ -302,6 +328,29 @@ export async function runChat(
         iso(now),
       );
     }
+  }
+
+  // 7a. Re-check before delivery (plan §9.4, T-214 / T-304). The run was authorized under
+  //     `context.policyRevision`; a bump (membership or project access removed mid-run) or a tenant
+  //     switched off means the composed answer must not be persisted as delivered or shown. A read we
+  //     cannot complete is treated as a change: fail closed. The run stays `running` for the sweep, as
+  //     on the `completeRun` refusal below.
+  const withheldBy = await withholdReason(context, deps.recheck);
+  if (withheldBy !== null) {
+    const bumped = withheldBy === "policy_changed";
+    const withheld = templateAnswer(
+      expert.key,
+      expert.version,
+      run,
+      bumped ? "refused" : "unavailable",
+      bumped ? "no_evidence" : "unavailable",
+      bumped ? policy.refusalTemplates.no_evidence : policy.refusalTemplates.unavailable,
+      answer.dataClass,
+      retrieval.corpusGenerations,
+      iso(now),
+    );
+    deps.emit({ kind: "answer", answer: withheld, persisted: false });
+    return { kind: "delivered", runId: run, status: withheld.status, persisted: false, audit };
   }
 
   // 7. Persist, and only then deliver. `chat_complete_run_v1` is the re-authorization gate: it

@@ -1,20 +1,145 @@
+import { getCloudflareContext } from "@opennextjs/cloudflare";
+
+import { buildIdentityPorts, type IdentityEnv } from "@/platform/identity/adapters";
+import { readSession, readSessionTokens } from "@/platform/identity/session";
+import type { HostAdapterOptions } from "@/platform/tenancy/host";
+import { requestHost } from "@/platform/tenancy/host";
+import {
+  resolveTenantContext,
+  type TenancyStore,
+  type TenantResolution,
+} from "@/platform/tenancy/resolve-tenant-context";
+import type { TenantRpcConfig } from "@/platform/tenancy/tenant-rpc";
+
 import type { ReviewDeps } from "./review-handlers";
 import { SAFE_REVIEW_MESSAGES } from "./review-handlers";
+import { createReviewRpcClient } from "./review-rpc";
 
 /**
  * Wiring seam for the review routes (FAQ-0005) — decision, publish, revoke, and reclass.
  *
- * Nothing is wired yet, deliberately. The review RPCs need the signed-in user's access token so
- * `withTenantRpc` dials PostgREST as that user (FAQ-0011 / ADR-0003 §7). How a Worker carries that
- * verified identity is open supervisor decision #37 — the same seam uploads wait on. Writing an
- * identity read from a header here would pre-empt it, so `reviewDeps()` stays null and the routes
- * answer 503.
- *
- * When #37 is decided, the change is additive: a `resolveContext` + `accessToken` pair and a
- * `createReviewRpcClient` appear in this file, and no handler, route or test changes.
+ * #37(b) is closed: the session row holds the user's Supabase tokens; the review RPCs run through
+ * `withTenantRpc` with that token (FAQ-0011 / ADR-0003 §7). No service-role key on this path.
+ * Mirror of `submissionDepsForRequest` / `uploadDepsForRequest` (#223 / U-1).
  */
-export function reviewDeps(): ReviewDeps | null {
+
+export type ReviewEnv = Pick<
+  IdentityEnv,
+  "SUPABASE_URL" | "IDENTITY_SESSION_KEY" | "SESSION_TOKEN_KEY" | "SESSION_TOKEN_KEY_PREVIOUS" | "SESSION_DB"
+>;
+
+/** Narrow identity surface used by the request wire (and injectable in unit tests). */
+export type ReviewIdentityPorts = Pick<
+  ReturnType<typeof buildIdentityPorts>,
+  "sessionStore" | "tokenCipher" | "now" | "findHost" | "findMembership" | "policyRevision"
+>;
+
+export function reviewEnv(): Partial<ReviewEnv> {
+  try {
+    return getCloudflareContext().env as Partial<ReviewEnv>;
+  } catch {
+    return {};
+  }
+}
+
+const DEV_HOST_OPTIONS: HostAdapterOptions = {
+  ...(process.env.NODE_ENV === "development" && process.env.TERRAOI_DEV_HOST
+    ? { developmentHost: process.env.TERRAOI_DEV_HOST }
+    : {}),
+};
+
+function postgrestConfig(supabaseUrl: string): TenantRpcConfig {
+  return { postgrestBaseUrl: `${supabaseUrl.replace(/\/+$/, "")}/rest/v1` };
+}
+
+function tenancyStoreForToken(ports: ReviewIdentityPorts, accessToken: string | null): TenancyStore {
+  return {
+    findHost: (host) => ports.findHost(host),
+    findMembership: (organisationId) => {
+      if (accessToken === null) throw new Error("review tenancy read requires the session access token");
+      return ports.findMembership(organisationId, accessToken);
+    },
+    policyRevision: (organisationId) => {
+      if (accessToken === null) throw new Error("review tenancy read requires the session access token");
+      return ports.policyRevision(organisationId, accessToken);
+    },
+  };
+}
+
+/**
+ * Synchronous probe used by older call sites: returns null unless bindings exist. Prefer
+ * `reviewDepsForRequest` so the token and context are opened once for the Request.
+ */
+export function reviewDeps(env: Partial<ReviewEnv> = reviewEnv()): ReviewDeps | null {
+  const supabaseUrl = typeof env.SUPABASE_URL === "string" ? env.SUPABASE_URL.trim() : "";
+  if (supabaseUrl.length === 0) return null;
+  const ports = buildIdentityPorts(env);
+  if (ports.sessionStore() === null || ports.tokenCipher() === null) return null;
+  // Bindings exist, but a Request is required to open the session — routes must use
+  // `reviewDepsForRequest`. Returning null keeps the 503 until that path is used.
   return null;
+}
+
+/**
+ * One Request → `ReviewDeps` with the caller's token sealed into resolveContext / accessToken /
+ * the RPC client. Returns null when deployment bindings are missing (routes answer 503).
+ */
+export async function reviewDepsForRequest(
+  request: Request,
+  env: Partial<ReviewEnv> = reviewEnv(),
+  hostOptions: HostAdapterOptions = DEV_HOST_OPTIONS,
+  portsOverride?: ReviewIdentityPorts | null,
+): Promise<ReviewDeps | null> {
+  const supabaseUrl = typeof env.SUPABASE_URL === "string" ? env.SUPABASE_URL.trim() : "";
+  if (supabaseUrl.length === 0) return null;
+
+  const ports: ReviewIdentityPorts = portsOverride ?? buildIdentityPorts(env);
+  const sessionStore = ports.sessionStore();
+  const cipher = ports.tokenCipher();
+  if (sessionStore === null || cipher === null) return null;
+
+  const client = createReviewRpcClient(postgrestConfig(supabaseUrl));
+
+  const host = requestHost({ url: request.url }, hostOptions);
+  if (host === null) {
+    return depsForResolution({ ok: false, reason: "unknown_host" }, client, null);
+  }
+
+  const now = ports.now();
+  const cookieHeader = request.headers.get("cookie");
+  const session = await readSession({ cookieHeader, host, now, store: sessionStore });
+  if (!session.ok) {
+    return depsForResolution({ ok: false, reason: "no_session" }, client, null);
+  }
+
+  const tokens = await readSessionTokens({ cookieHeader, host, now, store: sessionStore, cipher });
+  if (!tokens.ok) {
+    return depsForResolution({ ok: false, reason: "no_session" }, client, null);
+  }
+
+  const resolution = await resolveTenantContext({
+    request: { url: request.url },
+    hostOptions,
+    userId: session.userId,
+    store: tenancyStoreForToken(ports, tokens.tokens.accessToken),
+  });
+  if (!resolution.ok) {
+    return depsForResolution(resolution, client, null);
+  }
+
+  return depsForResolution(resolution, client, tokens.tokens.accessToken);
+}
+
+function depsForResolution(
+  resolution: TenantResolution,
+  client: ReviewDeps["client"],
+  accessToken: string | null,
+): ReviewDeps {
+  return {
+    resolveContext: async () => resolution,
+    accessToken: async () => accessToken,
+    client,
+  };
 }
 
 export function reviewUnavailableResponse(): Response {
