@@ -49,6 +49,9 @@ const HOST_SOURCE_MARKERS = [
   "https://terraoi.app",
   "www.terraoi.app",
   "workers.dev",
+  // The platform brand's own host is a global domain: an email brand fallback is built on the host
+  // the caller resolved (`emailBrandFields`'s third argument), never on this constant.
+  "PLATFORM_BRAND_HOST",
 ];
 
 /** A data path that could answer "does this person exist?" is not allowed in this module at all. */

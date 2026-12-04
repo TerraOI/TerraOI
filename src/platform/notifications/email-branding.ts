@@ -37,7 +37,11 @@ export const POWERED_BY_TEXT = "Powered by TerraOI";
 export interface EmailBrandFields {
   surface: EmailSurface;
   mode: BrandMode;
-  /** True when the supplied brand was refused and the platform brand is in use. */
+  /**
+   * True when the platform brand stands in for a tenant brand: the supplied brand was refused, or it is
+   * the branding loader's own fallback (the kit platform brand on a tenant host). False for a tenant
+   * brand in use and for the platform brand on a platform host.
+   */
   fallback: boolean;
   displayName: string;
   /** Display name only; the address is transport configuration. */
@@ -92,7 +96,7 @@ export function emailBrandFields(candidate: unknown, surface: EmailSurface, host
   return {
     surface,
     mode: brand.mode,
-    fallback: valid === null,
+    fallback: valid === null || (brand.mode === "terraoi" && expected.class === "tenant"),
     displayName: brand.displayName,
     senderDisplayName: brand.emailSenderName,
     logoUrl: logo === null ? null : `https://${brand.host}${logo}`,

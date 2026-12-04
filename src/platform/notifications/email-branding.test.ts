@@ -5,6 +5,7 @@ import { PLATFORM_BRAND_HOST, platformBrand } from "@/platform/branding/kit-bran
 import { loadTenantBrand } from "@/platform/branding/load-tenant-brand";
 import { parseTenantBrand, type BrandSource, type LoadedBrand } from "@/platform/branding/tenant-brand";
 
+import { tenantEmailLink } from "./email";
 import { EMAIL_SURFACES, POWERED_BY_TEXT, emailBrandFields, type EmailSurface } from "./email-branding";
 
 /**
@@ -105,6 +106,8 @@ describe("email brand fields, one row per mode per email surface", () => {
   });
 });
 
+// `fallback` is true here: the brand is valid, but it is the platform brand standing in for the
+// tenant's, which is what the flag reports (the loader's `ResolvedBrand.fallback` is set too).
 describe("the loader's own fallback is a valid brand, on the tenant's origin", () => {
   const platform = platformBrand();
 
@@ -115,9 +118,12 @@ describe("the loader's own fallback is a valid brand, on the tenant's origin", (
     expect(resolved.fallback?.reason).toBe("no_brand_row");
 
     const fields = emailBrandFields(resolved.brand, surface, TENANT_HOST);
-    expect(fields.fallback).toBe(false);
+    expect(fields.fallback).toBe(true);
     expect(fields.mode).toBe("terraoi");
     expect(fields.origin).toBe(`https://${TENANT_HOST}`);
+    // A link built by the port's own tenant-host builder sits on this origin, so email.ts accepts it.
+    const link = tenantEmailLink(new URL(fields.origin).hostname, "/auth/confirm");
+    expect(link?.startsWith(`${fields.origin}/`)).toBe(true);
     expect(fields.displayName).toBe(platform.displayName);
     expect(fields.senderDisplayName).toBe(platform.emailSenderName);
     expect(fields.logoUrl).toBeNull();
@@ -128,13 +134,13 @@ describe("the loader's own fallback is a valid brand, on the tenant's origin", (
     const resolved = await loadTenantBrand({ host: TENANT_HOST, readSource: () => ({ mode: "customer" }) });
     expect(resolved.fallback?.reason).toBe("invalid_brand");
     const fields = emailBrandFields(resolved.brand, "invite", TENANT_HOST);
-    expect(fields.fallback).toBe(false);
+    expect(fields.fallback).toBe(true);
     expect(fields.origin).toBe(`https://${TENANT_HOST}`);
   });
 
   it("terraoi mode on a tenant host is the platform brand on the tenant origin", () => {
     const fields = emailBrandFields({ ...platform, host: TENANT_HOST }, "magicLink", TENANT_HOST);
-    expect(fields.fallback).toBe(false);
+    expect(fields.fallback).toBe(true);
     expect(fields.mode).toBe("terraoi");
     expect(fields.origin).toBe(`https://${TENANT_HOST}`);
   });
@@ -155,6 +161,8 @@ describe("fail closed: an invalid brand yields the platform brand, whole, on the
     ["customer mode on the platform host", { ...good, host: "terraoi.app" }],
     ["a workers.dev alias host", { ...good, host: "company1.example.workers.dev" }],
     ["another tenant's host", { ...good, host: "company2.terraoi.app" }],
+    // The exact value the pre-fix builder fell back to for every tenant email (Round 2 B1).
+    ["the platform brand on the platform host", platform],
     ["a mode that is not a mode", { ...good, mode: "enterprise" }],
     ["powered mode with attribution off", { ...good, mode: "powered", showPoweredBy: false }],
     ["customer mode with attribution on", { ...good, showPoweredBy: true }],
