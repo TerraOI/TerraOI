@@ -190,8 +190,9 @@ collections (D-20; T-312's negative acceptance box,
 **Blank 3 — the unowned machinery around approval and running.** Resolved by
 [#74](https://github.com/TerraOI/TerraOI/issues/74) and [#73](https://github.com/TerraOI/TerraOI/issues/73).
 T-312 owns the nightly run: [`.github/workflows/eval-nightly.yml`](../../.github/workflows/eval-nightly.yml)
-(schedule and `workflow_dispatch` only, never on a PR) runs `pnpm eval:nightly`, and PRs run the
-`pnpm eval:ci` subset ([`package.json`](../../package.json)). Pilot feedback (plan §14.1 step 5,
+(schedule and `workflow_dispatch` only, never on a PR) runs `pnpm eval:nightly`. `pnpm eval:ci`
+([`package.json`](../../package.json)) is the eval subset; no workflow calls it, and PR CI runs the same
+files through `pnpm test` ([`ci.yml`](../../.github/workflows/ci.yml)). Pilot feedback (plan §14.1 step 5,
 [#102](https://github.com/TerraOI/TerraOI/issues/102)) becomes `origin: "pilot"` drafts through
 `draft_eval_case_from_feedback_v1`
 ([`20261126170000_draft_eval_case_from_feedback.sql`](../../supabase/migrations/20261126170000_draft_eval_case_from_feedback.sql),
