@@ -10,7 +10,7 @@ Preview all three brand modes with `pnpm dev` at `/dev/sign-in`. The route retur
 |---|---|---|
 | `SignInPage` | `SignInPageProps` (see `types.ts`) | The sign-in screen |
 | `CheckEmailPage` | `{ brand }` | After a magic-link request |
-| `NoAccessPage` | `{ brand }` | Signed in, but not a member of this workspace |
+| `NoAccessPage` | `{ brand }` | Signed in, but not a member of this workspace. Its `NO_ACCESS_COPY` is tested equal to T-101's `SAFE_FAILURE_MESSAGE.not_a_member` |
 | `UnknownAddressPage` | none | A host that maps to no tenant. It takes no tenant brand and always shows TerraOI branding (supervisor ruling, PR #20) |
 | `MagicLinkForm`, `PasswordForm`, `MicrosoftButton`, `StatusMessage`, `PoweredBy` | | Building blocks used by the pages |
 
@@ -55,5 +55,4 @@ The page `<title>` and favicon come from T-204's `generateMetadata`. These compo
 
 ## Known follow-ups
 
-- `NO_ACCESS_COPY` duplicates `SAFE_FAILURE_MESSAGE.not_a_member` from T-101. Import it from `src/platform/tenancy/` once T-101 is on `main`.
 - Fixture logos are inline `data:` SVGs, because there is no `public/` yet (T-103 owns it).

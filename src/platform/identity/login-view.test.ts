@@ -350,8 +350,8 @@ describe("buildLoginView (the surface F02 chooses, plan §4.1 step 4, §4.2)", (
     expect(view.kind).toBe("sign_in");
   });
 
-  // #37 option (b) means a session only exists as a row. With no store wired — the state of every
-  // deployment until #75 settles how the row is reached — a presented cookie must not be trusted.
+  // #37 option (b) means a session only exists as a row. With no store wired — a deployment without
+  // the `SESSION_DB` binding (ADR-0003 §3a) — a presented cookie must not be trusted.
   it("with no session store wired, a presented session cookie signs nobody in", async () => {
     const store = memoryStore();
     const cookie = await sessionCookieFor(store, OWNER1);

@@ -6,6 +6,8 @@ vi.mock("next/font/google", () => ({
   Inter: () => ({ className: "inter-cls", variable: "inter-var" }),
 }));
 
+import { SAFE_FAILURE_MESSAGE } from "@/platform/tenancy/resolve-tenant-context";
+
 import { CheckEmailPage } from "./check-email-page";
 import { company1Customer, company1Powered, terraoiBrand } from "./fixtures";
 import { NO_ACCESS_COPY, NoAccessPage } from "./no-access-page";
@@ -62,6 +64,8 @@ describe("brand modes", () => {
 describe("secondary pages", () => {
   it("no-access page uses the T-101 safe message", () => {
     expect(NO_ACCESS_COPY).toBe("You do not have access to this workspace.");
+    // The copy is a local constant in the component; this pins it to the tenancy source of truth.
+    expect(NO_ACCESS_COPY).toBe(SAFE_FAILURE_MESSAGE.not_a_member);
     render(<NoAccessPage brand={company1Powered} />);
     expect(screen.getByText(NO_ACCESS_COPY)).toBeTruthy();
     expect(screen.getByText(company1Powered.supportLabel)).toBeTruthy();

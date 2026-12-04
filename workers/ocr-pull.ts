@@ -57,7 +57,7 @@ export const OBJECT_READ_TIMEOUT_MS = 60_000;
 export const DEFAULT_MAX_JOBS_PER_INVOCATION = 4;
 
 /**
- * Mirrors `job_api.abort_reasons()` (`20261109230000_ocr_job_leases.sql:109-114`). The SQL array is
+ * Mirrors `job_api.abort_reasons()` (`20261120212000_ocr_job_leases.sql:108-113`). The SQL array is
  * the authority — a code it does not name is a refusal — and this union is a compile-time echo so a
  * caller cannot invent a reason at a call site, not a second gate.
  */
@@ -159,7 +159,8 @@ export interface JobApiPort {
 }
 
 /**
- * The extraction seam. T-212 is not merged, so this port is the whole of what the loop assumes: bytes
+ * The extraction seam. This port is the whole of what the loop assumes, and production wires it to
+ * T-212's `createCloudExtractor()` (`workers/cloud-extractor.ts`, via `workers/scheduled.ts`): bytes
  * in, located text out — or an explicit statement that the document belongs to the box, or that
  * nothing should run it. A fake satisfies it in tests, and the loop never gets to choose *how* text
  * is produced, which is what keeps a third-party OCR service unreachable from here (ADR-0005 §8).
