@@ -600,3 +600,81 @@ describe.each(ROUTES)("review $name gate order", ({ handler, path, body }) => {
     },
   );
 });
+
+/**
+ * A request whose body arrives in `chunk`-byte pieces with no length the handler can trust, and
+ * whose source records how many bytes were pulled and whether the reader cancelled it (#373 N1).
+ */
+function streamedRequest(
+  path: string,
+  text: string,
+  headers: Record<string, string>,
+  chunk = 1_024,
+): { request: Request; pulled: () => number; cancelled: () => boolean } {
+  const bytes = new TextEncoder().encode(text);
+  let offset = 0;
+  let cancelled = false;
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (offset >= bytes.byteLength) {
+        controller.close();
+        return;
+      }
+      controller.enqueue(bytes.slice(offset, offset + chunk));
+      offset += chunk;
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  const request = new Request(`https://company1.terraoi.test${path}`, {
+    method: "POST",
+    headers,
+    body,
+    duplex: "half",
+  } as RequestInit);
+  return {
+    request,
+    pulled: () => Math.min(offset, bytes.byteLength),
+    cancelled: () => cancelled,
+  };
+}
+
+describe.each(ROUTES)("review $name body cap while streaming", ({ handler, path, body }) => {
+  const oversized = JSON.stringify(body) + " ".repeat(64 * 1_024);
+
+  it.each([
+    ["no Content-Length", {}],
+    ["a false, small Content-Length", { "content-length": "16" }],
+  ])(
+    "refuses a chunked body over 8 KiB with %s as 413 and cancels the stream without reading it all",
+    async (_label, length) => {
+      const { deps: d, calls } = countingDeps();
+      const streamed = streamedRequest(path, oversized, {
+        "content-type": "application/json",
+        origin: ORIGIN,
+        ...length,
+      });
+      const res = await handler(streamed.request, d);
+      expect(res.status).toBe(413);
+      expect((await res.json()).error.code).toBe("payload_too_large");
+      expect(calls()).toBe(0);
+      expect(streamed.cancelled()).toBe(true);
+      expect(streamed.pulled()).toBeLessThanOrEqual(8_192 + 2 * 1_024);
+    },
+  );
+
+  it("accepts a chunked body of exactly 8 KiB with no Content-Length", async () => {
+    const { deps: d, calls } = countingDeps();
+    const json = JSON.stringify(body);
+    const atLimit = json + " ".repeat(8_192 - json.length);
+    const streamed = streamedRequest(path, atLimit, {
+      "content-type": "application/json",
+      origin: ORIGIN,
+    });
+    const res = await handler(streamed.request, d);
+    expect(res.status).toBe(200);
+    expect(calls()).toBe(1);
+    expect(streamed.cancelled()).toBe(false);
+  });
+});
