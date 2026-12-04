@@ -29,7 +29,7 @@ normal versioned source. Chat text never becomes company fact by itself (§7.4).
 - one migration `supabase/migrations/YYYYMMDDHHMMSS_chat_feedback.sql` for the rating rows only —
   `(run_id, user, kind, correction_text?)`, one rating per user per run, under RLS; timestamp agreed in
   the daily sync; merged migrations are never edited
-- one migration `supabase/migrations/20261203130000_submission_audience_containment.sql`
+- one migration `supabase/migrations/20261203216000_submission_audience_containment.sql`
   (FAQ-0018 containment and its read; owner ruling 2026-12-03, [FAQ-0024](../FAQ.md)), plus its two
   functions' rows in `supabase/tests/database/001_function_privileges.test.sql`
 - the FAQ-0018 audience-containment cases in `supabase/tests/database/087_knowledge_submissions.test.sql`

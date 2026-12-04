@@ -3,7 +3,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(27);
+select plan(54);
 
 -- ---------------------------------------------------------------- helpers
 create function pg_temp.try_submit(
@@ -269,6 +269,253 @@ select is(has_table_privilege('authenticated', 'public.knowledge_submissions', '
 select is(has_function_privilege('authenticated',
   'public.withdraw_knowledge_submission_v1(uuid,uuid)', 'execute'), true,
   '27 authenticated may withdraw via RPC');
+
+-- ================================================================ FAQ-0018 audience containment
+-- T-302 server half (`20261203216000_submission_audience_containment.sql`). An audience is
+-- tenant-wide or one project. Tenant-wide only if every cited source is tenant-wide; project P only
+-- if every project-scoped cited source admits P; sources from two projects allow no audience. The
+-- submit re-checks it (23514, detail = the reason code) and the read returns the same decisions.
+
+-- Helpers: the submit answer as `ok`, or `sqlstate detail`; the read's row count or its sqlstate.
+create function pg_temp.try_submit_reason(
+  p_collection_id uuid,
+  p_cited uuid[]
+) returns text
+language plpgsql security invoker as $fn$
+declare
+  v_detail text;
+begin
+  begin
+    perform public.submit_employee_knowledge_v1(
+      '11111111-1111-4111-8111-111111111111', p_collection_id, 'answer',
+      'FAQ-0018 containment fixture answer.', 'public', p_cited, null, null
+    );
+    return 'ok';
+  exception when others then
+    get stacked diagnostics v_detail = pg_exception_detail;
+    return sqlstate::text || coalesce(' ' || nullif(v_detail, ''), '');
+  end;
+end;
+$fn$;
+
+create function pg_temp.try_audiences(p_organisation_id uuid, p_cited uuid[]) returns text
+language plpgsql security invoker as $fn$
+declare
+  v_rows int;
+begin
+  begin
+    select count(*)::int into v_rows
+      from public.knowledge_submission_audiences_v1(p_organisation_id, p_cited);
+    return 'rows=' || v_rows;
+  exception when others then
+    return sqlstate::text;
+  end;
+end;
+$fn$;
+
+create temp table aud_cases (case_name text, collection_id uuid, cited uuid[], submit_result text);
+grant insert, select, update on aud_cases to authenticated;
+
+-- ---------------------------------------------------------------- 28-31 shape and grants
+select has_function('public', 'knowledge_submission_audiences_v1', array['uuid', 'uuid[]'],
+  '28 knowledge_submission_audiences_v1 takes p_organisation_id first (FAQ-0011)');
+select is((select prosecdef from pg_proc
+            where oid = 'public.knowledge_submission_audiences_v1(uuid,uuid[])'::regprocedure),
+  false, '29 the audience read is SECURITY INVOKER: it reads through the caller''s RLS');
+select is(has_function_privilege('authenticated',
+  'public.knowledge_submission_audiences_v1(uuid,uuid[])', 'execute'), true,
+  '30 authenticated may read the allowed audiences');
+select is(has_function_privilege('anon',
+  'public.knowledge_submission_audiences_v1(uuid,uuid[])', 'execute'), false,
+  '31 anon cannot read the allowed audiences');
+
+-- ---------------------------------------------------------------- fixtures (as the migration owner)
+-- Field-notes project collection (client_confidential, so every class here clears it), a tenant-wide
+-- `internal` collection (so an audience refusal is not masked by the class rule), one Field-notes
+-- source, and one tenant-wide source bound only to Site A (T-214 bindings narrow it to Site A).
+insert into public.project_memberships (organisation_id, project_id, user_id) values
+  ('11111111-1111-4111-8111-111111111111', '41000000-0000-4000-8000-000000000002',
+   '00000000-0000-4000-8000-0000000000a1')
+on conflict (project_id, user_id) do nothing;
+insert into public.knowledge_collections (id, organisation_id, key, service_key, project_id, name, data_class) values
+  ('d3020000-0000-4000-8000-000000000001', '11111111-1111-4111-8111-111111111111', 'fn-302-audience',
+   'uav-compliance', '41000000-0000-4000-8000-000000000002', 'Field notes audience fixture (synthetic)',
+   'client_confidential'),
+  ('d3020000-0000-4000-8000-000000000002', '11111111-1111-4111-8111-111111111111', 'tw-302-internal',
+   'uav-compliance', null, 'Tenant-wide internal fixture (synthetic)', 'internal');
+insert into public.knowledge_sources (id, organisation_id, collection_id, kind, external_id, owner_user_id) values
+  ('d3020000-0000-4000-8000-000000000011', '11111111-1111-4111-8111-111111111111',
+   'd3020000-0000-4000-8000-000000000001', 'note', null, '00000000-0000-4000-8000-0000000000a1'),
+  ('d3020000-0000-4000-8000-000000000012', '11111111-1111-4111-8111-111111111111',
+   'd3020000-0000-4000-8000-000000000002', 'note', null, '00000000-0000-4000-8000-0000000000a1');
+insert into public.source_versions (
+  id, organisation_id, source_id, collection_id, version_number, uploaded_by, data_class, content_hash,
+  object_ref, state, parser_generation, body_text
+) values
+  ('d3020000-0000-4000-8000-000000000021', '11111111-1111-4111-8111-111111111111',
+   'd3020000-0000-4000-8000-000000000011', 'd3020000-0000-4000-8000-000000000001', 1,
+   '00000000-0000-4000-8000-0000000000a1', 'internal',
+   'd302d302d302d302d302d302d302d302d302d302d302d302d302d302d302d301',
+   'knowledge/11111111-1111-4111-8111-111111111111/d3020000-0000-4000-8000-000000000011/v1.json',
+   'received', 'v1', 'Synthetic Field-notes fixture for FAQ-0018.'),
+  ('d3020000-0000-4000-8000-000000000022', '11111111-1111-4111-8111-111111111111',
+   'd3020000-0000-4000-8000-000000000012', 'd3020000-0000-4000-8000-000000000002', 1,
+   '00000000-0000-4000-8000-0000000000a1', 'internal',
+   'd302d302d302d302d302d302d302d302d302d302d302d302d302d302d302d302',
+   'knowledge/11111111-1111-4111-8111-111111111111/d3020000-0000-4000-8000-000000000012/v1.json',
+   'received', 'v1', 'Synthetic Site A-bound fixture for FAQ-0018.');
+insert into public.source_acl_bindings (organisation_id, source_id, project_id) values
+  ('11111111-1111-4111-8111-111111111111', 'd3020000-0000-4000-8000-000000000012',
+   '41000000-0000-4000-8000-000000000001');
+-- A second Field-notes version, revoked: F14 says it stops being readable at once (test 54).
+insert into public.source_versions (
+  id, organisation_id, source_id, collection_id, version_number, uploaded_by, data_class, content_hash,
+  object_ref, state, parser_generation, body_text
+) values
+  ('d3020000-0000-4000-8000-000000000023', '11111111-1111-4111-8111-111111111111',
+   'd3020000-0000-4000-8000-000000000011', 'd3020000-0000-4000-8000-000000000001', 2,
+   '00000000-0000-4000-8000-0000000000a1', 'internal',
+   'd302d302d302d302d302d302d302d302d302d302d302d302d302d302d302d303',
+   'knowledge/11111111-1111-4111-8111-111111111111/d3020000-0000-4000-8000-000000000011/v2.json',
+   'received', 'v1', 'Synthetic revoked Field-notes fixture for FAQ-0018.');
+update public.source_versions set state = 'revoked' where id = 'd3020000-0000-4000-8000-000000000023';
+
+-- ---------------------------------------------------------------- 32-41 submit re-check (owner a1:
+-- member of Site A and, from the fixture above, Field notes)
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+insert into aud_cases (case_name, collection_id, cited) values
+  -- tenant-wide target, tenant-wide source only
+  ('tw_tw', 'd3020000-0000-4000-8000-000000000002', array['71000000-0000-4000-8000-000000000001'::uuid]),
+  -- Field notes target, a Field-notes source plus a tenant-wide one
+  ('fn_fn', 'd3020000-0000-4000-8000-000000000001',
+   array['d3020000-0000-4000-8000-000000000021', '71000000-0000-4000-8000-000000000001']::uuid[]),
+  -- Field notes target, a Site A source
+  ('fn_sa', 'd3020000-0000-4000-8000-000000000001', array['71000000-0000-4000-8000-000000000002'::uuid]),
+  -- sources from two projects, into either project
+  ('fn_two', 'd3020000-0000-4000-8000-000000000001',
+   array['d3020000-0000-4000-8000-000000000021', '71000000-0000-4000-8000-000000000002']::uuid[]),
+  ('sa_two', '51000000-0000-4000-8000-000000000002',
+   array['d3020000-0000-4000-8000-000000000021', '71000000-0000-4000-8000-000000000002']::uuid[]),
+  -- tenant-wide target with one project-scoped source among tenant-wide ones
+  ('tw_fn', 'd3020000-0000-4000-8000-000000000002',
+   array['71000000-0000-4000-8000-000000000001', 'd3020000-0000-4000-8000-000000000021']::uuid[]),
+  -- a tenant-wide collection's source bound to Site A is Site A-scoped
+  ('tw_bnd', 'd3020000-0000-4000-8000-000000000002', array['d3020000-0000-4000-8000-000000000022'::uuid]),
+  ('sa_bnd', '51000000-0000-4000-8000-000000000002', array['d3020000-0000-4000-8000-000000000022'::uuid]);
+update aud_cases set submit_result = pg_temp.try_submit_reason(collection_id, cited);
+reset role;
+
+select is((select submit_result from aud_cases where case_name = 'tw_tw'), 'ok',
+  '32 tenant-wide is allowed when every cited source is tenant-wide (FAQ-0018)');
+select is((select submit_result from aud_cases where case_name = 'fn_fn'), 'ok',
+  '33 project P is allowed when every project-scoped cited source is P');
+select is((select data_class from public.knowledge_submissions
+            where collection_id = 'd3020000-0000-4000-8000-000000000001'
+              and proposed_text = 'FAQ-0018 containment fixture answer.'
+              and cited_source_version_ids = (select cited from aud_cases where case_name = 'fn_fn')),
+  'internal', '34 the class rule is unchanged: the stored class is the highest of the dependencies');
+select is((select submit_result from aud_cases where case_name = 'fn_sa'), '23514 audience_wider_than_sources',
+  '35 project P is refused when a cited source belongs to another project');
+select is((select submit_result from aud_cases where case_name = 'fn_two'), '23514 sources_span_projects',
+  '36 sources from two projects allow no audience: refused into one of them');
+select is((select submit_result from aud_cases where case_name = 'sa_two'), '23514 sources_span_projects',
+  '37 sources from two projects allow no audience: refused into the other as well');
+select is((select submit_result from aud_cases where case_name = 'tw_fn'), '23514 audience_wider_than_sources',
+  '38 tenant-wide is refused when any cited source is project-scoped');
+select is((select submit_result from aud_cases where case_name = 'tw_bnd'), '23514 audience_wider_than_sources',
+  '39 a tenant-wide source bound to Site A is project-scoped: tenant-wide is refused (T-214)');
+select is((select submit_result from aud_cases where case_name = 'sa_bnd'), 'ok',
+  '40 the same bound source may be saved to Site A');
+select is((select count(*)::int from public.knowledge_submissions
+            where proposed_text = 'FAQ-0018 containment fixture answer.'),
+  3,
+  '41 a refused save writes no row: only the three allowed saves (32, 33, 40) were stored');
+
+-- ---------------------------------------------------------------- 42-47 the read gives the same decisions
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+select is((select allowed from public.knowledge_submission_audiences_v1(
+             '11111111-1111-4111-8111-111111111111',
+             array['d3020000-0000-4000-8000-000000000021', '71000000-0000-4000-8000-000000000001']::uuid[])
+            where collection_id = 'd3020000-0000-4000-8000-000000000001'),
+  true, '42 the read allows Field notes for Field-notes and tenant-wide sources');
+select is((select refused_reason from public.knowledge_submission_audiences_v1(
+             '11111111-1111-4111-8111-111111111111',
+             array['d3020000-0000-4000-8000-000000000021', '71000000-0000-4000-8000-000000000001']::uuid[])
+            where collection_id = 'd3020000-0000-4000-8000-000000000002'),
+  'audience_wider_than_sources', '43 the read refuses tenant-wide for the same sources, with its reason');
+select is((select count(*) filter (where allowed and refused_reason is null)::text || '/' || count(*)::text
+             from public.knowledge_submission_audiences_v1(
+               '11111111-1111-4111-8111-111111111111',
+               array['71000000-0000-4000-8000-000000000001'::uuid])),
+  '4/4', '44 tenant-wide sources only: every readable collection is an allowed audience');
+select is((select count(*) filter (where not allowed and refused_reason = 'sources_span_projects')::text
+                  || '/' || count(*)::text
+             from public.knowledge_submission_audiences_v1(
+               '11111111-1111-4111-8111-111111111111',
+               array['d3020000-0000-4000-8000-000000000021', '71000000-0000-4000-8000-000000000002']::uuid[])),
+  '4/4', '45 sources from two projects: the read allows no audience and names why');
+select is((select allowed from public.knowledge_submission_audiences_v1(
+             '11111111-1111-4111-8111-111111111111',
+             array['71000000-0000-4000-8000-000000000002'::uuid])
+            where collection_id = '51000000-0000-4000-8000-000000000002'),
+  true, '46 a Site A source allows the Site A audience');
+select is((select count(*)::int from aud_cases c
+            where c.submit_result is distinct from (
+              select case when a.allowed then 'ok' else '23514 ' || a.refused_reason end
+                from public.knowledge_submission_audiences_v1(
+                       '11111111-1111-4111-8111-111111111111', c.cited) a
+               where a.collection_id = c.collection_id)),
+  0, '47 for every submit case above, the read returned the same decision and reason');
+reset role;
+
+-- ---------------------------------------------------------------- 48-51 read negatives
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a2';
+select is(pg_temp.try_audiences('11111111-1111-4111-8111-111111111111',
+  array['71000000-0000-4000-8000-000000000002'::uuid]), '42501',
+  '48 a member who cannot read a cited source gets no audiences for it (Site A-only evidence)');
+reset role;
+
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000b1';
+select is(pg_temp.try_audiences('11111111-1111-4111-8111-111111111111',
+  array['71000000-0000-4000-8000-000000000001'::uuid]), '28000',
+  '49 company2 cannot establish company1 scope to read its audiences');
+select is(pg_temp.try_audiences('22222222-2222-4222-8222-222222222222',
+  array['71000000-0000-4000-8000-000000000001'::uuid]), '42501',
+  '50 a company1 source version named under company2 scope is not readable');
+reset role;
+
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a3';
+select is(pg_temp.try_audiences('11111111-1111-4111-8111-111111111111',
+  array['71000000-0000-4000-8000-000000000001'::uuid]), '28000',
+  '51 a deactivated member cannot read the allowed audiences');
+reset role;
+
+-- ---------------------------------------------------------------- 52-54 submit refuses unreadable citations
+-- before containment runs. Both refusals are 42501 with no detail, the same as an unreadable
+-- target collection, so 52 is the control: a2 can save into the tenant-wide collection, which
+-- makes 53's refusal the citation's, not the collection's. These run after 41 and 47 on purpose:
+-- 52 stores a row, and none of them belongs in aud_cases.
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a2';
+select is(pg_temp.try_submit_reason('d3020000-0000-4000-8000-000000000002',
+  array['71000000-0000-4000-8000-000000000001'::uuid]), 'ok',
+  '52 control: a2 may save to the tenant-wide collection citing a tenant-wide source');
+select is(pg_temp.try_submit_reason('d3020000-0000-4000-8000-000000000002',
+  array['71000000-0000-4000-8000-000000000002'::uuid]), '42501',
+  '53 a cited Site A version a2 cannot read is refused as unreadable, not as a containment failure');
+reset role;
+
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+select is(pg_temp.try_submit_reason('d3020000-0000-4000-8000-000000000001',
+  array['d3020000-0000-4000-8000-000000000023'::uuid]), '42501',
+  '54 a revoked cited version is refused even into its own project (F14; 33 is the control)');
+reset role;
 
 select * from finish();
 rollback;
