@@ -3,7 +3,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(57);
+select plan(59);
 
 -- ---------------------------------------------------------------- fixture helpers
 -- Prefer `set local` (same pattern as 010/013) so auth.uid() and role stick for the transaction.
@@ -689,6 +689,64 @@ select m.organisation_id, m.id, r.id
   join public.organisation_roles r on r.organisation_id = m.organisation_id and r.key = 'eval_reviewer'
  where m.organisation_id = '11111111-1111-4111-8111-111111111111'
    and m.user_id = '00000000-0000-4000-8000-0000000000a2';
+
+-- ---------------------------------------------------------------- 58–59 approver rule: level and organization
+-- 58 an approver whose evals.review is downgraded to read no longer approves validly: only write or
+-- admin counts. a2's only evals.review grant is eval_reviewer; a1 (the runner) keeps admin's grant.
+reset role;
+update public.role_permissions
+   set level = 'read'
+ where organisation_id = '11111111-1111-4111-8111-111111111111'
+   and role_id = '31000000-0000-4000-8000-000000000005'
+   and area = 'evals.review';
+select pg_temp.set_jwt('00000000-0000-4000-8000-0000000000a1');
+select is(
+  pg_temp.try_sql(format(
+    $$ select public.record_eval_run_v1('11111111-1111-4111-8111-111111111111',
+         jsonb_build_object('expert_key', 'uav-expert', 'expert_version', '1', 'corpus_generation', 'synth-corpus-090-readlevel', 'status', 'completed'),
+         jsonb_build_array(jsonb_build_object('case_id', %L::uuid, 'score', 1))) $$,
+    (select case_id from t_draft)
+  )),
+  '42501',
+  '58 a run cannot score a case approved by a member downgraded to evals.review read');
+reset role;
+update public.role_permissions
+   set level = 'write'
+ where organisation_id = '11111111-1111-4111-8111-111111111111'
+   and role_id = '31000000-0000-4000-8000-000000000005'
+   and area = 'evals.review';
+
+-- 59 the approver must be active in the case's own organization: a2 suspended in company1 but
+-- active with evals.review write in company2 does not count.
+insert into public.organisation_memberships (organisation_id, user_id, status, joined_at)
+values ('22222222-2222-4222-8222-222222222222', '00000000-0000-4000-8000-0000000000a2', 'active', now());
+insert into public.membership_roles (organisation_id, membership_id, role_id)
+select m.organisation_id, m.id, '32000000-0000-4000-8000-000000000005'
+  from public.organisation_memberships m
+ where m.organisation_id = '22222222-2222-4222-8222-222222222222'
+   and m.user_id = '00000000-0000-4000-8000-0000000000a2';
+update public.organisation_memberships
+   set status = 'suspended'
+ where organisation_id = '11111111-1111-4111-8111-111111111111'
+   and user_id = '00000000-0000-4000-8000-0000000000a2';
+select pg_temp.set_jwt('00000000-0000-4000-8000-0000000000a1');
+select is(
+  pg_temp.try_sql(format(
+    $$ select public.record_eval_run_v1('11111111-1111-4111-8111-111111111111',
+         jsonb_build_object('expert_key', 'uav-expert', 'expert_version', '1', 'corpus_generation', 'synth-corpus-090-otherorg', 'status', 'completed'),
+         jsonb_build_array(jsonb_build_object('case_id', %L::uuid, 'score', 1))) $$,
+    (select case_id from t_draft)
+  )),
+  '42501',
+  '59 a run cannot score a case whose approver is active with evals.review only in another organization');
+reset role;
+delete from public.organisation_memberships
+ where organisation_id = '22222222-2222-4222-8222-222222222222'
+   and user_id = '00000000-0000-4000-8000-0000000000a2';
+update public.organisation_memberships
+   set status = 'active'
+ where organisation_id = '11111111-1111-4111-8111-111111111111'
+   and user_id = '00000000-0000-4000-8000-0000000000a2';
 
 select * from finish();
 rollback;
