@@ -5,6 +5,7 @@ import { useCallback, useMemo, useRef, useState } from "react";
 import type { Answer } from "@/contracts/answer";
 import type { ProgressEvent } from "@/contracts/chat";
 import { readChatStream } from "@/platform/chat/stream";
+import type { Turn } from "@/platform/chat/transcript";
 
 import styles from "./chat.module.css";
 
@@ -31,6 +32,11 @@ export interface ChatPanelProps {
   experts: readonly { key: string; label: string }[];
   /** A server-generated notice when the surface is not available (a tenancy or configuration answer). */
   notice?: string;
+  /**
+   * A conversation the server loaded from its own stored rows (F17, T-203): the panel continues it
+   * under the same id. Never built in the browser; a reload re-reads it from the server.
+   */
+  initial?: { conversationId: string; expertKey: string; turns: readonly Turn[] };
 }
 
 const PROGRESS_LABEL: Record<ProgressEvent["type"], string> = {
@@ -41,23 +47,19 @@ const PROGRESS_LABEL: Record<ProgressEvent["type"], string> = {
   tier_changed: "Trying another route for this question…",
 };
 
-type Turn =
-  | { role: "user"; text: string }
-  | { role: "assistant"; answer: Answer | null; progress: ProgressEvent[] };
-
 function newId(): string {
   return crypto.randomUUID();
 }
 
-export function ChatPanel({ experts, notice }: ChatPanelProps) {
-  const [expertKey, setExpertKey] = useState<string>(experts[0]?.key ?? "");
+export function ChatPanel({ experts, notice, initial }: ChatPanelProps) {
+  const [expertKey, setExpertKey] = useState<string>(initial?.expertKey ?? experts[0]?.key ?? "");
   const [question, setQuestion] = useState("");
-  const [turns, setTurns] = useState<Turn[]>([]);
+  const [turns, setTurns] = useState<Turn[]>(() => [...(initial?.turns ?? [])]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // One conversation per panel: the server pins it to this tenant and this employee on insert, so a
   // reused id across tenants is refused rather than adopted.
-  const conversationId = useRef<string>(newId());
+  const conversationId = useRef<string>(initial?.conversationId ?? newId());
 
   const ask = useCallback(async () => {
     const text = question.trim();
@@ -191,12 +193,21 @@ export function ChatPanel({ experts, notice }: ChatPanelProps) {
               <p className={styles.question}>{turn.text}</p>
             ) : (
               <>
-                {turn.answer === null && (
+                {turn.answer === null && turn.notice === undefined && (
                   <ul className={styles.progress} aria-label="Progress">
                     {turn.progress.map((event, position) => (
                       <li key={`${event.type}-${position}`}>{PROGRESS_LABEL[event.type]}</li>
                     ))}
                   </ul>
+                )}
+                {turn.answer === null && turn.notice !== undefined && (
+                  <div className={styles.answer} data-status={turn.notice}>
+                    <p className={styles.meta} role="note">
+                      {turn.notice === "withheld"
+                        ? "This answer is no longer available to you because its sources are no longer readable to you."
+                        : "This answer is not available."}
+                    </p>
+                  </div>
                 )}
                 {turn.answer !== null && <AnswerBlock answer={turn.answer} />}
               </>

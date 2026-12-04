@@ -71,7 +71,14 @@ export function createBudgetLedgerExecFromSql(deps: BudgetDbDeps): BudgetLedgerE
     try {
       return await run(sql);
     } finally {
-      await sql.end({ timeout: 5 });
+      // A close failure must not replace the ledger's result: reserve_v1 may already have committed,
+      // and reporting that as a failure would leave a held reservation the caller thinks it lacks.
+      // The error text is not logged (it can carry connection detail).
+      try {
+        await sql.end({ timeout: 5 });
+      } catch {
+        console.error("budget ledger client close failed", { step: "end" });
+      }
     }
   }
 
@@ -81,11 +88,13 @@ export function createBudgetLedgerExecFromSql(deps: BudgetDbDeps): BudgetLedgerE
       assertUuid("runId", args.runId);
       assertAttemptId(args.attemptId);
       if (args.userId !== null) assertUuid("userId", args.userId);
-      if (!Number.isFinite(args.maxInputUnits) || args.maxInputUnits < 0) {
-        throw new Error("budget ledger: maxInputUnits must be a non-negative number");
+      // Units are bigint in the ledger. A fraction is refused, never rounded: rounding would be a
+      // settlement-policy choice this adapter does not own.
+      if (!Number.isSafeInteger(args.maxInputUnits) || args.maxInputUnits < 0) {
+        throw new Error("budget ledger: maxInputUnits must be a non-negative integer");
       }
-      if (!Number.isFinite(args.maxOutputUnits) || args.maxOutputUnits < 0) {
-        throw new Error("budget ledger: maxOutputUnits must be a non-negative number");
+      if (!Number.isSafeInteger(args.maxOutputUnits) || args.maxOutputUnits < 0) {
+        throw new Error("budget ledger: maxOutputUnits must be a non-negative integer");
       }
 
       const rows = await withSql(async (sql) =>
@@ -115,9 +124,9 @@ export function createBudgetLedgerExecFromSql(deps: BudgetDbDeps): BudgetLedgerE
       assertAttemptId(args.attemptId);
       if (
         args.usedUnits !== null &&
-        (!Number.isFinite(args.usedUnits) || args.usedUnits < 0)
+        (!Number.isSafeInteger(args.usedUnits) || args.usedUnits < 0)
       ) {
-        throw new Error("budget ledger: usedUnits must be null or a non-negative number");
+        throw new Error("budget ledger: usedUnits must be null or a non-negative integer");
       }
 
       await withSql(async (sql) => {
@@ -140,6 +149,10 @@ export function createBudgetLedgerExecFromSql(deps: BudgetDbDeps): BudgetLedgerE
  *
  * Returns `null` when unbound — the call site must not invent an in-memory ceiling or skip
  * reservation (call.ts maps a missing/throwing meter to `budget_authority_unavailable`).
+ *
+ * Reserve and reconcile for one attempt must go through the **same** returned MeterPort: the port
+ * remembers each attempt's organisation in a per-port map (`orgByAttempt`, meter.ts), and a reconcile
+ * on another port throws. Build one meter per gateway call (or per isolate), never one per stage.
  */
 export function createMeterPortFromBudgetDb(
   deps: BudgetDbDeps,
@@ -159,6 +172,7 @@ export type BudgetGatewayEnv = {
  * T-313 PR-10: production seam for F19 MeterPort.
  * Returns null when BUDGET_DB unbound — never invent an infinite free meter.
  * OWNER binds Hyperdrive (T-004); this helper only maps env → factory.
+ * Each call returns a new MeterPort; reuse one for reserve and reconcile (see createMeterPortFromBudgetDb).
  */
 export function createProductionMeterPort(
   env: BudgetGatewayEnv,
