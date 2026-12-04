@@ -1,5 +1,6 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { DEFAULT_TTL_MS } from "./brand-cache";
 import { loadTenantBrand } from "./load-tenant-brand";
 import type { BrandSource } from "./tenant-brand";
 
@@ -181,5 +182,47 @@ describe("caching is opt-in and host-keyed", () => {
     const two = await loadTenantBrand({ host: "company2.terraoi.app", readSource, cache: true });
     expect(one.brand.displayName).toBe("Company1 Drilling");
     expect(two.brand.displayName).toBe("Company2 Mining");
+  });
+});
+
+describe("a configuration change reaches a cached host within the TTL", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("serves v1 inside the TTL, v2 once it passes, and leaves another host's entry alone", async () => {
+    // The shared per-isolate cache reads Date.now(), so a fake clock drives expiry. Hosts here are
+    // unique to this test because that cache outlives a single test.
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
+    const rows: Record<string, BrandSource> = {
+      "ttl-a.terraoi.app": company1Source({ displayName: "Company A v1" }),
+      "ttl-b.terraoi.app": company1Source({ displayName: "Company B v1" }),
+    };
+    const readSource = vi.fn((host: string) => rows[host]);
+    const load = (host: string) => loadTenantBrand({ host, readSource, cache: true });
+
+    expect((await load("ttl-a.terraoi.app")).brand.displayName).toBe("Company A v1");
+    vi.advanceTimersByTime(DEFAULT_TTL_MS / 2);
+    // B is loaded half a TTL later, so its entry expires half a TTL after A's.
+    expect((await load("ttl-b.terraoi.app")).brand.displayName).toBe("Company B v1");
+
+    // The backing rows move to v2 (the configuration version bump).
+    rows["ttl-a.terraoi.app"] = company1Source({ displayName: "Company A v2" });
+    rows["ttl-b.terraoi.app"] = company1Source({ displayName: "Company B v2" });
+    const readsBefore = readSource.mock.calls.length;
+
+    // Just inside A's TTL: still v1, and the store is not read.
+    vi.advanceTimersByTime(DEFAULT_TTL_MS / 2 - 1);
+    expect((await load("ttl-a.terraoi.app")).brand.displayName).toBe("Company A v1");
+    expect(readSource.mock.calls.length).toBe(readsBefore);
+
+    // A's TTL has now passed: v2. B (loaded later) has not expired and is unaffected.
+    vi.advanceTimersByTime(1);
+    expect((await load("ttl-a.terraoi.app")).brand.displayName).toBe("Company A v2");
+    expect((await load("ttl-b.terraoi.app")).brand.displayName).toBe("Company B v1");
+    expect(readSource.mock.calls.length).toBe(readsBefore + 1);
+
+    // Once B's own TTL passes it picks up v2 as well.
+    vi.advanceTimersByTime(DEFAULT_TTL_MS / 2);
+    expect((await load("ttl-b.terraoi.app")).brand.displayName).toBe("Company B v2");
   });
 });
