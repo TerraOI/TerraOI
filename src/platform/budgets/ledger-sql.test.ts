@@ -195,6 +195,44 @@ describe("createBudgetLedgerExecFromSql — BUDGET_DB Hyperdrive carrier", () =>
     expect(calls).toHaveLength(0);
   });
 
+  it("accepts zero reserve units on either side (reserve_v1 refuses only a zero total)", async () => {
+    const { sql, calls } = recordingSql(async () => [{ id: RES }]);
+    const exec = createBudgetLedgerExecFromSql({ openSql: () => sql })!;
+    const base = {
+      organisationId: ORG,
+      runId: RUN,
+      attemptId: "compose:zero",
+      userId: null,
+      task: "compose" as const,
+      providerKey: "local_box",
+      maxInputUnits: 10,
+      maxOutputUnits: 10,
+    };
+
+    await expect(exec.reserve({ ...base, maxInputUnits: 0 })).resolves.toBe(RES);
+    await expect(exec.reserve({ ...base, maxOutputUnits: 0 })).resolves.toBe(RES);
+    expect(calls).toHaveLength(2);
+    expect(calls[0]?.values[6]).toBe(0);
+    expect(calls[1]?.values[7]).toBe(0);
+  });
+
+  it("accepts zero usedUnits on reconcile and passes it through as 0, not null", async () => {
+    const { sql, calls } = recordingSql(async () => []);
+    const exec = createBudgetLedgerExecFromSql({ openSql: () => sql })!;
+
+    await expect(
+      exec.reconcile({
+        organisationId: ORG,
+        attemptId: "compose:zero",
+        reservationId: RES,
+        outcome: "settled",
+        usedUnits: 0,
+      }),
+    ).resolves.toBeUndefined();
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.values[4]).toBe(0);
+  });
+
   it("returns the reservation id when closing the client fails after reserve_v1 committed", async () => {
     const { sql, calls } = recordingSql(async () => [{ id: RES }]);
     sql.end = async () => {

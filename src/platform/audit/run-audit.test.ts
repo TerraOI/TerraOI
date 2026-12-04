@@ -105,7 +105,8 @@ describe("commitRunResult (F22 / F40)", () => {
     };
 
     await expect(commitRunResult(store, commitInput())).rejects.toThrow(/audit commit unreachable/);
-    expect(inner.commits()).toHaveLength(0);
+    // Every attempt was appended first, so the rejection came from commit itself.
+    expect(await inner.listAttempts(ORG, RUN)).toHaveLength(1);
   });
 
   it("is append-only: a second commit for the same run is refused", async () => {
