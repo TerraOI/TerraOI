@@ -13,9 +13,11 @@ import type { LoadedBrand } from "./tenant-brand";
  *
  * Two things this module deliberately does **not** do:
  *
- * - **It does not render anything.** Surfaces are described; wiring login, shell, chat and email is
- *   slice 2. Landing the contract first keeps slice 2 from inventing three per-surface vocabularies —
- *   the divergence ADR-0004 §3 warns about.
+ * - **It does not render anything.** Surfaces are described here and rendered elsewhere: the login
+ *   pages and the tenant shell show the host through `BrandFact` (`src/components/brand/`), and their
+ *   customer-mode tests run `scanCustomerModePage`, which calls `checkProductContent` below. One
+ *   contract keeps the surfaces from inventing per-surface vocabularies — the divergence ADR-0004 §3
+ *   warns about.
  * - **It takes no request state.** Mode comes from the validated brand, which comes from the host.
  *   `branding-boundary.test.ts` fails the build if this directory mentions a query string, a cookie
  *   or a header, so a public brand selector has nowhere to enter (plan §5.1 line 261).

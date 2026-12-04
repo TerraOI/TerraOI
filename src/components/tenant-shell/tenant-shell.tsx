@@ -2,6 +2,7 @@ import type { CSSProperties, ReactNode } from "react";
 
 import { PoweredBy } from "@/components/auth/powered-by";
 import type { SignInBrand } from "@/components/auth/types";
+import { BrandFact } from "@/components/brand/brand-fact";
 
 import styles from "./tenant-shell.module.css";
 
@@ -24,13 +25,19 @@ function brandVariables(brand: SignInBrand): CSSProperties {
  * Signed-in workspace chrome (plan §9.1). Services and projects stay empty until a permissioned
  * list exists — the shell does not invent experts or projects. Login stays outside this chrome;
  * `TenantFrame` makes that choice.
+ *
+ * `host` is the address the user is on, shown in the banner as the `data-brand-fact="routing"` island
+ * in every mode (#65 category 2, ADR-0004 §7). Like `AuthShell`, it is a separate prop rather than a
+ * `SignInBrand` field, which stays the projection of the validated brand (ADR-0004 §3).
  */
 export function TenantShell({
   brand,
+  host,
   csrfToken,
   children,
 }: {
   brand: SignInBrand;
+  host?: string;
   csrfToken?: string;
   children: ReactNode;
 }) {
@@ -40,6 +47,11 @@ export function TenantShell({
         <div>
           <p className={styles.name}>{brand.name}</p>
           {brand.tagline ? <p className={styles.tagline}>{brand.tagline}</p> : null}
+          {host ? (
+            <p className={styles.host}>
+              <BrandFact kind="routing" host={host} />
+            </p>
+          ) : null}
         </div>
         {csrfToken ? (
           <form className={styles.signOut} action="/auth/sign-out" method="post">

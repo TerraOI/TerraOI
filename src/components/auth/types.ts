@@ -19,6 +19,8 @@ export type SignInFormAction = (form: FormData) => void | Promise<void>;
 
 export type SignInPageProps = {
   brand: SignInBrand;
+  /** The address the user is on, shown as the routing island (#65); kept out of `SignInBrand`. */
+  host?: string;
   enabledMethods: readonly SignInMethod[]; // rendered in this order
   status: SignInStatus;
   /**

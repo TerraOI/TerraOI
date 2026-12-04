@@ -6,8 +6,11 @@ vi.mock("next/font/google", () => ({
   Inter: () => ({ className: "inter-cls", variable: "inter-var" }),
 }));
 
+import { BRAND_FACT_MARKERS } from "@/contracts/tenant-brand";
+import { parseTenantBrand, type LoadedBrand } from "@/platform/branding/tenant-brand";
 import { SAFE_FAILURE_MESSAGE } from "@/platform/tenancy/resolve-tenant-context";
 
+import { scanCustomerModePage } from "@/components/brand/customer-mode-scan";
 import { CheckEmailPage } from "./check-email-page";
 import { company1Customer, company1Powered, terraoiBrand } from "./fixtures";
 import { NO_ACCESS_COPY, NoAccessPage } from "./no-access-page";
@@ -17,10 +20,33 @@ import { UnknownAddressPage } from "./unknown-address-page";
 
 afterEach(cleanup);
 
-function signIn(brand: SignInBrand) {
+const TENANT_HOST = "company1.terraoi.app";
+
+/** The validated customer-mode brand the scan reads its mode and host from (synthetic Company1). */
+function customerLoaded(): LoadedBrand {
+  const parsed = parseTenantBrand(TENANT_HOST, {
+    mode: "customer",
+    displayName: company1Customer.name,
+    descriptor: "Operational Intelligence",
+    tagline: company1Customer.tagline,
+    primary: company1Customer.primary,
+    onPrimary: company1Customer.onPrimary,
+    accent: company1Customer.accent,
+    showPoweredBy: false,
+    supportLabel: company1Customer.supportLabel,
+    reportOwner: "Company1",
+    emailSenderName: "Company1 Workspace",
+    documentPrefix: "C1OPS",
+  });
+  if (!parsed.ok) throw new Error(`fixture brand refused: ${parsed.reasons.join(", ")}`);
+  return parsed.brand;
+}
+
+function signIn(brand: SignInBrand, host?: string) {
   return (
     <SignInPage
       brand={brand}
+      host={host}
       enabledMethods={["microsoft", "magic_link", "password"]}
       status="link_sent"
       magicLinkAction={() => {}}
@@ -42,17 +68,29 @@ describe("brand modes", () => {
     expect(screen.queryByText(/powered by/i)).toBeNull();
   });
 
-  it("customer mode contains no TerraOI anywhere", () => {
-    const pages = [
-      () => signIn(company1Customer),
-      () => <NoAccessPage brand={company1Customer} />,
-      () => <CheckEmailPage brand={company1Customer} />,
-    ];
-    for (const page of pages) {
-      const { container } = render(page());
-      expect(/terraoi/i.test(container.innerHTML)).toBe(false);
-      cleanup();
-    }
+  // #65 / ADR-0004 §7 "Test rule": remove the marked islands, assert no /terraoi/i in what is left,
+  // and assert the routing island exists and shows the real host - so hiding the host cannot pass.
+  const customerPages = [
+    ["sign-in", (host?: string) => signIn(company1Customer, host)],
+    ["no-access", (host?: string) => <NoAccessPage brand={company1Customer} host={host} />],
+    ["check-email", (host?: string) => <CheckEmailPage brand={company1Customer} host={host} />],
+  ] as const;
+
+  it.each(customerPages)("customer mode %s page names no provider outside the islands and shows the host", (_name, page) => {
+    const { container } = render(page(TENANT_HOST));
+    const islands = container.querySelectorAll(`[data-brand-fact="${BRAND_FACT_MARKERS.routing}"]`);
+    expect(islands).toHaveLength(1);
+    expect(islands[0]?.textContent).toBe(TENANT_HOST);
+    expect(scanCustomerModePage(customerLoaded(), "login", container)).toEqual({ ok: true, reasons: [] });
+  });
+
+  it.each(customerPages)("customer mode %s page without the host fails the routing assertion", (_name, page) => {
+    const { container } = render(page());
+    expect(container.querySelector("[data-brand-fact]")).toBeNull();
+    expect(scanCustomerModePage(customerLoaded(), "login", container)).toEqual({
+      ok: false,
+      reasons: ["no routing island showing the host"],
+    });
   });
 
   it("logo has the brand name as alt text", () => {

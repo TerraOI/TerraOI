@@ -35,6 +35,13 @@
   opacity: 0.9;
 }
 
+.host {
+  margin: 4px 0 0;
+  font-size: 0.75rem;
+  opacity: 0.8;
+  overflow-wrap: anywhere;
+}
+
 .signOut {
   margin: 0;
 }

@@ -178,6 +178,33 @@ describe("/login surface selection", () => {
   });
 });
 
+describe("/login routing island (#65 category 2, ADR-0004 §7)", () => {
+  const routingIslands = () => [...document.querySelectorAll('[data-brand-fact="routing"]')];
+
+  it.each([
+    ["sign-in", { kind: "sign_in", csrfToken: "csrf-test-token", outcome: null }],
+    ["check-email", { kind: "sign_in", csrfToken: "csrf-test-token", outcome: "link_sent" }],
+    ["no-access", { kind: "no_access", reason: "not_a_member" }],
+  ])("the %s page shows the proxy-stamped host as the one routing island", async (_name, view) => {
+    buildLoginView.mockResolvedValue(view);
+    await renderPage({ [ROUTED_HOST_HEADER]: "company1.terraoi.app", host: "company2.terraoi.app" });
+    expect(routingIslands().map((island) => island.textContent)).toEqual(["company1.terraoi.app"]);
+  });
+
+  it("shows no routing island when the proxy stamped no host", async () => {
+    buildLoginView.mockResolvedValue({ kind: "sign_in", csrfToken: null, outcome: null });
+    await renderPage({ host: "company1.terraoi.app" });
+    expect(screen.getByRole("heading", { name: /^Sign in to / })).toBeTruthy();
+    expect(routingIslands()).toHaveLength(0);
+  });
+
+  it("leaves the TerraOI-branded unknown-address page without a host (PR #20 ruling)", async () => {
+    buildLoginView.mockResolvedValue({ kind: "unknown_address" });
+    await renderPage({ [ROUTED_HOST_HEADER]: "nosuch.terraoi.app" });
+    expect(routingIslands()).toHaveLength(0);
+  });
+});
+
 // #172 review N2, extended (ports 35f87fd by wyuinline): the page and the real gate together, with
 // only the ports faked. These pin what the page renders for what the gate decides, so a change on
 // either side that re-opens a forged surface fails here rather than only in a unit test of one half.

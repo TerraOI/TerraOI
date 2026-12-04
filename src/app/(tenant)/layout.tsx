@@ -90,8 +90,11 @@ export default async function TenantLayout({ children }: { children: ReactNode }
     readSource: brandSourceReader(brandEnv()),
   });
   const csrfToken = await signOutToken(host);
+  // The routing fact (#65 category 2): the host the brand was resolved for, beside the projection
+  // rather than inside it (ADR-0004 §3). An unstamped or refused host shows no island.
+  const routedHost = resolved.brand.host.length > 0 ? resolved.brand.host : undefined;
   return (
-    <TenantFrame brand={toSignInBrand(resolved.brand)} csrfToken={csrfToken}>
+    <TenantFrame brand={toSignInBrand(resolved.brand)} host={routedHost} csrfToken={csrfToken}>
       {children}
     </TenantFrame>
   );

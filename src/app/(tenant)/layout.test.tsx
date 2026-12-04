@@ -79,6 +79,31 @@ describe("tenant layout brand host", () => {
 
 const TENANT_HOST = "company1.terraoi.app";
 
+describe("tenant layout routing island (#65 category 2, ADR-0004 §7)", () => {
+  const routingIslands = () => [...document.querySelectorAll('[data-brand-fact="routing"]')];
+
+  it("hands the shell the brand's host, so every tenant route shows it", async () => {
+    loadTenantBrand.mockResolvedValue({ brand: tenantBrand("customer"), origin: "tenant", fallback: null });
+    requestHeaders = new Headers({ [ROUTED_HOST_HEADER]: TENANT_HOST, host: "company2.terraoi.app" });
+    pathname = "/chat";
+    render(await TenantLayout({ children: <p>Shell child</p> }));
+    expect(screen.getByText("No services are available.")).toBeTruthy();
+    expect(routingIslands().map((island) => island.textContent)).toEqual([TENANT_HOST]);
+  });
+
+  it("shows no routing island when the proxy stamped no host", async () => {
+    const actual = await vi.importActual<typeof import("@/platform/branding/load-tenant-brand")>(
+      "@/platform/branding/load-tenant-brand",
+    );
+    loadTenantBrand.mockImplementation((options: LoadBrandOptions) => actual.loadTenantBrand(options));
+    requestHeaders = new Headers({ host: TENANT_HOST });
+    pathname = "/chat";
+    render(await TenantLayout({ children: <p>Shell child</p> }));
+    expect(screen.getByText("No services are available.")).toBeTruthy();
+    expect(routingIslands()).toHaveLength(0);
+  });
+});
+
 /** A validated tenant brand (synthetic Company1 fixture) with a versioned favicon path (FAQ-0008). */
 function tenantBrand(mode: "powered" | "customer", overrides: Partial<BrandSource> = {}): LoadedBrand {
   const parsed = parseTenantBrand(TENANT_HOST, {
