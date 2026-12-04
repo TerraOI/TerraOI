@@ -114,3 +114,21 @@ export const NOT_WIRED_CATALOG: ExpertCatalog = {
 
 /** The data class an employee's own question carries when nothing else raises it (§6.2 floor). */
 export const QUESTION_DATA_CLASS: DataClass = "internal";
+
+/**
+ * What the pre-delivery re-check reads, just before an answer is persisted as delivered (plan §9.4;
+ * T-214 `policyRevision` bump, T-304 tenant switch). The run's starting revision is
+ * `context.policyRevision`; anything else here is a change made while the run was in flight.
+ *
+ * `tenantOn` is the tenant kill switch (§17.1): the scoped read opens with `set_tenant_scope`, which
+ * grants nothing for a suspended tenant, so a successful read implies an active tenant and a refused
+ * one is a read failure. The switch-state RPCs in `toi_control` are control-plane only and are not
+ * callable by the app role.
+ */
+export interface PreDeliveryState {
+  policyRevision: number;
+  tenantOn: boolean;
+}
+
+/** Throws when the state cannot be read; the caller treats a throw as "withhold" (fail closed). */
+export type PreDeliveryRecheck = (context: TenantContext) => Promise<PreDeliveryState>;
