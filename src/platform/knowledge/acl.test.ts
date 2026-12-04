@@ -38,6 +38,8 @@ function contextFor(organisationId: string, userId: string): TenantContext {
 const CTX_A = contextFor(ORG_A, USER_1);
 const TOKEN_1 = fakeJwt(USER_1);
 const BASE = "http://127.0.0.1:1";
+// Synthetic publishable key (#366 ruling, FAQ-0027): not a real key and not JWT-shaped.
+const PUBLISHABLE_KEY = "synthetic-publishable-key-not-a-real-key";
 
 interface Sent {
   url: string;
@@ -63,7 +65,7 @@ function transport(answer: (call: { index: number; body: string }) => Promise<Re
 }
 
 function deps(fetchImpl: FetchImpl): SourceAclDeps {
-  return { postgrestBaseUrl: BASE, fetchImpl };
+  return { postgrestBaseUrl: BASE, publishableKey: PUBLISHABLE_KEY, fetchImpl };
 }
 
 function jsonResponse(status: number, payload: unknown): Response {
@@ -94,6 +96,7 @@ describe("authorizeSourceAccess (T-214 PR-1)", () => {
     expect(parsed.p_source_id).toBe(SITE_A_SOURCE);
     expect(parsed.p_purpose).toBe("retrieve");
     expect(Object.keys(parsed)).toEqual(["p_source_id", "p_purpose", "p_organisation_id"]);
+    expect(t.sent[0]?.headers.apikey).toBe(PUBLISHABLE_KEY);
   });
 
   it("parses false without treating it as backend failure", async () => {

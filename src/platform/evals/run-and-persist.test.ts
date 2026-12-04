@@ -23,6 +23,8 @@ const CASE_A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const ORG = "0f9fd6dd-0f0a-4b02-9b45-2fda5e6d1e01";
 const TOKEN =
   "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJleHAiOjE4MDAwMDM2MDB9.c2ln";
+// Synthetic publishable key for tests only (#366 ruling, FAQ-0027): not JWT-shaped, not a real key.
+const PUBLISHABLE_KEY = "synthetic-publishable-key-not-a-real-key";
 
 function approvedFixture(): EvalCase {
   return {
@@ -83,7 +85,7 @@ describe("runExpertEvalAndPersist", () => {
         health: book,
         meter,
       },
-      recordDeps: { postgrestBaseUrl: "http://127.0.0.1:1", fetchImpl },
+      recordDeps: { postgrestBaseUrl: "http://127.0.0.1:1", publishableKey: PUBLISHABLE_KEY, fetchImpl },
     });
 
     expect(result.run.status).toBe("completed");
@@ -131,7 +133,7 @@ describe("runExpertEvalAndPersist", () => {
         health: book,
         meter: recordingMeter(),
       },
-      recordDeps: { postgrestBaseUrl: "http://127.0.0.1:1", fetchImpl },
+      recordDeps: { postgrestBaseUrl: "http://127.0.0.1:1", publishableKey: PUBLISHABLE_KEY, fetchImpl },
     });
 
     expect(result.run.results).toHaveLength(1);
@@ -182,7 +184,7 @@ describe("runExpertEvalAndPersist", () => {
         health: book,
         meter: recordingMeter(),
       },
-      recordDeps: { postgrestBaseUrl: "http://127.0.0.1:1", fetchImpl },
+      recordDeps: { postgrestBaseUrl: "http://127.0.0.1:1", publishableKey: PUBLISHABLE_KEY, fetchImpl },
     });
 
     expect(result.run.status).toBe("completed");
@@ -247,7 +249,7 @@ describe("runExpertEvalAndPersist", () => {
         health: book,
         meter: recordingMeter(),
       },
-      recordDeps: { postgrestBaseUrl: "http://127.0.0.1:1", fetchImpl },
+      recordDeps: { postgrestBaseUrl: "http://127.0.0.1:1", publishableKey: PUBLISHABLE_KEY, fetchImpl },
     });
 
     expect(result.run.status).toBe("completed");
@@ -293,7 +295,7 @@ describe("runExpertEvalAndPersist", () => {
         health: book,
         meter: recordingMeter(),
       },
-      recordDeps: { postgrestBaseUrl: "http://127.0.0.1:1", fetchImpl },
+      recordDeps: { postgrestBaseUrl: "http://127.0.0.1:1", publishableKey: PUBLISHABLE_KEY, fetchImpl },
     });
 
     expect(result.run.results).toHaveLength(1);

@@ -41,7 +41,7 @@ import { chatPostgrestBase } from "./postgrest-base";
 
 export type ChatEnv = Pick<
   IdentityEnv,
-  "SUPABASE_URL" | "IDENTITY_SESSION_KEY" | "SESSION_TOKEN_KEY" | "SESSION_TOKEN_KEY_PREVIOUS" | "SESSION_DB"
+  "SUPABASE_URL" | "SUPABASE_ANON_KEY" | "IDENTITY_SESSION_KEY" | "SESSION_TOKEN_KEY" | "SESSION_TOKEN_KEY_PREVIOUS" | "SESSION_DB"
 >;
 
 export { chatPostgrestBase };
@@ -215,8 +215,9 @@ export function buildChatHttpDeps(
         if (accessToken === null) throw new Error("chat re-check requires the session access token");
         return { policyRevision: await ports.policyRevision(ctx.organisationId, accessToken), tenantOn: true };
       },
-      // Per request, per context: the only credential that can reach Postgres is this caller's own.
-      store: createChatStore({ accessToken }, { postgrestBaseUrl }),
+      // Per request, per context: the only user credential that can reach Postgres is this caller's own;
+      // the publishable key beside it is the gateway's, not an identity (#366 ruling, FAQ-0027).
+      store: createChatStore({ accessToken }, { postgrestBaseUrl, publishableKey: env.SUPABASE_ANON_KEY }),
       search: chatSearch(),
       gateway,
     }),
