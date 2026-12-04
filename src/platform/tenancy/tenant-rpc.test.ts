@@ -215,6 +215,45 @@ describe("the call shape: one request, the org from TenantContext, the user's ow
     expect(t.sent).toHaveLength(0);
   });
 
+  it("a privileged key is refused before the socket, with its own reason and no trace of the value", async () => {
+    // #385 ruling (FAQ-0027): the shared check in `publishable-key.ts`. Synthetic, unsigned values.
+    const b64 = (value: string) => Buffer.from(value, "utf8").toString("base64url");
+    const unsignedJwt = (payload: string) => `${b64('{"alg":"HS256","typ":"JWT"}')}.${b64(payload)}.${b64("synthetic-sig")}`;
+    const secretPrefixed = `${["sb", "secret", ""].join("_")}synthetic`; // built at runtime: no secret-shaped literal
+    const t = transport(() => jsonResponse(200, null));
+    for (const publishableKey of [
+      secretPrefixed,
+      ` ${secretPrefixed} `,
+      unsignedJwt('{"role":"service_role"}'),
+      unsignedJwt('{"role":"authenticated"}'),
+      unsignedJwt('{"iss":"supabase"}'),
+      unsignedJwt("not json"),
+      "synthetic.publishable.key.with.dots",
+    ]) {
+      const outcome = await withTenantRpc(CTX_A, "read_something_v1", {}, TOKEN_1, {
+        postgrestBaseUrl: BASE,
+        publishableKey,
+        fetchImpl: t.fetchImpl,
+      });
+      // `toEqual`, not `toMatchObject`: no extra field may carry the key.
+      expect(outcome, publishableKey).toEqual({ ok: false, kind: "not_configured", reason: "publishable_key_forbidden" });
+    }
+    expect(t.sent).toHaveLength(0);
+  });
+
+  it("a legacy anon JWT is a publishable key, and goes out as apikey", async () => {
+    const b64 = (value: string) => Buffer.from(value, "utf8").toString("base64url");
+    const anonJwt = `${b64('{"alg":"HS256","typ":"JWT"}')}.${b64('{"iss":"supabase-demo","role":"anon"}')}.${b64("synthetic-sig")}`;
+    const t = transport(() => jsonResponse(200, null));
+    const outcome = await withTenantRpc(CTX_A, "read_something_v1", {}, TOKEN_1, {
+      postgrestBaseUrl: BASE,
+      publishableKey: anonJwt,
+      fetchImpl: t.fetchImpl,
+    });
+    expect(outcome).toEqual({ ok: true, data: null });
+    expect((t.sent[0] as Sent).headers["apikey"]).toBe(anonJwt);
+  });
+
   it("no access token means no request: a scoped read is never attempted unauthenticated", async () => {
     const t = transport(() => jsonResponse(200, null));
     for (const token of [undefined, null, ""]) {
