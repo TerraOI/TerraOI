@@ -78,7 +78,10 @@ export async function extractXlsx(bytes: Uint8Array): Promise<XlsxExtractResult>
   for (const rowXml of rows) {
     const cellXmls = rowXml.match(/<c\b[^>]*>[\s\S]*?<\/c>|<c\b[^>]*\/>/g) ?? [];
     for (const cXml of cellXmls) {
-      const ref = /r="([A-Z]+\d+)"/i.exec(cXml)?.[1];
+      // Read `r` and `t` from the `<c>` start tag only: inner elements such as `<f t="shared">`
+      // carry their own `t`, which is not the cell type. `[^>]*` also takes a self-closing `/`.
+      const startTag = /^<c\b[^>]*>/.exec(cXml)?.[0] ?? "";
+      const ref = /\sr="([A-Z]+\d+)"/i.exec(startTag)?.[1];
       if (!ref) continue;
       const parts = cellRefParts(ref);
       if (!parts) continue;
@@ -88,7 +91,7 @@ export async function extractXlsx(bytes: Uint8Array): Promise<XlsxExtractResult>
         notes.push("formula_cached_value_only");
       }
 
-      const t = /t="([^"]+)"/.exec(cXml)?.[1] ?? "";
+      const t = /\st="([^"]+)"/.exec(startTag)?.[1] ?? "";
       // Error cells (`#REF!`, `#DIV/0!`, ...) carry no knowledge: skip them, leave a visible note.
       if (t === "e") {
         notes.push("formula_error_cell");
