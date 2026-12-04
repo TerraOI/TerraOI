@@ -26,12 +26,14 @@ create extension if not exists pgtap with schema extensions;
 
 -- Each pgTAP file is its own `begin; … rollback;`, and `supabase test db` runs the directory in file
 -- name order (000 → 045 → 050), so this file sees the seed and every earlier file's rollback.
--- `plan(170)` equals the number of assertions this file executes: 170 numbered messages, 1..170, each
+-- `plan(175)` equals the number of assertions this file executes: 175 numbered messages, 1..175, each
 -- one top-level assertion statement. Verified mechanically against the file before pushing; #143's
 -- review was the plan-count trap, and `is(have, want)` is the argument order used here. 134-139 are
 -- the #152 byte-path policy; 140-154 are Round-1 B1–B3 / N1 on #149; 165-170 enumerate the worker
--- role's whole privilege surface (T-211 box "worker role selects only its own views/functions").
-select plan(170);
+-- role's whole privilege surface (T-211 box "worker role selects only its own views/functions");
+-- 171-175 close #314's N1-N3 (platform-schema ACLs, memberships, attributes, default ACLs, a
+-- non-empty universe).
+select plan(175);
 
 -- ---------------------------------------------------------------- helpers
 create function pg_temp.syn_hash(p_seed text) returns text
@@ -1367,7 +1369,8 @@ select is(has_function_privilege('toi_job_api',
 -- schemas (pg_temp.is_platform_schema, one list shared by 165-170), whose PUBLIC grants are the
 -- platform's and not this repo's (CI listed auth/storage/realtime/cron/graphql_public on the first
 -- run of 166). `has_*_privilege` counts PUBLIC, inherited and ownership privileges, so a default
--- grant cannot hide. A failure lists the extra or missing rows.
+-- grant cannot hide. A failure lists the extra or missing rows. A direct grant inside a platform
+-- schema is 171's, and 175 proves this scan's universe is not empty.
 select set_eq($workertbl$
   select n.nspname || '.' || c.relname as relation, pr.priv
     from pg_class c
@@ -1439,6 +1442,110 @@ select is_empty($workernsc$
    where not pg_temp.is_platform_schema(n.nspname)
      and has_schema_privilege('toi_job_api', n.oid, 'CREATE')
 $workernsc$, '170 toi_job_api can create objects in no repo schema');
+
+-- 171-175 close what 165-170 leave open (#314 review, N1-N3). 165-170 skip the platform schemas
+-- because PUBLIC holds grants there; but a direct grant to toi_job_api on vault.decrypted_secrets,
+-- auth.users or net.http_post would pass all six. 171 reads the raw ACLs of the platform schemas, so
+-- PUBLIC's grants stay out of scope and only an entry naming this role (or an object it owns) shows.
+-- No acldefault coalesce: a NULL ACL means the owner and PUBLIC defaults, which never name this role.
+-- The other ways in are privilege by membership, a role attribute and a default ACL: 172-174 pin
+-- them. 175 proves the scans see the repo's and the platform's objects, so the empty allow-lists of
+-- 165-171 cannot pass on an empty universe.
+select is_empty($workerplat$
+  select n.nspname || '.' || c.relname || ' ' || a.privilege_type as offending_grant
+    from pg_class c
+    join pg_namespace n on n.oid = c.relnamespace
+   cross join lateral aclexplode(c.relacl) a
+   where pg_temp.is_platform_schema(n.nspname) and a.grantee = 'toi_job_api'::regrole
+  union all
+  select n.nspname || '.' || c.relname || '.' || att.attname || ' ' || a.privilege_type
+    from pg_attribute att
+    join pg_class c on c.oid = att.attrelid
+    join pg_namespace n on n.oid = c.relnamespace
+   cross join lateral aclexplode(att.attacl) a
+   where pg_temp.is_platform_schema(n.nspname) and att.attnum > 0 and not att.attisdropped
+     and a.grantee = 'toi_job_api'::regrole
+  union all
+  select n.nspname || '.' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ') '
+         || a.privilege_type
+    from pg_proc p
+    join pg_namespace n on n.oid = p.pronamespace
+   cross join lateral aclexplode(p.proacl) a
+   where pg_temp.is_platform_schema(n.nspname) and a.grantee = 'toi_job_api'::regrole
+  union all
+  select n.nspname || ' (schema) ' || a.privilege_type
+    from pg_namespace n
+   cross join lateral aclexplode(n.nspacl) a
+   where pg_temp.is_platform_schema(n.nspname) and a.grantee = 'toi_job_api'::regrole
+  union all
+  select n.nspname || '.' || t.typname || ' (type) ' || a.privilege_type
+    from pg_type t
+    join pg_namespace n on n.oid = t.typnamespace
+   cross join lateral aclexplode(t.typacl) a
+   where pg_temp.is_platform_schema(n.nspname) and a.grantee = 'toi_job_api'::regrole
+  union all
+  select n.nspname || '.' || c.relname || ' OWNER'
+    from pg_class c
+    join pg_namespace n on n.oid = c.relnamespace
+   where pg_temp.is_platform_schema(n.nspname) and c.relowner = 'toi_job_api'::regrole
+  union all
+  select n.nspname || '.' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ') OWNER'
+    from pg_proc p
+    join pg_namespace n on n.oid = p.pronamespace
+   where pg_temp.is_platform_schema(n.nspname) and p.proowner = 'toi_job_api'::regrole
+  union all
+  select n.nspname || ' (schema) OWNER'
+    from pg_namespace n
+   where pg_temp.is_platform_schema(n.nspname) and n.nspowner = 'toi_job_api'::regrole
+$workerplat$, '171 no relation, column, function, schema or type in the platform schemas (vault, auth, '
+   || 'storage, net, cron, pgsodium, extensions, …) carries an ACL entry naming toi_job_api or is '
+   || 'owned by it (#314 N1)');
+-- Only the roles toi_job_api belongs to. The reverse row (roleid = toi_job_api) is legitimate: on
+-- PG17 `create role` by the non-superuser postgres gives postgres ADMIN on the new role.
+select is_empty($workermem$
+  select m.roleid::regrole::text as granted_role
+    from pg_auth_members m
+   where m.member = 'toi_job_api'::regrole
+$workermem$, '172 toi_job_api is a member of no role, so it inherits no other role''s privileges '
+   || '(#314 N2)');
+select is((select 'super=' || rolsuper || ' bypassrls=' || rolbypassrls
+                  || ' createrole=' || rolcreaterole || ' createdb=' || rolcreatedb
+                  || ' login=' || rolcanlogin || ' replication=' || rolreplication
+             from pg_roles where rolname = 'toi_job_api'),
+  'super=false bypassrls=false createrole=false createdb=false login=false replication=false',
+  '173 toi_job_api is NOLOGIN with no superuser, BYPASSRLS, CREATEROLE, CREATEDB or REPLICATION '
+  || 'attribute; the login user IN ROLE it is the owner''s (T-004, #134; #314 N2)');
+select is_empty($workerdef$
+  select coalesce(n.nspname, '(all schemas)') || ' ' || d.defaclobjtype::text || ' role='
+         || d.defaclrole::regrole::text as offending_default_acl
+    from pg_default_acl d
+    left join pg_namespace n on n.oid = d.defaclnamespace
+   where d.defaclrole = 'toi_job_api'::regrole
+      or exists (select 1 from aclexplode(d.defaclacl) a where a.grantee = 'toi_job_api'::regrole)
+$workerdef$, '174 no default ACL is owned by or grants to toi_job_api, so no future object reaches it '
+   || '(#314 N2)');
+select is((select coalesce((select string_agg(n.nspname || '.' || c.relname, ','
+                                              order by n.nspname, c.relname)
+                              from pg_class c
+                              join pg_namespace n on n.oid = c.relnamespace
+                             where not pg_temp.is_platform_schema(n.nspname)
+                               and c.relkind in ('r', 'p', 'v', 'm', 'f')
+                               and (n.nspname, c.relname) in (('job_api', 'worker_credentials'),
+                                                              ('public', 'ingestion_jobs'))), 'none')
+                  || ' | ' || coalesce((select string_agg(distinct n.nspname || '.' || p.proname, ',')
+                              from pg_proc p
+                              join pg_namespace n on n.oid = p.pronamespace
+                             where n.nspname <> 'job_api'
+                               and not pg_temp.is_platform_schema(n.nspname)
+                               and n.nspname || '.' || p.proname = 'public.set_tenant_scope'), 'none')
+                  || ' | ' || coalesce((select string_agg(n.nspname || '.' || c.relname, ',')
+                              from pg_class c
+                              join pg_namespace n on n.oid = c.relnamespace
+                             where pg_temp.is_platform_schema(n.nspname)
+                               and n.nspname = 'auth' and c.relname = 'users'), 'none')),
+  'job_api.worker_credentials,public.ingestion_jobs | public.set_tenant_scope | auth.users',
+  '175 the scans are not vacuous: 165/168 see job_api.worker_credentials and public.ingestion_jobs, '
+  || '166 sees public.set_tenant_scope outside job_api, and 171 sees auth.users (#314 N3)');
 
 select * from finish();
 rollback;
