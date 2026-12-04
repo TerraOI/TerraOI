@@ -20,7 +20,7 @@
 
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(99);
+select plan(132);
 
 -- ---------------------------------------------------------------- probes: SQLSTATE or a value
 create function pg_temp.try_draft(
@@ -665,6 +665,267 @@ select is(pg_temp.try_get_template('11111111-1111-4111-8111-111111111111',
                                    '80000000-0000-4000-8000-000000000099'),
           'empty',
   '96 get_form_template_v1 hides unpublished draft templates');
+
+-- ------------------------------------------------ 97..107 a re-versioned template leaves v1 intact
+-- A published version is frozen (form_templates_guard): editing means a new row, version v2, of the
+-- same (service_key, name). Template ...002 (Site A observation) is still published at v1 here.
+-- A draft opened on v1 before v2 exists must still submit against v1, never against v2.
+insert into pg_temp.drafts (tag, result) values
+  ('a1_site_v1', pg_temp.try_draft('11111111-1111-4111-8111-111111111111'::uuid,
+                                   '80000000-0000-4000-8000-000000000002'::uuid, 'v1',
+                                   '{"location": "synthetic grid", "observation": "synthetic note"}'::jsonb));
+select ok((select result from pg_temp.drafts where tag = 'a1_site_v1') is not null,
+  '97 a draft is opened on v1 before the template is re-versioned');
+
+reset role;
+insert into public.form_templates (
+  id, organisation_id, scope, service_key, name, version, json_schema, ui_hints,
+  default_collection_id, project_id, data_class, status, published_at
+) values (
+  '80000000-0000-4000-8000-0000000000b2', '11111111-1111-4111-8111-111111111111', 'platform',
+  'uav-compliance', 'Site A field observation (synthetic)', 'v2',
+  '{"type": "object", "additionalProperties": false, "required": ["location", "observation", "severity"],
+    "properties": {"location": {"type": "string", "maxLength": 200},
+                   "observation": {"type": "string", "maxLength": 4000},
+                   "severity": {"type": "string", "maxLength": 20}}}'::jsonb,
+  '{}'::jsonb, '51000000-0000-4000-8000-000000000002', '41000000-0000-4000-8000-000000000001',
+  'client_confidential', 'published', now()
+);
+create function pg_temp.try_edit_template(p_template_id uuid, p_what text) returns text
+language plpgsql security invoker as $fn$
+begin
+  begin
+    if p_what = 'schema' then
+      update public.form_templates
+         set json_schema = '{"type": "object", "properties": {"location": {"type": "string"}}}'::jsonb
+       where id = p_template_id;
+    else
+      update public.form_templates set version = 'v3' where id = p_template_id;
+    end if;
+    return 'ok';
+  exception when others then
+    return sqlstate::text;
+  end;
+end;
+$fn$;
+
+select is(pg_temp.try_edit_template('80000000-0000-4000-8000-000000000002', 'schema'), '23514',
+  '98 editing a published version''s schema in place is refused: a re-version is a new row (16)');
+select is(pg_temp.try_edit_template('80000000-0000-4000-8000-000000000002', 'version'), '23514',
+  '99 relabelling a published version is refused too');
+select is((select json_schema -> 'required' from public.form_templates
+            where id = '80000000-0000-4000-8000-000000000002'),
+          '["location", "observation"]'::jsonb,
+  '100 v1 keeps its original required fields after v2 was published');
+select is((select count(distinct json_schema) from public.form_templates
+            where organisation_id = '11111111-1111-4111-8111-111111111111'
+              and name = 'Site A field observation (synthetic)'),
+          2::bigint,
+  '101 v1 and v2 coexist as two rows with different schemas: the earlier version was not rewritten');
+
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+select is(pg_temp.try_get_template('11111111-1111-4111-8111-111111111111',
+                                   '80000000-0000-4000-8000-0000000000b2'),
+          'published/v2',
+  '102 get_form_template_v1 serves the new version as published');
+select is(pg_temp.try_draft('11111111-1111-4111-8111-111111111111'::uuid,
+                            '80000000-0000-4000-8000-0000000000b2'::uuid, 'v2',
+                            '{"location": "synthetic grid", "observation": "synthetic note"}'::jsonb),
+          '22023',
+  '103 v2 validates against v2: values valid for v1 but missing the new required field are refused');
+select ok(pg_temp.try_draft('11111111-1111-4111-8111-111111111111'::uuid,
+                            '80000000-0000-4000-8000-0000000000b2'::uuid, 'v2',
+                            ('{"location": "synthetic grid", "observation": "synthetic note",'
+                            || ' "severity": "low"}')::jsonb) is not null,
+  '104 values carrying the new field open a draft on v2');
+select is(pg_temp.try_submit('11111111-1111-4111-8111-111111111111',
+          (select result::uuid from pg_temp.drafts where tag = 'a1_site_v1')),
+          (select result from pg_temp.drafts where tag = 'a1_site_v1'),
+  '105 the v1 draft still submits after v2 exists: it is validated against its own version, not v2');
+select is((select state || '/' || template_version from public.form_submissions
+            where id = (select result::uuid from pg_temp.drafts where tag = 'a1_site_v1')),
+          'submitted/v1',
+  '106 the submission keeps the v1 pin, so a form_field citation still names v1');
+reset role;
+select is((select v.payload ->> 'template_version' from public.source_versions v
+            join public.form_submissions s on s.source_version_id = v.id
+           where s.id = (select result::uuid from pg_temp.drafts where tag = 'a1_site_v1')),
+          'v1',
+  '107 the captured source version records v1 too: the reference to the earlier version stays intact');
+
+-- ------------------------------------------------ 108..129 awaiting_review is not published
+-- submit_form_v1 stops at `received`; the worker moves a version to `awaiting_review` when the
+-- collection's policy needs a reviewer. Forms have no schema state of their own for that (a template
+-- is draft/published/retired), so the review state is the source version's. The flip below stands in
+-- for the worker, as 050 does with its fixtures. Subjects: sv_uav (public collection, approve path),
+-- sv_site (Site A, independent review, approve then publish), sv_rej (reject path), sv_recv (stays
+-- `received`).
+insert into public.organisation_roles (id, organisation_id, key, name) values
+  ('31000000-0000-4000-8000-0000000000e8', '11111111-1111-4111-8111-111111111111', 'reviewer_080',
+   'Knowledge reviewer (080)');
+insert into public.role_permissions (organisation_id, role_id, area, level) values
+  ('11111111-1111-4111-8111-111111111111', '31000000-0000-4000-8000-0000000000e8', 'knowledge.review', 'write');
+insert into public.membership_roles (organisation_id, membership_id, role_id)
+select m.organisation_id, m.id, '31000000-0000-4000-8000-0000000000e8'::uuid
+  from public.organisation_memberships m
+ where m.organisation_id = '11111111-1111-4111-8111-111111111111'
+   and m.user_id = '00000000-0000-4000-8000-0000000000a4';
+
+create function pg_temp.try_review(p_org uuid, p_version uuid, p_decision text, p_reason text)
+returns text language plpgsql security invoker as $fn$
+begin
+  begin
+    perform public.review_decision_v1(p_org, p_version, p_decision, p_reason);
+    return 'ok';
+  exception when others then
+    return sqlstate::text;
+  end;
+end;
+$fn$;
+create function pg_temp.try_publish(p_org uuid, p_version uuid) returns text
+language plpgsql security invoker as $fn$
+begin
+  begin
+    perform public.publish_knowledge_version_v1(p_org, p_version);
+    return 'ok';
+  exception when others then
+    return sqlstate::text;
+  end;
+end;
+$fn$;
+-- publish_knowledge_version_v1 raises 22023 from three separate guards (state, approval, chunks), so
+-- the SQLSTATE alone cannot say which one refused. This variant returns SQLSTATE and message, so each
+-- refusal below is pinned to exactly the guard it names.
+create function pg_temp.try_publish_msg(p_org uuid, p_version uuid) returns text
+language plpgsql security invoker as $fn$
+begin
+  begin
+    perform public.publish_knowledge_version_v1(p_org, p_version);
+    return 'ok';
+  exception when others then
+    return sqlstate::text || ': ' || sqlerrm;
+  end;
+end;
+$fn$;
+
+insert into pg_temp.drafts (tag, result)
+select t.tag, s.source_version_id::text
+  from (values ('sv_uav', 'a1_uav'), ('sv_site', 'a1_site_v1'),
+               ('sv_rej', 'a1_same_1'), ('sv_recv', 'a1_same_2')) as t(tag, draft_tag)
+  join pg_temp.drafts d on d.tag = t.draft_tag
+  join public.form_submissions s on s.id = d.result::uuid;
+update public.source_versions set state = 'awaiting_review'
+ where id in (select result::uuid from pg_temp.drafts where tag in ('sv_uav', 'sv_site', 'sv_rej'));
+
+select is((select count(*) from public.source_versions
+            where id in (select result::uuid from pg_temp.drafts where tag in ('sv_uav', 'sv_site', 'sv_rej'))
+              and state = 'awaiting_review' and published_at is null),
+          3::bigint,
+  '108 three form versions wait for review and none carries a published marker');
+select is((select count(*) from public.knowledge_sources ks
+            join public.source_versions v on v.source_id = ks.id
+           where v.id in (select result::uuid from pg_temp.drafts where tag in ('sv_uav', 'sv_site', 'sv_rej'))
+             and ks.current_version_id is null),
+          3::bigint,
+  '109 awaiting_review is not usable: no source points at it as its current version');
+
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a2';
+select is(pg_temp.try_review('11111111-1111-4111-8111-111111111111',
+          (select result::uuid from pg_temp.drafts where tag = 'sv_uav'), 'approve', null), '42501',
+  '110 the contributor who may capture forms cannot approve them (knowledge.write is not review)');
+select is(pg_temp.try_publish('11111111-1111-4111-8111-111111111111',
+          (select result::uuid from pg_temp.drafts where tag = 'sv_uav')), '42501',
+  '111 nor publish an awaiting_review form version');
+
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+select is(pg_temp.try_review('11111111-1111-4111-8111-111111111111',
+          (select result::uuid from pg_temp.drafts where tag = 'sv_site'), 'approve', null), '42501',
+  '112 an independent-review collection refuses the submitter approving their own form (#8)');
+
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a4';
+select is(pg_temp.try_review('11111111-1111-4111-8111-111111111111',
+          (select result::uuid from pg_temp.drafts where tag = 'sv_recv'), 'approve', null), '22023',
+  '113 a version still at received cannot be reviewed: only awaiting_review can');
+select is(pg_temp.try_publish_msg('11111111-1111-4111-8111-111111111111',
+          (select result::uuid from pg_temp.drafts where tag = 'sv_recv')),
+          '22023: version is not publishable',
+  '114 nor published from received');
+select is(pg_temp.try_publish_msg('11111111-1111-4111-8111-111111111111',
+          (select result::uuid from pg_temp.drafts where tag = 'sv_uav')),
+          '22023: version requires an approve decision before publish',
+  '115 an awaiting_review form version cannot be published without an approve decision');
+select is(pg_temp.try_review('11111111-1111-4111-8111-111111111111',
+          (select result::uuid from pg_temp.drafts where tag = 'sv_site'), 'approve', null), 'ok',
+  '116 a reviewer other than the submitter approves the Site A form (so 112 is the independence rule)');
+select is(pg_temp.try_publish_msg('11111111-1111-4111-8111-111111111111',
+          (select result::uuid from pg_temp.drafts where tag = 'sv_site')),
+          '22023: version embedding is incomplete',
+  '117 an approved version with no chunks is not publishable: approval alone is not publication');
+select is(pg_temp.try_review('11111111-1111-4111-8111-111111111111',
+          (select result::uuid from pg_temp.drafts where tag = 'sv_rej'), 'reject', 'synthetic reject'),
+          'ok',
+  '118 a reviewer may reject an awaiting_review form version');
+
+reset role;
+select is((select state from public.source_versions
+            where id = (select result::uuid from pg_temp.drafts where tag = 'sv_uav')),
+          'awaiting_review',
+  '119 the refused publish left the unapproved version awaiting_review');
+select is((select state from public.source_versions
+            where id = (select result::uuid from pg_temp.drafts where tag = 'sv_site')),
+          'awaiting_review',
+  '120 approving moved nothing: the version is still awaiting_review until a publish');
+select is((select state || '/' || failure_note from public.source_versions
+            where id = (select result::uuid from pg_temp.drafts where tag = 'sv_rej')),
+          'failed/synthetic reject',
+  '121 a rejection ends the version at failed with the reviewer''s reason');
+
+insert into public.knowledge_chunks (organisation_id, source_version_id, chunk_index, body_text,
+                                     data_class, token_count)
+values ('11111111-1111-4111-8111-111111111111',
+        (select result::uuid from pg_temp.drafts where tag = 'sv_site'), 0,
+        'Synthetic form chunk (080)', 'client_confidential', 4);
+
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a4';
+select is(pg_temp.try_publish('11111111-1111-4111-8111-111111111111',
+          (select result::uuid from pg_temp.drafts where tag = 'sv_site')), 'ok',
+  '122 approved and embedded, the Site A form version publishes');
+select is(pg_temp.try_publish_msg('11111111-1111-4111-8111-111111111111',
+          (select result::uuid from pg_temp.drafts where tag = 'sv_rej')),
+          '22023: version is not publishable',
+  '123 a rejected (failed) form version cannot be published afterwards');
+select is(pg_temp.try_review('11111111-1111-4111-8111-111111111111',
+          (select result::uuid from pg_temp.drafts where tag = 'sv_rej'), 'approve', null), '22023',
+  '124 a rejected version cannot be flipped to approve: it is no longer awaiting_review');
+select is(pg_temp.try_review('11111111-1111-4111-8111-111111111111',
+          (select result::uuid from pg_temp.drafts where tag = 'sv_site'), 'approve', null), '22023',
+  '125 a published version takes no further review decision');
+
+reset role;
+select is((select v.state = 'published' and ks.current_version_id = v.id
+             from public.source_versions v
+             join public.knowledge_sources ks on ks.id = v.source_id
+            where v.id = (select result::uuid from pg_temp.drafts where tag = 'sv_site')),
+          true,
+  '126 only after approve and publish is the form version published and the source''s current one');
+select is((select ks.current_version_id is null from public.knowledge_sources ks
+            join public.source_versions v on v.source_id = ks.id
+           where v.id = (select result::uuid from pg_temp.drafts where tag = 'sv_rej')),
+          true,
+  '127 the rejected form never became a source''s current version');
+select is((select state from public.form_submissions
+            where id = (select result::uuid from pg_temp.drafts where tag = 'a1_same_1')),
+          'submitted',
+  '128 the submission record is unchanged by review: it stays the immutable capture');
+select is((select ks.current_version_id is null and v.state = 'awaiting_review'
+             from public.source_versions v
+             join public.knowledge_sources ks on ks.id = v.source_id
+            where v.id = (select result::uuid from pg_temp.drafts where tag = 'sv_uav')),
+          true,
+  '129 the unreviewed form version is still awaiting_review and not retrievable at the end');
 
 reset role;
 select * from finish();

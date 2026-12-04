@@ -1,11 +1,12 @@
 -- T-214 PR-1: `source_acl_bindings`, audience predicates and `authorize_source_access_v1`.
 -- Migration: supabase/migrations/20261124140000_project_acl.sql.
 -- Fixtures: merged seed (Site A project 410…001, site source 610…002 / chunk 81…0004, user …a1 on Site A,
--- …a2 company1 not on Site A, …b1 company2). Citation/history/staging evidence deferred (T-104 / T-203).
+-- …a2 company1 not on Site A, …a3 suspended in company1, …b1 company2). Citation/history/staging evidence
+-- deferred (T-104 / T-203).
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(35);
+select plan(42);
 
 -- ---------------------------------------------------------------- helpers
 create function pg_temp.try_scope(p_organisation_id uuid) returns text
@@ -275,6 +276,57 @@ select is((select result from t_out where case_name = 'bound_b_download'), 'fals
   '34 …and download, the same answer');
 select is((select n from t_count where case_name = 'bound_b_grid'), 0,
   '35 …and search_corpus_v1 returns no evidence row for that source either');
+
+-- ---------------------------------------------------------------- 36-42 deactivated member (AGENTS.md §4.2)
+-- …a3 is suspended in company1 (seed.sql). Give them a stale Site A project membership (setup only) so
+-- the project audience would admit them and only is_active_member checks are left to refuse them.
+-- 41 isolates one guard (source_is_readable's is_active_member). 39 is covered jointly: the binding
+-- policy's EXISTS on public.projects runs under projects_scoped_read, which also requires
+-- is_active_member, so each check masks the other and 39 fails only if both go. 42 pins the binding
+-- policy's own conjunct in the catalog.
+select pg_temp.owner_sql(
+  'insert into public.project_memberships (organisation_id, project_id, user_id) values '
+  || '(''11111111-1111-4111-8111-111111111111'', ''41000000-0000-4000-8000-000000000001'', '
+  || '''00000000-0000-4000-8000-0000000000a3'') on conflict (project_id, user_id) do nothing');
+
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a3';
+insert into t_out values ('a3_scope_c1', pg_temp.try_scope('11111111-1111-4111-8111-111111111111'));
+insert into t_out values ('a3_auth_c1', pg_temp.try_authorize('11111111-1111-4111-8111-111111111111',
+  '61000000-0000-4000-8000-000000000002', 'retrieve'));
+-- A scope an active member established in this transaction (037 #33 idiom): the scope GUC is not the
+-- grant, so the binding policy and source_is_readable must still refuse the suspended member.
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+select public.set_tenant_scope('11111111-1111-4111-8111-111111111111');
+insert into t_count values ('a1_site_a_binding', (select count(*)::int from public.source_acl_bindings
+  where source_id = '61000000-0000-4000-8000-000000000001'
+    and project_id = '41000000-0000-4000-8000-000000000001'));
+insert into t_out values ('a1_readable', public.source_is_readable('61000000-0000-4000-8000-000000000002')::text);
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a3';
+insert into t_count values ('a3_site_a_binding', (select count(*)::int from public.source_acl_bindings
+  where source_id = '61000000-0000-4000-8000-000000000001'
+    and project_id = '41000000-0000-4000-8000-000000000001'));
+insert into t_out values ('a3_readable', public.source_is_readable('61000000-0000-4000-8000-000000000002')::text);
+reset role;
+
+select is((select result from t_out where case_name = 'a3_scope_c1'), '28000',
+  '36 a suspended company1 member cannot scope to company1 (§4.2, FAQ-0011)');
+select is((select result from t_out where case_name = 'a3_auth_c1'), '28000',
+  '37 and authorize_source_access_v1 refuses them on its first statement, even as a Site A project member');
+select is((select n from t_count where case_name = 'a1_site_a_binding'), 1,
+  '38 control: an active Site A member sees the Site A binding row under the company1 scope');
+select is((select n from t_count where case_name = 'a3_site_a_binding'), 0,
+  '39 the suspended member sees no source_acl_bindings row under that same scope (binding policy and nested projects_scoped_read jointly)');
+select is((select result from t_out where case_name = 'a1_readable'), 'true',
+  '40 control: the Site A source is readable to the active member at this point');
+select is((select result from t_out where case_name = 'a3_readable'), 'false',
+  '41 but source_is_readable is false for the suspended member under the same scope');
+select ok(
+  position('is_active_member(organisation_id)' in
+    (select qual from pg_policies
+      where schemaname = 'public' and tablename = 'source_acl_bindings'
+        and policyname = 'source_acl_bindings_scoped_read')) > 0,
+  '42 source_acl_bindings_scoped_read keeps its own is_active_member guard (39 alone cannot pin it)');
 
 -- ---------------------------------------------------------------- 18-22 RPC shape and privileges
 select is(p.provolatile::text, 'v',
