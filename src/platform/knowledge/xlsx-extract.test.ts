@@ -110,6 +110,69 @@ describe("extractXlsx (T-212)", () => {
     expect(result.notes).toContain("formula_error_cell");
   });
 
+  it("reads the cell type from the <c> start tag, not from a shared formula's t attribute", async () => {
+    const result = await extractXlsx(
+      sheetZip(
+        `<row r="1"><c r="A1" t="inlineStr"><is><t>Mass</t></is></c></row><row r="2"><c r="A2"><f t="shared" ref="A2:A3" si="0">A1+1</f><v>5</v></c></row><row r="3"><c r="A3"><f t="shared" si="0"/><v>6</v></c></row>`,
+      ),
+    );
+    expect(result.outcome).toBe("extracted");
+    expect(result.cells.map((c) => c.value)).toEqual(["Mass", "5", "6"]);
+    expect(result.notes).toContain("formula_cached_value_only");
+    expect(result.notes).not.toContain("formula_error_cell");
+  });
+
+  it("still skips an error cell that carries an array formula", async () => {
+    const result = await extractXlsx(
+      sheetZip(
+        `<row r="1"><c r="A1"><v>1</v></c></row><row r="2"><c r="B2" t="e"><f t="array" ref="B2">1/0</f><v>#DIV/0!</v></c></row>`,
+      ),
+    );
+    expect(result.cells.map((c) => c.value)).toEqual(["1"]);
+    expect(result.notes).toContain("formula_error_cell");
+  });
+
+  it("still resolves a shared string in a typed cell with a shared formula", async () => {
+    const shared = `<?xml version="1.0"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="1" uniqueCount="1"><si><t>Payload capacity</t></si></sst>`;
+    const sheet = `<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="s"><f t="shared" ref="A1:A2" si="0">B1</f><v>0</v></c></row></sheetData></worksheet>`;
+    const result = await extractXlsx(
+      buildStoredZip([
+        { name: "[Content_Types].xml", body: "<Types/>" },
+        { name: "xl/sharedStrings.xml", body: shared },
+        { name: "xl/worksheets/sheet1.xml", body: sheet },
+      ]),
+    );
+    expect(result.cells.map((c) => c.value)).toEqual(["Payload capacity"]);
+  });
+
+  it("splits a styled empty self-closing cell from the typed cell after it", async () => {
+    // Excel writes styled blanks as `<c r="A1" s="3"/>`. The split must not run that start tag on to
+    // the next cell's `</c>`, or A1 takes B1's value and, with the type read from A1's start tag,
+    // emits B1's raw shared-string index.
+    const shared = `<?xml version="1.0"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="1" uniqueCount="1"><si><t>Payload capacity</t></si></sst>`;
+    const sheet = `<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" s="3"/><c r="B1" t="s"><v>0</v></c></row><row r="2"><c r="A2" s="3"/><c r="B2"><v>42</v></c></row></sheetData></worksheet>`;
+    const result = await extractXlsx(
+      buildStoredZip([
+        { name: "[Content_Types].xml", body: "<Types/>" },
+        { name: "xl/sharedStrings.xml", body: shared },
+        { name: "xl/worksheets/sheet1.xml", body: sheet },
+      ]),
+    );
+    expect(result.cells.map((c) => [`${c.column}${c.row}`, c.value])).toEqual([
+      ["B1", "Payload capacity"],
+      ["B2", "42"],
+    ]);
+  });
+
+  it("ignores a t attribute on an inner element of an untyped cell (malformed or hostile file)", async () => {
+    const result = await extractXlsx(
+      sheetZip(`<row r="1"><c r="A1"><f t="e">1</f><v>5</v></c><c r="B1"><f t="s">2</f><v>7</v></c></row>`),
+    );
+    expect(result.outcome).toBe("extracted");
+    expect(result.cells.map((c) => c.value)).toEqual(["5", "7"]);
+    expect(result.notes).not.toContain("formula_error_cell");
+  });
+
   it("fails safely for a workbook with no cells", async () => {
     const result = await extractXlsx(sheetZip(""));
     expect(result.outcome).toBe("parse_failed");
