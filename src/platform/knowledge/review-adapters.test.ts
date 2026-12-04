@@ -250,11 +250,11 @@ describe("reviewDeps / reviewDepsForRequest", () => {
       }),
     );
 
-    // Reclass parses its body leniently, so an organisation named there reaches the handler and is
-    // stripped; the RPC still carries the organisation resolved from the host + membership.
+    // The body carries no organisation (a body that names one is refused, below); the RPC carries
+    // the organisation resolved from the host + membership.
     const req = request("/api/knowledge/review/reclass", {
       cookieHeader,
-      body: { collectionId: COLLECTION, newDataClass: "internal", organisationId: OTHER_ORG },
+      body: { collectionId: COLLECTION, newDataClass: "internal" },
     });
     const deps = await reviewDepsForRequest(req, { SUPABASE_URL: `${SUPABASE_URL}/` }, {}, ports(store));
     expect(deps).not.toBeNull();
@@ -270,18 +270,57 @@ describe("reviewDeps / reviewDepsForRequest", () => {
     expect(JSON.stringify(sent)).not.toContain(OTHER_ORG);
   });
 
-  it("a strict body that names an organisation is refused before any RPC", async () => {
+  it.each([
+    {
+      name: "publish",
+      handler: handlePublishKnowledgeVersion,
+      body: { sourceVersionId: VERSION, organisationId: OTHER_ORG },
+    },
+    {
+      name: "reclass",
+      handler: handleReclassCollection,
+      body: { collectionId: COLLECTION, newDataClass: "internal", organisationId: OTHER_ORG },
+    },
+  ])("$name: a strict body that names an organisation is refused before any RPC", async ({ name, handler, body }) => {
     const store = memoryStore();
     const cookieHeader = await signedInCookie(store);
     const fetchSpy = vi.fn();
     vi.stubGlobal("fetch", fetchSpy);
+    const req = request(`/api/knowledge/review/${name}`, { cookieHeader, body });
+    const deps = await reviewDepsForRequest(req, { SUPABASE_URL }, {}, ports(store));
+    const response = await handler(req, deps!);
+    expect(response.status).toBe(400);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("a live session whose sealed tokens cannot be opened resolves to no_session with no token", async () => {
+    const store = memoryStore();
+    const cookieHeader = await signedInCookie(store);
+    const fetchSpy = vi.fn();
+    vi.stubGlobal("fetch", fetchSpy);
+    // Same key version, different key: the row is found but its tokens do not decrypt.
+    const foreignCipher = createTokenCipher({
+      currentVersion: "v1",
+      keys: { v1: "synthetic-other-token-key-32b!!!!!!" },
+    });
+    const membershipReads = vi.fn();
     const req = request("/api/knowledge/review/publish", {
       cookieHeader,
-      body: { sourceVersionId: VERSION, organisationId: OTHER_ORG },
+      body: { sourceVersionId: VERSION },
     });
-    const deps = await reviewDepsForRequest(req, { SUPABASE_URL }, {}, ports(store));
+    const deps = await reviewDepsForRequest(
+      req,
+      { SUPABASE_URL },
+      {},
+      ports(store, { tokenCipher: () => foreignCipher, findMembership: membershipReads }),
+    );
+    expect(deps).not.toBeNull();
+    expect(await deps!.resolveContext(req)).toEqual({ ok: false, reason: "no_session" });
+    expect(await deps!.accessToken(req)).toBeNull();
+    expect(membershipReads).not.toHaveBeenCalled();
+
     const response = await handlePublishKnowledgeVersion(req, deps!);
-    expect(response.status).toBe(400);
+    expect(response.status).toBe(401);
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 });
