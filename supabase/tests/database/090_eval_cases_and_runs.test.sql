@@ -3,7 +3,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(61);
+select plan(66);
 
 -- ---------------------------------------------------------------- fixture helpers
 -- Prefer `set local` (same pattern as 010/013) so auth.uid() and role stick for the transaction.
@@ -155,7 +155,7 @@ select is(
 
 -- ---------------------------------------------------------------- 20–22 pilot export refusal
 -- Pilot rows come only from draft_eval_case_from_feedback_v1; the create RPC refuses origin=pilot
--- (54). This one is seeded as postgres, authored by a1, so the export rule is tested on its own.
+-- (59). This one is seeded as postgres, authored by a1, so the export rule is tested on its own.
 reset role;
 insert into public.eval_cases (id, organisation_id, case_key, expert_key, status, origin, case_type,
                                question, data_class, created_by, drafted_by, drafted_on)
@@ -303,7 +303,7 @@ select is(
   '28000',
   '33 a suspended member cannot review');
 -- Reactivate a2 so 34-41 score a case whose approval is valid again: the run writer refuses a case
--- approved by a suspended member (56).
+-- approved by a suspended member (61).
 reset role;
 update public.organisation_memberships
    set status = 'active'
@@ -617,8 +617,83 @@ select ok(
   '53 export still omits approved origin=pilot feedback drafts (#102)'
 );
 
--- ---------------------------------------------------------------- 54–57 eval case guards (follow-up to #287, #243 N1)
--- 54 the create RPC never writes a pilot row: those come only from the feedback RPC, which checks
+-- ---------------------------------------------------------------- 54–58 failure class and per-case uniqueness
+-- The schema constrains failure_class by length (1..64 chars, blank becomes null), not by a fixed
+-- vocabulary, so the refusal tested here is the length CHECK (23514).
+select pg_temp.set_jwt('00000000-0000-4000-8000-0000000000a1');
+create temporary table t_run3 on commit drop as
+  select public.record_eval_run_v1(
+    '11111111-1111-4111-8111-111111111111',
+    jsonb_build_object(
+      'expert_key', 'uav-expert',
+      'expert_version', '1.0.0-test',
+      'chain_config', '{}'::jsonb,
+      'corpus_generation', 'synth-corpus-090-outage',
+      'status', 'failed'
+    ),
+    jsonb_build_array(
+      jsonb_build_object(
+        'case_id', (select case_id from t_draft),
+        'score', null,
+        'failure_class', 'provider_outage',
+        'evidence', '[]'::jsonb
+      )
+    )
+  ) as run_id;
+
+select is(
+  (select count(*)::int from public.eval_results
+    where run_id = (select run_id from t_run3)
+      and case_id = (select case_id from t_draft)
+      and failure_class = 'provider_outage'
+      and score is null),
+  1,
+  '54 a result with a failure class and a null score is stored as given');
+
+select is(
+  pg_temp.try_sql(format(
+    $$ select public.record_eval_run_v1('11111111-1111-4111-8111-111111111111',
+         jsonb_build_object('expert_key', 'uav-expert', 'expert_version', '1', 'corpus_generation', 'synth-corpus-090-longclass', 'status', 'completed'),
+         jsonb_build_array(jsonb_build_object('case_id', %L::uuid, 'score', 0, 'failure_class', repeat('x', 65)))) $$,
+    (select case_id from t_draft)
+  )),
+  '23514',
+  '55 a failure class longer than 64 characters is refused by the CHECK');
+
+reset role;
+select is(
+  pg_temp.try_sql(format(
+    $$ insert into public.eval_results (organisation_id, run_id, case_id, score)
+       values ('11111111-1111-4111-8111-111111111111', %L::uuid, %L::uuid, 1) $$,
+    (select run_id from t_run1),
+    (select case_id from t_draft)
+  )),
+  '23505',
+  '56 a second result for the same run and case is refused');
+
+select pg_temp.set_jwt('00000000-0000-4000-8000-0000000000a1');
+select is(
+  pg_temp.try_sql(format(
+    $$ select public.record_eval_run_v1('11111111-1111-4111-8111-111111111111',
+         jsonb_build_object('expert_key', 'uav-expert', 'expert_version', '1', 'corpus_generation', 'synth-corpus-090-dupcase', 'status', 'completed'),
+         jsonb_build_array(
+           jsonb_build_object('case_id', %L::uuid, 'score', 1),
+           jsonb_build_object('case_id', %L::uuid, 'score', 0))) $$,
+    (select case_id from t_draft),
+    (select case_id from t_draft)
+  )),
+  '23505',
+  '57 the writer refuses the same case twice in one run');
+
+reset role;
+select is(
+  (select count(*)::int from public.eval_runs
+    where corpus_generation in ('synth-corpus-090-longclass', 'synth-corpus-090-dupcase')),
+  0,
+  '58 a refused run leaves no run row behind');
+
+-- ---------------------------------------------------------------- 59–62 eval case guards (follow-up to #287, #243 N1)
+-- 59 the create RPC never writes a pilot row: those come only from the feedback RPC, which checks
 -- the rated answer's ownership and data class (#254).
 select pg_temp.set_jwt('00000000-0000-4000-8000-0000000000a1');
 select is(
@@ -629,7 +704,7 @@ select is(
       'drafted_by', 'a1', 'drafted_on', '2026-11-21'))
   $$),
   '22023',
-  '54 create_eval_case_draft_v1 refuses origin=pilot');
+  '59 create_eval_case_draft_v1 refuses origin=pilot');
 
 select lives_ok(
   $$
@@ -638,9 +713,9 @@ select lives_ok(
       'case_type', 'answerable', 'question', 'Synthetic question.', 'data_class', 'internal',
       'drafted_by', 'builder-agent', 'drafted_on', '2026-11-21'))
   $$,
-  '55 create_eval_case_draft_v1 still accepts origin=agent_drafted');
+  '60 create_eval_case_draft_v1 still accepts origin=agent_drafted');
 
--- 56 the run writer applies export's approval rule: t_draft's approver (a2) is suspended, so the
+-- 61 the run writer applies export's approval rule: t_draft's approver (a2) is suspended, so the
 -- case is out of the scored set and the run is refused.
 reset role;
 update public.organisation_memberships
@@ -656,9 +731,9 @@ select is(
     (select case_id from t_draft)
   )),
   '42501',
-  '56 a run cannot score a case approved by a now-suspended member');
+  '61 a run cannot score a case approved by a now-suspended member');
 
--- 57 the same when the approver stays active but loses evals.review (a2 has no other grant).
+-- 62 the same when the approver stays active but loses evals.review (a2 has no other grant).
 reset role;
 update public.organisation_memberships
    set status = 'active'
@@ -680,7 +755,7 @@ select is(
     (select case_id from t_draft)
   )),
   '42501',
-  '57 a run cannot score a case approved by a member who lost evals.review');
+  '62 a run cannot score a case approved by a member who lost evals.review');
 -- Restore a2's role so the approval is valid again for anything after this block.
 reset role;
 insert into public.membership_roles (organisation_id, membership_id, role_id)
@@ -690,10 +765,10 @@ select m.organisation_id, m.id, r.id
  where m.organisation_id = '11111111-1111-4111-8111-111111111111'
    and m.user_id = '00000000-0000-4000-8000-0000000000a2';
 
--- ---------------------------------------------------------------- 58–61 approver rule: level and organization
--- 58–59 an approver whose evals.review is downgraded to read no longer approves validly: only write
+-- ---------------------------------------------------------------- 63–66 approver rule: level and organization
+-- 63–64 an approver whose evals.review is downgraded to read no longer approves validly: only write
 -- or admin counts. a2's only evals.review grant is eval_reviewer; a1 (the runner and exporter) keeps
--- admin's grant. Both the run writer (58) and export (59) apply the rule.
+-- admin's grant. Both the run writer (63) and export (64) apply the rule.
 reset role;
 update public.role_permissions
    set level = 'read'
@@ -709,13 +784,13 @@ select is(
     (select case_id from t_draft)
   )),
   '42501',
-  '58 a run cannot score a case approved by a member downgraded to evals.review read');
+  '63 a run cannot score a case approved by a member downgraded to evals.review read');
 select ok(
   not exists (
     select 1 from public.export_approved_eval_cases_v1('11111111-1111-4111-8111-111111111111')
      where id = (select case_id from t_draft)
   ),
-  '59 export omits a case approved by a member downgraded to evals.review read');
+  '64 export omits a case approved by a member downgraded to evals.review read');
 reset role;
 update public.role_permissions
    set level = 'write'
@@ -723,8 +798,8 @@ update public.role_permissions
    and role_id = '31000000-0000-4000-8000-000000000005'
    and area = 'evals.review';
 
--- 60–61 the approver must be active in the case's own organization: a2 suspended in company1 but
--- active with evals.review write in company2 does not count, for the run writer (60) or export (61).
+-- 65–66 the approver must be active in the case's own organization: a2 suspended in company1 but
+-- active with evals.review write in company2 does not count, for the run writer (65) or export (66).
 insert into public.organisation_memberships (organisation_id, user_id, status, joined_at)
 values ('22222222-2222-4222-8222-222222222222', '00000000-0000-4000-8000-0000000000a2', 'active', now());
 insert into public.membership_roles (organisation_id, membership_id, role_id)
@@ -745,13 +820,13 @@ select is(
     (select case_id from t_draft)
   )),
   '42501',
-  '60 a run cannot score a case whose approver is active with evals.review only in another organization');
+  '65 a run cannot score a case whose approver is active with evals.review only in another organization');
 select ok(
   not exists (
     select 1 from public.export_approved_eval_cases_v1('11111111-1111-4111-8111-111111111111')
      where id = (select case_id from t_draft)
   ),
-  '61 export omits a case whose approver is active with evals.review only in another organization');
+  '66 export omits a case whose approver is active with evals.review only in another organization');
 reset role;
 delete from public.organisation_memberships
  where organisation_id = '22222222-2222-4222-8222-222222222222'

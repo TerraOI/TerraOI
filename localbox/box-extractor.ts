@@ -176,10 +176,23 @@ function parseEngineStdout(stdout: string): BoxExtractResult {
 }
 
 /**
- * In-memory stdin → stdout spawn. No temp files; stdout/stderr stay in process memory and are
- * never logged here (document words must not reach a box log).
+ * Ceiling on what an OWNER-installed OCR binary may write to stdout and stderr together. Past it
+ * the child is killed and the run rejects, which `createCommandBoxExtractor` already turns into a
+ * `quality_failed` abort: a runaway engine must not exhaust the box's memory (#281 N1).
  */
-export function createDefaultCommandRunner(): CommandRunner {
+export const DEFAULT_OCR_COMMAND_MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
+
+export interface DefaultCommandRunnerOptions {
+  /** Combined stdout + stderr byte ceiling; default `DEFAULT_OCR_COMMAND_MAX_OUTPUT_BYTES`. */
+  maxOutputBytes?: number;
+}
+
+/**
+ * In-memory stdin → stdout spawn. No temp files; stdout/stderr stay in process memory, bounded by
+ * `maxOutputBytes`, and are never logged here (document words must not reach a box log).
+ */
+export function createDefaultCommandRunner(opts: DefaultCommandRunnerOptions = {}): CommandRunner {
+  const maxOutputBytes = opts.maxOutputBytes ?? DEFAULT_OCR_COMMAND_MAX_OUTPUT_BYTES;
   return ({ command, stdin, timeoutMs }) =>
     new Promise<CommandRunResult>((resolve, reject) => {
       const child = spawn(command, {
@@ -189,6 +202,7 @@ export function createDefaultCommandRunner(): CommandRunner {
       });
       const stdoutChunks: Buffer[] = [];
       const stderrChunks: Buffer[] = [];
+      let outputBytes = 0;
       let settled = false;
 
       const timer = setTimeout(() => {
@@ -198,12 +212,23 @@ export function createDefaultCommandRunner(): CommandRunner {
         reject(new Error("ocr_command_timeout"));
       }, timeoutMs);
 
-      child.stdout?.on("data", (chunk: Buffer) => {
-        stdoutChunks.push(chunk);
-      });
-      child.stderr?.on("data", (chunk: Buffer) => {
-        stderrChunks.push(chunk);
-      });
+      const collect = (chunks: Buffer[]) => (chunk: Buffer) => {
+        // Once settled (timeout, cap, error) nothing more is held in memory.
+        if (settled) return;
+        outputBytes += chunk.length;
+        if (outputBytes > maxOutputBytes) {
+          settled = true;
+          clearTimeout(timer);
+          stdoutChunks.length = 0;
+          stderrChunks.length = 0;
+          child.kill();
+          reject(new Error("ocr_command_output_too_large"));
+          return;
+        }
+        chunks.push(chunk);
+      };
+      child.stdout?.on("data", collect(stdoutChunks));
+      child.stderr?.on("data", collect(stderrChunks));
       child.on("error", (error) => {
         if (settled) return;
         settled = true;

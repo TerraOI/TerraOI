@@ -104,7 +104,13 @@ function httpHarness(
     catalog: options.catalog ?? catalogWith(GRANT),
     runDeps: () => {
       built += 1;
-      return { store, search: searchReturning({ packs: [] }), gateway: null };
+      return {
+        store,
+        search: searchReturning({ packs: [] }),
+        gateway: null,
+        // The run starts under revision 1 (`contextFor`) and nothing changes mid-run.
+        recheck: async () => ({ policyRevision: 1, tenantOn: true }),
+      };
     },
   };
   return {
