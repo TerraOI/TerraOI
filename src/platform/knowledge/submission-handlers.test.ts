@@ -8,7 +8,7 @@ import {
   handleReviewSubmission,
   type SubmissionDeps,
 } from "./submission-handlers";
-import type { SubmissionRpcClient } from "./submission-rpc";
+import { SAFE_SUBMISSION_RPC_MESSAGE, type SubmissionRpcClient } from "./submission-rpc";
 
 const ORG = "11111111-1111-4111-8111-111111111111";
 const USER = "00000000-0000-4000-8000-0000000000a1";
@@ -140,5 +140,31 @@ describe("submission handlers", () => {
     );
     expect(tenancy.status).toBe(403);
     expect((await tenancy.json()).error.code).toBe("tenancy");
+  });
+
+  it("create maps an FAQ-0018 audience refusal to 409 audience_refused with the safe message", async () => {
+    const res = await handleCreateSubmission(
+      request("/api/knowledge/submissions", {
+        collectionId: COLLECTION,
+        kind: "note",
+        proposedText: "Synthetic create body.",
+        contextDataClass: "public",
+      }),
+      deps({
+        client: {
+          submit: async () => ({
+            ok: false,
+            kind: "audience_refused",
+            reason: "audience_wider_than_sources",
+            message: SAFE_SUBMISSION_RPC_MESSAGE.audience_refused,
+          }),
+        },
+      }),
+    );
+    expect(res.status).toBe(409);
+    // Status, code and message only: whether `reason` appears in the body is open (D-53).
+    const json = await res.json();
+    expect(json.error.code).toBe("audience_refused");
+    expect(json.error.message).toBe(SAFE_SUBMISSION_RPC_MESSAGE.audience_refused);
   });
 });
