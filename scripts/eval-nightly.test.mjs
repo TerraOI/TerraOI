@@ -135,8 +135,46 @@ describe(".github/workflows/eval-nightly.yml (#74)", () => {
     const pipefail = step.search(/^\s*set -\w*o pipefail\b/m);
     const bashShell = /^ {8}shell: bash *$/m.test(step);
     expect(bashShell || (pipefail !== -1 && pipefail < pipe)).toBe(true);
+    // pipefail is not enough if the failure is swallowed afterwards: nothing may be chained after
+    // the pipe (`|| true`, `; true`, `&& ...`, a `\` continuation) ...
+    const pipeLine = step.split("\n").find((line) => /node scripts\/eval-nightly\.mjs\s*\|/.test(line));
+    expect(pipeLine).toMatch(/^\s*node scripts\/eval-nightly\.mjs \| tee eval-nightly\.log *$/);
+    // ... and no `continue-on-error`, on the step or the job, may turn a failing eval green.
+    expect(yml).not.toMatch(/\bcontinue-on-error\b/);
+  });
+
+  it("checks out without persisting the token, since pnpm install runs lifecycle scripts", () => {
+    const checkouts = steps(withoutComments(read("eval-nightly.yml"))).filter((s) =>
+      /^uses: actions\/checkout@/.test(s),
+    );
+    expect(checkouts).toHaveLength(1);
+    expect(checkouts[0]).toMatch(/^ {8}with:\n(?: {10}.*\n)*? {10}persist-credentials: false *$/m);
+  });
+
+  it("writes a result summary on every run, from a separate always() step after the eval (#74)", () => {
+    const all = steps(withoutComments(read("eval-nightly.yml")));
+    const evalIndex = all.findIndex((s) => /node scripts\/eval-nightly\.mjs\s*\|/.test(s));
+    const id = all[evalIndex]?.match(/^ {8}id: (\w+) *$/m)?.[1];
+    expect(id).toBeDefined();
+    // Under pipefail the eval step stops at a failing pipe, so its own later lines never run: the
+    // summary must come from a later step that runs whatever the eval's outcome.
+    const summaryIndex = all.findIndex((s) => /\$GITHUB_STEP_SUMMARY\b/.test(s));
+    expect(summaryIndex).toBeGreaterThan(evalIndex);
+    const summary = all[summaryIndex];
+    expect(summary).toMatch(/^ {8}if: (?:\$\{\{ )?always\(\)(?: \}\})? *$/m);
+    // All three paths: unavailable (from the log), passed or failed (from the eval step's
+    // outcome), plus Vitest's totals when the log has them.
+    expect(summary).toContain(`steps.${id}.outcome`);
+    expect(summary).toMatch(/\^unavailable:/);
+    expect(summary).toMatch(/Test Files/);
+    expect(summary).toMatch(/eval-nightly\.log/);
   });
 });
+
+/** The workflow's steps, each starting at its first key (the text after `      - `). */
+function steps(yml) {
+  return yml.split(/^ {6}- /m).slice(1);
+}
 
 /** Drop YAML `#` comments (whole-line and trailing) so prose cannot satisfy or trip a check. */
 function withoutComments(yml) {
