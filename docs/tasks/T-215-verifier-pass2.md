@@ -1,6 +1,6 @@
 # T-215 Verifier pass 2 (semantic entailment), compose retry
 
-Lane: 2 · Week: 2 · Protected: yes (`src/platform/gateway/`) · Depends on: T-115, T-114, T-113, T-104 · Status: in progress (wyuinline) — **PR-1** [#245](https://github.com/TerraOI/TerraOI/pull/245) `createSemanticVerifier`; **PR-2** claimed on `t-215-compose-retry`: one compose retry after material pass-2 failure.
+Lane: 2 · Week: 2 · Protected: yes (`src/platform/gateway/`) · Depends on: T-115, T-114, T-113, T-104 · Status: in progress (wyuinline) — **PR-1** [#245](https://github.com/TerraOI/TerraOI/pull/245) `createSemanticVerifier`, **PR-2** [#246](https://github.com/TerraOI/TerraOI/pull/246) compose retry and **PR-3** [#284](https://github.com/TerraOI/TerraOI/pull/284) default wiring, all merged 2026-11-26. Remaining: the malformed-verifier-output acceptance box below; no open PR.
 Plan refs: §12.1 (M1 two-pass verifier), §12.4 (chain walking, clearance), §9.3, §16 (model chain row); F20, F21, F31, F38
 
 ## Supervisor rulings to apply (2026-11-09)

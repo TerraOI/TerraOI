@@ -1,6 +1,6 @@
 # T-101c `withTenantRpc`: one call, one transaction, the tenant from `TenantContext` (F03)
 
-Lane: 1 · Week: 2 · Protected: yes (`src/platform/tenancy/`) · Depends on: T-101 (merged), T-102 (the user's access token) · Status: in progress (wyuinline) — **code complete; staging evidence owed**: the helper and its loopback harness are open as [PR #167](https://github.com/TerraOI/TerraOI/pull/167), and the staging read below waits on T-102's sign-in, which is the T-004 §20.8 human step
+Lane: 1 · Week: 2 · Protected: yes (`src/platform/tenancy/`) · Depends on: T-101 (merged), T-102 (the user's access token) · Status: in progress (wyuinline) — **code merged** as [PR #167](https://github.com/TerraOI/TerraOI/pull/167) (2026-11-13), with the publishable key added by #384 (FAQ-0027). Not `done`: the staging read below is owed (T-004 §20.8) and staging deploys are blocked by [#396](https://github.com/TerraOI/TerraOI/issues/396); the acceptance boxes are not yet ticked.
 Plan refs: §4.1, §4.3 (lines 245-249), §11 F03; ADR-0003 §7; FAQ-0011; decided in [#163](https://github.com/TerraOI/TerraOI/issues/163)
 
 ## Goal

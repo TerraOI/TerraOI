@@ -1,6 +1,6 @@
 # T-302b Knowledge submissions: table, routes and promotion (F15 data path)
 
-Lane: 2 · Week: 3 · Protected: yes (`supabase/migrations/`, `src/app/api/knowledge/`, `src/contracts/`) · Depends on: T-213 · Status: in progress (wyuinline) — **PR-1** [#269](https://github.com/TerraOI/TerraOI/pull/269) SQL + `087`; **PR-2** (this branch) routes + payload contract ADR (stacked on #269)
+Lane: 2 · Week: 3 · Protected: yes (`supabase/migrations/`, `src/app/api/knowledge/`, `src/contracts/`) · Depends on: T-213 · Status: done — merged as **PR-1** [#269](https://github.com/TerraOI/TerraOI/pull/269) SQL + `087`, **PR-2** [#270](https://github.com/TerraOI/TerraOI/pull/270) routes + payload contract (ADR-0013) and **PR-3** [#289](https://github.com/TerraOI/TerraOI/pull/289) production wiring (all 2026-11-26); every acceptance box below is ticked.
 Plan refs: §6.1 (line 329), §6.2, §7.4, §9 route table, §11 F15; FAQ-0005; decided in [#73](https://github.com/TerraOI/TerraOI/issues/73)
 
 ## Goal
