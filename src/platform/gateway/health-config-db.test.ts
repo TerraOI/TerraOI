@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   createHealthObservationSinkFromConfigDb,
@@ -113,6 +113,52 @@ describe("createRecordProviderHealthExecFromSql — CONFIG_DB Hyperdrive carrier
     expect(message).not.toContain(sentinel);
     expect(message).not.toMatch(/postgres(ql)?:\/\//i);
     expect(message).toBe("provider health: CONFIG_DB write failed");
+  });
+
+  // Follow-up to #357 N3: a failure to close the client must not replace the write's result.
+  describe("a failure to close the client", () => {
+    function closeFails(sql: ConfigSql): void {
+      sql.end = async () => {
+        throw new Error("socket closed");
+      };
+    }
+
+    it("does not turn a committed record_provider_health_v1 into a failure", async () => {
+      const { sql, calls } = recordingSql(async () => []);
+      closeFails(sql);
+      const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      try {
+        const exec = createRecordProviderHealthExecFromSql({ openSql: () => sql })!;
+        await expect(exec(observationToRecordArgs(SAMPLE))).resolves.toBeUndefined();
+        expect(calls.some((c) => c.sql === "commit")).toBe(true);
+        expect(errors).toHaveBeenCalledTimes(1);
+        // The close error's text is not logged (it can carry connection detail).
+        expect(JSON.stringify(errors.mock.calls)).not.toContain("socket closed");
+      } finally {
+        errors.mockRestore();
+      }
+    });
+
+    it("does not replace a record_provider_health_v1 error", async () => {
+      const { sql, calls } = recordingSql(async (call) => {
+        if (call.sql.includes("record_provider_health_v1")) {
+          throw new Error("record_provider_health_v1: unknown provider");
+        }
+        return [];
+      });
+      closeFails(sql);
+      const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      try {
+        const exec = createRecordProviderHealthExecFromSql({ openSql: () => sql })!;
+        await expect(exec(observationToRecordArgs(SAMPLE))).rejects.toThrow(
+          "record_provider_health_v1: unknown provider",
+        );
+        expect(calls.some((c) => c.sql === "rollback")).toBe(true);
+        expect(JSON.stringify(errors.mock.calls)).not.toContain("socket closed");
+      } finally {
+        errors.mockRestore();
+      }
+    });
   });
 });
 
