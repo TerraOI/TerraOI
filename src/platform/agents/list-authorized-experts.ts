@@ -13,6 +13,11 @@ export type { FetchImpl };
 
 export interface ListAuthorizedExpertsDeps {
   postgrestBaseUrl?: string;
+  /**
+   * The project's publishable key, sent as `apikey` (#366 ruling, FAQ-0027). Never a secret or
+   * privileged key.
+   */
+  publishableKey: string | undefined;
   fetchImpl?: FetchImpl;
 }
 
@@ -58,6 +63,7 @@ export async function listAuthorizedExperts(
 ): Promise<ListAuthorizedExpertsOutcome> {
   const outcome = await withTenantRpc(context, "list_authorized_experts_v1", {}, accessToken, {
     postgrestBaseUrl: deps.postgrestBaseUrl,
+    publishableKey: deps.publishableKey,
     fetchImpl: deps.fetchImpl,
   });
 

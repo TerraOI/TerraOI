@@ -11,6 +11,11 @@ export type { FetchImpl };
 
 export interface ReviewEvalCaseDeps {
   postgrestBaseUrl?: string;
+  /**
+   * The project's publishable key, sent as `apikey` (#366 ruling, FAQ-0027). Never a secret or
+   * privileged key.
+   */
+  publishableKey: string | undefined;
   fetchImpl?: FetchImpl;
 }
 
@@ -48,7 +53,11 @@ export async function reviewEvalCase(
       p_edits: input.edits ?? {},
     },
     accessToken,
-    { postgrestBaseUrl: deps.postgrestBaseUrl, fetchImpl: deps.fetchImpl },
+    {
+      postgrestBaseUrl: deps.postgrestBaseUrl,
+      publishableKey: deps.publishableKey,
+      fetchImpl: deps.fetchImpl,
+    },
   );
 
   if (!outcome.ok) {

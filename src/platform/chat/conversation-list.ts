@@ -35,12 +35,17 @@ export interface ChatHistoryView {
  */
 export function chatHistoryStore(
   accessToken: string | null | undefined,
-  env: { SUPABASE_URL?: string | undefined },
+  env: { SUPABASE_URL?: string | undefined; SUPABASE_ANON_KEY?: string | undefined },
   fetchImpl?: FetchImpl,
 ): ChatStore {
   return createChatStore(
     { accessToken },
-    { postgrestBaseUrl: chatPostgrestBase(env), ...(fetchImpl === undefined ? {} : { fetchImpl }) },
+    {
+      postgrestBaseUrl: chatPostgrestBase(env),
+      // The project's publishable key as `apikey`, forwarded as bound (#366 ruling, FAQ-0027).
+      publishableKey: env.SUPABASE_ANON_KEY,
+      ...(fetchImpl === undefined ? {} : { fetchImpl }),
+    },
   );
 }
 
