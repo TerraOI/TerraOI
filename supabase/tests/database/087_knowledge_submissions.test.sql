@@ -3,7 +3,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(81);
+select plan(85);
 
 -- ---------------------------------------------------------------- helpers
 create function pg_temp.try_submit(
@@ -57,6 +57,9 @@ $fn$;
 -- that run's evidence. This makes one, as the migration owner (the chat RPCs are T-104's; 090 seeds
 -- runs the same way): a conversation, a completed run of p_user, and one chunk evidence row per id
 -- in p_cited, in order, duplicates kept. The run id is recorded in fx_runs under p_name.
+-- p_data_class is the run's stored class (chat_complete_run_v1 computes it at delivery). Since D-62
+-- it is the floor of a save that names the run, so a run saved into the `public` collection is made
+-- `public` (12, 21), and 82-85 use a run whose class is above its evidence.
 create temp table fx_runs (name text primary key, id uuid not null);
 grant select on fx_runs to authenticated;
 
@@ -65,7 +68,8 @@ create function pg_temp.make_run(
   p_user uuid,
   p_cited uuid[],
   p_status text default 'answered',
-  p_organisation_id uuid default '11111111-1111-4111-8111-111111111111'
+  p_organisation_id uuid default '11111111-1111-4111-8111-111111111111',
+  p_data_class text default 'internal'
 ) returns uuid
 language plpgsql as $fn$
 declare
@@ -77,7 +81,7 @@ begin
   insert into public.agent_runs (id, organisation_id, conversation_id, requested_by, idempotency_key,
                                  expert_key, status, data_class, policy_revision, completed_at)
   values (v_run, p_organisation_id, v_conversation, p_user, 'idem-302-' || replace(v_run::text, '-', ''),
-          'uav-expert', p_status, 'internal', 1,
+          'uav-expert', p_status, p_data_class, 1,
           case when p_status = 'running' then null else now() end);
   insert into public.agent_run_evidence (organisation_id, run_id, claim_id, evidence_kind,
                                          source_version_id, chunk_id, quoted_text, data_class)
@@ -187,8 +191,10 @@ select is((select kind from public.knowledge_sources
   'note', '14 promoted source kind is note');
 
 -- ---------------------------------------------------------------- 12 author cannot approve self
--- A correction names the author's own completed run (FAQ-0025); this one cites nothing.
-select pg_temp.make_run('self_review', '00000000-0000-4000-8000-0000000000a1', '{}'::uuid[]);
+-- A correction names the author's own completed run (FAQ-0025); this one cites nothing. The run is
+-- `public` so it clears the public collection under the D-62 floor (82-85).
+select pg_temp.make_run('self_review', '00000000-0000-4000-8000-0000000000a1', '{}'::uuid[],
+  p_data_class => 'public');
 set local role authenticated;
 set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
 create temporary table self_ids (id uuid);
@@ -242,8 +248,10 @@ reset role;
 
 -- ---------------------------------------------------------------- 17-18 class rules
 -- 21's answer cites through its run (FAQ-0025): a1's run whose evidence is the confidential version.
+-- The run's own class is `public`, so 21's refusal can only come from the cited version, not from
+-- the D-62 run-class floor (82-85 test the floor on its own).
 select pg_temp.make_run('class_rule', '00000000-0000-4000-8000-0000000000a1',
-  array['71000000-0000-4000-8000-000000000002'::uuid]);
+  array['71000000-0000-4000-8000-000000000002'::uuid], p_data_class => 'public');
 set local role authenticated;
 set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
 select is(pg_temp.try_submit(
@@ -735,6 +743,36 @@ select is((select array(select x from unnest(cited_source_version_ids) as u(x) o
             where proposed_text = 'FAQ-0025 note with a run fixture.'),
   array['71000000-0000-4000-8000-000000000001', 'd3020000-0000-4000-8000-000000000021']::uuid[],
   '81 a note that names a run stores the run''s distinct evidence, not the client''s shorter list');
+
+-- ---------------------------------------------------------------- 82-85 D-62: the run's class is a floor
+-- Owner ruling on #349 (D-62): a save must never land below the class of the run it names. The run's
+-- stored class (chat_complete_run_v1: greatest of the cited sources, the declared class and the
+-- run's starting class) can be above every cited source, so the client-sent context class and the
+-- cited versions alone are not enough. This run is `client_confidential` and its only evidence is the
+-- `public` tenant-wide version; try_submit_reason sends context `public`. Without the floor the class
+-- would be `public`: 82 and 84 would be `ok`, and 85 would read `public`.
+select pg_temp.make_run('d62_floor', '00000000-0000-4000-8000-0000000000a1',
+  array['71000000-0000-4000-8000-000000000001'::uuid], p_data_class => 'client_confidential');
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+select is(pg_temp.try_submit_reason('d3020000-0000-4000-8000-000000000002', '{}'::uuid[],
+  (select id from fx_runs where name = 'd62_floor')),
+  '23514',
+  '82 an internal collection refuses an answer whose run is client_confidential, though context and evidence are public (D-62)');
+select is(pg_temp.try_submit_reason('d3020000-0000-4000-8000-000000000001', '{}'::uuid[],
+  (select id from fx_runs where name = 'd62_floor'), 'answer', 'D-62 run class floor fixture.'),
+  'ok',
+  '83 a client_confidential collection accepts the same answer (control for 82)');
+select is(pg_temp.try_submit_reason('d3020000-0000-4000-8000-000000000002', '{}'::uuid[],
+  (select id from fx_runs where name = 'd62_floor'), 'note'),
+  '23514',
+  '84 a note that names the run is held to the same floor (D-60: a named run binds any kind)');
+reset role;
+
+select is((select data_class from public.knowledge_submissions
+            where proposed_text = 'D-62 run class floor fixture.'),
+  'client_confidential',
+  '85 the saved row carries the run''s class, not the lower client-sent context class (D-62)');
 
 select * from finish();
 rollback;
