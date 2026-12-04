@@ -132,8 +132,3 @@ export interface PreDeliveryState {
 
 /** Throws when the state cannot be read; the caller treats a throw as "withhold" (fail closed). */
 export type PreDeliveryRecheck = (context: TenantContext) => Promise<PreDeliveryState>;
-
-/** The closed default: an un-wired re-check cannot confirm anything, so nothing is delivered. */
-export const NOT_WIRED_RECHECK: PreDeliveryRecheck = async () => {
-  throw new Error("pre-delivery re-check is not wired");
-};
