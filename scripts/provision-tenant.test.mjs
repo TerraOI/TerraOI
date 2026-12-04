@@ -264,8 +264,56 @@ describe("validateRequest mirrors the database", () => {
       `Etc/${"a".repeat(TIMEZONE_MAX_LENGTH - 3)}`]) {
       expect(validateRequest({ ...VALID, timezone }).join(" "), timezone).toMatch(/timezone/);
     }
-    // The boundary itself is accepted: 64 characters is the ceiling, not past it.
-    expect(validateRequest({ ...VALID, timezone: `Etc/${"a".repeat(TIMEZONE_MAX_LENGTH - 4)}` })).toEqual([]);
+    // The over-long one is refused by the floor's length clause itself, not by the Intl layer behind
+    // it (that layer runs only once the floor passes), so dropping the length check still goes red.
+    const overLong = `Etc/${"a".repeat(TIMEZONE_MAX_LENGTH - 3)}`;
+    expect(validateRequest({ ...VALID, timezone: overLong }).join(" ")).toMatch(/organisations\.timezone CHECK/);
+    // The boundary itself is accepted by the floor: 64 characters is the ceiling, not past it. It is
+    // asserted on the floor (RULES.timezone and TIMEZONE_MAX_LENGTH) because validateRequest now also
+    // asks Intl, and Intl knows no zone called Etc/aaa...a (test 17c).
+    const boundary = `Etc/${"a".repeat(TIMEZONE_MAX_LENGTH - 4)}`;
+    expect(boundary).toHaveLength(TIMEZONE_MAX_LENGTH);
+    expect(RULES.timezone.test(boundary)).toBe(true);
+    expect(boundary.length <= TIMEZONE_MAX_LENGTH).toBe(true);
+  });
+
+  // The contract (docs/contracts/tenancy-and-context.md, Locale and timezone; the #67 ruling) puts a
+  // real-value check on the application: Intl, stricter than the CHECK floor and never looser.
+  it("16c a locale Intl would rewrite is refused, and the message names the canonical form to give instead", () => {
+    for (const [locale, canonical] of [["iw", "he"], ["eng", "en"], ["en-UK", "en-GB"]]) {
+      const errors = validateRequest({ ...VALID, locale });
+      expect(errors, locale).toHaveLength(1);
+      expect(errors[0], locale).toMatch(/locale/);
+      expect(errors[0], locale).toContain(`"${canonical}"`);
+    }
+    for (const locale of ["en", "en-GB", "es-419"]) {
+      expect(validateRequest({ ...VALID, locale }), locale).toEqual([]);
+    }
+  });
+
+  it("17c a zone the floor accepts but Intl does not know is refused, with one timezone error", () => {
+    for (const timezone of ["Europe/Lndon", "Factory", "posixrules", "localtime",
+      `Etc/${"a".repeat(TIMEZONE_MAX_LENGTH - 4)}`]) {
+      expect(RULES.timezone.test(timezone), timezone).toBe(true);
+      const errors = validateRequest({ ...VALID, timezone });
+      expect(errors, timezone).toHaveLength(1);
+      expect(errors[0], timezone).toMatch(/timezone/);
+    }
+    for (const timezone of ["UTC", "Etc/GMT+5", "Europe/London", "America/Argentina/Buenos_Aires"]) {
+      expect(validateRequest({ ...VALID, timezone }), timezone).toEqual([]);
+    }
+  });
+
+  it("17d a floor-failing locale or zone gets the floor's error only, not a second one from Intl", () => {
+    expect(validateRequest({ ...VALID, locale: "en_US" })).toHaveLength(1);
+    expect(validateRequest({ ...VALID, timezone: "Europe/Lon.don" })).toHaveLength(1);
+  });
+
+  it("17e the Intl layer only refuses: a request it accepts is sent as typed, never canonicalised", () => {
+    const request = { ...VALID, locale: "en-GB", timezone: "Europe/London" };
+    const before = { ...request };
+    expect(validateRequest(request)).toEqual([]);
+    expect(request).toEqual(before);
   });
 
   it("18 an empty reason is refused", () => {
@@ -426,6 +474,21 @@ describe("run", () => {
     expect(code).toBe(2);
     expect(connect).not.toHaveBeenCalled();
     expect(out.join("\n")).toMatch(/reserved/);
+  });
+
+  it("31b a misspelled zone exits 2 without dialling, so it is never provisioned", async () => {
+    const connect = vi.fn();
+    const out = [];
+    const code = await run({
+      argv: ["--slug", "acme-surveys", "--host", "acme-surveys.terraoi.app", "--name", "Acme Surveys",
+        "--timezone", "Europe/Lndon", "--reason", "because", "--requested-by", "ops@terraoi.test"],
+      env,
+      connect,
+      log: (l) => out.push(l),
+    });
+    expect(code).toBe(2);
+    expect(connect).not.toHaveBeenCalled();
+    expect(out.join("\n")).toMatch(/timezone/);
   });
 
   it("32 exits 2 with not_configured when the binding is absent, and names the variable", async () => {

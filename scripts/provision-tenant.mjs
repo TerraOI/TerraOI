@@ -120,6 +120,42 @@ export function parseArgs(argv) {
   return { ok: true, request, entitlements };
 }
 
+// ---------------------------------------------------------------- real values, by Intl
+// The CHECKs above are a coarse floor. docs/contracts/tenancy-and-context.md (Locale and timezone, the
+// #67 ruling) puts the real-value check on the application: Intl.getCanonicalLocales for locale and a
+// timeZone construction for timezone, which "may be stricter, never looser". So this layer is kept
+// apart from RULES (which must equal the SQL, tests 9-9c), runs only on a value the floor accepted,
+// and only ever refuses: it never rewrites what the operator typed. Node's ICU zone list can differ
+// from Postgres's tzdata, so it refuses only what Intl rejects outright.
+
+/** A locale Intl would canonicalise to something else (iw → he, eng → en, en-UK → en-GB) is refused. */
+function intlLocaleProblem(locale) {
+  let canonical;
+  try {
+    [canonical] = Intl.getCanonicalLocales(locale);
+  } catch (error) {
+    if (error instanceof RangeError) return `locale "${locale}" is not a locale Intl recognises (Intl.getCanonicalLocales refuses it)`;
+    throw error;
+  }
+  if (canonical !== locale) {
+    return `locale "${locale}" is not in canonical form: Intl.getCanonicalLocales gives "${canonical}", so give that instead (nothing is rewritten for you)`;
+  }
+  return null;
+}
+
+/** A zone Intl cannot construct a formatter for (Europe/Lndon, Factory, posixrules) is refused. */
+function intlTimezoneProblem(timezone) {
+  try {
+    new Intl.DateTimeFormat("en", { timeZone: timezone });
+  } catch (error) {
+    if (error instanceof RangeError) {
+      return `timezone "${timezone}" is not a zone Intl knows (new Intl.DateTimeFormat refuses it): check the spelling against the IANA list, e.g. Europe/London`;
+    }
+    throw error;
+  }
+  return null;
+}
+
 export function validateRequest(request) {
   const errors = [];
 
@@ -143,11 +179,17 @@ export function validateRequest(request) {
 
   if (typeof request.locale !== "string" || !RULES.locale.test(request.locale)) {
     errors.push("locale must match the organisations.locale CHECK: a two- or three-letter lowercase language, optionally a two-capital or three-digit region (en, en-GB, es-419)");
+  } else {
+    const problem = intlLocaleProblem(request.locale);
+    if (problem) errors.push(problem);
   }
 
   if (typeof request.timezone !== "string" || !RULES.timezone.test(request.timezone)
     || request.timezone.length > TIMEZONE_MAX_LENGTH) {
     errors.push(`timezone must match the organisations.timezone CHECK: an IANA-shaped name of up to three levels and ${TIMEZONE_MAX_LENGTH} characters, letters, digits, _ + - only (UTC, Europe/London, America/Argentina/Buenos_Aires)`);
+  } else {
+    const problem = intlTimezoneProblem(request.timezone);
+    if (problem) errors.push(problem);
   }
 
   if (typeof request.reason !== "string" || request.reason.trim() === "") {
