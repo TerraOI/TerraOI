@@ -65,6 +65,19 @@ function openFromBinding(binding: JobDbBinding): JobSql {
   return postgres(binding.connectionString, { prepare: false, max: 1 }) as unknown as JobSql;
 }
 
+/**
+ * Close a client without letting a close failure replace the result (#357 N3): a lease, complete,
+ * abort or dispatch may already have committed, and a reported failure invites a duplicate retry.
+ * The error text is not logged (it can carry connection detail).
+ */
+async function closeQuietly(sql: JobSql, label: string): Promise<void> {
+  try {
+    await sql.end({ timeout: 5 });
+  } catch {
+    console.error(`${label} client close failed`, { step: "end" });
+  }
+}
+
 function isPgCode(err: unknown, code: string): boolean {
   return typeof err === "object" && err !== null && "code" in err && (err as { code: unknown }).code === code;
 }
@@ -191,7 +204,7 @@ export function createJobApi(deps: JobDbDeps): JobApiPort | null {
     try {
       return await run(sql);
     } finally {
-      await sql.end({ timeout: 5 });
+      await closeQuietly(sql, "job api");
     }
   }
 
@@ -373,7 +386,7 @@ export async function dispatchOutboxEvents(
       skipped: row.o_skipped,
     };
   } finally {
-    await sql.end({ timeout: 5 });
+    await closeQuietly(sql, "outbox dispatch");
   }
 }
 
@@ -393,7 +406,7 @@ export function createIndexJobApi(deps: JobDbDeps): IndexJobApiPort | null {
     try {
       return await run(sql);
     } finally {
-      await sql.end({ timeout: 5 });
+      await closeQuietly(sql, "index job api");
     }
   }
 
@@ -540,7 +553,7 @@ export function createPublishJobApi(deps: JobDbDeps): PublishJobApiPort | null {
     try {
       return await run(sql);
     } finally {
-      await sql.end({ timeout: 5 });
+      await closeQuietly(sql, "publish job api");
     }
   }
 
@@ -697,6 +710,6 @@ export async function lookupObjectRefByTokenHash(
   } catch {
     return { found: false };
   } finally {
-    await sql.end({ timeout: 5 });
+    await closeQuietly(sql, "object ref lookup");
   }
 }

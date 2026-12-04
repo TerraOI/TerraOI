@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   createIndexJobApi,
   createJobApi,
   createPublishJobApi,
   dispatchOutboxEvents,
+  lookupObjectRefByTokenHash,
   type JobSql,
 } from "./job-db";
 
@@ -339,5 +340,195 @@ describe("createJobApi — JOB_DB Hyperdrive adapter (T-211 PR-3a)", () => {
         indexGeneration: 1,
       }),
     ).resolves.toEqual({ outcome: "refused" });
+  });
+});
+
+// Follow-up to #357 N3 (#371, #372): a failure to close the client must not replace the result.
+// lease, complete, abort and dispatch may already have committed, and a reported failure invites
+// a duplicate retry.
+describe("job-db — a failure to close the client", () => {
+  const CLOSE_ERROR = "socket closed postgres://inner-host:5432/prod";
+
+  function closeFails(sql: JobSql): void {
+    sql.end = async () => {
+      throw new Error(CLOSE_ERROR);
+    };
+  }
+
+  function spyErrors() {
+    return vi.spyOn(console, "error").mockImplementation(() => undefined);
+  }
+
+  function expectQuietClose(errors: ReturnType<typeof spyErrors>, label: string, times = 1): void {
+    expect(errors).toHaveBeenCalledTimes(times);
+    for (const args of errors.mock.calls) expect(args).toEqual([label, { step: "end" }]);
+    // The close error's text is not logged (it can carry connection detail).
+    expect(JSON.stringify(errors.mock.calls)).not.toMatch(/socket closed|inner-host/);
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("createJobApi lease still returns the leased job", async () => {
+    const { sql } = recordingSql(async () => [
+      {
+        o_found: true,
+        o_job_id: JOB,
+        o_organisation_id: ORG,
+        o_source_version_id: VERSION,
+        o_stage: "extract",
+        o_executor: "local_box",
+        o_parser_generation: "v1",
+        o_index_generation: 1,
+        o_data_class: "internal",
+        o_lease_token: "lease-token-1",
+        o_fence: 3,
+        o_attempt: 2,
+      },
+    ]);
+    closeFails(sql);
+    const errors = spyErrors();
+    const api = createJobApi({ openSql: () => sql })!;
+    await expect(api.lease({ credential: TOKEN, stage: "extract", leaseSeconds: 300 })).resolves.toMatchObject({
+      jobId: JOB,
+      leaseToken: "lease-token-1",
+      fence: 3,
+    });
+    expectQuietClose(errors, "job api client close failed");
+  });
+
+  it("createJobApi complete and abort still return their committed outcomes", async () => {
+    const { sql } = recordingSql(async (call) =>
+      call.sql.includes("abort_parse_job_v1")
+        ? [{ o_outcome: "aborted" }]
+        : [{ o_outcome: "completed", o_artifact_count: 1, o_event_id: EVENT }],
+    );
+    closeFails(sql);
+    const errors = spyErrors();
+    const api = createJobApi({ openSql: () => sql })!;
+    await expect(
+      api.complete({
+        credential: TOKEN,
+        jobId: JOB,
+        leaseToken: "t",
+        fence: 3,
+        sourceVersionId: VERSION,
+        stage: "extract",
+        indexGeneration: 1,
+        artifacts: [{ artifactIndex: 0, bodyText: "hello" }],
+        notes: [],
+        confidence: null,
+      }),
+    ).resolves.toEqual({ outcome: "completed", artifactCount: 1 });
+    await expect(
+      api.abort({ credential: TOKEN, jobId: JOB, leaseToken: "t", fence: 3, reason: "object_missing" }),
+    ).resolves.toEqual({ outcome: "aborted" });
+    expectQuietClose(errors, "job api client close failed", 2);
+  });
+
+  it("dispatchOutboxEvents still returns the dispatched counts", async () => {
+    const { sql } = recordingSql(async () => [{ o_processed: 3, o_enqueued: 2, o_skipped: 1 }]);
+    closeFails(sql);
+    const errors = spyErrors();
+    await expect(dispatchOutboxEvents({ openSql: () => sql }, { credential: TOKEN })).resolves.toEqual({
+      processed: 3,
+      enqueued: 2,
+      skipped: 1,
+    });
+    expectQuietClose(errors, "outbox dispatch client close failed");
+  });
+
+  it("createIndexJobApi writeChunks still returns the completed write", async () => {
+    const { sql } = recordingSql(async () => [
+      { o_outcome: "completed", o_chunk_count: 1, o_vector_count: 1, o_event_id: EVENT },
+    ]);
+    closeFails(sql);
+    const errors = spyErrors();
+    const api = createIndexJobApi({ openSql: () => sql })!;
+    await expect(
+      api.writeChunks({
+        credential: TOKEN,
+        jobId: JOB,
+        leaseToken: "lease",
+        fence: 2,
+        sourceVersionId: VERSION,
+        indexGeneration: 1,
+        embeddingIndexId: "55555555-5555-4555-8555-555555555555",
+        chunks: [
+          {
+            chunkIndex: 0,
+            bodyText: "synthetic chunk",
+            chunkId: "66666666-6666-4666-8666-666666666666",
+            embedding: [0.1, 0.2],
+          },
+        ],
+      }),
+    ).resolves.toEqual({ outcome: "completed", chunkCount: 1, vectorCount: 1, eventId: EVENT });
+    expectQuietClose(errors, "index job api client close failed");
+  });
+
+  it("createPublishJobApi publishVersion still returns the publish", async () => {
+    const { sql } = recordingSql(async () => [
+      {
+        o_outcome: "published",
+        o_source_id: "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+        o_source_version_id: VERSION,
+        o_previous_version_id: null,
+        o_published_at: new Date("2026-11-24T12:00:00.000Z"),
+        o_event_id: EVENT,
+      },
+    ]);
+    closeFails(sql);
+    const errors = spyErrors();
+    const api = createPublishJobApi({ openSql: () => sql })!;
+    await expect(
+      api.publishVersion({
+        credential: TOKEN,
+        jobId: JOB,
+        leaseToken: "lease",
+        fence: 2,
+        sourceVersionId: VERSION,
+        indexGeneration: 1,
+      }),
+    ).resolves.toMatchObject({ outcome: "published", sourceVersionId: VERSION, eventId: EVENT });
+    expectQuietClose(errors, "publish job api client close failed");
+  });
+
+  it("lookupObjectRefByTokenHash still returns found: true", async () => {
+    const { sql } = recordingSql(async () => [
+      { o_found: true, o_object_ref: "org/key.pdf", o_data_class: "internal", o_executor: "local_box" },
+    ]);
+    closeFails(sql);
+    const errors = spyErrors();
+    await expect(
+      lookupObjectRefByTokenHash({ openSql: () => sql }, { tokenHash: DIGEST, jobId: JOB, leaseToken: "t", fence: 1 }),
+    ).resolves.toEqual({ found: true, objectRef: "org/key.pdf", dataClass: "internal", executor: "local_box" });
+    expectQuietClose(errors, "object ref lookup client close failed");
+  });
+
+  it("does not replace the query's own error", async () => {
+    const { sql } = recordingSql(async () => {
+      throw new Error("lease_parse_job_v1: connection reset");
+    });
+    closeFails(sql);
+    const errors = spyErrors();
+    const api = createJobApi({ openSql: () => sql })!;
+    await expect(api.lease({ credential: TOKEN, stage: "extract", leaseSeconds: 300 })).rejects.toThrow(
+      "lease_parse_job_v1: connection reset",
+    );
+    expectQuietClose(errors, "job api client close failed");
+  });
+
+  it("lookupObjectRefByTokenHash still returns found: false when the query and the close both fail", async () => {
+    const { sql } = recordingSql(async () => {
+      throw new Error("object_ref_for_lease_v1: connection reset");
+    });
+    closeFails(sql);
+    const errors = spyErrors();
+    await expect(
+      lookupObjectRefByTokenHash({ openSql: () => sql }, { tokenHash: DIGEST, jobId: JOB, leaseToken: "t", fence: 1 }),
+    ).resolves.toEqual({ found: false });
+    expectQuietClose(errors, "object ref lookup client close failed");
   });
 });
