@@ -25,6 +25,7 @@ const PROJECT_1 = "61000000-0000-4000-8000-000000000001";
 const PROJECT_2 = "61000000-0000-4000-8000-000000000002";
 const VERSION_1 = "71000000-0000-4000-8000-000000000001";
 const VERSION_2 = "71000000-0000-4000-8000-000000000002";
+const RUN = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1";
 const TOKEN = "eyJhbGciOiJFUzI1NiJ9.eyJzdWIiOiJ1In0.sig";
 const BASE = "https://postgrest.test";
 
@@ -97,6 +98,79 @@ describe("audiences (knowledge_submission_audiences_v1)", () => {
       p_cited_source_version_ids: [],
       p_organisation_id: ORG_B,
     });
+  });
+
+  // FAQ-0025: an answer's or a correction's read names the run; the server derives the cited set from
+  // that run's evidence. The organisation still comes only from the context.
+  it("sends the run id for an answer's read, with the context's organisation", async () => {
+    const t = recordingFetch(200, [row()]);
+    const client = createSubmissionRpcClient({ postgrestBaseUrl: BASE, fetchImpl: t.fetchImpl });
+    const outcome = await client.audiences({ context: context(ORG_A), accessToken: TOKEN, agentRunId: RUN });
+    expect(outcome.ok).toBe(true);
+    expect(t.calls).toHaveLength(1);
+    expect(t.calls[0]?.url).toBe(`${BASE}/rpc/knowledge_submission_audiences_v1`);
+    expect(JSON.parse(String(t.calls[0]?.init?.body))).toEqual({
+      p_agent_run_id: RUN,
+      p_cited_source_version_ids: [],
+      p_organisation_id: ORG_A,
+    });
+
+    // The run and a (subset) citation list travel together; the server refuses ids outside the run.
+    const t2 = recordingFetch(200, []);
+    await createSubmissionRpcClient({ postgrestBaseUrl: BASE, fetchImpl: t2.fetchImpl }).audiences({
+      context: context(ORG_B),
+      accessToken: TOKEN,
+      agentRunId: RUN,
+      citedSourceVersionIds: [VERSION_1],
+    });
+    expect(JSON.parse(String(t2.calls[0]?.init?.body))).toEqual({
+      p_agent_run_id: RUN,
+      p_cited_source_version_ids: [VERSION_1],
+      p_organisation_id: ORG_B,
+    });
+  });
+
+  it("a note's read (no run) sends no run id at all", async () => {
+    for (const agentRunId of [undefined, null]) {
+      const t = recordingFetch(200, []);
+      await createSubmissionRpcClient({ postgrestBaseUrl: BASE, fetchImpl: t.fetchImpl }).audiences({
+        context: context(ORG_A),
+        accessToken: TOKEN,
+        citedSourceVersionIds: [VERSION_1],
+        agentRunId,
+      });
+      const body = JSON.parse(String(t.calls[0]?.init?.body)) as Record<string, unknown>;
+      expect(Object.keys(body).sort()).toEqual(["p_cited_source_version_ids", "p_organisation_id"]);
+    }
+  });
+
+  it("rejects a malformed run id without dialling", async () => {
+    const t = recordingFetch(200, []);
+    const client = createSubmissionRpcClient({ postgrestBaseUrl: BASE, fetchImpl: t.fetchImpl });
+    for (const agentRunId of ["not-a-uuid", "", ` ${RUN}`, `${RUN}x`]) {
+      expect(await client.audiences({ context: context(ORG_A), accessToken: TOKEN, agentRunId })).toEqual({
+        ok: false,
+        kind: "validation",
+        message: SAFE_SUBMISSION_RPC_MESSAGE.validation,
+      });
+    }
+    expect(t.calls).toHaveLength(0);
+  });
+
+  it("a run the server refuses (22023) is a rejected outcome, never an empty list or raw SQL text", async () => {
+    const t = recordingFetch(400, {
+      code: "22023",
+      message: "the named run is not an answered run of this caller (FAQ-0025)",
+      details: null,
+      hint: null,
+    });
+    const outcome = await createSubmissionRpcClient({ postgrestBaseUrl: BASE, fetchImpl: t.fetchImpl }).audiences({
+      context: context(ORG_A),
+      accessToken: TOKEN,
+      agentRunId: RUN,
+    });
+    expect(outcome).toEqual({ ok: false, kind: "rejected", message: SAFE_SUBMISSION_RPC_MESSAGE.rejected });
+    expect(JSON.stringify(outcome)).not.toContain("answered run");
   });
 
   it("ignores an organisation smuggled into the input", async () => {

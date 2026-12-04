@@ -150,6 +150,12 @@ export interface WithdrawSubmissionInput {
 export interface SubmissionAudiencesInput {
   context: TenantContext;
   accessToken: string;
+  /**
+   * FAQ-0025: for an `answer` or `correction`, the run the answer came from. The server derives the
+   * cited set from that run's evidence and refuses (22023) a run that is not the caller's answered
+   * or partial run, or a cited id outside it. Absent for a note, whose citations are its own.
+   */
+  agentRunId?: string | null;
   citedSourceVersionIds?: string[];
 }
 
@@ -257,13 +263,17 @@ export function createSubmissionRpcClient(deps: SubmissionRpcDeps): SubmissionRp
 
     async audiences(input) {
       const cited = CitedSourceVersionIds.safeParse(input.citedSourceVersionIds ?? []);
-      if (!cited.success) {
+      const run = input.agentRunId == null ? undefined : UUID.safeParse(input.agentRunId);
+      if (!cited.success || (run !== undefined && !run.success)) {
         return { ok: false, kind: "validation", message: SAFE_SUBMISSION_RPC_MESSAGE.validation };
       }
       const outcome = await withTenantRpc(
         input.context,
         "knowledge_submission_audiences_v1",
-        { p_cited_source_version_ids: cited.data },
+        {
+          p_cited_source_version_ids: cited.data,
+          ...(run === undefined ? {} : { p_agent_run_id: run.data }),
+        },
         input.accessToken,
         config,
       );

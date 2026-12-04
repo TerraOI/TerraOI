@@ -241,7 +241,9 @@ select is_empty($$
            ('public.withdraw_knowledge_submission_v1(uuid, uuid)'::regprocedure),
            -- T-302 (`20261203216000_submission_audience_containment.sql`): FAQ-0018 audience read for
            -- the save form. SECURITY INVOKER, `p_organisation_id` first, scope set inside.
-           ('public.knowledge_submission_audiences_v1(uuid, uuid[])'::regprocedure),
+           -- `20261203219000_submission_derived_citations.sql` (FAQ-0025) replaced it with this
+           -- signature, which takes the run id the submit derives citations from.
+           ('public.knowledge_submission_audiences_v1(uuid, uuid[], uuid)'::regprocedure),
            -- T-213 PR-3 (`20261126130000_review_reclass.sql`): atomic data-class raise (#21).
            ('public.review_reclass_v1(uuid, uuid, text)'::regprocedure),
            -- T-312 PR-5 (`20261126140000_eval_run_writers.sql`): append-only F35 run writer.

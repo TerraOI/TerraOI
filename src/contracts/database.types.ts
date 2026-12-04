@@ -1490,7 +1490,7 @@ isOneToOne: false
 { Args: { "p_project_id": string }; Returns: boolean
                            },
 "knowledge_submission_audiences_v1":
-{ Args: { "p_cited_source_version_ids"?: (string)[],"p_organisation_id": string }; Returns: {
+{ Args: { "p_agent_run_id"?: string,"p_cited_source_version_ids"?: (string)[],"p_organisation_id": string }; Returns: {
               "allowed": boolean,"collection_id": string,"collection_name": string,"project_id": string,"refused_reason": string
             }[]
                            },
