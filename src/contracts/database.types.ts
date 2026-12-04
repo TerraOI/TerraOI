@@ -1432,6 +1432,11 @@ isOneToOne: false
 "create_project_v1":
 { Args: { "p_key": string,"p_name": string,"p_organisation_id": string,"p_visibility": string }; Returns: string
                            },
+"current_access_v1":
+{ Args: { "p_organisation_id": string }; Returns: {
+              "policy_revision": number,"project_ids": (string)[],"service_keys": (string)[]
+            }[]
+                           },
 "current_membership_v1":
 { Args: { "p_organisation_id": string }; Returns: {
               "membership_id": string,"organisation_id": string,"status": string
@@ -1515,6 +1520,11 @@ isOneToOne: false
                            },
 "is_project_member":
 { Args: { "p_project_id": string }; Returns: boolean
+                           },
+"knowledge_submission_audiences_v1":
+{ Args: { "p_agent_run_id"?: string,"p_cited_source_version_ids"?: (string)[],"p_organisation_id": string }; Returns: {
+              "allowed": boolean,"collection_id": string,"collection_name": string,"project_id": string,"refused_reason": string
+            }[]
                            },
 "list_authorized_experts_v1":
 { Args: { "p_organisation_id": string }; Returns: {

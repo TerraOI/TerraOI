@@ -1,6 +1,7 @@
 import { z } from "zod";
 
-import type { HostRecord, MembershipRecord } from "@/platform/tenancy/resolve-tenant-context";
+import { ServiceKey } from "@/contracts/keys";
+import type { AccessRecord, HostRecord, MembershipRecord } from "@/platform/tenancy/resolve-tenant-context";
 import { TENANT_ARGUMENT } from "@/platform/tenancy/tenant-rpc";
 
 /**
@@ -19,7 +20,12 @@ import { TENANT_ARGUMENT } from "@/platform/tenancy/tenant-rpc";
  * ADR-0003 §3b — `set_tenant_scope` raises 28000 for anyone who is not an active member, and the
  * invited claim in F05 has to see its own `invited` row before it can become one.
  *
- * Neither read carries a user id. The database takes it from `auth.uid()`, so this module cannot be
+ * The third user-token read, `current_access_v1` (T-102 D-4, FAQ-0022), has the policy read's shape:
+ * it opens with `set_tenant_scope` and returns the enabled service keys, the caller's active-project
+ * memberships and the policy revision from one statement. It runs only after the membership read
+ * answered `active`.
+ *
+ * None of these reads carries a user id. The database takes it from `auth.uid()`, so this module cannot be
  * asked for someone else's membership — the direct table read it replaces did take a `user_id`
  * filter from the caller.
  *
@@ -43,6 +49,11 @@ export type TenancyDataApi = {
   /** The caller's own membership in `organisationId`, or null when they hold none there. */
   findMembership(organisationId: string, accessToken: string): Promise<MembershipRecord | null>;
   policyRevision(organisationId: string, accessToken: string): Promise<number>;
+  /**
+   * T-102 D-4 (FAQ-0022): enabled service keys, the caller's active-project memberships and the
+   * policy revision, from one scoped read. Call it only after `findMembership` answered `active`.
+   */
+  currentAccess(organisationId: string, accessToken: string): Promise<AccessRecord>;
 };
 
 export type TenancyReadFailureKind = "tenancy" | "backend_failure" | "not_configured";
@@ -83,6 +94,13 @@ const MembershipRow = z.object({
   membership_id: z.uuid(),
   organisation_id: z.uuid(),
   status: z.enum(["invited", "active", "suspended", "removed"]),
+});
+
+/** `current_access_v1` answers exactly one row or raises; a null list is malformed, never "none". */
+const AccessRow = z.object({
+  service_keys: z.array(ServiceKey),
+  project_ids: z.array(z.uuid()),
+  policy_revision: z.number().int().positive(),
 });
 
 function parseJson(text: string): unknown | undefined {
@@ -179,9 +197,10 @@ export function createTenancyDataApi(options: TenancyDataApiOptions): TenancyDat
       return {
         membershipId: parsed.data.membership_id,
         status: parsed.data.status,
-        // Fail-closed and deliberate: the role and project reads belong to T-101c's scoped-RPC path
-        // and T-202, not to the sign-in bootstrap. Empty means "no roles granted yet", never
-        // "everything".
+        // Fail-closed and deliberate. The service and project lists are not this read's to answer:
+        // `currentAccess` (`current_access_v1`, T-102 D-4, FAQ-0022) fills them once the membership is
+        // known to be active, and `resolveTenantContext` takes them from there. Roles stay empty and
+        // are owed (FAQ-0022). Empty means "nothing granted by this read", never "everything".
         roles: [],
         permittedServiceKeys: [],
         permittedProjectIds: [],
@@ -196,6 +215,20 @@ export function createTenancyDataApi(options: TenancyDataApiOptions): TenancyDat
       // refused: `0` would be a plausible-looking revision, and a stale revision silently authorizes.
       if (!parsed.success) throw new TenancyReadError("backend_failure");
       return parsed.data;
+    },
+
+    async currentAccess(organisationId: string, accessToken: string): Promise<AccessRecord> {
+      const text = await dialRpc("current_access_v1", { [TENANT_ARGUMENT]: organisationId }, accessToken);
+      const payload = parseJson(text.trim().length === 0 ? "null" : text);
+      // The function returns one row or raises 28000, so no row is not "no access": it is an answer this
+      // module cannot read, and an empty list here would refuse (or, later, narrow) on a guess.
+      const parsed = AccessRow.safeParse(firstRow(payload));
+      if (!parsed.success) throw new TenancyReadError("backend_failure");
+      return {
+        permittedServiceKeys: parsed.data.service_keys,
+        permittedProjectIds: parsed.data.project_ids,
+        policyRevision: parsed.data.policy_revision,
+      };
     },
   };
 }
