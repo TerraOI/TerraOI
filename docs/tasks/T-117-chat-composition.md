@@ -84,7 +84,7 @@ A signed-in Company1 employee on `company1.terraoi.app` asks a question of a gra
 - **PR-6b (Lane 1; blocked on PR-6a; about 200 lines).**
   - Wire `withDefaultSemanticVerifier(deps, meta)` ([`compose-deps.ts`](../../src/platform/agents/compose-deps.ts):52-58; today imported only by its own test) in `run-chat.ts`. The `meta` is built from the release's verify chain, `minVerifierTier` and limits (`verifier-pass2.ts`:101-115).
   - Send the run outcome and `ComposeAudit` (`compose.ts`:140-163) through `waitUntil` to one scrubbed structured log record. The record carries no secrets and no answer content. Today `http.ts`:223-230 discards the outcome, and nothing on the chat path logs.
-- **PR-7 (`cross-lane`, partly protected; blocked on D-9 and the durable `RunAuditStore` owner (#308 merged); about 300 lines).**
+- **PR-7 (`cross-lane`, partly protected; blocked on D-9 and the durable `RunAuditStore` owner; the R-3 compose-fence prerequisite #308 has merged; about 300 lines).**
   - Thread `runAuditMeta` and `finalForRun` per D-9 through `src/platform/agents/compose.ts`, `src/platform/agents/compose-deps.ts`, `src/platform/gateway/verifier-pass2.ts` (`CreateSemanticVerifierInput`; protected, CODEOWNERS:12) and `src/platform/chat/run-chat.ts`.
   - Add `runAudit` to `GatewayBundle` (`deps.ts`:76-86).
   - Implement the D-9 commit ordering, the zero-attempt rule and the failed-attempt rule.
