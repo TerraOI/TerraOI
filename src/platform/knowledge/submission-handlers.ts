@@ -61,6 +61,7 @@ const FAILURE_STATUS: Record<SubmissionRpcFailureKind, number> = {
   tenancy: 403,
   constraint: 409,
   rejected: 409,
+  audience_refused: 409,
   backend_failure: 503,
   not_configured: 503,
 };
