@@ -4,8 +4,10 @@
 [#137](https://github.com/TerraOI/TerraOI/issues/137); recorded in
 [ADR-0010](../decisions/0010-eval-case-format.md). The executable schema is
 [`src/contracts/eval-case.ts`](../../src/contracts/eval-case.ts); Vitest parses every JSON file under
-`evals/<expert>/` and `evals/<expert>/drafts/`. The nightly runner and `.github/` schedule remain
-T-312 later slices ([#74](https://github.com/TerraOI/TerraOI/issues/74)).
+`evals/<expert>/` and `evals/<expert>/drafts/`. The nightly run is on `main`
+([`.github/workflows/eval-nightly.yml`](../../.github/workflows/eval-nightly.yml),
+[#74](https://github.com/TerraOI/TerraOI/issues/74)), as are the `eval:ci` and `eval:nightly` scripts in
+[`package.json`](../../package.json).
 
 Schemas: [`eval-case.ts`](../../src/contracts/eval-case.ts), [`answer.ts`](../../src/contracts/answer.ts),
 [`data-class.ts`](../../src/contracts/data-class.ts), [`keys.ts`](../../src/contracts/keys.ts) · Plan
@@ -173,25 +175,31 @@ answered:** the folder names the packets use, `evals/uav-expert/` and `evals/gpr
 [`evals/README.md`](../../evals/README.md). Cheap to reverse: two folder renames plus `expertKey` in each
 file; nothing else in the layout depends on the choice.
 
-**Blank 2 — who is an eligible reviewer (`evals.review` does not exist).**
-[`supabase/seed.sql:70-78`](../../supabase/seed.sql) seeds only `chat.ask`, `knowledge.read`,
-`projects.read`, `knowledge.admin`, `members.admin` and `projects.admin`. The column accepts the shape
-(`area ~ '^[a-z0-9_]+(\.[a-z0-9_]+){1,3}$'`,
-[`supabase/migrations/20261105060000_tenancy_core.sql:98`](../../supabase/migrations/20261105060000_tenancy_core.sql))
-and an unseeded-area precedent already exists in a merged migration ("the area #39 will seed",
-[`20261106100000_knowledge_uploads.sql:162`](../../supabase/migrations/20261106100000_knowledge_uploads.sql)).
-The week-3 review-view packet states the same gap ("an `evals.review` area is a scope decision for the
-supervisor", `docs/tasks/T-303-eval-review-view.md:36-40`), and plan §18.3 still has no named UAV/GPR
-reviewers (§20.8 makes it a human step). So step 3 of §14.1 — the only thing that turns a draft into a
-fixture — has no enforced gate yet. **Nothing here grants a permission or names a reviewer.**
+**Blank 2 — who is an eligible reviewer.** Partly resolved by
+[#82](https://github.com/TerraOI/TerraOI/issues/82): the `evals.review` area exists.
+[`supabase/seed.sql:85-88`](../../supabase/seed.sql) seeds it (`admin` on the tenant `admin` role, `write`
+on role `eval_reviewer`), and `member_has_evals_review`
+([`20261125100000_evals.sql:6-39`](../../supabase/migrations/20261125100000_evals.sql)) gates the
+eval-case RPCs with it, so step 3 of §14.1 now has an enforced gate. Still open: plan §18.3 names no
+UAV/GPR reviewers (§20.8 makes it a human step); whether a reviewer must also be entitled to the expert's
+collections (D-20; T-312's negative acceptance box,
+[`docs/tasks/T-312-eval-harness.md:61-64`](../tasks/T-312-eval-harness.md)); the review read for T-303
+([#306](https://github.com/TerraOI/TerraOI/issues/306)); and the review view's nav entry and route
+(T-303). **Nothing here grants a permission or names a reviewer.**
 
-**Blank 3 — the unowned machinery around approval and running.**
-[#74](https://github.com/TerraOI/TerraOI/issues/74): the nightly eval run needs a `schedule:` entry in
-`.github/`, which no packet owns — so this batch ships **no CI wiring**: no `package.json` script, no
-workflow, no validator in `scripts/`. [#73](https://github.com/TerraOI/TerraOI/issues/73): which lane
-delivers F15 and who creates `knowledge_submissions` — that decides how pilot feedback becomes
-`origin: "pilot"` draft cases (plan §14.1 step 5), so the `origin` enum is recorded here but only
-`agent_drafted` is in use in this batch.
+**Blank 3 — the unowned machinery around approval and running.** Resolved by
+[#74](https://github.com/TerraOI/TerraOI/issues/74) and [#73](https://github.com/TerraOI/TerraOI/issues/73).
+T-312 owns the nightly run: [`.github/workflows/eval-nightly.yml`](../../.github/workflows/eval-nightly.yml)
+(schedule and `workflow_dispatch` only, never on a PR) runs `pnpm eval:nightly`. `pnpm eval:ci`
+([`package.json`](../../package.json)) is the eval subset; no workflow calls it, and PR CI runs the same
+files through `pnpm test` ([`ci.yml`](../../.github/workflows/ci.yml)). Pilot feedback (plan §14.1 step 5,
+[#102](https://github.com/TerraOI/TerraOI/issues/102)) becomes `origin: "pilot"` drafts through
+`draft_eval_case_from_feedback_v1`
+([`20261126170000_draft_eval_case_from_feedback.sql`](../../supabase/migrations/20261126170000_draft_eval_case_from_feedback.sql),
+[`draft-from-feedback.ts`](../../src/platform/evals/draft-from-feedback.ts)). Those rows stay in the
+database: export omits `origin = 'pilot'`
+([`20261125100000_evals.sql:386`](../../supabase/migrations/20261125100000_evals.sql)), so a committed
+case file is still only `agent_drafted` or `expert_written`.
 
 **Blank 4 — may an approved client case be committed at all.** The week-3 drafting packet names it as a
 decision owed: "whether an approved client case's expected answer points may be committed **at all**
@@ -211,6 +219,9 @@ The `EvalCase` schema and ADR-0010 landed in T-312's first PR. Still open for a 
 
 ## What this file does not decide
 
-Scoring, thresholds, failure classes and the `pnpm eval:ci` / `eval:nightly` commands (later T-312 PRs);
-the review UI and its permission (T-303); which documents load into staging (`evals/LOADING.md`); the rules in
-[`docs/contracts/README.md`](README.md).
+Scoring, thresholds and failure classes (T-312's
+[`score.ts`](../../src/platform/evals/score.ts), [`thresholds.ts`](../../src/platform/evals/thresholds.ts)
+and [`failure-classes.ts`](../../src/platform/evals/failure-classes.ts); threshold values come from plan
+§14.1 and none is set here), and the `pnpm eval:ci` / `eval:nightly` commands
+([`package.json`](../../package.json)); the review UI (T-303); which documents load into staging
+(`evals/LOADING.md`); the rules in [`docs/contracts/README.md`](README.md).
