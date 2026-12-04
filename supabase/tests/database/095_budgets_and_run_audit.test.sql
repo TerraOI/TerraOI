@@ -4,7 +4,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(38);
+select plan(39);
 
 select has_schema('budget_ledger', '1 budget_ledger schema exists');
 select has_role('toi_budget_ledger', '2 toi_budget_ledger NOLOGIN role exists');
@@ -389,6 +389,28 @@ select is((select (state, used_units)::text from public.budget_reservations
 update public.organisations set status = 'provisioning' where id = '11111111-1111-4111-8111-111111111111';
 select is(pg_temp.res('00000000-0000-4000-8000-00000000f002', 'z-2', null, 10), '55000',
   '38 a tenant that is not yet active (provisioning) cannot open a reservation either');
+
+-- The file is one transaction that rolls back only at the end, so put company1 back to `active` here:
+-- a case added below must not depend on running after the suspension cases.
+update public.organisations set status = 'active' where id = '11111111-1111-4111-8111-111111111111';
+
+-- 39 pins existing fail-closed behaviour: an organisation id with no organisations row has a null
+-- status, which is distinct from 'active', so reserve_v1 refuses with 55000 before it looks for a
+-- budget account (that lookup would raise P0001).
+select is(
+  pg_temp.reserve_id(
+    '99999999-9999-4999-8999-999999999999',
+    '00000000-0000-4000-8000-00000000f003',
+    'z-3',
+    null,
+    'compose',
+    'local_box',
+    5,
+    5
+  ),
+  '55000',
+  '39 an organisation id with no organisations row cannot open a reservation (55000, not P0001)'
+);
 
 select * from finish();
 rollback;
