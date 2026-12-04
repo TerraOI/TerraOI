@@ -223,7 +223,6 @@ describe("review handlers", () => {
       request("/api/knowledge/review/reclass", {
         collectionId: COLLECTION,
         newDataClass: "internal",
-        organisationId: "22222222-2222-4222-8222-222222222222",
       }),
       d,
     );
@@ -231,6 +230,20 @@ describe("review handlers", () => {
     expect(await res.json()).toEqual({ auditId: AUDIT_ID });
     expect(seenOrg).toBe(ORG);
     expect(seenClass).toBe("internal");
+
+    // Strict like the other three bodies: an organisation named in the body is refused, not stripped.
+    seenOrg = undefined;
+    const namesOrg = await handleReclassCollection(
+      request("/api/knowledge/review/reclass", {
+        collectionId: COLLECTION,
+        newDataClass: "internal",
+        organisationId: "22222222-2222-4222-8222-222222222222",
+      }),
+      d,
+    );
+    expect(namesOrg.status).toBe(400);
+    expect((await namesOrg.json()).error.code).toBe("invalid_request");
+    expect(seenOrg).toBeUndefined();
 
     const badOrigin = await handleReclassCollection(
       request(
@@ -402,6 +415,35 @@ describe.each(ROUTES)("review $name refusals", ({ handler, path, body }) => {
     expect(calls()).toBe(0);
   });
 
+  it("refuses a multibyte body over 8 KiB in bytes (but not in UTF-16 units) as 413 without a declared length", async () => {
+    const { deps: d, calls } = countingDeps();
+    // "é" is one UTF-16 unit but two UTF-8 bytes: the limit is in bytes, not string length.
+    const oversized = JSON.stringify({ ...body, pad: "é".repeat(4_200) });
+    expect(oversized.length).toBeLessThanOrEqual(8_192);
+    expect(new TextEncoder().encode(oversized).byteLength).toBeGreaterThan(8_192);
+    const res = await handler(
+      rawRequest(path, oversized, {
+        "content-type": "application/json",
+        origin: ORIGIN,
+      }),
+      d,
+    );
+    expect(res.status).toBe(413);
+    expect((await res.json()).error.code).toBe("payload_too_large");
+    expect(calls()).toBe(0);
+  });
+
+  it("refuses a body that names an organisation (or any extra key) as 400 invalid_request and never calls the client", async () => {
+    const { deps: d, calls } = countingDeps();
+    const res = await handler(
+      request(path, { ...body, organisationId: "22222222-2222-4222-8222-222222222222" }),
+      d,
+    );
+    expect(res.status).toBe(400);
+    expect((await res.json()).error.code).toBe("invalid_request");
+    expect(calls()).toBe(0);
+  });
+
   it("accepts a body of exactly 8 KiB, declared and actual, so the limit is not tighter", async () => {
     const { deps: d, calls } = countingDeps();
     const json = JSON.stringify(body);
@@ -434,6 +476,46 @@ describe.each(ROUTES)("review $name refusals", ({ handler, path, body }) => {
       expect(calls()).toBe(0);
     },
   );
+});
+
+/** The two routes whose bodies carry free text, so a multibyte body can still parse. */
+const REASON_ROUTES = ROUTES.filter(
+  (route) => route.name === "decision" || route.name === "revoke",
+);
+
+describe.each(REASON_ROUTES)("review $name body limit counts UTF-8 bytes", ({ handler, path, body }) => {
+  /** A JSON body with a multibyte reason, padded with JSON whitespace to exactly `bytes` UTF-8 bytes. */
+  function multibyteBody(bytes: number): string {
+    const json = JSON.stringify({ ...body, reason: "é".repeat(500) });
+    const size = new TextEncoder().encode(json).byteLength;
+    return json + " ".repeat(bytes - size);
+  }
+
+  it("accepts a multibyte body of exactly 8 KiB in bytes", async () => {
+    const { deps: d, calls } = countingDeps();
+    const atLimit = multibyteBody(8_192);
+    expect(new TextEncoder().encode(atLimit).byteLength).toBe(8_192);
+    expect(atLimit.length).toBeLessThan(8_192);
+    const res = await handler(
+      rawRequest(path, atLimit, { "content-type": "application/json", origin: ORIGIN }),
+      d,
+    );
+    expect(res.status).toBe(200);
+    expect(calls()).toBe(1);
+  });
+
+  it("refuses the same multibyte body one byte over 8 KiB as 413 and never calls the client", async () => {
+    const { deps: d, calls } = countingDeps();
+    const overLimit = multibyteBody(8_193);
+    expect(new TextEncoder().encode(overLimit).byteLength).toBe(8_193);
+    const res = await handler(
+      rawRequest(path, overLimit, { "content-type": "application/json", origin: ORIGIN }),
+      d,
+    );
+    expect(res.status).toBe(413);
+    expect((await res.json()).error.code).toBe("payload_too_large");
+    expect(calls()).toBe(0);
+  });
 });
 
 /** Bodies readJsonBody would refuse (415, 413, 413, 400) if it ran before the gate. */
