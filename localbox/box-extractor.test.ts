@@ -1,7 +1,9 @@
 import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 
 // The default runner's only seam is `spawn`; a fake child keeps these tests off the real shell.
 const spawnMock = vi.hoisted(() => vi.fn());
@@ -21,14 +23,18 @@ import {
 import type { ArtifactInput } from "./ocr-pull";
 
 class FakeChild extends EventEmitter {
-  readonly stdout = new EventEmitter();
-  readonly stderr = new EventEmitter();
+  readonly stdout = Object.assign(new EventEmitter(), { destroy: vi.fn() });
+  readonly stderr = Object.assign(new EventEmitter(), { destroy: vi.fn() });
   readonly stdin = Object.assign(new EventEmitter(), { end: vi.fn() });
   readonly kill = vi.fn(() => true);
+  // No pid by default: a spawn that failed has none, and the runner then falls back to `kill`.
+  constructor(readonly pid?: number) {
+    super();
+  }
 }
 
-function nextFakeChild(): FakeChild {
-  const child = new FakeChild();
+function nextFakeChild(pid?: number): FakeChild {
+  const child = new FakeChild(pid);
   spawnMock.mockReturnValueOnce(child);
   return child;
 }
@@ -406,5 +412,209 @@ describe("localbox/box-extractor.ts — default command runner output cap (T-211
     });
     expect(JSON.stringify(result)).not.toContain("synthetic document words");
     expect(child.kill).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("localbox/box-extractor.ts — default command runner process-group kill (T-211, #359 follow-up)", () => {
+  const PID = 4242;
+  const realPlatform = Object.getOwnPropertyDescriptor(process, "platform")!;
+  let processKill: MockInstance<typeof process.kill>;
+
+  function onPlatform(platform: NodeJS.Platform): void {
+    Object.defineProperty(process, "platform", { ...realPlatform, value: platform });
+  }
+
+  beforeEach(() => {
+    // Never signal a real process group from a test.
+    processKill = vi.spyOn(process, "kill").mockImplementation(() => true);
+    onPlatform("linux");
+  });
+
+  afterEach(() => {
+    Object.defineProperty(process, "platform", realPlatform);
+    processKill.mockRestore();
+    vi.useRealTimers();
+  });
+
+  it("spawns the shell as the leader of its own process group off Windows", () => {
+    // Fake timers: the run is left pending, so its 1 s timeout must never fire on a real clock after
+    // afterEach has restored process.kill (it would send a real SIGKILL to process group -4242).
+    vi.useFakeTimers();
+    nextFakeChild(PID);
+    const run = createDefaultCommandRunner();
+    run({ command: "ocr-engine | post", stdin: new Uint8Array([1]), timeoutMs: 1_000 }).catch(
+      () => undefined,
+    );
+    expect(spawnMock).toHaveBeenLastCalledWith(
+      "ocr-engine | post",
+      expect.objectContaining({ shell: true, detached: true }),
+    );
+  });
+
+  it("on timeout, SIGKILLs the whole group once and stops reading its streams", async () => {
+    vi.useFakeTimers();
+    const child = nextFakeChild(PID);
+    const run = createDefaultCommandRunner();
+    const pending = run({ command: "ocr-engine", stdin: new Uint8Array([1]), timeoutMs: 1_000 });
+    pending.catch(() => undefined);
+
+    vi.advanceTimersByTime(1_000);
+
+    await expect(pending).rejects.toThrow("ocr_command_timeout");
+    expect(processKill).toHaveBeenCalledTimes(1);
+    expect(processKill).toHaveBeenCalledWith(-PID, "SIGKILL");
+    expect(child.kill).not.toHaveBeenCalled();
+    expect(child.stdout.destroy).toHaveBeenCalledTimes(1);
+    expect(child.stderr.destroy).toHaveBeenCalledTimes(1);
+    // A grandchild still writing, then the close, change nothing: still one kill.
+    child.stdout.emit("data", Buffer.from("late"));
+    child.emit("close", null);
+    expect(processKill).toHaveBeenCalledTimes(1);
+  });
+
+  it("on the output cap, SIGKILLs the whole group once and stops reading its streams", async () => {
+    vi.useFakeTimers();
+    const child = nextFakeChild(PID);
+    const run = createDefaultCommandRunner({ maxOutputBytes: 4 });
+    const pending = run({ command: "ocr-engine", stdin: new Uint8Array([1]), timeoutMs: 60_000 });
+
+    child.stdout.emit("data", Buffer.from("12345"));
+
+    await expect(pending).rejects.toThrow("ocr_command_output_too_large");
+    expect(processKill).toHaveBeenCalledTimes(1);
+    expect(processKill).toHaveBeenCalledWith(-PID, "SIGKILL");
+    expect(child.kill).not.toHaveBeenCalled();
+    expect(child.stdout.destroy).toHaveBeenCalledTimes(1);
+    expect(child.stderr.destroy).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+    child.stderr.emit("data", Buffer.from("late"));
+    vi.advanceTimersByTime(60_000);
+    expect(processKill).toHaveBeenCalledTimes(1);
+  });
+
+  it("a group that is already gone (ESRCH) does not throw out of the timeout or the cap", async () => {
+    processKill.mockImplementation(() => {
+      throw Object.assign(new Error("kill ESRCH"), { code: "ESRCH" });
+    });
+    vi.useFakeTimers();
+
+    const timedOut = nextFakeChild(PID);
+    const timeoutRun = createDefaultCommandRunner()({
+      command: "ocr-engine",
+      stdin: new Uint8Array([1]),
+      timeoutMs: 1_000,
+    });
+    timeoutRun.catch(() => undefined);
+    expect(() => vi.advanceTimersByTime(1_000)).not.toThrow();
+    await expect(timeoutRun).rejects.toThrow("ocr_command_timeout");
+    expect(timedOut.stdout.destroy).toHaveBeenCalledTimes(1);
+
+    const capped = nextFakeChild(PID + 1);
+    const capRun = createDefaultCommandRunner({ maxOutputBytes: 4 })({
+      command: "ocr-engine",
+      stdin: new Uint8Array([1]),
+      timeoutMs: 60_000,
+    });
+    expect(() => capped.stdout.emit("data", Buffer.from("12345"))).not.toThrow();
+    await expect(capRun).rejects.toThrow("ocr_command_output_too_large");
+    expect(capped.stdout.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it("on Windows (no process groups) it keeps today's behaviour: SIGKILL the shell only", async () => {
+    onPlatform("win32");
+    vi.useFakeTimers();
+    const child = nextFakeChild(PID);
+    const run = createDefaultCommandRunner();
+    const pending = run({ command: "ocr-engine", stdin: new Uint8Array([1]), timeoutMs: 1_000 });
+    pending.catch(() => undefined);
+    expect(spawnMock).toHaveBeenLastCalledWith(
+      "ocr-engine",
+      expect.objectContaining({ shell: true, detached: false, windowsHide: true }),
+    );
+
+    vi.advanceTimersByTime(1_000);
+
+    await expect(pending).rejects.toThrow("ocr_command_timeout");
+    expect(processKill).not.toHaveBeenCalled();
+    expect(child.kill).toHaveBeenCalledTimes(1);
+    expect(child.kill).toHaveBeenCalledWith("SIGKILL");
+    expect(child.stdout.destroy).toHaveBeenCalledTimes(1);
+    expect(child.stderr.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it("with no pid (the spawn failed) it falls back to SIGKILL on the child", async () => {
+    const child = nextFakeChild();
+    const run = createDefaultCommandRunner({ maxOutputBytes: 4 });
+    const pending = run({ command: "ocr-engine", stdin: new Uint8Array([1]), timeoutMs: 60_000 });
+
+    child.stdout.emit("data", Buffer.from("12345"));
+
+    await expect(pending).rejects.toThrow("ocr_command_output_too_large");
+    expect(processKill).not.toHaveBeenCalled();
+    expect(child.kill).toHaveBeenCalledTimes(1);
+    expect(child.kill).toHaveBeenCalledWith("SIGKILL");
+  });
+});
+
+describe("localbox/box-extractor.ts — default command runner option and buffer guards (T-211, #359 follow-up)", () => {
+  it.each([Number.NaN, -1, 0, 1.5, Number.POSITIVE_INFINITY])(
+    "refuses maxOutputBytes %s when the runner is created, before any spawn",
+    (maxOutputBytes) => {
+      spawnMock.mockClear();
+      expect(() => createDefaultCommandRunner({ maxOutputBytes })).toThrow(RangeError);
+      expect(spawnMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it("accepts a positive whole maxOutputBytes", () => {
+    expect(() => createDefaultCommandRunner({ maxOutputBytes: 1 })).not.toThrow();
+  });
+
+  // A full GC shows whether anything still holds a chunk. The fake child (and so the runner's
+  // `data` listeners and the arrays they close over) stays reachable from this test throughout, so
+  // only the runner clearing its arrays can make a buffered chunk collectable.
+  setFlagsFromString("--expose-gc");
+  const gc = runInNewContext("gc") as () => void;
+
+  function emitUnreferenced(stream: EventEmitter, bytes: number): WeakRef<Buffer> {
+    const chunk = Buffer.alloc(bytes, 0x61);
+    stream.emit("data", chunk);
+    return new WeakRef(chunk);
+  }
+
+  async function collectGarbage(): Promise<void> {
+    // A WeakRef keeps its target alive until the current job ends; let that job end first.
+    await new Promise((resolve) => setImmediate(resolve));
+    gc();
+  }
+
+  it("control: a run still in progress keeps what it buffered (the GC probe sees retention)", async () => {
+    const child = nextFakeChild();
+    const run = createDefaultCommandRunner({ maxOutputBytes: 64 });
+    const pending = run({ command: "ocr-engine", stdin: new Uint8Array([1]), timeoutMs: 60_000 });
+
+    const held = emitUnreferenced(child.stdout, 5);
+    await collectGarbage();
+    expect(held.deref()).toBeDefined();
+
+    child.emit("close", 0);
+    await expect(pending).resolves.toEqual({ exitCode: 0, stdout: "aaaaa", stderr: "" });
+  });
+
+  it("drops what it buffered once the cap refuses the run", async () => {
+    const child = nextFakeChild();
+    const run = createDefaultCommandRunner({ maxOutputBytes: 8 });
+    const pending = run({ command: "ocr-engine", stdin: new Uint8Array([1]), timeoutMs: 60_000 });
+
+    const bufferedOut = emitUnreferenced(child.stdout, 5);
+    const bufferedErr = emitUnreferenced(child.stderr, 3);
+    child.stdout.emit("data", Buffer.from("x"));
+
+    await expect(pending).rejects.toThrow("ocr_command_output_too_large");
+    // The listeners (and the arrays they close over) are still attached to a live child.
+    expect(child.stdout.listenerCount("data")).toBe(1);
+    await collectGarbage();
+    expect(bufferedOut.deref()).toBeUndefined();
+    expect(bufferedErr.deref()).toBeUndefined();
   });
 });

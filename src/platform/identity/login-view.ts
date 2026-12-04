@@ -28,9 +28,9 @@ export interface LoginViewPorts {
   /** The `IDENTITY_SESSION_KEY` binding; null means sign-in is unavailable on this deployment. */
   signingSecret(): string | null;
   /**
-   * The server-side session store (#37 option b). Null on a deployment where the row is not
-   * reachable yet, which is the honest state until #75 settles the carrier: nobody is signed in,
-   * rather than a cookie being trusted on its own.
+   * The server-side session store (#37 option b). Null when the `SESSION_DB` binding is absent on
+   * this deployment (ADR-0003 §3a, #171): nobody is signed in, rather than a cookie being trusted on
+   * its own.
    */
   sessionStore(): SessionStore | null;
   /** Cipher for reading the sealed token pair so membership RLS can use the user's JWT. */

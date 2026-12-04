@@ -9,7 +9,7 @@
 // Four properties this file exists to keep, each pinned in provision-tenant.test.mjs:
 //
 // 1. **The rules here are the rules in the migration, not a paraphrase of them.** `RULES` and
-//    `RESERVED_SLUGS` are compared character-for-character against the SQL off disk (tests 8-9).
+//    `RESERVED_SLUGS` are compared character-for-character against the SQL off disk (tests 8-9c).
 // 2. **No credential passes through a string this file writes.** The DSN arrives in
 //    `CONTROL_PLANE_DB` and is handed to the driver and nowhere else (tests 22, 30, 33). AGENTS §4.6.
 // 3. **A provisioning run reports what the database ended up with.** The RPC returns status, host,
@@ -26,13 +26,17 @@ import postgres from "postgres";
 export const RULES = {
   slug: /^[a-z0-9][a-z0-9-]{1,62}$/,
   host: /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9]))+$/,
-  locale: /^[a-z]{2}(-[A-Z][a-z]{2})?$/,
-  timezone: /^[A-Za-z]{1,32}(\/[A-Za-z0-9_+.-]{1,32})?$/,
+  // #67: the widened organisations CHECKs (20261203210000), which provision_tenant_v1 checks exactly.
+  locale: /^[a-z]{2,3}(-([A-Z]{2}|[0-9]{3}))?$/,
+  timezone: /^[A-Za-z][A-Za-z0-9_+-]*(\/[A-Za-z0-9_+-]+){0,2}$/,
 };
 
 export const RESERVED_SLUGS = ["admin", "platform", "staging", "www", "terraoi"];
 
 export const HOST_MAX_DOTS = 2;
+
+// The timezone CHECK's length ceiling; a regex alone cannot say it (tests 9b, 9c).
+export const TIMEZONE_MAX_LENGTH = 64;
 
 const LIMITS = { displayName: 200, reason: 500, requestedBy: 200 };
 
@@ -41,8 +45,8 @@ const USAGE = [
   "     --slug <tenant-slug>       lowercase, 2-63, dashes not at either end",
   "     --host <exact-host>        one host, no scheme, at most one subdomain level below the zone",
   "     --name <display-name>      up to 200 characters",
-  "     --locale <locale>          default en; the merged CHECK rejects en-GB today (#67)",
-  "     --timezone <IANA-name>     default UTC; the merged CHECK allows exactly one slash (#67)",
+  "     --locale <locale>          default en; a language with an optional region, e.g. en-GB, es-419",
+  "     --timezone <IANA-name>     default UTC; up to three levels and 64 characters, e.g. Europe/London",
   "     --reason <text>            required: why this tenant is being created",
   "     --requested-by <text>      required: who asked, recorded as named and not verified",
   "     --service <service-key>    repeatable: entitle the tenant to this active service (T-311)",
@@ -138,11 +142,12 @@ export function validateRequest(request) {
   }
 
   if (typeof request.locale !== "string" || !RULES.locale.test(request.locale)) {
-    errors.push(`locale must match the merged organisations.locale CHECK — #67: en-GB does not match it today, and this script will not work around that CHECK`);
+    errors.push("locale must match the organisations.locale CHECK: a two- or three-letter lowercase language, optionally a two-capital or three-digit region (en, en-GB, es-419)");
   }
 
-  if (typeof request.timezone !== "string" || !RULES.timezone.test(request.timezone)) {
-    errors.push(`timezone must match the merged CHECK — #67: it allows exactly one slash, so America/Argentina/Buenos_Aires is refused until someone widens it`);
+  if (typeof request.timezone !== "string" || !RULES.timezone.test(request.timezone)
+    || request.timezone.length > TIMEZONE_MAX_LENGTH) {
+    errors.push(`timezone must match the organisations.timezone CHECK: an IANA-shaped name of up to three levels and ${TIMEZONE_MAX_LENGTH} characters, letters, digits, _ + - only (UTC, Europe/London, America/Argentina/Buenos_Aires)`);
   }
 
   if (typeof request.reason !== "string" || request.reason.trim() === "") {

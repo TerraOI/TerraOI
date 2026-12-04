@@ -58,7 +58,7 @@ export const OBJECT_DOWNLOAD_TIMEOUT_MS = 120_000;
 export const MAX_OBJECT_URL_SECONDS = 300;
 
 /**
- * Mirrors `job_api.abort_reasons()` (`20261109230000_ocr_job_leases.sql:109-114`). The SQL array is
+ * Mirrors `job_api.abort_reasons()` (`20261120212000_ocr_job_leases.sql:108-113`). The SQL array is
  * the authority; this union is a compile-time echo so a call site cannot invent a reason — and the
  * box names fewer of them than exist, because it owns no other decision.
  */

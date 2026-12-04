@@ -98,6 +98,14 @@ language sql immutable as $fn$
     from generate_series(1, p_dims) as g;
 $fn$;
 
+-- Nonzero, non-constant vector (k/8 values are exact in float4), so test 26 can tell "unchanged"
+-- from "rewritten as zeros" (#318 N1).
+create function pg_temp.distinct_vector(p_dims integer) returns text
+language sql immutable as $fn$
+  select '[' || string_agg((((g % 7) + 1) * 0.125)::text, ',' order by g) || ']'
+    from generate_series(1, p_dims) as g;
+$fn$;
+
 insert into public.chunk_embeddings (
   id, organisation_id, chunk_id, index_id, index_generation, embedding
 ) values (
@@ -309,7 +317,7 @@ insert into public.chunk_embeddings (
   '81000000-0000-4000-8000-0000000000b3',
   '91000000-0000-4000-8000-0000000000e3',
   1,
-  pg_temp.zero_vector(1024)::extensions.vector
+  pg_temp.distinct_vector(1024)::extensions.vector
 );
 
 select is((select count(*)::int from public.chunk_embeddings
@@ -336,8 +344,10 @@ select is((select id from public.chunk_embeddings
             where chunk_id = '81000000-0000-4000-8000-0000000000b3'),
   'a1000000-0000-4000-8000-0000000000b3'::uuid,
   '25 the vector row id is unchanged: it was not deleted and re-embedded');
-select is((select embedding::text = pg_temp.zero_vector(1024) from public.chunk_embeddings
-            where id = 'a1000000-0000-4000-8000-0000000000b3'), true,
+select is((select embedding = pg_temp.distinct_vector(1024)::extensions.vector
+                   and embedding <> pg_temp.zero_vector(1024)::extensions.vector
+              from public.chunk_embeddings
+             where id = 'a1000000-0000-4000-8000-0000000000b3'), true,
   '26 the vector value is unchanged');
 select is((select data_class from public.knowledge_chunks
             where id = '81000000-0000-4000-8000-0000000000b3'), 'internal',

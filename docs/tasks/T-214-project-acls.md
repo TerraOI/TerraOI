@@ -1,6 +1,6 @@
 # T-214 Project-scoped ACLs through retrieval, citations and history
 
-Lane: 2 · Week: 2 · Protected: yes (`supabase/migrations/`) · Depends on: T-111, T-114, T-213, T-104 · Status: in progress (wyu610, handed over from wyuinline by the owner on 2026-12-03; open: #322; earlier work by wyuinline) — **PR-1** (this branch) `source_acl_bindings` + `authorize_source_access_v1` + pgTAP `060` (citation/history/staging deferred: T-104 / T-203)
+Lane: 2 · Week: 2 · Protected: yes (`supabase/migrations/`) · Depends on: T-111, T-114, T-213, T-104 · Status: in progress (wyu610, handed over from wyuinline by the owner on 2026-12-03; open: none; #322 pre-delivery recheck merged; earlier work by wyuinline) — **PR-1** (this branch) `source_acl_bindings` + `authorize_source_access_v1` + pgTAP `060` (citation/history/staging deferred: T-104 / T-203)
 Plan refs: §6.2 (read predicate, derived outputs), §8.2, §16 (tenant/source ACL row), §20.4 item 5; F08, F16, F17, F24
 
 ## Supervisor rulings to apply (2026-11-09)
@@ -19,7 +19,7 @@ These supersede anything below that disagrees.
 - **Binding writes:** no write path exists in PR-1 (insert, update and delete are revoked, and there is no RPC).
   `bind_source_to_project_v1` lands in T-214 PR-2 with the admin UI. Until then, 060's owner-side
   inserts are the only writers.
-- **`permittedProjectIds` parity, D-4** ([#297 ruling](https://github.com/TerraOI/TerraOI/issues/297#issuecomment-7384587735), 2026-12-03; FAQ-0022): in M1, `TenantContext.permittedProjectIds` means the caller's memberships in **active** projects, not every organisation-visible project. That matches `collection_is_readable` and `source_audience_allows`, so the context filter and retrieval give one answer (F08). Widening it later needs parity in this packet's SQL first. A `projects.status` or `projects.visibility` change does not bump `policy_revision` today: tracked with T-202's archive work.
+- **`permittedProjectIds` parity, D-4** ([#297 ruling](https://github.com/TerraOI/TerraOI/issues/297#issuecomment-7384587735), 2026-12-03; FAQ-0022): in M1, `TenantContext.permittedProjectIds` means the caller's memberships in **active** projects, not every organisation-visible project. That matches `collection_is_readable` and `source_audience_allows`, so the context filter and retrieval give one answer (F08). Widening it later needs parity in this packet's SQL first. A `projects.status` or `projects.visibility` change bumps `policy_revision` since `20261203217000_projects_policy_revision.sql` (#339, owner ruling on #98).
 
 ## Goal
 Project is a real information boundary, not a label: one access decision decides what retrieval

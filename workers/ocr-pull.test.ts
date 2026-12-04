@@ -32,7 +32,8 @@ import { createStorageUrlSigner, type ObjectUrlSigner } from "./object-signing";
  * socket evidence covers the mint and the read. The job-API leg is the injected `JobApiPort`: the
  * deployment's adapter is the `JOB_DB` connection (PR-3), so that double is in-memory, and it keeps
  * the merged compare arms — credential digest, executor, lease token, fence, status, server-side
- * expiry, revoked version (`20261109230000_ocr_job_leases.sql:351-361`, `:722-768`).
+ * expiry, revoked version (`20261120212000_ocr_job_leases.sql`: renew `:417-428`, complete
+ * `:532-553`, the object locator `:753-763`).
  *
  * Everything here is synthetic and low-entropy. `LEAK_MARKERS` is the leak check: none of those
  * strings may appear in an event, an artifact note or an outbox payload.
@@ -360,7 +361,7 @@ class FakeJobApi implements JobApiPort {
   }
 }
 
-// ── the extractor port: T-212 is not merged, and this is the whole of what the loop assumes ──────
+// ── the extractor port: all the loop assumes; production wires createCloudExtractor() ────────────
 
 const ONE_ARTIFACT: ArtifactInput[] = [
   { artifactIndex: 0, bodyText: "synthetic extracted text", locator: { page: 1 }, confidence: 0.91 },

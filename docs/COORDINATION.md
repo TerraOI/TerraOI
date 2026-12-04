@@ -133,13 +133,18 @@ One file per packet under `supabase/tests/database/`. Claim a new number in the 
 | 037 | `037_search_corpus` | T-114 ([#136](https://github.com/TerraOI/TerraOI/issues/136)) |
 | 040 | `040_knowledge_uploads` | T-112 (merged) |
 | 041 | `041_knowledge_uploads_guard` | T-112c ([#96](https://github.com/TerraOI/TerraOI/issues/96)) |
+| 042 | `042_knowledge_storage` | T-112d ([#38](https://github.com/TerraOI/TerraOI/issues/38); Storage RLS and `find_upload_session_v1`) |
 | 045 | `045_ingestion_jobs` | T-211 |
 | 046 | `046_provider_configuration` | T-116 ([#143](https://github.com/TerraOI/TerraOI/pull/143); four §6.1 tables, narrow-only and one-revision guards, and the tenant-policy read closed to both request roles per FAQ-0011) |
+| 047 | `047_index_stage_lease` | T-113 (index-stage lease) |
+| 048 | `048_publish_stage_lease` | T-113 (publish-stage lease) |
+| 049 | `049_publish_respects_review` | T-213 publication rule on the worker path (TOI-013) |
 | 050 | `050_review_publish` | T-213 |
 | 051 | `051_review_reclass` | T-213 (#21 cascade) |
 | 060 | `060_project_acl` | T-214 |
 | 070 | `070_exact_lookup` | T-216 |
 | 075 | `075_experts_and_prompts` | T-311 |
+| 076 | `076_list_authorized_experts` | T-311 ([#221](https://github.com/TerraOI/TerraOI/pull/221) N1) |
 | 080 | `080_forms` | T-301 |
 | 085 | `085_chat_feedback` | T-302 |
 | 087 | `087_knowledge_submissions` | T-302b |

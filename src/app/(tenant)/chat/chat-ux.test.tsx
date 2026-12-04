@@ -210,3 +210,41 @@ describe("progress wording (T-203)", () => {
     expect(text).toBe("Trying another route for this question…");
   });
 });
+
+describe("answer meta (T-203, #324 N1)", () => {
+  /** The meta line under a delivered answer's summary, after the given progress events (if any). */
+  async function answerMeta(progress: Array<Record<string, unknown>>) {
+    const channel = createFrameChannel();
+    vi.stubGlobal("fetch", async () => sseResponse(channel).response);
+    const view = render(<ChatPanel experts={EXPERTS} />);
+    fireEvent.change(view.container.querySelector("textarea") as HTMLTextAreaElement, { target: { value: "q?" } });
+    fireEvent.click(view.container.querySelector('button[type="submit"]') as HTMLButtonElement);
+    const base = { runId: RUN_ID, conversationId: CONVERSATION, emittedAt: "2026-11-25T09:00:00.000Z" };
+    for (const event of progress) channel.push({ kind: "progress", event: { ...base, ...event } } as ChatFrame);
+    const answer = answeredFixture(RUN_ID);
+    channel.push({ kind: "answer", answer, persisted: true });
+    channel.close();
+    const summary = await screen.findByText(answer.summary);
+    // The progress list is gone once the answer is shown, so only the answer meta can carry the label.
+    expect(view.container.querySelector('ul[aria-label="Progress"]')).toBeNull();
+    return summary.nextElementSibling?.textContent ?? "";
+  }
+
+  it("labels an answer from a lexical_only run as reduced search quality", async () => {
+    const meta = await answerMeta([{ type: "searching", retrievalMode: "lexical_only" }]);
+    expect(meta).toContain("Answered from your documents");
+    expect(meta).toContain("reduced search quality (keyword search only)");
+  });
+
+  it("does not label an answer from a hybrid run", async () => {
+    const meta = await answerMeta([{ type: "searching", retrievalMode: "hybrid" }]);
+    expect(meta).toContain("Answered from your documents");
+    expect(meta).not.toMatch(/reduced search quality|keyword search only/);
+  });
+
+  it("does not label an answer when no searching event arrived", async () => {
+    const meta = await answerMeta([]);
+    expect(meta).toContain("Answered from your documents");
+    expect(meta).not.toMatch(/reduced search quality|keyword search only/);
+  });
+});
