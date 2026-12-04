@@ -56,6 +56,7 @@ export function feedbackHttpDeps(
     session: buildSessionReader(env, options.hostOptions),
     rpc: {
       postgrestBaseUrl: chatPostgrestBase(env),
+      publishableKey: env.SUPABASE_ANON_KEY,
       ...(options.fetchImpl === undefined ? {} : { fetchImpl: options.fetchImpl }),
     },
   };
