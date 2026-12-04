@@ -20,6 +20,7 @@ import {
   HOST_MAX_DOTS,
   RESERVED_SLUGS,
   RULES,
+  TIMEZONE_MAX_LENGTH,
   connectFromEnv,
   connectWithPostgres,
   entitleTenant,
@@ -31,15 +32,26 @@ import {
 } from "./provision-tenant.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
+const migrationsDir = path.join(here, "..", "supabase", "migrations");
+// The provisioning rules live in whichever migration last (re)defines provision_tenant_v1: the
+// lifecycle migration created it, and the #67 follow-up re-creates it. Located by content, not by
+// full name: COORDINATION §3 may re-rule a timestamp, and that must not take this test down with it,
+// and a later `create or replace` must not leave tests 8, 9, 9c and 14b reading a superseded body.
 const migrationPath = path.join(
-  here,
-  "..",
-  "supabase",
-  "migrations",
-  // Located by suffix, not by full name: COORDINATION §3 may re-rule the timestamp, and that must not
-  // take this test down with it.
-  readdirSync(path.join(here, "..", "supabase", "migrations"))
-    .filter((f) => f.endsWith("_lifecycle_switches.sql"))
+  migrationsDir,
+  readdirSync(migrationsDir)
+    .filter((f) => f.endsWith(".sql"))
+    .sort()
+    .filter((f) => readFileSync(path.join(migrationsDir, f), "utf8")
+      .includes("create or replace function toi_control.provision_tenant_v1("))
+    .at(-1),
+);
+// #67: the organisations.locale and timezone CHECKs that the provisioning rules must equal (test 9b).
+// Located by suffix, for the same reason.
+const localeTimezoneMigrationPath = path.join(
+  migrationsDir,
+  readdirSync(migrationsDir)
+    .filter((f) => f.endsWith("_locale_timezone_checks.sql"))
     .sort()
     .at(-1),
 );
@@ -173,6 +185,25 @@ describe("validateRequest mirrors the database", () => {
     }
   });
 
+  it("9b the locale and timezone rules are the organisations CHECKs (#67), so the RPC never accepts what the table refuses", () => {
+    const sql = readFileSync(localeTimezoneMigrationPath, "utf8");
+    const normalize = (p) => p.replace(/\\\//g, "/");
+    const locale = sql.match(/check \(locale ~ '(.*?)'\)/);
+    const timezone = sql.match(/check \(timezone ~ '(.*?)' and char_length\(timezone\) <= (\d+)\)/);
+    expect(locale, "the organisations.locale CHECK was not found").not.toBeNull();
+    expect(timezone, "the organisations.timezone CHECK was not found").not.toBeNull();
+    expect(normalize(RULES.locale.source)).toBe(locale[1]);
+    expect(normalize(RULES.timezone.source)).toBe(timezone[1]);
+    expect(TIMEZONE_MAX_LENGTH).toBe(Number(timezone[2]));
+  });
+
+  it("9c the timezone length ceiling here is the ceiling in provision_tenant_v1", () => {
+    const sql = readFileSync(migrationPath, "utf8");
+    const m = sql.match(/char_length\(p_timezone\) > (\d+)/);
+    expect(m, "provision_tenant_v1's timezone length clause was not found").not.toBeNull();
+    expect(TIMEZONE_MAX_LENGTH).toBe(Number(m[1]));
+  });
+
   it("14b the host dot ceiling here is the ceiling in the migration, not one I remembered", () => {
     // The regex cannot express "at most one subdomain level", so the limit lives twice: in SQL as a
     // comparison, and here as a constant. Pinning the two against each other is the only reason a
@@ -212,14 +243,29 @@ describe("validateRequest mirrors the database", () => {
     expect(errors.join(" ")).toMatch(/host/);
   });
 
-  it("16 en-GB is refused with #67 named, and no workaround offered", () => {
-    const errors = validateRequest({ ...VALID, locale: "en-GB" });
-    expect(errors.join(" ")).toMatch(/#67/);
-    expect(errors.join(" ")).toMatch(/locale/);
+  it("16 en-GB is accepted: Company1 is a UK tenant, and the widened CHECK stores it (#67)", () => {
+    expect(validateRequest({ ...VALID, locale: "en-GB" })).toEqual([]);
+    expect(validateRequest({ ...VALID, locale: "es-419" })).toEqual([]);
   });
 
-  it("17 a timezone with two slashes is refused, because the merged CHECK allows exactly one", () => {
-    expect(validateRequest({ ...VALID, timezone: "America/Argentina/Buenos_Aires" }).join(" ")).toMatch(/timezone/);
+  it("16b en-Gbr is refused here, as the widened CHECK refuses it, rather than reaching the table as a raw 23514", () => {
+    for (const locale of ["en-Gbr", "en-gb", "EN", "en_US", "e"]) {
+      expect(validateRequest({ ...VALID, locale }).join(" "), locale).toMatch(/locale/);
+    }
+  });
+
+  it("17 a three-level IANA zone is accepted (#67)", () => {
+    expect(validateRequest({ ...VALID, timezone: "America/Argentina/Buenos_Aires" })).toEqual([]);
+    expect(validateRequest({ ...VALID, timezone: "Europe/London" })).toEqual([]);
+  });
+
+  it("17b a dotted segment, a fourth level and an over-long zone are refused, as the widened CHECK refuses them", () => {
+    for (const timezone of ["Europe/Lon.don", "A/B/C/D", "../etc", "Europe//London",
+      `Etc/${"a".repeat(TIMEZONE_MAX_LENGTH - 3)}`]) {
+      expect(validateRequest({ ...VALID, timezone }).join(" "), timezone).toMatch(/timezone/);
+    }
+    // The boundary itself is accepted: 64 characters is the ceiling, not past it.
+    expect(validateRequest({ ...VALID, timezone: `Etc/${"a".repeat(TIMEZONE_MAX_LENGTH - 4)}` })).toEqual([]);
   });
 
   it("18 an empty reason is refused", () => {
