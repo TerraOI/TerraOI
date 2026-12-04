@@ -36,7 +36,7 @@ export type SubmissionRpcFailureKind =
   | "not_configured";
 
 /**
- * FAQ-0018 refusal codes: the closed set `20261203130000_submission_audience_containment.sql`
+ * FAQ-0018 refusal codes: the closed set `20261203216000_submission_audience_containment.sql`
  * returns in `refused_reason` and raises as the submit's DETAIL (with SQLSTATE 23514).
  */
 export const SUBMISSION_AUDIENCE_REFUSED_REASONS = ["sources_span_projects", "audience_wider_than_sources"] as const;
