@@ -1,5 +1,7 @@
 import type { TenantContext } from "@/contracts/tenant-context";
 
+import { isPrivilegedKey } from "./publishable-key";
+
 /**
  * `withTenantRpc` — the one way this repository calls a tenant-scoped RPC (T-101c; FAQ-0011; plan
  * §4.3:245-249; §11 F03; #163 ruling).
@@ -28,7 +30,8 @@ import type { TenantContext } from "@/contracts/tenant-context";
  *    module reads: it grants nothing on its own, the user's bearer still decides who is asking, and a
  *    secret or privileged key is never a legal value. Nothing here has a default host or a default
  *    key: the PostgREST base and the key are configuration, and an unbound one means no request
- *    leaves the process. The key never appears in a log line, an error or an outcome.
+ *    leaves the process. The key never appears in a log line, an error or an outcome. A privileged
+ *    key is refused before any request by the shared check in `publishable-key.ts` (#385 ruling).
  * 4. **Repeat what the database said.** A PostgREST error body can name a role, a schema, a pooler
  *    host or a row. Its `code` classifies; the rest stops here, so it cannot reach a run record, a
  *    log line or an employee-visible message.
@@ -73,9 +76,10 @@ export interface TenantRpcConfig {
   postgrestBaseUrl: string | undefined;
   /**
    * The project's **publishable** key, sent as `apikey` beside the user's bearer (#366 ruling,
-   * FAQ-0027). Required in the type so the compiler names every place a config is built; a builder
-   * forwards its binding as it is, and an empty or missing value is refused as
-   * `publishable_key_unbound` with no request. Never a secret or privileged key.
+   * FAQ-0027). Required in the type so the compiler names every place a config is built. A builder
+   * forwards its binding without transforming it; this helper strips surrounding whitespace, then
+   * refuses an empty or non-printable value as `publishable_key_unbound` and a privileged one as
+   * `publishable_key_forbidden` (#385 ruling), with no request either way.
    */
   publishableKey: string | undefined;
   /** Injectable for unit tests. The loopback harness leaves it out and uses the real `fetch`. */
@@ -94,6 +98,7 @@ export type NotConfiguredReason =
   | "postgrest_base_unbound"
   | "postgrest_base_invalid"
   | "publishable_key_unbound"
+  | "publishable_key_forbidden"
   | "access_token_unbound"
   | "access_token_invalid"
   | "context_invalid"
@@ -213,6 +218,11 @@ export async function withTenantRpc(
   const publishableKey = typeof config.publishableKey === "string" ? config.publishableKey.trim() : "";
   if (publishableKey.length === 0 || !BEARER_TOKEN.test(publishableKey)) {
     return { ok: false, kind: "not_configured", reason: "publishable_key_unbound" };
+  }
+  // A privileged key is never sent, whatever binding it arrived in (#385 ruling, FAQ-0027). The
+  // outcome names the reason only, never the value.
+  if (isPrivilegedKey(publishableKey)) {
+    return { ok: false, kind: "not_configured", reason: "publishable_key_forbidden" };
   }
   if (token === undefined || token === null || token.trim().length === 0) {
     return { ok: false, kind: "not_configured", reason: "access_token_unbound" };

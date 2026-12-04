@@ -226,3 +226,76 @@ describe("brandAssetUrl", () => {
     expect(brandAssetUrl("https://company2.terraoi.app/brand-assets/1/logo.svg")).toBeNull();
   });
 });
+
+describe("a privileged SUPABASE_ANON_KEY is refused as a missing binding (#385 ruling, FAQ-0027)", () => {
+  // Synthetic values only, built here: neither is a real key. The JWT is unsigned and carries its
+  // role in the payload (second segment), which is where the shared check reads it.
+  const segment = (json: unknown) => Buffer.from(JSON.stringify(json)).toString("base64url");
+  const SECRET_PREFIXED = `${["sb", "secret", ""].join("_")}synthetic`; // built at runtime: no secret-shaped literal
+  const PRIVILEGED_JWT = `${segment({ alg: "none", typ: "JWT" })}.${segment({ role: "service_role", iss: "synthetic" })}.synthetic-signature`;
+  const ASSET_INPUT = { host: "company1.terraoi.app", configVersion: "1", name: "logo.svg" };
+  const ASSET_ROW = { content_type: "image/svg+xml", content_base64: "PHN2Zy8+", byte_size: 6 };
+
+  async function failureOf(pending: unknown): Promise<unknown> {
+    try {
+      await pending;
+    } catch (error) {
+      return error;
+    }
+    throw new Error("expected the read to be refused");
+  }
+
+  it.each([
+    ["an sb_secret_-prefixed value", SECRET_PREFIXED],
+    ["an unsigned JWT whose payload role is service_role", PRIVILEGED_JWT],
+  ])("brandSourceReader refuses %s with zero fetch calls, and never echoes it", async (_label, key) => {
+    const { impl, calls } = fetchReturning([ROW]);
+    const error = await failureOf(brandSourceReader({ ...env, SUPABASE_ANON_KEY: key }, { fetchImpl: impl })("company1.terraoi.app"));
+    expect(error).toBeInstanceOf(BrandSourceFailure);
+    expect(calls).toHaveLength(0);
+    expect(String((error as Error).message)).not.toContain(key);
+    expect(JSON.stringify(error)).not.toContain(key);
+    expect(String((error as Error).stack ?? "")).not.toContain(key);
+  });
+
+  it.each([
+    ["an sb_secret_-prefixed value", SECRET_PREFIXED],
+    ["an unsigned JWT whose payload role is service_role", PRIVILEGED_JWT],
+  ])("readBrandAsset refuses %s with zero fetch calls, and never echoes it", async (_label, key) => {
+    const { impl, calls } = fetchReturning([ASSET_ROW]);
+    const error = await failureOf(readBrandAsset({ ...env, SUPABASE_ANON_KEY: key }, ASSET_INPUT, { fetchImpl: impl }));
+    expect(error).toBeInstanceOf(BrandSourceFailure);
+    expect(calls).toHaveLength(0);
+    expect(String((error as Error).message)).not.toContain(key);
+    expect(JSON.stringify(error)).not.toContain(key);
+    expect(String((error as Error).stack ?? "")).not.toContain(key);
+  });
+
+  it("refuses a padded privileged key too, since the check classifies the trimmed value", async () => {
+    const { impl, calls } = fetchReturning([ROW]);
+    await expect(brandSourceReader({ ...env, SUPABASE_ANON_KEY: `  ${SECRET_PREFIXED}\n` }, { fetchImpl: impl })("company1.terraoi.app"))
+      .rejects.toBeInstanceOf(BrandSourceFailure);
+    expect(calls).toHaveLength(0);
+  });
+
+  it("gives loadTenantBrand the same source_error fallback a missing binding gives", async () => {
+    const { impl, calls } = fetchReturning([ROW]);
+    const resolved = await loadTenantBrand({
+      host: "company1.terraoi.app",
+      readSource: brandSourceReader({ ...env, SUPABASE_ANON_KEY: PRIVILEGED_JWT }, { fetchImpl: impl }),
+    });
+    expect(resolved.origin).toBe("platform");
+    expect(resolved.fallback?.reason).toBe("source_error");
+    expect(calls).toHaveLength(0);
+    expect(JSON.stringify(resolved)).not.toContain(PRIVILEGED_JWT);
+  });
+
+  it("still reads with the existing synthetic publishable key, on both readers", async () => {
+    const brand = fetchReturning([ROW]);
+    await expect(brandSourceReader(env, { fetchImpl: brand.impl })("company1.terraoi.app")).resolves.toMatchObject({ mode: "customer" });
+    expect(brand.calls).toHaveLength(1);
+    const asset = fetchReturning([ASSET_ROW]);
+    await expect(readBrandAsset(env, ASSET_INPUT, { fetchImpl: asset.impl })).resolves.toMatchObject({ contentType: "image/svg+xml" });
+    expect(asset.calls).toHaveLength(1);
+  });
+});
