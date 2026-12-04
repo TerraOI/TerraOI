@@ -239,3 +239,74 @@ describe("the RPC base is PostgREST under the project URL (R-5)", () => {
     expect(calls).toEqual([`${BASE}/rest/v1/rpc/resolve_tenant_host`]);
   });
 });
+
+describe("a privileged key in the binding is refused before any request (#385 ruling, FAQ-0027)", () => {
+  // Synthetic values only, built here; neither is a real key.
+  const b64 = (value: string) => Buffer.from(value, "utf8").toString("base64url");
+  const privileged = [
+    { what: "secret-prefixed key", key: `${["sb", "secret", ""].join("_")}synthetic` },
+    {
+      what: "service_role JWT (role in the payload)",
+      key: `${b64('{"alg":"HS256","typ":"JWT"}')}.${b64('{"role":"service_role","iss":"synthetic"}')}.${b64("synthetic-signature-not-a-real-key")}`,
+    },
+  ];
+
+  function withKey(anonKey: string) {
+    const calls: string[] = [];
+    const api = createTenancyDataApi({
+      supabaseUrl: BASE,
+      anonKey,
+      fetchImpl: async (url) => {
+        calls.push(url);
+        return { ok: true, status: 200, text: async () => "[]" };
+      },
+    });
+    return { api, calls };
+  }
+
+  it("every read throws not_configured with zero fetches, as for an unbound base", async () => {
+    for (const { what, key } of privileged) {
+      for (const anonKey of [key, `  ${key}\n`]) {
+        const { api, calls } = withKey(anonKey);
+        const reads: Array<Promise<unknown>> = [
+          api.findHost("company1.terraoi.app"),
+          api.findMembership(ORG, TOKEN),
+          api.policyRevision(ORG, TOKEN),
+          api.currentAccess(ORG, TOKEN),
+        ];
+        for (const read of reads) {
+          const error = await read.then(
+            () => undefined,
+            (e: unknown) => e,
+          );
+          expect(isTenancyReadError(error), what).toBe(true);
+          expect(error, what).toMatchObject({ kind: "not_configured" });
+          expect(String((error as Error).message), what).not.toContain(key);
+        }
+        expect(calls, what).toHaveLength(0);
+      }
+    }
+  });
+
+  it("matches the unbound-base refusal exactly", async () => {
+    const unbound = createTenancyDataApi({ supabaseUrl: "", anonKey: ANON, fetchImpl: async () => {
+      throw new Error("must not dial");
+    } });
+    const expected = await unbound.findHost("company1.terraoi.app").catch((e: unknown) => e);
+    for (const { what, key } of privileged) {
+      const { api } = withKey(key);
+      const actual = await api.findHost("company1.terraoi.app").catch((e: unknown) => e);
+      expect(actual, what).toEqual(expected);
+      expect((actual as Error).message, what).toBe((expected as Error).message);
+    }
+  });
+
+  it("the existing synthetic publishable key still goes out as the apikey", async () => {
+    const { api, calls } = harness(json(true, 200, "[]"));
+    await expect(api.findHost("company1.terraoi.app")).resolves.toBeNull();
+    await expect(api.findMembership(ORG, TOKEN)).resolves.toBeNull();
+    expect(calls).toHaveLength(2);
+    expect(calls[0]?.headers.apikey).toBe(ANON);
+    expect(calls[1]?.headers.apikey).toBe(ANON);
+  });
+});
