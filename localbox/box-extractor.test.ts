@@ -437,6 +437,9 @@ describe("localbox/box-extractor.ts — default command runner process-group kil
   });
 
   it("spawns the shell as the leader of its own process group off Windows", () => {
+    // Fake timers: the run is left pending, so its 1 s timeout must never fire on a real clock after
+    // afterEach has restored process.kill (it would send a real SIGKILL to process group -4242).
+    vi.useFakeTimers();
     nextFakeChild(PID);
     const run = createDefaultCommandRunner();
     run({ command: "ocr-engine | post", stdin: new Uint8Array([1]), timeoutMs: 1_000 }).catch(
