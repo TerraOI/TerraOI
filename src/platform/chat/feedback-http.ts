@@ -1,11 +1,16 @@
 import type { TenantContext } from "@/contracts/tenant-context";
+import type { HostAdapterOptions } from "@/platform/tenancy/host";
 import { SAFE_FAILURE_MESSAGE, type TenantFailureReason } from "@/platform/tenancy/resolve-tenant-context";
+import type { FetchImpl } from "@/platform/tenancy/tenant-rpc";
 
+import { buildSessionReader, type ChatEnv } from "./adapters";
 import { FEEDBACK_MESSAGE, FeedbackRequest, MAX_CORRECTION_CHARS, rateAnswer, type FeedbackDeps } from "./feedback";
+import { chatPostgrestBase } from "./postgrest-base";
 
 /**
- * `POST /chat/feedback`: the handler behind the answer rating controls (T-302 PR-2), kept free of
- * framework imports like `http.ts` so it is unit testable; the route file only wires it.
+ * `POST /chat/feedback`: the handler behind the answer rating controls (T-302 PR-2), unit testable
+ * through injected deps like `http.ts`; `feedbackHttpDeps` builds the production deps and the route
+ * file only calls it.
  *
  * Order: exact Origin, JSON content type, bounded body, strict body shape (422 before any tenant
  * lookup), then the verified session, then `rateAnswer`. The tenant is never read from the body: the
@@ -36,6 +41,24 @@ export type FeedbackSessionRead =
 export interface FeedbackHttpDeps {
   session(request: Request): Promise<FeedbackSessionRead>;
   rpc: FeedbackDeps;
+}
+
+/**
+ * Production wiring for the route (PR #309 Round 2 B1): `SUPABASE_URL` is the project root, so the
+ * PostgREST base comes from `chatPostgrestBase` (R-5), never the raw env value. Built here rather
+ * than in the route file so a test can pin the URL actually dialled.
+ */
+export function feedbackHttpDeps(
+  env: Partial<ChatEnv>,
+  options: { hostOptions?: HostAdapterOptions; fetchImpl?: FetchImpl } = {},
+): FeedbackHttpDeps {
+  return {
+    session: buildSessionReader(env, options.hostOptions),
+    rpc: {
+      postgrestBaseUrl: chatPostgrestBase(env),
+      ...(options.fetchImpl === undefined ? {} : { fetchImpl: options.fetchImpl }),
+    },
+  };
 }
 
 function json(status: number, body: Record<string, unknown>): Response {
