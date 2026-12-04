@@ -1,4 +1,4 @@
--- T-302 PR-1: chat_feedback + rate_answer_v1 (20261203218000_chat_feedback.sql). Slot 085.
+-- T-302 PR-1: chat_feedback + rate_answer_v1 (20261203224000_chat_feedback.sql). Slot 085.
 -- Synthetic fixtures only (AGENTS.md §4.7).
 begin;
 create extension if not exists pgtap with schema extensions;
