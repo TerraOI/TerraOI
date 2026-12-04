@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import type { TenancyStore } from "@/platform/tenancy/resolve-tenant-context";
+import type { AccessRecord, TenancyStore } from "@/platform/tenancy/resolve-tenant-context";
 
 import type { MagicLinkCallbackPorts } from "./complete-magic-link";
 import type { EntraStartPorts } from "./entra-linking";
@@ -62,7 +62,14 @@ export interface IdentityPorts
     SetPasswordPorts,
     EntraStartPorts,
     LoginViewPorts,
-    SignOutPorts {}
+    SignOutPorts {
+  /**
+   * T-102 D-4 (FAQ-0022): `current_access_v1` as the signed-in user. A surface that builds a
+   * `TenancyStore` binds it as `currentAccess` so `resolveTenantContext` fills the access lists and
+   * stamps the revision read with them.
+   */
+  currentAccess(organisationId: string, accessToken: string): Promise<AccessRecord>;
+}
 
 /** Narrow on purpose: enough for the two Auth calls and easy to fake in a unit test. */
 export type FetchImpl = (
@@ -268,6 +275,10 @@ export function buildIdentityPorts(env: Partial<IdentityEnv>, options: { fetchIm
     policyRevision: async (organisationId, accessToken) => {
       if (tenancy === null) throw new Error("SUPABASE_URL and SUPABASE_ANON_KEY bindings are required");
       return tenancy.policyRevision(organisationId, accessToken);
+    },
+    currentAccess: async (organisationId, accessToken) => {
+      if (tenancy === null) throw new Error("SUPABASE_URL and SUPABASE_ANON_KEY bindings are required");
+      return tenancy.currentAccess(organisationId, accessToken);
     },
     redeemInvitation: async () => unresolvedRedeemInvitation(),
     sessionStore: () => sessionStore,

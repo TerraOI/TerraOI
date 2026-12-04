@@ -100,9 +100,15 @@ export async function renderLoginSurface(input: {
       return redirect("/");
     case "sign_in": {
       const brand = await brandForHost(host);
-      if (view.outcome === "not_a_member") return <NoAccessPage brand={brand} />;
+      // No session reached the gate, so `?outcome=not_a_member` here is untrusted query input and is
+      // not promoted to NoAccessPage. A real non-member arrives as `kind: "no_access"` above, from
+      // the session plus the membership read.
       if (view.outcome === "link_sent") return <CheckEmailPage brand={brand} />;
       const status = statusFromOutcome(view.outcome, view.csrfToken);
+      // The one switch for every posting surface. The gate withholds the token when sign-in cannot
+      // work here (no signing secret, no session store or token cipher to complete it, or a backend
+      // failure the guard chain would hit again), and a method wired onto this page later (password,
+      // reset, Entra start: T-201) must hang off it too.
       const canPost = view.csrfToken !== null;
       return (
         <SignInPage
