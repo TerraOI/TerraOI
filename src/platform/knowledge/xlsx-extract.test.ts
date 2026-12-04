@@ -173,6 +173,113 @@ describe("extractXlsx (T-212)", () => {
     expect(result.notes).not.toContain("formula_error_cell");
   });
 
+  function sharedZip(sharedItems: string, sheetData: string): Uint8Array {
+    const shared = `<?xml version="1.0"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">${sharedItems}</sst>`;
+    const sheet = `<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${sheetData}</sheetData></worksheet>`;
+    return buildStoredZip([
+      { name: "[Content_Types].xml", body: "<Types/>" },
+      { name: "xl/sharedStrings.xml", body: shared },
+      { name: "xl/worksheets/sheet1.xml", body: sheet },
+    ]);
+  }
+
+  // #380 review N1: single quotes and whitespace around `=` are valid XML. Reading only `t="s"` turned
+  // a `t='s'` cell into its raw shared-string index, ingested as citable evidence with no note.
+  it("resolves a single-quoted t='s' to the shared string, not its index", async () => {
+    const result = await extractXlsx(
+      sharedZip(
+        `<si><t>Header</t></si><si><t>Value</t></si>`,
+        `<row r="1"><c r='A1' t='s'><v>0</v></c></row><row r="2"><c r='A2' t='s'><v>1</v></c></row>`,
+      ),
+    );
+    expect(result.outcome).toBe("extracted");
+    expect(result.cells.map((c) => [`${c.column}${c.row}`, c.header, c.value])).toEqual([
+      ["A1", "Header", "Header"],
+      ["A2", "Header", "Value"],
+    ]);
+  });
+
+  it("keeps a cell whose reference is single-quoted (r='B2')", async () => {
+    const result = await extractXlsx(
+      sheetZip(`<row r="1"><c r="B1"><v>1</v></c></row><row r="2"><c r='B2'><v>2</v></c></row>`),
+    );
+    expect(result.cells.map((c) => [`${c.column}${c.row}`, c.value])).toEqual([
+      ["B1", "1"],
+      ["B2", "2"],
+    ]);
+    expect(result.notes).not.toContain("unreadable_cell_ref");
+  });
+
+  it("reads r and t written with whitespace around =", async () => {
+    const result = await extractXlsx(
+      sharedZip(
+        `<si><t>Header</t></si><si><t>Value</t></si>`,
+        `<row r="1"><c r = "A1" t = "s"><v>0</v></c></row><row r="2"><c r =\n"A2"\tt= 's'><v>1</v></c></row>`,
+      ),
+    );
+    expect(result.cells.map((c) => [`${c.column}${c.row}`, c.value])).toEqual([
+      ["A1", "Header"],
+      ["A2", "Value"],
+    ]);
+  });
+
+  it("does not take r or t from a longer attribute name that ends in r or t", async () => {
+    const result = await extractXlsx(
+      sharedZip(`<si><t>Header</t></si>`, `<row r="1"><c r="A1" foot = "s" x:t='s'><v>0</v></c></row>`),
+    );
+    expect(result.cells.map((c) => c.value)).toEqual(["0"]);
+  });
+
+  it("extracts a fully x:-prefixed worksheet and shared-string table with header context", async () => {
+    // The .NET OpenXML SDK writes SpreadsheetML with an `x:` prefix. Before, this came out as
+    // parse_failed/no_cells: visible, but such a workbook could not be ingested at all.
+    const ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+    const shared = `<?xml version="1.0"?><x:sst xmlns:x="${ns}"><x:si><x:t>Payload capacity</x:t></x:si><x:si><x:r><x:t>120</x:t></x:r><x:r><x:t xml:space="preserve"> kg</x:t></x:r></x:si></x:sst>`;
+    const sheet = `<?xml version="1.0"?><x:worksheet xmlns:x="${ns}"><x:sheetData>
+      <x:row r="1"><x:c r="A1" s="3"/><x:c r="B1" t="s"><x:v>0</x:v></x:c><x:c r="C1" t="inlineStr"><x:is><x:t>Mass</x:t></x:is></x:c></x:row>
+      <x:row r="2"><x:c r="B2" t="s"><x:v>1</x:v></x:c><x:c r="C2"><x:f>A1+1</x:f><x:v>42</x:v></x:c><x:c r="D2" t="e"><x:f>1/0</x:f><x:v>#DIV/0!</x:v></x:c></x:row>
+    </x:sheetData></x:worksheet>`;
+    const result = await extractXlsx(
+      buildStoredZip([
+        { name: "[Content_Types].xml", body: "<Types/>" },
+        { name: "xl/sharedStrings.xml", body: shared },
+        { name: "xl/worksheets/sheet1.xml", body: sheet },
+      ]),
+    );
+    expect(result.outcome).toBe("extracted");
+    expect(result.cells.map((c) => [`${c.column}${c.row}`, c.header, c.value])).toEqual([
+      ["B1", "Payload capacity", "Payload capacity"],
+      ["C1", "Mass", "Mass"],
+      ["B2", "Payload capacity", "120 kg"],
+      ["C2", "Mass", "42"],
+    ]);
+    expect(result.notes).toContain("formula_cached_value_only");
+    expect(result.notes).toContain("formula_error_cell");
+  });
+
+  it("keeps shared-string indexes aligned past a self-closing <si/>", async () => {
+    const result = await extractXlsx(
+      sharedZip(`<si/><si><t>Value</t></si>`, `<row r="1"><c r="A1" t="s"><v>1</v></c></row>`),
+    );
+    expect(result.cells.map((c) => c.value)).toEqual(["Value"]);
+  });
+
+  it("does not read a foreign-prefixed element such as <c:chart> as a cell", async () => {
+    const result = await extractXlsx(
+      sheetZip(`<row r="1"><c:chart r="A1"><v>9</v></c:chart><c r="B1"><v>7</v></c></row>`),
+    );
+    expect(result.cells.map((c) => [`${c.column}${c.row}`, c.value])).toEqual([["B1", "7"]]);
+  });
+
+  it("leaves a visible note for a cell whose reference cannot be read", async () => {
+    const result = await extractXlsx(
+      sheetZip(`<row r="1"><c r="A1"><v>1</v></c><c><v>2</v></c><c r="not-a-ref"><v>3</v></c></row>`),
+    );
+    expect(result.outcome).toBe("extracted");
+    expect(result.cells.map((c) => c.value)).toEqual(["1"]);
+    expect(result.notes).toContain("unreadable_cell_ref");
+  });
+
   it("fails safely for a workbook with no cells", async () => {
     const result = await extractXlsx(sheetZip(""));
     expect(result.outcome).toBe("parse_failed");

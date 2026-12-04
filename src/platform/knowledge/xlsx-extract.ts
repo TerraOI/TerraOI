@@ -25,14 +25,46 @@ export interface XlsxExtractResult {
   notes: string[];
 }
 
+// SpreadsheetML elements may carry a namespace prefix (`<x:c>`, as the .NET OpenXML SDK writes them).
+// The capture lets a close tag require the same prefix; an unprefixed element captures "".
+const PREFIX = "((?:[A-Za-z_][\\w.-]*:)?)";
+// A tag name ends at whitespace, `/` or `>`. `\b` would let `<c:chart` pass as a `<c>` cell.
+const NAME_END = "(?=[\\s/>])";
+
+/**
+ * Matches whole `name` elements. Self-closing first: otherwise a styled blank `<c r="A1" s="3"/>`
+ * matches the open-tag alternative and runs on to the next cell's `</c>`, swallowing that cell.
+ */
+function elementPattern(name: string): RegExp {
+  return new RegExp(
+    `<${PREFIX}${name}${NAME_END}[^>]*\\/>|<${PREFIX}${name}${NAME_END}[^>]*>[\\s\\S]*?<\\/\\2${name}>`,
+    "g",
+  );
+}
+
+const SHARED_STRING_ELEMENT = elementPattern("si");
+const ROW_ELEMENT = elementPattern("row");
+const CELL_ELEMENT = elementPattern("c");
+const INLINE_STRING_ELEMENT = elementPattern("is");
+const TEXT_RUN = new RegExp(`<${PREFIX}t${NAME_END}[^>]*>([^<]*)<\\/\\1t>`, "g");
+const CELL_START_TAG = new RegExp(`^<${PREFIX}c${NAME_END}[^>]*>`);
+const FORMULA = new RegExp(`<${PREFIX}f${NAME_END}`);
+const CACHED_VALUE = new RegExp(`<${PREFIX}v>([^<]*)<\\/\\1v>`);
+
+/** An attribute's value from a start tag: double or single quotes, optional whitespace around `=`. */
+function attr(startTag: string, name: string): string | undefined {
+  const m = new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`).exec(startTag);
+  return m ? (m[1] ?? m[2]) : undefined;
+}
+
+/** Text content of every `<t>` (any prefix) in `xml`, in order. */
+function textRuns(xml: string): string[] {
+  return [...xml.matchAll(TEXT_RUN)].map((m) => m[2] ?? "");
+}
+
 function parseSharedStrings(xml: string): string[] {
-  const out: string[] = [];
-  const items = xml.match(/<si[\s>][\s\S]*?<\/si>/g) ?? [];
-  for (const si of items) {
-    const texts = [...si.matchAll(/<t\b[^>]*>([^<]*)<\/t>/g)].map((m) => m[1] ?? "");
-    out.push(texts.join(""));
-  }
-  return out;
+  // A self-closing `<si/>` is an empty item: it must still take an index, or every later index shifts.
+  return [...xml.matchAll(SHARED_STRING_ELEMENT)].map((m) => textRuns(m[0]).join(""));
 }
 
 function cellRefParts(ref: string): { col: string; row: number } | null {
@@ -74,35 +106,35 @@ export async function extractXlsx(bytes: Uint8Array): Promise<XlsxExtractResult>
   const headers = new Map<string, string>();
   const cells: XlsxCell[] = [];
 
-  const rows = sheetXml.match(/<row\b[^>]*>[\s\S]*?<\/row>/g) ?? [];
+  const rows = sheetXml.match(ROW_ELEMENT) ?? [];
   for (const rowXml of rows) {
-    // Self-closing first: otherwise a styled blank `<c r="A1" s="3"/>` matches the open-tag alternative
-    // and runs on to the next cell's `</c>`, swallowing that cell.
-    const cellXmls = rowXml.match(/<c\b[^>]*\/>|<c\b[^>]*>[\s\S]*?<\/c>/g) ?? [];
+    const cellXmls = rowXml.match(CELL_ELEMENT) ?? [];
     for (const cXml of cellXmls) {
       // Read `r` and `t` from the `<c>` start tag only: inner elements such as `<f t="shared">`
       // carry their own `t`, which is not the cell type. `[^>]*` also takes a self-closing `/`.
-      const startTag = /^<c\b[^>]*>/.exec(cXml)?.[0] ?? "";
-      const ref = /\sr="([A-Z]+\d+)"/i.exec(startTag)?.[1];
-      if (!ref) continue;
-      const parts = cellRefParts(ref);
-      if (!parts) continue;
+      const startTag = CELL_START_TAG.exec(cXml)?.[0] ?? "";
+      const ref = attr(startTag, "r");
+      const parts = ref === undefined ? null : cellRefParts(ref);
+      if (!parts) {
+        notes.push("unreadable_cell_ref");
+        continue;
+      }
 
       // Formula present: keep only the cached value. Never evaluate `<f>`.
-      if (/<f[\s>]/.test(cXml)) {
+      if (FORMULA.test(cXml)) {
         notes.push("formula_cached_value_only");
       }
 
-      const t = /\st="([^"]+)"/.exec(startTag)?.[1] ?? "";
+      const t = attr(startTag, "t") ?? "";
       // Error cells (`#REF!`, `#DIV/0!`, ...) carry no knowledge: skip them, leave a visible note.
       if (t === "e") {
         notes.push("formula_error_cell");
         continue;
       }
       let value = "";
-      const vMatch = /<v>([^<]*)<\/v>/.exec(cXml);
+      const vMatch = CACHED_VALUE.exec(cXml);
       if (vMatch) {
-        const raw = vMatch[1] ?? "";
+        const raw = vMatch[2] ?? "";
         if (t === "s") {
           const idx = Number(raw);
           value = Number.isFinite(idx) ? (shared[idx] ?? "") : "";
@@ -110,7 +142,8 @@ export async function extractXlsx(bytes: Uint8Array): Promise<XlsxExtractResult>
           value = raw;
         }
       } else {
-        const inline = /<is>[\s\S]*?<t\b[^>]*>([^<]*)<\/t>/.exec(cXml)?.[1];
+        const isXml = cXml.match(INLINE_STRING_ELEMENT)?.[0];
+        const inline = isXml === undefined ? undefined : textRuns(isXml)[0];
         if (inline !== undefined) value = inline;
       }
 
