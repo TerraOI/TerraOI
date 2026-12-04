@@ -53,14 +53,14 @@ A signed-in Company1 employee on `company1.terraoi.app` asks a question of a gra
   - Correct the stale headers at `adapters.ts`:21-39 (`search_corpus_v1` is merged: [`database.types.ts`](../../src/contracts/database.types.ts):1561, `search-corpus.ts`:543) and at `experts.ts`:9-33.
   - Add an optional, test-only identity-ports parameter to `buildSessionReader` (`adapters.ts`:78-82) so the host-source test can run without SESSION_DB. No production behaviour changes.
   - PR body: `Consumes: #178 (T-104 chat code), #295, #322`. `Does not consume: T-116 builder, T-104 staging evidence`.
-- **PR-2 (Lane 1; blocked on D-6, D-13 and #295; about 350 lines).**
+- **PR-2 (Lane 1; blocked on D-6 and D-13; #295 merged; about 350 lines).**
   - New `src/platform/chat/search.ts` and test, with a `CorpusSearch` adapter (new, for example `createChatCorpusSearch`). It runs over `createSearchCorpusClient` (`search-corpus.ts`:543) and `createExactLookupClient` through `planCorpusQuery` (`query-plan.ts`:134).
   - The adapter is built inside `runDeps(context, accessToken)` so it captures the caller's token (`adapters.ts`:207-212). It replaces `chatSearch()` (`adapters.ts`:189-191).
   - The `CorpusSearch.search` input widens per D-13 (`deps.ts`:45-52).
   - In `run-chat.ts`:225-262, non-`ok` diagnostics (`backend_failure`, `index_unavailable`, `not_wired`) persist `unavailable/unavailable`, never `refused/no_evidence`, per ADR-0009 rule 2 ([0009](../decisions/0009-refusal-vocabulary.md):20-28).
-- **PR-3a (Lane 1; blocked on D-2, D-12 and T-102's D-4 PR (`current_access_v1`, FAQ-0022; `Consumes:`); about 300 lines).** No gate in `experts.ts` or `registry.ts` is loosened. A registry-backed `ExpertCatalog` (new, for example `createChatExpertCatalog`) over `listAuthorizedExperts` (`list-authorized-experts.ts`:54-82), with the `http.ts`/`run-chat.ts`/`adapters.ts` catalog wiring per D-2.
+- **PR-3a (Lane 1; blocked on D-2 and D-12; T-102's D-4 PR (`current_access_v1`, FAQ-0022; `Consumes:`) merged as #335; about 300 lines).** No gate in `experts.ts` or `registry.ts` is loosened. A registry-backed `ExpertCatalog` (new, for example `createChatExpertCatalog`) over `listAuthorizedExperts` (`list-authorized-experts.ts`:54-82), with the `http.ts`/`run-chat.ts`/`adapters.ts` catalog wiring per D-2.
 - **PR-3b (Lane 2, `src/platform/agents/`; done as #336, after PR-4b #334; about 250 lines).** A CONFIG_DB reader (new, for example `src/platform/agents/expert-release-db.ts`) for `load_expert_release_v1`. It follows `health-config-db.ts`:115-160: `set local role toi_gateway_config`, a function call only, scrubbed errors. Its output feeds `resolveAuthorizedExpert` (`registry.ts`:135).
-- **PR-3c (Lane 1; blocked on D-5, PR-3a and PR-3b; about 300 lines).**
+- **PR-3c (Lane 1; blocked on D-5 and PR-3a; PR-3b merged as #336; about 300 lines).**
   - Swap the definition source in `experts.ts` (`findExpert`, `instructionFor`, `composePolicy`: `experts.ts`:100-129) to PR-3b's reader.
   - `findExpert` and `resolveExpertAccess` become async and context-scoped, since `experts.ts`:163 calls `findExpert` synchronously today.
   - `PROVISIONAL_EXPERTS` and `provisionalCatalog` move to `chat-fixtures.ts` (test-only).
@@ -110,7 +110,7 @@ A signed-in Company1 employee on `company1.terraoi.app` asks a question of a gra
 
   The envelope rejects tenant, user, role, host and model keys ([`envelope.ts`](../../src/platform/chat/envelope.ts):16-53). Every user-token read goes through `withTenantRpc` ([`tenant-rpc.ts`](../../src/platform/tenancy/tenant-rpc.ts):174-200), which injects `p_organisation_id` from context and refuses a null token. A privileged CONFIG_DB read is called only after the user-token grant read, with arguments from that grant (D-3).
 - **Ports.**
-  - `ChatRunDeps` ([`run-chat.ts`](../../src/platform/chat/run-chat.ts):40-50) gains `recheck` when #322 merges, and changes per D-12.
+  - `ChatRunDeps` ([`run-chat.ts`](../../src/platform/chat/run-chat.ts):40-50) gained `recheck` in #322, and changes per D-12.
   - `CorpusSearch` (`deps.ts`:45-52) widens per D-13. `RetrievalOutcome` (`deps.ts`:35-43) is kept.
   - `GatewayBundle` (`deps.ts`:76-86) gains `runAudit` in PR-7 and may change per D-12.
   - `ChatHttpDeps` (`http.ts`:52-61) changes per D-2 and D-12.
