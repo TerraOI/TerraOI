@@ -95,6 +95,19 @@ describe("commitRunResult (F22 / F40)", () => {
     expect(inner.commits()).toHaveLength(0);
   });
 
+  it("propagates a commit that throws (only an append failure becomes persist_failed)", async () => {
+    const inner = createInMemoryRunAuditStore();
+    const store = {
+      ...inner,
+      async commit(): Promise<never> {
+        throw new Error("audit commit unreachable");
+      },
+    };
+
+    await expect(commitRunResult(store, commitInput())).rejects.toThrow(/audit commit unreachable/);
+    expect(inner.commits()).toHaveLength(0);
+  });
+
   it("is append-only: a second commit for the same run is refused", async () => {
     const store = createInMemoryRunAuditStore();
     expect((await commitRunResult(store, commitInput())).ok).toBe(true);

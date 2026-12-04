@@ -145,6 +145,56 @@ describe("createBudgetLedgerExecFromSql — BUDGET_DB Hyperdrive carrier", () =>
     expect(calls).toHaveLength(0);
   });
 
+  it("refuses negative and above-2^53 reserve units before opening SQL", async () => {
+    const { sql, calls } = recordingSql(async () => [{ id: RES }]);
+    const exec = createBudgetLedgerExecFromSql({ openSql: () => sql })!;
+    const base = {
+      organisationId: ORG,
+      runId: RUN,
+      attemptId: "compose:range",
+      userId: null,
+      task: "compose" as const,
+      providerKey: "local_box",
+      maxInputUnits: 10,
+      maxOutputUnits: 10,
+    };
+
+    await expect(exec.reserve({ ...base, maxInputUnits: -1 })).rejects.toThrow(
+      /maxInputUnits must be a non-negative integer/,
+    );
+    await expect(exec.reserve({ ...base, maxOutputUnits: -1 })).rejects.toThrow(
+      /maxOutputUnits must be a non-negative integer/,
+    );
+    // 2**53 is an integer but not a safe one: it cannot be told apart from 2**53 + 1.
+    await expect(exec.reserve({ ...base, maxInputUnits: 2 ** 53 })).rejects.toThrow(
+      /maxInputUnits must be a non-negative integer/,
+    );
+    await expect(exec.reserve({ ...base, maxOutputUnits: 2 ** 53 })).rejects.toThrow(
+      /maxOutputUnits must be a non-negative integer/,
+    );
+    expect(calls).toHaveLength(0);
+  });
+
+  it("refuses negative and above-2^53 usedUnits on reconcile before opening SQL", async () => {
+    const { sql, calls } = recordingSql(async () => []);
+    const exec = createBudgetLedgerExecFromSql({ openSql: () => sql })!;
+    const base = {
+      organisationId: ORG,
+      attemptId: "compose:range",
+      reservationId: RES,
+      outcome: "settled" as const,
+      usedUnits: 0,
+    };
+
+    await expect(exec.reconcile({ ...base, usedUnits: -1 })).rejects.toThrow(
+      /usedUnits must be null or a non-negative integer/,
+    );
+    await expect(exec.reconcile({ ...base, usedUnits: 2 ** 53 })).rejects.toThrow(
+      /usedUnits must be null or a non-negative integer/,
+    );
+    expect(calls).toHaveLength(0);
+  });
+
   it("returns the reservation id when closing the client fails after reserve_v1 committed", async () => {
     const { sql, calls } = recordingSql(async () => [{ id: RES }]);
     sql.end = async () => {
