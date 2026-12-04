@@ -24,7 +24,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(123);
+select plan(130);
 
 -- ---------------------------------------------------------------- helpers (pg_temp, security invoker)
 create function pg_temp.try_switch(p_scope_kind text, p_organisation_id uuid, p_scope_key text,
@@ -479,8 +479,29 @@ select is(pg_temp.try_provision('Acme Surveys', 'acme-surveys.terraoi.app', 'Bad
   '22023', '69 a slug the merged CHECK rejects is refused');
 select is(pg_temp.try_provision('acme-surveys', 'acme.surveys.terraoi.app', 'Acme Surveys', 'en', 'UTC'),
   '22023', '70 a host with two subdomain levels is refused');
-select is(pg_temp.try_provision('acme-surveys', 'acme-surveys.terraoi.app', 'Acme Surveys', 'en-GB', 'UTC'),
-  '22023', '71 #67: en-GB cannot be provisioned today');
+-- 71-71h: #67 follow-up (20261204100000_provision_locale_timezone.sql). provision_tenant_v1 checks the
+-- widened organisations.locale / timezone CHECKs (20261203210000) exactly, so a legal value is
+-- provisioned and an illegal one is refused as 22023 by the RPC, never as a raw 23514 from the table.
+-- Each case uses its own fresh slug, so a resume of acme-surveys cannot pass it vacuously.
+select is(pg_temp.try_provision('uk-surveys', 'uk-surveys.terraoi.app', 'UK Surveys', 'en-GB', 'Europe/London'),
+  'ok', '71 #67: en-GB can be provisioned (Company1 is a UK tenant)');
+select is((select locale || ' ' || timezone from public.organisations where slug = 'uk-surveys'),
+  'en-GB Europe/London', '71b and the tenant row stores en-GB and Europe/London as given');
+select is(pg_temp.try_provision('ar-surveys', 'ar-surveys.terraoi.app', 'AR Surveys', 'es-419',
+                                'America/Argentina/Buenos_Aires'),
+  'ok', '71c a three-level IANA zone can be provisioned');
+select is((select timezone from public.organisations where slug = 'ar-surveys'),
+  'America/Argentina/Buenos_Aires', '71d and the tenant row stores it');
+select is(pg_temp.try_provision('gbr-surveys', 'gbr-surveys.terraoi.app', 'GBR Surveys', 'en-Gbr', 'UTC'),
+  '22023', '71e en-Gbr is refused by the RPC (22023), not by the table CHECK (23514)');
+select is(pg_temp.try_provision('dot-surveys', 'dot-surveys.terraoi.app', 'Dot Surveys', 'en', 'Europe/Lon.don'),
+  '22023', '71f a dotted timezone segment is refused by the RPC (22023), not by the table CHECK (23514)');
+select is(pg_temp.try_provision('long-surveys', 'long-surveys.terraoi.app', 'Long Surveys', 'en',
+                                'Etc/' || repeat('a', 61)),
+  '22023', '71g a 65-character timezone is refused by the RPC (22023), not by the table CHECK (23514)');
+select is((select count(*) from public.organisations
+            where slug in ('gbr-surveys', 'dot-surveys', 'long-surveys'))::text, '0',
+  '71h and none of those refusals left an organisation row behind');
 select is((select count(*) from public.organisations where slug = 'acme-surveys')::text, '1',
   '72 refusals left the tenant provisioned at 59 as the only acme row');
 select is(pg_temp.try_provision('acme-surveys', 'acme-surveys.terraoi.app', 'Acme Surveys Renamed', 'en', 'UTC'),
