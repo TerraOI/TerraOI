@@ -154,14 +154,18 @@ describe("buildChatHttpDeps — the production root fails closed with nothing bo
     expect(seen).toHaveLength(0);
   });
 
-  it("with a token the store dials <SUPABASE_URL>/rest/v1 as the caller, never with the anon key", async () => {
+  it("with a token the store dials <SUPABASE_URL>/rest/v1 as the caller; the anon key rides only as apikey", async () => {
     const context = contextFor();
     await buildChatHttpDeps(loopbackEnv()).runDeps(context, USER_ACCESS_TOKEN).store.getRun(context, { runId: RUN_ID });
 
     expect(seen).toHaveLength(1);
     expect(seen[0]?.path).toBe(`/rest/v1/rpc/${CHAT_RPCS.getRun}`);
     expect(seen[0]?.headers.authorization).toBe(`Bearer ${USER_ACCESS_TOKEN}`);
-    expect(JSON.stringify(seen[0])).not.toContain(SYNTHETIC_ANON_KEY);
+    // FAQ-0027 (#366, #384): the publishable key is sent as `apikey` on every tenant RPC, and never as
+    // the bearer or anywhere else in the request.
+    expect(seen[0]?.headers.apikey).toBe(SYNTHETIC_ANON_KEY);
+    const otherHeaders = Object.fromEntries(Object.entries(seen[0]?.headers ?? {}).filter(([name]) => name !== "apikey"));
+    expect(JSON.stringify({ ...seen[0], headers: otherHeaders })).not.toContain(SYNTHETIC_ANON_KEY);
   });
 });
 
