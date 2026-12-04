@@ -286,6 +286,56 @@ describe("F37 circuit open/close (plan §12.4 (b))", () => {
     expect(company2.eligible.map((e) => e.providerKey)).toEqual(["workers_ai"]);
   });
 
+  it("an expert chain that lists the open-circuit provider first still skips it", () => {
+    const config = testConfiguration({
+      openAfterFailures: 1,
+      cooldownMs: 60_000,
+      checkIntervalMs: INTERVAL,
+    });
+    const book = new CircuitBook({
+      openAfterFailures: 1,
+      cooldownMs: 60_000,
+      checkIntervalMs: INTERVAL,
+    });
+    book.recordFailure("local_box", T0);
+    const adapters = registryOf(
+      fakeAdapter("local_box", [failed("connection")]),
+      fakeAdapter("workers_ai", [answered("ok", "hosted-beta")]),
+    );
+
+    const decision = selectModelRoute(
+      {
+        task: "compose",
+        dataClass: "public",
+        // The expert pins the box as its first (and preferred) provider.
+        chain: ["local_box", "workers_ai"],
+        nowMs: T0 + 1,
+      },
+      { config, health: book, adapters },
+    );
+    expect(decision.skipped).toContainEqual({
+      providerKey: "local_box",
+      reason: "circuit_open",
+    });
+    expect(decision.eligible.map((e) => e.providerKey)).toEqual(["workers_ai"]);
+
+    // An expert chain of only the open provider yields nothing, not a forced pick.
+    const only = selectModelRoute(
+      {
+        task: "compose",
+        dataClass: "public",
+        chain: ["local_box"],
+        nowMs: T0 + 1,
+      },
+      { config, health: book, adapters },
+    );
+    expect(only.eligible).toEqual([]);
+    expect(only.skipped).toContainEqual({
+      providerKey: "local_box",
+      reason: "circuit_open",
+    });
+  });
+
   it("passive error-rate opens the circuit from call failures without a scheduled probe", () => {
     const book = new CircuitBook({
       openAfterFailures: 2,
