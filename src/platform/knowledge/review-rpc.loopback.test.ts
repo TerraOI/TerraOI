@@ -8,8 +8,9 @@ import { createReviewRpcClient } from "./review-rpc";
 
 /**
  * Loopback harness (COORDINATION.md §6a) for the T-213 review client: real `fetch` to a Node
- * listener on 127.0.0.1. Proves the wire carries the user bearer and the context's
- * `p_organisation_id`, and that a planted privileged-key canary appears in no header or body.
+ * listener on 127.0.0.1. Proves the wire carries the user bearer, the publishable key as `apikey`
+ * (#366 ruling, FAQ-0027) and the context's `p_organisation_id`, and that a planted privileged-key
+ * canary appears in no header or body.
  */
 
 const ORG_A = "11111111-1111-4111-8111-111111111111";
@@ -51,6 +52,8 @@ const USER_TOKEN = fakeJwt(USER_1, "authenticated");
 const USER_TOKEN_2 = fakeJwt(USER_2, "authenticated");
 const SERVICE_ROLE_CANARY = fakeJwt("service-role-canary", "service_role");
 const ANON_KEY_CANARY = "synthetic-anon-key-canary-not-a-real-key";
+// Synthetic publishable key (#366 ruling, FAQ-0027): not a real key, not JWT-shaped, not the canary.
+const PUBLISHABLE_KEY = "synthetic-publishable-key-not-a-real-key";
 
 interface Captured {
   method: string;
@@ -118,7 +121,7 @@ describe("review-rpc loopback (COORDINATION §6a)", () => {
     captured.length = 0;
     void SERVICE_ROLE_CANARY;
     void ANON_KEY_CANARY;
-    const client = createReviewRpcClient({ postgrestBaseUrl: origin });
+    const client = createReviewRpcClient({ postgrestBaseUrl: origin, publishableKey: PUBLISHABLE_KEY });
     const outcome = await client.reviewDecision({
       context: CTX_A,
       accessToken: USER_TOKEN,
@@ -136,6 +139,12 @@ describe("review-rpc loopback (COORDINATION §6a)", () => {
     expect(hit.headerText).not.toContain(ANON_KEY_CANARY);
     expect(hit.body).not.toContain(SERVICE_ROLE_CANARY);
     expect(hit.body).not.toContain(ANON_KEY_CANARY);
+    // #366 ruling, FAQ-0027: apikey is the configured publishable key, and nothing service-role-shaped
+    // or sb_secret_ rides in any header or the body.
+    const apikeyLines = hit.headerText.split("\n").filter((h) => h.toLowerCase().startsWith("apikey:"));
+    expect(apikeyLines).toEqual([`apikey: ${PUBLISHABLE_KEY}`]);
+    expect(hit.headerText).not.toMatch(/service[_-]?role|sb_secret_/i);
+    expect(hit.body).not.toMatch(/service[_-]?role|sb_secret_/i);
     const body = JSON.parse(hit.body) as Record<string, unknown>;
     expect(body.p_organisation_id).toBe(ORG_A);
     expect(body).not.toHaveProperty("organisation_id");
@@ -143,7 +152,7 @@ describe("review-rpc loopback (COORDINATION §6a)", () => {
 
   it("interleaved tenants keep their own org on the wire", async () => {
     captured.length = 0;
-    const client = createReviewRpcClient({ postgrestBaseUrl: origin });
+    const client = createReviewRpcClient({ postgrestBaseUrl: origin, publishableKey: PUBLISHABLE_KEY });
     await Promise.all([
       client.publishKnowledgeVersion({
         context: CTX_A,
@@ -193,7 +202,7 @@ describe("review-rpc loopback (COORDINATION §6a)", () => {
     });
     const refuseOrigin = `http://127.0.0.1:${(refuseServer.address() as AddressInfo).port}`;
     try {
-      const refuseClient = createReviewRpcClient({ postgrestBaseUrl: refuseOrigin });
+      const refuseClient = createReviewRpcClient({ postgrestBaseUrl: refuseOrigin, publishableKey: PUBLISHABLE_KEY });
       const outcome = await refuseClient.reviewDecision({
         context: CTX_A,
         accessToken: USER_TOKEN,

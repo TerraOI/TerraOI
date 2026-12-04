@@ -36,7 +36,7 @@ const RevokeBody = z.strictObject({
   reason: Reason.optional(),
 });
 /** Handler accepts the four data-class strings; the RPC client refuses `restricted` with the SQL message. */
-const ReclassBody = z.object({
+const ReclassBody = z.strictObject({
   collectionId: UUID,
   newDataClass: z.enum(["public", "internal", "client_confidential", "restricted"]),
 });
@@ -152,7 +152,8 @@ async function readJsonBody(
     return { ok: false, response: reply(413, "payload_too_large") };
   }
   const text = await request.text();
-  if (text.length > MAX_REQUEST_BODY_BYTES)
+  // Bytes, not UTF-16 units: a multibyte body can be up to three times its string length.
+  if (new TextEncoder().encode(text).byteLength > MAX_REQUEST_BODY_BYTES)
     return { ok: false, response: reply(413, "payload_too_large") };
   try {
     return { ok: true, value: JSON.parse(text) };

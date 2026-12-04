@@ -1,6 +1,6 @@
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 
-import { buildIdentityPorts, type IdentityEnv } from "@/platform/identity/adapters";
+import { buildIdentityPorts, type IdentityEnv, type IdentityPorts } from "@/platform/identity/adapters";
 import { readSession, readSessionTokens } from "@/platform/identity/session";
 import type { HostAdapterOptions } from "@/platform/tenancy/host";
 import { requestHost } from "@/platform/tenancy/host";
@@ -24,24 +24,29 @@ import { chatPostgrestBase } from "./postgrest-base";
  * lives in `http.ts`, `run-chat.ts`, `store.ts` and the migration — but three absences are recorded
  * here, because a reader of the wiring has to be able to see what this deployment cannot do yet:
  *
- * 1. **No corpus search** (`NOT_WIRED_SEARCH`): T-114's `search_corpus_v1` is not merged, so every
- *    turn resolves to no packs and the answer is a persisted `refused`. Fail closed, labelled.
+ * 1. **No corpus search** (`NOT_WIRED_SEARCH`): T-114's `search_corpus_v1` and its client
+ *    (`src/platform/retrieval/search-corpus.ts`) are merged, but chat does not call them yet — that is
+ *    T-117 PR-2, blocked on D-6 and D-13. Until then every turn resolves to no packs. Fail closed,
+ *    labelled `not_wired`.
  * 2. **No gateway bundle** (`chatGatewayBundle` returns `null`): the provider factories belong to the
  *    gateway packet and its own boundary test forbids importing them anywhere else
- *    (`provider-boundary.test.ts`), so chat cannot assemble one. When T-115 (or a later packet) ships
- *    a production bundle builder, this is the one line that changes.
- * 3. **No expert registry** (`NOT_WIRED_CATALOG`): production refuses every expert key until
- *    T-102c's `expert_grants` and T-113's `expert_versions` exist. The provisional in-code list in
- *    `experts.ts` is test-only (Round-1 B5 / ruling #83).
+ *    (`provider-boundary.test.ts`), so chat cannot assemble one. The production `GatewayDeps` builder
+ *    is T-116's (#178 ruling; T-117 PR-5b), and when it ships this is the one line that changes.
+ * 3. **No expert registry** (`NOT_WIRED_CATALOG`): the registry reads are merged —
+ *    `list_authorized_experts_v1`, `load_expert_release_v1` and its reader
+ *    `src/platform/agents/expert-release-db.ts` — but chat does not use them yet (T-117 PR-3a and
+ *    PR-3c, blocked on D-2, D-5 and D-12), so production refuses every expert key. The provisional
+ *    in-code list in `experts.ts` is test-only (Round-1 B5 / ruling #83).
  *
  * So today's honest production behaviour is: an authorized employee's question can be stored only
  * after an expert is granted — and with the catalog unwired, every turn refuses at the expert gate
- * before a model call. Retrieval and gateway remain unwired the same way.
+ * before a model call. Retrieval and gateway remain unwired the same way. `adapters.test.ts` pins
+ * this fail-closed root (T-117 PR-1).
  */
 
 export type ChatEnv = Pick<
   IdentityEnv,
-  "SUPABASE_URL" | "IDENTITY_SESSION_KEY" | "SESSION_TOKEN_KEY" | "SESSION_TOKEN_KEY_PREVIOUS" | "SESSION_DB"
+  "SUPABASE_URL" | "SUPABASE_ANON_KEY" | "IDENTITY_SESSION_KEY" | "SESSION_TOKEN_KEY" | "SESSION_TOKEN_KEY_PREVIOUS" | "SESSION_DB"
 >;
 
 export { chatPostgrestBase };
@@ -73,6 +78,12 @@ export const DEV_HOST_OPTIONS: HostAdapterOptions = {
     : {}),
 };
 
+/** The identity ports the session read uses, and no others. */
+export type ChatSessionPorts = Pick<
+  IdentityPorts,
+  "sessionStore" | "tokenCipher" | "now" | "findHost" | "findMembership" | "policyRevision"
+>;
+
 /**
  * The session read this surface needs: the cookie identifies a session row on **this** host, and the
  * access token that goes into every chat RPC is the one sealed inside that row. Token material never
@@ -81,9 +92,11 @@ export const DEV_HOST_OPTIONS: HostAdapterOptions = {
 export function buildSessionReader(
   env: Partial<ChatEnv>,
   hostOptions: HostAdapterOptions = DEV_HOST_OPTIONS,
+  // Test-only seam (T-117 PR-1): production passes nothing and gets the ports its bindings build, so
+  // the host-source test can run without a SESSION_DB. It replaces where the ports come from, never
+  // where the host comes from — that is still `request.url` below.
+  ports: ChatSessionPorts = buildIdentityPorts(env),
 ): (request: Request) => Promise<ChatSessionRead> {
-  const ports = buildIdentityPorts(env);
-
   return async (request: Request): Promise<ChatSessionRead> => {
     const host = requestHost({ url: request.url }, hostOptions);
     if (host === null) return { ok: false, reason: "missing_host" };
@@ -204,8 +217,8 @@ export function buildChatHttpDeps(
 
   return {
     session,
-    // Round-1 B5: production has no expert_grants / expert_versions yet — refuse every expert key
-    // rather than ship a provisional #83-inconsistent catalog. Tests inject provisionalCatalog().
+    // Round-1 B5: the registry reads are merged but not wired into chat (T-117 PR-3a) — refuse every
+    // expert key rather than ship a provisional #83-inconsistent catalog. Tests inject provisionalCatalog().
     catalog: NOT_WIRED_CATALOG,
     ...(options.waitUntil === undefined ? {} : { waitUntil: options.waitUntil }),
     runDeps: (context: TenantContext, accessToken: string | null): Omit<ChatRunDeps, "emit" | "grants"> => ({
@@ -215,8 +228,9 @@ export function buildChatHttpDeps(
         if (accessToken === null) throw new Error("chat re-check requires the session access token");
         return { policyRevision: await ports.policyRevision(ctx.organisationId, accessToken), tenantOn: true };
       },
-      // Per request, per context: the only credential that can reach Postgres is this caller's own.
-      store: createChatStore({ accessToken }, { postgrestBaseUrl }),
+      // Per request, per context: the only user credential that can reach Postgres is this caller's own;
+      // the publishable key beside it is the gateway's, not an identity (#366 ruling, FAQ-0027).
+      store: createChatStore({ accessToken }, { postgrestBaseUrl, publishableKey: env.SUPABASE_ANON_KEY }),
       search: chatSearch(),
       gateway,
     }),

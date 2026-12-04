@@ -10,6 +10,8 @@ import type { EvalRunRow } from "./run";
 const ORG = "11111111-1111-4111-8111-111111111111";
 const TOKEN =
   "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJleHAiOjE4MDAwMDM2MDB9.c2ln";
+// Synthetic publishable key for tests only (#366 ruling, FAQ-0027): not JWT-shaped, not a real key.
+const PUBLISHABLE_KEY = "synthetic-publishable-key-not-a-real-key";
 
 const CTX = createTenantContext({
   organisationId: ORG,
@@ -95,6 +97,7 @@ describe("recordEvalRun", () => {
 
     const outcome = await recordEvalRun(CTX, TOKEN, RUN_ROW, { "UAV-E001": CASE_A }, {
       postgrestBaseUrl: "http://127.0.0.1:1",
+      publishableKey: PUBLISHABLE_KEY,
       fetchImpl,
     });
 
@@ -111,6 +114,7 @@ describe("recordEvalRun", () => {
     const { fetchImpl } = transport(() => new Response("{}", { status: 500 }));
     const outcome = await recordEvalRun(CTX, TOKEN, RUN_ROW, {}, {
       postgrestBaseUrl: "http://127.0.0.1:1",
+      publishableKey: PUBLISHABLE_KEY,
       fetchImpl,
     });
     expect(outcome.ok).toBe(false);

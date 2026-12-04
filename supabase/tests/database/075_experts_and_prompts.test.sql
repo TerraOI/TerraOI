@@ -1444,9 +1444,18 @@ select is(
   '108 a second published expert under the same service at the same version is never joined in: the release is matched by expert key'
 );
 
+-- A provider switch row must name a registered provider (20261203221000_provider_switch_fk.sql,
+-- #45 / #199), so the setup registers 'uav-expert' as a provider first, at 100's fixture values (rank
+-- and revision follow what is registered). The decoy still shares the expert's key, and the
+-- subtransaction rolls both rows back.
 select is(
   pg_temp.as_gateway(
-    $s$ insert into toi_control.lifecycle_switches (scope_kind, scope_key, state, reason, actor_role, requested_by)
+    $s$ insert into public.model_providers (
+          provider_key, capability_tier, cost_rank, max_cleared_class, clearance_revision)
+        select 'uav-expert', 'large', coalesce(max(cost_rank), 0) + 1, 'public', coalesce(max(clearance_revision), 1)
+          from public.model_providers
+        on conflict (provider_key) do nothing;
+        insert into toi_control.lifecycle_switches (scope_kind, scope_key, state, reason, actor_role, requested_by)
         values ('expert', 'uav-expert', 'on', '075 PR-4b switched back on', current_user, 'supervisor@terraoi.test'),
                ('provider', 'uav-expert', 'off', '075 PR-4b provider scope', current_user, 'supervisor@terraoi.test') $s$,
     $q$ select count(*)::text from gateway_config.load_expert_release_v1(

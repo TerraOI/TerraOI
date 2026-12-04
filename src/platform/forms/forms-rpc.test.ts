@@ -13,6 +13,8 @@ const COMPANY1_ORG = "11111111-1111-4111-8111-111111111111";
 const COMPANY2_ORG = "22222222-2222-4222-8222-222222222222";
 const SUBMISSION_ID = "aa000000-0000-4000-8000-000000000001";
 const SUPERSEDED_ID = "aa000000-0000-4000-8000-000000000000";
+// Synthetic publishable key for tests only (#366 ruling, FAQ-0027); not a real key.
+const PUBLISHABLE_KEY = "synthetic-publishable-key-not-a-real-key";
 
 const uavRow = SEEDED_FORM_TEMPLATE_ROWS[0]!;
 const siteARow = SEEDED_FORM_TEMPLATE_ROWS[1]!;
@@ -55,7 +57,11 @@ const VALID_UAV_VALUES = {
 describe("forms RPC client (unit)", () => {
   it("refuses invalid inputs or closed template version locally without calling the socket", async () => {
     const fetchImpl = vi.fn();
-    const client = createFormsRpcClient({ postgrestBaseUrl: "https://example.supabase.co/rest/v1", fetchImpl });
+    const client = createFormsRpcClient({
+      postgrestBaseUrl: "https://example.supabase.co/rest/v1",
+      publishableKey: PUBLISHABLE_KEY,
+      fetchImpl,
+    });
 
     const closed = await client.saveDraft({
       context: CTX_1,
@@ -100,6 +106,7 @@ describe("forms RPC client (unit)", () => {
     const secretDbMsg = "relation public.form_submissions policy denied org=11111111";
     const client42501 = createFormsRpcClient({
       postgrestBaseUrl: "https://example.supabase.co/rest/v1",
+      publishableKey: PUBLISHABLE_KEY,
       fetchImpl: async () =>
         new Response(JSON.stringify({ code: "42501", message: secretDbMsg }), { status: 403 }),
     });
@@ -128,6 +135,7 @@ describe("forms RPC client (unit)", () => {
 
     const client22023 = createFormsRpcClient({
       postgrestBaseUrl: "https://example.supabase.co/rest/v1",
+      publishableKey: PUBLISHABLE_KEY,
       fetchImpl: async () =>
         new Response(JSON.stringify({ code: "22023", message: "this submission was already captured" }), { status: 400 }),
     });
@@ -145,6 +153,7 @@ describe("forms RPC client (unit)", () => {
   it("rejects malformed or unsafe template payloads from list_form_templates_v1 and get_form_template_v1", async () => {
     const badListClient = createFormsRpcClient({
       postgrestBaseUrl: "https://example.supabase.co/rest/v1",
+      publishableKey: PUBLISHABLE_KEY,
       fetchImpl: async () => new Response(JSON.stringify({ not: "an array" }), { status: 200 }),
     });
     const badList = await badListClient.listTemplates({ context: CTX_1, accessToken: "user-token-1" });
@@ -153,6 +162,7 @@ describe("forms RPC client (unit)", () => {
 
     const unsafeRowClient = createFormsRpcClient({
       postgrestBaseUrl: "https://example.supabase.co/rest/v1",
+      publishableKey: PUBLISHABLE_KEY,
       fetchImpl: async () =>
         new Response(
           JSON.stringify([{ ...uavRow, data_class: "restricted" }]),
@@ -172,6 +182,7 @@ describe("forms RPC client (unit)", () => {
     let calls = 0;
     const client = createFormsRpcClient({
       postgrestBaseUrl: "https://example.supabase.co/rest/v1",
+      publishableKey: PUBLISHABLE_KEY,
       fetchImpl: async (url) => {
         calls += 1;
         if (url.endsWith("/rpc/save_form_draft_v1")) {
@@ -199,7 +210,14 @@ describe("forms RPC client (unit)", () => {
 
 describe("forms RPC client (loopback HTTP harness, COORDINATION §6a)", () => {
   let baseUrl = "";
-  const seen: Array<{ path: string; auth: string | undefined; body: Record<string, unknown> }> = [];
+  const seen: Array<{
+    path: string;
+    auth: string | undefined;
+    apikey: string | string[] | undefined;
+    headers: string;
+    raw: string;
+    body: Record<string, unknown>;
+  }> = [];
 
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     let raw = "";
@@ -208,7 +226,14 @@ describe("forms RPC client (loopback HTTP harness, COORDINATION §6a)", () => {
     });
     req.on("end", () => {
       const body = JSON.parse(raw) as Record<string, unknown>;
-      seen.push({ path: req.url ?? "", auth: req.headers.authorization, body });
+      seen.push({
+        path: req.url ?? "",
+        auth: req.headers.authorization,
+        apikey: req.headers.apikey,
+        headers: JSON.stringify(req.headers),
+        raw,
+        body,
+      });
       res.setHeader("content-type", "application/json");
       if (req.url === "/rpc/list_form_templates_v1") {
         res.statusCode = 200;
@@ -263,7 +288,7 @@ describe("forms RPC client (loopback HTTP harness, COORDINATION §6a)", () => {
   });
 
   it("reads templates through list_form_templates_v1 and get_form_template_v1 via buildFormsPorts and withTenantRpc", async () => {
-    const ports = buildFormsPorts({ POSTGREST_BASE_URL: baseUrl });
+    const ports = buildFormsPorts({ POSTGREST_BASE_URL: baseUrl, SUPABASE_ANON_KEY: PUBLISHABLE_KEY });
 
     const [c1List, c2List, siteAGet, foreignGet] = await Promise.all([
       ports.formsRpc.listTemplates({ context: CTX_1, accessToken: "token-company1" }),
@@ -295,6 +320,8 @@ describe("forms RPC client (loopback HTTP harness, COORDINATION §6a)", () => {
       (r) => r.path === "/rpc/list_form_templates_v1" && r.auth === "Bearer token-company1",
     );
     expect(c1ListReq?.body).toEqual({ p_organisation_id: COMPANY1_ORG });
+    // The builder forwards the env's SUPABASE_ANON_KEY as the apikey (#366 ruling, FAQ-0027).
+    expect(c1ListReq?.apikey).toBe(PUBLISHABLE_KEY);
 
     const siteAGetReq = seen.find(
       (r) => r.path === "/rpc/get_form_template_v1" && r.body.p_template_id === siteARow.id,
@@ -307,7 +334,7 @@ describe("forms RPC client (loopback HTTP harness, COORDINATION §6a)", () => {
   });
 
   it("sends p_organisation_id from TenantContext and bearer token over real HTTP with no cross-tenant bleed", async () => {
-    const client = createFormsRpcClient({ postgrestBaseUrl: baseUrl });
+    const client = createFormsRpcClient({ postgrestBaseUrl: baseUrl, publishableKey: PUBLISHABLE_KEY });
 
     const [first, second] = await Promise.all([
       client.saveDraft({
@@ -361,5 +388,14 @@ describe("forms RPC client (loopback HTTP harness, COORDINATION §6a)", () => {
       p_organisation_id: COMPANY1_ORG,
       p_submission_id: SUBMISSION_ID,
     });
+
+    // apikey equals the configured publishable key, and no header or body carries a
+    // service-role-shaped or sb_secret_ value (#366 ruling, FAQ-0027).
+    expect(seen.length).toBeGreaterThan(0);
+    for (const request of seen) {
+      expect(request.apikey).toBe(PUBLISHABLE_KEY);
+      expect(request.headers).not.toMatch(/service[_-]?role|sb_secret_/i);
+      expect(request.raw).not.toMatch(/service[_-]?role|sb_secret_/i);
+    }
   });
 });
