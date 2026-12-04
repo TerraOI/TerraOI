@@ -34,6 +34,8 @@ const TOKEN_KEY = "synthetic-session-token-key-32b!!!!";
 const ACCESS = "eyJhbGciOiJFUzI1NiJ9.eyJzdWIiOiJhY2Nlc3MifQ.sig";
 const REFRESH = "eyJhbGciOiJFUzI1NiJ9.eyJzdWIiOiJyZWZyZXNoIn0.sig";
 const SUPABASE_URL = "https://example.supabase.co";
+// Synthetic publishable key (#366 ruling, FAQ-0027): not a real key, not JWT-shaped, not a canary.
+const PUBLISHABLE_KEY = "synthetic-publishable-key-not-a-real-key";
 
 afterEach(() => {
   cloudflare.env = {};
@@ -256,7 +258,12 @@ describe("reviewDeps / reviewDepsForRequest", () => {
       cookieHeader,
       body: { collectionId: COLLECTION, newDataClass: "internal", organisationId: OTHER_ORG },
     });
-    const deps = await reviewDepsForRequest(req, { SUPABASE_URL: `${SUPABASE_URL}/` }, {}, ports(store));
+    const deps = await reviewDepsForRequest(
+      req,
+      { SUPABASE_URL: `${SUPABASE_URL}/`, SUPABASE_ANON_KEY: PUBLISHABLE_KEY },
+      {},
+      ports(store),
+    );
     expect(deps).not.toBeNull();
     const response = await handleReclassCollection(req, deps!);
     expect(response.status).toBe(200);
@@ -265,6 +272,7 @@ describe("reviewDeps / reviewDepsForRequest", () => {
     expect(calls[0]!.url).toBe(`${SUPABASE_URL}/rest/v1/rpc/review_reclass_v1`);
     const headers = calls[0]!.init?.headers as Record<string, string>;
     expect(headers.authorization).toBe(`Bearer ${ACCESS}`);
+    expect(headers.apikey).toBe(PUBLISHABLE_KEY);
     const sent = JSON.parse(String(calls[0]!.init?.body)) as Record<string, unknown>;
     expect(sent.p_organisation_id).toBe(ORG);
     expect(JSON.stringify(sent)).not.toContain(OTHER_ORG);
