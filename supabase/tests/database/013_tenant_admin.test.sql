@@ -1258,7 +1258,7 @@ select is_empty($$
      and tr.tgname = 'projects_touch_updated' and not tr.tgisinternal
 $$, '152 the merged defect this migration undoes is a trigger, so the trigger is the fact: '
   || 'projects_touch_updated is no longer attached to public.projects');
--- Since 20261203180000 (owner ruling 2026-12-03, #339) projects also carries the three #98
+-- Since 20261203217000 (owner ruling 2026-12-03, #339) projects also carries the three #98
 -- policy_revision triggers, so this pin names the exact set: anything else, including a returning
 -- projects_touch_updated, still fails it.
 select set_eq($$
