@@ -1,0 +1,54 @@
+name: Eval nightly
+
+# T-312 / #74: the full F35 eval set, nightly, against staging. repo-hygiene.yml schedule
+# pattern: schedule and workflow_dispatch only, never on a PR (PRs run the `pnpm eval:ci`
+# subset). The staging secrets are set, so scripts/eval-nightly.mjs runs the local Vitest F35
+# suite (the M1 stand-in; it does not call staging until T-315/T-403) and its exit code is the
+# job's. Only if a staging secret is removed does it report `unavailable` and exit 0, so an
+# unprovisioned environment is never a red X.
+on:
+  schedule:
+    - cron: "23 5 * * *" # daily 05:23 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: eval-nightly
+  cancel-in-progress: false
+
+jobs:
+  eval:
+    name: eval-nightly
+    # Same ref gate as deploy-staging.yml: a manual dispatch from any other branch must not run
+    # with the staging environment bound (automated security review, 2026-12-03).
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    # The staging secrets are environment secrets (deploy-staging.yml). Only whether they exist
+    # reaches this job, as the HAS_* booleans below; no secret value is read.
+    environment: staging
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Run the nightly eval (or report unavailable)
+        env:
+          HAS_CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
+          HAS_CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
+          HAS_SB_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN != '' }}
+          HAS_SB_REF: ${{ secrets.SUPABASE_STAGING_PROJECT_REF != '' }}
+          HAS_SB_PASSWORD: ${{ secrets.SUPABASE_STAGING_DB_PASSWORD != '' }}
+        run: |
+          # The default `bash -e` has no pipefail; without it tee would hide a failing eval.
+          set -o pipefail
+          node scripts/eval-nightly.mjs | tee eval-nightly.log
+          if line=$(grep -m1 '^unavailable:' eval-nightly.log); then
+            echo "::notice::$line"
+            echo "Nightly eval: $line" >> "$GITHUB_STEP_SUMMARY"
+          fi

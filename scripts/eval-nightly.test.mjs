@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -58,3 +60,85 @@ describe("main CLI exit codes", () => {
     log.mockRestore();
   });
 });
+
+describe(".github/workflows/eval-nightly.yml (#74)", () => {
+  const read = (name) => readFileSync(new URL(`../.github/workflows/${name}`, import.meta.url), "utf8");
+  // `HAS_X: ${{ secrets.Y != '' }}` lines: the flag name and the secret it tests.
+  const gateFlags = (yml) =>
+    Object.fromEntries(
+      [...yml.matchAll(/^\s*(HAS_\w+): \$\{\{ secrets\.(\w+) != '' \}\}\s*$/gm)].map((m) => [m[1], m[2]]),
+    );
+
+  it("runs on a schedule and by hand only, never on a PR or a push", () => {
+    const yml = read("eval-nightly.yml");
+    const on = yml.match(/^on:\n((?: {2}.*\n|\s*\n)*)/m)?.[1] ?? "";
+    const triggers = [...on.matchAll(/^ {2}(\w+):/gm)].map((m) => m[1]);
+    expect(triggers).toEqual(["schedule", "workflow_dispatch"]);
+    expect(yml).toMatch(/node scripts\/eval-nightly\.mjs/);
+  });
+
+  it("gates on exactly the deploy-staging secrets, as booleans, and never reads a secret value", () => {
+    const yml = read("eval-nightly.yml");
+    const flags = gateFlags(yml);
+    expect(Object.keys(flags)).toEqual([...STAGING_READY_FLAGS]);
+    expect(flags).toEqual(gateFlags(read("deploy-staging.yml")));
+    // Every `secrets` reference outside a comment (dot, bracket or toJSON(secrets)) is one of
+    // those `!= ''` tests.
+    expect(withoutComments(yml).match(/\bsecrets\b/g)).toHaveLength(STAGING_READY_FLAGS.length);
+  });
+
+  it("uses `secrets` only in `${{ secrets.X != '' }}` tests, even after a `#` in a string or run line", () => {
+    const yml = read("eval-nightly.yml");
+    // GitHub interpolates `${{ }}` wherever it sits in a value, so a `#` inside a quoted string or a
+    // `run:` script does not hide it: check every expression in the raw file, comments included.
+    const expressions = [...yml.matchAll(/\$\{\{([\s\S]*?)\}\}/g)].map((m) => m[1].trim());
+    const secretExpressions = expressions.filter((e) => /\bsecrets\b/.test(e));
+    expect(secretExpressions).toHaveLength(STAGING_READY_FLAGS.length);
+    for (const expression of secretExpressions) expect(expression).toMatch(/^secrets\.\w+ != ''$/);
+    // And no non-comment line names `secrets` other than a HAS_* gate line (e.g. `secrets: inherit`).
+    const secretLines = withoutComments(yml)
+      .split("\n")
+      .filter((line) => /\bsecrets\b/.test(line));
+    for (const line of secretLines) expect(line).toMatch(/^\s*HAS_\w+: \$\{\{ secrets\.\w+ != '' \}\}\s*$/);
+  });
+
+  it("grants `contents: read` and nothing else, with no job-level permissions override", () => {
+    const yml = withoutComments(read("eval-nightly.yml"));
+    // One `permissions:` key in the file: the top-level read-only one. A job-level block would
+    // replace it (e.g. `permissions: write-all` or `contents: write` under jobs.eval).
+    expect(yml.match(/^\s*permissions\s*:/gm)).toHaveLength(1);
+    expect(yml).toMatch(/^permissions:\n {2}contents: read *\n(?! )/m);
+    expect(yml).not.toMatch(/\bwrite-all\b|:\s*write\b/);
+  });
+
+  it("reads the staging environment, with a read-only token", () => {
+    const yml = withoutComments(read("eval-nightly.yml"));
+    // Without the environment the job cannot see the staging secrets: every HAS_* is false and the
+    // nightly silently reports `unavailable` forever.
+    expect(yml).toMatch(/^ {4}environment: staging *$/m);
+    expect(yml).toMatch(/^permissions:\n {2}contents: read *\n(?! )/m);
+  });
+
+  it("binds the staging environment only on main, like deploy-staging.yml", () => {
+    // A manual dispatch from any other branch must not run with the staging environment bound.
+    const yml = withoutComments(read("eval-nightly.yml"));
+    expect(yml).toMatch(/^ {4}if: github\.ref == 'refs\/heads\/main' *$/m);
+  });
+
+  it("fails the step when the eval fails, even though its output is piped through tee", () => {
+    const yml = withoutComments(read("eval-nightly.yml"));
+    const step = yml.split(/^ {6}- /m).find((s) => /node scripts\/eval-nightly\.mjs\s*\|/.test(s)) ?? "";
+    expect(step).not.toBe("");
+    // The default `bash -e {0}` has no pipefail, so `node ... | tee` would return tee's 0.
+    // `shell: bash` is `bash --noprofile --norc -eo pipefail {0}`; otherwise set it before the pipe.
+    const pipe = step.search(/node scripts\/eval-nightly\.mjs\s*\|/);
+    const pipefail = step.search(/^\s*set -\w*o pipefail\b/m);
+    const bashShell = /^ {8}shell: bash *$/m.test(step);
+    expect(bashShell || (pipefail !== -1 && pipefail < pipe)).toBe(true);
+  });
+});
+
+/** Drop YAML `#` comments (whole-line and trailing) so prose cannot satisfy or trip a check. */
+function withoutComments(yml) {
+  return yml.replace(/(^|\s)#.*$/gm, "$1");
+}
