@@ -3,7 +3,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(53);
+select plan(58);
 
 -- ---------------------------------------------------------------- fixture helpers
 -- Prefer `set local` (same pattern as 010/013) so auth.uid() and role stick for the transaction.
@@ -620,6 +620,81 @@ select ok(
   ),
   '53 export still omits approved origin=pilot feedback drafts (#102)'
 );
+
+-- ---------------------------------------------------------------- 54–58 failure class and per-case uniqueness
+-- The schema constrains failure_class by length (1..64 chars, blank becomes null), not by a fixed
+-- vocabulary, so the refusal tested here is the length CHECK (23514).
+select pg_temp.set_jwt('00000000-0000-4000-8000-0000000000a1');
+create temporary table t_run3 on commit drop as
+  select public.record_eval_run_v1(
+    '11111111-1111-4111-8111-111111111111',
+    jsonb_build_object(
+      'expert_key', 'uav-expert',
+      'expert_version', '1.0.0-test',
+      'chain_config', '{}'::jsonb,
+      'corpus_generation', 'synth-corpus-090-outage',
+      'status', 'failed'
+    ),
+    jsonb_build_array(
+      jsonb_build_object(
+        'case_id', (select case_id from t_draft),
+        'score', null,
+        'failure_class', 'provider_outage',
+        'evidence', '[]'::jsonb
+      )
+    )
+  ) as run_id;
+
+select is(
+  (select count(*)::int from public.eval_results
+    where run_id = (select run_id from t_run3)
+      and case_id = (select case_id from t_draft)
+      and failure_class = 'provider_outage'
+      and score is null),
+  1,
+  '54 a result with a failure class and a null score is stored as given');
+
+select is(
+  pg_temp.try_sql(format(
+    $$ select public.record_eval_run_v1('11111111-1111-4111-8111-111111111111',
+         jsonb_build_object('expert_key', 'uav-expert', 'expert_version', '1', 'corpus_generation', 'synth-corpus-090-longclass', 'status', 'completed'),
+         jsonb_build_array(jsonb_build_object('case_id', %L::uuid, 'score', 0, 'failure_class', repeat('x', 65)))) $$,
+    (select case_id from t_draft)
+  )),
+  '23514',
+  '55 a failure class longer than 64 characters is refused by the CHECK');
+
+reset role;
+select is(
+  pg_temp.try_sql(format(
+    $$ insert into public.eval_results (organisation_id, run_id, case_id, score)
+       values ('11111111-1111-4111-8111-111111111111', %L::uuid, %L::uuid, 1) $$,
+    (select run_id from t_run1),
+    (select case_id from t_draft)
+  )),
+  '23505',
+  '56 a second result for the same run and case is refused');
+
+select pg_temp.set_jwt('00000000-0000-4000-8000-0000000000a1');
+select is(
+  pg_temp.try_sql(format(
+    $$ select public.record_eval_run_v1('11111111-1111-4111-8111-111111111111',
+         jsonb_build_object('expert_key', 'uav-expert', 'expert_version', '1', 'corpus_generation', 'synth-corpus-090-dupcase', 'status', 'completed'),
+         jsonb_build_array(
+           jsonb_build_object('case_id', %L::uuid, 'score', 1),
+           jsonb_build_object('case_id', %L::uuid, 'score', 0))) $$,
+    (select case_id from t_draft),
+    (select case_id from t_draft)
+  )),
+  '23505',
+  '57 the writer refuses the same case twice in one run');
+
+reset role;
+select is(
+  (select count(*)::int from public.eval_runs
+    where corpus_generation in ('synth-corpus-090-longclass', 'synth-corpus-090-dupcase')),
+  0,
+  '58 a refused run leaves no run row behind');
 
 select * from finish();
 rollback;
