@@ -12,8 +12,11 @@ vi.mock("next/navigation", () => ({ usePathname: () => pathname }));
 vi.mock("next/font/google", () => ({
   Inter: () => ({ className: "inter-cls", variable: "inter-var" }),
 }));
+/** Worker bindings for the one test that needs them; null keeps the default "no Cloudflare context". */
+let cloudflareEnv: Record<string, string> | null = null;
 vi.mock("@opennextjs/cloudflare", () => ({
   getCloudflareContext: () => {
+    if (cloudflareEnv !== null) return { env: cloudflareEnv };
     throw new Error("no Cloudflare context in tests");
   },
 }));
@@ -34,7 +37,9 @@ afterEach(() => {
   requestHeaders = new Headers();
   pathname = "/login";
   loadTenantBrand.mockReset();
+  cloudflareEnv = null;
   vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
 });
 
 describe("tenant layout brand host", () => {
@@ -171,7 +176,8 @@ describe("tenant layout metadata (T-204 'layout metadata', #65 category 1)", () 
       host: "company2.terraoi.app",
       "x-forwarded-host": "company2.terraoi.app",
     });
-    // A layout receives no searchParams; anything a caller passes is ignored, not read.
+    // generateMetadata takes no parameters, so these props are ignored by construction; this only
+    // documents that a query cannot reach it. The host and x-forwarded-host headers are the real check.
     const callWithProps = generateMetadata as (props?: unknown) => ReturnType<typeof generateMetadata>;
     const metadata = await callWithProps({
       searchParams: Promise.resolve({ brand: "terraoi", host: "company2.terraoi.app" }),
@@ -186,5 +192,41 @@ describe("tenant layout metadata (T-204 'layout metadata', #65 category 1)", () 
     requestHeaders = new Headers({ host: TENANT_HOST });
     await generateMetadata();
     expect(loadTenantBrand).toHaveBeenCalledWith({ host: "", readSource: expect.any(Function) });
+  });
+  it.each([
+    ["a comma-folded stamp", [TENANT_HOST, "evil.example"]],
+    ["a path-bearing stamp", [`${TENANT_HOST}/x`]],
+  ])("asks the loader for the empty host on %s, exactly as the layout does", async (_label, stamps) => {
+    loadTenantBrand.mockResolvedValue({ brand: platformBrand(), origin: "platform", fallback: null });
+    requestHeaders = new Headers();
+    for (const stamp of stamps) requestHeaders.append(ROUTED_HOST_HEADER, stamp);
+    await generateMetadata();
+    render(await TenantLayout({ children: <p>Shell child</p> }));
+    expect(loadTenantBrand).toHaveBeenCalledTimes(2);
+    const [metadataCall, layoutCall] = loadTenantBrand.mock.calls.map((call) => (call[0] as { host: string }).host);
+    expect(metadataCall).toBe("");
+    expect(layoutCall).toBe(metadataCall);
+  });
+
+  it("builds the brand reader from the Worker bindings, with the publishable key only", async () => {
+    cloudflareEnv = {
+      SUPABASE_URL: "https://brand-project.supabase.test/",
+      SUPABASE_ANON_KEY: "anon-publishable-key",
+      SUPABASE_SERVICE_ROLE_KEY: "service-role-key-never-sent",
+    };
+    const fetchMock = vi.fn(async () => new Response("[]", { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    loadTenantBrand.mockResolvedValue({ brand: platformBrand(), origin: "platform", fallback: null });
+    requestHeaders = new Headers({ [ROUTED_HOST_HEADER]: TENANT_HOST });
+    await generateMetadata();
+    const { readSource } = loadTenantBrand.mock.calls[0]?.[0] as LoadBrandOptions;
+    if (readSource === undefined) throw new Error("generateMetadata passed no brand reader");
+    await expect(readSource(TENANT_HOST)).resolves.toBeUndefined();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe("https://brand-project.supabase.test/rpc/load_public_brand");
+    expect(init.headers).toMatchObject({ apikey: "anon-publishable-key", authorization: "Bearer anon-publishable-key" });
+    expect(JSON.stringify(init)).not.toContain("service-role-key-never-sent");
+    expect(JSON.parse(init.body as string)).toEqual({ p_host: TENANT_HOST });
   });
 });
