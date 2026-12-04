@@ -15,13 +15,15 @@
 --     granted `EXECUTE` only to `toi_control_plane` (non-exposed schema `toi_control`, FAQ-0010).
 --   * §9.3 / #143 B8: `prompt_templates` and `expert_definitions` (carrying prompt bodies and
 --     provider `model_chains`) grant zero privileges to request roles.
+--   * #330 / #221 N1 / D-3 (FAQ-0021): `tenant_experts.collection_bindings` stays server-side, so
+--     `authenticated` holds column-level SELECT on every other column and none on that one (112-118).
 --
 -- Written first (TDD); CI `database` job is the runner (no Docker locally, FAQ-0009).
 -- Fixtures: seed.sql company1 / company2. Transaction-local; ends with `rollback;`.
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(111);
+select plan(118);
 
 -- ---------------------------------------------------------------- helpers (pg_temp, security invoker)
 create function pg_temp.try_sql(p_sql text)
@@ -87,7 +89,15 @@ insert into t_auth_probes values
   ('update_tenant_experts', pg_temp.try_sql(
     $$ update public.tenant_experts set enabled = false where true $$)),
   ('select_prompt_templates', pg_temp.try_select_count('public.prompt_templates')),
-  ('select_expert_definitions', pg_temp.try_select_count('public.expert_definitions'));
+  ('select_expert_definitions', pg_temp.try_select_count('public.expert_definitions')),
+  ('select_tenant_experts_bindings', pg_temp.try_sql(
+    $$ select collection_bindings from public.tenant_experts $$)),
+  ('select_tenant_experts_star', pg_temp.try_sql(
+    $$ select * from public.tenant_experts $$)),
+  ('select_tenant_experts_member_columns', pg_temp.try_sql(
+    $$ select id, organisation_id, service_key, expert_key, expert_version, enabled,
+              vocabulary_override, created_at, updated_at
+         from public.tenant_experts $$));
 reset role;
 
 -- ---------------------------------------------------------------- 1-16 tables, RLS, and privileges
@@ -152,10 +162,12 @@ select is_empty(
 
 select is(
   (select count(*)::integer
-     from (values ('public.service_definitions'), ('public.tenant_services'), ('public.tenant_experts')) as t(name)
-    where has_table_privilege('authenticated', t.name, 'SELECT')),
+     from (values ('public.service_definitions'), ('public.tenant_services')) as t(name)
+    where has_table_privilege('authenticated', t.name, 'SELECT'))
+  + (case when has_any_column_privilege('authenticated', 'public.tenant_experts', 'SELECT') then 1 else 0 end),
   3,
-  '12 authenticated holds SELECT on service_definitions, tenant_services and tenant_experts'
+  '12 authenticated holds table SELECT on service_definitions and tenant_services, and '
+  || 'column-level SELECT on tenant_experts (since #330; see 112-118)'
 );
 
 select is_empty(
@@ -1468,6 +1480,49 @@ select is(
   '1',
   '111 after every probe the positive case still returns one row: probe setups were rolled back'
 );
+
+-- ---------------------------------------------------------------- 112-118 collection_bindings stay server-side (#330)
+-- #221 N1 and the D-3 ruling (FAQ-0021): members never read `tenant_experts.collection_bindings`
+-- with their own token; only `gateway_config.load_expert_release_v1` returns them. A table-level
+-- SELECT would cover every column, so 20261203190000 replaced it with column-level grants.
+select is(
+  has_column_privilege('authenticated', 'public.tenant_experts', 'collection_bindings', 'SELECT'),
+  false,
+  '112 authenticated holds no SELECT on tenant_experts.collection_bindings (#330, #221 N1)'
+);
+
+select is(
+  (select count(*)::integer
+     from (values ('id'), ('organisation_id'), ('service_key'), ('expert_key'), ('expert_version'),
+                  ('enabled'), ('vocabulary_override'), ('created_at'), ('updated_at')) as c(col)
+    where has_column_privilege('authenticated', 'public.tenant_experts', c.col, 'SELECT')),
+  9,
+  '113 authenticated still holds SELECT on each of the nine member columns of tenant_experts'
+);
+
+select is(
+  has_table_privilege('authenticated', 'public.tenant_experts', 'SELECT'),
+  false,
+  '114 authenticated holds no table-level SELECT on tenant_experts, which would override the column revoke'
+);
+
+select is_empty(
+  $$ select a.attname || ' ' || x.privilege_type
+       from pg_attribute a
+       cross join lateral aclexplode(a.attacl) x
+      where a.attrelid = 'public.tenant_experts'::regclass
+        and a.attnum > 0 and not a.attisdropped
+        and x.grantee = 'authenticated'::regrole
+        and x.privilege_type <> 'SELECT' $$,
+  '115 the column-level grants to authenticated on tenant_experts are SELECT only (no column INSERT or UPDATE)'
+);
+
+select is((select result from t_auth_probes where case_name = 'select_tenant_experts_bindings'), '42501',
+  '116 authenticated selecting tenant_experts.collection_bindings at runtime fails with 42501');
+select is((select result from t_auth_probes where case_name = 'select_tenant_experts_star'), '42501',
+  '117 authenticated select * from tenant_experts fails with 42501: the hidden column cannot ride along');
+select is((select result from t_auth_probes where case_name = 'select_tenant_experts_member_columns'), 'ok',
+  '118 authenticated selecting the nine member columns of tenant_experts still succeeds');
 
 select * from finish();
 rollback;
