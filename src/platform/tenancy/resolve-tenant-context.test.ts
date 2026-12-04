@@ -294,3 +294,106 @@ describe("resolveTenantContext (plan §4.1 step 4, F01+F02)", () => {
     expect(SAFE_FAILURE_MESSAGE.backend_failure).not.toContain("database");
   });
 });
+
+describe("D-4: the access lists and the revision come from one scoped read (FAQ-0022)", () => {
+  const SITE_A = "41000000-0000-4000-8000-000000000001";
+  const access = { permittedServiceKeys: ["uav-compliance"], permittedProjectIds: [SITE_A], policyRevision: 9 };
+
+  it("fills permittedServiceKeys and permittedProjectIds from currentAccess and stamps its revision", async () => {
+    const calls: string[] = [];
+    const base = fakeStore();
+    const store: TenancyStore = {
+      ...base,
+      findMembership: async (organisationId, userId) => {
+        calls.push("membership");
+        return base.findMembership(organisationId, userId);
+      },
+      policyRevision: async () => {
+        calls.push("policyRevision");
+        return 4;
+      },
+      currentAccess: async (organisationId) => {
+        calls.push(`access:${organisationId}`);
+        return access;
+      },
+    };
+
+    const result = await resolveTenantContext({ request: requestFor("company1.terraoi.app"), userId: USER, store });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.context.permittedServiceKeys).toEqual(["uav-compliance"]);
+    expect(result.context.permittedProjectIds).toEqual([SITE_A]);
+    // The revision is the one read with the lists, not a second read that could straddle a revocation.
+    expect(result.context.policyRevision).toBe(9);
+    expect(calls).toEqual(["membership", `access:${C1}`]);
+    // Roles stay as the membership read gives them; role narrowing is owed (FAQ-0022).
+    expect(result.context.roles).toEqual(["member"]);
+  });
+
+  it("never reads access before the membership is known to be active", async () => {
+    for (const membership of [null, { status: "suspended" as const }, { status: "invited" as const }]) {
+      let accessCalls = 0;
+      const store = fakeStore({
+        findMembership: async () =>
+          membership === null
+            ? null
+            : { membershipId: MEMBERSHIP, status: membership.status, roles: [], permittedServiceKeys: [], permittedProjectIds: [] },
+        currentAccess: async () => {
+          accessCalls += 1;
+          return access;
+        },
+      });
+      const result = await resolveTenantContext({ request: requestFor("company1.terraoi.app"), userId: USER, store });
+      expect(result.ok).toBe(false);
+      expect(accessCalls).toBe(0);
+    }
+  });
+
+  it("a failed access read is backend_failure, never a context with empty lists", async () => {
+    const store = fakeStore({ currentAccess: async () => { throw new Error("rpc refused"); } });
+    const result = await resolveTenantContext({ request: requestFor("company1.terraoi.app"), userId: USER, store });
+    expect(result).toEqual({ ok: false, reason: "backend_failure" });
+  });
+
+  it("a malformed access read is backend_failure, never a context with empty lists", async () => {
+    const malformed: unknown[] = [
+      null,
+      { ...access, permittedServiceKeys: null },
+      { ...access, permittedProjectIds: undefined },
+      { ...access, permittedServiceKeys: ["Not A Key"] },
+      { ...access, permittedProjectIds: ["not-a-uuid"] },
+      { ...access, policyRevision: -1 },
+      { ...access, policyRevision: "9" },
+      { permittedServiceKeys: ["uav-compliance"], permittedProjectIds: [SITE_A] },
+    ];
+    for (const value of malformed) {
+      const store = fakeStore({ currentAccess: async () => value as never });
+      const result = await resolveTenantContext({ request: requestFor("company1.terraoi.app"), userId: USER, store });
+      expect(result).toEqual({ ok: false, reason: "backend_failure" });
+    }
+  });
+
+  it("a genuinely empty access read is an empty list in the context; refusing the turn is the consumer's job", async () => {
+    const store = fakeStore({
+      currentAccess: async () => ({ permittedServiceKeys: [], permittedProjectIds: [], policyRevision: 3 }),
+    });
+    const result = await resolveTenantContext({ request: requestFor("company1.terraoi.app"), userId: USER, store });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.context.permittedServiceKeys).toEqual([]);
+    expect(result.context.permittedProjectIds).toEqual([]);
+    expect(result.context.policyRevision).toBe(3);
+  });
+
+  it("the lists in the context are copies the store cannot widen afterwards", async () => {
+    const keys = ["uav-compliance"];
+    const store = fakeStore({ currentAccess: async () => ({ permittedServiceKeys: keys, permittedProjectIds: [], policyRevision: 2 }) });
+    const result = await resolveTenantContext({ request: requestFor("company1.terraoi.app"), userId: USER, store });
+    keys.push("gpr");
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.context.permittedServiceKeys).toEqual(["uav-compliance"]);
+    expect(Object.isFrozen(result.context.permittedServiceKeys)).toBe(true);
+  });
+});

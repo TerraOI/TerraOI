@@ -95,8 +95,18 @@ export async function buildLoginView(input: BuildLoginViewInput): Promise<LoginV
     }
   }
 
+  // Which read failed decides whether a form may be offered: only the host read is shared with the
+  // guarded sign-in POST, so only its failure withholds the CSRF token (see `backend_failure` below).
+  let hostReadFailed = false;
   const store: TenancyStore = {
-    findHost: (h) => ports.findHost(h),
+    findHost: async (h) => {
+      try {
+        return await ports.findHost(h);
+      } catch (error) {
+        hostReadFailed = true;
+        throw error;
+      }
+    },
     // `TenancyStore` still names a user, and this implementation deliberately takes less: the read
     // has no user argument, because `current_membership_v1` keys on `auth.uid()` and the token decides
     // whose row it is. Narrowing that merged interface belongs to the page path (T-101c /
@@ -110,6 +120,18 @@ export async function buildLoginView(input: BuildLoginViewInput): Promise<LoginV
       return ports.policyRevision(organisationId, accessToken);
     },
   };
+
+  const signInToken = async (): Promise<string | null> =>
+    host !== null && hasUsableSecret(secret)
+      ? await issueCsrfToken({ host, secret: secret as string, now: ports.now() })
+      : null;
+
+  // A sign-in only ends in a session through the carrier: every completion refuses with
+  // `unavailable` when the store or the cipher is not wired (`signInCarrierReady`), so a form here
+  // would only send a link whose callback is known to fail. Same answer as a failed host read: no
+  // CSRF token, no form, `unavailable`. Only the sign-in branches read this; a signed-in user's
+  // no-access or redirect never depends on it.
+  const carrierReady = sessionStore !== null && tokenCipher !== null;
 
   const resolution = await resolveTenantContext({
     request: { url: input.request.url },
@@ -126,15 +148,24 @@ export async function buildLoginView(input: BuildLoginViewInput): Promise<LoginV
       return { kind: "no_access", reason: "membership_not_active" };
     case "tenant_not_live":
       return { kind: "tenant_not_live" };
+    case "backend_failure":
+      // Every sign-in POST (magic link, password, reset, Entra start) first runs
+      // `readGuardedFormRequest`, whose only tenancy read is the host registry. If that read just
+      // failed, a form would only post into the same failure, so no CSRF token and no form (#172
+      // review follow-up). A failure after the host read (membership or policy, or a session token
+      // that is expired) never touches the POST path: withholding the form there would lock a stale
+      // session out of signing in again until the session ends, so it keeps the token, unless the
+      // carrier itself is missing and signing in again would fail the same way.
+      return {
+        kind: "sign_in",
+        csrfToken: hostReadFailed || !carrierReady ? null : await signInToken(),
+        outcome: "unavailable",
+      };
     case "no_session":
-    case "backend_failure": {
-      const csrfToken =
-        host !== null && hasUsableSecret(secret)
-          ? await issueCsrfToken({ host, secret: secret as string, now: ports.now() })
-          : null;
-      const outcome = resolution.reason === "backend_failure" ? "unavailable" : safeOutcome(input.outcome);
-      return { kind: "sign_in", csrfToken, outcome };
-    }
+      if (!carrierReady) return { kind: "sign_in", csrfToken: null, outcome: "unavailable" };
+      // A whitelisted query value is still query input. `not_a_member` here is never a membership
+      // decision: that is `kind: "no_access"` above, from a live session plus the membership read.
+      return { kind: "sign_in", csrfToken: await signInToken(), outcome: safeOutcome(input.outcome) };
     default:
       // Unknown, malformed, reserved, preview alias, IP literal: one generic page, and it never
       // says which of them it was, so the surface cannot be used to probe which workspaces exist.

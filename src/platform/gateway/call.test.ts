@@ -1011,6 +1011,50 @@ describe("progress events and employee-visible output (plan §9.3, issue #16 N5)
     }
   });
 
+  for (const kind of ["invalid_output", "context_overflow"] as const) {
+    it(`a ${kind} advance emits tier_changed with reason output_rejected`, async () => {
+      const h = harness({
+        local_box: [failed(kind)],
+        workers_ai: [answered(JSON.stringify({ answer: "ok" }), "hosted-beta")],
+      });
+      const result = await callModelGateway(
+        baseInput({ chain: ["local_box", "workers_ai"] }),
+        h.deps,
+      );
+      if (!result.ok)
+        throw new Error(`expected an answer, got ${result.reason}`);
+      expect(result.attempts[0]?.outcome).toBe(kind);
+      expect(h.events).toHaveLength(1);
+      const [event] = h.events;
+      ProgressEvent.parse(event);
+      expect(event).toMatchObject({
+        type: "tier_changed",
+        fromTier: 1,
+        toTier: 2,
+        reason: "output_rejected",
+      });
+    });
+  }
+
+  it("a 200 with a body that fails the output schema emits tier_changed with reason output_rejected", async () => {
+    const h = harness({
+      local_box: [
+        answered("<html>ignored the schema</html>", "open-weights-alpha"),
+      ],
+      workers_ai: [answered(JSON.stringify({ answer: "ok" }), "hosted-beta")],
+    });
+    const result = await callModelGateway(
+      baseInput({ chain: ["local_box", "workers_ai"] }),
+      h.deps,
+    );
+    if (!result.ok) throw new Error(`expected an answer, got ${result.reason}`);
+    expect(h.events).toHaveLength(1);
+    expect(h.events[0]).toMatchObject({
+      type: "tier_changed",
+      reason: "output_rejected",
+    });
+  });
+
   it("no provider name or model id reaches the employee-visible unavailable message", async () => {
     const h = harness({ local_box: [failed("connection")] });
     const result = await callModelGateway(
