@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { createTenantContext } from "@/contracts/tenant-context";
 import type { ConfigSql } from "@/platform/gateway/health-config-db";
@@ -377,6 +377,49 @@ describe("createExpertReleaseReaderFromSql (T-117 PR-3b, FAQ-0021)", () => {
       expect(outcome.ok).toBe(false);
       if (!outcome.ok) expect(outcome.reason).toBe("not_authorized");
       expect(opens.count).toBe(0);
+    });
+  });
+
+  // Follow-up to #357 N3: a failure to close the client must not replace the read's result.
+  describe("a failure to close the client", () => {
+    function closeFails(rec: ReturnType<typeof readerFor>): void {
+      rec.sql.end = async () => {
+        rec.opens.ends += 1;
+        throw new Error("socket closed");
+      };
+    }
+
+    it("still returns a release that was read and committed (no false refusal)", async () => {
+      const rec = readerFor(async () => [loadedRow()]);
+      closeFails(rec);
+      const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      try {
+        const outcome = await rec.reader(company1Context(), GRANT);
+        expect(outcome.ok).toBe(true);
+        expect(rec.opens).toEqual({ count: 1, ends: 1 });
+        expect(errors).toHaveBeenCalledTimes(1);
+        // The close error's text is not logged (it can carry connection detail).
+        expect(JSON.stringify(errors.mock.calls)).not.toContain("socket closed");
+      } finally {
+        errors.mockRestore();
+      }
+    });
+
+    it("does not replace the loader's own error (its SQLSTATE survives the scrub)", async () => {
+      const rec = readerFor(async () => {
+        throw Object.assign(new Error(`relation missing ${PROMPT_BODY}`), { code: "42P01" });
+      });
+      closeFails(rec);
+      const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      try {
+        const error = await thrownBy(() => rec.reader(company1Context(), GRANT));
+        expect(error.message).toBe(EXPERT_RELEASE_READ_FAILED);
+        expect((error as { code?: unknown }).code).toBe("42P01");
+        expectScrubbed(error);
+        expect(JSON.stringify(errors.mock.calls)).not.toContain("socket closed");
+      } finally {
+        errors.mockRestore();
+      }
     });
   });
 });
