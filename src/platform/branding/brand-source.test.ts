@@ -62,7 +62,7 @@ describe("brandSourceReader: the port F04 was waiting for", () => {
     });
     // snake_case stays in SQL-land: nothing below this file should see a column name.
     expect(JSON.stringify(source)).not.toContain("_");
-    expect(calls[0]?.url).toBe("https://synthetic.supabase.co/rpc/load_public_brand");
+    expect(calls[0]?.url).toBe("https://synthetic.supabase.co/rest/v1/rpc/load_public_brand");
     expect(JSON.parse(String(calls[0]?.init.body))).toEqual({ p_host: "company1.terraoi.app" });
   });
 
@@ -150,6 +150,41 @@ describe("loadTenantBrand over the real reader (F04 wired up)", () => {
   });
 });
 
+describe("the PostgREST base the brand reader dials (#325, R-5)", () => {
+  // `SUPABASE_URL` is the project root (Auth answers at `/auth/v1`); PostgREST answers at `/rest/v1`.
+  // Dialling `<root>/rpc/...` is a 404 in every real deployment, which `loadTenantBrand` turns into
+  // the `source_error` fallback, so every tenant host would silently render platform branding.
+  const ASSET_ROW = { content_type: "image/svg+xml", content_base64: "PHN2Zy8+", byte_size: 6 };
+  const ASSET_INPUT = { host: "company1.terraoi.app", configVersion: "1", name: "logo.svg" };
+
+  it.each([
+    ["the project root", "https://synthetic.supabase.co"],
+    ["the project root with a trailing slash", "https://synthetic.supabase.co/"],
+    ["a URL that already ends in /rest/v1", "https://synthetic.supabase.co/rest/v1"],
+    ["a URL that already ends in /rest/v1/", "https://synthetic.supabase.co/rest/v1/"],
+  ])("dials /rest/v1/rpc/load_public_brand exactly once under %s", async (_label, supabaseUrl) => {
+    const { impl, calls } = fetchReturning([ROW]);
+    await brandSourceReader({ ...env, SUPABASE_URL: supabaseUrl }, { fetchImpl: impl })("company1.terraoi.app");
+    expect(calls.map((call) => call.url)).toEqual(["https://synthetic.supabase.co/rest/v1/rpc/load_public_brand"]);
+  });
+
+  it.each([
+    ["the project root", "https://synthetic.supabase.co"],
+    ["a URL that already ends in /rest/v1", "https://synthetic.supabase.co/rest/v1"],
+  ])("dials /rest/v1/rpc/load_public_brand_asset exactly once under %s", async (_label, supabaseUrl) => {
+    const { impl, calls } = fetchReturning([ASSET_ROW]);
+    await readBrandAsset({ ...env, SUPABASE_URL: supabaseUrl }, ASSET_INPUT, { fetchImpl: impl });
+    expect(calls.map((call) => call.url)).toEqual(["https://synthetic.supabase.co/rest/v1/rpc/load_public_brand_asset"]);
+  });
+
+  it("still refuses a missing SUPABASE_URL before any request is made", async () => {
+    const { impl, calls } = fetchReturning([ROW]);
+    await expect(brandSourceReader({ ...env, SUPABASE_URL: "" }, { fetchImpl: impl })("company1.terraoi.app"))
+      .rejects.toBeInstanceOf(BrandSourceFailure);
+    expect(calls).toHaveLength(0);
+  });
+});
+
 describe("readBrandAsset", () => {
   const svgBytes = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"/>');
 
@@ -160,7 +195,7 @@ describe("readBrandAsset", () => {
     const asset = await readBrandAsset(env, { host: "company1.terraoi.app", configVersion: "1", name: "logo.svg" }, { fetchImpl: impl });
     expect(asset?.contentType).toBe("image/svg+xml");
     expect(Array.from(asset?.bytes ?? [])).toEqual(Array.from(svgBytes));
-    expect(calls[0]?.url).toBe("https://synthetic.supabase.co/rpc/load_public_brand_asset");
+    expect(calls[0]?.url).toBe("https://synthetic.supabase.co/rest/v1/rpc/load_public_brand_asset");
     expect(JSON.parse(String(calls[0]?.init.body))).toEqual({ p_host: "company1.terraoi.app", p_config_version: 1, p_name: "logo.svg" });
   });
 
