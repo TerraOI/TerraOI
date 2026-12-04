@@ -92,6 +92,11 @@ describe("job-api-http — box-facing /api/jobs surface (T-211 PR-3a)", () => {
       { label: "a Basic scheme", auth: "Basic xyz" },
       { label: "a bare Bearer with no token", auth: "Bearer" },
       { label: "the raw token with no scheme", auth: TOKEN },
+      // Pin each part of /^Bearer\s+(\S+)$/i (#359 follow-up): `^`, the required `\s+`, and `$` / `\S+`.
+      { label: "Bearer after another scheme", auth: "Basic Bearer x" },
+      { label: "Bearer glued to the token", auth: `Bearer${TOKEN}` },
+      { label: "a lower-case Bearer glued to a token", auth: "Bearerx" },
+      { label: "a token with a space in it", auth: "Bearer a b" },
     ];
 
     type Case = {
