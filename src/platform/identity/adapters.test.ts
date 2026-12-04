@@ -218,7 +218,7 @@ describe("buildIdentityPorts — limiter, secrets and the #37 seam", () => {
       policyRevision: 5,
     });
     expect(calls).toHaveLength(1);
-    expect(calls[0]?.url).toBe(`${BASE}/rpc/current_access_v1`);
+    expect(calls[0]?.url).toBe(`${BASE}/rest/v1/rpc/current_access_v1`);
     expect(calls[0]?.init.headers.authorization).toBe("Bearer user-access-token");
 
     await expect(buildIdentityPorts({}).currentAccess("11111111-1111-4111-8111-111111111111", "user-access-token")).rejects.toThrow(

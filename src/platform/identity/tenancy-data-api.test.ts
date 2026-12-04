@@ -134,7 +134,7 @@ describe("D-4: the access read is one scoped RPC (FAQ-0022)", () => {
     const access = await api.currentAccess(ORG, TOKEN);
 
     expect(calls).toHaveLength(1);
-    expect(calls[0]?.url).toBe(`${BASE}/rpc/current_access_v1`);
+    expect(calls[0]?.url).toBe(`${BASE}/rest/v1/rpc/current_access_v1`);
     expect(calls[0]?.method).toBe("POST");
     expect(JSON.parse(String(calls[0]?.body))).toEqual({ p_organisation_id: ORG });
     expect(calls[0]?.headers.authorization).toBe(`Bearer ${TOKEN}`);

@@ -249,7 +249,7 @@ select is_empty($$
            -- expert_definitions.status is readable without granting the table (#143 B8).
            -- Returns only key/version/service/status — no model_chains or collection_bindings.
            ('public.list_authorized_experts_v1(uuid)'::regprocedure),
-           -- T-102 D-4 (`20261203100000_current_access.sql`, FAQ-0022): the scoped SECURITY INVOKER
+           -- T-102 D-4 (`20261203215000_current_access.sql`, FAQ-0022): the scoped SECURITY INVOKER
            -- read behind TenantContext.permittedServiceKeys / permittedProjectIds and the revision
            -- stamped with them. `p_organisation_id` first, set_tenant_scope inside (FAQ-0011);
            -- `018_current_access.test.sql` pins its privileges and behaviour.
