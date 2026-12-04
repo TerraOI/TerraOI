@@ -198,6 +198,28 @@ describe("fail closed: an invalid brand yields the platform brand, whole, on the
     expect(JSON.stringify(fields)).not.toMatch(/company1/i);
   });
 
+  // The brand is stamped with exactly the host the email is for, so only the host class can refuse it:
+  // a tenant mode belongs on a tenant host, never on TerraOI's own or the admin surface.
+  it.each([
+    ["customer", "the platform host", PLATFORM_BRAND_HOST],
+    ["powered", "the staging host", "staging.terraoi.app"],
+    ["customer", "the admin host", "admin.terraoi.app"],
+  ] as const)("%s mode stamped with %s, for an email on that host, falls back", (mode, _name, host) => {
+    const candidate = { ...tenantBrand(mode), host };
+    for (const surface of EMAIL_SURFACES) {
+      const fields = emailBrandFields(candidate, surface, host);
+      expect(fields.fallback).toBe(true);
+      expect(fields.mode).toBe("terraoi");
+      expect(fields.displayName).toBe(platform.displayName);
+      expect(fields.senderDisplayName).toBe(platform.emailSenderName);
+      expect(fields.origin).toBe(`https://${host}`);
+      expect(fields.logoUrl).toBeNull();
+      expect(fields.attributionText).toBe("");
+      expect(JSON.stringify(fields)).not.toMatch(/company1/i);
+      expect(JSON.stringify(fields)).not.toContain("#183B66");
+    }
+  });
+
   it("platform mode never carries tenant fields, even when handed a logo path", () => {
     const fields = emailBrandFields({ ...platform, logoPath: "1/logo.svg" }, "invite", PLATFORM_BRAND_HOST);
     // A platform brand with a logo is still the platform's own: the URL is on the platform origin.
