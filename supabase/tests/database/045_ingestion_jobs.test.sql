@@ -26,16 +26,29 @@ create extension if not exists pgtap with schema extensions;
 
 -- Each pgTAP file is its own `begin; … rollback;`, and `supabase test db` runs the directory in file
 -- name order (000 → 045 → 050), so this file sees the seed and every earlier file's rollback.
--- `plan(164)` equals the number of assertions this file executes: 164 numbered messages, 1..164, each
+-- `plan(170)` equals the number of assertions this file executes: 170 numbered messages, 1..170, each
 -- one top-level assertion statement. Verified mechanically against the file before pushing; #143's
 -- review was the plan-count trap, and `is(have, want)` is the argument order used here. 134-139 are
--- the #152 byte-path policy; 140-154 are Round-1 B1–B3 / N1 on #149.
-select plan(164);
+-- the #152 byte-path policy; 140-154 are Round-1 B1–B3 / N1 on #149; 165-170 enumerate the worker
+-- role's whole privilege surface (T-211 box "worker role selects only its own views/functions").
+select plan(170);
 
 -- ---------------------------------------------------------------- helpers
 create function pg_temp.syn_hash(p_seed text) returns text
 language sql immutable as $fn$
   select md5('t211-synthetic-' || p_seed) || md5('t211-synthetic-' || p_seed || '-tail');
+$fn$;
+
+-- The catalogue, extension and Supabase platform schemas, plus every session's temp schemas: the
+-- schemas 165-170 leave out of toi_job_api's privilege enumeration (their PUBLIC grants are the
+-- platform's, not this repo's). One list, so the six enumerations cannot drift apart.
+create function pg_temp.is_platform_schema(p_nspname name) returns boolean
+language sql immutable as $fn$
+  select p_nspname in ('pg_catalog', 'information_schema', 'pg_toast', 'extensions',
+                       'auth', 'storage', 'realtime', 'cron', 'graphql', 'graphql_public',
+                       'vault', 'pgbouncer', 'net', 'supabase_functions', 'pgsodium',
+                       'pgsodium_masks', 'supabase_migrations', '_realtime', '_analytics')
+      or p_nspname like 'pg\_temp%' or p_nspname like 'pg\_toast\_temp%';
 $fn$;
 
 -- SECURITY INVOKER on purpose: the RPCs are SECURITY DEFINER, but a call made under a request role
@@ -1342,6 +1355,90 @@ select is((select count(*)::text from public.ingestion_jobs
 select is(has_function_privilege('toi_job_api',
            'job_api.dispatch_outbox_v1(text, integer)', 'execute'), true,
   '164 toi_job_api alone executes dispatch_outbox_v1; request roles stay shut (FAQ-0010 / #134)');
+
+-- 165-170 enumerate, not spot-check: toi_job_api's whole privilege surface outside the platform's
+-- own schemas, compared as an exact set against an allow-list derived from the migrations. Every
+-- `to toi_job_api` grant in supabase/migrations is either `grant usage on schema job_api`
+-- (20261120212000_ocr_job_leases.sql) or `grant execute on function job_api.…`; no migration grants
+-- it a table, view, sequence or column privilege, and job_api.reconciler_findings is revoked from it
+-- by name. So the relation, sequence and column allow-lists are empty, and the only direct schema
+-- grant is USAGE on job_api. Adding a grant means adding its row to the allow-list here.
+-- Every schema is in scope except pg_temp_* and the catalogue, extension and Supabase platform
+-- schemas (pg_temp.is_platform_schema, one list shared by 165-170), whose PUBLIC grants are the
+-- platform's and not this repo's (CI listed auth/storage/realtime/cron/graphql_public on the first
+-- run of 166). `has_*_privilege` counts PUBLIC, inherited and ownership privileges, so a default
+-- grant cannot hide. A failure lists the extra or missing rows.
+select set_eq($workertbl$
+  select n.nspname || '.' || c.relname as relation, pr.priv
+    from pg_class c
+    join pg_namespace n on n.oid = c.relnamespace
+   cross join unnest(array['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES',
+                           'TRIGGER']) as pr(priv)
+   where not pg_temp.is_platform_schema(n.nspname)
+     and c.relkind in ('r', 'p', 'v', 'm', 'f')
+     and has_table_privilege('toi_job_api', c.oid, pr.priv)
+$workertbl$, $allowtbl$
+  -- Allow-list: empty (no migration grants toi_job_api a table or view privilege).
+  select null::text as relation, null::text as priv where false
+$allowtbl$, '165 toi_job_api holds no table or view privilege on any relation in any repo schema '
+   || '(public, job_api, toi_identity, toi_control, intake, budget_ledger, gateway_config, …): the '
+   || 'worker reaches data only through the job_api functions (ADR-0005 §6)');
+select is_empty($workerfn$
+  select n.nspname || '.' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')'
+           as offending_function
+    from pg_proc p
+    join pg_namespace n on n.oid = p.pronamespace
+   where n.nspname <> 'job_api'
+     -- Supabase platform schemas carry PUBLIC EXECUTE from the platform, not from this repo.
+     and not pg_temp.is_platform_schema(n.nspname)
+     and has_function_privilege('toi_job_api', p.oid, 'EXECUTE')
+$workerfn$, '166 toi_job_api can execute no function outside job_api: its EXECUTE grants are the '
+   || 'job_api functions by name and nothing else (FAQ-0010, #134)');
+select set_eq($workerseq$
+  select n.nspname || '.' || c.relname as sequence, pr.priv
+    from pg_class c
+    join pg_namespace n on n.oid = c.relnamespace
+   cross join unnest(array['USAGE', 'SELECT', 'UPDATE']) as pr(priv)
+   where not pg_temp.is_platform_schema(n.nspname)
+     and c.relkind = 'S'
+     and has_sequence_privilege('toi_job_api', c.oid, pr.priv)
+$workerseq$, $allowseq$
+  -- Allow-list: empty (no migration grants toi_job_api a sequence privilege).
+  select null::text as sequence, null::text as priv where false
+$allowseq$, '167 toi_job_api holds no USAGE, SELECT or UPDATE on any sequence in any repo schema');
+select set_eq($workercol$
+  select n.nspname || '.' || c.relname as relation, pr.priv
+    from pg_class c
+    join pg_namespace n on n.oid = c.relnamespace
+   cross join unnest(array['SELECT', 'INSERT', 'UPDATE', 'REFERENCES']) as pr(priv)
+   where not pg_temp.is_platform_schema(n.nspname)
+     and c.relkind in ('r', 'p', 'v', 'm', 'f')
+     and has_any_column_privilege('toi_job_api', c.oid, pr.priv)
+$workercol$, $allowcol$
+  -- Allow-list: empty (no migration grants toi_job_api a column privilege).
+  select null::text as relation, null::text as priv where false
+$allowcol$, '168 toi_job_api holds no column-level privilege on any relation in any repo schema, '
+   || 'so a `grant select (col) on …` cannot slip past 165');
+-- Schema USAGE is compared on direct ACL entries (the 100_lifecycle_switches 53b idiom): PUBLIC's
+-- default USAGE on `public` is a Supabase/PostgreSQL default, not a grant to this role, and with
+-- 165/167/168 empty it reaches no object. CREATE is checked through has_schema_privilege, so a
+-- PUBLIC or inherited CREATE counts too.
+select set_eq($workerns$
+  select n.nspname::text as schema, a.privilege_type::text as priv
+    from pg_namespace n
+   cross join lateral aclexplode(coalesce(n.nspacl, acldefault('n', n.nspowner))) a
+   where not pg_temp.is_platform_schema(n.nspname)
+     and a.grantee = 'toi_job_api'::regrole
+$workerns$, $allowns$
+  -- Allow-list: grant usage on schema job_api to toi_job_api (20261120212000_ocr_job_leases.sql).
+  values ('job_api'::text, 'USAGE'::text)
+$allowns$, '169 toi_job_api''s direct schema grants are exactly USAGE on job_api');
+select is_empty($workernsc$
+  select n.nspname::text as offending_schema
+    from pg_namespace n
+   where not pg_temp.is_platform_schema(n.nspname)
+     and has_schema_privilege('toi_job_api', n.oid, 'CREATE')
+$workernsc$, '170 toi_job_api can create objects in no repo schema');
 
 select * from finish();
 rollback;
