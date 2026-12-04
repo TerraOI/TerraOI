@@ -76,7 +76,9 @@ export async function extractXlsx(bytes: Uint8Array): Promise<XlsxExtractResult>
 
   const rows = sheetXml.match(/<row\b[^>]*>[\s\S]*?<\/row>/g) ?? [];
   for (const rowXml of rows) {
-    const cellXmls = rowXml.match(/<c\b[^>]*>[\s\S]*?<\/c>|<c\b[^>]*\/>/g) ?? [];
+    // Self-closing first: otherwise a styled blank `<c r="A1" s="3"/>` matches the open-tag alternative
+    // and runs on to the next cell's `</c>`, swallowing that cell.
+    const cellXmls = rowXml.match(/<c\b[^>]*\/>|<c\b[^>]*>[\s\S]*?<\/c>/g) ?? [];
     for (const cXml of cellXmls) {
       // Read `r` and `t` from the `<c>` start tag only: inner elements such as `<f t="shared">`
       // carry their own `t`, which is not the cell type. `[^>]*` also takes a self-closing `/`.

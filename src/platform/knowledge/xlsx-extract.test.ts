@@ -145,6 +145,25 @@ describe("extractXlsx (T-212)", () => {
     expect(result.cells.map((c) => c.value)).toEqual(["Payload capacity"]);
   });
 
+  it("splits a styled empty self-closing cell from the typed cell after it", async () => {
+    // Excel writes styled blanks as `<c r="A1" s="3"/>`. The split must not run that start tag on to
+    // the next cell's `</c>`, or A1 takes B1's value and, with the type read from A1's start tag,
+    // emits B1's raw shared-string index.
+    const shared = `<?xml version="1.0"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="1" uniqueCount="1"><si><t>Payload capacity</t></si></sst>`;
+    const sheet = `<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" s="3"/><c r="B1" t="s"><v>0</v></c></row><row r="2"><c r="A2" s="3"/><c r="B2"><v>42</v></c></row></sheetData></worksheet>`;
+    const result = await extractXlsx(
+      buildStoredZip([
+        { name: "[Content_Types].xml", body: "<Types/>" },
+        { name: "xl/sharedStrings.xml", body: shared },
+        { name: "xl/worksheets/sheet1.xml", body: sheet },
+      ]),
+    );
+    expect(result.cells.map((c) => [`${c.column}${c.row}`, c.value])).toEqual([
+      ["B1", "Payload capacity"],
+      ["B2", "42"],
+    ]);
+  });
+
   it("ignores a t attribute on an inner element of an untyped cell (malformed or hostile file)", async () => {
     const result = await extractXlsx(
       sheetZip(`<row r="1"><c r="A1"><f t="e">1</f><v>5</v></c><c r="B1"><f t="s">2</f><v>7</v></c></row>`),
