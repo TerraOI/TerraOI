@@ -22,6 +22,8 @@ export const REQUIRED_FILES = [
   "README.md", "AGENTS.md", "CLAUDE.md",
   "docs/README.md", "docs/COORDINATION.md", "docs/REPO-STRUCTURE.md", "docs/FAQ.md",
   "brand/README.md", "scripts/README.md",
+  // REPO-STRUCTURE.md: every top-level folder that people browse has a README (housekeeping 2026-W49 H7).
+  "src/README.md", "supabase/README.md", "workers/README.md", "localbox/README.md", "evals/README.md",
   ".github/CODEOWNERS", ".github/pull_request_template.md",
 ];
 
@@ -29,7 +31,7 @@ export const REQUIRED_FILES = [
 // source names; today TerraOI uses exactly one. ADR-0006 rule 1 puts the trusted-host proxy at
 // `src/proxy.ts`, and naming it here is what keeps a second root-level entry — or the Next 15 name
 // `src/middleware.ts`, which Next 16 no longer treats as the proxy — from arriving unnoticed.
-export const SRC_ROOT_FILES = new Set(["proxy.ts", "proxy.test.ts", "proxy.loopback.test.ts"]);
+export const SRC_ROOT_FILES = new Set(["README.md", "proxy.ts", "proxy.test.ts", "proxy.loopback.test.ts"]);
 
 const NAMING = [
   { dir: "docs/tasks/", re: /^(_TEMPLATE|T-\d{3}[a-z]?-[a-z0-9-]+)\.md$/, hint: "T-123-short-name.md or T-123b-short-name.md (a split packet)" },
