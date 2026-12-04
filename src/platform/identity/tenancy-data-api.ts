@@ -2,6 +2,7 @@ import { z } from "zod";
 
 import { ServiceKey } from "@/contracts/keys";
 import type { AccessRecord, HostRecord, MembershipRecord } from "@/platform/tenancy/resolve-tenant-context";
+import { isPrivilegedKey } from "@/platform/tenancy/publishable-key";
 import { TENANT_ARGUMENT } from "@/platform/tenancy/tenant-rpc";
 
 /**
@@ -128,6 +129,9 @@ export function createTenancyDataApi(options: TenancyDataApiOptions): TenancyDat
   const root = options.supabaseUrl.replace(/\/+$/, "");
   const base = root.length === 0 || root.endsWith("/rest/v1") ? root : `${root}/rest/v1`;
   const fetchImpl: TenancyFetch = options.fetchImpl ?? ((fetch as unknown) as TenancyFetch);
+  // A privileged key is never a legal value for the binding (#385 ruling, FAQ-0027): every read
+  // refuses it as `not_configured` before any request, exactly as for an unbound base.
+  const privilegedKey = isPrivilegedKey(options.anonKey);
 
   /** One POST to one named RPC. The tenant argument is assembled here and nowhere else. */
   async function dialRpc(
@@ -136,6 +140,7 @@ export function createTenancyDataApi(options: TenancyDataApiOptions): TenancyDat
     bearer: string,
   ): Promise<string> {
     if (base.length === 0) throw new TenancyReadError("not_configured");
+    if (privilegedKey) throw new TenancyReadError("not_configured");
     if (bearer.trim().length === 0) throw new TenancyReadError("not_configured");
 
     let response: Awaited<ReturnType<TenancyFetch>>;

@@ -170,6 +170,86 @@ describe("buildIdentityPorts — Supabase magic link (PKCE, anon key only)", () 
       expect(calls).toHaveLength(0);
     }
   });
+
+  // #385 ruling (FAQ-0027): a privileged key in SUPABASE_ANON_KEY is treated as unbound. Synthetic
+  // values only, built here; neither is a real key.
+  const privilegedBindings = (): Array<{ what: string; key: string }> => {
+    const b64 = (value: string) => Buffer.from(value, "utf8").toString("base64url");
+    const serviceRoleJwt = `${b64('{"alg":"HS256","typ":"JWT"}')}.${b64('{"role":"service_role","iss":"synthetic"}')}.${b64("synthetic-signature-not-a-real-key")}`;
+    return [
+      { what: "secret-prefixed key", key: `${["sb", "secret", ""].join("_")}synthetic` },
+      { what: "service_role JWT (role in the payload)", key: serviceRoleJwt },
+    ];
+  };
+
+  it("refuses a privileged binding exactly as a missing one, with zero requests (#385)", async () => {
+    const org = "11111111-1111-4111-8111-111111111111";
+    for (const { what, key } of privilegedBindings()) {
+      const { fetchImpl, calls } = recorder({ ok: true, status: 200, json: async () => ({}) });
+      const ports = buildIdentityPorts({ ...env, SUPABASE_ANON_KEY: key }, { fetchImpl });
+      const attempts: Array<Promise<unknown>> = [
+        // Auth REST (authHeaders): the key would be both apikey and Bearer.
+        ports.sendMagicLink({ email: "a@b.test", redirectTo: "https://x.test", codeVerifier: VERIFIER }),
+        ports.exchangeLoginCode({ code: "c", state: "s", host: "company1.terraoi.app", codeVerifier: VERIFIER }),
+        ports.exchangePasswordCredentials({ email: "a@b.test", password: "synthetic-password", host: "company1.terraoi.app" }),
+        ports.sendPasswordRecovery({ email: "a@b.test", redirectTo: "https://x.test", codeVerifier: VERIFIER }),
+        // updatePassword: the key would be the apikey beside the user's token.
+        ports.updatePassword({ accessToken: "user-access-token", password: "synthetic-password" }),
+        // The tenancy builder yields null, so every tenancy read refuses as unbound.
+        ports.findHost("company1.terraoi.app"),
+        ports.findMembership(org, "user-access-token"),
+        ports.policyRevision(org, "user-access-token"),
+        ports.currentAccess(org, "user-access-token"),
+      ];
+      for (const attempt of attempts) {
+        const error = await attempt.then(
+          () => undefined,
+          (e: unknown) => e,
+        );
+        expect(error, what).toBeInstanceOf(Error);
+        const message = String((error as Error).message);
+        expect(message, what).toBe("SUPABASE_URL and SUPABASE_ANON_KEY bindings are required");
+        expect(message, what).not.toContain(key);
+      }
+      expect(calls, what).toHaveLength(0);
+    }
+  });
+
+  it("a padded privileged binding is still refused, and a publishable one still goes out (#385)", async () => {
+    for (const { what, key } of privilegedBindings()) {
+      const { fetchImpl, calls } = recorder({ ok: true, status: 200, json: async () => ({}) });
+      const ports = buildIdentityPorts({ ...env, SUPABASE_ANON_KEY: ` ${key}\n` }, { fetchImpl });
+      const missingBinding = "SUPABASE_URL and SUPABASE_ANON_KEY bindings are required";
+      for (const attempt of [
+        ports.sendMagicLink({ email: "a@b.test", redirectTo: "https://x.test", codeVerifier: VERIFIER }),
+        ports.updatePassword({ accessToken: "user-access-token", password: "synthetic-password" }),
+        ports.findHost("company1.terraoi.app"),
+      ]) {
+        const error = await attempt.then(
+          () => undefined,
+          (thrown: unknown) => thrown,
+        );
+        expect(error, what).toBeInstanceOf(Error);
+        expect((error as Error).message, what).toBe(missingBinding);
+        expect((error as Error).message, what).not.toContain(key.trim());
+      }
+      expect(calls, what).toHaveLength(0);
+    }
+
+    // The merged synthetic publishable key is untouched by the check.
+    const { fetchImpl, calls } = recorder({ ok: true, status: 200, json: async () => [] });
+    const ports = buildIdentityPorts(env, { fetchImpl });
+    await ports.sendMagicLink({ email: "a@b.test", redirectTo: "https://x.test", codeVerifier: VERIFIER });
+    await expect(ports.updatePassword({ accessToken: "user-access-token", password: "synthetic-password" })).resolves.toBe("updated");
+    await expect(ports.findHost("company1.terraoi.app")).resolves.toBeNull();
+    expect(calls).toHaveLength(3);
+    expect((calls[0] as Call).init.headers.apikey).toBe(ANON);
+    expect((calls[0] as Call).init.headers.authorization).toBe(`Bearer ${ANON}`);
+    expect((calls[1] as Call).init.headers.apikey).toBe(ANON);
+    expect((calls[1] as Call).init.headers.authorization).toBe("Bearer user-access-token");
+    expect((calls[2] as Call).url).toBe(`${BASE}/rest/v1/rpc/resolve_tenant_host`);
+    expect((calls[2] as Call).init.headers.apikey).toBe(ANON);
+  });
 });
 
 describe("buildIdentityPorts — limiter, secrets and the #37 seam", () => {
