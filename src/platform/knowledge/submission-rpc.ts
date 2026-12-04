@@ -31,14 +31,20 @@ export type SubmissionRpcFailureKind =
   | "tenancy"
   | "constraint"
   | "rejected"
+  | "audience_refused"
   | "backend_failure"
   | "not_configured";
 
-export interface SubmissionRpcFailure {
-  ok: false;
-  kind: SubmissionRpcFailureKind;
-  message: string;
-}
+/**
+ * FAQ-0018 refusal codes: the closed set `20261203216000_submission_audience_containment.sql`
+ * returns in `refused_reason` and raises as the submit's DETAIL (with SQLSTATE 23514).
+ */
+export const SUBMISSION_AUDIENCE_REFUSED_REASONS = ["sources_span_projects", "audience_wider_than_sources"] as const;
+export type SubmissionAudienceRefusedReason = (typeof SUBMISSION_AUDIENCE_REFUSED_REASONS)[number];
+
+export type SubmissionRpcFailure =
+  | { ok: false; kind: Exclude<SubmissionRpcFailureKind, "audience_refused">; message: string }
+  | { ok: false; kind: "audience_refused"; reason: SubmissionAudienceRefusedReason; message: string };
 
 export type SubmissionIdOutcome = { ok: true; id: string } | SubmissionRpcFailure;
 
@@ -47,6 +53,7 @@ export const SAFE_SUBMISSION_RPC_MESSAGE: Record<SubmissionRpcFailureKind, strin
   tenancy: "You do not have permission to perform this action in this workspace.",
   constraint: "That change could not be applied. The target may not exist in this workspace.",
   rejected: "The change could not be applied. It may already have been made.",
+  audience_refused: "This answer cannot be saved to that audience. Choose one the cited sources allow.",
   backend_failure: "The service is temporarily unavailable. Please try again.",
   not_configured: "The service is temporarily unavailable. Please try again.",
 };
@@ -66,6 +73,28 @@ function mapBackendFailure(reason: BackendFailureReason): SubmissionRpcFailure {
       return { ok: false, kind: "backend_failure", message: SAFE_SUBMISSION_RPC_MESSAGE.backend_failure };
     }
   }
+}
+
+const RefusedReason = z.enum(SUBMISSION_AUDIENCE_REFUSED_REASONS);
+
+/**
+ * The submit's FAQ-0018 refusals: SQLSTATE 23514 **and** a DETAIL from the closed set. The class
+ * refusal is also 23514 but carries no DETAIL, so it is never read as an audience refusal, and
+ * neither is any other DETAIL. `undefined` means "not an audience refusal": keep the usual mapping.
+ */
+export function classifySubmitAudienceRefusal(failure: {
+  sqlstate?: string | undefined;
+  detail?: unknown;
+}): SubmissionRpcFailure | undefined {
+  if (failure.sqlstate !== "23514") return undefined;
+  const reason = RefusedReason.safeParse(failure.detail);
+  if (!reason.success) return undefined;
+  return {
+    ok: false,
+    kind: "audience_refused",
+    reason: reason.data,
+    message: SAFE_SUBMISSION_RPC_MESSAGE.audience_refused,
+  };
 }
 
 function mapTenantRpcFailure(failure: TenantRpcFailure): SubmissionRpcFailure {
@@ -118,8 +147,63 @@ export interface WithdrawSubmissionInput {
   submissionId: string;
 }
 
+export interface SubmissionAudiencesInput {
+  context: TenantContext;
+  accessToken: string;
+  citedSourceVersionIds?: string[];
+}
+
+/** One collection the caller may submit into, with the server's containment decision (FAQ-0018). */
+export type SubmissionAudience = {
+  collectionId: string;
+  collectionName: string;
+  /** `null` = tenant-wide. */
+  projectId: string | null;
+} & ({ allowed: true } | { allowed: false; refusedReason: SubmissionAudienceRefusedReason });
+
+export type SubmissionAudiencesOutcome = { ok: true; audiences: SubmissionAudience[] } | SubmissionRpcFailure;
+
+const CitedSourceVersionIds = CreateKnowledgeSubmissionRequest.shape.citedSourceVersionIds;
+
+/**
+ * One row of `knowledge_submission_audiences_v1`, strictly. `allowed` and `refused_reason` must
+ * agree (the SQL computes `allowed` as `refused_reason is null`): a row that says allowed with a
+ * reason, or refused without one, is malformed rather than guessed at.
+ */
+const AudienceRow = z
+  .strictObject({
+    collection_id: UUID,
+    collection_name: z.string().min(1),
+    project_id: UUID.nullable(),
+    allowed: z.boolean(),
+    refused_reason: RefusedReason.nullable(),
+  })
+  .refine((r) => r.allowed === (r.refused_reason === null));
+
+const AudienceRows = z.array(AudienceRow);
+
+/** Fails closed: one malformed row fails the whole read, never a partial list. */
+function parseAudienceRows(data: unknown): SubmissionAudiencesOutcome {
+  const parsed = AudienceRows.safeParse(data);
+  if (!parsed.success) {
+    return { ok: false, kind: "backend_failure", message: SAFE_SUBMISSION_RPC_MESSAGE.backend_failure };
+  }
+  const audiences: SubmissionAudience[] = [];
+  for (const r of parsed.data) {
+    const base = { collectionId: r.collection_id, collectionName: r.collection_name, projectId: r.project_id };
+    // Only `allowed === true` allows. A refused row without a reason is schema drift: fail the whole
+    // read rather than invent a reason (the refine above should already have rejected it).
+    if (r.allowed === true && r.refused_reason === null) audiences.push({ ...base, allowed: true });
+    else if (r.refused_reason !== null) audiences.push({ ...base, allowed: false, refusedReason: r.refused_reason });
+    else return { ok: false, kind: "backend_failure", message: SAFE_SUBMISSION_RPC_MESSAGE.backend_failure };
+  }
+  return { ok: true, audiences };
+}
+
 export interface SubmissionRpcClient {
   submit(input: SubmitKnowledgeInput): Promise<SubmissionIdOutcome>;
+  /** FAQ-0018 form read: per collection, whether the server allows it as the audience. */
+  audiences(input: SubmissionAudiencesInput): Promise<SubmissionAudiencesOutcome>;
   review(input: ReviewSubmissionInput): Promise<SubmissionIdOutcome>;
   withdraw(input: WithdrawSubmissionInput): Promise<SubmissionIdOutcome>;
 }
@@ -159,8 +243,32 @@ export function createSubmissionRpcClient(deps: SubmissionRpcDeps): SubmissionRp
         input.accessToken,
         config,
       );
-      if (!outcome.ok) return mapTenantRpcFailure(outcome);
+      if (!outcome.ok) {
+        // tenant-rpc does not surface DETAIL today, so this falls through to the existing mapping
+        // (`rejected`) until it does: never a wrong audience reason.
+        if (outcome.kind === "backend_failure") {
+          const audience = classifySubmitAudienceRefusal(outcome);
+          if (audience !== undefined) return audience;
+        }
+        return mapTenantRpcFailure(outcome);
+      }
       return parseUuidReturn(outcome.data);
+    },
+
+    async audiences(input) {
+      const cited = CitedSourceVersionIds.safeParse(input.citedSourceVersionIds ?? []);
+      if (!cited.success) {
+        return { ok: false, kind: "validation", message: SAFE_SUBMISSION_RPC_MESSAGE.validation };
+      }
+      const outcome = await withTenantRpc(
+        input.context,
+        "knowledge_submission_audiences_v1",
+        { p_cited_source_version_ids: cited.data },
+        input.accessToken,
+        config,
+      );
+      if (!outcome.ok) return mapTenantRpcFailure(outcome);
+      return parseAudienceRows(outcome.data);
     },
 
     async review(input) {

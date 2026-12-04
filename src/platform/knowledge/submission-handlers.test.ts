@@ -51,6 +51,7 @@ function deps(overrides?: {
   const resolution: TenantResolution = overrides?.resolution ?? { ok: true, context: context() };
   const client: SubmissionRpcClient = {
     submit: async () => ({ ok: true, id: SUBMISSION }),
+    audiences: async () => ({ ok: true, audiences: [] }),
     review: async () => ({ ok: true, id: SUBMISSION }),
     withdraw: async () => ({ ok: true, id: SUBMISSION }),
     ...overrides?.client,
