@@ -12,6 +12,9 @@ assumes. The scope lives only inside that one call (FAQ-0011).
 ## Owns (may edit)
 - `src/platform/tenancy/tenant-rpc.ts` and `src/platform/tenancy/tenant-rpc.test.ts`, plus a loopback
   test next to it (COORDINATION.md §6a)
+- `src/platform/tenancy/publishable-key.ts` and `src/platform/tenancy/publishable-key.test.ts`: the shared
+  privileged-key check, added by T-102 under the [#385 ruling](https://github.com/TerraOI/TerraOI/issues/385#issuecomment-7415578865)'s FAQ-0007 authorization
+  (FAQ-0027)
 - this packet's `Status:` line
 
 ## Must not edit
