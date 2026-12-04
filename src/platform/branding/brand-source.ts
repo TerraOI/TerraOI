@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import { chatPostgrestBase } from "@/platform/chat/postgrest-base";
+import { isPrivilegedKey } from "@/platform/tenancy/publishable-key";
 
 import type { BrandSource } from "./tenant-brand";
 import type { BrandSourceReader } from "./load-tenant-brand";
@@ -90,6 +91,12 @@ function rpcBindings(env: BrandSourceEnv): { baseUrl: string; anonKey: string } 
     // error, and loadTenantBrand reports it as `source_error` with platform branding rather than
     // letting a page render a half-brand.
     throw new BrandSourceFailure("SUPABASE_URL and SUPABASE_ANON_KEY bindings are required");
+  }
+  if (isPrivilegedKey(anonKey)) {
+    // A privileged key is treated as a missing binding, before any request (#385 ruling, FAQ-0027):
+    // this read sends the binding as the bearer too, where such a key would bypass RLS. The message
+    // names the binding, never its value.
+    throw new BrandSourceFailure("SUPABASE_ANON_KEY binding is not a publishable key");
   }
   return { baseUrl, anonKey };
 }
