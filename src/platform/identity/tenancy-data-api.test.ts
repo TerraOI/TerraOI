@@ -125,6 +125,62 @@ describe("the policy revision read is scoped RPC per FAQ-0011", () => {
   });
 });
 
+describe("D-4: the access read is one scoped RPC (FAQ-0022)", () => {
+  const SITE_A = "41000000-0000-4000-8000-000000000001";
+  const row = { service_keys: ["uav-compliance"], project_ids: [SITE_A], policy_revision: 7 };
+
+  it("dials current_access_v1 with only the tenant argument, as the user, and maps the one row", async () => {
+    const { api, calls } = harness(json(true, 200, JSON.stringify([row])));
+    const access = await api.currentAccess(ORG, TOKEN);
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.url).toBe(`${BASE}/rest/v1/rpc/current_access_v1`);
+    expect(calls[0]?.method).toBe("POST");
+    expect(JSON.parse(String(calls[0]?.body))).toEqual({ p_organisation_id: ORG });
+    expect(calls[0]?.headers.authorization).toBe(`Bearer ${TOKEN}`);
+    expect(access).toEqual({ permittedServiceKeys: ["uav-compliance"], permittedProjectIds: [SITE_A], policyRevision: 7 });
+  });
+
+  it("maps genuinely empty lists to empty lists", async () => {
+    const { api } = harness(json(true, 200, JSON.stringify([{ service_keys: [], project_ids: [], policy_revision: 2 }])));
+    await expect(api.currentAccess(ORG, TOKEN)).resolves.toEqual({ permittedServiceKeys: [], permittedProjectIds: [], policyRevision: 2 });
+  });
+
+  it("refuses before dialling when there is no user token to act as", async () => {
+    const { api, calls } = harness(json(true, 200, JSON.stringify([row])));
+    await expect(api.currentAccess(ORG, "")).rejects.toMatchObject({ kind: "not_configured" });
+    expect(calls).toHaveLength(0);
+  });
+
+  it("a missing or malformed answer is backend_failure, never empty lists", async () => {
+    const bodies = [
+      "",
+      "[]",
+      "<html>gateway</html>",
+      JSON.stringify([{ ...row, service_keys: null }]),
+      JSON.stringify([{ ...row, project_ids: null }]),
+      JSON.stringify([{ ...row, service_keys: ["Not A Key"] }]),
+      JSON.stringify([{ ...row, project_ids: ["not-a-uuid"] }]),
+      JSON.stringify([{ ...row, policy_revision: 0 }]),
+      JSON.stringify([{ ...row, policy_revision: "7" }]),
+      JSON.stringify([{ service_keys: ["uav-compliance"], project_ids: [SITE_A] }]),
+      JSON.stringify(row),
+    ];
+    for (const body of bodies) {
+      const { api } = harness(json(true, 200, body));
+      await expect(api.currentAccess(ORG, TOKEN)).rejects.toMatchObject({ kind: "backend_failure" });
+    }
+  });
+
+  it("a scope refusal is tenancy and an outage is backend_failure", async () => {
+    const denied = harness(json(false, 403, JSON.stringify({ code: "28000", message: "not an active member" })));
+    await expect(denied.api.currentAccess(ORG, TOKEN)).rejects.toMatchObject({ kind: "tenancy" });
+
+    const down = harness(json(false, 503, "upstream"));
+    await expect(down.api.currentAccess(ORG, TOKEN)).rejects.toMatchObject({ kind: "backend_failure" });
+  });
+});
+
 describe("the host read stays on its anon RPC", () => {
   it("resolves through resolve_tenant_host and validates the row", async () => {
     const { api, calls } = harness(json(true, 200, JSON.stringify([
