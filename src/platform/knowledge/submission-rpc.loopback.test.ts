@@ -150,7 +150,7 @@ describe("submission-rpc loopback (COORDINATION §6a)", () => {
 
   it("the FAQ-0018 audience read carries the user bearer and context org, and parses the rows", async () => {
     captured.length = 0;
-    const client = createSubmissionRpcClient({ postgrestBaseUrl: origin });
+    const client = createSubmissionRpcClient({ postgrestBaseUrl: origin, publishableKey: PUBLISHABLE_KEY });
     const outcome = await client.audiences({
       context: CTX_A,
       accessToken: USER_TOKEN,
@@ -181,7 +181,7 @@ describe("submission-rpc loopback (COORDINATION §6a)", () => {
 
   it("an answer's audience read carries the run id on the wire, with the context org (FAQ-0025)", async () => {
     captured.length = 0;
-    const client = createSubmissionRpcClient({ postgrestBaseUrl: origin });
+    const client = createSubmissionRpcClient({ postgrestBaseUrl: origin, publishableKey: PUBLISHABLE_KEY });
     const outcome = await client.audiences({ context: CTX_B, accessToken: USER_TOKEN_2, agentRunId: RUN });
     expect(outcome.ok).toBe(true);
     expect(captured).toHaveLength(1);
