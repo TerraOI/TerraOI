@@ -659,6 +659,22 @@ describe("entitleTenant", () => {
     expect(r.problem).not.toMatch(/belongs to service uav-compliance/);
   });
 
+  it("48b a SQLSTATE the definer does not name (42501 from require_control_plane) is still a refusal that keeps its code", async () => {
+    const query = vi.fn(async () => {
+      throw sqlError("42501", "caller is not a control-plane login");
+    });
+    const r = await call(query);
+    expect(r.ok).toBe(false);
+    expect(r.sqlState).toBe("42501");
+    expect(r.kind).toBe("refused");
+    expect(r).not.toHaveProperty("reason");
+    expect(r.failed).toEqual(PLAN[0]);
+    expect(r.entitled).toEqual([]);
+    expect(r.problem).toMatch(/\(42501\)$/);
+    expect(r.problem).not.toMatch(/control-plane login/);
+    expect(query).toHaveBeenCalledTimes(1);
+  });
+
   it("49 a connection failure is unavailable, not a refusal", async () => {
     const query = vi.fn(async () => {
       throw Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" });
@@ -687,6 +703,7 @@ describe("entitleTenant", () => {
       ["not enabled", entitleRow({ service_key: "gpr", expert_key: "gpr-expert", expert_version: "1.0.0", expert_enabled: false })],
       ["other version", entitleRow({ service_key: "gpr", expert_key: "gpr-expert", expert_version: "0.9.0", expert_enabled: true })],
       ["no expert", entitleRow({ service_key: "gpr" })],
+      ["other expert", entitleRow({ service_key: "gpr", expert_key: "gpr-expert-2", expert_version: "1.0.0", expert_enabled: true })],
     ]) {
       const r = await call(vi.fn(async () => rows), [PLAN[1]]);
       expect(r.ok, label).toBe(false);
@@ -712,6 +729,10 @@ describe("run with entitlements", () => {
     expect(query.mock.calls[0][0]).toMatch(/provision_tenant_v1/);
     expect(query.mock.calls[1][1][0]).toBe(ORG);
     expect(query.mock.calls[2][1][0]).toBe(ORG);
+    // The run's own --reason and --requested-by reach the definer, not a constant (test 45 pins this
+    // only for a caller of entitleTenant).
+    expect(query.mock.calls[1][1].slice(4)).toEqual(["pilot", "ops@terraoi.test"]);
+    expect(query.mock.calls[2][1].slice(4)).toEqual(["pilot", "ops@terraoi.test"]);
     const printed = out.join("\n");
     expect(printed).toMatch(/entitled service uav-compliance/);
     expect(printed).toMatch(/entitled service gpr with expert gpr-expert@1\.0\.0/);
