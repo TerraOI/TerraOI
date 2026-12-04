@@ -17,6 +17,7 @@ import { NOT_WIRED_CATALOG, NOT_WIRED_SEARCH, type CorpusSearch, type GatewayBun
 import type { ChatHttpDeps, ChatSessionRead } from "./http";
 import type { ChatRunDeps } from "./run-chat";
 import { createChatStore } from "./store";
+import { chatPostgrestBase } from "./postgrest-base";
 
 /**
  * Production wiring for `/api/chat`: bindings in, `ChatHttpDeps` out. No decisions here — every rule
@@ -42,6 +43,8 @@ export type ChatEnv = Pick<
   IdentityEnv,
   "SUPABASE_URL" | "IDENTITY_SESSION_KEY" | "SESSION_TOKEN_KEY" | "SESSION_TOKEN_KEY_PREVIOUS" | "SESSION_DB"
 >;
+
+export { chatPostgrestBase };
 
 /** Bindings are absent under plain `next dev` and on staging before the human steps (ADR-0002). */
 export function chatEnv(): Partial<ChatEnv> {
@@ -196,7 +199,7 @@ export function buildChatHttpDeps(
 ): ChatHttpDeps {
   const session = buildSessionReader(env, options.hostOptions ?? DEV_HOST_OPTIONS);
   const gateway = chatGatewayBundle();
-  const postgrestBaseUrl = env.SUPABASE_URL;
+  const postgrestBaseUrl = chatPostgrestBase(env);
 
   return {
     session,

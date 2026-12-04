@@ -62,6 +62,8 @@ The supervisor posts **one review per round**, starting with `[Supervisor]`, wit
 
 Builders' agents address Blocking items first, push, then **reply to each item by its number** ("B1: fixed in <sha>" or "B2: disagree because…"). Do not mark conversations resolved; the supervisor resolves them. After a push, request a re-review. Approvals of an earlier commit do not count (`main-guard`).
 
+PRs opened under the supervisor login, including agent-written ones, follow the same rule ([#302](https://github.com/TerraOI/TerraOI/issues/302)). Only a PR that changes nothing but docs (`docs/` or a root-level `*.md`) merges without a second approval. Anything else needs one non-author approval on its final commit, and a builder's approval counts: on a protected path the supervisor's authorship is the supervisor side. Builders, when the supervisor requests your review on such a PR, review it as you would the other builder's.
+
 ## 6. Questions: ask, continue, pick up
 
 The supervisor answers asynchronously, usually within a working day, not within minutes. A question must therefore **never leave you idle**.
@@ -121,6 +123,7 @@ One file per packet under `supabase/tests/database/`. Claim a new number in the 
 | 015 | locale and timezone | [#67](https://github.com/TerraOI/TerraOI/issues/67) |
 | 016 | session worker role | [#171](https://github.com/TerraOI/TerraOI/pull/171) |
 | 017 | scoped identity reads (`current_membership_v1`, `current_policy_revision_v1`) | [#175](https://github.com/TerraOI/TerraOI/pull/175) |
+| 018 | `018_current_access` | T-102 (D-4 ruling, [#297 ruling](https://github.com/TerraOI/TerraOI/issues/297#issuecomment-7384587735); FAQ-0022) |
 | 020 | `020_knowledge` | T-111 (merged) |
 | 025 | `025_collection_admin` | T-111b |
 | 026 | `026_brand_config` | T-103 (brand configuration and assets) |
