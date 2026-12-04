@@ -1,4 +1,4 @@
-import { parseHost, requestHost, type HostAdapterOptions } from "@/platform/tenancy/host";
+import type { HostAdapterOptions } from "@/platform/tenancy/host";
 import type { HostRecord } from "@/platform/tenancy/resolve-tenant-context";
 
 import { clearedCookie, isHttpsUrl } from "./cookie";
@@ -8,6 +8,7 @@ import { LOGIN_STATE_COOKIE_BASE } from "./login-state";
 import { MAX_BODY_BYTES } from "./request-magic-link";
 import { SESSION_COOKIE_BASE, revokeSession } from "./session";
 import type { SessionStore } from "./session-store";
+import { resolveActiveTenantHost } from "./signin-request";
 import { hasUsableSecret } from "./signed-token";
 
 /**
@@ -41,24 +42,24 @@ export async function handleSignOut(input: {
   const { ports } = input;
   if (input.request.method !== "POST") return statusOnly(405);
 
-  const host = requestHost({ url: input.request.url }, input.hostOptions);
-  const parsed = parseHost(host);
-  if (!parsed.ok || parsed.class !== "tenant") return statusOnly(404);
-  const organisation = await ports.findHost(parsed.host);
-  if (organisation === null || organisation.organisationStatus !== "active") return statusOnly(404);
+  // A registry read that throws (unbound Supabase bindings) answers "unavailable", like a missing
+  // signing secret: nothing is revoked and no cookie is cleared (T-102, AUD-001).
+  const tenant = await resolveActiveTenantHost({ request: input.request, hostOptions: input.hostOptions, ports });
+  if (!tenant.ok) return tenant.response;
+  const { host } = tenant;
 
-  if (input.request.headers.get("origin") !== `https://${parsed.host}`) return statusOnly(403);
+  if (input.request.headers.get("origin") !== `https://${host}`) return statusOnly(403);
 
   const secret = ports.signingSecret();
   if (!hasUsableSecret(secret)) {
-    return redirectSameHost(parsed.host, `${LOGIN_PATH}?outcome=unavailable`, []);
+    return redirectSameHost(host, `${LOGIN_PATH}?outcome=unavailable`, []);
   }
 
   const body = await readCappedBody(input.request, MAX_BODY_BYTES);
   if (body === null) return statusOnly(413);
   const csrf = await verifyCsrfToken({
     token: new URLSearchParams(body).get("csrf_token"),
-    host: parsed.host,
+    host,
     secret,
     now: ports.now(),
   });
@@ -72,20 +73,20 @@ export async function handleSignOut(input: {
   // user-visible result is the same either way and the detail is not the caller's to see.
   const sessionStore = ports.sessionStore();
   if (sessionStore === null) {
-    console.error("sign-out could not revoke the session row", { host: parsed.host, step: "session_store", reason: "unwired" });
+    console.error("sign-out could not revoke the session row", { host, step: "session_store", reason: "unwired" });
   } else {
     const revoked = await revokeSession({
       cookieHeader: input.request.headers.get("cookie"),
-      host: parsed.host,
+      host,
       now: ports.now(),
       store: sessionStore,
     });
     if (!revoked.ok && revoked.reason !== "missing" && revoked.reason !== "unknown_session") {
-      console.error("sign-out could not revoke the session row", { host: parsed.host, step: "session_store", reason: revoked.reason });
+      console.error("sign-out could not revoke the session row", { host, step: "session_store", reason: revoked.reason });
     }
   }
 
-  return redirectSameHost(parsed.host, LOGIN_PATH, [
+  return redirectSameHost(host, LOGIN_PATH, [
     clearedCookie(SESSION_COOKIE_BASE, secureTransport),
     clearedCookie(LOGIN_STATE_COOKIE_BASE, secureTransport),
   ]);
