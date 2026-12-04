@@ -301,9 +301,11 @@ select is((select count(*) from toi_control.lifecycle_switch_flips
 select is((select to_jsonb(s) ->> 'provider_key' from toi_control.lifecycle_switches s
             where s.scope_kind = 'provider' and s.scope_key = 'deepseek'), 'deepseek',
   '34f the registered provider''s switch row carries its registry key');
-select is((select to_jsonb(s) ->> 'provider_key' from toi_control.lifecycle_switches s
-            where s.scope_kind = 'expert' and s.scope_key = 'geotech_screening'), null,
-  '34g an expert switch carries no provider key, so expert keys never meet the provider registry');
+-- 34g reads the jsonb value, not ->>: JSON null renders as the text 'null', while a missing row or a
+-- missing column reads SQL NULL, so this cannot pass vacuously when the expert row (27) is absent.
+select is((select (to_jsonb(s) -> 'provider_key')::text from toi_control.lifecycle_switches s
+            where s.scope_kind = 'expert' and s.scope_key = 'geotech_screening'), 'null',
+  '34g the expert switch row exists and carries no provider key, so expert keys never meet the provider registry');
 select is_empty(
   $$ select conname from pg_constraint
       where conrelid = 'toi_control.lifecycle_switch_flips'::regclass
