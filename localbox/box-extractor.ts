@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 
 import {
   type AbortReason,
@@ -183,8 +183,32 @@ function parseEngineStdout(stdout: string): BoxExtractResult {
 export const DEFAULT_OCR_COMMAND_MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
 
 export interface DefaultCommandRunnerOptions {
-  /** Combined stdout + stderr byte ceiling; default `DEFAULT_OCR_COMMAND_MAX_OUTPUT_BYTES`. */
+  /**
+   * Combined stdout + stderr byte ceiling; default `DEFAULT_OCR_COMMAND_MAX_OUTPUT_BYTES`. Must be
+   * a positive whole number: NaN would disable the cap and zero or less would refuse every run.
+   */
   maxOutputBytes?: number;
+}
+
+/**
+ * Stops a timed-out or over-cap run, including anything the shell started. `OCR_COMMAND` runs
+ * through a shell, so a piped or compound command leaves grandchildren that a signal to the shell
+ * alone does not reach. Off Windows the shell is spawned `detached`, so it leads its own process
+ * group, and the whole group gets SIGKILL. On Windows there are no process groups: only the shell
+ * is killed, as before, and a grandchild can outlive it (a known limit; no `taskkill` tree kill).
+ */
+function killProcessTree(child: ChildProcess): void {
+  const pid = child.pid;
+  if (process.platform !== "win32" && pid !== undefined) {
+    try {
+      process.kill(-pid, "SIGKILL");
+      return;
+    } catch (error) {
+      // ESRCH: the group already exited. Anything else falls back to the shell alone.
+      if ((error as NodeJS.ErrnoException).code === "ESRCH") return;
+    }
+  }
+  child.kill("SIGKILL");
 }
 
 /**
@@ -193,11 +217,17 @@ export interface DefaultCommandRunnerOptions {
  */
 export function createDefaultCommandRunner(opts: DefaultCommandRunnerOptions = {}): CommandRunner {
   const maxOutputBytes = opts.maxOutputBytes ?? DEFAULT_OCR_COMMAND_MAX_OUTPUT_BYTES;
+  if (!Number.isSafeInteger(maxOutputBytes) || maxOutputBytes <= 0) {
+    throw new RangeError("maxOutputBytes must be a positive whole number of bytes");
+  }
   return ({ command, stdin, timeoutMs }) =>
     new Promise<CommandRunResult>((resolve, reject) => {
       const child = spawn(command, {
         shell: true,
         windowsHide: true,
+        // Its own process group off Windows, so `killProcessTree` reaches the whole pipeline. Not
+        // `unref()`ed: the close handler below must still settle a normal run.
+        detached: process.platform !== "win32",
         stdio: ["pipe", "pipe", "pipe"],
       });
       const stdoutChunks: Buffer[] = [];
@@ -205,10 +235,17 @@ export function createDefaultCommandRunner(opts: DefaultCommandRunnerOptions = {
       let outputBytes = 0;
       let settled = false;
 
+      // Kill the tree and stop reading: a grandchild that somehow survives cannot feed more output.
+      const stop = () => {
+        killProcessTree(child);
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+      };
+
       const timer = setTimeout(() => {
         if (settled) return;
         settled = true;
-        child.kill();
+        stop();
         reject(new Error("ocr_command_timeout"));
       }, timeoutMs);
 
@@ -221,7 +258,7 @@ export function createDefaultCommandRunner(opts: DefaultCommandRunnerOptions = {
           clearTimeout(timer);
           stdoutChunks.length = 0;
           stderrChunks.length = 0;
-          child.kill();
+          stop();
           reject(new Error("ocr_command_output_too_large"));
           return;
         }
