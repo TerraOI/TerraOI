@@ -31,11 +31,12 @@ const CTX = createTenantContext({
 });
 
 function transport(answer: () => Response) {
-  const sent: { url: string; body: string }[] = [];
+  const sent: { url: string; body: string; apikey: string | undefined }[] = [];
   const fetchImpl: FetchImpl = async (input, init) => {
     sent.push({
       url: input,
       body: typeof init?.body === "string" ? init.body : "",
+      apikey: (init?.headers as Record<string, string> | undefined)?.apikey,
     });
     return answer();
   };
@@ -131,6 +132,8 @@ describe("listAuthorizedExperts", () => {
     }
     expect(sent).toHaveLength(1);
     expect(sent[0]?.url).toMatch(/\/rpc\/list_authorized_experts_v1$/);
+    // FAQ-0027 (#366): the configured publishable key travels as `apikey` (#384).
+    expect(sent[0]?.apikey).toBe(PUBLISHABLE_KEY);
   });
 
   it("returns an empty experts array when the RPC returns []", async () => {

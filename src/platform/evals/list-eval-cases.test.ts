@@ -30,11 +30,12 @@ const CASE_A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const CASE_B = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 
 function transport(answer: () => Response) {
-  const sent: { url: string; body: string }[] = [];
+  const sent: { url: string; body: string; apikey: string | undefined }[] = [];
   const fetchImpl: FetchImpl = async (input, init) => {
     sent.push({
       url: input,
       body: typeof init?.body === "string" ? init.body : "",
+      apikey: (init?.headers as Record<string, string> | undefined)?.apikey,
     });
     return answer();
   };
@@ -105,6 +106,8 @@ describe("listEvalCases", () => {
     });
     expect(sent).toHaveLength(1);
     expect(sent[0]?.url).toMatch(/\/rpc\/list_eval_cases_v1$/);
+    // FAQ-0027 (#366): the configured publishable key travels as `apikey` (#384).
+    expect(sent[0]?.apikey).toBe(PUBLISHABLE_KEY);
   });
 
   it("returns an empty cases array when the RPC returns []", async () => {
