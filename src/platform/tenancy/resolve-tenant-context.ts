@@ -26,18 +26,40 @@ export interface MembershipRecord {
   status: "invited" | "active" | "suspended" | "removed";
   roles: string[];
   /**
-   * Computed server-side. Empty means "no services enabled for this member" — the service
-   * registry (plan §6.1 `tenant_services`) is not built yet, so an empty list is the fail-closed
-   * value, not a TODO to widen.
+   * Computed server-side. Used only by a store without `currentAccess`, where empty is the
+   * fail-closed value, not a TODO to widen. With `currentAccess` (T-102 D-4, FAQ-0022) the context's
+   * lists come from that read instead.
    */
   permittedServiceKeys: string[];
   permittedProjectIds: string[];
+}
+
+/**
+ * What `current_access_v1` answers (T-102 D-4, FAQ-0022): the organisation's enabled service keys,
+ * the caller's memberships in active projects, and the policy revision, all from one statement. The
+ * revision is read with the lists so the pre-delivery recheck catches a revocation that lands between
+ * this read and delivery.
+ */
+export interface AccessRecord {
+  permittedServiceKeys: string[];
+  permittedProjectIds: string[];
+  policyRevision: number;
 }
 
 export interface TenancyStore {
   findHost(host: string): Promise<HostRecord | null>;
   findMembership(organisationId: string, userId: string): Promise<MembershipRecord | null>;
   policyRevision(organisationId: string): Promise<number>;
+  /**
+   * The D-4 scoped read. When a store provides it, it is called only after the membership is
+   * `active`, its lists become the context's, and its revision is the one stamped; `policyRevision`
+   * is not read. A throw or a malformed answer is `backend_failure`, never an empty list.
+   *
+   * Optional only because the stores built outside this packet's lanes (chat, forms, tenant admin,
+   * knowledge) are wired by their owners: a store without it keeps today's fail-closed result, the
+   * membership's own lists (empty) and `policyRevision()`. It never widens anything.
+   */
+  currentAccess?(organisationId: string): Promise<AccessRecord>;
 }
 
 export type TenantFailureReason =
@@ -112,7 +134,17 @@ export async function resolveTenantContext(
     if (membership === null) return { ok: false, reason: "not_a_member" };
     if (membership.status !== "active") return { ok: false, reason: "membership_not_active" };
 
-    const policyRevision = await input.store.policyRevision(hostRecord.organisationId);
+    // D-4 (FAQ-0022): only now, with an active membership, is the access read made. Its lists and its
+    // revision come from one statement; `createTenantContext` parses them, so a malformed answer
+    // throws into the catch below rather than becoming an empty list.
+    const access: AccessRecord =
+      input.store.currentAccess !== undefined
+        ? await input.store.currentAccess(hostRecord.organisationId)
+        : {
+            permittedServiceKeys: membership.permittedServiceKeys,
+            permittedProjectIds: membership.permittedProjectIds,
+            policyRevision: await input.store.policyRevision(hostRecord.organisationId),
+          };
     const context = createTenantContext({
       organisationId: hostRecord.organisationId,
       host: parsed.host,
@@ -120,9 +152,9 @@ export async function resolveTenantContext(
       membershipId: membership.membershipId,
       membershipStatus: "active",
       roles: membership.roles,
-      permittedServiceKeys: membership.permittedServiceKeys,
-      permittedProjectIds: membership.permittedProjectIds,
-      policyRevision,
+      permittedServiceKeys: access.permittedServiceKeys,
+      permittedProjectIds: access.permittedProjectIds,
+      policyRevision: access.policyRevision,
       resolvedAt: new Date().toISOString(),
     });
     return { ok: true, context };

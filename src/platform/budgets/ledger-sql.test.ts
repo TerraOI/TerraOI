@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { createBoundMeterPortFromBudgetLedger } from "./meter";
 import {
@@ -106,9 +106,209 @@ describe("createBudgetLedgerExecFromSql — BUDGET_DB Hyperdrive carrier", () =>
     expect(calls).toHaveLength(0);
   });
 
-  it("wires through MeterPort: unbound ledger is not silently substituted", async () => {
-    expect(createBudgetLedgerExecFromSql({})).toBeNull();
-    // Callers must fail closed at the MeterPort seam when null — covered by call.ts budget_authority_unavailable.
+  it("refuses fractional reserve units with its own message before opening SQL (no rounding)", async () => {
+    const { sql, calls } = recordingSql(async () => [{ id: RES }]);
+    const exec = createBudgetLedgerExecFromSql({ openSql: () => sql })!;
+    const base = {
+      organisationId: ORG,
+      runId: RUN,
+      attemptId: "compose:frac",
+      userId: null,
+      task: "compose" as const,
+      providerKey: "local_box",
+      maxInputUnits: 10,
+      maxOutputUnits: 10,
+    };
+
+    await expect(exec.reserve({ ...base, maxInputUnits: 12.5 })).rejects.toThrow(
+      /maxInputUnits must be a non-negative integer/,
+    );
+    await expect(exec.reserve({ ...base, maxOutputUnits: 0.1 })).rejects.toThrow(
+      /maxOutputUnits must be a non-negative integer/,
+    );
+    expect(calls).toHaveLength(0);
+  });
+
+  it("refuses fractional usedUnits on reconcile with its own message before opening SQL (no rounding)", async () => {
+    const { sql, calls } = recordingSql(async () => []);
+    const exec = createBudgetLedgerExecFromSql({ openSql: () => sql })!;
+
+    await expect(
+      exec.reconcile({
+        organisationId: ORG,
+        attemptId: "compose:frac",
+        reservationId: RES,
+        outcome: "settled",
+        usedUnits: 12.5,
+      }),
+    ).rejects.toThrow(/usedUnits must be null or a non-negative integer/);
+    expect(calls).toHaveLength(0);
+  });
+
+  it("refuses negative and above-2^53 reserve units before opening SQL", async () => {
+    const { sql, calls } = recordingSql(async () => [{ id: RES }]);
+    const exec = createBudgetLedgerExecFromSql({ openSql: () => sql })!;
+    const base = {
+      organisationId: ORG,
+      runId: RUN,
+      attemptId: "compose:range",
+      userId: null,
+      task: "compose" as const,
+      providerKey: "local_box",
+      maxInputUnits: 10,
+      maxOutputUnits: 10,
+    };
+
+    await expect(exec.reserve({ ...base, maxInputUnits: -1 })).rejects.toThrow(
+      /maxInputUnits must be a non-negative integer/,
+    );
+    await expect(exec.reserve({ ...base, maxOutputUnits: -1 })).rejects.toThrow(
+      /maxOutputUnits must be a non-negative integer/,
+    );
+    // 2**53 is an integer but not a safe one: it cannot be told apart from 2**53 + 1.
+    await expect(exec.reserve({ ...base, maxInputUnits: 2 ** 53 })).rejects.toThrow(
+      /maxInputUnits must be a non-negative integer/,
+    );
+    await expect(exec.reserve({ ...base, maxOutputUnits: 2 ** 53 })).rejects.toThrow(
+      /maxOutputUnits must be a non-negative integer/,
+    );
+    expect(calls).toHaveLength(0);
+  });
+
+  it("refuses negative and above-2^53 usedUnits on reconcile before opening SQL", async () => {
+    const { sql, calls } = recordingSql(async () => []);
+    const exec = createBudgetLedgerExecFromSql({ openSql: () => sql })!;
+    const base = {
+      organisationId: ORG,
+      attemptId: "compose:range",
+      reservationId: RES,
+      outcome: "settled" as const,
+      usedUnits: 0,
+    };
+
+    await expect(exec.reconcile({ ...base, usedUnits: -1 })).rejects.toThrow(
+      /usedUnits must be null or a non-negative integer/,
+    );
+    await expect(exec.reconcile({ ...base, usedUnits: 2 ** 53 })).rejects.toThrow(
+      /usedUnits must be null or a non-negative integer/,
+    );
+    expect(calls).toHaveLength(0);
+  });
+
+  it("accepts zero reserve units on either side (reserve_v1 refuses only a zero total)", async () => {
+    const { sql, calls } = recordingSql(async () => [{ id: RES }]);
+    const exec = createBudgetLedgerExecFromSql({ openSql: () => sql })!;
+    const base = {
+      organisationId: ORG,
+      runId: RUN,
+      attemptId: "compose:zero",
+      userId: null,
+      task: "compose" as const,
+      providerKey: "local_box",
+      maxInputUnits: 10,
+      maxOutputUnits: 10,
+    };
+
+    await expect(exec.reserve({ ...base, maxInputUnits: 0 })).resolves.toBe(RES);
+    await expect(exec.reserve({ ...base, maxOutputUnits: 0 })).resolves.toBe(RES);
+    expect(calls).toHaveLength(2);
+    expect(calls[0]?.values[6]).toBe(0);
+    expect(calls[1]?.values[7]).toBe(0);
+  });
+
+  it("accepts zero usedUnits on reconcile and passes it through as 0, not null", async () => {
+    const { sql, calls } = recordingSql(async () => []);
+    const exec = createBudgetLedgerExecFromSql({ openSql: () => sql })!;
+
+    await expect(
+      exec.reconcile({
+        organisationId: ORG,
+        attemptId: "compose:zero",
+        reservationId: RES,
+        outcome: "settled",
+        usedUnits: 0,
+      }),
+    ).resolves.toBeUndefined();
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.values[4]).toBe(0);
+  });
+
+  it("returns the reservation id when closing the client fails after reserve_v1 committed", async () => {
+    const { sql, calls } = recordingSql(async () => [{ id: RES }]);
+    sql.end = async () => {
+      throw new Error("socket closed");
+    };
+    const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const exec = createBudgetLedgerExecFromSql({ openSql: () => sql })!;
+      const id = await exec.reserve({
+        organisationId: ORG,
+        runId: RUN,
+        attemptId: "compose:end",
+        userId: null,
+        task: "compose",
+        providerKey: "local_box",
+        maxInputUnits: 1,
+        maxOutputUnits: 1,
+      });
+      expect(id).toBe(RES);
+      expect(calls).toHaveLength(1);
+      expect(errors).toHaveBeenCalledTimes(1);
+      // The close error's text is not logged (it can carry connection detail).
+      expect(JSON.stringify(errors.mock.calls)).not.toContain("socket closed");
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
+  it("reconcile resolves when closing the client fails after reconcile_v1 ran", async () => {
+    const { sql } = recordingSql(async () => []);
+    sql.end = async () => {
+      throw new Error("socket closed");
+    };
+    const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const exec = createBudgetLedgerExecFromSql({ openSql: () => sql })!;
+      await expect(
+        exec.reconcile({
+          organisationId: ORG,
+          attemptId: "compose:end",
+          reservationId: RES,
+          outcome: "released",
+          usedUnits: null,
+        }),
+      ).resolves.toBeUndefined();
+      expect(errors).toHaveBeenCalledTimes(1);
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
+  it("a ledger error is not replaced by a failure to close the client", async () => {
+    const { sql } = recordingSql(async () => {
+      throw new Error("reserve_v1: ceiling exceeded");
+    });
+    sql.end = async () => {
+      throw new Error("socket closed");
+    };
+    const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const exec = createBudgetLedgerExecFromSql({ openSql: () => sql })!;
+      await expect(
+        exec.reserve({
+          organisationId: ORG,
+          runId: RUN,
+          attemptId: "compose:end",
+          userId: null,
+          task: "compose",
+          providerKey: "local_box",
+          maxInputUnits: 1,
+          maxOutputUnits: 1,
+        }),
+      ).rejects.toThrow(/ceiling exceeded/);
+    } finally {
+      errors.mockRestore();
+    }
   });
 
   it("createMeterPortFromBudgetDb returns null when unbound (fail closed, no infinite free meter)", () => {

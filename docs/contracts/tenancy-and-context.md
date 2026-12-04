@@ -64,3 +64,13 @@ bounded SQL. Consequences later tables must keep:
 `organisations.status` moves `provisioning → active → suspended → archived/deleting`; a
 suspended tenant produces no `TenantContext` at all (F28), so sessions, reads, model calls and
 signed-object access stop together rather than being checked surface by surface.
+
+## Locale and timezone
+
+The database CHECK is a coarse floor that must never reject a legal value in the M1 subset; the
+application validates real values with `Intl` (`Intl.getCanonicalLocales` for locale, a `timeZone`
+construction for timezone) and may be stricter, never looser. The floor is the pair of
+`organisations` CHECKs in
+[`20261203210000_locale_timezone_checks.sql`](../../supabase/migrations/20261203210000_locale_timezone_checks.sql)
+([#67](https://github.com/TerraOI/TerraOI/issues/67)), pinned by
+[`015_locale_timezone.test.sql`](../../supabase/tests/database/015_locale_timezone.test.sql).

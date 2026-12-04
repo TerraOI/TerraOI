@@ -86,6 +86,106 @@ describe("job-api-http — box-facing /api/jobs surface (T-211 PR-3a)", () => {
     expect(response.status).toBe(401);
   });
 
+  describe("every handler refuses a missing or non-Bearer Authorization with 401 before any call (T-211)", () => {
+    const BAD_AUTH: { label: string; auth: string | undefined }[] = [
+      { label: "no Authorization header", auth: undefined },
+      { label: "a Basic scheme", auth: "Basic xyz" },
+      { label: "a bare Bearer with no token", auth: "Bearer" },
+      { label: "the raw token with no scheme", auth: TOKEN },
+    ];
+
+    type Case = {
+      route: string;
+      body: unknown;
+      call: (request: Request, api: JobApiPort, mint: ObjectUrlMintBinding) => Promise<Response>;
+    };
+    const ROUTES: Case[] = [
+      {
+        route: "lease",
+        body: { stage: "extract", leaseSeconds: 300 },
+        call: (request, api) => handleJobLease(request, api),
+      },
+      {
+        route: "renew",
+        body: { jobId: JOB, leaseToken: "t", fence: 1, leaseSeconds: 300 },
+        call: (request, api) => handleJobRenew(request, api),
+      },
+      {
+        route: "complete",
+        body: {
+          jobId: JOB,
+          leaseToken: "t",
+          fence: 1,
+          sourceVersionId: VERSION,
+          stage: "extract",
+          indexGeneration: 1,
+          artifacts: [{ artifactIndex: 0, bodyText: "hi" }],
+          notes: [],
+          confidence: null,
+        },
+        call: (request, api) => handleJobComplete(request, api),
+      },
+      {
+        route: "abort",
+        body: { jobId: JOB, leaseToken: "t", fence: 1, reason: "object_missing" },
+        call: (request, api) => handleJobAbort(request, api),
+      },
+      {
+        route: "object-url",
+        body: { jobId: JOB, leaseToken: "lease-1", fence: 2 },
+        call: (request, _api, mint) => handleJobObjectUrl(request, mint),
+      },
+    ];
+
+    function recordingApi(calls: string[]): JobApiPort {
+      const base = fakeApi();
+      return {
+        lease: async (args) => (calls.push("lease"), base.lease(args)),
+        renew: async (args) => (calls.push("renew"), base.renew(args)),
+        objectRefForLease: async (args) => (calls.push("objectRefForLease"), base.objectRefForLease(args)),
+        complete: async (args) => (calls.push("complete"), base.complete(args)),
+        abort: async (args) => (calls.push("abort"), base.abort(args)),
+        retarget: async (args) => (calls.push("retarget"), base.retarget(args)),
+      };
+    }
+
+    function recordingMint(calls: string[]): ObjectUrlMintBinding {
+      return {
+        mintObjectUrl: async () => {
+          calls.push("mintObjectUrl");
+          return { ok: true, url: "https://storage.example.test/object/sign/x" };
+        },
+      };
+    }
+
+    for (const { route, body, call } of ROUTES) {
+      it(`${route} accepts a valid Bearer (control for the cases below)`, async () => {
+        const calls: string[] = [];
+        const response = await call(
+          post(`/api/jobs/${route}`, body, `Bearer ${TOKEN}`),
+          recordingApi(calls),
+          recordingMint(calls),
+        );
+        expect(response.status).toBe(200);
+        expect(calls).toHaveLength(1);
+      });
+
+      for (const { label, auth } of BAD_AUTH) {
+        it(`${route} with ${label} is 401 and calls nothing`, async () => {
+          const calls: string[] = [];
+          const response = await call(
+            post(`/api/jobs/${route}`, body, auth),
+            recordingApi(calls),
+            recordingMint(calls),
+          );
+          expect(response.status).toBe(401);
+          expect(await bodyOf(response)).toEqual({ error: { code: "unauthorized" } });
+          expect(calls).toEqual([]);
+        });
+      }
+    }
+  });
+
   it("lease returns found:true with the camelCase row the box client parses", async () => {
     const response = await handleJobLease(
       post(
