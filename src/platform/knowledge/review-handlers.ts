@@ -17,8 +17,9 @@ import {
  * HTTP handlers for T-213 review/publish/revoke/reclass (F13/F14/#21, plan §7.2 steps 7–9, FAQ-0005).
  *
  * Tenant and actor come only from `resolveContext` + the signed-in access token. Request bodies
- * never carry an organisation id. Routes stay thin; adapters may leave deps unbound (503) until
- * #37 wires identity into Workers — the same seam as uploads.
+ * never carry an organisation id. Routes stay thin; `reviewDepsForRequest` opens the caller's
+ * session and leaves deps unbound (503) only when deployment bindings are missing — the same seam
+ * as uploads and submissions.
  */
 
 const UUID = z.uuid();

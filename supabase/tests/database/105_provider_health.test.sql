@@ -3,7 +3,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(16);
+select plan(21);
 
 select has_schema('gateway_config', '1 gateway_config schema exists (#134)');
 select has_role('toi_gateway_config', '2 toi_gateway_config NOLOGIN role exists (#134)');
@@ -115,6 +115,59 @@ select is(
   pg_temp.try_record('authenticated', 'workers_ai', 'healthy', 10, false, 'scheduled'),
   '42501',
   '16 authenticated cannot call the writer even when set local role');
+
+-- #251 review N1 / N2 (20261203211000_provider_health_writer_validation.sql).
+-- A third provider of its own: `checked_at` is clamped to the transaction's now(), and 11/13 already
+-- wrote workers_ai and local_box at now(), so reusing them would trip provider_health_one_row_per_check.
+insert into public.model_providers (
+  provider_key, capability_tier, cost_rank, max_cleared_class, clearance_revision, enabled
+) values
+  ('clamp_probe', 'small', 3, 'public', 1, true)
+on conflict (provider_key) do nothing;
+
+create or replace function pg_temp.try_record_at(
+  p_key text,
+  p_checked_at timestamptz
+) returns text
+language plpgsql as $$
+begin
+  set local role toi_gateway_config;
+  perform gateway_config.record_provider_health_v1(
+    p_key, 'healthy', 10, false, 'scheduled', p_checked_at, null
+  );
+  reset role;
+  return 'ok';
+exception when others then
+  reset role;
+  return sqlstate;
+end;
+$$;
+
+select is(
+  pg_temp.try_record('toi_gateway_config', 'no_such_provider', 'healthy', 10, false, 'scheduled'),
+  '22023',
+  '17 an unregistered provider_key is refused with 22023, not the raw FK 23503 (#251 N1)');
+
+select is(
+  pg_temp.try_record_at('clamp_probe', now() + interval '1 day'),
+  'ok',
+  '18 a future checked_at is accepted (clamped, not refused)');
+
+select is(
+  (select max(checked_at) from public.provider_health where provider_key = 'clamp_probe'),
+  now(),
+  '19 a future checked_at is stored as now(), so it cannot sort as the latest observation (#251 N2)');
+
+select is(
+  pg_temp.try_record_at('clamp_probe', now() - interval '1 hour'),
+  'ok',
+  '20 a past checked_at is accepted');
+
+select is(
+  (select count(*)::int from public.provider_health
+    where provider_key = 'clamp_probe' and checked_at = now() - interval '1 hour'),
+  1,
+  '21 a past checked_at is stored as given: the clamp bounds only the future');
 
 select * from finish();
 rollback;
