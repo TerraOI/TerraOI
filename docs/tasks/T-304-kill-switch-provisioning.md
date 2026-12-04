@@ -67,7 +67,9 @@ the current CHECKs accept and never works around a constraint.
       organization, one domain row for the given host and the default roles, and stays `provisioning`
       until the run completes; a second call with another host adds that host to the same organization;
       re-running the same slug **resumes** it — no duplicate rows or domain set — and every switch flip
-      records actor and reason. Entitlements join this box in the follow-up slice after T-311 (E3)
+      records actor and reason. Entitlements join this box in the follow-up slice after T-311 (E3): that half is pgTAP `79`
+      (provisioning writes no entitlement) and `79b`–`79i` (provision, then `entitle_tenant_service_v1` as
+      `toi_control_plane`, idempotent on replay, tenant stays `provisioning`, no membership)
 - [ ] negative: a reserved slug (`admin`, `www`, `terraoi`) and a host already registered to another
       organization are refused, and provisioning as a platform admin creates **no**
       `organisation_memberships` row, so that admin gets no tenant context and reads no tenant data
