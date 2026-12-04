@@ -1,10 +1,16 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { HostRecord } from "@/platform/tenancy/resolve-tenant-context";
 
+import { completeMagicLink, type MagicLinkCallbackPorts } from "./complete-magic-link";
 import { issueCsrfToken } from "./csrf";
 import { handleEntraSignInRequest, type EntraStartPorts } from "./entra-linking";
+import { createLoginState } from "./login-state";
+import { handlePasswordResetRequest, type PasswordResetPorts } from "./password-reset";
+import { handlePasswordSignIn, type PasswordSignInPorts } from "./password-signin";
 import { handleMagicLinkRequest, type MagicLinkRequestPorts } from "./request-magic-link";
+import { buildSetPasswordView, handleSetPassword, SET_PASSWORD_PATH, type SetPasswordPorts } from "./set-password";
+import { handleSignOut, type SignOutPorts } from "./sign-out";
 import { limitMaterial } from "./signin-request";
 
 /**
@@ -118,5 +124,377 @@ describe("malformed magic-link posts do not spend the Entra budget (B2)", () => 
     expect(entra.status).toBe(302);
     expect(entra.headers.get("location")).toContain("/auth/v1/authorize");
     expect(limiterKeys.some((entry) => entry.material === `entra-start|${CLIENT_IP}`)).toBe(true);
+  });
+});
+
+/**
+ * T-102 (ports dc71121, AUD-001, by wyuinline): on a partial deploy the real adapters throw — no
+ * `SUPABASE_URL`/`SUPABASE_ANON_KEY` makes `findHost` throw, no `IDENTITY_RATE_LIMITER` makes
+ * `allowRequest` throw (adapters.ts). Every endpoint on the shared chain must answer that the way it
+ * answers a missing signing secret: the generic "unavailable" redirect, no cookie, no provider call.
+ * A thrown limiter must never read as "rate_limited" either: that would be a false answer about the
+ * address, and a 500 would leak the binding name to whatever renders the error.
+ */
+describe("unbound bindings fail closed on every guarded sign-in endpoint (T-102, AUD-001)", () => {
+  const BINDING_ERROR = "SUPABASE_URL and SUPABASE_ANON_KEY bindings are required";
+  const LIMITER_ERROR = "IDENTITY_RATE_LIMITER binding missing";
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  type Broken = "findHost" | "rateLimitKey" | "allowRequest";
+
+  function guardPorts(broken: Broken, dialed: string[]) {
+    const activeHost: HostRecord = { organisationId: C1, organisationStatus: "active" };
+    return {
+      now: () => NOW,
+      signingSecret: () => SECRET,
+      findHost: async (host: string): Promise<HostRecord | null> => {
+        if (broken === "findHost") throw new Error(BINDING_ERROR);
+        return host === HOST ? activeHost : null;
+      },
+      rateLimitKey: async (input: { host: string; material: string }) => {
+        if (broken === "rateLimitKey") throw new Error(LIMITER_ERROR);
+        return `${input.host}|${input.material}`;
+      },
+      allowRequest: async () => {
+        if (broken === "allowRequest") throw new Error(LIMITER_ERROR);
+        return true;
+      },
+      // Anything past the guards counts as a provider or database call; none may happen.
+      dial: (what: string) => {
+        dialed.push(what);
+      },
+    };
+  }
+
+  const endpoints: Array<{
+    name: string;
+    path: string;
+    fields: Record<string, string>;
+    run: (request: Request, broken: Broken, dialed: string[]) => Promise<Response>;
+  }> = [
+    {
+      name: "magic-link",
+      path: "/auth/magic-link",
+      fields: { email: "owner1@company1.test" },
+      run: (request, broken, dialed) => {
+        const base = guardPorts(broken, dialed);
+        const ports: MagicLinkRequestPorts = {
+          ...base,
+          sendMagicLink: async () => base.dial("sendMagicLink"),
+        };
+        return handleMagicLinkRequest({ request, ports });
+      },
+    },
+    {
+      name: "password",
+      path: "/auth/password",
+      fields: { email: "owner1@company1.test", password: "synthetic-password-0000" },
+      run: (request, broken, dialed) => {
+        const base = guardPorts(broken, dialed);
+        const ports: PasswordSignInPorts = {
+          ...base,
+          sessionStore: () => null,
+          tokenCipher: () => null,
+          findMembership: async () => {
+            base.dial("findMembership");
+            return null;
+          },
+          redeemInvitation: async () => {
+            base.dial("redeemInvitation");
+            return "not_found";
+          },
+          exchangePasswordCredentials: async () => {
+            base.dial("exchangePasswordCredentials");
+            return { ok: false, reason: "invalid_or_expired" };
+          },
+        };
+        return handlePasswordSignIn({ request, ports });
+      },
+    },
+    {
+      name: "password-reset",
+      path: "/auth/password-reset",
+      fields: { email: "owner1@company1.test" },
+      run: (request, broken, dialed) => {
+        const base = guardPorts(broken, dialed);
+        const ports: PasswordResetPorts = {
+          ...base,
+          revokeUserSessions: async () => {
+            base.dial("revokeUserSessions");
+            return true;
+          },
+          sendPasswordRecovery: async () => base.dial("sendPasswordRecovery"),
+        };
+        return handlePasswordResetRequest({ request, ports });
+      },
+    },
+    {
+      name: "entra-start",
+      path: "/auth/entra",
+      fields: {},
+      run: (request, broken, dialed) => {
+        const base = guardPorts(broken, dialed);
+        const ports: EntraStartPorts = {
+          ...base,
+          supabaseBaseUrl: () => {
+            base.dial("supabaseBaseUrl");
+            return BASE;
+          },
+          allowedEntraIssuers: async () => {
+            base.dial("allowedEntraIssuers");
+            return ["6f1e0000-0000-4000-8000-0000000000aa"];
+          },
+        };
+        return handleEntraSignInRequest({ request, ports });
+      },
+    },
+  ];
+
+  const cases = endpoints.flatMap((endpoint) =>
+    (["findHost", "rateLimitKey", "allowRequest"] as const).map((broken) => ({ endpoint, broken })),
+  );
+
+  it.each(cases)("$endpoint.name: a throwing $broken answers unavailable, not a 500", async ({ endpoint, broken }) => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const dialed: string[] = [];
+    const csrf = await issueCsrfToken({ host: HOST, secret: SECRET, now: NOW });
+    const request = new Request(`https://${HOST}${endpoint.path}`, {
+      method: "POST",
+      headers: {
+        origin: `https://${HOST}`,
+        "content-type": "application/x-www-form-urlencoded",
+        "cf-connecting-ip": CLIENT_IP,
+      },
+      body: new URLSearchParams({ csrf_token: csrf, ...endpoint.fields }).toString(),
+    });
+
+    const response = await endpoint.run(request, broken, dialed);
+
+    expect(response.status).toBe(303);
+    const location = new URL(response.headers.get("location") as string);
+    expect(location.host).toBe(HOST);
+    expect(location.pathname).toBe("/login");
+    expect(location.searchParams.get("outcome")).toBe("unavailable");
+    expect(response.headers.getSetCookie()).toHaveLength(0);
+    expect(dialed).toEqual([]);
+
+    // One fixed line naming the step and the host; the adapter's error text names a binding and
+    // stays out of the log as well as the response.
+    expect(errors).toHaveBeenCalledTimes(1);
+    const [message, fields] = errors.mock.calls[0] as [string, Record<string, unknown>];
+    expect(typeof message).toBe("string");
+    expect(fields).toEqual({ host: HOST, step: broken });
+    const logged = JSON.stringify(errors.mock.calls);
+    expect(logged).not.toContain(BINDING_ERROR);
+    expect(logged).not.toContain(LIMITER_ERROR);
+  });
+});
+
+/**
+ * T-102 review gap: `resolveActiveTenantHost` gives a registered host whose organisation is not
+ * active the same bare 404 as an unknown host. A redirect to "unavailable" there would tell anyone
+ * probing that the host exists, so every endpoint on the shared helper pins the 404 for a host the
+ * registry *does* know, with a "suspended" and a "provisioning" organisation. Every port past the
+ * host lookup records its call: none may run, and nothing is logged.
+ */
+describe("a registered host whose organisation is not active gets a bare 404 (T-102)", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  type NotActive = "suspended" | "provisioning";
+
+  interface Calls {
+    dialed: string[];
+    limiter: string[];
+  }
+
+  /** The registry knows HOST, but its organisation is not live; every later port records itself. */
+  function notActivePorts(status: NotActive, calls: Calls) {
+    const record: HostRecord = { organisationId: C1, organisationStatus: status };
+    return {
+      now: () => NOW,
+      signingSecret: () => SECRET,
+      findHost: async (host: string): Promise<HostRecord | null> => (host === HOST ? record : null),
+      rateLimitKey: async (input: { host: string; material: string }) => {
+        calls.limiter.push("rateLimitKey");
+        return `${input.host}|${input.material}`;
+      },
+      allowRequest: async () => {
+        calls.limiter.push("allowRequest");
+        return true;
+      },
+      sessionStore: () => {
+        calls.dialed.push("sessionStore");
+        return null;
+      },
+      tokenCipher: () => {
+        calls.dialed.push("tokenCipher");
+        return null;
+      },
+      findMembership: async () => {
+        calls.dialed.push("findMembership");
+        return null;
+      },
+      redeemInvitation: async () => {
+        calls.dialed.push("redeemInvitation");
+        return "not_found" as const;
+      },
+    };
+  }
+
+  async function formPost(path: string, fields: Record<string, string>): Promise<Request> {
+    const csrf = await issueCsrfToken({ host: HOST, secret: SECRET, now: NOW });
+    return new Request(`https://${HOST}${path}`, {
+      method: "POST",
+      headers: {
+        origin: `https://${HOST}`,
+        "content-type": "application/x-www-form-urlencoded",
+        "cf-connecting-ip": CLIENT_IP,
+      },
+      body: new URLSearchParams({ csrf_token: csrf, ...fields }).toString(),
+    });
+  }
+
+  const handlers: Array<{ name: string; run: (status: NotActive, calls: Calls) => Promise<Response> }> = [
+    {
+      name: "magic-link request",
+      run: async (status, calls) => {
+        const ports: MagicLinkRequestPorts = {
+          ...notActivePorts(status, calls),
+          sendMagicLink: async () => {
+            calls.dialed.push("sendMagicLink");
+          },
+        };
+        return handleMagicLinkRequest({ request: await formPost("/auth/magic-link", { email: "owner1@company1.test" }), ports });
+      },
+    },
+    {
+      name: "password sign-in",
+      run: async (status, calls) => {
+        const ports: PasswordSignInPorts = {
+          ...notActivePorts(status, calls),
+          exchangePasswordCredentials: async () => {
+            calls.dialed.push("exchangePasswordCredentials");
+            return { ok: false, reason: "invalid_or_expired" };
+          },
+        };
+        const request = await formPost("/auth/password", { email: "owner1@company1.test", password: "synthetic-password-0000" });
+        return handlePasswordSignIn({ request, ports });
+      },
+    },
+    {
+      name: "password reset",
+      run: async (status, calls) => {
+        const ports: PasswordResetPorts = {
+          ...notActivePorts(status, calls),
+          revokeUserSessions: async () => {
+            calls.dialed.push("revokeUserSessions");
+            return true;
+          },
+          sendPasswordRecovery: async () => {
+            calls.dialed.push("sendPasswordRecovery");
+          },
+        };
+        return handlePasswordResetRequest({ request: await formPost("/auth/password-reset", { email: "owner1@company1.test" }), ports });
+      },
+    },
+    {
+      name: "Entra start",
+      run: async (status, calls) => {
+        const ports: EntraStartPorts = {
+          ...notActivePorts(status, calls),
+          supabaseBaseUrl: () => {
+            calls.dialed.push("supabaseBaseUrl");
+            return BASE;
+          },
+          allowedEntraIssuers: async () => {
+            calls.dialed.push("allowedEntraIssuers");
+            return ["6f1e0000-0000-4000-8000-0000000000aa"];
+          },
+        };
+        return handleEntraSignInRequest({ request: await formPost("/auth/entra", {}), ports });
+      },
+    },
+    {
+      name: "completeMagicLink",
+      run: async (status, calls) => {
+        const ports: MagicLinkCallbackPorts = {
+          ...notActivePorts(status, calls),
+          exchangeLoginCode: async () => {
+            calls.dialed.push("exchangeLoginCode");
+            return { ok: false, reason: "invalid_or_expired" };
+          },
+        };
+        // The browser holds a valid login state for this host: only the organisation's status stops it.
+        const loginState = await createLoginState({ host: HOST, secret: SECRET, now: NOW, secureTransport: true });
+        const params = new URLSearchParams({ code: "synthetic-auth-code", state: loginState.nonce });
+        const request = new Request(`https://${HOST}/auth/callback?${params.toString()}`, {
+          headers: { cookie: `${loginState.cookie.name}=${loginState.cookie.value}` },
+        });
+        return completeMagicLink({ request, ports });
+      },
+    },
+    {
+      name: "handleSignOut",
+      run: async (status, calls) => {
+        const ports: SignOutPorts = notActivePorts(status, calls);
+        return handleSignOut({ request: await formPost("/auth/sign-out", {}), ports });
+      },
+    },
+    {
+      name: "handleSetPassword",
+      run: async (status, calls) => {
+        const ports: SetPasswordPorts = {
+          ...notActivePorts(status, calls),
+          updatePassword: async () => {
+            calls.dialed.push("updatePassword");
+            return "updated";
+          },
+        };
+        const request = await formPost("/auth/set-password", {
+          password: "correct-horse-battery-staple",
+          confirm: "correct-horse-battery-staple",
+        });
+        return handleSetPassword({ request, ports });
+      },
+    },
+    {
+      name: "buildSetPasswordView",
+      run: async (status, calls) => {
+        const ports: SetPasswordPorts = {
+          ...notActivePorts(status, calls),
+          updatePassword: async () => {
+            calls.dialed.push("updatePassword");
+            return "updated";
+          },
+        };
+        const view = await buildSetPasswordView({ request: new Request(`https://${HOST}${SET_PASSWORD_PATH}`), ports });
+        // A form would mean the host was treated as a live tenant; the refusal is the response it hands back.
+        if (view.kind !== "redirect") throw new Error("expected the view to refuse a non-active organisation");
+        return view.response;
+      },
+    },
+  ];
+
+  const cases = handlers.flatMap((handler) =>
+    (["suspended", "provisioning"] as const).map((status) => ({ handler, status })),
+  );
+
+  it.each(cases)("$handler.name: a $status organisation's host gets a bare 404", async ({ handler, status }) => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const calls: Calls = { dialed: [], limiter: [] };
+
+    const response = await handler.run(status, calls);
+
+    expect(response.status).toBe(404);
+    expect(response.headers.get("location")).toBeNull();
+    expect(response.headers.getSetCookie()).toHaveLength(0);
+    expect(errors).not.toHaveBeenCalled();
+    expect(calls.dialed).toEqual([]);
+    expect(calls.limiter).toEqual([]);
   });
 });

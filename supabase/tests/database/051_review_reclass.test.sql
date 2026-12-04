@@ -2,7 +2,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(21);
+select plan(28);
 
 create function pg_temp.try_reclass(
   p_organisation_id uuid, p_collection_id uuid, p_new_class text
@@ -248,6 +248,103 @@ select is(pg_temp.try_reclass(
   'client_confidential'), '42501',
   '21 a contributor with knowledge.write alone cannot reclass');
 reset role;
+
+-- ---------------------------------------------------------------- 22-28 T-113: a reclass keeps cleared vectors
+-- Tenant-wide public collection whose chunk is embedded into an index that is cleared for the new
+-- class too (internal). Unlike 7-12 (E2 index, vector dropped), nothing here may be re-embedded.
+insert into public.knowledge_collections (
+  id, organisation_id, key, service_key, project_id, name, data_class
+) values (
+  '51000000-0000-4000-8000-0000000000b3',
+  '11111111-1111-4111-8111-111111111111',
+  'reclass-keep', 'uav', null, 'Reclass keeps vectors', 'public'
+);
+insert into public.knowledge_sources (
+  id, organisation_id, collection_id, kind, external_id, owner_user_id
+) values (
+  '61000000-0000-4000-8000-0000000000b3',
+  '11111111-1111-4111-8111-111111111111',
+  '51000000-0000-4000-8000-0000000000b3',
+  'upload', 'synthetic-reclass-0003', '00000000-0000-4000-8000-0000000000a1'
+);
+insert into public.source_versions (
+  id, organisation_id, source_id, collection_id, version_number, uploaded_by, data_class,
+  content_hash, object_ref, state, parser_generation, body_text
+) values (
+  '71000000-0000-4000-8000-0000000000b3',
+  '11111111-1111-4111-8111-111111111111',
+  '61000000-0000-4000-8000-0000000000b3',
+  '51000000-0000-4000-8000-0000000000b3',
+  1,
+  '00000000-0000-4000-8000-0000000000a1',
+  'public',
+  'dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd',
+  'knowledge/11111111-1111-4111-8111-111111111111/61000000-0000-4000-8000-0000000000b3/v1.pdf',
+  'published', 'v1', null
+);
+insert into public.knowledge_chunks (
+  id, organisation_id, source_version_id, chunk_index, locator, body_text, data_class, token_count
+) values (
+  '81000000-0000-4000-8000-0000000000b3',
+  '11111111-1111-4111-8111-111111111111',
+  '71000000-0000-4000-8000-0000000000b3',
+  0,
+  '{"page": 1}',
+  'Synthetic reclass keep-vectors fixture chunk.',
+  'public', 8
+);
+insert into public.embedding_indexes (
+  id, organisation_id, index_key, provider_key, model, dimensions, metric, generation, status, cleared_for
+) values (
+  '91000000-0000-4000-8000-0000000000e3',
+  '11111111-1111-4111-8111-111111111111',
+  'corpus-keep', 'workers_ai', 'synthetic-keep', 1024, 'cosine', 1, 'active',
+  array['public', 'internal']::text[]
+);
+insert into public.chunk_embeddings (
+  id, organisation_id, chunk_id, index_id, index_generation, embedding
+) values (
+  'a1000000-0000-4000-8000-0000000000b3',
+  '11111111-1111-4111-8111-111111111111',
+  '81000000-0000-4000-8000-0000000000b3',
+  '91000000-0000-4000-8000-0000000000e3',
+  1,
+  pg_temp.zero_vector(1024)::extensions.vector
+);
+
+select is((select count(*)::int from public.chunk_embeddings
+            where chunk_id = '81000000-0000-4000-8000-0000000000b3'), 1,
+  '22 before the reclass the chunk has exactly one vector');
+
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+create temporary table reclass_keep_ids (id uuid);
+insert into reclass_keep_ids (id)
+select public.review_reclass_v1(
+  '11111111-1111-4111-8111-111111111111',
+  '51000000-0000-4000-8000-0000000000b3',
+  'internal'
+);
+select ok((select id is not null from reclass_keep_ids limit 1),
+  '23 a knowledge.admin member can raise public → internal on the collection with the cleared index');
+reset role;
+
+select is((select count(*)::int from public.chunk_embeddings
+            where chunk_id = '81000000-0000-4000-8000-0000000000b3'), 1,
+  '24 the vector count is unchanged: a reclass to a cleared class keeps the vector');
+select is((select id from public.chunk_embeddings
+            where chunk_id = '81000000-0000-4000-8000-0000000000b3'),
+  'a1000000-0000-4000-8000-0000000000b3'::uuid,
+  '25 the vector row id is unchanged: it was not deleted and re-embedded');
+select is((select embedding::text = pg_temp.zero_vector(1024) from public.chunk_embeddings
+            where id = 'a1000000-0000-4000-8000-0000000000b3'), true,
+  '26 the vector value is unchanged');
+select is((select data_class from public.knowledge_chunks
+            where id = '81000000-0000-4000-8000-0000000000b3'), 'internal',
+  '27 the chunk carries the new class while keeping its vector');
+select is((select embeddings_removed from public.knowledge_reclass_audits
+            where id = (select id from reclass_keep_ids limit 1)), 0,
+  '28 audit row records embeddings_removed = 0');
 
 select * from finish();
 rollback;

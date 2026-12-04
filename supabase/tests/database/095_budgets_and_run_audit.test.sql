@@ -4,7 +4,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(32);
+select plan(35);
 
 select has_schema('budget_ledger', '1 budget_ledger schema exists');
 select has_role('toi_budget_ledger', '2 toi_budget_ledger NOLOGIN role exists');
@@ -355,6 +355,66 @@ select ok(
     where id = (select reservation_id from t_ambig)::uuid) = 100,
   '32 retry books a new attempt; duplicate ambiguous reconcile does not double-book'
 );
+
+-- 33-35 (T-313 PR-5): the keys that stop double-booking. A duplicate reserve_v1 delivery for a known
+-- (organisation_id, attempt_id) returns the first reservation and books nothing new; the live stage key of
+-- the ingestion outbox is ingestion_jobs' unnamed unique key, so a duplicate delivery of the same stage
+-- raises unique_violation. The assertion matches SQLSTATE plus the violated key's column list, read from
+-- pg_constraint through the constraint name the error reports, so the test never hard-codes a name.
+create temporary table t_dup_before on commit drop as
+  select (pg_temp.acct()).day_reserved_units as reserved,
+         (select count(*) from public.budget_reservations
+           where organisation_id = '11111111-1111-4111-8111-111111111111') as rows_n;
+
+select ok(
+  pg_temp.reserve_id(
+    '11111111-1111-4111-8111-111111111111',
+    'dddddddd-dddd-4ddd-8ddd-ddddddddddd1',
+    'compose:timeout:2',
+    null,
+    'compose',
+    'claude',
+    40,
+    60
+  ) = (select id::text from public.budget_reservations
+        where organisation_id = '11111111-1111-4111-8111-111111111111'
+          and attempt_id = 'compose:timeout:2'),
+  '33 a duplicate reserve_v1 for a known attempt returns the first reservation id'
+);
+
+select ok(
+  (pg_temp.acct()).day_reserved_units = (select reserved from t_dup_before)
+  and (select count(*) from public.budget_reservations
+        where organisation_id = '11111111-1111-4111-8111-111111111111') = (select rows_n from t_dup_before),
+  '34 …and books no new liability and no new reservation row'
+);
+
+create or replace function pg_temp.dup_job() returns text
+language plpgsql as $$
+declare
+  v_con text;
+begin
+  insert into public.ingestion_jobs (
+    organisation_id, source_version_id, stage, executor, status, data_class, parser_generation, index_generation
+  ) values (
+    '11111111-1111-4111-8111-111111111111', '71000000-0000-4000-8000-000000000001',
+    'index', 'cloud_worker', 'queued', 'public', 'v-t313', 1);
+  return 'ok';
+exception when others then
+  get stacked diagnostics v_con = constraint_name;
+  return sqlstate || ':' || coalesce((
+    select string_agg(a.attname, ',' order by k.ord)
+      from pg_constraint c
+      cross join lateral unnest(c.conkey) with ordinality as k(attnum, ord)
+      join pg_attribute a on a.attrelid = c.conrelid and a.attnum = k.attnum
+     where c.conrelid = 'public.ingestion_jobs'::regclass
+       and c.contype = 'u'
+       and c.conname = v_con), '?');
+end;
+$$;
+select is(pg_temp.dup_job() || ',' || pg_temp.dup_job(),
+  'ok,23505:organisation_id,source_version_id,stage,parser_generation,index_generation',
+  '35 a duplicate delivery of the same ingestion stage key raises unique_violation on that column list');
 
 select * from finish();
 rollback;

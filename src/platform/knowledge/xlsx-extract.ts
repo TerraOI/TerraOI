@@ -89,6 +89,11 @@ export async function extractXlsx(bytes: Uint8Array): Promise<XlsxExtractResult>
       }
 
       const t = /t="([^"]+)"/.exec(cXml)?.[1] ?? "";
+      // Error cells (`#REF!`, `#DIV/0!`, ...) carry no knowledge: skip them, leave a visible note.
+      if (t === "e") {
+        notes.push("formula_error_cell");
+        continue;
+      }
       let value = "";
       const vMatch = /<v>([^<]*)<\/v>/.exec(cXml);
       if (vMatch) {

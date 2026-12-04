@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 // T-304 — F05 tenant provisioning, by script and not by an admin UI (plan §15.0: "Tenant provisioning
-// by script (F05), not an admin UI"). It is the operator's entry point to exactly one database
-// function, `toi_control.provision_tenant_v1`, added by
-// supabase/migrations/*_lifecycle_switches.sql, and it is a *thin* one: it validates what it was
-// given, dials one call, and trusts the function's returned read-back (Round 1 B2) rather than
+// by script (F05), not an admin UI"). It is the operator's entry point to two database functions:
+// `toi_control.provision_tenant_v1`, added by supabase/migrations/*_lifecycle_switches.sql, and then
+// T-311's `toi_control.entitle_tenant_service_v1`. It is a *thin* one: it validates what it was
+// given, dials those calls, and trusts each function's returned read-back (Round 1 B2) rather than
 // SELECTing tenancy tables the control-plane login cannot see.
 //
-// Three properties this file exists to keep, each pinned in provision-tenant.test.mjs:
+// Four properties this file exists to keep, each pinned in provision-tenant.test.mjs:
 //
 // 1. **The rules here are the rules in the migration, not a paraphrase of them.** `RULES` and
 //    `RESERVED_SLUGS` are compared character-for-character against the SQL off disk (tests 8-9).
@@ -15,6 +15,10 @@
 // 3. **A provisioning run reports what the database ended up with.** The RPC returns status, host,
 //    role count, permission count and membership count; a membership row, a non-provisioning status,
 //    or no row at all is a failure (tests 24-27).
+// 4. **Entitlements go through T-311's definer and nowhere else** (#193 E3). `--service` and `--expert`
+//    become one `toi_control.entitle_tenant_service_v1` call each, with the organisation id the
+//    provisioning read-back returned; each call's own read-back is checked like the one above, and a
+//    refusal keeps its SQLSTATE and loses the driver text (tests 37-56).
 import { pathToFileURL } from "node:url";
 import postgres from "postgres";
 
@@ -41,7 +45,14 @@ const USAGE = [
   "     --timezone <IANA-name>     default UTC; the merged CHECK allows exactly one slash (#67)",
   "     --reason <text>            required: why this tenant is being created",
   "     --requested-by <text>      required: who asked, recorded as named and not verified",
+  "     --service <service-key>    repeatable: entitle the tenant to this active service (T-311)",
+  "     --expert <service>:<expert>@<version>",
+  "                                repeatable, optional: also pin that registered expert version for",
+  "                                a service given with --service. Pins carry no collection bindings,",
+  "                                and re-pinning an expert here resets its bindings to none.",
   "",
+  "entitlements are made only through toi_control.entitle_tenant_service_v1 (#193 E3), after provisioning,",
+  "with the same --reason and --requested-by. With no --service the tenant has no service and chat refuses.",
   "reads CONTROL_PLANE_DB (a DSN for a login that is IN ROLE toi_control_plane); never prints it.",
   "it provisions only. Stopping a tenant is suspend_tenant_v1, and it is not this script.",
 ].join("\n");
@@ -56,6 +67,13 @@ const FLAGS = {
   "--requested-by": "requestedBy",
 };
 
+// Flags that may repeat. They feed the entitlement plan, not the provisioning request, so the request
+// stays exactly the seven parameters provision_tenant_v1 takes.
+const REPEATABLE = {
+  "--service": "services",
+  "--expert": "experts",
+};
+
 /**
  * Structure only: which flags were given, exactly once, with a value. Semantics are
  * `validateRequest`'s job, so a caller can validate a request it built some other way.
@@ -63,15 +81,17 @@ const FLAGS = {
 export function parseArgs(argv) {
   const errors = [];
   const request = { locale: "en", timezone: "UTC" };
+  const entitlements = { services: [], experts: [] };
   const seen = new Set();
 
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i];
-    if (!(token in FLAGS)) {
+    const repeatable = token in REPEATABLE;
+    if (!(token in FLAGS) && !repeatable) {
       errors.push(`unknown or misplaced argument: ${token}`);
       continue;
     }
-    if (seen.has(token)) {
+    if (!repeatable && seen.has(token)) {
       errors.push(`${token} given more than once — the last value would win silently, so nothing is accepted`);
       continue;
     }
@@ -82,7 +102,8 @@ export function parseArgs(argv) {
       continue;
     }
     i += 1;
-    request[FLAGS[token]] = value;
+    if (repeatable) entitlements[REPEATABLE[token]].push(value);
+    else request[FLAGS[token]] = value;
   }
 
   for (const required of ["slug", "host", "displayName", "reason", "requestedBy"]) {
@@ -92,7 +113,7 @@ export function parseArgs(argv) {
   }
 
   if (errors.length > 0) return { ok: false, errors };
-  return { ok: true, request };
+  return { ok: true, request, entitlements };
 }
 
 export function validateRequest(request) {
@@ -137,6 +158,139 @@ export function validateRequest(request) {
   }
 
   return errors;
+}
+
+// ---------------------------------------------------------------- entitlements, mirrored from T-311's SQL
+// The definer's own service-key check and the expert_definitions key/version CHECKs (test 44).
+export const ENTITLEMENT_RULES = {
+  serviceKey: /^[a-z0-9][a-z0-9-]{0,63}$/,
+  expertKey: /^[a-z0-9][a-z0-9-]{0,63}$/,
+  expertVersion: /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/,
+};
+
+const EXPERT_SPEC = /^([^:@]*):([^@]*)@(.*)$/;
+
+const describeEntitlement = (e) =>
+  e.expertKey === null
+    ? `service ${e.serviceKey}`
+    : `service ${e.serviceKey} with expert ${e.expertKey}@${e.expertVersion}`;
+
+/**
+ * Turns `--service` and `--expert` values into the ordered list of definer calls: one per expert pin,
+ * and one service-only call for each service that has no pin (a pin entitles its service too).
+ * Everything the definer would refuse by shape, and every repeat it would resolve silently, is
+ * refused here before anything is dialled.
+ */
+export function planEntitlements({ services, experts }) {
+  const errors = [];
+  const seenServices = new Set();
+  for (const key of services) {
+    if (!ENTITLEMENT_RULES.serviceKey.test(key)) {
+      errors.push(`--service "${key}" must match the service_key shape: lowercase letters, digits and dashes, 1-64 characters, no leading dash`);
+    } else if (seenServices.has(key)) {
+      errors.push(`--service ${key} given more than once`);
+    }
+    seenServices.add(key);
+  }
+
+  const pins = [];
+  const seenExperts = new Set();
+  for (const spec of experts) {
+    const m = EXPERT_SPEC.exec(spec);
+    if (!m || !ENTITLEMENT_RULES.serviceKey.test(m[1]) || !ENTITLEMENT_RULES.expertKey.test(m[2])
+      || !ENTITLEMENT_RULES.expertVersion.test(m[3])) {
+      errors.push(`--expert "${spec}" must be <service>:<expert>@<version> in the expert_definitions key and version shapes`);
+      continue;
+    }
+    const [, serviceKey, expertKey, expertVersion] = m;
+    if (!seenServices.has(serviceKey)) {
+      errors.push(`--expert ${expertKey}@${expertVersion} names service ${serviceKey}, which was not given with --service`);
+    }
+    if (seenExperts.has(expertKey)) {
+      errors.push(`--expert ${expertKey} given more than once: the definer keeps one enabled version per expert, so the last would win silently`);
+    }
+    seenExperts.add(expertKey);
+    pins.push({ serviceKey, expertKey, expertVersion });
+  }
+
+  if (errors.length > 0) return { ok: false, errors };
+
+  const plan = [];
+  for (const serviceKey of services) {
+    const forService = pins.filter((p) => p.serviceKey === serviceKey);
+    if (forService.length === 0) plan.push({ serviceKey, expertKey: null, expertVersion: null });
+    else plan.push(...forService);
+  }
+  return { ok: true, plan };
+}
+
+const ENTITLE_SQL =
+  "select organisation_id, service_key, service_enabled, expert_key, expert_version, expert_enabled " +
+  "from toi_control.entitle_tenant_service_v1($1::uuid, $2::text, $3::text, $4::text, '{}'::uuid[], $5::text, $6::text)";
+
+// The definer's SQLSTATEs (20261120218000_experts_and_prompts.sql, entitle_tenant_service_v1). The
+// driver text is dropped because it echoes database state; the code and our own input are kept.
+const ENTITLE_REFUSALS = {
+  "23503": { kind: "unknown_reference", why: "no such service, expert version or organisation" },
+  "23514": { kind: "withdrawn_expert", why: "that expert version is withdrawn and cannot be entitled" },
+  "22023": {
+    kind: "refused_entitlement",
+    why: "the service is not active, the organisation is archived or deleting, or the expert belongs to another service (#83)",
+  },
+};
+
+function readBackMismatch(row, organisationId, e) {
+  if (!row) return "it returned no row to read back";
+  if (row.organisation_id !== organisationId) return "the read back names another organisation";
+  if (row.service_key !== e.serviceKey) return `the read back names service ${row.service_key}`;
+  if (row.service_enabled !== true) return "the read back shows the service not enabled";
+  if (e.expertKey !== null
+    && (row.expert_key !== e.expertKey || row.expert_version !== e.expertVersion || row.expert_enabled !== true)) {
+    return "the read back does not show that expert version enabled";
+  }
+  return null;
+}
+
+/**
+ * One `entitle_tenant_service_v1` call per planned entitlement, in order, stopping at the first
+ * failure. `entitled` always lists what the database confirmed before that point.
+ */
+export async function entitleTenant({ organisationId, plan, reason, requestedBy, query }) {
+  const entitled = [];
+  for (const e of plan) {
+    let row;
+    try {
+      const rows = await query(ENTITLE_SQL,
+        [organisationId, e.serviceKey, e.expertKey, e.expertVersion, reason, requestedBy]);
+      row = rows?.[0];
+    } catch (error) {
+      if (isSqlState(error?.code)) {
+        const known = ENTITLE_REFUSALS[error.code];
+        return {
+          ok: false,
+          sqlState: error.code,
+          kind: known?.kind ?? "refused",
+          failed: e,
+          entitled,
+          problem: `the database refused entitling ${describeEntitlement(e)} (${error.code})` +
+            (known ? `: ${known.why}` : ""),
+        };
+      }
+      return {
+        ok: false,
+        reason: "unavailable",
+        failed: e,
+        entitled,
+        problem: `the control-plane database could not be reached while entitling ${describeEntitlement(e)}`,
+      };
+    }
+    const mismatch = readBackMismatch(row, organisationId, e);
+    if (mismatch) {
+      return { ok: false, failed: e, entitled, problem: `entitling ${describeEntitlement(e)} did not read back as asked: ${mismatch}` };
+    }
+    entitled.push(e);
+  }
+  return { ok: true, entitled };
 }
 
 export const BINDING = "CONTROL_PLANE_DB";
@@ -242,6 +396,8 @@ export async function run({ argv, env, connect = connectWithPostgres, log = cons
   }
 
   const problems = validateRequest(parsed.request);
+  const planned = planEntitlements(parsed.entitlements);
+  if (!planned.ok) problems.push(...planned.errors);
   if (problems.length > 0) {
     for (const p of problems) log(`error: ${p}`);
     return 2;
@@ -264,6 +420,26 @@ export async function run({ argv, env, connect = connectWithPostgres, log = cons
     const b = result.readBack;
     log(`provisioned tenant ${b.organisationId} (slug ${parsed.request.slug}, host ${b.host})`);
     log(`status ${b.status}; roles ${b.roles}; permission areas ${b.permissions}; membership rows ${b.members}`);
+    if (planned.plan.length === 0) {
+      log("no service entitled: chat refuses every turn for this tenant until it is entitled (re-run with --service <key>).");
+    } else {
+      const ent = await entitleTenant({
+        organisationId: b.organisationId,
+        plan: planned.plan,
+        reason: parsed.request.reason,
+        requestedBy: parsed.request.requestedBy,
+        query: client.query,
+      });
+      for (const e of ent.entitled) log(`entitled ${describeEntitlement(e)}`);
+      if (!ent.ok) {
+        log(`error: ${ent.problem}`);
+        log("the tenant is provisioned but not fully entitled; re-running the same command resumes it and repeats each entitlement.");
+        return 1;
+      }
+      if (planned.plan.some((e) => e.expertKey !== null)) {
+        log("pinned experts carry no collection bindings; binding collections is a separate entitle_tenant_service_v1 call (T-117 owner step 7).");
+      }
+    }
     log("next: activation out of provisioning is a human step (resume_tenant_v1 is for a suspended tenant, not a new one).");
     return 0;
   } finally {
