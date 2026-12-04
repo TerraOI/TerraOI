@@ -63,6 +63,7 @@ interface Call {
   rpc: string;
   body: Record<string, unknown>;
   authorization: string | undefined;
+  apikey: string | undefined;
 }
 
 interface Reply {
@@ -80,6 +81,7 @@ function transport(replies: Record<string, Reply>) {
       rpc,
       body: JSON.parse(String(init?.body)) as Record<string, unknown>,
       authorization: headers.authorization,
+      apikey: headers.apikey,
     });
     const reply = replies[rpc] ?? { status: 500, body: {} };
     return new Response(JSON.stringify(reply.body), {
@@ -97,9 +99,16 @@ const OK_REPLIES: Record<string, Reply> = {
   draft_eval_case_from_feedback_v1: { status: 200, body: CASE_ID },
 };
 
-function run(input: unknown, replies: Record<string, Reply> = OK_REPLIES, token: string | null = USER_ACCESS_TOKEN) {
+const PUBLISHABLE_KEY = "synthetic-publishable-key-not-a-real-key";
+
+function run(
+  input: unknown,
+  replies: Record<string, Reply> = OK_REPLIES,
+  token: string | null = USER_ACCESS_TOKEN,
+  publishableKey: string | undefined = PUBLISHABLE_KEY,
+) {
   const t = transport(replies);
-  const outcome = rateAnswer(context, token, input, { postgrestBaseUrl: "http://127.0.0.1:1", fetchImpl: t.fetchImpl });
+  const outcome = rateAnswer(context, token, input, { postgrestBaseUrl: "http://127.0.0.1:1", publishableKey, fetchImpl: t.fetchImpl });
   return { t, outcome };
 }
 
@@ -160,6 +169,28 @@ describe("rateAnswer: the rating", () => {
 });
 
 describe("rateAnswer: the eval draft (#102)", () => {
+  // FAQ-0027 (#366): every tenant RPC carries the publishable key as `apikey`, and the user's token stays
+  // the bearer. With no key bound, the helper refuses before dialling, so nothing is written.
+  it("sends the publishable key as apikey on every call: the rating, the read-back and the draft", async () => {
+    const { t, outcome } = run({ runId: RUN_ID, kind: "incorrect" });
+    expect((await outcome).ok).toBe(true);
+    expect(t.calls.map((c) => c.rpc)).toEqual(
+      expect.arrayContaining(["rate_answer_v1", "draft_eval_case_from_feedback_v1"]),
+    );
+    for (const call of t.calls) {
+      expect(call.apikey).toBe(PUBLISHABLE_KEY);
+      expect(call.authorization).toBe(`Bearer ${USER_ACCESS_TOKEN}`);
+    }
+  });
+
+  it("refuses before dialling when the publishable key is unbound", async () => {
+    // An empty binding is unbound (tenant-rpc refuses `publishable_key_unbound`); `undefined` here would
+    // take run()'s default.
+    const { t, outcome } = run({ runId: RUN_ID, kind: "useful" }, OK_REPLIES, USER_ACCESS_TOKEN, "");
+    expect(await outcome).toEqual({ ok: false, reason: "unavailable", employeeMessage: FEEDBACK_MESSAGE.unavailable });
+    expect(t.calls).toEqual([]);
+  });
+
   it("an incorrect rating drafts from server-read state: the stored question, the run's expert, the highest class", async () => {
     const { t, outcome } = run({ runId: RUN_ID, kind: "incorrect" });
     expect(await outcome).toEqual({ ok: true, feedbackId: FEEDBACK_ID, evalDraft: "drafted" });
