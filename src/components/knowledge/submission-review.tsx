@@ -16,7 +16,8 @@ import styles from "./submission-review.module.css";
  * if the sources span two projects. This component never computes that; it only renders each option's
  * `allowed` flag, fail-closed (anything but `allowed === true` is not allowed), and the server's
  * `refusal` when no audience can be justified. This is a display-only guard, not a security boundary:
- * the server re-check of the chosen audience in `submit_employee_knowledge_v1` is owed as T-302 wiring.
+ * `submit_employee_knowledge_v1` re-checks the chosen audience server-side (FAQ-0018, migrations
+ * `20261203216000_submission_audience_containment` and `20261203219000_submission_derived_citations`).
  */
 
 export interface CitedSource {
