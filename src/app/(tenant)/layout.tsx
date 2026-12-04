@@ -1,9 +1,11 @@
 import { getCloudflareContext } from "@opennextjs/cloudflare";
+import type { Metadata } from "next";
 import { headers } from "next/headers";
 import type { ReactNode } from "react";
 
 import { TenantFrame } from "@/components/tenant-shell/tenant-frame";
-import { brandSourceReader, type BrandSourceEnv } from "@/platform/branding/brand-source";
+import { brandSurfaceContract } from "@/platform/branding/brand-modes";
+import { brandAssetUrl, brandSourceReader, type BrandSourceEnv } from "@/platform/branding/brand-source";
 import { loadTenantBrand } from "@/platform/branding/load-tenant-brand";
 import { toSignInBrand } from "@/platform/branding/sign-in-brand";
 import { buildIdentityPorts, type IdentityEnv } from "@/platform/identity/adapters";
@@ -56,6 +58,27 @@ async function signOutToken(host: string | null): Promise<string | undefined> {
     // A throw from bindings must not take down /login or any tenant page (supervisor N2).
     return undefined;
   }
+}
+
+/**
+ * T-204 "layout metadata" (#65 category 1): the browser tab names the tenant's product, not the
+ * provider, so a customer-mode workspace stops inheriting the root "TerraOI" title. The brand is the
+ * same host-resolved F04 brand the layout renders (proxy-stamped host only; no query, cookie or client
+ * header), so missing bindings or a refused row fall closed to platform metadata. The favicon is only
+ * a versioned `/brand-assets/` URL (FAQ-0008); otherwise `icons` is left to the platform default.
+ */
+export async function generateMetadata(): Promise<Metadata> {
+  const host = shellHost(await headers());
+  const resolved = await loadTenantBrand({
+    host: host ?? "",
+    readSource: brandSourceReader(brandEnv()),
+  });
+  const contract = brandSurfaceContract(resolved.brand, "metadata");
+  const favicon = brandAssetUrl(resolved.brand.faviconPath);
+  return {
+    title: contract.productName,
+    ...(favicon !== null ? { icons: { icon: favicon } } : {}),
+  };
 }
 
 export default async function TenantLayout({ children }: { children: ReactNode }) {

@@ -16,6 +16,11 @@ export type { FetchImpl };
 
 export interface RecordEvalRunDeps {
   postgrestBaseUrl?: string;
+  /**
+   * The project's publishable key, sent as `apikey` (#366 ruling, FAQ-0027). Never a secret or
+   * privileged key.
+   */
+  publishableKey: string | undefined;
   fetchImpl?: FetchImpl;
 }
 
@@ -97,7 +102,11 @@ export async function recordEvalRun(
     "record_eval_run_v1",
     { p_run: bodies.p_run, p_results: bodies.p_results },
     accessToken,
-    { postgrestBaseUrl: deps.postgrestBaseUrl, fetchImpl: deps.fetchImpl },
+    {
+      postgrestBaseUrl: deps.postgrestBaseUrl,
+      publishableKey: deps.publishableKey,
+      fetchImpl: deps.fetchImpl,
+    },
   );
 
   if (!outcome.ok) {

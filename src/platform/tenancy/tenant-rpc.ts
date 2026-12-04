@@ -21,14 +21,14 @@ import type { TenantContext } from "@/contracts/tenant-context";
  *    session variable is set from here, and there is no module-level mutable: two interleaved
  *    contexts are two independent requests (F03). That is the reason FAQ-0011 exists — one PostgREST
  *    request is one transaction, and a previous call's setting does not reach the next one.
- * 3. **Hold a credential.** The bearer on the request is the caller's user access token, passed in
- *    per call and read at call time. Nothing here touches a deployment secret, a publishable key or
- *    a privileged key, and nothing here has a default host: the PostgREST base is configuration, and
- *    an unbound base means no request leaves the process. Exactly one header carries a credential.
- *    Whether a hosted gateway must also be handed its publishable key is **not this helper's call**:
- *    the only precedent on `main` is the Auth REST contract in `identity/adapters.ts`, a different
- *    API. If the first staging call turns out to need a second header, that is one line in one
- *    function and a supervisor decision, not a credential to invent here.
+ * 3. **Hold a credential of its own.** The bearer on the request is the caller's user access token,
+ *    passed in per call and read at call time. Beside it goes the project's **publishable** key as
+ *    `apikey`, which a hosted gateway requires on every Data API request (#366 ruling, FAQ-0027;
+ *    first ruled in #167 N1). That key is configuration the caller hands in, not a credential this
+ *    module reads: it grants nothing on its own, the user's bearer still decides who is asking, and a
+ *    secret or privileged key is never a legal value. Nothing here has a default host or a default
+ *    key: the PostgREST base and the key are configuration, and an unbound one means no request
+ *    leaves the process. The key never appears in a log line, an error or an outcome.
  * 4. **Repeat what the database said.** A PostgREST error body can name a role, a schema, a pooler
  *    host or a row. Its `code` classifies; the rest stops here, so it cannot reach a run record, a
  *    log line or an employee-visible message.
@@ -71,6 +71,13 @@ export interface TenantRpcConfig {
    * §6a harness dials; anywhere else is https.
    */
   postgrestBaseUrl: string | undefined;
+  /**
+   * The project's **publishable** key, sent as `apikey` beside the user's bearer (#366 ruling,
+   * FAQ-0027). Required in the type so the compiler names every place a config is built; a builder
+   * forwards its binding as it is, and an empty or missing value is refused as
+   * `publishable_key_unbound` with no request. Never a secret or privileged key.
+   */
+  publishableKey: string | undefined;
   /** Injectable for unit tests. The loopback harness leaves it out and uses the real `fetch`. */
   fetchImpl?: FetchImpl;
   /** Bounds connect + send + read. A Worker request must not hang on a quiet database. */
@@ -86,6 +93,7 @@ export type BackendFailureReason = "transport" | "timeout" | "server_error" | "r
 export type NotConfiguredReason =
   | "postgrest_base_unbound"
   | "postgrest_base_invalid"
+  | "publishable_key_unbound"
   | "access_token_unbound"
   | "access_token_invalid"
   | "context_invalid"
@@ -126,7 +134,10 @@ const RPC_NAME = /^[a-z][a-z0-9_]{0,62}$/;
  */
 const FORBIDDEN_RPC: readonly string[] = ["set_tenant_scope", "clear_tenant_scope"];
 const ORGANISATION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-/** A bearer that can be a header value at all: printable, no space, no CR/LF injection surface. */
+/**
+ * A bearer (or the gateway key) that can be a header value at all: printable, no space, no CR/LF
+ * injection surface.
+ */
 const BEARER_TOKEN = /^[!-~]+$/;
 // Closed vocabulary, not state: no module-level mutable holds anything per call, per connection or
 // per process (F03 — that is the leak FAQ-0011 closes).
@@ -196,6 +207,13 @@ export async function withTenantRpc(
   }
   const base = resolveBase(config.postgrestBaseUrl);
   if (!base.ok) return { ok: false, kind: "not_configured", reason: base.reason };
+  // The gateway key is checked like the base: a deployment that never bound it is a wiring bug, so
+  // nothing is dialled. A value that could not be a header value is no key at all, and is refused
+  // the same way rather than left for `fetch` to throw as a transport error.
+  const publishableKey = typeof config.publishableKey === "string" ? config.publishableKey.trim() : "";
+  if (publishableKey.length === 0 || !BEARER_TOKEN.test(publishableKey)) {
+    return { ok: false, kind: "not_configured", reason: "publishable_key_unbound" };
+  }
   if (token === undefined || token === null || token.trim().length === 0) {
     return { ok: false, kind: "not_configured", reason: "access_token_unbound" };
   }
@@ -218,6 +236,8 @@ export async function withTenantRpc(
       headers: {
         accept: "application/json",
         "content-type": "application/json",
+        // The project's publishable key: the gateway's admission ticket, not an identity (FAQ-0027).
+        apikey: publishableKey,
         // The user's own credential, read when the call is made — the same reason the gateway reads
         // its secret bindings per call (ADR-0003 §7).
         authorization: `Bearer ${token}`,

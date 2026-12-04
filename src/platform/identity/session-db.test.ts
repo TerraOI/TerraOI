@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { createSessionStore, type SessionSql } from "./session-db";
 import type { StoredSession } from "./session-store";
@@ -115,5 +115,70 @@ describe("createSessionStore — #75 Hyperdrive carrier", () => {
     await expect(store.find({ sessionKey: "short", host: HOST, now: NOW })).rejects.toThrow(/session key/);
     await expect(store.revoke("not-a-key", NOW)).rejects.toThrow(/session key/);
     expect(opened).toBe(0);
+  });
+
+  // Follow-up to #357 N3: a failure to close the client must not replace the operation's result.
+  describe("a failure to close the client", () => {
+    function closeFails(sql: SessionSql): void {
+      sql.end = async () => {
+        throw new Error("socket closed");
+      };
+    }
+
+    it("does not turn a committed insert_session_v1 into a failure", async () => {
+      const { sql, calls } = recordingSql(async () => []);
+      closeFails(sql);
+      const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      try {
+        const store = createSessionStore({ openSql: () => sql })!;
+        await expect(store.insert({ sessionKey: KEY, session: session() })).resolves.toBeUndefined();
+        expect(calls).toHaveLength(1);
+        expect(errors).toHaveBeenCalledTimes(1);
+        // The close error's text is not logged (it can carry connection detail).
+        expect(JSON.stringify(errors.mock.calls)).not.toContain("socket closed");
+      } finally {
+        errors.mockRestore();
+      }
+    });
+
+    it("still returns the authenticate_session_v1 read", async () => {
+      const row = session();
+      const { sql } = recordingSql(async () => [
+        {
+          user_id: row.userId,
+          session_created_at: new Date(row.issuedAt * 1000),
+          session_expires_at: new Date(row.expiresAt * 1000),
+          key_version: row.keyVersion,
+          access_token_ciphertext: row.accessCiphertext,
+          refresh_token_ciphertext: row.refreshCiphertext,
+          token_expires_at: new Date(row.tokenExpiresAt * 1000),
+        },
+      ]);
+      closeFails(sql);
+      const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      try {
+        const store = createSessionStore({ openSql: () => sql })!;
+        expect(await store.find({ sessionKey: KEY, host: HOST, now: NOW })).toEqual({ ...row, revokedAt: null });
+      } finally {
+        errors.mockRestore();
+      }
+    });
+
+    it("does not replace the operation's own error", async () => {
+      const { sql } = recordingSql(async () => {
+        throw new Error("insert_session_v1: duplicate session key");
+      });
+      closeFails(sql);
+      const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      try {
+        const store = createSessionStore({ openSql: () => sql })!;
+        await expect(store.insert({ sessionKey: KEY, session: session() })).rejects.toThrow(
+          "insert_session_v1: duplicate session key",
+        );
+        expect(JSON.stringify(errors.mock.calls)).not.toContain("socket closed");
+      } finally {
+        errors.mockRestore();
+      }
+    });
   });
 });

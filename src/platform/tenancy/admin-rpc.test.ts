@@ -11,6 +11,8 @@ const USER = "00000000-0000-4000-8000-0000000000a1";
 const ROLE = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const PROJECT = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 const TOKEN = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.payload.sig";
+/** Synthetic publishable key for tests: not a real key, not JWT-shaped (#366 ruling, FAQ-0027). */
+const PUBLISHABLE_KEY = "synthetic-publishable-key-not-a-real-key";
 
 const CTX: TenantContext = {
   organisationId: ORG,
@@ -57,6 +59,7 @@ describe("createAdminRpcClient (T-202)", () => {
     const { fetchImpl, calls } = recordingFetch(async () => okResponse());
     const client = createAdminRpcClient({
       postgrestBaseUrl: "https://db.example/rest/v1",
+      publishableKey: PUBLISHABLE_KEY,
       fetchImpl,
     });
     await client.grantMembershipRole({
@@ -77,6 +80,7 @@ describe("createAdminRpcClient (T-202)", () => {
     const fetchImpl = vi.fn<FetchImpl>();
     const client = createAdminRpcClient({
       postgrestBaseUrl: "https://db.example/rest/v1",
+      publishableKey: PUBLISHABLE_KEY,
       fetchImpl,
     });
     const outcome = await client.revokeMembershipRole({
@@ -97,6 +101,7 @@ describe("createAdminRpcClient (T-202)", () => {
     const { fetchImpl, calls } = recordingFetch(async () => okResponse(PROJECT));
     const client = createAdminRpcClient({
       postgrestBaseUrl: "https://db.example/rest/v1",
+      publishableKey: PUBLISHABLE_KEY,
       fetchImpl,
     });
     await expect(
@@ -132,10 +137,12 @@ describe("createAdminRpcClient (T-202)", () => {
     const lastAdmin = recordingFetch(async () => errorResponse("23514"));
     const deniedClient = createAdminRpcClient({
       postgrestBaseUrl: "https://db.example/rest/v1",
+      publishableKey: PUBLISHABLE_KEY,
       fetchImpl: denied.fetchImpl,
     });
     const lastAdminClient = createAdminRpcClient({
       postgrestBaseUrl: "https://db.example/rest/v1",
+      publishableKey: PUBLISHABLE_KEY,
       fetchImpl: lastAdmin.fetchImpl,
     });
 
@@ -170,6 +177,7 @@ describe("createAdminRpcClient (T-202)", () => {
     const check = recordingFetch(async () => errorResponse("23514"));
     const client = createAdminRpcClient({
       postgrestBaseUrl: "https://db.example/rest/v1",
+      publishableKey: PUBLISHABLE_KEY,
       fetchImpl: check.fetchImpl,
     });
     const project = await client.createProject({
@@ -200,6 +208,7 @@ describe("createAdminRpcClient (T-202)", () => {
     const inactive = recordingFetch(async () => errorResponse("22023"));
     const client = createAdminRpcClient({
       postgrestBaseUrl: "https://db.example/rest/v1",
+      publishableKey: PUBLISHABLE_KEY,
       fetchImpl: inactive.fetchImpl,
     });
     await expect(
@@ -215,6 +224,7 @@ describe("createAdminRpcClient (T-202)", () => {
     const fetchImpl = vi.fn<FetchImpl>();
     const client = createAdminRpcClient({
       postgrestBaseUrl: "https://db.example/rest/v1",
+      publishableKey: PUBLISHABLE_KEY,
       fetchImpl,
     });
     const outcome = await client.createCollection({
@@ -238,6 +248,7 @@ describe("createAdminRpcClient (T-202)", () => {
     const { fetchImpl, calls } = recordingFetch(async () => okResponse(PROJECT));
     const client = createAdminRpcClient({
       postgrestBaseUrl: "https://db.example/rest/v1",
+      publishableKey: PUBLISHABLE_KEY,
       fetchImpl,
     });
     await expect(
@@ -266,6 +277,7 @@ describe("createAdminRpcClient (T-202)", () => {
     const { fetchImpl, calls } = recordingFetch(async () => okResponse("invited"));
     const client = createAdminRpcClient({
       postgrestBaseUrl: "https://db.example/rest/v1",
+      publishableKey: PUBLISHABLE_KEY,
       fetchImpl,
     });
     await expect(
@@ -290,6 +302,7 @@ describe("createAdminRpcClient (T-202)", () => {
     const fetchImpl = vi.fn<FetchImpl>();
     const client = createAdminRpcClient({
       postgrestBaseUrl: "https://db.example/rest/v1",
+      publishableKey: PUBLISHABLE_KEY,
       fetchImpl,
     });
     const outcome = await client.inviteMember({

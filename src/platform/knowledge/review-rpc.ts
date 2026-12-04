@@ -29,6 +29,11 @@ export const RESTRICTED_RECLASS_MESSAGE =
 
 export interface ReviewRpcDeps {
   postgrestBaseUrl?: string;
+  /**
+   * The project's publishable key, sent as `apikey` by `withTenantRpc` (#366 ruling, FAQ-0027).
+   * Never a secret or privileged key.
+   */
+  publishableKey: string | undefined;
   fetchImpl?: FetchImpl;
 }
 
@@ -169,6 +174,7 @@ export interface ReviewRpcClient {
 export function createReviewRpcClient(deps: ReviewRpcDeps): ReviewRpcClient {
   const config = {
     postgrestBaseUrl: deps.postgrestBaseUrl,
+    publishableKey: deps.publishableKey,
     ...(deps.fetchImpl === undefined ? {} : { fetchImpl: deps.fetchImpl }),
   };
 
