@@ -1,6 +1,6 @@
 # T-212 DOCX/XLSX extraction and routing of scans and images
 
-Lane: 2 · Week: 2 · Protected: no · Depends on: T-111, T-112, T-211 · Status: in progress (wyu610, handed over from wyuinline by the owner on 2026-12-03; open: #312) — earlier: claim `t-212-docx-xlsx-extract` [#224](https://github.com/TerraOI/TerraOI/pull/224): extractors + routing + mapper. Cloud loop wire claimed on `t-211-cloud-extractor` (T-211 Cut E). Staging deferred
+Lane: 2 · Week: 2 · Protected: no · Depends on: T-111, T-112, T-211 · Status: in progress (wyu610, handed over from wyuinline by the owner on 2026-12-03; open: none; #312 merged) — earlier: claim `t-212-docx-xlsx-extract` [#224](https://github.com/TerraOI/TerraOI/pull/224): extractors + routing + mapper. Cloud loop wire claimed on `t-211-cloud-extractor` (T-211 Cut E). Staging deferred
 Plan refs: §7.1 (M1 file types), §7.2 steps 2–3 and "extraction executors", §7.5, §16 (ingestion row); F09, F10, F12
 
 **Images at capture (#135):** capture checks an image's signature, size and digest only, and then routes it to the box. The box-side image parser is therefore the component that must treat image bytes as hostile.
