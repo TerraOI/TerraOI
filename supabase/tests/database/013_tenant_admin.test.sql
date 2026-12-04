@@ -340,10 +340,11 @@ insert into public.organisation_memberships (organisation_id, user_id, status)
   values ('11111111-1111-4111-8111-111111111111', '00000000-0000-4000-8000-0000000000b1', 'invited')
 on conflict (organisation_id, user_id) do nothing;
 
--- 176 numbered assertions below; pgTAP fails if plan and finish() disagree.
+-- 182 assertions below; their labels run to 200 and are not a count (some numbers are skipped, a few
+-- repeat). pgTAP fails if plan and finish() disagree.
 -- PR-1b grows this slot (COORDINATION §6b): invite_member_v1 + tenant_invitations bump watch; #229
--- adds the last-admin guard (186-194).
-select plan(180);
+-- adds the last-admin guard (186-194); #339 and its review follow-up add projects (195-200).
+select plan(182);
 
 -- ================================================================ privileges, shape, no activate
 -- PostgreSQL hands EXECUTE on a new function in `public` to PUBLIC, and a migration cannot close that
@@ -1161,7 +1162,7 @@ select is_empty($$
     from (values ('organisation_memberships'), ('membership_roles'), ('role_permissions'),
                  ('project_memberships'), ('organisations'), ('tenant_services'),
                  ('tenant_experts'), ('tenant_invitations'), ('knowledge_sources'),
-                 ('source_versions'), ('source_acl_bindings')) as want(tbl)
+                 ('source_versions'), ('source_acl_bindings'), ('projects')) as want(tbl)
    where not exists (
      select 1
        from pg_trigger t
@@ -1174,8 +1175,9 @@ select is_empty($$
 $$, '145 every watched table carries a trigger backed by public.bump_policy_revision(): the five #98 '
   || 'names (organisation_memberships, membership_roles, role_permissions, project_memberships, '
   || 'organisations), #221''s tenant_services and tenant_experts, PR-1b''s tenant_invitations, and '
-  || 'T-213''s knowledge_sources and source_versions (update only), and T-214''s source_acl_bindings. This '
-  || 'list is the authoritative set; test 148 counts over the same set');
+  || 'T-213''s knowledge_sources and source_versions (update only), T-214''s source_acl_bindings, and '
+  || 'projects (owner ruling 2026-12-03 on #98, added by #339). This list is the authoritative set; test 148 '
+  || 'counts over the same set');
 
 select is_empty($$
   select tr.tgname || ' on ' || c.relname
@@ -1220,13 +1222,13 @@ select is((select count(*)::int from pg_trigger tr
               and c.relname in ('organisation_memberships', 'membership_roles', 'role_permissions',
                                 'project_memberships', 'organisations', 'tenant_services',
                                 'tenant_experts', 'tenant_invitations', 'source_acl_bindings',
-                                'knowledge_sources', 'source_versions')
+                                'knowledge_sources', 'source_versions', 'projects')
               and not tr.tgisinternal),
-          3 * 9 + 2,
-  '148 the eleven tables test 145 names: nine x (insert, update, delete) = 27 (T-214 adds '
-  || 'source_acl_bindings), plus T-213''s update-only bumps on knowledge_sources and source_versions '
-  || '(publish/revoke, #98) = 29. The count is derived from that set, so a dropped event fails by '
-  || 'number rather than by a reviewer noticing an absent row');
+          3 * 10 + 2,
+  '148 the twelve tables test 145 names: ten x (insert, update, delete) = 30 (T-214 adds '
+  || 'source_acl_bindings, #339 adds projects), plus T-213''s update-only bumps on knowledge_sources and '
+  || 'source_versions (publish/revoke, #98) = 32. The count is derived from that set, so a dropped event '
+  || 'fails by number rather than by a reviewer noticing an absent row');
 
 select is((select coalesce(obj_description('public.organisations'::regclass), '')),
   'Tenant root. Status is authoritative for every access decision. policy_revision is a monotonic stamp bumped on every access change; it is recorded for audit and used as a cache key. Access is always re-derived.',
@@ -1554,9 +1556,12 @@ reset role;
 select is((select result from t_out where case_name = 'suspend_does_not_count'), '23514',
   '194 a suspended admin does not count: …a1 is still the only **active** members.admin holder and cannot leave');
 
--- ---------------------------------------------------------------- 195-198 policy_revision on projects
+-- ---------------------------------------------------------------- 195-200 policy_revision on projects
 -- Owner ruling 2026-12-03 (#98, from the #335 review): archiving a project or changing its visibility
 -- changes who can read and which project ids current_access_v1 returns, so it must move the revision.
+-- 199 and 200 (#339 review N1) pin the visibility change and the delete by behaviour: 153 and 198 only
+-- name and count the three triggers, so a delete trigger re-pointed at AFTER TRUNCATE kept all of them
+-- green (one re-pointed at AFTER UPDATE already failed 195, which then moved the revision by two).
 do $proj$
 declare
   v_org constant uuid := '11111111-1111-4111-8111-111111111111';
@@ -1574,6 +1579,17 @@ begin
   insert into public.projects (organisation_id, key, name)
     values (v_org, 'rev-test', 'Revision test project');
   insert into t_out values ('proj_insert_delta', (pg_temp.rev_of(v_org) - v_before)::text);
+
+  -- Seeded as 'project' (supabase/seed.sql); 'organisation' is the other value the
+  -- 20261105060000_tenancy_core.sql CHECK admits.
+  v_before := pg_temp.rev_of(v_org);
+  update public.projects set visibility = 'organisation' where id = '41000000-0000-4000-8000-000000000001';
+  insert into t_out values ('proj_visibility_delta', (pg_temp.rev_of(v_org) - v_before)::text);
+
+  -- The project the insert above created: nothing references it, so the delete runs and removes one row.
+  v_before := pg_temp.rev_of(v_org);
+  delete from public.projects where organisation_id = v_org and key = 'rev-test';
+  insert into t_out values ('proj_delete_delta', (pg_temp.rev_of(v_org) - v_before)::text);
 end;
 $proj$;
 
@@ -1588,10 +1604,20 @@ select ok(
      from pg_trigger t
      join pg_class c on c.oid = t.tgrelid
      join pg_proc p on p.oid = t.tgfoid
-    where c.relname = 'projects'
+     join pg_namespace n on n.oid = c.relnamespace
+    where n.nspname = 'public'
+      and c.relname = 'projects'
       and p.proname = 'bump_policy_revision'
       and not t.tgisinternal) = 3,
-  '198 projects carries insert/update/delete policy_revision triggers (#98)');
+  '198 public.projects carries insert/update/delete policy_revision triggers (#98; schema-qualified, '
+  || '#339 review N2, so a projects table in another schema cannot make up the count)');
+select is((select result::bigint from t_out where case_name = 'proj_visibility_delta'), 1::bigint,
+  '199 changing a project''s visibility moves policy_revision by one (#98, owner ruling 2026-12-03 names '
+  || 'visibility next to archiving)');
+select is((select result::bigint from t_out where case_name = 'proj_delete_delta'), 1::bigint,
+  '200 deleting a project moves policy_revision by one, so projects_bump_policy_rev_delete is pinned by '
+  || 'what it does and not only by its name (#339 review N1: a delete trigger re-pointed at AFTER TRUNCATE '
+  || 'passed 153 and 198)');
 
 select * from finish();
 rollback;

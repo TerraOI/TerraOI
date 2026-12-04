@@ -161,6 +161,10 @@ export interface SubmissionAudiencesInput {
    * or partial run, or a cited id outside it. Absent for a note, whose citations are its own.
    */
   agentRunId?: string | null;
+  /**
+   * A note's own citations. For an answer or correction the server derives them from `agentRunId`
+   * (FAQ-0025); an id sent here must lie inside that run's evidence.
+   */
   citedSourceVersionIds?: string[];
 }
 

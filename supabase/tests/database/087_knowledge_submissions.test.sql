@@ -3,7 +3,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(85);
+select plan(88);
 
 -- ---------------------------------------------------------------- helpers
 create function pg_temp.try_submit(
@@ -773,6 +773,24 @@ select is((select data_class from public.knowledge_submissions
             where proposed_text = 'D-62 run class floor fixture.'),
   'client_confidential',
   '85 the saved row carries the run''s class, not the lower client-sent context class (D-62)');
+
+-- ---------------------------------------------------------------- 86-88 the read refuses a missing or refused run (#349 N2/N4)
+-- The read's run rule (a run of the caller's, in the scoped organisation, `answered` or `partial`) was
+-- pinned on the read side only by 72 (a running run). 86 and 87 mirror submit 57 and 61; 88 mirrors
+-- 62, so 72 and 87 fail on status and not on some other gate. a1_refused's only evidence is the
+-- readable tenant-wide version, so without the status filter 87 would return rows.
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+select is(pg_temp.try_audiences('11111111-1111-4111-8111-111111111111', '{}'::uuid[],
+  'd3020000-0000-4000-8000-0000000001ff'), '22023',
+  '86 the read refuses a run id that does not exist, as submit does (57)');
+select is(pg_temp.try_audiences('11111111-1111-4111-8111-111111111111', '{}'::uuid[],
+  (select id from fx_runs where name = 'a1_refused')), '22023',
+  '87 the read refuses a refused run, as submit does (61)');
+select matches(pg_temp.try_audiences('11111111-1111-4111-8111-111111111111', '{}'::uuid[],
+  (select id from fx_runs where name = 'a1_partial')), '^rows=[0-9]+$',
+  '88 the read accepts a partial run (control for 72 and 87, as 62 is for 60-61)');
+reset role;
 
 select * from finish();
 rollback;

@@ -1185,11 +1185,12 @@ select is(
   '86 the loader is SECURITY DEFINER, STRICT (a null argument returns no row) and STABLE'
 );
 
-select ok(
-  (select exists (
-     select 1 from unnest(proconfig) as c(setting) where c.setting like 'search_path=%')
+-- Exact match (013/025 idiom), spaces stripped because PostgreSQL re-serializes the value list.
+select is(
+  (select coalesce(nullif(replace(array_to_string(proconfig, ','), ' ', ''), ''), '(none)')
      from pg_proc where oid = 'gateway_config.load_expert_release_v1(uuid, text, text)'::regprocedure),
-  '87 the loader pins search_path'
+  'search_path=pg_catalog,pg_temp',
+  '87 the loader pins search_path to exactly pg_catalog, pg_temp (#334 N2)'
 );
 
 -- Index-loop + string_agg (076's idiom; avoids results_eq collation trouble on name columns).
