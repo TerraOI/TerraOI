@@ -1,5 +1,5 @@
 -- T-302, D-62 (owner ruling 2026-12-03 on #349): the class of the run a save names is a floor.
--- Follows 20261203200000_submission_derived_citations.sql (FAQ-0025, #349).
+-- Follows 20261203219000_submission_derived_citations.sql (FAQ-0025, #349).
 --
 -- Before this, submit_employee_knowledge_v1 set the saved row's class to the highest of the
 -- client-sent p_context_data_class and the cited source versions. agent_runs.data_class can be
@@ -157,7 +157,7 @@ begin
     raise exception 'collection does not clear the submission data class' using errcode = '23514';
   end if;
 
-  -- FAQ-0018 containment over the cited set above (unchanged from 20261203130000 apart from reading
+  -- FAQ-0018 containment over the cited set above (unchanged from 20261203216000 apart from reading
   -- v_cited_ids). Every cited version was checked readable above, so each row below exists.
   -- `projects` is null for a tenant-wide source, else the projects whose members it admits.
   with cited as (
