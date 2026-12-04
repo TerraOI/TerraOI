@@ -87,6 +87,30 @@ describe(".github/workflows/eval-nightly.yml (#74)", () => {
     expect(withoutComments(yml).match(/\bsecrets\b/g)).toHaveLength(STAGING_READY_FLAGS.length);
   });
 
+  it("uses `secrets` only in `${{ secrets.X != '' }}` tests, even after a `#` in a string or run line", () => {
+    const yml = read("eval-nightly.yml");
+    // GitHub interpolates `${{ }}` wherever it sits in a value, so a `#` inside a quoted string or a
+    // `run:` script does not hide it: check every expression in the raw file, comments included.
+    const expressions = [...yml.matchAll(/\$\{\{([\s\S]*?)\}\}/g)].map((m) => m[1].trim());
+    const secretExpressions = expressions.filter((e) => /\bsecrets\b/.test(e));
+    expect(secretExpressions).toHaveLength(STAGING_READY_FLAGS.length);
+    for (const expression of secretExpressions) expect(expression).toMatch(/^secrets\.\w+ != ''$/);
+    // And no non-comment line names `secrets` other than a HAS_* gate line (e.g. `secrets: inherit`).
+    const secretLines = withoutComments(yml)
+      .split("\n")
+      .filter((line) => /\bsecrets\b/.test(line));
+    for (const line of secretLines) expect(line).toMatch(/^\s*HAS_\w+: \$\{\{ secrets\.\w+ != '' \}\}\s*$/);
+  });
+
+  it("grants `contents: read` and nothing else, with no job-level permissions override", () => {
+    const yml = withoutComments(read("eval-nightly.yml"));
+    // One `permissions:` key in the file: the top-level read-only one. A job-level block would
+    // replace it (e.g. `permissions: write-all` or `contents: write` under jobs.eval).
+    expect(yml.match(/^\s*permissions\s*:/gm)).toHaveLength(1);
+    expect(yml).toMatch(/^permissions:\n {2}contents: read *\n(?! )/m);
+    expect(yml).not.toMatch(/\bwrite-all\b|:\s*write\b/);
+  });
+
   it("reads the staging environment, with a read-only token", () => {
     const yml = withoutComments(read("eval-nightly.yml"));
     // Without the environment the job cannot see the staging secrets: every HAS_* is false and the
