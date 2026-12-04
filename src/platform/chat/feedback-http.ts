@@ -1,4 +1,5 @@
 import type { TenantContext } from "@/contracts/tenant-context";
+import { readCappedBody } from "@/platform/identity/http-response";
 import type { HostAdapterOptions } from "@/platform/tenancy/host";
 import { SAFE_FAILURE_MESSAGE, type TenantFailureReason } from "@/platform/tenancy/resolve-tenant-context";
 import type { FetchImpl } from "@/platform/tenancy/tenant-rpc";
@@ -26,13 +27,6 @@ import { chatPostgrestBase } from "./postgrest-base";
  * 4000 CJK characters are about 12 KB on the wire, which the old 8 KiB cap refused.
  */
 export const MAX_FEEDBACK_BODY_BYTES = MAX_CORRECTION_CHARS * 4 * 2 + 1024;
-
-function declaredLength(request: Request): number | null {
-  const raw = request.headers.get("content-length");
-  if (raw === null) return null;
-  const parsed = Number.parseInt(raw, 10);
-  return Number.isFinite(parsed) ? parsed : null;
-}
 
 export type FeedbackSessionRead =
   | { ok: true; context: TenantContext; accessToken: string | null }
@@ -95,21 +89,16 @@ export async function handleFeedbackPost(request: Request, deps: FeedbackHttpDep
   const media = request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
   if (media !== "application/json") return fail(415, "unsupported_media_type", "Send a JSON body.");
 
-  // A declared oversize is refused before the body is read, as in `http.ts`.
-  const declared = declaredLength(request);
-  if (declared !== null && declared > MAX_FEEDBACK_BODY_BYTES) {
-    return fail(413, "invalid", FEEDBACK_MESSAGE.invalid);
-  }
-
-  let raw: string;
+  // A declared oversize is refused before the body is read; otherwise bytes are counted as they
+  // stream and the read is cancelled past the cap, so a chunked or falsely declared body is never
+  // buffered in full (#373 N1).
+  let raw: string | null;
   try {
-    raw = await request.text();
+    raw = await readCappedBody(request, MAX_FEEDBACK_BODY_BYTES);
   } catch {
     return fail(422, "invalid", FEEDBACK_MESSAGE.invalid);
   }
-  if (new TextEncoder().encode(raw).length > MAX_FEEDBACK_BODY_BYTES) {
-    return fail(413, "invalid", FEEDBACK_MESSAGE.invalid);
-  }
+  if (raw === null) return fail(413, "invalid", FEEDBACK_MESSAGE.invalid);
   let body: unknown;
   try {
     body = JSON.parse(raw) as unknown;
