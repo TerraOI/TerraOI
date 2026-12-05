@@ -48,7 +48,7 @@ Read from `origin/main` at `b581586` (2026-12-05). pgTAP counts are each file's 
 
 ### Run record — head daa2c4e (CI and local evidence only)
 
-Read on 2026-12-05 from `origin/main` at `daa2c4e` (#439) and from `gh`. This is the builder's artifact list, not a verdict. Every row ends **"artifact recorded; verdict: supervisor"**, following the "Assumed, decision owed" proposal below ([COORDINATION §6a](../COORDINATION.md)). "Artifact recorded" means the artifact cell is filled in, even when it says "none on `main`". No row claims staging evidence, and no acceptance box is ticked (D-21).
+Read on 2026-12-05 from `origin/main` at `daa2c4e` (#439) and from `gh`. This is the builder's artifact list, not a verdict. Every row ends **"artifact recorded; verdict: supervisor"**, following the "Assumed, decision owed" proposal below ([COORDINATION §6a](../COORDINATION.md)). "Artifact recorded" means the artifact cell is filled in, even when it says "none on `main`". No row claims staging evidence, and no acceptance box is ticked (COORDINATION §6a; the verdict is the supervisor's).
 
 Venues and labels (plan §17.3):
 - **V** = CI run [47534375928](https://github.com/TerraOI/TerraOI/actions/runs/47534375928), `verify` job 145718424692 on `daa2c4e`: `Test Files 205 passed (205)`, `Tests 2819 passed (2819)`. Every Vitest file cited below ran in it.
