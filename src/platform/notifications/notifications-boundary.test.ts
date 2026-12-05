@@ -77,6 +77,21 @@ const BRANDING_BUILDER_IMPORTS = new Set([
   "@/platform/branding/tenant-brand",
 ]);
 
+/**
+ * `email-templates.ts` renders an email from the fields above (T-204). It may read their type and the
+ * branding module's pure text and colour rules (placeholder, hex colour), and nothing else beyond the
+ * list above: no brand loader, no brand source, no tenancy beyond what `./email` already validates.
+ */
+const TEMPLATE_RENDERER = `${MODULE}/email-templates.ts`;
+const TEMPLATE_RENDERER_IMPORTS = new Set(["./email-branding", "@/platform/branding/brand-rules"]);
+
+function importIsAllowed(path: string, specifier: string): boolean {
+  if (ALLOWED_IMPORTS.has(specifier)) return true;
+  if (path === BRANDING_BUILDER) return BRANDING_BUILDER_IMPORTS.has(specifier);
+  if (path === TEMPLATE_RENDERER) return TEMPLATE_RENDERER_IMPORTS.has(specifier);
+  return false;
+}
+
 function importSpecifiers(source: string): string[] {
   const found: string[] = [];
   for (const match of source.matchAll(/(?:^|\n)\s*(?:import|export)[\s\S]*?from\s+"([^"]+)"/g)) {
@@ -131,7 +146,7 @@ function violations(path: string, source: string): string[] {
   }
   if (code.includes("platform/gateway")) findings.push(`${path} reaches for the model gateway (AGENTS.md §4.3)`);
   for (const specifier of importSpecifiers(code)) {
-    if (!ALLOWED_IMPORTS.has(specifier) && !(path === BRANDING_BUILDER && BRANDING_BUILDER_IMPORTS.has(specifier))) findings.push(`${path} imports ${specifier}`);
+    if (!importIsAllowed(path, specifier)) findings.push(`${path} imports ${specifier}`);
   }
   return findings;
 }
@@ -178,10 +193,11 @@ describe("the module has no way to ask whether an address belongs to a person", 
 });
 
 describe("the scans are looking at real text (a guard that saw nothing is not a guard)", () => {
-  it("the module actually has the three code files this packet owns", () => {
+  it("the module actually has the code files this packet owns", () => {
     expect(codeFiles).toEqual([
       `${MODULE}/email-branding.ts`,
       `${MODULE}/email-fixtures.ts`,
+      `${MODULE}/email-templates.ts`,
       `${MODULE}/email.ts`,
       `${MODULE}/postmark-adapter.ts`,
     ]);
@@ -212,5 +228,13 @@ describe("the scans are looking at real text (a guard that saw nothing is not a 
     expect(violations("hypothetical.ts", 'const alias = "https://my-app.workers.dev";')).toContain(
       "hypothetical.ts mentions workers.dev",
     );
+
+    // Each exception is for one named file: the renderer's imports are refused anywhere else, and the
+    // renderer does not inherit the brand builder's loader and brand-source imports.
+    const rules = 'import { hasUnresolvedPlaceholder } from "@/platform/branding/brand-rules";\n';
+    expect(violations(`${MODULE}/email.ts`, rules)).toEqual([`${MODULE}/email.ts imports @/platform/branding/brand-rules`]);
+    expect(violations(TEMPLATE_RENDERER, rules)).toEqual([]);
+    const loader = 'import { brandAssetUrl } from "@/platform/branding/brand-source";\n';
+    expect(violations(TEMPLATE_RENDERER, loader)).toEqual([`${TEMPLATE_RENDERER} imports @/platform/branding/brand-source`]);
   });
 });
