@@ -3,7 +3,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(22);
+select plan(33);
 
 create or replace function pg_temp.as_user(p_sub uuid) returns void
 language plpgsql as $$
@@ -20,6 +20,21 @@ begin
   return 'ok';
 exception when others then
   return sqlstate;
+end;
+$$;
+
+-- As try_sql, but a refusal also names the constraint that fired, so a 23503 from a composite FK
+-- cannot pass because some other constraint refused the row first.
+create or replace function pg_temp.try_sql_constraint(p_sql text) returns text
+language plpgsql as $$
+declare
+  v_constraint text;
+begin
+  execute p_sql;
+  return 'ok';
+exception when others then
+  get stacked diagnostics v_constraint = constraint_name;
+  return sqlstate || ':' || coalesce(nullif(v_constraint, ''), '-');
 end;
 $$;
 
@@ -130,6 +145,89 @@ reset role;
 select has_column('public', 'chat_feedback', 'data_class', '21 chat_feedback has a data_class column');
 select is((select data_class from public.chat_feedback where run_id = '85b00000-0000-4000-8000-000000000001'),
   'client_confidential', '22 the rating row carries the rated run''s data class, set by the server');
+
+-- ---------------------------------------------------------------- 23-24 composite FKs keep rows in one tenant
+-- Hand-built inserts as the owner (RLS and the RPCs out of the way), every other column valid, so
+-- only the composite FK stands between a company2 row and a company1 parent.
+select is(pg_temp.try_sql_constraint($q$ insert into public.chat_feedback (organisation_id, run_id, user_id, kind, data_class)
+            values ('22222222-2222-4222-8222-222222222222', '85b00000-0000-4000-8000-000000000001',
+                    '00000000-0000-4000-8000-0000000000b1', 'useful', 'internal') $q$),
+  '23503:chat_feedback_run_fk',
+  '23 a company2 rating row cannot point at a company1 run (composite FK)');
+select is(pg_temp.try_sql_constraint($q$ insert into public.knowledge_submissions (organisation_id, collection_id,
+            project_id, author_user_id, kind, proposed_text, data_class)
+            values ('22222222-2222-4222-8222-222222222222', '51000000-0000-4000-8000-000000000001', null,
+                    '00000000-0000-4000-8000-0000000000b1', 'note', 'Synthetic cross-tenant note (085).',
+                    'public') $q$),
+  '23503:knowledge_submissions_collection_fk',
+  '24 a company2 submission cannot name a company1 collection as its audience (composite FK)');
+
+-- ---------------------------------------------------------------- 25-28 who may review a Site A submission
+-- Fixtures, as the owner: a1's open submission into the Site A client_confidential collection, and
+-- a knowledge.review role for a2, who is an active member but not a Site A member (built here, as
+-- 080 does with reviewer_080, so the seed's role ids stay untouched).
+insert into public.knowledge_submissions (id, organisation_id, collection_id, project_id, author_user_id,
+                                          kind, proposed_text, data_class) values
+  ('85c00000-0000-4000-8000-000000000001', '11111111-1111-4111-8111-111111111111',
+   '51000000-0000-4000-8000-000000000002', '41000000-0000-4000-8000-000000000001',
+   '00000000-0000-4000-8000-0000000000a1', 'note', 'Synthetic Site A note awaiting review (085).',
+   'client_confidential');
+insert into public.organisation_roles (id, organisation_id, key, name) values
+  ('31000000-0000-4000-8000-000000000085', '11111111-1111-4111-8111-111111111111', 'reviewer_085',
+   'Knowledge reviewer (085)');
+insert into public.role_permissions (organisation_id, role_id, area, level) values
+  ('11111111-1111-4111-8111-111111111111', '31000000-0000-4000-8000-000000000085', 'knowledge.review', 'write');
+insert into public.membership_roles (organisation_id, membership_id, role_id)
+select m.organisation_id, m.id, '31000000-0000-4000-8000-000000000085'::uuid
+  from public.organisation_memberships m
+ where m.user_id = '00000000-0000-4000-8000-0000000000a2'
+   and m.organisation_id = '11111111-1111-4111-8111-111111111111';
+
+-- 25 guards 27: a2 now passes the review-permission check, so a 42501 there can only come from the
+-- Site A audience check. user_may_review_knowledge reads auth.uid(), so the owner sets the claim.
+do $$ begin perform set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-0000000000a2', true); end $$;
+select ok(public.user_may_review_knowledge('11111111-1111-4111-8111-111111111111')
+          and not exists (select 1 from public.project_memberships
+                           where project_id = '41000000-0000-4000-8000-000000000001'
+                             and user_id = '00000000-0000-4000-8000-0000000000a2'),
+  '25 a2 holds knowledge.review and is not a Site A member');
+
+select pg_temp.as_user('00000000-0000-4000-8000-0000000000a3');
+select is(pg_temp.try_sql($q$ select public.review_knowledge_submission_v1('11111111-1111-4111-8111-111111111111',
+            '85c00000-0000-4000-8000-000000000001', 'approve', null) $q$), '28000',
+  '26 a suspended membership cannot review');
+reset role;
+select pg_temp.as_user('00000000-0000-4000-8000-0000000000a2');
+select is(pg_temp.try_sql($q$ select public.review_knowledge_submission_v1('11111111-1111-4111-8111-111111111111',
+            '85c00000-0000-4000-8000-000000000001', 'approve', null) $q$), '42501',
+  '27 a reviewer outside Site A cannot approve a Site A client_confidential submission');
+reset role;
+select is((select state || ':' || coalesce(reviewer_user_id::text, 'null') || ':' || coalesce(source_id::text, 'null')
+             from public.knowledge_submissions where id = '85c00000-0000-4000-8000-000000000001'),
+  'submitted:null:null', '28 after both refusals the submission is still open, unreviewed and unpublished');
+
+-- ---------------------------------------------------------------- 29-33 empty or oversized submissions
+-- a1 submits a run-less note into the tenant-wide public collection, so kind, class, collection and
+-- audience are all valid and only proposed_text can refuse. 33 shows the upper bound is exact.
+create temp table ks_before_085 as select count(*)::int as n from public.knowledge_submissions;
+select pg_temp.as_user('00000000-0000-4000-8000-0000000000a1');
+select is(pg_temp.try_sql($q$ select public.submit_employee_knowledge_v1('11111111-1111-4111-8111-111111111111',
+            '51000000-0000-4000-8000-000000000001', 'note', '', 'public', '{}'::uuid[], null, null) $q$), '22023',
+  '29 an empty submission is a validation error');
+select is(pg_temp.try_sql($q$ select public.submit_employee_knowledge_v1('11111111-1111-4111-8111-111111111111',
+            '51000000-0000-4000-8000-000000000001', 'note', '     ', 'public', '{}'::uuid[], null, null) $q$), '22023',
+  '30 a whitespace-only submission is a validation error');
+select is(pg_temp.try_sql($q$ select public.submit_employee_knowledge_v1('11111111-1111-4111-8111-111111111111',
+            '51000000-0000-4000-8000-000000000001', 'note', repeat('x', 200001), 'public', '{}'::uuid[], null, null) $q$),
+  '22023', '31 a submission over 200000 characters is a validation error');
+reset role;
+select is((select count(*)::int from public.knowledge_submissions), (select n from ks_before_085),
+  '32 the refused submissions wrote no row');
+select pg_temp.as_user('00000000-0000-4000-8000-0000000000a1');
+select is(pg_temp.try_sql($q$ select public.submit_employee_knowledge_v1('11111111-1111-4111-8111-111111111111',
+            '51000000-0000-4000-8000-000000000001', 'note', repeat('x', 200000), 'public', '{}'::uuid[], null, null) $q$),
+  'ok', '33 the same submission at exactly 200000 characters is accepted');
+reset role;
 
 select * from finish();
 rollback;
