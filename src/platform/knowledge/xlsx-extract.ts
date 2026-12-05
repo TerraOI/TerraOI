@@ -245,7 +245,7 @@ export async function extractXlsx(
     listSheets(unzipped.entries, workbookXml, budget.maxSheets, notes) ??
     fallbackSheets(unzipped.entries, budget.maxSheets, notes);
   if (sheets.length === 0) {
-    return { outcome: "parse_failed", cells: [], notes: [...notes, "no_worksheet"] };
+    return { outcome: "parse_failed", cells: [], notes: [...new Set([...notes, "no_worksheet"])] };
   }
 
   const formats = readNumberFormats(entryText(unzipped.entries, "xl/styles.xml"), workbookXml, notes);
@@ -261,7 +261,7 @@ export async function extractXlsx(
   }
 
   if (cells.length === 0) {
-    return { outcome: "parse_failed", cells: [], notes: [...notes, "no_cells"] };
+    return { outcome: "parse_failed", cells: [], notes: [...new Set([...notes, "no_cells"])] };
   }
   return { outcome: "extracted", cells, notes: [...new Set(notes)] };
 }
