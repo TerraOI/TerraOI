@@ -2,10 +2,14 @@ import { MAX_DECOMPRESSED_BYTES } from "./object-validator";
 import { entryText, readZipEntries } from "./ooxml-zip";
 
 /**
- * Bounded DOCX text extraction with section-path locators (T-212). Macros, external links and
+ * Bounded DOCX text extraction with section-path locators (T-212). Macros, remote references and
  * instruction text inside the package are never executed — only `word/document.xml` text runs are
- * read (AGENTS.md §4.8).
+ * read (AGENTS.md §4.8). Field instructions (`w:instrText`, `w:fldSimple/@w:instr`) are not text
+ * runs, so a HYPERLINK or INCLUDETEXT instruction never reaches a block; its cached result does.
  */
+
+const RELS_PART = /(?:^|\/)_rels\/[^/]+\.rels$/i;
+const EXTERNAL_TARGET = /\bTargetMode\s*=\s*["']External["']/;
 
 export type DocxExtractOutcome = "extracted" | "parse_failed" | "bomb";
 
@@ -76,8 +80,17 @@ export async function extractDocx(bytes: Uint8Array): Promise<DocxExtractResult>
   if (unzipped.entries.some((e) => /vbaProject|macros/i.test(e.name))) {
     notes.push("macro_package_present_as_data");
   }
-  if (unzipped.entries.some((e) => /externalLinks\//i.test(e.name))) {
-    notes.push("external_links_present_as_data");
+  // A DOCX's remote references (hyperlinks, an attached template, linked images, ...) are
+  // relationships with TargetMode="External" in a part's `_rels/*.rels` — Word puts the attached
+  // template in settings.xml.rels, not document.xml.rels. Their presence is recorded; the target is
+  // never read out, stored or fetched.
+  const decoder = new TextDecoder("utf-8");
+  if (
+    unzipped.entries.some(
+      (e) => RELS_PART.test(e.name) && EXTERNAL_TARGET.test(decoder.decode(e.data)),
+    )
+  ) {
+    notes.push("remote_reference_present_as_data");
   }
 
   const documentXml = entryText(unzipped.entries, "word/document.xml");

@@ -282,3 +282,79 @@ export async function buildSyntheticPdf(spec: PdfSpec): Promise<Uint8Array> {
   if (!spec.missingEof) parts.push(ascii("startxref\n0\n%%EOF\n"));
   return concatBytes(parts);
 }
+
+/** Raw DEFLATE (no zlib header): what ZIP method 8 stores, and what Word and Excel write. */
+async function deflateRaw(bytes: Uint8Array): Promise<Uint8Array> {
+  const stream = new Blob([bytes as Uint8Array<ArrayBuffer>]).stream().pipeThrough(new CompressionStream("deflate-raw"));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+/** One ZIP whose parts are all raw-DEFLATE compressed (method 8), with truthful size headers. */
+async function buildDeflatedZip(parts: ReadonlyArray<{ name: string; data: Uint8Array }>): Promise<Uint8Array> {
+  const encoder = new TextEncoder();
+  const locals: Uint8Array[] = [];
+  const centrals: Uint8Array[] = [];
+  let offset = 0;
+  for (const part of parts) {
+    const nameBytes = encoder.encode(part.name);
+    const compressed = await deflateRaw(part.data);
+    const local = new Uint8Array(30 + nameBytes.length + compressed.length);
+    const lview = new DataView(local.buffer);
+    lview.setUint32(0, 0x04034b50, true);
+    lview.setUint16(8, 8, true);
+    lview.setUint32(18, compressed.length, true);
+    lview.setUint32(22, part.data.length, true);
+    lview.setUint16(26, nameBytes.length, true);
+    local.set(nameBytes, 30);
+    local.set(compressed, 30 + nameBytes.length);
+    locals.push(local);
+
+    const central = new Uint8Array(46 + nameBytes.length);
+    const cview = new DataView(central.buffer);
+    cview.setUint32(0, 0x02014b50, true);
+    cview.setUint16(10, 8, true);
+    cview.setUint32(20, compressed.length, true);
+    cview.setUint32(24, part.data.length, true);
+    cview.setUint16(28, nameBytes.length, true);
+    cview.setUint32(42, offset, true);
+    central.set(nameBytes, 46);
+    centrals.push(central);
+    offset += local.length;
+  }
+  const centralSize = centrals.reduce((n, c) => n + c.length, 0);
+  const eocd = new Uint8Array(22);
+  const eview = new DataView(eocd.buffer);
+  eview.setUint32(0, 0x06054b50, true);
+  eview.setUint16(8, parts.length, true);
+  eview.setUint16(10, parts.length, true);
+  eview.setUint32(12, centralSize, true);
+  eview.setUint32(16, offset, true);
+  return concatBytes([...locals, ...centrals, eocd]);
+}
+
+/** One MiB past the production decompression budget (`MAX_DECOMPRESSED_BYTES`, 64 MiB). */
+export const OOXML_BOMB_INFLATED_BYTES = 65 * 1024 * 1024;
+
+/**
+ * A ratio bomb shaped as a DOCX or XLSX: a ~66 KB package whose main part inflates to 65 MiB of one
+ * repeated byte. Every size header is truthful, so only the decompression budget can stop it — the
+ * production limit, not a test-sized one.
+ */
+export async function syntheticOoxmlBomb(kind: "docx" | "xlsx"): Promise<Uint8Array> {
+  const contentType =
+    kind === "docx"
+      ? `<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>`
+      : `<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>`;
+  return buildDeflatedZip([
+    {
+      name: "[Content_Types].xml",
+      data: new TextEncoder().encode(
+        `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">${contentType}</Types>`,
+      ),
+    },
+    {
+      name: kind === "docx" ? "word/document.xml" : "xl/worksheets/sheet1.xml",
+      data: new Uint8Array(OOXML_BOMB_INFLATED_BYTES).fill(0x41),
+    },
+  ]);
+}
