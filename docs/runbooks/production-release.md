@@ -32,7 +32,7 @@ node scripts/check-migrations.mjs          # one new, later migration per PR; me
 node scripts/check-release-preflight.mjs --env staging
 ```
 
-Confirm, in writing, in the week's `docs/status/YYYY-Www.md`: the target commit, which lane owns each changed area, the migration sequence the release applies, and the processor policies. **`OWNER`:** the numeric thresholds (§18.3 leaves them owner-set — see D-5 in [BACKLOG.md, carried by draft #190](https://github.com/TerraOI/TerraOI/pull/190)). The preflight for `production` refuses today with `no-routes-declared`; that is the guard working, not a defect — production routes arrive with DNS verification on T-004.
+Confirm, in writing, in the week's `docs/status/YYYY-Www.md`: the target commit, which lane owns each changed area, the migration sequence the release applies, and the processor policies. **`OWNER`:** the numeric thresholds (§17.1 and §18.3 leave them owner-set). The preflight for `production` refuses today with `no-routes-declared`; that is the guard working, not a defect — production routes arrive with DNS verification on T-004.
 
 ## Step 2 — isolated environments, checked rather than assumed · `OWNER` creates, `AGENT` checks
 
@@ -42,13 +42,13 @@ Staging must be isolated from production in database, storage, keys and budget. 
 node scripts/check-release-preflight.mjs --env production   # refuses until the owner fills the routes
 ```
 
-Its rules are in `scripts/release-preflight.mjs` and each has a test: no production route, Worker name or service target under `env.staging` (any service target without the staging marker counts, including `OBJECT_URL_MINT` → `terraoi-extraction`); no staging one in production; the bindings the code reads must be declared, `OBJECT_URL_MINT` included; every binding and var name `env.staging` declares must have a production counterpart, with the same service entrypoint; no secret-shaped value and no project ref in the config. A staging value inherited into production is the failure this step exists to prevent — wrangler replaces arrays rather than merging them, which is why `env.staging` and `env.production` each spell out their own `services` and `ratelimits`.
+Its rules are in `scripts/release-preflight.mjs` and each has a test: no production route, Worker name or service target under `env.staging` (any service target without the staging marker counts, including `OBJECT_URL_MINT` → `terraoi-extraction`); no staging one in production; the bindings in its `REQUIRED` list must be declared, `OBJECT_URL_MINT` included (code on `main` also reads `BUDGET_DB` and `IDENTITY_RATE_LIMITER`, which that list and `wrangler.jsonc` do not carry yet: see step 4); every binding and var name `env.staging` declares must have a production counterpart, with the same service entrypoint; no secret-shaped value and no project ref in the config. A staging value inherited into production is the failure this step exists to prevent — wrangler replaces arrays rather than merging them, which is why `env.staging` and `env.production` each spell out their own `services` and `ratelimits`.
 
 The preflight reads `wrangler.jsonc` (the web Worker) only. `workers/wrangler.jsonc` has no `env.production` block for it to check; see the last section.
 
 ## Step 3 — rehearse before releasing · `AGENT` on staging, `OWNER` for production
 
-Run [restore-rehearsal.md](restore-rehearsal.md) and [rollback.md](rollback.md). Both are gated today: an open `policy-violation` issue ([#177](https://github.com/TerraOI/TerraOI/issues/177)) makes `deploy-staging.yml` refuse every staging deploy, so the rehearsals are **owed, not waived** ([COORDINATION §6a](../COORDINATION.md)).
+Run [restore-rehearsal.md](restore-rehearsal.md) and [rollback.md](rollback.md). Both are blocked today: the staging web Worker has not deployed, because `deploy-staging.yml` cannot find the `terraoi.app` zone ([#396](https://github.com/TerraOI/TerraOI/issues/396), a T-004 step), so the rehearsals are **owed, not waived** ([COORDINATION §6a](../COORDINATION.md)).
 
 ## Step 4 — DNS, routes, bindings and secrets **before traffic** · `OWNER` (§20.8 rows 1–2, 5)
 
@@ -58,6 +58,8 @@ Names the owner creates, in this order, each cross-referenced to a [T-004](../ta
 |---|---|---|
 | Hyperdrive configs and their login roles (web Worker) | `SESSION_DB`, `CONFIG_DB`, `JOB_DB`, `INQUIRY_DB` | provisioning |
 | Worker secrets (`wrangler secret put`, web Worker) | `SESSION_TOKEN_KEY`, `IDENTITY_SESSION_KEY`, `TURNSTILE_SECRET`, `INQUIRY_IP_HMAC_KEY`, the email API key, the model key | provisioning |
+| Budget ledger Hyperdrive (web Worker; [budget-ledger-hyperdrive.md](budget-ledger-hyperdrive.md)) | `BUDGET_DB` (login `IN ROLE toi_budget_ledger`); read by `src/platform/budgets/ledger-sql.ts`, which fails closed when unbound. Not declared in `wrangler.jsonc` for staging or production yet | provisioning |
+| Sign-in rate limiter (web Worker) | `IDENTITY_RATE_LIMITER`; read by `src/platform/identity/adapters.ts`, which throws when unbound. Not declared in `wrangler.jsonc` for staging or production yet, and no T-004 line names it: an owner decision | provisioning |
 | Extraction Worker binding, var and secrets (`--config workers/wrangler.jsonc`) | Hyperdrive `JOB_DB` (login `IN ROLE toi_job_api`), var `TOI_SUPABASE_URL`, secrets `TOI_STORAGE_SERVICE_ROLE_KEY` and `TOI_WORKER_TOKEN` | provisioning |
 | Production routes | exact hosts; a `*.terraoi.app/*` wildcard is an explicit owner decision, and the exact staging hosts must be listed alongside it | DNS verified, then routes |
 | Local-box access (only when the chain uses it) | the Access service token and the model server's own credential | §13 topology |
@@ -84,7 +86,7 @@ Forward-compatible migrations only: an app rollback must not require a schema ro
 
 ## Step 6 — observe, and record the pair · `OWNER` (the thresholds) + `AGENT` (the row)
 
-The register row for a release carries: the tag, the version id, the migration files applied in order, the generation pinned, the preflight output line, and the alert thresholds being watched (from [T-405, carried by draft #190](https://github.com/TerraOI/TerraOI/pull/190) once it exists; until then §17.1's thresholds are `<owner-set>`, and "one active scheduler per logical job" is checked by hand).
+The register row for a release carries: the tag, the version id, the migration files applied in order, the generation pinned, the preflight output line, and the alert thresholds being watched (from T-405, whose packet [#190](https://github.com/TerraOI/TerraOI/pull/190) carries, once it exists; until then §17.1's thresholds are `<owner-set>`, and "one active scheduler per logical job" is checked by hand).
 
 ## Stop conditions
 
@@ -97,7 +99,8 @@ The register row for a release carries: the tag, the version id, the migration f
 ## What is still missing before this runbook is executable
 
 1. a production job in `.github/workflows/` (the supervisor's; proposed in T-404 and deliberately not written by an agent);
-2. a `production` GitHub environment with approval requirements — and the plan-level question behind it (D-7 in [BACKLOG.md, carried by draft #190](https://github.com/TerraOI/TerraOI/pull/190): on the current subscription, repository secrets are readable by any workflow on any branch, including one edited in a PR);
+2. a `production` GitHub environment with approval requirements — and the plan-level question behind it ([T-004](../tasks/T-004-infrastructure.md)'s "Check environment support" checkbox: on the current subscription, repository secrets are readable by any workflow on any branch, including one edited in a PR);
 3. T-004's production provisioning checkboxes;
 4. branch protection on `main`, which the `main-guard` stopgap stands in for today;
 5. a decision on `workers/wrangler.jsonc`: today its production Worker is the top level, which carries no `JOB_DB` binding, and the release preflight does not read that file. Either it gains an explicit `env.production` block (binding names and `<PLACEHOLDER>` ids, like the web Worker's) and the preflight learns to check it, or the top level stays production and the owner binds `JOB_DB` there. That is a protected-path and owner decision, not this runbook's.
+6. `BUDGET_DB` and `IDENTITY_RATE_LIMITER` in `wrangler.jsonc` (step 4): code on `main` reads both and fails closed without them, yet neither environment declares them and the preflight does not require them, so a production deploy that passes the preflight would still refuse sign-in and metered calls.

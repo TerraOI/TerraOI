@@ -3,7 +3,7 @@
 **Status: prepared, not run — owed, not waived.** Two things block every run today, and both are named rather than worked around:
 
 1. Staging is not fully up. [#177](https://github.com/TerraOI/TerraOI/issues/177) is closed and `deploy-staging.yml` runs, but in [run 47530822838](https://github.com/TerraOI/TerraOI/actions/runs/47530822838) (2026-12-05) the web Worker step failed with "Could not find zone for `terraoi.app`" (a T-004 DNS step), so there is no serving staging app to restore behind ([COORDINATION §6a](../COORDINATION.md): a rehearsal that could not run is recorded as owed).
-2. There is no realistic corpus to restore. The upload path on `main` is no longer the `null` seam this line first named (`src/platform/knowledge/upload-adapters.ts` now wires Supabase Storage under the user's token), but with no serving staging app no document has been ingested into staging (U-1 in [BACKLOG.md, carried by draft #190](https://github.com/TerraOI/TerraOI/pull/190)). A rehearsal now would exercise rows and auth only, and would report a coverage it does not have.
+2. There is no realistic corpus to restore. The upload path on `main` is no longer the `null` seam this line first named (`src/platform/knowledge/upload-adapters.ts` now wires Supabase Storage under the user's token), but with no serving staging app no document has been ingested into staging. A rehearsal now would exercise rows and auth only, and would report a coverage it does not have.
 
 pgTAP and `pg_dump`/`psql` against a real Postgres also do not run on this machine — no Docker, so CI's `database` job is the only venue (FAQ-0009). Everything below is the procedure the owner runs, with the exact commands, plus the assertions that make the run mean something.
 
@@ -51,8 +51,8 @@ A migration that fails partway is reported as **failed**, with the sequence posi
 
 After a restore, all of these are checked, and the register row carries each answer:
 
-- **Tenancy still holds.** The company1/company2 isolation check: a company1 session reads its own rows and nothing else — the same pair the pgTAP suites pin (11 suites, 417 planned assertions on `main`).
-- **Revoked sources stay revoked.** A source revoked before the capture is not retrievable after the restore. This is T-213's revoke predicate and T-214's read decision; **while those do not exist, this assertion is reported as not run**, never as passed (T-404 acceptance test 6).
+- **Tenancy still holds.** The company1/company2 isolation check: a company1 session reads its own rows and nothing else — the same pair the pgTAP suites under `supabase/tests/database/` pin (`010_tenancy`, `020_knowledge` and the rest).
+- **Revoked sources stay revoked.** A source revoked before the capture is not retrievable after the restore. This is T-213's revoke (`public.revoke_source_v1`, `20261124130000_review_publish.sql`) and T-214's read decision (`public.authorize_source_access_v1`, `20261124140000_project_acl.sql`), both on `main`; **until a rehearsal has run them against restored rows, this assertion is reported as not run**, never as passed (T-404 acceptance test 6).
 - **A stale ingestion job cannot resurrect a revoked source.** Requeue a job whose source row was revoked before the capture, and assert it ends in a refusal with a recorded reason (the closed reason vocabulary in [#99](https://github.com/TerraOI/TerraOI/issues/99)).
 - **No signed URL survives in any row** ([#10](https://github.com/TerraOI/TerraOI/issues/10)): a `select` over every column that could hold one returns nothing but opaque object keys.
 - **Auth dependencies came back**: the tenant's users, their membership rows and their role grants; a login that worked before the capture still resolves to the same tenant.
@@ -60,13 +60,13 @@ After a restore, all of these are checked, and the register row carries each ans
 
 ## Step 4 — timings, and what they mean · `OWNER` owns the targets
 
-Record wall-clock for capture, empty replay, upgrade replay and each assertion. §18.3 sets RPO/RTO as owner numbers, so the runbook reports **measured** durations and names the target as `<owner-set>` (D-5 in [BACKLOG.md, carried by draft #190](https://github.com/TerraOI/TerraOI/pull/190)). A rehearsal without timings is a story.
+Record wall-clock for capture, empty replay, upgrade replay and each assertion. §18.3 sets RPO/RTO as owner numbers, so the runbook reports **measured** durations and names the target as `<owner-set>`. A rehearsal without timings is a story.
 
 ## What this rehearsal does *not* prove
 
 - It does not prove production can be restored — production does not exist yet, and only the owner runs a production restore (§20.8).
 - It does not prove the connector or external-action paths; those actions are not reversible by a restore, which is why §17.2 separates them.
-- If the owner decides the rehearsal may not run against a copy containing Company1 corpora (the clearance question parked as D-6), it runs on synthetic fixtures instead, and that keeps the auth-dependency half weaker — the runbook says so in its own register row rather than letting the substitution disappear.
+- If the owner decides the rehearsal may not run against a copy containing Company1 corpora, it runs on synthetic fixtures instead, and that keeps the auth-dependency half weaker — the runbook says so in its own register row rather than letting the substitution disappear.
 
 ## Register row shape
 

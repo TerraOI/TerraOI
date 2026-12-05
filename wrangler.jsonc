@@ -79,9 +79,10 @@
         { "name": "INQUIRY_RATE_LIMITER", "namespace_id": "<PROD_INQUIRY_RATE_LIMIT_NS>", "simple": { "limit": 3, "period": 60 } }
       ],
       // Bindings the owner creates before traffic (T-004). Wrangler 4 Hyperdrive entries are
-      // binding + id only (no connection-string fields in this file — AGENTS §4.6). SESSION_DB and
-      // INQUIRY_DB are what code on main reads today; CONFIG_DB (T-116) and JOB_DB (T-211) are the
-      // server-path bindings the packet checklist names for the owner. Secrets use
+      // binding + id only (no connection-string fields in this file — AGENTS §4.6). Code on main
+      // reads all four (identity, the gateway's CONFIG_DB reads, /api/jobs/*, the pilot inquiry).
+      // It also reads BUDGET_DB and IDENTITY_RATE_LIMITER, which neither env.staging nor this block
+      // declares yet; docs/runbooks/production-release.md step 4 lists them as open. Secrets use
       // `wrangler secret put` (SESSION_TOKEN_KEY, IDENTITY_SESSION_KEY, TURNSTILE_SECRET,
       // INQUIRY_IP_HMAC_KEY, the email API key, the model key) — never as a value here.
       "hyperdrive": [

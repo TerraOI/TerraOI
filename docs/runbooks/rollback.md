@@ -60,7 +60,7 @@ If a migration in that range is not forward-compatible, **stop**: the rollback i
 
 ## Step 4 — the index generation half · `AGENT` (mechanism), `OWNER` (decision)
 
-The app artifact is only half the pair. Retrieval answers from the pinned `embedding_indexes` generation ([ADR-0007](../decisions/0007-e1-embedding-clearance.md), [T-113](../tasks/T-113-chunk-embed-publish.md)'s pointer switch), so the rehearsal's second case is: switch the published generation, show retrieval answering from it, switch back, and show retrieval answering from the reverted generation with the same hits. The retention T-404 proposes is the last two published generations. Until T-113's pointer switch is on `main`, this step cannot run and is recorded as owed rather than approximated.
+The app artifact is only half the pair. Retrieval answers from the pinned `embedding_indexes` generation ([ADR-0007](../decisions/0007-e1-embedding-clearance.md), [T-113](../tasks/T-113-chunk-embed-publish.md)'s pointer switch), so the rehearsal's second case is: switch the published generation, show retrieval answering from it, switch back, and show retrieval answering from the reverted generation with the same hits. The retention T-404 proposes is the last two published generations. This step has no mechanism on `main` yet, so it is recorded as owed rather than approximated. T-113's pointer switch is on `main` (`job_api.publish_version_v1` in `20261120217000_chunk_publish.sql`, pgTAP `036`), but it only moves forward: it refuses to re-point a source at an older version ("cannot replace active version"), and nothing on `main` switches the active `embedding_indexes` generation. A revert path is a decision for T-113's owner and the supervisor, not something a rehearsal works around.
 
 ## Step 5 — record it
 
@@ -82,5 +82,5 @@ In the week's `docs/status/YYYY-Www.md`: which Worker(s) were rolled back and in
 |---|---|---|
 | Deploy A, deploy B, roll back to B→A on staging | the staging web Worker has not deployed yet (zone not found, run 47530822838) | T-004: the `terraoi.app` zone and staging DNS records, then two green `deploy-staging` runs |
 | The same pair for the extraction Worker, then both in order | the same | the same, plus the extraction Worker's `JOB_DB` binding and secrets (T-004) |
-| Index-generation switch and revert | T-113's pointer switch is not on `main` | the lane lands T-113's SQL half (slot `036`) |
+| Index-generation switch and revert | `publish_version_v1` only moves forward, and no operation on `main` switches or reverts the active `embedding_indexes` generation (step 4) | a revert operation, decided by T-113's owner and the supervisor, then the staging run |
 | A production rollback | production does not exist, and the tool refuses it without an owner flag | T-004's production provisioning + the owner's `--allow-production` |
