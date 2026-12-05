@@ -319,7 +319,8 @@ function resolveModuleFile(path: string, read: SourceReader): string | undefined
  * Walks value imports breadth-first from the branding entry files and returns one line per breach,
  * each the import chain that reaches it (#345). Type-only imports are erased at compile time, so
  * they load nothing and are not followed; package names are not followed. A specifier that cannot
- * be resolved to a source file fails, so the walk can never skip a module it did not understand.
+ * be resolved to a source file fails, so the walk can never skip a module it did not understand. An
+ * allow-listed data file (WALK_DATA_EXTENSIONS) is not walked, but it must exist (#374 review N1).
  */
 function brandingImportChains(entries: readonly string[], read: SourceReader = readRepoFile): string[] {
   const cache = new Map<string, string | undefined>();
@@ -370,6 +371,7 @@ function brandingImportChains(entries: readonly string[], read: SourceReader = r
       const target = resolveModuleFile(path, cachedRead);
       if (target === undefined) {
         if (!WALK_DATA_EXTENSIONS.has(posix.extname(path).toLowerCase())) fail(path, "does not resolve to a source file");
+        else if (cachedRead(path) === undefined) fail(path, "data file does not exist");
         continue;
       }
       if (isForbiddenPath(target)) {
@@ -539,10 +541,12 @@ describe("a surface that renders a brand cannot read a session", () => {
       "src/lib/c/index.mts": 'import "../../d";',
       "src/d.cts": 'const s = require("../src/platform/identity/session");',
       "src/platform/branding/e.ts": 'import data from "./e-data.json"; import { z } from "zod"; import "node:path";',
+      "src/platform/branding/e-data.json": "{}",
       "src/platform/branding/f.ts": 'import "./missing";',
       "src/platform/branding/g.ts": 'import "./h";',
       "src/platform/branding/h.ts": "const p = './x'; await import(p);",
       "src/platform/branding/i.ts": 'import "/src/platform/tenancy/host";',
+      "src/platform/branding/j.ts": 'import data from "./missing-data.json";',
     };
     const read: SourceReader = (path) => files[path];
 
@@ -558,6 +562,10 @@ describe("a surface that renders a brand cannot read a session", () => {
     ]);
     expect(brandingImportChains(["src/platform/branding/i.ts"], read)).toEqual([
       "src/platform/branding/i.ts -> /src/platform/tenancy/host (not relative, @/ or a package name)",
+    ]);
+    // An allow-listed data file is not walked, but it must exist: a typo or a removed JSON fails (#374 N1).
+    expect(brandingImportChains(["src/platform/branding/j.ts"], read)).toEqual([
+      "src/platform/branding/j.ts -> src/platform/branding/missing-data.json (data file does not exist)",
     ]);
   });
 
