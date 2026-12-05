@@ -26,14 +26,15 @@ create extension if not exists pgtap with schema extensions;
 
 -- Each pgTAP file is its own `begin; … rollback;`, and `supabase test db` runs the directory in file
 -- name order (000 → 045 → 050), so this file sees the seed and every earlier file's rollback.
--- `plan(175)` equals the number of assertions this file executes: 175 numbered messages, 1..175, each
+-- `plan(181)` equals the number of assertions this file executes: 181 numbered messages, 1..181, each
 -- one top-level assertion statement. Verified mechanically against the file before pushing; #143's
 -- review was the plan-count trap, and `is(have, want)` is the argument order used here. 134-139 are
 -- the #152 byte-path policy; 140-154 are Round-1 B1–B3 / N1 on #149; 165-170 enumerate the worker
 -- role's whole privilege surface (T-211 box "worker role selects only its own views/functions");
 -- 171-175 close #314's N1-N3 (platform-schema ACLs, memberships, attributes, default ACLs, a
--- non-empty universe).
-select plan(175);
+-- non-empty universe); 176-179 close #376's N1 (171's ACL arms read real entries), 180 its N2 (the
+-- ACLs of objects outside any schema) and 181 #314's N4 (the exact job_api EXECUTE set).
+select plan(181);
 
 -- ---------------------------------------------------------------- helpers
 create function pg_temp.syn_hash(p_seed text) returns text
@@ -1546,6 +1547,149 @@ select is((select coalesce((select string_agg(n.nspname || '.' || c.relname, ','
   'job_api.worker_credentials,public.ingestion_jobs | public.set_tenant_scope | auth.users',
   '175 the scans are not vacuous: 165/168 see job_api.worker_credentials and public.ingestion_jobs, '
   || '166 sees public.set_tenant_scope outside job_api, and 171 sees auth.users (#314 N3)');
+
+-- 176-179 close #376's N1: 175 shows the platform schemas' objects are classified, not that 171's
+-- `aclexplode` arms read any ACL entry. Every arm of 171 is filtered on `grantee = toi_job_api`, so an
+-- arm whose join returned nothing at all would pass it silently. These are the same joins without that
+-- filter, one assertion per arm, and each must return rows. Stock PostgreSQL alone makes all four
+-- non-empty: initdb writes an explicit relacl on every pg_catalog relation and a USAGE-to-PUBLIC
+-- nspacl on pg_catalog, revokes functions such as pg_read_file from PUBLIC (an explicit proacl), and
+-- grants SELECT on named pg_subscription columns to PUBLIC (an explicit attacl); Supabase adds its own
+-- grants on auth, storage and the other platform schemas. 171's typacl arm is not asserted here: a
+-- NULL typacl is the default and no platform type need carry an explicit one, so that arm may be
+-- empty by design. The ownership arms of 171 read no ACL and rest on 175's auth.users.
+select isnt_empty($platrel$
+  select n.nspname || '.' || c.relname || ' ' || a.privilege_type as acl_entry
+    from pg_class c
+    join pg_namespace n on n.oid = c.relnamespace
+   cross join lateral aclexplode(c.relacl) a
+   where pg_temp.is_platform_schema(n.nspname)
+$platrel$, '176 171''s relacl arm reads real ACL entries in the platform schemas, so it cannot pass on an '
+   || 'empty join (#376 N1)');
+select isnt_empty($platatt$
+  select n.nspname || '.' || c.relname || '.' || att.attname || ' ' || a.privilege_type as acl_entry
+    from pg_attribute att
+    join pg_class c on c.oid = att.attrelid
+    join pg_namespace n on n.oid = c.relnamespace
+   cross join lateral aclexplode(att.attacl) a
+   where pg_temp.is_platform_schema(n.nspname) and att.attnum > 0 and not att.attisdropped
+$platatt$, '177 171''s attacl arm reads real column ACL entries in the platform schemas (#376 N1)');
+select isnt_empty($platfn$
+  select n.nspname || '.' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ') '
+         || a.privilege_type as acl_entry
+    from pg_proc p
+    join pg_namespace n on n.oid = p.pronamespace
+   cross join lateral aclexplode(p.proacl) a
+   where pg_temp.is_platform_schema(n.nspname)
+$platfn$, '178 171''s proacl arm reads real function ACL entries in the platform schemas (#376 N1)');
+select isnt_empty($platns$
+  select n.nspname || ' (schema) ' || a.privilege_type as acl_entry
+    from pg_namespace n
+   cross join lateral aclexplode(n.nspacl) a
+   where pg_temp.is_platform_schema(n.nspname)
+$platns$, '179 171''s nspacl arm reads real schema ACL entries in the platform schemas (#376 N1)');
+
+-- 180 closes #376's N2: the objects that live in no schema, so 165-171 never see them. Foreign-data
+-- wrappers, foreign servers, languages, every database in the cluster, tablespaces, configuration
+-- parameters (pg_parameter_acl, PG15+; this project runs PG17, supabase/config.toml) and large
+-- objects. No migration grants toi_job_api any of these or makes it an owner. Raw ACLs, no acldefault
+-- coalesce, as in 171: PUBLIC's default CONNECT and TEMPORARY on a database and USAGE on a trusted
+-- language name PUBLIC, not this role, so only an entry naming toi_job_api, or ownership by it, shows.
+select is_empty($workerglobal$
+  select 'foreign-data wrapper ' || w.fdwname || ' ' || a.privilege_type as offending_grant
+    from pg_foreign_data_wrapper w
+   cross join lateral aclexplode(w.fdwacl) a
+   where a.grantee = 'toi_job_api'::regrole
+  union all
+  select 'foreign-data wrapper ' || w.fdwname || ' OWNER'
+    from pg_foreign_data_wrapper w
+   where w.fdwowner = 'toi_job_api'::regrole
+  union all
+  select 'foreign server ' || s.srvname || ' ' || a.privilege_type
+    from pg_foreign_server s
+   cross join lateral aclexplode(s.srvacl) a
+   where a.grantee = 'toi_job_api'::regrole
+  union all
+  select 'foreign server ' || s.srvname || ' OWNER'
+    from pg_foreign_server s
+   where s.srvowner = 'toi_job_api'::regrole
+  union all
+  select 'language ' || l.lanname || ' ' || a.privilege_type
+    from pg_language l
+   cross join lateral aclexplode(l.lanacl) a
+   where a.grantee = 'toi_job_api'::regrole
+  union all
+  select 'language ' || l.lanname || ' OWNER'
+    from pg_language l
+   where l.lanowner = 'toi_job_api'::regrole
+  union all
+  select 'database ' || d.datname || ' ' || a.privilege_type
+    from pg_database d
+   cross join lateral aclexplode(d.datacl) a
+   where a.grantee = 'toi_job_api'::regrole
+  union all
+  select 'database ' || d.datname || ' OWNER'
+    from pg_database d
+   where d.datdba = 'toi_job_api'::regrole
+  union all
+  select 'tablespace ' || t.spcname || ' ' || a.privilege_type
+    from pg_tablespace t
+   cross join lateral aclexplode(t.spcacl) a
+   where a.grantee = 'toi_job_api'::regrole
+  union all
+  select 'tablespace ' || t.spcname || ' OWNER'
+    from pg_tablespace t
+   where t.spcowner = 'toi_job_api'::regrole
+  union all
+  select 'parameter ' || pa.parname || ' ' || a.privilege_type
+    from pg_parameter_acl pa
+   cross join lateral aclexplode(pa.paracl) a
+   where a.grantee = 'toi_job_api'::regrole
+  union all
+  select 'large object ' || lo.oid::text || ' ' || a.privilege_type
+    from pg_largeobject_metadata lo
+   cross join lateral aclexplode(lo.lomacl) a
+   where a.grantee = 'toi_job_api'::regrole
+  union all
+  select 'large object ' || lo.oid::text || ' OWNER'
+    from pg_largeobject_metadata lo
+   where lo.lomowner = 'toi_job_api'::regrole
+$workerglobal$, '180 no foreign-data wrapper, foreign server, language, database, tablespace, '
+   || 'configuration parameter or large object carries an ACL entry naming toi_job_api or is owned '
+   || 'by it (#376 N2)');
+
+-- 181 closes #314's N4: the job_api functions toi_job_api may execute, as an exact set, where 20 and
+-- 164 spot-check two and 166 covers every schema but job_api. The allow-list is every
+-- `grant execute on function job_api.… to toi_job_api` in supabase/migrations, by full signature:
+-- the six job-API functions (20261120212000_ocr_job_leases.sql), write_chunks_v1 and
+-- publish_version_v1 (20261120217000_chunk_publish.sql; publish_version_v1 re-created and re-granted
+-- in 20261126200000_publish_stage_lease.sql), dispatch_outbox_v1 (20261126160000_outbox_dispatch.sql)
+-- and artifacts_for_lease_v1 (20261126190000_index_stage_lease.sql). The helpers max_attempts,
+-- max_lease_seconds, abort_reasons, retarget_reasons and executor_clears_class are revoked from
+-- PUBLIC and granted to nobody; publish_version_core_v1 and publish_version_complete are revoked from
+-- toi_job_api by name (20261126200000_publish_stage_lease.sql). has_function_privilege counts PUBLIC,
+-- inherited and ownership privileges, and every routine kind is in scope, so a new function left
+-- executable by default fails here. Adding a grant means adding its row to the allow-list.
+select set_eq($workerjobfn$
+  select p.proname || '(' || oidvectortypes(p.proargtypes) || ')' as function
+    from pg_proc p
+    join pg_namespace n on n.oid = p.pronamespace
+   where n.nspname = 'job_api'
+     and has_function_privilege('toi_job_api', p.oid, 'EXECUTE')
+$workerjobfn$, $allowjobfn$
+  values ('lease_parse_job_v1(text, text, integer)'::text),
+         ('renew_parse_lease_v1(text, uuid, text, bigint, integer)'),
+         ('complete_parse_job_v1(text, uuid, text, bigint, uuid, text, integer, jsonb, jsonb, numeric)'),
+         ('abort_parse_job_v1(text, uuid, text, bigint, text)'),
+         ('retarget_extract_job_v1(text, uuid, text, bigint, text)'),
+         ('object_ref_for_lease_v1(text, uuid, text, bigint)'),
+         ('write_chunks_v1(text, uuid, text, bigint, uuid, integer, uuid, jsonb)'),
+         ('publish_version_v1(text, uuid, text, bigint, uuid, integer)'),
+         ('dispatch_outbox_v1(text, integer)'),
+         ('artifacts_for_lease_v1(text, uuid, text, bigint)')
+$allowjobfn$, '181 toi_job_api executes exactly the ten job_api functions the migrations grant it by '
+   || 'name, and no helper, publish_version_core_v1 or publish_version_complete (#314 N4, FAQ-0010, '
+   || '#134)');
 
 select * from finish();
 rollback;
