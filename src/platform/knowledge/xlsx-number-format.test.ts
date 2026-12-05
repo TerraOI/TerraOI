@@ -150,7 +150,8 @@ describe("readNumberFormats: unresolved and bounded (T-212)", () => {
   });
 
   it("indexes cellXfs only, not cellStyleXfs, and decodes formatCode entities", () => {
-    const xml = `<styleSheet xmlns="${MAIN_NS}"><numFmts><numFmt numFmtId="164" formatCode="0.0&quot;kg&quot;"/><numFmt numFmtId="165" formatCode="yyyy&quot;-&quot;mm&quot;-&quot;dd"/></numFmts><cellStyleXfs><xf numFmtId="14"/></cellStyleXfs><cellXfs><xf numFmtId="0"/><xf numFmtId="164"><alignment horizontal="left"/></xf><xf numFmtId="165"/></cellXfs><dxfs><dxf><numFmt numFmtId="164" formatCode="yyyy"/></dxf></dxfs></styleSheet>`;
+    // Excel writes quotes as `&quot;`: undecoded, the `;` in `&quot;` would end the first section before `yyyy`.
+    const xml = `<styleSheet xmlns="${MAIN_NS}"><numFmts><numFmt numFmtId="164" formatCode="0.0&quot;kg&quot;"/><numFmt numFmtId="165" formatCode="&quot;Due &quot;yyyy&quot;-&quot;mm&quot;-&quot;dd"/></numFmts><cellStyleXfs><xf numFmtId="14"/></cellStyleXfs><cellXfs><xf numFmtId="0"/><xf numFmtId="164"><alignment horizontal="left"/></xf><xf numFmtId="165"/></cellXfs><dxfs><dxf><numFmt numFmtId="164" formatCode="yyyy"/></dxf></dxfs></styleSheet>`;
     const parsed = readNumberFormats(xml, null, []);
     const notes: string[] = [];
     expect(displayNumber("45291", 0, parsed, notes)).toBe("45291");

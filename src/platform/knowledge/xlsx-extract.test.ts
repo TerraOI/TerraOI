@@ -687,6 +687,23 @@ describe("extractXlsx: number formats from xl/styles.xml (T-212)", () => {
     expect(artifact?.locator.table).toContain("Inspected");
   });
 
+  it("formats only untyped and t=\"n\" cells: a formula string and a boolean under a date or percent style stay raw", async () => {
+    const typed = worksheetXml(
+      `<row r="1"><c r="A1" s="1" t="str"><f>TEXT(45291,"0")</f><v>45291</v></c><c r="B1" s="2" t="b"><v>1</v></c><c r="C1" s="1" t="n"><v>45291</v></c></row>`,
+    );
+    const result = await extractXlsx(
+      workbookZip([{ name: "Typed", target: "worksheets/sheet1.xml" }], {
+        "xl/worksheets/sheet1.xml": typed,
+        "xl/styles.xml": styles,
+      }),
+    );
+    expect(result.cells.map((c) => [c.column, c.value])).toEqual([
+      ["A", "45291"],
+      ["B", "1"],
+      ["C", "2023-12-31"],
+    ]);
+  });
+
   it("uses the 1904 date system from workbook.xml", async () => {
     const result = await extractXlsx(styledZip(`<workbookPr date1904="1"/>`));
     const a2 = result.cells.find((c) => c.column === "A" && c.row === 2);
