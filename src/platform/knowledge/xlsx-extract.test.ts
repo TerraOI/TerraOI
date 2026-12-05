@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { mapXlsxCellsToArtifacts } from "./artifact-mapper";
 import { buildStoredZip } from "./ooxml-zip";
 import { MAX_UPLOAD_BYTES, verifyCapturedObject, XLSX_MEDIA } from "./object-validator";
-import { DEFAULT_XLSX_LIMITS, extractXlsx } from "./xlsx-extract";
+import { DEFAULT_XLSX_LIMITS, extractXlsx, MAX_SHEETS } from "./xlsx-extract";
 
 function sha256Hex(bytes: Uint8Array): Promise<string> {
   return crypto.subtle.digest("SHA-256", bytes as Uint8Array<ArrayBuffer>).then((d) =>
@@ -643,5 +643,152 @@ describe("extractXlsx: XML text decoding and rich-text runs (T-212)", () => {
       ),
     );
     expect(result.cells.map((c) => c.value)).toEqual(["東京", "大阪"]);
+  });
+});
+
+/** `count` styled blank cells (`<c r="A1" s="1"/>`...) in one row: scan work that emits nothing. */
+function blankCells(row: number, count: number): string {
+  return Array.from({ length: count }, (_, i) => `<c r="A${row}" s="${i + 1}"/>`).join("");
+}
+
+describe("extractXlsx: resource limits on sheets and scan work (T-212)", () => {
+  it("parses a worksheet part at most once when several sheets point at it, with a note", async () => {
+    const result = await extractXlsx(
+      workbookZip(
+        [
+          { name: "First", target: "worksheets/sheet1.xml" },
+          { name: "Again", target: "worksheets/./sheet1.xml" },
+          { name: "Absolute", target: "/xl/worksheets/sheet1.xml" },
+          { name: "Other", target: "worksheets/sheet2.xml" },
+        ],
+        {
+          "xl/worksheets/sheet1.xml": worksheetXml(`<row r="1"><c r="A1"><v>1</v></c></row>`),
+          "xl/worksheets/sheet2.xml": worksheetXml(`<row r="1"><c r="A1"><v>2</v></c></row>`),
+        },
+      ),
+    );
+    expect(result.cells.map((c) => [c.sheet, c.value])).toEqual([
+      ["First", "1"],
+      ["Other", "2"],
+    ]);
+    expect(result.notes).toContain("duplicate_sheet_part");
+  });
+
+  it("does not scan one large part once per <sheet> entry that points at it", async () => {
+    const sheets = Array.from({ length: 300 }, (_, i) => ({ name: `S${i + 1}`, target: "worksheets/sheet1.xml" }));
+    const result = await extractXlsx(
+      workbookZip(sheets, {
+        "xl/worksheets/sheet1.xml": worksheetXml(`<row r="1">${blankCells(1, 5)}<c r="B1"><v>7</v></c></row>`),
+      }),
+      { maxScannedCells: 20 },
+    );
+    expect(result.cells.map((c) => [c.sheet, c.value])).toEqual([["S1", "7"]]);
+    expect(result.notes).toContain("duplicate_sheet_part");
+    // Duplicates are dropped before the sheet cap and never reach the scan budget.
+    expect(result.notes).not.toContain("sheet_cap_reached");
+    expect(result.notes).not.toContain("scan_cap_reached");
+  });
+
+  it("parses a duplicated zip entry once when workbook.xml is absent", async () => {
+    const part = worksheetXml(`<row r="1"><c r="A1"><v>3</v></c></row>`);
+    const result = await extractXlsx(
+      buildStoredZip([
+        { name: "[Content_Types].xml", body: "<Types/>" },
+        { name: "xl/worksheets/sheet1.xml", body: part },
+        { name: "xl/worksheets/sheet1.xml", body: part },
+      ]),
+    );
+    expect(result.cells.map((c) => [c.sheet, c.value])).toEqual([["Sheet1", "3"]]);
+    expect(result.notes).toContain("duplicate_sheet_part");
+  });
+
+  it("walks at most maxSheets worksheets and says so", async () => {
+    const result = await extractXlsx(
+      workbookZip(
+        [1, 2, 3, 4].map((n) => ({ name: `S${n}`, target: `worksheets/sheet${n}.xml` })),
+        Object.fromEntries(
+          [1, 2, 3, 4].map((n) => [
+            `xl/worksheets/sheet${n}.xml`,
+            worksheetXml(`<row r="1"><c r="A1"><v>${n}</v></c></row>`),
+          ]),
+        ),
+      ),
+      { maxSheets: 2 },
+    );
+    expect(result.cells.map((c) => [c.sheet, c.value])).toEqual([
+      ["S1", "1"],
+      ["S2", "2"],
+    ]);
+    expect(result.notes).toContain("sheet_cap_reached");
+  });
+
+  it("caps the fallback worksheet list too", async () => {
+    const result = await extractXlsx(
+      buildStoredZip([
+        { name: "[Content_Types].xml", body: "<Types/>" },
+        ...[1, 2, 3].map((n) => ({
+          name: `xl/worksheets/sheet${n}.xml`,
+          body: worksheetXml(`<row r="1"><c r="A1"><v>${n}</v></c></row>`),
+        })),
+      ]),
+      { maxSheets: 2 },
+    );
+    expect(result.cells.map((c) => [c.sheet, c.value])).toEqual([
+      ["Sheet1", "1"],
+      ["Sheet2", "2"],
+    ]);
+    expect(result.notes).toContain("sheet_cap_reached");
+  });
+
+  it("counts blank cells against the scan budget and stops with a note", async () => {
+    const result = await extractXlsx(
+      sharedSheetZip("", `<row r="1"><c r="A1"><v>1</v></c>${blankCells(1, 10)}<c r="B1"><v>2</v></c></row>`),
+      { maxScannedCells: 8 },
+    );
+    expect(result.outcome).toBe("extracted");
+    expect(result.cells.map((c) => c.value)).toEqual(["1"]);
+    expect(result.notes).toContain("scan_cap_reached");
+    expect(result.notes).not.toContain("cell_cap_reached");
+  });
+
+  it("counts empty rows against the scan budget", async () => {
+    const emptyRows = Array.from({ length: 10 }, (_, i) => `<row r="${i + 2}"/>`).join("");
+    const result = await extractXlsx(
+      sharedSheetZip(
+        "",
+        `<row r="1"><c r="A1"><v>1</v></c></row>${emptyRows}<row r="20"><c r="A20"><v>2</v></c></row>`,
+      ),
+      { maxScannedCells: 8 },
+    );
+    expect(result.cells.map((c) => c.value)).toEqual(["1"]);
+    expect(result.notes).toContain("scan_cap_reached");
+  });
+
+  it("shares one scan budget across all sheets", async () => {
+    const result = await extractXlsx(
+      workbookZip(
+        [
+          { name: "Wide", target: "worksheets/sheet1.xml" },
+          { name: "Next", target: "worksheets/sheet2.xml" },
+        ],
+        {
+          "xl/worksheets/sheet1.xml": worksheetXml(`<row r="1"><c r="A1"><v>1</v></c>${blankCells(1, 6)}</row>`),
+          "xl/worksheets/sheet2.xml": worksheetXml(`<row r="1"><c r="A1"><v>2</v></c>${blankCells(1, 6)}</row>`),
+        },
+      ),
+      { maxScannedCells: 10 },
+    );
+    expect(result.cells.map((c) => [c.sheet, c.value])).toEqual([
+      ["Wide", "1"],
+      ["Next", "2"],
+    ]);
+    expect(result.notes).toContain("scan_cap_reached");
+  });
+
+  it("has finite default sheet and scan caps, with the scan cap above the cell cap", () => {
+    expect(MAX_SHEETS).toBe(256);
+    expect(DEFAULT_XLSX_LIMITS.maxSheets).toBe(MAX_SHEETS);
+    expect(Number.isFinite(DEFAULT_XLSX_LIMITS.maxScannedCells)).toBe(true);
+    expect(DEFAULT_XLSX_LIMITS.maxScannedCells).toBeGreaterThan(DEFAULT_XLSX_LIMITS.maxCells);
   });
 });
