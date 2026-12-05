@@ -1,11 +1,13 @@
 import { MAX_DECOMPRESSED_BYTES } from "./object-validator";
 import { entryText, readZipEntries, type ZipEntry } from "./ooxml-zip";
-import { decodeXmlText } from "./xml-text";
+import { attr, decodeXmlText, elementPattern, NAME_END, PREFIX, START_TAG } from "./xml-text";
+import { displayNumber, readNumberFormats, type XlsxNumberFormats } from "./xlsx-number-format";
 
 /**
  * Bounded XLSX extraction with sheet/row/column + header context (T-212). Formulas are never
  * evaluated: only the cached `<v>` value is read. Macros and external links are notes, not code.
  * Every worksheet is read in workbook order under its real name (`xl/workbook.xml` + its rels).
+ * A numeric cell's value is what Excel shows for its style (`xlsx-number-format.ts`).
  */
 
 export interface XlsxExtractionLimits {
@@ -37,23 +39,6 @@ export interface XlsxExtractResult {
   notes: string[];
 }
 
-// SpreadsheetML elements may carry a namespace prefix (`<x:c>`, as the .NET OpenXML SDK writes them).
-// The capture lets a close tag require the same prefix; an unprefixed element captures "".
-const PREFIX = "((?:[A-Za-z_][\\w.-]*:)?)";
-// A tag name ends at whitespace, `/` or `>`. `\b` would let `<c:chart` pass as a `<c>` cell.
-const NAME_END = "(?=[\\s/>])";
-
-/**
- * Matches whole `name` elements. Self-closing first: otherwise a styled blank `<c r="A1" s="3"/>`
- * matches the open-tag alternative and runs on to the next cell's `</c>`, swallowing that cell.
- */
-function elementPattern(name: string): RegExp {
-  return new RegExp(
-    `<${PREFIX}${name}${NAME_END}[^>]*\\/>|<${PREFIX}${name}${NAME_END}[^>]*>[\\s\\S]*?<\\/\\2${name}>`,
-    "g",
-  );
-}
-
 const SHARED_STRING_ELEMENT = elementPattern("si");
 const ROW_ELEMENT = elementPattern("row");
 const CELL_ELEMENT = elementPattern("c");
@@ -62,7 +47,6 @@ const INLINE_STRING_ELEMENT = elementPattern("is");
 const PHONETIC_RUN = elementPattern("rPh");
 const SHEET_ELEMENT = elementPattern("sheet");
 const RELATIONSHIP_ELEMENT = elementPattern("Relationship");
-const START_TAG = /^<[^>]*>/;
 // `r:id` on `<sheet>`; the relationships namespace may be bound to any prefix.
 const REL_ID_ATTR = /\s[A-Za-z_][\w.-]*:id\s*=\s*(?:"([^"]*)"|'([^']*)')/;
 const WORKSHEET_PART = /^xl\/worksheets\/sheet(\d+)\.xml$/i;
@@ -70,12 +54,6 @@ const TEXT_RUN = new RegExp(`<${PREFIX}t${NAME_END}[^>]*>([^<]*)<\\/\\1t>`, "g")
 const CELL_START_TAG = new RegExp(`^<${PREFIX}c${NAME_END}[^>]*>`);
 const FORMULA = new RegExp(`<${PREFIX}f${NAME_END}`);
 const CACHED_VALUE = new RegExp(`<${PREFIX}v>([^<]*)<\\/\\1v>`);
-
-/** An attribute's value from a start tag: double or single quotes, optional whitespace around `=`. */
-function attr(startTag: string, name: string): string | undefined {
-  const m = new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`).exec(startTag);
-  return m ? (m[1] ?? m[2]) : undefined;
-}
 
 /** Text content of every `<t>` (any prefix) in `xml`, in order. */
 function textRuns(xml: string): string[] {
@@ -125,8 +103,7 @@ function cleanSheetName(raw: string, position: number, notes: string[]): string 
 }
 
 /** Worksheets in workbook order, or `null` when the package has no `xl/workbook.xml`. */
-function listSheets(entries: readonly ZipEntry[], notes: string[]): SheetRef[] | null {
-  const workbookXml = entryText(entries, "xl/workbook.xml");
+function listSheets(entries: readonly ZipEntry[], workbookXml: string | null, notes: string[]): SheetRef[] | null {
   if (workbookXml === null) return null;
   const rels = new Map<string, { type: string; target: string; mode: string | undefined }>();
   for (const m of (entryText(entries, "xl/_rels/workbook.xml.rels") ?? "").matchAll(RELATIONSHIP_ELEMENT)) {
@@ -211,15 +188,17 @@ export async function extractXlsx(
   const sharedXml = entryText(unzipped.entries, "xl/sharedStrings.xml") ?? "";
   const shared = sharedXml.length > 0 ? parseSharedStrings(sharedXml) : [];
 
-  const sheets = listSheets(unzipped.entries, notes) ?? fallbackSheets(unzipped.entries, notes);
+  const workbookXml = entryText(unzipped.entries, "xl/workbook.xml");
+  const sheets = listSheets(unzipped.entries, workbookXml, notes) ?? fallbackSheets(unzipped.entries, notes);
   if (sheets.length === 0) {
     return { outcome: "parse_failed", cells: [], notes: [...notes, "no_worksheet"] };
   }
 
+  const formats = readNumberFormats(entryText(unzipped.entries, "xl/styles.xml"), workbookXml, notes);
   const cells: XlsxCell[] = [];
   for (const sheet of sheets) {
     const sheetXml = entryText(unzipped.entries, sheet.part) ?? "";
-    if (!readSheetCells(sheet.name, sheetXml, shared, budget.maxCells, cells, notes)) {
+    if (!readSheetCells(sheet.name, sheetXml, shared, formats, budget.maxCells, cells, notes)) {
       notes.push("cell_cap_reached");
       break;
     }
@@ -236,6 +215,7 @@ function readSheetCells(
   sheetName: string,
   sheetXml: string,
   shared: readonly string[],
+  formats: XlsxNumberFormats,
   maxCells: number,
   cells: XlsxCell[],
   notes: string[],
@@ -273,6 +253,9 @@ function readSheetCells(
         if (t === "s") {
           const idx = Number(raw);
           value = Number.isFinite(idx) ? (shared[idx] ?? "") : "";
+        } else if (t === "" || t === "n") {
+          // A number's evidence text is what Excel shows: a date, time or percent, not the raw serial.
+          value = displayNumber(decodeXmlText(raw), Number(attr(startTag, "s") ?? "0"), formats, notes);
         } else {
           value = decodeXmlText(raw);
         }
