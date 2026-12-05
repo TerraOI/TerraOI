@@ -1,6 +1,6 @@
 # Observability: what is measured, what alerts, what nobody has set yet (plan §17.1)
 
-**Status: the metric set, the alert vocabulary and the rule evaluator exist and run (Observed, below). The SQL behind them does not.** No view, no read path, no dashboard and no alert destination exists yet, and none is invented here: the views are a migration, and a migration needs a pgTAP slot claimed in the daily sync ([COORDINATION §6b](../COORDINATION.md)). Slot `111` is proposed in T-405's packet ([#190](https://github.com/TerraOI/TerraOI/pull/190)), not claimed. Nothing in this file has been configured in any provider console, because that is an `OWNER` action (§20.8).
+**Status: the metric set, the alert vocabulary and the rule evaluator exist and run (Observed, below). The SQL behind them does not.** No view, no read path, no dashboard and no alert destination exists yet, and none is invented here: the views are a migration, and a migration needs a pgTAP slot claimed in the daily sync ([COORDINATION §6b](../COORDINATION.md)). Slot `111` is proposed in [T-405's packet](../tasks/T-405-dashboards-and-alerts.md), not claimed. Nothing in this file has been configured in any provider console, because that is an `OWNER` action (§20.8).
 
 **The read path is server-only** (supervisor ruling S6, [#190 rulings](https://github.com/TerraOI/TerraOI/pull/190#issuecomment-6986310396)). Fleet metrics span tenants, and plan §3.2 gives a platform admin no automatic customer access, so there is no `ops.read` permission area and no grant to `anon` or `authenticated`. The views are aggregate and content-free, and the dashboard product reads them through its own NOLOGIN role (one role per server path, [#134](https://github.com/TerraOI/TerraOI/issues/134)), recorded on [T-004](../tasks/T-004-infrastructure.md) like the others. Tenant-facing spend views stay T-313's. `READ_PATH` in `scripts/ops-metrics.mjs` states the same, and its test fails if a grant or an `ops.read` area appears.
 
@@ -103,7 +103,7 @@ The human half, restated from AGENTS §4.6/§4.7 and §17.1: no raw document in 
 
 | Step | Blocked on | Who |
 |---|---|---|
-| Claim pgTAP slot `111` and write the migration with the read-only views, read server-only (S6: no request-role grant, FAQ-0010 revokes by full signature) | the daily sync; #190's replacement merging the packet | lane + supervisor |
+| Claim pgTAP slot `111` and write the migration with the read-only views, read server-only (S6: no request-role grant, FAQ-0010 revokes by full signature) | the daily sync | lane + supervisor |
 | Alert dry-runs **on staging**, one verdict per rule in the register | a staging deploy of this evaluator and the read role (T-004, §20.8) | `OWNER` provisions, then `AGENT` runs |
 | The seven thresholds and the paid-provider list | §18.3 | `OWNER` |
 | The destination and the on-call line | T-004's plan-level checkbox | `OWNER` |
