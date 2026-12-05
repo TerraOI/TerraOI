@@ -384,6 +384,28 @@ describe("extractXlsx: every worksheet, named from workbook.xml (T-212)", () => 
     expect(artifact?.locator.table).toContain("Payload capacity");
   });
 
+  it("does not carry a header from one sheet onto a later sheet that has no header row", async () => {
+    const result = await extractXlsx(
+      workbookZip(
+        [
+          { name: "Specs", target: "worksheets/sheet1.xml" },
+          { name: "Raw", target: "worksheets/sheet2.xml" },
+        ],
+        {
+          "xl/worksheets/sheet1.xml": worksheetXml(
+            `<row r="1"><c r="B1" t="inlineStr"><is><t>Payload capacity</t></is></c></row><row r="2"><c r="B2"><v>2.7</v></c></row>`,
+          ),
+          "xl/worksheets/sheet2.xml": worksheetXml(`<row r="7"><c r="B7"><v>99</v></c></row>`),
+        },
+      ),
+    );
+    expect(result.cells.map((c) => [`${c.sheet}!${c.column}${c.row}`, c.header, c.value])).toEqual([
+      ["Specs!B1", "Payload capacity", "Payload capacity"],
+      ["Specs!B2", "Payload capacity", "2.7"],
+      ["Raw!B7", null, "99"],
+    ]);
+  });
+
   it("uses the real (renamed, decoded) sheet name and walks sheets in workbook order, not part order", async () => {
     const result = await extractXlsx(
       workbookZip(
