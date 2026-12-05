@@ -61,8 +61,10 @@ describe("runExpertEvalAndPersist", () => {
     const book = new CircuitBook({ openAfterFailures: 2, cooldownMs: 30_000 });
 
     const sent: string[] = [];
+    const apikeys: (string | undefined)[] = [];
     const fetchImpl: FetchImpl = async (_url, init) => {
       sent.push(typeof init?.body === "string" ? init.body : "");
+      apikeys.push((init?.headers as Record<string, string> | undefined)?.apikey);
       return new Response(JSON.stringify("cccccccc-cccc-4ccc-8ccc-cccccccccccc"), {
         status: 200,
         headers: { "content-type": "application/json" },
@@ -93,6 +95,8 @@ describe("runExpertEvalAndPersist", () => {
     expect(result.persist.ok).toBe(true);
     expect(adapter.calls).toHaveLength(1);
     expect(sent).toHaveLength(1);
+    // FAQ-0027 (#366): recordDeps' publishable key reaches the persist call as `apikey` (#384).
+    expect(apikeys).toEqual([PUBLISHABLE_KEY]);
     const body = JSON.parse(sent[0] ?? "{}") as { p_results: { case_id: string }[] };
     expect(body.p_results[0]?.case_id).toBe(CASE_A);
   });

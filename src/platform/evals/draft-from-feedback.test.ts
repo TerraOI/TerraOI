@@ -43,11 +43,12 @@ const BASE_PAYLOAD: DraftEvalCaseFromFeedbackPayload = {
 };
 
 function transport(answer: () => Response) {
-  const sent: { url: string; body: string }[] = [];
+  const sent: { url: string; body: string; apikey: string | undefined }[] = [];
   const fetchImpl: FetchImpl = async (input, init) => {
     sent.push({
       url: input,
       body: typeof init?.body === "string" ? init.body : "",
+      apikey: (init?.headers as Record<string, string> | undefined)?.apikey,
     });
     return answer();
   };
@@ -73,6 +74,8 @@ describe("draftEvalCaseFromFeedback", () => {
     expect(outcome).toEqual({ ok: true, caseId: CASE_ID });
     expect(sent).toHaveLength(1);
     expect(sent[0]?.url).toMatch(/\/rpc\/draft_eval_case_from_feedback_v1$/);
+    // FAQ-0027 (#366): the configured publishable key travels as `apikey` (#384).
+    expect(sent[0]?.apikey).toBe(PUBLISHABLE_KEY);
     const body = JSON.parse(sent[0]?.body ?? "{}") as Record<string, unknown>;
     expect(body.p_organisation_id).toBe(ORG);
     expect(body.p_organisation_id).not.toBe(OTHER_ORG);
