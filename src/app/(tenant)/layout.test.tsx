@@ -119,6 +119,18 @@ describe("tenant layout routing island (#65 category 2, ADR-0004 §7)", () => {
       expect(routingIslands().map((island) => island.textContent)).toEqual([stamp]);
     },
   );
+
+  it("shows no routing island for a stamp shellHost refuses as non-bare (#405 N1)", async () => {
+    const actual = await vi.importActual<typeof import("@/platform/branding/load-tenant-brand")>(
+      "@/platform/branding/load-tenant-brand",
+    );
+    loadTenantBrand.mockImplementation((options: LoadBrandOptions) => actual.loadTenantBrand(options));
+    requestHeaders = new Headers({ [ROUTED_HOST_HEADER]: `${TENANT_HOST}/x` });
+    pathname = "/chat";
+    render(await TenantLayout({ children: <p>Shell child</p> }));
+    expect(screen.getByText("No services are available.")).toBeTruthy();
+    expect(routingIslands()).toHaveLength(0);
+  });
 });
 
 /** A validated tenant brand (synthetic Company1 fixture) with a versioned favicon path (FAQ-0008). */

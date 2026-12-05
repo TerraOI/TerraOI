@@ -4,8 +4,8 @@ import { parseTenantBrand, type LoadedBrand } from "@/platform/branding/tenant-b
 /**
  * Test-only: the shared customer-mode brand for `scanCustomerModePage` tests (#65, ADR-0004 §7).
  * Imported by `*.test.tsx` files, never by app code. It lives here rather than in
- * `@/components/auth/fixtures`, which the /dev/sign-in page imports and which imports nothing from
- * brand/ (FAQ-0001).
+ * `@/components/auth/fixtures` because the /dev/sign-in page imports that file, and test-only code
+ * stays out of a module app code loads.
  */
 
 /** The address the synthetic Company1 workspace is served on. */
