@@ -287,6 +287,15 @@ describe("draft reopen and correction prefill (#220 N1, N2)", () => {
 
     expect(otherVersion).toEqual({ kind: "not_found", message: "That draft is not available." });
     expect(unknown).toEqual(otherVersion);
+
+    listDrafts.mockResolvedValue({ ok: false, kind: "backend_failure", message: "The service is temporarily unavailable." });
+    const failed = await buildFormDetailView({
+      request: detailRequest(cookieHeader, `?draft=${DRAFT_ID}`),
+      templateId: UAV_TEMPLATE_ID,
+      draftSubmissionId: DRAFT_ID,
+      ports,
+    });
+    expect(failed).toEqual({ kind: "unavailable", message: "The service is temporarily unavailable." });
   });
 
   it("ignores a malformed draft id without reading drafts", async () => {

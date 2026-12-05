@@ -200,6 +200,38 @@ describe("FormRenderer", () => {
     expect(body).toMatchObject({ action: "submit", submissionId: SUBMISSION_ID });
   });
 
+  it("an edit to a reopened draft submits the edited values, not the stored draft (#220 N1)", async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(
+      new Response(JSON.stringify({ ok: true, state: "submitted", submissionId: SUPERSEDED_ID }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(
+      <FormRenderer
+        template={uavTemplate}
+        fields={extractFormFields(uavTemplate)}
+        csrfToken="csrf-123"
+        initialValues={{ airframe_check: "Tether checked", battery_pct: 92, weather_notes: "Wind 4 m/s" }}
+        draftSubmissionId={SUBMISSION_ID}
+      />,
+    );
+
+    fireEvent.change(screen.getByLabelText(/battery pct/i), { target: { value: "64" } });
+    fireEvent.click(screen.getByRole("button", { name: "Submit form" }));
+    await waitFor(() => {
+      expect(screen.getByText(/Form submitted/i)).toBeTruthy();
+    });
+    const body = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body)) as Record<string, unknown>;
+    expect(body).not.toHaveProperty("submissionId");
+    expect(body).toMatchObject({
+      action: "submit",
+      values: { airframe_check: "Tether checked", battery_pct: 64, weather_notes: "Wind 4 m/s" },
+    });
+  });
+
   it("prefills a linked correction with the submitted values and saves it as a new linked draft (#220 N2)", async () => {
     const fetchMock = vi.fn().mockResolvedValueOnce(
       new Response(JSON.stringify({ ok: true, state: "draft", submissionId: SUBMISSION_ID }), {
