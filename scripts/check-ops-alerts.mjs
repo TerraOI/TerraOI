@@ -11,9 +11,9 @@
  *   2  the check could not run: bad argument, unreadable input file, an unknown rule id
  *
  * There is no scheduled alert job here and none is proposed for a builder to write: a workflow
- * that reads a production database needs a destination and a credential story the current plan
- * level does not have (§20.8, T-004's last checkbox, issue #180's scope limit). The dry run is
- * what a builder can honestly show: each rule fired against a synthetic condition, in the open.
+ * that reads a production database needs a destination and a credential story that are still open
+ * (§20.8, T-004's environment-support checkbox, issue #180's scope limit). The dry run is what a
+ * builder can honestly show: each rule fired against a synthetic condition, in the open.
  */
 
 import { readFileSync } from "node:fs";

@@ -16,7 +16,7 @@ $ node scripts/check-ops-alerts.mjs                → exit 2 (usage), nothing e
 
 ## What is measurable on `main` today
 
-Every metric declares the relation and columns it reads (`sourceColumns`), and a metric that cannot be measured says what is owed in `owedFor`: a `table:` no migration creates, a `column:` on a merged table, or a `writer:` for a merged column nothing writes yet. The unit test parses the merged migrations (`create table`, `alter table … add column`, and view select lists) and fails if a metric reads a column that is not there without saying so, or if an `owedFor` entry names something `main` already has. That is how [#192](https://github.com/TerraOI/TerraOI/pull/192) Round 3's B7 finding (eight tables called missing after they merged) is kept from recurring.
+Every metric declares the relation and columns it reads (`sourceColumns`), and a metric that cannot be measured says what is owed in `owedFor`: a `table:` no migration creates, a `column:` on a merged table, or a `writer:` for a merged column nothing writes yet. The unit test parses the merged migrations (`create table`, `alter table … add column`, and view select lists) and fails if a metric reads a column that is not there without saying so, or if an `owedFor` entry names something `main` already has. That is how [#192](https://github.com/TerraOI/TerraOI/pull/192) Round 3's B7 finding (nine tables called missing after they merged) is kept from recurring.
 
 | Source on `main` | Metrics that read it |
 |---|---|
@@ -87,7 +87,7 @@ A rule with no threshold reports `threshold_unset` and **stays enabled for the n
 
 1. Create the dashboard and attach panels 1–7. `OWNER`
 2. Enter the seven ⟨owner-set⟩ thresholds above and the list of provider keys that count as paid, and **write the same numbers into the week's register** so a rule's behaviour is knowable without console access. `OWNER`
-3. Choose and test the alert destination (page, e-mail, or a channel) and record who is on call. `OWNER`. The destination does not exist in this repository, and a scheduled job that reads a production database needs the credential story T-004's last checkbox says may not exist on this plan level.
+3. Choose and test the alert destination (page, e-mail, or a channel) and record who is on call. `OWNER`. The destination does not exist in this repository, and a scheduled job that reads a production database needs a credential story that is still open: T-004's environment-support checkbox (where such a secret can live safely) is unticked, and the read role in step 4 does not exist yet.
 4. Create the dashboard product's NOLOGIN read role and its login user, and record them on T-004 (S6). `OWNER`
 5. Add the box-uptime probe and the OCR-queue-age probe per tenant box. `OWNER` ([box-offline-drill.md](box-offline-drill.md) proves detection within one check interval).
 6. Set retention for metric and log data. `OWNER` (§17.2 keeps the rollback artifact pair; retention decides how far back either can be read).
