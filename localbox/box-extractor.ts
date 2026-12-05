@@ -6,6 +6,7 @@ import {
   type BoxExtractorPort as PullLoopExtractor,
   type ExtractorInput,
   type ExtractorResult,
+  MAX_ARTIFACT_NOTES,
 } from "./ocr-pull";
 
 /**
@@ -101,6 +102,28 @@ export function createFixedBoxExtractor(result: BoxExtractResult): BoxExtractorP
   };
 }
 
+/**
+ * Plan §16 (Forms/OCR row): "scanned page OCR low confidence surfaced". A row the engine scores
+ * strictly below this threshold is stored with `OCR_LOW_CONFIDENCE_NOTE`, so the artifact carries
+ * a named flag and not only a bare number. Builder-chosen, not an owner ruling: 0.6 on the 0..1
+ * scale the artifact home stores, which is the common "60" cut-off for unreliable OCR words.
+ */
+export const OCR_LOW_CONFIDENCE_THRESHOLD = 0.6;
+export const OCR_LOW_CONFIDENCE_NOTE = "ocr_low_confidence";
+
+/**
+ * Adds the low-confidence note once. An engine list exactly at `MAX_ARTIFACT_NOTES` gives up its
+ * last note so the row is not refused as `notes_shape` only because of the flag; the flag outranks
+ * it. A list already over the cap is left over it, and the pull loop still refuses it.
+ */
+function withLowConfidenceNote(notes: readonly string[] | undefined): string[] {
+  const kept = notes === undefined ? [] : [...notes];
+  if (kept.includes(OCR_LOW_CONFIDENCE_NOTE)) return kept;
+  if (kept.length === MAX_ARTIFACT_NOTES) kept.pop();
+  kept.push(OCR_LOW_CONFIDENCE_NOTE);
+  return kept;
+}
+
 function parseArtifactRow(value: unknown): ArtifactInput | undefined {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
   const row = value as Record<string, unknown>;
@@ -126,6 +149,9 @@ function parseArtifactRow(value: unknown): ArtifactInput | undefined {
       return undefined;
     }
     artifact.notes = row["notes"] as string[];
+  }
+  if (artifact.confidence !== undefined && artifact.confidence < OCR_LOW_CONFIDENCE_THRESHOLD) {
+    artifact.notes = withLowConfidenceNote(artifact.notes);
   }
   return artifact;
 }
