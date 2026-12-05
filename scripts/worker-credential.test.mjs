@@ -1,7 +1,13 @@
 // Unit tests for scripts/worker-credential.mjs (T-211, #134). No database is touched: the point of
 // these assertions is the token/digest discipline and the validation that stops a typo producing a
-// credential that leases nothing.
-import { describe, expect, it } from "vitest";
+// credential that leases nothing. The CLI body is tested through runCli with an injected connection.
+import { execFileSync } from "node:child_process";
+import { copyFileSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { describe, expect, it, vi } from "vitest";
 
 import {
   digestOf,
@@ -9,6 +15,7 @@ import {
   newToken,
   parseArgs,
   revokeSql,
+  runCli,
 } from "./worker-credential.mjs";
 
 describe("worker credential issuance", () => {
@@ -98,5 +105,113 @@ describe("worker credential issuance", () => {
     expect(sql).not.toMatch(/[A-Za-z0-9_-]{43}/);
     expect(revokeSql({ label: "syn-box-company1" })).toContain("revoked_at = now()");
     expect(revokeSql({ label: "syn-box-company1" })).toContain("revoked_at is null");
+  });
+});
+
+const ORG = "11111111-1111-4111-8111-111111111111";
+const ISSUE_ARGV = ["issue", "--label", "syn-box-company1", "--executor", "local_box", "--org", ORG];
+const TOKEN_LINE = /^[A-Za-z0-9_-]{43}$/;
+
+// The entry guard used to compare import.meta.url with `file://${process.argv[1]}`. import.meta.url
+// is percent-encoded, so from a checkout whose path has a space (or a non-ASCII character, or a
+// Windows drive) the guard was false and `issue`/`revoke` exited 0 having printed and written
+// nothing. provision-tenant.mjs's pathToFileURL guard is the fix; this runs the real file from such
+// a path. Only `revoke` is run: it needs no connection and no `postgres` import.
+describe("worker credential entry guard", () => {
+  it("runs the command when the script's path contains a space", () => {
+    // realpath: macOS's tmpdir sits behind a symlink, and import.meta.url is the resolved path.
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "terraoi cred ")));
+    try {
+      const script = join(dir, "worker-credential.mjs");
+      copyFileSync(fileURLToPath(new URL("./worker-credential.mjs", import.meta.url)), script);
+      const out = execFileSync(process.execPath, [script, "revoke", "--label", "syn-box-company1"], {
+        encoding: "utf8",
+        env: { PATH: process.env.PATH ?? "" },
+      });
+      expect(out).toContain(revokeSql({ label: "syn-box-company1" }));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("worker credential CLI paths that never connect", () => {
+  it("revoke only prints SQL, even with OWNER_DB_URL set", async () => {
+    const connect = vi.fn();
+    const out = [];
+    const code = await runCli({
+      argv: ["revoke", "--label", "syn-box-company1"],
+      env: { OWNER_DB_URL: "postgresql://owner:pw@db.internal/x" },
+      connect,
+      log: (l) => out.push(l),
+    });
+    expect(code).toBe(0);
+    expect(connect).not.toHaveBeenCalled();
+    expect(out.join("\n")).toContain(revokeSql({ label: "syn-box-company1" }));
+  });
+
+  it("issue without OWNER_DB_URL prints the SQL with the digest and the token, and connects to nothing", async () => {
+    const connect = vi.fn();
+    const out = [];
+    const code = await runCli({ argv: ISSUE_ARGV, env: {}, connect, log: (l) => out.push(l) });
+    expect(code).toBe(0);
+    expect(connect).not.toHaveBeenCalled();
+    const token = out.find((l) => TOKEN_LINE.test(l));
+    expect(token).toBeDefined();
+    const printed = out.join("\n");
+    expect(printed).toContain(digestOf(token));
+    expect(printed).not.toContain("<64-hex-sha256-of-the-token>");
+  });
+});
+
+// A close failure must not replace the result (the #357 N3 pattern; #402 and #403 for job-db and
+// provision-tenant). The INSERT has committed and the token is on the screen: a rejected end()
+// used to turn that into a non-zero exit with driver text, inviting the operator to issue again.
+// The close error's text is not logged, since it can carry connection detail.
+describe("worker credential CLI when the client fails to close", () => {
+  const DSN = "postgresql://owner:supersecretvalue@db.internal:5432/postgres";
+  const closeError = () => new Error(`secret-dsn-detail: connection to ${DSN} reset`);
+
+  it("a committed insert still exits 0, keeps the printed token, and logs one sanitized warning", async () => {
+    const insertCredential = vi.fn().mockResolvedValue(undefined);
+    const end = vi.fn().mockRejectedValue(closeError());
+    const connect = vi.fn(() => ({ insertCredential, end }));
+    const out = [];
+    const code = await runCli({
+      argv: ISSUE_ARGV,
+      env: { OWNER_DB_URL: DSN },
+      connect,
+      log: (l) => out.push(l),
+    });
+    expect(code).toBe(0);
+    expect(connect).toHaveBeenCalledWith(DSN);
+    expect(end).toHaveBeenCalledTimes(1);
+    const token = out.find((l) => TOKEN_LINE.test(l));
+    expect(token).toBeDefined();
+    expect(insertCredential).toHaveBeenCalledWith({
+      label: "syn-box-company1",
+      digest: digestOf(token),
+      executor: "local_box",
+      orgs: [ORG],
+    });
+    expect(out.filter((l) => /did not close cleanly/.test(l))).toHaveLength(1);
+    expect(out.join("\n")).not.toMatch(/secret-dsn-detail|supersecretvalue|db\.internal|postgresql:/);
+  });
+
+  it("an insert error is the error surfaced, not the later close error, and no token is printed", async () => {
+    const insertError = new Error("duplicate key value violates unique constraint");
+    const end = vi.fn().mockRejectedValue(closeError());
+    const out = [];
+    await expect(
+      runCli({
+        argv: ISSUE_ARGV,
+        env: { OWNER_DB_URL: DSN },
+        connect: () => ({ insertCredential: vi.fn().mockRejectedValue(insertError), end }),
+        log: (l) => out.push(l),
+      }),
+    ).rejects.toBe(insertError);
+    expect(end).toHaveBeenCalledTimes(1);
+    expect(out.some((l) => TOKEN_LINE.test(l))).toBe(false);
+    expect(out.join("\n")).not.toMatch(/secret-dsn-detail|supersecretvalue/);
   });
 });
