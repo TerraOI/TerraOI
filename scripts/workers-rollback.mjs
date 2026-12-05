@@ -19,6 +19,15 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const KNOWN_ENVIRONMENTS = ["staging", "production"];
 
+// The two Workers this repository deploys, and the environments each config declares. The web Worker
+// is `wrangler.jsonc` (found by wrangler in the repo root, so no --config); the extraction Worker is
+// `workers/wrangler.jsonc`, which declares only env.staging: its production Worker is the top level,
+// so `--env production` against it would not mean what it says and is refused rather than guessed.
+const WORKERS = {
+  web: { configArgs: [], environments: KNOWN_ENVIRONMENTS },
+  extraction: { configArgs: ["--config", "workers/wrangler.jsonc"], environments: ["staging"] },
+};
+
 // The runbook's proposed retention (T-404 "Assumed, decision owed": three versions and the last two
 // published generations). It stays a default until the `workers/` deployment makes it a setting.
 const DEFAULT_DEPTH = 3;
@@ -49,10 +58,23 @@ export function resolveWranglerBin(fromDir = process.cwd()) {
   return "wrangler";
 }
 
-/** Environment names this repository's `wrangler.jsonc` knows. A typo must not answer "no versions". */
-export function assertKnownEnvironment(env) {
-  if (!KNOWN_ENVIRONMENTS.includes(env)) {
-    throw new RollbackError("unknown environment", `"${env}" is not one of ${KNOWN_ENVIRONMENTS.join(", ")} — fix the name before reading the listing`);
+/** Which Worker a command targets: `web` (default) or `extraction`. Anything else is refused. */
+export function workerTarget(worker = "web") {
+  const target = Object.hasOwn(WORKERS, worker) ? WORKERS[worker] : undefined;
+  if (!target) {
+    throw new RollbackError("unknown worker", `"${worker}" is not one of ${Object.keys(WORKERS).join(", ")}`);
+  }
+  return { worker, configArgs: [...target.configArgs], environments: [...target.environments] };
+}
+
+/** Environment names the target Worker's config knows. A typo must not answer "no versions". */
+export function assertKnownEnvironment(env, worker = "web") {
+  const { environments } = workerTarget(worker);
+  if (!environments.includes(env)) {
+    throw new RollbackError(
+      "unknown environment",
+      `"${env}" is not one of ${environments.join(", ")} for the ${worker} Worker — fix the name before reading the listing`,
+    );
   }
   return env;
 }
@@ -61,8 +83,8 @@ export function assertKnownEnvironment(env) {
  * Production is the owner's (§20.8). The module can be told explicitly, because the same code path is
  * what the owner will use by hand; the default refuses so that an agent cannot reach it by omission.
  */
-export function assertEnvironmentAllowed(env, { allowProduction = false } = {}) {
-  assertKnownEnvironment(env);
+export function assertEnvironmentAllowed(env, { allowProduction = false, worker = "web" } = {}) {
+  assertKnownEnvironment(env, worker);
   if (env === "production" && !allowProduction) {
     throw new RollbackError(
       "owner-only",
@@ -139,9 +161,10 @@ export function parseDeploymentsList(raw, env) {
   return versions;
 }
 
-export function listVersions({ exec, wranglerBin = resolveWranglerBin() }, env) {
-  assertKnownEnvironment(env);
-  const raw = exec(wranglerBin, "deployments", "list", "--env", env, "--json");
+export function listVersions({ exec, wranglerBin = resolveWranglerBin(), worker = "web" }, env) {
+  const { configArgs } = workerTarget(worker);
+  assertKnownEnvironment(env, worker);
+  const raw = exec(wranglerBin, "deployments", "list", ...configArgs, "--env", env, "--json");
   return parseDeploymentsList(raw, env);
 }
 
@@ -167,23 +190,27 @@ export function servingVersionId(versions) {
   return (full ?? onNewest[0])?.versionId;
 }
 
-export function rollbackCommand({ env, versionId, message = DEFAULT_ROLLBACK_MESSAGE, wranglerBin = "wrangler" }) {
-  assertKnownEnvironment(env);
+export function rollbackCommand({ env, versionId, message = DEFAULT_ROLLBACK_MESSAGE, wranglerBin = "wrangler", worker = "web" }) {
+  const { configArgs } = workerTarget(worker);
+  assertKnownEnvironment(env, worker);
   assertVersionId(versionId);
-  // wrangler 4.157: `wrangler rollback <version-id> --env … --message … --yes`
+  // wrangler 4.157: `wrangler rollback <version-id> [--config …] --env … --message … --yes`
   // (there is no `wrangler deployments rollback`).
-  return [wranglerBin, "rollback", versionId, "--env", env, "--message", message, "--yes"];
+  return [wranglerBin, "rollback", versionId, ...configArgs, "--env", env, "--message", message, "--yes"];
 }
 
 /**
  * The one entry point the CLI and the runbook use. Dry-run by default: the rehearsal value is in seeing
  * the exact command, and an accidental deploy during a rehearsal is worse than no rehearsal.
  */
-export function rollbackVersion({ exec, wranglerBin = resolveWranglerBin() }, { env, versionId, dryRun = true, allowProduction = false, depth = DEFAULT_DEPTH, message = DEFAULT_ROLLBACK_MESSAGE } = {}) {
-  assertEnvironmentAllowed(env, { allowProduction });
+export function rollbackVersion(
+  { exec, wranglerBin = resolveWranglerBin() },
+  { env, versionId, worker = "web", dryRun = true, allowProduction = false, depth = DEFAULT_DEPTH, message = DEFAULT_ROLLBACK_MESSAGE } = {},
+) {
+  assertEnvironmentAllowed(env, { allowProduction, worker });
   assertVersionId(versionId);
 
-  const versions = listVersions({ exec, wranglerBin }, env);
+  const versions = listVersions({ exec, wranglerBin, worker }, env);
   const retained = recentVersions(versions, depth);
   const chosen = versions.find((v) => v.versionId === versionId);
   if (!chosen) {
@@ -199,7 +226,7 @@ export function rollbackVersion({ exec, wranglerBin = resolveWranglerBin() }, { 
     );
   }
 
-  const command = rollbackCommand({ env, versionId, message, wranglerBin });
+  const command = rollbackCommand({ env, versionId, message, wranglerBin, worker });
   if (dryRun) return { dryRun: true, command, target: chosen, retained };
 
   const output = exec(...command);
@@ -207,13 +234,14 @@ export function rollbackVersion({ exec, wranglerBin = resolveWranglerBin() }, { 
 }
 
 // ── CLI ────────────────────────────────────────────────────────────────────────────────────────
-// Usage (the runbook quotes these exact lines):
+// Usage (the runbook quotes these exact lines; run from the repository root):
 //   node scripts/workers-rollback.mjs --env staging --list
 //   node scripts/workers-rollback.mjs --env staging --to <version-id>                 # dry-run: prints the command
 //   node scripts/workers-rollback.mjs --env staging --to <version-id> --execute       # the rehearsal step
+//   add `--worker extraction` to target workers/wrangler.jsonc (terraoi-extraction-staging)
 // Exit codes: 0 ok · 1 refused (a rule above stopped it) · 2 usage
 const USAGE =
-  "usage: node scripts/workers-rollback.mjs --env staging --list | --to <version-id> [--execute] [--allow-production] [--depth N]";
+  "usage: node scripts/workers-rollback.mjs [--worker web|extraction] --env staging --list | --to <version-id> [--execute] [--allow-production] [--depth N]";
 
 function main() {
   const argv = process.argv.slice(2);
@@ -231,17 +259,19 @@ function main() {
   const wranglerBin = resolveWranglerBin(dirname(fileURLToPath(import.meta.url)));
   const exec = (...args) => execFileSync(args[0], args.slice(1), { encoding: "utf8", shell: process.platform === "win32" && /\.CMD$/i.test(args[0]) });
   const depth = Number(flag("depth") ?? DEFAULT_DEPTH);
+  const worker = flag("worker") ?? "web";
   try {
     if (!target) {
-      const versions = listVersions({ exec, wranglerBin }, env);
+      const versions = listVersions({ exec, wranglerBin, worker }, env);
       for (const v of recentVersions(versions, depth)) {
         console.log(`${v.versionId}  ${v.createdOn}  ${v.percentage}%`);
       }
-      console.log(`(${versions.length} version row(s) listed for ${env}; ${DEFAULT_DEPTH} retained by the runbook's proposed depth)`);
+      console.log(`(${versions.length} version row(s) listed for the ${worker} Worker in ${env}; ${DEFAULT_DEPTH} retained by the runbook's proposed depth)`);
       return;
     }
     const result = rollbackVersion({ exec, wranglerBin }, {
       env,
+      worker,
       versionId: target,
       dryRun: !argv.includes("--execute"),
       allowProduction: argv.includes("--allow-production"),

@@ -2,8 +2,8 @@
 
 **Status: prepared, not run — owed, not waived.** Two things block every run today, and both are named rather than worked around:
 
-1. [#177](https://github.com/TerraOI/TerraOI/issues/177) is open with the `policy-violation` label, and `.github/workflows/deploy-staging.yml` refuses to deploy while any such issue is open — so no staging environment can be brought up to restore into ([COORDINATION §6a](../COORDINATION.md): a rehearsal that could not run is recorded as owed).
-2. There is no realistic corpus to restore: the storage path is still the deliberate `null` at `src/platform/knowledge/upload-adapters.ts:19`, so **every upload route answers 503** and no document has ever been ingested into staging (U-1 in [BACKLOG.md, carried by draft #190](https://github.com/TerraOI/TerraOI/pull/190)). A rehearsal now would exercise rows and auth only, and would report a coverage it does not have.
+1. Staging is not fully up. [#177](https://github.com/TerraOI/TerraOI/issues/177) is closed and `deploy-staging.yml` runs, but in [run 47530822838](https://github.com/TerraOI/TerraOI/actions/runs/47530822838) (2026-12-05) the web Worker step failed with "Could not find zone for `terraoi.app`" (a T-004 DNS step), so there is no serving staging app to restore behind ([COORDINATION §6a](../COORDINATION.md): a rehearsal that could not run is recorded as owed).
+2. There is no realistic corpus to restore. The upload path on `main` is no longer the `null` seam this line first named (`src/platform/knowledge/upload-adapters.ts` now wires Supabase Storage under the user's token), but with no serving staging app no document has been ingested into staging (U-1 in [BACKLOG.md, carried by draft #190](https://github.com/TerraOI/TerraOI/pull/190)). A rehearsal now would exercise rows and auth only, and would report a coverage it does not have.
 
 pgTAP and `pg_dump`/`psql` against a real Postgres also do not run on this machine — no Docker, so CI's `database` job is the only venue (FAQ-0009). Everything below is the procedure the owner runs, with the exact commands, plus the assertions that make the run mean something.
 

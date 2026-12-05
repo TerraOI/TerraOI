@@ -18,13 +18,16 @@ import {
   rollbackCommand,
   rollbackVersion,
   servingVersionId,
+  workerTarget,
 } from "./workers-rollback.mjs";
 
 // Fixture rebuilt from wrangler 4.157.0 `deployments list --json` shape (see workers-sdk
 // packages/wrangler/src/__tests__/versions/deployments/deployments.list.test.ts): a top-level
 // array of `{ id, created_on, source, strategy, versions: [{ version_id, percentage }] }`.
 // Timestamps are on the deployment; versions do not carry created_on or git revision here.
-// Every value is synthetic; version ids are UUID-shaped, not real.
+// Every value is synthetic; version ids are UUID-shaped, not real. This fixture is hand-written to
+// that shape, not captured from a real account: no `deployments list` output has been recorded yet
+// (Round 2's note; docs/runbooks/rollback.md says the same until one real listing is in the register).
 const LIST = JSON.stringify([
   {
     id: "d-00000000-0000-4000-8000-000000000001",
@@ -137,6 +140,60 @@ describe("choosing a rollback target", () => {
     expect(() => assertEnvironmentAllowed("production")).toThrowError(/owner-only/);
     expect(() => assertEnvironmentAllowed("production", { allowProduction: true })).not.toThrow();
     expect(() => assertEnvironmentAllowed("staging")).not.toThrow();
+  });
+});
+
+describe("which Worker a rollback targets (Round 3 B5)", () => {
+  // Two Workers deploy: the web Worker (wrangler.jsonc, terraoi-web / terraoi-web-staging) and the
+  // extraction Worker (workers/wrangler.jsonc, terraoi-extraction / terraoi-extraction-staging). A
+  // rollback that does not say which one it is aimed at rolls back whichever config wrangler finds.
+  it("defaults to the web Worker, with no --config, exactly as before", () => {
+    expect(workerTarget("web")).toEqual({ worker: "web", configArgs: [], environments: ["staging", "production"] });
+    const exec = fakeExec();
+    listVersions({ exec: exec.run, wranglerBin: "wrangler" }, "staging");
+    expect(exec.calls).toEqual([["wrangler", "deployments", "list", "--env", "staging", "--json"]]);
+  });
+
+  it("aims both the listing and the rollback at workers/wrangler.jsonc for the extraction Worker", () => {
+    const exec = fakeExec();
+    const r = rollbackVersion(
+      { exec: exec.run, wranglerBin: "wrangler" },
+      { worker: "extraction", env: "staging", versionId: "a2000000-0000-4000-8000-000000000002", dryRun: false },
+    );
+    expect(exec.calls[0]).toEqual(["wrangler", "deployments", "list", "--config", "workers/wrangler.jsonc", "--env", "staging", "--json"]);
+    expect(r.command).toEqual([
+      "wrangler",
+      "rollback",
+      "a2000000-0000-4000-8000-000000000002",
+      "--config",
+      "workers/wrangler.jsonc",
+      "--env",
+      "staging",
+      "--message",
+      "TerraOI runbook rollback (named version id)",
+      "--yes",
+    ]);
+    expect(exec.calls[1]).toEqual(r.command);
+  });
+
+  it("refuses production for the extraction Worker, whose config declares no env.production", () => {
+    // workers/wrangler.jsonc has only env.staging; its production Worker is the top level. Passing
+    // `--env production` there would not mean what it says, so the helper refuses before any call.
+    const exec = fakeExec();
+    expect(() =>
+      rollbackVersion(
+        { exec: exec.run, wranglerBin: "wrangler" },
+        { worker: "extraction", env: "production", allowProduction: true, versionId: "a2000000-0000-4000-8000-000000000002" },
+      ),
+    ).toThrowError(/unknown environment/);
+    expect(exec.calls).toEqual([]);
+  });
+
+  it("refuses a Worker name it does not know, before reading any listing", () => {
+    expect(() => workerTarget("extractor")).toThrowError(/unknown worker/);
+    const exec = fakeExec();
+    expect(() => listVersions({ exec: exec.run, wranglerBin: "wrangler", worker: "terraoi-web" }, "staging")).toThrowError(/unknown worker/);
+    expect(exec.calls).toEqual([]);
   });
 });
 

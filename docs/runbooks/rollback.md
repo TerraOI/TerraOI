@@ -1,15 +1,29 @@
 # Rollback (plan §17.2 step 5, §16 Operations row)
 
-**Status: the tool exists and is unit-tested; no rollback has ever been executed anywhere.** The staging rehearsal is gated on [#177](https://github.com/TerraOI/TerraOI/issues/177) (open `policy-violation` → `deploy-staging.yml` refuses), and production is not reachable from a builder machine by design (plan §20.8). What is proved today is the *decision logic*, in `scripts/workers-rollback.test.mjs`; what is owed is the run.
+**Status: the tool exists and is unit-tested; no rollback has ever been executed anywhere.** [#177](https://github.com/TerraOI/TerraOI/issues/177) is closed and `deploy-staging.yml` runs, but the staging web Worker has not deployed yet ([run 47530822838](https://github.com/TerraOI/TerraOI/actions/runs/47530822838): the extraction Worker deployed, the web Worker failed on the `terraoi.app` zone, a T-004 DNS step), so there is no deploy A / deploy B pair to roll back between. Production is not reachable from a builder machine by design (plan §20.8). What is proved today is the *decision logic*, in `scripts/workers-rollback.test.mjs`; what is owed is the run.
+
+**The listing parser has not met a real listing.** The test fixture is hand-written to the wrangler 4.157 `deployments list --json` shape, not captured from an account. Until one real listing is recorded in the register, treat a parse refusal on first use as a fixture gap to fix, not as an empty account.
 
 ## The rule this enforces
 
-§17.2 and [T-404](../tasks/T-404-production-readiness.md): **rollback is an app artifact plus an index generation, never "the last deploy."** So a rollback names two things — the `wrangler` version id and the pinned `embedding_indexes` generation — and both are written down before the command is typed. "We rolled back" is not evidence; a pair of ids is.
+§17.2 and T-404 (the packet text is carried by [#190](https://github.com/TerraOI/TerraOI/pull/190) until it merges): **rollback is an app artifact plus an index generation, never "the last deploy."** So a rollback names two things — the `wrangler` version id and the pinned `embedding_indexes` generation — and both are written down before the command is typed. "We rolled back" is not evidence; a pair of ids is.
+
+## Which Worker, and in which order
+
+Two Workers deploy (see [production-release.md](production-release.md)), and every rollback names the one it targets. The helper defaults to the web Worker and takes `--worker extraction` for the other; run it from the repository root.
+
+| `--worker` | Config | Staging | Production |
+|---|---|---|---|
+| `web` (default) | `wrangler.jsonc` | `terraoi-web-staging` | `terraoi-web` (`env.production`, owner-only) |
+| `extraction` | `workers/wrangler.jsonc` | `terraoi-extraction-staging` | refused by the helper: that config declares no `env.production`, so its production Worker is the top level and `--env production` would not mean what it says. An owner rollback there is `pnpm exec wrangler rollback <VERSION_ID> --config workers/wrangler.jsonc --message "<WHY>"` by hand, until the config gains an `env.production` block |
+
+**Rolling back both: the web Worker first, then the extraction Worker**, the reverse of the deploy order. The older web version is then briefly served by the newer extraction Worker, a newer server under an older caller, which is the forward-compatible direction this runbook already relies on for schema. The other order puts the newer web Worker in front of an older extraction Worker that may not have the `ObjectUrlMint` method it calls. Before rolling the extraction Worker back at all, check that the target version still exports `ObjectUrlMint` with the call the serving web version makes; if only the web Worker regressed, roll back only the web Worker and record that the extraction Worker stayed.
 
 ## Step 1 — see what is actually available · `AGENT`
 
 ```bash
 node scripts/workers-rollback.mjs --env staging --list
+node scripts/workers-rollback.mjs --worker extraction --env staging --list
 ```
 
 Prints the retained versions newest-first: version id, deployment timestamp, traffic percentage (from `wrangler deployments list --json`, wrangler 4.157). The helper resolves `node_modules/.bin/wrangler` so a bare PATH is not required; `pnpm exec wrangler …` is equivalent for hand runs. The default depth is three, which is the retention T-404 proposes; it becomes a real setting when the `workers/` deployment exists. `--depth N` overrides it for the rehearsal.
@@ -26,6 +40,7 @@ The helper refuses, before touching an account:
 ```bash
 node scripts/workers-rollback.mjs --env staging --to <VERSION_ID>            # prints the command, changes nothing
 node scripts/workers-rollback.mjs --env staging --to <VERSION_ID> --execute  # the rehearsal step
+# the extraction Worker: the same lines with --worker extraction, run after the web Worker's
 ```
 
 Dry-run is the default. The command is built as an argument array, never a shell string, and the tests assert it carries no token, secret or URL material (AGENTS §4.6).
@@ -49,7 +64,7 @@ The app artifact is only half the pair. Retrieval answers from the pinned `embed
 
 ## Step 5 — record it
 
-In the week's `docs/status/YYYY-Www.md`: the before/after `wrangler deployments list` pair, the generation pinned before and after, the preflight line, and **what the rollback did not undo** — §17.2 is explicit that an app or DNS rollback does not undo database, published-source or external-action changes, and a runbook that implies otherwise causes the next incident.
+In the week's `docs/status/YYYY-Www.md`: which Worker(s) were rolled back and in which order, the before/after `wrangler deployments list` pair for each, the generation pinned before and after, the preflight line, and **what the rollback did not undo** — §17.2 is explicit that an app or DNS rollback does not undo database, published-source or external-action changes, and a runbook that implies otherwise causes the next incident.
 
 ## Failure behaviour, written as rules
 
@@ -65,6 +80,7 @@ In the week's `docs/status/YYYY-Www.md`: the before/after `wrangler deployments 
 
 | Item | Why not | Human step that unblocks it |
 |---|---|---|
-| Deploy A, deploy B, roll back to B→A on staging | #177 blocks staging deploys | owner closes [#177](https://github.com/TerraOI/TerraOI/issues/177) |
+| Deploy A, deploy B, roll back to B→A on staging | the staging web Worker has not deployed yet (zone not found, run 47530822838) | T-004: the `terraoi.app` zone and staging DNS records, then two green `deploy-staging` runs |
+| The same pair for the extraction Worker, then both in order | the same | the same, plus the extraction Worker's `JOB_DB` binding and secrets (T-004) |
 | Index-generation switch and revert | T-113's pointer switch is not on `main` | the lane lands T-113's SQL half (slot `036`) |
 | A production rollback | production does not exist, and the tool refuses it without an owner flag | T-004's production provisioning + the owner's `--allow-production` |
