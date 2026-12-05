@@ -63,6 +63,8 @@ async function setupFixture(overrides: Partial<FormsPorts> = {}) {
   const saveDraft = vi.fn().mockResolvedValue({ ok: true, submissionId: SUBMISSION_ID });
   const submitDraft = vi.fn().mockResolvedValue({ ok: true, submissionId: SUBMISSION_ID });
   const saveAndSubmit = vi.fn().mockResolvedValue({ ok: true, submissionId: SUBMISSION_ID });
+  const listDrafts = vi.fn().mockResolvedValue({ ok: true, drafts: [] });
+  const getSubmittedValues = vi.fn().mockResolvedValue({ ok: true, submission: null });
 
   const ports: FormsPorts = {
     now: () => NOW,
@@ -81,11 +83,22 @@ async function setupFixture(overrides: Partial<FormsPorts> = {}) {
       permittedProjectIds: [],
     }),
     policyRevision: async () => 1,
-    formsRpc: { listTemplates, getTemplate, saveDraft, submitDraft, saveAndSubmit },
+    formsRpc: { listTemplates, getTemplate, saveDraft, submitDraft, saveAndSubmit, listDrafts, getSubmittedValues },
     ...overrides,
   };
 
-  return { ports, cookieHeader, csrfToken, listTemplates, getTemplate, saveDraft, submitDraft, saveAndSubmit };
+  return {
+    ports,
+    cookieHeader,
+    csrfToken,
+    listTemplates,
+    getTemplate,
+    saveDraft,
+    submitDraft,
+    saveAndSubmit,
+    listDrafts,
+    getSubmittedValues,
+  };
 }
 
 describe("forms views (GET /forms, GET /forms/:id)", () => {
@@ -184,6 +197,160 @@ describe("forms views (GET /forms, GET /forms/:id)", () => {
       },
     });
     expect(suspended.kind).toBe("no_access");
+  });
+});
+
+describe("draft reopen and correction prefill (#220 N1, N2)", () => {
+  const DRAFT_ID = "aa000000-0000-4000-8000-0000000000d1";
+  const PRIOR_ID = "aa000000-0000-4000-8000-0000000000c1";
+  const STORED = { airframe_check: "Tether checked", battery_pct: 91, weather_notes: "Calm" };
+  const uavDraft = {
+    id: DRAFT_ID,
+    templateId: UAV_TEMPLATE_ID,
+    templateVersion: "v1",
+    values: { ...STORED, retired_field: "dropped" },
+    supersedesSubmissionId: PRIOR_ID,
+    updatedAt: "2026-12-04T09:30:00.000Z",
+  };
+
+  function detailRequest(cookieHeader: string, query: string): Request {
+    return new Request(`https://company1.terraoi.app/forms/${UAV_TEMPLATE_ID}${query}`, {
+      headers: { cookie: cookieHeader },
+    });
+  }
+
+  it("lists the caller's drafts for the listed templates only", async () => {
+    const { ports, cookieHeader, listDrafts } = await setupFixture();
+    const gprDraft = { ...uavDraft, id: SUBMISSION_ID, templateId: GPR_TEMPLATE_ID };
+    listDrafts.mockResolvedValue({ ok: true, drafts: [uavDraft, gprDraft] });
+
+    const view = await buildFormsListView({
+      request: new Request("https://company1.terraoi.app/forms", { headers: { cookie: cookieHeader } }),
+      ports,
+    });
+
+    expect(view.kind === "ready" && view.drafts.map((d) => d.id)).toEqual([DRAFT_ID]);
+    expect(listDrafts).toHaveBeenCalledWith({
+      accessToken: "supa-access-1",
+      context: expect.objectContaining({ organisationId: COMPANY1_ORG }),
+    });
+
+    listDrafts.mockResolvedValue({ ok: false, kind: "backend_failure", message: "The service is temporarily unavailable." });
+    const failed = await buildFormsListView({
+      request: new Request("https://company1.terraoi.app/forms", { headers: { cookie: cookieHeader } }),
+      ports,
+    });
+    expect(failed.kind).toBe("unavailable");
+  });
+
+  it("reopens the caller's own draft with its declared values, id and correction link", async () => {
+    const { ports, cookieHeader, listDrafts, getSubmittedValues } = await setupFixture();
+    listDrafts.mockResolvedValue({ ok: true, drafts: [uavDraft] });
+
+    const view = await buildFormDetailView({
+      request: detailRequest(cookieHeader, `?draft=${DRAFT_ID}`),
+      templateId: UAV_TEMPLATE_ID,
+      draftSubmissionId: DRAFT_ID,
+      supersedesSubmissionId: SUBMISSION_ID,
+      ports,
+    });
+
+    expect(view.kind).toBe("ready");
+    if (view.kind === "ready") {
+      expect(view.initialValues).toEqual(STORED);
+      expect(view.draftSubmissionId).toBe(DRAFT_ID);
+      // The draft's own link wins over a ?supersedes= in the URL.
+      expect(view.supersedesSubmissionId).toBe(PRIOR_ID);
+    }
+    expect(listDrafts).toHaveBeenCalledWith(
+      expect.objectContaining({ accessToken: "supa-access-1", templateId: UAV_TEMPLATE_ID }),
+    );
+    expect(getSubmittedValues).not.toHaveBeenCalled();
+  });
+
+  it("refuses a draft id the caller cannot list, or one pinned to another version, with one answer", async () => {
+    const { ports, cookieHeader, listDrafts } = await setupFixture();
+    listDrafts.mockResolvedValue({ ok: true, drafts: [{ ...uavDraft, templateVersion: "v0" }] });
+
+    const otherVersion = await buildFormDetailView({
+      request: detailRequest(cookieHeader, `?draft=${DRAFT_ID}`),
+      templateId: UAV_TEMPLATE_ID,
+      draftSubmissionId: DRAFT_ID,
+      ports,
+    });
+    const unknown = await buildFormDetailView({
+      request: detailRequest(cookieHeader, `?draft=${SUBMISSION_ID}`),
+      templateId: UAV_TEMPLATE_ID,
+      draftSubmissionId: SUBMISSION_ID,
+      ports,
+    });
+
+    expect(otherVersion).toEqual({ kind: "not_found", message: "That draft is not available." });
+    expect(unknown).toEqual(otherVersion);
+  });
+
+  it("ignores a malformed draft id without reading drafts", async () => {
+    const { ports, cookieHeader, listDrafts } = await setupFixture();
+    const view = await buildFormDetailView({
+      request: detailRequest(cookieHeader, "?draft=not-a-uuid"),
+      templateId: UAV_TEMPLATE_ID,
+      draftSubmissionId: "not-a-uuid",
+      ports,
+    });
+    expect(view.kind === "ready" && view.initialValues).toBeUndefined();
+    expect(listDrafts).not.toHaveBeenCalled();
+  });
+
+  it("prefills a linked correction from a readable submission of the same template", async () => {
+    const { ports, cookieHeader, getSubmittedValues } = await setupFixture();
+    getSubmittedValues.mockResolvedValue({
+      ok: true,
+      submission: { id: PRIOR_ID, templateId: UAV_TEMPLATE_ID, templateVersion: "v1", values: { ...STORED, gone: 1 } },
+    });
+
+    const view = await buildFormDetailView({
+      request: detailRequest(cookieHeader, `?supersedes=${PRIOR_ID}`),
+      templateId: UAV_TEMPLATE_ID,
+      supersedesSubmissionId: PRIOR_ID,
+      ports,
+    });
+
+    expect(view.kind).toBe("ready");
+    if (view.kind === "ready") {
+      expect(view.supersedesSubmissionId).toBe(PRIOR_ID);
+      expect(view.initialValues).toEqual(STORED);
+      expect(view.draftSubmissionId).toBeUndefined();
+    }
+    expect(getSubmittedValues).toHaveBeenCalledWith(
+      expect.objectContaining({
+        accessToken: "supa-access-1",
+        submissionId: PRIOR_ID,
+        context: expect.objectContaining({ organisationId: COMPANY1_ORG }),
+      }),
+    );
+  });
+
+  it("refuses a cross-tenant, unknown or other-template supersedes id without prefilling", async () => {
+    const { ports, cookieHeader, getSubmittedValues } = await setupFixture();
+    const crossTenant = await buildFormDetailView({
+      request: detailRequest(cookieHeader, `?supersedes=${PRIOR_ID}`),
+      templateId: UAV_TEMPLATE_ID,
+      supersedesSubmissionId: PRIOR_ID,
+      ports,
+    });
+    getSubmittedValues.mockResolvedValue({
+      ok: true,
+      submission: { id: PRIOR_ID, templateId: GPR_TEMPLATE_ID, templateVersion: "v1", values: STORED },
+    });
+    const otherTemplate = await buildFormDetailView({
+      request: detailRequest(cookieHeader, `?supersedes=${PRIOR_ID}`),
+      templateId: UAV_TEMPLATE_ID,
+      supersedesSubmissionId: PRIOR_ID,
+      ports,
+    });
+
+    expect(crossTenant).toEqual({ kind: "not_found", message: "That submission cannot be corrected here." });
+    expect(otherTemplate).toEqual(crossTenant);
   });
 });
 

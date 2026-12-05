@@ -208,6 +208,136 @@ describe("forms RPC client (unit)", () => {
   });
 });
 
+describe("forms RPC client: draft and submitted-value reads (#220 N1, N2)", () => {
+  const DRAFT_ROW = {
+    id: SUBMISSION_ID,
+    template_id: uavRow.id,
+    template_version: "v1",
+    values_json: VALID_UAV_VALUES,
+    supersedes_submission_id: null,
+    created_at: "2026-12-04T09:00:00+00:00",
+    updated_at: "2026-12-04T09:30:00+00:00",
+  };
+
+  function recordingFetch(respond: (path: string) => Response) {
+    const calls: Array<{ path: string; auth: string | null; body: Record<string, unknown> }> = [];
+    const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+      const path = new URL(url).pathname.replace("/rest/v1", "");
+      calls.push({
+        path,
+        auth: new Headers(init?.headers).get("authorization"),
+        body: JSON.parse(String(init?.body)) as Record<string, unknown>,
+      });
+      return respond(path);
+    });
+    return { calls, fetchImpl };
+  }
+
+  it("lists the caller's drafts through list_form_drafts_v1 with the tenant from TenantContext", async () => {
+    const { calls, fetchImpl } = recordingFetch(() => new Response(JSON.stringify([DRAFT_ROW]), { status: 200 }));
+    const client = createFormsRpcClient({
+      postgrestBaseUrl: "https://example.supabase.co/rest/v1",
+      publishableKey: PUBLISHABLE_KEY,
+      fetchImpl,
+    });
+
+    const all = await client.listDrafts({ context: CTX_1, accessToken: "token-company1" });
+    const one = await client.listDrafts({ context: CTX_1, accessToken: "token-company1", templateId: uavRow.id });
+
+    expect(all).toEqual({
+      ok: true,
+      drafts: [
+        {
+          id: SUBMISSION_ID,
+          templateId: uavRow.id,
+          templateVersion: "v1",
+          values: VALID_UAV_VALUES,
+          supersedesSubmissionId: null,
+          updatedAt: "2026-12-04T09:30:00.000Z",
+        },
+      ],
+    });
+    expect(one.ok).toBe(true);
+    expect(calls.map((c) => c.path)).toEqual(["/rpc/list_form_drafts_v1", "/rpc/list_form_drafts_v1"]);
+    expect(calls[0]?.auth).toBe("Bearer token-company1");
+    expect(calls[0]?.body).toEqual({ p_organisation_id: COMPANY1_ORG, p_template_id: null });
+    expect(calls[1]?.body).toEqual({ p_organisation_id: COMPANY1_ORG, p_template_id: uavRow.id });
+  });
+
+  it("reads one submitted row through get_form_submission_values_v1 and maps no row to null", async () => {
+    const { calls, fetchImpl } = recordingFetch(() =>
+      new Response(
+        JSON.stringify([
+          { id: SUPERSEDED_ID, template_id: uavRow.id, template_version: "v1", values_json: VALID_UAV_VALUES },
+        ]),
+        { status: 200 },
+      ),
+    );
+    const client = createFormsRpcClient({
+      postgrestBaseUrl: "https://example.supabase.co/rest/v1",
+      publishableKey: PUBLISHABLE_KEY,
+      fetchImpl,
+    });
+    const found = await client.getSubmittedValues({
+      context: CTX_1,
+      accessToken: "token-company1",
+      submissionId: SUPERSEDED_ID,
+    });
+    expect(found).toEqual({
+      ok: true,
+      submission: { id: SUPERSEDED_ID, templateId: uavRow.id, templateVersion: "v1", values: VALID_UAV_VALUES },
+    });
+    expect(calls[0]?.path).toBe("/rpc/get_form_submission_values_v1");
+    expect(calls[0]?.body).toEqual({ p_organisation_id: COMPANY1_ORG, p_submission_id: SUPERSEDED_ID });
+
+    const emptyClient = createFormsRpcClient({
+      postgrestBaseUrl: "https://example.supabase.co/rest/v1",
+      publishableKey: PUBLISHABLE_KEY,
+      fetchImpl: async () => new Response("[]", { status: 200 }),
+    });
+    expect(
+      await emptyClient.getSubmittedValues({ context: CTX_2, accessToken: "token-company2", submissionId: SUPERSEDED_ID }),
+    ).toEqual({ ok: true, submission: null });
+  });
+
+  it("refuses malformed ids locally and malformed rows as backend_failure", async () => {
+    const fetchImpl = vi.fn();
+    const client = createFormsRpcClient({
+      postgrestBaseUrl: "https://example.supabase.co/rest/v1",
+      publishableKey: PUBLISHABLE_KEY,
+      fetchImpl,
+    });
+    const badTemplate = await client.listDrafts({ context: CTX_1, accessToken: "t", templateId: "nope" });
+    const badSubmission = await client.getSubmittedValues({ context: CTX_1, accessToken: "t", submissionId: "nope" });
+    expect(badTemplate.ok === false && badTemplate.kind).toBe("validation");
+    expect(badSubmission.ok === false && badSubmission.kind).toBe("validation");
+    expect(fetchImpl).not.toHaveBeenCalled();
+
+    const malformed = createFormsRpcClient({
+      postgrestBaseUrl: "https://example.supabase.co/rest/v1",
+      publishableKey: PUBLISHABLE_KEY,
+      fetchImpl: async () => new Response(JSON.stringify([{ ...DRAFT_ROW, values_json: "not an object" }]), { status: 200 }),
+    });
+    const drafts = await malformed.listDrafts({ context: CTX_1, accessToken: "t" });
+    expect(drafts.ok === false && drafts.kind).toBe("backend_failure");
+
+    const twoRows = createFormsRpcClient({
+      postgrestBaseUrl: "https://example.supabase.co/rest/v1",
+      publishableKey: PUBLISHABLE_KEY,
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify([
+            { id: SUPERSEDED_ID, template_id: uavRow.id, template_version: "v1", values_json: {} },
+            { id: SUBMISSION_ID, template_id: uavRow.id, template_version: "v1", values_json: {} },
+          ]),
+          { status: 200 },
+        ),
+    });
+    const values = await twoRows.getSubmittedValues({ context: CTX_1, accessToken: "t", submissionId: SUPERSEDED_ID });
+    expect(values.ok === false && values.kind).toBe("backend_failure");
+  });
+});
+
 describe("forms RPC client (loopback HTTP harness, COORDINATION §6a)", () => {
   let baseUrl = "";
   const seen: Array<{

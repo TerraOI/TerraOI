@@ -37,6 +37,22 @@ describe("FormTemplateList", () => {
     render(<FormTemplateList templates={[]} />);
     expect(screen.getByText(/No forms are available/i)).toBeTruthy();
   });
+
+  it("offers a Resume draft link per saved draft on its own template only (#220 N1)", () => {
+    const draft = {
+      id: SUBMISSION_ID,
+      templateId: uavTemplate.id,
+      templateVersion: "v1",
+      values: {},
+      supersedesSubmissionId: null,
+      updatedAt: "2026-12-04T09:30:00.000Z",
+    };
+    render(<FormTemplateList templates={[uavTemplate, gprTemplate]} drafts={[draft]} />);
+
+    const resume = screen.getAllByRole("link", { name: /Resume draft/i });
+    expect(resume.map((el) => el.getAttribute("href"))).toEqual([`/forms/${uavTemplate.id}?draft=${SUBMISSION_ID}`]);
+    expect(resume[0]?.textContent).toContain("2026-12-04 09:30 UTC");
+  });
 });
 
 describe("FormRenderer", () => {
@@ -151,5 +167,73 @@ describe("FormRenderer", () => {
       expect(screen.getByRole("alert").textContent).toContain("permission");
     });
     expect(airframeInput.value).toBe("Updated check");
+  });
+
+  it("reopens a saved draft with its values and submits that draft without saving a new one (#220 N1)", async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(
+      new Response(JSON.stringify({ ok: true, state: "submitted", submissionId: SUBMISSION_ID }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(
+      <FormRenderer
+        template={uavTemplate}
+        fields={extractFormFields(uavTemplate)}
+        csrfToken="csrf-123"
+        initialValues={{ airframe_check: "Tether checked", battery_pct: 92, weather_notes: "Wind 4 m/s" }}
+        draftSubmissionId={SUBMISSION_ID}
+      />,
+    );
+
+    expect((screen.getByLabelText(/airframe check/i) as HTMLTextAreaElement).value).toBe("Tether checked");
+    expect((screen.getByLabelText(/battery pct/i) as HTMLInputElement).value).toBe("92");
+    expect(screen.getByRole("status").textContent).toContain(SUBMISSION_ID);
+
+    fireEvent.click(screen.getByRole("button", { name: "Submit form" }));
+    await waitFor(() => {
+      expect(screen.getByText(/Form submitted/i)).toBeTruthy();
+    });
+    const body = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body)) as Record<string, unknown>;
+    expect(body).toMatchObject({ action: "submit", submissionId: SUBMISSION_ID });
+  });
+
+  it("prefills a linked correction with the submitted values and saves it as a new linked draft (#220 N2)", async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(
+      new Response(JSON.stringify({ ok: true, state: "draft", submissionId: SUBMISSION_ID }), {
+        status: 201,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(
+      <FormRenderer
+        template={uavTemplate}
+        fields={extractFormFields(uavTemplate)}
+        csrfToken="csrf-123"
+        supersedesSubmissionId={SUPERSEDED_ID}
+        initialValues={{ airframe_check: "Original check", battery_pct: 80, weather_notes: "Dry" }}
+      />,
+    );
+
+    expect((screen.getByLabelText(/weather notes/i) as HTMLTextAreaElement).value).toBe("Dry");
+    fireEvent.change(screen.getByLabelText(/battery pct/i), { target: { value: "81" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("status").textContent).toContain("Draft saved");
+    });
+    const body = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body)) as Record<string, unknown>;
+    expect(body).toEqual({
+      action: "draft",
+      csrfToken: "csrf-123",
+      templateId: uavTemplate.id,
+      templateVersion: "v1",
+      values: { airframe_check: "Original check", battery_pct: 81, weather_notes: "Dry" },
+      supersedesSubmissionId: SUPERSEDED_ID,
+    });
   });
 });

@@ -341,6 +341,43 @@ export function validateFormValues(
   return { ok: true, values: validated };
 }
 
+/**
+ * Stored values to prefill from a reopened draft or a corrected submission (#220 N1, N2): only keys
+ * the template declares, with a JSON type that matches the field. Anything else is dropped rather
+ * than shown, and the renderer still validates against the pinned version before any save.
+ */
+export function pickDeclaredFormValues(
+  fields: readonly FormFieldSpec[],
+  values: Readonly<Record<string, unknown>>,
+): FormValues {
+  const picked: FormValues = {};
+  for (const field of fields) {
+    const value = values[field.name];
+    const matches =
+      field.kind === "string"
+        ? typeof value === "string"
+        : field.kind === "boolean"
+          ? typeof value === "boolean"
+          : typeof value === "number" && (field.kind === "integer" ? Number.isInteger(value) : Number.isFinite(value));
+    if (matches) picked[field.name] = value as FormFieldValue;
+  }
+  return picked;
+}
+
+/** Renderer input state: text and number inputs hold strings, checkboxes hold booleans. */
+export function toRawFormInputs(
+  fields: readonly FormFieldSpec[],
+  values: Readonly<FormValues> = {},
+): Record<string, string | boolean> {
+  const raw: Record<string, string | boolean> = {};
+  for (const field of fields) {
+    const value = values[field.name];
+    if (field.kind === "boolean") raw[field.name] = value === true;
+    else raw[field.name] = typeof value === "string" || typeof value === "number" ? String(value) : "";
+  }
+  return raw;
+}
+
 export function dataClassLabel(dataClass: DataClass): string {
   switch (dataClass) {
     case "public":

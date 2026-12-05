@@ -20,7 +20,7 @@
 
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(132);
+select plan(157);
 
 -- ---------------------------------------------------------------- probes: SQLSTATE or a value
 create function pg_temp.try_draft(
@@ -926,6 +926,171 @@ select is((select ks.current_version_id is null and v.state = 'awaiting_review'
             where v.id = (select result::uuid from pg_temp.drafts where tag = 'sv_uav')),
           true,
   '129 the unreviewed form version is still awaiting_review and not retrievable at the end');
+
+-- ------------------------------------- 130..154 draft reopen and correction prefill reads (#220 N1, N2)
+-- `20261204110000_forms_draft_read.sql`: two SECURITY INVOKER reads in the FAQ-0011 shape, so the
+-- form_submissions RLS policies (author_read, submitted_read) are the ceiling and the explicit
+-- predicates only narrow them. State here: template ...001 is retired, ...002 (Site A v1) and ...0b2
+-- (v2) are published; ...a4 is a Site A member whose only company1 draft so far is 'a4_uav'.
+create function pg_temp.try_list_drafts(p_organisation_id uuid, p_template_id uuid) returns text
+language plpgsql security invoker as $fn$
+declare
+  v_ids text;
+begin
+  begin
+    select string_agg(d.id::text, ',' order by d.id::text)
+      into v_ids
+      from public.list_form_drafts_v1(p_organisation_id, p_template_id) as d;
+    return coalesce(v_ids, 'empty');
+  exception when others then
+    return sqlstate::text;
+  end;
+end;
+$fn$;
+
+create function pg_temp.try_get_values(p_organisation_id uuid, p_submission_id uuid) returns text
+language plpgsql security invoker as $fn$
+declare
+  v_res text;
+begin
+  begin
+    select string_agg(v.template_id::text || '/' || v.template_version, ',')
+      into v_res
+      from public.get_form_submission_values_v1(p_organisation_id, p_submission_id) as v;
+    return coalesce(v_res, 'empty');
+  exception when others then
+    return sqlstate::text;
+  end;
+end;
+$fn$;
+-- The anon probe writes its result as anon, then asserts as authenticated (018's t_probe shape).
+grant insert on pg_temp.drafts to anon;
+
+select has_function('public', 'list_form_drafts_v1', array['uuid', 'uuid'],
+  '130 list_form_drafts_v1 takes p_organisation_id first and p_template_id second (FAQ-0011, #220 N1)');
+select has_function('public', 'get_form_submission_values_v1', array['uuid', 'uuid'],
+  '131 get_form_submission_values_v1 takes p_organisation_id first and p_submission_id second (#220 N2)');
+select is((select bool_or(prosecdef) from pg_proc
+            where oid in ('public.list_form_drafts_v1(uuid,uuid)'::regprocedure,
+                          'public.get_form_submission_values_v1(uuid,uuid)'::regprocedure)), false,
+  '132 both reads are SECURITY INVOKER: the form_submissions RLS policies stay the ceiling');
+select is((select string_agg(distinct provolatile::text, ',') from pg_proc
+            where oid in ('public.list_form_drafts_v1(uuid,uuid)'::regprocedure,
+                          'public.get_form_submission_values_v1(uuid,uuid)'::regprocedure)), 'v',
+  '133 both reads are volatile because they call set_tenant_scope (FAQ-0011)');
+select is(has_function_privilege('authenticated', 'public.list_form_drafts_v1(uuid,uuid)', 'execute')
+          and has_function_privilege('authenticated', 'public.get_form_submission_values_v1(uuid,uuid)', 'execute'),
+          true,
+  '134 authenticated may call both reads');
+select is(has_function_privilege('anon', 'public.list_form_drafts_v1(uuid,uuid)', 'execute')
+          or has_function_privilege('anon', 'public.get_form_submission_values_v1(uuid,uuid)', 'execute'),
+          false,
+  '135 anon may call neither read (FAQ-0010)');
+
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a4';
+insert into pg_temp.drafts (tag, result) values
+  ('a4_resume', pg_temp.try_draft('11111111-1111-4111-8111-111111111111'::uuid,
+                                  '80000000-0000-4000-8000-000000000002'::uuid, 'v1',
+                                  '{"location": "resume grid", "observation": "resume note"}'::jsonb));
+select is(pg_temp.try_list_drafts('11111111-1111-4111-8111-111111111111',
+                                  '80000000-0000-4000-8000-000000000002'),
+          (select result from pg_temp.drafts where tag = 'a4_resume'),
+  '136 the author lists their own draft on a template, so it can be reopened after a reload (#220 N1)');
+select is((select d.template_version || '|' || (d.values_json ->> 'location') || '|'
+                  || coalesce(d.supersedes_submission_id::text, 'none')
+             from public.list_form_drafts_v1('11111111-1111-4111-8111-111111111111',
+                                             '80000000-0000-4000-8000-000000000002') as d),
+          'v1|resume grid|none',
+  '137 the listed draft carries its pinned version, its stored values and its correction link');
+select is(pg_temp.try_list_drafts('11111111-1111-4111-8111-111111111111', null),
+          (select string_agg(result, ',' order by result) from pg_temp.drafts
+            where tag in ('a4_uav', 'a4_resume')),
+  '138 a null template lists all of the author''s drafts in the scoped tenant only, not company2''s');
+
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+select is(strpos(pg_temp.try_list_drafts('11111111-1111-4111-8111-111111111111', null),
+                 (select result from pg_temp.drafts where tag = 'a4_resume')), 0,
+  '139 another member of the same tenant and project does not see that draft: drafts are private');
+select is(pg_temp.try_list_drafts('11111111-1111-4111-8111-111111111111',
+                                  '80000000-0000-4000-8000-000000000001'),
+          (select result from pg_temp.drafts where tag = 'a1_late'),
+  '140 submitted rows are not listed as drafts: only a1_late is still a draft on ...001');
+
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000b1';
+select is(pg_temp.try_list_drafts('22222222-2222-4222-8222-222222222222',
+                                  '80000000-0000-4000-8000-000000000002'),
+          'empty',
+  '141 a company2 member naming a company1 template under its own scope sees nothing');
+select is(pg_temp.try_list_drafts('11111111-1111-4111-8111-111111111111',
+                                  '80000000-0000-4000-8000-000000000002'),
+          '28000',
+  '142 a company2 member cannot take company1''s scope to list drafts (28000)');
+
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a3';
+select is(pg_temp.try_list_drafts('11111111-1111-4111-8111-111111111111', null),
+          '28000',
+  '143 a suspended member is refused by list_form_drafts_v1 (28000)');
+
+set local role anon;
+insert into pg_temp.drafts (tag, result) values
+  ('anon_list', pg_temp.try_list_drafts('11111111-1111-4111-8111-111111111111', null));
+set local role authenticated;
+select is((select result from pg_temp.drafts where tag = 'anon_list'), '42501',
+  '144 anon cannot call list_form_drafts_v1 at all (42501)');
+
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+select is(pg_temp.try_get_values('11111111-1111-4111-8111-111111111111',
+                                 (select result::uuid from pg_temp.drafts where tag = 'a1_uav')),
+          '80000000-0000-4000-8000-000000000001/v1',
+  '145 the author reads a submitted row''s template and pinned version for a correction (#220 N2)');
+select is((select v.values_json
+             from public.get_form_submission_values_v1('11111111-1111-4111-8111-111111111111',
+                    (select result::uuid from pg_temp.drafts where tag = 'a1_uav')) as v),
+          ('{"airframe_check": "tether and props checked", "battery_pct": 92,'
+          || ' "weather_notes": "wind 4 m/s, synthetic"}')::jsonb,
+  '146 the submitted values come back exactly as captured, so a correction can be prefilled');
+select is(pg_temp.try_get_values('11111111-1111-4111-8111-111111111111',
+                                 (select result::uuid from pg_temp.drafts where tag = 'a2_uav')),
+          'empty',
+  '147 another member''s private draft is not readable through the values read');
+select is(pg_temp.try_get_values('11111111-1111-4111-8111-111111111111',
+                                 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'),
+          'empty',
+  '148 an unknown submission id returns no row');
+
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a4';
+select is(pg_temp.try_get_values('11111111-1111-4111-8111-111111111111',
+                                 (select result::uuid from pg_temp.drafts where tag = 'a4_resume')),
+          'empty',
+  '149 the author''s own draft is not a correction source: drafts reopen through list_form_drafts_v1');
+select is(pg_temp.try_get_values('11111111-1111-4111-8111-111111111111',
+                                 (select result::uuid from pg_temp.drafts where tag = 'a1_site_v1')),
+          '80000000-0000-4000-8000-000000000002/v1',
+  '150 a Site A member reads a colleague''s submitted Site A row: submitted rows follow the audience');
+
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a2';
+select is(pg_temp.try_get_values('11111111-1111-4111-8111-111111111111',
+                                 (select result::uuid from pg_temp.drafts where tag = 'a1_uav')),
+          '80000000-0000-4000-8000-000000000001/v1',
+  '151 a non-author member reads a tenant-wide submitted row, so anyone in the audience can correct it');
+select is(pg_temp.try_get_values('11111111-1111-4111-8111-111111111111',
+                                 (select result::uuid from pg_temp.drafts where tag = 'a1_site_v1')),
+          'empty',
+  '152 a member outside Site A gets no row for a Site A submission (another project)');
+
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000b1';
+select is(pg_temp.try_get_values('22222222-2222-4222-8222-222222222222',
+                                 (select result::uuid from pg_temp.drafts where tag = 'a1_uav')),
+          pg_temp.try_get_values('22222222-2222-4222-8222-222222222222',
+                                 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'),
+  '153 a company1 id under company2''s scope answers exactly like an unknown id: no existence oracle');
+
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a3';
+select is(pg_temp.try_get_values('11111111-1111-4111-8111-111111111111',
+                                 (select result::uuid from pg_temp.drafts where tag = 'a1_uav')),
+          '28000',
+  '154 a suspended member is refused by get_form_submission_values_v1 (28000)');
 
 reset role;
 select * from finish();
