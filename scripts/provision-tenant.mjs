@@ -448,7 +448,19 @@ export async function run({ argv, env, connect = connectWithPostgres, log = cons
     log("next: activation out of provisioning is a human step (resume_tenant_v1 is for a suspended tenant, not a new one).");
     return 0;
   } finally {
+    await closeQuietly(client, log);
+  }
+}
+
+// A close failure must not replace the result (the #357 N3 pattern, as in #371 and #372):
+// provision_tenant_v1 and entitle_tenant_service_v1 may already have committed, and a rejected
+// end() would turn exit 0 or 1 into an unhandled rejection whose message and stack node prints.
+// The error text is not logged (it can carry connection detail).
+async function closeQuietly(client, log) {
+  try {
     await client.end();
+  } catch {
+    log("warning: the control-plane client did not close cleanly; the result above stands.");
   }
 }
 
