@@ -1,7 +1,7 @@
 // T-404 — the §17.2 step-2 release preflight: the rules module.
 //
 // Plan §17.2 step 2 asks for an isolated set of staging resources and says the preflight must reject
-// production resource ids in staging. [T-404](../docs/tasks/T-404-production-readiness.md) states the
+// production resource ids in staging. T-404 (docs/tasks/T-404-production-readiness.md) states the
 // contract this file implements, in its Contract section: "Preflight is a gate, not a notice: a mismatch
 // fails the job and no deploy step runs." The reverse direction (a staging id in a production config) is
 // in the same sentence, and it is the direction that turns a mis-set route into a tenant reading the
@@ -78,15 +78,19 @@ export function parseJsonc(text) {
  *
  * Staging: what is bound on the staging Worker today (Hyperdrive for SESSION_DB / INQUIRY_DB is still
  * an owner T-004 step, so requiring those names here would fail every staging deploy for a reason that
- * is not a mistake). Production: the T-404 checklist of Hyperdrive binding names the owner creates
- * before traffic — SESSION_DB and INQUIRY_DB are what code on main reads; CONFIG_DB and JOB_DB are the
- * server-path bindings the packet names for T-116 / T-211.
+ * is not a mistake). OBJECT_URL_MINT is the app Worker's RPC binding to the extraction Worker's
+ * `ObjectUrlMint` entrypoint (#228, ADR-0011), declared in both environments on main. Production: the
+ * same names plus the T-404 checklist of Hyperdrive binding names the owner creates before traffic.
+ * SESSION_DB, INQUIRY_DB, CONFIG_DB and JOB_DB are all read by code on main. A test keeps both lists
+ * in step with what the real env.staging declares, and `production-lacks-staging-binding` catches a
+ * staging binding that production lacks even when nobody remembered to list it here.
  */
 const REQUIRED = {
-  staging: ["ASSETS", "WORKER_SELF_REFERENCE", "INQUIRY_RATE_LIMITER"],
+  staging: ["ASSETS", "WORKER_SELF_REFERENCE", "OBJECT_URL_MINT", "INQUIRY_RATE_LIMITER"],
   production: [
     "ASSETS",
     "WORKER_SELF_REFERENCE",
+    "OBJECT_URL_MINT",
     "INQUIRY_RATE_LIMITER",
     "SESSION_DB",
     "CONFIG_DB",
@@ -125,7 +129,7 @@ const PROJECT_REF_SHAPES = [
   { re: /\b(?:project_ref|projectRef)\b\s*[:=]/, why: "an inline project reference" },
 ];
 
-/** Resource-bearing keys wrangler does not inherit into named environments (default []). */
+/** Resource-bearing array keys wrangler does not inherit into named environments (default []). */
 const RESOURCE_ARRAY_KEYS = [
   "hyperdrive",
   "ratelimits",
@@ -145,9 +149,19 @@ function isPlaceholder(value) {
 }
 
 /**
+ * Object-valued keys wrangler also does not inherit, with the empty value a named env gets instead.
+ * `vars` is the one that bites: a top-level var is not visible in env.staging or env.production.
+ */
+const NON_INHERITABLE_OBJECTS = {
+  vars: () => ({}),
+  durable_objects: () => ({ bindings: [] }),
+  queues: () => ({ producers: [], consumers: [] }),
+};
+
+/**
  * Merge top-level + named env the way wrangler does for the fields this gate cares about:
- * named-env values win; resource arrays that are absent from the named env stay empty (they are
- * `@nonInheritable`), not the top-level list.
+ * named-env values win; resource arrays, `vars`, `durable_objects` and `queues` that are absent from
+ * the named env stay empty (they are `@nonInheritable`), not the top-level value.
  */
 export function mergeEnvironment(config, envName) {
   const envs = config?.env ?? {};
@@ -161,10 +175,10 @@ export function mergeEnvironment(config, envName) {
   const merged = { ...config, ...block };
   delete merged.env;
   for (const key of RESOURCE_ARRAY_KEYS) {
-    if (!Object.hasOwn(block, key)) {
-      if (key === "queues") merged.queues = { producers: [], consumers: [] };
-      else merged[key] = [];
-    }
+    if (!Object.hasOwn(block, key)) merged[key] = [];
+  }
+  for (const [key, empty] of Object.entries(NON_INHERITABLE_OBJECTS)) {
+    if (!Object.hasOwn(block, key)) merged[key] = empty();
   }
   return merged;
 }
@@ -180,6 +194,8 @@ function collectBindings(merged) {
     }
   }
   for (const entry of merged.ratelimits ?? []) if (entry?.name) names.add(entry.name);
+  for (const entry of merged.durable_objects?.bindings ?? []) if (entry?.name) names.add(entry.name);
+  for (const entry of merged.analytics_engine_datasets ?? []) if (entry?.binding) names.add(entry.binding);
   return names;
 }
 
@@ -271,11 +287,13 @@ export function checkReleaseConfig(config, envName) {
   }
 
   // Service bindings are the quiet cross-environment path: an inherited top-level `services` entry
-  // aims a staging Worker at the production Worker, and it looks like a successful deploy.
+  // aims a staging Worker at the production Worker, and it looks like a successful deploy. Any target
+  // without the staging marker counts, not only the web Worker's own name: OBJECT_URL_MINT aimed at
+  // `terraoi-extraction` would hand staging the production extraction Worker's service-role path.
   for (const entry of merged.services ?? []) {
     const target = entry?.service;
     if (!target) continue;
-    if (envName === "staging" && target === productionName) {
+    if (envName === "staging" && (target === productionName || !isStagingName(target))) {
       add("staging-service-points-at-production-worker", `${entry.binding} → ${target}`);
     }
     if (envName === "production" && isStagingName(target)) {
@@ -283,8 +301,32 @@ export function checkReleaseConfig(config, envName) {
     }
   }
 
+  const declared = collectBindings(merged);
   for (const binding of REQUIRED[envName] ?? []) {
-    if (!collectBindings(merged).has(binding)) add("missing-binding", binding);
+    if (!declared.has(binding)) add("missing-binding", binding);
+  }
+
+  // Parity: every binding and var name staging declares needs a production counterpart, because main
+  // keeps adding bindings to env.staging and a production block written earlier would silently lack
+  // them (wrangler replaces the array; nothing is inherited). A service binding must also name the
+  // same entrypoint, or the RPC call lands on a class that does not exist.
+  if (envName === "production" && Object.hasOwn(envs, "staging")) {
+    const staging = mergeEnvironment(config, "staging");
+    for (const name of collectBindings(staging)) {
+      if (!declared.has(name)) add("production-lacks-staging-binding", name);
+    }
+    for (const name of Object.keys(staging.vars ?? {})) {
+      if (!Object.hasOwn(merged.vars ?? {}, name)) add("production-lacks-staging-var", name);
+    }
+    for (const entry of staging.services ?? []) {
+      const counterpart = (merged.services ?? []).find((s) => s?.binding === entry?.binding);
+      if (counterpart && (counterpart.entrypoint ?? "") !== (entry.entrypoint ?? "")) {
+        add(
+          "service-entrypoint-differs",
+          `${entry.binding}: production entrypoint ${counterpart.entrypoint ?? "(none)"} vs staging ${entry.entrypoint ?? "(none)"}`,
+        );
+      }
+    }
   }
 
   // Plan §17.2 step 2: resource ids must be isolated. Placeholders (`<LIKE_THIS>`) are exempt.
@@ -333,15 +375,23 @@ export function checkReleaseConfig(config, envName) {
   }
 
   // Secret shapes over every string in the merged environment — including hyperdrive
-  // localConnectionString — not only vars or credential-named keys (AGENTS §4.6).
-  for (const { key, value } of stringValues(merged)) {
+  // localConnectionString — not only vars or credential-named keys (AGENTS §4.6). The top level is
+  // scanned too: it is not inherited (vars especially), but a value in it is still in the repository.
+  const scanned = [...stringValues(merged), ...stringValues(topSource)];
+  const reported = new Set();
+  const report = (rule, detail) => {
+    if (reported.has(`${rule}|${detail}`)) return;
+    reported.add(`${rule}|${detail}`);
+    add(rule, detail);
+  };
+  for (const { key, value } of scanned) {
     for (const { re, why } of SECRET_SHAPES) {
-      if (re.test(value)) add("secret-shaped-var", `${key || "a value"} holds ${why}`);
+      if (re.test(value)) report("secret-shaped-var", `${key || "a value"} holds ${why}`);
     }
   }
-  for (const { key, value } of stringValues(merged)) {
+  for (const { key, value } of scanned) {
     for (const { re, why } of PROJECT_REF_SHAPES) {
-      if (re.test(value)) add("project-ref-in-config", `${key || "a value"} names ${why}`);
+      if (re.test(value)) report("project-ref-in-config", `${key || "a value"} names ${why}`);
     }
   }
 

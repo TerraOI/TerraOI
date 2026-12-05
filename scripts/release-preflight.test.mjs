@@ -1,6 +1,6 @@
 // T-404 acceptance test 1 (positive) and 4/5 (negative), written first.
 //
-// The rule under test is plan §17.2 step 2 as [T-404](../docs/tasks/T-404-production-readiness.md) states it:
+// The rule under test is plan §17.2 step 2 as T-404 (docs/tasks/T-404-production-readiness.md) states it:
 // "a `wrangler.jsonc` production environment … refuses a production project ref, production route
 // pattern or production Worker name appearing in a staging environment, and the reverse … Preflight is a
 // gate, not a notice: a mismatch fails the job and no deploy step runs."
@@ -18,6 +18,17 @@ import { checkReleaseConfig, parseJsonc, requiredBindings } from "./release-pref
  * Arrays replace rather than merge, which is what wrangler does, so each environment repeats the
  * bindings it wants — exactly as the real file does for `services` and `ratelimits`.
  */
+/**
+ * The two service bindings every environment declares on main: the web Worker's self-reference and
+ * OBJECT_URL_MINT, the named-entrypoint RPC binding to the extraction Worker (#228 / ADR-0011).
+ */
+function services(web, extraction) {
+  return [
+    { binding: "WORKER_SELF_REFERENCE", service: web },
+    { binding: "OBJECT_URL_MINT", service: extraction, entrypoint: "ObjectUrlMint" },
+  ];
+}
+
 function config(overrides = {}) {
   const limiter = (namespaceId) => ({ name: "INQUIRY_RATE_LIMITER", namespace_id: namespaceId, simple: { limit: 3, period: 60 } });
   return {
@@ -27,12 +38,12 @@ function config(overrides = {}) {
     vars: { TURNSTILE_SITE_KEY: "" },
     routes: [],
     assets: { directory: ".open-next/assets", binding: "ASSETS" },
-    services: [{ binding: "WORKER_SELF_REFERENCE", service: "terraoi-web" }],
+    services: services("terraoi-web", "terraoi-extraction"),
     ratelimits: [limiter("1001")],
     env: {
       staging: {
         name: "terraoi-web-staging",
-        services: [{ binding: "WORKER_SELF_REFERENCE", service: "terraoi-web-staging" }],
+        services: services("terraoi-web-staging", "terraoi-extraction-staging"),
         ratelimits: [limiter("1002")],
         routes: [{ pattern: "company1-staging.example.test/*", zone_name: "example.test" }],
         vars: { TURNSTILE_SITE_KEY: "" },
@@ -40,10 +51,10 @@ function config(overrides = {}) {
       },
       production: {
         name: "terraoi-web",
-        services: [{ binding: "WORKER_SELF_REFERENCE", service: "terraoi-web" }],
+        services: services("terraoi-web", "terraoi-extraction"),
         ratelimits: [limiter("1003")],
         routes: [{ pattern: "company1.example.test/*", zone_name: "example.test" }],
-        vars: {},
+        vars: { TURNSTILE_SITE_KEY: "" },
         ...overrides.production,
       },
       ...overrides.env,
@@ -144,7 +155,7 @@ describe("checkReleaseConfig: bindings and secret material", () => {
     const production = {
       name: "terraoi-web",
       routes: [{ pattern: "company1.example.test/*", zone_name: "example.test" }],
-      vars: {},
+      vars: { TURNSTILE_SITE_KEY: "" },
       // wrangler 4.157 Hyperdrive: binding + id only (no database_id / database URL fields).
       hyperdrive: [
         { binding: "SESSION_DB", id: "<SESSION_DB_HYPERDRIVE_ID>" },
@@ -152,7 +163,7 @@ describe("checkReleaseConfig: bindings and secret material", () => {
         { binding: "JOB_DB", id: "<JOB_DB_HYPERDRIVE_ID>" },
         { binding: "INQUIRY_DB", id: "<INQUIRY_DB_HYPERDRIVE_ID>" },
       ],
-      services: [{ binding: "WORKER_SELF_REFERENCE", service: "terraoi-web" }],
+      services: services("terraoi-web", "terraoi-extraction"),
       ratelimits: [{ name: "INQUIRY_RATE_LIMITER", namespace_id: "<PROD_RATE_LIMIT_NS>", simple: { limit: 3, period: 60 } }],
       assets: { directory: ".open-next/assets", binding: "ASSETS" },
     };
@@ -200,6 +211,9 @@ describe("checkReleaseConfig: bindings and secret material", () => {
     expect(requiredBindings("production")).toEqual(expect.arrayContaining(["SESSION_DB", "CONFIG_DB", "JOB_DB", "INQUIRY_DB"]));
     // Staging Hyperdrive is still an owner step; requiring it here would fail every staging deploy.
     expect(requiredBindings("staging")).toEqual(expect.arrayContaining(["ASSETS", "WORKER_SELF_REFERENCE"]));
+    // Round 3 B4: the extraction-Worker RPC binding is read by the app on main (#228), in both.
+    expect(requiredBindings("staging")).toContain("OBJECT_URL_MINT");
+    expect(requiredBindings("production")).toContain("OBJECT_URL_MINT");
   });
 
   it("refuses a Postgres URI hidden in hyperdrive.localConnectionString", () => {
@@ -267,7 +281,7 @@ describe("checkReleaseConfig: resource ids stay isolated across environments (§
             { binding: "INQUIRY_DB", id: "<PROD_INQUIRY_DB_HYPERDRIVE_ID>" },
           ],
           routes: [{ pattern: "company1.example.test/*", zone_name: "example.test" }],
-          services: [{ binding: "WORKER_SELF_REFERENCE", service: "terraoi-web" }],
+          services: services("terraoi-web", "terraoi-extraction"),
           ratelimits: [{ name: "INQUIRY_RATE_LIMITER", namespace_id: "<PROD_RATE_LIMIT_NS>", simple: { limit: 3, period: 60 } }],
           assets: { directory: ".open-next/assets", binding: "ASSETS" },
         },
@@ -278,6 +292,103 @@ describe("checkReleaseConfig: resource ids stay isolated across environments (§
       "staging",
     );
     expect(rules(r)).not.toContain("staging-reuses-production-resource-id");
+  });
+});
+
+describe("OBJECT_URL_MINT and the extraction Worker (Round 3 B4)", () => {
+  // Wrangler replaces arrays rather than merging them, so a `services` array in env.production that
+  // forgets OBJECT_URL_MINT ships a production Worker with no binding at all, and the mint (the only
+  // path to object bytes, ADR-0011) fails on every call.
+  const withProductionServices = (list) => checkReleaseConfig(config({ production: { services: list } }), "production");
+
+  it("refuses a production block whose services omit OBJECT_URL_MINT", () => {
+    const r = withProductionServices([{ binding: "WORKER_SELF_REFERENCE", service: "terraoi-web" }]);
+    expect(r.ok).toBe(false);
+    expect(r.findings).toEqual(expect.arrayContaining([{ rule: "missing-binding", env: "production", detail: "OBJECT_URL_MINT" }]));
+  });
+
+  it("refuses a production OBJECT_URL_MINT whose target ends in -staging", () => {
+    const r = withProductionServices(services("terraoi-web", "terraoi-extraction-staging"));
+    expect(r.ok).toBe(false);
+    expect(r.findings).toEqual(
+      expect.arrayContaining([
+        { rule: "production-service-points-at-staging-worker", env: "production", detail: "OBJECT_URL_MINT → terraoi-extraction-staging" },
+      ]),
+    );
+  });
+
+  it("refuses a staging OBJECT_URL_MINT aimed at the production extraction Worker", () => {
+    // The old rule compared service targets with the web Worker's name only, so a staging binding to
+    // `terraoi-extraction` (production's extraction Worker) passed. Any non-staging target is refused.
+    const r = checkReleaseConfig(config({ staging: { services: services("terraoi-web-staging", "terraoi-extraction") } }), "staging");
+    expect(r.ok).toBe(false);
+    expect(r.findings).toEqual(
+      expect.arrayContaining([
+        { rule: "staging-service-points-at-production-worker", env: "staging", detail: "OBJECT_URL_MINT → terraoi-extraction" },
+      ]),
+    );
+  });
+
+  it("refuses a production OBJECT_URL_MINT that names a different entrypoint than staging", () => {
+    const list = services("terraoi-web", "terraoi-extraction");
+    list[1] = { ...list[1], entrypoint: "default" };
+    const r = withProductionServices(list);
+    expect(r.ok).toBe(false);
+    expect(rules(r)).toContain("service-entrypoint-differs");
+  });
+});
+
+describe("production carries a counterpart for every binding staging declares", () => {
+  // main keeps adding bindings to env.staging (OBJECT_URL_MINT arrived after this branch was written),
+  // and a production block written earlier silently lacks them. The parity rule catches the next one.
+  it("refuses a staging-only service binding", () => {
+    const r = checkReleaseConfig(
+      config({
+        staging: {
+          services: [...services("terraoi-web-staging", "terraoi-extraction-staging"), { binding: "NEW_RPC", service: "terraoi-new-staging" }],
+        },
+      }),
+      "production",
+    );
+    expect(r.findings).toEqual(expect.arrayContaining([{ rule: "production-lacks-staging-binding", env: "production", detail: "NEW_RPC" }]));
+  });
+
+  it("refuses staging-only kv, d1, r2, queue, durable-object and hyperdrive bindings", () => {
+    const r = checkReleaseConfig(
+      config({
+        staging: {
+          kv_namespaces: [{ binding: "CACHE_KV", id: "kv-staging" }],
+          d1_databases: [{ binding: "META_D1", database_id: "d1-staging" }],
+          r2_buckets: [{ binding: "BLOBS", bucket_name: "blobs-staging" }],
+          queues: { producers: [{ binding: "JOBS_Q", queue: "jobs-staging" }] },
+          durable_objects: { bindings: [{ name: "ROOMS", class_name: "Room" }] },
+          hyperdrive: [{ binding: "BUDGET_DB", id: "hd-staging" }],
+        },
+      }),
+      "production",
+    );
+    const lacking = r.findings.filter((f) => f.rule === "production-lacks-staging-binding").map((f) => f.detail);
+    expect(lacking.sort()).toEqual(["BLOBS", "BUDGET_DB", "CACHE_KV", "JOBS_Q", "META_D1", "ROOMS"]);
+  });
+
+  it("refuses a var name staging declares and production does not", () => {
+    const r = checkReleaseConfig(config({ staging: { vars: { TURNSTILE_SITE_KEY: "", SITE_URL: "" } } }), "production");
+    expect(r.findings).toEqual(expect.arrayContaining([{ rule: "production-lacks-staging-var", env: "production", detail: "SITE_URL" }]));
+  });
+
+  it("does not inherit top-level vars into a named environment (wrangler treats vars as non-inheritable)", () => {
+    const base = config();
+    delete base.env.production.vars;
+    base.vars = { TURNSTILE_SITE_KEY: "" };
+    base.env.staging.vars = { TURNSTILE_SITE_KEY: "" };
+    const r = checkReleaseConfig(base, "production");
+    expect(r.findings).toEqual(expect.arrayContaining([{ rule: "production-lacks-staging-var", env: "production", detail: "TURNSTILE_SITE_KEY" }]));
+  });
+
+  it("still scans top-level strings for secret shapes once vars stop being inherited", () => {
+    const base = config();
+    base.vars = { LEAK: "eyJhbGciOiJIUzI1NiJ9.e30.e30" };
+    expect(rules(checkReleaseConfig(base, "staging"))).toContain("secret-shaped-var");
   });
 });
 
@@ -369,6 +480,34 @@ describe("the real wrangler.jsonc", () => {
     tampered.env.production.vars.SESSION_TOKEN_KEY = "eyJhbGciOiJIUzI1NiJ9.e30.e30";
     const r = checkReleaseConfig(tampered, "production");
     expect(rules(r)).toContain("secret-shaped-var");
+  });
+
+  it("binds OBJECT_URL_MINT in env.production to the production extraction Worker's named entrypoint", () => {
+    expect(real.env.production.services).toEqual(
+      expect.arrayContaining([{ binding: "OBJECT_URL_MINT", service: "terraoi-extraction", entrypoint: "ObjectUrlMint" }]),
+    );
+  });
+
+  it("keeps REQUIRED in step with every binding the real env.staging declares", () => {
+    const staging = real.env.staging;
+    const declared = [
+      real.assets?.binding,
+      ...(staging.services ?? []).map((s) => s.binding),
+      ...(staging.ratelimits ?? []).map((r) => r.name),
+      ...(staging.hyperdrive ?? []).map((h) => h.binding),
+    ].filter(Boolean);
+    for (const name of declared) {
+      expect(requiredBindings("staging"), name).toContain(name);
+      expect(requiredBindings("production"), name).toContain(name);
+    }
+  });
+
+  it("refuses the real file if env.production drops OBJECT_URL_MINT", () => {
+    const tampered = structuredClone(real);
+    tampered.env.production.services = tampered.env.production.services.filter((s) => s.binding !== "OBJECT_URL_MINT");
+    const found = rules(checkReleaseConfig(tampered, "production"));
+    expect(found).toContain("missing-binding");
+    expect(found).toContain("production-lacks-staging-binding");
   });
 
   it("refuses a staging Worker name in env.production", () => {

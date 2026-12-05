@@ -67,8 +67,14 @@
       // The same binding names the staging block uses, and repeated here for the reason the staging
       // comment above gives: wrangler replaces arrays rather than merging them, so an inherited
       // staging value would be the bug. scripts/check-release-preflight.mjs refuses this block if it
-      // ever points at a staging Worker, a staging host, or a secret-shaped value.
-      "services": [{ "binding": "WORKER_SELF_REFERENCE", "service": "terraoi-web" }],
+      // ever points at a staging Worker, a staging host, or a secret-shaped value, and if it lacks a
+      // binding or var name that env.staging declares. OBJECT_URL_MINT targets the production
+      // extraction Worker (workers/wrangler.jsonc top level, `terraoi-extraction`), which must be
+      // deployed before this Worker: Cloudflare rejects a binding to a Worker that does not exist.
+      "services": [
+        { "binding": "WORKER_SELF_REFERENCE", "service": "terraoi-web" },
+        { "binding": "OBJECT_URL_MINT", "service": "terraoi-extraction", "entrypoint": "ObjectUrlMint" }
+      ],
       "ratelimits": [
         { "name": "INQUIRY_RATE_LIMITER", "namespace_id": "<PROD_INQUIRY_RATE_LIMIT_NS>", "simple": { "limit": 3, "period": 60 } }
       ],
