@@ -144,7 +144,7 @@ describe("every mode and surface renders an email the port sends", () => {
     expect(email.html).toContain('alt="Company1"');
   });
 
-  it("the knowledge notification names no source, title or count (plan §4.4 step 9)", () => {
+  it("the knowledge notification names no source, title or count (plan §7.2 step 9)", () => {
     const fields = fieldsFor("customer", "knowledge");
     const email = renderEmail("knowledge", fields, {});
     // The input type has no field for a source at all; a caller that forces one in is refused.
@@ -227,12 +227,22 @@ describe("links come only from the brand origin plus a fixed path per surface", 
     expect(fake.sent).toHaveLength(0);
   });
 
-  it("refuses a logo that is not on the brand origin", () => {
+  it.each([
+    ["another host", "https://evil.example/logo.png"],
+    ["a host that only starts with the origin", `https://${TENANT_HOST}.evil.example/logo.png`],
+  ])("refuses a logo on %s", (_name, logoUrl) => {
+    const fields = { ...fieldsFor("customer", "invite"), logoUrl };
+    expect(() => renderEmail("invite", fields, {})).toThrow(EmailTemplateError);
+  });
+
+  it("escapes the logo URL, so it cannot close its attribute", () => {
     const fields = {
       ...fieldsFor("customer", "invite"),
-      logoUrl: "https://evil.example/logo.png",
+      logoUrl: `https://${TENANT_HOST}/brand-assets/x" onerror="alert(1)`,
     };
-    expect(() => renderEmail("invite", fields, {})).toThrow(EmailTemplateError);
+    const html = renderEmail("invite", fields, {}).html;
+    expect(html).not.toContain('" onerror="');
+    expect(html).toContain("&quot; onerror=&quot;");
   });
 
   it("refuses fields built for another surface", () => {

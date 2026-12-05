@@ -23,7 +23,7 @@ import type { EmailBrandFields, EmailSurface } from "./email-branding";
  *     code and no tenant text.
  *   * **A fallback is a flag.** `fallback` mirrors `fields.fallback` so the caller can raise the
  *     packet's admin-visible note (#319 review N3); it carries nothing of the tenant.
- *   * **The knowledge notification discloses no source** (plan §4.4 step 9): it has no input for one.
+ *   * **The knowledge notification discloses no source** (plan §7.2 step 9): it has no input for one.
  */
 
 /** The only path each surface's action link may take. `/auth/callback` is the sign-in completion route. */
