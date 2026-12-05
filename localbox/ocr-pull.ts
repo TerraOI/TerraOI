@@ -540,7 +540,7 @@ export function createHttpBoxJobApi(options: {
 const MAX_ARTIFACT_ROWS = 2000;
 const MAX_ARTIFACT_TOTAL_CHARS = 2_000_000;
 const MAX_ARTIFACT_ROW_CHARS = 100_000;
-const MAX_ARTIFACT_NOTES = 50;
+export const MAX_ARTIFACT_NOTES = 50;
 const MAX_ARTIFACT_NOTE_CHARS = 500;
 
 export type ArtifactRejectionRule =
