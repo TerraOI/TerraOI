@@ -17,8 +17,8 @@ import {
   type TenantFailureReason,
 } from "@/platform/tenancy/resolve-tenant-context";
 
-import type { FormsRpcClient, FormsRpcFailureKind } from "./forms-rpc";
-import { extractFormFields, type FormFieldSpec } from "./template-schema";
+import type { FormDraft, FormsRpcClient, FormsRpcFailure, FormsRpcFailureKind } from "./forms-rpc";
+import { extractFormFields, pickDeclaredFormValues, type FormFieldSpec, type FormValues } from "./template-schema";
 
 /**
  * Request boundary for `/forms`, `/forms/[templateId]` and `POST /forms/submit` (plan §7.6, §4.1).
@@ -42,7 +42,7 @@ export interface FormsPorts {
 }
 
 export type FormsListView =
-  | { kind: "ready"; host: string; templates: FormTemplate[] }
+  | { kind: "ready"; host: string; templates: FormTemplate[]; drafts: FormDraft[] }
   | { kind: "redirect"; location: string }
   | { kind: "no_access"; message: string }
   | { kind: "not_found"; message: string }
@@ -56,6 +56,10 @@ export type FormDetailView =
       fields: FormFieldSpec[];
       csrfToken: string;
       supersedesSubmissionId?: string;
+      /** A reopened draft's id (#220 N1): submitting it captures that draft instead of saving a new one. */
+      draftSubmissionId?: string;
+      /** Values to prefill from a reopened draft or the submission being corrected (#220 N1, N2). */
+      initialValues?: FormValues;
     }
   | { kind: "redirect"; location: string }
   | { kind: "no_access"; message: string }
@@ -163,19 +167,31 @@ export async function buildFormsListView(input: {
     context: auth.context,
     accessToken: auth.accessToken,
   });
-  if (!listed.ok) {
-    if (listed.kind === "tenancy") {
-      return { kind: "no_access", message: listed.message };
-    }
-    return { kind: "unavailable", message: listed.message };
-  }
-  return { kind: "ready", host: auth.host, templates: listed.templates };
+  if (!listed.ok) return readFailureView(listed);
+
+  const drafts = await input.ports.formsRpc.listDrafts({ context: auth.context, accessToken: auth.accessToken });
+  if (!drafts.ok) return readFailureView(drafts);
+
+  // A draft on a template that is no longer listed (retired, or outside the caller's projects) cannot
+  // be reopened, so it is not offered.
+  const listedIds = new Set(listed.templates.map((t) => t.id));
+  return {
+    kind: "ready",
+    host: auth.host,
+    templates: listed.templates,
+    drafts: drafts.drafts.filter((d) => listedIds.has(d.templateId)),
+  };
+}
+
+function readFailureView(failure: FormsRpcFailure): { kind: "no_access" | "unavailable"; message: string } {
+  return { kind: failure.kind === "tenancy" ? "no_access" : "unavailable", message: failure.message };
 }
 
 export async function buildFormDetailView(input: {
   request: Request;
   templateId: string;
   supersedesSubmissionId?: string;
+  draftSubmissionId?: string;
   hostOptions?: HostAdapterOptions;
   ports: FormsPorts;
 }): Promise<FormDetailView> {
@@ -227,19 +243,44 @@ export async function buildFormDetailView(input: {
   }
 
   const csrfToken = await issueCsrfToken({ host: auth.host, secret, now: input.ports.now() });
-  const supersedes =
-    input.supersedesSubmissionId !== undefined && z.uuid().safeParse(input.supersedesSubmissionId).success
-      ? input.supersedesSubmissionId
-      : undefined;
+  const ready = { kind: "ready" as const, host: auth.host, template, fields, csrfToken };
+  const rpcInput = { context: auth.context, accessToken: auth.accessToken };
 
+  // #220 N1: reopen one of the caller's own drafts on this exact template version. The id must be in
+  // the caller's own list (list_form_drafts_v1, author-only under RLS), so a colleague's or another
+  // tenant's id gets the same answer as an unknown one. The draft's own correction link wins.
+  const draftId = wellFormedUuid(input.draftSubmissionId);
+  if (draftId !== undefined) {
+    const drafts = await input.ports.formsRpc.listDrafts({ ...rpcInput, templateId: template.id });
+    if (!drafts.ok) return readFailureView(drafts);
+    const draft = drafts.drafts.find((d) => d.id === draftId && d.templateVersion === template.version);
+    if (draft === undefined) return { kind: "not_found", message: "That draft is not available." };
+    return {
+      ...ready,
+      draftSubmissionId: draft.id,
+      initialValues: pickDeclaredFormValues(fields, draft.values),
+      ...(draft.supersedesSubmissionId === null ? {} : { supersedesSubmissionId: draft.supersedesSubmissionId }),
+    };
+  }
+
+  // #220 N2: a correction starts from the values of the submission it supersedes, read under the
+  // submitted-row RLS. Unknown, foreign, out-of-audience and other-template ids share one refusal.
+  const supersedes = wellFormedUuid(input.supersedesSubmissionId);
+  if (supersedes === undefined) return ready;
+  const prior = await input.ports.formsRpc.getSubmittedValues({ ...rpcInput, submissionId: supersedes });
+  if (!prior.ok) return readFailureView(prior);
+  if (prior.submission === null || prior.submission.templateId !== template.id) {
+    return { kind: "not_found", message: "That submission cannot be corrected here." };
+  }
   return {
-    kind: "ready",
-    host: auth.host,
-    template,
-    fields,
-    csrfToken,
-    ...(supersedes === undefined ? {} : { supersedesSubmissionId: supersedes }),
+    ...ready,
+    supersedesSubmissionId: supersedes,
+    initialValues: pickDeclaredFormValues(fields, prior.submission.values),
   };
+}
+
+function wellFormedUuid(value: string | undefined): string | undefined {
+  return value !== undefined && z.uuid().safeParse(value).success ? value : undefined;
 }
 
 const FormActionBodySchema = z.strictObject({

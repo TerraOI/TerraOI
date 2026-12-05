@@ -9,24 +9,29 @@ import { developmentHostOption, formsEnv, formsPageRequest } from "../runtime";
 
 export const dynamic = "force-dynamic";
 
+function firstParam(value: string | string[] | undefined): string | undefined {
+  return Array.isArray(value) ? value[0] : value;
+}
+
 export default async function FormDetailPage({
   params,
   searchParams,
 }: {
   params: Promise<{ templateId: string }>;
-  searchParams: Promise<{ supersedes?: string | string[] }>;
+  searchParams: Promise<{ supersedes?: string | string[]; draft?: string | string[] }>;
 }) {
   const headerList = await headers();
   const { templateId } = await params;
   const query = await searchParams;
-  const rawSupersedes = query.supersedes;
-  const supersedesSubmissionId = Array.isArray(rawSupersedes) ? rawSupersedes[0] : rawSupersedes;
+  const supersedesSubmissionId = firstParam(query.supersedes);
+  const draftSubmissionId = firstParam(query.draft);
   const devHost = developmentHostOption();
 
   const view = await buildFormDetailView({
     request: formsPageRequest(headerList, `/forms/${encodeURIComponent(templateId)}`),
     templateId,
     supersedesSubmissionId,
+    draftSubmissionId,
     ports: buildFormsPorts(formsEnv()),
     hostOptions: devHost === undefined ? undefined : { developmentHost: devHost },
   });
@@ -41,6 +46,8 @@ export default async function FormDetailPage({
           fields={view.fields}
           csrfToken={view.csrfToken}
           supersedesSubmissionId={view.supersedesSubmissionId}
+          draftSubmissionId={view.draftSubmissionId}
+          initialValues={view.initialValues}
         />
       );
     case "no_access":
