@@ -156,6 +156,85 @@ describe("POST /chat/feedback", () => {
   });
 });
 
+const CHUNK = 1024;
+
+/**
+ * A request whose body arrives in `CHUNK`-byte pieces with no length the handler can trust, and
+ * whose source records how many bytes were pulled and whether the reader cancelled it (#373 N1).
+ */
+function streamed(
+  text: string,
+  headers: Record<string, string> = {},
+  options: { failAfter?: number } = {},
+): { request: Request; pulled: () => number; cancelled: () => boolean } {
+  const bytes = new TextEncoder().encode(text);
+  let offset = 0;
+  let cancelled = false;
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (options.failAfter !== undefined && offset >= options.failAfter) {
+        controller.error(new Error("connection reset"));
+        return;
+      }
+      if (offset >= bytes.byteLength) {
+        controller.close();
+        return;
+      }
+      controller.enqueue(bytes.slice(offset, offset + CHUNK));
+      offset += CHUNK;
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  const request = new Request(URL_, {
+    method: "POST",
+    headers: { origin: ORIGIN, "content-type": "application/json", ...headers },
+    body,
+    duplex: "half",
+  } as RequestInit);
+  return { request, pulled: () => Math.min(offset, bytes.byteLength), cancelled: () => cancelled };
+}
+
+describe("POST /chat/feedback body cap while streaming (#373 N1)", () => {
+  const useful = JSON.stringify({ runId: RUN_ID, kind: "useful" });
+
+  for (const [label, headers] of [
+    ["no Content-Length", {}],
+    ["a false, small Content-Length", { "content-length": "16" }],
+  ] as const) {
+    it(`a chunked body over the cap with ${label} is 413 and the stream is cancelled, not read in full`, async () => {
+      const { deps, rpcCalls, sessionCalls } = setup();
+      const body = streamed(useful + " ".repeat(MAX_FEEDBACK_BODY_BYTES + 64 * CHUNK), headers);
+      const response = await handleFeedbackPost(body.request, deps);
+      expect(response.status).toBe(413);
+      expect(await response.json()).toEqual({ ok: false, error: "invalid", message: "Check the feedback and try again." });
+      expect(sessionCalls()).toBe(0);
+      expect(rpcCalls).toHaveLength(0);
+      expect(body.cancelled()).toBe(true);
+      expect(body.pulled()).toBeLessThanOrEqual(MAX_FEEDBACK_BODY_BYTES + 2 * CHUNK);
+    });
+  }
+
+  it("a chunked body of exactly the cap with no Content-Length is accepted", async () => {
+    const { deps, rpcCalls } = setup();
+    const body = streamed(useful + " ".repeat(MAX_FEEDBACK_BODY_BYTES - useful.length));
+    const response = await handleFeedbackPost(body.request, deps);
+    expect(response.status).toBe(200);
+    expect(rpcCalls).toHaveLength(1);
+    expect(body.cancelled()).toBe(false);
+  });
+
+  it("a body stream that fails mid-read is 422, with no lookup", async () => {
+    const { deps, rpcCalls, sessionCalls } = setup();
+    const body = streamed(useful + " ".repeat(4 * CHUNK), {}, { failAfter: 2 * CHUNK });
+    const response = await handleFeedbackPost(body.request, deps);
+    expect(response.status).toBe(422);
+    expect(sessionCalls()).toBe(0);
+    expect(rpcCalls).toHaveLength(0);
+  });
+});
+
 describe("feedbackHttpDeps: the production wiring (PR #309 Round 2 B1, R-5)", () => {
   // `SUPABASE_URL` is the project root; PostgREST is at `/rest/v1`. Passing the root straight
   // through dials `<root>/rpc/rate_answer_v1`, which 404s in every deployment.
