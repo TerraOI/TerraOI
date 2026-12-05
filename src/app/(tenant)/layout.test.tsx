@@ -146,6 +146,44 @@ describe("tenant layout metadata (T-204 'layout metadata', #65 category 1)", () 
     expect(checkProductContent(brand, "metadata", title).ok).toBe(true);
   });
 
+  it("links the host's manifest and names the product in social metadata, with no provider identity", async () => {
+    const brand = tenantBrand("customer");
+    loadTenantBrand.mockResolvedValue(resolvedTenant(brand));
+    requestHeaders = new Headers({ [ROUTED_HOST_HEADER]: TENANT_HOST });
+    const metadata = await generateMetadata();
+    expect(metadata.manifest).toBe("/manifest.webmanifest");
+    expect(metadata.applicationName).toBe("Company1");
+    // The brand's descriptor replaces the root layout's provider description, which tenant pages
+    // would otherwise inherit.
+    expect(metadata.description).toBe("Operational Intelligence");
+    expect(metadata.openGraph).toEqual({
+      siteName: "Company1",
+      title: "Company1",
+      description: "Operational Intelligence",
+    });
+    const text = JSON.stringify(metadata);
+    expect(text).not.toMatch(/terraoi/i);
+    expect(checkProductContent(brand, "metadata", text).ok).toBe(true);
+  });
+
+  it("gives the platform fallback its own social metadata when the brand cannot be read", async () => {
+    const actual = await vi.importActual<typeof import("@/platform/branding/load-tenant-brand")>(
+      "@/platform/branding/load-tenant-brand",
+    );
+    loadTenantBrand.mockImplementation((options: LoadBrandOptions) => actual.loadTenantBrand(options));
+    requestHeaders = new Headers({ [ROUTED_HOST_HEADER]: TENANT_HOST });
+    const metadata = await generateMetadata();
+    const platform = platformBrand();
+    expect(metadata.manifest).toBe("/manifest.webmanifest");
+    expect(metadata.applicationName).toBe(platform.displayName);
+    expect(metadata.description).toBe(platform.descriptor);
+    expect(metadata.openGraph).toEqual({
+      siteName: platform.displayName,
+      title: platform.displayName,
+      description: platform.descriptor,
+    });
+  });
+
   it("serves the tenant favicon from the versioned /brand-assets/ route", async () => {
     loadTenantBrand.mockResolvedValue(resolvedTenant(tenantBrand("customer")));
     requestHeaders = new Headers({ [ROUTED_HOST_HEADER]: TENANT_HOST });
