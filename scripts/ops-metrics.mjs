@@ -3,21 +3,23 @@
  *
  * Two rules this module exists to enforce:
  *
- * 1. **A metric with no table underneath it reads `not_available` and names the packet that
- *    will create the table — never `0`.** Plan §8.2's "empty and failed are different answers",
- *    applied to operations. An ops dashboard that shows zero stuck jobs while the stuck-job
- *    table does not exist is worse than one that admits it cannot look.
+ * 1. **A metric with no source underneath it reads `not_available` and names what is owed —
+ *    never `0`.** Plan §8.2's "empty and failed are different answers", applied to operations.
+ *    An ops dashboard that shows zero stuck jobs while the stuck-job table does not exist is worse
+ *    than one that admits it cannot look. `owedFor` says exactly what is missing (a table, a
+ *    column, or a writer for a column that exists), and the unit test checks each entry against
+ *    the merged migrations so a claim cannot outlive the migration that settles it (#192 B7).
  * 2. **A rule nobody can make fire is not evidence.** Every rule here carries a synthetic
  *    condition that must fire it (`runDryRuns`), and a rule whose threshold nobody has set
  *    reports `threshold_unset` instead of passing quietly — the same defect class as issue #180,
  *    where a lint step that could not fail was reported as a passing gate.
  *
- * Nothing here connects to a database. Availability is an *input* (`facts.tables`, and when a
- * metric declares `sourceColumns`, `facts.columnsByTable`), because a hard-coded "these tables
- * exist as of today" rots the moment a migration merges. The definitions, the units, the tenant
- * scoping and the alert rules are the deliverable; the SQL that fills them in is a read-only
- * view over the owning packet's tables, which is a migration and therefore waits on a pgTAP
- * slot claimed in the daily sync (COORDINATION §6b).
+ * Nothing here connects to a database. Availability is an *input* (`facts.tables`,
+ * `facts.columnsByTable`, and `facts.writtenColumns` for a column nobody writes yet), because a
+ * hard-coded "these tables exist as of today" rots the moment a migration merges. The definitions,
+ * the units, the tenant scoping and the alert rules are the deliverable; the SQL that fills them in
+ * is read-only views over the owning packets' tables, read **server-only** (`READ_PATH`), which is a
+ * migration and therefore waits on a pgTAP slot claimed in the daily sync (COORDINATION §6b).
  */
 
 export const LATENCY_CLASSES = [
@@ -28,10 +30,26 @@ export const LATENCY_CLASSES = [
 ];
 
 /**
+ * The supervisor's ruling on T-405's read path (#190 rulings comment, S6): fleet metrics span
+ * tenants, and plan §3.2 gives a platform admin no automatic customer access, so there is no
+ * `ops.read` area and no request-role grant. The views are aggregate and content-free, and the
+ * dashboard product reads them through its own NOLOGIN role (one role per server path, #134),
+ * recorded on T-004 like the others. Tenant-facing spend views stay T-313's.
+ */
+export const READ_PATH = {
+  mode: "server_only",
+  requestRoleGrants: [],
+  permissionArea: null,
+  reader: "the dashboard product's own NOLOGIN role (one role per server path, #134), recorded on T-004",
+  ruling: "https://github.com/TerraOI/TerraOI/pull/190#issuecomment-6986310396 (S6)",
+};
+
+/**
  * §17.1's negative test, made checkable: a metric row is an aggregate, and these field shapes
  * are the ones that would turn an operations view into a content-read channel. Provider
- * *identity* is included because §17.1 and `src/contracts/chat.ts` keep provider and model
- * naming away from employee-visible surfaces; a metric may group by `provider_id`.
+ * *display* identity is included because §17.1 and `src/contracts/chat.ts` keep provider and
+ * model naming away from employee-visible surfaces; a server-only metric may group by the
+ * registry key `provider_key`.
  */
 export const FORBIDDEN_OUTPUT_FIELDS = [
   /prompt_body/i,
@@ -46,9 +64,27 @@ export const FORBIDDEN_OUTPUT_FIELDS = [
   /email|address|phone/i,
 ];
 
-const SCOPE = { mode: "organisation", note: "aggregates group by organisation_id; no cross-tenant row is ever emitted" };
+const ORGANISATION = {
+  mode: "organisation",
+  note: "one row per organisation_id; a row never mixes two tenants; read server-only (READ_PATH)",
+};
+const PLATFORM = {
+  mode: "platform",
+  note: "provider- or switch-level rows with no tenant column and no per-tenant breakdown; read server-only (READ_PATH)",
+};
 
-const m = (spec) => ({ scoping: SCOPE, owedBy: null, latencyClass: null, columns: ["organisation_id"], sourceColumns: [], ...spec });
+/** Not started per the T-313 packet's Status line: "F22 SQL over agent_runs is not started". */
+const F22 = "T-313 F22, the run/attempt audit ledger (its SQL is not started per the T-313 packet; the table name is T-313's to choose)";
+
+const m = (spec) => ({
+  scoping: ORGANISATION,
+  owedBy: null,
+  owedFor: [],
+  latencyClass: null,
+  columns: ["organisation_id"],
+  sourceColumns: [],
+  ...spec,
+});
 
 export const METRICS = [
   // ---- model chain, interactive -------------------------------------------------------
@@ -58,11 +94,13 @@ export const METRICS = [
     unit: "seconds",
     kind: "latency",
     latencyClass: "interactive",
-    source: { table: "public.agent_runs", query: "percentile_cont(0.95) of (answered_at - requested_at) per organisation" },
-    sourceColumns: ["organisation_id", "answered_at", "requested_at"],
-    columns: ["organisation_id", "tier", "p95_seconds"],
-    owningPacket: "T-104 (chat persistence) + T-313 (run/attempt audit)",
-    owedBy: "T-104 (#139) — no agent_runs table on main",
+    source: {
+      table: "public.agent_runs",
+      query: "percentile_cont(0.95) of (completed_at - started_at) where status <> 'running', per organisation and expert_key over the owner-set window",
+    },
+    sourceColumns: ["organisation_id", "expert_key", "status", "started_at", "completed_at"],
+    columns: ["organisation_id", "expert_key", "p95_seconds", "run_count"],
+    owningPacket: "T-104 (agent_runs, merged as #178; started_at and completed_at are written once per run)",
   }),
   // ---- ingestion queue ---------------------------------------------------------------
   m({
@@ -111,7 +149,7 @@ export const METRICS = [
     sourceColumns: ["organisation_id", "stage", "status", "last_error", "updated_at"],
     columns: ["organisation_id", "stage", "dead_letter_count", "oldest_dead_letter_seconds"],
     owningPacket:
-      "T-211 (writes retries_exhausted per ADR-0005 §10b / #99); replay under a new parser generation is T-405 (deferred past M1)",
+      "T-211 (writes retries_exhausted per ADR-0005 §10b / #99); replay under a new parser generation is T-405's own, deferred past M1",
   }),
   m({
     id: "ingestion_failed_other",
@@ -129,14 +167,29 @@ export const METRICS = [
   }),
   m({
     id: "ingestion_attempt_pressure",
-    label: "Jobs close to the attempt ceiling",
+    label: "Jobs one attempt away from the dead letter",
     unit: "count",
     kind: "count",
     latencyClass: "ingestion_queue",
-    source: { table: "public.ingestion_jobs", query: "count(*) where attempt >= the owner-set ceiling minus one" },
+    source: {
+      table: "public.ingestion_jobs",
+      query: "count(*) where status in ('queued','leased','running') and attempt >= job_api.max_attempts() - 1",
+    },
     sourceColumns: ["organisation_id", "stage", "attempt", "status"],
     columns: ["organisation_id", "stage", "high_attempt_count", "max_attempt"],
-    owningPacket: "T-211 (job API)",
+    owningPacket: "T-211 (job API; job_api.max_attempts() = 5 per ADR-0005 §10b and §10c)",
+  }),
+  m({
+    id: "reconciler_findings",
+    label: "The reconciler's findings: stuck_job, recent_failure and missing_job",
+    unit: "count",
+    kind: "count",
+    latencyClass: "ingestion_queue",
+    source: { table: "job_api.reconciler_findings", query: "count(*) group by finding, stage" },
+    sourceColumns: ["organisation_id", "finding", "stage", "status"],
+    columns: ["organisation_id", "finding", "stage", "finding_count"],
+    owningPacket:
+      "T-211 (the reconciler view, 20261120212000_ocr_job_leases.sql §13; granted to nobody, so it is read only through T-405's server-only path); T-405's dashboards read it, and replay under a new parser generation is T-405's own per #99 / ADR-0005 §10b, deferred past M1",
   }),
   // ---- extraction and index ----------------------------------------------------------
   m({
@@ -209,8 +262,10 @@ export const METRICS = [
     },
     sourceColumns: ["organisation_id", "id", "criticality"],
     columns: ["organisation_id", "collection_id", "stale_seconds"],
-    owningPacket: "T-111 (merged) + T-213 (criticality and review state)",
-    owedBy: "T-213 — knowledge_collections has no criticality column on main",
+    owningPacket: "T-111 (merged) for the collection; which packet adds the criticality mark is an owner decision",
+    owedBy:
+      "a needs-contract request: no merged migration records collection criticality (T-213 added review_independent and auto_publish only), and which packet adds it is an owner decision",
+    owedFor: ["column:public.knowledge_collections.criticality"],
   }),
   m({
     id: "quarantined_sources_count",
@@ -220,19 +275,23 @@ export const METRICS = [
     source: { table: "public.source_versions", query: "count(*) where state = 'quarantined'" },
     sourceColumns: ["organisation_id", "state", "collection_id"],
     columns: ["organisation_id", "quarantined_count"],
-    owningPacket: "T-111 (merged) + T-213 (quarantine and revoke workflow)",
+    owningPacket: "T-111 (merged) + T-213 (quarantine and revoke, merged)",
   }),
   m({
     id: "review_backlog_age",
-    label: "How long a change has been waiting on a human reviewer",
+    label: "How long a source version has been waiting on a human reviewer",
     unit: "seconds",
     kind: "age",
     latencyClass: "manual_review",
-    source: { table: "public.review_queue", query: "max(extract(epoch from now() - queued_at)) over items awaiting review" },
-    sourceColumns: ["organisation_id", "review_type", "queued_at"],
-    columns: ["organisation_id", "review_type", "oldest_pending_seconds"],
-    owningPacket: "T-213 (quarantine, revoke and review state)",
-    owedBy: "T-213 — not started; no review_queue table on main",
+    source: {
+      table: "public.source_versions",
+      query:
+        "max(extract(epoch from now() - updated_at)) and count(*) where state = 'awaiting_review', per collection (updated_at stands in for time-in-state; there is no per-state timestamp)",
+    },
+    sourceColumns: ["organisation_id", "collection_id", "state", "updated_at"],
+    columns: ["organisation_id", "collection_id", "oldest_pending_seconds", "pending_count"],
+    owningPacket:
+      "T-213 (the review queue is source_versions in awaiting_review; decisions land in knowledge_review_decisions, 20261124130000_review_publish.sql)",
   }),
   // ---- outbox and reminders ----------------------------------------------------------
   m({
@@ -263,8 +322,9 @@ export const METRICS = [
     source: { table: "public.scheduled_reminders", query: "max(extract(epoch from now() - due_at)) over reminders that are due and unsent" },
     sourceColumns: ["organisation_id", "reminder_type", "due_at"],
     columns: ["organisation_id", "reminder_type", "oldest_overdue_seconds"],
-    owningPacket: "T-211 (one active scheduler per logical job) over T-130's pilot inquiries",
-    owedBy: "T-211 (#149/#158) — no reminder schedule table on main",
+    owningPacket: "TOI-07 (plan §15.1: reminder consistency; scheduled after M1)",
+    owedBy: "TOI-07, after M1 (plan §15.1): no reminder schedule is merged and no M1 packet owns one; the table name is TOI-07's to choose",
+    owedFor: ["table:public.scheduled_reminders"],
   }),
   // ---- §17.1's five alert classes: the facts they read -------------------------------
   m({
@@ -275,8 +335,9 @@ export const METRICS = [
     source: { table: "public.audit_events", query: "count(*) where outcome in ('denied','scope_mismatch') over the owner-set window" },
     sourceColumns: ["organisation_id", "outcome"],
     columns: ["organisation_id", "anomaly_class", "anomaly_count"],
-    owningPacket: "T-313 (run/attempt audit)",
-    owedBy: "T-313 — not claimable until agent_runs exists (T-104)",
+    owningPacket: "T-313 (run/attempt audit, F22)",
+    owedBy: `${F22}; agent_runs.refusal_reason allows 'permission_denied', but nothing writes it`,
+    owedFor: ["table:public.audit_events"],
   }),
   m({
     id: "audit_write_failure_count",
@@ -286,45 +347,70 @@ export const METRICS = [
     source: { table: "public.audit_write_failures", query: "count(*) over the owner-set window; any is reportable" },
     sourceColumns: ["organisation_id"],
     columns: ["organisation_id", "failed_write_count"],
-    owningPacket: "T-313 (the audit writer)",
-    owedBy: "T-313 — not claimable while agent_runs does not exist",
+    owningPacket: "T-313 (the audit writer, F22)",
+    owedBy: F22,
+    owedFor: ["table:public.audit_write_failures"],
   }),
   m({
     id: "budget_reservation_failure",
-    label: "Runs refused for want of budget, and budget accounting that failed",
+    label: "Budget liability the ledger could not settle (reservations reconciled as ambiguous)",
     unit: "count",
     kind: "count",
-    source: { table: "public.budget_accounts", query: "count(*) from reservations where status = 'refused' plus accounting failures" },
-    sourceColumns: ["organisation_id", "status"],
-    columns: ["organisation_id", "refused_count", "accounting_failure_count"],
-    owningPacket: "T-313 (budget authority, §12.3)",
-    owedBy: "T-313 — no budget account table on main",
+    source: {
+      table: "public.budget_reservations",
+      query: "count(*) where state = 'ambiguous' and created_at within the owner-set window",
+    },
+    sourceColumns: ["organisation_id", "state", "created_at"],
+    columns: ["organisation_id", "ambiguous_count"],
+    owningPacket: "T-313 (F19 reserve and reconcile, 20261124120000_budget_reserve.sql)",
+  }),
+  m({
+    id: "budget_refused_runs",
+    label: "Runs refused for want of budget",
+    unit: "count",
+    kind: "count",
+    source: {
+      table: "public.agent_runs",
+      query: "count(*) where refusal_reason = 'budget_exhausted' and started_at within the owner-set window",
+    },
+    sourceColumns: ["organisation_id", "refusal_reason", "started_at"],
+    columns: ["organisation_id", "refused_count"],
+    owningPacket: "T-313 (budget authority, §12.3) + T-104 (the run row)",
+    owedBy:
+      "T-313 and the chat path: budget_ledger.reserve_v1 refuses by raising P0001 and writes no row, and nothing writes agent_runs.refusal_reason yet (its own column comment says so)",
+    owedFor: ["writer:public.agent_runs.refusal_reason"],
   }),
   // ---- model-chain metrics (§17.1 v1.3, per provider × task class) -------------------
   m({
     id: "provider_availability",
-    label: "Provider availability",
+    label: "Provider availability from the health checks",
     unit: "ratio",
     kind: "ratio",
-    source: { table: "public.provider_health", query: "1 - (failed_attempts / attempts) per provider_id x task_class over the owner-set window" },
-    sourceColumns: ["organisation_id", "provider_id", "task_class"],
-    columns: ["organisation_id", "provider_id", "task_class", "availability_ratio", "attempt_count"],
-    owningPacket: "T-116 (#143) + T-314 (the health snapshot)",
-    owedBy: "T-314 — not claimable: T-215/T-311 unwritten",
+    scoping: PLATFORM,
+    source: {
+      table: "public.provider_health",
+      query:
+        "count(*) filter (where status = 'healthy') / count(*) per provider_key over the owner-set window of checked_at; per task class by joining public.provider_routes",
+    },
+    sourceColumns: ["provider_key", "status", "checked_at"],
+    columns: ["provider_key", "availability_ratio", "check_count"],
+    owningPacket: "T-116 (provider_health) + T-314 (its writer, 20261126150000_provider_health_writer.sql)",
   }),
   m({
     id: "local_box_uptime",
-    label: "Local-box offline age (consecutive seconds unreachable); §17.1 local-box uptime",
+    label: "Local-box offline age (seconds since the last healthy check); §17.1 local-box uptime",
     unit: "seconds",
     kind: "age",
+    scoping: PLATFORM,
     source: {
       table: "public.provider_health",
-      query: "max(extract(epoch from now() - last_ok_at)) where provider role is local_box and last check failed",
+      query:
+        "extract(epoch from now() - max(checked_at) filter (where status = 'healthy')) where provider_key = 'local_box', when its newest check is not healthy; 0 while it is",
     },
-    sourceColumns: ["organisation_id", "provider_id", "last_ok_at"],
-    columns: ["organisation_id", "offline_seconds"],
-    owningPacket: "T-314 (box health / F37 probe)",
-    owedBy: "T-314 — not claimable: T-215/T-311 unwritten; no box health snapshot on main",
+    sourceColumns: ["provider_key", "status", "checked_at"],
+    columns: ["provider_key", "offline_seconds"],
+    owningPacket:
+      "T-314 (F37 health writer; docs/runbooks/box-offline-drill.md). The registry has one local_box provider row; per-tenant boxes are not modelled on main",
   }),
   m({
     id: "provider_latency_p95",
@@ -332,11 +418,12 @@ export const METRICS = [
     unit: "seconds",
     kind: "latency",
     latencyClass: "interactive",
-    source: { table: "public.audit_attempts", query: "percentile_cont(0.95) of call duration per provider_id x task_class" },
-    sourceColumns: ["organisation_id", "provider_id", "task_class"],
-    columns: ["organisation_id", "provider_id", "task_class", "p95_seconds"],
-    owningPacket: "T-313 (attempt records)",
-    owedBy: "T-313 — no attempt table on main",
+    source: { table: "public.audit_attempts", query: "percentile_cont(0.95) of call duration per provider_key x task_class" },
+    sourceColumns: ["organisation_id", "provider_key", "task_class"],
+    columns: ["organisation_id", "provider_key", "task_class", "p95_seconds"],
+    owningPacket: "T-313 (attempt records, F22)",
+    owedBy: `${F22}; provider_health.latency_ms is probe latency, not call latency, so it is not substituted`,
+    owedFor: ["table:public.audit_attempts"],
   }),
   m({
     id: "fallback_rate",
@@ -347,7 +434,8 @@ export const METRICS = [
     sourceColumns: ["organisation_id", "task_class", "fallback_reason"],
     columns: ["organisation_id", "task_class", "fallback_reason", "fallback_ratio"],
     owningPacket: "T-313; the reason vocabulary is F40's and already closed",
-    owedBy: "T-313 — no attempt table on main",
+    owedBy: F22,
+    owedFor: ["table:public.audit_attempts"],
   }),
   m({
     id: "verification_pass_rate",
@@ -357,52 +445,66 @@ export const METRICS = [
     source: { table: "public.audit_runs", query: "count(*) filter (where verifier_outcome = 'pass') / count(*) per tier" },
     sourceColumns: ["organisation_id", "tier", "verifier_outcome"],
     columns: ["organisation_id", "tier", "pass_ratio", "run_count"],
-    owningPacket: "T-313 (the verifier outcome is traced per run)",
-    owedBy: "T-313 — no run table on main",
+    owningPacket: "T-313 (the verifier outcome is traced per run, F22)",
+    owedBy: `${F22}; agent_runs (T-104) records status and answer_status but no verifier outcome and no chain tier per run`,
+    owedFor: ["table:public.audit_runs"],
   }),
   m({
     id: "eval_score_by_tier",
     label: "Eval score per tier, the baseline the alarms compare against",
     unit: "score",
     kind: "score",
-    source: { table: "public.eval_results", query: "avg(score) per tier per eval run" },
-    sourceColumns: ["organisation_id", "tier", "score"],
-    columns: ["organisation_id", "tier", "eval_run_id", "mean_score", "case_count"],
-    owningPacket: "T-312 (eval harness)",
-    owedBy: "T-312 — not claimable; no eval_runs/eval_results on main",
+    source: {
+      table: "public.eval_results",
+      query:
+        "avg(score) per eval_runs.chain_config->'compose' over completed eval runs (join on run_id); a single-provider compose chain is that tier's baseline",
+    },
+    sourceColumns: ["organisation_id", "run_id", "score"],
+    columns: ["organisation_id", "compose_chain", "eval_run_id", "mean_score", "case_count"],
+    owningPacket: "T-312 (eval_runs and eval_results, 20261125100000_evals.sql; writers in 20261126140000_eval_run_writers.sql)",
   }),
   m({
     id: "cost_per_answered_question",
-    label: "What an answered question cost",
-    unit: "currency",
+    label: "What an answered question cost, in the ledger's units",
+    unit: "units",
     kind: "cost",
-    source: { table: "public.budget_usage", query: "sum(usage_cost) filter (where output_status = 'answered') / count of answered runs, per tier" },
-    sourceColumns: ["organisation_id", "tier", "usage_cost", "output_status"],
-    columns: ["organisation_id", "tier", "cost_per_answer", "answered_count"],
-    owningPacket: "T-313 (the ledger)",
-    owedBy: "T-313 — no usage table on main",
+    source: {
+      table: "public.budget_reservations",
+      query:
+        "sum(used_units) over settled reservations whose agent_runs row has status = 'answered', divided by the count of those runs, per organisation",
+    },
+    sourceColumns: ["organisation_id", "run_id", "state", "used_units"],
+    columns: ["organisation_id", "units_per_answer", "answered_count"],
+    owningPacket: "T-313 (the F19 ledger meters units, §12.3; a currency rate is owner-set) + T-104 (agent_runs)",
   }),
   m({
     id: "free_allowance_burn",
-    label: "How much of a free allowance has been used",
+    label: "How much of a provider's free allowance has been used",
     unit: "ratio",
     kind: "ratio",
-    source: { table: "public.budget_usage", query: "sum(usage_cost) / the owner-set allowance, per provider per period" },
-    sourceColumns: ["organisation_id", "provider_id", "usage_cost"],
-    columns: ["organisation_id", "provider_id", "period", "burn_ratio", "allowance_basis"],
-    owningPacket: "T-313 + T-116 (#143, which holds the provider records)",
-    owedBy: "T-313 — no usage table on main",
+    scoping: PLATFORM,
+    source: {
+      table: "public.budget_reservations",
+      query: "sum(used_units) per provider_key per month_key over settled and ambiguous reservations, divided by the owner-set allowance for that provider",
+    },
+    sourceColumns: ["provider_key", "state", "used_units", "month_key"],
+    columns: ["provider_key", "period", "burn_ratio", "allowance_basis"],
+    owningPacket: "T-313 (the ledger) + T-116 (the provider registry)",
   }),
   m({
     id: "paid_tier_share",
-    label: "Share of answers landing on paid tiers",
+    label: "Share of answers composed on a paid provider",
     unit: "ratio",
     kind: "ratio",
-    source: { table: "public.audit_runs", query: "count(*) filter (where tier = 'paid') / count(*) over the owner-set window" },
-    sourceColumns: ["organisation_id", "tier"],
+    source: {
+      table: "public.budget_reservations",
+      query:
+        "count(distinct run_id) filter (where task = 'compose' and state = 'settled' and provider_key in the owner-set paid list) / count(distinct run_id) filter (where task = 'compose' and state = 'settled')",
+    },
+    sourceColumns: ["organisation_id", "run_id", "task", "state", "provider_key"],
     columns: ["organisation_id", "paid_share_ratio", "run_count"],
-    owningPacket: "T-313 (tier per run is traced)",
-    owedBy: "T-313 — no run table on main",
+    owningPacket:
+      "T-313 (one reservation per attempt, with provider_key and task) + T-116 (the registry: capability_tier and cost_rank, no paid flag, so which keys count as paid is owner-set)",
   }),
   m({
     id: "stale_saved_answers",
@@ -412,41 +514,54 @@ export const METRICS = [
     source: { table: "public.saved_answers", query: "count(*) where revalidation_required = true" },
     sourceColumns: ["organisation_id", "revalidation_required"],
     columns: ["organisation_id", "stale_answer_count"],
-    owningPacket: "T-104 (chat / saved answers) + T-114 (revoke invalidation)",
-    owedBy: "T-104 (#139) — no saved_answers table on main",
+    owningPacket: "saved-answer revalidation, deferred after M1 (plan §15.0)",
+    owedBy:
+      "deferred after M1 (plan §15.0 lists saved-answer revalidation jobs; T-213 and T-302 keep them out of scope): no saved-answer store is merged",
+    owedFor: ["table:public.saved_answers"],
   }),
   m({
     id: "per_tenant_fairness",
-    label: "Per-tenant concurrent-run and burst use against §12.3 caps",
+    label: "Per-tenant concurrent-run and daily-ceiling use against the §12.3 caps",
     unit: "ratio",
     kind: "ratio",
-    source: { table: "public.budget_accounts", query: "current concurrent runs / cap and burst tokens used / burst limit, per organisation" },
-    sourceColumns: ["organisation_id"],
-    columns: ["organisation_id", "concurrent_ratio", "burst_ratio"],
-    owningPacket: "T-313 (budget authority, §12.3)",
-    owedBy: "T-313 — no budget account table on main",
+    source: {
+      table: "public.budget_accounts",
+      query:
+        "count of budget_reservations in state 'reserved' / concurrent_run_cap, and (day_reserved_units + day_settled_units) / daily_ceiling_units, per organisation",
+    },
+    sourceColumns: ["organisation_id", "concurrent_run_cap", "daily_ceiling_units", "day_reserved_units", "day_settled_units"],
+    columns: ["organisation_id", "concurrent_ratio", "daily_ceiling_ratio"],
+    owningPacket: "T-313 (budget authority, §12.3; per-user burst is enforced inside reserve_v1 and not read here)",
   }),
   m({
     id: "expert_usefulness",
     label: "Expert usefulness / correctness from eval outcomes",
     unit: "score",
     kind: "score",
-    source: { table: "public.eval_results", query: "avg(score) per expert_id over the owner-set window" },
-    sourceColumns: ["organisation_id", "expert_id", "score"],
-    columns: ["organisation_id", "expert_id", "mean_score", "case_count"],
+    source: {
+      table: "public.eval_results",
+      query:
+        "avg(score) and count(*) filter (where failure_class is not null) per eval_runs.expert_key over completed eval runs (join on run_id)",
+    },
+    sourceColumns: ["organisation_id", "run_id", "score", "failure_class"],
+    columns: ["organisation_id", "expert_key", "mean_score", "failed_case_count", "case_count"],
     owningPacket: "T-312 (eval harness)",
-    owedBy: "T-312 — not claimable; no eval_runs/eval_results on main",
   }),
   m({
     id: "switch_state_age",
-    label: "How stale the kill-switch state is",
+    label: "Kill-switch state and how long each switch has held it",
     unit: "seconds",
     kind: "age",
-    source: { table: "public.lifecycle_switches", query: "max(extract(epoch from now() - updated_at)) per switch scope" },
-    sourceColumns: ["organisation_id", "switch_scope", "updated_at"],
-    columns: ["organisation_id", "switch_scope", "state_age_seconds"],
-    owningPacket: "T-304 (switch provisioning)",
-    owedBy: "T-304 (#193) — lifecycle_switches not on main yet",
+    scoping: PLATFORM,
+    source: {
+      table: "toi_control.lifecycle_switches",
+      query:
+        "state and extract(epoch from now() - flipped_at) per scope_kind, scope_key (one current row per switch; history is toi_control.lifecycle_switch_flips)",
+    },
+    sourceColumns: ["scope_kind", "scope_key", "state", "flipped_at"],
+    columns: ["scope_kind", "scope_key", "state", "state_age_seconds"],
+    owningPacket:
+      "T-304 (expert and provider switches, 20261120214000_lifecycle_switches.sql); the tenant switch is organisations.status, not this table",
   }),
 ];
 
@@ -454,8 +569,8 @@ export const METRICS = [
  * §17.1's five alert classes plus §17.1 v1.3's three model-chain alarms. The `predicate` sees
  * the metric values and the thresholds; `thresholdKind` separates a definitional threshold
  * ("any audit write failure is reportable", which is §17.1's wording, not an invented number)
- * from an owner-set one. Owner-set numbers are **never** filled in here: §18.3 and D-5 make
- * them the owner's, so a rule with no number says `threshold_unset`.
+ * from an owner-set one. Owner-set numbers are **never** filled in here: §18.3 makes them the
+ * owner's, so a rule with no number says `threshold_unset`.
  */
 export const ALERT_RULES = [
   {
@@ -489,16 +604,16 @@ export const ALERT_RULES = [
   {
     id: "budget_failure",
     className: "budget",
-    metricIds: ["budget_reservation_failure"],
+    metricIds: ["budget_reservation_failure", "budget_refused_runs"],
     thresholdKind: "owner_set",
     thresholdKey: "budget_refusal_count_max",
     destination: "<owner-set>",
-    definition: "refusals or accounting failures over the window exceed the owner-set ceiling",
+    definition: "refused runs plus reservations the ledger could not settle exceed the owner-set ceiling over the window",
     predicate: ({ values, thresholds }) =>
-      values.budget_reservation_failure > thresholds.budget_refusal_count_max,
+      values.budget_reservation_failure + values.budget_refused_runs > thresholds.budget_refusal_count_max,
     dryRun: {
-      condition: "12 refused runs against a ceiling of 5",
-      values: { budget_reservation_failure: 12 },
+      condition: "10 refused runs and 2 ambiguous reservations against a ceiling of 5",
+      values: { budget_reservation_failure: 2, budget_refused_runs: 10 },
       thresholds: { budget_refusal_count_max: 5 },
     },
   },
@@ -542,7 +657,8 @@ export const ALERT_RULES = [
     thresholdKind: "owner_set",
     thresholdKey: "paid_tier_share_max",
     destination: "<owner-set>",
-    definition: "answers drifting to paid tiers beyond the owner-set share (§17.1's first named alarm)",
+    definition:
+      "answers drifting to paid tiers beyond the owner-set share (§17.1's first named alarm; which provider keys count as paid is owner-set too)",
     predicate: ({ values, thresholds }) => values.paid_tier_share > thresholds.paid_tier_share_max,
     dryRun: {
       condition: "45% of answers on paid tiers against a 25% ceiling",
@@ -590,6 +706,10 @@ export const ruleIds = () => ALERT_RULES.map((r) => r.id);
 
 const metricById = (id) => METRICS.find((x) => x.id === id);
 
+/** `writer:<schema.table>.<column>` entries: the schema exists, nothing writes the value yet. */
+const writerGaps = (metric) =>
+  (metric.owedFor ?? []).filter((e) => e.startsWith("writer:")).map((e) => e.slice("writer:".length));
+
 function missingSourceColumns(metric, columnsByTable) {
   const declared = metric.sourceColumns ?? [];
   if (declared.length === 0) return [];
@@ -605,13 +725,13 @@ function missingSourceColumns(metric, columnsByTable) {
 }
 
 /**
- * One metric's answer, with the three different kinds of "no answer" kept apart: the source
- * could not be reached, the table does not exist yet, or the query ran and nothing was read.
- * None of them is a zero. A metric that names owedBy for a missing column also stays
- * not_available until facts.columnsByTable shows every sourceColumn.
+ * One metric's answer, with the different kinds of "no answer" kept apart: the source could not
+ * be reached (including an expired credential), the table does not exist yet, a declared column
+ * is missing, nothing writes the column yet, or the query ran and nothing was read. None of them
+ * is a zero.
  */
 export function metricValue(metric, facts = {}) {
-  const { tables, values = {}, error, columnsByTable } = facts;
+  const { tables, values = {}, error, columnsByTable, writtenColumns = [] } = facts;
   if (error) {
     return { metricId: metric.id, status: "not_available", value: null, reason: `source unreachable: ${error}` };
   }
@@ -637,6 +757,18 @@ export function metricValue(metric, facts = {}) {
       owedBy: metric.owedBy ?? metric.owningPacket,
     };
   }
+  const unwritten = writerGaps(metric).filter((target) => !writtenColumns.includes(target));
+  if (unwritten.length > 0) {
+    // The column exists, so a query would return a number, and it would be 0 forever. That zero
+    // is the failure this module exists to prevent.
+    return {
+      metricId: metric.id,
+      status: "not_available",
+      value: null,
+      reason: `no writer yet: ${unwritten.join(", ")}`,
+      owedBy: metric.owedBy ?? metric.owningPacket,
+    };
+  }
   const value = values[metric.id];
   if (value === null || value === undefined) {
     return {
@@ -654,7 +786,7 @@ function evaluateRule(rule, { facts, thresholds }) {
     return {
       ruleId: rule.id,
       verdict: "threshold_unset",
-      detail: `${rule.thresholdKey} has no owner-set value yet (§18.3, D-5); the rule was not evaluated and stays enabled for the next run`,
+      detail: `${rule.thresholdKey} has no owner-set value yet (§18.3); the rule was not evaluated and stays enabled for the next run`,
     };
   }
   const values = {};
@@ -700,11 +832,12 @@ export function evaluateAlerts({ rules = ALERT_RULES, facts = {}, thresholds = {
  */
 export function runDryRuns({ rules = ALERT_RULES } = {}) {
   return rules.map((rule) => {
-    const tables = new Set(tablesForRule(rule));
+    const metrics = rule.metricIds.map((id) => metricById(id)).filter(Boolean);
     const facts = {
-      tables: [...tables],
+      tables: [...new Set(metrics.map((mt) => mt.source.table))],
       values: rule.dryRun.values,
-      columnsByTable: columnsForRule(rule),
+      columnsByTable: columnsForRule(metrics),
+      writtenColumns: metrics.flatMap(writerGaps),
     };
     const [verdict] = evaluateAlerts({
       rules: [rule],
@@ -721,20 +854,12 @@ export function runDryRuns({ rules = ALERT_RULES } = {}) {
 }
 
 /**
- * The tables a dry run has to pretend are present: the ones its own metrics read. A dry run
- * supplies its synthetic values, so availability is asserted from the rule rather than from
- * what is merged on `main` — the point is to exercise the predicate, not the migration state.
+ * A dry run supplies its synthetic values, so it pretends every source, declared column and writer
+ * its own metrics need is present: the point is to exercise the predicate, not the migration state.
  */
-function tablesForRule(rule) {
-  return rule.metricIds.map((id) => metricById(id)).filter(Boolean).map((mt) => mt.source.table);
-}
-
-/** Dry runs pretend every declared sourceColumn exists so the predicate can be exercised. */
-function columnsForRule(rule) {
+function columnsForRule(metrics) {
   const columnsByTable = {};
-  for (const id of rule.metricIds) {
-    const mt = metricById(id);
-    if (!mt) continue;
+  for (const mt of metrics) {
     const list = columnsByTable[mt.source.table] ?? [];
     for (const col of mt.sourceColumns ?? []) {
       if (!list.includes(col)) list.push(col);
