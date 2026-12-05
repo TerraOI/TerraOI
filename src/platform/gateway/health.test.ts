@@ -1,3 +1,5 @@
+import { inspect } from "node:util";
+
 import { describe, expect, it, vi } from "vitest";
 
 import { createLocalBoxAdapter, type FetchImpl } from "./adapters";
@@ -187,16 +189,14 @@ describe("F37 scheduled health (plan §17.1: offline within one check interval)"
 });
 
 describe("F37 health log carries no secret (packet T-314 failure box: no secret appears in a health log)", () => {
-  /** Console arguments as text, including an Error's message, stack and cause, which JSON drops. */
+  /**
+   * Console arguments as the console would print them. `inspect` at full depth renders an Error's
+   * message, stack and cause even when it is nested in an object or array (`{ providerKey, error }`),
+   * which JSON.stringify drops as `{}`.
+   */
   function consoleText(args: readonly unknown[]): string {
     return args
-      .map((arg) =>
-        arg instanceof Error
-          ? `${arg.name}: ${arg.message}\n${arg.stack ?? ""}\n${String(arg.cause ?? "")}`
-          : typeof arg === "string"
-            ? arg
-            : JSON.stringify(arg),
-      )
+      .map((arg) => (typeof arg === "string" ? arg : inspect(arg, { depth: Infinity })))
       .join(" ");
   }
 
