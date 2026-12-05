@@ -1,5 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { inspect } from "node:util";
 
+import { describe, expect, it, vi } from "vitest";
+
+import { createLocalBoxAdapter, type FetchImpl } from "./adapters";
 import { callModelGateway } from "./call";
 import type { ProviderKey } from "@/contracts/keys";
 
@@ -182,6 +185,103 @@ describe("F37 scheduled health (plan §17.1: offline within one check interval)"
     expect(results.get("workers_ai")).toBe(true);
     expect(book.availability("local_box", T0 + 1)).toBe("unhealthy");
     expect(sink.observations.map((o) => o.status)).toEqual(["down", "healthy"]);
+  });
+});
+
+describe("F37 health log carries no secret (packet T-314 failure box: no secret appears in a health log)", () => {
+  /**
+   * Console arguments as the console would print them. `inspect` at full depth renders an Error's
+   * message, stack and cause even when it is nested in an object or array (`{ providerKey, error }`),
+   * which JSON.stringify drops as `{}`.
+   */
+  function consoleText(args: readonly unknown[]): string {
+    return args
+      .map((arg) => (typeof arg === "string" ? arg : inspect(arg, { depth: Infinity })))
+      .join(" ");
+  }
+
+  it("a probe error or 401 carrying a token never reaches the result, the sink or the console", async () => {
+    // Assembled at runtime so the source never holds a token-shaped literal (secrets CI), mirroring
+    // health-config-db.test.ts.
+    const token = ["SYNTH", "SECRET", "TOKEN", "health", "probe"].join("-");
+    const methods = ["log", "info", "warn", "error", "debug"] as const;
+    const spies = methods.map((method) =>
+      vi.spyOn(console, method).mockImplementation(() => undefined),
+    );
+    try {
+      // local_box-style probe: the real adapter, whose Access secret is the token, and a tunnel that
+      // fails authentication with the token echoed back in the 401 body and header.
+      const localBoxRequests: RequestInit[] = [];
+      const unauthorized: FetchImpl = async (_url, init) => {
+        localBoxRequests.push(init ?? {});
+        return Response.json(
+          { error: `invalid Access token: Bearer ${token}` },
+          { status: 401, headers: { "www-authenticate": `Bearer ${token}` } },
+        );
+      };
+      const localBox = createLocalBoxAdapter({
+        endpoint: { providerKey: "local_box", model: "open-weights-alpha" },
+        baseUrl: "https://box-tunnel.example.internal",
+        secrets: () => ({ tokenId: "synthetic-id", tokenSecret: token }),
+        fetchImpl: unauthorized,
+      });
+      const thrown = new Error(`401 Unauthorized: Bearer ${token}`, {
+        cause: new Error(`Authorization: Bearer ${token}`),
+      });
+
+      const book = new CircuitBook({
+        openAfterFailures: 3,
+        cooldownMs: 60_000,
+        checkIntervalMs: INTERVAL,
+      });
+      const sink = new InMemoryHealthObservationSink();
+      const results = await runScheduledHealthChecks({
+        providerKeys: ["local_box", "workers_ai"],
+        probes: new Map<ProviderKey, HealthProbe>([
+          ["local_box" as const, localBox],
+          [
+            "workers_ai" as const,
+            {
+              health: async (): Promise<boolean> => {
+                throw thrown;
+              },
+            },
+          ],
+        ]),
+        book,
+        nowMs: T0,
+        sink,
+      });
+
+      // The probe really ran with the token, so its absence below is not an artefact of no call.
+      expect(localBoxRequests).toHaveLength(1);
+      expect(new Headers(localBoxRequests[0]?.headers).get("cf-access-secret")).toBe(token);
+
+      // A health endpoint that fails authentication reads as offline, as does a probe that throws.
+      expect(results.get("local_box")).toBe(false);
+      expect(results.get("workers_ai")).toBe(false);
+      expect(sink.observations.map((o) => [o.providerKey, o.status])).toEqual([
+        ["local_box", "down"],
+        ["workers_ai", "down"],
+      ]);
+
+      expect(JSON.stringify([...results])).not.toContain(token);
+      for (const observation of sink.observations) {
+        expect(JSON.stringify(observation)).not.toContain(token);
+      }
+      for (const providerKey of ["local_box", "workers_ai"] as const) {
+        expect(
+          JSON.stringify(readHealthSnapshot(book, providerKey, T0 + 1)),
+        ).not.toContain(token);
+      }
+      for (const spy of spies) {
+        for (const call of spy.mock.calls) {
+          expect(consoleText(call)).not.toContain(token);
+        }
+      }
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
   });
 });
 
