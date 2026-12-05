@@ -30,6 +30,20 @@ describe("decodeXmlText (T-212)", () => {
     expect(decodeXmlText("a&#9999999;b")).toBe("a�b");
   });
 
+  it("replaces a surrogate character reference with U+FFFD, so no lone surrogate reaches jsonb", () => {
+    expect(decodeXmlText("S&#xD800;")).toBe("S\uFFFD");
+    expect(decodeXmlText("x&#xDFFF;y")).toBe("x\uFFFDy");
+    expect(decodeXmlText("&#55296;&#57343;")).toBe("\uFFFD\uFFFD");
+    expect(decodeXmlText("&#xD7FF;&#xE000;")).toBe("\uD7FF\uE000");
+    expect(JSON.stringify(decodeXmlText("a&#xDC00;b"))).not.toMatch(/\\ud[89a-f]/i);
+  });
+
+  it("decodes each reference once: a numeric reference that yields & is not decoded again", () => {
+    expect(decodeXmlText("&#x26;#60;")).toBe("&#60;");
+    expect(decodeXmlText("&#38;lt;")).toBe("&lt;");
+    expect(decodeXmlText("&#x26;amp;")).toBe("&amp;");
+  });
+
   it("leaves unknown named references and whitespace untouched", () => {
     expect(decodeXmlText("a&nbsp;b")).toBe("a&nbsp;b");
     expect(decodeXmlText("  120\tkg \n")).toBe("  120\tkg \n");
