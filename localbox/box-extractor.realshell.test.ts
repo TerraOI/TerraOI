@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -18,6 +18,15 @@ function isAlive(pid: number): boolean {
     if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
     throw error;
   }
+}
+
+// The pid `sh` wrote, or undefined while the file is missing or partly written (#398 N1).
+function readPid(pidFile: string): number | undefined {
+  if (!existsSync(pidFile)) return undefined;
+  const text = readFileSync(pidFile, "utf8");
+  if (!/^\d+\n$/.test(text)) return undefined;
+  const pid = Number(text.trim());
+  return Number.isSafeInteger(pid) && pid > 0 ? pid : undefined;
 }
 
 async function goneWithin(pid: number, ms: number): Promise<boolean> {
@@ -43,18 +52,33 @@ describe.skipIf(process.platform === "win32")(
     });
 
     afterEach(() => {
-      // A failed run must not leave a `sleep` behind on the CI box.
-      if (survivor !== undefined && isAlive(survivor)) process.kill(survivor, "SIGKILL");
+      // A failed run must not leave a `sleep` behind on the CI box. When an assertion fails before
+      // grandchildPid() runs, survivor is unset, so read the pid file directly (#398 N2). A passing
+      // case removes the file once the pid is gone, so a reused pid is never signalled.
+      const pid = survivor ?? readPid(pidFile);
+      if (pid !== undefined && isAlive(pid)) process.kill(pid, "SIGKILL");
       rmSync(dir, { recursive: true, force: true });
     });
 
     // The runner returns no output once it kills the run, so the grandchild's pid goes to a
-    // test-owned file. `sleep` runs in the background, in the shell's process group.
-    function grandchildPid(): number {
-      const pid = Number(readFileSync(pidFile, "utf8").trim());
-      expect(Number.isSafeInteger(pid) && pid > 0).toBe(true);
+    // test-owned file. `sleep` runs in the background, in the shell's process group. Poll for the
+    // file rather than read it once: a loaded runner can be slow to show it (#398 N1).
+    async function grandchildPid(): Promise<number> {
+      const deadline = Date.now() + 2_000;
+      let pid = readPid(pidFile);
+      while (pid === undefined && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        pid = readPid(pidFile);
+      }
+      expect(pid, `no pid in ${pidFile} within 2 s`).toBeDefined();
       survivor = pid;
-      return pid;
+      return pid as number;
+    }
+
+    // The grandchild is gone: forget it, so afterEach never signals a pid the OS has reused.
+    function reaped(): void {
+      survivor = undefined;
+      rmSync(pidFile, { force: true });
     }
 
     it("on timeout, the background grandchild of the shell is killed with it", async () => {
@@ -63,13 +87,15 @@ describe.skipIf(process.platform === "win32")(
         run({
           command: `sleep 30 & echo $! > '${pidFile}'; wait`,
           stdin: new Uint8Array([1]),
-          timeoutMs: 500,
+          // The kill stops `sh` for good, so the pid must be written before the timeout fires: 2 s
+          // leaves a loaded runner room to start `sh` (#398 N1).
+          timeoutMs: 2_000,
         }),
       ).rejects.toThrow("ocr_command_timeout");
 
-      const pid = grandchildPid();
+      const pid = await grandchildPid();
       expect(await goneWithin(pid, 3_000)).toBe(true);
-      survivor = undefined;
+      reaped();
     }, 10_000);
 
     it("on the output cap, the background grandchild of the shell is killed with it", async () => {
@@ -83,9 +109,9 @@ describe.skipIf(process.platform === "win32")(
         }),
       ).rejects.toThrow("ocr_command_output_too_large");
 
-      const pid = grandchildPid();
+      const pid = await grandchildPid();
       expect(await goneWithin(pid, 3_000)).toBe(true);
-      survivor = undefined;
+      reaped();
     }, 10_000);
   },
 );
