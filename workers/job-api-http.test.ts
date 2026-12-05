@@ -367,6 +367,95 @@ describe("job-api-http — box-facing /api/jobs surface (T-211 PR-3a)", () => {
   });
 });
 
+/**
+ * A renew request whose body arrives in `CHUNK`-byte pieces with no length the handler can trust,
+ * and whose source records how many bytes were pulled and whether the reader cancelled it (#373 N1).
+ */
+const CHUNK = 64 * 1024;
+
+function streamedRenew(
+  text: string,
+  extraHeaders: Record<string, string> = {},
+): { request: Request; pulled: () => number; cancelled: () => boolean } {
+  const bytes = new TextEncoder().encode(text);
+  let offset = 0;
+  let cancelled = false;
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (offset >= bytes.byteLength) {
+        controller.close();
+        return;
+      }
+      controller.enqueue(bytes.slice(offset, offset + CHUNK));
+      offset += CHUNK;
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  const request = new Request("https://company1.terraoi.app/api/jobs/renew", {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${TOKEN}`,
+      "content-type": "application/json",
+      ...extraHeaders,
+    },
+    body,
+    duplex: "half",
+  } as RequestInit);
+  return {
+    request,
+    pulled: () => Math.min(offset, bytes.byteLength),
+    cancelled: () => cancelled,
+  };
+}
+
+describe("job-api-http — body cap while streaming (#373 N1)", () => {
+  const renewJson = JSON.stringify({
+    jobId: JOB,
+    leaseToken: "t",
+    fence: 1,
+    leaseSeconds: 300,
+  });
+
+  it.each([
+    ["no Content-Length", {}],
+    ["a false, small Content-Length", { "content-length": "16" }],
+  ])(
+    "refuses a chunked body over the cap with %s as 413 and cancels the stream without reading it all",
+    async (_label, length) => {
+      let renewed = false;
+      const streamed = streamedRenew(
+        renewJson + " ".repeat(MAX_BODY_BYTES + 16 * CHUNK),
+        length,
+      );
+      const response = await handleJobRenew(
+        streamed.request,
+        fakeApi({
+          renew: async () => {
+            renewed = true;
+            return { outcome: "refused" };
+          },
+        }),
+      );
+      expect(response.status).toBe(413);
+      expect(renewed).toBe(false);
+      expect(streamed.cancelled()).toBe(true);
+      expect(streamed.pulled()).toBeLessThanOrEqual(MAX_BODY_BYTES + 2 * CHUNK);
+    },
+  );
+
+  it("accepts a chunked body of exactly the cap with no Content-Length", async () => {
+    const streamed = streamedRenew(
+      renewJson + " ".repeat(MAX_BODY_BYTES - renewJson.length),
+    );
+    const response = await handleJobRenew(streamed.request, fakeApi());
+    expect(response.status).toBe(200);
+    expect(await bodyOf(response)).toMatchObject({ outcome: "renewed" });
+    expect(streamed.cancelled()).toBe(false);
+  });
+});
+
 describe("job-api-http — object-url (#170)", () => {
   const URL_ONLY =
     "https://storage.example.test/object/sign/knowledge/org/key.pdf?token=abc";

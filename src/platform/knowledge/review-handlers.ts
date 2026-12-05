@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import type { TenantContext } from "@/contracts/tenant-context";
+import { readCappedBody } from "@/platform/identity/http-response";
 import type {
   TenantFailureReason,
   TenantResolution,
@@ -147,13 +148,10 @@ async function readJsonBody(
   if (!isJson(request.headers.get("content-type"))) {
     return { ok: false, response: reply(415, "unsupported_media_type") };
   }
-  const declared = Number(request.headers.get("content-length"));
-  if (Number.isFinite(declared) && declared > MAX_REQUEST_BODY_BYTES) {
-    return { ok: false, response: reply(413, "payload_too_large") };
-  }
-  const text = await request.text();
-  // Bytes, not UTF-16 units: a multibyte body can be up to three times its string length.
-  if (new TextEncoder().encode(text).byteLength > MAX_REQUEST_BODY_BYTES)
+  // Counts bytes as they stream and cancels past the cap, so a chunked or falsely declared body is
+  // never buffered in full (#373 N1); a declared oversize is refused before any read.
+  const text = await readCappedBody(request, MAX_REQUEST_BODY_BYTES);
+  if (text === null)
     return { ok: false, response: reply(413, "payload_too_large") };
   try {
     return { ok: true, value: JSON.parse(text) };

@@ -1,4 +1,5 @@
 import type { IngestionStage } from "@/contracts/ingestion-job";
+import { readCappedBody } from "@/platform/identity/http-response";
 
 import { digestWorkerCredential } from "./job-db";
 import {
@@ -144,13 +145,11 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 async function readJson(
   request: Request,
 ): Promise<Record<string, unknown> | null | "too_large"> {
-  const declared = Number(request.headers.get("content-length") ?? "0");
-  if (Number.isFinite(declared) && declared > MAX_BODY_BYTES)
-    return "too_large";
   try {
-    const text = await request.text();
-    if (new TextEncoder().encode(text).byteLength > MAX_BODY_BYTES)
-      return "too_large";
+    // Counts bytes as they stream and cancels past the cap, so a chunked or falsely declared body
+    // is never buffered in full (#373 N1); a declared oversize is refused before any read.
+    const text = await readCappedBody(request, MAX_BODY_BYTES);
+    if (text === null) return "too_large";
     const parsed: unknown = JSON.parse(text);
     return asRecord(parsed);
   } catch {
