@@ -173,12 +173,28 @@ describe("crossCheckCommittedCases (#82: nightly cross-check of committed approv
     ]);
   });
 
-  it("ignores object key order when comparing payloads", () => {
-    const reordered = Object.fromEntries(
-      Object.entries(structuredClone(BODY) as unknown as Record<string, unknown>).reverse(),
-    );
+  it("ignores object key order at every depth, as jsonb returns nested keys reordered", () => {
+    const reverseKeys = (value: unknown): unknown => {
+      if (Array.isArray(value)) return value.map(reverseKeys);
+      if (typeof value !== "object" || value === null) return value;
+      return Object.fromEntries(
+        Object.entries(value as Record<string, unknown>)
+          .reverse()
+          .map(([k, v]) => [k, reverseKeys(v)]),
+      );
+    };
+    const reordered = reverseKeys(structuredClone(BODY)) as Record<string, unknown>;
     const result = crossCheckCommittedCases([committed("UAV-E001")], [row("UAV-E001", { payload: reordered })]);
     expect(result.mismatches).toEqual([]);
+  });
+
+  it("flags an array that gained an entry as payload drift", () => {
+    const payload = structuredClone(BODY) as unknown as Record<string, unknown>;
+    payload.expectedAnswerPoints = [...BODY.expectedAnswerPoints, "An extra point added after the file was committed."];
+    const result = crossCheckCommittedCases([committed("UAV-E001")], [row("UAV-E001", { payload })]);
+    expect(result.mismatches).toEqual([
+      { kind: "payload_drift", expertKey: "uav-expert", caseKey: "UAV-E001", keys: ["expectedAnswerPoints"] },
+    ]);
   });
 
   it("always fails a committed origin='pilot' file, even with a matching row (#102)", () => {
@@ -208,18 +224,34 @@ describe("crossCheckCommittedCases (#82: nightly cross-check of committed approv
     expect(result.notYetCommitted).toEqual([{ expertKey: "uav-expert", caseKey: "UAV-E002" }]);
   });
 
-  it("reports several mismatches for one case in a stable order", () => {
+  it("reports mismatches ordered by expertKey, then caseKey, whatever the input order", () => {
+    // The gpr-expert case key sorts after the uav-expert ones, so a caseKey-only sort would fail.
     const result = crossCheckCommittedCases(
-      [committed("UAV-E002"), committed("UAV-E001")],
+      [committed("UAV-E002"), committed("UAV-E001"), committed("ZZ-E001", { expertKey: "gpr-expert" })],
       [
+        row("UAV-E002", { approvedBy: OTHER_APPROVER }),
         row("UAV-E001", { approvedBy: OTHER_APPROVER, approvedAt: "2026-11-22T00:00:00.000Z", dataClass: "restricted" }),
-        row("UAV-E002"),
       ],
     );
-    expect(result.mismatches.map((m) => [m.caseKey, m.kind])).toEqual([
-      ["UAV-E001", "approved_by_differs"],
-      ["UAV-E001", "approved_at_differs"],
-      ["UAV-E001", "payload_drift"],
+    expect(result.mismatches.map((m) => [m.expertKey, m.caseKey, m.kind])).toEqual([
+      ["gpr-expert", "ZZ-E001", "no_approved_row"],
+      ["uav-expert", "UAV-E001", "approved_by_differs"],
+      ["uav-expert", "UAV-E001", "approved_at_differs"],
+      ["uav-expert", "UAV-E001", "payload_drift"],
+      ["uav-expert", "UAV-E002", "approved_by_differs"],
+    ]);
+  });
+
+  it("lists not-yet-committed rows ordered by expertKey, then caseKey, whatever the input order", () => {
+    // The gpr-expert case key sorts after the uav-expert ones, so a caseKey-only sort would fail.
+    const result = crossCheckCommittedCases(
+      [],
+      [row("UAV-E005"), row("UAV-E004"), row("ZZ-E009", { expertKey: "gpr-expert" })],
+    );
+    expect(result.notYetCommitted).toEqual([
+      { expertKey: "gpr-expert", caseKey: "ZZ-E009" },
+      { expertKey: "uav-expert", caseKey: "UAV-E004" },
+      { expertKey: "uav-expert", caseKey: "UAV-E005" },
     ]);
   });
 });
