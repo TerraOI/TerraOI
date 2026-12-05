@@ -44,6 +44,6 @@ Who is paged, in which hours, who may flip a switch, and what number of stale jo
 
 ## Post-incident, while it is still true
 
-- File a `question` or `needs-supervisor` issue for anything the runbook could not answer, then propose a `BACKLOG.md` row that points at it (the register [#190](https://github.com/TerraOI/TerraOI/pull/190) adds; every row links its issue) — the issue and the row are what make it survive to the next session.
+- File a `question` or `needs-supervisor` issue for anything the runbook could not answer, then propose a [BACKLOG.md](../BACKLOG.md) row that points at it (every row links its issue) — the issue and the row are what make it survive to the next session.
 - If the incident was caused by a check that exists but does not gate anything, that is the §100 / [#180](https://github.com/TerraOI/TerraOI/issues/180) class of defect: a step that cannot fail is not evidence. Report it as such.
 - Add the missing assertion to the runbook **in the same PR** as the fix, so the next person inherits the lesson rather than the scar.

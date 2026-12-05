@@ -6,7 +6,7 @@
 
 ## The rule this enforces
 
-§17.2 and T-404 (the packet text is carried by [#190](https://github.com/TerraOI/TerraOI/pull/190) until it merges): **rollback is an app artifact plus an index generation, never "the last deploy."** So a rollback names two things — the `wrangler` version id and the pinned `embedding_indexes` generation — and both are written down before the command is typed. "We rolled back" is not evidence; a pair of ids is.
+§17.2 and [T-404](../tasks/T-404-production-readiness.md): **rollback is an app artifact plus an index generation, never "the last deploy."** So a rollback names two things — the `wrangler` version id and the pinned `embedding_indexes` generation — and both are written down before the command is typed. "We rolled back" is not evidence; a pair of ids is.
 
 ## Which Worker, and in which order
 
