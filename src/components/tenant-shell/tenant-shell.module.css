@@ -66,6 +66,24 @@
   background: #fff;
 }
 
+.navToggle {
+  align-self: flex-start;
+  min-height: 44px;
+  padding: 0 16px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: #fff;
+  color: var(--graphite);
+  font: inherit;
+  cursor: pointer;
+}
+
+.navBody {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
 .section {
   margin: 0 0 4px;
   font-size: 0.75rem;
@@ -84,7 +102,17 @@
   padding: 20px;
 }
 
+@media (max-width: 767px) {
+  .navBody[data-open="false"] {
+    display: none;
+  }
+}
+
 @media (min-width: 768px) {
+  .navToggle {
+    display: none;
+  }
+
   .shell {
     grid-template-columns: 240px 1fr;
     grid-template-rows: auto 1fr;
