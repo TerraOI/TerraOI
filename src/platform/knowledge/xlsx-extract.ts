@@ -13,9 +13,23 @@ import { displayNumber, readNumberFormats, type XlsxNumberFormats } from "./xlsx
 export interface XlsxExtractionLimits {
   /** Total cells across all sheets; past it extraction stops with a visible `cell_cap_reached` note. */
   maxCells: number;
+  /** Distinct worksheet parts walked; later sheets are dropped with a visible `sheet_cap_reached` note. */
+  maxSheets: number;
+  /**
+   * `<row>` and `<c>` elements visited across all sheets, blank or not; past it extraction stops with a
+   * visible `scan_cap_reached` note. `maxCells` counts only emitted cells, so it cannot bound this work.
+   */
+  maxScannedCells: number;
 }
 
-export const DEFAULT_XLSX_LIMITS: XlsxExtractionLimits = { maxCells: 50_000 };
+/** Sheets walked per workbook. A hostile `<sheet>` list can be far longer than any real one. */
+export const MAX_SHEETS = 256;
+
+export const DEFAULT_XLSX_LIMITS: XlsxExtractionLimits = {
+  maxCells: 50_000,
+  maxSheets: MAX_SHEETS,
+  maxScannedCells: 1_000_000,
+};
 
 /** Excel's own limit on a sheet name; a longer name in the XML is cut with a note. */
 const MAX_SHEET_NAME_CHARS = 31;
@@ -102,8 +116,28 @@ function cleanSheetName(raw: string, position: number, notes: string[]): string 
   return chars.slice(0, MAX_SHEET_NAME_CHARS).join("").trimEnd();
 }
 
+/**
+ * Whether a resolved part may be walked as the next sheet. Each part is walked at most once, so many
+ * `<sheet>` entries (or duplicate zip entries) naming one large part cannot multiply the scan work.
+ */
+function admitPart(
+  part: string,
+  seen: Set<string>,
+  maxSheets: number,
+): "admit" | "duplicate_sheet_part" | "sheet_cap_reached" {
+  if (seen.has(part)) return "duplicate_sheet_part";
+  if (seen.size >= maxSheets) return "sheet_cap_reached";
+  seen.add(part);
+  return "admit";
+}
+
 /** Worksheets in workbook order, or `null` when the package has no `xl/workbook.xml`. */
-function listSheets(entries: readonly ZipEntry[], workbookXml: string | null, notes: string[]): SheetRef[] | null {
+function listSheets(
+  entries: readonly ZipEntry[],
+  workbookXml: string | null,
+  maxSheets: number,
+  notes: string[],
+): SheetRef[] | null {
   if (workbookXml === null) return null;
   const rels = new Map<string, { type: string; target: string; mode: string | undefined }>();
   for (const m of (entryText(entries, "xl/_rels/workbook.xml.rels") ?? "").matchAll(RELATIONSHIP_ELEMENT)) {
@@ -120,6 +154,7 @@ function listSheets(entries: readonly ZipEntry[], workbookXml: string | null, no
 
   const names = new Set(entries.map((e) => e.name));
   const sheets: SheetRef[] = [];
+  const seen = new Set<string>();
   let position = 0;
   for (const m of workbookXml.matchAll(SHEET_ELEMENT)) {
     position += 1;
@@ -140,6 +175,12 @@ function listSheets(entries: readonly ZipEntry[], workbookXml: string | null, no
       notes.push(resolved.note);
       continue;
     }
+    const admitted = admitPart(resolved.part, seen, maxSheets);
+    if (admitted !== "admit") {
+      notes.push(admitted);
+      if (admitted === "sheet_cap_reached") break;
+      continue;
+    }
     const state = attr(tag, "state");
     if (state === "hidden" || state === "veryHidden") notes.push("hidden_sheet_extracted_as_data");
     sheets.push({ name: cleanSheetName(attr(tag, "name") ?? "", position, notes), part: resolved.part });
@@ -148,13 +189,24 @@ function listSheets(entries: readonly ZipEntry[], workbookXml: string | null, no
 }
 
 /** No workbook.xml: every `xl/worksheets/sheetN.xml` in N order, named `SheetN`, with a note. */
-function fallbackSheets(entries: readonly ZipEntry[], notes: string[]): SheetRef[] {
+function fallbackSheets(entries: readonly ZipEntry[], maxSheets: number, notes: string[]): SheetRef[] {
   const parts = entries
     .map((e) => ({ part: e.name, n: Number(WORKSHEET_PART.exec(e.name)?.[1] ?? Number.NaN) }))
     .filter((p) => Number.isFinite(p.n))
     .sort((a, b) => a.n - b.n);
   if (parts.length > 0) notes.push("workbook_sheet_list_missing");
-  return parts.map((p) => ({ name: `Sheet${p.n}`, part: p.part }));
+  const sheets: SheetRef[] = [];
+  const seen = new Set<string>();
+  for (const p of parts) {
+    const admitted = admitPart(p.part, seen, maxSheets);
+    if (admitted !== "admit") {
+      notes.push(admitted);
+      if (admitted === "sheet_cap_reached") break;
+      continue;
+    }
+    sheets.push({ name: `Sheet${p.n}`, part: p.part });
+  }
+  return sheets;
 }
 
 function cellRefParts(ref: string): { col: string; row: number } | null {
@@ -189,17 +241,21 @@ export async function extractXlsx(
   const shared = sharedXml.length > 0 ? parseSharedStrings(sharedXml) : [];
 
   const workbookXml = entryText(unzipped.entries, "xl/workbook.xml");
-  const sheets = listSheets(unzipped.entries, workbookXml, notes) ?? fallbackSheets(unzipped.entries, notes);
+  const sheets =
+    listSheets(unzipped.entries, workbookXml, budget.maxSheets, notes) ??
+    fallbackSheets(unzipped.entries, budget.maxSheets, notes);
   if (sheets.length === 0) {
     return { outcome: "parse_failed", cells: [], notes: [...notes, "no_worksheet"] };
   }
 
   const formats = readNumberFormats(entryText(unzipped.entries, "xl/styles.xml"), workbookXml, notes);
   const cells: XlsxCell[] = [];
+  const scan: ScanBudget = { left: budget.maxScannedCells };
   for (const sheet of sheets) {
     const sheetXml = entryText(unzipped.entries, sheet.part) ?? "";
-    if (!readSheetCells(sheet.name, sheetXml, shared, formats, budget.maxCells, cells, notes)) {
-      notes.push("cell_cap_reached");
+    const stop = readSheetCells(sheet.name, sheetXml, shared, formats, budget.maxCells, scan, cells, notes);
+    if (stop !== null) {
+      notes.push(stop);
       break;
     }
   }
@@ -210,21 +266,31 @@ export async function extractXlsx(
   return { outcome: "extracted", cells, notes: [...new Set(notes)] };
 }
 
-/** Appends one sheet's cells (with its own row-1 header map) to `cells`; false once the cap is hit. */
+/** `<row>` and `<c>` visits left, shared by every sheet of one extraction. */
+interface ScanBudget {
+  left: number;
+}
+
+/**
+ * Appends one sheet's cells (with its own row-1 header map) to `cells`. Returns the note to stop
+ * with once a cap is hit, or `null`. Elements are matched lazily, so stopping also stops the scan.
+ */
 function readSheetCells(
   sheetName: string,
   sheetXml: string,
   shared: readonly string[],
   formats: XlsxNumberFormats,
   maxCells: number,
+  scan: ScanBudget,
   cells: XlsxCell[],
   notes: string[],
-): boolean {
+): "cell_cap_reached" | "scan_cap_reached" | null {
   const headers = new Map<string, string>();
-  const rows = sheetXml.match(ROW_ELEMENT) ?? [];
-  for (const rowXml of rows) {
-    const cellXmls = rowXml.match(CELL_ELEMENT) ?? [];
-    for (const cXml of cellXmls) {
+  for (const rowMatch of sheetXml.matchAll(ROW_ELEMENT)) {
+    if (--scan.left < 0) return "scan_cap_reached";
+    for (const cellMatch of rowMatch[0].matchAll(CELL_ELEMENT)) {
+      if (--scan.left < 0) return "scan_cap_reached";
+      const cXml = cellMatch[0];
       // Read `r` and `t` from the `<c>` start tag only: inner elements such as `<f t="shared">`
       // carry their own `t`, which is not the cell type. `[^>]*` also takes a self-closing `/`.
       const startTag = CELL_START_TAG.exec(cXml)?.[0] ?? "";
@@ -265,7 +331,7 @@ function readSheetCells(
       }
 
       if (value.length === 0) continue;
-      if (cells.length >= maxCells) return false;
+      if (cells.length >= maxCells) return "cell_cap_reached";
 
       if (parts.row === 1) {
         headers.set(parts.col, value);
@@ -280,5 +346,5 @@ function readSheetCells(
       });
     }
   }
-  return true;
+  return null;
 }
