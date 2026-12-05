@@ -12,6 +12,9 @@ import { join, dirname, resolve } from "node:path";
 import { escapeNonAscii, findMojibake, looksBinary } from "./encoding.mjs";
 
 const SKIP = new Set(["node_modules", ".git", ".next", ".open-next", ".wrangler", "archive"]);
+// Local agent state under .claude/ (session worktrees, drafts, scratch) is untracked and can hold
+// whole repository copies; only the tracked .claude/commands/ is checked (housekeeping 2026-W49 H9).
+const CLAUDE_KEEP = new Set(["commands"]);
 
 const markdown = [];
 const textFiles = [];
@@ -23,6 +26,7 @@ const TEXT_EXT = /\.(md|markdown|ts|tsx|mts|cts|js|mjs|cjs|json|jsonc|sql|yaml|y
   for (const name of readdirSync(dir)) {
     if (SKIP.has(name)) continue;
     const p = join(dir, name);
+    if (dir === ".claude" && !CLAUDE_KEEP.has(name)) continue;
     if (statSync(p).isDirectory()) {
       walk(p);
       continue;
