@@ -10,6 +10,12 @@
 -- a provider switch references `public.model_providers` (#45 / #199; 20261203221000_provider_switch_fk.sql,
 -- asserted at 34b-34i). **#193 E3**: provisioning writes no entitlement (79); the follow-up slice
 -- entitles a just-provisioned tenant through T-311's `entitle_tenant_service_v1` (79b-79i).
+-- **#74 half two (gateway)**: an expert switched off through `set_lifecycle_switch_v1` takes its
+-- pinned release out of `gateway_config.load_expert_release_v1`, and switching it on brings it back
+-- (27b-27f). The "not selectable" listing half is not claimed here (D-14). **Tenant switch off**:
+-- uploads (`begin_upload_session_v1`), downloads (`authorize_source_access_v1`) and runs
+-- (`chat_start_run_v1`) refuse with 28000 and write nothing (95b-95e); after resume a download is
+-- authorized again (101b).
 --
 -- FAQ-0011 does **not** apply. The gate is EXECUTE to `toi_control_plane` plus an in-body login
 -- check (ADR-0012). `provider_switch_state_v1` is the #199 server-path read for the gateway; it is
@@ -24,7 +30,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(130);
+select plan(140);
 
 -- ---------------------------------------------------------------- helpers (pg_temp, security invoker)
 create function pg_temp.try_switch(p_scope_kind text, p_organisation_id uuid, p_scope_key text,
@@ -166,6 +172,71 @@ begin
 end;
 $fn$;
 
+-- #74 half two: 075's idiom (105_provider_health's before it). SET ROLE only works for roles the
+-- session is a member of. Runs p_query as toi_gateway_config and rolls the role change back by raising.
+grant toi_gateway_config to postgres;
+create function pg_temp.as_gateway(p_query text)
+returns text language plpgsql security invoker as $fn$
+declare
+  v text;
+begin
+  begin
+    execute 'set local role toi_gateway_config';
+    execute p_query into v;
+    raise exception using errcode = 'P0001', message = 'RESULT:' || coalesce(v, '<null>');
+  exception when others then
+    if sqlstate = 'P0001' and sqlerrm like 'RESULT:%' then
+      return substr(sqlerrm, 8);
+    end if;
+    return 'ERR:' || sqlstate;
+  end;
+end;
+$fn$;
+
+-- Box 4: the three request entry points a suspended tenant must refuse. Each returns 'ok' (or the
+-- decision) or the SQLSTATE, so a refusal is asserted by code rather than by a dead transaction.
+create function pg_temp.try_upload(p_organisation_id uuid, p_idempotency_key text)
+returns text language plpgsql security invoker as $fn$
+begin
+  begin
+    perform 1 from public.begin_upload_session_v1(p_organisation_id,
+                                                  '51000000-0000-4000-8000-000000000001',
+                                                  p_idempotency_key, 'a.pdf', 1024);
+    return 'ok';
+  exception when others then
+    return sqlstate::text;
+  end;
+end;
+$fn$;
+
+create function pg_temp.try_authorize(p_organisation_id uuid, p_source_id uuid, p_purpose text)
+returns text language plpgsql security invoker as $fn$
+declare v_result boolean;
+begin
+  begin
+    v_result := public.authorize_source_access_v1(p_organisation_id, p_source_id, p_purpose);
+    return case when v_result then 'true' else 'false' end;
+  exception when others then
+    return sqlstate::text;
+  end;
+end;
+$fn$;
+
+create function pg_temp.try_start_run(p_organisation_id uuid, p_run_id uuid)
+returns text language plpgsql security invoker as $fn$
+begin
+  begin
+    perform public.chat_start_run_v1(p_organisation_id, p_run_id,
+                                     '00000000-0000-4000-8000-00000000c304',
+                                     't304-suspended-run', 'uav-expert',
+                                     '00000000-0000-4000-8000-00000000d304', 'public');
+    return 'ok';
+  exception when others then
+    return sqlstate::text;
+  end;
+end;
+$fn$;
+
 -- Capture tables, each created by the role that fills it (016/020 pattern), asserted by the owner.
 set local role authenticated;
 create temp table t_user (case_name text primary key, result text not null);
@@ -284,6 +355,69 @@ select is(pg_temp.try_switch('expert', null, 'geotech_screening', 'off',
 select is((select count(*) from toi_control.lifecycle_switch_flips
             where scope_kind = 'expert' and scope_key = 'geotech_screening')::text, '1',
   '30 and the same-state retry recorded no second flip');
+
+-- ---------------------------------------------------------------- 27b-27f #74 half two (gateway)
+-- The switch above is recorded under a key no release carries. Here the operator RPC stops a real,
+-- published, entitled release, and the gateway's server-path read (load_expert_release_v1, which
+-- joins the switch; FAQ-0021) refuses it. Fixture as postgres, from 075's PR-4b idiom: a disposable
+-- published uav-expert 9.0.0 that reuses the seeded 1.0.0 specification and its published prompt.
+-- company1 is entitled to it through T-311's definer as toi_control_plane (79b idiom), never by
+-- writing T-311's tables. company1 is active here; 35 suspends it only after this block.
+insert into public.expert_definitions (
+  expert_key, version, service_key, instruction_template_version, retrieval_profile_version,
+  tool_keys, workflow_keys, answer_schema_version, evaluation_set_version, risk_class,
+  prompt_template_id, prompt_template_version, model_chains, embedding_index_key, limits,
+  clarification_policy, refusal_templates, min_verifier_tier, status
+)
+select
+  ed.expert_key, '9.0.0', ed.service_key, ed.instruction_template_version, ed.retrieval_profile_version,
+  ed.tool_keys, ed.workflow_keys, ed.answer_schema_version, ed.evaluation_set_version, ed.risk_class,
+  ed.prompt_template_id, ed.prompt_template_version, ed.model_chains, ed.embedding_index_key, ed.limits,
+  ed.clarification_policy, ed.refusal_templates, ed.min_verifier_tier, 'published'
+  from public.expert_definitions ed
+ where ed.expert_key = 'uav-expert' and ed.version = '1.0.0';
+
+set local role toi_control_plane;
+insert into t_ctl values
+  ('entitle_company1_uav', pg_temp.try_entitle('11111111-1111-4111-8111-111111111111', 'uav-compliance',
+                                               'uav-expert', '9.0.0', '#74 gateway fixture'));
+reset role;
+
+create temp table t_gateway (case_name text primary key, result text not null);
+insert into t_gateway values
+  ('before_off', pg_temp.as_gateway(
+     $q$ select count(*)::text from gateway_config.load_expert_release_v1(
+           '11111111-1111-4111-8111-111111111111', 'uav-expert', '9.0.0') $q$));
+insert into t_gateway values
+  ('switch_off', pg_temp.try_switch('expert', null, 'uav-expert', 'off',
+                                    'uav-expert withdrawn from service pending review', 'ops@terraoi.test'));
+insert into t_gateway values
+  ('while_off', pg_temp.as_gateway(
+     $q$ select count(*)::text from gateway_config.load_expert_release_v1(
+           '11111111-1111-4111-8111-111111111111', 'uav-expert', '9.0.0') $q$));
+insert into t_gateway values
+  ('switch_on', pg_temp.try_switch('expert', null, 'uav-expert', 'on',
+                                   'review passed, uav-expert back in service', 'ops@terraoi.test'));
+insert into t_gateway values
+  ('after_on', pg_temp.as_gateway(
+     $q$ select count(*)::text from gateway_config.load_expert_release_v1(
+           '11111111-1111-4111-8111-111111111111', 'uav-expert', '9.0.0') $q$));
+
+select is((select result from t_ctl where case_name = 'entitle_company1_uav')
+          || ':' || (select result from t_gateway where case_name = 'before_off'),
+  'ok:1', '27b #74 half two (gateway): an entitled, published release loads at the gateway while its switch is on');
+select is((select result from t_gateway where case_name = 'switch_off'), 'ok',
+  '27c #74 half two (gateway): the operator switches that expert off through set_lifecycle_switch_v1');
+select is((select result from t_gateway where case_name = 'while_off'), '0',
+  '27d #74 half two (gateway): the gateway''s release read now refuses it (zero rows), for the tenant still entitled to it');
+select is((select count(*) from toi_control.lifecycle_switch_flips
+            where scope_kind = 'expert' and scope_key = 'uav-expert' and state = 'off'
+              and actor_role = 'postgres' and requested_by = 'ops@terraoi.test'
+              and reason = 'uav-expert withdrawn from service pending review')::text, '1',
+  '27e #74 half two (gateway): that flip is recorded with its actor role and reason');
+select is((select result from t_gateway where case_name = 'switch_on')
+          || ':' || (select result from t_gateway where case_name = 'after_on'),
+  'ok:1', '27f #74 half two (gateway): switching it back on restores the release at the gateway');
 select is(toi_control.provider_switch_state_v1('openrouter'), 'on',
   '31 #199: missing provider row reads on through provider_switch_state_v1');
 select is(toi_control.provider_switch_state_v1('deepseek'), 'off',
@@ -690,6 +824,13 @@ select is(pg_temp.try_suspend('11111111-1111-4111-8111-111111111111'), 'ok',
 set local role authenticated;
 set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
 insert into t_user values ('scope_while_off', pg_temp.try_scope('11111111-1111-4111-8111-111111111111'));
+-- Box 4: the same admin tries an upload, a download and a run while the tenant is off.
+insert into t_user values
+  ('upload_while_off', pg_temp.try_upload('11111111-1111-4111-8111-111111111111', 't304-suspended-upload')),
+  ('download_while_off', pg_temp.try_authorize('11111111-1111-4111-8111-111111111111',
+                                               '61000000-0000-4000-8000-000000000001', 'download')),
+  ('run_while_off', pg_temp.try_start_run('11111111-1111-4111-8111-111111111111',
+                                          '00000000-0000-4000-8000-00000000e304'));
 reset role;
 set local role anon;
 insert into t_anon_hosts values
@@ -703,6 +844,18 @@ insert into t_rows
            where organisation_id = '11111111-1111-4111-8111-111111111111');
 select is((select result from t_user where case_name = 'scope_while_off'), '28000',
   '95 while it is off, set_tenant_scope grants its admin nothing');
+select is((select result from t_user where case_name = 'upload_while_off'), '28000',
+  '95b and an upload is refused: begin_upload_session_v1 issues no session for a suspended tenant');
+select is((select result from t_user where case_name = 'download_while_off'), '28000',
+  '95c a download is refused: authorize_source_access_v1 raises rather than answering true for a readable source (101b)');
+select is((select result from t_user where case_name = 'run_while_off'), '28000',
+  '95d and a run is refused: chat_start_run_v1 starts nothing');
+select is((select count(*) from public.knowledge_upload_sessions
+            where organisation_id = '11111111-1111-4111-8111-111111111111'
+              and idempotency_key = 't304-suspended-upload')::text
+          || ':' || (select count(*) from public.agent_runs
+                      where id = '00000000-0000-4000-8000-00000000e304')::text,
+  '0:0', '95e (as the owner) those refusals wrote no upload session and no run row');
 select is((select row_count::text from t_anon_hosts where case_name = 'company1_while_off'), '0',
   '96 and resolve_tenant_host returns nothing');
 select ok(
@@ -724,9 +877,14 @@ select is((select row_count::text from t_anon_hosts where case_name = 'company1_
 set local role authenticated;
 set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
 insert into t_user values ('scope_restored', pg_temp.try_scope('11111111-1111-4111-8111-111111111111'));
+insert into t_user values
+  ('download_restored', pg_temp.try_authorize('11111111-1111-4111-8111-111111111111',
+                                              '61000000-0000-4000-8000-000000000001', 'download'));
 reset role;
 select is((select result from t_user where case_name = 'scope_restored'), 'ok',
   '101 and set_tenant_scope grants its admin the tenant again');
+select is((select result from t_user where case_name = 'download_restored'), 'true',
+  '101b positive control: the same download that was refused while off is authorized again');
 
 select * from finish();
 rollback;
