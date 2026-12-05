@@ -13,9 +13,10 @@ import { ClearanceMatrix, PlatformProvider, narrowClearance } from "@/contracts/
  * `clearance` is the platform baseline the tenant's own policy is *narrowed against* — see
  * `effectiveClearance` below and `narrowClearance` in the frozen contract.
  *
- * The `model_providers` table does not exist yet (no migration carries it), so the configuration
- * is injected into the gateway rather than read from a store; that keeps the port testable and
- * does not change any contract.
+ * The `model_providers` table exists (`20261113074600_provider_configuration.sql`, #143), but the
+ * gateway does not read it yet: the configuration is injected rather than read from a store until
+ * the CONFIG_DB configuration repository and `load_gateway_configuration_v1` land (T-116 PR-4a and
+ * PR-5a; T-117 D-1, FAQ-0020). Injection keeps the port testable and does not change any contract.
  */
 
 /**
@@ -38,10 +39,15 @@ export const ProviderEndpoint = z.strictObject({
 });
 export type ProviderEndpoint = z.infer<typeof ProviderEndpoint>;
 
-/** F37 circuit policy for this deployment (§12.4: open after repeated failures, cooldown). */
+/**
+ * F37 circuit + scheduled-probe policy (§12.4: open after repeated failures, cooldown;
+ * §17.1: local-box offline detected within one check interval).
+ */
 export const CircuitPolicy = z.strictObject({
   openAfterFailures: z.number().int().positive().default(3),
   cooldownMs: z.number().int().positive().default(60_000),
+  /** How often the scheduled F37 pass must re-probe each provider that exposes `health()`. */
+  checkIntervalMs: z.number().int().positive().default(30_000),
 });
 export type CircuitPolicy = z.infer<typeof CircuitPolicy>;
 

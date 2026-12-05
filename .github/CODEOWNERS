@@ -15,6 +15,17 @@
 /workers/                      @wyu610
 /localbox/                     @wyu610
 /.github/                      @wyu610
+# The CI gate scripts and the rule modules they run (housekeeping 2026-W49 H6). Literal paths only: scripts/provenance.mjs
+# rejects globs. provenance.mjs and check-pr-provenance.mjs are protected by its GUARD_FLOOR.
+/scripts/check-docs.mjs        @wyu610
+/scripts/check-lanes.mjs       @wyu610
+/scripts/check-migrations.mjs  @wyu610
+/scripts/check-provisional.mjs @wyu610
+/scripts/check-structure.mjs   @wyu610
+/scripts/structure.mjs         @wyu610
+/scripts/lanes.mjs             @wyu610
+/scripts/migrations.mjs        @wyu610
+/scripts/provisional.mjs       @wyu610
 /AGENTS.md                     @wyu610
 /wrangler.jsonc                @wyu610
 /docs/plan/                    @wyu610

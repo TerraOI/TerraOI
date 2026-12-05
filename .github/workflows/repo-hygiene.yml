@@ -73,7 +73,11 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           body=$(printf '## Weekly hygiene findings (%s)\n%s\n\nRun: %s\n\nSupervisor: start `/terraoi-housekeeping` from this list.' "$(date -u +%Y-%m-%d)" "$REPORT" "$RUN_URL")
-          existing=$(gh issue list --state open --label housekeeping --json number --jq '.[0].number')
+          # The rolling issue is the oldest open one titled exactly "Repo housekeeping". Other issues
+          # may carry the `housekeeping` label (#301 and #338 did), and picking the newest labeled
+          # issue sent the 2026-12-01 report to #301 instead (housekeeping 2026-W49 H1).
+          existing=$(gh issue list --state open --label housekeeping --limit 100 --json number,title \
+            --jq '[.[] | select(.title == "Repo housekeeping")] | sort_by(.number) | .[0].number // empty')
           if [ -n "$existing" ]; then
             gh issue comment "$existing" --body "$body"
           else

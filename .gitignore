@@ -49,3 +49,9 @@ next-env.d.ts
 supabase/.temp/
 supabase/.branches/
 coverage/
+
+# --- Local agent state (housekeeping 2026-W49 H9) ---
+# Only .claude/commands/ is tracked. Session worktrees, review drafts, agent scratch and the
+# preview launch config stay on the machine that made them.
+.claude/*
+!.claude/commands/

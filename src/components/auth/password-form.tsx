@@ -1,13 +1,27 @@
+import { isUsableAction } from "./form-action";
 import type { FormAction } from "./magic-link-form";
 import styles from "./sign-in.module.css";
 
 /** Collapsed behind a native <details>, so it opens without client JS. */
 /** `defaultOpen` keeps the form expanded after a failed attempt, so the user can retry. */
-export function PasswordForm({ action, defaultOpen = false }: { action: FormAction; defaultOpen?: boolean }) {
+/** A string action posts to a route handler with a hidden `csrf_token`, as `MagicLinkForm` does. */
+export function PasswordForm({
+  action,
+  csrfToken,
+  defaultOpen = false,
+}: {
+  action: FormAction | string;
+  csrfToken?: string;
+  defaultOpen?: boolean;
+}) {
+  // A refused string action (off-site path or no CSRF token) renders no form: fail closed (#44).
+  if (!isUsableAction(action, csrfToken)) return null;
+  const postsToUrl = typeof action === "string";
   return (
     <details className={styles.passwordToggle} open={defaultOpen}>
       <summary className={styles.secondary}>Use a password instead</summary>
-      <form className={styles.form} action={action}>
+      <form className={styles.form} action={action} method={postsToUrl ? "post" : undefined}>
+        {csrfToken ? <input type="hidden" name="csrf_token" value={csrfToken} /> : null}
         <label className={styles.field}>
           <span className={styles.label}>Email</span>
           <input

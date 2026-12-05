@@ -1,6 +1,6 @@
 # T-302b Knowledge submissions: table, routes and promotion (F15 data path)
 
-Lane: 2 · Week: 3 · Protected: yes (`supabase/migrations/`, `src/app/api/knowledge/`, `src/contracts/`) · Depends on: T-213 · Status: ready
+Lane: 2 · Week: 3 · Protected: yes (`supabase/migrations/`, `src/app/api/knowledge/`, `src/contracts/`) · Depends on: T-213 · Status: done — merged as **PR-1** [#269](https://github.com/TerraOI/TerraOI/pull/269) SQL + `087`, **PR-2** [#270](https://github.com/TerraOI/TerraOI/pull/270) routes + payload contract (ADR-0013) and **PR-3** [#289](https://github.com/TerraOI/TerraOI/pull/289) production wiring (all 2026-11-26); every acceptance box below is ticked.
 Plan refs: §6.1 (line 329), §6.2, §7.4, §9 route table, §11 F15; FAQ-0005; decided in [#73](https://github.com/TerraOI/TerraOI/issues/73)
 
 ## Goal
@@ -14,7 +14,12 @@ the screens and calls these routes.
 - `src/app/api/knowledge/submissions/` (`POST /api/knowledge/submissions`,
   `POST /api/knowledge/submissions/:id/review`)
 - the submission payload contract in `src/contracts/`, with its ADR
-- `supabase/tests/database/087_knowledge_submissions.test.sql` ([COORDINATION.md §6b](../COORDINATION.md))
+- `supabase/tests/database/087_knowledge_submissions.test.sql` ([COORDINATION.md §6b](../COORDINATION.md)),
+  except its FAQ-0018 audience-containment cases, which [T-302](./T-302-feedback-save-knowledge.md) owns
+  together with the containment migration (owner ruling 2026-12-03, [FAQ-0024](../FAQ.md))
+- note: in `src/platform/knowledge/`, T-302 owns the audience-read client, the `audience_refused`
+  classifier and status mapping, `submission-audience.test.ts` and those cases in the handler and
+  loopback tests ([FAQ-0026](../FAQ.md)); this packet keeps the rest of those files
 
 ## Must not edit
 `src/components/`, `src/app/` outside `api/knowledge/submissions/`; merged migrations; T-213's
@@ -36,15 +41,17 @@ review functions (call them).
   corroboration of the sources it cited (§7.4).
 
 ## Acceptance tests (write first)
-- [ ] positive: a member submits; a non-author reviewer approves; a `note` source version is created
-      and enters the pipeline
-- [ ] negative: RLS — another tenant, another project, a deactivated member
-- [ ] negative: the author cannot approve their own submission
-- [ ] negative: a submission's class is never lower than its inputs, and a collection that does not
-      clear it is refused
-- [ ] privileges ([#60](https://github.com/TerraOI/TerraOI/issues/60)): functions revoked and granted
-      by name
-- [ ] failure: a duplicate review request does not create a second source
+- [x] positive: a member submits; a non-author reviewer approves; a `note` source version is created
+      and enters the pipeline (**PR-1** / `087`)
+- [x] negative: RLS — another tenant, another project, a deactivated member (**PR-1** / `087`)
+- [x] negative: the author cannot approve their own submission (**PR-1** / `087`)
+- [x] negative: a submission's class is never lower than its inputs, and a collection that does not
+      clear it is refused (**PR-1** / `087`)
+- [x] privileges ([#60](https://github.com/TerraOI/TerraOI/issues/60)): functions revoked and granted
+      by name (**PR-1** / `001` allow-list)
+- [x] failure: a duplicate review request does not create a second source (**PR-1** / `087`)
+- [x] positive: HTTP routes + loopback (PR-2) — `submission-rpc*.test.ts`, `submission-handlers.test.ts`
+- [x] contract ADR for submission payload (PR-2) — ADR-0013 + `src/contracts/knowledge-submission.ts`
 
 ## Done evidence
 `pnpm verify`; the CI `database` job green with `087_knowledge_submissions.test.sql`; loopback route

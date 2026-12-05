@@ -2,13 +2,13 @@ import { AuthShell } from "./auth-shell";
 import styles from "./sign-in.module.css";
 import type { SignInBrand } from "./types";
 
-// Same text as SAFE_FAILURE_MESSAGE.not_a_member in src/platform/tenancy/ (T-101). Duplicated
-// because T-101 is not on main yet; import it from there once it is.
+// Same text as SAFE_FAILURE_MESSAGE.not_a_member in src/platform/tenancy/resolve-tenant-context.ts
+// (T-101). brand-modes.test.tsx asserts the two are equal, so a change to either fails the test.
 export const NO_ACCESS_COPY = "You do not have access to this workspace.";
 
-export function NoAccessPage({ brand }: { brand: SignInBrand }) {
+export function NoAccessPage({ brand, host }: { brand: SignInBrand; host?: string }) {
   return (
-    <AuthShell brand={brand}>
+    <AuthShell brand={brand} host={host}>
       <h1 className={styles.heading}>No access</h1>
       <p className={styles.body}>{NO_ACCESS_COPY}</p>
     </AuthShell>

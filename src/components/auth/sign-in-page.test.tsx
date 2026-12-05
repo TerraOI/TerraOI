@@ -72,3 +72,41 @@ describe("SignInPage methods", () => {
     }
   });
 });
+
+describe("SignInPage string actions", () => {
+  it("posts both email forms to their routes with the CSRF field", () => {
+    const { container } = render(
+      <SignInPage
+        {...props({ magicLinkAction: "/auth/magic-link", passwordAction: "/auth/password", csrfToken: "csrf-abc" })}
+      />,
+    );
+    const forms = [...container.querySelectorAll("form")];
+    expect(forms.map((f) => [f.getAttribute("action"), f.getAttribute("method")])).toEqual([
+      ["/auth/magic-link", "post"],
+      ["/auth/password", "post"],
+    ]);
+    for (const form of forms) {
+      expect((form.querySelector('input[name="csrf_token"]') as HTMLInputElement).value).toBe("csrf-abc");
+    }
+  });
+
+  it("drops a refused action and the divider that would lead to it", () => {
+    render(
+      <SignInPage
+        {...props({ magicLinkAction: "//evil.example", passwordAction: "https://x", csrfToken: "csrf-abc" })}
+      />,
+    );
+    expect(screen.getByRole("link", { name: "Sign in with Microsoft" })).toBeTruthy();
+    expect(screen.queryByText("or")).toBeNull();
+    expect(screen.queryByLabelText("Work email")).toBeNull();
+    expect(screen.queryByText("Use a password instead")).toBeNull();
+  });
+
+  it("renders no string-action form when the CSRF token is missing", () => {
+    const { container } = render(
+      <SignInPage {...props({ magicLinkAction: "/auth/magic-link", passwordAction: "/auth/password" })} />,
+    );
+    expect(container.querySelector("form")).toBeNull();
+    expect(screen.queryByText("or")).toBeNull();
+  });
+});

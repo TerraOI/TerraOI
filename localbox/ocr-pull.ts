@@ -58,7 +58,7 @@ export const OBJECT_DOWNLOAD_TIMEOUT_MS = 120_000;
 export const MAX_OBJECT_URL_SECONDS = 300;
 
 /**
- * Mirrors `job_api.abort_reasons()` (`20261109230000_ocr_job_leases.sql:109-114`). The SQL array is
+ * Mirrors `job_api.abort_reasons()` (`20261120212000_ocr_job_leases.sql:108-113`). The SQL array is
  * the authority; this union is a compile-time echo so a call site cannot invent a reason — and the
  * box names fewer of them than exist, because it owns no other decision.
  */
@@ -540,7 +540,7 @@ export function createHttpBoxJobApi(options: {
 const MAX_ARTIFACT_ROWS = 2000;
 const MAX_ARTIFACT_TOTAL_CHARS = 2_000_000;
 const MAX_ARTIFACT_ROW_CHARS = 100_000;
-const MAX_ARTIFACT_NOTES = 50;
+export const MAX_ARTIFACT_NOTES = 50;
 const MAX_ARTIFACT_NOTE_CHARS = 500;
 
 export type ArtifactRejectionRule =
@@ -598,6 +598,11 @@ export function artifactSetRejection(artifacts: readonly ArtifactInput[]): Artif
 
 export function createBoxWorkerDeps(options: {
   env: BoxWorkerEnv;
+  /**
+   * OCR engine seam (`localbox/box-extractor.ts`). Production harnesses pass
+   * `resolveBoxExtractor()` so OWNER `OCR_COMMAND` (or an unavailable abort) is wired without
+   * embedding an OCR binary in this package (T-211 PR-3f).
+   */
   extractor: BoxExtractorPort;
   credential?: () => string | undefined;
   log?: (event: BoxEvent) => void;
