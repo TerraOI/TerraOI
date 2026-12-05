@@ -689,6 +689,29 @@ describe("extractXlsx: resource limits on sheets and scan work (T-212)", () => {
     expect(result.notes).not.toContain("scan_cap_reached");
   });
 
+  it("reports each note once when nothing is extracted, so failure notes stay bounded", async () => {
+    const empty = await extractXlsx(
+      workbookZip(
+        Array.from({ length: 300 }, (_, i) => ({ name: `S${i + 1}`, target: "worksheets/sheet1.xml" })),
+        { "xl/worksheets/sheet1.xml": worksheetXml(`<row r="1"></row>`) },
+      ),
+    );
+    expect(empty.outcome).toBe("parse_failed");
+    expect(empty.notes).toContain("duplicate_sheet_part");
+    expect(empty.notes).toContain("no_cells");
+    expect(empty.notes).toHaveLength(new Set(empty.notes).size);
+
+    const missing = await extractXlsx(
+      workbookZip(
+        Array.from({ length: 300 }, (_, i) => ({ name: `S${i + 1}`, target: `worksheets/gone${i}.xml` })),
+        {},
+      ),
+    );
+    expect(missing.outcome).toBe("parse_failed");
+    expect(missing.notes).toContain("no_worksheet");
+    expect(missing.notes).toHaveLength(new Set(missing.notes).size);
+  });
+
   it("parses a duplicated zip entry once when workbook.xml is absent", async () => {
     const part = worksheetXml(`<row r="1"><c r="A1"><v>3</v></c></row>`);
     const result = await extractXlsx(
