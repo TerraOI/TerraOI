@@ -46,6 +46,7 @@ export function parseArgs(argv) {
       if (factsFile) return { error: "usage: --facts given twice" };
       factsFile = value;
     } else if (arg === "--thresholds") {
+      if (thresholdsFile) return { error: "usage: --thresholds given twice" };
       thresholdsFile = value;
     } else {
       ids.push(value);
@@ -59,6 +60,9 @@ export function parseArgs(argv) {
   }
   if (mode === "dry-run" && factsFile) {
     return { error: "usage: --dry-run and --facts cannot be combined (a dry run supplies its own conditions)" };
+  }
+  if (mode !== "evaluate" && thresholdsFile) {
+    return { error: `usage: --thresholds applies only with --facts; --${mode} would ignore it` };
   }
   const known = ruleIds();
   for (const id of ids) {

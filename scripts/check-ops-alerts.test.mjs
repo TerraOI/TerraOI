@@ -30,6 +30,27 @@ describe("argument handling", () => {
     expect(r.error).toContain("no_such_rule");
   });
 
+  it("refuses a thresholds file with a dry run or a rules listing instead of ignoring it (Round 1 N7)", () => {
+    // A dry run carries its own synthetic thresholds and a listing evaluates nothing, so a
+    // thresholds file there would be silently unused, and the operator would think it was applied.
+    expect(parseArgs(["--dry-run", "--thresholds", "t.json"]).error).toContain("--thresholds");
+    expect(parseArgs(["--thresholds", "t.json", "--rules"]).error).toContain("--thresholds");
+  });
+
+  it("refuses a thresholds file given twice instead of keeping the last one (Round 1 N7)", () => {
+    const r = parseArgs(["--facts", "f.json", "--thresholds", "a.json", "--thresholds", "b.json"]);
+    expect(r.error).toContain("--thresholds given twice");
+  });
+
+  it("accepts a facts file with one thresholds file", () => {
+    expect(parseArgs(["--facts", "f.json", "--thresholds", "t.json"])).toEqual({
+      mode: "evaluate",
+      ruleIds: null,
+      factsFile: "f.json",
+      thresholdsFile: "t.json",
+    });
+  });
+
   it("accepts the three real modes", () => {
     expect(parseArgs(["--dry-run"])).toEqual({ mode: "dry-run", ruleIds: null });
     expect(parseArgs(["--rules"])).toEqual({ mode: "rules", ruleIds: null });
