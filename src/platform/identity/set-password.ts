@@ -1,4 +1,4 @@
-import { parseHost, requestHost, type HostAdapterOptions } from "@/platform/tenancy/host";
+import type { HostAdapterOptions } from "@/platform/tenancy/host";
 import type { HostRecord, MembershipRecord } from "@/platform/tenancy/resolve-tenant-context";
 
 import { isHttpsUrl } from "./cookie";
@@ -12,6 +12,7 @@ import {
   verifySetPasswordGrant,
 } from "./set-password-grant";
 import type { SessionStore, TokenCipher } from "./session-store";
+import { checkRateLimit, resolveActiveTenantHost } from "./signin-request";
 import { hasUsableSecret } from "./signed-token";
 
 /**
@@ -67,53 +68,49 @@ export async function buildSetPasswordView(input: {
   outcome?: unknown;
 }): Promise<SetPasswordView> {
   const { ports } = input;
-  const host = requestHost({ url: input.request.url }, input.hostOptions);
-  const parsed = parseHost(host);
-  if (!parsed.ok || parsed.class !== "tenant") {
-    return { kind: "redirect", response: statusOnly(404) };
-  }
-  const organisation = await ports.findHost(parsed.host);
-  if (organisation === null || organisation.organisationStatus !== "active") {
-    return { kind: "redirect", response: statusOnly(404) };
-  }
+  // A registry read that throws (unbound Supabase bindings) lands on login as "unavailable", not a
+  // page error (T-102, AUD-001).
+  const tenant = await resolveActiveTenantHost({ request: input.request, hostOptions: input.hostOptions, ports });
+  if (!tenant.ok) return { kind: "redirect", response: tenant.response };
+  const { host } = tenant;
 
   const secret = ports.signingSecret();
   if (!hasUsableSecret(secret)) {
-    return { kind: "redirect", response: loginRedirect(parsed.host, "unavailable", []) };
+    return { kind: "redirect", response: loginRedirect(host, "unavailable", []) };
   }
 
   const sessionStore = ports.sessionStore();
   const tokenCipher = ports.tokenCipher();
   if (sessionStore === null || tokenCipher === null) {
-    return { kind: "redirect", response: loginRedirect(parsed.host, "unavailable", []) };
+    return { kind: "redirect", response: loginRedirect(host, "unavailable", []) };
   }
 
   const tokens = await readSessionTokens({
     cookieHeader: input.request.headers.get("cookie"),
-    host: parsed.host,
+    host,
     now: ports.now(),
     store: sessionStore,
     cipher: tokenCipher,
   });
   if (!tokens.ok) {
-    return { kind: "redirect", response: loginRedirect(parsed.host, "unavailable", []) };
+    return { kind: "redirect", response: loginRedirect(host, "unavailable", []) };
   }
 
   const grant = await verifySetPasswordGrant({
     cookieHeader: input.request.headers.get("cookie"),
-    host: parsed.host,
+    host,
     userId: tokens.userId,
     secret,
     now: ports.now(),
   });
   if (!grant.ok) {
-    return { kind: "redirect", response: loginRedirect(parsed.host, "unavailable", []) };
+    return { kind: "redirect", response: loginRedirect(host, "unavailable", []) };
   }
 
-  const csrfToken = await issueCsrfToken({ host: parsed.host, secret, now: ports.now() });
+  const csrfToken = await issueCsrfToken({ host, secret, now: ports.now() });
   return {
     kind: "form",
-    host: parsed.host,
+    host,
     csrfToken,
     outcome: safeSetPasswordOutcome(input.outcome),
   };
@@ -131,19 +128,17 @@ export async function handleSetPassword(input: {
   const { ports } = input;
   if (input.request.method !== "POST") return statusOnly(405);
 
-  const host = requestHost({ url: input.request.url }, input.hostOptions);
-  const parsed = parseHost(host);
-  if (!parsed.ok || parsed.class !== "tenant") return statusOnly(404);
-  const organisation = await ports.findHost(parsed.host);
-  if (organisation === null || organisation.organisationStatus !== "active") return statusOnly(404);
+  const tenant = await resolveActiveTenantHost({ request: input.request, hostOptions: input.hostOptions, ports });
+  if (!tenant.ok) return tenant.response;
+  const { host, organisation } = tenant;
 
-  if (input.request.headers.get("origin") !== `https://${parsed.host}`) return statusOnly(403);
+  if (input.request.headers.get("origin") !== `https://${host}`) return statusOnly(403);
 
   const contentType = (input.request.headers.get("content-type") ?? "").split(";")[0]?.trim().toLowerCase();
   if (contentType !== "application/x-www-form-urlencoded") return statusOnly(415);
 
   const secret = ports.signingSecret();
-  if (!hasUsableSecret(secret)) return loginRedirect(parsed.host, "unavailable", []);
+  if (!hasUsableSecret(secret)) return loginRedirect(host, "unavailable", []);
 
   const body = await readCappedBody(input.request, MAX_BODY_BYTES);
   if (body === null) return statusOnly(413);
@@ -151,7 +146,7 @@ export async function handleSetPassword(input: {
 
   const csrf = await verifyCsrfToken({
     token: form.get("csrf_token"),
-    host: parsed.host,
+    host,
     secret,
     now: ports.now(),
   });
@@ -160,35 +155,33 @@ export async function handleSetPassword(input: {
   const sessionStore = ports.sessionStore();
   const tokenCipher = ports.tokenCipher();
   if (sessionStore === null || tokenCipher === null) {
-    return loginRedirect(parsed.host, "unavailable", []);
+    return loginRedirect(host, "unavailable", []);
   }
 
   const cookieHeader = input.request.headers.get("cookie");
   const tokens = await readSessionTokens({
     cookieHeader,
-    host: parsed.host,
+    host,
     now: ports.now(),
     store: sessionStore,
     cipher: tokenCipher,
   });
-  if (!tokens.ok) return loginRedirect(parsed.host, "unavailable", []);
+  if (!tokens.ok) return loginRedirect(host, "unavailable", []);
 
   const grant = await verifySetPasswordGrant({
     cookieHeader,
-    host: parsed.host,
+    host,
     userId: tokens.userId,
     secret,
     now: ports.now(),
   });
-  if (!grant.ok) return loginRedirect(parsed.host, "unavailable", []);
+  if (!grant.ok) return loginRedirect(host, "unavailable", []);
 
-  // Per-user budget on this host: not shared with Entra start or malformed-address posts (B2/N4).
-  const limitKey = await ports.rateLimitKey({
-    host: parsed.host,
-    material: `set-password|${tokens.userId}`,
-  });
-  if (!(await ports.allowRequest(limitKey))) {
-    return redirectSameHost(parsed.host, `${SET_PASSWORD_PATH}?outcome=unavailable`, []);
+  // Per-user budget on this host: not shared with Entra start or malformed-address posts (B2/N4). A
+  // limiter that cannot answer (unbound binding) refuses the same way, before GoTrue (T-102).
+  const limit = await checkRateLimit({ host, material: `set-password|${tokens.userId}`, ports });
+  if (limit !== "allowed") {
+    return redirectSameHost(host, `${SET_PASSWORD_PATH}?outcome=unavailable`, []);
   }
 
   const password = form.get("password");
@@ -200,18 +193,18 @@ export async function handleSetPassword(input: {
     password.length < MIN_PASSWORD_LENGTH ||
     password.length > MAX_PASSWORD_CHARS
   ) {
-    return redirectSameHost(parsed.host, `${SET_PASSWORD_PATH}?outcome=rejected`, []);
+    return redirectSameHost(host, `${SET_PASSWORD_PATH}?outcome=rejected`, []);
   }
 
   let result: "updated" | "rejected";
   try {
     result = await ports.updatePassword({ accessToken: tokens.tokens.accessToken, password });
   } catch {
-    console.error("set-password failed", { host: parsed.host, step: "updatePassword" });
-    return redirectSameHost(parsed.host, `${SET_PASSWORD_PATH}?outcome=unavailable`, []);
+    console.error("set-password failed", { host, step: "updatePassword" });
+    return redirectSameHost(host, `${SET_PASSWORD_PATH}?outcome=unavailable`, []);
   }
   if (result !== "updated") {
-    return redirectSameHost(parsed.host, `${SET_PASSWORD_PATH}?outcome=rejected`, []);
+    return redirectSameHost(host, `${SET_PASSWORD_PATH}?outcome=rejected`, []);
   }
 
   const secureTransport = isHttpsUrl(input.request.url);
@@ -221,12 +214,12 @@ export async function handleSetPassword(input: {
   try {
     const membership = await ports.findMembership(organisation.organisationId, tokens.tokens.accessToken);
     if (membership !== null && membership.status === "active") {
-      return redirectSameHost(parsed.host, "/", clearGrant);
+      return redirectSameHost(host, "/", clearGrant);
     }
-    return loginRedirect(parsed.host, "not_a_member", clearGrant);
+    return loginRedirect(host, "not_a_member", clearGrant);
   } catch {
-    console.error("set-password failed", { host: parsed.host, step: "membership" });
-    return redirectSameHost(parsed.host, `${SET_PASSWORD_PATH}?outcome=unavailable`, []);
+    console.error("set-password failed", { host, step: "membership" });
+    return redirectSameHost(host, `${SET_PASSWORD_PATH}?outcome=unavailable`, []);
   }
 }
 

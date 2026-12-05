@@ -1,6 +1,6 @@
 # T-302 Feedback buttons, "Save as knowledge" (F15) and the reviewer queue UI
 
-Lane: 1 · Week: 3 · Protected: yes (`supabase/migrations/` — the feedback rows only, see Contract) · Depends on: T-111, T-104 (unclaimed), T-202, T-203, T-213 · Status: ready
+Lane: 1 · Week: 3 · Protected: yes (`supabase/migrations/` — the feedback rows, plus the FAQ-0024 containment and FAQ-0025 derived-citations migrations; see Owns) · Depends on: T-111, T-104, T-202, T-203, T-213 · Status: in progress (wyu610; open: [#401](https://github.com/TerraOI/TerraOI/pull/401)) — merged: rating rows (`chat_feedback`, `rate_answer_v1`, `085`, client) [#305](https://github.com/TerraOI/TerraOI/pull/305); the Useful / Incorrect / Suggest correction controls and `POST /chat/feedback` [#309](https://github.com/TerraOI/TerraOI/pull/309); the save form with audience confirm, `SubmissionReview` [#323](https://github.com/TerraOI/TerraOI/pull/323); FAQ-0024 audience containment [#337](https://github.com/TerraOI/TerraOI/pull/337); FAQ-0026 audience client [#340](https://github.com/TerraOI/TerraOI/pull/340); FAQ-0025 server-derived citations [#349](https://github.com/TerraOI/TerraOI/pull/349); by wyuinline, the D-62 run-class floor [#365](https://github.com/TerraOI/TerraOI/pull/365) and the FAQ-0027 publishable key on the feedback RPCs [#386](https://github.com/TerraOI/TerraOI/pull/386); tests pinning `audience_refused` to 409 in the submission handler [#388](https://github.com/TerraOI/TerraOI/pull/388) and the audience read refusing a missing or refused run [#389](https://github.com/TerraOI/TerraOI/pull/389). Remaining: the **Save as knowledge** control, the save form's wiring and the reviewer queue screens wait on the submission list RPCs ([#307](https://github.com/TerraOI/TerraOI/issues/307), `needs-contract`); wiring the rating controls into T-203's `chat-panel.tsx` is unblocked ([#304](https://github.com/TerraOI/TerraOI/pull/304) merged) but not done; staging evidence owed (Done evidence)
 Decided (rulings below): [#41](https://github.com/TerraOI/TerraOI/issues/41) (`create_collection_v1` has no owner), [#39](https://github.com/TerraOI/TerraOI/issues/39) (who may publish, hence who may approve), [#21](https://github.com/TerraOI/TerraOI/issues/21) (whether a data-class raise cascades to derived rows)
 Plan refs: §7.4, §6.1 (Employee knowledge capture), §6.2, §15.0 ("Feedback buttons + Save as knowledge"),
 §16 (Tenant/source ACL row); F15 (the review decision itself is [T-213](./T-213-review-publish-revoke.md)'s F13/F14)
@@ -8,6 +8,9 @@ Plan refs: §7.4, §6.1 (Employee knowledge capture), §6.2, §15.0 ("Feedback b
 ## Supervisor rulings to apply (2026-11-09)
 These supersede anything below that disagrees.
 - **Split decided** ([#73](https://github.com/TerraOI/TerraOI/issues/73)): this packet owns the four answer controls, the submission form and the reviewer queue screens, and calls [T-302b](./T-302b-knowledge-submissions.md)'s routes; it writes no knowledge table. Gates #41, #39 and #21 are answered.
+- **Audience containment** (owner ruling 2026-12-03, [FAQ-0024](../FAQ.md), [#337](https://github.com/TerraOI/TerraOI/pull/337)): this packet owns the server half of [FAQ-0018](../FAQ.md) as well as the screens. That covers the containment re-check in `submit_employee_knowledge_v1` and the `knowledge_submission_audiences_v1` read, in one migration, together with their `087` cases. The rest of the submission table, the RPC and the routes stay [T-302b](./T-302b-knowledge-submissions.md)'s. The amendment to "Writes no knowledge table" is narrow: T-302 writes no table it does not own and adds no route under `src/app/api/knowledge/`.
+- **Audience client** (owner ruling 2026-12-03, [FAQ-0026](../FAQ.md), [#340](https://github.com/TerraOI/TerraOI/pull/340)): this packet also owns the TypeScript client for the audience read and the typed `audience_refused` refusal, in the named parts of `src/platform/knowledge/` listed under Owns. T-302b keeps the rest of that folder and the routes.
+- **Server-derived citations** (owner ruling 2026-12-03, [FAQ-0025](../FAQ.md)): a follow-up to [#337](https://github.com/TerraOI/TerraOI/pull/337), in this packet's containment migration scope (FAQ-0024). For `answer` and `correction`, the submit and the audience read derive the cited set from the caller's own run's `agent_run_evidence` and refuse client ids outside it. The form sends the run id, not a citation list. It does not block #337.
 - **Eval drafts** ([#102](https://github.com/TerraOI/TerraOI/issues/102)): when an `Incorrect` or `Suggest correction` rating is saved, call T-312's `draft_eval_case_from_feedback_v1`; the draft itself is T-312's.
 
 ## Goal
@@ -20,16 +23,37 @@ normal versioned source. Chat text never becomes company fact by itself (§7.4).
 ## Owns (may edit)
 - `src/components/chat/` (the four controls, their disabled/failed states), `src/components/knowledge/`
   (submission list and the review queue page), `src/app/(tenant)/knowledge/submissions/`
+- `src/app/(tenant)/chat/feedback/` (the `POST /chat/feedback` route only; the rest of `src/app/(tenant)/chat/`
+  stays T-203's — owner ruling 2026-12-03, [FAQ-0016](../FAQ.md))
 - `src/platform/chat/` (feedback read/write calls over [T-104](./T-104-chat-skeleton.md)'s tables)
-- one migration `supabase/migrations/YYYYMMDDHHMMSS_chat_feedback.sql` for the rating rows only —
-  `(run_id, user, kind, correction_text?)`, one rating per user per run, under RLS; timestamp agreed in
-  the daily sync; merged migrations are never edited
+- one migration `supabase/migrations/20261203224000_chat_feedback.sql` (merged in
+  [#305](https://github.com/TerraOI/TerraOI/pull/305); never edited) for the rating rows only —
+  `(run_id, user, kind, correction_text?)`, one rating per user per run, under RLS
+- one migration `supabase/migrations/20261203216000_submission_audience_containment.sql`
+  (FAQ-0018 containment and its read; owner ruling 2026-12-03, [FAQ-0024](../FAQ.md)), plus its two
+  functions' rows in `supabase/tests/database/001_function_privileges.test.sql`
+- the FAQ-0018 audience-containment cases in `supabase/tests/database/087_knowledge_submissions.test.sql`
+  (shared with T-302b, which keeps the file's other cases)
+- one migration `supabase/migrations/20261203219000_submission_derived_citations.sql` (merged in
+  [#349](https://github.com/TerraOI/TerraOI/pull/349); FAQ-0025), plus its
+  `knowledge_submission_audiences_v1(uuid, uuid[], uuid)` row in `001_function_privileges.test.sql`, the
+  FAQ-0025 cases it adds to `087`, and its FAQ-0025 edits to T-302b's `087` tests 7, 15 and 21 (#349;
+  review N1 calls 15 by its section header, 12). The D-62 migration `20261203223000_submission_run_class_floor.sql`
+  ([#365](https://github.com/TerraOI/TerraOI/pull/365)) is wyuinline's and is not claimed here
+- in `src/platform/knowledge/` ([FAQ-0026](../FAQ.md)), shared with T-302b:
+  - the `knowledge_submission_audiences_v1` client and the `audience_refused` DETAIL classifier in
+    `submission-rpc.ts`;
+  - the `audience_refused` status mapping in `submission-handlers.ts`;
+  - `submission-audience.test.ts`, and the cases for these in `submission-handlers.test.ts` and
+    `submission-rpc.loopback.test.ts`
+- `src/contracts/database.types.ts` regenerated from CI only ([FAQ-0009](../FAQ.md)); no hand edits
 - `supabase/tests/database/085_chat_feedback.test.sql`, `src/components/chat/feedback.test.tsx`,
   `src/components/knowledge/submission-review.test.tsx`
 
 ## Must not edit
-`src/platform/knowledge/` and `src/app/api/knowledge/` (Lane 2 owns knowledge writes and its route
-folders, [FAQ-0005](../../docs/FAQ.md)); `src/contracts/`; merged migrations; the chat tables T-104
+`src/platform/knowledge/` other than the named parts under Owns ([FAQ-0026](../FAQ.md)), and `src/app/api/knowledge/` (Lane 2 owns knowledge writes and its route
+folders, [FAQ-0005](../../docs/FAQ.md)); `src/contracts/` other than the CI-generated
+`database.types.ts`; merged migrations; the chat tables T-104
 creates beyond adding this packet's own feedback table. Ask for anything outside this list through
 [COORDINATION.md §2](../../docs/COORDINATION.md) rather than editing it.
 
@@ -62,7 +86,8 @@ session plus the user's own access token, so a submission is written as the user
       (`left@company1.test`) can neither rate, save nor review
 - [ ] negative: a member of neither project cannot save an answer whose evidence is Site A-only; the reviewer of
       a `client_confidential` submission must belong to the bound project; the author never appears as an
-      eligible approver of their own submission; a save cannot widen an audience or lower a class, and the
+      eligible approver of their own submission; a save cannot widen an audience or lower a class (audiences
+      are compared by containment, computed and re-checked on the server: [FAQ-0018](../FAQ.md)), and the
       stored class equals the highest class of the answer's dependencies even when a "public" collection is
       picked
 - [ ] failure: saving after the cited source was revoked (T-213) or project membership was removed (T-214) is

@@ -1,7 +1,7 @@
 # T-304 Kill-switch settings and the tenant provisioning script (F05)
 
-Lane: 1 · Week: 3 · Protected: yes (`supabase/migrations/`, `src/platform/tenancy/`; `scripts/` is shared) · Depends on: T-003, T-101 (both merged), T-102 (code halves a–d merged as #30/#50/#52/#57; staging evidence owed), T-115 (a–d merged as #31/#53/#56/#58, for the provider switch), T-311 (same week, for the expert switch; not started) · Status: ready
-Decided (rulings below): [#45](https://github.com/TerraOI/TerraOI/issues/45), [#62](https://github.com/TerraOI/TerraOI/issues/62) (no tenant brand configuration exists), [#67](https://github.com/TerraOI/TerraOI/issues/67) (`organisations.locale` rejects `en-GB`)
+Lane: 1 · Week: 3 · Protected: yes (`supabase/migrations/`, `src/platform/tenancy/`; `scripts/` is shared) · Depends on: T-003, T-101 (both merged), T-102 (code halves a–d merged as #30/#50/#52/#57; staging evidence owed), T-115 (a–d merged as #31/#53/#56/#58, for the provider switch), T-311 (same week, for the expert switch; in progress, wyu610) · Status: in progress (wyu610, handed over from wyuinline by the owner on 2026-12-03; open: [#403](https://github.com/TerraOI/TerraOI/pull/403), [#408](https://github.com/TerraOI/TerraOI/pull/408); #316, #322, #355, #363, #369 and #370 merged; staging evidence owed (T-004 §20.8); earlier work by wyuinline) — claimed 2026-11-16 by `t-304-lifecycle-switches` / [#193](https://github.com/TerraOI/TerraOI/pull/193). Round 1 B1–B4 + #199 SQL half + N3/N5/N8; E1–E3: ADR-0012 (`docs/decisions/0012-control-plane-role.md`) + `check:structure` refuses `CONTROL_PLANE_DB` in wrangler; E2 one host per call; E3 entitlements were deferred to T-311, then wired by #355 through `toi_control.entitle_tenant_service_v1` (`scripts/provision-tenant.mjs`). Migration `20261120214000_lifecycle_switches.sql` (after `20261120165000` on main). pgTAP slot `100`, now plan(130). N8: #179 may turn the `policy_revision` pin red.
+Decided (rulings below): [#45](https://github.com/TerraOI/TerraOI/issues/45), [#62](https://github.com/TerraOI/TerraOI/issues/62) (no tenant brand configuration exists), [#67](https://github.com/TerraOI/TerraOI/issues/67) (`organisations.locale` rejected `en-GB`; widened by #356, adopted by provisioning in #369)
 Plan refs: §17.1 (kill switches as settings), §15.0 ("Tenant provisioning by script (F05), not an admin UI"; "Kill switches (tenant, expert, provider) as settings"), §15.2 (M1-PILOT: kill switches verified), §16 (Operations row), §13, §4.1–§4.2; F05, F28 (F06 for the expert switch)
 
 ## Supervisor rulings to apply (2026-11-09)
@@ -54,20 +54,26 @@ switch is keyed on `model_providers.key`, with a foreign key once #143 merges ([
 merged, this packet lands platform, tenant and provider switches only and says so.
 **#62** — provisioning seeds brand defaults, but no packet owns `tenant_brands` (plan §6.1 names it;
 `git grep -i brand` over `supabase/` on `main` is empty), so this packet creates nothing brand-shaped.
-**#67** — `organisations.locale` checks `^[a-z]{2}(-[A-Z][a-z]{2})?$` (that file, `:25`), which rejects
-`en-GB`; and the adjacent timezone CHECK (`:26`) allows **exactly one slash**, so
-`America/Argentina/Buenos_Aires` and `America/Indiana/Indianapolis` are rejected while malformed shapes like
-`en-Gbr` pass. Provisioning seeds locale and timezone as one unit, so a fix that widens only `:25` leaves
-half the bug — and **neither CHECK has ever run in CI**: the only `insert` into `organisations` on `main` is
-`supabase/seed.sql:42`, and `locale` appears nowhere in `src/` or `supabase/tests/`. The script passes values
-the current CHECKs accept and never works around a constraint.
+**#67** (history; resolved on `main`) — when this packet was written, `organisations.locale` checked
+`^[a-z]{2}(-[A-Z][a-z]{2})?$` (that file, `:25`), which rejected `en-GB`, and the adjacent timezone CHECK
+(`:26`) allowed at most one slash, so three-level IANA zones such as `America/Argentina/Buenos_Aires` were
+rejected while malformed shapes like `en-Gbr` passed. Neither CHECK ran in CI then. Since then:
+[`20261203210000_locale_timezone_checks.sql`](../../supabase/migrations/20261203210000_locale_timezone_checks.sql)
+(#356) replaced both CHECKs with the ruled regexes (locale `^[a-z]{2,3}(-([A-Z]{2}|[0-9]{3}))?$`; timezone
+up to three levels and at most 64 characters), pinned by `supabase/tests/database/015_locale_timezone.test.sql`;
+and [`20261204100000_provision_locale_timezone.sql`](../../supabase/migrations/20261204100000_provision_locale_timezone.sql)
+(#369) made `provision_tenant_v1`'s input checks and the `scripts/provision-tenant.mjs` RULES mirror exactly
+those CHECKs (pgTAP `100` 71-71h; `provision-tenant.test.mjs` 9, 9b, 9c). The script still never works
+around a constraint.
 
 ## Acceptance tests (write first)
 - [ ] positive: `supabase/tests/database/100_lifecycle_switches.test.sql` — one provisioning call creates the
       organization, one domain row for the given host and the default roles, and stays `provisioning`
       until the run completes; a second call with another host adds that host to the same organization;
       re-running the same slug **resumes** it — no duplicate rows or domain set — and every switch flip
-      records actor and reason. Entitlements join this box in the follow-up slice after T-311 (E3)
+      records actor and reason. Entitlements join this box in the follow-up slice after T-311 (E3): that half is pgTAP `79`
+      (provisioning writes no entitlement) and `79b`–`79i` (provision, then `entitle_tenant_service_v1` as
+      `toi_control_plane`, idempotent on replay, tenant stays `provisioning`, no membership)
 - [ ] negative: a reserved slug (`admin`, `www`, `terraoi`) and a host already registered to another
       organization are refused, and provisioning as a platform admin creates **no**
       `organisation_memberships` row, so that admin gets no tenant context and reads no tenant data

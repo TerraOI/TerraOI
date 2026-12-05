@@ -62,7 +62,7 @@ describe("brandSourceReader: the port F04 was waiting for", () => {
     });
     // snake_case stays in SQL-land: nothing below this file should see a column name.
     expect(JSON.stringify(source)).not.toContain("_");
-    expect(calls[0]?.url).toBe("https://synthetic.supabase.co/rpc/load_public_brand");
+    expect(calls[0]?.url).toBe("https://synthetic.supabase.co/rest/v1/rpc/load_public_brand");
     expect(JSON.parse(String(calls[0]?.init.body))).toEqual({ p_host: "company1.terraoi.app" });
   });
 
@@ -150,6 +150,41 @@ describe("loadTenantBrand over the real reader (F04 wired up)", () => {
   });
 });
 
+describe("the PostgREST base the brand reader dials (#325, R-5)", () => {
+  // `SUPABASE_URL` is the project root (Auth answers at `/auth/v1`); PostgREST answers at `/rest/v1`.
+  // Dialling `<root>/rpc/...` is a 404 in every real deployment, which `loadTenantBrand` turns into
+  // the `source_error` fallback, so every tenant host would silently render platform branding.
+  const ASSET_ROW = { content_type: "image/svg+xml", content_base64: "PHN2Zy8+", byte_size: 6 };
+  const ASSET_INPUT = { host: "company1.terraoi.app", configVersion: "1", name: "logo.svg" };
+
+  it.each([
+    ["the project root", "https://synthetic.supabase.co"],
+    ["the project root with a trailing slash", "https://synthetic.supabase.co/"],
+    ["a URL that already ends in /rest/v1", "https://synthetic.supabase.co/rest/v1"],
+    ["a URL that already ends in /rest/v1/", "https://synthetic.supabase.co/rest/v1/"],
+  ])("dials /rest/v1/rpc/load_public_brand exactly once under %s", async (_label, supabaseUrl) => {
+    const { impl, calls } = fetchReturning([ROW]);
+    await brandSourceReader({ ...env, SUPABASE_URL: supabaseUrl }, { fetchImpl: impl })("company1.terraoi.app");
+    expect(calls.map((call) => call.url)).toEqual(["https://synthetic.supabase.co/rest/v1/rpc/load_public_brand"]);
+  });
+
+  it.each([
+    ["the project root", "https://synthetic.supabase.co"],
+    ["a URL that already ends in /rest/v1", "https://synthetic.supabase.co/rest/v1"],
+  ])("dials /rest/v1/rpc/load_public_brand_asset exactly once under %s", async (_label, supabaseUrl) => {
+    const { impl, calls } = fetchReturning([ASSET_ROW]);
+    await readBrandAsset({ ...env, SUPABASE_URL: supabaseUrl }, ASSET_INPUT, { fetchImpl: impl });
+    expect(calls.map((call) => call.url)).toEqual(["https://synthetic.supabase.co/rest/v1/rpc/load_public_brand_asset"]);
+  });
+
+  it("still refuses a missing SUPABASE_URL before any request is made", async () => {
+    const { impl, calls } = fetchReturning([ROW]);
+    await expect(brandSourceReader({ ...env, SUPABASE_URL: "" }, { fetchImpl: impl })("company1.terraoi.app"))
+      .rejects.toBeInstanceOf(BrandSourceFailure);
+    expect(calls).toHaveLength(0);
+  });
+});
+
 describe("readBrandAsset", () => {
   const svgBytes = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"/>');
 
@@ -160,7 +195,7 @@ describe("readBrandAsset", () => {
     const asset = await readBrandAsset(env, { host: "company1.terraoi.app", configVersion: "1", name: "logo.svg" }, { fetchImpl: impl });
     expect(asset?.contentType).toBe("image/svg+xml");
     expect(Array.from(asset?.bytes ?? [])).toEqual(Array.from(svgBytes));
-    expect(calls[0]?.url).toBe("https://synthetic.supabase.co/rpc/load_public_brand_asset");
+    expect(calls[0]?.url).toBe("https://synthetic.supabase.co/rest/v1/rpc/load_public_brand_asset");
     expect(JSON.parse(String(calls[0]?.init.body))).toEqual({ p_host: "company1.terraoi.app", p_config_version: 1, p_name: "logo.svg" });
   });
 
@@ -189,5 +224,78 @@ describe("brandAssetUrl", () => {
     expect(brandAssetUrl("logo.svg")).toBeNull();
     expect(brandAssetUrl("../1/logo.svg")).toBeNull();
     expect(brandAssetUrl("https://company2.terraoi.app/brand-assets/1/logo.svg")).toBeNull();
+  });
+});
+
+describe("a privileged SUPABASE_ANON_KEY is refused as a missing binding (#385 ruling, FAQ-0027)", () => {
+  // Synthetic values only, built here: neither is a real key. The JWT is unsigned and carries its
+  // role in the payload (second segment), which is where the shared check reads it.
+  const segment = (json: unknown) => Buffer.from(JSON.stringify(json)).toString("base64url");
+  const SECRET_PREFIXED = `${["sb", "secret", ""].join("_")}synthetic`; // built at runtime: no secret-shaped literal
+  const PRIVILEGED_JWT = `${segment({ alg: "none", typ: "JWT" })}.${segment({ role: "service_role", iss: "synthetic" })}.synthetic-signature`;
+  const ASSET_INPUT = { host: "company1.terraoi.app", configVersion: "1", name: "logo.svg" };
+  const ASSET_ROW = { content_type: "image/svg+xml", content_base64: "PHN2Zy8+", byte_size: 6 };
+
+  async function failureOf(pending: unknown): Promise<unknown> {
+    try {
+      await pending;
+    } catch (error) {
+      return error;
+    }
+    throw new Error("expected the read to be refused");
+  }
+
+  it.each([
+    ["an sb_secret_-prefixed value", SECRET_PREFIXED],
+    ["an unsigned JWT whose payload role is service_role", PRIVILEGED_JWT],
+  ])("brandSourceReader refuses %s with zero fetch calls, and never echoes it", async (_label, key) => {
+    const { impl, calls } = fetchReturning([ROW]);
+    const error = await failureOf(brandSourceReader({ ...env, SUPABASE_ANON_KEY: key }, { fetchImpl: impl })("company1.terraoi.app"));
+    expect(error).toBeInstanceOf(BrandSourceFailure);
+    expect(calls).toHaveLength(0);
+    expect(String((error as Error).message)).not.toContain(key);
+    expect(JSON.stringify(error)).not.toContain(key);
+    expect(String((error as Error).stack ?? "")).not.toContain(key);
+  });
+
+  it.each([
+    ["an sb_secret_-prefixed value", SECRET_PREFIXED],
+    ["an unsigned JWT whose payload role is service_role", PRIVILEGED_JWT],
+  ])("readBrandAsset refuses %s with zero fetch calls, and never echoes it", async (_label, key) => {
+    const { impl, calls } = fetchReturning([ASSET_ROW]);
+    const error = await failureOf(readBrandAsset({ ...env, SUPABASE_ANON_KEY: key }, ASSET_INPUT, { fetchImpl: impl }));
+    expect(error).toBeInstanceOf(BrandSourceFailure);
+    expect(calls).toHaveLength(0);
+    expect(String((error as Error).message)).not.toContain(key);
+    expect(JSON.stringify(error)).not.toContain(key);
+    expect(String((error as Error).stack ?? "")).not.toContain(key);
+  });
+
+  it("refuses a padded privileged key too, since the check classifies the trimmed value", async () => {
+    const { impl, calls } = fetchReturning([ROW]);
+    await expect(brandSourceReader({ ...env, SUPABASE_ANON_KEY: `  ${SECRET_PREFIXED}\n` }, { fetchImpl: impl })("company1.terraoi.app"))
+      .rejects.toBeInstanceOf(BrandSourceFailure);
+    expect(calls).toHaveLength(0);
+  });
+
+  it("gives loadTenantBrand the same source_error fallback a missing binding gives", async () => {
+    const { impl, calls } = fetchReturning([ROW]);
+    const resolved = await loadTenantBrand({
+      host: "company1.terraoi.app",
+      readSource: brandSourceReader({ ...env, SUPABASE_ANON_KEY: PRIVILEGED_JWT }, { fetchImpl: impl }),
+    });
+    expect(resolved.origin).toBe("platform");
+    expect(resolved.fallback?.reason).toBe("source_error");
+    expect(calls).toHaveLength(0);
+    expect(JSON.stringify(resolved)).not.toContain(PRIVILEGED_JWT);
+  });
+
+  it("still reads with the existing synthetic publishable key, on both readers", async () => {
+    const brand = fetchReturning([ROW]);
+    await expect(brandSourceReader(env, { fetchImpl: brand.impl })("company1.terraoi.app")).resolves.toMatchObject({ mode: "customer" });
+    expect(brand.calls).toHaveLength(1);
+    const asset = fetchReturning([ASSET_ROW]);
+    await expect(readBrandAsset(env, ASSET_INPUT, { fetchImpl: asset.impl })).resolves.toMatchObject({ contentType: "image/svg+xml" });
+    expect(asset.calls).toHaveLength(1);
   });
 });

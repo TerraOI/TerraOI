@@ -1,0 +1,149 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { AnswerFeedback, CORRECTION_MAX } from "./feedback";
+
+const RUN_ID = "85a00000-0000-4000-8000-000000000001";
+const ANSWER = "Maximum sustained wind is 12 m/s [1].";
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+function stubFetch(handler: (body: Record<string, unknown>) => Response | Promise<Response>) {
+  const calls: Array<{ url: string; init?: RequestInit; body: Record<string, unknown> }> = [];
+  vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    calls.push({ url, init, body });
+    return handler(body);
+  });
+  return calls;
+}
+
+const saved = () => Response.json({ ok: true, message: "Thanks, your feedback was saved." });
+
+function renderWithAnswer(props: Partial<React.ComponentProps<typeof AnswerFeedback>> = {}) {
+  return render(
+    <div>
+      <p data-testid="answer">{ANSWER}</p>
+      <AnswerFeedback runId={RUN_ID} {...props} />
+    </div>,
+  );
+}
+
+const button = (name: string) => screen.getByRole("button", { name }) as HTMLButtonElement;
+
+describe("AnswerFeedback (T-302 PR-2)", () => {
+  it("one rating sends one request keyed to the run and leaves the answer untouched", async () => {
+    const calls = stubFetch(saved);
+    renderWithAnswer();
+    const answerBefore = screen.getByTestId("answer");
+    fireEvent.click(button("Useful"));
+
+    await waitFor(() => expect(button("Useful").getAttribute("aria-pressed")).toBe("true"));
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.url).toBe("/chat/feedback");
+    expect(calls[0]?.init?.method).toBe("POST");
+    expect(calls[0]?.body).toEqual({ runId: RUN_ID, kind: "useful" });
+    expect(JSON.stringify(calls[0]?.body)).not.toMatch(/organisation|organization|tenant/i);
+    expect(screen.getByTestId("answer")).toBe(answerBefore);
+    expect(screen.getByTestId("answer").textContent).toBe(ANSWER);
+  });
+
+  it("Suggest correction sends its text with the rating and never into the answer", async () => {
+    const calls = stubFetch(saved);
+    renderWithAnswer();
+    expect(screen.queryByLabelText("Your correction")).toBeNull();
+    fireEvent.click(button("Suggest correction"));
+    fireEvent.change(screen.getByLabelText("Your correction"), { target: { value: "  It is 10 m/s.  " } });
+    fireEvent.click(button("Send correction"));
+
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0]?.body).toEqual({ runId: RUN_ID, kind: "suggest_correction", correctionText: "It is 10 m/s." });
+    await waitFor(() => expect(button("Suggest correction").getAttribute("aria-pressed")).toBe("true"));
+    expect(screen.getByTestId("answer").textContent).toBe(ANSWER);
+    expect(screen.getByTestId("answer").textContent).not.toContain("10 m/s.");
+  });
+
+  it("rating again updates which rating is shown as current", async () => {
+    const calls = stubFetch(saved);
+    renderWithAnswer();
+    fireEvent.click(button("Useful"));
+    await waitFor(() => expect(button("Useful").getAttribute("aria-pressed")).toBe("true"));
+    fireEvent.click(button("Incorrect"));
+    await waitFor(() => expect(button("Incorrect").getAttribute("aria-pressed")).toBe("true"));
+    expect(button("Useful").getAttribute("aria-pressed")).toBe("false");
+    expect(calls.map((c) => c.body.kind)).toEqual(["useful", "incorrect"]);
+  });
+
+  it("blocks empty and oversized correction text before any request", () => {
+    const calls = stubFetch(saved);
+    renderWithAnswer();
+    fireEvent.click(button("Suggest correction"));
+    const send = button("Send correction");
+    expect(send.disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText("Your correction"), { target: { value: "   " } });
+    expect(send.disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText("Your correction"), { target: { value: "x".repeat(CORRECTION_MAX + 1) } });
+    expect(send.disabled).toBe(true);
+    expect(screen.getByRole("alert").textContent).toContain("4000");
+    fireEvent.click(send);
+    expect(calls).toHaveLength(0);
+    fireEvent.change(screen.getByLabelText("Your correction"), { target: { value: "x".repeat(CORRECTION_MAX) } });
+    expect(send.disabled).toBe(false);
+  });
+
+  it("shows a pending state that disables every control while a request is in flight", async () => {
+    let release: (r: Response) => void = () => undefined;
+    stubFetch(() => new Promise<Response>((resolve) => (release = resolve)));
+    renderWithAnswer();
+    fireEvent.click(button("Useful"));
+    await waitFor(() => expect(button("Incorrect").disabled).toBe(true));
+    expect(screen.getByRole("status").textContent).toContain("Saving");
+    release(saved());
+    await waitFor(() => expect(button("Incorrect").disabled).toBe(false));
+  });
+
+  it("a failure shows a safe failed state, keeps the previous rating, and leaks nothing", async () => {
+    let first = true;
+    stubFetch(() => {
+      if (first) {
+        first = false;
+        return saved();
+      }
+      return Response.json({ ok: false, error: "unavailable", message: "SQLSTATE 42501 organisation org-1" }, { status: 503 });
+    });
+    renderWithAnswer();
+    fireEvent.click(button("Useful"));
+    await waitFor(() => expect(button("Useful").getAttribute("aria-pressed")).toBe("true"));
+    fireEvent.click(button("Incorrect"));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toBe("Your feedback could not be saved. Please try again.");
+    expect(document.body.textContent).not.toMatch(/SQLSTATE|org-1/);
+    expect(button("Useful").getAttribute("aria-pressed")).toBe("true");
+    expect(button("Incorrect").getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("a network error is a failed state, and a disabled component sends nothing", async () => {
+    vi.stubGlobal("fetch", async () => {
+      throw new Error("offline");
+    });
+    renderWithAnswer();
+    fireEvent.click(button("Incorrect"));
+    expect((await screen.findByRole("alert")).textContent).toContain("could not be saved");
+    cleanup();
+
+    const calls = stubFetch(saved);
+    renderWithAnswer({ disabled: true });
+    fireEvent.click(button("Useful"));
+    expect(calls).toHaveLength(0);
+    expect(button("Suggest correction").disabled).toBe(true);
+  });
+
+  it("offers no Save as knowledge control yet", () => {
+    renderWithAnswer();
+    expect(screen.queryByRole("button", { name: /save as knowledge/i })).toBeNull();
+  });
+});

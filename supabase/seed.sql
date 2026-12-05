@@ -60,11 +60,18 @@ insert into public.organisation_memberships (organisation_id, user_id, status, j
   ('22222222-2222-4222-8222-222222222222', '00000000-0000-4000-8000-0000000000a4', 'active', now())
 on conflict (organisation_id, user_id) do nothing;
 
--- roles and permission areas (plan §5.2): seeded per tenant, tenant-scoped like everything else
+-- roles and permission areas (plan §5.2): seeded per tenant, tenant-scoped like everything else.
+-- `contributor` + `knowledge.write` is the #39 / FAQ-0006 upload path (capture, not publication).
+-- Role id …004: …003 is reserved by 040/025 transaction-local fixtures (#179 ruling).
 insert into public.organisation_roles (id, organisation_id, key, name) values
   ('31000000-0000-4000-8000-000000000001', '11111111-1111-4111-8111-111111111111', 'member', 'Member'),
   ('31000000-0000-4000-8000-000000000002', '11111111-1111-4111-8111-111111111111', 'admin', 'Tenant admin'),
-  ('32000000-0000-4000-8000-000000000001', '22222222-2222-4222-8222-222222222222', 'member', 'Member')
+  ('31000000-0000-4000-8000-000000000004', '11111111-1111-4111-8111-111111111111', 'contributor', 'Contributor'),
+  -- T-312 / #82: …005 is eval_reviewer (…003 stays reserved for 025/040 fixtures, …004 is #227 contributor).
+  ('31000000-0000-4000-8000-000000000005', '11111111-1111-4111-8111-111111111111', 'eval_reviewer', 'Eval reviewer'),
+  ('32000000-0000-4000-8000-000000000001', '22222222-2222-4222-8222-222222222222', 'member', 'Member'),
+  -- company2: …002/…003 stay free for 040/013 synthetic fixtures.
+  ('32000000-0000-4000-8000-000000000005', '22222222-2222-4222-8222-222222222222', 'eval_reviewer', 'Eval reviewer')
 on conflict (organisation_id, key) do nothing;
 
 insert into public.role_permissions (organisation_id, role_id, area, level) values
@@ -74,7 +81,11 @@ insert into public.role_permissions (organisation_id, role_id, area, level) valu
   ('11111111-1111-4111-8111-111111111111', '31000000-0000-4000-8000-000000000002', 'knowledge.admin', 'admin'),
   ('11111111-1111-4111-8111-111111111111', '31000000-0000-4000-8000-000000000002', 'members.admin', 'admin'),
   ('11111111-1111-4111-8111-111111111111', '31000000-0000-4000-8000-000000000002', 'projects.admin', 'admin'),
-  ('22222222-2222-4222-8222-222222222222', '32000000-0000-4000-8000-000000000001', 'chat.ask', 'read')
+  ('11111111-1111-4111-8111-111111111111', '31000000-0000-4000-8000-000000000004', 'knowledge.write', 'write'),
+  ('11111111-1111-4111-8111-111111111111', '31000000-0000-4000-8000-000000000002', 'evals.review', 'admin'),
+  ('11111111-1111-4111-8111-111111111111', '31000000-0000-4000-8000-000000000005', 'evals.review', 'write'),
+  ('22222222-2222-4222-8222-222222222222', '32000000-0000-4000-8000-000000000001', 'chat.ask', 'read'),
+  ('22222222-2222-4222-8222-222222222222', '32000000-0000-4000-8000-000000000005', 'evals.review', 'write')
 on conflict (role_id, area) do nothing;
 
 insert into public.membership_roles (organisation_id, membership_id, role_id)
@@ -85,6 +96,31 @@ select m.organisation_id, m.id, r.id
    and r.key = case when m.user_id in ('00000000-0000-4000-8000-0000000000a1',
                                        '00000000-0000-4000-8000-0000000000b1')
                     then 'admin' else 'member' end
+on conflict (membership_id, role_id) do nothing;
+
+-- Field member …a2 also holds `contributor` so ordinary employees can capture (#39).
+insert into public.membership_roles (organisation_id, membership_id, role_id)
+select m.organisation_id, m.id, r.id
+  from public.organisation_memberships m
+  join public.organisation_roles r
+    on r.organisation_id = m.organisation_id
+   and r.key = 'contributor'
+ where m.user_id = '00000000-0000-4000-8000-0000000000a2'
+   and m.organisation_id = '11111111-1111-4111-8111-111111111111'
+on conflict (membership_id, role_id) do nothing;
+
+-- T-312 / #82: eval_reviewer on company1 a1+a2 and company2 b1 so non-author approval is testable.
+insert into public.membership_roles (organisation_id, membership_id, role_id)
+select m.organisation_id, m.id, r.id
+  from public.organisation_memberships m
+  join public.organisation_roles r
+    on r.organisation_id = m.organisation_id
+   and r.key = 'eval_reviewer'
+ where m.user_id in (
+   '00000000-0000-4000-8000-0000000000a1',
+   '00000000-0000-4000-8000-0000000000a2',
+   '00000000-0000-4000-8000-0000000000b1'
+ )
 on conflict (membership_id, role_id) do nothing;
 
 -- ------------------------------------------------------------ projects
@@ -123,6 +159,54 @@ insert into public.knowledge_collections (id, organisation_id, key, service_key,
    'GPR reference library (synthetic)', 'public'),
   ('52000000-0000-4000-8000-000000000002', '22222222-2222-4222-8222-222222222222', 'xray-site-data', 'gpr', '42000000-0000-4000-8000-000000000001',
    'X-ray site data (synthetic)', 'client_confidential')
+on conflict (id) do nothing;
+
+-- Three seeded form templates (plan §15.0 "2-3 seeded forms", §7.6): the UAV pre-flight checklist and
+-- the GPR field log §7.6 names, plus a Site A observation form so the project-audience path has a
+-- template of its own. All values are synthetic (AGENTS.md §4.7); the schemas are the small JSON
+-- Schema subset save_form_draft_v1 validates, and every template points at a collection of the same
+-- tenant and the same or narrower project audience. No seeded *submissions*: other pgTAP slots count
+-- seed rows, and a submission is what the tests create.
+insert into public.form_templates (
+  id, organisation_id, scope, service_key, name, description, version,
+  json_schema, ui_hints, default_collection_id, project_id, data_class, status, published_at
+) values
+  ('80000000-0000-4000-8000-000000000001', '11111111-1111-4111-8111-111111111111', 'platform',
+   'uav-compliance', 'UAV pre-flight check (synthetic)',
+   'Before-flight airframe, battery and weather check, captured as a knowledge record.', 'v1',
+   '{"type": "object", "additionalProperties": false,
+     "required": ["airframe_check", "battery_pct", "weather_notes"],
+     "properties": {
+       "airframe_check": {"type": "string", "maxLength": 500},
+       "battery_pct": {"type": "number"},
+       "weather_notes": {"type": "string", "maxLength": 2000}}}'::jsonb,
+   '{"airframe_check": {"order": 1, "helpText": "Tether, props and battery latches"},
+     "battery_pct": {"order": 2, "unit": "percent"},
+     "weather_notes": {"order": 3, "helpText": "Wind, visibility, precipitation"}}'::jsonb,
+   '51000000-0000-4000-8000-000000000001', null, 'public', 'published', '2026-11-01T00:00:00Z'),
+  ('80000000-0000-4000-8000-000000000002', '11111111-1111-4111-8111-111111111111', 'platform',
+   'uav-compliance', 'Site A field observation (synthetic)',
+   'What a crew saw on Site A; confidential, so it stays inside the project audience.', 'v1',
+   '{"type": "object", "additionalProperties": false,
+     "required": ["location", "observation"],
+     "properties": {
+       "location": {"type": "string", "maxLength": 200},
+       "observation": {"type": "string", "maxLength": 4000}}}'::jsonb,
+   '{"location": {"order": 1, "placeholder": "grid or station"},
+     "observation": {"order": 2, "helpText": "One sentence per thing seen"}}'::jsonb,
+   '51000000-0000-4000-8000-000000000002', '41000000-0000-4000-8000-000000000001',
+   'client_confidential', 'published', '2026-11-01T00:00:00Z'),
+  ('80000000-0000-4000-8000-000000000003', '22222222-2222-4222-8222-222222222222', 'platform',
+   'gpr', 'GPR field log (synthetic)',
+   'One line of a ground-penetrating radar survey: line id and pass count.', 'v1',
+   '{"type": "object", "additionalProperties": false,
+     "required": ["line_id", "passes"],
+     "properties": {
+       "line_id": {"type": "string", "maxLength": 100},
+       "passes": {"type": "integer"}}}'::jsonb,
+   '{"line_id": {"order": 1, "placeholder": "L-01"},
+     "passes": {"order": 2, "helpText": "Number of passes over the line"}}'::jsonb,
+   '52000000-0000-4000-8000-000000000001', null, 'public', 'published', '2026-11-01T00:00:00Z')
 on conflict (id) do nothing;
 
 -- A published upload per tenant plus a confidential note for company1, so the project-audience

@@ -1,5 +1,8 @@
 import { z } from "zod";
 
+import { chatPostgrestBase } from "@/platform/chat/postgrest-base";
+import { isPrivilegedKey } from "@/platform/tenancy/publishable-key";
+
 import type { BrandSource } from "./tenant-brand";
 import type { BrandSourceReader } from "./load-tenant-brand";
 import { BRAND_ASSET_EXTENSIONS, MAX_BRAND_ASSET_BYTES } from "./brand-rules";
@@ -79,13 +82,21 @@ export class BrandSourceFailure extends Error {
 }
 
 function rpcBindings(env: BrandSourceEnv): { baseUrl: string; anonKey: string } {
-  const baseUrl = typeof env.SUPABASE_URL === "string" ? env.SUPABASE_URL.replace(/\/+$/, "") : "";
+  // `SUPABASE_URL` is the project root; PostgREST answers at `<root>/rest/v1` (#325, R-5). The base
+  // comes from the one helper #295 added rather than a local copy, and it does not double `/rest/v1`.
+  const baseUrl = chatPostgrestBase(env) ?? "";
   const anonKey = typeof env.SUPABASE_ANON_KEY === "string" ? env.SUPABASE_ANON_KEY : "";
   if (baseUrl.length === 0 || anonKey.length === 0) {
     // The same binding rule the merged identity adapter uses. A missing binding is a deployment
     // error, and loadTenantBrand reports it as `source_error` with platform branding rather than
     // letting a page render a half-brand.
     throw new BrandSourceFailure("SUPABASE_URL and SUPABASE_ANON_KEY bindings are required");
+  }
+  if (isPrivilegedKey(anonKey)) {
+    // A privileged key is treated as a missing binding, before any request (#385 ruling, FAQ-0027):
+    // this read sends the binding as the bearer too, where such a key would bypass RLS. The message
+    // names the binding, never its value.
+    throw new BrandSourceFailure("SUPABASE_ANON_KEY binding is not a publishable key");
   }
   return { baseUrl, anonKey };
 }

@@ -1,6 +1,6 @@
 # T-312 Eval harness (F34–F36): CI subset on PRs, full set nightly on staging
 
-Lane: 2 · Week: 3 · Protected: yes (`supabase/migrations/`, `.github/` is not this packet's) · Depends on: T-111 (merged), T-113 (the chunker and embedding gate merged as #80; publish is not on `main`; the pin is decided by the #6 engineering decision), T-114 (open as draft #160 and #162), T-104 (open as #178), T-311 (same week: an expert version to run; not started) · Status: ready
+Lane: 2 · Week: 3 · Protected: yes (`supabase/migrations/`; `.github/workflows/eval-nightly.yml`, which this packet owns and which is on `main`) · Depends on: T-111 (merged), T-113 (the chunker and embedding gate merged as #80; publish is not on `main`; the pin is decided by the #6 engineering decision), T-114 (merged as #160 and #162), T-104 (merged as #178), T-311 (same week: an expert version to run; in progress, wyu610) · Status: in progress (wyu610, handed over from wyuinline by the owner on 2026-12-03; open: [#406](https://github.com/TerraOI/TerraOI/pull/406); #313, #354, #362, #377 and #392 merged; staging evidence owed (T-004 §20.8); earlier work by wyuinline) — **PR-1** [#222](https://github.com/TerraOI/TerraOI/pull/222); **PR-2** [#240](https://github.com/TerraOI/TerraOI/pull/240); **PR-3–4** [#241](https://github.com/TerraOI/TerraOI/pull/241)/[#242](https://github.com/TerraOI/TerraOI/pull/242); **PR-5** [#243](https://github.com/TerraOI/TerraOI/pull/243) `record_eval_run_v1`; **PR-10** F35 gateway asker + persist; **PR-11** [#277](https://github.com/TerraOI/TerraOI/pull/277) `list_eval_cases_v1` client; **PR-12** [#286](https://github.com/TerraOI/TerraOI/pull/286) `export_approved_eval_cases_v1` client; **PR-13** [#287](https://github.com/TerraOI/TerraOI/pull/287) `create_eval_case_draft_v1` + `review_eval_case_v1` clients
 Plan refs: §14.1 (workflow + pilot-entry thresholds), §14 (measure table), §6.1 (Evaluation group), §15.2 (M1-PILOT gate), §16 (Retrieval/Model chain rows), §20.3; F34, F35, F36 (TOI-ADR-17)
 
 ## Supervisor rulings to apply (2026-11-09)
@@ -76,4 +76,4 @@ threshold table from §14.1 pasted with the case counts still short, exactly as 
 ## Out of scope
 The reviewer UI (T-303), the corpus load and the first drafted cases (T-315), tuning prompts/chunking
 until the thresholds pass (T-403), dashboards and alert thresholds (T-405), reranking experiments, and
-the scheduled workflow file itself (`.github/`, supervisor PR — see Must not edit).
+`.github/` beyond `.github/workflows/eval-nightly.yml` (see Must not edit). This packet owns that workflow file since #74; it is on `main` (protected: supervisor review).

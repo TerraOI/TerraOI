@@ -1,0 +1,515 @@
+#!/usr/bin/env node
+// T-304 — F05 tenant provisioning, by script and not by an admin UI (plan §15.0: "Tenant provisioning
+// by script (F05), not an admin UI"). It is the operator's entry point to two database functions:
+// `toi_control.provision_tenant_v1`, added by supabase/migrations/*_lifecycle_switches.sql, and then
+// T-311's `toi_control.entitle_tenant_service_v1`. It is a *thin* one: it validates what it was
+// given, dials those calls, and trusts each function's returned read-back (Round 1 B2) rather than
+// SELECTing tenancy tables the control-plane login cannot see.
+//
+// Four properties this file exists to keep, each pinned in provision-tenant.test.mjs:
+//
+// 1. **The rules here are the rules in the migration, not a paraphrase of them.** `RULES` and
+//    `RESERVED_SLUGS` are compared character-for-character against the SQL off disk (tests 8-9c).
+// 2. **No credential passes through a string this file writes.** The DSN arrives in
+//    `CONTROL_PLANE_DB` and is handed to the driver and nowhere else (tests 22, 30, 33). AGENTS §4.6.
+// 3. **A provisioning run reports what the database ended up with.** The RPC returns status, host,
+//    role count, permission count and membership count; a membership row, a non-provisioning status,
+//    or no row at all is a failure (tests 24-27).
+// 4. **Entitlements go through T-311's definer and nowhere else** (#193 E3). `--service` and `--expert`
+//    become one `toi_control.entitle_tenant_service_v1` call each, with the organisation id the
+//    provisioning read-back returned; each call's own read-back is checked like the one above, and a
+//    refusal keeps its SQLSTATE and loses the driver text (tests 37-56).
+import { pathToFileURL } from "node:url";
+import postgres from "postgres";
+
+// ---------------------------------------------------------------- the rules, mirrored from the SQL
+export const RULES = {
+  slug: /^[a-z0-9][a-z0-9-]{1,62}$/,
+  host: /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9]))+$/,
+  // #67: the widened organisations CHECKs (20261203210000), which provision_tenant_v1 checks exactly.
+  locale: /^[a-z]{2,3}(-([A-Z]{2}|[0-9]{3}))?$/,
+  timezone: /^[A-Za-z][A-Za-z0-9_+-]*(\/[A-Za-z0-9_+-]+){0,2}$/,
+};
+
+export const RESERVED_SLUGS = ["admin", "platform", "staging", "www", "terraoi"];
+
+export const HOST_MAX_DOTS = 2;
+
+// The timezone CHECK's length ceiling; a regex alone cannot say it (tests 9b, 9c).
+export const TIMEZONE_MAX_LENGTH = 64;
+
+const LIMITS = { displayName: 200, reason: 500, requestedBy: 200 };
+
+const USAGE = [
+  "usage: node scripts/provision-tenant.mjs \\",
+  "     --slug <tenant-slug>       lowercase, 2-63, dashes not at either end",
+  "     --host <exact-host>        one host, no scheme, at most one subdomain level below the zone",
+  "     --name <display-name>      up to 200 characters",
+  "     --locale <locale>          default en; a language with an optional region, e.g. en-GB, es-419",
+  "     --timezone <IANA-name>     default UTC; up to three levels and 64 characters, e.g. Europe/London",
+  "     --reason <text>            required: why this tenant is being created",
+  "     --requested-by <text>      required: who asked, recorded as named and not verified",
+  "     --service <service-key>    repeatable: entitle the tenant to this active service (T-311)",
+  "     --expert <service>:<expert>@<version>",
+  "                                repeatable, optional: also pin that registered expert version for",
+  "                                a service given with --service. Pins carry no collection bindings,",
+  "                                and re-pinning an expert here resets its bindings to none.",
+  "",
+  "entitlements are made only through toi_control.entitle_tenant_service_v1 (#193 E3), after provisioning,",
+  "with the same --reason and --requested-by. With no --service the tenant has no service and chat refuses.",
+  "reads CONTROL_PLANE_DB (a DSN for a login that is IN ROLE toi_control_plane); never prints it.",
+  "it provisions only. Stopping a tenant is suspend_tenant_v1, and it is not this script.",
+].join("\n");
+
+const FLAGS = {
+  "--slug": "slug",
+  "--host": "host",
+  "--name": "displayName",
+  "--locale": "locale",
+  "--timezone": "timezone",
+  "--reason": "reason",
+  "--requested-by": "requestedBy",
+};
+
+// Flags that may repeat. They feed the entitlement plan, not the provisioning request, so the request
+// stays exactly the seven parameters provision_tenant_v1 takes.
+const REPEATABLE = {
+  "--service": "services",
+  "--expert": "experts",
+};
+
+/**
+ * Structure only: which flags were given, exactly once, with a value. Semantics are
+ * `validateRequest`'s job, so a caller can validate a request it built some other way.
+ */
+export function parseArgs(argv) {
+  const errors = [];
+  const request = { locale: "en", timezone: "UTC" };
+  const entitlements = { services: [], experts: [] };
+  const seen = new Set();
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const token = argv[i];
+    const repeatable = token in REPEATABLE;
+    if (!(token in FLAGS) && !repeatable) {
+      errors.push(`unknown or misplaced argument: ${token}`);
+      continue;
+    }
+    if (!repeatable && seen.has(token)) {
+      errors.push(`${token} given more than once — the last value would win silently, so nothing is accepted`);
+      continue;
+    }
+    seen.add(token);
+    const value = argv[i + 1];
+    if (value === undefined || value.startsWith("--")) {
+      errors.push(`${token} needs a value`);
+      continue;
+    }
+    i += 1;
+    if (repeatable) entitlements[REPEATABLE[token]].push(value);
+    else request[FLAGS[token]] = value;
+  }
+
+  for (const required of ["slug", "host", "displayName", "reason", "requestedBy"]) {
+    if (request[required] === undefined) {
+      errors.push(`missing ${Object.keys(FLAGS).find((f) => FLAGS[f] === required)}`);
+    }
+  }
+
+  if (errors.length > 0) return { ok: false, errors };
+  return { ok: true, request, entitlements };
+}
+
+// ---------------------------------------------------------------- real values, by Intl
+// The CHECKs above are a coarse floor. docs/contracts/tenancy-and-context.md (Locale and timezone, the
+// #67 ruling) puts the real-value check on the application: Intl.getCanonicalLocales for locale and a
+// timeZone construction for timezone, which "may be stricter, never looser". So this layer is kept
+// apart from RULES (which must equal the SQL, tests 9-9c), runs only on a value the floor accepted,
+// and only ever refuses: it never rewrites what the operator typed. Node's ICU zone list can differ
+// from Postgres's tzdata, so it refuses only what Intl rejects outright.
+
+/** A locale Intl would canonicalise to something else (iw → he, eng → en, en-UK → en-GB) is refused. */
+function intlLocaleProblem(locale) {
+  let canonical;
+  try {
+    [canonical] = Intl.getCanonicalLocales(locale);
+  } catch (error) {
+    if (error instanceof RangeError) return `locale "${locale}" is not a locale Intl recognises (Intl.getCanonicalLocales refuses it)`;
+    throw error;
+  }
+  if (canonical !== locale) {
+    return `locale "${locale}" is not in canonical form: Intl.getCanonicalLocales gives "${canonical}", so give that instead (nothing is rewritten for you)`;
+  }
+  return null;
+}
+
+/** A zone Intl cannot construct a formatter for (Europe/Lndon, Factory, posixrules) is refused. */
+function intlTimezoneProblem(timezone) {
+  try {
+    new Intl.DateTimeFormat("en", { timeZone: timezone });
+  } catch (error) {
+    if (error instanceof RangeError) {
+      return `timezone "${timezone}" is not a zone Intl knows (new Intl.DateTimeFormat refuses it): check the spelling against the IANA list, e.g. Europe/London`;
+    }
+    throw error;
+  }
+  return null;
+}
+
+export function validateRequest(request) {
+  const errors = [];
+
+  if (typeof request.slug !== "string" || !RULES.slug.test(request.slug)) {
+    errors.push("slug must match the organisations.slug CHECK: lowercase letters, digits and dashes, 2-63 characters, no dash at either end");
+  } else if (RESERVED_SLUGS.includes(request.slug)) {
+    errors.push(`slug "${request.slug}" is reserved: it names a tenant_domains.kind class, the plan §214 apex alias, or the zone label itself`);
+  }
+
+  if (typeof request.host !== "string" || !RULES.host.test(request.host)) {
+    errors.push("host must be an exact normalized hostname per tenancy_core:41-44: lowercase labels, no scheme, no port, no path, at least one dot");
+  } else if ((request.host.match(/\./g) || []).length > HOST_MAX_DOTS) {
+    errors.push("host has too many subdomain levels: the merged CHECK allows at most one below the zone, so acme.surveys.terraoi.app is not an exact tenant host");
+  }
+
+  if (typeof request.displayName !== "string" || !/^\S(.*\S)?$/.test(request.displayName)) {
+    errors.push("display name must not be empty and must not start or end with whitespace (organisations.display_name CHECK)");
+  } else if (request.displayName.length > LIMITS.displayName) {
+    errors.push(`display name must be at most ${LIMITS.displayName} characters`);
+  }
+
+  if (typeof request.locale !== "string" || !RULES.locale.test(request.locale)) {
+    errors.push("locale must match the organisations.locale CHECK: a two- or three-letter lowercase language, optionally a two-capital or three-digit region (en, en-GB, es-419)");
+  } else {
+    const problem = intlLocaleProblem(request.locale);
+    if (problem) errors.push(problem);
+  }
+
+  if (typeof request.timezone !== "string" || !RULES.timezone.test(request.timezone)
+    || request.timezone.length > TIMEZONE_MAX_LENGTH) {
+    errors.push(`timezone must match the organisations.timezone CHECK: an IANA-shaped name of up to three levels and ${TIMEZONE_MAX_LENGTH} characters, letters, digits, _ + - only (UTC, Europe/London, America/Argentina/Buenos_Aires)`);
+  } else {
+    const problem = intlTimezoneProblem(request.timezone);
+    if (problem) errors.push(problem);
+  }
+
+  if (typeof request.reason !== "string" || request.reason.trim() === "") {
+    errors.push("reason is required: §972 asks for attribution per action, and an unattributed tenant creation is a mystery waiting to be reviewed");
+  } else if (request.reason.length > LIMITS.reason) {
+    errors.push(`reason must be at most ${LIMITS.reason} characters`);
+  }
+
+  if (typeof request.requestedBy !== "string" || request.requestedBy.trim() === "") {
+    errors.push("requested-by is required (the human who asked; the database records it and cannot verify it)");
+  } else if (request.requestedBy.length > LIMITS.requestedBy) {
+    errors.push(`requested-by must be at most ${LIMITS.requestedBy} characters`);
+  }
+
+  return errors;
+}
+
+// ---------------------------------------------------------------- entitlements, mirrored from T-311's SQL
+// The definer's own service-key check and the expert_definitions key/version CHECKs (test 44).
+export const ENTITLEMENT_RULES = {
+  serviceKey: /^[a-z0-9][a-z0-9-]{0,63}$/,
+  expertKey: /^[a-z0-9][a-z0-9-]{0,63}$/,
+  expertVersion: /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/,
+};
+
+const EXPERT_SPEC = /^([^:@]*):([^@]*)@(.*)$/;
+
+const describeEntitlement = (e) =>
+  e.expertKey === null
+    ? `service ${e.serviceKey}`
+    : `service ${e.serviceKey} with expert ${e.expertKey}@${e.expertVersion}`;
+
+/**
+ * Turns `--service` and `--expert` values into the ordered list of definer calls: one per expert pin,
+ * and one service-only call for each service that has no pin (a pin entitles its service too).
+ * Everything the definer would refuse by shape, and every repeat it would resolve silently, is
+ * refused here before anything is dialled.
+ */
+export function planEntitlements({ services, experts }) {
+  const errors = [];
+  const seenServices = new Set();
+  for (const key of services) {
+    if (!ENTITLEMENT_RULES.serviceKey.test(key)) {
+      errors.push(`--service "${key}" must match the service_key shape: lowercase letters, digits and dashes, 1-64 characters, no leading dash`);
+    } else if (seenServices.has(key)) {
+      errors.push(`--service ${key} given more than once`);
+    }
+    seenServices.add(key);
+  }
+
+  const pins = [];
+  const seenExperts = new Set();
+  for (const spec of experts) {
+    const m = EXPERT_SPEC.exec(spec);
+    if (!m || !ENTITLEMENT_RULES.serviceKey.test(m[1]) || !ENTITLEMENT_RULES.expertKey.test(m[2])
+      || !ENTITLEMENT_RULES.expertVersion.test(m[3])) {
+      errors.push(`--expert "${spec}" must be <service>:<expert>@<version> in the expert_definitions key and version shapes`);
+      continue;
+    }
+    const [, serviceKey, expertKey, expertVersion] = m;
+    if (!seenServices.has(serviceKey)) {
+      errors.push(`--expert ${expertKey}@${expertVersion} names service ${serviceKey}, which was not given with --service`);
+    }
+    if (seenExperts.has(expertKey)) {
+      errors.push(`--expert ${expertKey} given more than once: the definer keeps one enabled version per expert, so the last would win silently`);
+    }
+    seenExperts.add(expertKey);
+    pins.push({ serviceKey, expertKey, expertVersion });
+  }
+
+  if (errors.length > 0) return { ok: false, errors };
+
+  const plan = [];
+  for (const serviceKey of services) {
+    const forService = pins.filter((p) => p.serviceKey === serviceKey);
+    if (forService.length === 0) plan.push({ serviceKey, expertKey: null, expertVersion: null });
+    else plan.push(...forService);
+  }
+  return { ok: true, plan };
+}
+
+const ENTITLE_SQL =
+  "select organisation_id, service_key, service_enabled, expert_key, expert_version, expert_enabled " +
+  "from toi_control.entitle_tenant_service_v1($1::uuid, $2::text, $3::text, $4::text, '{}'::uuid[], $5::text, $6::text)";
+
+// The definer's SQLSTATEs (20261120218000_experts_and_prompts.sql, entitle_tenant_service_v1). The
+// driver text is dropped because it echoes database state; the code and our own input are kept.
+const ENTITLE_REFUSALS = {
+  "23503": { kind: "unknown_reference", why: "no such service, expert version or organisation" },
+  "23514": { kind: "withdrawn_expert", why: "that expert version is withdrawn and cannot be entitled" },
+  "22023": {
+    kind: "refused_entitlement",
+    why: "the service is not active, the organisation is archived or deleting, or the expert belongs to another service (#83)",
+  },
+};
+
+function readBackMismatch(row, organisationId, e) {
+  if (!row) return "it returned no row to read back";
+  if (row.organisation_id !== organisationId) return "the read back names another organisation";
+  if (row.service_key !== e.serviceKey) return `the read back names service ${row.service_key}`;
+  if (row.service_enabled !== true) return "the read back shows the service not enabled";
+  if (e.expertKey !== null
+    && (row.expert_key !== e.expertKey || row.expert_version !== e.expertVersion || row.expert_enabled !== true)) {
+    return "the read back does not show that expert version enabled";
+  }
+  return null;
+}
+
+/**
+ * One `entitle_tenant_service_v1` call per planned entitlement, in order, stopping at the first
+ * failure. `entitled` always lists what the database confirmed before that point.
+ */
+export async function entitleTenant({ organisationId, plan, reason, requestedBy, query }) {
+  const entitled = [];
+  for (const e of plan) {
+    let row;
+    try {
+      const rows = await query(ENTITLE_SQL,
+        [organisationId, e.serviceKey, e.expertKey, e.expertVersion, reason, requestedBy]);
+      row = rows?.[0];
+    } catch (error) {
+      if (isSqlState(error?.code)) {
+        const known = ENTITLE_REFUSALS[error.code];
+        return {
+          ok: false,
+          sqlState: error.code,
+          kind: known?.kind ?? "refused",
+          failed: e,
+          entitled,
+          problem: `the database refused entitling ${describeEntitlement(e)} (${error.code})` +
+            (known ? `: ${known.why}` : ""),
+        };
+      }
+      return {
+        ok: false,
+        reason: "unavailable",
+        failed: e,
+        entitled,
+        problem: `the control-plane database could not be reached while entitling ${describeEntitlement(e)}`,
+      };
+    }
+    const mismatch = readBackMismatch(row, organisationId, e);
+    if (mismatch) {
+      return { ok: false, failed: e, entitled, problem: `entitling ${describeEntitlement(e)} did not read back as asked: ${mismatch}` };
+    }
+    entitled.push(e);
+  }
+  return { ok: true, entitled };
+}
+
+export const BINDING = "CONTROL_PLANE_DB";
+
+export function connectFromEnv(env) {
+  const dsn = typeof env?.[BINDING] === "string" ? env[BINDING].trim() : "";
+  if (dsn === "") {
+    return {
+      ok: false,
+      reason: "not_configured",
+      message:
+        `${BINDING} is not set. It must hold the DSN of a login that is IN ROLE toi_control_plane. ` +
+        "Creating that login, its password and its binding are §20.8 human steps (the #75 split), and this script will not run without them.",
+    };
+  }
+  return { ok: true, dsn };
+}
+
+/**
+ * Default driver for the CLI path: short-lived `postgres` client (same shape as the intake /
+ * session adapters). Tests inject `connect` and never dial a real DSN.
+ */
+export function connectWithPostgres(dsn) {
+  const sql = postgres(dsn, { prepare: false, max: 1 });
+  return {
+    async query(text, params = []) {
+      return await sql.unsafe(text, params);
+    },
+    async end() {
+      await sql.end({ timeout: 5 });
+    },
+  };
+}
+
+const isSqlState = (code) => typeof code === "string" && /^[0-9A-Z]{5}$/.test(code);
+
+export async function provisionTenant({ request, query }) {
+  let row;
+  try {
+    const rows = await query(
+      "select organisation_id, status, host, roles, permissions, members " +
+        "from toi_control.provision_tenant_v1($1, $2, $3, $4, $5, $6, $7)",
+      [request.slug, request.host, request.displayName, request.locale, request.timezone,
+        request.reason, request.requestedBy],
+    );
+    row = rows?.[0];
+  } catch (error) {
+    if (isSqlState(error?.code)) {
+      return { ok: false, sqlState: error.code, problem: `the database refused the provisioning call (${error.code})` };
+    }
+    return { ok: false, reason: "unavailable", problem: "the control-plane database could not be reached" };
+  }
+
+  if (!row?.organisation_id) {
+    return { ok: false, problem: "provisioning returned no organisation id, so there is nothing to read back" };
+  }
+
+  const readBack = {
+    organisationId: row.organisation_id,
+    status: row.status,
+    host: row.host ?? null,
+    roles: Number(row.roles ?? 0),
+    permissions: Number(row.permissions ?? 0),
+    members: Number(row.members ?? 0),
+  };
+
+  if (readBack.members > 0) {
+    return {
+      ok: false,
+      readBack,
+      problem: `F05 says a platform administrator gains no operational access, yet ${readBack.members} membership row(s) exist for this tenant`,
+    };
+  }
+  if (readBack.status !== "provisioning") {
+    return {
+      ok: false,
+      readBack,
+      problem: `expected the new tenant to be in status provisioning and found ${readBack.status}; a half-provisioned tenant must not be reported as created`,
+    };
+  }
+  if (readBack.roles !== 2 || readBack.permissions !== 6) {
+    return {
+      ok: false,
+      readBack,
+      problem: `expected the two default roles and six permission areas the merged seed uses and found ${readBack.roles}/${readBack.permissions}`,
+    };
+  }
+
+  return { ok: true, readBack };
+}
+
+export async function run({ argv, env, connect = connectWithPostgres, log = console.log }) {
+  if (argv.includes("--help") || argv.length === 0) {
+    log(USAGE);
+    return 0;
+  }
+
+  const parsed = parseArgs(argv);
+  if (!parsed.ok) {
+    for (const e of parsed.errors) log(`error: ${e}`);
+    log(USAGE);
+    return 2;
+  }
+
+  const problems = validateRequest(parsed.request);
+  const planned = planEntitlements(parsed.entitlements);
+  if (!planned.ok) problems.push(...planned.errors);
+  if (problems.length > 0) {
+    for (const p of problems) log(`error: ${p}`);
+    return 2;
+  }
+
+  const binding = connectFromEnv(env);
+  if (!binding.ok) {
+    log(`error: ${binding.message}`);
+    return 2;
+  }
+
+  const client = connect(binding.dsn);
+  try {
+    const result = await provisionTenant({ request: parsed.request, query: client.query });
+    if (!result.ok) {
+      log(`error: ${result.problem}`);
+      if (result.readBack) log(`state read back: ${JSON.stringify(result.readBack)}`);
+      return 1;
+    }
+    const b = result.readBack;
+    log(`provisioned tenant ${b.organisationId} (slug ${parsed.request.slug}, host ${b.host})`);
+    log(`status ${b.status}; roles ${b.roles}; permission areas ${b.permissions}; membership rows ${b.members}`);
+    if (planned.plan.length === 0) {
+      log("no service entitled: chat refuses every turn for this tenant until it is entitled (re-run with --service <key>).");
+    } else {
+      const ent = await entitleTenant({
+        organisationId: b.organisationId,
+        plan: planned.plan,
+        reason: parsed.request.reason,
+        requestedBy: parsed.request.requestedBy,
+        query: client.query,
+      });
+      for (const e of ent.entitled) log(`entitled ${describeEntitlement(e)}`);
+      if (!ent.ok) {
+        log(`error: ${ent.problem}`);
+        log("the tenant is provisioned but not fully entitled; re-running the same command resumes it and repeats each entitlement.");
+        return 1;
+      }
+      if (planned.plan.some((e) => e.expertKey !== null)) {
+        log("pinned experts carry no collection bindings; binding collections is a separate entitle_tenant_service_v1 call (T-117 owner step 7).");
+      }
+    }
+    log("next: activation out of provisioning is a human step (resume_tenant_v1 is for a suspended tenant, not a new one).");
+    return 0;
+  } finally {
+    await closeQuietly(client, log);
+  }
+}
+
+// A close failure must not replace the result (the #357 N3 pattern, as in #371 and #372):
+// provision_tenant_v1 and entitle_tenant_service_v1 may already have committed, and a rejected
+// end() would turn exit 0 or 1 into an unhandled rejection whose message and stack node prints.
+// The error text is not logged (it can carry connection detail).
+async function closeQuietly(client, log) {
+  try {
+    await client.end();
+  } catch {
+    log("warning: the control-plane client did not close cleanly; the result above stands.");
+  }
+}
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  process.exitCode = await run({
+    argv: process.argv.slice(2),
+    env: process.env,
+    connect: connectWithPostgres,
+  });
+}

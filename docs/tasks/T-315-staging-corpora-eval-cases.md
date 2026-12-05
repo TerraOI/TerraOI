@@ -1,6 +1,6 @@
 # T-315 Load approved Company1 corpora into staging; draft the first eval cases
 
-Lane: 2 · Week: 3 · Protected: no · Depends on: T-111 (merged), T-112 (a and b merged as #32/#54), T-113 (the chunker and embedding gate merged as #80; publish is not on `main`; the pin is decided by #6's engineering half), T-114 (open as draft #160 and #162), T-211 (open as #149 and draft #158) and T-212 (not started), T-312 (same week: F34/F35 machinery; not started) · Status: ready
+Lane: 2 · Week: 3 · Protected: no · Depends on: T-111 (merged), T-112 (a and b merged as #32/#54), T-113 (the chunker and embedding gate merged as #80; publish is not on `main`; the pin is decided by #6's engineering half), T-114 (open as draft #160 and #162), T-211 (open as #149 and draft #158) and T-212 (not started), T-312 (same week: F34/F35 machinery; not started) · Status: in progress (wyu610, handed over from wyuinline by the owner on 2026-12-03; open: #315; earlier work by wyuinline) — **PR-1** LOADING.md + `evals/*/cases.test.ts` validators (this branch); staging corpus upload + company2 zero-row paste remain owed (§20.8 / #38)
 Gated by decisions: [#6](https://github.com/TerraOI/TerraOI/issues/6) (Company1 half), [#38](https://github.com/TerraOI/TerraOI/issues/38), [#51](https://github.com/TerraOI/TerraOI/issues/51), [#66](https://github.com/TerraOI/TerraOI/issues/66)
 Plan refs: §14.1 (steps 1–2 and the thresholds), §7.1–§7.2, §6.2, §18.3, §20.3, §20.8; F34 (the runner is [T-312](./T-312-eval-harness.md)'s), F10/F12/F13 used, not owned
 
@@ -68,7 +68,9 @@ points may be committed **at all** (§4.7 + §6.2) is a decision owed, not made 
 - [ ] negative: a `client_confidential` Site A corpus is invisible to a Company1 member outside Site A and to a
       `suspended` membership, and its drafted cases never appear for a reviewer who cannot read them
 - [ ] negative: nothing client-identifying is committed — the validator fails on a client name, object key, site
-      identifier or quoted document sentence in any `evals/` file (AGENTS.md §4.7)
+      identifier or quoted document sentence in any `evals/` file (AGENTS.md §4.7). Client names come from
+      the `EVAL_CLIENT_DENYLIST` CI secret, never the repo; quotes over 11 words fail; SharePoint site ids,
+      tenant URLs and `-my.sharepoint.com` OneDrive URLs fail (owner ruling 2026-12-03, [FAQ-0019](../FAQ.md))
 - [ ] failure: a scanned PDF with the box offline stays in `extracting` as "queued for OCR" (T-211) and the
       runbook records that as expected, not as a failed load; an unsupported type is refused with a message,
       never half-ingested; an unapproved draft never enters a scored run

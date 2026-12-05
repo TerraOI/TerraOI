@@ -248,3 +248,10 @@
   flex-direction: column;
   gap: 4px;
 }
+
+.host {
+  margin: 0;
+  color: var(--slate);
+  font-size: 0.75rem;
+  overflow-wrap: anywhere;
+}

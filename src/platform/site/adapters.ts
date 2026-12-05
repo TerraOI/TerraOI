@@ -68,7 +68,14 @@ export function buildInquiryDeps(env: Partial<InquiryEnv>): InquiryDeps {
           ${inquiry.name}, ${inquiry.email}, ${inquiry.company}, ${inquiry.role},
           ${inquiry.services}::text[], ${inquiry.message}, ${ipHash})`;
       } finally {
-        await sql.end({ timeout: 5 });
+        // A close failure must not replace the result: submit_pilot_inquiry_v1 may already have
+        // committed, and a reported failure invites a duplicate resubmit. The error text is not
+        // logged (it can carry connection detail).
+        try {
+          await sql.end({ timeout: 5 });
+        } catch {
+          console.error("pilot inquiry client close failed", { step: "end" });
+        }
       }
     },
   };

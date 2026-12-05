@@ -1,0 +1,334 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+
+import type { IdentityEnv } from "@/platform/identity/adapters";
+import { issueSession } from "@/platform/identity/session";
+import { createTokenCipher, type SessionStore, type StoredSession } from "@/platform/identity/session-store";
+
+import {
+  buildChatHttpDeps,
+  buildSessionReader,
+  chatHttpDepsForRequest,
+  chatPostgrestBase,
+  type ChatSessionPorts,
+} from "./adapters";
+import { CONVERSATION_ID, ORG_COMPANY1, ORG_COMPANY2, RUN_ID, USER_A2, USER_ACCESS_TOKEN, contextFor } from "./chat-fixtures";
+import { NOT_WIRED_CATALOG, NOT_WIRED_SEARCH } from "./deps";
+import { handleChatPost } from "./http";
+import { CHAT_RPCS } from "./store";
+
+describe("chatPostgrestBase — chat RPCs go to PostgREST, not the project root (R-5)", () => {
+  it("appends /rest/v1 to the project URL that Auth also uses", () => {
+    expect(chatPostgrestBase({ SUPABASE_URL: "https://ref.supabase.co" })).toBe(
+      "https://ref.supabase.co/rest/v1",
+    );
+    expect(
+      chatPostgrestBase({ SUPABASE_URL: "https://ref.supabase.co/" }),
+    ).toBe("https://ref.supabase.co/rest/v1");
+  });
+
+  it("keeps a URL that already names /rest/v1", () => {
+    expect(
+      chatPostgrestBase({ SUPABASE_URL: "https://ref.supabase.co/rest/v1" }),
+    ).toBe("https://ref.supabase.co/rest/v1");
+  });
+
+  it("returns undefined when the binding is missing or blank, so chat stays not-configured", () => {
+    expect(chatPostgrestBase({})).toBeUndefined();
+    expect(chatPostgrestBase({ SUPABASE_URL: "  " })).toBeUndefined();
+  });
+});
+
+/*
+ * T-117 PR-1: characterisation of the production composition root as it is on `main` — every part
+ * that is not wired yet is absent, and the turn refuses cleanly (T-117 Goal). Security claims use
+ * the loopback harness (COORDINATION.md §6a): a plain Node listener on 127.0.0.1 with `listen(0)`,
+ * driven by the real `fetch`, so "nothing dialled" means nothing arrived on a socket.
+ *
+ * Only one listener is needed: on `main` the database (Auth's project URL, and PostgREST under it)
+ * is the one base URL the root reads from its bindings. Model and search calls have no base URL to
+ * point anywhere — the gateway bundle is `null` and search is `NOT_WIRED_SEARCH` — which the
+ * `runDeps` assertions below pin directly.
+ *
+ * Every value here is synthetic (AGENTS.md §4.6-4.7): the "keys" are shape-only strings.
+ */
+
+const SYNTHETIC_ANON_KEY = "synthetic-publishable-key-shape-only";
+const NOW = 1_800_000_000;
+const CIPHER = { currentVersion: "v1", keys: { v1: "synthetic-keyring-v1-not-a-real-key-0000000000" } };
+const MEMBERSHIP = "6a000000-0000-4000-8000-000000000001";
+
+interface Seen {
+  path: string;
+  headers: IncomingMessage["headers"];
+  body: Record<string, unknown> | null;
+}
+
+let server: Server;
+let base = "";
+const seen: Seen[] = [];
+/** What the listener answers with; one value for every request. */
+let reply = { status: 200, body: "null" };
+
+beforeAll(async () => {
+  server = createServer((req: IncomingMessage, res: ServerResponse) => {
+    let raw = "";
+    req.on("data", (chunk) => {
+      raw += String(chunk);
+    });
+    req.on("end", () => {
+      seen.push({
+        path: req.url ?? "",
+        headers: req.headers,
+        body: raw === "" ? null : (JSON.parse(raw) as Record<string, unknown>),
+      });
+      res.writeHead(reply.status, { "content-type": "application/json" });
+      res.end(reply.body);
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+});
+
+afterAll(async () => {
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+});
+
+beforeEach(() => {
+  seen.length = 0;
+  reply = { status: 200, body: "null" };
+});
+
+/** Database bindings at the listener; the session bindings (`SESSION_DB`, `SESSION_TOKEN_KEY`) absent. */
+function loopbackEnv(): Partial<IdentityEnv> {
+  // `ChatEnv` does not name the anon key, but the Cloudflare env `chatEnv()` returns carries every
+  // binding, and `buildIdentityPorts` reads it from there.
+  return { SUPABASE_URL: base, SUPABASE_ANON_KEY: SYNTHETIC_ANON_KEY };
+}
+
+function wellFormedBody(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    conversationId: CONVERSATION_ID,
+    clientMessageId: "cm-0001",
+    idempotencyKey: "idem-0001",
+    expertKey: "gpr-field-officer",
+    messages: [{ role: "user", parts: [{ type: "text", text: "Was grid four surveyed twice?" }] }],
+    ...overrides,
+  };
+}
+
+function chatPost(payload: unknown, headers: Record<string, string> = {}): Request {
+  return new Request("https://company1.terraoi.app/api/chat", {
+    method: "POST",
+    body: JSON.stringify(payload),
+    headers: { "content-type": "application/json", origin: "https://company1.terraoi.app", ...headers },
+  });
+}
+
+describe("buildChatHttpDeps — the production root fails closed with nothing bound", () => {
+  it("builds from an empty env, with the catalog unwired and no waitUntil unless one is passed", () => {
+    const deps = buildChatHttpDeps({});
+    expect(deps.catalog).toBe(NOT_WIRED_CATALOG);
+    expect("waitUntil" in deps).toBe(false);
+
+    const waitUntil = (): void => undefined;
+    expect(buildChatHttpDeps({}, { waitUntil }).waitUntil).toBe(waitUntil);
+  });
+
+  it("runDeps wires no search and no gateway, and a null token gives a store that dials nothing", async () => {
+    const context = contextFor();
+    const run = buildChatHttpDeps(loopbackEnv()).runDeps(context, null);
+    expect(run.search).toBe(NOT_WIRED_SEARCH);
+    expect(run.gateway).toBeNull();
+
+    const result = await run.store.getRun(context, { runId: RUN_ID });
+    expect(result).toMatchObject({ ok: false, kind: "not_configured" });
+    expect(seen).toHaveLength(0);
+  });
+
+  it("with no SUPABASE_URL the store is not configured even with a token, and nothing is dialled", async () => {
+    const context = contextFor();
+    const result = await buildChatHttpDeps({}).runDeps(context, USER_ACCESS_TOKEN).store.getRun(context, { runId: RUN_ID });
+    expect(result).toMatchObject({ ok: false, kind: "not_configured" });
+    expect(seen).toHaveLength(0);
+  });
+
+  it("with a token the store dials <SUPABASE_URL>/rest/v1 as the caller; the anon key rides only as apikey", async () => {
+    const context = contextFor();
+    await buildChatHttpDeps(loopbackEnv()).runDeps(context, USER_ACCESS_TOKEN).store.getRun(context, { runId: RUN_ID });
+
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.path).toBe(`/rest/v1/rpc/${CHAT_RPCS.getRun}`);
+    expect(seen[0]?.headers.authorization).toBe(`Bearer ${USER_ACCESS_TOKEN}`);
+    // FAQ-0027 (#366, #384): the publishable key is sent as `apikey` on every tenant RPC, and never as
+    // the bearer or anywhere else in the request.
+    expect(seen[0]?.headers.apikey).toBe(SYNTHETIC_ANON_KEY);
+    const otherHeaders = Object.fromEntries(Object.entries(seen[0]?.headers ?? {}).filter(([name]) => name !== "apikey"));
+    expect(JSON.stringify({ ...seen[0], headers: otherHeaders })).not.toContain(SYNTHETIC_ANON_KEY);
+  });
+});
+
+describe("buildChatHttpDeps — the pre-delivery re-check (#322)", () => {
+  it("refuses without the session access token, before anything is dialled", async () => {
+    const context = contextFor();
+    const run = buildChatHttpDeps(loopbackEnv()).runDeps(context, null);
+    await expect(run.recheck(context)).rejects.toThrow("chat re-check requires the session access token");
+    expect(seen).toHaveLength(0);
+  });
+
+  it("with a token reads current_policy_revision_v1 as the caller for the context's tenant", async () => {
+    reply = { status: 200, body: "7" };
+    const context = contextFor({ organisationId: ORG_COMPANY2, host: "company2.terraoi.app" });
+    const run = buildChatHttpDeps(loopbackEnv()).runDeps(context, USER_ACCESS_TOKEN);
+
+    await expect(run.recheck(context)).resolves.toEqual({ policyRevision: 7, tenantOn: true });
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.path).toBe("/rest/v1/rpc/current_policy_revision_v1");
+    expect(seen[0]?.headers.authorization).toBe(`Bearer ${USER_ACCESS_TOKEN}`);
+    expect(seen[0]?.body).toEqual({ p_organisation_id: ORG_COMPANY2 });
+  });
+
+  it("a refused revision read throws, so runChat fails closed rather than delivering", async () => {
+    reply = { status: 403, body: JSON.stringify({ code: "42501", message: "synthetic refusal" }) };
+    const context = contextFor();
+    const run = buildChatHttpDeps(loopbackEnv()).runDeps(context, USER_ACCESS_TOKEN);
+    await expect(run.recheck(context)).rejects.toThrow();
+  });
+});
+
+describe("chatHttpDepsForRequest — outside a Cloudflare context", () => {
+  it("falls back to an empty env: no waitUntil, and a session read refuses with no_session", async () => {
+    const deps = chatHttpDepsForRequest();
+    expect("waitUntil" in deps).toBe(false);
+    expect(deps.catalog).toBe(NOT_WIRED_CATALOG);
+    await expect(deps.session(chatPost(wellFormedBody()))).resolves.toEqual({ ok: false, reason: "no_session" });
+  });
+});
+
+describe("POST /api/chat through the production root with every binding absent", () => {
+  it("refuses a well-formed POST before the stream opens, and dials nothing", async () => {
+    const response = await handleChatPost(chatPost(wellFormedBody()), buildChatHttpDeps({}));
+    expect(response.status).toBe(401);
+    expect(response.headers.get("content-type")).toContain("application/json");
+    expect(await response.json()).toMatchObject({ error: "no_session" });
+    expect(seen).toHaveLength(0);
+  });
+
+  it("still dials nothing when the database bindings point at the listener but the session ones are absent", async () => {
+    const response = await handleChatPost(chatPost(wellFormedBody()), buildChatHttpDeps(loopbackEnv()));
+    expect(response.status).toBe(401);
+    expect(response.headers.get("content-type")).toContain("application/json");
+    expect(seen).toHaveLength(0);
+  });
+
+  it.each([
+    ["organisationId", ORG_COMPANY1],
+    ["userId", USER_A2],
+    ["role", "admin"],
+    ["host", "company2.terraoi.app"],
+    ["model", "synthetic-model"],
+  ])("a body carrying %s gets a 400 and reaches nothing", async (key, value) => {
+    const response = await handleChatPost(chatPost(wellFormedBody({ [key]: value })), buildChatHttpDeps(loopbackEnv()));
+    expect(response.status).toBe(400);
+    const text = await response.text();
+    expect(JSON.parse(text)).toMatchObject({ error: "invalid_envelope" });
+    expect(text).not.toContain(String(value));
+    expect(seen).toHaveLength(0);
+  });
+});
+
+describe("buildSessionReader — the host comes from request.url only", () => {
+  function memoryStore(): SessionStore & { hostsAsked: string[] } {
+    const rows = new Map<string, StoredSession>();
+    const hostsAsked: string[] = [];
+    return {
+      hostsAsked,
+      async insert({ sessionKey, session }) {
+        rows.set(sessionKey, session);
+      },
+      async find({ sessionKey, host }) {
+        hostsAsked.push(host);
+        return rows.get(sessionKey) ?? null;
+      },
+      async revoke() {},
+      async replaceTokens() {
+        return false;
+      },
+    };
+  }
+
+  async function harness() {
+    const store = memoryStore();
+    const session = await issueSession({
+      userId: USER_A2,
+      host: "company1.terraoi.app",
+      now: NOW,
+      secureTransport: true,
+      store,
+      cipher: createTokenCipher(CIPHER),
+      tokens: { accessToken: USER_ACCESS_TOKEN, refreshToken: "synthetic-refresh-token", expiresAt: NOW + 3600 },
+    });
+    const hostsLookedUp: string[] = [];
+    const tokensUsed: string[] = [];
+    const ports: ChatSessionPorts = {
+      sessionStore: () => store,
+      tokenCipher: () => createTokenCipher(CIPHER),
+      now: () => NOW,
+      findHost: async (host) => {
+        hostsLookedUp.push(host);
+        if (host === "company1.terraoi.app") return { organisationId: ORG_COMPANY1, organisationStatus: "active" };
+        if (host === "company2.terraoi.app") return { organisationId: ORG_COMPANY2, organisationStatus: "active" };
+        return null;
+      },
+      findMembership: async (organisationId, accessToken) => {
+        tokensUsed.push(accessToken);
+        return organisationId === ORG_COMPANY1
+          ? { membershipId: MEMBERSHIP, status: "active", roles: ["member"], permittedServiceKeys: [], permittedProjectIds: [] }
+          : null;
+      },
+      policyRevision: async () => 3,
+    };
+    const cookie = `${session.cookie.name}=${session.cookie.value}`;
+    return { store, ports, cookie, hostsLookedUp, tokensUsed };
+  }
+
+  it("ignores x-toi-routed-host and a host in the body: the tenant is the URL's", async () => {
+    const { store, ports, cookie, hostsLookedUp, tokensUsed } = await harness();
+    const read = buildSessionReader({}, {}, ports);
+    const request = new Request("https://company1.terraoi.app/api/chat", {
+      method: "POST",
+      headers: { cookie, "x-toi-routed-host": "company2.terraoi.app", "content-type": "application/json" },
+      body: JSON.stringify(wellFormedBody({ host: "company2.terraoi.app", organisationId: ORG_COMPANY2 })),
+    });
+
+    const result = await read(request);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.context.host).toBe("company1.terraoi.app");
+    expect(result.context.organisationId).toBe(ORG_COMPANY1);
+    expect(result.accessToken).toBe(USER_ACCESS_TOKEN);
+    expect(hostsLookedUp).toEqual(["company1.terraoi.app"]);
+    expect(store.hostsAsked.every((host) => host === "company1.terraoi.app")).toBe(true);
+    expect(tokensUsed).toEqual([USER_ACCESS_TOKEN]);
+  });
+
+  it("a company1 cookie sent to company2's URL is no session, whatever the routed-host header says", async () => {
+    const { ports, cookie, hostsLookedUp } = await harness();
+    const read = buildSessionReader({}, {}, ports);
+    const request = new Request("https://company2.terraoi.app/api/chat", {
+      method: "POST",
+      headers: { cookie, "x-toi-routed-host": "company1.terraoi.app" },
+    });
+
+    await expect(read(request)).resolves.toEqual({ ok: false, reason: "no_session" });
+    expect(hostsLookedUp).toEqual([]);
+  });
+
+  it("without injected ports, production reads SESSION_DB, and with it absent there is no session", async () => {
+    const { cookie } = await harness();
+    const read = buildSessionReader({});
+    const request = new Request("https://company1.terraoi.app/api/chat", { method: "POST", headers: { cookie } });
+    await expect(read(request)).resolves.toEqual({ ok: false, reason: "no_session" });
+  });
+});

@@ -7,7 +7,7 @@ vi.mock("next/font/google", () => ({
   Inter: () => ({ className: "inter-cls", variable: "inter-var" }),
 }));
 
-import { company1Powered } from "./fixtures";
+import { company1Customer, company1Powered } from "./fixtures";
 import { SignInPage } from "./sign-in-page";
 import type { SignInBrand, SignInStatus } from "./types";
 
@@ -52,5 +52,36 @@ describe("sign-in hardening", () => {
     cleanup();
     const idle = render(page(company1Powered, "idle"));
     expect(idle.container.querySelector("details")!.open).toBe(false);
+  });
+
+  it("refuses javascript: and off-site string actions without echoing them", () => {
+    const html = renderToString(
+      <SignInPage
+        brand={company1Powered}
+        enabledMethods={["magic_link", "password"]}
+        status="idle"
+        magicLinkAction="javascript:alert(1)"
+        passwordAction="//evil.example/steal"
+        csrfToken="csrf-abc"
+      />,
+    );
+    expect(html).not.toContain("<form");
+    expect(html).not.toContain("javascript:");
+    expect(html).not.toContain("evil.example");
+  });
+
+  it("customer mode with string actions and link_invalid still never names TerraOI", () => {
+    const { container } = render(
+      <SignInPage
+        brand={company1Customer}
+        enabledMethods={["magic_link", "password"]}
+        status="link_invalid"
+        magicLinkAction="/auth/magic-link"
+        passwordAction="/auth/password"
+        csrfToken="csrf-abc"
+      />,
+    );
+    expect(container.querySelectorAll("form")).toHaveLength(2);
+    expect(container.innerHTML).not.toMatch(/terraoi/i);
   });
 });
