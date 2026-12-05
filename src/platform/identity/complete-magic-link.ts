@@ -1,11 +1,11 @@
-import { parseHost, requestHost, type HostAdapterOptions } from "@/platform/tenancy/host";
+import type { HostAdapterOptions } from "@/platform/tenancy/host";
 
 import { isDevelopmentRuntime, isHttpsUrl, type CookieSpec } from "./cookie";
 import { checkEntraIdentity, isEntraIdentity } from "./entra-linking";
-import { loginRedirect, statusOnly } from "./http-response";
+import { loginRedirect } from "./http-response";
 import { consumeLoginState, verifyLoginState } from "./login-state";
 import { completeSignIn, type IdentityExchange, type SignInCompletionPorts } from "./signin-completion";
-import type { HostLookupPorts } from "./signin-request";
+import { resolveActiveTenantHost, type HostLookupPorts } from "./signin-request";
 import { hasUsableSecret } from "./signed-token";
 
 /**
@@ -62,11 +62,11 @@ export interface MagicLinkCallbackInput {
 export async function completeMagicLink(input: MagicLinkCallbackInput): Promise<Response> {
   const { ports } = input;
 
-  const host = requestHost({ url: input.request.url }, input.hostOptions);
-  const parsed = parseHost(host);
-  if (!parsed.ok || parsed.class !== "tenant") return statusOnly(404);
-  const organisation = await ports.findHost(parsed.host);
-  if (organisation === null || organisation.organisationStatus !== "active") return statusOnly(404);
+  // A registry read that throws (unbound Supabase bindings) answers "unavailable" before the state
+  // cookie is touched, so no session is minted, no code is spent and the login state is not consumed.
+  const tenant = await resolveActiveTenantHost({ request: input.request, hostOptions: input.hostOptions, ports });
+  if (!tenant.ok) return tenant.response;
+  const { host, organisation } = tenant;
 
   const secureTransport = isHttpsUrl(input.request.url);
   // Clearing the state cookie follows the same environment rule as issuing it (PR #18 N1): outside
@@ -78,27 +78,28 @@ export async function completeMagicLink(input: MagicLinkCallbackInput): Promise<
   const code = url.searchParams.get("code");
   const state = url.searchParams.get("state");
 
-  if (!hasUsableSecret(secret)) return loginRedirect(parsed.host, "unavailable", consumedState);
+  if (!hasUsableSecret(secret)) return loginRedirect(host, "unavailable", consumedState);
 
   const sessionStore = ports.sessionStore();
   const tokenCipher = ports.tokenCipher();
   if (sessionStore === null || tokenCipher === null) {
     // No row, no session. This is checked **before** the provider is contacted so an unwired
     // deployment neither burns a single-use code nor leaves a browser half-signed-in: the alternative
-    // would be the self-contained cookie #37 rejected. Issue #75 decides how the row is reached; until
-    // then the adapter returns null here and sign-in says "unavailable".
-    return loginRedirect(parsed.host, "unavailable", consumedState);
+    // would be the self-contained cookie #37 rejected. The adapter returns a null store when the
+    // `SESSION_DB` binding is absent on this deployment (ADR-0003 §3a, #171), and a null cipher when
+    // `SESSION_TOKEN_KEY` is; either way sign-in says "unavailable".
+    return loginRedirect(host, "unavailable", consumedState);
   }
 
   const stateCheck = await verifyLoginState({
     cookieHeader: input.request.headers.get("cookie"),
     presentedState: state,
-    host: parsed.host,
+    host,
     secret,
     now: ports.now(),
   });
   if (!stateCheck.ok || code === null || code.length === 0 || state === null) {
-    return loginRedirect(parsed.host, "unavailable", consumedState);
+    return loginRedirect(host, "unavailable", consumedState);
   }
 
   let identity: IdentityExchange;
@@ -106,14 +107,14 @@ export async function completeMagicLink(input: MagicLinkCallbackInput): Promise<
     identity = await ports.exchangeLoginCode({
       code,
       state,
-      host: parsed.host,
+      host,
       codeVerifier: stateCheck.codeVerifier,
     });
   } catch {
-    console.error("magic-link callback failed", { host: parsed.host, step: "exchangeLoginCode" });
-    return loginRedirect(parsed.host, "unavailable", consumedState);
+    console.error("magic-link callback failed", { host, step: "exchangeLoginCode" });
+    return loginRedirect(host, "unavailable", consumedState);
   }
-  if (!identity.ok) return loginRedirect(parsed.host, "unavailable", consumedState);
+  if (!identity.ok) return loginRedirect(host, "unavailable", consumedState);
 
   // An Entra identity carries an issuer the tenant may or may not have allowed, and a link it asserts
   // to a profile that has to be a verified one. Checked before the membership read, so a refused
@@ -135,18 +136,18 @@ export async function completeMagicLink(input: MagicLinkCallbackInput): Promise<
     });
     if (!gate.ok) {
       console.error("entra callback refused", {
-        host: parsed.host,
+        host,
         step: "entra_policy",
         reason: gate.reason,
         // Which signal opened the gate: recorded for the operator, never sent to the browser.
         keyed_on: entraAttempt ? "attempt" : "payload",
       });
-      return loginRedirect(parsed.host, "unavailable", consumedState);
+      return loginRedirect(host, "unavailable", consumedState);
     }
   }
 
   return completeSignIn({
-    host: parsed.host,
+    host,
     organisationId: organisation.organisationId,
     identity,
     ports,

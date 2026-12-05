@@ -7,7 +7,7 @@ const config = [
   {
     ignores: [
       ".next/**", ".open-next/**", ".wrangler/**", "node_modules/**",
-      "archive/**", "docs/**", "brand/terraoi-brand-kit/**",
+      "archive/**", "docs/**", "brand/terraoi-brand-kit/**", ".claude/**",
       "next-env.d.ts", "src/contracts/database.types.ts", "cloudflare-env.d.ts",
     ],
   },

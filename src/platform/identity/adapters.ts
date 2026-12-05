@@ -1,6 +1,7 @@
 import { z } from "zod";
 
-import type { TenancyStore } from "@/platform/tenancy/resolve-tenant-context";
+import { isPrivilegedKey } from "@/platform/tenancy/publishable-key";
+import type { AccessRecord, TenancyStore } from "@/platform/tenancy/resolve-tenant-context";
 
 import type { MagicLinkCallbackPorts } from "./complete-magic-link";
 import type { EntraStartPorts } from "./entra-linking";
@@ -62,7 +63,14 @@ export interface IdentityPorts
     SetPasswordPorts,
     EntraStartPorts,
     LoginViewPorts,
-    SignOutPorts {}
+    SignOutPorts {
+  /**
+   * T-102 D-4 (FAQ-0022): `current_access_v1` as the signed-in user. A surface that builds a
+   * `TenancyStore` binds it as `currentAccess` so `resolveTenantContext` fills the access lists and
+   * stamps the revision read with them.
+   */
+  currentAccess(organisationId: string, accessToken: string): Promise<AccessRecord>;
+}
 
 /** Narrow on purpose: enough for the two Auth calls and easy to fake in a unit test. */
 export type FetchImpl = (
@@ -223,7 +231,11 @@ function issuerTenantIdOf(user: { app_metadata?: unknown; identities?: unknown }
 export function buildIdentityPorts(env: Partial<IdentityEnv>, options: { fetchImpl?: FetchImpl } = {}): IdentityPorts {
   const fetchImpl: FetchImpl = options.fetchImpl ?? ((fetch as unknown) as FetchImpl);
   const baseUrl = typeof env.SUPABASE_URL === "string" ? env.SUPABASE_URL.replace(/\/+$/, "") : "";
-  const anonKey = typeof env.SUPABASE_ANON_KEY === "string" ? env.SUPABASE_ANON_KEY : "";
+  const boundKey = typeof env.SUPABASE_ANON_KEY === "string" ? env.SUPABASE_ANON_KEY : "";
+  // A privileged key is never a legal value for this binding (#385 ruling, FAQ-0027): it is treated
+  // as unbound, so Auth REST, `updatePassword` and the tenancy reads refuse exactly as for a missing
+  // binding, before any request. The value itself is never logged or thrown.
+  const anonKey = isPrivilegedKey(boundKey) ? "" : boundKey;
 
   const authHeaders = (): Record<string, string> => {
     if (baseUrl.length === 0 || anonKey.length === 0) {
@@ -268,6 +280,10 @@ export function buildIdentityPorts(env: Partial<IdentityEnv>, options: { fetchIm
     policyRevision: async (organisationId, accessToken) => {
       if (tenancy === null) throw new Error("SUPABASE_URL and SUPABASE_ANON_KEY bindings are required");
       return tenancy.policyRevision(organisationId, accessToken);
+    },
+    currentAccess: async (organisationId, accessToken) => {
+      if (tenancy === null) throw new Error("SUPABASE_URL and SUPABASE_ANON_KEY bindings are required");
+      return tenancy.currentAccess(organisationId, accessToken);
     },
     redeemInvitation: async () => unresolvedRedeemInvitation(),
     sessionStore: () => sessionStore,

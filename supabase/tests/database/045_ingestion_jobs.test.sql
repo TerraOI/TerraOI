@@ -1,5 +1,5 @@
 ﻿-- T-211 PR-1 — the job API, the artifact home and the reconciler
--- (supabase/migrations/20261120110000_ocr_job_leases.sql). Plan §7.2 (extraction executors), §7.5
+-- (supabase/migrations/20261120212000_ocr_job_leases.sql). Plan §7.2 (extraction executors), §7.5
 -- (bounded retries, dead letter, reconciler), §13 (the box is outbound-only), §12.4; F12, F32.
 -- Rulings pinned here: #99 (max_attempts, inline reclaim, `failed` as the dead letter, the reconciler,
 -- duplicate dispatch), #134 (the credential digest inside the same compare as tenant, version, stage,
@@ -26,16 +26,32 @@ create extension if not exists pgtap with schema extensions;
 
 -- Each pgTAP file is its own `begin; … rollback;`, and `supabase test db` runs the directory in file
 -- name order (000 → 045 → 050), so this file sees the seed and every earlier file's rollback.
--- `plan(154)` equals the number of assertions this file executes: 154 numbered messages, 1..154, each
+-- `plan(181)` equals the number of assertions this file executes: 181 numbered messages, 1..181, each
 -- one top-level assertion statement. Verified mechanically against the file before pushing; #143's
 -- review was the plan-count trap, and `is(have, want)` is the argument order used here. 134-139 are
--- the #152 byte-path policy; 140-154 are Round-1 B1–B3 / N1 on #149.
-select plan(154);
+-- the #152 byte-path policy; 140-154 are Round-1 B1–B3 / N1 on #149; 165-170 enumerate the worker
+-- role's whole privilege surface (T-211 box "worker role selects only its own views/functions");
+-- 171-175 close #314's N1-N3 (platform-schema ACLs, memberships, attributes, default ACLs, a
+-- non-empty universe); 176-179 close #376's N1 (171's ACL arms read real entries), 180 its N2 (the
+-- ACLs of objects outside any schema) and 181 #314's N4 (the exact job_api EXECUTE set).
+select plan(181);
 
 -- ---------------------------------------------------------------- helpers
 create function pg_temp.syn_hash(p_seed text) returns text
 language sql immutable as $fn$
   select md5('t211-synthetic-' || p_seed) || md5('t211-synthetic-' || p_seed || '-tail');
+$fn$;
+
+-- The catalogue, extension and Supabase platform schemas, plus every session's temp schemas: the
+-- schemas 165-170 leave out of toi_job_api's privilege enumeration (their PUBLIC grants are the
+-- platform's, not this repo's). One list, so the six enumerations cannot drift apart.
+create function pg_temp.is_platform_schema(p_nspname name) returns boolean
+language sql immutable as $fn$
+  select p_nspname in ('pg_catalog', 'information_schema', 'pg_toast', 'extensions',
+                       'auth', 'storage', 'realtime', 'cron', 'graphql', 'graphql_public',
+                       'vault', 'pgbouncer', 'net', 'supabase_functions', 'pgsodium',
+                       'pgsodium_masks', 'supabase_migrations', '_realtime', '_analytics')
+      or p_nspname like 'pg\_temp%' or p_nspname like 'pg\_toast\_temp%';
 $fn$;
 
 -- SECURITY INVOKER on purpose: the RPCs are SECURITY DEFINER, but a call made under a request role
@@ -259,7 +275,7 @@ insert into public.ingestion_jobs (
   ('95000000-0000-4000-8000-0000000000a7', '11111111-1111-4111-8111-111111111111',
    '71000000-0000-4000-8000-000000000002', 'extract', 'local_box', 'queued', 'client_confidential',
    't211g', 1, 1, null, null, 0, now() - interval '5 minutes'),
-  -- a non-extraction stage, to pin that this API never leases one
+  -- an index-stage row: extract leases must never take it; index leases (T-113) may
   ('95000000-0000-4000-8000-0000000000a8', '11111111-1111-4111-8111-111111111111',
    '71000000-0000-4000-8000-000000000001', 'index', 'cloud_worker', 'queued', 'public', 't211h', 1,
    1, null, null, 0, now() - interval '2 minutes');
@@ -433,7 +449,7 @@ select is((select count(*) from public.ingestion_jobs
   '42 the capped row stays in the table for a human (and for the reconciler), rather than vanishing');
 insert into t_out values
   ('bad_hash', pg_temp.try_lease('not-a-hash', 'extract', 300)),
-  ('bad_stage', pg_temp.try_lease(pg_temp.syn_hash('box-c1'), 'index', 300)),
+  ('bad_stage', pg_temp.try_lease(pg_temp.syn_hash('box-c1'), 'validate', 300)),
   ('null_stage', pg_temp.try_lease(pg_temp.syn_hash('box-c1'), null, 300)),
   ('lease_short', pg_temp.try_lease(pg_temp.syn_hash('box-c1'), 'extract', 5)),
   ('lease_long', pg_temp.try_lease(pg_temp.syn_hash('box-c1'), 'extract', 7200));
@@ -441,8 +457,8 @@ select is((select result from t_out where case_name = 'bad_hash'), '22023',
   '43 a malformed credential digest is a safe input error, decided before any row is read');
 select is((select result from t_out where case_name = 'bad_stage')
           || '/' || (select result from t_out where case_name = 'null_stage'), '22023/22023',
-  '44 this job API leases extraction only in M1: an index or publish stage is refused rather than left '
-  || 'for a worker with no path to it (T-113, T-213)');
+  '44 validate (and null) stages stay refused: extract/index/publish are the open lease stages '
+  || '(publish is cloud_worker only; T-213 owns review/revoke policy later)');
 select is((select result from t_out where case_name = 'lease_short')
           || '/' || (select result from t_out where case_name = 'lease_long'), '22023/22023',
   '45 lease seconds are bounded, because the reconciler''s stuck threshold is derived from the same '
@@ -1279,6 +1295,401 @@ select is((select outcome || '/' || (select status || '/' || lease_fence::text f
              from t_act where case_name = 'b3_cross_tenant'),
   'refused/leased/' || (select fence::text from t_lease where n = 15),
   '154 Round-1 B3: company1 cloud credential presenting company2''s live token+fence is refused; c2 row unchanged');
+
+-- ================================================================ 155-164 outbox dispatcher
+-- (#99 stage key; extract_succeeded → index enqueue)
+create function pg_temp.try_dispatch(p_hash text, p_limit integer) returns text
+language plpgsql security invoker as $fn$
+begin
+  begin
+    perform o_processed from job_api.dispatch_outbox_v1(p_hash, p_limit);
+    return 'ok';
+  exception when others then
+    return sqlstate::text;
+  end;
+end;
+$fn$;
+
+select is(pg_temp.try_dispatch(pg_temp.syn_hash('box-c1'), 32), '42501',
+  '155 a local_box credential cannot dispatch: index is cloud-only and the compare refuses the box '
+  || '(#99, ingestion_jobs_local_box_runs_only_extract)');
+select is(pg_temp.try_dispatch(pg_temp.syn_hash('box-revoked'), 32), '42501',
+  '156 a revoked digest is refused the same way — no existence signal beyond 42501');
+select is(pg_temp.try_dispatch(pg_temp.syn_hash('unknown-worker'), 32), '42501',
+  '157 and an unknown digest matches nothing either');
+
+-- Three company1 extract completions write pending extract_succeeded rows earlier in this file
+-- (a5 / complete_cloud, complete_cc, complete_cc_cloud). The dispatcher drains all of them.
+select is((select o_processed::text || '/' || o_enqueued::text || '/' || o_skipped::text
+             from job_api.dispatch_outbox_v1(pg_temp.syn_hash('cloud-c1'), 32)),
+  '3/3/0',
+  '158 cloud-c1 drains every pending extract_succeeded for its tenants and enqueues index jobs');
+select is((select count(*)::text from public.ingestion_jobs
+            where organisation_id = '11111111-1111-4111-8111-111111111111'
+              and source_version_id = '71000000-0000-4000-8000-000000000009'
+              and stage = 'index' and parser_generation = 't211e' and index_generation = 1
+              and executor = 'cloud_worker' and status = 'queued'), '1',
+  '159 the a5 index row carries generations copied from the extract job, never from the outbox payload');
+select ok((select processed_at is not null from public.outbox_events
+            where aggregate_id = '95000000-0000-4000-8000-0000000000a5'
+              and event_type = 'knowledge.ingestion_job.extract_succeeded'),
+  '160 and a5''s outbox row is marked processed_at in the same call');
+
+select is((select o_processed::text || '/' || o_enqueued::text || '/' || o_skipped::text
+             from job_api.dispatch_outbox_v1(pg_temp.syn_hash('cloud-c1'), 32)),
+  '0/0/0',
+  '161 a second dispatch finds nothing pending');
+
+-- Re-open the same event and re-dispatch: stage key turns the second enqueue into a skip.
+update public.outbox_events
+   set processed_at = null
+ where aggregate_id = '95000000-0000-4000-8000-0000000000a5'
+   and event_type = 'knowledge.ingestion_job.extract_succeeded';
+select is((select o_processed::text || '/' || o_enqueued::text || '/' || o_skipped::text
+             from job_api.dispatch_outbox_v1(pg_temp.syn_hash('cloud-c1'), 32)),
+  '1/0/1',
+  '162 duplicate delivery re-marks the event and skips the enqueue — stage key is the idempotency (#99)');
+select is((select count(*)::text from public.ingestion_jobs
+            where organisation_id = '11111111-1111-4111-8111-111111111111'
+              and source_version_id = '71000000-0000-4000-8000-000000000009'
+              and stage = 'index' and parser_generation = 't211e' and index_generation = 1), '1',
+  '163 still exactly one index job row after the replay');
+
+select is(has_function_privilege('toi_job_api',
+           'job_api.dispatch_outbox_v1(text, integer)', 'execute'), true,
+  '164 toi_job_api alone executes dispatch_outbox_v1; request roles stay shut (FAQ-0010 / #134)');
+
+-- 165-170 enumerate, not spot-check: toi_job_api's whole privilege surface outside the platform's
+-- own schemas, compared as an exact set against an allow-list derived from the migrations. Every
+-- `to toi_job_api` grant in supabase/migrations is either `grant usage on schema job_api`
+-- (20261120212000_ocr_job_leases.sql) or `grant execute on function job_api.…`; no migration grants
+-- it a table, view, sequence or column privilege, and job_api.reconciler_findings is revoked from it
+-- by name. So the relation, sequence and column allow-lists are empty, and the only direct schema
+-- grant is USAGE on job_api. Adding a grant means adding its row to the allow-list here.
+-- Every schema is in scope except pg_temp_* and the catalogue, extension and Supabase platform
+-- schemas (pg_temp.is_platform_schema, one list shared by 165-170), whose PUBLIC grants are the
+-- platform's and not this repo's (CI listed auth/storage/realtime/cron/graphql_public on the first
+-- run of 166). `has_*_privilege` counts PUBLIC, inherited and ownership privileges, so a default
+-- grant cannot hide. A failure lists the extra or missing rows. A direct grant inside a platform
+-- schema is 171's, and 175 proves this scan's universe is not empty.
+select set_eq($workertbl$
+  select n.nspname || '.' || c.relname as relation, pr.priv
+    from pg_class c
+    join pg_namespace n on n.oid = c.relnamespace
+   cross join unnest(array['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES',
+                           'TRIGGER']) as pr(priv)
+   where not pg_temp.is_platform_schema(n.nspname)
+     and c.relkind in ('r', 'p', 'v', 'm', 'f')
+     and has_table_privilege('toi_job_api', c.oid, pr.priv)
+$workertbl$, $allowtbl$
+  -- Allow-list: empty (no migration grants toi_job_api a table or view privilege).
+  select null::text as relation, null::text as priv where false
+$allowtbl$, '165 toi_job_api holds no table or view privilege on any relation in any repo schema '
+   || '(public, job_api, toi_identity, toi_control, intake, budget_ledger, gateway_config, …): the '
+   || 'worker reaches data only through the job_api functions (ADR-0005 §6)');
+select is_empty($workerfn$
+  select n.nspname || '.' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')'
+           as offending_function
+    from pg_proc p
+    join pg_namespace n on n.oid = p.pronamespace
+   where n.nspname <> 'job_api'
+     -- Supabase platform schemas carry PUBLIC EXECUTE from the platform, not from this repo.
+     and not pg_temp.is_platform_schema(n.nspname)
+     and has_function_privilege('toi_job_api', p.oid, 'EXECUTE')
+$workerfn$, '166 toi_job_api can execute no function outside job_api: its EXECUTE grants are the '
+   || 'job_api functions by name and nothing else (FAQ-0010, #134)');
+select set_eq($workerseq$
+  select n.nspname || '.' || c.relname as sequence, pr.priv
+    from pg_class c
+    join pg_namespace n on n.oid = c.relnamespace
+   cross join unnest(array['USAGE', 'SELECT', 'UPDATE']) as pr(priv)
+   where not pg_temp.is_platform_schema(n.nspname)
+     and c.relkind = 'S'
+     and has_sequence_privilege('toi_job_api', c.oid, pr.priv)
+$workerseq$, $allowseq$
+  -- Allow-list: empty (no migration grants toi_job_api a sequence privilege).
+  select null::text as sequence, null::text as priv where false
+$allowseq$, '167 toi_job_api holds no USAGE, SELECT or UPDATE on any sequence in any repo schema');
+select set_eq($workercol$
+  select n.nspname || '.' || c.relname as relation, pr.priv
+    from pg_class c
+    join pg_namespace n on n.oid = c.relnamespace
+   cross join unnest(array['SELECT', 'INSERT', 'UPDATE', 'REFERENCES']) as pr(priv)
+   where not pg_temp.is_platform_schema(n.nspname)
+     and c.relkind in ('r', 'p', 'v', 'm', 'f')
+     and has_any_column_privilege('toi_job_api', c.oid, pr.priv)
+$workercol$, $allowcol$
+  -- Allow-list: empty (no migration grants toi_job_api a column privilege).
+  select null::text as relation, null::text as priv where false
+$allowcol$, '168 toi_job_api holds no column-level privilege on any relation in any repo schema, '
+   || 'so a `grant select (col) on …` cannot slip past 165');
+-- Schema USAGE is compared on direct ACL entries (the 100_lifecycle_switches 53b idiom): PUBLIC's
+-- default USAGE on `public` is a Supabase/PostgreSQL default, not a grant to this role, and with
+-- 165/167/168 empty it reaches no object. CREATE is checked through has_schema_privilege, so a
+-- PUBLIC or inherited CREATE counts too.
+select set_eq($workerns$
+  select n.nspname::text as schema, a.privilege_type::text as priv
+    from pg_namespace n
+   cross join lateral aclexplode(coalesce(n.nspacl, acldefault('n', n.nspowner))) a
+   where not pg_temp.is_platform_schema(n.nspname)
+     and a.grantee = 'toi_job_api'::regrole
+$workerns$, $allowns$
+  -- Allow-list: grant usage on schema job_api to toi_job_api (20261120212000_ocr_job_leases.sql).
+  values ('job_api'::text, 'USAGE'::text)
+$allowns$, '169 toi_job_api''s direct schema grants are exactly USAGE on job_api');
+select is_empty($workernsc$
+  select n.nspname::text as offending_schema
+    from pg_namespace n
+   where not pg_temp.is_platform_schema(n.nspname)
+     and has_schema_privilege('toi_job_api', n.oid, 'CREATE')
+$workernsc$, '170 toi_job_api can create objects in no repo schema');
+
+-- 171-175 close what 165-170 leave open (#314 review, N1-N3). 165-170 skip the platform schemas
+-- because PUBLIC holds grants there; but a direct grant to toi_job_api on vault.decrypted_secrets,
+-- auth.users or net.http_post would pass all six. 171 reads the raw ACLs of the platform schemas, so
+-- PUBLIC's grants stay out of scope and only an entry naming this role (or an object it owns) shows.
+-- No acldefault coalesce: a NULL ACL means the owner and PUBLIC defaults, which never name this role.
+-- The other ways in are privilege by membership, a role attribute and a default ACL: 172-174 pin
+-- them. 175 proves the scans see the repo's and the platform's objects, so the empty allow-lists of
+-- 165-171 cannot pass on an empty universe.
+select is_empty($workerplat$
+  select n.nspname || '.' || c.relname || ' ' || a.privilege_type as offending_grant
+    from pg_class c
+    join pg_namespace n on n.oid = c.relnamespace
+   cross join lateral aclexplode(c.relacl) a
+   where pg_temp.is_platform_schema(n.nspname) and a.grantee = 'toi_job_api'::regrole
+  union all
+  select n.nspname || '.' || c.relname || '.' || att.attname || ' ' || a.privilege_type
+    from pg_attribute att
+    join pg_class c on c.oid = att.attrelid
+    join pg_namespace n on n.oid = c.relnamespace
+   cross join lateral aclexplode(att.attacl) a
+   where pg_temp.is_platform_schema(n.nspname) and att.attnum > 0 and not att.attisdropped
+     and a.grantee = 'toi_job_api'::regrole
+  union all
+  select n.nspname || '.' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ') '
+         || a.privilege_type
+    from pg_proc p
+    join pg_namespace n on n.oid = p.pronamespace
+   cross join lateral aclexplode(p.proacl) a
+   where pg_temp.is_platform_schema(n.nspname) and a.grantee = 'toi_job_api'::regrole
+  union all
+  select n.nspname || ' (schema) ' || a.privilege_type
+    from pg_namespace n
+   cross join lateral aclexplode(n.nspacl) a
+   where pg_temp.is_platform_schema(n.nspname) and a.grantee = 'toi_job_api'::regrole
+  union all
+  select n.nspname || '.' || t.typname || ' (type) ' || a.privilege_type
+    from pg_type t
+    join pg_namespace n on n.oid = t.typnamespace
+   cross join lateral aclexplode(t.typacl) a
+   where pg_temp.is_platform_schema(n.nspname) and a.grantee = 'toi_job_api'::regrole
+  union all
+  select n.nspname || '.' || c.relname || ' OWNER'
+    from pg_class c
+    join pg_namespace n on n.oid = c.relnamespace
+   where pg_temp.is_platform_schema(n.nspname) and c.relowner = 'toi_job_api'::regrole
+  union all
+  select n.nspname || '.' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ') OWNER'
+    from pg_proc p
+    join pg_namespace n on n.oid = p.pronamespace
+   where pg_temp.is_platform_schema(n.nspname) and p.proowner = 'toi_job_api'::regrole
+  union all
+  select n.nspname || ' (schema) OWNER'
+    from pg_namespace n
+   where pg_temp.is_platform_schema(n.nspname) and n.nspowner = 'toi_job_api'::regrole
+$workerplat$, '171 no relation, column, function, schema or type in the platform schemas (vault, auth, '
+   || 'storage, net, cron, pgsodium, extensions, …) carries an ACL entry naming toi_job_api or is '
+   || 'owned by it (#314 N1)');
+-- Only the roles toi_job_api belongs to. The reverse row (roleid = toi_job_api) is legitimate: on
+-- PG17 `create role` by the non-superuser postgres gives postgres ADMIN on the new role.
+select is_empty($workermem$
+  select m.roleid::regrole::text as granted_role
+    from pg_auth_members m
+   where m.member = 'toi_job_api'::regrole
+$workermem$, '172 toi_job_api is a member of no role, so it inherits no other role''s privileges '
+   || '(#314 N2)');
+select is((select 'super=' || rolsuper || ' bypassrls=' || rolbypassrls
+                  || ' createrole=' || rolcreaterole || ' createdb=' || rolcreatedb
+                  || ' login=' || rolcanlogin || ' replication=' || rolreplication
+             from pg_roles where rolname = 'toi_job_api'),
+  'super=false bypassrls=false createrole=false createdb=false login=false replication=false',
+  '173 toi_job_api is NOLOGIN with no superuser, BYPASSRLS, CREATEROLE, CREATEDB or REPLICATION '
+  || 'attribute; the login user IN ROLE it is the owner''s (T-004, #134; #314 N2)');
+select is_empty($workerdef$
+  select coalesce(n.nspname, '(all schemas)') || ' ' || d.defaclobjtype::text || ' role='
+         || d.defaclrole::regrole::text as offending_default_acl
+    from pg_default_acl d
+    left join pg_namespace n on n.oid = d.defaclnamespace
+   where d.defaclrole = 'toi_job_api'::regrole
+      or exists (select 1 from aclexplode(d.defaclacl) a where a.grantee = 'toi_job_api'::regrole)
+$workerdef$, '174 no default ACL is owned by or grants to toi_job_api, so no future object reaches it '
+   || '(#314 N2)');
+select is((select coalesce((select string_agg(n.nspname || '.' || c.relname, ','
+                                              order by n.nspname, c.relname)
+                              from pg_class c
+                              join pg_namespace n on n.oid = c.relnamespace
+                             where not pg_temp.is_platform_schema(n.nspname)
+                               and c.relkind in ('r', 'p', 'v', 'm', 'f')
+                               and (n.nspname, c.relname) in (('job_api', 'worker_credentials'),
+                                                              ('public', 'ingestion_jobs'))), 'none')
+                  || ' | ' || coalesce((select string_agg(distinct n.nspname || '.' || p.proname, ',')
+                              from pg_proc p
+                              join pg_namespace n on n.oid = p.pronamespace
+                             where n.nspname <> 'job_api'
+                               and not pg_temp.is_platform_schema(n.nspname)
+                               and n.nspname || '.' || p.proname = 'public.set_tenant_scope'), 'none')
+                  || ' | ' || coalesce((select string_agg(n.nspname || '.' || c.relname, ',')
+                              from pg_class c
+                              join pg_namespace n on n.oid = c.relnamespace
+                             where pg_temp.is_platform_schema(n.nspname)
+                               and n.nspname = 'auth' and c.relname = 'users'), 'none')),
+  'job_api.worker_credentials,public.ingestion_jobs | public.set_tenant_scope | auth.users',
+  '175 the scans are not vacuous: 165/168 see job_api.worker_credentials and public.ingestion_jobs, '
+  || '166 sees public.set_tenant_scope outside job_api, and 171 sees auth.users (#314 N3)');
+
+-- 176-179 close #376's N1: 175 shows the platform schemas' objects are classified, not that 171's
+-- `aclexplode` arms read any ACL entry. Every arm of 171 is filtered on `grantee = toi_job_api`, so an
+-- arm whose join returned nothing at all would pass it silently. These are the same joins without that
+-- filter, one assertion per arm, and each must return rows. Stock PostgreSQL alone makes all four
+-- non-empty: initdb writes an explicit relacl on every pg_catalog relation and a USAGE-to-PUBLIC
+-- nspacl on pg_catalog, revokes functions such as pg_read_file from PUBLIC (an explicit proacl), and
+-- grants SELECT on named pg_subscription columns to PUBLIC (an explicit attacl); Supabase adds its own
+-- grants on auth, storage and the other platform schemas. 171's typacl arm is not asserted here: a
+-- NULL typacl is the default and no platform type need carry an explicit one, so that arm may be
+-- empty by design. The ownership arms of 171 read no ACL and rest on 175's auth.users.
+select isnt_empty($platrel$
+  select n.nspname || '.' || c.relname || ' ' || a.privilege_type as acl_entry
+    from pg_class c
+    join pg_namespace n on n.oid = c.relnamespace
+   cross join lateral aclexplode(c.relacl) a
+   where pg_temp.is_platform_schema(n.nspname)
+$platrel$, '176 171''s relacl arm reads real ACL entries in the platform schemas, so it cannot pass on an '
+   || 'empty join (#376 N1)');
+select isnt_empty($platatt$
+  select n.nspname || '.' || c.relname || '.' || att.attname || ' ' || a.privilege_type as acl_entry
+    from pg_attribute att
+    join pg_class c on c.oid = att.attrelid
+    join pg_namespace n on n.oid = c.relnamespace
+   cross join lateral aclexplode(att.attacl) a
+   where pg_temp.is_platform_schema(n.nspname) and att.attnum > 0 and not att.attisdropped
+$platatt$, '177 171''s attacl arm reads real column ACL entries in the platform schemas (#376 N1)');
+select isnt_empty($platfn$
+  select n.nspname || '.' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ') '
+         || a.privilege_type as acl_entry
+    from pg_proc p
+    join pg_namespace n on n.oid = p.pronamespace
+   cross join lateral aclexplode(p.proacl) a
+   where pg_temp.is_platform_schema(n.nspname)
+$platfn$, '178 171''s proacl arm reads real function ACL entries in the platform schemas (#376 N1)');
+select isnt_empty($platns$
+  select n.nspname || ' (schema) ' || a.privilege_type as acl_entry
+    from pg_namespace n
+   cross join lateral aclexplode(n.nspacl) a
+   where pg_temp.is_platform_schema(n.nspname)
+$platns$, '179 171''s nspacl arm reads real schema ACL entries in the platform schemas (#376 N1)');
+
+-- 180 closes #376's N2: the objects that live in no schema, so 165-171 never see them. Foreign-data
+-- wrappers, foreign servers, languages, every database in the cluster, tablespaces, configuration
+-- parameters (pg_parameter_acl, PG15+; this project runs PG17, supabase/config.toml) and large
+-- objects. No migration grants toi_job_api any of these or makes it an owner. Raw ACLs, no acldefault
+-- coalesce, as in 171: PUBLIC's default CONNECT and TEMPORARY on a database and USAGE on a trusted
+-- language name PUBLIC, not this role, so only an entry naming toi_job_api, or ownership by it, shows.
+select is_empty($workerglobal$
+  select 'foreign-data wrapper ' || w.fdwname || ' ' || a.privilege_type as offending_grant
+    from pg_foreign_data_wrapper w
+   cross join lateral aclexplode(w.fdwacl) a
+   where a.grantee = 'toi_job_api'::regrole
+  union all
+  select 'foreign-data wrapper ' || w.fdwname || ' OWNER'
+    from pg_foreign_data_wrapper w
+   where w.fdwowner = 'toi_job_api'::regrole
+  union all
+  select 'foreign server ' || s.srvname || ' ' || a.privilege_type
+    from pg_foreign_server s
+   cross join lateral aclexplode(s.srvacl) a
+   where a.grantee = 'toi_job_api'::regrole
+  union all
+  select 'foreign server ' || s.srvname || ' OWNER'
+    from pg_foreign_server s
+   where s.srvowner = 'toi_job_api'::regrole
+  union all
+  select 'language ' || l.lanname || ' ' || a.privilege_type
+    from pg_language l
+   cross join lateral aclexplode(l.lanacl) a
+   where a.grantee = 'toi_job_api'::regrole
+  union all
+  select 'language ' || l.lanname || ' OWNER'
+    from pg_language l
+   where l.lanowner = 'toi_job_api'::regrole
+  union all
+  select 'database ' || d.datname || ' ' || a.privilege_type
+    from pg_database d
+   cross join lateral aclexplode(d.datacl) a
+   where a.grantee = 'toi_job_api'::regrole
+  union all
+  select 'database ' || d.datname || ' OWNER'
+    from pg_database d
+   where d.datdba = 'toi_job_api'::regrole
+  union all
+  select 'tablespace ' || t.spcname || ' ' || a.privilege_type
+    from pg_tablespace t
+   cross join lateral aclexplode(t.spcacl) a
+   where a.grantee = 'toi_job_api'::regrole
+  union all
+  select 'tablespace ' || t.spcname || ' OWNER'
+    from pg_tablespace t
+   where t.spcowner = 'toi_job_api'::regrole
+  union all
+  select 'parameter ' || pa.parname || ' ' || a.privilege_type
+    from pg_parameter_acl pa
+   cross join lateral aclexplode(pa.paracl) a
+   where a.grantee = 'toi_job_api'::regrole
+  union all
+  select 'large object ' || lo.oid::text || ' ' || a.privilege_type
+    from pg_largeobject_metadata lo
+   cross join lateral aclexplode(lo.lomacl) a
+   where a.grantee = 'toi_job_api'::regrole
+  union all
+  select 'large object ' || lo.oid::text || ' OWNER'
+    from pg_largeobject_metadata lo
+   where lo.lomowner = 'toi_job_api'::regrole
+$workerglobal$, '180 no foreign-data wrapper, foreign server, language, database, tablespace, '
+   || 'configuration parameter or large object carries an ACL entry naming toi_job_api or is owned '
+   || 'by it (#376 N2)');
+
+-- 181 closes #314's N4: the job_api functions toi_job_api may execute, as an exact set, where 20 and
+-- 164 spot-check two and 166 covers every schema but job_api. The allow-list is every
+-- `grant execute on function job_api.… to toi_job_api` in supabase/migrations, by full signature:
+-- the six job-API functions (20261120212000_ocr_job_leases.sql), write_chunks_v1 and
+-- publish_version_v1 (20261120217000_chunk_publish.sql; publish_version_v1 re-created and re-granted
+-- in 20261126200000_publish_stage_lease.sql), dispatch_outbox_v1 (20261126160000_outbox_dispatch.sql)
+-- and artifacts_for_lease_v1 (20261126190000_index_stage_lease.sql). The helpers max_attempts,
+-- max_lease_seconds, abort_reasons, retarget_reasons and executor_clears_class are revoked from
+-- PUBLIC and granted to nobody; publish_version_core_v1 and publish_version_complete are revoked from
+-- toi_job_api by name (20261126200000_publish_stage_lease.sql). has_function_privilege counts PUBLIC,
+-- inherited and ownership privileges, and every routine kind is in scope, so a new function left
+-- executable by default fails here. Adding a grant means adding its row to the allow-list.
+select set_eq($workerjobfn$
+  select p.proname || '(' || oidvectortypes(p.proargtypes) || ')' as function
+    from pg_proc p
+    join pg_namespace n on n.oid = p.pronamespace
+   where n.nspname = 'job_api'
+     and has_function_privilege('toi_job_api', p.oid, 'EXECUTE')
+$workerjobfn$, $allowjobfn$
+  values ('lease_parse_job_v1(text, text, integer)'::text),
+         ('renew_parse_lease_v1(text, uuid, text, bigint, integer)'),
+         ('complete_parse_job_v1(text, uuid, text, bigint, uuid, text, integer, jsonb, jsonb, numeric)'),
+         ('abort_parse_job_v1(text, uuid, text, bigint, text)'),
+         ('retarget_extract_job_v1(text, uuid, text, bigint, text)'),
+         ('object_ref_for_lease_v1(text, uuid, text, bigint)'),
+         ('write_chunks_v1(text, uuid, text, bigint, uuid, integer, uuid, jsonb)'),
+         ('publish_version_v1(text, uuid, text, bigint, uuid, integer)'),
+         ('dispatch_outbox_v1(text, integer)'),
+         ('artifacts_for_lease_v1(text, uuid, text, bigint)')
+$allowjobfn$, '181 toi_job_api executes exactly the ten job_api functions the migrations grant it by '
+   || 'name, and no helper, publish_version_core_v1 or publish_version_complete (#314 N4, FAQ-0010, '
+   || '#134)');
 
 select * from finish();
 rollback;

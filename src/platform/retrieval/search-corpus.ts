@@ -70,6 +70,11 @@ export interface SearchCorpusDeps {
    * prefer renaming.
    */
   dataApiBaseUrl?: string;
+  /**
+   * The project's publishable key, sent as `apikey` (#366 ruling, FAQ-0027). Never a secret or
+   * privileged key; an empty or missing one is refused by `withTenantRpc` with no request.
+   */
+  publishableKey: string | undefined;
   fetchImpl?: FetchImpl;
 }
 
@@ -557,6 +562,7 @@ export function createSearchCorpusClient(deps: SearchCorpusDeps): SearchCorpusCl
       // p_organisation_id and dials as the signed-in user. The RPC sets its own scope (#163).
       const outcome = await withTenantRpc(call.context, "search_corpus_v1", checked.args, call.accessToken, {
         postgrestBaseUrl,
+        publishableKey: deps.publishableKey,
         fetchImpl,
       });
       if (!outcome.ok) return mapTenantRpcFailure(outcome);
