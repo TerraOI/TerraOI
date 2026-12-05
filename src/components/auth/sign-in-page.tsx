@@ -1,4 +1,5 @@
 import { AuthShell } from "./auth-shell";
+import { isUsableAction } from "./form-action";
 import { MagicLinkForm } from "./magic-link-form";
 import { MicrosoftButton } from "./method-buttons";
 import { PasswordForm } from "./password-form";
@@ -17,9 +18,10 @@ export function SignInPage({
   microsoftHref,
 }: SignInPageProps) {
   // A method renders only when it is enabled AND its wiring was passed in: no disabled buttons.
+  // A string action also needs a same-origin path and a CSRF token, or its form is refused (#44).
   const showMicrosoft = enabledMethods.includes("microsoft") && Boolean(microsoftHref);
-  const showMagicLink = enabledMethods.includes("magic_link") && Boolean(magicLinkAction);
-  const showPassword = enabledMethods.includes("password") && Boolean(passwordAction);
+  const showMagicLink = enabledMethods.includes("magic_link") && isUsableAction(magicLinkAction, csrfToken);
+  const showPassword = enabledMethods.includes("password") && isUsableAction(passwordAction, csrfToken);
   const showDivider = showMicrosoft && (showMagicLink || showPassword);
 
   return (
@@ -38,7 +40,9 @@ export function SignInPage({
         <MagicLinkForm action={magicLinkAction} csrfToken={csrfToken} />
       )}
 
-      {showPassword && passwordAction && <PasswordForm action={passwordAction} defaultOpen={status === "invalid_credentials"} />}
+      {showPassword && passwordAction && (
+        <PasswordForm action={passwordAction} csrfToken={csrfToken} defaultOpen={status === "invalid_credentials"} />
+      )}
 
       <StatusMessage status={status} />
     </AuthShell>

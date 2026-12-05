@@ -41,6 +41,8 @@ export default async function Login() {
 - A method renders only when it is in `enabledMethods` **and** its action or href is passed. Leave one out to hide that method; there are no disabled buttons.
 - The "or" divider appears only when Microsoft and at least one email method are both shown.
 - Forms post `FormData` with `email` (and `password` for the password form).
+- `magicLinkAction` and `passwordAction` also accept a string: the form then posts (`method="post"`) to that route handler with a hidden `csrf_token` from `csrfToken`. A string must be a same-origin path (`isSameOriginPath` in `form-action.ts`: one leading `/`, then not `/` or `\`, and no whitespace or control characters). An off-site, `javascript:` or relative string, or a string without `csrfToken`, renders no form, and the method counts as hidden ([#44](https://github.com/TerraOI/TerraOI/issues/44)).
+- `link_invalid` shows the generic "link is not valid or has expired" copy and keeps the forms, so the user can request a new link.
 
 ## Rules these components enforce
 

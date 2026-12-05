@@ -34,7 +34,17 @@ describe("sign-in status copy", () => {
       invalid_credentials: "Email or password is incorrect.",
       rate_limited: "Too many requests. Try again later.",
       unavailable: "The service is temporarily unavailable. Try again later.",
+      link_invalid: "That sign-in link is not valid or has expired. Request a new one.",
     });
+  });
+
+  it("link_invalid renders its generic copy in the polite region and keeps the forms", () => {
+    render(page("link_invalid"));
+    const region = screen.getByRole("status");
+    expect(region.getAttribute("aria-live")).toBe("polite");
+    expect(region.textContent).toBe(STATUS_COPY.link_invalid);
+    expect(screen.getByLabelText("Work email")).toBeTruthy();
+    expect(screen.getByLabelText("Password")).toBeTruthy();
   });
 
   it("link_sent shows the same text regardless of input", () => {
@@ -114,5 +124,48 @@ describe("sign-in forms", () => {
     expect(form?.getAttribute("action")).toBe("/auth/magic-link");
     expect(form?.getAttribute("method")).toBe("post");
     expect((form?.querySelector('input[name="csrf_token"]') as HTMLInputElement).value).toBe("csrf-abc");
+  });
+
+  it("password string action posts to the route with a CSRF hidden field", () => {
+    render(<PasswordForm action="/auth/password" csrfToken="csrf-abc" />);
+    const form = screen.getByLabelText("Password").closest("form");
+    expect(form?.getAttribute("action")).toBe("/auth/password");
+    expect(form?.getAttribute("method")).toBe("post");
+    expect((form?.querySelector('input[name="csrf_token"]') as HTMLInputElement).value).toBe("csrf-abc");
+  });
+
+  // The #44 ruling: a string action must be a same-origin path; anything else is refused at render.
+  const UNSAFE_ACTIONS = [
+    "//evil.example/x",
+    "/\\evil.example/x",
+    "/\t/evil.example/x",
+    "/\n/evil.example/x",
+    "https://x",
+    "javascript:alert(1)",
+    "auth/magic-link",
+    "",
+  ];
+
+  it.each(UNSAFE_ACTIONS)("refuses the string action %j for both forms", (action) => {
+    const { container } = render(
+      <>
+        <MagicLinkForm action={action} csrfToken="csrf-abc" />
+        <PasswordForm action={action} csrfToken="csrf-abc" />
+      </>,
+    );
+    expect(container.querySelector("form")).toBeNull();
+    expect(container.querySelector("details")).toBeNull();
+    expect(container.innerHTML).not.toContain("evil.example");
+  });
+
+  it.each([undefined, ""])("renders no form for a string action without a CSRF token (%j)", (csrfToken) => {
+    const { container } = render(
+      <>
+        <MagicLinkForm action="/auth/magic-link" csrfToken={csrfToken} />
+        <PasswordForm action="/auth/password" csrfToken={csrfToken} />
+      </>,
+    );
+    expect(container.querySelector("form")).toBeNull();
+    expect(container.querySelector("details")).toBeNull();
   });
 });
