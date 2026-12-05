@@ -1,7 +1,6 @@
 import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
-import { setFlagsFromString } from "node:v8";
-import { runInNewContext } from "node:vm";
+import { queryObjects } from "node:v8";
 
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 
@@ -508,6 +507,8 @@ describe("localbox/box-extractor.ts — default command runner process-group kil
     expect(() => vi.advanceTimersByTime(1_000)).not.toThrow();
     await expect(timeoutRun).rejects.toThrow("ocr_command_timeout");
     expect(timedOut.stdout.destroy).toHaveBeenCalledTimes(1);
+    // A gone group is done: no fallback signal to a shell whose pid may already be reused.
+    expect(timedOut.kill).not.toHaveBeenCalled();
 
     const capped = nextFakeChild(PID + 1);
     const capRun = createDefaultCommandRunner({ maxOutputBytes: 4 })({
@@ -517,6 +518,43 @@ describe("localbox/box-extractor.ts — default command runner process-group kil
     });
     expect(() => capped.stdout.emit("data", Buffer.from("12345"))).not.toThrow();
     await expect(capRun).rejects.toThrow("ocr_command_output_too_large");
+    expect(capped.stdout.destroy).toHaveBeenCalledTimes(1);
+    expect(capped.kill).not.toHaveBeenCalled();
+  });
+
+  it("when the group kill fails for another reason (EPERM), it falls back to SIGKILL on the shell", async () => {
+    processKill.mockImplementation(() => {
+      throw Object.assign(new Error("kill EPERM"), { code: "EPERM" });
+    });
+    vi.useFakeTimers();
+
+    const timedOut = nextFakeChild(PID);
+    const timeoutRun = createDefaultCommandRunner()({
+      command: "ocr-engine",
+      stdin: new Uint8Array([1]),
+      timeoutMs: 1_000,
+    });
+    timeoutRun.catch(() => undefined);
+    expect(() => vi.advanceTimersByTime(1_000)).not.toThrow();
+    await expect(timeoutRun).rejects.toThrow("ocr_command_timeout");
+    expect(processKill).toHaveBeenCalledTimes(1);
+    expect(processKill).toHaveBeenLastCalledWith(-PID, "SIGKILL");
+    expect(timedOut.kill).toHaveBeenCalledTimes(1);
+    expect(timedOut.kill).toHaveBeenCalledWith("SIGKILL");
+    expect(timedOut.stdout.destroy).toHaveBeenCalledTimes(1);
+
+    const capped = nextFakeChild(PID + 1);
+    const capRun = createDefaultCommandRunner({ maxOutputBytes: 4 })({
+      command: "ocr-engine",
+      stdin: new Uint8Array([1]),
+      timeoutMs: 60_000,
+    });
+    expect(() => capped.stdout.emit("data", Buffer.from("12345"))).not.toThrow();
+    await expect(capRun).rejects.toThrow("ocr_command_output_too_large");
+    expect(processKill).toHaveBeenCalledTimes(2);
+    expect(processKill).toHaveBeenLastCalledWith(-(PID + 1), "SIGKILL");
+    expect(capped.kill).toHaveBeenCalledTimes(1);
+    expect(capped.kill).toHaveBeenCalledWith("SIGKILL");
     expect(capped.stdout.destroy).toHaveBeenCalledTimes(1);
   });
 
@@ -570,32 +608,33 @@ describe("localbox/box-extractor.ts — default command runner option and buffer
     expect(() => createDefaultCommandRunner({ maxOutputBytes: 1 })).not.toThrow();
   });
 
-  // A full GC shows whether anything still holds a chunk. The fake child (and so the runner's
-  // `data` listeners and the arrays they close over) stays reachable from this test throughout, so
-  // only the runner clearing its arrays can make a buffered chunk collectable.
-  setFlagsFromString("--expose-gc");
-  const gc = runInNewContext("gc") as () => void;
-
-  function emitUnreferenced(stream: EventEmitter, bytes: number): WeakRef<Buffer> {
-    const chunk = Buffer.alloc(bytes, 0x61);
-    stream.emit("data", chunk);
-    return new WeakRef(chunk);
+  // `v8.queryObjects` counts the live instances of a class after a full GC, through Node's public API
+  // (no `--expose-gc` flag flipped while the file is collected, #375 N2). Each test gets its own
+  // class, so a chunk another test left for the collector never shows up in its count. The fake
+  // child (and so the runner's `data` listeners and the arrays they close over) stays reachable from
+  // the test throughout, so only the runner clearing its arrays can make a buffered chunk collectable.
+  function chunkProbe() {
+    class ProbeChunk extends Uint8Array {}
+    return {
+      // The runner only reads `length` and hands the chunks to `Buffer.concat`, which takes any
+      // Uint8Array, so the subclass stands in for a Buffer without changing what the runner does.
+      emit(stream: EventEmitter, bytes: number): void {
+        stream.emit("data", new ProbeChunk(bytes).fill(0x61));
+      },
+      live(): number {
+        return queryObjects(ProbeChunk, { format: "count" });
+      },
+    };
   }
 
-  async function collectGarbage(): Promise<void> {
-    // A WeakRef keeps its target alive until the current job ends; let that job end first.
-    await new Promise((resolve) => setImmediate(resolve));
-    gc();
-  }
-
-  it("control: a run still in progress keeps what it buffered (the GC probe sees retention)", async () => {
+  it("control: a run still in progress keeps what it buffered (the heap probe sees retention)", async () => {
     const child = nextFakeChild();
     const run = createDefaultCommandRunner({ maxOutputBytes: 64 });
     const pending = run({ command: "ocr-engine", stdin: new Uint8Array([1]), timeoutMs: 60_000 });
 
-    const held = emitUnreferenced(child.stdout, 5);
-    await collectGarbage();
-    expect(held.deref()).toBeDefined();
+    const probe = chunkProbe();
+    probe.emit(child.stdout, 5);
+    expect(probe.live()).toBe(1);
 
     child.emit("close", 0);
     await expect(pending).resolves.toEqual({ exitCode: 0, stdout: "aaaaa", stderr: "" });
@@ -606,15 +645,15 @@ describe("localbox/box-extractor.ts — default command runner option and buffer
     const run = createDefaultCommandRunner({ maxOutputBytes: 8 });
     const pending = run({ command: "ocr-engine", stdin: new Uint8Array([1]), timeoutMs: 60_000 });
 
-    const bufferedOut = emitUnreferenced(child.stdout, 5);
-    const bufferedErr = emitUnreferenced(child.stderr, 3);
+    const probe = chunkProbe();
+    probe.emit(child.stdout, 5);
+    probe.emit(child.stderr, 3);
+    expect(probe.live()).toBe(2);
     child.stdout.emit("data", Buffer.from("x"));
 
     await expect(pending).rejects.toThrow("ocr_command_output_too_large");
     // The listeners (and the arrays they close over) are still attached to a live child.
     expect(child.stdout.listenerCount("data")).toBe(1);
-    await collectGarbage();
-    expect(bufferedOut.deref()).toBeUndefined();
-    expect(bufferedErr.deref()).toBeUndefined();
+    expect(probe.live()).toBe(0);
   });
 });
