@@ -160,20 +160,19 @@ Committed case files are fixtures, and fixtures use synthetic or explicitly appr
 These are quoted as evidence, not resolved. Anything here that blocks a merge goes through the packet's
 own question issue (COORDINATION.md §6).
 
-**Blank 1 — which expert key is canonical.** The folder name and `expertKey` depend on a name that two
-sources disagree about:
+**Blank 1 — which expert key is canonical.** Resolved by
+[#83](https://github.com/TerraOI/TerraOI/issues/83) and by T-311's merged migration. Two kinds of key are
+in use, and they name different things:
 
-| Source | Value |
-|---|---|
-| plan §5.2 and §9.2 examples — `docs/plan/TerraOI-plan-v1.3.md:282` (`key: string; // e.g. 'uav-expert' or 'gpr-expert'`), `:502` (`"expertKey": "gpr-expert"`) | `uav-expert`, `gpr-expert` |
-| contract tests — [`expert-definition.test.ts:12`](../../src/contracts/expert-definition.test.ts) `key: "gpr-expert"`, [`chat.test.ts:11`](../../src/contracts/chat.test.ts) `expertKey: "gpr-expert"` | `…-expert` |
-| [`supabase/seed.sql:118`](../../supabase/seed.sql), [`:122`](../../supabase/seed.sql) — `service_key` `'uav-compliance'`, `'gpr'` | service keys, no `-expert` suffix |
-| week-3 packets (PR #72) — `docs/tasks/T-315-staging-corpora-eval-cases.md:15` Owns `evals/uav-expert/` and `evals/gpr-expert/`; `docs/tasks/T-311-expert-definitions.md:54-55` routes to `uav-compliance` and `gpr` | both, in the same packet set |
+| Key | Values | Names | Where it is on `main` |
+|---|---|---|---|
+| expert key | `uav-expert`, `gpr-expert` | what runs: `expert_definitions.expert_key`, `evals/<expert-key>/`, `expertKey` in each case file | [`20261120218000_experts_and_prompts.sql:956`](../../supabase/migrations/20261120218000_experts_and_prompts.sql) (`'uav-expert', '1.0.0', 'uav-compliance'`) and `:986` (`'gpr-expert', '1.0.0', 'gpr'`) |
+| service key | `uav-compliance`, `gpr` | what a tenant is entitled to: `service_definitions.service_key`, `tenant_services`, `knowledge_collections.service_key` | the same rows' `service_key` column; the migration header (`:7-8`) cites #83 for the split |
 
-Both forms satisfy `ExpertKey` (`keys.ts:19-20`), so nothing mechanical picks one. **Assumed until
-answered:** the folder names the packets use, `evals/uav-expert/` and `evals/gpr-expert/`, restated in
-[`evals/README.md`](../../evals/README.md). Cheap to reverse: two folder renames plus `expertKey` in each
-file; nothing else in the layout depends on the choice.
+Each expert definition links to its service through `expert_definitions.service_key`. The folder names
+and `expertKey` are therefore the expert keys, `evals/uav-expert/` and `evals/gpr-expert/`, which is what
+this layout already used, so no file moves. Both forms satisfy `ExpertKey` (`keys.ts:19-20`), so the
+shape check alone does not tell them apart; the §2 rule that `expertKey` matches the folder name does.
 
 **Blank 2 — who is an eligible reviewer.** Partly resolved by
 [#82](https://github.com/TerraOI/TerraOI/issues/82): the `evals.review` area exists.
