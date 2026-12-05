@@ -6,9 +6,9 @@ import type { SignInBrand } from "./types";
 // (T-101). brand-modes.test.tsx asserts the two are equal, so a change to either fails the test.
 export const NO_ACCESS_COPY = "You do not have access to this workspace.";
 
-export function NoAccessPage({ brand }: { brand: SignInBrand }) {
+export function NoAccessPage({ brand, host }: { brand: SignInBrand; host?: string }) {
   return (
-    <AuthShell brand={brand}>
+    <AuthShell brand={brand} host={host}>
       <h1 className={styles.heading}>No access</h1>
       <p className={styles.body}>{NO_ACCESS_COPY}</p>
     </AuthShell>

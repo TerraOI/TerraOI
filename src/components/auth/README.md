@@ -45,7 +45,7 @@ export default async function Login() {
 ## Rules these components enforce
 
 - **No account probing.** Status text comes only from `STATUS_COPY` in `copy.ts`. No prop accepts free error text. `link_sent` reads the same whatever the address.
-- **Customer mode.** When `showPoweredBy` is false, "TerraOI" appears nowhere in the rendered HTML. A test checks this.
+- **Customer mode.** No provider identity in product content, but the real host is always shown ([#65](https://github.com/TerraOI/TerraOI/issues/65), [ADR-0004 §7](../../../docs/decisions/0004-tenant-brand-contract.md)). Pass `host` to `SignInPage`, `NoAccessPage` and `CheckEmailPage`; `AuthShell` renders it inside a `data-brand-fact="routing"` island. `brand-modes.test.tsx` removes the marked islands, asserts no `/terraoi/i` in what is left, and asserts the routing island shows the host, so hiding the host fails the test. `host` is a prop beside `SignInBrand`, not a field of it (ADR-0004 §3).
 - **Brand colors** must be `#RRGGBB`; any other value is replaced by a neutral color. They apply only as `--primary`, `--on-primary` and `--accent` on the page root. There's no inline `background-color` and no `dangerouslySetInnerHTML`.
 - **Accessibility.** Every input sits inside its `<label>`. Email fields use `autocomplete="username"`, and the password field uses `current-password`. Status text is in a `role="status"` `aria-live="polite"` region that is always mounted. Targets are at least 44 px, and focus rings are visible.
 

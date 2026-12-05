@@ -8,6 +8,7 @@ import type { SignInPageProps } from "./types";
 
 export function SignInPage({
   brand,
+  host,
   enabledMethods,
   status,
   magicLinkAction,
@@ -22,7 +23,7 @@ export function SignInPage({
   const showDivider = showMicrosoft && (showMagicLink || showPassword);
 
   return (
-    <AuthShell brand={brand}>
+    <AuthShell brand={brand} host={host}>
       <h1 className={styles.heading}>Sign in to {brand.name}</h1>
 
       {showMicrosoft && microsoftHref && <MicrosoftButton href={microsoftHref} />}
