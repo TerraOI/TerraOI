@@ -4,7 +4,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(42);
+select plan(51);
 
 select has_schema('budget_ledger', '1 budget_ledger schema exists');
 select has_role('toi_budget_ledger', '2 toi_budget_ledger NOLOGIN role exists');
@@ -472,6 +472,78 @@ select is(
   '55000',
   '42 an organisation id with no organisations row cannot open a reservation (55000, not P0001)'
 );
+
+-- 43-51 (packet negative: "another tenant or a suspended membership reads no budget ... row").
+-- The budget half only: the run audit tables do not exist yet. The migration revokes every table
+-- privilege from anon and authenticated (20261124120000_budget_reserve.sql), so a direct read is
+-- refused outright with 42501, never answered with an empty set. Both companies hold an account and
+-- company1 holds reservations by now (tests 9-40), so a read that got through would return rows.
+select is(has_table_privilege('authenticated', 'public.budget_accounts', 'select'), false,
+  '43 authenticated has no SELECT on budget_accounts');
+select is(has_table_privilege('anon', 'public.budget_accounts', 'select'), false,
+  '44 anon has no SELECT on budget_accounts');
+select is(has_table_privilege('authenticated', 'public.budget_reservations', 'select'), false,
+  '45 authenticated has no SELECT on budget_reservations');
+select is(has_table_privilege('anon', 'public.budget_reservations', 'select'), false,
+  '46 anon has no SELECT on budget_reservations');
+
+-- The read runs with the privileges of the role under test and reports a refusal as its SQLSTATE
+-- (the 010 pattern). Capture tables are created by the role that fills them; the assertions run as
+-- the test owner.
+create function pg_temp.try_count(p_table regclass) returns text
+language plpgsql security invoker as $fn$
+declare
+  v_n bigint;
+begin
+  execute format('select count(*) from %s', p_table) into v_n;
+  return v_n::text;
+exception when others then
+  return sqlstate::text;
+end;
+$fn$;
+
+set local role authenticated;
+create temp table t_budget_reads (case_name text, result text);
+reset role;
+
+-- Another tenant: the Company2 owner (an active member of company2 only).
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000b1';
+insert into t_budget_reads values
+  ('c2_accounts', pg_temp.try_count('public.budget_accounts')),
+  ('c2_reservations', pg_temp.try_count('public.budget_reservations'));
+reset role;
+
+select is((select result from t_budget_reads where case_name = 'c2_accounts'), '42501',
+  '47 a company2 member cannot read budget_accounts (company1''s account included)');
+select is((select result from t_budget_reads where case_name = 'c2_reservations'), '42501',
+  '48 a company2 member cannot read budget_reservations (company1''s reservations included)');
+
+-- A suspended membership: suspend Company1 Field (a2, active in the seed) for these reads only.
+update public.organisation_memberships set status = 'suspended'
+ where organisation_id = '11111111-1111-4111-8111-111111111111'
+   and user_id = '00000000-0000-4000-8000-0000000000a2';
+select is((select status from public.organisation_memberships
+            where organisation_id = '11111111-1111-4111-8111-111111111111'
+              and user_id = '00000000-0000-4000-8000-0000000000a2'), 'suspended',
+  '49 (fixture) a2''s company1 membership is suspended for tests 50-51');
+
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a2';
+insert into t_budget_reads values
+  ('suspended_accounts', pg_temp.try_count('public.budget_accounts')),
+  ('suspended_reservations', pg_temp.try_count('public.budget_reservations'));
+reset role;
+
+select is((select result from t_budget_reads where case_name = 'suspended_accounts'), '42501',
+  '50 a suspended company1 membership cannot read its own tenant''s budget_accounts');
+select is((select result from t_budget_reads where case_name = 'suspended_reservations'), '42501',
+  '51 a suspended company1 membership cannot read its own tenant''s budget_reservations');
+
+-- Put a2 back to `active` (as company1 is above), so a case added below does not inherit the suspension.
+update public.organisation_memberships set status = 'active'
+ where organisation_id = '11111111-1111-4111-8111-111111111111'
+   and user_id = '00000000-0000-4000-8000-0000000000a2';
 
 select * from finish();
 rollback;
