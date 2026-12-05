@@ -7,9 +7,9 @@ vi.mock("next/font/google", () => ({
 }));
 
 import { BRAND_FACT_MARKERS } from "@/contracts/tenant-brand";
-import { parseTenantBrand, type LoadedBrand } from "@/platform/branding/tenant-brand";
 import { SAFE_FAILURE_MESSAGE } from "@/platform/tenancy/resolve-tenant-context";
 
+import { CUSTOMER_HOST, customerLoaded } from "@/components/brand/customer-mode-fixtures";
 import { scanCustomerModePage } from "@/components/brand/customer-mode-scan";
 import { CheckEmailPage } from "./check-email-page";
 import { company1Customer, company1Powered, terraoiBrand } from "./fixtures";
@@ -20,27 +20,7 @@ import { UnknownAddressPage } from "./unknown-address-page";
 
 afterEach(cleanup);
 
-const TENANT_HOST = "company1.terraoi.app";
-
-/** The validated customer-mode brand the scan reads its mode and host from (synthetic Company1). */
-function customerLoaded(): LoadedBrand {
-  const parsed = parseTenantBrand(TENANT_HOST, {
-    mode: "customer",
-    displayName: company1Customer.name,
-    descriptor: "Operational Intelligence",
-    tagline: company1Customer.tagline,
-    primary: company1Customer.primary,
-    onPrimary: company1Customer.onPrimary,
-    accent: company1Customer.accent,
-    showPoweredBy: false,
-    supportLabel: company1Customer.supportLabel,
-    reportOwner: "Company1",
-    emailSenderName: "Company1 Workspace",
-    documentPrefix: "C1OPS",
-  });
-  if (!parsed.ok) throw new Error(`fixture brand refused: ${parsed.reasons.join(", ")}`);
-  return parsed.brand;
-}
+const TENANT_HOST = CUSTOMER_HOST;
 
 function signIn(brand: SignInBrand, host?: string) {
   return (

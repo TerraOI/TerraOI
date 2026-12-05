@@ -50,7 +50,7 @@ export function TenantShell({
           {brand.tagline ? <p className={styles.tagline}>{brand.tagline}</p> : null}
           {host ? (
             <p className={styles.host}>
-              <BrandFact kind="routing" host={host} />
+              Workspace address: <BrandFact kind="routing" host={host} />
             </p>
           ) : null}
         </div>

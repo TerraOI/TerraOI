@@ -102,6 +102,23 @@ describe("tenant layout routing island (#65 category 2, ADR-0004 §7)", () => {
     expect(screen.getByText("No services are available.")).toBeTruthy();
     expect(routingIslands()).toHaveLength(0);
   });
+
+  it.each(["10.0.0.1", "a.b.workers.dev"])(
+    "keeps a stamp the host parser refuses (%s) as the island beside the platform fallback (#405 N1)",
+    async (stamp) => {
+      const actual = await vi.importActual<typeof import("@/platform/branding/load-tenant-brand")>(
+        "@/platform/branding/load-tenant-brand",
+      );
+      loadTenantBrand.mockImplementation((options: LoadBrandOptions) => actual.loadTenantBrand(options));
+      requestHeaders = new Headers({ [ROUTED_HOST_HEADER]: stamp });
+      pathname = "/chat";
+      render(await TenantLayout({ children: <p>Shell child</p> }));
+      const resolved = await loadTenantBrand.mock.results[0]?.value;
+      expect(resolved.origin).toBe("platform");
+      expect(resolved.fallback?.reason).toBe("unknown_host");
+      expect(routingIslands().map((island) => island.textContent)).toEqual([stamp]);
+    },
+  );
 });
 
 /** A validated tenant brand (synthetic Company1 fixture) with a versioned favicon path (FAQ-0008). */
