@@ -18,6 +18,12 @@ export interface XlsxNumberFormats {
 /** A styles part is metadata; past this many characters it is not parsed and values stay raw. */
 export const MAX_STYLES_CHARS = 4 * 1024 * 1024;
 
+/**
+ * Excel refuses a number format code longer than 255 characters. A longer one is not classified
+ * (its value stays raw with `number_format_unresolved`), which also bounds the regex work per code.
+ */
+export const MAX_FORMAT_CODE_CHARS = 255;
+
 // Locale-independent built-in ids (ECMA-376 Part 1, 18.8.30). Others (e.g. 27-36, 50-81) are
 // locale-specific: without a `numFmt` entry they are unresolvable.
 const BUILTIN_KINDS = new Map<number, NumberFormatKind>([
@@ -84,18 +90,20 @@ export function readNumberFormats(
   }
 
   // Only `<numFmts>`: a `<dxf>` (conditional format) may reuse an id for a different code.
-  const custom = new Map<number, string>();
+  // Classified once per id, not once per `<xf>` that points at it.
+  const custom = new Map<number, NumberFormatKind | null>();
   for (const [tag] of firstElement(stylesXml, "numFmts", "close").matchAll(NUM_FMT_TAG)) {
     const id = Number(attr(tag, "numFmtId"));
     const code = attr(tag, "formatCode");
-    if (Number.isInteger(id) && code !== undefined) custom.set(id, decodeXmlText(code));
+    if (!Number.isInteger(id) || code === undefined) continue;
+    const decoded = decodeXmlText(code);
+    custom.set(id, decoded.length > MAX_FORMAT_CODE_CHARS ? null : formatKind(decoded));
   }
 
   // Only `<cellXfs>`: a cell's `s` indexes it, never `<cellStyleXfs>`.
   const xfKinds = [...firstElement(stylesXml, "cellXfs", "close").matchAll(XF_TAG)].map(([tag]) => {
     const id = Number(attr(tag, "numFmtId") ?? "0");
-    const code = custom.get(id);
-    return code !== undefined ? formatKind(code) : (BUILTIN_KINDS.get(id) ?? null);
+    return custom.has(id) ? (custom.get(id) ?? null) : (BUILTIN_KINDS.get(id) ?? null);
   });
   return { date1904, xfKinds };
 }

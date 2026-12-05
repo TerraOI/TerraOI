@@ -180,6 +180,25 @@ describe("readNumberFormats: unresolved and bounded (T-212)", () => {
     expect(parsed.xfKinds).toHaveLength(1);
   });
 
+  it("does not classify a format code over 255 characters, and classifies each custom id once", () => {
+    // Excel caps codes at 255 characters. An unclosed-bracket code is quadratic to strip, and before
+    // the cap it was re-classified for every <xf> pointing at it: these 4,000 xfs took about 13 s.
+    const longCode = "[".repeat(3_000);
+    const xml = stylesXml([...Array<number>(4_000).fill(164), 165], { 164: longCode, 165: "0.0%" });
+    const started = performance.now();
+    const parsed = readNumberFormats(xml, null, []);
+    expect(performance.now() - started).toBeLessThan(2_000);
+
+    const notes: string[] = [];
+    expect(displayNumber("45291", 0, parsed, notes)).toBe("45291");
+    expect(notes).toEqual(["number_format_unresolved"]);
+    expect(displayNumber("0.125", 4_000, parsed, [])).toBe("12.5%");
+    // A code of exactly 255 characters is still classified.
+    const edge = "0%" + " ".repeat(253);
+    expect(displayNumber("0.5", 0, formats([166], { 166: edge }), [])).toBe("50%");
+    expect(displayNumber("0.5", 0, formats([167], { 167: edge + " " }), [])).toBe("0.5");
+  });
+
   it("refuses a styles part over the size cap with a note and keeps raw values", () => {
     const notes: string[] = [];
     const parsed = readNumberFormats(stylesXml([14]), null, notes, 64);
