@@ -1,12 +1,13 @@
 -- T-214 PR-1: `source_acl_bindings`, audience predicates and `authorize_source_access_v1`.
 -- Migration: supabase/migrations/20261124140000_project_acl.sql.
 -- Fixtures: merged seed (Site A project 410…001, site source 610…002 / chunk 81…0004, user …a1 on Site A,
--- …a2 company1 not on Site A, …a3 suspended in company1, …b1 company2). Citation/history/staging evidence
+-- …a2 company1 not on Site A, …a3 suspended in company1, …b1 company2). 43-48 cover search, every purpose
+-- and the history read after a project membership is removed. Citation-open and staging evidence are
 -- deferred (T-104 / T-203).
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(42);
+select plan(48);
 
 -- ---------------------------------------------------------------- helpers
 create function pg_temp.try_scope(p_organisation_id uuid) returns text
@@ -42,6 +43,23 @@ begin
                    p_query, null, null, null, null, 10)
            where o_evidence_kind = 'chunk'
              and o_chunk_id = '81000000-0000-4000-8000-000000000004');
+end;
+$fn$;
+
+-- The history (resume) read as the caller sees it: chat_get_run_v1's `withheld` flag and whether the
+-- stored answer came back, as 'true|no-answer' or 'false|answer'. An error comes back as its SQLSTATE.
+create function pg_temp.try_run_withheld(p_organisation_id uuid, p_run_id uuid) returns text
+language plpgsql security invoker set search_path = public, pg_temp as $fn$
+declare v_run jsonb;
+begin
+  begin
+    v_run := public.chat_get_run_v1(p_organisation_id, p_run_id);
+    return coalesce(v_run->>'withheld', 'null') || '|'
+      || case when coalesce(v_run->'answer', 'null'::jsonb) = 'null'::jsonb
+              then 'no-answer' else 'answer' end;
+  exception when others then
+    return sqlstate::text;
+  end;
 end;
 $fn$;
 
@@ -135,6 +153,23 @@ select is((select result from t_out where case_name = 'b1_scope_c1'), '28000',
 select is((select result from t_out where case_name = 'b1_auth_c1'), '28000',
   '9 and the authorize RPC inherits that refusal on the first statement');
 
+-- A saved answer of …a1's that cites the Site A version 71…002 (setup only, as the migration owner, the
+-- way 087's make_run seeds runs): conversation 06…001, completed run 06…002, one chunk evidence row.
+insert into public.conversations (id, organisation_id, user_id, expert_key)
+values ('06000000-0000-4000-8000-000000000001', '11111111-1111-4111-8111-111111111111',
+        '00000000-0000-4000-8000-0000000000a1', 'uav-expert');
+insert into public.agent_runs (id, organisation_id, conversation_id, requested_by, idempotency_key,
+                               expert_key, status, data_class, policy_revision, answer_json, completed_at)
+values ('06000000-0000-4000-8000-000000000002', '11111111-1111-4111-8111-111111111111',
+        '06000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-0000000000a1',
+        'idem-060-left-member', 'uav-expert', 'answered', 'client_confidential', 1,
+        '{"summary":"Synthetic answer for 060.","claims":[],"unknowns":[]}'::jsonb, now());
+insert into public.agent_run_evidence (organisation_id, run_id, claim_id, evidence_kind,
+                                       source_version_id, chunk_id, quoted_text, data_class)
+values ('11111111-1111-4111-8111-111111111111', '06000000-0000-4000-8000-000000000002', 'claim-1',
+        'chunk', '71000000-0000-4000-8000-000000000002', '81000000-0000-4000-8000-000000000004',
+        'Synthetic quoted text for 060.', 'client_confidential');
+
 -- remove Site A membership for a1 (setup only — not a counted assertion)
 select pg_temp.owner_sql(
   'delete from public.project_memberships where project_id = '
@@ -147,13 +182,45 @@ select public.set_tenant_scope('11111111-1111-4111-8111-111111111111');
 select is(pg_temp.try_authorize('11111111-1111-4111-8111-111111111111',
          '61000000-0000-4000-8000-000000000002', 'history'), 'false',
   '10 after project membership is removed, the next authorize call withholds (§6.2)');
+-- 43-47: every other access path refuses on the same next request (T-214 box 2), and the history read agrees
+-- with the shared decision (F08). 5 is the same search returning the chunk before the removal.
+insert into t_count values ('removed_grid', pg_temp.try_search_rows(
+  '11111111-1111-4111-8111-111111111111', 'grid'));
+insert into t_out values ('removed_retrieve', pg_temp.try_authorize(
+  '11111111-1111-4111-8111-111111111111', '61000000-0000-4000-8000-000000000002', 'retrieve'));
+insert into t_out values ('removed_cite', pg_temp.try_authorize(
+  '11111111-1111-4111-8111-111111111111', '61000000-0000-4000-8000-000000000002', 'cite'));
+insert into t_out values ('removed_download', pg_temp.try_authorize(
+  '11111111-1111-4111-8111-111111111111', '61000000-0000-4000-8000-000000000002', 'download'));
+insert into t_out values ('removed_history', pg_temp.try_run_withheld(
+  '11111111-1111-4111-8111-111111111111', '06000000-0000-4000-8000-000000000002'));
 reset role;
+
+select is((select n from t_count where case_name = 'removed_grid'), 0,
+  '43 after project membership is removed, search_corpus_v1 returns no evidence row for the Site A chunk (5 returned it)');
+select is((select result from t_out where case_name = 'removed_retrieve'), 'false',
+  '44 and authorize_source_access_v1 refuses retrieve');
+select is((select result from t_out where case_name = 'removed_cite'), 'false',
+  '45 …and cite');
+select is((select result from t_out where case_name = 'removed_download'), 'false',
+  '46 …and download');
+select is((select result from t_out where case_name = 'removed_history'), 'true|no-answer',
+  '47 and chat_get_run_v1 withholds the saved answer that cites Site A instead of replaying it (F17, F24)');
 
 -- restore membership for later cases
 select pg_temp.owner_sql(
   'insert into public.project_memberships (organisation_id, project_id, user_id) values '
   || '(''11111111-1111-4111-8111-111111111111'', ''41000000-0000-4000-8000-000000000001'', '
   || '''00000000-0000-4000-8000-0000000000a1'') on conflict (project_id, user_id) do nothing');
+
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+insert into t_out values ('restored_history', pg_temp.try_run_withheld(
+  '11111111-1111-4111-8111-111111111111', '06000000-0000-4000-8000-000000000002'));
+reset role;
+
+select is((select result from t_out where case_name = 'restored_history'), 'false|answer',
+  '48 control: once the membership is restored the same run returns its answer, so 47 is the membership decision, not a broken fixture');
 
 -- ---------------------------------------------------------------- 11-12 dual binding audience
 select pg_temp.owner_sql(
