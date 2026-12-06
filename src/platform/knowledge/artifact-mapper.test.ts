@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  MAX_BODY_TEXT_CHARS,
   MAX_LOCATOR_HEADER_CHARS,
   mapDocxBlocksToArtifacts,
   mapPdfPagesToArtifacts,
@@ -45,6 +46,46 @@ describe("artifact mapper (#135)", () => {
     const [artifact] = mapXlsxCellsToArtifacts([{ sheet: "S", row: 2, column: "B", header, value: "v" }]);
     expect(artifact?.locator.table).toBe(`S!B2 under header ${"x".repeat(MAX_LOCATOR_HEADER_CHARS - 1)}`);
     expect(artifact?.notes).toEqual(["header_truncated"]);
+  });
+
+  it("replaces control characters in a header so the table locator stays on one line", () => {
+    // Same character class and replacement as cleanSheetName in xlsx-extract.ts.
+    const [artifact] = mapXlsxCellsToArtifacts([
+      { sheet: "S", row: 2, column: "B", header: "Payload\ncapacity\r\n\t(kg)\u0000\u007f", value: "v" },
+    ]);
+    expect(artifact?.locator.table).toBe("S!B2 under header Payload capacity   (kg)");
+    expect(artifact?.notes).toEqual([]);
+  });
+
+  it("drops a header that is only control characters", () => {
+    const [artifact] = mapXlsxCellsToArtifacts([{ sheet: "S", row: 2, column: "B", header: "\n\u0001\t", value: "v" }]);
+    expect(artifact?.locator.table).toBe("S!B2");
+  });
+
+  it("cleans control characters in a header that is also cut", () => {
+    const header = "a\n".repeat(MAX_LOCATOR_HEADER_CHARS);
+    const [artifact] = mapXlsxCellsToArtifacts([{ sheet: "S", row: 2, column: "B", header, value: "v" }]);
+    expect(artifact?.locator.table).toBe(`S!B2 under header ${"a ".repeat(MAX_LOCATOR_HEADER_CHARS / 2).trimEnd()}`);
+    expect(artifact?.notes).toEqual(["header_truncated"]);
+  });
+
+  it("cuts body_text in every mapper without splitting a surrogate pair", () => {
+    // A lone surrogate is not valid UTF-8, so Postgres would reject the artifact's jsonb.
+    const text = `${"x".repeat(MAX_BODY_TEXT_CHARS - 1)}\u{1F600}tail`;
+    const expected = "x".repeat(MAX_BODY_TEXT_CHARS - 1);
+    const bodies = [
+      mapDocxBlocksToArtifacts([{ sectionPath: "1", text }])[0]?.body_text,
+      mapXlsxCellsToArtifacts([{ sheet: "S", row: 2, column: "A", header: null, value: text }])[0]?.body_text,
+      mapPdfPagesToArtifacts([{ pageNumber: 1, text }])[0]?.body_text,
+    ];
+    expect(bodies.map((b) => b?.charCodeAt(b.length - 1).toString(16))).toEqual(["78", "78", "78"]);
+    expect(bodies).toEqual([expected, expected, expected]);
+  });
+
+  it("keeps a whole surrogate pair that ends exactly at the body_text cap", () => {
+    const text = `${"x".repeat(MAX_BODY_TEXT_CHARS - 2)}\u{1F600}tail`;
+    const [artifact] = mapPdfPagesToArtifacts([{ pageNumber: 1, text }]);
+    expect(artifact?.body_text).toBe(`${"x".repeat(MAX_BODY_TEXT_CHARS - 2)}\u{1F600}`);
   });
 
   it("maps PDF pages to page locators", () => {
