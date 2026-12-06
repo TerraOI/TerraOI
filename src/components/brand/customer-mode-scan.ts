@@ -13,6 +13,9 @@ import type { LoadedBrand } from "@/platform/branding/tenant-brand";
  *
  * Either half alone can be satisfied by a mistake; a page passes only when both hold. The rendered
  * DOM is not changed: the islands are removed from a clone.
+ *
+ * Test-only: imported by `*.test.tsx` files, never by app code. Its shared customer-mode brand lives
+ * in `customer-mode-fixtures.ts`.
  */
 
 export type CustomerModeScan = { ok: boolean; reasons: string[] };
