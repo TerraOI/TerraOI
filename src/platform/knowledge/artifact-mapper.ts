@@ -12,7 +12,9 @@ import type { XlsxCell } from "./xlsx-extract";
 /**
  * Header text carried into an XLSX `table` locator. Every cell may reference one huge shared
  * string, so an uncut header would multiply it into every locator. 256 matches the contract's
- * other label caps (`fieldPath` in `src/contracts/answer.ts`); a longer header is cut with a note.
+ * `fieldPath` label cap in `src/contracts/answer.ts`; a longer header is cut with a note.
+ * Counted in UTF-16 code units, as zod's `.max()` counts that cap, so the bound is on payload size
+ * and the cut is one O(1) slice per cell rather than a code-point walk of the whole header.
  */
 export const MAX_LOCATOR_HEADER_CHARS = 256;
 
