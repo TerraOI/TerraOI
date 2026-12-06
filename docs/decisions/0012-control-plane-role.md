@@ -54,7 +54,7 @@ A leaked control-plane credential can:
 - entitle tenants to services and approved expert versions (`toi_control.entitle_tenant_service_v1`, T-311 / #193 E3)
 
 It **cannot** read documents, chats, memberships or any tenant row, and it **cannot** grant a
-membership (F05; suite 59). Both halves belong in this record so a later change that adds a table
+membership (F05; suite 100 tests 58, 65 and 79g). Both halves belong in this record so a later change that adds a table
 grant or a membership seed is a deliberate ADR amendment, not a quiet script edit.
 
 ### 4. Credential handling
