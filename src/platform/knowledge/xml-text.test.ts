@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { decodeXmlText } from "./xml-text";
+import { decodeXmlText, elements, withoutElements } from "./xml-text";
 
 describe("decodeXmlText (T-212)", () => {
   it("decodes the five predefined XML entities", () => {
@@ -48,5 +48,84 @@ describe("decodeXmlText (T-212)", () => {
     expect(decodeXmlText("a&nbsp;b")).toBe("a&nbsp;b");
     expect(decodeXmlText("  120\tkg \n")).toBe("  120\tkg \n");
     expect(decodeXmlText("")).toBe("");
+  });
+});
+
+/** The regex scan `elements` replaces (#407), kept here as the reference for its matching semantics. */
+function regexElements(xml: string, name: string): string[] {
+  const prefix = "((?:[A-Za-z_][\\w.-]*:)?)";
+  const nameEnd = "(?=[\\s/>])";
+  const pattern = new RegExp(
+    `<${prefix}${name}${nameEnd}[^>]*\\/>|<${prefix}${name}${nameEnd}[^>]*>[\\s\\S]*?<\\/\\2${name}>`,
+    "g",
+  );
+  return [...xml.matchAll(pattern)].map((m) => m[0]);
+}
+
+/** A small seeded generator (mulberry32), so the differential cases are the same on every run. */
+function seeded(seed: number): () => number {
+  let a = seed;
+  return () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+describe("elements (T-212)", () => {
+  it("matches the regex scan on hand-picked cases", () => {
+    const cases: [string, string][] = [
+      ["c", `<c r="A1" s="3"/><c r="A2"><v>1</v></c>`],
+      ["c", `<x:c r="A1"><x:v>1</x:v></x:c><c r="A2"><v>2</v></c>`],
+      ["c", `<x:c r="A1"><v>1</v></c></x:c>`],
+      ["c", `<c:chart/><cols><col/></cols><c>t</c>`],
+      ["c", `<c>open<c r="B1"/></c>`],
+      ["c", `<c a="/">x</c><c/ ><c / >`],
+      ["row", `<row <row r="1">a</row>`],
+      ["row", `<row>a</row ></row>`],
+      ["row", `<row r="1"/>`],
+      ["row", `<row r="1">`],
+      ["row", `<row a="</row>">b</row>`],
+      ["row", `<a:row>1</b:row><b:row>2</a:row></b:row>`],
+      ["si", `<si/><si><t>x</t><rPh><t>y</t></rPh></si>`],
+      ["si", ""],
+    ];
+    for (const [name, xml] of cases) {
+      expect([...elements(xml, name)], `${name}: ${xml}`).toEqual(regexElements(xml, name));
+    }
+  });
+
+  it("matches the regex scan on seeded random markup", () => {
+    const pieces = [
+      ...["<row>", "</row>", "<row/>", '<row r="1">', "<row a='/'>", "<x:row>", "</x:row>", "<y:row/>", "</y:row>"],
+      ...["<rows>", "</rows>", "<row ", "/", ">", "<", "</", "text", " ", "<c>", "</c>"],
+    ];
+    const next = seeded(212);
+    for (let i = 0; i < 2000; i += 1) {
+      let xml = "";
+      const length = Math.floor(next() * 12);
+      for (let j = 0; j < length; j += 1) xml += pieces[Math.floor(next() * pieces.length)];
+      expect([...elements(xml, "row")], xml).toEqual(regexElements(xml, "row"));
+    }
+  });
+
+  it("removes whole elements and keeps the rest", () => {
+    const xml = "<si><t>A</t><rPh><t>a</t></rPh><t>B</t><rPh/></si>";
+    expect(withoutElements(xml, "rPh")).toBe("<si><t>A</t><t>B</t></si>");
+    expect(withoutElements("<rPh>unclosed", "rPh")).toBe("<rPh>unclosed");
+  });
+
+  // The regex scan took 8-37 s locally on each of the first three inputs (0.4-1 MB); a linear one takes milliseconds.
+  it.each([
+    ["unclosed open tags", "<row>".repeat(200_000)],
+    ["start tags with no >", "<row ".repeat(80_000)],
+    ["unclosed open tags, each with its own prefix", Array.from({ length: 100_000 }, (_, i) => `<p${i}:row>`).join("")],
+    ["unclosed open tags before one far close", `${"<row>".repeat(200_000)}</row>`],
+  ])("stays linear on %s", (_, xml) => {
+    const started = performance.now();
+    const found = [...elements(xml, "row")].length;
+    expect(performance.now() - started).toBeLessThan(1000);
+    expect(found).toBeLessThanOrEqual(1);
   });
 });

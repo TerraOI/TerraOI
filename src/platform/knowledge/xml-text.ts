@@ -2,7 +2,7 @@
  * Decodes XML character data taken from an OOXML part by a regex (T-212). One left-to-right pass:
  * each reference is decoded exactly once, so `&amp;#60;` stays the literal text `&#60;` and a
  * numeric reference that yields `&` (`&#x26;#60;`) is not read again as `<`. Whitespace is untouched.
- * Also holds the regex element and attribute helpers the XLSX readers share.
+ * Also holds the element and attribute helpers the XLSX readers share.
  */
 
 const NAMED: Readonly<Record<string, string>> = { lt: "<", gt: ">", quot: '"', apos: "'", amp: "&" };
@@ -35,14 +35,76 @@ export const NAME_END = "(?=[\\s/>])";
 export const START_TAG = /^<[^>]*>/;
 
 /**
- * Matches whole `name` elements. Self-closing first: otherwise a styled blank `<c r="A1" s="3"/>`
- * matches the open-tag alternative and runs on to the next cell's `</c>`, swallowing that cell.
+ * Spans of whole `name` elements, matched as the regex
+ * `<P name(?=[\s/>])[^>]*\/>|<P name(?=[\s/>])[^>]*>[\s\S]*?<\/P name>` (P the same prefix) would
+ * match them, left to right. Self-closing first: otherwise a styled blank `<c r="A1" s="3"/>` would
+ * run on to the next cell's `</c>`, swallowing that cell. Linear: that regex re-scanned the rest of
+ * the part from every unclosed open tag, so 400 KB of bare `<row>` took seconds. Here the first `>`
+ * and each prefix's close tags are found once, in one forward pass each, and reused.
  */
-export function elementPattern(name: string): RegExp {
-  return new RegExp(
-    `<${PREFIX}${name}${NAME_END}[^>]*\\/>|<${PREFIX}${name}${NAME_END}[^>]*>[\\s\\S]*?<\\/\\2${name}>`,
-    "g",
-  );
+function* elementSpans(xml: string, name: string): Generator<[number, number], undefined> {
+  const open = new RegExp(`<${PREFIX}${name}${NAME_END}`, "g");
+  const close = new RegExp(`<\\/${PREFIX}${name}>`, "g");
+  // Close tags the forward pass has passed, per prefix, in order; `next` skips those already behind.
+  // Queries only move forward, so each close tag is found once and skipped or used once.
+  const closes = new Map<string, { at: number[]; next: number }>();
+  const queueOf = (prefix: string) => {
+    const queue = closes.get(prefix) ?? { at: [], next: 0 };
+    closes.set(prefix, queue);
+    return queue;
+  };
+  let closesDone = false;
+  const nextClose = (prefix: string, from: number): number => {
+    const queue = queueOf(prefix);
+    while (queue.next < queue.at.length && (queue.at[queue.next] ?? from) < from) queue.next += 1;
+    if (queue.next < queue.at.length) return queue.at[queue.next++] ?? -1;
+    if (closesDone) return -1;
+    // Closes before `from` can serve no later query either.
+    close.lastIndex = Math.max(close.lastIndex, from);
+    for (let m = close.exec(xml); m !== null; m = close.exec(xml)) {
+      const found = m[1] ?? "";
+      if (found === prefix) return m.index;
+      queueOf(found).at.push(m.index);
+    }
+    closesDone = true;
+    return -1;
+  };
+  let tagEnd = -1;
+  for (let m = open.exec(xml); m !== null; m = open.exec(xml)) {
+    const nameEnd = m.index + m[0].length;
+    if (tagEnd < nameEnd) tagEnd = xml.indexOf(">", nameEnd);
+    if (tagEnd < 0) return;
+    if (tagEnd > nameEnd && xml[tagEnd - 1] === "/") {
+      yield [m.index, tagEnd + 1];
+      open.lastIndex = tagEnd + 1;
+      continue;
+    }
+    const prefix = m[1] ?? "";
+    const at = nextClose(prefix, tagEnd + 1);
+    if (at < 0) {
+      open.lastIndex = m.index + 1;
+      continue;
+    }
+    const end = at + 3 + prefix.length + name.length;
+    yield [m.index, end];
+    open.lastIndex = end;
+  }
+}
+
+/** Whole `name` elements of `xml` (any prefix), in order. */
+export function* elements(xml: string, name: string): Generator<string, undefined> {
+  for (const [start, end] of elementSpans(xml, name)) yield xml.slice(start, end);
+}
+
+/** `xml` with every whole `name` element removed. */
+export function withoutElements(xml: string, name: string): string {
+  let out = "";
+  let from = 0;
+  for (const [start, end] of elementSpans(xml, name)) {
+    out += xml.slice(from, start);
+    from = end;
+  }
+  return out + xml.slice(from);
 }
 
 /** An attribute's value from a start tag: double or single quotes, optional whitespace around `=`. */
