@@ -248,6 +248,48 @@ describe("extractPdfTextLayer", () => {
     });
   });
 
+  // T-212 review of the NUL fix: a Type0 font with Identity-H shows 2-byte glyph ids, and a subset
+  // font's ids are mostly `00xx`. This parser has no CMap decoding (pdf-format.ts), so such a page
+  // decodes to every other character a NUL. Before the NUL fix that failed loudly in Postgres; with
+  // NUL mapped to U+FFFD it would be stored as garbage. A page whose text is at least half control
+  // characters is glyph codes, not text, and the document goes to the local box instead.
+  describe("glyph codes this parser cannot decode are routed, never stored as text", () => {
+    const IDENTITY_H_HELLO = "<002B0048004F004F0052000300370048005600570003002B0048004F004F0052>";
+
+    const expectRouted = (result: Awaited<ReturnType<typeof extractPdfTextLayer>>): void => {
+      expect(result.outcome).toBe("no_text_layer");
+      expect(result.text).toBe("");
+      expect(result.pages.every((page) => page.text === "")).toBe(true);
+      expect(result.notes).toContain("undecoded_glyph_codes");
+      expect(result.notes).toContain("no_text_layer");
+    };
+
+    it("an Identity-H hex string of 00xx glyph ids", async () => {
+      const content = `BT /F1 12 Tf 72 720 Td ${IDENTITY_H_HELLO} Tj ET`;
+      expectRouted(await extractPdfTextLayer(await buildSyntheticPdf({ pages: [{ content }] })));
+    });
+
+    it("the same glyph ids written as a literal string with octal escapes", async () => {
+      const content = "BT /F1 12 Tf 72 720 Td (\\000+\\000H\\000O\\000O\\000R\\000\\003\\0007\\000H\\000V\\000W) Tj ET";
+      expectRouted(await extractPdfTextLayer(await buildSyntheticPdf({ pages: [{ content }] })));
+    });
+
+    it("glyph ids above 255, whose high byte is a control character rather than a NUL", async () => {
+      const content = "BT /F1 12 Tf 72 720 Td [<0124014F>-120<01500150>] TJ ET";
+      expectRouted(await extractPdfTextLayer(await buildSyntheticPdf({ pages: [{ content }] })));
+    });
+
+    it("one such page routes the whole document: no partial success with a page missing", async () => {
+      const bytes = await buildSyntheticPdf({
+        pages: [
+          { lines: ["Page one: compass calibration is current."] },
+          { content: `BT /F1 12 Tf 72 720 Td [${IDENTITY_H_HELLO} -250 ${IDENTITY_H_HELLO}] TJ ET` },
+        ],
+      });
+      expectRouted(await extractPdfTextLayer(bytes));
+    });
+  });
+
   it("a page with no text operators is reported, never stored as an empty success", async () => {
     const bytes = await buildSyntheticPdf({ pages: [{ content: "0.5 w 100 100 m 200 200 l S" }] });
     const result = await extractPdfTextLayer(bytes);

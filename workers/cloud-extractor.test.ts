@@ -99,6 +99,19 @@ describe("createCloudExtractor (T-211 × T-212)", () => {
     expect(JSON.stringify(result.artifacts)).not.toContain("\\u0000");
   });
 
+  it("an Identity-H PDF whose glyph ids decode to NULs goes to the local box, not into body_text (T-212)", async () => {
+    // 2-byte glyph ids `00xx`, with no CMap decoding here: every other character was U+0000. That
+    // must not become an `extracted` artifact of U+FFFD and control characters.
+    const hello = "<002B0048004F004F0052000300370048005600570003002B0048004F004F0052>";
+    const content = `BT /F1 12 Tf 72 720 Td ${hello} Tj T* ${hello} Tj T* ${hello} Tj ET`;
+    const result = await extractor.extract({
+      payload: BASE_PAYLOAD,
+      bytes: await buildSyntheticPdf({ pages: [{ content }] }),
+    });
+    expect(result).toMatchObject({ outcome: "needs_local_box", reason: "no_text_layer" });
+    expect(result.notes).toContain("undecoded_glyph_codes");
+  });
+
   it("extracts DOCX with a section locator and no organisation field", async () => {
     const bytes = syntheticDocx(["3.2 Compass check", "Calibrate within 2 m of the pad."]);
     const result = await extractor.extract({ payload: BASE_PAYLOAD, bytes });

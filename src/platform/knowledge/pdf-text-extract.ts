@@ -233,6 +233,25 @@ function contentText(content: string, maxChars: number): string {
   return joined.length > maxChars ? joined.slice(0, maxChars) : joined;
 }
 
+/**
+ * True when a page's text is at least half control characters (C0, or U+FFFD from a NUL), not
+ * counting whitespace. That is not text: it is the 2-byte glyph ids of a Type0/Identity-H font, which
+ * this parser does not decode (no CMap, pdf-format.ts). A subset font's ids are mostly `00xx`, so
+ * every other character was a NUL; before NUL became U+FFFD that failed loudly in Postgres, and it
+ * must not now be stored as garbage. Real text with a stray NUL stays far below half.
+ */
+function looksLikeGlyphCodes(text: string): boolean {
+  let shown = 0;
+  let codes = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code === 0x20 || (code >= 0x09 && code <= 0x0d)) continue;
+    shown += 1;
+    if (code < 0x20 || code === 0xfffd) codes += 1;
+  }
+  return shown > 0 && codes * 2 >= shown;
+}
+
 function failed(notes: string[]): PdfExtraction {
   return { outcome: "parse_failed", pages: [], text: "", notes };
 }
@@ -341,6 +360,11 @@ export async function extractPdfTextLayer(
 
     const available = Math.max(0, charBudget - (index === 0 ? 0 : 2));
     const full = contentText(content, Number.MAX_SAFE_INTEGER);
+    if (looksLikeGlyphCodes(full)) {
+      // The whole document goes to the local box (T-211): one page of glyph codes left out of an
+      // "extracted" result would be a missing page that looks complete.
+      return { outcome: "no_text_layer", pages: [], text: "", notes: [...featureNotesList, "undecoded_glyph_codes", "no_text_layer"] };
+    }
     const text = full.slice(0, available);
     if (text.length < full.length) truncated = true;
     charBudget -= text.length + (index === 0 ? 0 : 2);
