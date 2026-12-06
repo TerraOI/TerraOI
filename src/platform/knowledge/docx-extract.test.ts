@@ -251,6 +251,11 @@ describe("extractDocx: character references decode once, through the shared deco
     expect(await runText("a&#xD800;b&#57343;c")).toBe("a�b�c");
   });
 
+  it("refuses a surrogate pair written as two references: each half becomes U+FFFD", async () => {
+    // XML's Char production forbids surrogate references, so Word never writes this pair.
+    expect(await runText("&#xD83D;&#xDE00;")).toBe("��");
+  });
+
   it("does not read a numeric reference's decoded & as the start of another reference", async () => {
     expect(await runText("&#x26;#60; &#38;amp; &#x26;#x3C;")).toBe("&#60; &amp; &#x3C;");
   });
