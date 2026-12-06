@@ -5,8 +5,11 @@ import {
   extractFormFields,
   mapFormTemplateRow,
   parseFormSubmissionEntries,
+  pickDeclaredFormValues,
   renderSubmissionBodyText,
+  toRawFormInputs,
   validateFormValues,
+  type FormFieldSpec,
 } from "./template-schema";
 
 const uavTemplate = mapFormTemplateRow(SEEDED_FORM_TEMPLATE_ROWS[0]!);
@@ -166,5 +169,46 @@ describe("renderSubmissionBodyText", () => {
       battery_pct: 92,
     });
     expect(text).toBe("airframe_check: Tether checked\nbattery_pct: 92\nweather_notes: Wind 4 m/s");
+  });
+});
+
+describe("pickDeclaredFormValues and toRawFormInputs (#220 N1, N2 prefill)", () => {
+  const fields: FormFieldSpec[] = [
+    { name: "note", kind: "string", required: true, order: 1 },
+    { name: "pct", kind: "number", required: true, order: 2 },
+    { name: "passes", kind: "integer", required: true, order: 3 },
+    { name: "checked", kind: "boolean", required: false, order: 4 },
+  ];
+
+  it("keeps declared keys whose stored JSON type matches the field", () => {
+    expect(pickDeclaredFormValues(fields, { note: "ok", pct: 92.5, passes: 3, checked: true })).toEqual({
+      note: "ok",
+      pct: 92.5,
+      passes: 3,
+      checked: true,
+    });
+  });
+
+  it("drops undeclared keys and values of the wrong type instead of showing them", () => {
+    expect(
+      pickDeclaredFormValues(fields, {
+        note: 7,
+        pct: "92",
+        passes: 2.5,
+        checked: "true",
+        retired_field: "from an older version",
+      }),
+    ).toEqual({});
+    expect(pickDeclaredFormValues(fields, { pct: Number.POSITIVE_INFINITY, passes: Number.NaN })).toEqual({});
+  });
+
+  it("turns prefilled values into renderer input state, blank where nothing was kept", () => {
+    expect(toRawFormInputs(fields, { note: "ok", pct: 92.5, checked: true })).toEqual({
+      note: "ok",
+      pct: "92.5",
+      passes: "",
+      checked: true,
+    });
+    expect(toRawFormInputs(fields)).toEqual({ note: "", pct: "", passes: "", checked: false });
   });
 });

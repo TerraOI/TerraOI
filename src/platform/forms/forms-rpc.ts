@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import type { FormTemplate } from "@/contracts/form-template";
+import { VersionTag } from "@/contracts/keys";
 import type { TenantContext } from "@/contracts/tenant-context";
 import {
   withTenantRpc,
@@ -13,7 +14,8 @@ import { mapFormTemplateRow, validateFormValues } from "./template-schema";
 
 /**
  * Typed client for the T-301 scoped RPCs (`list_form_templates_v1`, `get_form_template_v1`,
- * `save_form_draft_v1`, `submit_form_v1`).
+ * `save_form_draft_v1`, `submit_form_v1`, and the #220 N1/N2 reads `list_form_drafts_v1` and
+ * `get_form_submission_values_v1`).
  *
  * Every call goes through `withTenantRpc` (FAQ-0011, plan §4.3): `p_organisation_id` comes only
  * from `TenantContext`, never from client arguments, and the bearer token is the signed-in user's
@@ -56,6 +58,37 @@ export interface SubmitFormInput {
   submissionId: string;
 }
 
+export interface ListFormDraftsInput {
+  context: TenantContext;
+  accessToken: string;
+  /** Omit to list the caller's drafts on every template (`p_template_id` null). */
+  templateId?: string;
+}
+
+export interface GetSubmittedValuesInput {
+  context: TenantContext;
+  accessToken: string;
+  submissionId: string;
+}
+
+/** One of the caller's own drafts, from `list_form_drafts_v1` (#220 N1). */
+export interface FormDraft {
+  id: string;
+  templateId: string;
+  templateVersion: string;
+  values: Record<string, unknown>;
+  supersedesSubmissionId: string | null;
+  updatedAt: string;
+}
+
+/** A readable submitted row's pinned template and values, from `get_form_submission_values_v1` (#220 N2). */
+export interface SubmittedFormValues {
+  id: string;
+  templateId: string;
+  templateVersion: string;
+  values: Record<string, unknown>;
+}
+
 export type FormsRpcFailureKind =
   | "validation"
   | "version_closed"
@@ -75,6 +108,8 @@ export interface FormsRpcFailure {
 export type FormsRpcOutcome = { ok: true; submissionId: string } | FormsRpcFailure;
 export type ListFormTemplatesOutcome = { ok: true; templates: FormTemplate[] } | FormsRpcFailure;
 export type GetFormTemplateOutcome = { ok: true; template: FormTemplate | null } | FormsRpcFailure;
+export type ListFormDraftsOutcome = { ok: true; drafts: FormDraft[] } | FormsRpcFailure;
+export type GetSubmittedValuesOutcome = { ok: true; submission: SubmittedFormValues | null } | FormsRpcFailure;
 
 export interface FormsRpcClient {
   listTemplates(input: ListFormTemplatesInput): Promise<ListFormTemplatesOutcome>;
@@ -82,6 +117,8 @@ export interface FormsRpcClient {
   saveDraft(input: SaveFormDraftInput): Promise<FormsRpcOutcome>;
   submitDraft(input: SubmitFormInput): Promise<FormsRpcOutcome>;
   saveAndSubmit(input: SaveFormDraftInput): Promise<FormsRpcOutcome>;
+  listDrafts(input: ListFormDraftsInput): Promise<ListFormDraftsOutcome>;
+  getSubmittedValues(input: GetSubmittedValuesInput): Promise<GetSubmittedValuesOutcome>;
 }
 
 /** Fixed employee-safe messages: name no tenant, SQLSTATE, table, host or untrusted value. */
@@ -134,6 +171,28 @@ function parseUuidReturn(data: unknown): FormsRpcOutcome {
   }
   return { ok: true, submissionId: parsed.data };
 }
+
+const DraftRowSchema = z.object({
+  id: z.uuid(),
+  template_id: z.uuid(),
+  template_version: VersionTag,
+  values_json: z.record(z.string(), z.unknown()),
+  supersedes_submission_id: z.uuid().nullable(),
+  updated_at: z.iso.datetime({ offset: true }),
+});
+
+const SubmittedValuesRowSchema = z.object({
+  id: z.uuid(),
+  template_id: z.uuid(),
+  template_version: VersionTag,
+  values_json: z.record(z.string(), z.unknown()),
+});
+
+const BACKEND_FAILURE: FormsRpcFailure = {
+  ok: false,
+  kind: "backend_failure",
+  message: SAFE_FORMS_RPC_MESSAGE.backend_failure,
+};
 
 function parseTemplateRows(data: unknown): FormTemplate[] | null {
   if (!Array.isArray(data)) return null;
@@ -259,5 +318,60 @@ export function createFormsRpcClient(deps: FormsRpcDeps): FormsRpcClient {
     return submitted;
   }
 
-  return { listTemplates, getTemplate, saveDraft, submitDraft, saveAndSubmit };
+  async function listDrafts(input: ListFormDraftsInput): Promise<ListFormDraftsOutcome> {
+    if (input.templateId !== undefined && !z.uuid().safeParse(input.templateId).success) {
+      return { ok: false, kind: "validation", message: "That form is not available." };
+    }
+
+    const outcome = await withTenantRpc(
+      input.context,
+      "list_form_drafts_v1",
+      { p_template_id: input.templateId ?? null },
+      input.accessToken,
+      config,
+    );
+    if (!outcome.ok) return mapTenantRpcFailure(outcome);
+
+    const rows = z.array(DraftRowSchema).safeParse(outcome.data);
+    if (!rows.success) return BACKEND_FAILURE;
+    return {
+      ok: true,
+      drafts: rows.data.map((row) => ({
+        id: row.id,
+        templateId: row.template_id,
+        templateVersion: row.template_version,
+        values: row.values_json,
+        supersedesSubmissionId: row.supersedes_submission_id,
+        updatedAt: new Date(row.updated_at).toISOString(),
+      })),
+    };
+  }
+
+  async function getSubmittedValues(input: GetSubmittedValuesInput): Promise<GetSubmittedValuesOutcome> {
+    if (!z.uuid().safeParse(input.submissionId).success) {
+      return { ok: false, kind: "validation", message: "The referenced submission identifier is invalid." };
+    }
+
+    const outcome = await withTenantRpc(
+      input.context,
+      "get_form_submission_values_v1",
+      { p_submission_id: input.submissionId },
+      input.accessToken,
+      config,
+    );
+    if (!outcome.ok) return mapTenantRpcFailure(outcome);
+
+    const rows = z.array(SubmittedValuesRowSchema).max(1).safeParse(outcome.data);
+    if (!rows.success) return BACKEND_FAILURE;
+    const row = rows.data[0];
+    return {
+      ok: true,
+      submission:
+        row === undefined
+          ? null
+          : { id: row.id, templateId: row.template_id, templateVersion: row.template_version, values: row.values_json },
+    };
+  }
+
+  return { listTemplates, getTemplate, saveDraft, submitDraft, saveAndSubmit, listDrafts, getSubmittedValues };
 }

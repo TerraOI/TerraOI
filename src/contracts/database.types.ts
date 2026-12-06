@@ -1499,6 +1499,11 @@ isOneToOne: false
 "form_values_reject_reason":
 { Args: { "p_json_schema": Json,"p_values": Json }; Returns: string
                            },
+"get_form_submission_values_v1":
+{ Args: { "p_organisation_id": string,"p_submission_id": string }; Returns: {
+              "id": string,"template_id": string,"template_version": string,"values_json": Json
+            }[]
+                           },
 "get_form_template_v1":
 { Args: { "p_organisation_id": string,"p_template_id": string }; Returns: {
               "data_class": string,"default_collection_id": string,"description": string,"id": string,"json_schema": Json,"name": string,"organisation_id": string,"project_id": string,"published_at": string,"scope": string,"service_key": string,"status": string,"ui_hints": Json,"version": string
@@ -1534,6 +1539,11 @@ isOneToOne: false
 "list_eval_cases_v1":
 { Args: { "p_organisation_id": string,"p_status": string }; Returns: {
               "approved_at": string,"approved_by": string,"case_key": string,"case_type": string,"created_by": string,"data_class": string,"expert_key": string,"id": string,"origin": string,"question": string,"status": string
+            }[]
+                           },
+"list_form_drafts_v1":
+{ Args: { "p_organisation_id": string,"p_template_id": string }; Returns: {
+              "created_at": string,"id": string,"supersedes_submission_id": string,"template_id": string,"template_version": string,"updated_at": string,"values_json": Json
             }[]
                            },
 "list_form_templates_v1":
