@@ -3,6 +3,9 @@
 Lane: 2 · Week: 2 · Protected: yes (`supabase/migrations/`) · Depends on: T-111, T-114, T-213, T-104 · Status: in progress (wyu610, handed over from wyuinline by the owner on 2026-12-03; open: none; #322 pre-delivery recheck merged; earlier work by wyuinline) — **PR-1** (this branch) `source_acl_bindings` + `authorize_source_access_v1` + pgTAP `060` (citation/history/staging deferred: T-104 / T-203)
 Plan refs: §6.2 (read predicate, derived outputs), §8.2, §16 (tenant/source ACL row), §20.4 item 5; F08, F16, F17, F24
 
+## Supervisor rulings to apply (2026-12-05)
+- **Citation open, SQL half** ([#296 ruling](https://github.com/TerraOI/TerraOI/issues/296), [FAQ-0031](../FAQ.md)): one migration, timestamped after every migration on `main` and in the open queue. (1) Give the audience check a form that takes the organisation as an explicit parameter, and use that **one** predicate for the Storage policy, `source_is_readable` and the new RPC (FAQ-0022); Storage RLS has no tenant scope setting. (2) A reader `select` policy on `storage.objects` for objects of a readable, published version. (3) A scoped `cite_source_object_v1(p_organisation_id, p_chunk_id)` returning that object or no row, with its `001` allow-list row (FAQ-0010). pgTAP in `042` or the free slot `038`: another tenant, another project, a member who left, a revoked source, a superseded version. ADR-0014 "Reader access to cited objects" lands in the same PR. Do **not** port #291's `20261125140000_citation_open.sql` as is: its `binding_ok OR collection_project_ok` is wider than `source_audience_allows`.
+
 ## Supervisor rulings to apply (2026-11-09)
 These supersede anything below that disagrees.
 - **`policy_revision`** ([#98](https://github.com/TerraOI/TerraOI/issues/98)): attach T-202's `bump_policy_revision()` to the project ACL tables; assert the move in `060`.

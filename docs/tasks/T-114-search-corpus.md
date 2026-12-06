@@ -3,6 +3,9 @@
 Lane: 2 (shared path) · Week: 1 · Protected: yes (`supabase/migrations/`) · Depends on: T-111, T-113 · Status: in review (wyuinline) — SQL half [#160](https://github.com/TerraOI/TerraOI/pull/160) and typed client [#162](https://github.com/TerraOI/TerraOI/pull/162) are on `main`; Recall@10 scorer harness is this PR (`t-114b-recall-at-10`). The harness measures the synthetic fixture set and refuses a fabricated baseline (COORDINATION §6a); a **real-database** Recall@10 run (seeded corpus + `search_corpus_v1` for both lanes) remains owed — owner for that baseline is a T-114 follow-up or T-403 (see Out of scope / N2). Staging cross-tenant query evidence still owed (T-004 §20.8). No acceptance box naming a measurement or staging run is ticked.
 Plan refs: §8.1–§8.3, §6.2; F16, F08
 
+## Supervisor rulings to apply (2026-12-05)
+- **R-1, provider identity** ([#298 ruling](https://github.com/TerraOI/TerraOI/issues/298), [FAQ-0028](../FAQ.md)): one migration, timestamped after every migration on `main` and in the open queue, that closes `embedding_indexes.provider_key` and `model` to `authenticated` (table `select` revoked, other columns re-granted by name, explicit column revoke; T-111's grant, taken under FAQ-0007) **and** redefines `search_corpus_v1` with an explicit column list in place of `select * into v_index` (same signature, grants re-asserted). Without the rewrite every vector-lane search fails with `42501`. pgTAP: `has_column_privilege` false for both columns, and a `037` case proving a vector-lane call still works as `authenticated`.
+
 ## Supervisor rulings to apply (2026-11-09)
 These supersede anything below that disagrees.
 - **Spans** ([#95](https://github.com/TerraOI/TerraOI/issues/95), ADR-0008): `search_corpus_v1` returns text, never a `startChar`/`endChar`; spans are UTF-16 offsets into `knowledge_chunks.body_text`, computed only in the Worker.

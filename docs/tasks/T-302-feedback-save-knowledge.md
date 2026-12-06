@@ -5,6 +5,9 @@ Decided (rulings below): [#41](https://github.com/TerraOI/TerraOI/issues/41) (`c
 Plan refs: §7.4, §6.1 (Employee knowledge capture), §6.2, §15.0 ("Feedback buttons + Save as knowledge"),
 §16 (Tenant/source ACL row); F15 (the review decision itself is [T-213](./T-213-review-publish-revoke.md)'s F13/F14)
 
+## Supervisor rulings to apply (2026-12-05)
+- **Which answers can be rated** ([#446 ruling](https://github.com/TerraOI/TerraOI/issues/446), [FAQ-0030](../FAQ.md)): under a `refused` answer, show **Incorrect** and **Suggest correction** only (no Useful, no Save as knowledge); `answered` and `partial` keep all four. `src/platform/chat/feedback.ts` passes `caseType: "answerable"` for Incorrect and Suggest correction, whatever the run status: today it passes none, so every pilot draft lands as `must_refuse`. A test that fails on today's code pins it. The SQL half is T-302b's.
+
 ## Supervisor rulings to apply (2026-11-09)
 These supersede anything below that disagrees.
 - **Split decided** ([#73](https://github.com/TerraOI/TerraOI/issues/73)): this packet owns the four answer controls, the submission form and the reviewer queue screens, and calls [T-302b](./T-302b-knowledge-submissions.md)'s routes; it writes no knowledge table. Gates #41, #39 and #21 are answered.

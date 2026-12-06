@@ -3,6 +3,11 @@
 Lane: 2 · Week: 3 · Protected: yes (`supabase/migrations/`, `src/app/api/knowledge/`, `src/contracts/`) · Depends on: T-213 · Status: done — merged as **PR-1** [#269](https://github.com/TerraOI/TerraOI/pull/269) SQL + `087`, **PR-2** [#270](https://github.com/TerraOI/TerraOI/pull/270) routes + payload contract (ADR-0013) and **PR-3** [#289](https://github.com/TerraOI/TerraOI/pull/289) production wiring (all 2026-11-26); every acceptance box below is ticked.
 Plan refs: §6.1 (line 329), §6.2, §7.4, §9 route table, §11 F15; FAQ-0005; decided in [#73](https://github.com/TerraOI/TerraOI/issues/73)
 
+## Supervisor rulings to apply (2026-12-05)
+Follow-up work after this packet's merged PRs:
+- **Which runs can be rated** ([#446 ruling](https://github.com/TerraOI/TerraOI/issues/446), [FAQ-0030](../FAQ.md)): one forward migration, timestamped after every migration on `main` and in the open queue, in which `rate_answer_v1` accepts `answered`, `partial` and `refused` runs and refuses `running` and `unavailable` (today it refuses only `running`, `20261203224000_chat_feedback.sql:83`). pgTAP in `085`: `unavailable` refused, `refused` accepted.
+- **Whitespace-only text** ([#443](https://github.com/TerraOI/TerraOI/issues/443)): the same migration may trim all whitespace, not only spaces, in the not-empty checks of `submit_employee_knowledge_v1` and `rate_answer_v1`, with `085` cases for tab-only and newline-only input.
+
 ## Goal
 "Save as knowledge" creates a **submission**, never a source. A reviewer who is not the author
 approves or rejects it, and an approved submission is promoted through the normal source pipeline, so
