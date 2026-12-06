@@ -9,6 +9,13 @@ import type { XlsxCell } from "./xlsx-extract";
  * Sheet/row/column live under `table` as a single string so the SQL CHECK does not need widening.
  */
 
+/**
+ * Header text carried into an XLSX `table` locator. Every cell may reference one huge shared
+ * string, so an uncut header would multiply it into every locator. 256 matches the contract's
+ * other label caps (`fieldPath` in `src/contracts/answer.ts`); a longer header is cut with a note.
+ */
+export const MAX_LOCATOR_HEADER_CHARS = 256;
+
 export interface MappedArtifact {
   artifact_index: number;
   locator: {
@@ -31,16 +38,25 @@ export function mapDocxBlocksToArtifacts(blocks: readonly DocxBlock[], notes: re
   }));
 }
 
+/** Cuts at the cap without leaving half of a surrogate pair at the end. */
+function capHeader(header: string): string {
+  const cut = header.slice(0, MAX_LOCATOR_HEADER_CHARS);
+  const last = cut.charCodeAt(cut.length - 1);
+  return last >= 0xd800 && last <= 0xdbff ? cut.slice(0, -1) : cut;
+}
+
 export function mapXlsxCellsToArtifacts(cells: readonly XlsxCell[], notes: readonly string[] = []): MappedArtifact[] {
   return cells.map((cell, i) => {
-    const headerBit = cell.header ? ` under header ${cell.header}` : "";
+    const truncated = cell.header !== null && cell.header.length > MAX_LOCATOR_HEADER_CHARS;
+    const header = truncated ? capHeader(cell.header ?? "") : cell.header;
+    const headerBit = header ? ` under header ${header}` : "";
     const table = `${cell.sheet}!${cell.column}${cell.row}${headerBit}`;
     return {
       artifact_index: i,
       locator: { table },
       body_text: cell.value.slice(0, 100000),
       confidence: null,
-      notes: [...notes],
+      notes: truncated ? [...notes, "header_truncated"] : [...notes],
     };
   });
 }
