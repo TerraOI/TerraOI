@@ -80,6 +80,25 @@ describe("createCloudExtractor (T-211 × T-212)", () => {
     expect(result.artifacts[0]?.bodyText).toContain("120 kg");
   });
 
+  it("a NUL in a PDF string reaches the artifact as U+FFFD, never as U+0000 (T-212)", async () => {
+    // The fixture writes the NUL as a `\000` escape. Postgres `text`/`jsonb` reject U+0000, so one
+    // in `body_text` would fail the whole parse-job completion.
+    const bytes = await buildSyntheticPdf({
+      pages: [
+        {
+          lines: [
+            "Payload capacity stays under 120\u0000kg on pad Alpha during the pre-flight check.",
+          ],
+        },
+      ],
+    });
+    const result = await extractor.extract({ payload: BASE_PAYLOAD, bytes });
+    expect(result.outcome).toBe("extracted");
+    if (result.outcome !== "extracted") return;
+    expect(result.artifacts[0]?.bodyText).toContain("120�kg");
+    expect(JSON.stringify(result.artifacts)).not.toContain("\\u0000");
+  });
+
   it("extracts DOCX with a section locator and no organisation field", async () => {
     const bytes = syntheticDocx(["3.2 Compass check", "Calibrate within 2 m of the pad."]);
     const result = await extractor.extract({ payload: BASE_PAYLOAD, bytes });

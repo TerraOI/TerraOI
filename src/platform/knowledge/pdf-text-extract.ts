@@ -86,6 +86,16 @@ const ESCAPES: Record<string, string> = {
   "\\": "\\",
 };
 
+/**
+ * A PDF string is a byte string, so 0x00 is a legal byte in one (`\000`, `<00>`, or the raw byte),
+ * but U+0000 is not legal text downstream: Postgres `text` and `jsonb` reject it, and one NUL in a
+ * page failed the whole parse-job completion. It becomes U+FFFD, as `decodeXmlText` does for
+ * `&#0;`. One character for one, so lengths and the text budget are unchanged.
+ */
+function withoutNul(value: string): string {
+  return value.replaceAll("\u0000", "\uFFFD");
+}
+
 /** A PDF literal string `(...)`, with the spec's escape forms; nesting is counted, as the spec says. */
 function readLiteral(content: string, at: number): { value: string; next: number } {
   let out = "";
@@ -122,12 +132,12 @@ function readLiteral(content: string, at: number): { value: string; next: number
     if (ch === "(") depth += 1;
     if (ch === ")") {
       depth -= 1;
-      if (depth === 0) return { value: out, next: i + 1 };
+      if (depth === 0) return { value: withoutNul(out), next: i + 1 };
     }
     out += ch;
     i += 1;
   }
-  return { value: out, next: content.length };
+  return { value: withoutNul(out), next: content.length };
 }
 
 function readHex(content: string, at: number): { value: string; next: number } {
@@ -144,7 +154,7 @@ function readHex(content: string, at: number): { value: string; next: number } {
     }
   }
   if (pending) out += String.fromCharCode(Number.parseInt(pending + "0", 16));
-  return { value: out, next: end < 0 ? content.length : end + 1 };
+  return { value: withoutNul(out), next: end < 0 ? content.length : end + 1 };
 }
 
 const isDelimiter = (ch: string): boolean => " \t\r\n\f()<>[]{}/%".includes(ch);

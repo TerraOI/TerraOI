@@ -210,6 +210,44 @@ describe("extractPdfTextLayer", () => {
     expect(text).toContain("Hello Hex!");
   });
 
+  // T-212: a PDF string may hold a 0x00 byte (`\000`, `<00>`, or the raw byte). Postgres `text` and
+  // `jsonb` reject U+0000, so one NUL in a page's text failed the whole parse-job completion. It
+  // becomes U+FFFD, as `decodeXmlText` does for `&#0;`, one character for one.
+  describe("a NUL in a PDF string never reaches the extracted text", () => {
+    const extractedPage = async (content: string): Promise<{ page: string; text: string }> => {
+      const result = await extractPdfTextLayer(await buildSyntheticPdf({ pages: [{ content }] }));
+      expect(result.outcome).toBe("extracted");
+      return { page: result.pages[0]?.text ?? "", text: result.text };
+    };
+
+    it("a \\000 octal escape in a literal string", async () => {
+      const { page, text } = await extractedPage("BT /F1 12 Tf 72 720 Td (Rotor\\000arm) Tj ET");
+      expect(page).toBe("Rotor�arm");
+      expect(text).not.toContain("\u0000");
+    });
+
+    it("the short octal forms \\0 and \\00 too", async () => {
+      const { page } = await extractedPage("BT /F1 12 Tf 72 720 Td (a\\0b\\00c) Tj ET");
+      expect(page).toBe("a�b�c");
+    });
+
+    it("a raw 0x00 byte inside a literal string", async () => {
+      const { page } = await extractedPage("BT /F1 12 Tf 72 720 Td (Rotor\x00arm) Tj ET");
+      expect(page).toBe("Rotor�arm");
+    });
+
+    it("a <00> hex string, and an odd trailing digit that pads to 00", async () => {
+      const { page } = await extractedPage("BT /F1 12 Tf 72 720 Td <526f746f7200 61726d> Tj T* <0> Tj ET");
+      expect(page).toBe("Rotor�arm\n�");
+    });
+
+    it("a NUL inside a TJ array, in both string forms", async () => {
+      const { page, text } = await extractedPage("BT /F1 12 Tf 72 720 Td [(Grid) -250 <00> (four\\000) -250 (flown)] TJ ET");
+      expect(page).toBe("Grid�four�flown");
+      expect(JSON.stringify(text)).not.toContain("\\u0000");
+    });
+  });
+
   it("a page with no text operators is reported, never stored as an empty success", async () => {
     const bytes = await buildSyntheticPdf({ pages: [{ content: "0.5 w 100 100 m 200 200 l S" }] });
     const result = await extractPdfTextLayer(bytes);
