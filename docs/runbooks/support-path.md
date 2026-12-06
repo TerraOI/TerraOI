@@ -1,19 +1,19 @@
 # Support path and escalation (plan §17.1, §20.3 T-406)
 
-**Status of this runbook: prepared; staffing is `<owner-set>`.** §17.1 gives mechanisms, not people. Until the owner names who answers and who may flip a switch (U-9 / D-5 / D-7 in [BACKLOG.md](https://github.com/TerraOI/TerraOI/pull/190)), every escalation target below is a **role placeholder**, never a person. Inventing an on-call rota in this file would be worse than admitting there is none.
+**Status of this runbook: prepared; staffing is `<owner-set>`.** §17.1 gives mechanisms, not people. Until the owner names who answers and who may flip a switch (the [T-406 packet](../tasks/T-406-pilot-onboarding.md)'s "Assumed, decision owed: Who is on support"), every escalation target below is a **role placeholder**, never a person. Inventing an on-call rota in this file would be worse than admitting there is none.
 
-This runbook is the employee → decision ladder. Kill-switch mechanics stay in [T-304](../tasks/T-304-kill-switch-provisioning.md); release/rollback stay in [T-404](https://github.com/TerraOI/TerraOI/pull/191)'s runbooks (`production-release.md`, `rollback.md`, `incident-notes.md` on [#191](https://github.com/TerraOI/TerraOI/pull/191)). Do not duplicate those procedures here — link and say which symptom maps where.
+This runbook is the employee → decision ladder. Kill-switch mechanics stay in [T-304](../tasks/T-304-kill-switch-provisioning.md); release/rollback stay in [T-404](../tasks/T-404-production-readiness.md)'s runbooks ([production-release.md](production-release.md), [rollback.md](rollback.md), [incident-notes.md](incident-notes.md), merged in [#440](https://github.com/TerraOI/TerraOI/pull/440)). Do not duplicate those procedures here — link and say which symptom maps where.
 
 ## What an employee reports, and where it goes
 
 | Symptom class | First read (read-only) | Escalate to | Switch / rollback? |
 |---|---|---|---|
-| "Wrong tenant / I see another company's data" | Isolation evidence: pgTAP `010`/`020`/`025`; preflight `node scripts/check-release-preflight.mjs --env <env>` (once T-404 lands) | `OWNER` immediately — top severity | Do **not** flip a provider switch first; freeze, capture, then follow [incident-notes.md](https://github.com/TerraOI/TerraOI/pull/191) |
+| "Wrong tenant / I see another company's data" | Isolation evidence: pgTAP `010`/`020`/`025`; preflight `node scripts/check-release-preflight.mjs --env <env>` (T-404, on `main`) | `OWNER` immediately — top severity | Do **not** flip a provider switch first; freeze, capture, then follow [incident-notes.md](incident-notes.md) |
 | "No answer / refused / unavailable" | Run id → which refusal key → whether evidence was empty vs failed (§8.2; §14: refusing quickly is not a successful answer) | On-call builder (`<owner-set>`) | Usually none; if a provider is poisoned, T-304 provider switch |
 | "Answer cites something I should not see" | Citation re-auth path (F24); collection/project ACL (T-214 when present) | `OWNER` + lane that owns the ACL | Tenant or platform switch only on `OWNER` decision |
 | "Invite / sign-in broken" | Host exactness (F01/F02); membership state (`invited`/`active`/`removed`) | Lane 1 (T-102/T-201) | None |
-| "Upload / document missing" | Upload route 503 vs real error; today `upload-adapters.ts:19` is still the deliberate `null` (U-1) | Lane 2 | None until U-1 closes |
-| "Model / provider slow or wrong" | [T-405](https://github.com/TerraOI/TerraOI/pull/192) chain metrics once they exist; health once T-314 exists | On-call builder; `OWNER` for switch flip | Provider or platform switch per T-304 |
+| "Upload / document missing" | Upload route 503 vs real error; the routes use `uploadDepsForRequest` (`upload-adapters.ts:88`), which returns `null` (503) when staging bindings are missing | Lane 2 | None |
+| "Model / provider slow or wrong" | [T-405](../tasks/T-405-dashboards-and-alerts.md) metric set ([observability.md](observability.md); merged in [#441](https://github.com/TerraOI/TerraOI/pull/441), SQL views not built); health once T-314 exists | On-call builder; `OWNER` for switch flip | Provider or platform switch per T-304 |
 
 ## Read-only diagnostic an agent may write · `AGENT`
 
@@ -24,7 +24,7 @@ When the audit/budget read RPC from T-313/T-405 exists, the diagnostic is:
 3. corpus generation pinned for that answer;
 4. whether a kill switch was already on.
 
-Until those tables exist, the agent records **not run** for this half — never invents a shadow table to make a chart ([T-405](https://github.com/TerraOI/TerraOI/pull/192) honesty rule).
+Until those tables exist, the agent records **not run** for this half — never invents a shadow table to make a chart ([T-405](../tasks/T-405-dashboards-and-alerts.md) honesty rule).
 
 ## Kill switches — use, do not redefine
 
@@ -38,17 +38,30 @@ Until those tables exist, the agent records **not run** for this half — never 
 
 ## Rollback vs support
 
-- App/DNS/index pointer rollback → [rollback.md](https://github.com/TerraOI/TerraOI/pull/191) (T-404).
+- App/DNS/index pointer rollback → [rollback.md](rollback.md) (T-404).
 - "Something is wrong for one employee" that is not a bad deploy → stay on this ladder; do not roll back the fleet to fix one membership.
+
+## Failure outcomes
+
+The packet's failure test, as expected outcomes. **Observed (local CI)** means a test on `main` asserts it in CI run [47604374789](https://github.com/TerraOI/TerraOI/actions/runs/47604374789) (`53719f6`); nothing here is staging evidence (#396).
+
+| Failure | Expected, non-leaking outcome | Escalate to | Evidence on `main` | Label |
+|---|---|---|---|---|
+| Second invite while one is outstanding | `invite_member_v1` updates the one pending row and returns the same `invited` | None | `20261121190000_tenant_invitations.sql:132-143`; pgTAP `013_tenant_admin` tests 170-171 | Observed (local CI) |
+| Invited or removed membership signs in | No tenant scope; generic no-access page | Lane 1 (T-102/T-201) | `013_tenant_admin` test 41 (invited); `011_identity` test 16 (removed); `resolve-tenant-context.test.ts` | Observed (local CI) |
+| Link replayed on the wrong host | No session on the other host | Lane 1 (T-102) | `complete-magic-link.test.ts` "refuses tenant A's link and state cookie on tenant B's host" | Observed (local CI) |
+| Suspended tenant mid-pilot | Unknown-address page, nothing about the tenant | `OWNER` (who suspended it) | `src/app/(tenant)/login/page.test.tsx` "shows the unknown-address page for a suspended tenant" | Observed (local CI) |
+| Killed provider mid-pilot | The provider reads off and routing skips it | On-call builder; `OWNER` for the flip | `100_lifecycle_switches` tests 23, 32; what the employee sees is unbuilt (no chat answer, T-117, #297) | Observed (local CI) for the switch; Unverified for the message |
+| Bounced invite | Not defined | Lane 1 (T-105) | No bounce handling on `main` (the Postmark adapter only sends) | Unverified: not built |
 
 ## Owner-step table
 
 | Owner step | Blocker | Notes |
 |---|---|---|
-| Name on-call builder + hours | U-9 | Until named, escalation stops at "builder lane" |
-| Name who may flip switches | U-9 / D-7 | Never the agent |
-| Alert destination | D-5 / D-7 | T-405 rules stay `<owner-set>` |
-| Confirm no real-user support before M1-PILOT | D-11 | Synthetic rehearsal only |
+| Name on-call builder + hours | packet "Assumed, decision owed: Who is on support" | Until named, escalation stops at "builder lane" |
+| Name who may flip switches | packet "Assumed, decision owed"; packet "The split" (support row) | Never the agent |
+| Alert destination and thresholds | [observability.md](observability.md) (T-405); plan §18.3 (spend ceilings) | T-405 rules stay `<owner-set>` |
+| Confirm no real-user support before M1-PILOT | packet ruling S8; plan §15.2 | Synthetic rehearsal only |
 
 ## Stop conditions
 

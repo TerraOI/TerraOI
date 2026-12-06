@@ -1,6 +1,6 @@
 # Pilot feedback → eval cases (plan §14.1 step 5, #102)
 
-**Status of this runbook: prepared; the buttons and the draft RPC are not on `main` yet.** [T-302](../tasks/T-302-feedback-save-knowledge.md) / [T-302b](../tasks/T-302b-knowledge-submissions.md) and the `#102` drafting path are still behind T-104 and friends. This file states the loop so week 4 does not invent a second one when those packets land.
+**Status of this runbook: prepared; the loop has not been rehearsed on staging (#396).** On `main`: `rate_answer_v1` (`20261203224000_chat_feedback.sql`, [T-302](../tasks/T-302-feedback-save-knowledge.md) PR-1 [#305](https://github.com/TerraOI/TerraOI/pull/305)) and `draft_eval_case_from_feedback_v1` (`20261126170000_draft_eval_case_from_feedback.sql`). Still missing: the knowledge-submission reviewer queue ([T-302b](../tasks/T-302b-knowledge-submissions.md)) waits on contract [#307](https://github.com/TerraOI/TerraOI/issues/307), and the T-303 review read on [#306](https://github.com/TerraOI/TerraOI/issues/306). This file states the loop so week 4 does not invent a second one.
 
 **Data rule:** `expectedEvidence` is a **locator**, never quoted client text. Precedent: [#114](https://github.com/TerraOI/TerraOI/pull/114) removed two quoted payloads from drafted eval cases and raised understated data classes. The same rule applies to every draft this loop produces (AGENTS §4.7; §6.2 propagation).
 
@@ -11,7 +11,7 @@
 | 1 | Employee marks an answer **Incorrect** or **Suggest correction** | Employee | [T-302](../tasks/T-302-feedback-save-knowledge.md) — chat text never becomes company fact automatically (F15) |
 | 2 | System opens a knowledge-submission / feedback row, not a published source | `AGENT` (the path T-302/T-302b owns) | [T-302b](../tasks/T-302b-knowledge-submissions.md) |
 | 3 | A draft eval case is created with `draft_eval_case_from_feedback_v1` (name as #102 settles it) carrying a source **locator** | `AGENT` | [#102](https://github.com/TerraOI/TerraOI/issues/102): pilot cases count toward the **exit** report, not the §14.1 entry threshold |
-| 4 | Eligible reviewer approves or rejects | `OWNER`-named UAV/GPR reviewer (D-6) | [T-303](../tasks/T-303-eval-review-view.md); approval is a domain-expert act (§14.1, §20.8) |
+| 4 | Eligible reviewer approves or rejects | `OWNER`-named UAV/GPR reviewer (plan §18.3) | [T-303](../tasks/T-303-eval-review-view.md); approval is a domain-expert act (§14.1, §20.8) |
 | 5 | Next F35 / nightly run picks up **approved** cases only | `AGENT` (T-312 harness) | [T-312](../tasks/T-312-eval-harness.md); draft rows must be ignored until approval |
 
 ## What "done" looks like for one rehearsal cycle
@@ -32,9 +32,9 @@
 
 | Owner step | Blocker | Notes |
 |---|---|---|
-| Name UAV/GPR reviewers | D-6 | Without names, step 4 is not runnable |
+| Name UAV/GPR reviewers | plan §18.3 "Still open"; packet "The split" row 2 | Without names, step 4 is not runnable |
 | Confirm pilot drafts stay out of entry threshold | #102 (recorded) | Do not re-litigate into entry counts |
-| Real employees in the loop only after M1-PILOT | D-11 | Rehearsal stays synthetic |
+| Real employees in the loop only after M1-PILOT | packet ruling S8; plan §15.2 | Rehearsal stays synthetic |
 
 ## Stop conditions
 
