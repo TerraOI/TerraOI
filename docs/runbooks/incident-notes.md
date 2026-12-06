@@ -16,7 +16,7 @@ Short, because an incident is not the time to discover what a runbook means. Eve
 
 ## Kill switches are T-304's, not this runbook's
 
-The switches themselves are [T-304](../tasks/T-304-kill-switch-provisioning.md) (`20261120214000_lifecycle_switches.sql`). On `main`, `set_lifecycle_switch_v1` stores only `expert` and `provider` rows; a tenant is stopped with `suspend_tenant_v1`, and there is no platform switch in M1 (#74 / #199 §4). Provider keys match `ProviderKey` (test 18); there is no foreign key to #143's registry yet. This file only says how they are used, and what they do **not** do. Test numbers are pgTAP `100_lifecycle_switches`.
+The switches themselves are [T-304](../tasks/T-304-kill-switch-provisioning.md) (`20261120214000_lifecycle_switches.sql`). On `main`, `set_lifecycle_switch_v1` stores only `expert` and `provider` rows; a tenant is stopped with `suspend_tenant_v1`, and there is no platform switch in M1 (#74 / #199 §4). A provider key must match `ProviderKey` (test 18) and be registered in #143's `public.model_providers` (foreign key, `20261203221000_provider_switch_fk.sql`; tests 34b-34d). An unregistered key is refused, not stored. This file only says how they are used, and what they do **not** do. Test numbers are pgTAP `100_lifecycle_switches`.
 
 | Switch | Stops | Does not undo |
 |---|---|---|
