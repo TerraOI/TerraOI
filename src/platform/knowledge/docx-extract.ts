@@ -1,5 +1,6 @@
 import { MAX_DECOMPRESSED_BYTES } from "./object-validator";
 import { entryText, readZipEntries } from "./ooxml-zip";
+import { decodeXmlText } from "./xml-text";
 
 /**
  * Bounded DOCX text extraction with section-path locators (T-212). Macros, remote references and
@@ -25,23 +26,15 @@ export interface DocxExtractResult {
   notes: string[];
 }
 
-function codePoint(n: number): string {
-  return Number.isInteger(n) && n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : "\uFFFD";
-}
-
 function stripTags(xml: string): string {
-  return xml
-    .replace(/<w:tab\b[^]*?\/>/g, "\t")
-    .replace(/<w:br\b[^]*?\/>/g, "\n")
-    .replace(/<[^>]+>/g, "")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&#x([0-9a-f]{1,6});/gi, (_, n: string) => codePoint(Number.parseInt(n, 16)))
-    .replace(/&#(\d{1,7});/g, (_, n: string) => codePoint(Number(n)))
-    // `&amp;` last, so `&amp;#60;` stays the literal text `&#60;` instead of decoding twice.
-    .replace(/&amp;/g, "&")
+  // One left-to-right pass decodes each reference once, so `&amp;#60;` and `&#x26;#60;` both
+  // stay the literal text `&#60;`.
+  return decodeXmlText(
+    xml
+      .replace(/<w:tab\b[^]*?\/>/g, "\t")
+      .replace(/<w:br\b[^]*?\/>/g, "\n")
+      .replace(/<[^>]+>/g, ""),
+  )
     .replace(/\s+/g, " ")
     .trim();
 }

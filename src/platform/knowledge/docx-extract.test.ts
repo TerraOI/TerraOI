@@ -222,3 +222,36 @@ describe("extractDocx: corrupt packages and bombs fail visibly (T-212 failure ca
     expect(result).toEqual({ outcome: "bomb", blocks: [], notes: ["decompression_bomb"] });
   });
 });
+
+describe("extractDocx: character references decode once, through the shared decodeXmlText (T-212)", () => {
+  async function runText(t: string): Promise<string | undefined> {
+    const result = await extractDocx(docxPackage(`<w:p><w:r><w:t>${t}</w:t></w:r></w:p>`));
+    return result.blocks[0]?.text;
+  }
+
+  it("decodes the five named entities and leaves &amp;#60; as the literal text &#60;", async () => {
+    expect(await runText("a &lt;b&gt; &quot;c&quot; &apos;d&apos; e&amp;f &amp;#60; &amp;lt;")).toBe(
+      `a <b> "c" 'd' e&f &#60; &lt;`,
+    );
+  });
+
+  it("decodes decimal and hex (either case of x) references", async () => {
+    expect(await runText("&#60;&#x3E;&#X26;&#233;&#x1F600;")).toBe("<>&é\u{1F600}");
+  });
+
+  it("turns NUL and past-U+10FFFF references into U+FFFD", async () => {
+    expect(await runText("a&#0;b&#x110000;c&#1114112;d")).toBe("a�b�c�d");
+  });
+
+  it("leaves an unknown entity as its literal text", async () => {
+    expect(await runText("a&nbsp;b &copy;")).toBe("a&nbsp;b &copy;");
+  });
+
+  it("turns a surrogate reference into U+FFFD, never a lone surrogate", async () => {
+    expect(await runText("a&#xD800;b&#57343;c")).toBe("a�b�c");
+  });
+
+  it("does not read a numeric reference's decoded & as the start of another reference", async () => {
+    expect(await runText("&#x26;#60; &#38;amp; &#x26;#x3C;")).toBe("&#60; &amp; &#x3C;");
+  });
+});
