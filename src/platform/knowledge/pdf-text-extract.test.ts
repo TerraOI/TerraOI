@@ -318,8 +318,9 @@ describe("extractPdfTextLayer", () => {
     });
 
     it("interior tab, CR and LF count neither as codes nor as shown characters", async () => {
-      // Counted as codes, this page would be half codes; it is eight letters.
-      const spaced = await extract([pageOf("abcd\\t\\t\\t\\t\\r\\r\\n\\nefgh")]);
+      // Counted as codes, this page would be half codes (8 of 16); it is eight letters. No "\\n\\n":
+      // the extractor collapses a repeated newline, which would leave the page under half anyway.
+      const spaced = await extract([pageOf("abcd\\t\\t\\t\\t\\r\\r\\t\\tefgh")]);
       expect(spaced.outcome).toBe("extracted");
       expect(spaced.pages[0]?.text).toContain("abcd\t\t\t\t");
       // Counted as shown, this page would be a third codes; it is four codes in eight.

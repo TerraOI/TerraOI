@@ -258,13 +258,15 @@ function countGlyphCodes(text: string): GlyphCodeCount {
 /**
  * True when text of at least `MIN_GLYPH_SAMPLE` non-whitespace characters is at least half control
  * characters (C0, or U+FFFD from a NUL). That is not text: it is the 2-byte glyph ids of a
- * Type0/Identity-H subset font with glyph ids < 0x2000, whose high byte is a control character and
+ * Type0/Identity-H subset font with glyph ids < 0x2000 whose high byte is a non-whitespace control
+ * character (not 0x09-0x0D), and
  * which this parser does not decode (no CMap, pdf-format.ts). Before NUL became U+FFFD the `00xx`
  * ids failed loudly in Postgres; they must not now be stored as garbage. Real text with a stray NUL
  * stays far below half.
  *
  * Not caught (follow-up, a structural `/Type0` or `/Identity-H` check on the page's fonts): glyph
- * ids >= 0x2000, such as most CJK fonts, whose bytes read as printable Latin-1; and a page mixing
+ * ids >= 0x2000, such as most CJK fonts, whose bytes read as printable Latin-1; ids 0x0900-0x0DFF,
+ * whose high byte is tab, LF, VT, FF or CR and so counts as whitespace; and a page mixing
  * glyph codes with enough real text from another font to stay under half.
  */
 function looksLikeGlyphCodes({ shown, codes }: GlyphCodeCount): boolean {
