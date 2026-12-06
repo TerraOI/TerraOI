@@ -55,6 +55,11 @@ describe("artifact mapper (#135)", () => {
     ]);
     expect(artifact?.locator.table).toBe("S!B2 under header Payload capacity   (kg)");
     expect(artifact?.notes).toEqual([]);
+    // Both ends of the class: \u001f is replaced, \u0080 is outside it and kept.
+    const [edges] = mapXlsxCellsToArtifacts([
+      { sheet: "S", row: 2, column: "B", header: "a\u001fb\u0080c", value: "v" },
+    ]);
+    expect(edges?.locator.table).toBe("S!B2 under header a b\u0080c");
   });
 
   it("drops a header that is only control characters", () => {
@@ -67,6 +72,27 @@ describe("artifact mapper (#135)", () => {
     const [artifact] = mapXlsxCellsToArtifacts([{ sheet: "S", row: 2, column: "B", header, value: "v" }]);
     expect(artifact?.locator.table).toBe(`S!B2 under header ${"a ".repeat(MAX_LOCATOR_HEADER_CHARS / 2).trimEnd()}`);
     expect(artifact?.notes).toEqual(["header_truncated"]);
+  });
+
+  it("trims a header before it cuts it, as cleanSheetName does", () => {
+    const max = MAX_LOCATOR_HEADER_CHARS;
+    const [padded, spaced] = mapXlsxCellsToArtifacts([
+      { sheet: "S", row: 2, column: "A", header: ` \n${"x".repeat(max + 10)}`, value: "v" },
+      { sheet: "S", row: 3, column: "A", header: `${" ".repeat(max - 1)}\u{1F600}${"z".repeat(10)}`, value: "v" },
+    ]);
+    expect(padded?.locator.table).toBe(`S!A2 under header ${"x".repeat(max)}`);
+    expect(padded?.notes).toEqual(["header_truncated"]);
+    // Leading padding is not header text: the cleaned header fits, so nothing is lost or noted.
+    expect(spaced?.locator.table).toBe(`S!A3 under header \u{1F600}${"z".repeat(10)}`);
+    expect(spaced?.notes).toEqual([]);
+  });
+
+  it("does not note a cut header when the header is blank after cleaning", () => {
+    const [artifact] = mapXlsxCellsToArtifacts([
+      { sheet: "S", row: 2, column: "A", header: "\n".repeat(MAX_LOCATOR_HEADER_CHARS + 44), value: "v" },
+    ]);
+    expect(artifact?.locator.table).toBe("S!A2");
+    expect(artifact?.notes).toEqual([]);
   });
 
   it("cuts body_text in every mapper without splitting a surrogate pair", () => {

@@ -13,8 +13,7 @@ import type { XlsxCell } from "./xlsx-extract";
  * Header text carried into an XLSX `table` locator. Every cell may reference one huge shared
  * string, so an uncut header would multiply it into every locator. 256 matches the contract's
  * `fieldPath` label cap in `src/contracts/answer.ts`; a longer header is cut with a note.
- * Counted in UTF-16 code units, as zod's `.max()` counts that cap, so the bound is on payload size
- * and the cut is one O(1) slice per cell rather than a code-point walk of the whole header.
+ * Counted in UTF-16 code units, as zod's `.max()` counts that cap, so the bound is on payload size.
  */
 export const MAX_LOCATOR_HEADER_CHARS = 256;
 
@@ -63,20 +62,36 @@ function cutCodeUnits(text: string, max: number): string {
   return last >= 0xd800 && last <= 0xdbff ? cut.slice(0, -1) : cut;
 }
 
+interface LocatorHeader {
+  text: string;
+  truncated: boolean;
+}
+
 /**
- * Header text for the locator: capped, control characters replaced with a space, then trimmed. The
- * replacement is one code unit for one and never touches a surrogate, so replacing after the cut
- * gives what replacing before it would, and each cell costs at most one cap-sized pass.
+ * Header text for the locator, in `cleanSheetName`'s order: control characters replaced with a space,
+ * trimmed, capped, then trimmed at the end again. `truncated` means the cleaned header was cut, so a
+ * header that is blank after cleaning is never noted. Cells of one column share one header string,
+ * so callers cache this per distinct header and a huge shared header is walked once, not per cell.
  */
-function locatorHeader(header: string): string {
-  return cutCodeUnits(header, MAX_LOCATOR_HEADER_CHARS).replace(CONTROL_CHARS, " ").trim();
+function locatorHeader(header: string): LocatorHeader {
+  const cleaned = header.replace(CONTROL_CHARS, " ").trim();
+  if (cleaned.length <= MAX_LOCATOR_HEADER_CHARS) return { text: cleaned, truncated: false };
+  return { text: cutCodeUnits(cleaned, MAX_LOCATOR_HEADER_CHARS).trimEnd(), truncated: true };
 }
 
 export function mapXlsxCellsToArtifacts(cells: readonly XlsxCell[], notes: readonly string[] = []): MappedArtifact[] {
+  const headers = new Map<string, LocatorHeader>();
   return cells.map((cell, i) => {
-    const truncated = cell.header !== null && cell.header.length > MAX_LOCATOR_HEADER_CHARS;
-    const header = cell.header === null ? null : locatorHeader(cell.header);
-    const headerBit = header ? ` under header ${header}` : "";
+    let header: LocatorHeader | undefined;
+    if (cell.header !== null) {
+      header = headers.get(cell.header);
+      if (header === undefined) {
+        header = locatorHeader(cell.header);
+        headers.set(cell.header, header);
+      }
+    }
+    const truncated = header?.truncated === true;
+    const headerBit = header?.text ? ` under header ${header.text}` : "";
     const table = `${cell.sheet}!${cell.column}${cell.row}${headerBit}`;
     return {
       artifact_index: i,
