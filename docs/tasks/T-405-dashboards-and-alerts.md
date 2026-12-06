@@ -4,7 +4,7 @@ Lane: shared — every path it owns is shared (`supabase/`, `scripts/`, `docs/`)
 Plan refs: §17.1 (what is traced, what the dashboards distinguish, what is alerted on, the model-chain metrics, kill switches), §16 (Model chain, Budget/provider and Operations rows), §12.3 (budget authority), §12.4 (per-tier chains), §15.2 (M1-PILOT: kill switches verified), §17.3 (evidence labels), §3.2 (no automatic customer access for a platform admin), §20.8 (the owner-side configuration this packet can only specify); F19, F22, F28, F31, F37, F38, F40, F12, F13
 
 ## Supervisor rulings to apply (2026-12-06)
-- **Size** ([#472](https://github.com/TerraOI/TerraOI/issues/472)): #441 (1,980 lines, about 5 times the AGENTS.md guide) is accepted after the fact; the post-merge supervisor review found no must-fix. Later T-405 PRs stay near the guide, or ask for a waiver before approval.
+- **Size** ([#472](https://github.com/TerraOI/TerraOI/issues/472)): #441 (1,980 lines, about 5 times the AGENTS.md guide) had an owner size waiver before it merged: the owner granted it on 2026-12-05, and the approving review on `8f116c0` ([review](https://github.com/TerraOI/TerraOI/pull/441#pullrequestreview-6203858973)) records it. #472 item 1 missed that record; no after-the-fact ruling is needed. The post-merge supervisor review found no must-fix. Later T-405 PRs stay near the guide, or ask for a waiver before approval.
 - **Slot `111`** (S6, [FAQ-0010](../FAQ.md)): the PR that adds the ops read migration creates the reader as a NOLOGIN role with no `anon`, `authenticated` or `service_role` grants and no `001` allow-list row, with `42501` negatives for the request roles, and records the T-004 owner step for the role's login.
 
 ## Supervisor rulings to apply (2026-11-18)
