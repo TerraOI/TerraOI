@@ -16,15 +16,16 @@ Short, because an incident is not the time to discover what a runbook means. Eve
 
 ## Kill switches are T-304's, not this runbook's
 
-The switches themselves are [T-304](../tasks/T-304-kill-switch-provisioning.md) (platform, tenant and provider switches, with the provider key from #143's registry). This file only says how they are used, and what they do **not** do:
+The switches themselves are [T-304](../tasks/T-304-kill-switch-provisioning.md) (`20261120214000_lifecycle_switches.sql`). On `main`, `set_lifecycle_switch_v1` stores only `expert` and `provider` rows; a tenant is stopped with `suspend_tenant_v1`, and there is no platform switch in M1 (#74 / #199 §4). Provider keys match `ProviderKey` (test 18); there is no foreign key to #143's registry yet. This file only says how they are used, and what they do **not** do. Test numbers are pgTAP `100_lifecycle_switches`.
 
 | Switch | Stops | Does not undo |
 |---|---|---|
-| platform | new model calls platform-wide | data already sent; queued jobs already leased |
-| tenant | that tenant's agent runs and chat | published sources; rows already written |
-| provider | routing to one provider | the requests that provider already received |
+| platform | Not in M1: not a storable switch kind (test 16). The migration treats a platform-wide stop as a runbook rollback ([rollback.md](rollback.md)) | — |
+| tenant | Not a switch row: `suspend_tenant_v1` / `resume_tenant_v1` (test 15). A suspended tenant resolves no tenant context (`tenant_not_live`), and `set_tenant_scope` grants its admin nothing (test 95) | published sources; rows already written (tests 94-101) |
+| expert | Records one expert as `off` (`set_lifecycle_switch_v1`, `lifecycle_switch_state_v1`); the gateway's `load_expert_release_v1` then returns no release for it (test 27d) | anything already answered |
+| provider | Records one provider as `off`; `provider_switch_state_v1` reads it (tests 23, 32). No routing code on `main` reads it yet, so "stops routing to one provider" is Unverified: not built | the requests that provider already received |
 
-A switch flipped during an incident is recorded with its reason in the audit trail, and the §15.2 gate item "kill switches verified" is a *drill*, owned by T-304 — rehearsing around it is this packet's job, performing it is not.
+Every flip, a suspend or resume included, is recorded with its actor and reason in `toi_control.lifecycle_switch_flips` (tests 24-25, 27e, 40); that flip history is T-304's, not the T-313 audit trail. The §15.2 gate item "kill switches verified" is a *drill*, owned by T-304 — rehearsing around it is this packet's job, performing it is not.
 
 ## What to record, in one table in the week's register
 
