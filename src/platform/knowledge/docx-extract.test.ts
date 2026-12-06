@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { extractDocx } from "./docx-extract";
+import { extractDocx, outlineLvlVal, paragraphs, pStyleVal, textRuns } from "./docx-extract";
 import { syntheticOoxmlBomb, syntheticZipBytes } from "./fixtures";
 import { buildStoredZip } from "./ooxml-zip";
 import { verifyCapturedObject, MAX_UPLOAD_BYTES, DOCX_MEDIA } from "./object-validator";
@@ -258,5 +258,223 @@ describe("extractDocx: character references decode once, through the shared deco
 
   it("does not read a numeric reference's decoded & as the start of another reference", async () => {
     expect(await runText("&#x26;#60; &#38;amp; &#x26;#x3C;")).toBe("&#60; &amp; &#x3C;");
+  });
+});
+
+describe("extractDocx: run tabs and breaks separate words (T-212)", () => {
+  async function blockTexts(body: string): Promise<string[]> {
+    return (await extractDocx(docxPackage(body))).blocks.map((b) => b.text);
+  }
+
+  it("turns a run's <w:tab/> and <w:br/> into a space where they stand", async () => {
+    expect(
+      await blockTexts(
+        `<w:p><w:r><w:t>Max</w:t><w:tab/><w:t>120 kg</w:t></w:r></w:p>` +
+          `<w:p><w:r><w:t>Line one</w:t></w:r><w:r><w:br/><w:t>Line two</w:t></w:r></w:p>` +
+          `<w:p><w:r><w:t>a</w:t><w:tab /><w:t>b</w:t><w:br w:type="page"/><w:t>c</w:t></w:r></w:p>`,
+      ),
+    ).toEqual(["Max 120 kg", "Line one Line two", "a b c"]);
+  });
+
+  it("trims tabs and breaks at a paragraph's edges and skips a paragraph that holds only them", async () => {
+    expect(
+      await blockTexts(
+        `<w:p><w:r><w:tab/><w:br/></w:r></w:p>` + `<w:p><w:r><w:tab/><w:t>x</w:t><w:br/></w:r></w:p>`,
+      ),
+    ).toEqual(["x"]);
+  });
+
+  it("ignores tab stops in paragraph properties and tabs outside a run", async () => {
+    expect(
+      await blockTexts(
+        `<w:p><w:pPr><w:tabs><w:tab w:val="left" w:pos="720"/></w:tabs></w:pPr>` +
+          `<w:r><w:t>A</w:t></w:r><w:tab/><w:r><w:rPr><w:b/></w:rPr><w:t>B</w:t></w:r></w:p>`,
+      ),
+    ).toEqual(["AB"]);
+  });
+});
+
+/** The regexes the linear scans replace, kept here as the reference for their matching semantics. */
+function regexParagraphs(xml: string): string[] {
+  return xml.match(/<w:p[\s>][\s\S]*?<\/w:p>/g) ?? [];
+}
+
+function regexTextRuns(xml: string): [number, number, string][] {
+  return [...xml.matchAll(/<w:t\b[^>]*>([^<]*)<\/w:t>/g)].map((m) => [m.index, m.index + m[0].length, m[1] ?? ""]);
+}
+
+function regexStyleVal(xml: string): string | undefined {
+  return /<w:pStyle\b[^>]*w:val="([^"]+)"/.exec(xml)?.[1];
+}
+
+function regexOutlineLvlVal(xml: string): string | undefined {
+  return /<w:outlineLvl\b[^>]*w:val="(\d+)"/.exec(xml)?.[1];
+}
+
+function textRunSpans(xml: string): [number, number, string][] {
+  return textRuns(xml).map((run) => [run.start, run.end, run.text]);
+}
+
+/** A small seeded generator (mulberry32), so the differential cases are the same on every run. */
+function seeded(seed: number): () => number {
+  let a = seed;
+  return () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function randomMarkup(pieces: readonly string[], seed: number, count = 2000): string[] {
+  const next = seeded(seed);
+  return Array.from({ length: count }, () => {
+    let xml = "";
+    const length = Math.floor(next() * 12);
+    for (let j = 0; j < length; j += 1) xml += pieces[Math.floor(next() * pieces.length)];
+    return xml;
+  });
+}
+
+function timed<T>(run: () => T): T {
+  const started = performance.now();
+  const result = run();
+  expect(performance.now() - started).toBeLessThan(1000);
+  return result;
+}
+
+describe("paragraphs (T-212)", () => {
+  it("matches the paragraph regex on hand-picked cases", () => {
+    const cases = [
+      `<w:p><w:r><w:t>a</w:t></w:r></w:p><w:p w:rsidR="00A1"><w:t>b</w:t></w:p>`,
+      `<w:pPr></w:p><w:p\t>x</w:p><w:p >y</w:p><w:p\n/></w:p>`,
+      `<w:p></w:p></w:p><w:p>`,
+      `<w:p><w:p>a</w:p>b</w:p>`,
+      `<w:p/><w:p>`,
+      `<w:p></w:p`,
+      `<w:p`,
+      "",
+    ];
+    for (const xml of cases) expect(paragraphs(xml), xml).toEqual(regexParagraphs(xml));
+  });
+
+  it("matches the paragraph regex on seeded random markup", () => {
+    const pieces = [
+      ...["<w:p>", "<w:p ", "</w:p>", "<w:p/>", "<w:pPr>", "</w:pPr>", "<w:p\t", "<w:p ", "<w:p", "</w:p"],
+      ...["<w:", "p", ">", "<", "/", "text", " ", "<w:r>", "</w:r>"],
+    ];
+    for (const xml of randomMarkup(pieces, 103)) expect(paragraphs(xml), xml).toEqual(regexParagraphs(xml));
+  });
+
+  // The regex re-scanned the rest of the part from every unclosed `<w:p>`: 745 ms locally at 180 KB.
+  it.each([
+    ["unclosed paragraphs", "<w:p>".repeat(200_000)],
+    ["unclosed paragraphs with properties", "<w:p ><w:pPr>".repeat(80_000)],
+  ])("stays linear on %s", (_, xml) => {
+    expect(timed(() => paragraphs(xml))).toEqual([]);
+  });
+});
+
+describe("textRuns (T-212)", () => {
+  it("matches the text-run regex on hand-picked cases", () => {
+    const cases = [
+      `<w:r><w:t>A</w:t><w:t xml:space="preserve"> B </w:t></w:r>`,
+      `<w:t>a<w:b/>c</w:t><w:t>d</w:t>`,
+      `<w:t/>a</w:t><w:t></w:t><w:tab/><w:t-x>b</w:t>`,
+      `<w:t <w:t>a</w:t>`,
+      `<w:t a="<w:t>">b</w:t>`,
+      `<w:t>a</w:t ><w:t>b`,
+      `<w:tx>a</w:t><w:t1>b</w:t><w:t\n>c</w:t>`,
+      `<w:t>unclosed`,
+      `<w:t `,
+      `<w:t`,
+      "",
+    ];
+    for (const xml of cases) expect(textRunSpans(xml), xml).toEqual(regexTextRuns(xml));
+  });
+
+  it("matches the text-run regex on seeded random markup", () => {
+    const pieces = [
+      ...["<w:t>", "</w:t>", "<w:t/>", "<w:t ", '<w:t xml:space="preserve">', "<w:tab/>", "<w:t-", "<w:tx>", "</w:t"],
+      ...["<w:t", ">", "<", "</", "/", "a", " ", "<w:r>", "</w:r>"],
+    ];
+    for (const xml of randomMarkup(pieces, 51)) expect(textRunSpans(xml), xml).toEqual(regexTextRuns(xml));
+  });
+
+  // The regex re-scanned to the next `>` and `<` from every `<w:t `: 2.3 s locally at 180 KB.
+  it.each([
+    ["start tags closed by one > in a paragraph", `<w:p>${"<w:t ".repeat(250_000)}></w:p>`],
+    ["start tags with no >", "<w:t ".repeat(250_000)],
+    ["text runs with the wrong close tag", "<w:t>a</w:p>".repeat(90_000)],
+  ])("stays linear on %s", (_, xml) => {
+    expect(timed(() => textRunSpans(xml))).toEqual([]);
+  });
+});
+
+describe("pStyleVal and outlineLvlVal (T-212)", () => {
+  it("match the heading regexes on hand-picked cases", () => {
+    const cases = [
+      `<w:pPr><w:pStyle w:val="Heading2"/><w:outlineLvl w:val="1"/></w:pPr>`,
+      `<w:pStyle w:val="A" w:val="B"/><w:pStyle w:val="C"/>`,
+      `<w:pStyle w:val="A" w:val=""/>`,
+      `<w:pStyle w:val=""/><w:pStyle w:val="B"/>`,
+      `<w:pStyle w:val="A>B"/>`,
+      `<w:pStyle w:val="A`,
+      `<w:pStyle w:val="`,
+      `<w:pStyles w:val="A"/><w:pStyle-x w:val="B"/>`,
+      `<w:pStyle <w:pStyle w:val="Q"/>`,
+      `<w:outlineLvl w:val="x" w:val="12"/>`,
+      `<w:outlineLvl w:val="12" w:val="x"/>`,
+      `<w:outlineLvl w:val="3x"/><w:outlineLvl w:val="4"/>`,
+      `<w:outlineLvl w:val="7`,
+      `<w:outlineLvl1 w:val="2"/>`,
+      "",
+    ];
+    for (const xml of cases) {
+      expect(pStyleVal(xml), xml).toBe(regexStyleVal(xml));
+      expect(outlineLvlVal(xml), xml).toBe(regexOutlineLvlVal(xml));
+    }
+  });
+
+  it("match the heading regexes on seeded random markup", () => {
+    const pieces = [
+      ...["<w:pStyle ", "<w:pStyle", "<w:pStyles ", "<w:outlineLvl ", "<w:outlineLvl", "<w:outlineLvlx ", 'w:val="'],
+      ...['w:val=""', 'w:val="Heading1"', 'w:val="2"', '"', ">", "/>", "<", " ", "1", "x", "<w:pPr>"],
+    ];
+    for (const xml of randomMarkup(pieces, 60)) {
+      expect(pStyleVal(xml), xml).toBe(regexStyleVal(xml));
+      expect(outlineLvlVal(xml), xml).toBe(regexOutlineLvlVal(xml));
+    }
+  });
+
+  // The regex re-scanned to the next `>` from every `<w:pStyle `: 1.1 s locally at 180 KB.
+  it.each([
+    ["style start tags with no >", "<w:pStyle ".repeat(100_000)],
+    ["style start tags with empty values", '<w:pStyle w:val=""'.repeat(55_000)],
+    ["outline start tags with no >", "<w:outlineLvl ".repeat(75_000)],
+    ["outline start tags with non-digit values", '<w:outlineLvl w:val="x"'.repeat(45_000)],
+  ])("stays linear on %s", (_, xml) => {
+    expect(timed(() => [pStyleVal(xml), outlineLvlVal(xml)])).toEqual([undefined, undefined]);
+  });
+});
+
+describe("extractDocx: hostile markup stays linear end to end (T-212)", () => {
+  it("extracts the real paragraphs of a 1 MB document.xml full of unclosed tags in under a second", async () => {
+    const body =
+      `<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>1 Limits</w:t></w:r></w:p>` +
+      `<w:p>${"<w:t ".repeat(70_000)}><w:r><w:t>Stay under 120 kg.</w:t></w:r></w:p>` +
+      `<w:p>${"<w:pStyle ".repeat(35_000)}><w:r><w:t>Hold above 2 m.</w:t></w:r></w:p>` +
+      "<w:p>".repeat(70_000);
+    const bytes = docxPackage(body);
+    expect(bytes.length).toBeGreaterThan(1_000_000);
+    const started = performance.now();
+    const result = await extractDocx(bytes);
+    expect(performance.now() - started).toBeLessThan(1000);
+    expect(result.outcome).toBe("extracted");
+    expect(result.blocks).toEqual([
+      { sectionPath: "1 Limits", text: "1 Limits" },
+      { sectionPath: "1 Limits", text: "Stay under 120 kg." },
+      { sectionPath: "1 Limits", text: "Hold above 2 m." },
+    ]);
   });
 });
