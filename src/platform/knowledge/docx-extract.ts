@@ -149,9 +149,10 @@ export function outlineLvlVal(pXml: string): string | undefined {
 /**
  * Whitespace Word writes as elements, not text, in the markup between two text runs: a `<w:tab/>`
  * or `<w:br/>` that is a child of a run (`<w:r>`). A `<w:tab>` tab stop in `<w:pPr><w:tabs>` is not.
+ * Runs nest (a ruby's runs sit inside an outer run), so run depth is counted, never below 0.
  * Linear: each tag's `>` is searched for once and the scan resumes after it.
  */
-function runWhitespace(xml: string, from: number, to: number, inRun: { now: boolean }): string {
+function runWhitespace(xml: string, from: number, to: number, run: { depth: number }): string {
   let out = "";
   let at = from;
   for (;;) {
@@ -161,24 +162,24 @@ function runWhitespace(xml: string, from: number, to: number, inRun: { now: bool
     if (tagEnd < 0 || tagEnd >= to) return out;
     const isTag = (name: string) =>
       xml.startsWith(name, tagStart) && NAME_END.test(xml.charAt(tagStart + name.length));
-    if (isTag("</w:r")) inRun.now = false;
-    else if (isTag("<w:r")) inRun.now = xml.charAt(tagEnd - 1) !== "/";
-    else if (inRun.now && isTag("<w:tab")) out += "\t";
-    else if (inRun.now && isTag("<w:br")) out += "\n";
+    if (isTag("</w:r")) run.depth = Math.max(0, run.depth - 1);
+    else if (isTag("<w:r")) run.depth += xml.charAt(tagEnd - 1) !== "/" ? 1 : 0;
+    else if (run.depth > 0 && isTag("<w:tab")) out += "\t";
+    else if (run.depth > 0 && isTag("<w:br")) out += "\n";
     at = tagEnd + 1;
   }
 }
 
 /** A paragraph's text: its text runs, and its runs' tabs and breaks, in document order. */
 function paragraphText(pXml: string): string {
-  const inRun = { now: false };
+  const runDepth = { depth: 0 };
   let raw = "";
   let from = 0;
   for (const run of textRuns(pXml)) {
-    raw += runWhitespace(pXml, from, run.start, inRun) + run.text;
+    raw += runWhitespace(pXml, from, run.start, runDepth) + run.text;
     from = run.end;
   }
-  raw += runWhitespace(pXml, from, pXml.length, inRun);
+  raw += runWhitespace(pXml, from, pXml.length, runDepth);
   // One left-to-right pass decodes each reference once, so `&amp;#60;` and `&#x26;#60;` both
   // stay the literal text `&#60;`. Tabs and breaks then collapse to a single space, as all whitespace.
   return decodeXmlText(raw).replace(/\s+/g, " ").trim();

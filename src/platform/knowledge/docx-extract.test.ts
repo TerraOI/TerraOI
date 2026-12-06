@@ -292,6 +292,22 @@ describe("extractDocx: run tabs and breaks separate words (T-212)", () => {
       ),
     ).toEqual(["AB"]);
   });
+
+  it("keeps an outer run's tab after a run nested inside it closes (ruby)", async () => {
+    expect(
+      await blockTexts(
+        `<w:p><w:r><w:ruby><w:rt><w:r><w:t>kan</w:t></w:r></w:rt>` +
+          `<w:rubyBase><w:r><w:t>漢</w:t></w:r></w:rubyBase></w:ruby>` +
+          `<w:tab/><w:t>next</w:t></w:r><w:tab/><w:r><w:t>end</w:t></w:r></w:p>`,
+      ),
+    ).toEqual(["kan漢 nextend"]);
+  });
+
+  it("does not let a stray </w:r> outside any run cancel the next run", async () => {
+    expect(
+      await blockTexts(`<w:p></w:r><w:r><w:t>a</w:t><w:tab/><w:t>b</w:t></w:r></w:p>`),
+    ).toEqual(["a b"]);
+  });
 });
 
 /** The regexes the linear scans replace, kept here as the reference for their matching semantics. */
