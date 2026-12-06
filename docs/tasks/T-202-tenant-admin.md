@@ -3,6 +3,9 @@
 Lane: 1 · Week: 2 · Protected: yes (`src/platform/tenancy/`) · Depends on: T-003, T-101, T-102, T-111 · Status: in progress (wyuinline) — **PR-1** [#179](https://github.com/TerraOI/TerraOI/pull/179) merged. **PR-1b** invite [#226](https://github.com/TerraOI/TerraOI/pull/226), contributor seed [#227](https://github.com/TerraOI/TerraOI/pull/227), last-admin [#229](https://github.com/TerraOI/TerraOI/pull/229) open. **PR-2a** [#232](https://github.com/TerraOI/TerraOI/pull/232): `createAdminRpcClient` + `/admin` hub. **PR-2b** [#233](https://github.com/TerraOI/TerraOI/pull/233): create-project page. **PR-2c** [#234](https://github.com/TerraOI/TerraOI/pull/234): create-collection page. **PR-2d** [#235](https://github.com/TerraOI/TerraOI/pull/235): brand-fallback banner. **PR-2e** [#236](https://github.com/TerraOI/TerraOI/pull/236): members grant/revoke. **PR-2f** claimed on `t-202-admin-invite`: invite form (consumes #226). Staging evidence owed (T-004 §20.8; [#177](https://github.com/TerraOI/TerraOI/issues/177)).
 Plan refs: §4.2, §5.2 (permission areas), §6.1–§6.2, §15.0 (Thin: tenant admin pages); F02, F05, F08
 
+## Supervisor rulings to apply (2026-12-05)
+- **Builder wire test** ([#385 status](https://github.com/TerraOI/TerraOI/issues/385)): add `src/platform/tenancy/admin-adapters.test.ts` for `buildAdminPorts`. It sets a synthetic anon key, stubs `fetch`, and checks that the outgoing `apikey` equals it and appears in no other header or the body (pattern: `src/platform/chat/adapters.test.ts`).
+
 ## Supervisor rulings to apply (2026-11-09)
 These supersede anything below that disagrees.
 - **Collection writes** ([#41](https://github.com/TerraOI/TerraOI/issues/41)): the collection page calls [T-111b](./T-111b-collection-admin-rpc.md)'s `create_collection_v1`/`update_collection_v1`; a class raise calls T-213's `review_reclass_v1` ([#21](https://github.com/TerraOI/TerraOI/issues/21)). This packet writes no knowledge table.

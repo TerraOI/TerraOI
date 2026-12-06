@@ -3,6 +3,10 @@
 Lane: 2 · Week: 1 · Protected: yes (`src/app/api/knowledge/`, and any migration here) · Depends on: T-111 · Status: in progress — **U-1 wiring**: T-112 a/b/c on `main`; #37/#38 closed; branch `t-112d-upload-adapters` wires `uploadDepsForRequest` (Postgres `UploadStore` via `withTenantRpc`, Supabase Storage `ObjectStore` + signed upload URL, `find_upload_session_v1` + storage RLS). Staging Done-evidence (company1 → `indexing`, refused on company2) still owed after merge + secrets.
 Plan refs: §7.2 steps 1–3, §9.2.1, §6.2; F09, F10, F12
 
+## Supervisor rulings to apply (2026-12-05)
+- **Builder wire tests** ([#385 status](https://github.com/TerraOI/TerraOI/issues/385)): add `src/platform/knowledge/upload-adapters.test.ts` for `uploadDepsForRequest`, and one case in `submission-adapters.test.ts` for `submissionDepsForRequest`. Each sets a synthetic anon key, stubs `fetch`, and checks that the outgoing `apikey` equals it and appears in no other header or the body (pattern: `src/platform/chat/adapters.test.ts`).
+- **Storage `apikey`** ([#366 status](https://github.com/TerraOI/TerraOI/issues/366)): `object-store-supabase.ts` sends only the Bearer. When it first runs against a hosted project, check whether the hosted Storage gateway also needs `apikey`, and fix it in the same PR if so.
+
 ## Supervisor rulings to apply (2026-11-09)
 These supersede anything below that disagrees.
 - **Follow-up PR** ([#40](https://github.com/TerraOI/TerraOI/issues/40)): delete the stored object when a capture is quarantined or fails, per the #40 ruling.

@@ -1,11 +1,15 @@
 # T-203 Chat UX: expert picker, evidence panel, citation open, history
 
-Lane: 1 · Week: 2 · Protected: no · Depends on: T-103, T-104, T-114, T-115 · Status: in progress (wyu610) — slice: history/resume and evidence panel; expert picker blocked on #297, citation open blocked on #296
+Lane: 1 · Week: 2 · Protected: no · Depends on: T-103, T-104, T-114, T-115 · Status: in progress (wyu610) — slice: history/resume and evidence panel; expert picker blocked on #297, citation open waits on T-214's `cite_source_object_v1` ([#296](https://github.com/TerraOI/TerraOI/issues/296) ruled 2026-12-05)
 Plan refs: §9.1, §9.3, §4.4, §6.2, §8.2, §16 (chat and white-label rows); F17, F23, F24, F29 (picker half)
+
+## Supervisor rulings to apply (2026-12-05)
+These supersede anything below that disagrees.
+- **Citation open** ([#296 ruling](https://github.com/TerraOI/TerraOI/issues/296), [FAQ-0031](../FAQ.md)): `GET /api/evidence/[id]` calls T-214's `cite_source_object_v1` on every click and **streams** the object from Storage with the reader's own token. No URL is ever created, and no URL or object key reaches the browser or an answer row. Headers: `Content-Disposition: attachment` except allow-listed PDF and image types, which get `Content-Security-Policy: sandbox`; `X-Content-Type-Options: nosniff`; `Cache-Control: private, no-store`. A citation whose version is no longer readable and published (including a superseded one) shows its quote and locators with "this version was replaced", not the file. The route PR records `Consumes:` on T-214's SQL PR.
 
 ## Goal
 An employee chooses from **only their permitted** experts, reads an evidence panel showing locators,
-freshness, unknowns and limitations, opens a citation through a freshly re-authorized short-lived URL,
+freshness, unknowns and limitations, opens a citation through a stream re-authorized on every click,
 and resumes their own conversation history — the same surface working in a mobile drawer without
 leaking anything a later access change has taken away.
 
@@ -24,15 +28,16 @@ leaking anything a later access change has taken away.
 [`ChatRequest`, `ProgressEvent`](../../src/contracts/chat.ts) and
 [`Answer`, `Claim`, `EvidenceRef`](../../src/contracts/answer.ts);
 [`OpaqueId`](../../src/contracts/keys.ts) is the only evidence reference a client may hold. F24
-`openCitation` re-authorizes, then mints a fresh short-lived object URL — an `Answer` cannot represent
-a URL, so nothing durable is stored (plan §4.4). F17 history comes from authorized server state.
+`openCitation` re-authorizes on every click and streams the object with the reader's own token; no URL is
+ever created, and an `Answer` cannot represent one, so nothing durable is stored (plan §4.4, #296). F17 history comes from authorized server state.
 Protocol: [docs/contracts/chat-protocol.md](../../docs/contracts/chat-protocol.md).
 
 ## Acceptance tests (write first)
 - [ ] positive: `src/platform/chat/conversation-list.test.ts` — history lists only the signed-in user's
       own conversations on this host; a second user on the same tenant sees none of them (§6.2)
 - [ ] positive: `src/app/api/evidence/[id]/route.test.ts` — opening citation [1] re-checks source
-      access and returns a short-lived URL, and the persisted answer row stores **no** URL or object key
+      access and streams the object (attachment or sandboxed, `nosniff`, `no-store`), and the persisted
+      answer row stores **no** URL or object key
 - [ ] negative: same files — a conversation id from another tenant or another user returns a 404 with no
       content; an expert outside `TenantContext.permittedServiceKeys` is never listed and a forged
       `expertKey` is refused
@@ -40,7 +45,7 @@ Protocol: [docs/contracts/chat-protocol.md](../../docs/contracts/chat-protocol.m
       (T-214) is refused when opened: the answer text stays, the evidence link does not
 - [ ] negative: `searching` with `retrievalMode: lexical_only` is shown as reduced search quality and
       `tier_changed` shows chain-position wording only — no provider name or record id reaches the DOM
-- [ ] failure: an expired or already-consumed evidence URL, a forged evidence id, and an attachment still
+- [ ] failure: a superseded version (quote and locators only), a forged evidence id, and an attachment still
       in `processing` each produce a safe state; the answer never claims an unread attachment was read
 
 ## Done evidence
