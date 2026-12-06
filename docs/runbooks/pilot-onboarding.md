@@ -32,7 +32,7 @@ node scripts/provision-tenant.mjs --slug company3 --host company3-staging.terrao
   --name <synthetic> --reason <owner-set> --requested-by <owner-set> [--service <service-key>]
 ```
 
-Re-read `node scripts/provision-tenant.mjs --help` before running it: open [#434](https://github.com/TerraOI/TerraOI/pull/434) refuses a wrongly cased `--timezone` (e.g. `europe/london`) and rewords the locale error; its flags are unchanged.
+Re-read `node scripts/provision-tenant.mjs --help` before running it: [#434](https://github.com/TerraOI/TerraOI/pull/434) (merged) refuses a wrongly cased `--timezone` (e.g. `europe/london`) and rewords the locale error; its flags are unchanged.
 
 ## Owner-step table (named blockers)
 
