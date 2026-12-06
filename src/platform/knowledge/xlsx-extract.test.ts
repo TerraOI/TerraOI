@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { mapXlsxCellsToArtifacts } from "./artifact-mapper";
 import { buildStoredZip } from "./ooxml-zip";
 import { MAX_UPLOAD_BYTES, verifyCapturedObject, XLSX_MEDIA } from "./object-validator";
-import { extractXlsx } from "./xlsx-extract";
+import { DEFAULT_XLSX_LIMITS, extractXlsx, MAX_SHEETS } from "./xlsx-extract";
 
 function sha256Hex(bytes: Uint8Array): Promise<string> {
   return crypto.subtle.digest("SHA-256", bytes as Uint8Array<ArrayBuffer>).then((d) =>
@@ -296,5 +296,594 @@ describe("extractXlsx (T-212)", () => {
     });
     expect(verified.ok).toBe(true);
     expect(verified.mediaType).toBe(XLSX_MEDIA);
+  });
+});
+
+const MAIN_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+const REL_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const REL_TYPE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+
+interface SheetSpec {
+  /** Raw `name` attribute text, as written in workbook.xml (already XML-escaped). */
+  name: string;
+  target: string;
+  type?: "worksheet" | "chartsheet" | "dialogsheet";
+  state?: string;
+  targetMode?: string;
+}
+
+function worksheetXml(sheetData: string): string {
+  return `<?xml version="1.0"?><worksheet xmlns="${MAIN_NS}"><sheetData>${sheetData}</sheetData></worksheet>`;
+}
+
+/** A workbook with xl/workbook.xml + its rels; `parts` are the zip parts the rels may point at. */
+function workbookZip(
+  sheets: SheetSpec[],
+  parts: Record<string, string>,
+  shared?: string,
+  workbookPr = "",
+): Uint8Array {
+  const sheetEls = sheets
+    .map(
+      (s, i) =>
+        `<sheet name="${s.name}" sheetId="${i + 1}"${s.state ? ` state="${s.state}"` : ""} r:id="rId${i + 1}"/>`,
+    )
+    .join("");
+  const workbook = `<?xml version="1.0"?><workbook xmlns="${MAIN_NS}" xmlns:r="${REL_NS}">${workbookPr}<sheets>${sheetEls}</sheets></workbook>`;
+  const relEls = sheets
+    .map(
+      (s, i) =>
+        `<Relationship Id="rId${i + 1}" Type="${REL_TYPE}/${s.type ?? "worksheet"}" Target="${s.target}"${s.targetMode ? ` TargetMode="${s.targetMode}"` : ""}/>`,
+    )
+    .join("");
+  const rels = `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${relEls}</Relationships>`;
+  return buildStoredZip([
+    { name: "[Content_Types].xml", body: "<Types/>" },
+    { name: "xl/workbook.xml", body: workbook },
+    { name: "xl/_rels/workbook.xml.rels", body: rels },
+    ...(shared === undefined
+      ? []
+      : [{ name: "xl/sharedStrings.xml", body: `<?xml version="1.0"?><sst xmlns="${MAIN_NS}">${shared}</sst>` }]),
+    ...Object.entries(parts).map(([name, body]) => ({ name, body })),
+  ]);
+}
+
+function sharedSheetZip(sharedItems: string, sheetData: string): Uint8Array {
+  return buildStoredZip([
+    { name: "[Content_Types].xml", body: "<Types/>" },
+    { name: "xl/sharedStrings.xml", body: `<?xml version="1.0"?><sst xmlns="${MAIN_NS}">${sharedItems}</sst>` },
+    { name: "xl/worksheets/sheet1.xml", body: worksheetXml(sheetData) },
+  ]);
+}
+
+describe("extractXlsx: every worksheet, named from workbook.xml (T-212)", () => {
+  it("cites Sheet2!B7 under header Payload capacity, with a header map per sheet", async () => {
+    const result = await extractXlsx(
+      workbookZip(
+        [
+          { name: "Sheet1", target: "worksheets/sheet1.xml" },
+          { name: "Sheet2", target: "worksheets/sheet2.xml" },
+        ],
+        {
+          "xl/worksheets/sheet1.xml": worksheetXml(
+            `<row r="1"><c r="B1" t="inlineStr"><is><t>Model</t></is></c></row><row r="2"><c r="B2" t="inlineStr"><is><t>M300</t></is></c></row>`,
+          ),
+          "xl/worksheets/sheet2.xml": worksheetXml(
+            `<row r="1"><c r="B1" t="s"><v>0</v></c><c r="C1" t="s"><v>2</v></c></row><row r="7"><c r="B7" t="s"><v>1</v></c></row>`,
+          ),
+        },
+        `<si><t>Payload capacity</t></si><si><t>2.7 kg</t></si><si><t>Range</t></si>`,
+      ),
+    );
+    expect(result.outcome).toBe("extracted");
+    expect(result.cells.map((c) => [`${c.sheet}!${c.column}${c.row}`, c.header, c.value])).toEqual([
+      ["Sheet1!B1", "Model", "Model"],
+      ["Sheet1!B2", "Model", "M300"],
+      ["Sheet2!B1", "Payload capacity", "Payload capacity"],
+      ["Sheet2!C1", "Range", "Range"],
+      ["Sheet2!B7", "Payload capacity", "2.7 kg"],
+    ]);
+
+    const artifact = mapXlsxCellsToArtifacts(result.cells).find((a) => a.body_text === "2.7 kg");
+    expect(artifact?.locator.table).toContain("Sheet2!B7");
+    expect(artifact?.locator.table).toContain("Payload capacity");
+  });
+
+  it("does not carry a header from one sheet onto a later sheet that has no header row", async () => {
+    const result = await extractXlsx(
+      workbookZip(
+        [
+          { name: "Specs", target: "worksheets/sheet1.xml" },
+          { name: "Raw", target: "worksheets/sheet2.xml" },
+        ],
+        {
+          "xl/worksheets/sheet1.xml": worksheetXml(
+            `<row r="1"><c r="B1" t="inlineStr"><is><t>Payload capacity</t></is></c></row><row r="2"><c r="B2"><v>2.7</v></c></row>`,
+          ),
+          "xl/worksheets/sheet2.xml": worksheetXml(`<row r="7"><c r="B7"><v>99</v></c></row>`),
+        },
+      ),
+    );
+    expect(result.cells.map((c) => [`${c.sheet}!${c.column}${c.row}`, c.header, c.value])).toEqual([
+      ["Specs!B1", "Payload capacity", "Payload capacity"],
+      ["Specs!B2", "Payload capacity", "2.7"],
+      ["Raw!B7", null, "99"],
+    ]);
+  });
+
+  it("uses the real (renamed, decoded) sheet name and walks sheets in workbook order, not part order", async () => {
+    const result = await extractXlsx(
+      workbookZip(
+        [
+          { name: "Flight &amp; Payload", target: "worksheets/sheet2.xml" },
+          { name: "Notes", target: "worksheets/sheet1.xml" },
+        ],
+        {
+          "xl/worksheets/sheet1.xml": worksheetXml(`<row r="1"><c r="A1"><v>1</v></c></row>`),
+          "xl/worksheets/sheet2.xml": worksheetXml(`<row r="1"><c r="A1"><v>2</v></c></row>`),
+        },
+      ),
+    );
+    expect(result.cells.map((c) => [c.sheet, c.value])).toEqual([
+      ["Flight & Payload", "2"],
+      ["Notes", "1"],
+    ]);
+    expect(result.notes).not.toContain("workbook_sheet_list_missing");
+  });
+
+  it("reads an x:-prefixed workbook whose relationship prefix is not r:", async () => {
+    const workbook = `<?xml version="1.0"?><x:workbook xmlns:x="${MAIN_NS}" xmlns:rel="${REL_NS}"><x:sheets><x:sheet name='Ops' sheetId='1' rel:id='rId7'/></x:sheets></x:workbook>`;
+    const rels = `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId7" Type="${REL_TYPE}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`;
+    const result = await extractXlsx(
+      buildStoredZip([
+        { name: "[Content_Types].xml", body: "<Types/>" },
+        { name: "xl/workbook.xml", body: workbook },
+        { name: "xl/_rels/workbook.xml.rels", body: rels },
+        { name: "xl/worksheets/sheet1.xml", body: worksheetXml(`<row r="1"><c r="A1"><v>3</v></c></row>`) },
+      ]),
+    );
+    expect(result.cells.map((c) => [c.sheet, c.value])).toEqual([["Ops", "3"]]);
+  });
+
+  it("accepts a package-absolute target under xl/ (as openpyxl writes it)", async () => {
+    const result = await extractXlsx(
+      workbookZip([{ name: "Data", target: "/xl/worksheets/sheet1.xml" }], {
+        "xl/worksheets/sheet1.xml": worksheetXml(`<row r="1"><c r="A1"><v>4</v></c></row>`),
+      }),
+    );
+    expect(result.cells.map((c) => [c.sheet, c.value])).toEqual([["Data", "4"]]);
+  });
+
+  it.each([
+    ["a '..' target that leaves xl/", "../docProps/leak.xml", undefined],
+    ["a '..' segment inside the path", "worksheets/../../docProps/leak.xml", undefined],
+    ["an absolute target outside xl/", "/docProps/leak.xml", undefined],
+    ["an external target", "https://evil.example.com/docProps/leak.xml", "External"],
+    ["an external-mode target that looks local", "worksheets/sheet1.xml", "External"],
+    ["a URI scheme without TargetMode", "file:///docProps/leak.xml", undefined],
+    ["an opaque URI without TargetMode", "urn:docProps:leak.xml", undefined],
+    ["a backslash path", "..\\docProps\\leak.xml", undefined],
+    ["an empty segment", "worksheets//sheet1.xml", undefined],
+  ])("refuses %s and still extracts the safe sheet", async (_label, target, targetMode) => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    try {
+      const result = await extractXlsx(
+        workbookZip(
+          [
+            { name: "Safe", target: "worksheets/sheet1.xml" },
+            { name: "Escape", target, targetMode },
+          ],
+          {
+            "xl/worksheets/sheet1.xml": worksheetXml(`<row r="1"><c r="A1"><v>5</v></c></row>`),
+            "docProps/leak.xml": worksheetXml(`<row r="1"><c r="A1"><v>LEAKED</v></c></row>`),
+          },
+        ),
+      );
+      expect(result.outcome).toBe("extracted");
+      expect(result.cells.map((c) => [c.sheet, c.value])).toEqual([["Safe", "5"]]);
+      expect(result.notes).toContain("sheet_part_refused");
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("notes a sheet whose part is missing, and fails when no sheet resolves", async () => {
+    const result = await extractXlsx(
+      workbookZip([{ name: "Gone", target: "worksheets/sheet9.xml" }], {
+        "xl/worksheets/sheet1.xml": worksheetXml(`<row r="1"><c r="A1"><v>6</v></c></row>`),
+      }),
+    );
+    expect(result.outcome).toBe("parse_failed");
+    expect(result.cells).toEqual([]);
+    expect(result.notes).toContain("sheet_part_missing");
+    expect(result.notes).toContain("no_worksheet");
+  });
+
+  it("an empty second sheet does not fail the first", async () => {
+    const result = await extractXlsx(
+      workbookZip(
+        [
+          { name: "Specs", target: "worksheets/sheet1.xml" },
+          { name: "Blank", target: "worksheets/sheet2.xml" },
+        ],
+        {
+          "xl/worksheets/sheet1.xml": worksheetXml(`<row r="1"><c r="A1"><v>7</v></c></row>`),
+          "xl/worksheets/sheet2.xml": worksheetXml(""),
+        },
+      ),
+    );
+    expect(result.outcome).toBe("extracted");
+    expect(result.cells.map((c) => [c.sheet, c.value])).toEqual([["Specs", "7"]]);
+  });
+
+  it("skips chart and dialog sheets with a note, and extracts a hidden sheet as data with a note", async () => {
+    const result = await extractXlsx(
+      workbookZip(
+        [
+          { name: "Chart1", target: "chartsheets/sheet1.xml", type: "chartsheet" },
+          { name: "Dialog1", target: "dialogsheets/sheet1.xml", type: "dialogsheet" },
+          { name: "Hidden", target: "worksheets/sheet1.xml", state: "hidden" },
+          { name: "VeryHidden", target: "worksheets/sheet2.xml", state: "veryHidden" },
+        ],
+        {
+          "xl/chartsheets/sheet1.xml": worksheetXml(`<row r="1"><c r="A1"><v>chart</v></c></row>`),
+          "xl/dialogsheets/sheet1.xml": worksheetXml(`<row r="1"><c r="A1"><v>dialog</v></c></row>`),
+          "xl/worksheets/sheet1.xml": worksheetXml(`<row r="1"><c r="A1"><v>8</v></c></row>`),
+          "xl/worksheets/sheet2.xml": worksheetXml(`<row r="1"><c r="A1"><v>9</v></c></row>`),
+        },
+      ),
+    );
+    expect(result.cells.map((c) => [c.sheet, c.value])).toEqual([
+      ["Hidden", "8"],
+      ["VeryHidden", "9"],
+    ]);
+    expect(result.notes).toEqual(
+      expect.arrayContaining(["chartsheet_skipped", "dialogsheet_skipped", "hidden_sheet_extracted_as_data"]),
+    );
+  });
+
+  it("replaces control characters in a sheet name and caps it at 31 characters with a note", async () => {
+    const result = await extractXlsx(
+      workbookZip(
+        [
+          { name: "Payload&#10;capacity &amp; range per airframe type", target: "worksheets/sheet1.xml" },
+          { name: "&#9;", target: "worksheets/sheet2.xml" },
+        ],
+        {
+          "xl/worksheets/sheet1.xml": worksheetXml(`<row r="1"><c r="A1"><v>1</v></c></row>`),
+          "xl/worksheets/sheet2.xml": worksheetXml(`<row r="1"><c r="A1"><v>2</v></c></row>`),
+        },
+      ),
+    );
+    expect(result.cells.map((c) => c.sheet)).toEqual(["Payload capacity & range per ai", "Sheet2"]);
+    expect(result.notes).toEqual(expect.arrayContaining(["sheet_name_truncated", "sheet_name_missing"]));
+  });
+
+  it("falls back to every worksheet part, with a note, when workbook.xml is absent", async () => {
+    const result = await extractXlsx(
+      buildStoredZip([
+        { name: "[Content_Types].xml", body: "<Types/>" },
+        { name: "xl/worksheets/sheet10.xml", body: worksheetXml(`<row r="1"><c r="A1"><v>10</v></c></row>`) },
+        { name: "xl/worksheets/sheet2.xml", body: worksheetXml(`<row r="1"><c r="A1"><v>2</v></c></row>`) },
+      ]),
+    );
+    expect(result.cells.map((c) => [c.sheet, c.value])).toEqual([
+      ["Sheet2", "2"],
+      ["Sheet10", "10"],
+    ]);
+    expect(result.notes).toContain("workbook_sheet_list_missing");
+  });
+
+  it("stops at the total cell cap across sheets and says so", async () => {
+    const result = await extractXlsx(
+      workbookZip(
+        [
+          { name: "A", target: "worksheets/sheet1.xml" },
+          { name: "B", target: "worksheets/sheet2.xml" },
+        ],
+        {
+          "xl/worksheets/sheet1.xml": worksheetXml(`<row r="1"><c r="A1"><v>1</v></c><c r="B1"><v>2</v></c></row>`),
+          "xl/worksheets/sheet2.xml": worksheetXml(`<row r="1"><c r="A1"><v>3</v></c><c r="B1"><v>4</v></c></row>`),
+        },
+      ),
+      { maxCells: 3 },
+    );
+    expect(result.outcome).toBe("extracted");
+    expect(result.cells.map((c) => [c.sheet, c.value])).toEqual([
+      ["A", "1"],
+      ["A", "2"],
+      ["B", "3"],
+    ]);
+    expect(result.notes).toContain("cell_cap_reached");
+  });
+
+  it("has a finite default total cell cap", () => {
+    expect(DEFAULT_XLSX_LIMITS.maxCells).toBeGreaterThan(0);
+    expect(Number.isFinite(DEFAULT_XLSX_LIMITS.maxCells)).toBe(true);
+  });
+});
+
+describe("extractXlsx: XML text decoding and rich-text runs (T-212)", () => {
+  it("decodes entities in shared strings so units survive as text", async () => {
+    const result = await extractXlsx(
+      sharedSheetZip(
+        `<si><t>R&amp;D</t></si><si><t>&lt;5 kg</t></si><si><t>&#x2264;3 m</t></si><si><t>&amp;#60;</t></si>`,
+        `<row r="1"><c r="A1" t="s"><v>0</v></c></row><row r="2"><c r="A2" t="s"><v>1</v></c><c r="B2" t="s"><v>2</v></c><c r="C2" t="s"><v>3</v></c></row>`,
+      ),
+    );
+    expect(result.cells.map((c) => [`${c.column}${c.row}`, c.header, c.value])).toEqual([
+      ["A1", "R&D", "R&D"],
+      ["A2", "R&D", "<5 kg"],
+      ["B2", null, "≤3 m"],
+      ["C2", null, "&#60;"],
+    ]);
+  });
+
+  it('decodes t="str" formula results and inline strings', async () => {
+    const result = await extractXlsx(
+      sharedSheetZip(
+        "",
+        `<row r="1"><c r="A1" t="str"><f>"&lt;"&amp;"5 kg"</f><v>&lt;5 kg</v></c><c r="B1" t="inlineStr"><is><t>R&amp;D</t></is></c></row>`,
+      ),
+    );
+    expect(result.cells.map((c) => c.value)).toEqual(["<5 kg", "R&D"]);
+  });
+
+  it("joins every rich-text run of an inline string", async () => {
+    const result = await extractXlsx(
+      sharedSheetZip(
+        "",
+        `<row r="1"><c r="A1" t="inlineStr"><is><r><t>120</t></r><r><rPr><b/></rPr><t xml:space="preserve"> kg</t></r></is></c></row>`,
+      ),
+    );
+    expect(result.cells.map((c) => c.value)).toEqual(["120 kg"]);
+  });
+
+  it("excludes phonetic (rPh) runs from shared and inline strings", async () => {
+    const result = await extractXlsx(
+      sharedSheetZip(
+        `<si><t>東京</t><rPh sb="0" eb="2"><t>トウキョウ</t></rPh><phoneticPr fontId="1"/></si>`,
+        `<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="inlineStr"><is><r><t>大阪</t></r><x:rPh sb="0" eb="2"><x:t>オオサカ</x:t></x:rPh></is></c></row>`,
+      ),
+    );
+    expect(result.cells.map((c) => c.value)).toEqual(["東京", "大阪"]);
+  });
+});
+
+describe("extractXlsx: number formats from xl/styles.xml (T-212)", () => {
+  // cellXfs: 0 General, 1 built-in date (14), 2 built-in percent (9), 3 custom date-time, 4 custom unit text.
+  const styles = `<?xml version="1.0"?><styleSheet xmlns="${MAIN_NS}"><numFmts count="2"><numFmt numFmtId="164" formatCode="yyyy-mm-dd hh:mm"/><numFmt numFmtId="165" formatCode="0.0&quot; kg&quot;"/></numFmts><cellStyleXfs count="1"><xf numFmtId="0"/></cellStyleXfs><cellXfs count="5"><xf numFmtId="0" xfId="0"/><xf numFmtId="14" xfId="0" applyNumberFormat="1"/><xf numFmtId="9" xfId="0" applyNumberFormat="1"/><xf numFmtId="164" xfId="0" applyNumberFormat="1"/><xf numFmtId="165" xfId="0" applyNumberFormat="1"/></cellXfs></styleSheet>`;
+  const sheet = worksheetXml(
+    `<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c><c r="C1" t="s"><v>2</v></c><c r="D1" t="s"><v>3</v></c><c r="E1" t="s"><v>4</v></c></row>` +
+      `<row r="2"><c r="A2" s="1"><v>45291</v></c><c r="B2" s="2"><v>0.125</v></c><c r="C2" s="3"><f>A2+0.5</f><v>45291.5</v></c><c r="D2" s="4"><v>120</v></c><c r="E2" s="1" t="s"><v>5</v></c></row>`,
+  );
+  const shared = `<si><t>Inspected</t></si><si><t>Margin</t></si><si><t>Logged</t></si><si><t>Payload capacity</t></si><si><t>Note</t></si><si><t>45291</t></si>`;
+
+  function styledZip(workbookPr = "", stylesPart: string | null = styles): Uint8Array {
+    return workbookZip(
+      [{ name: "Flights", target: "worksheets/sheet1.xml" }],
+      { "xl/worksheets/sheet1.xml": sheet, ...(stylesPart === null ? {} : { "xl/styles.xml": stylesPart }) },
+      shared,
+      workbookPr,
+    );
+  }
+
+  it("cites a date serial as its ISO-8601 date and a percent cell as a percentage, under its header", async () => {
+    const result = await extractXlsx(styledZip());
+    expect(result.outcome).toBe("extracted");
+    expect(result.cells.filter((c) => c.row === 2).map((c) => [c.column, c.header, c.value])).toEqual([
+      ["A", "Inspected", "2023-12-31"],
+      ["B", "Margin", "12.5%"],
+      ["C", "Logged", "2023-12-31T12:00:00"],
+      ["D", "Payload capacity", "120"],
+      // A shared string under a date style is text, never reformatted.
+      ["E", "Note", "45291"],
+    ]);
+    expect(result.notes).not.toContain("number_format_unresolved");
+
+    const artifact = mapXlsxCellsToArtifacts(result.cells).find((a) => a.body_text === "2023-12-31");
+    expect(artifact?.locator.table).toContain("Flights!A2");
+    expect(artifact?.locator.table).toContain("Inspected");
+  });
+
+  it("formats only untyped and t=\"n\" cells: a formula string and a boolean under a date or percent style stay raw", async () => {
+    const typed = worksheetXml(
+      `<row r="1"><c r="A1" s="1" t="str"><f>TEXT(45291,"0")</f><v>45291</v></c><c r="B1" s="2" t="b"><v>1</v></c><c r="C1" s="1" t="n"><v>45291</v></c></row>`,
+    );
+    const result = await extractXlsx(
+      workbookZip([{ name: "Typed", target: "worksheets/sheet1.xml" }], {
+        "xl/worksheets/sheet1.xml": typed,
+        "xl/styles.xml": styles,
+      }),
+    );
+    expect(result.cells.map((c) => [c.column, c.value])).toEqual([
+      ["A", "45291"],
+      ["B", "1"],
+      ["C", "2023-12-31"],
+    ]);
+  });
+
+  it("uses the 1904 date system from workbook.xml", async () => {
+    const result = await extractXlsx(styledZip(`<workbookPr date1904="1"/>`));
+    const a2 = result.cells.find((c) => c.column === "A" && c.row === 2);
+    expect(a2?.value).toBe("2028-01-01");
+  });
+
+  it("keeps the raw value with a visible note when a styled cell's format cannot be resolved", async () => {
+    const result = await extractXlsx(styledZip("", null));
+    expect(result.outcome).toBe("extracted");
+    expect(result.cells.find((c) => c.column === "A" && c.row === 2)?.value).toBe("45291");
+    expect(result.notes).toContain("number_format_unresolved");
+  });
+});
+
+/** `count` styled blank cells (`<c r="A1" s="1"/>`...) in one row: scan work that emits nothing. */
+function blankCells(row: number, count: number): string {
+  return Array.from({ length: count }, (_, i) => `<c r="A${row}" s="${i + 1}"/>`).join("");
+}
+
+describe("extractXlsx: resource limits on sheets and scan work (T-212)", () => {
+  it("parses a worksheet part at most once when several sheets point at it, with a note", async () => {
+    const result = await extractXlsx(
+      workbookZip(
+        [
+          { name: "First", target: "worksheets/sheet1.xml" },
+          { name: "Again", target: "worksheets/./sheet1.xml" },
+          { name: "Absolute", target: "/xl/worksheets/sheet1.xml" },
+          { name: "Other", target: "worksheets/sheet2.xml" },
+        ],
+        {
+          "xl/worksheets/sheet1.xml": worksheetXml(`<row r="1"><c r="A1"><v>1</v></c></row>`),
+          "xl/worksheets/sheet2.xml": worksheetXml(`<row r="1"><c r="A1"><v>2</v></c></row>`),
+        },
+      ),
+    );
+    expect(result.cells.map((c) => [c.sheet, c.value])).toEqual([
+      ["First", "1"],
+      ["Other", "2"],
+    ]);
+    expect(result.notes).toContain("duplicate_sheet_part");
+  });
+
+  it("does not scan one large part once per <sheet> entry that points at it", async () => {
+    const sheets = Array.from({ length: 300 }, (_, i) => ({ name: `S${i + 1}`, target: "worksheets/sheet1.xml" }));
+    const result = await extractXlsx(
+      workbookZip(sheets, {
+        "xl/worksheets/sheet1.xml": worksheetXml(`<row r="1">${blankCells(1, 5)}<c r="B1"><v>7</v></c></row>`),
+      }),
+      { maxScannedCells: 20 },
+    );
+    expect(result.cells.map((c) => [c.sheet, c.value])).toEqual([["S1", "7"]]);
+    expect(result.notes).toContain("duplicate_sheet_part");
+    // Duplicates are dropped before the sheet cap and never reach the scan budget.
+    expect(result.notes).not.toContain("sheet_cap_reached");
+    expect(result.notes).not.toContain("scan_cap_reached");
+  });
+
+  it("reports each note once when nothing is extracted, so failure notes stay bounded", async () => {
+    const empty = await extractXlsx(
+      workbookZip(
+        Array.from({ length: 300 }, (_, i) => ({ name: `S${i + 1}`, target: "worksheets/sheet1.xml" })),
+        { "xl/worksheets/sheet1.xml": worksheetXml(`<row r="1"></row>`) },
+      ),
+    );
+    expect(empty.outcome).toBe("parse_failed");
+    expect(empty.notes).toContain("duplicate_sheet_part");
+    expect(empty.notes).toContain("no_cells");
+    expect(empty.notes).toHaveLength(new Set(empty.notes).size);
+
+    const missing = await extractXlsx(
+      workbookZip(
+        Array.from({ length: 300 }, (_, i) => ({ name: `S${i + 1}`, target: `worksheets/gone${i}.xml` })),
+        {},
+      ),
+    );
+    expect(missing.outcome).toBe("parse_failed");
+    expect(missing.notes).toContain("no_worksheet");
+    expect(missing.notes).toHaveLength(new Set(missing.notes).size);
+  });
+
+  it("parses a duplicated zip entry once when workbook.xml is absent", async () => {
+    const part = worksheetXml(`<row r="1"><c r="A1"><v>3</v></c></row>`);
+    const result = await extractXlsx(
+      buildStoredZip([
+        { name: "[Content_Types].xml", body: "<Types/>" },
+        { name: "xl/worksheets/sheet1.xml", body: part },
+        { name: "xl/worksheets/sheet1.xml", body: part },
+      ]),
+    );
+    expect(result.cells.map((c) => [c.sheet, c.value])).toEqual([["Sheet1", "3"]]);
+    expect(result.notes).toContain("duplicate_sheet_part");
+  });
+
+  it("walks at most maxSheets worksheets and says so", async () => {
+    const result = await extractXlsx(
+      workbookZip(
+        [1, 2, 3, 4].map((n) => ({ name: `S${n}`, target: `worksheets/sheet${n}.xml` })),
+        Object.fromEntries(
+          [1, 2, 3, 4].map((n) => [
+            `xl/worksheets/sheet${n}.xml`,
+            worksheetXml(`<row r="1"><c r="A1"><v>${n}</v></c></row>`),
+          ]),
+        ),
+      ),
+      { maxSheets: 2 },
+    );
+    expect(result.cells.map((c) => [c.sheet, c.value])).toEqual([
+      ["S1", "1"],
+      ["S2", "2"],
+    ]);
+    expect(result.notes).toContain("sheet_cap_reached");
+  });
+
+  it("caps the fallback worksheet list too", async () => {
+    const result = await extractXlsx(
+      buildStoredZip([
+        { name: "[Content_Types].xml", body: "<Types/>" },
+        ...[1, 2, 3].map((n) => ({
+          name: `xl/worksheets/sheet${n}.xml`,
+          body: worksheetXml(`<row r="1"><c r="A1"><v>${n}</v></c></row>`),
+        })),
+      ]),
+      { maxSheets: 2 },
+    );
+    expect(result.cells.map((c) => [c.sheet, c.value])).toEqual([
+      ["Sheet1", "1"],
+      ["Sheet2", "2"],
+    ]);
+    expect(result.notes).toContain("sheet_cap_reached");
+  });
+
+  it("counts blank cells against the scan budget and stops with a note", async () => {
+    const result = await extractXlsx(
+      sharedSheetZip("", `<row r="1"><c r="A1"><v>1</v></c>${blankCells(1, 10)}<c r="B1"><v>2</v></c></row>`),
+      { maxScannedCells: 8 },
+    );
+    expect(result.outcome).toBe("extracted");
+    expect(result.cells.map((c) => c.value)).toEqual(["1"]);
+    expect(result.notes).toContain("scan_cap_reached");
+    expect(result.notes).not.toContain("cell_cap_reached");
+  });
+
+  it("counts empty rows against the scan budget", async () => {
+    const emptyRows = Array.from({ length: 10 }, (_, i) => `<row r="${i + 2}"/>`).join("");
+    const result = await extractXlsx(
+      sharedSheetZip(
+        "",
+        `<row r="1"><c r="A1"><v>1</v></c></row>${emptyRows}<row r="20"><c r="A20"><v>2</v></c></row>`,
+      ),
+      { maxScannedCells: 8 },
+    );
+    expect(result.cells.map((c) => c.value)).toEqual(["1"]);
+    expect(result.notes).toContain("scan_cap_reached");
+  });
+
+  it("shares one scan budget across all sheets", async () => {
+    const result = await extractXlsx(
+      workbookZip(
+        [
+          { name: "Wide", target: "worksheets/sheet1.xml" },
+          { name: "Next", target: "worksheets/sheet2.xml" },
+        ],
+        {
+          "xl/worksheets/sheet1.xml": worksheetXml(`<row r="1"><c r="A1"><v>1</v></c>${blankCells(1, 6)}</row>`),
+          "xl/worksheets/sheet2.xml": worksheetXml(`<row r="1"><c r="A1"><v>2</v></c>${blankCells(1, 6)}</row>`),
+        },
+      ),
+      { maxScannedCells: 10 },
+    );
+    expect(result.cells.map((c) => [c.sheet, c.value])).toEqual([
+      ["Wide", "1"],
+      ["Next", "2"],
+    ]);
+    expect(result.notes).toContain("scan_cap_reached");
+  });
+
+  it("has finite default sheet and scan caps, with the scan cap above the cell cap", () => {
+    expect(MAX_SHEETS).toBe(256);
+    expect(DEFAULT_XLSX_LIMITS.maxSheets).toBe(MAX_SHEETS);
+    expect(Number.isFinite(DEFAULT_XLSX_LIMITS.maxScannedCells)).toBe(true);
+    expect(DEFAULT_XLSX_LIMITS.maxScannedCells).toBeGreaterThan(DEFAULT_XLSX_LIMITS.maxCells);
   });
 });
