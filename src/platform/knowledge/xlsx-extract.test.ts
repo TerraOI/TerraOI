@@ -317,14 +317,19 @@ function worksheetXml(sheetData: string): string {
 }
 
 /** A workbook with xl/workbook.xml + its rels; `parts` are the zip parts the rels may point at. */
-function workbookZip(sheets: SheetSpec[], parts: Record<string, string>, shared?: string): Uint8Array {
+function workbookZip(
+  sheets: SheetSpec[],
+  parts: Record<string, string>,
+  shared?: string,
+  workbookPr = "",
+): Uint8Array {
   const sheetEls = sheets
     .map(
       (s, i) =>
         `<sheet name="${s.name}" sheetId="${i + 1}"${s.state ? ` state="${s.state}"` : ""} r:id="rId${i + 1}"/>`,
     )
     .join("");
-  const workbook = `<?xml version="1.0"?><workbook xmlns="${MAIN_NS}" xmlns:r="${REL_NS}"><sheets>${sheetEls}</sheets></workbook>`;
+  const workbook = `<?xml version="1.0"?><workbook xmlns="${MAIN_NS}" xmlns:r="${REL_NS}">${workbookPr}<sheets>${sheetEls}</sheets></workbook>`;
   const relEls = sheets
     .map(
       (s, i) =>
@@ -643,6 +648,73 @@ describe("extractXlsx: XML text decoding and rich-text runs (T-212)", () => {
       ),
     );
     expect(result.cells.map((c) => c.value)).toEqual(["東京", "大阪"]);
+  });
+});
+
+describe("extractXlsx: number formats from xl/styles.xml (T-212)", () => {
+  // cellXfs: 0 General, 1 built-in date (14), 2 built-in percent (9), 3 custom date-time, 4 custom unit text.
+  const styles = `<?xml version="1.0"?><styleSheet xmlns="${MAIN_NS}"><numFmts count="2"><numFmt numFmtId="164" formatCode="yyyy-mm-dd hh:mm"/><numFmt numFmtId="165" formatCode="0.0&quot; kg&quot;"/></numFmts><cellStyleXfs count="1"><xf numFmtId="0"/></cellStyleXfs><cellXfs count="5"><xf numFmtId="0" xfId="0"/><xf numFmtId="14" xfId="0" applyNumberFormat="1"/><xf numFmtId="9" xfId="0" applyNumberFormat="1"/><xf numFmtId="164" xfId="0" applyNumberFormat="1"/><xf numFmtId="165" xfId="0" applyNumberFormat="1"/></cellXfs></styleSheet>`;
+  const sheet = worksheetXml(
+    `<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c><c r="C1" t="s"><v>2</v></c><c r="D1" t="s"><v>3</v></c><c r="E1" t="s"><v>4</v></c></row>` +
+      `<row r="2"><c r="A2" s="1"><v>45291</v></c><c r="B2" s="2"><v>0.125</v></c><c r="C2" s="3"><f>A2+0.5</f><v>45291.5</v></c><c r="D2" s="4"><v>120</v></c><c r="E2" s="1" t="s"><v>5</v></c></row>`,
+  );
+  const shared = `<si><t>Inspected</t></si><si><t>Margin</t></si><si><t>Logged</t></si><si><t>Payload capacity</t></si><si><t>Note</t></si><si><t>45291</t></si>`;
+
+  function styledZip(workbookPr = "", stylesPart: string | null = styles): Uint8Array {
+    return workbookZip(
+      [{ name: "Flights", target: "worksheets/sheet1.xml" }],
+      { "xl/worksheets/sheet1.xml": sheet, ...(stylesPart === null ? {} : { "xl/styles.xml": stylesPart }) },
+      shared,
+      workbookPr,
+    );
+  }
+
+  it("cites a date serial as its ISO-8601 date and a percent cell as a percentage, under its header", async () => {
+    const result = await extractXlsx(styledZip());
+    expect(result.outcome).toBe("extracted");
+    expect(result.cells.filter((c) => c.row === 2).map((c) => [c.column, c.header, c.value])).toEqual([
+      ["A", "Inspected", "2023-12-31"],
+      ["B", "Margin", "12.5%"],
+      ["C", "Logged", "2023-12-31T12:00:00"],
+      ["D", "Payload capacity", "120"],
+      // A shared string under a date style is text, never reformatted.
+      ["E", "Note", "45291"],
+    ]);
+    expect(result.notes).not.toContain("number_format_unresolved");
+
+    const artifact = mapXlsxCellsToArtifacts(result.cells).find((a) => a.body_text === "2023-12-31");
+    expect(artifact?.locator.table).toContain("Flights!A2");
+    expect(artifact?.locator.table).toContain("Inspected");
+  });
+
+  it("formats only untyped and t=\"n\" cells: a formula string and a boolean under a date or percent style stay raw", async () => {
+    const typed = worksheetXml(
+      `<row r="1"><c r="A1" s="1" t="str"><f>TEXT(45291,"0")</f><v>45291</v></c><c r="B1" s="2" t="b"><v>1</v></c><c r="C1" s="1" t="n"><v>45291</v></c></row>`,
+    );
+    const result = await extractXlsx(
+      workbookZip([{ name: "Typed", target: "worksheets/sheet1.xml" }], {
+        "xl/worksheets/sheet1.xml": typed,
+        "xl/styles.xml": styles,
+      }),
+    );
+    expect(result.cells.map((c) => [c.column, c.value])).toEqual([
+      ["A", "45291"],
+      ["B", "1"],
+      ["C", "2023-12-31"],
+    ]);
+  });
+
+  it("uses the 1904 date system from workbook.xml", async () => {
+    const result = await extractXlsx(styledZip(`<workbookPr date1904="1"/>`));
+    const a2 = result.cells.find((c) => c.column === "A" && c.row === 2);
+    expect(a2?.value).toBe("2028-01-01");
+  });
+
+  it("keeps the raw value with a visible note when a styled cell's format cannot be resolved", async () => {
+    const result = await extractXlsx(styledZip("", null));
+    expect(result.outcome).toBe("extracted");
+    expect(result.cells.find((c) => c.column === "A" && c.row === 2)?.value).toBe("45291");
+    expect(result.notes).toContain("number_format_unresolved");
   });
 });
 
