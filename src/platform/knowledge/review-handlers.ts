@@ -150,7 +150,14 @@ async function readJsonBody(
   }
   // Counts bytes as they stream and cancels past the cap, so a chunked or falsely declared body is
   // never buffered in full (#373 N1); a declared oversize is refused before any read.
-  const text = await readCappedBody(request, MAX_REQUEST_BODY_BYTES);
+  // A body stream that errors mid-read (client abort, connection reset) is a bad request, not a
+  // thrown 500 with no envelope (#400 N1).
+  let text: string | null;
+  try {
+    text = await readCappedBody(request, MAX_REQUEST_BODY_BYTES);
+  } catch {
+    return { ok: false, response: reply(400, "invalid_request") };
+  }
   if (text === null)
     return { ok: false, response: reply(413, "payload_too_large") };
   try {
