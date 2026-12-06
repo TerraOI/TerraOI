@@ -251,15 +251,16 @@ describe("extractPdfTextLayer", () => {
   // T-212 review of the NUL fix: a Type0 font with Identity-H shows 2-byte glyph ids, and a subset
   // font's ids are mostly `00xx`. This parser has no CMap decoding (pdf-format.ts), so such a page
   // decodes to every other character a NUL. Before the NUL fix that failed loudly in Postgres; with
-  // NUL mapped to U+FFFD it would be stored as garbage. A page whose text is at least half control
-  // characters is glyph codes, not text, and the document goes to the local box instead.
+  // NUL mapped to U+FFFD it would be stored as garbage. A page of at least 8 non-whitespace
+  // characters that is at least half control characters (or a document that is, summed over its
+  // pages) is glyph codes, not text, and the document goes to the local box instead.
   describe("glyph codes this parser cannot decode are routed, never stored as text", () => {
     const IDENTITY_H_HELLO = "<002B0048004F004F0052000300370048005600570003002B0048004F004F0052>";
 
     const expectRouted = (result: Awaited<ReturnType<typeof extractPdfTextLayer>>): void => {
       expect(result.outcome).toBe("no_text_layer");
       expect(result.text).toBe("");
-      expect(result.pages.every((page) => page.text === "")).toBe(true);
+      expect(result.pages).toEqual([]);
       expect(result.notes).toContain("undecoded_glyph_codes");
       expect(result.notes).toContain("no_text_layer");
     };
@@ -287,6 +288,51 @@ describe("extractPdfTextLayer", () => {
         ],
       });
       expectRouted(await extractPdfTextLayer(bytes));
+    });
+
+    // The ratio needs a sample. A page counts alone only with at least 8 non-whitespace characters;
+    // short pages are judged together over the whole document.
+    const GOOD_PAGE = { lines: ["Page one: compass calibration is current before every flight."] };
+    const pageOf = (literal: string) => ({ content: `BT /F1 12 Tf 72 720 Td (${literal}) Tj ET` });
+    const extract = async (pages: Parameters<typeof buildSyntheticPdf>[0]["pages"]) =>
+      extractPdfTextLayer(await buildSyntheticPdf({ pages }));
+
+    it("a long good page plus a page holding only (\\001) stays extracted", async () => {
+      const result = await extract([GOOD_PAGE, pageOf("\\001")]);
+      expect(result.outcome).toBe("extracted");
+      expect(result.pages.map((page) => page.page)).toEqual([1, 2]);
+      expect(result.notes).not.toContain("undecoded_glyph_codes");
+    });
+
+    it("a long good page plus a LaTeX-minus (\\0001) page stays extracted", async () => {
+      const result = await extract([GOOD_PAGE, pageOf("\\0001")]);
+      expect(result.outcome).toBe("extracted");
+      expect(result.pages[1]?.text).toBe("�1");
+      expect(result.notes).not.toContain("undecoded_glyph_codes");
+    });
+
+    it("exactly half control characters on a page of 8 routes; one fewer does not", async () => {
+      expectRouted(await extract([GOOD_PAGE, pageOf("A\\001B\\001C\\001D\\001")]));
+      const below = await extract([GOOD_PAGE, pageOf("A\\001B\\001C\\001DE")]);
+      expect(below.outcome).toBe("extracted");
+    });
+
+    it("interior tab, CR and LF count neither as codes nor as shown characters", async () => {
+      // Counted as codes, this page would be half codes; it is eight letters.
+      const spaced = await extract([pageOf("abcd\\t\\t\\t\\t\\r\\r\\n\\nefgh")]);
+      expect(spaced.outcome).toBe("extracted");
+      expect(spaced.pages[0]?.text).toContain("abcd\t\t\t\t");
+      // Counted as shown, this page would be a third codes; it is four codes in eight.
+      expectRouted(await extract([pageOf("\\001\\t\\001\\r\\001\\n\\001\\tabcd")]));
+    });
+
+    it("C1 bytes (0x80-0x9F) are WinAnsi punctuation, not codes", async () => {
+      const result = await extract([pageOf("abcdefgh\\200\\201\\202\\203\\204\\205\\206\\207")]);
+      expect(result.outcome).toBe("extracted");
+    });
+
+    it("several short glyph-only pages route together", async () => {
+      expectRouted(await extract([pageOf("\\000\\003\\000\\004"), pageOf("\\000\\005\\000\\006"), pageOf("\\000\\007")]));
     });
   });
 

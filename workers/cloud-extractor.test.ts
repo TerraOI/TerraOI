@@ -108,7 +108,9 @@ describe("createCloudExtractor (T-211 × T-212)", () => {
       payload: BASE_PAYLOAD,
       bytes: await buildSyntheticPdf({ pages: [{ content }] }),
     });
-    expect(result).toMatchObject({ outcome: "needs_local_box", reason: "no_text_layer" });
+    // Retarget notes are not persisted, so the reason itself must say why: undecoded glyph codes,
+    // not a missing text layer.
+    expect(result).toMatchObject({ outcome: "needs_local_box", reason: "replacement_ratio_high" });
     expect(result.notes).toContain("undecoded_glyph_codes");
   });
 

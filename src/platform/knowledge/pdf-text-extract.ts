@@ -233,14 +233,17 @@ function contentText(content: string, maxChars: number): string {
   return joined.length > maxChars ? joined.slice(0, maxChars) : joined;
 }
 
-/**
- * True when a page's text is at least half control characters (C0, or U+FFFD from a NUL), not
- * counting whitespace. That is not text: it is the 2-byte glyph ids of a Type0/Identity-H font, which
- * this parser does not decode (no CMap, pdf-format.ts). A subset font's ids are mostly `00xx`, so
- * every other character was a NUL; before NUL became U+FFFD that failed loudly in Postgres, and it
- * must not now be stored as garbage. Real text with a stray NUL stays far below half.
- */
-function looksLikeGlyphCodes(text: string): boolean {
+/** A sample smaller than this proves nothing: `(\001)` or a LaTeX minus `(\0001)` is one glyph. */
+const MIN_GLYPH_SAMPLE = 8;
+
+interface GlyphCodeCount {
+  /** Non-whitespace characters. */
+  shown: number;
+  /** Of those, C0 controls and U+FFFD (a NUL). C1 (0x80-0x9F) is WinAnsi punctuation, not counted. */
+  codes: number;
+}
+
+function countGlyphCodes(text: string): GlyphCodeCount {
   let shown = 0;
   let codes = 0;
   for (let i = 0; i < text.length; i += 1) {
@@ -249,7 +252,32 @@ function looksLikeGlyphCodes(text: string): boolean {
     shown += 1;
     if (code < 0x20 || code === 0xfffd) codes += 1;
   }
-  return shown > 0 && codes * 2 >= shown;
+  return { shown, codes };
+}
+
+/**
+ * True when text of at least `MIN_GLYPH_SAMPLE` non-whitespace characters is at least half control
+ * characters (C0, or U+FFFD from a NUL). That is not text: it is the 2-byte glyph ids of a
+ * Type0/Identity-H subset font with glyph ids < 0x2000, whose high byte is a control character and
+ * which this parser does not decode (no CMap, pdf-format.ts). Before NUL became U+FFFD the `00xx`
+ * ids failed loudly in Postgres; they must not now be stored as garbage. Real text with a stray NUL
+ * stays far below half.
+ *
+ * Not caught (follow-up, a structural `/Type0` or `/Identity-H` check on the page's fonts): glyph
+ * ids >= 0x2000, such as most CJK fonts, whose bytes read as printable Latin-1; and a page mixing
+ * glyph codes with enough real text from another font to stay under half.
+ */
+function looksLikeGlyphCodes({ shown, codes }: GlyphCodeCount): boolean {
+  return shown >= MIN_GLYPH_SAMPLE && codes * 2 >= shown;
+}
+
+/**
+ * The whole document goes to the local box (T-211), as `scan_truncated` and `page_budget_exceeded`
+ * fail the whole document rather than publish some of its pages: storing the readable pages without
+ * the glyph-code ones would be a partial document that looks complete.
+ */
+function undecodedGlyphCodes(featureNotesList: readonly string[]): PdfExtraction {
+  return { outcome: "no_text_layer", pages: [], text: "", notes: [...featureNotesList, "undecoded_glyph_codes", "no_text_layer"] };
 }
 
 function failed(notes: string[]): PdfExtraction {
@@ -324,6 +352,8 @@ export async function extractPdfTextLayer(
   let charBudget = budget.maxTextChars;
   let truncated = false;
   const pages: ExtractedPage[] = [];
+  // Short pages are too small to judge alone, so the document is also judged as a whole.
+  const documentGlyphs: GlyphCodeCount = { shown: 0, codes: 0 };
 
   for (let index = 0; index < pageContentRefs.length; index += 1) {
     let content = "";
@@ -360,16 +390,17 @@ export async function extractPdfTextLayer(
 
     const available = Math.max(0, charBudget - (index === 0 ? 0 : 2));
     const full = contentText(content, Number.MAX_SAFE_INTEGER);
-    if (looksLikeGlyphCodes(full)) {
-      // The whole document goes to the local box (T-211): one page of glyph codes left out of an
-      // "extracted" result would be a missing page that looks complete.
-      return { outcome: "no_text_layer", pages: [], text: "", notes: [...featureNotesList, "undecoded_glyph_codes", "no_text_layer"] };
-    }
+    const pageGlyphs = countGlyphCodes(full);
+    if (looksLikeGlyphCodes(pageGlyphs)) return undecodedGlyphCodes(featureNotesList);
+    documentGlyphs.shown += pageGlyphs.shown;
+    documentGlyphs.codes += pageGlyphs.codes;
     const text = full.slice(0, available);
     if (text.length < full.length) truncated = true;
     charBudget -= text.length + (index === 0 ? 0 : 2);
     pages.push({ page: index + 1, text });
   }
+
+  if (looksLikeGlyphCodes(documentGlyphs)) return undecodedGlyphCodes(featureNotesList);
 
   const notes = [...featureNotesList];
   if (truncated) notes.push("text_budget_exceeded");
