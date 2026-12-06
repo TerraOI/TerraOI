@@ -200,6 +200,11 @@ select is_empty($$
            ('public.exact_lookup_v1(uuid, text[], uuid, uuid[], text, integer)'::regprocedure),
            ('public.save_form_draft_v1(uuid, uuid, text, jsonb, uuid)'::regprocedure),
            ('public.submit_form_v1(uuid, uuid)'::regprocedure),
+           -- T-301 #220 N1/N2 (`20261204110000_forms_draft_read.sql`): the caller's own drafts and a
+           -- readable submitted row's values. SECURITY INVOKER under the form_submissions RLS,
+           -- `p_organisation_id` first, scope set inside (FAQ-0011); 080 tests 130-154.
+           ('public.list_form_drafts_v1(uuid, uuid)'::regprocedure),
+           ('public.get_form_submission_values_v1(uuid, uuid)'::regprocedure),
            -- T-202 PR-1 (`20261120215000_tenant_admin_rpc.sql`): the five tenant-admin write RPCs,
            -- each revoked from all four request roles inside the file that creates it and granted back
            -- to `authenticated` only. All five take `p_organisation_id` first and set the scope
