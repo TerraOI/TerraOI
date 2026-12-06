@@ -1641,6 +1641,7 @@ select is_empty($workerglobal$
     from pg_tablespace t
    where t.spcowner = 'toi_job_api'::regrole
   union all
+  -- ACL arm only: pg_parameter_acl has no owner column (parameters have no owner), so no OWNER arm.
   select 'parameter ' || pa.parname || ' ' || a.privilege_type
     from pg_parameter_acl pa
    cross join lateral aclexplode(pa.paracl) a
