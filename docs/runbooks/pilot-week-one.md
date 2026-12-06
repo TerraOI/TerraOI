@@ -13,7 +13,7 @@ Metric queries and alert rules live in [T-405](../tasks/T-405-dashboards-and-ale
 | 2 | Refusal / partial / unavailable counts **separately** | §14: refusing quickly is not a successful answer | T-405 / chat audit |
 | 2–3 | Four latency classes kept apart (route, retrieve, compose, verify) | §17.1 | T-405 model-chain metrics |
 | 3–4 | Which tier answered, per expert | §14.1: a cheap tier with poor quality must be visible | T-313 run audit (not claimable until `agent_runs`) |
-| 4–5 | Kill-switch drill recorded (platform / tenant / provider) | §15.2 gate item; T-304 owns the drill | T-304 + [incident-notes.md](incident-notes.md) (T-404) |
+| 4–5 | Kill-switch drill recorded (tenant suspension / expert / provider; no platform switch in M1) | §15.2 gate item; T-304 owns the drill | T-304 + [incident-notes.md](incident-notes.md) (T-404) |
 | 5–6 | Feedback → draft case count (locators only) | §14.1 step 5; #102 exit vs entry | [pilot-feedback-loop.md](pilot-feedback-loop.md) |
 | 7 | Outstanding owner steps still open | §20.8 honesty | Tables below + the T-406 rows in [docs/status/](../status/2026-W50.md) |
 
@@ -44,4 +44,4 @@ Paid-tier drift share, box-offline window, verification-pass floor, spend ceilin
 
 - Publishing a "green week" that mixed refusals into successes → **rewrite the row**; do not tick T-406 boxes on that evidence.
 - Starting the ≥2-week clock before the gate row exists → **stop**; that steals exit credit.
-- Filling `<owner-set>` thresholds with guessed values in-repo → **stop**; leave the placeholder and the plan §18.3 pointer.
+- Filling `<owner-set>` thresholds with guessed values in-repo → **stop**; leave the placeholder and the plan §18.3 / [observability.md](observability.md) pointer.

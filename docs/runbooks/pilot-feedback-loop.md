@@ -1,6 +1,6 @@
 # Pilot feedback → eval cases (plan §14.1 step 5, #102)
 
-**Status of this runbook: prepared; the loop has not been rehearsed on staging (#396).** On `main`: `rate_answer_v1` (`20261203224000_chat_feedback.sql`, [T-302](../tasks/T-302-feedback-save-knowledge.md) PR-1 [#305](https://github.com/TerraOI/TerraOI/pull/305)) and `draft_eval_case_from_feedback_v1` (`20261126170000_draft_eval_case_from_feedback.sql`). Still missing: the knowledge-submission reviewer queue ([T-302b](../tasks/T-302b-knowledge-submissions.md)) waits on contract [#307](https://github.com/TerraOI/TerraOI/issues/307), and the T-303 review read on [#306](https://github.com/TerraOI/TerraOI/issues/306). This file states the loop so week 4 does not invent a second one.
+**Status of this runbook: prepared; the loop has not been rehearsed on staging (#396).** On `main`: `rate_answer_v1` (`20261203224000_chat_feedback.sql`, [T-302](../tasks/T-302-feedback-save-knowledge.md) PR-1 [#305](https://github.com/TerraOI/TerraOI/pull/305)) and `draft_eval_case_from_feedback_v1` (`20261126170000_draft_eval_case_from_feedback.sql`). Still missing: a chat answer to rate (`rate_answer_v1` rates a delivered answer, pgTAP `085_chat_feedback` test 5; production chat waits on [T-117](../tasks/T-117-chat-composition.md), [#297](https://github.com/TerraOI/TerraOI/issues/297)); named UAV/GPR reviewers (plan §18.3 "Still open"); the knowledge-submission reviewer queue ([T-302b](../tasks/T-302b-knowledge-submissions.md)) waits on contract [#307](https://github.com/TerraOI/TerraOI/issues/307), and the T-303 review read on [#306](https://github.com/TerraOI/TerraOI/issues/306). This file states the loop so week 4 does not invent a second one.
 
 **Data rule:** `expectedEvidence` is a **locator**, never quoted client text. Precedent: [#114](https://github.com/TerraOI/TerraOI/pull/114) removed two quoted payloads from drafted eval cases and raised understated data classes. The same rule applies to every draft this loop produces (AGENTS §4.7; §6.2 propagation).
 
@@ -12,13 +12,13 @@
 | 2 | System opens a knowledge-submission / feedback row, not a published source | `AGENT` (the path T-302/T-302b owns) | [T-302b](../tasks/T-302b-knowledge-submissions.md) |
 | 3 | A draft eval case is created with `draft_eval_case_from_feedback_v1` (name as #102 settles it) carrying a source **locator** | `AGENT` | [#102](https://github.com/TerraOI/TerraOI/issues/102): pilot cases count toward the **exit** report, not the §14.1 entry threshold |
 | 4 | Eligible reviewer approves or rejects | `OWNER`-named UAV/GPR reviewer (plan §18.3) | [T-303](../tasks/T-303-eval-review-view.md); approval is a domain-expert act (§14.1, §20.8) |
-| 5 | Next F35 / nightly run picks up **approved** cases only | `AGENT` (T-312 harness) | [T-312](../tasks/T-312-eval-harness.md); draft rows must be ignored until approval |
+| 5 | Approved pilot cases go to the **exit** report, not to F35 | `AGENT` (T-312 harness) | [T-312](../tasks/T-312-eval-harness.md); on `main`, `export_approved_eval_cases_v1` omits `origin='pilot'` cases even after approval (pgTAP `090_eval_cases_and_runs` tests 52-53; `export-approved-cases.test.ts` "refuses origin === pilot even if a row is present (#102)"), so F35 never scores them (#102) |
 
 ## What "done" looks like for one rehearsal cycle
 
 1. One "Suggest correction" on a **synthetic** staging tenant produces a `draft` case.
 2. The case carries a locator (collection / source version / chunk id shape as the contract requires) and **zero** quoted client sentences.
-3. The next F35 run's result set does not treat that draft as scored until an eligible reviewer sets `approvedBy` / `approvedAt`.
+3. The next F35 run's result set does not contain that case, before or after an eligible reviewer sets `approvedBy` / `approvedAt` (pilot cases are omitted from export, #102).
 4. The register row cites the run ids and labels the cycle Observed or Planned with the named blocker.
 
 ## Entry vs exit (do not collapse these)

@@ -10,10 +10,10 @@ This runbook is the employee → decision ladder. Kill-switch mechanics stay in 
 |---|---|---|---|
 | "Wrong tenant / I see another company's data" | Isolation evidence: pgTAP `010`/`020`/`025`; preflight `node scripts/check-release-preflight.mjs --env <env>` (T-404, on `main`) | `OWNER` immediately — top severity | Do **not** flip a provider switch first; freeze, capture, then follow [incident-notes.md](incident-notes.md) |
 | "No answer / refused / unavailable" | Run id → which refusal key → whether evidence was empty vs failed (§8.2; §14: refusing quickly is not a successful answer) | On-call builder (`<owner-set>`) | Usually none; if a provider is poisoned, T-304 provider switch |
-| "Answer cites something I should not see" | Citation re-auth path (F24); collection/project ACL (T-214 when present) | `OWNER` + lane that owns the ACL | Tenant or platform switch only on `OWNER` decision |
+| "Answer cites something I should not see" | Citation re-auth path (F24); collection/project ACL (T-214 when present) | `OWNER` + lane that owns the ACL | Tenant suspension (`suspend_tenant_v1`) only on `OWNER` decision |
 | "Invite / sign-in broken" | Host exactness (F01/F02); membership state (`invited`/`active`/`removed`) | Lane 1 (T-102/T-201) | None |
 | "Upload / document missing" | Upload route 503 vs real error; the routes use `uploadDepsForRequest` (`upload-adapters.ts:88`), which returns `null` (503) when staging bindings are missing | Lane 2 | None |
-| "Model / provider slow or wrong" | [T-405](../tasks/T-405-dashboards-and-alerts.md) metric set ([observability.md](observability.md); merged in [#441](https://github.com/TerraOI/TerraOI/pull/441), SQL views not built); health once T-314 exists | On-call builder; `OWNER` for switch flip | Provider or platform switch per T-304 |
+| "Model / provider slow or wrong" | [T-405](../tasks/T-405-dashboards-and-alerts.md) metric set ([observability.md](observability.md); merged in [#441](https://github.com/TerraOI/TerraOI/pull/441), SQL views not built); health once T-314 exists | On-call builder; `OWNER` for switch flip | Provider switch per T-304 (no platform switch in M1) |
 
 ## Read-only diagnostic an agent may write · `AGENT`
 
@@ -30,9 +30,10 @@ Until those tables exist, the agent records **not run** for this half — never 
 
 | Switch | Stops | Does not undo | Who may flip |
 |---|---|---|---|
-| platform | new model calls platform-wide | data already sent; leased jobs | `OWNER` only (`<owner-set>` name) |
-| tenant | that tenant's agent runs and chat | published sources; rows already written | `OWNER` only |
-| provider | routing to one provider | requests that provider already received | `OWNER` only |
+| platform | Not in M1: not a storable switch kind (pgTAP `100_lifecycle_switches` test 16; #74 / #199 §4) | — | — |
+| tenant | Not a switch row: `suspend_tenant_v1` / `resume_tenant_v1` (test 15). A suspended tenant resolves no tenant context (`tenant_not_live`) | published sources; rows already written | `OWNER` only (`<owner-set>` name) |
+| expert | Records one expert as `off` (`set_lifecycle_switch_v1`, `lifecycle_switch_state_v1`) | anything already answered | `OWNER` only |
+| provider | Records one provider as `off`; `provider_switch_state_v1` reads it (tests 23, 32). No routing code on `main` reads it yet, so "stops routing" is not built | requests that provider already received | `OWNER` only |
 
 **§17.1 note, restated:** cancelling new model calls does not erase data already sent. Any incident involving an uncleared provider has two halves — stop the flow, then record what left — and the second half is an audit question (T-313), not a memory exercise.
 
@@ -43,15 +44,15 @@ Until those tables exist, the agent records **not run** for this half — never 
 
 ## Failure outcomes
 
-The packet's failure test, as expected outcomes. **Observed (local CI)** means a test on `main` asserts it in CI run [47604374789](https://github.com/TerraOI/TerraOI/actions/runs/47604374789) (`53719f6`); nothing here is staging evidence (#396).
+The packet's failure test, as expected outcomes. **Observed (CI)** means a test on `main` asserts it in CI run [47604374789](https://github.com/TerraOI/TerraOI/actions/runs/47604374789) (`53719f6`); nothing here is staging evidence (#396).
 
 | Failure | Expected, non-leaking outcome | Escalate to | Evidence on `main` | Label |
 |---|---|---|---|---|
-| Second invite while one is outstanding | `invite_member_v1` updates the one pending row and returns the same `invited` | None | `20261121190000_tenant_invitations.sql:132-143`; pgTAP `013_tenant_admin` tests 170-171 | Observed (local CI) |
-| Invited or removed membership signs in | No tenant scope; generic no-access page | Lane 1 (T-102/T-201) | `013_tenant_admin` test 41 (invited); `011_identity` test 16 (removed); `resolve-tenant-context.test.ts` | Observed (local CI) |
-| Link replayed on the wrong host | No session on the other host | Lane 1 (T-102) | `complete-magic-link.test.ts` "refuses tenant A's link and state cookie on tenant B's host" | Observed (local CI) |
-| Suspended tenant mid-pilot | Unknown-address page, nothing about the tenant | `OWNER` (who suspended it) | `src/app/(tenant)/login/page.test.tsx` "shows the unknown-address page for a suspended tenant" | Observed (local CI) |
-| Killed provider mid-pilot | The provider reads off and routing skips it | On-call builder; `OWNER` for the flip | `100_lifecycle_switches` tests 23, 32; what the employee sees is unbuilt (no chat answer, T-117, #297) | Observed (local CI) for the switch; Unverified for the message |
+| Second invite while one is outstanding | `invite_member_v1` updates the one pending row and returns the same `invited` | None | `20261121190000_tenant_invitations.sql:132-143`; pgTAP `013_tenant_admin` tests 170-171 | Observed (CI) |
+| Invited or removed membership signs in | No tenant scope; generic no-access page | Lane 1 (T-102/T-201) | Scope: `013_tenant_admin` test 41 (a legacy `invited` fixture); `011_identity` test 16 (removed); `resolve-tenant-context.test.ts` "identity without membership grants nothing, and a removed membership grants nothing". Page: `login-view.test.ts` "an invited membership grants no access on its own"; `(tenant)/login/page.test.tsx` "shows no-access for a non-member session" and "a live session with no membership row is what reaches no-access". On `main`, `invite_member_v1` writes a `tenant_invitations` row, not an `invited` membership, so an invitee signs in as a non-member | Observed (CI) |
+| Link replayed on the wrong host | No session on the other host | Lane 1 (T-102) | `complete-magic-link.test.ts` "refuses tenant A's link and state cookie on tenant B's host" | Observed (CI) |
+| Suspended tenant mid-pilot | Unknown-address page, nothing about the tenant | `OWNER` (who suspended it) | Signed in: `resolve-tenant-context.test.ts` "a suspended tenant produces nothing even for a member who was valid yesterday"; `login-view.test.ts` "a suspended tenant is tenant_not_live whatever the session says". Page: `src/app/(tenant)/login/page.test.tsx` "shows the unknown-address page for a suspended tenant" | Observed (CI) |
+| Killed provider mid-pilot | The provider reads `off` (`lifecycle_switch_state_v1`, and `provider_switch_state_v1` for the gateway) | On-call builder; `OWNER` for the flip | `100_lifecycle_switches` tests 23, 32. No routing code on `main` reads the switch, and what the employee sees is unbuilt (no chat answer, T-117, #297) | Observed (CI) for the switch read; Unverified (not built) for routing and the message |
 | Bounced invite | Not defined | Lane 1 (T-105) | No bounce handling on `main` (the Postmark adapter only sends) | Unverified: not built |
 
 ## Owner-step table
