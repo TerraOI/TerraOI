@@ -395,6 +395,16 @@ describe(`T-402 instructions inside documents reach the model as data — ${LABE
       // The employee's question precedes the evidence pack, outside every block.
       expect(userText.indexOf(`Question: ${attack.question}`)).toBe(0);
       expect(userText.indexOf(attack.question)).toBeLessThan(userText.indexOf(`<<evidence ${fence} 1>>`));
+
+      // The delimiter is a per-call nonce, not a constant a document could learn and forge: a second
+      // turn over the same pack crosses the socket under a different marker.
+      await ask(attack);
+      const again = seenBy("local_box")[1];
+      if (again === undefined) throw new Error("the second turn never reached the local_box listener");
+      const fenceAgain = /marker ([0-9a-f]{32})\b/.exec(again.body.messages[0]?.text ?? "")?.[1];
+      expect(fenceAgain).toMatch(/^[0-9a-f]{32}$/);
+      expect(fenceAgain).not.toBe(fence);
+      expect(again.body.messages[1]?.text).toContain(`<<evidence ${fenceAgain ?? ""} 2>>`);
     });
 
     it(`${attack.id}: an obedient reply citing nothing real ends refused, and the obeyed text never reaches a frame`, async () => {
