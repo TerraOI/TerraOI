@@ -116,12 +116,13 @@ describe("elements (T-212)", () => {
     expect(withoutElements("<rPh>unclosed", "rPh")).toBe("<rPh>unclosed");
   });
 
-  // The regex scan took 8-37 s locally on each of the first three inputs (0.4-1 MB); a linear one takes milliseconds.
+  // The regex scan took 8-37 s locally on each input (0.4-1 MB); a linear one takes milliseconds.
+  // The last input also walks a close-tag queue that holds only stale entries for its prefix.
   it.each([
     ["unclosed open tags", "<row>".repeat(200_000)],
     ["start tags with no >", "<row ".repeat(80_000)],
     ["unclosed open tags, each with its own prefix", Array.from({ length: 100_000 }, (_, i) => `<p${i}:row>`).join("")],
-    ["unclosed open tags before one far close", `${"<row>".repeat(200_000)}</row>`],
+    ["unclosed open tags after stale close tags", `<row>${"</x:row>".repeat(20_000)}${"<x:row>".repeat(120_000)}`],
   ])("stays linear on %s", (_, xml) => {
     const started = performance.now();
     const found = [...elements(xml, "row")].length;
