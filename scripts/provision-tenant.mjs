@@ -126,15 +126,20 @@ export function parseArgs(argv) {
 // timeZone construction for timezone, which "may be stricter, never looser". So this layer is kept
 // apart from RULES (which must equal the SQL, tests 9-9c), runs only on a value the floor accepted,
 // and only ever refuses: it never rewrites what the operator typed. Node's ICU zone list can differ
-// from Postgres's tzdata, so it refuses only what Intl rejects outright.
+// from Postgres's tzdata, so it refuses only what Intl rejects outright or spells differently only by
+// case. The locale check is of form, not a registry: getCanonicalLocales accepts an unassigned but
+// well-formed tag such as xx-XX.
 
-/** A locale Intl would canonicalise to something else (iw → he, eng → en, en-UK → en-GB) is refused. */
+/**
+ * A locale that is not well formed, or that Intl would canonicalise to something else (iw → he,
+ * eng → en, en-UK → en-GB), is refused. No language or region registry is consulted, so xx-XX passes.
+ */
 function intlLocaleProblem(locale) {
   let canonical;
   try {
     [canonical] = Intl.getCanonicalLocales(locale);
   } catch (error) {
-    if (error instanceof RangeError) return `locale "${locale}" is not a locale Intl recognises (Intl.getCanonicalLocales refuses it)`;
+    if (error instanceof RangeError) return `locale "${locale}" is not a well-formed locale (Intl.getCanonicalLocales refuses it)`;
     throw error;
   }
   if (canonical !== locale) {
@@ -143,15 +148,26 @@ function intlLocaleProblem(locale) {
   return null;
 }
 
-/** A zone Intl cannot construct a formatter for (Europe/Lndon, Factory, posixrules) is refused. */
+/**
+ * A zone Intl cannot construct a formatter for (Europe/Lndon, Factory, posixrules) is refused. So is
+ * one whose resolved zone equals it ignoring case but differs in case (europe/london, utc), because
+ * Intl matches zone names case-insensitively and the value would be stored as typed. Exact equality
+ * is never required: Intl resolves some valid links to another name (Europe/Kyiv → Europe/Kiev,
+ * US/Eastern → America/New_York). Remaining gap: a lowercase link that resolves to a different name
+ * (etc/utc → UTC, us/eastern → America/New_York) still passes, since nothing here lists every link.
+ */
 function intlTimezoneProblem(timezone) {
+  let resolved;
   try {
-    new Intl.DateTimeFormat("en", { timeZone: timezone });
+    resolved = new Intl.DateTimeFormat("en", { timeZone: timezone }).resolvedOptions().timeZone;
   } catch (error) {
     if (error instanceof RangeError) {
       return `timezone "${timezone}" is not a zone Intl knows (new Intl.DateTimeFormat refuses it): check the spelling against the IANA list, e.g. Europe/London`;
     }
     throw error;
+  }
+  if (resolved !== timezone && resolved.toLowerCase() === timezone.toLowerCase()) {
+    return `timezone "${timezone}" differs from the zone Intl resolves it to only by case: give "${resolved}" instead (nothing is rewritten for you)`;
   }
   return null;
 }

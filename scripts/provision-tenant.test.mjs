@@ -316,6 +316,33 @@ describe("validateRequest mirrors the database", () => {
     expect(request).toEqual(before);
   });
 
+  // #408 N1: new Intl.DateTimeFormat ignores case, so `europe/london` constructed a formatter and was
+  // stored as typed. The supervisor's rule: refuse when Intl's resolved zone equals the input ignoring
+  // case but differs in case. Never exact equality, since Intl resolves some valid links to another
+  // name (Europe/Kyiv -> Europe/Kiev, US/Eastern -> America/New_York on this Node).
+  it("17f a zone that differs from Intl's resolved zone only by case is refused, naming the cased form", () => {
+    for (const [timezone, cased] of [["europe/london", "Europe/London"], ["EUROPE/LONDON", "Europe/London"],
+      ["utc", "UTC"], ["Utc", "UTC"], ["etc/gmt+5", "Etc/GMT+5"]]) {
+      expect(RULES.timezone.test(timezone), timezone).toBe(true);
+      const errors = validateRequest({ ...VALID, timezone });
+      expect(errors, timezone).toHaveLength(1);
+      expect(errors[0], timezone).toMatch(/timezone/);
+      expect(errors[0], timezone).toContain(`"${cased}"`);
+    }
+    for (const timezone of ["Europe/Kyiv", "US/Eastern", "Etc/UTC", "GMT", "Europe/London", "UTC"]) {
+      expect(validateRequest({ ...VALID, timezone }), timezone).toEqual([]);
+    }
+  });
+
+  // #408 N2: Intl.getCanonicalLocales checks form, not a registry, so an unassigned but well-formed
+  // tag passes. The script must say what it checks and no more.
+  it("16d a well-formed locale no registry assigns (xx-XX) is accepted, and the wording claims only form", () => {
+    expect(validateRequest({ ...VALID, locale: "xx-XX" })).toEqual([]);
+    const source = readFileSync(path.join(here, "provision-tenant.mjs"), "utf8");
+    expect(source).not.toMatch(/locale Intl recognises/);
+    expect(source).toMatch(/not a well-formed locale/);
+  });
+
   it("18 an empty reason is refused", () => {
     expect(validateRequest({ ...VALID, reason: "   " }).join(" ")).toMatch(/reason/);
   });
@@ -489,6 +516,47 @@ describe("run", () => {
     expect(code).toBe(2);
     expect(connect).not.toHaveBeenCalled();
     expect(out.join("\n")).toMatch(/timezone/);
+  });
+
+  it("31c a zone in the wrong case exits 2 with one timezone error and dials nothing (#408 N1)", async () => {
+    const connect = vi.fn();
+    const out = [];
+    const code = await run({
+      argv: ["--slug", "acme-surveys", "--host", "acme-surveys.terraoi.app", "--name", "Acme Surveys",
+        "--timezone", "europe/london", "--reason", "because", "--requested-by", "ops@terraoi.test"],
+      env,
+      connect,
+      log: (l) => out.push(l),
+    });
+    expect(code).toBe(2);
+    expect(connect).not.toHaveBeenCalled();
+    const errors = out.filter((l) => l.startsWith("error: "));
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatch(/timezone/);
+    expect(errors[0]).toContain('"Europe/London"');
+  });
+
+  it("31d an accepted non-canonical zone and a region locale reach provision_tenant_v1 as typed (#408 N3)", async () => {
+    // US/Eastern is a valid link Intl resolves to America/New_York; en-GB is canonical. Neither may be
+    // rewritten on the way to the definer: the Intl layer only refuses.
+    const query = vi.fn(async () => provisionRow({
+      organisation_id: "9b8d0000-0000-4000-8000-000000000008",
+      host: "acme.terraoi.app",
+    }));
+    const code = await run({
+      argv: ["--slug", "acme", "--host", "acme.terraoi.app", "--name", "Acme",
+        "--timezone", "US/Eastern", "--locale", "en-GB",
+        "--reason", "pilot", "--requested-by", "ops@terraoi.test"],
+      env,
+      connect: () => ({ query, end: vi.fn() }),
+      log: () => {},
+    });
+    expect(code).toBe(0);
+    expect(query).toHaveBeenCalledTimes(1);
+    const [sqlText, params] = query.mock.calls[0];
+    expect(sqlText).toMatch(/toi_control\.provision_tenant_v1\(/);
+    expect(params[3]).toBe("en-GB");
+    expect(params[4]).toBe("US/Eastern");
   });
 
   it("32 exits 2 with not_configured when the binding is absent, and names the variable", async () => {
