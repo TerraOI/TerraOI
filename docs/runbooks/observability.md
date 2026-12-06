@@ -1,0 +1,112 @@
+# Observability: what is measured, what alerts, what nobody has set yet (plan §17.1)
+
+**Status: the metric set, the alert vocabulary and the rule evaluator exist and run (Observed, below). The SQL behind them does not.** No view, no read path, no dashboard and no alert destination exists yet, and none is invented here: the views are a migration, and a migration needs a pgTAP slot claimed in the daily sync ([COORDINATION §6b](../COORDINATION.md)). Slot `111` is proposed in [T-405's packet](../tasks/T-405-dashboards-and-alerts.md), not claimed. Nothing in this file has been configured in any provider console, because that is an `OWNER` action (§20.8).
+
+**The read path is server-only** (supervisor ruling S6, [#190 rulings](https://github.com/TerraOI/TerraOI/pull/190#issuecomment-6986310396)). Fleet metrics span tenants, and plan §3.2 gives a platform admin no automatic customer access, so there is no `ops.read` permission area and no grant to `anon` or `authenticated`. The views are aggregate and content-free, and the dashboard product reads them through its own NOLOGIN role (one role per server path, [#134](https://github.com/TerraOI/TerraOI/issues/134)), recorded on [T-004](../tasks/T-004-infrastructure.md) like the others. Tenant-facing spend views stay T-313's. `READ_PATH` in `scripts/ops-metrics.mjs` states the same, and its test fails if a grant or an `ops.read` area appears.
+
+Observed on this branch (`t-405-ops-metrics-takeover`, after merging `main` of 2026-12-05):
+
+```
+$ node scripts/check-ops-alerts.mjs --dry-run      → exit 0, 8 lines, each rule fired on its synthetic condition
+$ node scripts/check-ops-alerts.mjs --rules        → exit 0, the eight rules with the threshold key each still needs
+$ node scripts/check-ops-alerts.mjs                → exit 2 (usage), nothing evaluated
+```
+
+**What a green dry run does not mean:** it proves each rule is *capable* of firing. It is not an alert that was delivered, not a threshold that was chosen, and not a metric that was read from a database. §17.3 labels keep those apart for a reason.
+
+## What is measurable on `main` today
+
+Every metric declares the relation and columns it reads (`sourceColumns`), and a metric that cannot be measured says what is owed in `owedFor`: a `table:` no migration creates, a `column:` on a merged table, or a `writer:` for a merged column nothing writes yet. The unit test parses the merged migrations (`create table`, `alter table … add column`, and view select lists) and fails if a metric reads a column that is not there without saying so, or if an `owedFor` entry names something `main` already has. That is how [#192](https://github.com/TerraOI/TerraOI/pull/192) Round 3's B7 finding (nine tables called missing after they merged) is kept from recurring.
+
+| Source on `main` | Metrics that read it |
+|---|---|
+| `public.agent_runs` (T-104) | `interactive_latency_p95` |
+| `public.ingestion_jobs` (T-111, T-211) | queue depth and oldest age, expired leases, dead letters, other failures, attempt pressure (against `job_api.max_attempts()`), local-box and Worker extract age |
+| `job_api.reconciler_findings` (T-211) | `reconciler_findings` (stuck_job, recent_failure, missing_job) |
+| `public.embedding_indexes` (T-113) | `index_generation_publish_lag`, `published_generation_pinned` |
+| `public.source_versions` (T-111, T-213) | `quarantined_sources_count`, `review_backlog_age` (state `awaiting_review`) |
+| `public.outbox_events` (T-111, T-211) | `outbox_unprocessed_depth`, `outbox_oldest_lag` |
+| `public.budget_reservations`, `public.budget_accounts` (T-313 F19) | `budget_reservation_failure` (state `ambiguous`), `cost_per_answered_question` (units, not currency), `free_allowance_burn`, `paid_tier_share`, `per_tenant_fairness` |
+| `public.provider_health` (T-116, T-314 writer) | `provider_availability`, `local_box_uptime` |
+| `public.eval_results` + `eval_runs` (T-312) | `eval_score_by_tier` (per `chain_config.compose`), `expert_usefulness` (per `expert_key`) |
+| `toi_control.lifecycle_switches` (T-304) | `switch_state_age` |
+
+Still owed, each reported as `not_available` with its reason and **never `0`**:
+
+| Metric | What is missing | Owed by |
+|---|---|---|
+| `authz_anomaly_count`, `audit_write_failure_count`, `provider_latency_p95`, `fallback_rate`, `verification_pass_rate` | the run/attempt audit ledger | T-313 F22 (its SQL is not started per the T-313 packet) |
+| `budget_refused_runs` | a writer: `reserve_v1` refuses by raising and leaves no row, and nothing writes `agent_runs.refusal_reason` | T-313 and the chat path |
+| `collection_freshness_age` | `knowledge_collections.criticality` | needs-contract; which packet adds it is an owner decision |
+| `operational_reminder_lag` | a reminder schedule | TOI-07, after M1 (plan §15.1) |
+| `stale_saved_answers` | a saved-answer store | deferred after M1 (plan §15.0) |
+
+A multi-metric rule with any missing input is `not_available` listing those inputs, never `ok`.
+
+## The four latency classes stay four numbers
+
+§17.1 asks the dashboards to distinguish them; §14 measures them separately. One "latency" panel is how an ingestion backlog gets read as a slow answer, which is the misreading that sends the wrong person looking at the wrong half of the system.
+
+| Class | Metric (`scripts/ops-metrics.mjs`) | The one query |
+|---|---|---|
+| interactive | `interactive_latency_p95`; `provider_latency_p95` (owed, F22) | p95 of `completed_at - started_at` over finished runs, per expert; p95 of provider call duration |
+| ingestion queue | `ingestion_queue_depth`, `ingestion_queue_oldest_age`, `ingestion_lease_expired_count`, `ingestion_failed_not_replayed`, `ingestion_failed_other`, `ingestion_attempt_pressure`, `reconciler_findings` | over `public.ingestion_jobs` by `stage` and `executor`; dead letter = `status='failed' AND last_error='retries_exhausted'` ([#99](https://github.com/TerraOI/TerraOI/issues/99) / ADR-0005 §10b); the reconciler's three findings from T-211's view |
+| extraction / index | `extract_stage_age_local_box`, `extract_stage_age_cloud_worker`, `index_generation_publish_lag`, `published_generation_pinned` | oldest **in-flight** `extract` (`status in ('queued','leased','running')`, wait on `updated_at`); building→active lag; `status='active'` pin |
+| manual review | `review_backlog_age` | oldest `source_versions` row in `awaiting_review`, per collection |
+
+## The eight rules
+
+Five §17.1 classes plus the three named model-chain alarms. `thresholdKind: definitional` means §17.1 itself sets the number ("any audit write failure"); `owner_set` means nobody may fill it in from a builder's side (§18.3):
+
+| Rule | Class | Threshold | Proof it can fire (the dry run) | Live on `main` today |
+|---|---|---|---|---|
+| `authorization_anomalies` | authorization | `authz_anomaly_count_max` ⟨owner-set⟩ | 5 scope-mismatch denials vs ceiling 3 | `not_available` (F22) |
+| `audit_loss` | audit | definitional: any failed audit write | one failed write | `not_available` (F22) |
+| `budget_failure` | budget | `budget_refusal_count_max` ⟨owner-set⟩ | 10 refused runs + 2 ambiguous reservations vs 5 | `not_available` until refused runs have a writer |
+| `stale_critical_collections` | freshness | `critical_collection_max_age_seconds` ⟨owner-set⟩ | a critical collection 40 days stale vs 21 days | `not_available` (criticality) |
+| `stopped_operational_reminders` | scheduler | `reminder_overdue_max_seconds` ⟨owner-set⟩ | reminder lag and outbox lag both supplied | `not_available` (reminders are TOI-07) |
+| `paid_tier_share_drift` | model chain | `paid_tier_share_max` ⟨owner-set⟩, plus the owner's list of paid provider keys | 45% paid vs 25% | measurable once the paid list is set |
+| `box_offline_too_long` | model chain | `box_offline_max_seconds` ⟨owner-set⟩ | box offline and extract queue both over the window (ADR-0005: one stuck job blocks that box) | measurable |
+| `verification_pass_rate_below_baseline` | model chain | `verification_pass_floor` ⟨owner-set⟩ | pass rate and eval baseline both present | `not_available` (pass rate is F22; the eval baseline is measurable) |
+
+A rule with no threshold reports `threshold_unset` and **stays enabled for the next run**; it does not count as passing. A rule whose evaluation throws reports `evaluation_error`, the other rules are still evaluated, and the CLI exits 1 so nobody reads it as a clean run. `--thresholds` is refused with `--dry-run` or `--rules` (it would be ignored) and when given twice.
+
+## Panel list, and the `OWNER` lines
+
+| # | Panel | Source | Who |
+|---|---|---|---|
+| 1 | Queue age by stage and executor | `ingestion_queue_oldest_age`, `ingestion_queue_depth` | `AGENT` defines; `OWNER` picks the product |
+| 2 | Stuck, dead-letter and other failures | `reconciler_findings` (T-211's `job_api.reconciler_findings`), `ingestion_failed_not_replayed` (dead letter per #99 / ADR-0005 §10b), `ingestion_failed_other`, `ingestion_lease_expired_count`, `ingestion_attempt_pressure` | `AGENT` defines; **replay** under a new parser generation is T-405's own (#99 / ADR-0005 §10b), deferred past M1 |
+| 3 | Box health | `local_box_uptime` (`provider_health`, T-314) + `extract_stage_age_local_box` (in-flight only) | `AGENT` defines; `OWNER` runs the probe |
+| 4 | Corpus freshness and pinned generation | `collection_freshness_age` (owed: criticality), `quarantined_sources_count`, `published_generation_pinned` (`status='active'`), `index_generation_publish_lag` (`status='building'`) | `AGENT` defines |
+| 5 | Model chain per provider × task class | measurable: availability, eval score by tier, cost per answered question, free-allowance burn, paid-tier share, fairness, expert usefulness; owed (F22): latency, fallback rate, verification pass rate; owed (post-M1): stale saved answers | `AGENT` defines |
+| 6 | Review backlog | `review_backlog_age` | `AGENT` defines |
+| 7 | Kill switches | `switch_state_age` (expert and provider switches; the tenant switch is `organisations.status`) | `AGENT` defines |
+
+`OWNER` in the provider console, whichever product is chosen (Workers Observability + alert rules, an external APM, or a page over the server-only read path; an owner choice with a cost, and the metric definitions are written to survive any of the three):
+
+1. Create the dashboard and attach panels 1–7. `OWNER`
+2. Enter the seven ⟨owner-set⟩ thresholds above and the list of provider keys that count as paid, and **write the same numbers into the week's register** so a rule's behaviour is knowable without console access. `OWNER`
+3. Choose and test the alert destination (page, e-mail, or a channel) and record who is on call. `OWNER`. The destination does not exist in this repository, and a scheduled job that reads a production database needs a credential story that is still open: T-004's environment-support checkbox (where such a secret can live safely) is unticked, and the read role in step 4 does not exist yet.
+4. Create the dashboard product's NOLOGIN read role and its login user, and record them on T-004 (S6). `OWNER`
+5. Add the box-uptime probe and the OCR-queue-age probe per tenant box. `OWNER` ([box-offline-drill.md](box-offline-drill.md) proves detection within one check interval).
+6. Set retention for metric and log data. `OWNER` (§17.2 keeps the rollback artifact pair; retention decides how far back either can be read).
+7. No `.github/workflows/` alert job is written here, and none should be written by a builder: a workflow whose job is to page a human about production is a protected-path, owner-side change ([#180](https://github.com/TerraOI/TerraOI/issues/180) records the same scope limit).
+
+## Log and metric hygiene, as a check
+
+The machine half is `FORBIDDEN_OUTPUT_FIELDS` in `scripts/ops-metrics.mjs`: a metric's declared output columns are refused if they carry a prompt body, a personal prompt, document text, chunk text, a query string, a signed URL, an object key, a provider display name (grouping is by the registry's `provider_key`), eval case text, or a contact field. The test asserts the list is non-vacuous. Every metric is scoped: `organisation` rows carry `organisation_id` and never mix two tenants; `platform` rows (provider health, free-allowance burn, switches) carry no tenant column at all. Both are read server-only.
+
+The human half, restated from AGENTS §4.6/§4.7 and §17.1: no raw document in a log line, no credential in a message or a panel title, no alert body that quotes a user's prompt, and the content-rich audit views stay separate from ordinary operational counts. An operations metric must never become a way to read someone's corpus.
+
+## What has to happen before this is more than definitions
+
+| Step | Blocked on | Who |
+|---|---|---|
+| Claim pgTAP slot `111` and write the migration with the read-only views, read server-only (S6: no request-role grant, FAQ-0010 revokes by full signature) | the daily sync | lane + supervisor |
+| Alert dry-runs **on staging**, one verdict per rule in the register | a staging deploy of this evaluator and the read role (T-004, §20.8) | `OWNER` provisions, then `AGENT` runs |
+| The seven thresholds and the paid-provider list | §18.3 | `OWNER` |
+| The destination and the on-call line | T-004's plan-level checkbox | `OWNER` |
+| Dead-letter **replay** under a new parser generation | T-405's own, deferred past M1 ([#99](https://github.com/TerraOI/TerraOI/issues/99) / ADR-0005 §10b); observed now through `reconciler_findings` and `ingestion_failed_not_replayed` | lane (a later T-405 PR) |
+| `criticality`, so stale-critical alerts can evaluate | an owner decision on which packet adds it | `OWNER`, then that lane |
+| The F22 ledger, so five owed metrics can read | T-313 | lane 2 |
