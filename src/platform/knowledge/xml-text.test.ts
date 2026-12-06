@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { decodeXmlText, elements, withoutElements } from "./xml-text";
+import { decodeXmlText, elements, elementTexts, withoutElements } from "./xml-text";
 
 describe("decodeXmlText (T-212)", () => {
   it("decodes the five predefined XML entities", () => {
@@ -128,5 +128,59 @@ describe("elements (T-212)", () => {
     const found = [...elements(xml, "row")].length;
     expect(performance.now() - started).toBeLessThan(1000);
     expect(found).toBeLessThanOrEqual(1);
+  });
+});
+
+/** The text-run regex `elementTexts` replaces (`TEXT_RUN` in xlsx-extract.ts), kept as its reference. */
+function regexElementTexts(xml: string, name: string): string[] {
+  const pattern = new RegExp(`<((?:[A-Za-z_][\\w.-]*:)?)${name}(?=[\\s/>])[^>]*>([^<]*)<\\/\\1${name}>`, "g");
+  return [...xml.matchAll(pattern)].map((m) => m[2] ?? "");
+}
+
+describe("elementTexts (T-212)", () => {
+  it("matches the text-run regex on hand-picked cases", () => {
+    const cases = [
+      `<t>A</t><t xml:space="preserve"> B </t><x:t>C</x:t>`,
+      `<t>a<b/>c</t><t>d</t>`,
+      `<t/><t></t><t/></t>`,
+      `<x:t>a</t><t>b</x:t><y:t>c</y:t>`,
+      `<t <t>a</t>`,
+      `<t a="<t>">b</t>`,
+      `<ts>a</ts><t:t>b</t:t><tab/><t
+>c</t>`,
+      `<t>a</t ><t>b`,
+      `<t>unclosed`,
+      `<t `,
+      "",
+    ];
+    for (const xml of cases) expect([...elementTexts(xml, "t")], xml).toEqual(regexElementTexts(xml, "t"));
+  });
+
+  it("matches the text-run regex on seeded random markup", () => {
+    const pieces = [
+      ...["<t>", "</t>", "<t/>", '<t a="1">', "<t a='/'>", "<x:t>", "</x:t>", "<y:t/>", "</y:t>", "<ts>"],
+      ...["</ts>", "<t ", "/", ">", "<", "</", "text", " ", "<r>", "</r>"],
+    ];
+    const next = seeded(59);
+    for (let i = 0; i < 2000; i += 1) {
+      let xml = "";
+      const length = Math.floor(next() * 12);
+      for (let j = 0; j < length; j += 1) xml += pieces[Math.floor(next() * pieces.length)];
+      expect([...elementTexts(xml, "t")], xml).toEqual(regexElementTexts(xml, "t"));
+    }
+  });
+
+  // The regex re-scanned to the next `>` from every `<t `, so it was quadratic: 4 s locally at 180 KB,
+  // minutes on each of the first three inputs (0.9-1 MB). A linear scan takes milliseconds.
+  it.each([
+    ["start tags with no >", "<t ".repeat(300_000)],
+    ["start tags closed by one >", `${"<t ".repeat(300_000)}>`],
+    ["prefixed start tags closed by one >", `${"<x:t ".repeat(200_000)}>`],
+    ["text runs with the wrong close tag", "<t>a</x:t>".repeat(100_000)],
+  ])("stays linear on %s", (_, xml) => {
+    const started = performance.now();
+    const found = [...elementTexts(xml, "t")].length;
+    expect(performance.now() - started).toBeLessThan(1000);
+    expect(found).toBe(0);
   });
 });

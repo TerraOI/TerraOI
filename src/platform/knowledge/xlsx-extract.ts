@@ -1,6 +1,6 @@
 import { MAX_DECOMPRESSED_BYTES } from "./object-validator";
 import { entryText, readZipEntries, type ZipEntry } from "./ooxml-zip";
-import { attr, decodeXmlText, elements, NAME_END, PREFIX, START_TAG, withoutElements } from "./xml-text";
+import { attr, decodeXmlText, elements, elementTexts, NAME_END, PREFIX, START_TAG, withoutElements } from "./xml-text";
 import { displayNumber, readNumberFormats, type XlsxNumberFormats } from "./xlsx-number-format";
 
 /**
@@ -56,14 +56,13 @@ export interface XlsxExtractResult {
 // `r:id` on `<sheet>`; the relationships namespace may be bound to any prefix.
 const REL_ID_ATTR = /\s[A-Za-z_][\w.-]*:id\s*=\s*(?:"([^"]*)"|'([^']*)')/;
 const WORKSHEET_PART = /^xl\/worksheets\/sheet(\d+)\.xml$/i;
-const TEXT_RUN = new RegExp(`<${PREFIX}t${NAME_END}[^>]*>([^<]*)<\\/\\1t>`, "g");
 const CELL_START_TAG = new RegExp(`^<${PREFIX}c${NAME_END}[^>]*>`);
 const FORMULA = new RegExp(`<${PREFIX}f${NAME_END}`);
 const CACHED_VALUE = new RegExp(`<${PREFIX}v>([^<]*)<\\/\\1v>`);
 
 /** Text content of every `<t>` (any prefix) in `xml`, in order. */
 function textRuns(xml: string): string[] {
-  return [...xml.matchAll(TEXT_RUN)].map((m) => m[2] ?? "");
+  return Array.from(elementTexts(xml, "t"));
 }
 
 /** A shared or inline string item: every `<t>` run joined and decoded, phonetic runs excluded. */

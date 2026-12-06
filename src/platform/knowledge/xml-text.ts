@@ -107,6 +107,32 @@ export function withoutElements(xml: string, name: string): string {
   return out + xml.slice(from);
 }
 
+/**
+ * Raw character data of every `name` element (any prefix) that holds text and no markup, in order,
+ * matched as the regex `<P name(?=[\s/>])[^>]*>([^<]*)<\/P name>` would match them. Linear: that
+ * regex re-scanned to the next `>` from every `<t ` before it, so 180 KB of `<t ` took seconds. The
+ * next `>` and the next `<` only move forward, so each is found once and reused.
+ */
+export function* elementTexts(xml: string, name: string): Generator<string, undefined> {
+  const open = new RegExp(`<${PREFIX}${name}${NAME_END}`, "g");
+  let tagEnd = -1;
+  let textEnd = -1;
+  for (let m = open.exec(xml); m !== null; m = open.exec(xml)) {
+    const nameEnd = m.index + m[0].length;
+    if (tagEnd < nameEnd) tagEnd = xml.indexOf(">", nameEnd);
+    if (tagEnd < 0) return;
+    if (textEnd <= tagEnd) textEnd = xml.indexOf("<", tagEnd + 1);
+    if (textEnd < 0) return;
+    const close = `</${m[1] ?? ""}${name}>`;
+    if (xml.startsWith(close, textEnd)) {
+      yield xml.slice(tagEnd + 1, textEnd);
+      open.lastIndex = textEnd + close.length;
+    } else {
+      open.lastIndex = m.index + 1;
+    }
+  }
+}
+
 /** An attribute's value from a start tag: double or single quotes, optional whitespace around `=`. */
 export function attr(startTag: string, name: string): string | undefined {
   const m = new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`).exec(startTag);
