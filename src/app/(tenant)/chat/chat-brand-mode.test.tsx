@@ -7,9 +7,9 @@ vi.mock("next/font/google", () => ({
 }));
 
 import { company1Customer } from "@/components/auth/fixtures";
+import { CUSTOMER_HOST, customerLoaded } from "@/components/brand/customer-mode-fixtures";
 import { scanCustomerModePage } from "@/components/brand/customer-mode-scan";
 import { TenantShell } from "@/components/tenant-shell/tenant-shell";
-import { parseTenantBrand, type LoadedBrand } from "@/platform/branding/tenant-brand";
 
 import { ChatPanel } from "./chat-panel";
 
@@ -19,33 +19,13 @@ import { ChatPanel } from "./chat-panel";
  * marked islands, and the shell's routing island shows the real host.
  */
 
-const TENANT_HOST = "company1.terraoi.app";
+const TENANT_HOST = CUSTOMER_HOST;
 const EXPERTS = [{ key: "gpr-field-officer", label: "gpr-field-officer" }];
 
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
 });
-
-/** The validated customer-mode brand the scan reads its mode and host from (synthetic Company1). */
-function customerLoaded(): LoadedBrand {
-  const parsed = parseTenantBrand(TENANT_HOST, {
-    mode: "customer",
-    displayName: company1Customer.name,
-    descriptor: "Operational Intelligence",
-    tagline: company1Customer.tagline,
-    primary: company1Customer.primary,
-    onPrimary: company1Customer.onPrimary,
-    accent: company1Customer.accent,
-    showPoweredBy: false,
-    supportLabel: company1Customer.supportLabel,
-    reportOwner: "Company1",
-    emailSenderName: "Company1 Workspace",
-    documentPrefix: "C1OPS",
-  });
-  if (!parsed.ok) throw new Error(`fixture brand refused: ${parsed.reasons.join(", ")}`);
-  return parsed.brand;
-}
 
 describe("chat in customer mode (#65 remove-then-scan)", () => {
   it("the empty chat names no provider outside the islands and shows the host", () => {
