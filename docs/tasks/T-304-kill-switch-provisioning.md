@@ -50,6 +50,11 @@ deleting`), `tenant_domains.status` (`active | reserved | suspended`) and the `s
 not a new mechanism.
 **Answered:** **#45** — T-116 owns the provider registry ([#143](https://github.com/TerraOI/TerraOI/pull/143)); a provider
 switch is keyed on `model_providers.key`, with a foreign key once #143 merges ([#199](https://github.com/TerraOI/TerraOI/issues/199)).
+(History, 2026-12-04: #143 has merged and the foreign key has landed. The registry key is
+`public.model_providers.provider_key` (`20261113074600_provider_configuration.sql:36`); there is no `key`
+column. [`20261203221000_provider_switch_fk.sql`](../../supabase/migrations/20261203221000_provider_switch_fk.sql)
+adds a generated `lifecycle_switches.provider_key` (null for expert rows) that references it with
+`ON DELETE RESTRICT`; pgTAP 100 asserts it at 34b-34i.)
 **The expert switch** assumes [T-311](./T-311-expert-definitions.md)'s `tenant_experts`; if that has not
 merged, this packet lands platform, tenant and provider switches only and says so.
 **#62** — provisioning seeds brand defaults, but no packet owns `tenant_brands` (plan §6.1 names it;
