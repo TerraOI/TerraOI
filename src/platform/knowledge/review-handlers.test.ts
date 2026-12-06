@@ -678,3 +678,38 @@ describe.each(ROUTES)("review $name body cap while streaming", ({ handler, path,
     expect(streamed.cancelled()).toBe(false);
   });
 });
+
+/**
+ * A request whose body stream sends `failAfter` bytes in 1 KiB pieces and then errors, as when a
+ * client aborts mid-upload or the connection resets (#400 N1).
+ */
+function failingRequest(path: string, failAfter: number): Request {
+  const chunk = new TextEncoder().encode(" ".repeat(1_024));
+  let sent = 0;
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (sent >= failAfter) {
+        controller.error(new Error("connection reset"));
+        return;
+      }
+      controller.enqueue(chunk);
+      sent += chunk.byteLength;
+    },
+  });
+  return new Request(`https://company1.terraoi.test${path}`, {
+    method: "POST",
+    headers: { "content-type": "application/json", origin: ORIGIN },
+    body,
+    duplex: "half",
+  } as RequestInit);
+}
+
+describe.each(ROUTES)("review $name body stream error", ({ handler, path }) => {
+  it("answers a body stream that fails mid-read with 400 invalid_request and no RPC", async () => {
+    const { deps: d, calls } = countingDeps();
+    const res = await handler(failingRequest(path, 2 * 1_024), d);
+    expect(res.status).toBe(400);
+    expect((await res.json()).error.code).toBe("invalid_request");
+    expect(calls()).toBe(0);
+  });
+});
