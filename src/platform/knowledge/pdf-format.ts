@@ -114,7 +114,10 @@ export function scanObjects(bytes: Uint8Array, maxObjects: number): PdfObjectSca
     const objectNumber = Number(sliceLatin1(bytes, numStart, numEnd));
     const bodyStart = keyword + 3;
     let bodyEnd = indexOfAscii(bytes, "endobj", bodyStart);
-    const streamAt = indexOfAscii(bytes, "stream", bodyStart);
+    // Searched only up to this object's `endobj`: a `stream` past it is not this object's, and an
+    // unbounded search ran to the end of the file once per stream-less object (quadratic in a file
+    // that ends in many of them).
+    const streamAt = indexOfAscii(bodyEnd >= 0 ? bytes.subarray(0, bodyEnd) : bytes, "stream", bodyStart);
     if (streamAt >= 0 && (bodyEnd < 0 || streamAt < bodyEnd)) {
       const dict = sliceLatin1(bytes, bodyStart, streamAt);
       const lengthMatch = /\/Length\s+(\d+)/.exec(dict);
@@ -482,6 +485,22 @@ export function looksLikePdf(bytes: Uint8Array): boolean {
 export function hasPdfEof(bytes: Uint8Array): boolean {
   const from = Math.max(0, bytes.length - SIGNATURE_WINDOW);
   return indexOfAscii(bytes, "%%EOF", from) >= 0;
+}
+
+/**
+ * The references of an object whose whole body is an array of them, `N 0 obj [6 0 R 7 0 R] endobj`
+ * (an indirect `/Contents` array, ISO 32000-1 §7.7.3.3); null when the body is anything else. Reads
+ * only inside the span, and only past a leading `[`, so a large object of another kind costs nothing.
+ */
+export function readReferenceArray(bytes: Uint8Array, span: PdfObjectSpan): number[] | null {
+  let at = span.bodyStart;
+  while (at < span.bodyEnd && isWhitespace(bytes[at])) at += 1;
+  if (at >= span.bodyEnd || bytes[at] !== 0x5b) return null;
+  const close = indexOfAscii(bytes.subarray(0, span.bodyEnd), "]", at);
+  if (close < 0) return null;
+  const inside = sliceLatin1(bytes, at + 1, close);
+  if (inside.replace(/\d+\s+\d+\s+R/g, "").trim() !== "") return null; // not only references
+  return Array.from(inside.matchAll(/(\d+)\s+\d+\s+R/g), (match) => Number(match[1]));
 }
 
 /** `/Kids [ 3 0 R 5 0 R ... ]` — the page-tree order, which is the page-number order (F12). */

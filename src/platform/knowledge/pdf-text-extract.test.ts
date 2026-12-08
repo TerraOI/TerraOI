@@ -12,6 +12,9 @@ import { DEFAULT_EXTRACTION_LIMITS, extractPdfTextLayer } from "./pdf-text-extra
 // super-linear scan blows through it, CI jitter does not.
 const TIMING_LIMIT_MS = 750;
 
+const latin1 = (bytes: Uint8Array): string => Array.from(bytes, (b) => String.fromCharCode(b)).join("");
+const fromLatin1 = (text: string): Uint8Array => Uint8Array.from(text, (ch) => ch.charCodeAt(0));
+
 describe("extractPdfTextLayer", () => {
   it("keeps page numbers and page order for a two-page digital PDF", async () => {
     const bytes = await buildSyntheticPdf({
@@ -355,8 +358,6 @@ describe("extractPdfTextLayer", () => {
   // this parser applies none. Glyph ids >= 0x2000 (most CJK fonts) read as printable Latin-1 the
   // heuristic above cannot catch, so a `/Type0` font anywhere in the file routes the whole document.
   describe("a composite (/Type0) font routes the whole document", () => {
-    const latin1 = (bytes: Uint8Array): string => Array.from(bytes, (b) => String.fromCharCode(b)).join("");
-    const fromLatin1 = (text: string): Uint8Array => Uint8Array.from(text, (ch) => ch.charCodeAt(0));
     const FIXTURE_FONT = "/Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding";
     const GOOD_PAGE = { lines: ["Page one: compass calibration is current before every flight."] };
     // Printable glyph ids: "N-e\x870\xc60\xb90\xc8j_Vh", nowhere near half control characters.
@@ -444,6 +445,122 @@ describe("extractPdfTextLayer", () => {
       const result = await extractPdfTextLayer(bytes);
       expect(performance.now() - started).toBeLessThan(TIMING_LIMIT_MS);
       expect(result.outcome).toBe("extracted");
+    });
+  });
+
+  // ISO 32000-1 §7.7.3.3 (Table 30): a page's `/Contents` is absent (an empty page), a stream, or an
+  // array of streams, and that array may itself be an indirect object. Pages are objects 4.. and
+  // their content streams follow them, so with three pages page two is 5 and its stream is 8.
+  describe("page numbering and /Contents (ISO 32000-1 §7.7.3.3)", () => {
+    const THREE = [{ lines: ["Page one: compass calibration."] }, { lines: ["Page two: battery serials."] }, { lines: ["Page three: rotor arms."] }];
+    const edited = async (spec: Parameters<typeof buildSyntheticPdf>[0], edits: [string, string][], objects = ""): Promise<Uint8Array> => {
+      let text = latin1(await buildSyntheticPdf(spec));
+      for (const [from, to] of edits) {
+        expect(text).toContain(from);
+        text = text.replaceAll(from, to);
+      }
+      return fromLatin1(text.replace("trailer", `${objects}trailer`));
+    };
+    const streamObject = (n: number, content: string): string => `${n} 0 obj\n<< /Length ${content.length} >>\nstream\n${content}\nendstream\nendobj\n`;
+    const expectMissing = (result: Awaited<ReturnType<typeof extractPdfTextLayer>>): void => {
+      expect(result).toMatchObject({ outcome: "no_text_layer", pages: [], text: "" });
+      expect(result.notes).toEqual(["content_stream_missing", "no_text_layer"]);
+    };
+
+    it.each([
+      ["the page tree", []],
+      ["the document-order fallback", [["/Pages 2 0 R", "/Pages 77 0 R"]]],
+    ] as [string, [string, string][]][])("a page with no /Contents is blank but keeps its number, read from %s", async (_label, extra) => {
+      // Skipped, page three was reported as page two: every later F12 locator one page off.
+      const result = await extractPdfTextLayer(await edited({ pages: THREE }, [[" /Contents 8 0 R", ""], ...extra]));
+      expect(result.outcome).toBe("extracted");
+      expect(result.pages).toEqual([
+        { page: 1, text: "Page one: compass calibration." },
+        { page: 2, text: "" },
+        { page: 3, text: "Page three: rotor arms." },
+      ]);
+    });
+
+    it("a document of blank pages has no text layer, not an extracted blank", async () => {
+      const result = await extractPdfTextLayer(await edited({ pages: THREE.slice(0, 2) }, [[" /Contents 6 0 R", ""], [" /Contents 7 0 R", ""]]));
+      expect(result.outcome).toBe("no_text_layer");
+      expect(result.text).toBe("");
+    });
+
+    it("reads /Type/Page and /Type/Pages written without a space", async () => {
+      const result = await extractPdfTextLayer(await edited({ pages: THREE }, [["/Type /Pages", "/Type/Pages"], ["/Type /Page /", "/Type/Page/"]]));
+      expect(result.outcome).toBe("extracted");
+      expect(result.pages.map((page) => page.page)).toEqual([1, 2, 3]);
+      expect(result.notes).not.toContain("page_tree_fallback");
+    });
+
+    it("expands an indirect /Contents array, in order, and joins its streams between tokens", async () => {
+      // `(First...) Tj` + `T* (Second...) Tj ET` glued together is an unknown `TjT*`, losing "First".
+      const bytes = await edited(
+        { pages: [{ content: "BT /F1 12 Tf 72 720 Td (First stream of page one.) Tj" }] },
+        [["/Contents 5 0 R", "/Contents 70 0 R"]],
+        `70 0 obj\n[5 0 R 71 0 R]\nendobj\n${streamObject(71, "T* (Second stream of page one.) Tj ET")}`,
+      );
+      const result = await extractPdfTextLayer(bytes);
+      expect(result.outcome).toBe("extracted");
+      expect(result.pages).toEqual([{ page: 1, text: "First stream of page one.\nSecond stream of page one." }]);
+      expect(result.notes).toEqual([]);
+    });
+
+    it.each([
+      ["an object that is not in the file", "/Contents 66 0 R", ""],
+      ["an object that is neither a stream nor an array", "/Contents 66 0 R", "66 0 obj\n<< /Type /XObject >>\nendobj\n"],
+      ["an array of arrays (only one level is allowed)", "/Contents 66 0 R", "66 0 obj\n[67 0 R]\nendobj\n67 0 obj\n[8 0 R]\nendobj\n"],
+      ["an array holding something other than references", "/Contents 66 0 R", "66 0 obj\n[8 0 R null]\nendobj\n"],
+      ["an inline array longer than the dictionary window", `/Contents [${"8 0 R ".repeat(700)}]`, ""],
+    ])("page two's /Contents names %s: the whole document goes to the local box", async (_label, contents, objects) => {
+      expectMissing(await extractPdfTextLayer(await edited({ pages: THREE }, [["/Contents 8 0 R", contents]], objects)));
+    });
+
+    it("a later page that blows the decompression budget still fails the parse", async () => {
+      const spec = { pages: [{ lines: ["Unreadable page."] }, { compressed: true, lines: ["x"] }], expandContentToBytes: 400_000 };
+      const result = await extractPdfTextLayer(await edited(spec, [["/Contents 6 0 R", "/Contents 66 0 R"]]), { maxDecompressedBytes: 100_000 });
+      expect(result.outcome).toBe("parse_failed");
+      expect(result.notes).toContain("decompression_budget_exceeded");
+    });
+
+    it("caps content references at 16 per page across the document, after expansion", async () => {
+      const withReferences = async (count: number) =>
+        extractPdfTextLayer(await edited({ pages: [{ lines: ["One."] }] }, [["/Contents 5 0 R", "/Contents 70 0 R"]], `70 0 obj\n[${"5 0 R ".repeat(count)}]\nendobj\n`), {
+          maxPages: 2,
+        });
+      expect((await withReferences(32)).outcome).toBe("extracted");
+      const over = await withReferences(33);
+      expect(over).toMatchObject({ outcome: "parse_failed", pages: [], text: "" });
+      expect(over.notes).toContain("content_reference_budget_exceeded");
+    });
+
+    const padded = (n: number, size: number): string => `${n} 0 obj\n<< /Pad (${"x".repeat(size)}) >>\nendobj\n`;
+    it.each([
+      // Without the cut at each object's end, every search for `stream` runs on to the end of the file.
+      ["3,000 distinct stream-less objects", "/Contents 70 0 R", `70 0 obj\n[${Array.from({ length: 3000 }, (_, i) => `${1000 + i} 0 R`).join(" ")}]\nendobj\n${Array.from({ length: 3000 }, (_, i) => padded(1000 + i, 300)).join("")}`],
+      // Without the per-object memo, each reference scans the same 1 MB object again.
+      ["one 1 MB stream-less object 3,000 times", "/Contents 70 0 R", `70 0 obj\n[${"80 0 R ".repeat(3000)}]\nendobj\n${padded(80, 1_000_000)}`],
+      ["one 1 MB padded array 500 times", `/Contents [${"70 0 R ".repeat(500)}]`, `70 0 obj\n[80 0 R${" ".repeat(1_000_000)}]\nendobj\n`],
+    ])("stays fast on %s", async (_label, contents, objects) => {
+      const bytes = await edited({ pages: [{ lines: ["One."] }] }, [["/Contents 5 0 R", contents]], objects);
+      const started = performance.now();
+      const result = await extractPdfTextLayer(bytes);
+      expect(performance.now() - started).toBeLessThan(TIMING_LIMIT_MS);
+      expectMissing(result);
+    });
+
+    it("stays fast on 3,200 distinct unclosed arrays named from eight pages", async () => {
+      // Without the cut at each object's end, every search for an array's `]` runs to the end of the file.
+      const pages = Array.from({ length: 8 }, () => ({ lines: ["One."] }));
+      const refs = (page: number): string => Array.from({ length: 400 }, (_, i) => `${1000 + page * 400 + i} 0 R`).join(" ");
+      const edits = pages.map((_, page): [string, string] => [`/Contents ${12 + page} 0 R`, `/Contents [${refs(page)}]`]);
+      const objects = Array.from({ length: 3200 }, (_, i) => `${1000 + i} 0 obj\n[${" ".repeat(300)}\nendobj\n`).join("");
+      const bytes = await edited({ pages }, edits, objects);
+      const started = performance.now();
+      const result = await extractPdfTextLayer(bytes);
+      expect(performance.now() - started).toBeLessThan(TIMING_LIMIT_MS);
+      expectMissing(result);
     });
   });
 
