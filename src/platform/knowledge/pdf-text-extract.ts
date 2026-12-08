@@ -65,29 +65,37 @@ const DICT_WINDOW = 4096;
  */
 const MAX_OBJECT_STREAMS = 256;
 /**
- * Content-stream references per page, averaged over the document (after an indirect `/Contents`
- * array is expanded), before the document is refused as `content_reference_budget_exceeded`.
- * Writers put a page in one stream or a handful (one per incremental edit or layer); 16 on average
- * is far above that and still lets a single page carry hundreds. What it bounds is a few bytes of
- * `[5 0 R 5 0 R ...]` fanning out into thousands of reads and inflates.
+ * Content-stream references allowed per *allowed* page: the document-wide budget is
+ * `maxPages x 16` (3,200 at the default), counted after an indirect `/Contents` array is expanded,
+ * whatever the document's own page count; past it the document is refused as
+ * `content_reference_budget_exceeded`. Writers put a page in one stream or a handful (one per
+ * incremental edit or layer), so this is far above real files and still lets one page carry
+ * hundreds. What it bounds is a few bytes of `[5 0 R 5 0 R ...]` fanning out into thousands of
+ * reads and inflates.
  */
 const CONTENT_REFERENCES_PER_PAGE = 16;
+/** Page-tree depth (§7.7.3.2); a balanced tree this deep holds far more pages than `maxPages`. */
+const MAX_TREE_DEPTH = 16;
 /** No object has this number: a `/Contents` entry that is there but gave no reference resolves to nothing. */
 const UNREAD_CONTENTS = -1;
 const NAME_END = String.raw`(?![^\s()<>[\]{}/%])`;
+const TYPE_CATALOG = new RegExp(String.raw`/Type\s*/Catalog${NAME_END}`);
 const TYPE_PAGES = new RegExp(String.raw`/Type\s*/Pages${NAME_END}`);
 const TYPE_PAGE = new RegExp(String.raw`/Type\s*/Page${NAME_END}`);
-const CONTENTS_KEY = new RegExp(String.raw`/Contents${NAME_END}`);
+/** A page's `/Contents` is a reference or an array; an annotation's `/Contents` is a text string. */
+const CONTENTS_VALUE = /\/Contents\s*[[\d]/;
+const EMPTY_CONTENTS = /\/Contents\s*\[\s*\]/;
 
 /**
- * A page's `/Contents` references. Absent, the page is empty (ISO 32000-1 §7.7.3.3, Table 30) but
- * still takes its page number, or every later page's F12 locator would be off by one. Present with no
- * reference read (an inline array longer than `DICT_WINDOW`, a value this parser does not read), it is
- * not empty but unread, so it becomes `UNREAD_CONTENTS` and routes the document.
+ * A page's `/Contents` references, read from the page's whole dictionary (`dictOf`'s window would
+ * hide a `/Contents` written after a long `/Annots` array, as Word-style writers do). Absent, or an
+ * empty array, the page is empty (ISO 32000-1 §7.7.3.3, Table 30) but still takes its page number, or
+ * every later page's F12 locator would be off by one. A reference or array value that gave no
+ * reference (`[6 0 R null]`, unclosed) is not empty but unread: `UNREAD_CONTENTS`, which routes.
  */
 function pageContents(dict: string): number[] {
   const refs = referenceNumbers(dict, "/Contents");
-  return refs.length > 0 || !CONTENTS_KEY.test(dict) ? refs : [UNREAD_CONTENTS];
+  return refs.length > 0 || !CONTENTS_VALUE.test(dict) || EMPTY_CONTENTS.test(dict) ? refs : [UNREAD_CONTENTS];
 }
 
 /**
@@ -419,36 +427,57 @@ export async function extractPdfTextLayer(
   }
   const spans = scan.spans;
   const byNumber = new Map<number, PdfObjectSpan>();
-  for (const span of spans) if (!byNumber.has(span.objectNumber)) byNumber.set(span.objectNumber, span);
+  // The last definition of an object number wins: an incremental update appends the new revision
+  // of an object after the old one (ISO 32000-1 §7.5.6), and the old one's text is stale.
+  for (const span of spans) byNumber.set(span.objectNumber, span);
+  const wholeDict = (span: PdfObjectSpan): string => sliceLatin1(bytes, span.bodyStart, span.bodyEnd);
 
   // Page order comes from the page tree (`/Kids` order), which is the page-number order. Object
-  // order or xref order would silently renumber pages and corrupt every locator downstream.
-  const catalogSpan = spans.find((span) => dictOf(bytes, span).includes("/Type /Catalog"));
-  const pageTreeRoot = catalogSpan
-    ? referenceNumbers(dictOf(bytes, catalogSpan), "/Pages")[0]
-    : referenceNumbers(sliceLatin1(bytes, Math.max(0, bytes.length - DICT_WINDOW), bytes.length), "/Root")[0];
+  // order or xref order would silently renumber pages and corrupt every locator downstream. Without
+  // a `/Type /Catalog` (any spelling), the trailer's `/Root` names the catalog, not the tree.
+  const rootRef = referenceNumbers(sliceLatin1(bytes, Math.max(0, bytes.length - DICT_WINDOW), bytes.length), "/Root")[0];
+  const catalogSpan =
+    spans.findLast((span) => TYPE_CATALOG.test(dictOf(bytes, span))) ?? (rootRef === undefined ? undefined : byNumber.get(rootRef));
+  const pageTreeRoot = catalogSpan ? referenceNumbers(dictOf(bytes, catalogSpan), "/Pages")[0] : rootRef;
   if (pageTreeRoot === undefined) return failed(["no_page_tree", ...featureNotesList]);
 
   const pageContentRefs: number[][] = [];
-  const walk = (objectNumber: number | undefined, depth: number): void => {
-    if (objectNumber === undefined || depth > 16 || pageContentRefs.length > budget.maxPages) return;
-    const span = byNumber.get(objectNumber);
-    if (!span) return;
-    const dict = dictOf(bytes, span);
-    if (TYPE_PAGES.test(dict)) {
-      for (const kid of referenceNumbers(dict, "/Kids")) walk(kid, depth + 1);
+  const visited = new Set<number>();
+  let treeInvalid = false;
+  let pageMissing = false;
+  const walk = (objectNumber: number, depth: number): void => {
+    if (treeInvalid || pageContentRefs.length > budget.maxPages) return;
+    // §7.7.3.2: a tree. A node seen twice (a cycle, or a page listed twice) has no honest page
+    // number, and without this check `/Kids [2 0 R 2 0 R 2 0 R]` made k^depth calls.
+    if (visited.has(objectNumber) || depth > MAX_TREE_DEPTH) {
+      treeInvalid = true;
       return;
     }
-    if (TYPE_PAGE.test(dict)) pageContentRefs.push(pageContents(dict));
+    visited.add(objectNumber);
+    const span = byNumber.get(objectNumber);
+    const dict = span ? dictOf(bytes, span) : "";
+    if (TYPE_PAGES.test(dict)) {
+      for (const kid of referenceNumbers(dict, "/Kids")) walk(kid, depth + 1);
+    } else if (span && TYPE_PAGE.test(dict)) {
+      pageContentRefs.push(pageContents(wholeDict(span)));
+    } else if (depth > 0) {
+      // A kid this parser cannot read as a page (not in the file, in an object stream, §7.5.7, or
+      // of another type): it keeps its page number, so later locators stay right, and routes.
+      pageMissing = true;
+      pageContentRefs.push([]);
+    }
   };
   walk(pageTreeRoot, 0);
+  if (treeInvalid) return failed(["page_tree_invalid", ...featureNotesList]);
 
   if (pageContentRefs.length === 0) {
     // A document whose tree is broken or inlined: fall back to document order, which is the only
-    // ordering left that keeps some page numbering honest.
+    // ordering left that keeps some page numbering honest. Superseded revisions are not pages.
     for (const span of spans) {
       const dict = dictOf(bytes, span);
-      if (TYPE_PAGE.test(dict) && !TYPE_PAGES.test(dict)) pageContentRefs.push(pageContents(dict));
+      if (byNumber.get(span.objectNumber) === span && TYPE_PAGE.test(dict) && !TYPE_PAGES.test(dict)) {
+        pageContentRefs.push(pageContents(wholeDict(span)));
+      }
     }
     if (pageContentRefs.length > 0) featureNotesList.push("page_tree_fallback");
   }
@@ -538,8 +567,9 @@ export async function extractPdfTextLayer(
     pages.push({ page: index + 1, text });
   }
 
-  if (refusedFilters.length > 0 || contentMissing) {
-    return wholeDocumentToLocalBox(featureNotesList, ...refusedFilters, ...(contentMissing ? ["content_stream_missing"] : []));
+  if (refusedFilters.length > 0 || contentMissing || pageMissing) {
+    const missing = [...(contentMissing ? ["content_stream_missing"] : []), ...(pageMissing ? ["page_object_missing"] : [])];
+    return wholeDocumentToLocalBox(featureNotesList, ...refusedFilters, ...missing);
   }
   if (looksLikeGlyphCodes(documentGlyphs)) return wholeDocumentToLocalBox(featureNotesList, "undecoded_glyph_codes");
   // Only a document that would otherwise publish text: with none, it is `no_text_layer` anyway.

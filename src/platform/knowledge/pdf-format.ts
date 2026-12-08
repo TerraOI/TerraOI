@@ -86,6 +86,12 @@ export interface PdfObjectScan {
   truncated: boolean;
 }
 
+/**
+ * A direct `/Length`. `/Length 30 0 R` (an indirect length, §7.3.10) is not 30: read as 30 it cut a
+ * content stream to its first 30 bytes, so callers search for `endstream` instead.
+ */
+const LENGTH_ENTRY = /\/Length\s+(\d+)(?!\d|\s+\d+\s+R)/;
+
 export function scanObjects(bytes: Uint8Array, maxObjects: number): PdfObjectScan {
   const objects: PdfObjectSpan[] = [];
   let cursor = 0;
@@ -120,7 +126,7 @@ export function scanObjects(bytes: Uint8Array, maxObjects: number): PdfObjectSca
     const streamAt = indexOfAscii(bodyEnd >= 0 ? bytes.subarray(0, bodyEnd) : bytes, "stream", bodyStart);
     if (streamAt >= 0 && (bodyEnd < 0 || streamAt < bodyEnd)) {
       const dict = sliceLatin1(bytes, bodyStart, streamAt);
-      const lengthMatch = /\/Length\s+(\d+)/.exec(dict);
+      const lengthMatch = LENGTH_ENTRY.exec(dict);
       let dataStart = streamAt + "stream".length;
       if (bytes[dataStart] === 0x0d) dataStart += 1;
       if (bytes[dataStart] === 0x0a) dataStart += 1;
@@ -383,7 +389,7 @@ export function readStream(bytes: Uint8Array, span: PdfObjectSpan): PdfStreamDat
   let dataStart = streamAt + "stream".length;
   if (bytes[dataStart] === 0x0d) dataStart += 1;
   if (bytes[dataStart] === 0x0a) dataStart += 1;
-  const lengthMatch = /\/Length\s+(\d+)/.exec(dict);
+  const lengthMatch = LENGTH_ENTRY.exec(dict);
   const declared = lengthMatch ? Number(lengthMatch[1]) : Number.NaN;
   const dataEnd =
     Number.isFinite(declared) && dataStart + declared <= span.bodyEnd + 64

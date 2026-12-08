@@ -146,9 +146,11 @@ describe("readReferenceArray", () => {
     expect(read("[]")).toEqual([]);
   });
 
-  it("is null for any other body, and never reads past the object", () => {
+  it("is null for any other body", () => {
     expect(read("<< /Type /XObject >>")).toBeNull();
     expect(read("[6 0 R null]")).toBeNull();
-    expect(read("[6 0 R")).toBeNull(); // the next object's `]` is not this one's
+    // Unclosed. Null either way, so the cut at the object's end is guarded by the timing test on
+    // unclosed arrays in pdf-text-extract.test.ts, not here.
+    expect(read("[6 0 R")).toBeNull();
   });
 });
