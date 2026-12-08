@@ -33,8 +33,9 @@ export function concatBytes(parts: readonly Uint8Array[]): Uint8Array {
 export async function deflateZlib(bytes: Uint8Array): Promise<Uint8Array> {
   const stream = new CompressionStream("deflate");
   const writer = stream.writable.getWriter();
-  await writer.write(bytes as Uint8Array<ArrayBuffer>);
-  await writer.close();
+  // Not awaited before reading: once the output outgrows the stream's queue, a write that waits
+  // for it to drain never settles (input that compresses poorly hung here).
+  const written = writer.write(bytes as Uint8Array<ArrayBuffer>).then(() => writer.close());
   const reader = stream.readable.getReader();
   const chunks: Uint8Array[] = [];
   for (;;) {
@@ -42,6 +43,7 @@ export async function deflateZlib(bytes: Uint8Array): Promise<Uint8Array> {
     if (done) break;
     chunks.push(value);
   }
+  await written;
   return concatBytes(chunks);
 }
 

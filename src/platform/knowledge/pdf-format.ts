@@ -484,20 +484,46 @@ const FEATURE_TOKENS: Record<PdfFeature, readonly string[]> = {
 };
 
 /**
+ * The feature tokens by their first two bytes (`(b0 << 8) | b1`), as an index into a list: one table
+ * read per byte decides whether a token can start there, so the scan is one pass however many
+ * tokens there are. Eight passes of `indexOfAscii`, each stopping at every `/`, took 200 ms over the
+ * 14 MiB of `/` an object stream can inflate to.
+ */
+const FEATURE_PREFIXES = new Uint8Array(65_536);
+const FEATURE_CANDIDATES: [PdfFeature, string][][] = [[]];
+for (const [feature, tokens] of Object.entries(FEATURE_TOKENS) as [PdfFeature, readonly string[]][]) {
+  for (const token of tokens) {
+    const prefix = (token.charCodeAt(0) << 8) | token.charCodeAt(1);
+    if (FEATURE_PREFIXES[prefix] === 0) {
+      FEATURE_PREFIXES[prefix] = FEATURE_CANDIDATES.length;
+      FEATURE_CANDIDATES.push([]);
+    }
+    FEATURE_CANDIDATES[FEATURE_PREFIXES[prefix] as number]?.push([feature, token]);
+  }
+}
+
+/**
  * Which dangerous PDF facilities this file mentions. Detection is a byte scan, because a PDF is
  * untrusted input: the answer decides what is *reported*, never what is *run* (AGENTS.md §4.8).
+ * A feature is found when any of its tokens occurs anywhere in `bytes`, as a substring.
  */
 export function detectPdfFeatures(bytes: Uint8Array): Set<PdfFeature> {
   const found = new Set<PdfFeature>();
-  for (const feature of Object.keys(FEATURE_TOKENS) as PdfFeature[]) {
-    for (const token of FEATURE_TOKENS[feature]) {
-      if (indexOfAscii(bytes, token) >= 0) {
-        found.add(feature);
-        break;
-      }
+  const featureCount = Object.keys(FEATURE_TOKENS).length;
+  for (let i = 0; i + 1 < bytes.length && found.size < featureCount; i += 1) {
+    const candidates = FEATURE_PREFIXES[((bytes[i] as number) << 8) | (bytes[i + 1] as number)] as number;
+    if (candidates === 0) continue;
+    for (const [feature, token] of FEATURE_CANDIDATES[candidates] as [PdfFeature, string][]) {
+      if (!found.has(feature) && startsWithAscii(bytes, i, token)) found.add(feature);
     }
   }
   return found;
+}
+
+function startsWithAscii(bytes: Uint8Array, at: number, token: string): boolean {
+  if (at + token.length > bytes.length) return false;
+  for (let j = 0; j < token.length; j += 1) if (bytes[at + j] !== token.charCodeAt(j)) return false;
+  return true;
 }
 
 /** Metadata a reviewer must see: the file offered these facilities and the parser refused them. */
@@ -539,6 +565,58 @@ export function readReferenceArray(bytes: Uint8Array, span: PdfObjectSpan): numb
   const inside = sliceLatin1(bytes, at + 1, close);
   if (inside.replace(reference(), "").trim() !== "") return null; // not only references
   return Array.from(inside.matchAll(reference()), (match) => Number(match[1]));
+}
+
+/** One object of an object stream: its number, and its body's bounds in the inflated data. */
+export interface CompressedObjectEntry {
+  objectNumber: number;
+  start: number;
+  end: number;
+}
+
+/** Past this an integer in an object-stream header is no object number or offset any writer emits. */
+const MAX_HEADER_INTEGER = 0x7fffffff;
+
+/**
+ * The header of an object stream (ISO 32000-1 §7.5.7): `n` pairs of integers in the bytes before
+ * `first`, an object number and that object's offset from `first`. An object's body runs from
+ * `first + offset` to the next object's start, the last one to the end of the data.
+ *
+ * Null unless the header parses cleanly: nothing but integers and whitespace before `first`, exactly
+ * `n` pairs, offsets strictly increasing and inside the data. A null header is unreadable, not
+ * empty: the caller does not know which objects the stream holds. One pass over the header bytes,
+ * no strings: a hostile `/N` or `/First` costs at most the header's length, never an allocation of
+ * that size.
+ */
+export function parseObjectStreamHeader(data: Uint8Array, first: number, n: number): CompressedObjectEntry[] | null {
+  if (!Number.isSafeInteger(first) || first < 0 || first > data.length) return null;
+  if (!Number.isSafeInteger(n) || n < 0) return null;
+  const entries: CompressedObjectEntry[] = [];
+  let value = -1;
+  let pendingNumber = -1;
+  for (let i = 0; i <= first; i += 1) {
+    const byte = i < first ? (data[i] as number) : 0x20;
+    if (isDigit(byte)) {
+      value = (value < 0 ? 0 : value * 10) + (byte - 0x30);
+      if (value > MAX_HEADER_INTEGER) return null;
+      continue;
+    }
+    // §7.2.2 whitespace, NUL included; anything else (a comment, a delimiter, a sign) is not a header.
+    if (!isWhitespace(byte) && byte !== 0x00) return null;
+    if (value < 0) continue;
+    if (pendingNumber < 0) {
+      pendingNumber = value;
+    } else {
+      const start = first + value;
+      const previous = entries.at(-1);
+      if (start > data.length || (previous && start <= previous.start)) return null;
+      if (previous) previous.end = start;
+      entries.push({ objectNumber: pendingNumber, start, end: data.length });
+      pendingNumber = -1;
+    }
+    value = -1;
+  }
+  return pendingNumber < 0 && entries.length === n ? entries : null;
 }
 
 /** `/Kids [ 3 0 R 5 0 R ... ]` — the page-tree order, which is the page-number order (F12). */
