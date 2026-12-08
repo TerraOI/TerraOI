@@ -1,7 +1,15 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { ascii, buildSyntheticPdf, concatBytes, deflateZlib } from "./fixtures";
+import * as pdfFormat from "./pdf-format";
 import { DEFAULT_EXTRACTION_LIMITS, extractPdfTextLayer } from "./pdf-text-extract";
+
+// Every inflate the extractor makes goes through the real one; the decompression-budget tests read
+// the calls to check what a document inflated in total.
+vi.mock("./pdf-format", async (importOriginal) => {
+  const actual = await importOriginal<typeof pdfFormat>();
+  return { ...actual, inflateStream: vi.fn(actual.inflateStream) };
+});
 
 // T-112 extraction (plan §7.2 step 3, F12/F32): a digital PDF's text layer, with page locators.
 // The parser is an observer, never an interpreter — nothing inside the document is executed, and a
@@ -743,6 +751,14 @@ describe("extractPdfTextLayer", () => {
         expectRoutedAs(await extractPdfTextLayer(await packed([], [], { [where]: stale })), ["page_object_missing"]);
       });
 
+      it("the document-order fallback takes no page from a stream that shows the text << /Type /Page >>", async () => {
+        const pages = THREE.map((page, index) => (index === 1 ? { lines: ["A page is << /Type /Page >> in PDF syntax."] } : page));
+        const result = await extractPdfTextLayer(await edited({ pages }, [["/Pages 2 0 R", "/Pages 77 0 R"]]));
+        expect(result.outcome).toBe("extracted");
+        expect(result.pages.map((page) => page.text)).toEqual([THREE_TEXTS[0], "A page is << /Type /Page >> in PDF syntax.", THREE_TEXTS[2]]);
+        expect(result.notes).toEqual(["page_tree_fallback"]);
+      });
+
       it("an object defined in two object streams that nothing reads leaves the document extracted", async () => {
         const font = (n: number): Promise<string> => objectStream(n, [[81, "<< /Type /Font /Subtype /Type1 >>"]]);
         expectThree(await extractPdfTextLayer(await packed(TREE, [], { before: await font(61), after: await font(62) })));
@@ -766,6 +782,23 @@ describe("extractPdfTextLayer", () => {
         it("a top-level catalog and a compressed one the newest trailer names: routed", async () => {
           const bytes = withTrailer(await packed(TREE, [], { after: await NEWER() }), "/Size 92 /Root 90 0 R /Prev 0");
           expectRoutedAs(await extractPdfTextLayer(bytes), ["page_object_missing"]);
+        });
+
+        it("a page that shows the text << /Type /Catalog >> is no second catalog: its stream's bytes are not its dictionary", async () => {
+          const content = "BT /F1 12 Tf 72 700 Td (A catalog is << /Type /Catalog /Pages 2 0 R >> in PDF syntax) Tj ET";
+          const pdf = [
+            "%PDF-1.4\n",
+            "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n",
+            "2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n",
+            "3 0 obj << /Type /Page /Parent 2 0 R /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >> endobj\n",
+            `4 0 obj << /Length ${content.length} >> stream\n${content}\nendstream endobj\n`,
+            "5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n",
+            "trailer << /Root 1 0 R /Size 6 >>\n%%EOF\n",
+          ].join("");
+          const result = await extractPdfTextLayer(ascii(pdf));
+          expect(result.outcome).toBe("extracted");
+          expect(result.text).toBe("A catalog is << /Type /Catalog /Pages 2 0 R >> in PDF syntax");
+          expect(result.notes).toEqual([]);
         });
 
         it("one catalog, but the newest trailer's /Root names another object: routed", async () => {
@@ -862,6 +895,15 @@ describe("extractPdfTextLayer", () => {
         expectRoutedAs(result, ["content_stream_missing"]);
       });
 
+      it("a compressed /Contents array is never read as a stream at its offsets in the file", async () => {
+        // Object 75 is page two's /Contents, an array, last in the stream and padded, so its slice
+        // of the inflated data spans the file's first few kilobytes, where an unreferenced stream
+        // showing "Decoy" sits behind a long dictionary. Read there, page two would be the decoy.
+        const decoy = `90 0 obj\n<< /Pad (${"x".repeat(2_000)}) /Length 25 >>\nstream\nBT /F1 12 Tf (Decoy) Tj ET\nendstream\nendobj\n`;
+        const bytes = await packed(TREE, [["/Contents 8 0 R", "/Contents 75 0 R"]], { extra: [[75, "[8 0 R]"]], padding: 5_000, before: decoy });
+        expectThree(await extractPdfTextLayer(bytes));
+      });
+
       it("counts compressed objects against the object cap: past it, a stream is not indexed and routes", async () => {
         const fillers = (count: number): Promise<string> =>
           objectStream(61, Array.from({ length: count }, (_, i): [number, string] => [10_000 + i, "0"]));
@@ -874,21 +916,68 @@ describe("extractPdfTextLayer", () => {
       describe("the decompression budget", () => {
         // Page one's content inflates to ~85 KB; the object stream to ~20 KB, inside its quarter of
         // 100 KB. Either fits 100 KB, both do not.
-        const spec = { pages: [{ compressed: true, content: `BT /F1 12 Tf 72 720 Td (${THREE_TEXTS[0]}) Tj ET${" ".repeat(85_000)}` }, ...THREE.slice(1)] };
+        const pageOne = (padding: number) => ({ compressed: true, content: `BT /F1 12 Tf 72 720 Td (${THREE_TEXTS[0]}) Tj ET${" ".repeat(padding)}` });
+        const spec = { pages: [pageOne(85_000), ...THREE.slice(1)] };
         const limits = { maxDecompressedBytes: 100_000 };
+        const fontStream = (padding: number, number = 61, font = "<< /Type /Font /Subtype /Type1 >>"): Promise<string> =>
+          objectStream(number, [[81, font]], { padding });
 
-        it("an object stream read first never starves the pages into decompression_budget_exceeded", async () => {
-          const fonts = await objectStream(61, [[81, "<< /Type /Font /Subtype /Type1 >>"]], { padding: 20_000 });
-          const bytes = await packed([], [], { spec, after: fonts });
+        // `maxDecompressedBytes` is the total a document inflates, object streams and pages together:
+        // each inflate is allowed at most what earlier ones left, so the bytes held never pass it.
+        const inflatedBytes = async (bytes: Uint8Array): Promise<{ result: Awaited<ReturnType<typeof extractPdfTextLayer>>; total: number }> => {
+          const inflate = vi.mocked(pdfFormat.inflateStream);
+          inflate.mockClear();
+          const result = await extractPdfTextLayer(bytes, limits);
+          let total = 0;
+          for (const [index, [, allowed]] of inflate.mock.calls.entries()) {
+            expect(total + allowed).toBeLessThanOrEqual(limits.maxDecompressedBytes);
+            const outcome = await (inflate.mock.results[index]?.value as ReturnType<typeof pdfFormat.inflateStream>);
+            if (outcome.ok) total += outcome.data.byteLength;
+          }
+          expect(total).toBeLessThanOrEqual(limits.maxDecompressedBytes);
+          return { result, total };
+        };
+
+        it("is one total: a tree in an object stream and the pages share it, never more", async () => {
+          // ~20 KB of object stream and ~70 KB of page one: both fit 100 KB, and both are inflated.
+          const bytes = await packed(TREE, [], { spec: { pages: [pageOne(70_000), ...THREE.slice(1)] }, padding: 20_000 });
+          const { result, total } = await inflatedBytes(bytes);
+          expectThree(result);
+          expect(total).toBeGreaterThan(90_000);
+        });
+
+        it("is one total with object streams read after the pages, each against what the last one left", async () => {
+          // ~30 KB each, both past the 25 KB share: both are inflated after the pages, and both fit.
+          const bytes = await edited({ pages: THREE }, [], `${await fontStream(30_000)}${await fontStream(30_000, 62)}`);
+          const { result, total } = await inflatedBytes(bytes);
+          expectThree(result);
+          expect(total).toBeGreaterThan(60_000);
+        });
+
+        it("a page past what object streams left routes as decompression_budget_exceeded, never parse_failed", async () => {
+          // With the whole 100 KB the pages fit (and did before object streams were read); after the
+          // object stream's 20 KB they do not.
+          const bytes = await packed([], [], { spec, after: await fontStream(20_000) });
           expectThree(await extractPdfTextLayer(bytes));
-          // As before: the pages fit, the object stream does not fit what they left, so the font is unverified.
-          expectRoutedAs(await extractPdfTextLayer(bytes, limits), ["undecoded_glyph_codes", "composite_font_unverified"]);
+          const { result } = await inflatedBytes(bytes);
+          expectRoutedAs(result, ["decompression_budget_exceeded"]);
         });
 
         it("nor when the tree is in it: the document routes, it does not fail", async () => {
           const bytes = await packed(TREE, [], { spec, padding: 20_000 });
           expectThree(await extractPdfTextLayer(bytes));
-          expectRoutedAs(await extractPdfTextLayer(bytes, limits), ["undecoded_glyph_codes", "composite_font_unverified"]);
+          expectRoutedAs((await inflatedBytes(bytes)).result, ["decompression_budget_exceeded"]);
+        });
+
+        it("a page past the whole budget still fails the parse when object streams took none of it", async () => {
+          const over = { pages: [pageOne(120_000), ...THREE.slice(1)] };
+          const failure = { outcome: "parse_failed", notes: ["decompression_budget_exceeded"] };
+          // No object stream; and one that was not read (LZW), so it took nothing.
+          expect(await extractPdfTextLayer(await edited(over, []), limits)).toMatchObject(failure);
+          const unread = await objectStream(61, [[81, "<< /Type /Font >>"]], { filter: "LZWDecode" });
+          expect(await extractPdfTextLayer(await edited(over, [], unread), limits)).toMatchObject(failure);
+          // One that was read took part of it: routed.
+          expectRoutedAs(await extractPdfTextLayer(await edited(over, [], await fontStream(0)), limits), ["decompression_budget_exceeded"]);
         });
 
         it("the quarter is shared: two streams that each fit it but not together leave the second unread", async () => {
@@ -910,6 +999,13 @@ describe("extractPdfTextLayer", () => {
           it("one that revises a page read routes it (§7.5.6)", async () => {
             const update = await objectStream(60, [[5, REVISED_PAGE]], { padding: 30_000 });
             expectRoutedAs(await extractPdfTextLayer(await edited({ pages: THREE }, [], `${update}${REVISED_TEXT}`), limits), ["page_object_missing"]);
+          });
+
+          it("one that declares an action has it refused and noted, as one read before the pages", async () => {
+            const actions = await fontStream(30_000, 61, "<< /Type /Action /S /JavaScript /JS (app.alert(1)) >>");
+            const result = await extractPdfTextLayer(await edited({ pages: THREE }, [], actions), limits);
+            expect(result.outcome).toBe("extracted");
+            expect(result.notes).toEqual(["active_content_refused"]);
           });
 
           it("one that holds a /Type0 font routes as composite_font_type0", async () => {
