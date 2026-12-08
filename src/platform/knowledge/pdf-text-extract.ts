@@ -303,8 +303,9 @@ function wholeDocumentToLocalBox(featureNotesList: readonly string[], ...reasons
  * steps, and a miss stores garbage as text while a false hit only costs an OCR run on the box. An
  * object stream this parser cannot read may hold the font, so it counts as one too
  * (`composite_font_unverified`), and so does one with `/DecodeParms` or past `MAX_OBJECT_STREAMS`.
- * Linear: one byte scan, then one per object-stream dictionary window (the spans are disjoint) and
- * per inflated stream, inflation bounded by what the pages left over.
+ * Linear: one byte scan of the file, one of each object's dictionary window to find the object
+ * streams (the spans are disjoint), and one per inflated stream, inflation bounded by what the pages
+ * left over.
  */
 async function compositeFontNote(
   bytes: Uint8Array,
