@@ -73,6 +73,13 @@ const MAX_OBJECT_STREAMS = 256;
  * hostile `/First` cannot make the header scan as long as the decompression budget.
  */
 const MAX_OBJECT_STREAM_HEADER = 1024 * 1024;
+/**
+ * Object streams are inflated before the pages and held until the end, so they get a share of the
+ * decompression budget of their own: a quarter (16 MiB at the default), which bounds what is held
+ * at once to 1.25x the budget. Writers' object streams are small (the local corpus: 10 KB at most
+ * per file); past the share a stream is unread, which routes.
+ */
+const OBJECT_STREAM_BUDGET_SHARE = 4;
 
 /**
  * Whether an object stream's header (the bytes before `/First`) names one of `objects`: the first
@@ -605,9 +612,10 @@ export async function extractPdfTextLayer(
   const fileBody = (span: PdfObjectSpan): ObjectBody => ({ bytes, span, compressed: false });
 
   // Object streams (§7.5.7) are read before the walk: PDF 1.5+ writers keep the catalog, the page
-  // tree and the pages there. Metered against a budget of their own, so they never starve the pages
+  // tree and the pages there. Metered against a share of their own, so they never starve the pages
   // (`objectStreamNote` counts them against what the pages leave, as before).
-  const objectStreams = await readObjectStreams(bytes, spans, byNumber, budget.maxDecompressedBytes);
+  const objectStreamBudget = Math.floor(budget.maxDecompressedBytes / OBJECT_STREAM_BUDGET_SHARE);
+  const objectStreams = await readObjectStreams(bytes, spans, byNumber, objectStreamBudget);
   const compressed = indexObjectStreams(objectStreams, byNumber, MAX_OBJECTS_SCANNED - spans.length);
   // An action or an embedded file declared in a compressed object is refused like a top-level one.
   for (const stream of objectStreams) {

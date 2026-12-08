@@ -823,12 +823,13 @@ describe("extractPdfTextLayer", () => {
       });
 
       describe("the decompression budget", () => {
-        // Page one's content inflates to ~70 KB; the object stream to ~60 KB. Either fits 100 KB.
-        const spec = { pages: [{ compressed: true, content: `BT /F1 12 Tf 72 720 Td (${THREE_TEXTS[0]}) Tj ET${" ".repeat(70_000)}` }, ...THREE.slice(1)] };
+        // Page one's content inflates to ~85 KB; the object stream to ~20 KB, inside its quarter of
+        // 100 KB. Either fits 100 KB, both do not.
+        const spec = { pages: [{ compressed: true, content: `BT /F1 12 Tf 72 720 Td (${THREE_TEXTS[0]}) Tj ET${" ".repeat(85_000)}` }, ...THREE.slice(1)] };
         const limits = { maxDecompressedBytes: 100_000 };
 
         it("an object stream read first never starves the pages into decompression_budget_exceeded", async () => {
-          const fonts = await objectStream(61, [[81, "<< /Type /Font /Subtype /Type1 >>"]], { padding: 60_000 });
+          const fonts = await objectStream(61, [[81, "<< /Type /Font /Subtype /Type1 >>"]], { padding: 20_000 });
           const bytes = await packed([], [], { spec, after: fonts });
           expectThree(await extractPdfTextLayer(bytes));
           // As before: the pages fit, the object stream does not fit what they left, so the font is unverified.
@@ -836,9 +837,16 @@ describe("extractPdfTextLayer", () => {
         });
 
         it("nor when the tree is in it: the document routes, it does not fail", async () => {
-          const bytes = await packed(TREE, [], { spec, padding: 60_000 });
+          const bytes = await packed(TREE, [], { spec, padding: 20_000 });
           expectThree(await extractPdfTextLayer(bytes));
           expectRoutedAs(await extractPdfTextLayer(bytes, limits), ["undecoded_glyph_codes", "composite_font_unverified"]);
+        });
+
+        it("object streams get a quarter of it: a tree past that is unread and routes", async () => {
+          // ~30 KB inflated: inside 100 KB with nothing else inflated, past its 25 KB share.
+          const bytes = await packed(TREE, [], { padding: 30_000 });
+          expectThree(await extractPdfTextLayer(bytes, { maxDecompressedBytes: 200_000 }));
+          expectRoutedAs(await extractPdfTextLayer(bytes, limits), ["page_object_missing"]);
         });
       });
 
