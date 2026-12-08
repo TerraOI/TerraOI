@@ -366,11 +366,16 @@ describe("extractPdfTextLayer", () => {
       const at = text.indexOf("1 0 obj");
       return concatBytes([fromLatin1(text.slice(0, at)), before, fromLatin1(text.slice(at))]);
     };
-    const objectStream = async (inner: string, filter: "FlateDecode" | "LZWDecode"): Promise<Uint8Array> => {
-      const body = filter === "FlateDecode" ? await deflateZlib(ascii(inner)) : ascii(inner);
-      const dict = `<< /Type /ObjStm /N 1 /First 6 /Length ${body.byteLength} /Filter /${filter} >>`;
-      return concatBytes([ascii(`80 0 obj\n${dict}\nstream\n`), body, ascii("\nendstream\nendobj\n")]);
+    const objectStream = async (
+      inner: string,
+      filter: "FlateDecode" | "LZWDecode",
+      { extra = "", raw, number = 80 }: { extra?: string; raw?: Uint8Array; number?: number } = {},
+    ): Promise<Uint8Array> => {
+      const body = raw ?? (filter === "FlateDecode" ? await deflateZlib(ascii(inner)) : ascii(inner));
+      const dict = `<< /Type /ObjStm /N 1 /First 6 /Length ${body.byteLength} /Filter /${filter}${extra} >>`;
+      return concatBytes([ascii(`${number} 0 obj\n${dict}\nstream\n`), body, ascii("\nendstream\nendobj\n")]);
     };
+    const TYPE1_INNER = "81 0 << /Type /Font /Subtype /Type1 >>";
     const expectRouted = (result: Awaited<ReturnType<typeof extractPdfTextLayer>>, note: string): void => {
       expect(result).toMatchObject({ outcome: "no_text_layer", pages: [], text: "" });
       expect(result.notes).toEqual(["undecoded_glyph_codes", note, "no_text_layer"]);
@@ -399,8 +404,37 @@ describe("extractPdfTextLayer", () => {
     });
 
     it("an object stream this parser cannot read may hold one, so it routes too", async () => {
-      const stream = await objectStream("81 0 << /Type /Font /Subtype /Type1 >>", "LZWDecode");
+      const stream = await objectStream(TYPE1_INNER, "LZWDecode");
       expectRouted(await extractPdfTextLayer(await documentWith(FIXTURE_FONT, stream)), "composite_font_unverified");
+    });
+
+    it("an object stream that does not inflate may hold one, so it routes too", async () => {
+      const stream = await objectStream("", "FlateDecode", { raw: ascii("not zlib") });
+      expectRouted(await extractPdfTextLayer(await documentWith(FIXTURE_FONT, stream)), "composite_font_unverified");
+    });
+
+    it("object streams share the decompression budget the pages left over", async () => {
+      // Each inflates to ~60 KB with no /Type0 in it: either alone fits 100 KB, both together do not.
+      const inner = TYPE1_INNER + " ".repeat(60_000);
+      const streams = concatBytes([await objectStream(inner, "FlateDecode"), await objectStream(inner, "FlateDecode", { number: 82 })]);
+      const bytes = await documentWith(FIXTURE_FONT, streams);
+      expect((await extractPdfTextLayer(bytes)).outcome).toBe("extracted");
+      expectRouted(await extractPdfTextLayer(bytes, { maxDecompressedBytes: 100_000 }), "composite_font_unverified");
+    });
+
+    it("a predictor (ISO 32000-1 §7.4.4.4) can split the /Type0 spelling, so /DecodeParms routes", async () => {
+      const stream = await objectStream(TYPE1_INNER, "FlateDecode", { extra: " /DecodeParms << /Predictor 12 /Columns 4 >>" });
+      expectRouted(await extractPdfTextLayer(await documentWith(FIXTURE_FONT, stream)), "composite_font_unverified");
+    });
+
+    it("stays fast on 1 MB of tiny object streams: past the cap, the font is unverified", async () => {
+      const one = await objectStream("x", "FlateDecode");
+      const flood = concatBytes(Array.from({ length: Math.ceil(1_000_000 / one.byteLength) }, () => one));
+      const bytes = await documentWith(FIXTURE_FONT, flood);
+      const started = performance.now();
+      const result = await extractPdfTextLayer(bytes);
+      expect(performance.now() - started).toBeLessThan(TIMING_LIMIT_MS);
+      expectRouted(result, "composite_font_unverified");
     });
 
     it("stays linear on 1 MB of escaped near-miss names", async () => {

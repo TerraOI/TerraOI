@@ -56,6 +56,12 @@ export const DEFAULT_EXTRACTION_LIMITS: ExtractionLimits = {
 
 const MAX_OBJECTS_SCANNED = 20_000;
 const DICT_WINDOW = 4096;
+/**
+ * Object streams `compositeFontNote` inflates before calling the font unverified. Writers pack
+ * ~100-200 objects per stream (§7.5.7), so even a large document has tens; the cap bounds a flood
+ * of tiny ones, each a separate inflate, to a few milliseconds.
+ */
+const MAX_OBJECT_STREAMS = 256;
 
 export interface ExtractedPage {
   /** 1-based page number, taken from the page-tree order (F12 locators). */
@@ -296,8 +302,9 @@ function wholeDocumentToLocalBox(featureNotesList: readonly string[], ...reasons
  * (§7.7.3.4), matched against the `Tf` names its content uses — has a miss path at every one of those
  * steps, and a miss stores garbage as text while a false hit only costs an OCR run on the box. An
  * object stream this parser cannot read may hold the font, so it counts as one too
- * (`composite_font_unverified`). Linear: one byte scan, then one per object-stream dictionary window
- * (the spans are disjoint) and per inflated stream, inflation bounded by what the pages left over.
+ * (`composite_font_unverified`), and so does one with `/DecodeParms` or past `MAX_OBJECT_STREAMS`.
+ * Linear: one byte scan, then one per object-stream dictionary window (the spans are disjoint) and
+ * per inflated stream, inflation bounded by what the pages left over.
  */
 async function compositeFontNote(
   bytes: Uint8Array,
@@ -306,12 +313,23 @@ async function compositeFontNote(
 ): Promise<"composite_font_type0" | "composite_font_unverified" | null> {
   if (hasNameToken(bytes, "Type0")) return "composite_font_type0";
   let budgetLeft = inflateBudget;
+  let objectStreams = 0;
   for (const span of spans) {
     if (!hasNameToken(bytes.subarray(span.bodyStart, Math.min(span.bodyEnd, span.bodyStart + DICT_WINDOW)), "ObjStm")) continue;
-    // Cut at the span, so a dictionary with no `stream` keyword cannot send the search to the end
-    // of the file once per object.
+    // Each inflate has a fixed setup cost, so a flood of tiny object streams would cost more time
+    // than its bytes suggest; past the cap the font is unverified, which routes (the safe side).
+    objectStreams += 1;
+    if (objectStreams > MAX_OBJECT_STREAMS) return "composite_font_unverified";
+    // Cut at the span: readStream's `stream` search and its `endstream` fallback (no usable
+    // `/Length`) stay inside this object, so the scans over all object streams stay linear.
     const stream = readStream(bytes.subarray(0, span.bodyEnd), span);
     if (!stream || !isFlateOnlyChain(stream.filters)) return "composite_font_unverified";
+    // A predictor (§7.4.4.4) leaves the inflated bytes row-tagged and differenced, which can break
+    // the `/Type0` spelling apart; this parser does not undo predictors, so any `/DecodeParms` is
+    // unverified. `stream.dict` is latin1, one char per byte, so its length is its byte length.
+    if (hasNameToken(bytes.subarray(span.bodyStart, span.bodyStart + stream.dict.length), "DecodeParms")) {
+      return "composite_font_unverified";
+    }
     const inflated = await inflateBounded(stream.data, budgetLeft);
     if (!inflated.ok) return "composite_font_unverified";
     budgetLeft -= inflated.data.byteLength;
