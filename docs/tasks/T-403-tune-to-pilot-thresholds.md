@@ -58,7 +58,7 @@ Five hard rules, each one an acceptance test below rather than an intention:
 
 ## Done evidence
 
-`pnpm eval:ci` (the PR subset) and `pnpm eval:nightly` on staging, both on `main` since T-312; until staging is back ([#396](https://github.com/TerraOI/TerraOI/issues/396)) the nightly run reports `unavailable`, and this packet says so rather than hand-scoring anything. `pnpm verify`; the CI `database` job's `All tests successful. Files=N, Tests=M` line (no local run here); the staging run ids with per-tier scores; the filled §14.1 table pasted into the week-4 register with Observed labels; and for any threshold still short, the number, the levers tried and the recommendation to the gate — **move the date or cut a Thin item (§15.0); never the isolation column**.
+`pnpm eval:ci` (the PR subset) and `pnpm eval:nightly` on staging, both on `main` since T-312; until [T-312](./T-312-eval-harness.md) wires a live asker (after T-116 PR-5b) and the leads approve cases, no nightly run is a measurement. Once T-312's #474 fix lands it reports `unavailable`; before that it reports a pass that measures nothing ([#474 ruling](https://github.com/TerraOI/TerraOI/issues/474#issuecomment-7521300858)). This packet cites no nightly result before then, and says so rather than hand-scoring anything. `pnpm verify`; the CI `database` job's `All tests successful. Files=N, Tests=M` line (no local run here); the staging run ids with per-tier scores; the filled §14.1 table pasted into the week-4 register with Observed labels; and for any threshold still short, the number, the levers tried and the recommendation to the gate — **move the date or cut a Thin item (§15.0); never the isolation column**.
 
 ## Out of scope
 
