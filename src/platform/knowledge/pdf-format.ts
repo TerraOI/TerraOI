@@ -41,6 +41,12 @@ export interface PdfStreamData {
    * mistaken for "stored as written".
    */
   filters: string[];
+  /**
+   * Set only when `data` was read up to `endstream` (no usable `/Length`) and ended in CR LF: the
+   * same bytes with that CR kept. Either the EOL was CR LF or it was a lone LF after a data byte of
+   * 0x0D (§7.3.8.1 allows both), and only the decoder can tell; `inflateStream` tries both.
+   */
+  dataWithCr?: Uint8Array;
 }
 
 export function indexOfAscii(haystack: Uint8Array, needle: string, from = 0): number {
@@ -395,12 +401,29 @@ export function readStream(bytes: Uint8Array, span: PdfObjectSpan): PdfStreamDat
   let dataEnd = measured ? Math.min(dataStart + declared, span.bodyEnd) : indexOfAscii(bytes, "endstream", dataStart);
   if (dataEnd < 0 || dataEnd < dataStart) return null;
   // Read up to `endstream`, the EOL before it is not data (§7.3.8.1), and a zlib stream with even
-  // one byte after its end fails to inflate: every FlateDecode stream with an indirect `/Length`.
-  if (!measured && dataEnd > dataStart && bytes[dataEnd - 1] === 0x0a) dataEnd -= 1;
+  // one byte after its end fails to inflate: a FlateDecode stream with an indirect `/Length`. A CR
+  // before the LF may be the EOL's or the data's last byte, so both readings are kept.
+  let dataWithCr: Uint8Array | undefined;
+  if (!measured && dataEnd > dataStart && bytes[dataEnd - 1] === 0x0a) {
+    dataEnd -= 1;
+    if (dataEnd > dataStart && bytes[dataEnd - 1] === 0x0d) dataWithCr = bytes.subarray(dataStart, dataEnd);
+  }
   if (!measured && dataEnd > dataStart && bytes[dataEnd - 1] === 0x0d) dataEnd -= 1;
   const filters = parseFilterChain(dict);
   const single = filters.length === 1 && filters[0] !== UNREADABLE_FILTER ? (filters[0] as string) : null;
-  return { dict, data: bytes.subarray(dataStart, dataEnd), filter: single, filters };
+  const data = bytes.subarray(dataStart, dataEnd);
+  return dataWithCr ? { dict, data, filter: single, filters, dataWithCr } : { dict, data, filter: single, filters };
+}
+
+/**
+ * `inflateBounded` on a stream's stored bytes, and once more with the CR `readStream` dropped when
+ * that reading was ambiguous (`dataWithCr`) and the first one is not a zlib stream. At most two
+ * inflates of the same stored bytes, each under the same budget.
+ */
+export async function inflateStream(stream: PdfStreamData, budgetBytes: number): Promise<InflateResult> {
+  const first = await inflateBounded(stream.data, budgetBytes);
+  if (first.ok || first.reason === "budget" || !stream.dataWithCr) return first;
+  return inflateBounded(stream.dataWithCr, budgetBytes);
 }
 
 export type InflateResult = { ok: true; data: Uint8Array } | { ok: false; reason: "budget" | "corrupt" };

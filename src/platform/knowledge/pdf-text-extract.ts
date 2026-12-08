@@ -3,7 +3,7 @@ import {
   featureNotes,
   hasNameToken,
   hasPdfEof,
-  inflateBounded,
+  inflateStream,
   isFlateOnlyChain,
   looksLikePdf,
   readReferenceArray,
@@ -107,8 +107,10 @@ const CONTENT_REFERENCES_PER_PAGE = 16;
  * reference copies its stream into the page and reads it (or inflates it, and the decompression
  * budget meters only the output), so without a byte meter `[80 0 R 80 0 R ...]` over a 1 MB stream
  * read 1 MB per repeat: 200 ran the heap out. Distinct streams are disjoint spans of the file, so
- * only repeats can pass it: a small stream shared by every page (qpdf repeating a page) still fits,
- * and a large one repeated past the meter fails visibly (`content_reference_budget_exceeded`).
+ * only repeats can pass it: a small stream shared by every page (qpdf repeating a page) still fits.
+ * Past it the document goes to the local box (`content_reference_budget_exceeded`, `no_text_layer`),
+ * not `parse_failed`: N pages sharing one stream of S stored bytes pass it once N x S is over twice
+ * the file plus 1 MiB, and such a file (a form page repeated 60 times) is valid.
  */
 const CONTENT_REPEAT_BYTES = 1024 * 1024;
 /** Page-tree depth (§7.7.3.2); a balanced tree this deep holds far more pages than `maxPages`. */
@@ -442,7 +444,7 @@ async function objectStreamNote(
     if (hasNameToken(bytes.subarray(span.bodyStart, span.bodyStart + stream.dict.length), "DecodeParms")) {
       return "composite_font_unverified";
     }
-    const inflated = await inflateBounded(stream.data, budgetLeft);
+    const inflated = await inflateStream(stream, budgetLeft);
     if (!inflated.ok) return "composite_font_unverified";
     budgetLeft -= inflated.data.byteLength;
     if (hasNameToken(inflated.data, "Type0")) return "composite_font_type0";
@@ -561,9 +563,10 @@ export async function extractPdfTextLayer(
         const stream = streamOf(leaf);
         references += 1;
         stored += stream?.data.length ?? 0;
-        if (references > referenceBudget || stored > storedBudget) {
-          return failed(["content_reference_budget_exceeded", ...featureNotesList]);
-        }
+        if (references > referenceBudget) return failed(["content_reference_budget_exceeded", ...featureNotesList]);
+        // Routed, not failed: pages sharing one large stream (a repeated form page) are a valid file
+        // this parser will not re-read that often, and a full reader may.
+        if (stored > storedBudget) return wholeDocumentToLocalBox(featureNotesList, "content_reference_budget_exceeded");
         streams.push(stream);
       }
     }
@@ -595,7 +598,7 @@ export async function extractPdfTextLayer(
       let data = stream.data;
       const chain = stream.filters;
       if (isFlateOnlyChain(chain)) {
-        const inflated = await inflateBounded(data, inflateBudget);
+        const inflated = await inflateStream(stream, inflateBudget);
         if (!inflated.ok) {
           return failed([inflated.reason === "budget" ? "decompression_budget_exceeded" : "stream_decode_failed", ...featureNotesList]);
         }

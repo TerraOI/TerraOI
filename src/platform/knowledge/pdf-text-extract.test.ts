@@ -15,6 +15,17 @@ const TIMING_LIMIT_MS = 750;
 const latin1 = (bytes: Uint8Array): string => Array.from(bytes, (b) => String.fromCharCode(b)).join("");
 const fromLatin1 = (text: string): Uint8Array => Uint8Array.from(text, (ch) => ch.charCodeAt(0));
 
+// A one-line content stream whose zlib bytes end in 0x0D (the Adler-32's low byte): tabs add 9 to
+// the checksum's low sum, so one of the first 256 paddings lands on it.
+const zlibEndingInCr = async (line: string): Promise<{ content: string; zlib: Uint8Array }> => {
+  for (let pad = 0; pad < 512; pad += 1) {
+    const content = `BT /F1 12 Tf 72 720 Td (${line}) Tj ET${"\t".repeat(pad)}`;
+    const zlib = await deflateZlib(ascii(content));
+    if (zlib[zlib.length - 1] === 0x0d) return { content, zlib };
+  }
+  throw new Error("no padding gave a zlib stream ending in 0x0D");
+};
+
 describe("extractPdfTextLayer", () => {
   it("keeps page numbers and page order for a two-page digital PDF", async () => {
     const bytes = await buildSyntheticPdf({
@@ -545,6 +556,17 @@ describe("extractPdfTextLayer", () => {
     });
 
     it.each([
+      ["LF", "\n"],
+      ["CRLF", "\r\n"],
+    ])("inflates an indirect-/Length FlateDecode stream whose last data byte is 0x0D, before a %s (§7.3.8.1)", async (_label, eol) => {
+      // Dropping LF then CR took the CR that ends the Adler-32 checksum too: stream_decode_failed.
+      const { zlib } = await zlibEndingInCr("Checksum ends in CR.");
+      const object = `80 0 obj\n<< /Length 81 0 R /Filter /FlateDecode >>\nstream\n${latin1(zlib)}${eol}endstream\nendobj\n81 0 obj\n${zlib.length}\nendobj\n`;
+      const result = await extractPdfTextLayer(await edited({ pages: [{ lines: ["One."] }] }, [["/Contents 5 0 R", "/Contents 80 0 R"]], object));
+      expect(result).toMatchObject({ outcome: "extracted", pages: [{ page: 1, text: "Checksum ends in CR." }] });
+    });
+
+    it.each([
       ["is not in the file", "[4 0 R 40 0 R 5 0 R 6 0 R]"],
       ["is neither a page nor a /Pages node", "[4 0 R 3 0 R 5 0 R 6 0 R]"],
       // Not a reason to fall back to object order: these kids are the document's pages.
@@ -770,8 +792,25 @@ describe("extractPdfTextLayer", () => {
       const started = performance.now();
       const result = await extractPdfTextLayer(bytes);
       expect(performance.now() - started).toBeLessThan(TIMING_LIMIT_MS);
-      expect(result).toMatchObject({ outcome: "parse_failed", pages: [], text: "" });
-      expect(result.notes).toContain("content_reference_budget_exceeded");
+      // Routed, not failed: past the meter is also where a valid document sharing one large stream lands.
+      expect(result).toMatchObject({ outcome: "no_text_layer", pages: [], text: "" });
+      expect(result.notes).toEqual(["content_reference_budget_exceeded", "no_text_layer"]);
+    });
+
+    it("pages sharing one large FlateDecode stream go to the local box, never parse_failed", async () => {
+      // 60 pages x ~35 KB stored is past twice the file plus 1 MiB, and is an ordinary file: a form
+      // or template page repeated, or qpdf --pages in.pdf 1,1,1,...
+      let seed = 1;
+      const random = (): number => (seed = (seed * 48271) % 2147483647) % 600;
+      const paths = Array.from({ length: 10_000 }, () => `${random()} ${random()} l`).join(" ");
+      const zlib = await deflateZlib(ascii(`BT /F1 12 Tf 72 720 Td (Shared form.) Tj ET ${paths} S`));
+      expect(zlib.length).toBeGreaterThan(30_000);
+      const pages = Array.from({ length: 60 }, () => ({ lines: ["Own text."] }));
+      const edits = pages.map((_, page): [string, string] => [`/Contents ${4 + 60 + page} 0 R`, "/Contents 9000 0 R"]);
+      const object = `9000 0 obj\n<< /Length ${zlib.length} /Filter /FlateDecode >>\nstream\n${latin1(zlib)}\nendstream\nendobj\n`;
+      const result = await extractPdfTextLayer(await edited({ pages }, edits, object));
+      expect(result).toMatchObject({ outcome: "no_text_layer", pages: [], text: "" });
+      expect(result.notes).toEqual(["content_reference_budget_exceeded", "no_text_layer"]);
     });
 
     it("a stream shared by every page, as qpdf writes a repeated page, is still read", async () => {
