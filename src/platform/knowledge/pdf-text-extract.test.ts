@@ -1,12 +1,16 @@
 import { describe, expect, it } from "vitest";
 
-import { ascii, buildSyntheticPdf, concatBytes } from "./fixtures";
+import { ascii, buildSyntheticPdf, concatBytes, deflateZlib } from "./fixtures";
 import { DEFAULT_EXTRACTION_LIMITS, extractPdfTextLayer } from "./pdf-text-extract";
 
 // T-112 extraction (plan §7.2 step 3, F12/F32): a digital PDF's text layer, with page locators.
 // The parser is an observer, never an interpreter — nothing inside the document is executed, and a
 // parse that yields nothing must be visible as a failure, not stored as an empty "successful"
 // source. Everything below is a synthetic document built by ./fixtures.
+
+// About 50x the ~13 ms the 1 MB hostile-name case takes on a laptop: a regression to a
+// super-linear scan blows through it, CI jitter does not.
+const TIMING_LIMIT_MS = 750;
 
 describe("extractPdfTextLayer", () => {
   it("keeps page numbers and page order for a two-page digital PDF", async () => {
@@ -70,7 +74,7 @@ describe("extractPdfTextLayer", () => {
     });
     const result = await extractPdfTextLayer(bytes);
     expect(result.outcome).toBe("no_text_layer");
-    expect(result.pages[0]?.text).toBe("");
+    expect(result.pages).toEqual([]);
     expect(result.text).toBe("");
     expect(result.notes).toContain("unsupported_filter_lzwdecode");
   });
@@ -161,22 +165,32 @@ describe("extractPdfTextLayer", () => {
     expect(result.notes.filter((note) => note.startsWith("unsupported_filter_"))).toEqual([]);
   });
 
-  it("keeps page numbering and a visible note when one page's only stream is skipped", async () => {
+  it.each([
+    ["LZWDecode", ["LZWDecode"], "unsupported_filter_lzwdecode"],
+    ["an ASCII85+Flate chain", ["ASCII85Decode", "FlateDecode"], "unsupported_filter_chain_ascii85decode_flatedecode"],
+  ] as const)("one page behind %s sends the whole document away, never a partial extraction", async (_label, filters, note) => {
+    // Pages one and three alone would come out as a complete-looking document with a hole in it, the
+    // partial success `scan_truncated` and `page_budget_exceeded` already refuse.
     const bytes = await buildSyntheticPdf({
       pages: [
-        { lines: ["Page one is ordinary."] },
-        { compressed: true, filters: ["FlateDecode", "DCTDecode"], lines: ["Page two is a chain."] },
-        { lines: ["Page three is ordinary."] },
+        { lines: ["Page one is ordinary and long enough to publish."] },
+        { filters, lines: ["Page two is behind a filter this parser cannot decode."] },
+        { compressed: true, lines: ["Page three is ordinary and long enough to publish."] },
       ],
     });
     const result = await extractPdfTextLayer(bytes);
-    expect(result.outcome).toBe("extracted");
-    expect(result.pages.map((page) => page.page)).toEqual([1, 2, 3]);
-    expect(result.pages[1]?.text).toBe("");
-    expect(result.notes).toContain("unsupported_filter_chain_flatedecode_dctdecode");
-    expect(result.text).toContain("Page one is ordinary.");
-    expect(result.text).toContain("Page three is ordinary.");
-    expect(result.text).not.toContain("Page two is a chain.");
+    expect(result).toMatchObject({ outcome: "no_text_layer", pages: [], text: "" });
+    expect(result.notes).toEqual([note, "no_text_layer"]);
+  });
+
+  it("a later page that blows the decompression budget still fails the parse, as it did before", async () => {
+    const bytes = await buildSyntheticPdf({
+      pages: [{ filters: ["LZWDecode"], lines: ["Refused page."] }, { compressed: true, lines: ["x"] }],
+      expandContentToBytes: 400_000,
+    });
+    const result = await extractPdfTextLayer(bytes, { maxDecompressedBytes: 100_000 });
+    expect(result.outcome).toBe("parse_failed");
+    expect(result.notes).toContain("decompression_budget_exceeded");
   });
 
   it("numbers pages from the page tree, not from object order", async () => {
@@ -334,6 +348,102 @@ describe("extractPdfTextLayer", () => {
 
     it("several short glyph-only pages route together", async () => {
       expectRouted(await extract([pageOf("\\000\\003\\000\\004"), pageOf("\\000\\005\\000\\006"), pageOf("\\000\\007")]));
+    });
+  });
+
+  // ISO 32000-1 §9.7: a composite font shows multi-byte codes that only its CMap turns into text, and
+  // this parser applies none. Glyph ids >= 0x2000 (most CJK fonts) read as printable Latin-1 the
+  // heuristic above cannot catch, so a `/Type0` font anywhere in the file routes the whole document.
+  describe("a composite (/Type0) font routes the whole document", () => {
+    const latin1 = (bytes: Uint8Array): string => Array.from(bytes, (b) => String.fromCharCode(b)).join("");
+    const fromLatin1 = (text: string): Uint8Array => Uint8Array.from(text, (ch) => ch.charCodeAt(0));
+    const FIXTURE_FONT = "/Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding";
+    const GOOD_PAGE = { lines: ["Page one: compass calibration is current before every flight."] };
+    // Printable glyph ids: "N-e\x870\xc60\xb90\xc8j_Vh", nowhere near half control characters.
+    const CJK_PAGE = { content: "BT /F1 12 Tf 72 720 Td <4E2D6587 30C630B930C8 6A5F5668> Tj ET" };
+    const documentWith = async (fontDict: string, before: Uint8Array = new Uint8Array()): Promise<Uint8Array> => {
+      const text = latin1(await buildSyntheticPdf({ pages: [GOOD_PAGE, CJK_PAGE] })).replace(FIXTURE_FONT, fontDict);
+      const at = text.indexOf("1 0 obj");
+      return concatBytes([fromLatin1(text.slice(0, at)), before, fromLatin1(text.slice(at))]);
+    };
+    const objectStream = async (
+      inner: string,
+      filter: "FlateDecode" | "LZWDecode",
+      { extra = "", raw, number = 80 }: { extra?: string; raw?: Uint8Array; number?: number } = {},
+    ): Promise<Uint8Array> => {
+      const body = raw ?? (filter === "FlateDecode" ? await deflateZlib(ascii(inner)) : ascii(inner));
+      const dict = `<< /Type /ObjStm /N 1 /First 6 /Length ${body.byteLength} /Filter /${filter}${extra} >>`;
+      return concatBytes([ascii(`${number} 0 obj\n${dict}\nstream\n`), body, ascii("\nendstream\nendobj\n")]);
+    };
+    const TYPE1_INNER = "81 0 << /Type /Font /Subtype /Type1 >>";
+    const expectRouted = (result: Awaited<ReturnType<typeof extractPdfTextLayer>>, note: string): void => {
+      expect(result).toMatchObject({ outcome: "no_text_layer", pages: [], text: "" });
+      expect(result.notes).toEqual(["undecoded_glyph_codes", note, "no_text_layer"]);
+    };
+
+    it("the same printable glyph ids under a simple font are extracted: only the font says otherwise", async () => {
+      expect((await extractPdfTextLayer(await documentWith(FIXTURE_FONT))).outcome).toBe("extracted");
+    });
+
+    it.each([
+      "/Subtype /Type0 /BaseFont /SyntheticCJK /Encoding /Identity-H /DescendantFonts [9 0 R]",
+      "/Subtype/Type0/Encoding/Identity-H",
+      "/Subtype /Type#30 /Encoding /Identity-H",
+    ])("%s", async (fontDict) => {
+      expectRouted(await extractPdfTextLayer(await documentWith(fontDict)), "composite_font_type0");
+    });
+
+    it("a name that only contains Type0 is not one", async () => {
+      const result = await extractPdfTextLayer(await documentWith("/Subtype /CIDFontType0 /BaseFont /Type0X"));
+      expect(result.outcome).toBe("extracted");
+    });
+
+    it("a /Type0 font inside a FlateDecode object stream (ISO 32000-1 §7.5.7)", async () => {
+      const stream = await objectStream("81 0 << /Type /Font /Subtype /Type0 /Encoding /Identity-H >>", "FlateDecode");
+      expectRouted(await extractPdfTextLayer(await documentWith(FIXTURE_FONT, stream)), "composite_font_type0");
+    });
+
+    it("an object stream this parser cannot read may hold one, so it routes too", async () => {
+      const stream = await objectStream(TYPE1_INNER, "LZWDecode");
+      expectRouted(await extractPdfTextLayer(await documentWith(FIXTURE_FONT, stream)), "composite_font_unverified");
+    });
+
+    it("an object stream that does not inflate may hold one, so it routes too", async () => {
+      const stream = await objectStream("", "FlateDecode", { raw: ascii("not zlib") });
+      expectRouted(await extractPdfTextLayer(await documentWith(FIXTURE_FONT, stream)), "composite_font_unverified");
+    });
+
+    it("object streams share the decompression budget the pages left over", async () => {
+      // Each inflates to ~60 KB with no /Type0 in it: either alone fits 100 KB, both together do not.
+      const inner = TYPE1_INNER + " ".repeat(60_000);
+      const streams = concatBytes([await objectStream(inner, "FlateDecode"), await objectStream(inner, "FlateDecode", { number: 82 })]);
+      const bytes = await documentWith(FIXTURE_FONT, streams);
+      expect((await extractPdfTextLayer(bytes)).outcome).toBe("extracted");
+      expectRouted(await extractPdfTextLayer(bytes, { maxDecompressedBytes: 100_000 }), "composite_font_unverified");
+    });
+
+    it("a predictor (ISO 32000-1 §7.4.4.4) can split the /Type0 spelling, so /DecodeParms routes", async () => {
+      const stream = await objectStream(TYPE1_INNER, "FlateDecode", { extra: " /DecodeParms << /Predictor 12 /Columns 4 >>" });
+      expectRouted(await extractPdfTextLayer(await documentWith(FIXTURE_FONT, stream)), "composite_font_unverified");
+    });
+
+    it("stays fast on 1 MB of tiny object streams: past the cap, the font is unverified", async () => {
+      const one = await objectStream("x", "FlateDecode");
+      const flood = concatBytes(Array.from({ length: Math.ceil(1_000_000 / one.byteLength) }, () => one));
+      const bytes = await documentWith(FIXTURE_FONT, flood);
+      const started = performance.now();
+      const result = await extractPdfTextLayer(bytes);
+      expect(performance.now() - started).toBeLessThan(TIMING_LIMIT_MS);
+      expectRouted(result, "composite_font_unverified");
+    });
+
+    it("stays linear on 1 MB of escaped near-miss names", async () => {
+      const junk = ascii(`79 0 obj\n<< ${"/T#79p#65#30#".repeat(80_000)} >>\nendobj\n`);
+      const bytes = await documentWith(FIXTURE_FONT, junk);
+      const started = performance.now();
+      const result = await extractPdfTextLayer(bytes);
+      expect(performance.now() - started).toBeLessThan(TIMING_LIMIT_MS);
+      expect(result.outcome).toBe("extracted");
     });
   });
 
