@@ -308,6 +308,42 @@ describe("extractDocx: run tabs and breaks separate words (T-212)", () => {
       await blockTexts(`<w:p></w:r><w:r><w:t>a</w:t><w:tab/><w:t>b</w:t></w:r></w:p>`),
     ).toEqual(["a b"]);
   });
+
+  it("turns a run's <w:ptab/> into a space like <w:tab/> (ECMA-376 Part 1 §17.3.3)", async () => {
+    const ptab = `<w:ptab w:relativeTo="margin" w:alignment="right" w:leader="none"/>`;
+    expect(
+      await blockTexts(
+        `<w:p><w:r><w:t>Max</w:t>${ptab}<w:t>120 kg</w:t></w:r></w:p>` +
+          `<w:p><w:r><w:t>left</w:t></w:r><w:r>${ptab}<w:t>right</w:t></w:r></w:p>` +
+          `<w:p><w:r><w:t>a</w:t><w:ptab /><w:t>b</w:t><w:ptab></w:ptab><w:t>c</w:t></w:r></w:p>`,
+      ),
+    ).toEqual(["Max 120 kg", "left right", "a b c"]);
+  });
+
+  it("turns a run's <w:cr/> into a space like <w:br/> (ECMA-376 Part 1 §17.3.3)", async () => {
+    expect(
+      await blockTexts(
+        `<w:p><w:r><w:t>Line one</w:t><w:cr/><w:t>Line two</w:t></w:r></w:p>` +
+          `<w:p><w:r><w:t>first</w:t></w:r><w:r><w:cr/><w:t>second</w:t></w:r></w:p>` +
+          `<w:p><w:r><w:t>a</w:t><w:cr /><w:t>b</w:t><w:cr></w:cr><w:t>c</w:t></w:r></w:p>`,
+      ),
+    ).toEqual(["Line one Line two", "first second", "a b c"]);
+  });
+
+  it("ignores <w:ptab/> and <w:cr/> outside a run, as it does <w:tab/> and <w:br/>", async () => {
+    expect(
+      await blockTexts(
+        `<w:p><w:pPr><w:tabs><w:tab w:val="left" w:pos="720"/></w:tabs></w:pPr>` +
+          `<w:r><w:t>A</w:t></w:r><w:ptab w:alignment="right"/><w:cr/><w:r><w:t>B</w:t></w:r></w:p>`,
+      ),
+    ).toEqual(["AB"]);
+  });
+
+  it("matches cr and ptab only by their full element name", async () => {
+    expect(
+      await blockTexts(`<w:p><w:r><w:t>a</w:t><w:cr1/><w:crx></w:crx><w:ptabs/><w:ptab2 /><w:t>b</w:t></w:r></w:p>`),
+    ).toEqual(["ab"]);
+  });
 });
 
 /** The regexes the linear scans replace, kept here as the reference for their matching semantics. */

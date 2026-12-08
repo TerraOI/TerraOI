@@ -147,8 +147,9 @@ export function outlineLvlVal(pXml: string): string | undefined {
 }
 
 /**
- * Whitespace Word writes as elements, not text, in the markup between two text runs: a `<w:tab/>`
- * or `<w:br/>` that is a child of a run (`<w:r>`). A `<w:tab>` tab stop in `<w:pPr><w:tabs>` is not.
+ * Whitespace Word writes as elements, not text, in the markup between two text runs: a `<w:tab/>`,
+ * `<w:ptab/>` (absolute position tab), `<w:br/>` or `<w:cr/>` (carriage return) that is a child of a
+ * run (`<w:r>`), ECMA-376 Part 1 §17.3.3. A `<w:tab>` tab stop in `<w:pPr><w:tabs>` is not.
  * Runs nest (a ruby's runs sit inside an outer run), so run depth is counted, never below 0.
  * Linear: each tag's `>` is searched for once and the scan resumes after it.
  */
@@ -164,8 +165,8 @@ function runWhitespace(xml: string, from: number, to: number, run: { depth: numb
       xml.startsWith(name, tagStart) && NAME_END.test(xml.charAt(tagStart + name.length));
     if (isTag("</w:r")) run.depth = Math.max(0, run.depth - 1);
     else if (isTag("<w:r")) run.depth += xml.charAt(tagEnd - 1) !== "/" ? 1 : 0;
-    else if (run.depth > 0 && isTag("<w:tab")) out += "\t";
-    else if (run.depth > 0 && isTag("<w:br")) out += "\n";
+    else if (run.depth > 0 && (isTag("<w:tab") || isTag("<w:ptab"))) out += "\t";
+    else if (run.depth > 0 && (isTag("<w:br") || isTag("<w:cr"))) out += "\n";
     at = tagEnd + 1;
   }
 }
