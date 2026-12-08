@@ -210,6 +210,133 @@ describe("extractPdfTextLayer", () => {
     expect(text).toContain("Hello Hex!");
   });
 
+  // T-212: a PDF string may hold a 0x00 byte (`\000`, `<00>`, or the raw byte). Postgres `text` and
+  // `jsonb` reject U+0000, so one NUL in a page's text failed the whole parse-job completion. It
+  // becomes U+FFFD, as `decodeXmlText` does for `&#0;`, one character for one.
+  describe("a NUL in a PDF string never reaches the extracted text", () => {
+    const extractedPage = async (content: string): Promise<{ page: string; text: string }> => {
+      const result = await extractPdfTextLayer(await buildSyntheticPdf({ pages: [{ content }] }));
+      expect(result.outcome).toBe("extracted");
+      return { page: result.pages[0]?.text ?? "", text: result.text };
+    };
+
+    it("a \\000 octal escape in a literal string", async () => {
+      const { page, text } = await extractedPage("BT /F1 12 Tf 72 720 Td (Rotor\\000arm) Tj ET");
+      expect(page).toBe("Rotor�arm");
+      expect(text).not.toContain("\u0000");
+    });
+
+    it("the short octal forms \\0 and \\00 too", async () => {
+      const { page } = await extractedPage("BT /F1 12 Tf 72 720 Td (a\\0b\\00c) Tj ET");
+      expect(page).toBe("a�b�c");
+    });
+
+    it("a raw 0x00 byte inside a literal string", async () => {
+      const { page } = await extractedPage("BT /F1 12 Tf 72 720 Td (Rotor\x00arm) Tj ET");
+      expect(page).toBe("Rotor�arm");
+    });
+
+    it("a <00> hex string, and an odd trailing digit that pads to 00", async () => {
+      const { page } = await extractedPage("BT /F1 12 Tf 72 720 Td <526f746f7200 61726d> Tj T* <0> Tj ET");
+      expect(page).toBe("Rotor�arm\n�");
+    });
+
+    it("a NUL inside a TJ array, in both string forms", async () => {
+      const { page, text } = await extractedPage("BT /F1 12 Tf 72 720 Td [(Grid) -250 <00> (four\\000) -250 (flown)] TJ ET");
+      expect(page).toBe("Grid�four�flown");
+      expect(JSON.stringify(text)).not.toContain("\\u0000");
+    });
+  });
+
+  // T-212 review of the NUL fix: a Type0 font with Identity-H shows 2-byte glyph ids, and a subset
+  // font's ids are mostly `00xx`. This parser has no CMap decoding (pdf-format.ts), so such a page
+  // decodes to every other character a NUL. Before the NUL fix that failed loudly in Postgres; with
+  // NUL mapped to U+FFFD it would be stored as garbage. A page of at least 8 non-whitespace
+  // characters that is at least half control characters (or a document that is, summed over its
+  // pages) is glyph codes, not text, and the document goes to the local box instead.
+  describe("glyph codes this parser cannot decode are routed, never stored as text", () => {
+    const IDENTITY_H_HELLO = "<002B0048004F004F0052000300370048005600570003002B0048004F004F0052>";
+
+    const expectRouted = (result: Awaited<ReturnType<typeof extractPdfTextLayer>>): void => {
+      expect(result.outcome).toBe("no_text_layer");
+      expect(result.text).toBe("");
+      expect(result.pages).toEqual([]);
+      expect(result.notes).toContain("undecoded_glyph_codes");
+      expect(result.notes).toContain("no_text_layer");
+    };
+
+    it("an Identity-H hex string of 00xx glyph ids", async () => {
+      const content = `BT /F1 12 Tf 72 720 Td ${IDENTITY_H_HELLO} Tj ET`;
+      expectRouted(await extractPdfTextLayer(await buildSyntheticPdf({ pages: [{ content }] })));
+    });
+
+    it("the same glyph ids written as a literal string with octal escapes", async () => {
+      const content = "BT /F1 12 Tf 72 720 Td (\\000+\\000H\\000O\\000O\\000R\\000\\003\\0007\\000H\\000V\\000W) Tj ET";
+      expectRouted(await extractPdfTextLayer(await buildSyntheticPdf({ pages: [{ content }] })));
+    });
+
+    it("glyph ids above 255, whose high byte is a control character rather than a NUL", async () => {
+      const content = "BT /F1 12 Tf 72 720 Td [<0124014F>-120<01500150>] TJ ET";
+      expectRouted(await extractPdfTextLayer(await buildSyntheticPdf({ pages: [{ content }] })));
+    });
+
+    it("one such page routes the whole document: no partial success with a page missing", async () => {
+      const bytes = await buildSyntheticPdf({
+        pages: [
+          { lines: ["Page one: compass calibration is current."] },
+          { content: `BT /F1 12 Tf 72 720 Td [${IDENTITY_H_HELLO} -250 ${IDENTITY_H_HELLO}] TJ ET` },
+        ],
+      });
+      expectRouted(await extractPdfTextLayer(bytes));
+    });
+
+    // The ratio needs a sample. A page counts alone only with at least 8 non-whitespace characters;
+    // short pages are judged together over the whole document.
+    const GOOD_PAGE = { lines: ["Page one: compass calibration is current before every flight."] };
+    const pageOf = (literal: string) => ({ content: `BT /F1 12 Tf 72 720 Td (${literal}) Tj ET` });
+    const extract = async (pages: Parameters<typeof buildSyntheticPdf>[0]["pages"]) =>
+      extractPdfTextLayer(await buildSyntheticPdf({ pages }));
+
+    it("a long good page plus a page holding only (\\001) stays extracted", async () => {
+      const result = await extract([GOOD_PAGE, pageOf("\\001")]);
+      expect(result.outcome).toBe("extracted");
+      expect(result.pages.map((page) => page.page)).toEqual([1, 2]);
+      expect(result.notes).not.toContain("undecoded_glyph_codes");
+    });
+
+    it("a long good page plus a LaTeX-minus (\\0001) page stays extracted", async () => {
+      const result = await extract([GOOD_PAGE, pageOf("\\0001")]);
+      expect(result.outcome).toBe("extracted");
+      expect(result.pages[1]?.text).toBe("�1");
+      expect(result.notes).not.toContain("undecoded_glyph_codes");
+    });
+
+    it("exactly half control characters on a page of 8 routes; one fewer does not", async () => {
+      expectRouted(await extract([GOOD_PAGE, pageOf("A\\001B\\001C\\001D\\001")]));
+      const below = await extract([GOOD_PAGE, pageOf("A\\001B\\001C\\001DE")]);
+      expect(below.outcome).toBe("extracted");
+    });
+
+    it("interior tab, CR and LF count neither as codes nor as shown characters", async () => {
+      // Counted as codes, this page would be half codes (8 of 16); it is eight letters. No "\\n\\n":
+      // the extractor collapses a repeated newline, which would leave the page under half anyway.
+      const spaced = await extract([pageOf("abcd\\t\\t\\t\\t\\r\\r\\t\\tefgh")]);
+      expect(spaced.outcome).toBe("extracted");
+      expect(spaced.pages[0]?.text).toContain("abcd\t\t\t\t");
+      // Counted as shown, this page would be a third codes; it is four codes in eight.
+      expectRouted(await extract([pageOf("\\001\\t\\001\\r\\001\\n\\001\\tabcd")]));
+    });
+
+    it("C1 bytes (0x80-0x9F) are WinAnsi punctuation, not codes", async () => {
+      const result = await extract([pageOf("abcdefgh\\200\\201\\202\\203\\204\\205\\206\\207")]);
+      expect(result.outcome).toBe("extracted");
+    });
+
+    it("several short glyph-only pages route together", async () => {
+      expectRouted(await extract([pageOf("\\000\\003\\000\\004"), pageOf("\\000\\005\\000\\006"), pageOf("\\000\\007")]));
+    });
+  });
+
   it("a page with no text operators is reported, never stored as an empty success", async () => {
     const bytes = await buildSyntheticPdf({ pages: [{ content: "0.5 w 100 100 m 200 200 l S" }] });
     const result = await extractPdfTextLayer(bytes);

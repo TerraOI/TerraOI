@@ -86,6 +86,16 @@ const ESCAPES: Record<string, string> = {
   "\\": "\\",
 };
 
+/**
+ * A PDF string is a byte string, so 0x00 is a legal byte in one (`\000`, `<00>`, or the raw byte),
+ * but U+0000 is not legal text downstream: Postgres `text` and `jsonb` reject it, and one NUL in a
+ * page failed the whole parse-job completion. It becomes U+FFFD, as `decodeXmlText` does for
+ * `&#0;`. One character for one, so lengths and the text budget are unchanged.
+ */
+function withoutNul(value: string): string {
+  return value.replaceAll("\u0000", "\uFFFD");
+}
+
 /** A PDF literal string `(...)`, with the spec's escape forms; nesting is counted, as the spec says. */
 function readLiteral(content: string, at: number): { value: string; next: number } {
   let out = "";
@@ -122,12 +132,12 @@ function readLiteral(content: string, at: number): { value: string; next: number
     if (ch === "(") depth += 1;
     if (ch === ")") {
       depth -= 1;
-      if (depth === 0) return { value: out, next: i + 1 };
+      if (depth === 0) return { value: withoutNul(out), next: i + 1 };
     }
     out += ch;
     i += 1;
   }
-  return { value: out, next: content.length };
+  return { value: withoutNul(out), next: content.length };
 }
 
 function readHex(content: string, at: number): { value: string; next: number } {
@@ -144,7 +154,7 @@ function readHex(content: string, at: number): { value: string; next: number } {
     }
   }
   if (pending) out += String.fromCharCode(Number.parseInt(pending + "0", 16));
-  return { value: out, next: end < 0 ? content.length : end + 1 };
+  return { value: withoutNul(out), next: end < 0 ? content.length : end + 1 };
 }
 
 const isDelimiter = (ch: string): boolean => " \t\r\n\f()<>[]{}/%".includes(ch);
@@ -223,6 +233,55 @@ function contentText(content: string, maxChars: number): string {
   return joined.length > maxChars ? joined.slice(0, maxChars) : joined;
 }
 
+/** A sample smaller than this proves nothing: `(\001)` or a LaTeX minus `(\0001)` is one glyph. */
+const MIN_GLYPH_SAMPLE = 8;
+
+interface GlyphCodeCount {
+  /** Non-whitespace characters. */
+  shown: number;
+  /** Of those, C0 controls and U+FFFD (a NUL). C1 (0x80-0x9F) is WinAnsi punctuation, not counted. */
+  codes: number;
+}
+
+function countGlyphCodes(text: string): GlyphCodeCount {
+  let shown = 0;
+  let codes = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code === 0x20 || (code >= 0x09 && code <= 0x0d)) continue;
+    shown += 1;
+    if (code < 0x20 || code === 0xfffd) codes += 1;
+  }
+  return { shown, codes };
+}
+
+/**
+ * True when text of at least `MIN_GLYPH_SAMPLE` non-whitespace characters is at least half control
+ * characters (C0, or U+FFFD from a NUL). That is not text: it is the 2-byte glyph ids of a
+ * Type0/Identity-H subset font with glyph ids < 0x2000 whose high byte is a non-whitespace control
+ * character (not 0x09-0x0D), and
+ * which this parser does not decode (no CMap, pdf-format.ts). Before NUL became U+FFFD the `00xx`
+ * ids failed loudly in Postgres; they must not now be stored as garbage. Real text with a stray NUL
+ * stays far below half.
+ *
+ * Not caught (follow-up, a structural `/Type0` or `/Identity-H` check on the page's fonts): glyph
+ * ids >= 0x2000, such as most CJK fonts, whose bytes read as printable Latin-1; ids 0x0900-0x0DFF,
+ * whose high byte is tab, LF, VT, FF or CR and so counts as whitespace; and a page mixing
+ * glyph codes with enough real text from another font to stay under half.
+ */
+function looksLikeGlyphCodes({ shown, codes }: GlyphCodeCount): boolean {
+  return shown >= MIN_GLYPH_SAMPLE && codes * 2 >= shown;
+}
+
+/**
+ * The whole document goes to the local box (T-211), as `scan_truncated` and `page_budget_exceeded`
+ * fail the whole document rather than publish some of its pages: storing the readable pages without
+ * the glyph-code ones would be a partial document that looks complete.
+ */
+function undecodedGlyphCodes(featureNotesList: readonly string[]): PdfExtraction {
+  return { outcome: "no_text_layer", pages: [], text: "", notes: [...featureNotesList, "undecoded_glyph_codes", "no_text_layer"] };
+}
+
 function failed(notes: string[]): PdfExtraction {
   return { outcome: "parse_failed", pages: [], text: "", notes };
 }
@@ -295,6 +354,8 @@ export async function extractPdfTextLayer(
   let charBudget = budget.maxTextChars;
   let truncated = false;
   const pages: ExtractedPage[] = [];
+  // Short pages are too small to judge alone, so the document is also judged as a whole.
+  const documentGlyphs: GlyphCodeCount = { shown: 0, codes: 0 };
 
   for (let index = 0; index < pageContentRefs.length; index += 1) {
     let content = "";
@@ -331,11 +392,17 @@ export async function extractPdfTextLayer(
 
     const available = Math.max(0, charBudget - (index === 0 ? 0 : 2));
     const full = contentText(content, Number.MAX_SAFE_INTEGER);
+    const pageGlyphs = countGlyphCodes(full);
+    if (looksLikeGlyphCodes(pageGlyphs)) return undecodedGlyphCodes(featureNotesList);
+    documentGlyphs.shown += pageGlyphs.shown;
+    documentGlyphs.codes += pageGlyphs.codes;
     const text = full.slice(0, available);
     if (text.length < full.length) truncated = true;
     charBudget -= text.length + (index === 0 ? 0 : 2);
     pages.push({ page: index + 1, text });
   }
+
+  if (looksLikeGlyphCodes(documentGlyphs)) return undecodedGlyphCodes(featureNotesList);
 
   const notes = [...featureNotesList];
   if (truncated) notes.push("text_budget_exceeded");
