@@ -590,21 +590,64 @@ describe("extractPdfTextLayer", () => {
       expect(result.notes).toEqual(["page_object_missing", "no_text_layer"]);
     });
 
-    it("routes an incremental update whose revision of a page sits in an object stream (§7.5.6, §7.5.7)", async () => {
+    const REVISED_PAGE = "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 3 0 R >> >> /Contents 80 0 R >>";
+    const REVISED_TEXT = streamObject(80, `BT /F1 12 Tf (${"Page two, revised."}) Tj ET`);
+    it.each([
       // This parser reads only the top-level revision, which is the stale one: page two's old text
       // was published as a complete document.
-      const revised = "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 3 0 R >> >> /Contents 80 0 R >>";
-      const update = `${await objectStream(60, [[5, revised]])}${streamObject(80, `BT /F1 12 Tf (${"Page two, revised."}) Tj ET`)}`;
-      const result = await extractPdfTextLayer(await edited({ pages: THREE }, [], update));
+      ["a page", [], async () => `${await objectStream(60, [[5, REVISED_PAGE]])}${REVISED_TEXT}`],
+      ["the /Pages node", [], async () => objectStream(60, [[2, "<< /Type /Pages /Kids [4 0 R 6 0 R] /Count 2 >>"]])],
+      ["the catalog", [], async () => objectStream(60, [[1, "<< /Type /Catalog /Pages 2 0 R /PageMode /UseOutlines >>"]])],
+      // The page dictionary is unchanged; only the indirect array it points to was revised.
+      [
+        "a page's indirect /Contents array",
+        [["/Contents 8 0 R", "/Contents 70 0 R"]],
+        async () => `70 0 obj\n[8 0 R]\nendobj\n${await objectStream(60, [[70, "[80 0 R]"]])}${REVISED_TEXT}`,
+      ],
+      // No page tree to walk: the document-order fallback reads pages 4-6, and page two is revised.
+      ["a page the fallback read", [["/Pages 2 0 R", "/Pages 99 0 R"]], async () => `${await objectStream(60, [[5, REVISED_PAGE]])}${REVISED_TEXT}`],
+    ] as [string, [string, string][], () => Promise<string>][])(
+      "routes an incremental update whose revision of %s sits in an object stream (§7.5.6, §7.5.7)",
+      async (_label, edits, update) => {
+        const result = await extractPdfTextLayer(await edited({ pages: THREE }, edits, await update()));
+        expect(result).toMatchObject({ outcome: "no_text_layer", pages: [], text: "" });
+        expect(result.notes).toContain("page_object_missing");
+        expect(result.notes.at(-1)).toBe("no_text_layer");
+      },
+    );
+
+    it("routes an object stream whose header it cannot find (no /First)", async () => {
+      const fonts = (await objectStream(60, [[81, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]])).replace(/\/First \d+ /, "");
+      const result = await extractPdfTextLayer(await edited({ pages: THREE }, [], fonts));
       expect(result).toMatchObject({ outcome: "no_text_layer", pages: [], text: "" });
       expect(result.notes).toEqual(["page_object_missing", "no_text_layer"]);
     });
 
     it("an object stream of other objects leaves the page tree, and the text, alone", async () => {
-      const fonts = await objectStream(60, [[81, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]]);
+      // Header `81 0 82 2`: the second offset is the /Pages node's number, and must not read as one.
+      const fonts = await objectStream(60, [
+        [81, "1"],
+        [82, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"],
+      ]);
       const result = await extractPdfTextLayer(await edited({ pages: THREE }, [], fonts));
       expect(result.outcome).toBe("extracted");
       expect(result.notes).toEqual([]);
+    });
+
+    it.each([
+      // Read as a string and split by a regex, this header took seconds and gigabytes.
+      ["past 1 MiB routes without reading it", 999_999_999, "no_text_layer"],
+      ["of exactly 1 MiB is read, and names nothing", 1024 * 1024, "extracted"],
+    ])("an object-stream header of 16 MB of digits: a /First %s", async (_label, first, outcome) => {
+      const header = ascii("1234567 ".repeat(2 * 1024 * 1024));
+      const data = latin1(await deflateZlib(header));
+      const dict = `<< /Type /ObjStm /N 1 /First ${first} /Length ${data.length} /Filter /FlateDecode >>`;
+      const flood = `60 0 obj\n${dict}\nstream\n${data}\nendstream\nendobj\n`;
+      const bytes = await edited({ pages: THREE }, [], flood);
+      const started = performance.now();
+      const result = await extractPdfTextLayer(bytes);
+      expect(performance.now() - started).toBeLessThan(TIMING_LIMIT_MS);
+      expect(result.outcome).toBe(outcome);
     });
 
     const nested = (depth: number): string =>

@@ -65,6 +65,34 @@ const DICT_WINDOW = 4096;
  */
 const MAX_OBJECT_STREAMS = 256;
 /**
+ * Longest object-stream header read (`N` pairs of integers before `/First`, §7.5.7): room for some
+ * 80,000 objects in one stream, far past the ~100-200 writers pack. Past it the stream routes, so a
+ * hostile `/First` cannot make the header scan as long as the decompression budget.
+ */
+const MAX_OBJECT_STREAM_HEADER = 1024 * 1024;
+
+/**
+ * Whether an object stream's header (the bytes before `/First`) names one of `objects`: the first
+ * integer of each `number offset` pair. One pass over the bytes, no strings: a header of 64 MB of
+ * digits read with a regex took seconds and gigabytes.
+ */
+function headerNamesAny(data: Uint8Array, first: number, objects: ReadonlySet<number>): boolean {
+  const end = Math.min(first, data.byteLength);
+  let integers = 0;
+  let value = -1;
+  for (let i = 0; i <= end; i += 1) {
+    const byte = i < end ? (data[i] as number) : 0x20;
+    if (byte >= 0x30 && byte <= 0x39) {
+      value = (value < 0 ? 0 : value * 10) + (byte - 0x30);
+    } else if (value >= 0) {
+      if (integers % 2 === 0 && objects.has(value)) return true;
+      integers += 1;
+      value = -1;
+    }
+  }
+  return false;
+}
+/**
  * Content-stream references allowed per *allowed* page: the document-wide budget is
  * `maxPages x 16` (3,200 at the default), counted after an indirect `/Contents` array is expanded,
  * whatever the document's own page count; past it the document is refused as
@@ -79,7 +107,8 @@ const CONTENT_REFERENCES_PER_PAGE = 16;
  * reference copies its stream into the page and reads it (or inflates it, and the decompression
  * budget meters only the output), so without a byte meter `[80 0 R 80 0 R ...]` over a 1 MB stream
  * read 1 MB per repeat: 200 ran the heap out. Distinct streams are disjoint spans of the file, so
- * only repeats can pass it, and a stream shared by every page (qpdf repeating a page) still fits.
+ * only repeats can pass it: a small stream shared by every page (qpdf repeating a page) still fits,
+ * and a large one repeated past the meter fails visibly (`content_reference_budget_exceeded`).
  */
 const CONTENT_REPEAT_BYTES = 1024 * 1024;
 /** Page-tree depth (§7.7.3.2); a balanced tree this deep holds far more pages than `maxPages`. */
@@ -379,9 +408,11 @@ function wholeDocumentToLocalBox(featureNotesList: readonly string[], ...reasons
  * (`composite_font_unverified`), and so does one with `/DecodeParms` or past `MAX_OBJECT_STREAMS`.
  *
  * The same pass reads each object stream's header (`number offset` pairs, before `/First`): an
- * object stream holding a catalog, page-tree node or page this parser read at the top level means an
- * incremental update (§7.5.6), and without the xref this parser cannot tell which revision is
- * current, so the document routes (`page_object_missing`) rather than publish a stale one as complete.
+ * object stream holding a catalog, page-tree node, page or `/Contents` array this parser read at the
+ * top level means an incremental update (§7.5.6), and without the xref this parser cannot tell which
+ * revision is current, so the document routes (`page_object_missing`) rather than publish a stale
+ * one as complete. So does an object stream with no `/First`, whose header cannot be found, or with
+ * one past `MAX_OBJECT_STREAM_HEADER`.
  * Linear: one byte scan of the file, one of each object's dictionary window to find the object
  * streams (the spans are disjoint), and one per inflated stream, inflation bounded by what the pages
  * left over.
@@ -416,9 +447,8 @@ async function objectStreamNote(
     budgetLeft -= inflated.data.byteLength;
     if (hasNameToken(inflated.data, "Type0")) return "composite_font_type0";
     const first = /\/First\s+(\d+)/.exec(stream.dict);
-    if (!first) return "page_object_missing";
-    const header = sliceLatin1(inflated.data, 0, Math.min(Number(first[1]), inflated.data.byteLength)).match(/\d+/g) ?? [];
-    for (let i = 0; i < header.length; i += 2) if (treeObjects.has(Number(header[i]))) return "page_object_missing";
+    if (!first || Number(first[1]) > MAX_OBJECT_STREAM_HEADER) return "page_object_missing";
+    if (headerNamesAny(inflated.data, Number(first[1]), treeObjects)) return "page_object_missing";
   }
   return null;
 }
@@ -485,8 +515,8 @@ export async function extractPdfTextLayer(
       pageMissing = true;
       pageContentRefs.push([]);
     } else if (!span) {
-      // The root itself is not top-level: if the file has object streams, it is in one (pdf-lib's
-      // and qpdf's default), and a full reader opens the file. Routed below, unless the
+      // The root itself is not top-level: if the file has object streams, it is most likely in one
+      // (pdf-lib's and qpdf's default), and a full reader opens the file. Routed below, unless the
       // document-order fallback finds the pages.
       rootInObjectStream = hasNameToken(bytes, "ObjStm");
     }
@@ -524,6 +554,9 @@ export async function extractPdfTextLayer(
   for (const refs of pageContentRefs) {
     const streams: (PdfStreamData | null)[] = [];
     for (const ref of refs) {
+      // Read as this page's content, so a revision of it in an object stream makes the text stale
+      // (`objectStreamNote`): an indirect `/Contents` array may be revised without its page.
+      visited.add(ref);
       for (const leaf of expand(ref)) {
         const stream = streamOf(leaf);
         references += 1;
@@ -605,8 +638,9 @@ export async function extractPdfTextLayer(
   }
   if (looksLikeGlyphCodes(documentGlyphs)) return wholeDocumentToLocalBox(featureNotesList, "undecoded_glyph_codes");
   // Only a document that would otherwise publish text: with none, it is `no_text_layer` anyway.
-  // `visited` now holds every page-tree object read (the fallback's pages too); with the catalog,
-  // these are the objects whose revision in an object stream would make the text stale.
+  // `visited` now holds every page-tree object read (the fallback's pages too) and every `/Contents`
+  // reference; with the catalog, these are the objects whose revision in an object stream would make
+  // the text stale.
   if (catalogSpan) visited.add(catalogSpan.objectNumber);
   const objectStreams = documentGlyphs.shown > 0 ? await objectStreamNote(bytes, spans, inflateBudget, visited) : null;
   if (objectStreams === "page_object_missing") return wholeDocumentToLocalBox(featureNotesList, objectStreams);
