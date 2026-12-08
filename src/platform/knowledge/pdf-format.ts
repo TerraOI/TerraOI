@@ -391,11 +391,13 @@ export function readStream(bytes: Uint8Array, span: PdfObjectSpan): PdfStreamDat
   if (bytes[dataStart] === 0x0a) dataStart += 1;
   const lengthMatch = LENGTH_ENTRY.exec(dict);
   const declared = lengthMatch ? Number(lengthMatch[1]) : Number.NaN;
-  const dataEnd =
-    Number.isFinite(declared) && dataStart + declared <= span.bodyEnd + 64
-      ? Math.min(dataStart + declared, span.bodyEnd)
-      : indexOfAscii(bytes, "endstream", dataStart);
+  const measured = Number.isFinite(declared) && dataStart + declared <= span.bodyEnd + 64;
+  let dataEnd = measured ? Math.min(dataStart + declared, span.bodyEnd) : indexOfAscii(bytes, "endstream", dataStart);
   if (dataEnd < 0 || dataEnd < dataStart) return null;
+  // Read up to `endstream`, the EOL before it is not data (§7.3.8.1), and a zlib stream with even
+  // one byte after its end fails to inflate: every FlateDecode stream with an indirect `/Length`.
+  if (!measured && dataEnd > dataStart && bytes[dataEnd - 1] === 0x0a) dataEnd -= 1;
+  if (!measured && dataEnd > dataStart && bytes[dataEnd - 1] === 0x0d) dataEnd -= 1;
   const filters = parseFilterChain(dict);
   const single = filters.length === 1 && filters[0] !== UNREADABLE_FILTER ? (filters[0] as string) : null;
   return { dict, data: bytes.subarray(dataStart, dataEnd), filter: single, filters };
