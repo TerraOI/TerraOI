@@ -3,15 +3,17 @@ import {
   featureNotes,
   hasNameToken,
   hasPdfEof,
-  inflateBounded,
+  inflateStream,
   isFlateOnlyChain,
   looksLikePdf,
+  readReferenceArray,
   readStream,
   referenceNumbers,
   scanObjects,
   sliceLatin1,
   unsupportedFilterNote,
   type PdfObjectSpan,
+  type PdfStreamData,
 } from "./pdf-format";
 
 /**
@@ -57,11 +59,114 @@ export const DEFAULT_EXTRACTION_LIMITS: ExtractionLimits = {
 const MAX_OBJECTS_SCANNED = 20_000;
 const DICT_WINDOW = 4096;
 /**
- * Object streams `compositeFontNote` inflates before calling the font unverified. Writers pack
+ * Object streams `objectStreamNote` inflates before calling the font unverified. Writers pack
  * ~100-200 objects per stream (§7.5.7), so even a large document has tens; the cap bounds a flood
  * of tiny ones, each a separate inflate, to a few milliseconds.
  */
 const MAX_OBJECT_STREAMS = 256;
+/**
+ * Longest object-stream header read (`N` pairs of integers before `/First`, §7.5.7): room for some
+ * 80,000 objects in one stream, far past the ~100-200 writers pack. Past it the stream routes, so a
+ * hostile `/First` cannot make the header scan as long as the decompression budget.
+ */
+const MAX_OBJECT_STREAM_HEADER = 1024 * 1024;
+
+/**
+ * Whether an object stream's header (the bytes before `/First`) names one of `objects`: the first
+ * integer of each `number offset` pair. One pass over the bytes, no strings: a header of 64 MB of
+ * digits read with a regex took seconds and gigabytes.
+ */
+function headerNamesAny(data: Uint8Array, first: number, objects: ReadonlySet<number>): boolean {
+  const end = Math.min(first, data.byteLength);
+  let integers = 0;
+  let value = -1;
+  for (let i = 0; i <= end; i += 1) {
+    const byte = i < end ? (data[i] as number) : 0x20;
+    if (byte >= 0x30 && byte <= 0x39) {
+      value = (value < 0 ? 0 : value * 10) + (byte - 0x30);
+    } else if (value >= 0) {
+      if (integers % 2 === 0 && objects.has(value)) return true;
+      integers += 1;
+      value = -1;
+    }
+  }
+  return false;
+}
+/**
+ * Content-stream references allowed per *allowed* page: the document-wide budget is
+ * `maxPages x 16` (3,200 at the default), counted after an indirect `/Contents` array is expanded,
+ * whatever the document's own page count; past it the document is refused as
+ * `content_reference_budget_exceeded`. Writers put a page in one stream or a handful (one per
+ * incremental edit or layer), so this is far above real files and still lets one page carry
+ * hundreds. What it bounds is a few bytes of `[5 0 R 5 0 R ...]` fanning out into thousands of
+ * reads and inflates.
+ */
+const CONTENT_REFERENCES_PER_PAGE = 16;
+/**
+ * Stored bytes the content references of one document may read: twice the file plus this. Each
+ * reference copies its stream into the page and reads it (or inflates it, and the decompression
+ * budget meters only the output), so without a byte meter `[80 0 R 80 0 R ...]` over a 1 MB stream
+ * read 1 MB per repeat: 200 ran the heap out. Distinct streams are disjoint spans of the file, so
+ * only repeats can pass it: a small stream shared by every page (qpdf repeating a page) still fits.
+ * Past it the document goes to the local box (`content_reference_budget_exceeded`, `no_text_layer`),
+ * not `parse_failed`: N pages sharing one stream of S stored bytes pass it once N x S is over twice
+ * the file plus 1 MiB, and such a file (a form page repeated 60 times) is valid.
+ */
+const CONTENT_REPEAT_BYTES = 1024 * 1024;
+/** Page-tree depth (§7.7.3.2); a balanced tree this deep holds far more pages than `maxPages`. */
+const MAX_TREE_DEPTH = 16;
+/** No object has this number: a `/Contents` entry that is there but gave no reference resolves to nothing. */
+const UNREAD_CONTENTS = -1;
+const NAME_END = String.raw`(?![^\s()<>[\]{}/%])`;
+const TYPE_CATALOG = new RegExp(String.raw`/Type\s*/Catalog${NAME_END}`);
+const TYPE_PAGES = new RegExp(String.raw`/Type\s*/Pages${NAME_END}`);
+const TYPE_PAGE = new RegExp(String.raw`/Type\s*/Page${NAME_END}`);
+/** A page's `/Contents` is a reference or an array; an annotation's `/Contents` is a text string. */
+const CONTENTS_VALUE = /\/Contents\s*[[\d]/;
+const EMPTY_CONTENTS = /\/Contents\s*\[\s*\]/;
+
+/**
+ * A page's `/Contents` references, read from the page's whole dictionary (`dictOf`'s window would
+ * hide a `/Contents` written after a long `/Annots` array, as Word-style writers do). Absent, or an
+ * empty array, the page is empty (ISO 32000-1 §7.7.3.3, Table 30) but still takes its page number, or
+ * every later page's F12 locator would be off by one. A reference or array value that gave no
+ * reference (`[6 0 R null]`, unclosed) is not empty but unread: `UNREAD_CONTENTS`, which routes.
+ */
+function pageContents(dict: string): number[] {
+  const refs = referenceNumbers(dict, "/Contents");
+  return refs.length > 0 || !CONTENTS_VALUE.test(dict) || EMPTY_CONTENTS.test(dict) ? refs : [UNREAD_CONTENTS];
+}
+
+/**
+ * `/Contents` is a stream or an array of streams, and the array may itself be indirect (§7.7.3.3):
+ * `expand` turns a reference to such an array into its elements, one level only (the spec allows
+ * only streams inside). Both lookups are memoized per object, and `readStream` sees the file cut at
+ * the object's end, so finding an object costs one bounded scan however many times it is referenced.
+ * Reading it costs its stored bytes every time; those are metered (`CONTENT_REPEAT_BYTES`).
+ */
+function contentResolver(bytes: Uint8Array, byNumber: ReadonlyMap<number, PdfObjectSpan>) {
+  const streams = new Map<number, PdfStreamData | null>();
+  const expansions = new Map<number, readonly number[]>();
+  const streamOf = (ref: number): PdfStreamData | null => {
+    let stream = streams.get(ref);
+    if (stream === undefined) {
+      const span = byNumber.get(ref);
+      stream = span ? readStream(bytes.subarray(0, span.bodyEnd), span) : null;
+      streams.set(ref, stream);
+    }
+    return stream;
+  };
+  const expand = (ref: number): readonly number[] => {
+    let refs = expansions.get(ref);
+    if (refs === undefined) {
+      const span = byNumber.get(ref);
+      refs = (span && !streamOf(ref) ? readReferenceArray(bytes, span) : null) ?? [ref];
+      expansions.set(ref, refs);
+    }
+    return refs;
+  };
+  return { streamOf, expand };
+}
 
 export interface ExtractedPage {
   /** 1-based page number, taken from the page-tree order (F12 locators). */
@@ -269,7 +374,7 @@ function countGlyphCodes(text: string): GlyphCodeCount {
  * decode (no CMap, pdf-format.ts). Before NUL became U+FFFD such codes failed loudly in Postgres;
  * they must not now be stored as garbage. Real text with a stray NUL stays far below half.
  *
- * Composite (`/Type0`) fonts are caught structurally by `compositeFontNote`, whatever their glyph
+ * Composite (`/Type0`) fonts are caught structurally by `objectStreamNote`, whatever their glyph
  * ids look like. What is left for this heuristic is a simple font with an odd `/Encoding` or
  * `/Differences` that maps its glyphs to control codes; a page of such codes mixed with enough real
  * text to stay under half still gets through.
@@ -303,15 +408,23 @@ function wholeDocumentToLocalBox(featureNotesList: readonly string[], ...reasons
  * steps, and a miss stores garbage as text while a false hit only costs an OCR run on the box. An
  * object stream this parser cannot read may hold the font, so it counts as one too
  * (`composite_font_unverified`), and so does one with `/DecodeParms` or past `MAX_OBJECT_STREAMS`.
+ *
+ * The same pass reads each object stream's header (`number offset` pairs, before `/First`): an
+ * object stream holding a catalog, page-tree node, page or `/Contents` array this parser read at the
+ * top level means an incremental update (§7.5.6), and without the xref this parser cannot tell which
+ * revision is current, so the document routes (`page_object_missing`) rather than publish a stale
+ * one as complete. So does an object stream with no `/First`, whose header cannot be found, or with
+ * one past `MAX_OBJECT_STREAM_HEADER`.
  * Linear: one byte scan of the file, one of each object's dictionary window to find the object
  * streams (the spans are disjoint), and one per inflated stream, inflation bounded by what the pages
  * left over.
  */
-async function compositeFontNote(
+async function objectStreamNote(
   bytes: Uint8Array,
   spans: readonly PdfObjectSpan[],
   inflateBudget: number,
-): Promise<"composite_font_type0" | "composite_font_unverified" | null> {
+  treeObjects: ReadonlySet<number>,
+): Promise<"composite_font_type0" | "composite_font_unverified" | "page_object_missing" | null> {
   if (hasNameToken(bytes, "Type0")) return "composite_font_type0";
   let budgetLeft = inflateBudget;
   let objectStreams = 0;
@@ -331,10 +444,13 @@ async function compositeFontNote(
     if (hasNameToken(bytes.subarray(span.bodyStart, span.bodyStart + stream.dict.length), "DecodeParms")) {
       return "composite_font_unverified";
     }
-    const inflated = await inflateBounded(stream.data, budgetLeft);
+    const inflated = await inflateStream(stream, budgetLeft);
     if (!inflated.ok) return "composite_font_unverified";
     budgetLeft -= inflated.data.byteLength;
     if (hasNameToken(inflated.data, "Type0")) return "composite_font_type0";
+    const first = /\/First\s+(\d+)/.exec(stream.dict);
+    if (!first || Number(first[1]) > MAX_OBJECT_STREAM_HEADER) return "page_object_missing";
+    if (headerNamesAny(inflated.data, Number(first[1]), treeObjects)) return "page_object_missing";
   }
   return null;
 }
@@ -361,50 +477,100 @@ export async function extractPdfTextLayer(
   }
   const spans = scan.spans;
   const byNumber = new Map<number, PdfObjectSpan>();
-  for (const span of spans) if (!byNumber.has(span.objectNumber)) byNumber.set(span.objectNumber, span);
+  // The last definition of an object number wins: an incremental update appends the new revision
+  // of an object after the old one (ISO 32000-1 §7.5.6), and the old one's text is stale.
+  for (const span of spans) byNumber.set(span.objectNumber, span);
+  const wholeDict = (span: PdfObjectSpan): string => sliceLatin1(bytes, span.bodyStart, span.bodyEnd);
 
   // Page order comes from the page tree (`/Kids` order), which is the page-number order. Object
-  // order or xref order would silently renumber pages and corrupt every locator downstream.
-  const catalogSpan = spans.find((span) => dictOf(bytes, span).includes("/Type /Catalog"));
-  const pageTreeRoot = catalogSpan
-    ? referenceNumbers(dictOf(bytes, catalogSpan), "/Pages")[0]
-    : referenceNumbers(sliceLatin1(bytes, Math.max(0, bytes.length - DICT_WINDOW), bytes.length), "/Root")[0];
+  // order or xref order would silently renumber pages and corrupt every locator downstream. Without
+  // a `/Type /Catalog` (any spelling), the trailer's `/Root` names the catalog, not the tree.
+  const rootRef = referenceNumbers(sliceLatin1(bytes, Math.max(0, bytes.length - DICT_WINDOW), bytes.length), "/Root")[0];
+  const catalogSpan =
+    spans.findLast((span) => TYPE_CATALOG.test(dictOf(bytes, span))) ?? (rootRef === undefined ? undefined : byNumber.get(rootRef));
+  const pageTreeRoot = catalogSpan ? referenceNumbers(dictOf(bytes, catalogSpan), "/Pages")[0] : rootRef;
   if (pageTreeRoot === undefined) return failed(["no_page_tree", ...featureNotesList]);
 
   const pageContentRefs: number[][] = [];
-  const walk = (objectNumber: number | undefined, depth: number): void => {
-    if (objectNumber === undefined || depth > 16 || pageContentRefs.length > budget.maxPages) return;
-    const span = byNumber.get(objectNumber);
-    if (!span) return;
-    const dict = dictOf(bytes, span);
-    if (dict.includes("/Type /Pages")) {
-      for (const kid of referenceNumbers(dict, "/Kids")) walk(kid, depth + 1);
+  const visited = new Set<number>();
+  let treeInvalid = false;
+  let pageMissing = false;
+  let rootInObjectStream = false;
+  const walk = (objectNumber: number, depth: number): void => {
+    if (treeInvalid || pageContentRefs.length > budget.maxPages) return;
+    // §7.7.3.2: a tree. A node seen twice (a cycle, or a page listed twice) has no honest page
+    // number, and without this check `/Kids [2 0 R 2 0 R 2 0 R]` made k^depth calls.
+    if (visited.has(objectNumber) || depth > MAX_TREE_DEPTH) {
+      treeInvalid = true;
       return;
     }
-    if (dict.includes("/Type /Page")) {
-      const contents = referenceNumbers(dict, "/Contents");
-      if (contents.length > 0) pageContentRefs.push(contents);
+    visited.add(objectNumber);
+    const span = byNumber.get(objectNumber);
+    const dict = span ? dictOf(bytes, span) : "";
+    if (TYPE_PAGES.test(dict)) {
+      for (const kid of referenceNumbers(dict, "/Kids")) walk(kid, depth + 1);
+    } else if (span && TYPE_PAGE.test(dict)) {
+      pageContentRefs.push(pageContents(wholeDict(span)));
+    } else if (depth > 0) {
+      // A kid this parser cannot read as a page (not in the file, in an object stream, §7.5.7, or
+      // of another type): it keeps its page number, so later locators stay right, and routes.
+      pageMissing = true;
+      pageContentRefs.push([]);
+    } else if (!span) {
+      // The root itself is not top-level: if the file has object streams, it is most likely in one
+      // (pdf-lib's and qpdf's default), and a full reader opens the file. Routed below, unless the
+      // document-order fallback finds the pages.
+      rootInObjectStream = hasNameToken(bytes, "ObjStm");
     }
   };
   walk(pageTreeRoot, 0);
+  if (treeInvalid) return failed(["page_tree_invalid", ...featureNotesList]);
 
   if (pageContentRefs.length === 0) {
     // A document whose tree is broken or inlined: fall back to document order, which is the only
-    // ordering left that keeps some page numbering honest.
+    // ordering left that keeps some page numbering honest. Superseded revisions are not pages.
     for (const span of spans) {
       const dict = dictOf(bytes, span);
-      if (dict.includes("/Type /Page") && !dict.includes("/Type /Pages")) {
-        const contents = referenceNumbers(dict, "/Contents");
-        if (contents.length > 0) pageContentRefs.push(contents);
+      if (byNumber.get(span.objectNumber) === span && TYPE_PAGE.test(dict) && !TYPE_PAGES.test(dict)) {
+        visited.add(span.objectNumber);
+        pageContentRefs.push(pageContents(wholeDict(span)));
       }
     }
     if (pageContentRefs.length > 0) featureNotesList.push("page_tree_fallback");
   }
+  if (pageContentRefs.length === 0 && rootInObjectStream) return wholeDocumentToLocalBox(featureNotesList, "page_object_missing");
   if (pageContentRefs.length === 0) return failed(["no_page_tree", ...featureNotesList]);
   if (pageContentRefs.length > budget.maxPages) {
     // Plan §7.2 step 2: meter the limits before the expensive work, and fail visibly rather than
     // publishing a partial document that looks complete.
     return failed(["page_budget_exceeded", ...featureNotesList]);
+  }
+
+  // Resolved, and counted, before any inflate (the same rule as the page budget above).
+  const { streamOf, expand } = contentResolver(bytes, byNumber);
+  const referenceBudget = budget.maxPages * CONTENT_REFERENCES_PER_PAGE;
+  const storedBudget = 2 * bytes.length + CONTENT_REPEAT_BYTES;
+  let references = 0;
+  let stored = 0;
+  const pageStreams: (PdfStreamData | null)[][] = [];
+  for (const refs of pageContentRefs) {
+    const streams: (PdfStreamData | null)[] = [];
+    for (const ref of refs) {
+      // Read as this page's content, so a revision of it in an object stream makes the text stale
+      // (`objectStreamNote`): an indirect `/Contents` array may be revised without its page.
+      visited.add(ref);
+      for (const leaf of expand(ref)) {
+        const stream = streamOf(leaf);
+        references += 1;
+        stored += stream?.data.length ?? 0;
+        if (references > referenceBudget) return failed(["content_reference_budget_exceeded", ...featureNotesList]);
+        // Routed, not failed: pages sharing one large stream (a repeated form page) are a valid file
+        // this parser will not re-read that often, and a full reader may.
+        if (stored > storedBudget) return wholeDocumentToLocalBox(featureNotesList, "content_reference_budget_exceeded");
+        streams.push(stream);
+      }
+    }
+    pageStreams.push(streams);
   }
 
   let inflateBudget = budget.maxDecompressedBytes;
@@ -414,21 +580,25 @@ export async function extractPdfTextLayer(
   // Short pages are too small to judge alone, so the document is also judged as a whole.
   const documentGlyphs: GlyphCodeCount = { shown: 0, codes: 0 };
   const refusedFilters: string[] = [];
+  let contentMissing = false;
 
-  for (let index = 0; index < pageContentRefs.length; index += 1) {
+  for (let index = 0; index < pageStreams.length; index += 1) {
     let content = "";
-    for (const ref of pageContentRefs[index] as number[]) {
-      const span = byNumber.get(ref);
-      if (!span) continue;
-      const stream = readStream(bytes, span);
+    for (const stream of pageStreams[index] as (PdfStreamData | null)[]) {
       if (!stream) {
-        featureNotesList.push("content_stream_missing");
+        // A reference to nothing readable: an object this parser did not find (an indirect array can
+        // live in an object stream, §7.5.7, which it does not index), or one that is neither a stream
+        // nor an array of them. The page has content this parser cannot see, so the whole document
+        // goes to the local box like a refused filter: `no_text_layer`, not `parse_failed`, because a
+        // full reader may well resolve it, and a wrong route costs one OCR run where a failure would
+        // drop a readable document. The loop goes on so a later page's `parse_failed` still wins.
+        contentMissing = true;
         continue;
       }
       let data = stream.data;
       const chain = stream.filters;
       if (isFlateOnlyChain(chain)) {
-        const inflated = await inflateBounded(data, inflateBudget);
+        const inflated = await inflateStream(stream, inflateBudget);
         if (!inflated.ok) {
           return failed([inflated.reason === "budget" ? "decompression_budget_exceeded" : "stream_decode_failed", ...featureNotesList]);
         }
@@ -446,8 +616,11 @@ export async function extractPdfTextLayer(
         if (!refusedFilters.includes(note)) refusedFilters.push(note);
         continue;
       }
-      // No `/Filter` entry at all: genuinely uncompressed content, read exactly as stored.
-      content += sliceLatin1(data, 0, data.length);
+      // Inflated, or no `/Filter` entry at all: genuinely uncompressed content, read exactly as
+      // stored. Streams split only between tokens (§7.8.2) and a stream need not end in whitespace,
+      // so they are joined with a newline: glued, `(A) Tj` + `T* (B) Tj` read as one unknown `TjT*`
+      // and lost `A`.
+      content += `${sliceLatin1(data, 0, data.length)}\n`;
     }
 
     const available = Math.max(0, charBudget - (index === 0 ? 0 : 2));
@@ -462,16 +635,25 @@ export async function extractPdfTextLayer(
     pages.push({ page: index + 1, text });
   }
 
-  if (refusedFilters.length > 0) return wholeDocumentToLocalBox(featureNotesList, ...refusedFilters);
+  if (refusedFilters.length > 0 || contentMissing || pageMissing) {
+    const missing = [...(contentMissing ? ["content_stream_missing"] : []), ...(pageMissing ? ["page_object_missing"] : [])];
+    return wholeDocumentToLocalBox(featureNotesList, ...refusedFilters, ...missing);
+  }
   if (looksLikeGlyphCodes(documentGlyphs)) return wholeDocumentToLocalBox(featureNotesList, "undecoded_glyph_codes");
   // Only a document that would otherwise publish text: with none, it is `no_text_layer` anyway.
-  const composite = documentGlyphs.shown > 0 ? await compositeFontNote(bytes, spans, inflateBudget) : null;
-  if (composite) return wholeDocumentToLocalBox(featureNotesList, "undecoded_glyph_codes", composite);
+  // `visited` now holds every page-tree object read (the fallback's pages too) and every `/Contents`
+  // reference; with the catalog, these are the objects whose revision in an object stream would make
+  // the text stale.
+  if (catalogSpan) visited.add(catalogSpan.objectNumber);
+  const objectStreams = documentGlyphs.shown > 0 ? await objectStreamNote(bytes, spans, inflateBudget, visited) : null;
+  if (objectStreams === "page_object_missing") return wholeDocumentToLocalBox(featureNotesList, objectStreams);
+  if (objectStreams) return wholeDocumentToLocalBox(featureNotesList, "undecoded_glyph_codes", objectStreams);
 
   const notes = [...featureNotesList];
   if (truncated) notes.push("text_budget_exceeded");
   const text = pages.map((page) => page.text).join("\n\n");
-  if (text.length === 0) {
+  // Every page blank, not just `text` empty: blank pages still join as "\n\n".
+  if (pages.every((page) => page.text.length === 0)) {
     // F12: scans, CID-encoded fonts and image-only pages have no text layer. Route them (T-211),
     // do not store them as an empty published source.
     return { outcome: "no_text_layer", pages, text: "", notes: [...notes, "no_text_layer"] };

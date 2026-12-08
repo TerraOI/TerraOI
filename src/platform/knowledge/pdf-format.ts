@@ -41,6 +41,12 @@ export interface PdfStreamData {
    * mistaken for "stored as written".
    */
   filters: string[];
+  /**
+   * Set only when `data` was read up to `endstream` (no usable `/Length`) and ended in CR LF: the
+   * same bytes with that CR kept. Either the EOL was CR LF or it was a lone LF after a data byte of
+   * 0x0D (§7.3.8.1 allows both), and only the decoder can tell; `inflateStream` tries both.
+   */
+  dataWithCr?: Uint8Array;
 }
 
 export function indexOfAscii(haystack: Uint8Array, needle: string, from = 0): number {
@@ -86,6 +92,12 @@ export interface PdfObjectScan {
   truncated: boolean;
 }
 
+/**
+ * A direct `/Length`. `/Length 30 0 R` (an indirect length, §7.3.10) is not 30: read as 30 it cut a
+ * content stream to its first 30 bytes, so callers search for `endstream` instead.
+ */
+const LENGTH_ENTRY = /\/Length\s+(\d+)(?!\d|\s+\d+\s+R)/;
+
 export function scanObjects(bytes: Uint8Array, maxObjects: number): PdfObjectScan {
   const objects: PdfObjectSpan[] = [];
   let cursor = 0;
@@ -114,10 +126,13 @@ export function scanObjects(bytes: Uint8Array, maxObjects: number): PdfObjectSca
     const objectNumber = Number(sliceLatin1(bytes, numStart, numEnd));
     const bodyStart = keyword + 3;
     let bodyEnd = indexOfAscii(bytes, "endobj", bodyStart);
-    const streamAt = indexOfAscii(bytes, "stream", bodyStart);
+    // Searched only up to this object's `endobj`: a `stream` past it is not this object's, and an
+    // unbounded search ran to the end of the file once per stream-less object (quadratic in a file
+    // that ends in many of them).
+    const streamAt = indexOfAscii(bodyEnd >= 0 ? bytes.subarray(0, bodyEnd) : bytes, "stream", bodyStart);
     if (streamAt >= 0 && (bodyEnd < 0 || streamAt < bodyEnd)) {
       const dict = sliceLatin1(bytes, bodyStart, streamAt);
-      const lengthMatch = /\/Length\s+(\d+)/.exec(dict);
+      const lengthMatch = LENGTH_ENTRY.exec(dict);
       let dataStart = streamAt + "stream".length;
       if (bytes[dataStart] === 0x0d) dataStart += 1;
       if (bytes[dataStart] === 0x0a) dataStart += 1;
@@ -380,16 +395,35 @@ export function readStream(bytes: Uint8Array, span: PdfObjectSpan): PdfStreamDat
   let dataStart = streamAt + "stream".length;
   if (bytes[dataStart] === 0x0d) dataStart += 1;
   if (bytes[dataStart] === 0x0a) dataStart += 1;
-  const lengthMatch = /\/Length\s+(\d+)/.exec(dict);
+  const lengthMatch = LENGTH_ENTRY.exec(dict);
   const declared = lengthMatch ? Number(lengthMatch[1]) : Number.NaN;
-  const dataEnd =
-    Number.isFinite(declared) && dataStart + declared <= span.bodyEnd + 64
-      ? Math.min(dataStart + declared, span.bodyEnd)
-      : indexOfAscii(bytes, "endstream", dataStart);
+  const measured = Number.isFinite(declared) && dataStart + declared <= span.bodyEnd + 64;
+  let dataEnd = measured ? Math.min(dataStart + declared, span.bodyEnd) : indexOfAscii(bytes, "endstream", dataStart);
   if (dataEnd < 0 || dataEnd < dataStart) return null;
+  // Read up to `endstream`, the EOL before it is not data (§7.3.8.1), and a zlib stream with even
+  // one byte after its end fails to inflate: a FlateDecode stream with an indirect `/Length`. A CR
+  // before the LF may be the EOL's or the data's last byte, so both readings are kept.
+  let dataWithCr: Uint8Array | undefined;
+  if (!measured && dataEnd > dataStart && bytes[dataEnd - 1] === 0x0a) {
+    dataEnd -= 1;
+    if (dataEnd > dataStart && bytes[dataEnd - 1] === 0x0d) dataWithCr = bytes.subarray(dataStart, dataEnd);
+  }
+  if (!measured && dataEnd > dataStart && bytes[dataEnd - 1] === 0x0d) dataEnd -= 1;
   const filters = parseFilterChain(dict);
   const single = filters.length === 1 && filters[0] !== UNREADABLE_FILTER ? (filters[0] as string) : null;
-  return { dict, data: bytes.subarray(dataStart, dataEnd), filter: single, filters };
+  const data = bytes.subarray(dataStart, dataEnd);
+  return dataWithCr ? { dict, data, filter: single, filters, dataWithCr } : { dict, data, filter: single, filters };
+}
+
+/**
+ * `inflateBounded` on a stream's stored bytes, and once more with the CR `readStream` dropped when
+ * that reading was ambiguous (`dataWithCr`) and the first one is not a zlib stream. At most two
+ * inflates of the same stored bytes, each under the same budget.
+ */
+export async function inflateStream(stream: PdfStreamData, budgetBytes: number): Promise<InflateResult> {
+  const first = await inflateBounded(stream.data, budgetBytes);
+  if (first.ok || first.reason === "budget" || !stream.dataWithCr) return first;
+  return inflateBounded(stream.dataWithCr, budgetBytes);
 }
 
 export type InflateResult = { ok: true; data: Uint8Array } | { ok: false; reason: "budget" | "corrupt" };
@@ -484,6 +518,29 @@ export function hasPdfEof(bytes: Uint8Array): boolean {
   return indexOfAscii(bytes, "%%EOF", from) >= 0;
 }
 
+/**
+ * `N G R`, matched only from the first digit of a run. Without the lookbehind every digit of a long
+ * run started a match that read the rest of the run (quadratic: 40 KB of digits took a second), and
+ * a page's `/Contents` and an indirect array are read whole, not through a 4 KB window.
+ */
+const reference = (): RegExp => /(?<!\d)(\d+)\s+\d+\s+R/g;
+
+/**
+ * The references of an object whose whole body is an array of them, `N 0 obj [6 0 R 7 0 R] endobj`
+ * (an indirect `/Contents` array, ISO 32000-1 §7.7.3.3); null when the body is anything else. Reads
+ * only inside the span, and only past a leading `[`, so a large object of another kind costs nothing.
+ */
+export function readReferenceArray(bytes: Uint8Array, span: PdfObjectSpan): number[] | null {
+  let at = span.bodyStart;
+  while (at < span.bodyEnd && isWhitespace(bytes[at])) at += 1;
+  if (at >= span.bodyEnd || bytes[at] !== 0x5b) return null;
+  const close = indexOfAscii(bytes.subarray(0, span.bodyEnd), "]", at);
+  if (close < 0) return null;
+  const inside = sliceLatin1(bytes, at + 1, close);
+  if (inside.replace(reference(), "").trim() !== "") return null; // not only references
+  return Array.from(inside.matchAll(reference()), (match) => Number(match[1]));
+}
+
 /** `/Kids [ 3 0 R 5 0 R ... ]` — the page-tree order, which is the page-number order (F12). */
 export function referenceNumbers(text: string, entry: string): number[] {
   const start = text.indexOf(entry);
@@ -496,6 +553,6 @@ export function referenceNumbers(text: string, entry: string): number[] {
   if (bracketEnd < 0) return [];
   const inside = text.slice(bracketStart + 1, bracketEnd);
   const refs: number[] = [];
-  for (const match of inside.matchAll(/(\d+)\s+\d+\s+R/g)) refs.push(Number(match[1]));
+  for (const match of inside.matchAll(reference())) refs.push(Number(match[1]));
   return refs;
 }

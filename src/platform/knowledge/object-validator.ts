@@ -5,8 +5,8 @@ import {
   featureNotes,
   hasFlateOutermost,
   hasPdfEof,
-  inflateBounded,
   indexOfAscii,
+  inflateStream,
   isFlateOnlyChain,
   looksLikePdf,
   readStream,
@@ -251,7 +251,9 @@ export async function verifyCapturedObject(input: VerifyObjectInput): Promise<Ve
     return refusal("quarantined", "scan_truncated", { sizeBytes: bytes.length, mediaType: guess.mediaType, notes });
   }
   for (const span of scan.spans) {
-    const stream = readStream(bytes, span);
+    // Cut at the span, as the extractor does: readStream's `stream` and `endstream` searches stay
+    // inside this object, or every stream-less object ahead of padding searched on to the end of file.
+    const stream = readStream(bytes.subarray(0, span.bodyEnd), span);
     if (!stream) continue;
     const chain = stream.filters;
     if (chain.length === 0) continue; // no `/Filter` entry: stored as written, nothing to inflate
@@ -261,7 +263,7 @@ export async function verifyCapturedObject(input: VerifyObjectInput): Promise<Ve
       // /ASCII85Decode]` both store zlib bytes, and this first hop is metered either way: the
       // expansion is real even where the rest of the chain is never decoded. An array-spelled
       // FlateDecode stream used to be skipped here, which is how a ZIP bomb walked past the budget.
-      const inflated = await inflateBounded(stream.data, budget);
+      const inflated = await inflateStream(stream, budget);
       if (!inflated.ok) {
         const reason: UploadFailureReason = inflated.reason === "budget" ? "decompression_bomb" : "malformed_pdf";
         return refusal("quarantined", reason, { sizeBytes: bytes.length, mediaType: guess.mediaType, notes });

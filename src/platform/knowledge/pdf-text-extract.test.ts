@@ -12,6 +12,20 @@ import { DEFAULT_EXTRACTION_LIMITS, extractPdfTextLayer } from "./pdf-text-extra
 // super-linear scan blows through it, CI jitter does not.
 const TIMING_LIMIT_MS = 750;
 
+const latin1 = (bytes: Uint8Array): string => Array.from(bytes, (b) => String.fromCharCode(b)).join("");
+const fromLatin1 = (text: string): Uint8Array => Uint8Array.from(text, (ch) => ch.charCodeAt(0));
+
+// A one-line content stream whose zlib bytes end in 0x0D (the Adler-32's low byte): tabs add 9 to
+// the checksum's low sum, so one of the first 256 paddings lands on it.
+const zlibEndingInCr = async (line: string): Promise<{ content: string; zlib: Uint8Array }> => {
+  for (let pad = 0; pad < 512; pad += 1) {
+    const content = `BT /F1 12 Tf 72 720 Td (${line}) Tj ET${"\t".repeat(pad)}`;
+    const zlib = await deflateZlib(ascii(content));
+    if (zlib[zlib.length - 1] === 0x0d) return { content, zlib };
+  }
+  throw new Error("no padding gave a zlib stream ending in 0x0D");
+};
+
 describe("extractPdfTextLayer", () => {
   it("keeps page numbers and page order for a two-page digital PDF", async () => {
     const bytes = await buildSyntheticPdf({
@@ -355,8 +369,6 @@ describe("extractPdfTextLayer", () => {
   // this parser applies none. Glyph ids >= 0x2000 (most CJK fonts) read as printable Latin-1 the
   // heuristic above cannot catch, so a `/Type0` font anywhere in the file routes the whole document.
   describe("a composite (/Type0) font routes the whole document", () => {
-    const latin1 = (bytes: Uint8Array): string => Array.from(bytes, (b) => String.fromCharCode(b)).join("");
-    const fromLatin1 = (text: string): Uint8Array => Uint8Array.from(text, (ch) => ch.charCodeAt(0));
     const FIXTURE_FONT = "/Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding";
     const GOOD_PAGE = { lines: ["Page one: compass calibration is current before every flight."] };
     // Printable glyph ids: "N-e\x870\xc60\xb90\xc8j_Vh", nowhere near half control characters.
@@ -444,6 +456,384 @@ describe("extractPdfTextLayer", () => {
       const result = await extractPdfTextLayer(bytes);
       expect(performance.now() - started).toBeLessThan(TIMING_LIMIT_MS);
       expect(result.outcome).toBe("extracted");
+    });
+  });
+
+  // ISO 32000-1 §7.7.3.3 (Table 30): a page's `/Contents` is absent (an empty page), a stream, or an
+  // array of streams, and that array may itself be an indirect object. Pages are objects 4.. and
+  // their content streams follow them, so with three pages page two is 5 and its stream is 8.
+  describe("page numbering and /Contents (ISO 32000-1 §7.7.3.3)", () => {
+    const THREE = [{ lines: ["Page one: compass calibration."] }, { lines: ["Page two: battery serials."] }, { lines: ["Page three: rotor arms."] }];
+    const edited = async (spec: Parameters<typeof buildSyntheticPdf>[0], edits: [string, string][], objects = ""): Promise<Uint8Array> => {
+      let text = latin1(await buildSyntheticPdf(spec));
+      for (const [from, to] of edits) {
+        expect(text).toContain(from);
+        text = text.replaceAll(from, to);
+      }
+      return fromLatin1(text.replace("trailer", `${objects}trailer`));
+    };
+    const streamObject = (n: number, content: string): string => `${n} 0 obj\n<< /Length ${content.length} >>\nstream\n${content}\nendstream\nendobj\n`;
+    const expectMissing = (result: Awaited<ReturnType<typeof extractPdfTextLayer>>): void => {
+      expect(result).toMatchObject({ outcome: "no_text_layer", pages: [], text: "" });
+      expect(result.notes).toEqual(["content_stream_missing", "no_text_layer"]);
+    };
+
+    const ANNOTATIONS = ` /Annots [${"100 0 R ".repeat(600)}]`; // past dictOf's 4,096-byte window
+    it.each([
+      ["no /Contents, from the page tree", "", []],
+      ["no /Contents, from the document-order fallback", "", [["/Pages 2 0 R", "/Pages 77 0 R"]]],
+      ["an empty inline /Contents array", " /Contents []", []],
+      ["only an annotation's text /Contents", " /Annots [<< /Subtype /Text /Contents (reviewer note) >>]", []],
+      ["no /Contents after a long /Annots", ANNOTATIONS, []],
+    ] as [string, string, [string, string][]][])("a page with %s is blank but keeps its number", async (_label, contents, extra) => {
+      // Skipped, page three was reported as page two: every later F12 locator one page off.
+      const result = await extractPdfTextLayer(await edited({ pages: THREE }, [[" /Contents 8 0 R", contents], ...extra]));
+      expect(result.outcome).toBe("extracted");
+      expect(result.pages).toEqual([
+        { page: 1, text: "Page one: compass calibration." },
+        { page: 2, text: "" },
+        { page: 3, text: "Page three: rotor arms." },
+      ]);
+    });
+
+    it("a document of blank pages has no text layer, not an extracted blank", async () => {
+      const result = await extractPdfTextLayer(await edited({ pages: THREE.slice(0, 2) }, [[" /Contents 6 0 R", ""], [" /Contents 7 0 R", ""]]));
+      expect(result.outcome).toBe("no_text_layer");
+      expect(result.text).toBe("");
+    });
+
+    it.each([
+      // No trailer /Root to fall back on, as in a file whose /Root sits in an xref stream (§7.5.8).
+      ["/Type/Catalog, /Type/Pages and /Type/Page written without a space", [["/Type /Catalog /", "/Type/Catalog/"], ["/Type /Pages", "/Type/Pages"], ["/Type /Page /", "/Type/Page/"], [" /Root 1 0 R", ""]]],
+      ["a catalog with no /Type, found through the trailer's /Root", [["/Type /Catalog ", ""]]],
+    ] as [string, [string, string][]][])("reads %s, in /Kids order", async (_label, catalog) => {
+      // Missing the catalog, the trailer's /Root (the catalog) was walked as the tree: object order.
+      const result = await extractPdfTextLayer(await edited({ pages: THREE }, [...catalog, ["[4 0 R 5 0 R 6 0 R]", "[5 0 R 4 0 R 6 0 R]"]]));
+      expect(result.outcome).toBe("extracted");
+      expect(result.pages.map((page) => page.text)).toEqual(["Page two: battery serials.", "Page one: compass calibration.", "Page three: rotor arms."]);
+      expect(result.notes).toEqual([]);
+    });
+
+    it("reads a /Contents written after a dictionary longer than the window", async () => {
+      const result = await extractPdfTextLayer(await edited({ pages: THREE }, [[" /Contents 8 0 R", `${ANNOTATIONS} /Contents [8 0 R]`]]));
+      expect(result.outcome).toBe("extracted");
+      expect(result.pages[1]).toEqual({ page: 2, text: "Page two: battery serials." });
+    });
+
+    const [ONE, REVISED, THREE_TEXT] = ["Page one: compass calibration.", "Page two, revised.", "Page three: rotor arms."];
+    it.each([
+      // The fallback has only object order, where the revision comes last; it must not also keep the stale page.
+      ["the page tree", [], [ONE, REVISED, THREE_TEXT]],
+      ["the document-order fallback", [["/Pages 2 0 R", "/Pages 77 0 R"]], [ONE, THREE_TEXT, REVISED]],
+    ] as [string, [string, string][], string[]][])("an incremental update's revision of a page wins, read from %s (§7.5.6)", async (_label, extra, texts) => {
+      const revised = `5 0 obj\n<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 3 0 R >> >> /Contents 80 0 R >>\nendobj\n`;
+      const result = await extractPdfTextLayer(await edited({ pages: THREE }, extra, `${revised}${streamObject(80, `BT /F1 12 Tf (${REVISED}) Tj ET`)}`));
+      expect(result.outcome).toBe("extracted");
+      expect(result.pages.map((page) => page.text)).toEqual(texts);
+    });
+
+    it("reads past an indirect /Length (§7.3.10) instead of cutting the stream at its number", async () => {
+      const content = "BT /F1 12 Tf 72 720 Td (Hi) Tj T* (The word endobj is page text here.) Tj ET";
+      const bytes = await edited({ pages: [{ content }] }, [[`<< /Length ${content.length} >>`, "<< /Length 30 0 R >>"]], `30 0 obj\n${content.length}\nendobj\n`);
+      const result = await extractPdfTextLayer(bytes);
+      expect(result).toMatchObject({ outcome: "extracted", pages: [{ page: 1, text: "Hi\nThe word endobj is page text here." }] });
+    });
+
+    it.each([
+      ["LF", "\n"],
+      ["CRLF", "\r\n"],
+    ])("inflates a FlateDecode stream with an indirect /Length, dropping the %s before endstream (§7.3.8.1)", async (_label, eol) => {
+      // Read up to `endstream`, the zlib stream carried the EOL as trailing junk and failed to inflate.
+      const text = latin1(await buildSyntheticPdf({ pages: [{ compressed: true, lines: ["Deflated page."] }] }));
+      const length = /\/Length (\d+) \/Filter/.exec(text)?.[1] ?? "";
+      const bytes = await edited(
+        { pages: [{ compressed: true, lines: ["Deflated page."] }] },
+        [[`/Length ${length} /Filter`, "/Length 30 0 R /Filter"], ["\nendstream", `${eol}endstream`]],
+        `30 0 obj\n${length}\nendobj\n`,
+      );
+      const result = await extractPdfTextLayer(bytes);
+      expect(result).toMatchObject({ outcome: "extracted", pages: [{ page: 1, text: "Deflated page." }] });
+    });
+
+    it.each([
+      ["LF", "\n"],
+      ["CRLF", "\r\n"],
+    ])("inflates an indirect-/Length FlateDecode stream whose last data byte is 0x0D, before a %s (§7.3.8.1)", async (_label, eol) => {
+      // Dropping LF then CR took the CR that ends the Adler-32 checksum too: stream_decode_failed.
+      const { zlib } = await zlibEndingInCr("Checksum ends in CR.");
+      const object = `80 0 obj\n<< /Length 81 0 R /Filter /FlateDecode >>\nstream\n${latin1(zlib)}${eol}endstream\nendobj\n81 0 obj\n${zlib.length}\nendobj\n`;
+      const result = await extractPdfTextLayer(await edited({ pages: [{ lines: ["One."] }] }, [["/Contents 5 0 R", "/Contents 80 0 R"]], object));
+      expect(result).toMatchObject({ outcome: "extracted", pages: [{ page: 1, text: "Checksum ends in CR." }] });
+    });
+
+    it.each([
+      ["is not in the file", "[4 0 R 40 0 R 5 0 R 6 0 R]"],
+      ["is neither a page nor a /Pages node", "[4 0 R 3 0 R 5 0 R 6 0 R]"],
+      // Not a reason to fall back to object order: these kids are the document's pages.
+      ["is unreadable, with every other one", "[40 0 R 41 0 R 42 0 R]"],
+    ])("a /Kids entry that %s routes the whole document, never renumbering the pages after it", async (_label, kids) => {
+      const result = await extractPdfTextLayer(await edited({ pages: THREE }, [["[4 0 R 5 0 R 6 0 R]", kids]]));
+      expect(result).toMatchObject({ outcome: "no_text_layer", pages: [], text: "" });
+      expect(result.notes).toEqual(["page_object_missing", "no_text_layer"]);
+    });
+
+    // An object stream (§7.5.7) holding `entries`: the header's `number offset` pairs, then the bodies.
+    const objectStream = async (number: number, entries: [number, string][]): Promise<string> => {
+      let header = "";
+      let bodies = "";
+      for (const [n, body] of entries) {
+        header += `${n} ${bodies.length} `;
+        bodies += `${body}\n`;
+      }
+      const data = latin1(await deflateZlib(ascii(header + bodies)));
+      const dict = `<< /Type /ObjStm /N ${entries.length} /First ${header.length} /Length ${data.length} /Filter /FlateDecode >>`;
+      return `${number} 0 obj\n${dict}\nstream\n${data}\nendstream\nendobj\n`;
+    };
+    const topLevel = (n: number): RegExp => new RegExp(String.raw`(?<!\d)${n} 0 obj\n(<<.*>>)\nendobj\n`);
+    // Moves objects of a three-page document into one object stream, as pdf-lib and qpdf write them.
+    const packed = async (numbers: number[]): Promise<Uint8Array> => {
+      let text = latin1(await buildSyntheticPdf({ pages: THREE }));
+      const entries: [number, string][] = [];
+      for (const n of numbers) {
+        const match = topLevel(n).exec(text);
+        expect(match).not.toBeNull();
+        entries.push([n, match?.[1] ?? ""]);
+        text = text.replace(match?.[0] ?? "", "");
+      }
+      return fromLatin1(text.replace("trailer", `${await objectStream(60, entries)}trailer`));
+    };
+    it.each([
+      // Without the route: `no_page_tree`, a parse failure for a valid file a full reader opens.
+      ["the /Pages node and its pages", [2, 4, 5, 6]],
+      ["the catalog, the /Pages node and its pages", [1, 2, 4, 5, 6]],
+    ])("%s in an object stream route the whole document to the local box", async (_label, numbers) => {
+      const result = await extractPdfTextLayer(await packed(numbers));
+      expect(result).toMatchObject({ outcome: "no_text_layer", pages: [], text: "" });
+      expect(result.notes).toEqual(["page_object_missing", "no_text_layer"]);
+    });
+
+    const REVISED_PAGE = "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 3 0 R >> >> /Contents 80 0 R >>";
+    const REVISED_TEXT = streamObject(80, `BT /F1 12 Tf (${"Page two, revised."}) Tj ET`);
+    it.each([
+      // This parser reads only the top-level revision, which is the stale one: page two's old text
+      // was published as a complete document.
+      ["a page", [], async () => `${await objectStream(60, [[5, REVISED_PAGE]])}${REVISED_TEXT}`],
+      ["the /Pages node", [], async () => objectStream(60, [[2, "<< /Type /Pages /Kids [4 0 R 6 0 R] /Count 2 >>"]])],
+      ["the catalog", [], async () => objectStream(60, [[1, "<< /Type /Catalog /Pages 2 0 R /PageMode /UseOutlines >>"]])],
+      // The page dictionary is unchanged; only the indirect array it points to was revised.
+      [
+        "a page's indirect /Contents array",
+        [["/Contents 8 0 R", "/Contents 70 0 R"]],
+        async () => `70 0 obj\n[8 0 R]\nendobj\n${await objectStream(60, [[70, "[80 0 R]"]])}${REVISED_TEXT}`,
+      ],
+      // No page tree to walk: the document-order fallback reads pages 4-6, and page two is revised.
+      ["a page the fallback read", [["/Pages 2 0 R", "/Pages 99 0 R"]], async () => `${await objectStream(60, [[5, REVISED_PAGE]])}${REVISED_TEXT}`],
+    ] as [string, [string, string][], () => Promise<string>][])(
+      "routes an incremental update whose revision of %s sits in an object stream (§7.5.6, §7.5.7)",
+      async (_label, edits, update) => {
+        const result = await extractPdfTextLayer(await edited({ pages: THREE }, edits, await update()));
+        expect(result).toMatchObject({ outcome: "no_text_layer", pages: [], text: "" });
+        expect(result.notes).toContain("page_object_missing");
+        expect(result.notes.at(-1)).toBe("no_text_layer");
+      },
+    );
+
+    it("routes an object stream whose header it cannot find (no /First)", async () => {
+      const fonts = (await objectStream(60, [[81, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]])).replace(/\/First \d+ /, "");
+      const result = await extractPdfTextLayer(await edited({ pages: THREE }, [], fonts));
+      expect(result).toMatchObject({ outcome: "no_text_layer", pages: [], text: "" });
+      expect(result.notes).toEqual(["page_object_missing", "no_text_layer"]);
+    });
+
+    it("an object stream of other objects leaves the page tree, and the text, alone", async () => {
+      // Header `81 0 82 2`: the second offset is the /Pages node's number, and must not read as one.
+      const fonts = await objectStream(60, [
+        [81, "1"],
+        [82, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"],
+      ]);
+      const result = await extractPdfTextLayer(await edited({ pages: THREE }, [], fonts));
+      expect(result.outcome).toBe("extracted");
+      expect(result.notes).toEqual([]);
+    });
+
+    it.each([
+      // Read as a string and split by a regex, this header took seconds and gigabytes.
+      ["past 1 MiB routes without reading it", 999_999_999, "no_text_layer"],
+      ["of exactly 1 MiB is read, and names nothing", 1024 * 1024, "extracted"],
+    ])("an object-stream header of 16 MB of digits: a /First %s", async (_label, first, outcome) => {
+      const header = ascii("1234567 ".repeat(2 * 1024 * 1024));
+      const data = latin1(await deflateZlib(header));
+      const dict = `<< /Type /ObjStm /N 1 /First ${first} /Length ${data.length} /Filter /FlateDecode >>`;
+      const flood = `60 0 obj\n${dict}\nstream\n${data}\nendstream\nendobj\n`;
+      const bytes = await edited({ pages: THREE }, [], flood);
+      const started = performance.now();
+      const result = await extractPdfTextLayer(bytes);
+      expect(performance.now() - started).toBeLessThan(TIMING_LIMIT_MS);
+      expect(result.outcome).toBe(outcome);
+    });
+
+    const nested = (depth: number): string =>
+      Array.from({ length: depth }, (_, i) => `${200 + i} 0 obj\n<< /Type /Pages /Kids [${i + 1 < depth ? `${201 + i} 0 R` : "4 0 R"}] >>\nendobj\n`).join("");
+    it.each([
+      ["a page listed twice", [["[4 0 R 5 0 R 6 0 R]", "[4 0 R 5 0 R 5 0 R 6 0 R]"]], ""],
+      ["a tree deeper than 16", [["/Kids [4 0 R 5 0 R 6 0 R]", "/Kids [200 0 R]"]], nested(16)],
+    ] as [string, [string, string][], string][])("%s fails visibly", async (_label, edits, objects) => {
+      const result = await extractPdfTextLayer(await edited({ pages: THREE }, edits, objects));
+      expect(result).toMatchObject({ outcome: "parse_failed", notes: ["page_tree_invalid"] });
+    });
+
+    it("a tree exactly 16 deep is read", async () => {
+      const result = await extractPdfTextLayer(await edited({ pages: THREE }, [["/Kids [4 0 R 5 0 R 6 0 R]", "/Kids [200 0 R]"]], nested(15)));
+      expect(result.outcome).toBe("extracted");
+    });
+
+    it("stays fast on a /Pages node that lists itself", async () => {
+      // Without the visited set: k^17 calls; 3 self-references in a 159-byte file took 33 s.
+      const bytes = await edited({ pages: THREE }, [["/Kids [4 0 R 5 0 R 6 0 R]", `/Kids [${"2 0 R ".repeat(8)}]`]]);
+      const started = performance.now();
+      const result = await extractPdfTextLayer(bytes);
+      expect(performance.now() - started).toBeLessThan(TIMING_LIMIT_MS);
+      expect(result).toMatchObject({ outcome: "parse_failed", notes: ["page_tree_invalid"] });
+    });
+
+    it("expands an indirect /Contents array, in order, and joins its streams between tokens", async () => {
+      // `(First...) Tj` + `T* (Second...) Tj ET` glued together is an unknown `TjT*`, losing "First".
+      const bytes = await edited(
+        { pages: [{ content: "BT /F1 12 Tf 72 720 Td (First stream of page one.) Tj" }] },
+        [["/Contents 5 0 R", "/Contents 70 0 R"]],
+        `70 0 obj\n[5 0 R 71 0 R]\nendobj\n${streamObject(71, "T* (Second stream of page one.) Tj ET")}`,
+      );
+      const result = await extractPdfTextLayer(bytes);
+      expect(result.outcome).toBe("extracted");
+      expect(result.pages).toEqual([{ page: 1, text: "First stream of page one.\nSecond stream of page one." }]);
+      expect(result.notes).toEqual([]);
+    });
+
+    it.each([
+      ["an object that is not in the file", "/Contents 66 0 R", ""],
+      ["an object that is neither a stream nor an array", "/Contents 66 0 R", "66 0 obj\n<< /Type /XObject >>\nendobj\n"],
+      ["an array of arrays (only one level is allowed)", "/Contents 66 0 R", "66 0 obj\n[67 0 R]\nendobj\n67 0 obj\n[8 0 R]\nendobj\n"],
+      ["an array holding something other than references", "/Contents 66 0 R", "66 0 obj\n[8 0 R null]\nendobj\n"],
+      ["an unclosed inline array", "/Contents [8 0 R", ""],
+    ])("page two's /Contents names %s: the whole document goes to the local box", async (_label, contents, objects) => {
+      expectMissing(await extractPdfTextLayer(await edited({ pages: THREE }, [["/Contents 8 0 R", contents]], objects)));
+    });
+
+    it("a later page that blows the decompression budget still fails the parse", async () => {
+      const spec = { pages: [{ lines: ["Unreadable page."] }, { compressed: true, lines: ["x"] }], expandContentToBytes: 400_000 };
+      const result = await extractPdfTextLayer(await edited(spec, [["/Contents 6 0 R", "/Contents 66 0 R"]]), { maxDecompressedBytes: 100_000 });
+      expect(result.outcome).toBe("parse_failed");
+      expect(result.notes).toContain("decompression_budget_exceeded");
+    });
+
+    it("caps content references at maxPages x 16 for the document, however few its pages, after expansion", async () => {
+      const withReferences = async (count: number) =>
+        extractPdfTextLayer(await edited({ pages: [{ lines: ["One."] }] }, [["/Contents 5 0 R", "/Contents 70 0 R"]], `70 0 obj\n[${"5 0 R ".repeat(count)}]\nendobj\n`), {
+          maxPages: 2,
+        });
+      expect((await withReferences(32)).outcome).toBe("extracted");
+      const over = await withReferences(33);
+      expect(over).toMatchObject({ outcome: "parse_failed", pages: [], text: "" });
+      expect(over.notes).toContain("content_reference_budget_exceeded");
+    });
+
+    const padded = (n: number, size: number): string => `${n} 0 obj\n<< /Pad (${"x".repeat(size)}) >>\nendobj\n`;
+    it.each([
+      // Without the cut at each object's end, every search for `stream` runs on to the end of the file.
+      ["3,000 distinct stream-less objects", "/Contents 70 0 R", `70 0 obj\n[${Array.from({ length: 3000 }, (_, i) => `${1000 + i} 0 R`).join(" ")}]\nendobj\n${Array.from({ length: 3000 }, (_, i) => padded(1000 + i, 300)).join("")}`],
+      // Without the per-object memo, each reference scans the same 1 MB object again.
+      ["one 1 MB stream-less object 3,000 times", "/Contents 70 0 R", `70 0 obj\n[${"80 0 R ".repeat(3000)}]\nendobj\n${padded(80, 1_000_000)}`],
+      ["one 1 MB padded array 500 times", `/Contents [${"70 0 R ".repeat(500)}]`, `70 0 obj\n[80 0 R${" ".repeat(1_000_000)}]\nendobj\n`],
+      // Without the lookbehind in the reference pattern, every digit of the run starts a match that
+      // re-reads the rest of the run: these took 13 s and 28 s.
+      ["a 200 KB run of digits in an inline /Contents array", `/Contents [${"1".repeat(200_000)}]`, ""],
+      ["a 200 KB run of digits in an indirect /Contents array", "/Contents 70 0 R", `70 0 obj\n[${"1".repeat(200_000)}]\nendobj\n`],
+    ])("stays fast on %s", async (_label, contents, objects) => {
+      const bytes = await edited({ pages: [{ lines: ["One."] }] }, [["/Contents 5 0 R", contents]], objects);
+      const started = performance.now();
+      const result = await extractPdfTextLayer(bytes);
+      expect(performance.now() - started).toBeLessThan(TIMING_LIMIT_MS);
+      expectMissing(result);
+    });
+
+    // A zlib stream of empty stored blocks (5 bytes each, no output) ending in `(A) Tj`: the inflate
+    // reads every input byte, but the decompression budget, which meters output, never sees them.
+    const emptyBlocks = (size: number): Uint8Array => {
+      const payload = ascii("(A) Tj ");
+      let a = 1;
+      let b = 0;
+      for (const byte of payload) {
+        a = (a + byte) % 65521;
+        b = (b + a) % 65521;
+      }
+      const blocks = Math.floor((size - 16) / 5);
+      const out = new Uint8Array(2 + blocks * 5 + 5 + payload.length + 4);
+      out.set([0x78, 0x01]);
+      for (let i = 0; i < blocks; i += 1) out.set([0, 0, 0, 0xff, 0xff], 2 + i * 5);
+      const tail = 2 + blocks * 5;
+      out.set([1, payload.length, 0, ~payload.length & 0xff, 0xff], tail);
+      out.set(payload, tail + 5);
+      out.set([b >> 8, b & 0xff, a >> 8, a & 0xff], tail + 5 + payload.length);
+      return out;
+    };
+    const bigStream = (filtered: boolean): string => {
+      const data = filtered ? latin1(emptyBlocks(1_000_000)) : `${" ".repeat(1_000_000)}(A) Tj`;
+      return `80 0 obj\n<< /Length ${data.length}${filtered ? " /Filter /FlateDecode" : ""} >>\nstream\n${data}\nendstream\nendobj\n`;
+    };
+    it.each([
+      // Unfiltered, each repeat was another 1 MB copied into the page and read: 50 took 1.5 s and 200
+      // ran the heap out, a crash no catch handles. Zero-output flate: 3,000 inflated 3 GB in 2 s.
+      ["1 MB unfiltered stream 50 times, from an indirect array", false, "/Contents 70 0 R", `70 0 obj\n[${"80 0 R ".repeat(50)}]\nendobj\n`],
+      ["1 MB unfiltered stream 50 times, from an inline array", false, `/Contents [${"80 0 R ".repeat(50)}]`, ""],
+      ["1 MB zero-output FlateDecode stream 3,000 times, from an indirect array", true, "/Contents 70 0 R", `70 0 obj\n[${"80 0 R ".repeat(3000)}]\nendobj\n`],
+      ["1 MB zero-output FlateDecode stream 3,000 times, from an inline array", true, `/Contents [${"80 0 R ".repeat(3000)}]`, ""],
+    ])("meters the stored bytes a repeated reference reads: %s", async (_label, filtered, contents, objects) => {
+      const bytes = await edited({ pages: [{ lines: ["One."] }] }, [["/Contents 5 0 R", contents]], `${objects}${bigStream(filtered)}`);
+      const started = performance.now();
+      const result = await extractPdfTextLayer(bytes);
+      expect(performance.now() - started).toBeLessThan(TIMING_LIMIT_MS);
+      // Routed, not failed: past the meter is also where a valid document sharing one large stream lands.
+      expect(result).toMatchObject({ outcome: "no_text_layer", pages: [], text: "" });
+      expect(result.notes).toEqual(["content_reference_budget_exceeded", "no_text_layer"]);
+    });
+
+    it("pages sharing one large FlateDecode stream go to the local box, never parse_failed", async () => {
+      // 60 pages x ~35 KB stored is past twice the file plus 1 MiB, and is an ordinary file: a form
+      // or template page repeated, or qpdf --pages in.pdf 1,1,1,...
+      let seed = 1;
+      const random = (): number => (seed = (seed * 48271) % 2147483647) % 600;
+      const paths = Array.from({ length: 10_000 }, () => `${random()} ${random()} l`).join(" ");
+      const zlib = await deflateZlib(ascii(`BT /F1 12 Tf 72 720 Td (Shared form.) Tj ET ${paths} S`));
+      expect(zlib.length).toBeGreaterThan(30_000);
+      const pages = Array.from({ length: 60 }, () => ({ lines: ["Own text."] }));
+      const edits = pages.map((_, page): [string, string] => [`/Contents ${4 + 60 + page} 0 R`, "/Contents 9000 0 R"]);
+      const object = `9000 0 obj\n<< /Length ${zlib.length} /Filter /FlateDecode >>\nstream\n${latin1(zlib)}\nendstream\nendobj\n`;
+      const result = await extractPdfTextLayer(await edited({ pages }, edits, object));
+      expect(result).toMatchObject({ outcome: "no_text_layer", pages: [], text: "" });
+      expect(result.notes).toEqual(["content_reference_budget_exceeded", "no_text_layer"]);
+    });
+
+    it("a stream shared by every page, as qpdf writes a repeated page, is still read", async () => {
+      const shared = `BT /F1 12 Tf 72 720 Td (Shared header.) Tj ET${" ".repeat(20_000)}`;
+      const pages = Array.from({ length: 20 }, () => ({ lines: ["Own text."] }));
+      const edits = pages.map((_, page): [string, string] => [`/Contents ${4 + 20 + page} 0 R`, `/Contents [80 0 R ${4 + 20 + page} 0 R]`]);
+      const result = await extractPdfTextLayer(await edited({ pages }, edits, streamObject(80, shared)));
+      expect(result.outcome).toBe("extracted");
+      expect(result.pages).toHaveLength(20);
+      expect(result.pages[19]).toEqual({ page: 20, text: "Shared header.\nOwn text." });
+    });
+
+    it("stays fast on 3,200 distinct unclosed arrays named from eight pages", async () => {
+      // Without the cut at each object's end, every search for an array's `]` runs to the end of the file.
+      const pages = Array.from({ length: 8 }, () => ({ lines: ["One."] }));
+      const refs = (page: number): string => Array.from({ length: 400 }, (_, i) => `${1000 + page * 400 + i} 0 R`).join(" ");
+      const edits = pages.map((_, page): [string, string] => [`/Contents ${12 + page} 0 R`, `/Contents [${refs(page)}]`]);
+      const objects = Array.from({ length: 3200 }, (_, i) => `${1000 + i} 0 obj\n[${" ".repeat(300)}\nendobj\n`).join("");
+      const bytes = await edited({ pages }, edits, objects);
+      const started = performance.now();
+      const result = await extractPdfTextLayer(bytes);
+      expect(performance.now() - started).toBeLessThan(TIMING_LIMIT_MS);
+      expectMissing(result);
     });
   });
 
