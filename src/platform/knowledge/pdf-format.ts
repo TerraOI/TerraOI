@@ -541,6 +541,58 @@ export function readReferenceArray(bytes: Uint8Array, span: PdfObjectSpan): numb
   return Array.from(inside.matchAll(reference()), (match) => Number(match[1]));
 }
 
+/** One object of an object stream: its number, and its body's bounds in the inflated data. */
+export interface CompressedObjectEntry {
+  objectNumber: number;
+  start: number;
+  end: number;
+}
+
+/** Past this an integer in an object-stream header is no object number or offset any writer emits. */
+const MAX_HEADER_INTEGER = 0x7fffffff;
+
+/**
+ * The header of an object stream (ISO 32000-1 §7.5.7): `n` pairs of integers in the bytes before
+ * `first`, an object number and that object's offset from `first`. An object's body runs from
+ * `first + offset` to the next object's start, the last one to the end of the data.
+ *
+ * Null unless the header parses cleanly: nothing but integers and whitespace before `first`, exactly
+ * `n` pairs, offsets strictly increasing and inside the data. A null header is unreadable, not
+ * empty: the caller does not know which objects the stream holds. One pass over the header bytes,
+ * no strings: a hostile `/N` or `/First` costs at most the header's length, never an allocation of
+ * that size.
+ */
+export function parseObjectStreamHeader(data: Uint8Array, first: number, n: number): CompressedObjectEntry[] | null {
+  if (!Number.isSafeInteger(first) || first < 0 || first > data.length) return null;
+  if (!Number.isSafeInteger(n) || n < 0) return null;
+  const entries: CompressedObjectEntry[] = [];
+  let value = -1;
+  let pendingNumber = -1;
+  for (let i = 0; i <= first; i += 1) {
+    const byte = i < first ? (data[i] as number) : 0x20;
+    if (isDigit(byte)) {
+      value = (value < 0 ? 0 : value * 10) + (byte - 0x30);
+      if (value > MAX_HEADER_INTEGER) return null;
+      continue;
+    }
+    // §7.2.2 whitespace, NUL included; anything else (a comment, a delimiter, a sign) is not a header.
+    if (!isWhitespace(byte) && byte !== 0x00) return null;
+    if (value < 0) continue;
+    if (pendingNumber < 0) {
+      pendingNumber = value;
+    } else {
+      const start = first + value;
+      const previous = entries.at(-1);
+      if (start > data.length || (previous && start <= previous.start)) return null;
+      if (previous) previous.end = start;
+      entries.push({ objectNumber: pendingNumber, start, end: data.length });
+      pendingNumber = -1;
+    }
+    value = -1;
+  }
+  return pendingNumber < 0 && entries.length === n ? entries : null;
+}
+
 /** `/Kids [ 3 0 R 5 0 R ... ]` — the page-tree order, which is the page-number order (F12). */
 export function referenceNumbers(text: string, entry: string): number[] {
   const start = text.indexOf(entry);
