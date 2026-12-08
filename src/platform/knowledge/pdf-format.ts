@@ -484,20 +484,46 @@ const FEATURE_TOKENS: Record<PdfFeature, readonly string[]> = {
 };
 
 /**
+ * The feature tokens by their first two bytes (`(b0 << 8) | b1`), as an index into a list: one table
+ * read per byte decides whether a token can start there, so the scan is one pass however many
+ * tokens there are. Eight passes of `indexOfAscii`, each stopping at every `/`, took 200 ms over the
+ * 14 MiB of `/` an object stream can inflate to.
+ */
+const FEATURE_PREFIXES = new Uint8Array(65_536);
+const FEATURE_CANDIDATES: [PdfFeature, string][][] = [[]];
+for (const [feature, tokens] of Object.entries(FEATURE_TOKENS) as [PdfFeature, readonly string[]][]) {
+  for (const token of tokens) {
+    const prefix = (token.charCodeAt(0) << 8) | token.charCodeAt(1);
+    if (FEATURE_PREFIXES[prefix] === 0) {
+      FEATURE_PREFIXES[prefix] = FEATURE_CANDIDATES.length;
+      FEATURE_CANDIDATES.push([]);
+    }
+    FEATURE_CANDIDATES[FEATURE_PREFIXES[prefix] as number]?.push([feature, token]);
+  }
+}
+
+/**
  * Which dangerous PDF facilities this file mentions. Detection is a byte scan, because a PDF is
  * untrusted input: the answer decides what is *reported*, never what is *run* (AGENTS.md §4.8).
+ * A feature is found when any of its tokens occurs anywhere in `bytes`, as a substring.
  */
 export function detectPdfFeatures(bytes: Uint8Array): Set<PdfFeature> {
   const found = new Set<PdfFeature>();
-  for (const feature of Object.keys(FEATURE_TOKENS) as PdfFeature[]) {
-    for (const token of FEATURE_TOKENS[feature]) {
-      if (indexOfAscii(bytes, token) >= 0) {
-        found.add(feature);
-        break;
-      }
+  const featureCount = Object.keys(FEATURE_TOKENS).length;
+  for (let i = 0; i + 1 < bytes.length && found.size < featureCount; i += 1) {
+    const candidates = FEATURE_PREFIXES[((bytes[i] as number) << 8) | (bytes[i + 1] as number)] as number;
+    if (candidates === 0) continue;
+    for (const [feature, token] of FEATURE_CANDIDATES[candidates] as [PdfFeature, string][]) {
+      if (!found.has(feature) && startsWithAscii(bytes, i, token)) found.add(feature);
     }
   }
   return found;
+}
+
+function startsWithAscii(bytes: Uint8Array, at: number, token: string): boolean {
+  if (at + token.length > bytes.length) return false;
+  for (let j = 0; j < token.length; j += 1) if (bytes[at + j] !== token.charCodeAt(j)) return false;
+  return true;
 }
 
 /** Metadata a reviewer must see: the file offered these facilities and the parser refused them. */

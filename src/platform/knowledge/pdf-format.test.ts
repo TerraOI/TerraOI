@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  detectPdfFeatures,
   hasFlateOutermost,
   hasNameToken,
   isFlateOnlyChain,
@@ -132,6 +133,28 @@ describe("hasNameToken", () => {
   });
 });
 
+describe("detectPdfFeatures", () => {
+  const detect = (text: string): string[] => [...detectPdfFeatures(new TextEncoder().encode(text))].sort();
+
+  it("finds each token anywhere, as a substring, first and last byte included", () => {
+    expect(detect("/Encrypt")).toEqual(["encrypted"]);
+    expect(detect("<< /OpenAction 5 0 R >>")).toEqual(["active_content"]);
+    expect(detect("x/AA ")).toEqual(["active_content"]);
+    expect(detect("/JavaScriptX /Filespec")).toEqual(["active_content", "embedded_files"]);
+    expect(detect("/EmbeddedFiles /XFA /Encrypt")).toEqual(["active_content", "embedded_files", "encrypted"]);
+    // Two tokens sharing a first two bytes (`/E`): both are tried at the same offset.
+    expect(detect("/EmbeddedFile")).toEqual(["embedded_files"]);
+  });
+
+  it("misses a token cut by the end, another spelling, or one with no trailing space where it needs one", () => {
+    expect(detect("/Launc")).toEqual([]);
+    expect(detect("/launch /javascript")).toEqual([]);
+    expect(detect("/AA")).toEqual([]);
+    expect(detect("/")).toEqual([]);
+    expect(detect("")).toEqual([]);
+  });
+});
+
 describe("readReferenceArray", () => {
   // An indirect `/Contents` array (ISO 32000-1 §7.7.3.3): the object's whole body is the array.
   const read = (body: string): number[] | null => {
@@ -180,7 +203,8 @@ describe("parseObjectStreamHeader", () => {
   it.each([
     ["fewer pairs than /N", DATA, HEADER.length, 4],
     ["more pairs than /N", DATA, HEADER.length, 2],
-    ["an object number with no offset", bytes("10 0 11 <<a>>"), 8, 2],
+    // /N 1 matches the one complete pair: only the dangling 11 makes it null.
+    ["an object number with no offset", bytes("10 0 11 <<a>>"), 8, 1],
     ["offsets that repeat", bytes("10 0 11 0 <<a>>"), 10, 2],
     ["offsets that go backwards", bytes("10 5 11 0 <<a>>xxxxx"), 10, 2],
     ["an offset past the data", bytes("10 0 11 99 <<a>>"), 11, 2],
