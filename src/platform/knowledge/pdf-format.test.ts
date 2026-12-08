@@ -144,6 +144,7 @@ describe("readReferenceArray", () => {
     expect(read("[6 0 R 7 0 R]")).toEqual([6, 7]);
     expect(read(" \r\n[ 6 0 R\n7 0 R ]")).toEqual([6, 7]);
     expect(read("[]")).toEqual([]);
+    expect(read("[16 0 R 120 0 R]")).toEqual([16, 120]);
   });
 
   it("is null for any other body", () => {

@@ -494,6 +494,13 @@ export function hasPdfEof(bytes: Uint8Array): boolean {
 }
 
 /**
+ * `N G R`, matched only from the first digit of a run. Without the lookbehind every digit of a long
+ * run started a match that read the rest of the run (quadratic: 40 KB of digits took a second), and
+ * a page's `/Contents` and an indirect array are read whole, not through a 4 KB window.
+ */
+const reference = (): RegExp => /(?<!\d)(\d+)\s+\d+\s+R/g;
+
+/**
  * The references of an object whose whole body is an array of them, `N 0 obj [6 0 R 7 0 R] endobj`
  * (an indirect `/Contents` array, ISO 32000-1 §7.7.3.3); null when the body is anything else. Reads
  * only inside the span, and only past a leading `[`, so a large object of another kind costs nothing.
@@ -505,8 +512,8 @@ export function readReferenceArray(bytes: Uint8Array, span: PdfObjectSpan): numb
   const close = indexOfAscii(bytes.subarray(0, span.bodyEnd), "]", at);
   if (close < 0) return null;
   const inside = sliceLatin1(bytes, at + 1, close);
-  if (inside.replace(/\d+\s+\d+\s+R/g, "").trim() !== "") return null; // not only references
-  return Array.from(inside.matchAll(/(\d+)\s+\d+\s+R/g), (match) => Number(match[1]));
+  if (inside.replace(reference(), "").trim() !== "") return null; // not only references
+  return Array.from(inside.matchAll(reference()), (match) => Number(match[1]));
 }
 
 /** `/Kids [ 3 0 R 5 0 R ... ]` — the page-tree order, which is the page-number order (F12). */
@@ -521,6 +528,6 @@ export function referenceNumbers(text: string, entry: string): number[] {
   if (bracketEnd < 0) return [];
   const inside = text.slice(bracketStart + 1, bracketEnd);
   const refs: number[] = [];
-  for (const match of inside.matchAll(/(\d+)\s+\d+\s+R/g)) refs.push(Number(match[1]));
+  for (const match of inside.matchAll(reference())) refs.push(Number(match[1]));
   return refs;
 }

@@ -611,6 +611,10 @@ describe("extractPdfTextLayer", () => {
       // Without the per-object memo, each reference scans the same 1 MB object again.
       ["one 1 MB stream-less object 3,000 times", "/Contents 70 0 R", `70 0 obj\n[${"80 0 R ".repeat(3000)}]\nendobj\n${padded(80, 1_000_000)}`],
       ["one 1 MB padded array 500 times", `/Contents [${"70 0 R ".repeat(500)}]`, `70 0 obj\n[80 0 R${" ".repeat(1_000_000)}]\nendobj\n`],
+      // Without the lookbehind in the reference pattern, every digit of the run starts a match that
+      // re-reads the rest of the run: these took 13 s and 28 s.
+      ["a 200 KB run of digits in an inline /Contents array", `/Contents [${"1".repeat(200_000)}]`, ""],
+      ["a 200 KB run of digits in an indirect /Contents array", "/Contents 70 0 R", `70 0 obj\n[${"1".repeat(200_000)}]\nendobj\n`],
     ])("stays fast on %s", async (_label, contents, objects) => {
       const bytes = await edited({ pages: [{ lines: ["One."] }] }, [["/Contents 5 0 R", contents]], objects);
       const started = performance.now();
