@@ -50,7 +50,13 @@ export interface ExtractionLimits {
   maxPages: number;
   /** Matches the `source_versions.body_text` ceiling in 20261105070000_knowledge_core.sql. */
   maxTextChars: number;
-  /** Total inflated bytes across all streams of one document. */
+  /**
+   * Total inflated bytes across all streams of one document, give or take the decoder chunk that
+   * crosses a limit. An object stream whose inflate fails before the pages is charged what it was
+   * allowed (it may have decoded that much first). A failed inflate after that (a page's, or an
+   * object stream's retried after the pages) ends the document's inflating, so it is not charged; one
+   * retried with the CR before `endstream` (`inflateStream`) may decode its allowance twice.
+   */
   maxDecompressedBytes: number;
 }
 
@@ -77,13 +83,14 @@ const MAX_OBJECT_STREAMS = 256;
 const MAX_OBJECT_STREAM_HEADER = 1024 * 1024;
 /**
  * Object streams are inflated before the pages, out of the one decompression budget: at most a
- * quarter of it (16 MiB at the default), and what they inflate is taken off what the page content
- * may inflate, so a document never holds more than `maxDecompressedBytes` of inflated bytes. Writers'
- * object streams are small (the local corpus: 10 KB at most per file); past the share a stream is
- * unindexed, so a tree in it routes, and `objectStreamNote` inflates it once more against what the
- * pages left, as it did before the index. A page that runs out of budget after object streams took
- * part of it routes (`decompression_budget_exceeded`, `no_text_layer`) rather than failing: with the
- * whole budget it might have fit.
+ * quarter of it (16 MiB at the default), and what they spend (what they inflated, and the share a
+ * failed inflate was allowed) is taken off what the page content may inflate, so a document never
+ * inflates more than `maxDecompressedBytes` in total. Writers' object streams are small (the local
+ * corpus: 10 KB at most per file); past the share a stream is unindexed, so a tree in it routes, and
+ * `objectStreamNote` inflates it once more against what the pages left, as it did before the index. A
+ * page that runs out of budget after object streams spent part of it routes
+ * (`decompression_budget_exceeded`, `no_text_layer`) rather than failing: with the whole budget it
+ * might have fit.
  */
 const OBJECT_STREAM_BUDGET_SHARE = 4;
 
@@ -235,22 +242,81 @@ function mayBePage({ bytes, span }: ObjectBody): boolean {
 const PDF_WHITESPACE = new Set([0x00, 0x09, 0x0a, 0x0c, 0x0d, 0x20]);
 
 /**
- * An object's dictionary window: its first `DICT_WINDOW` bytes, cut before the `stream` keyword of a
- * top-level stream (§7.3.8), so the bytes a content stream shows (a page reading "<< /Type /Catalog
- * >>") are never taken for its dictionary. The keyword is `stream` after the dictionary's `>>` and
- * any whitespace; a name or a word that merely contains it (`/stream1`, `endstream`) is not. An
- * object in an object stream is never a stream (§7.5.7), so its window is not cut. Each backward
- * whitespace scan stops at the previous match, so the search is linear in the window.
+ * The end of the dictionary `bytes[start, end)` opens with (after any whitespace): the index just past
+ * the `>>` that closes its first `<<`. Nested dictionaries are counted, and literal strings (escapes
+ * and nesting, §7.3.4.2), hex strings and comments are skipped, so a `>>` or a `stream` inside a
+ * string ("(flow > stream bank)") is not the end. -1 when the bytes do not open with a dictionary or
+ * it does not close before `end`. One pass, no strings built.
+ */
+function dictionaryEnd(bytes: Uint8Array, start: number, end: number): number {
+  let i = start;
+  while (i < end && PDF_WHITESPACE.has(bytes[i] as number)) i += 1;
+  if (i + 1 >= end || bytes[i] !== 0x3c || bytes[i + 1] !== 0x3c) return -1;
+  let depth = 0;
+  while (i < end) {
+    const byte = bytes[i] as number;
+    if (byte === 0x3c && i + 1 < end && bytes[i + 1] === 0x3c) {
+      depth += 1;
+      i += 2;
+    } else if (byte === 0x3e && i + 1 < end && bytes[i + 1] === 0x3e) {
+      depth -= 1;
+      i += 2;
+      if (depth === 0) return i;
+    } else if (byte === 0x3c) {
+      // A hex string: to its `>`.
+      i += 1;
+      while (i < end && bytes[i] !== 0x3e) i += 1;
+      i += 1;
+    } else if (byte === 0x28) {
+      let nesting = 1;
+      i += 1;
+      while (i < end && nesting > 0) {
+        const inString = bytes[i] as number;
+        if (inString === 0x5c) {
+          i += 2;
+          continue;
+        }
+        if (inString === 0x28) nesting += 1;
+        else if (inString === 0x29) nesting -= 1;
+        i += 1;
+      }
+    } else if (byte === 0x25) {
+      while (i < end && bytes[i] !== 0x0a && bytes[i] !== 0x0d) i += 1;
+    } else {
+      i += 1;
+    }
+  }
+  return -1;
+}
+
+/**
+ * An object's dictionary window: its first `DICT_WINDOW` bytes, cut at the end of its dictionary
+ * when the `stream` keyword follows it (§7.3.8), so the bytes a content stream shows (a page reading
+ * "<< /Type /Catalog >>") are never taken for its dictionary. The end is the real one
+ * (`dictionaryEnd`): a `> stream` inside a string of the dictionary does not cut it. A dictionary
+ * longer than the window is not cut (its stream, if any, is past the window). An object in an object
+ * stream is never a stream (§7.5.7), so its window is not cut. Linear in the window.
  */
 function dictBytes({ bytes, span, compressed }: ObjectBody): Uint8Array {
   const window = bytes.subarray(span.bodyStart, Math.min(span.bodyEnd, span.bodyStart + DICT_WINDOW));
   if (compressed) return window;
-  for (let at = indexOfAscii(window, "stream"); at >= 0; at = indexOfAscii(window, "stream", at + 1)) {
-    let before = at - 1;
-    while (before >= 0 && PDF_WHITESPACE.has(window[before] as number)) before -= 1;
-    if (window[before] === 0x3e) return window.subarray(0, at);
-  }
-  return window;
+  const close = dictionaryEnd(window, 0, window.length);
+  if (close < 0) return window;
+  let at = close;
+  while (at < window.length && PDF_WHITESPACE.has(window[at] as number)) at += 1;
+  return indexOfAscii(window.subarray(at, at + "stream".length), "stream") === 0 ? window.subarray(0, close) : window;
+}
+
+/**
+ * A catalog's whole dictionary, not `dictOf`'s window: writers put a long inline `/AcroForm`,
+ * `/PageLabels` or `/OCProperties` before `/Pages`. A compressed object is its own slice of the
+ * object stream (entries are disjoint); a top-level one ends at its dictionary's `>>`, so a stream's
+ * bytes are never read for it. Read for the one catalog picked, so linear.
+ */
+function catalogDict(body: ObjectBody): string {
+  if (body.compressed) return wholeDict(body);
+  const close = dictionaryEnd(body.bytes, body.span.bodyStart, body.span.bodyEnd);
+  return close < 0 ? dictOf(body) : sliceLatin1(body.bytes, body.span.bodyStart, close);
 }
 
 /**
@@ -522,25 +588,30 @@ function firstOf(stream: PdfStreamData): number | null {
 /**
  * Inflates each current top-level object stream once, in file order. A superseded revision (the
  * stream's own number defined again later, §7.5.6) is not read: its objects' xref entries now point
- * into the new stream. Linear: one window scan per object to find them (the spans are disjoint), one
- * bounded inflate and one header pass per stream, inflation metered against `budgetBytes`.
+ * into the new stream. An object stream is one whose dictionary names `/ObjStm`: a content stream
+ * that shows the text "<< /Type /ObjStm >>" is not one. Linear: one window scan per object to find
+ * them (the spans are disjoint), one bounded inflate and one header pass per stream, inflation
+ * metered against `budgetBytes`.
  *
- * A failed inflate uses the share up: it may have decoded all of it before failing (a zip bomb, or
- * damage near the end, decoded twice when the CR before `endstream` is ambiguous), so without that
- * 256 such streams cost 256 shares. Every later stream is left for `objectStreamNote`, which stops
- * at the first that fails, as the font check always did.
+ * A failed inflate uses the share up, and is charged it (`spent`): it may have decoded all of it
+ * before failing (a zip bomb, or damage near the end, decoded twice when the CR before `endstream` is
+ * ambiguous), so without that 256 such streams cost 256 shares, and the pages could inflate the whole
+ * budget after it. Every later stream is left for `objectStreamNote`, which stops at the first that
+ * fails, as the font check always did.
  */
 async function readObjectStreams(
   bytes: Uint8Array,
   spans: readonly PdfObjectSpan[],
   byNumber: ReadonlyMap<number, PdfObjectSpan>,
   budgetBytes: number,
-): Promise<ObjectStreamRead[]> {
+): Promise<{ streams: ObjectStreamRead[]; spent: number }> {
   const streams: ObjectStreamRead[] = [];
   let budgetLeft = budgetBytes;
+  let spent = 0;
   for (const span of spans) {
     if (!hasNameToken(bytes.subarray(span.bodyStart, Math.min(span.bodyEnd, span.bodyStart + DICT_WINDOW)), "ObjStm")) continue;
     if (byNumber.get(span.objectNumber) !== span) continue;
+    if (!hasNameToken(dictBytes({ bytes, span, compressed: false }), "ObjStm")) continue;
     // Each inflate has a fixed setup cost, so a flood of tiny object streams would cost more time
     // than its bytes suggest; past the cap the rest are unread, which routes (the safe side).
     if (streams.length >= MAX_OBJECT_STREAMS) {
@@ -562,12 +633,15 @@ async function readObjectStreams(
     }
     const inflated = budgetLeft > 0 ? await inflateStream(stream, budgetLeft) : null;
     if (!inflated?.ok) {
-      // Corrupt, it is unread for good; out of budget, it is retried after the pages.
+      // Corrupt, it is unread for good; out of budget, it is retried after the pages. Either way it
+      // may have decoded what it was allowed, twice when the CR reading was tried as well.
       streams.push(inflated?.reason === "corrupt" ? UNREAD_STREAM : { ...UNREAD_STREAM, retry: stream });
+      if (inflated) spent += budgetLeft * (inflated.reason === "corrupt" && stream.dataWithCr ? 2 : 1);
       budgetLeft = 0;
       continue;
     }
     budgetLeft -= inflated.data.byteLength;
+    spent += inflated.data.byteLength;
     const data = inflated.data;
     const first = firstOf(stream);
     const countMatch = /\/N\s+(\d+)/.exec(stream.dict);
@@ -575,7 +649,7 @@ async function readObjectStreams(
     const entries = first === null ? null : parseObjectStreamHeader(data, first, Number(countMatch?.[1]));
     streams.push({ inflated: true, data, header: null, retry: null, hasType0: hasNameToken(data, "Type0"), first, entries });
   }
-  return streams;
+  return { streams, spent };
 }
 
 interface CompressedIndex {
@@ -638,8 +712,9 @@ function indexObjectStreams(
  * object stream this parser could not read may hold the font, so it counts as one too
  * (`composite_font_unverified`), and so does one with `/DecodeParms` or past `MAX_OBJECT_STREAMS`.
  * One that did not fit its share before the pages (`retry`) is inflated here, against what is left
- * of the decompression budget (`roomLeft`: the budget less the object streams read before the pages
- * and less the pages): one that does not fit is unverified, as when object streams were inflated last.
+ * of the decompression budget (`roomLeft`: the budget less what the object streams spent before the
+ * pages and less the pages): one that does not fit is unverified, as when object streams were
+ * inflated last.
  * Its objects were unknown to the walk, so its header is read leniently, as an unparsed one is, and
  * its features are added to `features`, as those of the streams read before the pages were. The
  * check stops at the first stream that decides it, so a stream after that one is never inflated and
@@ -647,10 +722,12 @@ function indexObjectStreams(
  *
  * Revision safety (§7.5.6): without the xref this parser cannot tell which definition of an object
  * is current. An object it read (`read`: the catalog, every page-tree object and every `/Contents`
- * reference) that is also defined somewhere else among the top level and the object streams means
- * an incremental update, so the document routes (`page_object_missing`) rather than publish a stale
- * revision as complete. So does an object stream whose header cannot be found (no `/First`, or one
- * past `MAX_OBJECT_STREAM_HEADER`), and one whose header did not parse but names a read object.
+ * reference) that is defined in an object stream and also at the top level or in another object
+ * stream means an incremental update, so the document routes (`page_object_missing`) rather than
+ * publish a stale revision as complete. (One defined twice at the top level is read at its last
+ * definition, as before object streams were read.) So does an object stream whose header cannot be
+ * found (no `/First`, or one past `MAX_OBJECT_STREAM_HEADER`), and one whose header did not parse
+ * but names a read object.
  */
 async function objectStreamNote(
   bytes: Uint8Array,
@@ -694,10 +771,14 @@ async function objectStreamNote(
  *
  * Null when the document routes. Revision safety (§7.5.6), as for any object read: an incremental
  * update may write its catalog under a new number, and the old one stays in the file, current by
- * number and defined once. So two catalogs (by number, at the top level or compressed), or a catalog
- * other than the one the newest trailer's `/Root` names, route the document rather than publish
- * whichever revision was picked. The newest trailer is the last one: an update appends its own after
- * the old. It returns numbers only, so it keeps no object stream's bytes reachable past the walk.
+ * number and defined once. So two objects that say `/Type /Catalog` (by number, at the top level or
+ * compressed), or a picked catalog whose number is not the one the newest trailer's `/Root` names,
+ * route the document rather than publish whichever revision was picked. The newest trailer is the
+ * last one: an update appends its own after the old. What that `/Root` names is the current catalog:
+ * an object with no `/Type` it names is read even when a compressed object elsewhere says `/Type
+ * /Catalog` (that one is not picked, so nothing routes). `/Pages` is read from the catalog's whole
+ * dictionary (`catalogDict`). It returns numbers only, so it keeps no object stream's bytes reachable
+ * past the walk.
  */
 function findCatalog(
   bytes: Uint8Array,
@@ -726,7 +807,7 @@ function findCatalog(
   if (catalogNumbers.size > 1 || (catalog && rootRef !== undefined && catalog.span.objectNumber !== rootRef)) return null;
   return {
     catalog: catalog?.span.objectNumber,
-    pageTreeRoot: catalog ? referenceNumbers(dictOf(catalog), "/Pages")[0] : rootRef,
+    pageTreeRoot: catalog ? referenceNumbers(catalogDict(catalog), "/Pages")[0] : rootRef,
   };
 }
 
@@ -762,14 +843,12 @@ export async function extractPdfTextLayer(
   // tree and the pages there. At most a share of the decompression budget, and what they inflate is
   // taken off what the pages may (`OBJECT_STREAM_BUDGET_SHARE`).
   const objectStreamBudget = Math.floor(budget.maxDecompressedBytes / OBJECT_STREAM_BUDGET_SHARE);
-  const objectStreams = await readObjectStreams(bytes, spans, byNumber, objectStreamBudget);
-  let objectStreamBytes = 0;
+  const { streams: objectStreams, spent: objectStreamBytes } = await readObjectStreams(bytes, spans, byNumber, objectStreamBudget);
   // An action or an embedded file declared in an object stream read here is refused like a
-  // top-level one; one read after the pages is scanned there (`objectStreamNote`).
+  // top-level one; one retried after the pages is scanned there (`objectStreamNote`), when that
+  // check runs (the document shows text) and reaches it (it stops at the first stream that decides).
   for (const stream of objectStreams) {
-    if (!stream.data) continue;
-    objectStreamBytes += stream.data.byteLength;
-    for (const feature of detectPdfFeatures(stream.data)) features.add(feature);
+    if (stream.data) for (const feature of detectPdfFeatures(stream.data)) features.add(feature);
   }
   featureNotesList = featureNotes(features);
   const compressed = indexObjectStreams(objectStreams, byNumber, MAX_OBJECTS_SCANNED - spans.length);
@@ -799,6 +878,11 @@ export async function extractPdfTextLayer(
   let treeInvalid = false;
   let pageMissing = false;
   let rootInObjectStream = false;
+  // Set when a page was read from an object stream. Before this parser read them, such a page was
+  // unknown and the document routed, so a page or reference budget it now meets routes too rather
+  // than turn a valid file into `parse_failed`. Pages at the top level under a compressed /Pages
+  // node were found by the document-order fallback then, and still fail past the budget.
+  let readCompressedPage = false;
   const walk = (objectNumber: number, depth: number): void => {
     if (treeInvalid || pageContentRefs.length > budget.maxPages) return;
     // §7.7.3.2: a tree. A node seen twice (a cycle, or a page listed twice) has no honest page
@@ -813,6 +897,7 @@ export async function extractPdfTextLayer(
     if (TYPE_PAGES.test(dict)) {
       for (const kid of referenceNumbers(dict, "/Kids")) walk(kid, depth + 1);
     } else if (body && TYPE_PAGE.test(dict)) {
+      if (body.compressed) readCompressedPage = true;
       pageContentRefs.push(pageContents(wholeDict(body)));
     } else if (depth > 0) {
       // A kid this parser cannot read as a page (not in the file, in an object stream it could not
@@ -853,6 +938,7 @@ export async function extractPdfTextLayer(
       if (!TYPE_PAGE.test(dict) || TYPE_PAGES.test(dict)) continue;
       if (isCurrent(body)) pageContentRefs.push(pageContents(wholeDict(body)));
       visited.add(body.span.objectNumber);
+      readCompressedPage = true;
     }
     pageTreeFallback = pageContentRefs.length > 0;
     if (pageTreeFallback) featureNotesList.push("page_tree_fallback");
@@ -861,7 +947,9 @@ export async function extractPdfTextLayer(
   if (pageContentRefs.length === 0) return failed(["no_page_tree", ...featureNotesList]);
   if (pageContentRefs.length > budget.maxPages) {
     // Plan §7.2 step 2: meter the limits before the expensive work, and fail visibly rather than
-    // publishing a partial document that looks complete.
+    // publishing a partial document that looks complete. Routed when pages came from object
+    // streams, as such a document was before they were read.
+    if (readCompressedPage) return wholeDocumentToLocalBox(featureNotesList, "page_budget_exceeded");
     return failed(["page_budget_exceeded", ...featureNotesList]);
   }
 
@@ -882,7 +970,10 @@ export async function extractPdfTextLayer(
         const stream = streamOf(leaf);
         references += 1;
         stored += stream?.data.length ?? 0;
-        if (references > referenceBudget) return failed(["content_reference_budget_exceeded", ...featureNotesList]);
+        if (references > referenceBudget) {
+          if (readCompressedPage) return wholeDocumentToLocalBox(featureNotesList, "content_reference_budget_exceeded");
+          return failed(["content_reference_budget_exceeded", ...featureNotesList]);
+        }
         // Routed, not failed: pages sharing one large stream (a repeated form page) are a valid file
         // this parser will not re-read that often, and a full reader may.
         if (stored > storedBudget) return wholeDocumentToLocalBox(featureNotesList, "content_reference_budget_exceeded");
