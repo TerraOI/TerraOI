@@ -867,6 +867,8 @@ describe("extractPdfTextLayer", () => {
           ["'> stream'", "(flow > stream bank)"],
           ["'>> stream'", "(flow >> stream bank)"],
           ["'>> stream' and nested parentheses", "(a (b) >> stream c)"],
+          ["an escaped ')' before '>> stream'", String.raw`(a\) >> stream b)`],
+          ["'>> stream' in a comment", "1 % note >> stream\n"],
         ])("a catalog with %s in a string before /Pages is read, never no_page_tree", async (_label, string) => {
           const result = await extractPdfTextLayer(pdf(`/PageMode /UseNone /Foo ${string} `, "/Kids [3 0 R] /Count 1", [show(4, "Only page."), page(3, 4)]));
           expect(result).toMatchObject({ outcome: "extracted", text: "Only page.", notes: [] });
@@ -1130,6 +1132,17 @@ describe("extractPdfTextLayer", () => {
           const truncated = `61 0 obj\n<< /Type /ObjStm /N 1 /First 4 /Length ${cut.length} /Filter /FlateDecode >>\nstream\n${cut}\nendstream\nendobj\n`;
           const { result } = await inflatedBytes(await edited(spec, [], truncated));
           expectRoutedAs(result, ["decompression_budget_exceeded"]);
+        });
+
+        it("a failed object-stream inflate also tried with the CR before endstream is charged twice what it was allowed", async () => {
+          // No /Length, and CR LF before `endstream`: both readings fail, each allowed the 25 KB share,
+          // so the pages get 50 KB and page one's ~60 KB routes. Charged once, the pages got 75 KB,
+          // page one fit, and the corrupt stream routed later as an unverified font instead.
+          const whole = await deflateZlib(new Uint8Array(24_000));
+          const cut = latin1(whole.subarray(0, whole.length - 6));
+          const truncated = `61 0 obj\n<< /Type /ObjStm /N 1 /First 4 /Filter /FlateDecode >>\nstream\n${cut}\r\nendstream\nendobj\n`;
+          const bytes = await edited({ pages: [pageOne(60_000), ...THREE.slice(1)] }, [], truncated);
+          expectRoutedAs(await extractPdfTextLayer(bytes, limits), ["decompression_budget_exceeded"]);
         });
 
         it("a corrupt page after an object stream was read still fails the parse: only running out of budget routes", async () => {

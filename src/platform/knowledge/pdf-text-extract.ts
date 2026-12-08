@@ -84,8 +84,9 @@ const MAX_OBJECT_STREAM_HEADER = 1024 * 1024;
 /**
  * Object streams are inflated before the pages, out of the one decompression budget: at most a
  * quarter of it (16 MiB at the default), and what they spend (what they inflated, and the share a
- * failed inflate was allowed) is taken off what the page content may inflate, so a document never
- * inflates more than `maxDecompressedBytes` in total. Writers' object streams are small (the local
+ * failed inflate was allowed) is taken off what the page content may inflate, so a document inflates
+ * no more than `maxDecompressedBytes` in total, give or take what `ExtractionLimits` allows (the
+ * decoder chunk that crosses a limit, a CR retry). Writers' object streams are small (the local
  * corpus: 10 KB at most per file); past the share a stream is unindexed, so a tree in it routes, and
  * `objectStreamNote` inflates it once more against what the pages left, as it did before the index. A
  * page that runs out of budget after object streams spent part of it routes
@@ -1003,8 +1004,8 @@ export async function extractPdfTextLayer(
       if (!stream) {
         // A reference to nothing readable: an object this parser did not find (in an object stream it
         // could not read, or defined in two of them), or one that is neither a stream nor an array of
-        // them — an object in an object stream never is a stream (§7.5.7). The page has content this parser cannot see, so the whole document
-        // goes to the local box like a refused filter: `no_text_layer`, not `parse_failed`, because a
+        // them — an object in an object stream never is a stream (§7.5.7). The page has content this
+        // parser cannot see, so the whole document goes to the local box like a refused filter: `no_text_layer`, not `parse_failed`, because a
         // full reader may well resolve it, and a wrong route costs one OCR run where a failure would
         // drop a readable document. The loop goes on so a later page's `parse_failed` still wins.
         contentMissing = true;
