@@ -9,6 +9,26 @@ import type { XlsxCell } from "./xlsx-extract";
  * Sheet/row/column live under `table` as a single string so the SQL CHECK does not need widening.
  */
 
+/**
+ * Header text carried into an XLSX `table` locator. Every cell may reference one huge shared
+ * string, so an uncut header would multiply it into every locator. 256 matches the contract's
+ * `fieldPath` label cap in `src/contracts/answer.ts`; a longer header is cut with a note.
+ * Counted in UTF-16 code units, as zod's `.max()` counts that cap, so the bound is on payload size.
+ */
+export const MAX_LOCATOR_HEADER_CHARS = 256;
+
+/**
+ * `body_text` cap, the artifact's `char_length(body_text) between 1 and 100000` CHECK. Cut in UTF-16
+ * code units, never more code points than the CHECK counts, and never through a surrogate pair.
+ */
+export const MAX_BODY_TEXT_CHARS = 100000;
+
+/**
+ * Control characters, replaced with a space so a header cannot break the one-line `Sheet!A1`
+ * locator. Same class and replacement as `cleanSheetName` in `xlsx-extract.ts`.
+ */
+const CONTROL_CHARS = /[\u0000-\u001f\u007f]/g;
+
 export interface MappedArtifact {
   artifact_index: number;
   locator: {
@@ -25,22 +45,60 @@ export function mapDocxBlocksToArtifacts(blocks: readonly DocxBlock[], notes: re
   return blocks.map((block, i) => ({
     artifact_index: i,
     locator: block.sectionPath.length > 0 ? { section: block.sectionPath } : {},
-    body_text: block.text.slice(0, 100000),
+    body_text: cutCodeUnits(block.text, MAX_BODY_TEXT_CHARS),
     confidence: null,
     notes: [...notes],
   }));
 }
 
+/**
+ * Cuts to at most `max` UTF-16 code units without leaving half of a surrogate pair at the end: a lone
+ * surrogate is not valid UTF-8, so Postgres would reject the artifact's jsonb.
+ */
+function cutCodeUnits(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const cut = text.slice(0, max);
+  const last = cut.charCodeAt(cut.length - 1);
+  return last >= 0xd800 && last <= 0xdbff ? cut.slice(0, -1) : cut;
+}
+
+interface LocatorHeader {
+  text: string;
+  truncated: boolean;
+}
+
+/**
+ * Header text for the locator, in `cleanSheetName`'s order: control characters replaced with a space,
+ * trimmed, capped, then trimmed at the end again. `truncated` means the cleaned header was cut, so a
+ * header that is blank after cleaning is never noted. Cells of one column share one header string,
+ * so callers cache this per distinct header and a huge shared header is walked once, not per cell.
+ */
+function locatorHeader(header: string): LocatorHeader {
+  const cleaned = header.replace(CONTROL_CHARS, " ").trim();
+  if (cleaned.length <= MAX_LOCATOR_HEADER_CHARS) return { text: cleaned, truncated: false };
+  return { text: cutCodeUnits(cleaned, MAX_LOCATOR_HEADER_CHARS).trimEnd(), truncated: true };
+}
+
 export function mapXlsxCellsToArtifacts(cells: readonly XlsxCell[], notes: readonly string[] = []): MappedArtifact[] {
+  const headers = new Map<string, LocatorHeader>();
   return cells.map((cell, i) => {
-    const headerBit = cell.header ? ` under header ${cell.header}` : "";
+    let header: LocatorHeader | undefined;
+    if (cell.header !== null) {
+      header = headers.get(cell.header);
+      if (header === undefined) {
+        header = locatorHeader(cell.header);
+        headers.set(cell.header, header);
+      }
+    }
+    const truncated = header?.truncated === true;
+    const headerBit = header?.text ? ` under header ${header.text}` : "";
     const table = `${cell.sheet}!${cell.column}${cell.row}${headerBit}`;
     return {
       artifact_index: i,
       locator: { table },
-      body_text: cell.value.slice(0, 100000),
+      body_text: cutCodeUnits(cell.value, MAX_BODY_TEXT_CHARS),
       confidence: null,
-      notes: [...notes],
+      notes: truncated ? [...notes, "header_truncated"] : [...notes],
     };
   });
 }
@@ -54,7 +112,7 @@ export function mapPdfPagesToArtifacts(
     .map((p, i) => ({
       artifact_index: i,
       locator: { page: p.pageNumber },
-      body_text: p.text.slice(0, 100000),
+      body_text: cutCodeUnits(p.text, MAX_BODY_TEXT_CHARS),
       confidence: null,
       notes: [...notes],
     }));
