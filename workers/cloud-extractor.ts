@@ -115,6 +115,8 @@ async function extractPdf(bytes: Uint8Array): Promise<ExtractorResult> {
     if (pdf.outcome === "parse_failed") return retarget("parse_failed", pdf.notes);
     // Notes are not persisted on retarget, so the reason says it: a text layer of glyph codes.
     if (pdf.notes.includes("undecoded_glyph_codes")) return retarget("replacement_ratio_high", pdf.notes);
+    // …and a content stream behind a filter chain the cloud parser does not decode.
+    if (pdf.notes.some((n) => n.startsWith("unsupported_filter_"))) return retarget("unsupported_filter", pdf.notes);
     if (quality === "missing") return retarget("no_text_layer", pdf.notes);
     return retarget("quality_failed", pdf.notes);
   }

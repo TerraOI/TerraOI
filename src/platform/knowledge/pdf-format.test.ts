@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { hasFlateOutermost, isFlateOnlyChain, parseFilterChain, unsupportedFilterNote, UNREADABLE_FILTER } from "./pdf-format";
+import { hasFlateOutermost, hasNameToken, isFlateOnlyChain, parseFilterChain, unsupportedFilterNote, UNREADABLE_FILTER } from "./pdf-format";
 
 // The `/Filter` parser pinned at its own level (T-112e): dictionary strings, not documents. ISO
 // 32000-1 §7.4 (Table 6) spells the entry as a name *or* an array, and the array order is the
@@ -100,5 +100,24 @@ describe("parseFilterChain", () => {
     expect(hasFlateOutermost([])).toBe(false);
     expect(parseFilterChain("<< /Filter /Fl >>")).toEqual(["Fl"]); // PDF 1.1 alias: refused, not guessed
     expect(unsupportedFilterNote(["Fl"])).toBe("unsupported_filter_fl");
+  });
+});
+
+describe("hasNameToken", () => {
+  const has = (text: string): boolean => hasNameToken(new TextEncoder().encode(text), "Type0");
+
+  it("finds the name however it is spaced or escaped (ISO 32000-1 §7.3.5)", () => {
+    expect(has("<< /Subtype /Type0 >>")).toBe(true);
+    expect(has("<</Subtype/Type0/Encoding/Identity-H>>")).toBe(true);
+    expect(has("/Subtype /Type#30")).toBe(true);
+    expect(has("/Subtype /#54#79#70#65#30\n")).toBe(true);
+  });
+
+  it("never matches a longer name, a different name or a broken escape", () => {
+    expect(has("/Subtype /CIDFontType0")).toBe(false);
+    expect(has("/Subtype /Type0C")).toBe(false);
+    expect(has("/Subtype /Type1 /Type")).toBe(false);
+    expect(has("/Type#3")).toBe(false);
+    expect(has("Type0")).toBe(false);
   });
 });

@@ -1,6 +1,7 @@
 import {
   detectPdfFeatures,
   featureNotes,
+  hasNameToken,
   hasPdfEof,
   inflateBounded,
   isFlateOnlyChain,
@@ -33,8 +34,9 @@ import {
  * A content stream is decoded only when its whole `/Filter` chain is exactly `FlateDecode`, spelled
  * as a name or as a single-element array (ISO 32000-1 §7.4, Table 6). Anything else — another
  * filter, a longer chain, a `/Filter` value that could not be read — is refused with an
- * `unsupported_filter_*` note. There is no third option, because the alternative is appending bytes
- * whose encoding was never decoded to the text layer, and that text would be quoted to users.
+ * `unsupported_filter_*` note, and the whole document with it (see `wholeDocumentToLocalBox`).
+ * There is no third option, because the alternative is appending bytes whose encoding was never
+ * decoded to the text layer, and that text would be quoted to users.
  */
 
 export interface ExtractionLimits {
@@ -257,17 +259,14 @@ function countGlyphCodes(text: string): GlyphCodeCount {
 
 /**
  * True when text of at least `MIN_GLYPH_SAMPLE` non-whitespace characters is at least half control
- * characters (C0, or U+FFFD from a NUL). That is not text: it is the 2-byte glyph ids of a
- * Type0/Identity-H subset font with glyph ids < 0x2000 whose high byte is a non-whitespace control
- * character (not 0x09-0x0D), and
- * which this parser does not decode (no CMap, pdf-format.ts). Before NUL became U+FFFD the `00xx`
- * ids failed loudly in Postgres; they must not now be stored as garbage. Real text with a stray NUL
- * stays far below half.
+ * characters (C0, or U+FFFD from a NUL). That is not text: it is glyph codes this parser does not
+ * decode (no CMap, pdf-format.ts). Before NUL became U+FFFD such codes failed loudly in Postgres;
+ * they must not now be stored as garbage. Real text with a stray NUL stays far below half.
  *
- * Not caught (follow-up, a structural `/Type0` or `/Identity-H` check on the page's fonts): glyph
- * ids >= 0x2000, such as most CJK fonts, whose bytes read as printable Latin-1; ids 0x0900-0x0DFF,
- * whose high byte is tab, LF, VT, FF or CR and so counts as whitespace; and a page mixing
- * glyph codes with enough real text from another font to stay under half.
+ * Composite (`/Type0`) fonts are caught structurally by `compositeFontNote`, whatever their glyph
+ * ids look like. What is left for this heuristic is a simple font with an odd `/Encoding` or
+ * `/Differences` that maps its glyphs to control codes; a page of such codes mixed with enough real
+ * text to stay under half still gets through.
  */
 function looksLikeGlyphCodes({ shown, codes }: GlyphCodeCount): boolean {
   return shown >= MIN_GLYPH_SAMPLE && codes * 2 >= shown;
@@ -276,10 +275,49 @@ function looksLikeGlyphCodes({ shown, codes }: GlyphCodeCount): boolean {
 /**
  * The whole document goes to the local box (T-211), as `scan_truncated` and `page_budget_exceeded`
  * fail the whole document rather than publish some of its pages: storing the readable pages without
- * the glyph-code ones would be a partial document that looks complete.
+ * the glyph-code ones, or without a page behind a filter this parser cannot decode, would be a
+ * partial document that looks complete. `no_text_layer`, not `parse_failed`: the file is sound, it
+ * just needs a reader this one is not (docs/contracts/knowledge-and-jobs.md "Extract": PDFs that
+ * fail the text-layer check go to the local-box pull worker).
  */
-function undecodedGlyphCodes(featureNotesList: readonly string[]): PdfExtraction {
-  return { outcome: "no_text_layer", pages: [], text: "", notes: [...featureNotesList, "undecoded_glyph_codes", "no_text_layer"] };
+function wholeDocumentToLocalBox(featureNotesList: readonly string[], ...reasons: string[]): PdfExtraction {
+  return { outcome: "no_text_layer", pages: [], text: "", notes: [...featureNotesList, ...reasons, "no_text_layer"] };
+}
+
+/**
+ * A composite font (ISO 32000-1 §9.7, `/Subtype /Type0`, e.g. `/Encoding /Identity-H`) shows
+ * multi-byte codes that only its CMap and `/ToUnicode` turn into text, and this parser reads every
+ * string byte by byte with neither. What it emits for such a font is glyph ids, and ids >= 0x2000
+ * (most CJK fonts) read as printable Latin-1 that `looksLikeGlyphCodes` cannot tell from words.
+ *
+ * Deliberately conservative: a `/Type0` name anywhere in the file, or in a FlateDecode object stream
+ * (§7.5.7, where PDF 1.5+ writers keep font dictionaries), routes the document. The precise rule —
+ * the page's `/Resources /Font`, inline or indirect and possibly inherited from a `/Pages` ancestor
+ * (§7.7.3.4), matched against the `Tf` names its content uses — has a miss path at every one of those
+ * steps, and a miss stores garbage as text while a false hit only costs an OCR run on the box. An
+ * object stream this parser cannot read may hold the font, so it counts as one too
+ * (`composite_font_unverified`). Linear: one byte scan, then one per object-stream dictionary window
+ * (the spans are disjoint) and per inflated stream, inflation bounded by what the pages left over.
+ */
+async function compositeFontNote(
+  bytes: Uint8Array,
+  spans: readonly PdfObjectSpan[],
+  inflateBudget: number,
+): Promise<"composite_font_type0" | "composite_font_unverified" | null> {
+  if (hasNameToken(bytes, "Type0")) return "composite_font_type0";
+  let budgetLeft = inflateBudget;
+  for (const span of spans) {
+    if (!hasNameToken(bytes.subarray(span.bodyStart, Math.min(span.bodyEnd, span.bodyStart + DICT_WINDOW)), "ObjStm")) continue;
+    // Cut at the span, so a dictionary with no `stream` keyword cannot send the search to the end
+    // of the file once per object.
+    const stream = readStream(bytes.subarray(0, span.bodyEnd), span);
+    if (!stream || !isFlateOnlyChain(stream.filters)) return "composite_font_unverified";
+    const inflated = await inflateBounded(stream.data, budgetLeft);
+    if (!inflated.ok) return "composite_font_unverified";
+    budgetLeft -= inflated.data.byteLength;
+    if (hasNameToken(inflated.data, "Type0")) return "composite_font_type0";
+  }
+  return null;
 }
 
 function failed(notes: string[]): PdfExtraction {
@@ -356,6 +394,7 @@ export async function extractPdfTextLayer(
   const pages: ExtractedPage[] = [];
   // Short pages are too small to judge alone, so the document is also judged as a whole.
   const documentGlyphs: GlyphCodeCount = { shown: 0, codes: 0 };
+  const refusedFilters: string[] = [];
 
   for (let index = 0; index < pageContentRefs.length; index += 1) {
     let content = "";
@@ -382,8 +421,10 @@ export async function extractPdfTextLayer(
         // an empty "successful" source — so say so, and *never* fall through to appending the stored
         // bytes. An array-spelled FlateDecode stream used to land here with `filter === null`, and
         // still-deflated bytes went out as "extracted" text with no note at all: unverified junk
-        // heading for the knowledge base (AGENTS.md §4.5, §4.8).
-        featureNotesList.push(unsupportedFilterNote(chain));
+        // heading for the knowledge base (AGENTS.md §4.5, §4.8). The other pages are not published
+        // without this one either; the loop goes on only so a later page's `parse_failed` still wins.
+        const note = unsupportedFilterNote(chain);
+        if (!refusedFilters.includes(note)) refusedFilters.push(note);
         continue;
       }
       // No `/Filter` entry at all: genuinely uncompressed content, read exactly as stored.
@@ -393,7 +434,7 @@ export async function extractPdfTextLayer(
     const available = Math.max(0, charBudget - (index === 0 ? 0 : 2));
     const full = contentText(content, Number.MAX_SAFE_INTEGER);
     const pageGlyphs = countGlyphCodes(full);
-    if (looksLikeGlyphCodes(pageGlyphs)) return undecodedGlyphCodes(featureNotesList);
+    if (looksLikeGlyphCodes(pageGlyphs)) return wholeDocumentToLocalBox(featureNotesList, "undecoded_glyph_codes");
     documentGlyphs.shown += pageGlyphs.shown;
     documentGlyphs.codes += pageGlyphs.codes;
     const text = full.slice(0, available);
@@ -402,7 +443,11 @@ export async function extractPdfTextLayer(
     pages.push({ page: index + 1, text });
   }
 
-  if (looksLikeGlyphCodes(documentGlyphs)) return undecodedGlyphCodes(featureNotesList);
+  if (refusedFilters.length > 0) return wholeDocumentToLocalBox(featureNotesList, ...refusedFilters);
+  if (looksLikeGlyphCodes(documentGlyphs)) return wholeDocumentToLocalBox(featureNotesList, "undecoded_glyph_codes");
+  // Only a document that would otherwise publish text: with none, it is `no_text_layer` anyway.
+  const composite = documentGlyphs.shown > 0 ? await compositeFontNote(bytes, spans, inflateBudget) : null;
+  if (composite) return wholeDocumentToLocalBox(featureNotesList, "undecoded_glyph_codes", composite);
 
   const notes = [...featureNotesList];
   if (truncated) notes.push("text_budget_exceeded");
