@@ -1,4 +1,4 @@
-import { chunkExtractedText } from "@/platform/knowledge/chunker";
+import { chunkExtractedText, type PageText } from "@/platform/knowledge/chunker";
 
 import {
   createIndexJobApi,
@@ -87,21 +87,27 @@ export function resolveIndexEmbed(): IndexEmbedPort | null {
   return null;
 }
 
-/** Default chunker: in-process `chunkExtractedText` over extract artifact pages/text. */
+/**
+ * Default chunker: in-process `chunkExtractedText` over the extract artifacts, in artifact order.
+ * Each artifact's own `page` / `section` / `table` locator (F12, the same CHECKed shape as
+ * `knowledge_chunks.locator`) is passed through when it has the right type, and nothing else: a DOCX
+ * section or an XLSX cell never gets a page number made up for it.
+ */
 export function createDefaultIndexChunker(): IndexChunkerPort {
   return {
     async chunk(input) {
-      const pages = input.artifacts
+      const pages: PageText[] = [...input.artifacts]
+        .sort((a, b) => a.artifactIndex - b.artifactIndex)
+        .filter((artifact) => artifact.bodyText.trim().length > 0)
         .map((artifact) => {
-          const page =
-            artifact.locator !== undefined && typeof artifact.locator.page === "number"
-              ? artifact.locator.page
-              : undefined;
-          return page === undefined
-            ? { page: artifact.artifactIndex + 1, text: artifact.bodyText }
-            : { page, text: artifact.bodyText };
-        })
-        .filter((page) => page.text.trim().length > 0);
+          const { page, section, table } = artifact.locator ?? {};
+          return {
+            text: artifact.bodyText,
+            ...(typeof page === "number" ? { page } : {}),
+            ...(typeof section === "string" ? { section } : {}),
+            ...(typeof table === "string" ? { table } : {}),
+          };
+        });
       if (pages.length === 0) return [];
       return chunkExtractedText({
         sourceVersionId: input.sourceVersionId,

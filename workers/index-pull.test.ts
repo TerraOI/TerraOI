@@ -348,6 +348,32 @@ describe("workers/index-pull.ts — index-stage consumer (T-113)", () => {
     expect(jobApi.written[0]?.[0]?.embedding).toBeUndefined();
   });
 
+  it("writes a chunk's section and table locator next to its headings (F12)", async () => {
+    const jobApi = new FakeIndexJobApi();
+    const docx: Chunk = { ...ONE_CHUNK, page: undefined, section: "Scope > Rebar" };
+    const xlsx: Chunk = {
+      ...ONE_CHUNK,
+      ordinal: 1,
+      chunkId: "99999999-9999-4999-8999-999999999999",
+      headings: [],
+      page: undefined,
+      table: "Sheet1!B3 under header Depth",
+    };
+    const outcome = await runIndexWorkerIteration(
+      createIndexWorkerDeps({
+        jobApi,
+        credential: () => WORKER_TOKEN,
+        chunker: chunkerReturning([docx, xlsx]),
+        embed: embedReturning({ outcome: "lexical_only" }),
+      }),
+    );
+    expect(outcome).toEqual({ action: "completed", chunkCount: 2, vectorCount: 0 });
+    expect(jobApi.written[0]?.map((row) => row.locator)).toEqual([
+      { section: "Scope > Rebar", headings: ["Synthetic heading"] },
+      { table: "Sheet1!B3 under header Depth" },
+    ]);
+  });
+
   it("aborts with embedding_route_unavailable and never writes when the embed route is down", async () => {
     const jobApi = new FakeIndexJobApi();
     const embed = vi.fn(async () => ({ outcome: "route_unavailable" as const }));

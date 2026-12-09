@@ -189,7 +189,10 @@ function chunksToWriteRows(
       dataClass: chunk.dataClass,
     };
     const locator: Record<string, unknown> = {};
+    // Keys stay inside the knowledge_chunks.locator CHECK: page a number, section/table strings.
     if (chunk.page !== undefined) locator.page = chunk.page;
+    if (chunk.section !== undefined) locator.section = chunk.section;
+    if (chunk.table !== undefined) locator.table = chunk.table;
     if (chunk.headings.length > 0) locator.headings = chunk.headings;
     if (Object.keys(locator).length > 0) row.locator = locator;
     const embedding = vectors?.get(chunk.chunkId);

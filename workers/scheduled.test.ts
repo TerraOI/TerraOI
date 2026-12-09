@@ -7,6 +7,7 @@ vi.mock("./job-db", async (importOriginal) => {
 });
 
 import {
+  createDefaultIndexChunker,
   resolveCloudExtractor,
   runScheduledCloudPull,
   runScheduledIndexPull,
@@ -32,6 +33,60 @@ describe("resolveCloudExtractor (T-211 Cut E)", () => {
     const port = resolveCloudExtractor();
     expect(port).not.toBeNull();
     expect(typeof port?.extract).toBe("function");
+  });
+});
+
+describe("createDefaultIndexChunker (T-113, F12 locators from extraction_artifacts)", () => {
+  const job = {
+    sourceVersionId: "11111111-1111-4111-8111-111111111111",
+    parserGeneration: "v1",
+    dataClass: "internal" as const,
+  };
+
+  it("keeps a DOCX artifact's section and makes up no page for it", async () => {
+    const chunks = await createDefaultIndexChunker().chunk({
+      ...job,
+      artifacts: [{ artifactIndex: 0, bodyText: "Rebar cover is 40 mm.", locator: { section: "Scope > Rebar" } }],
+    });
+    expect(chunks).toHaveLength(1);
+    expect(chunks[0]?.section).toBe("Scope > Rebar");
+    expect(chunks[0]?.page).toBeUndefined();
+  });
+
+  it("keeps an XLSX artifact's table locator and makes up no page for it", async () => {
+    const chunks = await createDefaultIndexChunker().chunk({
+      ...job,
+      artifacts: [{ artifactIndex: 3, bodyText: "1.4 m", locator: { table: "Sheet1!B3 under header Depth" } }],
+    });
+    expect(chunks.map((chunk) => [chunk.page, chunk.table])).toEqual([
+      [undefined, "Sheet1!B3 under header Depth"],
+    ]);
+  });
+
+  it("keeps PDF pages, orders artifacts by index and drops whitespace-only artifacts", async () => {
+    const chunks = await createDefaultIndexChunker().chunk({
+      ...job,
+      artifacts: [
+        { artifactIndex: 2, bodyText: "Rebar at 12 cm along line L1.", locator: { page: 3 } },
+        { artifactIndex: 1, bodyText: "  \n ", locator: { page: 2 } },
+        { artifactIndex: 0, bodyText: "Trace spacing a quarter metre.", locator: { page: 1 } },
+      ],
+    });
+    expect(chunks.map((chunk) => [chunk.page, chunk.text])).toEqual([
+      [1, "Trace spacing a quarter metre."],
+      [3, "Rebar at 12 cm along line L1."],
+    ]);
+  });
+
+  it("ignores locator values of the wrong type rather than writing them", async () => {
+    const chunks = await createDefaultIndexChunker().chunk({
+      ...job,
+      artifacts: [{ artifactIndex: 0, bodyText: "Text.", locator: { page: "1", section: 7, table: null } }],
+    });
+    expect(chunks).toHaveLength(1);
+    expect(chunks[0]).not.toHaveProperty("page");
+    expect(chunks[0]).not.toHaveProperty("section");
+    expect(chunks[0]).not.toHaveProperty("table");
   });
 });
 
