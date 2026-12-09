@@ -19,6 +19,7 @@ import { pageRoutedHost } from "@/platform/tenancy/page-host";
 export const dynamic = "force-dynamic";
 
 const MAGIC_LINK_PATH = "/auth/magic-link";
+const PASSWORD_PATH = "/auth/password";
 
 /** Bindings are absent under plain `next dev` and on staging before the T-004 human steps. */
 function identityEnv(): Partial<IdentityEnv> {
@@ -117,9 +118,12 @@ export async function renderLoginSurface(input: {
         <SignInPage
           brand={brand}
           host={routedHost}
-          enabledMethods={["magic_link"]}
+          // Fixed list: tenant-brand.ts carries no per-tenant method configuration yet. Microsoft and
+          // reset stay off until /auth/entra and /auth/password-reset stop answering `unavailable`.
+          enabledMethods={["magic_link", "password"]}
           status={status}
           magicLinkAction={canPost ? MAGIC_LINK_PATH : undefined}
+          passwordAction={canPost ? PASSWORD_PATH : undefined}
           csrfToken={canPost ? view.csrfToken ?? undefined : undefined}
         />
       );
