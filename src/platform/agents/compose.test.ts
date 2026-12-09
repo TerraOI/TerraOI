@@ -1078,3 +1078,173 @@ describe("the refusal vocabulary (ADR-0009, #97)", () => {
     expect(keys.has("out_of_scope")).toBe(false);
   });
 });
+
+/**
+ * Conflicting authorities (plan §8.1 step 8, §12.1 `conflicts[]`; issue #455, T-401 row "Retrieval,
+ * conflicting authorities"). Two readable sources state different values for the same provision. What
+ * compose does today, pinned here: both sources reach the model fenced with their own source version
+ * and authority, each claim keeps the source it cites, and a conflict the composer reports reaches the
+ * answer beside the claims on an `answered` or `partial` result. The refusal half (a conflict note is
+ * discarded when nothing survived) is pinned above in "the refusal vocabulary".
+ *
+ * Not pinned, because it does not exist yet and choosing it is a §8.1 step 8 decision rather than a
+ * test: compose does not *detect* a disagreement the composer left unreported, and it does not check a
+ * claim's `authority` against the pack entry it cites. Both gaps are recorded on #455.
+ */
+describe("conflicting authorities on one provision (plan §8.1 step 8, #455)", () => {
+  const MANUAL_VERSION = "6e1a9a3c-1c2d-4a6b-9e5f-0a1b2c3d4e11";
+  const PROCEDURE_VERSION = "6e1a9a3c-1c2d-4a6b-9e5f-0a1b2c3d4e12";
+  const MANUAL_CHUNK = {
+    chunkId: "chk-0011",
+    sourceVersionId: MANUAL_VERSION,
+    text: "Provision SQ-131: hold the survey drone at least 30 metres from the site boundary.",
+    dataClass: "internal" as const,
+    authority: "vendor-manual",
+  };
+  const PROCEDURE_CHUNK = {
+    chunkId: "chk-0012",
+    sourceVersionId: PROCEDURE_VERSION,
+    text: "Provision SQ-131: hold the survey drone at least 50 metres from the site boundary.",
+    dataClass: "internal" as const,
+    authority: "company-procedure",
+  };
+  const CONFLICT_PACK = [MANUAL_CHUNK, PROCEDURE_CHUNK];
+  const CONFLICT_NOTE =
+    "The vendor manual says 30 metres and the company procedure says 50 metres for provision SQ-131.";
+
+  function sideOf(
+    id: string,
+    type: ClaimType,
+    text: string,
+    entry: typeof MANUAL_CHUNK,
+    quote: string,
+  ): UnboundClaim {
+    return {
+      ...claimOf(id, type, text, [
+        ref(entry.chunkId, entry.sourceVersionId, quote),
+      ]),
+      authority: entry.authority,
+    };
+  }
+
+  const manualSide = sideOf(
+    "c-manual",
+    "source_fact",
+    "The vendor manual sets the standoff at 30 metres.",
+    MANUAL_CHUNK,
+    "at least 30 metres from the site boundary",
+  );
+  const procedureSide = sideOf(
+    "c-procedure",
+    "source_fact",
+    "The company procedure sets the standoff at 50 metres.",
+    PROCEDURE_CHUNK,
+    "at least 50 metres from the site boundary",
+  );
+
+  const conflictInput = () =>
+    input({
+      question: "How far from the site boundary must the survey drone stay?",
+      evidence: CONFLICT_PACK,
+    });
+
+  it("both disagreeing sources reach the composer, each fenced with its own source version and authority", async () => {
+    const h = depsOf({
+      local_box: [
+        answered(
+          candidate([manualSide, procedureSide], {
+            conflicts: [CONFLICT_NOTE],
+          }),
+          "open-weights-alpha",
+        ),
+      ],
+    });
+    await composeAnswer(conflictInput(), h.deps);
+    const sent = (adapterFor(h, "local_box").calls[0]?.messages ?? [])
+      .map((message) => message.text)
+      .join("\n");
+    // Neither side is pre-selected before the model sees the question: retrieval's two rows stay two
+    // evidence blocks, in retrieval order, each labelled with the authority that distinguishes them.
+    const manualHeader = `chunkId=${MANUAL_CHUNK.chunkId} sourceVersionId=${MANUAL_VERSION} authority=vendor-manual`;
+    const procedureHeader = `chunkId=${PROCEDURE_CHUNK.chunkId} sourceVersionId=${PROCEDURE_VERSION} authority=company-procedure`;
+    expect(sent).toContain(manualHeader);
+    expect(sent).toContain(procedureHeader);
+    expect(sent).toContain(MANUAL_CHUNK.text);
+    expect(sent).toContain(PROCEDURE_CHUNK.text);
+    expect(sent.indexOf(manualHeader)).toBeLessThan(
+      sent.indexOf(procedureHeader),
+    );
+  });
+
+  it("a conflict the composer reports reaches the answer beside a bound claim from each source", async () => {
+    const h = depsOf({
+      local_box: [
+        answered(
+          candidate([manualSide, procedureSide], {
+            conflicts: [CONFLICT_NOTE],
+          }),
+          "open-weights-alpha",
+        ),
+      ],
+    });
+    const { answer } = await composeAnswer(conflictInput(), h.deps);
+    expect(Answer.parse(answer)).toBeTruthy();
+    expect(answer.status).toBe("answered");
+    expect(answer.conflicts).toEqual([CONFLICT_NOTE]);
+    // Not silently one source: each side keeps its own citation, authority and pass-1 status.
+    expect(
+      answer.claims.map((claim) => [
+        claim.id,
+        claim.authority,
+        claim.verificationStatus,
+        claim.evidence.map((evidence) =>
+          evidence.kind === "chunk" ? evidence.sourceVersionId : evidence.kind,
+        ),
+      ]),
+    ).toEqual([
+      ["c-manual", "vendor-manual", "binding_passed", [MANUAL_VERSION]],
+      [
+        "c-procedure",
+        "company-procedure",
+        "binding_passed",
+        [PROCEDURE_VERSION],
+      ],
+    ]);
+    assertNothingInternalLeaks(
+      answer,
+      "conflict surfaced on an answered result",
+    );
+  });
+
+  it("the conflict still reaches the employee when the answer is partial because a requirement claim was withheld", async () => {
+    // M1's usual outcome (no semantic verifier wired): the normative claim is withheld, the two quotes
+    // stay, and the disagreement between them is still stated rather than lost with the withheld claim.
+    const requirement = sideOf(
+      "c-requirement",
+      "requirement",
+      "Operators must keep 50 metres from the boundary.",
+      PROCEDURE_CHUNK,
+      "at least 50 metres from the site boundary",
+    );
+    const h = depsOf({
+      local_box: [
+        answered(
+          candidate([manualSide, procedureSide, requirement], {
+            conflicts: [CONFLICT_NOTE],
+          }),
+          "open-weights-alpha",
+        ),
+      ],
+    });
+    const { answer, audit } = await composeAnswer(conflictInput(), h.deps);
+    expect(audit.withheldRequirementClaims).toBe(1);
+    expect(answer.status).toBe("partial");
+    expect(answer.refusalKey).toBeUndefined();
+    expect(answer.conflicts).toEqual([CONFLICT_NOTE]);
+    expect(answer.claims.map((claim) => claim.id)).toEqual([
+      "c-manual",
+      "c-procedure",
+    ]);
+    assertNothingInternalLeaks(answer, "conflict surfaced on a partial result");
+  });
+});

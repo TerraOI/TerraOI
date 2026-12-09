@@ -523,6 +523,61 @@ describe("search_corpus_v1 client: rows, evidence and diagnostics", () => {
     expect(result.retrievalMode).toBe("lexical_only");
     expect(result.caveats).toContain("index_unavailable");
   });
+
+  it("two sources that disagree on one provision both come back, in the RPC's rank order, each with its own source (#455)", async () => {
+    // Plan §8.1 step 8 is compose's job: retrieval must hand it *both* sides. The ids are chosen so the
+    // rank-1 row sorts after the rank-2 row by every id, so a client that de-duplicated by provision,
+    // or re-sorted by source, chunk or version, would fail here rather than agree by accident.
+    const sourceLate = "9e9f1a5d-4a5d-4e33-9b0e-7c2f1a5d8e11";
+    const versionLate = "9f9f1a5d-4a5d-4e33-9b0e-7c2f1a5d8e12";
+    const chunkLate = "9a9a1a5d-4a5d-4e33-9b0e-7c2f1a5d8e13";
+    const sourceEarly = "1e1f1a5d-4a5d-4e33-9b0e-7c2f1a5d8e21";
+    const versionEarly = "1f1f1a5d-4a5d-4e33-9b0e-7c2f1a5d8e22";
+    const chunkEarly = "1a1a1a5d-4a5d-4e33-9b0e-7c2f1a5d8e23";
+    const provision = (metres: number) =>
+      `Synthetic provision SYNTH-SQ-131: hold the survey drone at least ${metres} metres from the site boundary.`;
+    const { fetchImpl } = rowsTransport([
+      chunkRow({
+        o_source_id: sourceLate,
+        o_source_version_id: versionLate,
+        o_chunk_id: chunkLate,
+        o_chunk_index: 0,
+        o_body_text: provision(30),
+        o_locator: { page: 7, section: "Standoff" },
+        o_lane: "lexical",
+        o_rank: 1,
+        o_lexical_rank: 1,
+        o_vector_rank: null,
+        o_exact_match: true,
+        o_rrf_score: 0.0164,
+      }),
+      chunkRow({
+        o_source_id: sourceEarly,
+        o_source_version_id: versionEarly,
+        o_chunk_id: chunkEarly,
+        o_chunk_index: 0,
+        o_body_text: provision(50),
+        o_locator: { page: 9, section: "Standoff" },
+        o_lane: "lexical",
+        o_rank: 2,
+        o_lexical_rank: 2,
+        o_vector_rank: null,
+        o_exact_match: true,
+        o_rrf_score: 0.0161,
+      }),
+    ]);
+    const result = await client(fetchImpl).search(baseCall({ queryText: "SYNTH-SQ-131" }));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(
+      result.evidence.map((row) => [row.rank, row.sourceId, row.sourceVersionId, row.chunkId, row.bodyText]),
+    ).toEqual([
+      [1, sourceLate, versionLate, chunkLate, provision(30)],
+      [2, sourceEarly, versionEarly, chunkEarly, provision(50)],
+    ]);
+    // No authority filter exists to have chosen between them (#161): the diagnostics say none applied.
+    expect(result.diagnostics.filters.authorityFiltersApplied).toBe(false);
+  });
 });
 
 // ---------------------------------------------------------------- failures are not empties
