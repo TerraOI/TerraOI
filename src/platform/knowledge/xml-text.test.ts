@@ -121,6 +121,8 @@ describe("elements (T-212)", () => {
   it.each([
     ["unclosed open tags", "<row>".repeat(200_000)],
     ["start tags with no >", "<row ".repeat(80_000)],
+    // One shared `>` at the end: each start tag must reuse that `>` rather than search for it again.
+    ["start tags closed by one >", `${"<row ".repeat(200_000)}>`],
     ["unclosed open tags, each with its own prefix", Array.from({ length: 100_000 }, (_, i) => `<p${i}:row>`).join("")],
     ["unclosed open tags after stale close tags", `<row>${"</x:row>".repeat(20_000)}${"<x:row>".repeat(120_000)}`],
   ])("stays linear on %s", (_, xml) => {
@@ -177,6 +179,8 @@ describe("elementTexts (T-212)", () => {
     ["start tags closed by one >", `${"<t ".repeat(300_000)}>`],
     ["prefixed start tags closed by one >", `${"<x:t ".repeat(200_000)}>`],
     ["text runs with the wrong close tag", "<t>a</x:t>".repeat(100_000)],
+    // A `<` after the shared `>` keeps the scan going, so each `<t ` must reuse the cached `>`.
+    ["start tags closed by one > and followed by <", `${"<t ".repeat(300_000)}><`],
   ])("stays linear on %s", (_, xml) => {
     const started = performance.now();
     const found = [...elementTexts(xml, "t")].length;
