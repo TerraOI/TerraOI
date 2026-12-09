@@ -110,10 +110,6 @@ export function unresolvedTenancyStore(): TenancyStore {
   };
 }
 
-async function unresolvedRedeemInvitation(): Promise<"not_found"> {
-  throw new Error("invite redemption RPC not landed (t-102e-identity-invites-sql, shape pending on #37)");
-}
-
 /**
  * Kept for tests. Production returns `null` from `sessionStore()` when `SESSION_DB` is unbound.
  */
@@ -285,7 +281,11 @@ export function buildIdentityPorts(env: Partial<IdentityEnv>, options: { fetchIm
       if (tenancy === null) throw new Error("SUPABASE_URL and SUPABASE_ANON_KEY bindings are required");
       return tenancy.currentAccess(organisationId, accessToken);
     },
-    redeemInvitation: async () => unresolvedRedeemInvitation(),
+    // T-201 (#186): `redeem_invitation_v1` as the user, so the database reads who and which address.
+    redeemInvitation: async ({ organisationId, accessToken }) => {
+      if (tenancy === null) throw new Error("SUPABASE_URL and SUPABASE_ANON_KEY bindings are required");
+      return tenancy.redeemInvitation(organisationId, accessToken);
+    },
     sessionStore: () => sessionStore,
     tokenCipher: () => sessionTokenCipher(env),
 

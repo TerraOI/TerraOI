@@ -227,6 +227,10 @@ select is_empty($$
            ('public.chat_list_conversations_v1(uuid, integer)'::regprocedure),
            ('public.chat_get_run_v1(uuid, uuid)'::regprocedure),
            ('public.invite_member_v1(uuid, text, uuid)'::regprocedure),
+           -- T-201 (`20261209210000_identity_methods.sql`, #179 B5, #186): the invite claim. Keys on
+           -- `auth.uid()` and the caller's verified `auth.users` email; does not scope, because the
+           -- caller is not yet a member (the WHERE on the locked invitation binds the tenant).
+           ('public.redeem_invitation_v1(uuid)'::regprocedure),
            -- T-213 PR-1 (`20261124130000_review_publish.sql`): review / publish / revoke.
            ('public.review_decision_v1(uuid, uuid, text, text)'::regprocedure),
            ('public.publish_knowledge_version_v1(uuid, uuid)'::regprocedure),

@@ -306,11 +306,29 @@ describe("buildIdentityPorts — limiter, secrets and the #37 seam", () => {
     );
   });
 
-  it("invite redemption is not silently available before its RPC lands", async () => {
-    const ports = buildIdentityPorts(env);
+  it("invite redemption (T-201, #186) goes to redeem_invitation_v1 as the user, and refuses with no binding", async () => {
+    const { calls, fetchImpl } = recorder({ ok: true, status: 200, json: async () => "redeemed" });
+    const ports = buildIdentityPorts(env, { fetchImpl });
     await expect(
-      ports.redeemInvitation({ organisationId: "11111111-1111-4111-8111-111111111111", userId: "00000000-0000-4000-8000-0000000000a1", email: "user@example.test" }),
-    ).rejects.toThrow(/t-102e-identity-invites-sql/);
+      ports.redeemInvitation({ organisationId: "11111111-1111-4111-8111-111111111111", accessToken: "user-access-token" }),
+    ).resolves.toBe("redeemed");
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.url).toBe(`${BASE}/rest/v1/rpc/redeem_invitation_v1`);
+    expect(calls[0]?.init.headers.authorization).toBe("Bearer user-access-token");
+    // Exactly the tenant: the database reads the caller and the verified address itself.
+    expect(JSON.parse(calls[0]?.init.body as string)).toEqual({ p_organisation_id: "11111111-1111-4111-8111-111111111111" });
+
+    await expect(
+      buildIdentityPorts({}).redeemInvitation({ organisationId: "11111111-1111-4111-8111-111111111111", accessToken: "user-access-token" }),
+    ).rejects.toThrow(/SUPABASE_URL/);
+  });
+
+  it("an invite-claim answer outside the closed set is a backend failure", async () => {
+    const { fetchImpl } = recorder({ ok: true, status: 200, json: async () => "accepted" });
+    const ports = buildIdentityPorts(env, { fetchImpl });
+    await expect(
+      ports.redeemInvitation({ organisationId: "11111111-1111-4111-8111-111111111111", accessToken: "user-access-token" }),
+    ).rejects.toMatchObject({ kind: "backend_failure" });
   });
 });
 
