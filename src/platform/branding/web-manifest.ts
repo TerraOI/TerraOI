@@ -21,9 +21,10 @@ import type { LoadedBrand } from "./tenant-brand";
  *   brand row all resolve through `loadTenantBrand` to the reviewed platform brand, so the answer is
  *   always a valid manifest and never another tenant's.
  *
- * Icons come only from a versioned `/brand-assets/` URL (FAQ-0008). The platform kit's icons wait on
- * FAQ-0008's build-time copy into `public/brand/v<kit version>/`, which does not exist yet, so the
- * platform manifest carries no icons rather than a path nothing serves.
+ * Icons come only from a versioned `/brand-assets/` URL (FAQ-0008). FAQ-0008's build-time copy of
+ * the platform kit into `public/brand/v<kit version>/` now exists (`scripts/copy-brand-kit.mjs`),
+ * but `platformBrand()` does not point at it yet (the #118 follow-up), so the platform manifest
+ * still carries no icons.
  */
 
 export const WEB_MANIFEST_CONTENT_TYPE = "application/manifest+json";

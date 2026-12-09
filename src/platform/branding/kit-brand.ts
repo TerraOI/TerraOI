@@ -81,10 +81,11 @@ export const BRAND_SURFACE_COLOR = kitTokens.semantic.surface;
 
 /**
  * Maps one kit mode entry onto the source shape. The kit's `logo` and `favicon` paths are **not**
- * carried: `public/` is empty and the platform artwork already ships as JSX
+ * carried yet: the platform artwork already ships as JSX
  * ([src/components/site/logo-wordmark.tsx](../../components/site/logo-wordmark.tsx), "the kit's
- * terraoi-logo-color.svg as JSX, geometry unchanged"). Serving kit files as HTTP assets is a
- * separate decision, asked in this PR rather than guessed here. The kit's own SVG sizes and
+ * terraoi-logo-color.svg as JSX, geometry unchanged"). #118 / FAQ-0008 ruled that kit files are
+ * served from a build-time copy under `public/brand/v<kit version>/` (`scripts/copy-brand-kit.mjs`);
+ * pointing `logoPath`/`faviconPath` at it is a follow-up. The kit's own SVG sizes and
  * script-freeness are still measured, in `kit-brand.test.ts`, so the size budget is not
  * platform-exempt.
  */

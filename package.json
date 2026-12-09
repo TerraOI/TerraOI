@@ -9,6 +9,8 @@
   },
   "scripts": {
     "dev": "next dev",
+    "predev": "node scripts/copy-brand-kit.mjs",
+    "prebuild": "node scripts/copy-brand-kit.mjs",
     "build": "next build",
     "start": "next start",
     "lint": "eslint . --max-warnings 0",
