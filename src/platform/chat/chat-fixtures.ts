@@ -132,7 +132,8 @@ export function composeCandidate(quoted: string, chunkId: string, sourceVersionI
     claims: [
       {
         id: "claim-1",
-        text: "A second pass is required whenever the battery margin falls below the reserve threshold.",
+        // A `source_fact` is its quote (T-115, #457 ruling), so the claim text is the cited text.
+        text: quoted,
         type: "source_fact",
         evidence: [{ kind: "chunk", sourceVersionId, chunkId, quotedText: quoted }],
         authority: "company_procedure",
