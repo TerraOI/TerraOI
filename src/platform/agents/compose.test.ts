@@ -30,8 +30,19 @@ import {
   type ComposeOutcome,
   type ComposeRunInput,
   type ExpertComposePolicy,
+  platformSummaryFromClaims,
+  type SemanticVerdict,
+  type SemanticVerification,
   type SemanticVerifierPort,
 } from "./compose";
+
+/** A hand-injected verifier's reply with no recorded tier (the gateway port fills these in). */
+function verification(
+  verdicts: readonly SemanticVerdict[],
+  extra: Partial<SemanticVerification> = {},
+): SemanticVerification {
+  return { verdicts, verifiedBy: null, attempts: [], ...extra };
+}
 
 /**
  * F20 + F21 pass 1 on top of the gateway (plan §12.1, §12.4). Every provider is a recorded mock,
@@ -674,13 +685,13 @@ describe("verification selection (plan §12.1 rules (d)/(e), issue #9)", () => {
     ]);
     const semanticVerifier: SemanticVerifierPort = {
       async verify() {
-        return [
+        return verification([
           {
             claimId: "c1",
             status: "supported",
             reason: "The cited span states it.",
           },
-        ];
+        ]);
       },
     };
     const h = depsOf(
@@ -718,13 +729,13 @@ describe("verification selection (plan §12.1 rules (d)/(e), issue #9)", () => {
     ]);
     const semanticVerifier: SemanticVerifierPort = {
       async verify() {
-        return [
+        return verification([
           {
             claimId: "c1",
             status: "unsupported",
             reason: "The cited span does not state it.",
           },
-        ];
+        ]);
       },
     };
     const h = depsOf(
@@ -794,7 +805,7 @@ describe("verification selection (plan §12.1 rules (d)/(e), issue #9)", () => {
     ]);
     const semanticVerifier: SemanticVerifierPort = {
       async verify({ claims }) {
-        return claims.map((claim) =>
+        return verification(claims.map((claim) =>
           claim.id === "c2"
             ? {
                 claimId: claim.id,
@@ -806,7 +817,7 @@ describe("verification selection (plan §12.1 rules (d)/(e), issue #9)", () => {
                 status: "unsupported" as const,
                 reason: "Span does not state it.",
               },
-        );
+        ));
       },
     };
     const h = depsOf(
@@ -852,11 +863,11 @@ describe("verification selection (plan §12.1 rules (d)/(e), issue #9)", () => {
     ]);
     const semanticVerifier: SemanticVerifierPort = {
       async verify({ claims }) {
-        return claims.map((claim) => ({
+        return verification(claims.map((claim) => ({
           claimId: claim.id,
           status: "unsupported" as const,
           reason: "Span does not state it.",
-        }));
+        })));
       },
     };
     const h = depsOf(
@@ -972,13 +983,13 @@ describe("the refusal vocabulary (ADR-0009, #97)", () => {
     ]);
     const semanticVerifier: SemanticVerifierPort = {
       async verify() {
-        return [
+        return verification([
           {
             claimId: "c1",
             status: "unsupported",
             reason: "The cited span does not state it.",
           },
-        ];
+        ]);
       },
     };
     // Single compose tier: a material pass-2 failure with no next tier refuses without a retry.
@@ -1076,5 +1087,120 @@ describe("the refusal vocabulary (ADR-0009, #97)", () => {
       "unavailable",
     ]);
     expect(keys.has("out_of_scope")).toBe(false);
+  });
+});
+
+describe("pass 2 judges the summary; the audit records who verified (#457 ruling §1.2, T-215)", () => {
+  const COMPOSER_SUMMARY = "Antenna calibration comes before the first pass.";
+  const TWO_FACTS = candidate([
+    claimOf("c1", "source_fact", "Calibrate the antenna", [
+      ref("chk-0001", VERSION_A, "Calibrate the antenna"),
+    ]),
+    claimOf("c2", "source_fact", "Ground the aircraft", [
+      ref("chk-0003", VERSION_C, "Ground the aircraft"),
+    ]),
+  ]);
+  const VERIFIED_BY = {
+    providerKey: "claude" as const,
+    model: "hosted-gamma",
+    chainPosition: 1,
+    capabilityTier: "large" as const,
+  };
+
+  function portOf(
+    statuses: Record<string, SemanticVerdict["status"]>,
+    summary: SemanticVerification["summaryVerdict"],
+    seen: { summary?: string }[] = [],
+  ): SemanticVerifierPort {
+    return {
+      async verify(call) {
+        seen.push({ summary: call.summary });
+        return verification(
+          call.claims.map((claim) => ({ claimId: claim.id, status: statuses[claim.id] ?? "supported" })),
+          {
+            summaryVerdict: summary,
+            verifiedBy: VERIFIED_BY,
+            attempts: [
+              {
+                attemptId: `${RUN_ID}:1:pass2`,
+                providerKey: "claude",
+                chainPosition: 1,
+                capabilityTier: "large",
+                outcome: "answered",
+                reservedUnits: { maxInputUnits: 100, maxOutputUnits: 100 },
+                reconciled: "settled",
+                model: "hosted-gamma",
+              },
+            ],
+          },
+        );
+      },
+    };
+  }
+
+  async function composeWith(port: SemanticVerifierPort) {
+    const h = depsOf(
+      // Claude is registered so the verify route has an eligible tier; the hand port answers for it.
+      {
+        local_box: [answered(TWO_FACTS, "open-weights-alpha")],
+        claude: [answered(TWO_FACTS, "hosted-gamma")],
+      },
+      { semanticVerifier: port },
+    );
+    return composeAnswer(input(), h.deps);
+  }
+
+  it("a contradicted summary is replaced by one built from the surviving claims; status is unchanged", async () => {
+    const seen: { summary?: string }[] = [];
+    const { answer, audit } = await composeWith(
+      portOf({}, { status: "contradicted", reason: "Spans say otherwise." }, seen),
+    );
+    expect(seen).toEqual([{ summary: COMPOSER_SUMMARY }]);
+    expect(answer.status).toBe("answered");
+    expect(answer.summary).not.toBe(COMPOSER_SUMMARY);
+    expect(answer.summary).toBe(platformSummaryFromClaims(answer.claims));
+    expect(answer.summary).toBe("Calibrate the antenna Ground the aircraft");
+    expect(audit.summaryVerdict).toEqual({ status: "contradicted", reason: "Spans say otherwise." });
+    expect(audit.summaryReplaced).toBe(true);
+    assertNothingInternalLeaks(answer, "summary replaced");
+  });
+
+  it("a supported summary with no claim dropped keeps the composer's summary", async () => {
+    const { answer, audit } = await composeWith(portOf({}, { status: "supported" }));
+    expect(answer.summary).toBe(COMPOSER_SUMMARY);
+    expect(audit.summaryReplaced).toBe(false);
+  });
+
+  it("a missing summary verdict replaces the summary (fail closed)", async () => {
+    const { answer, audit } = await composeWith(portOf({}, undefined));
+    expect(answer.summary).toBe(platformSummaryFromClaims(answer.claims));
+    expect(audit.summaryVerdict).toBeNull();
+    expect(audit.summaryReplaced).toBe(true);
+  });
+
+  it("a supported summary is still replaced when pass 2 dropped a claim it was judged with", async () => {
+    const { answer, audit } = await composeWith(portOf({ c1: "unsupported" }, { status: "supported" }));
+    expect(audit.droppedByVerifier).toEqual(["c1"]);
+    expect(answer.status).toBe("partial");
+    expect(answer.summary).toBe("Ground the aircraft");
+    expect(audit.summaryReplaced).toBe(true);
+  });
+
+  it("which tier verified goes to the audit, never into the Answer", async () => {
+    const { answer, audit } = await composeWith(portOf({}, { status: "supported" }));
+    expect(audit.verifiedBy).toEqual(VERIFIED_BY);
+    expect(audit.verifyAttempts.map((a) => [a.providerKey, a.outcome])).toEqual([["claude", "answered"]]);
+    const surface = JSON.stringify(answer);
+    expect(surface).not.toContain(VERIFIED_BY.providerKey);
+    expect(surface).not.toContain(VERIFIED_BY.model);
+    assertNothingInternalLeaks(answer, "verifier identity in audit only");
+  });
+
+  it("platformSummaryFromClaims uses claim text only, cut to 8000 code points without splitting a pair", () => {
+    const base = { type: "source_fact" as const, authority: "a", verificationStatus: "supported" as const, limitations: [], evidence: [] };
+    expect(platformSummaryFromClaims([{ ...base, id: "a", text: "One." }, { ...base, id: "b", text: "Two." }])).toBe("One. Two.");
+    const long = platformSummaryFromClaims([{ ...base, id: "a", text: `${"x".repeat(7999)}😀😀` }]);
+    expect(long).toBe(`${"x".repeat(7999)}`);
+    expect(long.length).toBeLessThanOrEqual(8000);
   });
 });
