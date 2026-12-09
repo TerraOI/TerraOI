@@ -1551,6 +1551,11 @@ isOneToOne: false
               "data_class": string,"default_collection_id": string,"description": string,"id": string,"json_schema": Json,"name": string,"organisation_id": string,"project_id": string,"published_at": string,"scope": string,"service_key": string,"status": string,"ui_hints": Json,"version": string
             }[]
                            },
+"list_invitations_v1":
+{ Args: { "p_organisation_id": string }; Returns: {
+              "created_at": string,"email": string,"expires_at": string,"id": string,"role_id": string,"status": string
+            }[]
+                           },
 "load_public_brand":
 { Args: { "p_host": string }; Returns: {
               "accent_color": string,"descriptor": string,"display_name": string,"document_prefix": string,"email_sender_name": string,"favicon_bytes": number,"favicon_path": string,"logo_bytes": number,"logo_path": string,"mode": string,"on_primary_color": string,"primary_color": string,"report_owner": string,"show_powered_by": boolean,"support_label": string,"support_url": string,"tagline": string
