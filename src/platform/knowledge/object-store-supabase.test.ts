@@ -35,7 +35,7 @@ describe("createSupabaseObjectStore (#38)", () => {
 describe("createSupabaseObjectStore.remove (#40 item 5)", () => {
   type Call = [string, RequestInit];
   function stub(status: number) {
-    return vi.fn(async (_url: URL | RequestInfo, _init?: RequestInit) => new Response("{}", { status }));
+    return vi.fn<typeof fetch>(async () => new Response("{}", { status }));
   }
 
   it("sends DELETE to the knowledge bucket path, each segment encoded, with only the caller's Bearer", async () => {
