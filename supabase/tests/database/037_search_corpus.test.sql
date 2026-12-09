@@ -32,10 +32,12 @@
 --   seed 81…0004 Site A published now "grid", no vector
 --   seed 81…0005 Site A published now "aircraft", no vector
 --   seed 82…0001 company2, published now, "couplant", vector spike 5 (company2's index)
+--   81…0107 / 81…0108 tenant-wide, published now, both "SQ-131" with different values (30 vs 50
+--            metres), NO vector — added just before 78-81 (#455), after every earlier case has run
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(77);
+select plan(81);
 
 -- ---------------------------------------------------------------- helpers
 create function pg_temp.syn_hash(p_seed text) returns text
@@ -830,6 +832,69 @@ select is((select result from t_out where case_name = 'a4_still_company1') || '/
           (select count(*)::int from t_rows where case_name = 'a4_after_refusal' and evidence_kind = 'chunk'
              and organisation_id = '22222222-2222-4222-8222-222222222222'::uuid),
   'ok/true/0', '77 the refusal is a refusal, not a re-point: after it the transaction is still company1-scoped and still answers for company1 alone, so a denied call cannot leave the session looking at the other tenant (FAQ-0011 rule 3)');
+
+-- ---------------------------------------------------------------- 78-81 conflicting authorities (#455)
+-- Plan §8.1 step 8 asks the run to surface, clarify or refuse when sources disagree; that decision is
+-- compose's (compose.test.ts, "conflicting authorities on one provision"). What retrieval owes it is
+-- *both* sides: two readable, published, tenant-wide sources that state different values for the same
+-- provision. The fixtures are added here, after every earlier case has run, so no earlier count or
+-- coverage figure moves. `SQ-131` is a token no other chunk carries (seed included), and the two bodies
+-- are built word for word alike up to the value, so the text lane scores them equally and the order is
+-- the documented tie-break (`chunk_id`), not a property of either source. There is no authority column
+-- yet (#161), so nothing in this RPC can prefer one side; 81 records that from the diagnostics.
+insert into t_out values ('clear_scope_3', pg_temp.try_clear_scope());
+
+insert into public.knowledge_sources (id, organisation_id, collection_id, kind, external_id, owner_user_id) values
+  ('61000000-0000-4000-8000-000000000106', '11111111-1111-4111-8111-111111111111', '51000000-0000-4000-8000-000000000001', 'upload', 'synth-search-conflict-manual', '00000000-0000-4000-8000-0000000000a1'),
+  ('61000000-0000-4000-8000-000000000107', '11111111-1111-4111-8111-111111111111', '51000000-0000-4000-8000-000000000001', 'upload', 'synth-search-conflict-procedure', '00000000-0000-4000-8000-0000000000a1');
+
+insert into public.source_versions (id, organisation_id, source_id, collection_id, version_number,
+                                    uploaded_by, data_class, content_hash, object_ref, state,
+                                    parser_generation, body_text, published_at) values
+  ('71000000-0000-4000-8000-000000000106', '11111111-1111-4111-8111-111111111111', '61000000-0000-4000-8000-000000000106', '51000000-0000-4000-8000-000000000001', 1,
+   '00000000-0000-4000-8000-0000000000a1', 'public', pg_temp.syn_hash('s131-manual'),
+   'knowledge/11111111-1111-4111-8111-111111111111/61000000-0000-4000-8000-000000000106/v1.pdf',
+   'published', 'v1', 'Synthetic provision SQ-131 vendor manual: hold the survey drone at least 30 metres from the site boundary.', now()),
+  ('71000000-0000-4000-8000-000000000107', '11111111-1111-4111-8111-111111111111', '61000000-0000-4000-8000-000000000107', '51000000-0000-4000-8000-000000000001', 1,
+   '00000000-0000-4000-8000-0000000000a1', 'public', pg_temp.syn_hash('s131-procedure'),
+   'knowledge/11111111-1111-4111-8111-111111111111/61000000-0000-4000-8000-000000000107/v1.pdf',
+   'published', 'v1', 'Synthetic provision SQ-131 site procedure: hold the survey drone at least 50 metres from the site boundary.', now());
+
+insert into public.knowledge_chunks (id, organisation_id, source_version_id, chunk_index, locator, body_text, data_class) values
+  ('81000000-0000-4000-8000-000000000107', '11111111-1111-4111-8111-111111111111', '71000000-0000-4000-8000-000000000106', 0,
+   '{"page": 7, "section": "Standoff"}', 'Synthetic provision SQ-131 vendor manual: hold the survey drone at least 30 metres from the site boundary.', 'public'),
+  ('81000000-0000-4000-8000-000000000108', '11111111-1111-4111-8111-111111111111', '71000000-0000-4000-8000-000000000107', 0,
+   '{"page": 9, "section": "Standoff"}', 'Synthetic provision SQ-131 site procedure: hold the survey drone at least 50 metres from the site boundary.', 'public');
+
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+insert into t_rows
+  select 'conflict_pair', o_result_status, o_evidence_kind, o_chunk_id, o_collection_id, o_organisation_id,
+         o_data_class, o_lane, o_rank, o_lexical_rank, o_vector_rank, o_exact_match, o_locator, o_rrf_score, o_diagnostics
+    from public.search_corpus_v1('11111111-1111-4111-8111-111111111111', array[]::text[], null, null,
+         'SQ-131', null, null, null, null, 10);
+reset role;
+
+select is((select count(*)::int from t_rows where case_name = 'conflict_pair' and evidence_kind = 'chunk') || '/' ||
+          (select count(*)::int from t_rows where case_name = 'conflict_pair' and evidence_kind = 'chunk'
+             and chunk_id in ('81000000-0000-4000-8000-000000000107', '81000000-0000-4000-8000-000000000108')),
+  '2/2',
+  '78 two readable sources that disagree on one provision both come back, and nothing else does: retrieval drops neither side before compose can see the conflict (§8.1 step 8, #455)');
+
+select is((select string_agg(chunk_id::text, ',' order by rank) from t_rows
+            where case_name = 'conflict_pair' and evidence_kind = 'chunk'),
+  '81000000-0000-4000-8000-000000000107,81000000-0000-4000-8000-000000000108',
+  '79 their order is the documented deterministic tie-break (fused score, exact match, lane ranks, then chunk_id), so the same question always hands compose the two sides in the same order (#455)');
+
+select is((select string_agg(lane || '/' || exact_match || '/' || (locator ->> 'page'), ',' order by rank) from t_rows
+            where case_name = 'conflict_pair' and evidence_kind = 'chunk'),
+  'lexical/true/7,lexical/true/9',
+  '80 both sides stand equally in the text lane (exact matches, no vector) and each keeps its own page locator, so either can be cited against the other (F12, #455)');
+
+select is((select string_agg(diagnostics -> 'filters' ->> 'authority_filters_applied', ',' order by rank) from t_rows
+            where case_name = 'conflict_pair' and evidence_kind = 'chunk'),
+  'false,false',
+  '81 and no authority filter chose between them: there is no authority column to filter on yet (#161 (A)), so resolving the conflict stays with compose (#455)');
 
 select * from finish();
 rollback;
