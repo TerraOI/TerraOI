@@ -176,13 +176,26 @@ export function fakeAdapter(providerKey: ProviderKey, script: AdapterCallOutcome
   };
 }
 
-export function answered(text: string, model: string): AdapterCallOutcome {
+/**
+ * A provider answer. `finishReason` defaults to `"stop"` and `usage` to 40 + 12 units; pass
+ * `usage: null` for a provider that reports none (issue #87: `"unknown"` handling reads both).
+ */
+export function answered(
+  text: string,
+  model: string,
+  options: {
+    finishReason?: Extract<AdapterCallOutcome, { ok: true }>["finishReason"];
+    usage?: { inputUnits: number; outputUnits: number } | null;
+  } = {},
+): AdapterCallOutcome {
+  const usage =
+    options.usage === undefined ? { inputUnits: 40, outputUnits: 12 } : options.usage;
   return {
     ok: true,
     text,
     model,
-    finishReason: "stop",
-    usage: { inputUnits: 40, outputUnits: 12 },
+    finishReason: options.finishReason ?? "stop",
+    ...(usage === null ? {} : { usage }),
   };
 }
 

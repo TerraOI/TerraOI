@@ -192,6 +192,12 @@ export interface AttemptRecord {
   reconciled: "settled" | "released" | "ambiguous" | null;
   model: string | null;
   statusCode?: number;
+  /**
+   * F40, issue #87: true only when the provider gave a finish signal (`"stop"` or `"length"`). False
+   * for `"unknown"` and for an attempt that returned no answer, so the record never implies an answer
+   * was complete when the provider did not say so.
+   */
+  truncationReported: boolean;
 }
 
 export type GatewayUnavailableReason =
@@ -249,6 +255,7 @@ const FAILURE_TO_PROGRESS_REASON: Record<
   rate_limited: "quota_exhausted",
   context_overflow: "output_rejected",
   invalid_output: "output_rejected",
+  possibly_truncated: "output_rejected",
 };
 
 /** JSON the model was asked to produce, tolerating a code fence around it. */
@@ -316,6 +323,10 @@ function toAttemptOutcome(outcome: AttemptRecord["outcome"]): AttemptOutcome {
     case "server_error":
       return "server_error";
     case "invalid_output":
+      return "invalid_output";
+    // The closest existing audit outcome: `AttemptOutcome` lives in run-audit.ts (T-313), which
+    // carries the new kind and `truncationReported` in a follow-up (issue #87).
+    case "possibly_truncated":
       return "invalid_output";
     case "context_overflow":
       return "context_overflow";
@@ -547,11 +558,20 @@ export async function callModelGateway<T>(
       reconciled: null,
       model: outcome.ok ? outcome.model : null,
       ...(outcome.ok ? {} : { statusCode: outcome.statusCode }),
+      truncationReported: outcome.ok && outcome.finishReason !== "unknown",
     };
     attempts.push(attempt);
 
     if (outcome.ok) {
-      const truncated = outcome.finishReason === "length";
+      // Issue #87: a provider that gives no finish signal may have been cut off. At or past the
+      // requested cap that is handled exactly as "length"; under it, a parse failure is reported as
+      // possibly truncated rather than as malformed output.
+      const unknownFinish = outcome.finishReason === "unknown";
+      const truncated =
+        outcome.finishReason === "length" ||
+        (unknownFinish &&
+          outcome.usage !== undefined &&
+          outcome.usage.outputUnits >= input.maxOutputUnits);
       const parsed = truncated
         ? undefined
         : parseWith(input.outputSchema, outcome.text);
@@ -561,7 +581,11 @@ export async function callModelGateway<T>(
       ) {
         // The model ran and the answer is unusable: that work is billed, and it is the schema's
         // job to fail rather than deliver prose (plan §12.1, F38 "invalid structured output").
-        attempt.outcome = truncated ? "context_overflow" : "invalid_output";
+        attempt.outcome = truncated
+          ? "context_overflow"
+          : unknownFinish
+            ? "possibly_truncated"
+            : "invalid_output";
         await reconcile(deps, attempt, reservationId, outcome, "ambiguous");
         // The model ran: the free units it burned count, and without usage the whole hold does.
         finishFree(
