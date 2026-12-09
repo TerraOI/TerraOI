@@ -40,7 +40,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(53);
+select plan(54);
 
 -- ---------------------------------------------------------------- helpers (pg_temp, security invoker)
 -- One attack = one request. A PostgREST request is one transaction and arrives unscoped (FAQ-0011), so
@@ -682,6 +682,34 @@ reset role;
 select is(pg_temp.write_snapshot(), (select result from t_out where case_name = 'snap_before'),
   '53 …and reading it wrote nothing: no conversation, message, run, evidence, rating, submission, '
   || 'upload session, version, chunk, job or outbox row appeared');
+
+-- ================================================================ 54 #459: a foreign conversation id
+-- Copy of 035 #79 (S7). a4 opens a company2 conversation; then a2, on their own company1 scope, names
+-- it and a4's company1 conversation from 23. If a4's write failed, a2's call would adopt the id and
+-- return it, so the control is inside the assertion. The chat route answers this 42501 with a 403
+-- before any stream opens (#459); 26 and 30 are the forged-history leg of the same rule.
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a4';
+insert into t_out values ('c2_conv', pg_temp.try_sql($q$
+    select public.chat_ensure_conversation_v1('22222222-2222-4222-8222-222222222222',
+      'f1100000-0000-4000-8000-000000000054', 'gpr-doc-expert', null)::text $q$));
+
+reset role;
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a2';
+
+select is(pg_temp.try_sql($q$
+    select public.chat_ensure_conversation_v1('11111111-1111-4111-8111-111111111111',
+      'f1100000-0000-4000-8000-000000000001', 'uav-doc-expert', null)::text $q$)
+          || '|' ||
+          pg_temp.try_sql($q$
+    select public.chat_ensure_conversation_v1('11111111-1111-4111-8111-111111111111',
+      'f1100000-0000-4000-8000-000000000054', 'uav-doc-expert', null)::text $q$),
+  'error:42501|error:42501',
+  '54 chat_ensure_conversation_v1 with another user''s conversation id, or another tenant''s id under '
+  || 'the caller''s own scope, is 42501, the status the chat route turns into a 403 (#459, 035 #79)');
+
+reset role;
 
 select * from finish();
 rollback;

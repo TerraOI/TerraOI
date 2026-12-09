@@ -9,13 +9,14 @@ import type {
   ChatRefusalKey,
   CorpusSearch,
   ExpertGrant,
+  RefusalNotice,
   GatewayBundle,
   PreDeliveryRecheck,
   RetrievalOutcome,
 } from "./deps";
 import { QUESTION_DATA_CLASS } from "./deps";
 import { composePolicy, instructionFor, resolveExpertAccess, type ExpertAccess } from "./experts";
-import { CHAT_RPCS, type ChatStore, type StoreFailure } from "./store";
+import { CHAT_RPCS, type ChatStore, type StoreFailure, type StoredRun } from "./store";
 
 /**
  * One chat turn, end to end: **authorize → persist → retrieve → compose → verify → persist →
@@ -140,12 +141,35 @@ async function withholdReason(
   return null;
 }
 
-export async function runChat(
-  input: { context: TenantContext; request: ChatRequest },
-  deps: ChatRunDeps,
-): Promise<ChatRunOutcome> {
+export type ChatInput = { context: TenantContext; request: ChatRequest };
+
+/** Everything the pre-stream phase established, which the streaming phase runs from. */
+export interface PreparedChat {
+  expert: Extract<ExpertAccess, { ok: true }>["expert"];
+  policy: ReturnType<typeof composePolicy>;
+  serviceKey: Extract<ExpertAccess, { ok: true }>["serviceKey"];
+  projectId: string | null;
+  conversationId: string;
+  userMessageId: string;
+  run: string;
+  existing: StoredRun;
+}
+
+export type ChatPreparation =
+  | { ok: true; prepared: PreparedChat }
+  | { ok: false; outcome: Extract<ChatRunOutcome, { kind: "store_failure" }> }
+  | { ok: false; outcome: Extract<ChatRunOutcome, { kind: "not_permitted" }>; notice: RefusalNotice };
+
+/**
+ * Steps 1-4, the part of a turn that runs **before the first frame** and emits nothing (#459). The
+ * HTTP handler runs it before it opens the SSE response, so a refusal here is a status code rather
+ * than a 200 stream that ends with nothing in it.
+ */
+export async function prepareChat(
+  input: ChatInput,
+  deps: Pick<ChatRunDeps, "store" | "grants">,
+): Promise<ChatPreparation> {
   const { context, request } = input;
-  const now = deps.now ?? (() => new Date());
   const questionDataClass: DataClass = QUESTION_DATA_CLASS;
 
   // 1. Authorize the expert and the narrowing, before a row is written or a token is spent (F08).
@@ -155,7 +179,7 @@ export async function runChat(
     projectId: request.projectId ?? null,
     catalog: { grants: deps.grants },
   });
-  if (!access.ok) return { kind: "not_permitted", key: access.key };
+  if (!access.ok) return { ok: false, outcome: { kind: "not_permitted", key: access.key }, notice: access.notice };
   const { expert, serviceKey, projectId } = access;
   const policy = composePolicy(expert);
 
@@ -167,7 +191,7 @@ export async function runChat(
     projectId,
   });
   if (!conversation.ok) {
-    return { kind: "store_failure", stage: "conversation", failure: conversation.kind, detail: conversation.detail, runId: null };
+    return storeFailure("conversation", conversation, null);
   }
   const conversationId = conversation.value;
 
@@ -180,7 +204,7 @@ export async function runChat(
     dataClass: questionDataClass,
   });
   if (!question.ok) {
-    return { kind: "store_failure", stage: "question", failure: question.kind, detail: question.detail, runId: null };
+    return storeFailure("question", question, null);
   }
   const userMessageId = question.value;
 
@@ -197,15 +221,46 @@ export async function runChat(
     dataClass: questionDataClass,
   });
   if (!started.ok) {
-    return { kind: "store_failure", stage: "run", failure: started.kind, detail: started.detail, runId };
+    return storeFailure("run", started, runId);
   }
   const run = started.value;
 
   const existing = await deps.store.getRun(context, { runId: run });
   if (!existing.ok) {
-    return { kind: "store_failure", stage: "resume", failure: existing.kind, detail: existing.detail, runId: run };
+    return storeFailure("resume", existing, run);
   }
-  if (existing.value.withheld) {
+  return {
+    ok: true,
+    prepared: { expert, policy, serviceKey, projectId, conversationId, userMessageId, run, existing: existing.value },
+  };
+}
+
+function storeFailure(
+  stage: Exclude<ChatStoreStage, "complete">,
+  result: { kind: StoreFailure; detail: string },
+  runId: string | null,
+): ChatPreparation {
+  return { ok: false, outcome: { kind: "store_failure", stage, failure: result.kind, detail: result.detail, runId } };
+}
+
+/** One chat turn: the pre-stream phase, then (only if it succeeded) the streaming phase. */
+export async function runChat(input: ChatInput, deps: ChatRunDeps): Promise<ChatRunOutcome> {
+  const preparation = await prepareChat(input, deps);
+  if (!preparation.ok) return preparation.outcome;
+  return streamChat(input, preparation.prepared, deps);
+}
+
+/**
+ * Steps 5-7, from a prepared turn. Every frame of the turn is emitted here; the only store call left
+ * is `completeRun`, whose failure ends in a claim-free `unavailable` template frame (#459).
+ */
+export async function streamChat(input: ChatInput, prepared: PreparedChat, deps: ChatRunDeps): Promise<ChatRunOutcome> {
+  const { context, request } = input;
+  const now = deps.now ?? (() => new Date());
+  const questionDataClass: DataClass = QUESTION_DATA_CLASS;
+  const { expert, policy, serviceKey, projectId, conversationId, run, existing } = prepared;
+
+  if (existing.withheld) {
     // Round-1 B2 / F24: a cited source is no longer readable — do not re-emit quotes from storage.
     // ADR-0009 / #218: withheld resume is refused + no_evidence (nothing the employee may read supports
     // an answer). Never unavailable — a retry cannot change it.
@@ -216,8 +271,8 @@ export async function runChat(
       "refused",
       "no_evidence",
       policy.refusalTemplates.no_evidence,
-      existing.value.dataClass,
-      existing.value.corpusGenerations,
+      existing.dataClass,
+      existing.corpusGenerations,
       iso(now),
     );
     // Round-6 B13: a withheld resume is always already completed (evidence rows exist only after
@@ -226,11 +281,11 @@ export async function runChat(
     deps.emit({ kind: "answer", answer: withheld, persisted: false });
     return { kind: "delivered", runId: run, status: "refused", persisted: false, audit: null };
   }
-  if (existing.value.answer !== null) {
+  if (existing.answer !== null) {
     // Duplicate submit or a reload after a disconnect: the stored answer is the answer. Zero retrieval
     // and zero model calls, which `run-chat.test.ts` asserts on the adapter's own call list (§9.2).
-    deps.emit({ kind: "answer", answer: existing.value.answer, persisted: true });
-    return { kind: "delivered", runId: run, status: existing.value.answer.status, persisted: true, audit: null };
+    deps.emit({ kind: "answer", answer: existing.answer, persisted: true });
+    return { kind: "delivered", runId: run, status: existing.answer.status, persisted: true, audit: null };
   }
 
   // 5. Progress, and only progress. The employee picked this expert, so the routing suggestion the
