@@ -55,7 +55,16 @@ export type TenancyDataApi = {
    * policy revision, from one scoped read. Call it only after `findMembership` answered `active`.
    */
   currentAccess(organisationId: string, accessToken: string): Promise<AccessRecord>;
+  /**
+   * T-201 (#179 B5, #186 note): `redeem_invitation_v1` as the signed-in user. The database takes the
+   * caller from `auth.uid()` and the provider-verified address from `auth.users`, so only the tenant
+   * travels. Anything outside the closed answer set is a backend failure.
+   */
+  redeemInvitation(organisationId: string, accessToken: string): Promise<RedeemInvitationAnswer>;
 };
+
+const RedeemInvitationAnswer = z.enum(["redeemed", "not_found", "email_mismatch"]);
+export type RedeemInvitationAnswer = z.infer<typeof RedeemInvitationAnswer>;
 
 export type TenancyReadFailureKind = "tenancy" | "backend_failure" | "not_configured";
 
@@ -234,6 +243,15 @@ export function createTenancyDataApi(options: TenancyDataApiOptions): TenancyDat
         permittedProjectIds: parsed.data.project_ids,
         policyRevision: parsed.data.policy_revision,
       };
+    },
+
+    async redeemInvitation(organisationId: string, accessToken: string): Promise<RedeemInvitationAnswer> {
+      const text = await dialRpc("redeem_invitation_v1", { [TENANT_ARGUMENT]: organisationId }, accessToken);
+      // A scalar `text` RPC answers with the bare JSON string. An empty body, a list or an unknown word
+      // is not "not_found": guessing would turn an outage into a refusal, or worse.
+      const parsed = RedeemInvitationAnswer.safeParse(parseJson(text.trim().length === 0 ? "null" : text));
+      if (!parsed.success) throw new TenancyReadError("backend_failure");
+      return parsed.data;
     },
   };
 }

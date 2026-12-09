@@ -119,7 +119,7 @@ interface Harness {
   store: SessionStore & { rows: Map<string, StoredSession> };
   exchanges: Array<{ code: string; host: string }>;
   memberships: string[];
-  redeemed: Array<{ organisationId: string; userId: string; email: string }>;
+  redeemed: Array<{ organisationId: string; accessToken: string }>;
   identity: EntraExchange | { ok: false; reason: "invalid_or_expired" };
   membershipFor: (organisationId: string, userId: string) => Membership | null;
   issuers: readonly string[] | null | undefined;
@@ -135,8 +135,9 @@ function harness(overrides: Partial<Harness> = {}): Harness {
     memberships: [],
     redeemed: [],
     identity: entraIdentity(),
+    // The #179 model: before the claim the invitee holds a `tenant_invitations` row and no membership.
     membershipFor: (organisationId, userId) =>
-      organisationId === C1 && userId === INVITED_USER ? member(state.promoted ? "active" : "invited") : null,
+      organisationId === C1 && userId === INVITED_USER && state.promoted ? member("active") : null,
     issuers: [TENANT_ALLOWED],
     issuersBoom: false,
     boom: false,
@@ -168,8 +169,11 @@ function harness(overrides: Partial<Harness> = {}): Harness {
     },
     redeemInvitation: async (input) => {
       state.redeemed.push(input);
-      // The claim RPC itself is PR-2's SQL. Until then the fake promotes the row it was handed, so
-      // what this file tests is the linking decision and not the SQL.
+      // The claim's SQL is pgTAP slot 012. Like `redeem_invitation_v1`, the fake knows the caller only
+      // from the token: company1 holds a pending invitation for the invited identity and nobody else,
+      // so what this file tests is the linking decision and not the SQL.
+      const userId = state.identity.ok && state.identity.accessToken === input.accessToken ? state.identity.userId : "";
+      if (input.organisationId !== C1 || userId !== INVITED_USER) return "not_found";
       state.promoted = true;
       return "redeemed";
     },
@@ -287,11 +291,9 @@ describe("the Entra leg of GET /auth/callback", () => {
     expect(locationOf(response).pathname).toBe("/");
     expect(locationOf(response).host).toBe(HOST_A);
 
-    // The claim names the existing identity and the host's organization, with the canonical verified
-    // address: it links, it does not create.
-    expect(h.redeemed).toHaveLength(1);
-    const claim = h.redeemed[0] as { organisationId: string; userId: string; email: string };
-    expect(claim).toEqual({ organisationId: C1, userId: INVITED_USER, email: "field2@company1.test" });
+    // The claim names the host's organization and carries the identity's own token: the database reads
+    // the verified address itself (#186 note item 2). It links, it does not create.
+    expect(h.redeemed).toEqual([{ organisationId: C1, accessToken: entraIdentity().accessToken }]);
 
     // One session row, for the identity the provider already had: no second profile, no second id.
     expect(h.store.rows.size).toBe(1);
@@ -326,7 +328,9 @@ describe("the Entra leg of GET /auth/callback", () => {
     });
     expect(outcomeOf(response)).toBe("not_a_member");
     expect(locationOf(response).pathname).toBe("/login");
-    expect(h.redeemed).toHaveLength(0);
+    // No row is exactly what a claim is for, so one is asked of this host's tenant, and it finds no
+    // invitation for this identity.
+    expect(h.redeemed).toEqual([{ organisationId: C1, accessToken: entraIdentity({ userId: NOBODY }).accessToken }]);
     // Identity proves who, membership decides whether: a live session row and no access.
     expect(h.store.rows.size).toBe(1);
     expect([...h.store.rows.values()][0]?.userId).toBe(NOBODY);

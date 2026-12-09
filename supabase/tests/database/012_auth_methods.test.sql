@@ -33,10 +33,15 @@
 -- not about which mechanism stopped them, so the check does not depend on whether the grant or the
 -- policy answered first.
 --
--- Not named here: the invite-claim RPC, the password-reset bookkeeping and the per-tenant Entra issuer
--- policy. None is in the merged schema, so their assertions join this file in PR-2
--- (t-201b-invite-reset-sql) together with the migration that creates them, and any request-role grant
--- goes onto 001's allow-list in that same PR (FAQ-0010).
+-- 20–42 are the invite claim itself, `redeem_invitation_v1` (`20261209210000_identity_methods.sql`,
+-- #179 B5, #186 note items 1–5): a verified invitee redeems once into one profile, one active
+-- membership and the invited role; another address, an unverified address, an expired or revoked
+-- invitation and a company1 invitation replayed with company2's id all write nothing; a suspended or
+-- removed member is never resurrected; anon is refused 42501 and a missing auth.uid() 28000. Its
+-- grant to `authenticated` is on 001's allow-list (FAQ-0010).
+--
+-- Still not named here: the password-reset bookkeeping and the per-tenant Entra issuer policy. Neither
+-- is in the merged schema; their assertions join this file with the migration that creates them.
 --
 -- pgTAP cannot run on a builder machine (FAQ-0009): CI's `database` job is the venue for every number
 -- below, and the plan count here is a claim CI checks, not local evidence. Fixtures are synthetic and
@@ -46,7 +51,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(19);
+select plan(42);
 
 -- ---------------------------------------------------------------- fixtures, in this transaction only
 -- `removed` is a status the merged check constraint allows and no seeded row holds, so it is created
@@ -316,6 +321,260 @@ select is(
   (select n from t_counts where phase = 'after_other' and what = 'memberships_c2'),
   (select n from t_counts where phase = 'before' and what = 'memberships_c2'),
   '19 and company2 still has exactly the membership rows it started with: a claim attempt by another address creates nothing');
+
+-- ================================================================ 20–42: redeem_invitation_v1 (PR-2)
+-- The claim the 10–19 replays were holding a place for (#179 B5, #186 note items 1–5). Every fixture is
+-- transaction-local and goes in as the test owner: new `auth.users` rows with `email_confirmed_at` set
+-- or null, and `tenant_invitations` rows inserted directly (invite_member_v1 is 013's subject). None of
+-- the new identities has a `profiles` row, because under B5 an invitee may never have signed in.
+-- Ids …e1–…e6 are this file's own. Roles: company1 `contributor` (…004) for the main invitation, so the
+-- copied role is not the default one; company2 `member` (32…001).
+insert into auth.users (
+  id, instance_id, aud, role, email, encrypted_password, email_confirmed_at,
+  created_at, updated_at, raw_app_meta_data, raw_user_meta_data
+) values
+  ('00000000-0000-4000-8000-0000000000e1', '00000000-0000-4000-8000-000000000000',
+   'authenticated', 'authenticated', 'NewHire@Company1.test',
+   extensions.crypt('local-seed-only', extensions.gen_salt('bf', 8)), now(), now(), now(),
+   '{"provider":"email","providers":["email"]}'::jsonb, '{"name":"Synthetic New Hire"}'::jsonb),
+  ('00000000-0000-4000-8000-0000000000e2', '00000000-0000-4000-8000-000000000000',
+   'authenticated', 'authenticated', 'intruder@example.test',
+   extensions.crypt('local-seed-only', extensions.gen_salt('bf', 8)), now(), now(), now(),
+   '{"provider":"email","providers":["email"]}'::jsonb, '{"name":"Synthetic Other Address"}'::jsonb),
+  ('00000000-0000-4000-8000-0000000000e3', '00000000-0000-4000-8000-000000000000',
+   'authenticated', 'authenticated', 'unverified@company1.test',
+   extensions.crypt('local-seed-only', extensions.gen_salt('bf', 8)), null, now(), now(),
+   '{"provider":"email","providers":["email"]}'::jsonb, '{"name":"Synthetic Unverified"}'::jsonb),
+  ('00000000-0000-4000-8000-0000000000e4', '00000000-0000-4000-8000-000000000000',
+   'authenticated', 'authenticated', 'late@company1.test',
+   extensions.crypt('local-seed-only', extensions.gen_salt('bf', 8)), now(), now(), now(),
+   '{"provider":"email","providers":["email"]}'::jsonb, '{"name":"Synthetic Expired Invitee"}'::jsonb),
+  ('00000000-0000-4000-8000-0000000000e5', '00000000-0000-4000-8000-000000000000',
+   'authenticated', 'authenticated', 'revoked@company1.test',
+   extensions.crypt('local-seed-only', extensions.gen_salt('bf', 8)), now(), now(), now(),
+   '{"provider":"email","providers":["email"]}'::jsonb, '{"name":"Synthetic Revoked Invitee"}'::jsonb),
+  ('00000000-0000-4000-8000-0000000000e6', '00000000-0000-4000-8000-000000000000',
+   'authenticated', 'authenticated', 'replay@company1.test',
+   extensions.crypt('local-seed-only', extensions.gen_salt('bf', 8)), now(), now(), now(),
+   '{"provider":"email","providers":["email"]}'::jsonb, '{"name":"Synthetic Replayed Invitee"}'::jsonb);
+
+insert into public.tenant_invitations (id, organisation_id, email, role_id, status, invited_by, expires_at) values
+  -- (a)/(b) the happy path, company1, the contributor role
+  ('e0000000-0000-4000-8000-000000000001', '11111111-1111-4111-8111-111111111111', 'newhire@company1.test',
+   '31000000-0000-4000-8000-000000000004', 'pending', '00000000-0000-4000-8000-0000000000a1', now() + interval '7 days'),
+  -- (c) bound to field2@company1.test in company2, where field2 holds no membership
+  ('e0000000-0000-4000-8000-000000000002', '22222222-2222-4222-8222-222222222222', 'field2@company1.test',
+   '32000000-0000-4000-8000-000000000001', 'pending', '00000000-0000-4000-8000-0000000000b1', now() + interval '7 days'),
+  -- (d) the unverified caller's own address
+  ('e0000000-0000-4000-8000-000000000003', '11111111-1111-4111-8111-111111111111', 'unverified@company1.test',
+   '31000000-0000-4000-8000-000000000001', 'pending', '00000000-0000-4000-8000-0000000000a1', now() + interval '7 days'),
+  -- (e) still `pending`, but past expires_at; and a revoked one
+  ('e0000000-0000-4000-8000-000000000004', '11111111-1111-4111-8111-111111111111', 'late@company1.test',
+   '31000000-0000-4000-8000-000000000001', 'pending', '00000000-0000-4000-8000-0000000000a1', now() - interval '1 day'),
+  ('e0000000-0000-4000-8000-000000000005', '11111111-1111-4111-8111-111111111111', 'revoked@company1.test',
+   '31000000-0000-4000-8000-000000000001', 'revoked', '00000000-0000-4000-8000-0000000000a1', now() + interval '7 days'),
+  -- (f) company1's invitation, to be replayed on company2's host
+  ('e0000000-0000-4000-8000-000000000006', '11111111-1111-4111-8111-111111111111', 'replay@company1.test',
+   '31000000-0000-4000-8000-000000000001', 'pending', '00000000-0000-4000-8000-0000000000a1', now() + interval '7 days'),
+  -- (g) the suspended (…a3, seeded) and the removed (…b1, fixture at the top) company1 members
+  ('e0000000-0000-4000-8000-000000000007', '11111111-1111-4111-8111-111111111111', 'left@company1.test',
+   '31000000-0000-4000-8000-000000000001', 'pending', '00000000-0000-4000-8000-0000000000a1', now() + interval '7 days'),
+  ('e0000000-0000-4000-8000-000000000008', '11111111-1111-4111-8111-111111111111', 'owner2@company2.test',
+   '31000000-0000-4000-8000-000000000001', 'pending', '00000000-0000-4000-8000-0000000000a1', now() + interval '7 days');
+
+-- The claim, reported as its answer or its SQLSTATE, under the role under test.
+create function pg_temp.try_redeem(p_organisation_id uuid) returns text
+language plpgsql security invoker set search_path = pg_temp as $fn$
+begin
+  begin
+    return public.redeem_invitation_v1(p_organisation_id);
+  exception when others then
+    return sqlstate::text;
+  end;
+end;
+$fn$;
+
+-- The same claim through dynamic SQL, so the EXECUTE privilege is checked as the current role. In
+-- try_redeem, `return public.redeem_invitation_v1(...)` is a plpgsql simple expression: its state, and
+-- the privilege check made when that state is built, is cached for the whole transaction. A call under
+-- anon after calls under authenticated would reuse it and never be checked against anon.
+create function pg_temp.try_redeem_uncached(p_organisation_id uuid) returns text
+language plpgsql security invoker set search_path = pg_temp as $fn$
+declare
+  r text;
+begin
+  begin
+    execute 'select public.redeem_invitation_v1($1)' into r using p_organisation_id;
+    return r;
+  exception when others then
+    return sqlstate::text;
+  end;
+end;
+$fn$;
+
+-- What one identity holds after a claim, read by the owner: profiles / memberships (any tenant) /
+-- membership_roles (any tenant). '0/0/0' is "nothing was written for this identity".
+create function pg_temp.footprint(p_user_id uuid) returns text
+language sql security invoker set search_path = pg_temp as $fn$
+  select (select count(*) from public.profiles where id = p_user_id)::text || '/'
+      || (select count(*) from public.organisation_memberships where user_id = p_user_id)::text || '/'
+      || (select count(*) from public.membership_roles mr
+            join public.organisation_memberships m on m.id = mr.membership_id
+           where m.user_id = p_user_id)::text;
+$fn$;
+
+create function pg_temp.invite_status(p_id uuid) returns text
+language sql security invoker set search_path = pg_temp as $fn$
+  select coalesce((select status from public.tenant_invitations where id = p_id), 'missing');
+$fn$;
+
+create temp table t_claim (case_name text primary key, result text);
+grant insert on t_claim to authenticated, anon;
+
+select is(pg_temp.footprint('00000000-0000-4000-8000-0000000000e1'), '0/0/0',
+  '20 (fixture) the new hire has no profile, membership or role yet: they have never signed in (#179 B5)');
+
+-- ----------------------------------- 21–27: (a) a verified invitee redeems, once
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000e1';
+insert into t_claim values ('a_first', pg_temp.try_redeem('11111111-1111-4111-8111-111111111111'));
+reset role;
+
+select is((select result from t_claim where case_name = 'a_first'), 'redeemed',
+  '21 a verified caller with a pending, unexpired company1 invitation for their address redeems it');
+select is(
+  (select string_agg(email, ',') from public.profiles where id = '00000000-0000-4000-8000-0000000000e1'),
+  'newhire@company1.test',
+  '22 exactly one profile row exists for them, holding the canonical form of their verified address');
+select is(
+  (select string_agg(organisation_id::text || ':' || status || ':' || (joined_at is not null)::text, ',')
+     from public.organisation_memberships where user_id = '00000000-0000-4000-8000-0000000000e1'),
+  '11111111-1111-4111-8111-111111111111:active:true',
+  '23 exactly one membership, active and joined, in company1 and nowhere else');
+select is(
+  (select string_agg(mr.role_id::text || '@' || mr.organisation_id::text, ',')
+     from public.membership_roles mr
+     join public.organisation_memberships m on m.id = mr.membership_id
+    where m.user_id = '00000000-0000-4000-8000-0000000000e1'),
+  '31000000-0000-4000-8000-000000000004@11111111-1111-4111-8111-111111111111',
+  '24 exactly one membership role, and it is the invited role_id (contributor), not a default');
+select is(pg_temp.invite_status('e0000000-0000-4000-8000-000000000001'), 'accepted',
+  '25 the invitation is marked accepted in the same transaction');
+
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000e1';
+insert into t_claim values ('b_again', pg_temp.try_redeem('11111111-1111-4111-8111-111111111111'));
+reset role;
+
+select is((select result from t_claim where case_name = 'b_again'), 'not_found',
+  '26 (b) claiming again answers not_found: an accepted invitation is not claimable twice');
+select is(pg_temp.footprint('00000000-0000-4000-8000-0000000000e1') || ' ' || pg_temp.invite_status('e0000000-0000-4000-8000-000000000001'),
+  '1/1/1 accepted',
+  '27 and nothing moved: still one profile, one membership, one role, one accepted invitation');
+
+-- ----------------------------------- 28–29: (c) an invite bound to field2@company1.test, another address claims
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000e2';
+insert into t_claim values ('c_other', pg_temp.try_redeem('22222222-2222-4222-8222-222222222222'));
+reset role;
+
+select is((select result from t_claim where case_name = 'c_other'), 'not_found',
+  '28 an invitation bound to field2@company1.test cannot be claimed by another verified address (§4.2)');
+select is(pg_temp.invite_status('e0000000-0000-4000-8000-000000000002') || ' ' || pg_temp.footprint('00000000-0000-4000-8000-0000000000e2'),
+  'pending 0/0/0',
+  '29 field2''s invitation stays pending and the other caller got no profile, membership or role');
+
+-- ----------------------------------- 30–31: (d) an unverified address never links
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000e3';
+insert into t_claim values ('d_unverified', pg_temp.try_redeem('11111111-1111-4111-8111-111111111111'));
+reset role;
+
+select is((select result from t_claim where case_name = 'd_unverified'), 'email_mismatch',
+  '30 a caller whose address matches but is not provider-verified gets email_mismatch (plan §4.2)');
+select is(pg_temp.invite_status('e0000000-0000-4000-8000-000000000003') || ' ' || pg_temp.footprint('00000000-0000-4000-8000-0000000000e3'),
+  'pending 0/0/0',
+  '31 and nothing is written: the invitation stays pending, no profile, membership or role');
+
+-- ----------------------------------- 32–34: (e) expired and revoked invitations
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000e4';
+insert into t_claim values ('e_expired', pg_temp.try_redeem('11111111-1111-4111-8111-111111111111'));
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000e5';
+insert into t_claim values ('e_revoked', pg_temp.try_redeem('11111111-1111-4111-8111-111111111111'));
+reset role;
+
+select is((select result from t_claim where case_name = 'e_expired'), 'not_found',
+  '32 a pending invitation past expires_at answers not_found');
+select is((select result from t_claim where case_name = 'e_revoked'), 'not_found',
+  '33 a revoked invitation answers not_found');
+select is(
+  pg_temp.invite_status('e0000000-0000-4000-8000-000000000004') || ' ' || pg_temp.footprint('00000000-0000-4000-8000-0000000000e4')
+  || ' | ' || pg_temp.invite_status('e0000000-0000-4000-8000-000000000005') || ' ' || pg_temp.footprint('00000000-0000-4000-8000-0000000000e5'),
+  'pending 0/0/0 | revoked 0/0/0',
+  '34 neither wrote anything, and the expired row is not moved to expired (that write is not ruled)');
+
+-- ----------------------------------- 35–36: (f) company1's invitation replayed on company2's host
+insert into t_counts
+  select 'before_replay', 'memberships_all', count(*)::int from public.organisation_memberships
+   where organisation_id in ('11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222');
+
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000e6';
+insert into t_claim values ('f_replay', pg_temp.try_redeem('22222222-2222-4222-8222-222222222222'));
+reset role;
+
+select is((select result from t_claim where case_name = 'f_replay'), 'not_found',
+  '35 a company1 invitation claimed with company2''s organization id answers not_found');
+select is(
+  pg_temp.invite_status('e0000000-0000-4000-8000-000000000006') || ' ' || pg_temp.footprint('00000000-0000-4000-8000-0000000000e6')
+  || ' ' || ((select count(*)::int from public.organisation_memberships
+               where organisation_id in ('11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222'))
+             = (select n from t_counts where phase = 'before_replay' and what = 'memberships_all'))::text,
+  'pending 0/0/0 true',
+  '36 and it created nothing in either tenant: the invitation is still pending and no row appeared');
+
+-- ----------------------------------- 37–39: (g) suspended and removed members are never resurrected
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a3';
+insert into t_claim values ('g_suspended', pg_temp.try_redeem('11111111-1111-4111-8111-111111111111'));
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000b1';
+insert into t_claim values ('g_removed', pg_temp.try_redeem('11111111-1111-4111-8111-111111111111'));
+reset role;
+
+select is((select result from t_claim where case_name = 'g_suspended'), 'not_found',
+  '37 a suspended member holding a pending invitation to the same tenant gets not_found (#186 note item 3)');
+select is((select result from t_claim where case_name = 'g_removed'), 'not_found',
+  '38 a removed member holding a pending invitation to the same tenant gets not_found');
+select is(
+  (select status from public.organisation_memberships
+    where organisation_id = '11111111-1111-4111-8111-111111111111' and user_id = '00000000-0000-4000-8000-0000000000a3')
+  || '/' || pg_temp.invite_status('e0000000-0000-4000-8000-000000000007') || ' '
+  || (select status from public.organisation_memberships
+    where organisation_id = '11111111-1111-4111-8111-111111111111' and user_id = '00000000-0000-4000-8000-0000000000b1')
+  || '/' || pg_temp.invite_status('e0000000-0000-4000-8000-000000000008'),
+  'suspended/pending removed/pending',
+  '39 both keep their status and both invitations stay pending: a claim never resurrects a membership');
+
+-- ----------------------------------- 40–42: who may call it at all
+set local request.jwt.claim.sub = '';
+set local role anon;
+insert into t_claim values ('h_anon', pg_temp.try_redeem_uncached('11111111-1111-4111-8111-111111111111'));
+reset role;
+
+set local role authenticated;
+set local request.jwt.claim.sub = '';
+insert into t_claim values ('h_no_uid', pg_temp.try_redeem('11111111-1111-4111-8111-111111111111'));
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000e3';
+insert into t_claim values ('h_no_org', pg_temp.try_redeem(null));
+reset role;
+
+select is((select result from t_claim where case_name = 'h_anon'), '42501',
+  '40 anon cannot execute redeem_invitation_v1 at all (FAQ-0010)');
+select is((select result from t_claim where case_name = 'h_no_uid'), '28000',
+  '41 an authenticated request with no auth.uid() is refused with 28000');
+select is((select result from t_claim where case_name = 'h_no_org'), '22023',
+  '42 a null organization id is refused with 22023');
 
 select * from finish();
 rollback;
