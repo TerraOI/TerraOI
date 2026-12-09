@@ -14,7 +14,8 @@ import type { BrandAsset } from "./brand-source";
  *   this follows ADR-0006 rule 3 and ADR-0004 §3: `requestHost` from `request.url`, never the proxy
  *   header that pages read, and never `Host` or `X-Forwarded-Host` (client-supplied on Workers,
  *   plan §4.1 step 1). A platform host is refused too: platform artwork is served from the
- *   build-time copy under `public/brand/v<kit version>/`, not from here.
+ *   build-time copy under `public/brand/v<kit version>/` (`scripts/copy-brand-kit.mjs`, with the
+ *   same `Cache-Control` from `public/_headers`), not from here.
  * - **Every refusal is the same answer.** Unknown host, unknown version, unknown name, wrong tenant,
  *   disallowed type, oversized body: one bodyless 404. The SQL read cannot distinguish the first
  *   three either (`load_public_brand_asset` returns no rows for each), so this endpoint cannot be

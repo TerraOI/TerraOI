@@ -41,6 +41,7 @@ obj/
 # --- TerraOI app ---
 .next/
 .open-next/
+/public/brand/
 .wrangler/
 .dev.vars
 .dev.vars.*
