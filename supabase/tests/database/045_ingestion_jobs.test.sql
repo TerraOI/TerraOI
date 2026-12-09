@@ -26,15 +26,16 @@ create extension if not exists pgtap with schema extensions;
 
 -- Each pgTAP file is its own `begin; … rollback;`, and `supabase test db` runs the directory in file
 -- name order (000 → 045 → 050), so this file sees the seed and every earlier file's rollback.
--- `plan(181)` equals the number of assertions this file executes: 181 numbered messages, 1..181, each
+-- `plan(183)` equals the number of assertions this file executes: 183 numbered messages, 1..183, each
 -- one top-level assertion statement. Verified mechanically against the file before pushing; #143's
 -- review was the plan-count trap, and `is(have, want)` is the argument order used here. 134-139 are
 -- the #152 byte-path policy; 140-154 are Round-1 B1–B3 / N1 on #149; 165-170 enumerate the worker
 -- role's whole privilege surface (T-211 box "worker role selects only its own views/functions");
 -- 171-175 close #314's N1-N3 (platform-schema ACLs, memberships, attributes, default ACLs, a
 -- non-empty universe); 176-179 close #376's N1 (171's ACL arms read real entries), 180 its N2 (the
--- ACLs of objects outside any schema) and 181 #314's N4 (the exact job_api EXECUTE set).
-select plan(181);
+-- ACLs of objects outside any schema) and 181 #314's N4 (the exact job_api EXECUTE set); 182-183
+-- close R-2 (#299 ruling, #469: members cannot read lease_token).
+select plan(183);
 
 -- ---------------------------------------------------------------- helpers
 create function pg_temp.syn_hash(p_seed text) returns text
@@ -1691,6 +1692,32 @@ $workerjobfn$, $allowjobfn$
 $allowjobfn$, '181 toi_job_api executes exactly the ten job_api functions the migrations grant it by '
    || 'name, and no helper, publish_version_core_v1 or publish_version_complete (#314 N4, FAQ-0010, '
    || '#134)');
+
+-- 182-183 close R-2 (#299 ruling, #469, FAQ-0028): a lease token is a capability, so no request role
+-- reads it. 20261209110000_lease_token_column_privilege.sql replaces the table-level SELECT with a
+-- column list. has_column_privilege is true while any table-level grant stands, so 182 also fails if
+-- the table grant comes back; 183 pins the exact readable set, so lease_fence stays readable and a
+-- column added later is not readable until a migration names it.
+select is(
+  has_column_privilege('authenticated', 'public.ingestion_jobs', 'lease_token', 'SELECT')::text || '/'
+  || has_column_privilege('anon', 'public.ingestion_jobs', 'lease_token', 'SELECT')::text || '/'
+  || has_table_privilege('authenticated', 'public.ingestion_jobs', 'SELECT')::text,
+  'false/false/false',
+  '182 neither authenticated nor anon can select ingestion_jobs.lease_token, and authenticated holds no '
+  || 'table-level SELECT that would cover it (R-2, #299 ruling, FAQ-0028)');
+select set_eq($memberjobcols$
+  select a.attname::text
+    from pg_attribute a
+   where a.attrelid = 'public.ingestion_jobs'::regclass
+     and a.attnum > 0 and not a.attisdropped
+     and has_column_privilege('authenticated', a.attrelid, a.attnum, 'SELECT')
+$memberjobcols$, $allowjobcols$
+  values ('id'::text), ('organisation_id'), ('source_version_id'), ('stage'), ('executor'),
+         ('status'), ('data_class'), ('parser_generation'), ('index_generation'), ('attempt'),
+         ('lease_expires_at'), ('last_error'), ('created_at'), ('updated_at'), ('completed_at'),
+         ('lease_fence')
+$allowjobcols$, '183 authenticated reads exactly the sixteen named ingestion_jobs columns, lease_fence '
+   || 'among them, and not lease_token (R-2, #469)');
 
 select * from finish();
 rollback;
