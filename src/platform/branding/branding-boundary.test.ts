@@ -614,7 +614,8 @@ describe("every file in the module is scanned (#345 hardening 2)", () => {
 describe("the module exists", () => {
   it("has implementation files and a test file per rule group", () => {
     expect(brandingCode.length).toBeGreaterThanOrEqual(4);
-    // 11 branding test files on main since #341 (brand-modes.test.ts was the 11th); #345 adds none.
-    expect(brandingFiles.filter((p) => p.includes(".test."))).toHaveLength(11);
+    // 11 branding test files on main since #341 (brand-modes.test.ts was the 11th); #345 adds none;
+    // #473 adds brand-metadata.test.ts as the 12th.
+    expect(brandingFiles.filter((p) => p.includes(".test."))).toHaveLength(12);
   });
 });
