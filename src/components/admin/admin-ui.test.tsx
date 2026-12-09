@@ -12,6 +12,7 @@ import { CreateCollectionForm } from "./create-collection-form";
 import { CreateProjectForm } from "./create-project-form";
 import { InviteMemberForm } from "./invite-member-form";
 import { MembershipRoleForm } from "./membership-role-form";
+import { RenameCollectionForm } from "./rename-collection-form";
 
 afterEach(() => {
   cleanup();
@@ -102,6 +103,33 @@ describe("CreateCollectionForm (T-202 PR-2c)", () => {
     });
     expect(JSON.stringify(body)).not.toMatch(/organisation|organization/i);
     expect((await screen.findByRole("status")).textContent).toContain("Collection created.");
+  });
+});
+
+describe("RenameCollectionForm (T-202, #41)", () => {
+  it("posts collection id and name only, with no class, project or organisation", async () => {
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      calls.push({ url, init });
+      return Response.json({ ok: true }, { status: 200 });
+    });
+
+    render(<RenameCollectionForm csrfToken="csrf-token-5" />);
+    fireEvent.change(screen.getByLabelText("Collection id"), {
+      target: { value: "cccccccc-cccc-4ccc-8ccc-cccccccccccc" },
+    });
+    fireEvent.change(screen.getByLabelText("New name"), { target: { value: "UAV field ops" } });
+    fireEvent.click(screen.getByRole("button", { name: "Rename collection" }));
+
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0]?.url).toBe("/admin/collections/rename");
+    const body = JSON.parse(String(calls[0]?.init?.body)) as Record<string, unknown>;
+    expect(body).toEqual({
+      csrfToken: "csrf-token-5",
+      collectionId: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+      name: "UAV field ops",
+    });
+    expect((await screen.findByRole("status")).textContent).toContain("Collection renamed.");
   });
 });
 

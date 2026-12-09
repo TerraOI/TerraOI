@@ -2,6 +2,7 @@ import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 
 import { CreateCollectionForm } from "@/components/admin/create-collection-form";
+import { RenameCollectionForm } from "@/components/admin/rename-collection-form";
 import { buildAdminPorts } from "@/platform/tenancy/admin-adapters";
 import { buildAdminCollectionsView } from "@/platform/tenancy/admin-service";
 
@@ -22,7 +23,12 @@ export default async function AdminCollectionsPage() {
     case "redirect":
       redirect(view.location);
     case "ready":
-      return <CreateCollectionForm csrfToken={view.csrfToken} />;
+      return (
+        <>
+          <CreateCollectionForm csrfToken={view.csrfToken} />
+          <RenameCollectionForm csrfToken={view.csrfToken} />
+        </>
+      );
     case "no_access":
     case "not_found":
     case "unavailable":
