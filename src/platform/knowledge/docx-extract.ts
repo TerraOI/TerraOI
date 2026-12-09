@@ -1,5 +1,6 @@
 import { MAX_DECOMPRESSED_BYTES } from "./object-validator";
 import { entryText, readZipEntries } from "./ooxml-zip";
+import { decodeXmlText } from "./xml-text";
 
 /**
  * Bounded DOCX text extraction with section-path locators (T-212). Macros, remote references and
@@ -25,40 +26,168 @@ export interface DocxExtractResult {
   notes: string[];
 }
 
-function codePoint(n: number): string {
-  return Number.isInteger(n) && n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : "\uFFFD";
-}
+// `\s` and `\w` exactly as the replaced regexes read them (no `u` flag).
+const SPACE = /\s/;
+const WORD = /\w/;
+// A tag name ends at XML whitespace, `/` or `>`, so `<w:rPr>` is not a run and `<w:tabs>` not a tab.
+const NAME_END = /[ \t\r\n/>]/;
 
-function stripTags(xml: string): string {
-  return xml
-    .replace(/<w:tab\b[^]*?\/>/g, "\t")
-    .replace(/<w:br\b[^]*?\/>/g, "\n")
-    .replace(/<[^>]+>/g, "")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&#x([0-9a-f]{1,6});/gi, (_, n: string) => codePoint(Number.parseInt(n, 16)))
-    .replace(/&#(\d{1,7});/g, (_, n: string) => codePoint(Number(n)))
-    // `&amp;` last, so `&amp;#60;` stays the literal text `&#60;` instead of decoding twice.
-    .replace(/&amp;/g, "&")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-function paragraphText(pXml: string): string {
-  const parts: string[] = [];
-  const re = /<w:t\b[^>]*>([^<]*)<\/w:t>/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(pXml)) !== null) {
-    parts.push(m[1] ?? "");
+/**
+ * Every `<w:p>` element of `xml`, as the regex `/<w:p[\s>][\s\S]*?<\/w:p>/g` would match them, left
+ * to right. Linear: that regex re-scanned the rest of the part from every unclosed `<w:p>`, so 180 KB
+ * of them took most of a second. A `</w:p>` is searched for once per paragraph; when there is none,
+ * no later paragraph can close either.
+ */
+export function paragraphs(xml: string): string[] {
+  const found: string[] = [];
+  let from = 0;
+  for (;;) {
+    const start = xml.indexOf("<w:p", from);
+    if (start < 0) return found;
+    const next = xml.charAt(start + 4);
+    if (next !== ">" && !SPACE.test(next)) {
+      from = start + 1;
+      continue;
+    }
+    const close = xml.indexOf("</w:p>", start + 5);
+    if (close < 0) return found;
+    found.push(xml.slice(start, close + 6));
+    from = close + 6;
   }
-  return stripTags(parts.join(""));
+}
+
+export interface TextRun {
+  start: number;
+  end: number;
+  /** Raw character data, still encoded. */
+  text: string;
+}
+
+/**
+ * Every `<w:t>` run that holds text and no markup, as the regex `/<w:t\b[^>]*>([^<]*)<\/w:t>/g`
+ * would match them, left to right. Linear: that regex re-scanned to the next `>` from every `<w:t `
+ * before it, so 180 KB of `<w:t ` took seconds. Every `<w:t` before the next `>` shares that `>`
+ * and the `<` after it, so when one fails they all do, and the scan resumes at that `<`.
+ */
+export function textRuns(xml: string): TextRun[] {
+  const runs: TextRun[] = [];
+  let from = 0;
+  for (;;) {
+    const start = xml.indexOf("<w:t", from);
+    if (start < 0) return runs;
+    if (WORD.test(xml.charAt(start + 4))) {
+      from = start + 1;
+      continue;
+    }
+    const tagEnd = xml.indexOf(">", start + 4);
+    if (tagEnd < 0) return runs;
+    const textEnd = xml.indexOf("<", tagEnd + 1);
+    if (textEnd < 0) return runs;
+    if (xml.startsWith("</w:t>", textEnd)) {
+      runs.push({ start, end: textEnd + 6, text: xml.slice(tagEnd + 1, textEnd) });
+      from = textEnd + 6;
+    } else {
+      from = textEnd;
+    }
+  }
+}
+
+const VAL = 'w:val="';
+
+/**
+ * The first `open` start tag's `w:val` value, as the regex `open\b[^>]*w:val="([^"]+)"` (or
+ * `(\d+)"` with `digits`) would capture it: `[^>]*` is greedy, so the last `w:val="` before the tag's
+ * `>` whose value fits wins. Linear: that regex re-scanned to the next `>` from every `open` before
+ * it, so 180 KB of `<w:pStyle ` took a second. Whether a `w:val="` fits does not depend on the tag
+ * it sits in, so when a tag fails, every `open` before its `>` fails too and the scan resumes after
+ * it. The next `w:val="` is found once and reused; a `[^"]+` value is only searched for once a
+ * closing quote is known to follow, and then it is the answer.
+ */
+function firstVal(xml: string, open: string, digits: boolean): string | undefined {
+  const lastQuote = xml.lastIndexOf('"');
+  let val = -2;
+  let from = 0;
+  for (;;) {
+    const start = xml.indexOf(open, from);
+    if (start < 0) return undefined;
+    const nameEnd = start + open.length;
+    if (WORD.test(xml.charAt(nameEnd))) {
+      from = start + 1;
+      continue;
+    }
+    const tagEnd = xml.indexOf(">", nameEnd);
+    const end = tagEnd < 0 ? xml.length : tagEnd;
+    if (val !== -1 && val < nameEnd) val = xml.indexOf(VAL, nameEnd);
+    const vals: number[] = [];
+    while (val !== -1 && val < end) {
+      vals.push(val);
+      val = xml.indexOf(VAL, val + VAL.length);
+    }
+    for (let i = vals.length - 1; i >= 0; i -= 1) {
+      const value = (vals[i] ?? 0) + VAL.length;
+      if (digits) {
+        let stop = value;
+        while (stop < xml.length && xml.charCodeAt(stop) >= 48 && xml.charCodeAt(stop) <= 57) stop += 1;
+        if (stop > value && xml.charAt(stop) === '"') return xml.slice(value, stop);
+      } else if (lastQuote > value && xml.charAt(value) !== '"') {
+        return xml.slice(value, xml.indexOf('"', value));
+      }
+    }
+    if (tagEnd < 0) return undefined;
+    from = tagEnd + 1;
+  }
+}
+
+export function pStyleVal(pXml: string): string | undefined {
+  return firstVal(pXml, "<w:pStyle", false);
+}
+
+export function outlineLvlVal(pXml: string): string | undefined {
+  return firstVal(pXml, "<w:outlineLvl", true);
+}
+
+/**
+ * Whitespace Word writes as elements, not text, in the markup between two text runs: a `<w:tab/>`
+ * or `<w:br/>` that is a child of a run (`<w:r>`). A `<w:tab>` tab stop in `<w:pPr><w:tabs>` is not.
+ * Runs nest (a ruby's runs sit inside an outer run), so run depth is counted, never below 0.
+ * Linear: each tag's `>` is searched for once and the scan resumes after it.
+ */
+function runWhitespace(xml: string, from: number, to: number, run: { depth: number }): string {
+  let out = "";
+  let at = from;
+  for (;;) {
+    const tagStart = xml.indexOf("<", at);
+    if (tagStart < 0 || tagStart >= to) return out;
+    const tagEnd = xml.indexOf(">", tagStart);
+    if (tagEnd < 0 || tagEnd >= to) return out;
+    const isTag = (name: string) =>
+      xml.startsWith(name, tagStart) && NAME_END.test(xml.charAt(tagStart + name.length));
+    if (isTag("</w:r")) run.depth = Math.max(0, run.depth - 1);
+    else if (isTag("<w:r")) run.depth += xml.charAt(tagEnd - 1) !== "/" ? 1 : 0;
+    else if (run.depth > 0 && isTag("<w:tab")) out += "\t";
+    else if (run.depth > 0 && isTag("<w:br")) out += "\n";
+    at = tagEnd + 1;
+  }
+}
+
+/** A paragraph's text: its text runs, and its runs' tabs and breaks, in document order. */
+function paragraphText(pXml: string): string {
+  const runDepth = { depth: 0 };
+  let raw = "";
+  let from = 0;
+  for (const run of textRuns(pXml)) {
+    raw += runWhitespace(pXml, from, run.start, runDepth) + run.text;
+    from = run.end;
+  }
+  raw += runWhitespace(pXml, from, pXml.length, runDepth);
+  // One left-to-right pass decodes each reference once, so `&amp;#60;` and `&#x26;#60;` both
+  // stay the literal text `&#60;`. Tabs and breaks then collapse to a single space, as all whitespace.
+  return decodeXmlText(raw).replace(/\s+/g, " ").trim();
 }
 
 function headingLevel(pXml: string): number | null {
-  const style = /<w:pStyle\b[^>]*w:val="([^"]+)"/.exec(pXml)?.[1] ?? "";
-  const outline = /<w:outlineLvl\b[^>]*w:val="(\d+)"/.exec(pXml)?.[1];
+  const style = pStyleVal(pXml) ?? "";
+  const outline = outlineLvlVal(pXml);
   if (outline !== undefined) return Number(outline) + 1;
   const m = /^Heading(\d+)$/i.exec(style) ?? /^heading\s*(\d+)$/i.exec(style);
   if (m) return Number(m[1]);
@@ -100,8 +229,7 @@ export async function extractDocx(bytes: Uint8Array): Promise<DocxExtractResult>
 
   const blocks: DocxBlock[] = [];
   const path: string[] = [];
-  const paragraphs = documentXml.match(/<w:p[\s>][\s\S]*?<\/w:p>/g) ?? [];
-  for (const p of paragraphs) {
+  for (const p of paragraphs(documentXml)) {
     const text = paragraphText(p);
     if (text.length === 0) continue;
     const level = headingLevel(p);
