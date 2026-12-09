@@ -68,15 +68,20 @@ Then re-run the preflight for production: it must report no findings. Filling `r
 
 ## Step 5 — deploy schema, then the two Workers, then cut over · `AGENT` prepares, `OWNER` runs and decides the cutover
 
-The production commands, in order. Each is an `OWNER` line (§20.8), and each stops the release if it fails:
+The production commands, in order. Each is an `OWNER` line (§20.8), and each stops the release if it fails. The preflight is the gate, so it runs first: no deploy step runs until it reports no findings.
 
 ```bash
-# 1. schema (compatible changes first, as deploy-staging.yml does for staging)
-pnpm exec supabase db push --remote --password "<PROD_DB_PASSWORD>" --yes
-# 2. the extraction Worker, FIRST: the web Worker's OBJECT_URL_MINT binding needs it to exist
-pnpm exec wrangler deploy --config workers/wrangler.jsonc
-# 3. the gate, then the web Worker
+# 1. the gate, before any deploy step
 node scripts/check-release-preflight.mjs --env production
+# 2. schema (compatible changes first, as deploy-staging.yml does for staging).
+#    The password never goes on the command line: read it without echo into the variable the
+#    Supabase CLI reads, so it stays out of shell history and the process list (AGENTS §4).
+read -rs -p "Production DB password: " SUPABASE_DB_PASSWORD && echo && export SUPABASE_DB_PASSWORD
+pnpm exec supabase db push --remote --yes
+unset SUPABASE_DB_PASSWORD
+# 3. the extraction Worker, FIRST: the web Worker's OBJECT_URL_MINT binding needs it to exist
+pnpm exec wrangler deploy --config workers/wrangler.jsonc
+# 4. the web Worker
 pnpm exec wrangler deploy --env production
 ```
 
@@ -91,7 +96,7 @@ The register row for a release carries: the tag, the version id, the migration f
 ## Stop conditions
 
 - The extraction Worker deploy fails → **stop**; the web Worker is not deployed, because its `OBJECT_URL_MINT` binding would point at a Worker that is missing or one version behind.
-- The preflight reports any finding → **stop**, no deploy step runs. That is the rule, not advice (`scripts/check-release-preflight.mjs` exits 1; a mis-typed environment name exits 2, which is a different fact and should be read as one).
+- The preflight reports any finding → **stop**, no deploy step runs (it is the first command of step 5 for that reason). That is the rule, not advice (`scripts/check-release-preflight.mjs` exits 1; a mis-typed environment name exits 2, which is a different fact and should be read as one).
 - A migration in the sequence fails → the environment stays on the previous compatible version and the sequence is recorded in the register, per §17.2.
 - `pg_prove` is not green after the schema deploy → stop; the app deploy does not proceed. pgTAP runs only in CI's `database` job here (FAQ-0009: no Docker on a builder machine).
 - Nobody can name the previous artifact pair in one line → stop and write it down first.
