@@ -130,7 +130,28 @@ export interface SemanticVerifierPort {
      * the first one's attempt ids and budget reservations (§12.3; supervisor round 1 on #284).
      */
     composePass?: number;
-  }): Promise<readonly SemanticVerdict[]>;
+    /**
+     * The composer's summary, judged as one more claim over the union of the claims' cited spans
+     * (#457 ruling §1.2). Omitted or empty: no summary verdict is asked for.
+     */
+    summary?: string;
+  }): Promise<SemanticVerification>;
+}
+
+/** What one pass-2 run returns. Everything but `verdicts`' statuses is audit content (§9.3). */
+export interface SemanticVerification {
+  verdicts: readonly SemanticVerdict[];
+  /** Present when a summary was sent; a summary sent but not judged comes back `unsupported`. */
+  summaryVerdict?: { status: SemanticStatus; reason?: string };
+  /** Which tier produced the verdicts; `null` when no verifier answered (or none was asked). */
+  verifiedBy: {
+    providerKey: ProviderKey;
+    model: string;
+    chainPosition: number;
+    capabilityTier: CapabilityTier;
+  } | null;
+  /** Every verify attempt as the gateway recorded it, including `invalid_output` ones it advanced past. */
+  attempts: readonly AttemptRecord[];
 }
 
 export interface ComposeDeps extends GatewayDeps {
@@ -160,6 +181,34 @@ export interface ComposeAudit {
   droppedByVerifier: string[];
   /** Pass-2 outcomes as returned, for the provider-quality view plan §17.1 asks for. Audit-only. */
   verdicts: SemanticVerdict[];
+  /** Pass 2's verdict on the composer's summary (#457 §1.2); `null` when none was returned. */
+  summaryVerdict: { status: SemanticStatus; reason?: string } | null;
+  /** True when the delivered summary is platform-authored from the surviving claims, not the composer's. */
+  summaryReplaced: boolean;
+  /** Which tier verified the delivered answer (the last pass 2 that ran). Audit-only, never in `Answer`. */
+  verifiedBy: SemanticVerification["verifiedBy"];
+  /** Every verify attempt across both compose passes, like `composeAttempts` (§12.3, F40). */
+  verifyAttempts: AttemptRecord[];
+}
+
+/** `Answer.summary`'s maximum length (`src/contracts/answer.ts`), in UTF-16 units as Zod counts. */
+const ANSWER_SUMMARY_MAX = 8000;
+
+/**
+ * A summary the platform writes from the claims that survived verification: their text, in order,
+ * and never composer prose (#457 ruling §1.2, ADR-0009). Cut to `Answer.summary`'s 8000-character
+ * limit without splitting a surrogate pair. T-115's fix for the `not_configured` /
+ * `no_eligible_verifier` summary reuses this helper.
+ */
+export function platformSummaryFromClaims(claims: readonly Claim[]): string {
+  const joined = claims.map((claim) => claim.text).join(" ");
+  if (joined.length <= ANSWER_SUMMARY_MAX) return joined;
+  let cut = "";
+  for (const codePoint of joined) {
+    if (cut.length + codePoint.length > ANSWER_SUMMARY_MAX) break;
+    cut += codePoint;
+  }
+  return cut;
 }
 
 /**
@@ -338,6 +387,10 @@ export async function composeAnswer(
     withheldRequirementClaims: 0,
     droppedByVerifier: [],
     verdicts: [],
+    summaryVerdict: null,
+    summaryReplaced: false,
+    verifiedBy: null,
+    verifyAttempts: [],
   };
 
   // No evidence at all: nothing to compose from, so no model is asked and nothing is reserved. This is
@@ -478,6 +531,9 @@ export async function composeAnswer(
     const verdicts = new Map<string, SemanticVerdict>();
     audit.droppedByVerifier = [];
     audit.verdicts = [];
+    // Per candidate, like `verdicts`: these describe the verification of the answer being built.
+    audit.summaryVerdict = null;
+    audit.verifiedBy = null;
     audit.withheldRequirementClaims = 0;
 
     if (deps.semanticVerifier === undefined) {
@@ -493,9 +549,13 @@ export async function composeAnswer(
         route: verifierRoute,
         composedWith: { providerKey: composed.providerKey, model: composed.model },
         composePass,
+        summary: composed.parsed.summary,
       });
-      for (const verdict of returned) verdicts.set(verdict.claimId, verdict);
-      audit.verdicts = [...returned];
+      for (const verdict of returned.verdicts) verdicts.set(verdict.claimId, verdict);
+      audit.verdicts = [...returned.verdicts];
+      audit.summaryVerdict = returned.summaryVerdict ?? null;
+      audit.verifiedBy = returned.verifiedBy;
+      audit.verifyAttempts.push(...returned.attempts);
       audit.semanticVerification = "ran";
       const dropped = claims.filter((claim) => {
         const verdict = verdicts.get(claim.id);
@@ -609,6 +669,26 @@ export async function composeAnswer(
         }
       : null;
 
+  // #457 ruling §1.2: when pass 2 ran, the composer's summary is delivered only if pass 2 judged it
+  // supported (or partial) and every claim it was judged alongside survived. A missing, unsupported or
+  // contradicted verdict, or a dropped or withheld claim, means the summary was not verified over the
+  // survivors, so the platform writes it from their text instead. The `not_configured` /
+  // `no_eligible_verifier` replacement is T-115's fix (it reuses `platformSummaryFromClaims`).
+  const summaryVerdictFailed =
+    audit.summaryVerdict === null ||
+    audit.summaryVerdict.status === "unsupported" ||
+    audit.summaryVerdict.status === "contradicted";
+  const replaceSummary =
+    refusal === null &&
+    audit.semanticVerification === "ran" &&
+    (summaryVerdictFailed ||
+      audit.droppedByVerifier.length > 0 ||
+      audit.withheldRequirementClaims > 0);
+  audit.summaryReplaced = replaceSummary;
+  let summary = composedParsed.summary;
+  if (refusal !== null) summary = refusal.summary;
+  else if (replaceSummary) summary = platformSummaryFromClaims(claims);
+
   // On a refusal, unknowns and conflicts are platform-authored only (#210 / ADR-0009): composer
   // prose on an all-dropped run is unverified and can describe the withheld claim (§9.3, #97).
   return {
@@ -616,7 +696,7 @@ export async function composeAnswer(
       ...safeAnswerBase(input, dataClass),
       status,
       ...(refusal === null ? {} : { refusalKey: refusal.key }),
-      summary: refusal === null ? composedParsed.summary : refusal.summary,
+      summary,
       claims,
       unknowns:
         refusal === null
