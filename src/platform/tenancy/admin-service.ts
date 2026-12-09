@@ -191,6 +191,13 @@ const CreateCollectionBodySchema = z.strictObject({
   projectId: z.uuid().nullable(),
 });
 
+// Strict: a body naming an organisation, a data class or a project is refused, never stripped (#41).
+const RenameCollectionBodySchema = z.strictObject({
+  csrfToken: z.string().min(1).max(512),
+  collectionId: z.uuid(),
+  name: z.string().min(1).max(200),
+});
+
 const MembershipRoleBodySchema = z.strictObject({
   csrfToken: z.string().min(1).max(512),
   action: z.enum(["grant", "revoke"]),
@@ -385,6 +392,34 @@ export async function handleCreateCollection(input: {
     projectId: data.projectId,
   });
   return createdReply(created, "collectionId");
+}
+
+export async function handleRenameCollection(input: {
+  request: Request;
+  hostOptions?: HostAdapterOptions;
+  ports: AdminPorts;
+}): Promise<Response> {
+  const guarded = await guardAdminPost(
+    input,
+    RenameCollectionBodySchema,
+    "The collection request is invalid.",
+  );
+  if (!guarded.ok) return guarded.response;
+  const { auth, data } = guarded;
+  const renamed = await input.ports.adminRpc.renameCollection({
+    context: auth.context,
+    accessToken: auth.accessToken,
+    collectionId: data.collectionId,
+    name: data.name,
+  });
+  if (!renamed.ok) {
+    return jsonReply(statusForRpcFailure(renamed.kind), {
+      ok: false,
+      code: renamed.kind,
+      message: renamed.message,
+    });
+  }
+  return jsonReply(200, { ok: true });
 }
 
 export async function handleMembershipRoleAction(input: {

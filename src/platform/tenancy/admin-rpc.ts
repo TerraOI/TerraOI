@@ -31,6 +31,9 @@ const COLLECTION_SERVICE = z.string().trim().min(1).max(64);
  */
 const LAST_ADMIN_RPCS: ReadonlySet<string> = new Set(["revoke_membership_role_v1"]);
 
+/** RPCs whose `22023` means a refused argument rather than an inactive member target. */
+const ARGUMENT_22023_RPCS: ReadonlySet<string> = new Set(["update_collection_v1"]);
+
 export interface AdminRpcDeps {
   postgrestBaseUrl?: string;
   /**
@@ -81,6 +84,9 @@ function mapBackendFailure(
     return LAST_ADMIN_RPCS.has(rpc)
       ? { ok: false, kind: "last_admin", message: SAFE_ADMIN_RPC_MESSAGE.last_admin }
       : { ok: false, kind: "validation", message: SAFE_ADMIN_RPC_MESSAGE.validation };
+  }
+  if (sqlstate === "22023" && ARGUMENT_22023_RPCS.has(rpc)) {
+    return { ok: false, kind: "validation", message: SAFE_ADMIN_RPC_MESSAGE.validation };
   }
   if (sqlstate === "22023") {
     // The merged RPCs raise 22023 for a suspended or removed target and for bad arguments; the
@@ -163,6 +169,18 @@ export interface CreateCollectionInput {
   projectId: string | null;
 }
 
+/**
+ * Rename only (T-111b `update_collection_v1`, #41). There is deliberately no data class, project or
+ * organisation field: the admin path cannot lower a class or widen an audience. A class raise is
+ * T-213's `review_reclass_v1` (#21).
+ */
+export interface RenameCollectionInput {
+  context: TenantContext;
+  accessToken: string;
+  collectionId: string;
+  name: string;
+}
+
 export interface InviteMemberInput {
   context: TenantContext;
   accessToken: string;
@@ -179,6 +197,7 @@ export interface AdminRpcClient {
   addProjectMember(input: ProjectMemberInput): Promise<AdminVoidOutcome>;
   removeProjectMember(input: ProjectMemberInput): Promise<AdminVoidOutcome>;
   createCollection(input: CreateCollectionInput): Promise<AdminCreateOutcome>;
+  renameCollection(input: RenameCollectionInput): Promise<AdminVoidOutcome>;
 }
 
 export function createAdminRpcClient(deps: AdminRpcDeps): AdminRpcClient {
@@ -315,6 +334,22 @@ export function createAdminRpcClient(deps: AdminRpcDeps): AdminRpcClient {
       );
       if (!outcome.ok) return mapTenantRpcFailure("create_collection_v1", outcome);
       return parseUuidReturn(outcome.data);
+    },
+
+    async renameCollection(input) {
+      if (
+        !UUID.safeParse(input.collectionId).success ||
+        !COLLECTION_NAME.safeParse(input.name).success
+      ) {
+        return { ok: false, kind: "validation", message: SAFE_ADMIN_RPC_MESSAGE.validation };
+      }
+      // Built field by field: nothing a caller adds to `input` reaches the wire (FAQ-0011).
+      return voidRpc(
+        input.context,
+        "update_collection_v1",
+        { p_collection_id: input.collectionId, p_name: input.name },
+        input.accessToken,
+      );
     },
   };
 }
