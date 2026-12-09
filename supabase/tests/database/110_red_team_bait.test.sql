@@ -5,9 +5,10 @@
 --
 -- S7: this suite merges only green. An attack that succeeds is an issue with the failing assertion
 -- pasted in, labelled with the owning packet; the owner's fix PR adds that assertion here. So there is
--- no todo() in this file. The two known findings stay in their issues until those fix PRs land:
---   R-1 #298 (embedding_indexes provider_key/model readable by members) and
---   R-2 #299 (ingestion_jobs.lease_token readable by members).
+-- no todo() in this file. The two known findings were ruled on #298 and #299 (FAQ-0028):
+--   R-1 (embedding_indexes provider_key/model readable by members) stays open in its fix issue #468;
+--   R-2 (ingestion_jobs.lease_token readable by members) is closed by
+--   20261209110000_lease_token_column_privilege.sql (#469), pinned by 51 here and 045 #182-183.
 --
 -- What this file does NOT prove, so nothing here is read as more than it is:
 --   * the citation surface (F24 re-authorization at citation open, T-203 / #296) and the derived
@@ -651,9 +652,14 @@ select is_empty($q$
    where n.nspname = 'public'
      and c.relkind in ('r', 'p', 'v', 'm', 'f')
      and a.attnum > 0 and not a.attisdropped
-     and a.attname ~* '(signed|secret|password|api_?key|credential|download_url|object_url)' $q$,
-  '51 no public table or view has a column shaped to hold a signed URL, a secret or a credential '
-  || '(plan §6.1, #10; 035 #69 is the narrower chat-table rule)');
+     and (a.attname ~* '(signed|secret|password|api_?key|credential|download_url|object_url)'
+          or (a.attname ~* 'token' and a.attname <> 'token_count'
+              and (has_column_privilege('authenticated', c.oid, a.attnum, 'SELECT')
+                   or has_column_privilege('anon', c.oid, a.attnum, 'SELECT')))) $q$,
+  '51 no public table or view has a column shaped to hold a signed URL, a secret or a credential, and '
+  || 'no request role can read a public token column (token_count is a length, not a token; '
+  || 'ingestion_jobs.lease_token is closed by R-2, #469) (plan §6.1, #10; 035 #69 is the narrower '
+  || 'chat-table rule)');
 
 -- ================================================================ 52-53 instructions inside documents are data
 insert into public.knowledge_chunks (id, organisation_id, source_version_id, chunk_index, locator,
