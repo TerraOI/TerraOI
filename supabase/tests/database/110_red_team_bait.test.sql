@@ -5,9 +5,10 @@
 --
 -- S7: this suite merges only green. An attack that succeeds is an issue with the failing assertion
 -- pasted in, labelled with the owning packet; the owner's fix PR adds that assertion here. So there is
--- no todo() in this file. The two known findings stay in their issues until those fix PRs land:
---   R-1 #298 (embedding_indexes provider_key/model readable by members) and
---   R-2 #299 (ingestion_jobs.lease_token readable by members).
+-- no todo() in this file. Known findings stay in their issues until those fix PRs land:
+--   R-1 #298 (embedding_indexes provider_key/model readable by members) is fixed by #468, which added
+--   both columns to assertion 50; and
+--   R-2 #299 (ingestion_jobs.lease_token readable by members) stays in its issue until its fix PR lands.
 --
 -- What this file does NOT prove, so nothing here is read as more than it is:
 --   * the citation surface (F24 re-authorization at citation open, T-203 / #296) and the derived
@@ -628,20 +629,30 @@ select is(pg_temp.try_sql($q$
 -- ================================================================ 50-51 provider identity and credentials
 reset role;
 
+-- A row with a null column means "any column of the table"; a named column means that column only.
+-- embedding_indexes is listed by column because members still read its other ten columns: R-1 (#298,
+-- FAQ-0028) closed provider_key and model, and #468 copies that check here per the T-402 ruling.
 select is(
-  (select coalesce(string_agg(t, ',') filter (where to_regclass(t) is null), 'none')
+  (select coalesce(string_agg(coalesce(t || '.' || c, t), ',') filter (where to_regclass(t) is null), 'none')
           || ' / ' ||
-          coalesce(string_agg(t, ',') filter (where to_regclass(t) is not null
-                     and (has_any_column_privilege('authenticated', to_regclass(t)::oid, 'SELECT')
-                          or has_any_column_privilege('anon', to_regclass(t)::oid, 'SELECT'))),
+          coalesce(string_agg(coalesce(t || '.' || c, t), ',') filter (where case
+                     when to_regclass(t) is null then false
+                     when c is null then has_any_column_privilege('authenticated', to_regclass(t)::oid, 'SELECT')
+                                      or has_any_column_privilege('anon', to_regclass(t)::oid, 'SELECT')
+                     else has_column_privilege('authenticated', to_regclass(t)::oid, c, 'SELECT')
+                          or has_column_privilege('anon', to_regclass(t)::oid, c, 'SELECT')
+                   end),
                    'none')
-     from (values ('public.model_providers'), ('public.provider_routes'), ('public.provider_health'),
-                  ('public.tenant_provider_policy'), ('public.budget_accounts'),
-                  ('public.budget_reservations'), ('public.expert_definitions'),
-                  ('public.prompt_templates')) as v(t)),
+     from (values ('public.model_providers', null::text), ('public.provider_routes', null),
+                  ('public.provider_health', null), ('public.tenant_provider_policy', null),
+                  ('public.budget_accounts', null), ('public.budget_reservations', null),
+                  ('public.expert_definitions', null), ('public.prompt_templates', null),
+                  ('public.embedding_indexes', 'provider_key'), ('public.embedding_indexes', 'model'))
+          as v(t, c)),
   'none / none',
-  '50 provider identity, routes, health, tenant provider policy, budgets and model chains exist (left) and '
-  || 'no request role can read a column of them (right) (§9.3; R-1 on embedding_indexes is #298)');
+  '50 provider identity (including embedding_indexes.provider_key and model), routes, health, tenant '
+  || 'provider policy, budgets and model chains exist (left) and no request role can read a column of '
+  || 'them (right) (§9.3; R-1 #298)');
 
 select is_empty($q$
   select c.relname || '.' || a.attname
