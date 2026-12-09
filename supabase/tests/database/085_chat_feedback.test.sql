@@ -3,7 +3,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(33);
+select plan(40);
 
 create or replace function pg_temp.as_user(p_sub uuid) returns void
 language plpgsql as $$
@@ -228,6 +228,41 @@ select is(pg_temp.try_sql($q$ select public.submit_employee_knowledge_v1('111111
             '51000000-0000-4000-8000-000000000001', 'note', repeat('x', 200000), 'public', '{}'::uuid[], null, null) $q$),
   'ok', '33 the same submission at exactly 200000 characters is accepted');
 reset role;
+
+-- ---------------------------------------------------------------- 34-40 whitespace other than spaces (#443)
+-- btrim(text) strips spaces only, so before 20261209120000 a correction of tabs or newlines passed
+-- the not-empty check. rate_answer_v1 now trims space, tab, newline, vertical tab, form feed and
+-- carriage return. a2 rates their own delivered run 85b...01, so only the text can refuse. 37-40 show
+-- the trimmed text is what the RPC keeps: whitespace-only text on a non-correction is no text at all.
+select pg_temp.as_user('00000000-0000-4000-8000-0000000000a2');
+select is(pg_temp.try_sql($q$ select public.rate_answer_v1('11111111-1111-4111-8111-111111111111',
+            '85b00000-0000-4000-8000-000000000001', 'suggest_correction', E'\t\t') $q$), '22023',
+  '34 a tab-only correction is a validation error');
+select is(pg_temp.try_sql($q$ select public.rate_answer_v1('11111111-1111-4111-8111-111111111111',
+            '85b00000-0000-4000-8000-000000000001', 'suggest_correction', E'\n\r\n') $q$), '22023',
+  '35 a newline-only correction is a validation error');
+select is(pg_temp.try_sql($q$ select public.rate_answer_v1('11111111-1111-4111-8111-111111111111',
+            '85b00000-0000-4000-8000-000000000001', 'suggest_correction',
+            E' \t\n\f\r' || chr(11)) $q$), '22023',
+  '36 a correction of mixed whitespace (space, tab, newline, form feed, return, vertical tab) is a validation error');
+select is(pg_temp.try_sql($q$ select public.rate_answer_v1('11111111-1111-4111-8111-111111111111',
+            '85b00000-0000-4000-8000-000000000001', 'useful', E'\t\n') $q$), 'ok',
+  '37 tab-and-newline text on a useful rating is no text, so the rating is accepted');
+reset role;
+select is((select kind || ':' || coalesce(correction_text, 'null') from public.chat_feedback
+            where run_id = '85b00000-0000-4000-8000-000000000001'
+              and user_id = '00000000-0000-4000-8000-0000000000a2'),
+  'useful:null', '38 the whitespace-only text was stored as null, not as text');
+select pg_temp.as_user('00000000-0000-4000-8000-0000000000a2');
+select is(pg_temp.try_sql($q$ select public.rate_answer_v1('11111111-1111-4111-8111-111111111111',
+            '85b00000-0000-4000-8000-000000000001', 'suggest_correction',
+            E'\t\nUse the synthetic 085 survey.\r\n') $q$), 'ok',
+  '39 a correction wrapped in tabs and newlines is accepted');
+reset role;
+select is((select correction_text from public.chat_feedback
+            where run_id = '85b00000-0000-4000-8000-000000000001'
+              and user_id = '00000000-0000-4000-8000-0000000000a2'),
+  'Use the synthetic 085 survey.', '40 the stored correction is trimmed of tabs and newlines, as of spaces');
 
 select * from finish();
 rollback;
