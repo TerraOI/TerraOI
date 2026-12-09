@@ -394,6 +394,24 @@ begin
 end;
 $fn$;
 
+-- The same claim through dynamic SQL, so the EXECUTE privilege is checked as the current role. In
+-- try_redeem, `return public.redeem_invitation_v1(...)` is a plpgsql simple expression: its state, and
+-- the privilege check made when that state is built, is cached for the whole transaction. A call under
+-- anon after calls under authenticated would reuse it and never be checked against anon.
+create function pg_temp.try_redeem_uncached(p_organisation_id uuid) returns text
+language plpgsql security invoker set search_path = pg_temp as $fn$
+declare
+  r text;
+begin
+  begin
+    execute 'select public.redeem_invitation_v1($1)' into r using p_organisation_id;
+    return r;
+  exception when others then
+    return sqlstate::text;
+  end;
+end;
+$fn$;
+
 -- What one identity holds after a claim, read by the owner: profiles / memberships (any tenant) /
 -- membership_roles (any tenant). '0/0/0' is "nothing was written for this identity".
 create function pg_temp.footprint(p_user_id uuid) returns text
@@ -539,8 +557,9 @@ select is(
   '39 both keep their status and both invitations stay pending: a claim never resurrects a membership');
 
 -- ----------------------------------- 40–42: who may call it at all
+set local request.jwt.claim.sub = '';
 set local role anon;
-insert into t_claim values ('h_anon', pg_temp.try_redeem('11111111-1111-4111-8111-111111111111'));
+insert into t_claim values ('h_anon', pg_temp.try_redeem_uncached('11111111-1111-4111-8111-111111111111'));
 reset role;
 
 set local role authenticated;
