@@ -21,8 +21,9 @@ const KNOWN_ENVIRONMENTS = ["staging", "production"];
 
 // The two Workers this repository deploys, and the environments each config declares. The web Worker
 // is `wrangler.jsonc` (found by wrangler in the repo root, so no --config); the extraction Worker is
-// `workers/wrangler.jsonc`, which declares only env.staging: its production Worker is the top level,
-// so `--env production` against it would not mean what it says and is refused rather than guessed.
+// `workers/wrangler.jsonc`. That config gained env.production in #466 (its top level is now the
+// non-production `terraoi-extraction-dev`), but this helper still lists only staging for it: widening
+// it to production is a separate, reviewed change, and the runbook gives the owner's hand command.
 const WORKERS = {
   web: { configArgs: [], environments: KNOWN_ENVIRONMENTS },
   extraction: { configArgs: ["--config", "workers/wrangler.jsonc"], environments: ["staging"] },
