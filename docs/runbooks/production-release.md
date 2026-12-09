@@ -10,7 +10,7 @@ A release deploys **two** Workers, and always in this order, the same one `deplo
 
 | Order | Worker | Config | Production name | Staging name |
 |---|---|---|---|---|
-| 1 | extraction (object-URL mint, cron pulls; ADR-0011) | `workers/wrangler.jsonc` | `terraoi-extraction` (the config's top level; it declares no `env.production`) | `terraoi-extraction-staging` |
+| 1 | extraction (object-URL mint, cron pulls; ADR-0011) | `workers/wrangler.jsonc` | `terraoi-extraction` (`env.production`) | `terraoi-extraction-staging` |
 | 2 | web (the app) | `wrangler.jsonc` | `terraoi-web` (`env.production`) | `terraoi-web-staging` |
 
 The web Worker's `OBJECT_URL_MINT` service binding targets the extraction Worker's `ObjectUrlMint` entrypoint, and Cloudflare rejects a binding to a Worker that does not exist (code 10143), so the extraction Worker must exist first. A release that deploys only the web Worker leaves the mint on the previous extraction version: say so in the register row rather than implying both moved.
@@ -44,7 +44,7 @@ node scripts/check-release-preflight.mjs --env production   # refuses until the 
 
 Its rules are in `scripts/release-preflight.mjs` and each has a test: no production route, Worker name or service target under `env.staging` (any service target without the staging marker counts, including `OBJECT_URL_MINT` → `terraoi-extraction`); no staging one in production; the bindings in its `REQUIRED` list must be declared, `OBJECT_URL_MINT` included (code on `main` also reads `BUDGET_DB` and `IDENTITY_RATE_LIMITER`, which that list and `wrangler.jsonc` do not carry yet: see step 4); every binding and var name `env.staging` declares must have a production counterpart, with the same service entrypoint; no secret-shaped value and no project ref in the config. A staging value inherited into production is the failure this step exists to prevent — wrangler replaces arrays rather than merging them, which is why `env.staging` and `env.production` each spell out their own `services` and `ratelimits`.
 
-The preflight reads `wrangler.jsonc` (the web Worker) only. `workers/wrangler.jsonc` has no `env.production` block for it to check; see the last section.
+The preflight reads `wrangler.jsonc` (the web Worker) only. `workers/wrangler.jsonc` has had an `env.production` block since [#466](https://github.com/TerraOI/TerraOI/issues/466), but the preflight does not check it yet; see the last section.
 
 ## Step 3 — rehearse before releasing · `AGENT` on staging, `OWNER` for production
 
@@ -57,10 +57,10 @@ Names the owner creates, in this order, each cross-referenced to a [T-004](../ta
 | What | Name the code reads | T-004 step |
 |---|---|---|
 | Hyperdrive configs and their login roles (web Worker) | `SESSION_DB`, `CONFIG_DB`, `JOB_DB`, `INQUIRY_DB` | provisioning |
-| Worker secrets (`wrangler secret put`, web Worker) | `SESSION_TOKEN_KEY`, `IDENTITY_SESSION_KEY`, `TURNSTILE_SECRET`, `INQUIRY_IP_HMAC_KEY`, the email API key, the model key | provisioning |
+| Worker secrets (`wrangler secret put <NAME> --env production`, web Worker) | `SESSION_TOKEN_KEY`, `IDENTITY_SESSION_KEY`, `TURNSTILE_SECRET`, `INQUIRY_IP_HMAC_KEY`, the email API key, the model key | provisioning |
 | Budget ledger Hyperdrive (web Worker; [budget-ledger-hyperdrive.md](budget-ledger-hyperdrive.md)) | `BUDGET_DB` (login `IN ROLE toi_budget_ledger`); read by `src/platform/budgets/ledger-sql.ts`, which fails closed when unbound. Not declared in `wrangler.jsonc` for staging or production yet | provisioning |
 | Sign-in rate limiter (web Worker) | `IDENTITY_RATE_LIMITER`; read by `src/platform/identity/adapters.ts`, which throws when unbound. Not declared in `wrangler.jsonc` for staging or production yet, and no T-004 line names it: an owner decision | provisioning |
-| Extraction Worker binding, var and secrets (`--config workers/wrangler.jsonc`) | Hyperdrive `JOB_DB` (login `IN ROLE toi_job_api`), var `TOI_SUPABASE_URL`, secrets `TOI_STORAGE_SERVICE_ROLE_KEY` and `TOI_WORKER_TOKEN` | provisioning |
+| Extraction Worker binding, var and secrets (`--config workers/wrangler.jsonc --env production`) | Hyperdrive `JOB_DB` (login `IN ROLE toi_job_api`), var `TOI_SUPABASE_URL`, secrets `TOI_STORAGE_SERVICE_ROLE_KEY` and `TOI_WORKER_TOKEN` | provisioning |
 | Production routes | exact hosts; a `*.terraoi.app/*` wildcard is an explicit owner decision, and the exact staging hosts must be listed alongside it | DNS verified, then routes |
 | Local-box access (only when the chain uses it) | the Access service token and the model server's own credential | §13 topology |
 
@@ -74,13 +74,13 @@ The production commands, in order. Each is an `OWNER` line (§20.8), and each st
 # 1. schema (compatible changes first, as deploy-staging.yml does for staging)
 pnpm exec supabase db push --remote --password "<PROD_DB_PASSWORD>" --yes
 # 2. the extraction Worker, FIRST: the web Worker's OBJECT_URL_MINT binding needs it to exist
-pnpm exec wrangler deploy --config workers/wrangler.jsonc
+pnpm exec wrangler deploy --config workers/wrangler.jsonc --env production
 # 3. the gate, then the web Worker
 node scripts/check-release-preflight.mjs --env production
 pnpm exec wrangler deploy --env production
 ```
 
-Record both version ids `wrangler` prints (one per Worker) in the register row. The extraction command carries no `--env` because `workers/wrangler.jsonc`'s production Worker is its top level; if that config gains an `env.production` block, this line changes with it.
+Record both version ids `wrangler` prints (one per Worker) in the register row. Every production command names `--env production`, including `wrangler secret put`. Since [#466](https://github.com/TerraOI/TerraOI/issues/466) the top level of both configs is a non-production `-dev` Worker (`terraoi-web-dev`, `terraoi-extraction-dev`) with no routes, so a command that forgets `--env` lands there and never on production. `scripts/wrangler-configs.test.mjs` fails if either top-level name becomes a production name, or if a deploy, rollback or `secret put` command in a workflow or runbook omits `--env`.
 
 Forward-compatible migrations only: an app rollback must not require a schema rollback. A migration that breaks the previous app version is a **cutover**, and a cutover needs the owner's decision plus a frozen artifact pair (old app + old generation). The corpus/prompt/model cutovers are separate deploys from the schema deploy — §17.2 says so precisely because doing them together removes the ability to roll back one without the other.
 
@@ -102,5 +102,5 @@ The register row for a release carries: the tag, the version id, the migration f
 2. a `production` GitHub environment with approval requirements — and the plan-level question behind it ([T-004](../tasks/T-004-infrastructure.md)'s "Check environment support" checkbox: on the current subscription, repository secrets are readable by any workflow on any branch, including one edited in a PR);
 3. T-004's production provisioning checkboxes;
 4. branch protection on `main`, which the `main-guard` stopgap stands in for today;
-5. a decision on `workers/wrangler.jsonc`: today its production Worker is the top level, which carries no `JOB_DB` binding, and the release preflight does not read that file. Either it gains an explicit `env.production` block (binding names and `<PLACEHOLDER>` ids, like the web Worker's) and the preflight learns to check it, or the top level stays production and the owner binds `JOB_DB` there. That is a protected-path and owner decision, not this runbook's.
+5. the release preflight for `workers/wrangler.jsonc`: since [#466](https://github.com/TerraOI/TerraOI/issues/466) that config has an explicit `env.production` block (`terraoi-extraction`, a `JOB_DB` binding with a `<PLACEHOLDER>` id the owner fills, and its vars), but the preflight reads only `wrangler.jsonc`, so nothing yet refuses a staging value copied into the extraction Worker's production block.
 6. `BUDGET_DB` and `IDENTITY_RATE_LIMITER` in `wrangler.jsonc` (step 4): code on `main` reads both and fails closed without them, yet neither environment declares them and the preflight does not require them, so a production deploy that passes the preflight would still refuse sign-in and metered calls.

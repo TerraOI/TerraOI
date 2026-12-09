@@ -1,0 +1,120 @@
+// #466: a bare `wrangler deploy` (no `--env`) must not be able to reach a production Worker.
+//
+// Wrangler deploys the config's top level when no `--env` is given. If the top-level `name` is a
+// production Worker's name, that bare command overwrites production with the top-level bindings (no
+// Hyperdrive, the local rate-limit namespace). So both configs keep a non-production `-dev` name at the
+// top level, declare production only under `env.production`, and every scripted or documented deploy
+// passes `--env`. These tests read the real files; nothing here talks to Cloudflare.
+import { readFileSync, readdirSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+import { parseJsonc } from "./release-preflight.mjs";
+
+const repo = (p) => fileURLToPath(new URL(`../${p}`, import.meta.url));
+const read = (p) => readFileSync(repo(p), "utf8");
+
+// The two production Worker names (plan §17.2, T-404, ADR-0011). Hard-coded on purpose: if a config's
+// env.production were renamed or dropped, the guard must still recognise these names at the top level.
+const PRODUCTION_WORKERS = ["terraoi-web", "terraoi-extraction"];
+
+const CONFIGS = {
+  web: { path: "wrangler.jsonc", production: "terraoi-web" },
+  extraction: { path: "workers/wrangler.jsonc", production: "terraoi-extraction" },
+};
+
+const parsed = Object.fromEntries(Object.entries(CONFIGS).map(([k, c]) => [k, parseJsonc(read(c.path))]));
+
+describe.each(Object.entries(CONFIGS))("%s Worker config: the top level is not production", (key, { path, production }) => {
+  const config = parsed[key];
+
+  it(`${path}: the top-level name is not a production Worker name`, () => {
+    expect(PRODUCTION_WORKERS, `bare \`wrangler deploy\` would target ${config.name}`).not.toContain(config.name);
+    expect(config.name).toMatch(/-dev$/);
+  });
+
+  it(`${path}: production is an explicit env.production block named ${production}`, () => {
+    expect(config.env?.production, "declare production under env.production, never at the top level").toBeTypeOf("object");
+    expect(config.env.production.name).toBe(production);
+    expect(config.name).not.toBe(config.env.production.name);
+  });
+
+  it(`${path}: the top level declares no routes, so a bare deploy reaches no tenant host`, () => {
+    expect(config.routes ?? []).toEqual([]);
+    expect(config.route).toBeUndefined();
+    expect(config.workers_dev).toBe(false);
+    expect(config.preview_urls).toBe(false);
+  });
+
+  it(`${path}: no top-level service binding targets a production Worker`, () => {
+    for (const s of config.services ?? []) expect(PRODUCTION_WORKERS, `${s.binding} → ${s.service}`).not.toContain(s.service);
+  });
+
+  it(`${path}: production does not inherit the closed surface (workers_dev, preview_urls)`, () => {
+    expect(config.env.production.workers_dev).toBe(false);
+    expect(config.env.production.preview_urls).toBe(false);
+  });
+});
+
+describe("the two configs agree with each other", () => {
+  it("the web Worker's OBJECT_URL_MINT targets the extraction Worker of the same environment", () => {
+    for (const env of ["staging", "production"]) {
+      const mint = parsed.web.env[env].services.find((s) => s.binding === "OBJECT_URL_MINT");
+      expect(mint?.service, env).toBe(parsed.extraction.env[env].name);
+    }
+    const topMint = parsed.web.services.find((s) => s.binding === "OBJECT_URL_MINT");
+    expect(topMint?.service).toBe(parsed.extraction.name);
+  });
+
+  it("the web Worker's top-level WORKER_SELF_REFERENCE names the top-level Worker itself", () => {
+    const self = parsed.web.services.find((s) => s.binding === "WORKER_SELF_REFERENCE");
+    expect(self?.service).toBe(parsed.web.name);
+  });
+
+  it("the extraction Worker's env.production declares JOB_DB as binding + placeholder id, and the vars it reads", () => {
+    const prod = parsed.extraction.env.production;
+    expect(prod.hyperdrive).toEqual([{ binding: "JOB_DB", id: expect.stringMatching(/^<[^<>]+>$/) }]);
+    // vars are not inherited by a named environment, so production repeats the names (values stay owner settings).
+    expect(Object.keys(prod.vars ?? {}).sort()).toEqual(Object.keys(parsed.extraction.vars).sort());
+  });
+});
+
+// A command that deploys, rolls back or promotes a version must name its environment. `secret put`
+// is included for command lines: without `--env` it writes to the top-level (dev) Worker.
+const TARGETING = /\bwrangler\s+(deploy|rollback|versions\s+deploy|secret\s+put)\b/;
+
+function commandLines(path) {
+  const text = read(path);
+  if (path.endsWith(".yml")) return text.split("\n").filter((l) => TARGETING.test(l));
+  const lines = [];
+  let fenced = false;
+  for (const line of text.split("\n")) {
+    if (/^\s*```/.test(line)) {
+      fenced = !fenced;
+      continue;
+    }
+    if (fenced && TARGETING.test(line)) lines.push(line);
+    // Inline code spans that spell out a full command (a hand-run line in a table, for example).
+    for (const span of line.match(/`[^`]*`/g) ?? []) {
+      if (/\bwrangler\s+(deploy|rollback|versions\s+deploy)\s+\S/.test(span)) lines.push(span);
+    }
+  }
+  return lines;
+}
+
+describe("every scripted or documented wrangler deploy names its environment", () => {
+  const files = [
+    ...readdirSync(repo(".github/workflows")).filter((f) => f.endsWith(".yml")).map((f) => `.github/workflows/${f}`),
+    ...readdirSync(repo("docs/runbooks")).filter((f) => f.endsWith(".md")).map((f) => `docs/runbooks/${f}`),
+  ];
+
+  it("finds the deploy commands it is meant to check (not a vacuous pass)", () => {
+    const all = files.flatMap(commandLines);
+    expect(all.some((l) => l.includes("--config workers/wrangler.jsonc"))).toBe(true);
+    expect(all.some((l) => l.includes("--env production"))).toBe(true);
+    expect(all.some((l) => l.includes("--env staging"))).toBe(true);
+  });
+
+  it.each(files)("%s passes --env on every wrangler deploy, rollback and secret put", (path) => {
+    for (const line of commandLines(path)) expect(line, `${path}: ${line.trim()}`).toMatch(/--env[ =](staging|production)\b/);
+  });
+});
