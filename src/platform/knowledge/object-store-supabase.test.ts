@@ -32,6 +32,48 @@ describe("createSupabaseObjectStore (#38)", () => {
   });
 });
 
+describe("createSupabaseObjectStore.remove (#40 item 5)", () => {
+  type Call = [string, RequestInit];
+  function stub(status: number) {
+    return vi.fn<typeof fetch>(async () => new Response("{}", { status }));
+  }
+
+  it("sends DELETE to the knowledge bucket path, each segment encoded, with only the caller's Bearer", async () => {
+    const fetchImpl = stub(200);
+    const store = createSupabaseObjectStore({ supabaseUrl: `${URL}/`, accessToken: TOKEN, fetchImpl });
+    await expect(store.remove("knowledge/org 1/uploads/id#2/object")).resolves.toEqual({ status: "removed" });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchImpl.mock.calls[0] as unknown as Call;
+    expect(url).toBe(`${URL}/storage/v1/object/${KNOWLEDGE_STORAGE_BUCKET}/knowledge/org%201/uploads/id%232/object`);
+    expect(init.method).toBe("DELETE");
+    const headers = new Headers(init.headers);
+    expect(headers.get("authorization")).toBe(`Bearer ${TOKEN}`);
+    // Same header policy as readBounded (#366 status): the Bearer only, no apikey, no service role.
+    expect([...headers.keys()]).toEqual(["authorization"]);
+    expect(init.body).toBeUndefined();
+  });
+
+  it("maps 404 and 400 to missing", async () => {
+    for (const status of [404, 400]) {
+      const store = createSupabaseObjectStore({ supabaseUrl: URL, accessToken: TOKEN, fetchImpl: stub(status) });
+      await expect(store.remove("knowledge/org/uploads/id/object"), String(status)).resolves.toEqual({ status: "missing" });
+    }
+  });
+
+  it("throws storage_delete_failed on any other status, naming neither the key nor the token", async () => {
+    for (const status of [401, 403, 500, 503]) {
+      const store = createSupabaseObjectStore({ supabaseUrl: URL, accessToken: TOKEN, fetchImpl: stub(status) });
+      const error = await store.remove("knowledge/org/uploads/secret-id/object").then(
+        () => null,
+        (e: unknown) => e as Error,
+      );
+      expect(error?.message, String(status)).toBe("storage_delete_failed");
+      expect(String(error?.message)).not.toContain("secret-id");
+      expect(String(error?.message)).not.toContain(TOKEN);
+    }
+  });
+});
+
 describe("createSignedUploadUrl (#38)", () => {
   it("builds an absolute upload URL from a relative Storage response", async () => {
     const fetchImpl = vi.fn(
