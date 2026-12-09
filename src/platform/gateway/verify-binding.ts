@@ -10,6 +10,14 @@ import type { DataClass } from "@/contracts/data-class";
  * schema itself is enforced by the frozen `Answer`/`Claim` contract, so this is the part a model can
  * still get wrong on purpose (an invented `chunkId` parses perfectly).
  *
+ * Two rules bind the claim itself, not only its citations (supervisor ruling on #457/#458):
+ * - **A `source_fact` is its quote.** Its `text` must equal the `quotedText` of at least one of its
+ *   chunk citations after whitespace normalization (runs of whitespace collapse to one space, ends
+ *   trimmed; no case folding, no punctuation stripping). Anything else the composer says is an
+ *   `inference` (plan §12.1: "Keep quoted source text distinct from interpretation").
+ * - **Every claim cites something**, an `inference` included: one with no evidence is dropped here,
+ *   as pass 2 already drops it, even though the frozen contract still parses one with a limitation.
+ *
  * One reference that fails rejects the **whole claim**: a claim backed by one real and one invented
  * citation is not a mostly-true claim, it is an unverified one. The reasons are audit content (F40)
  * and never employee-visible text (§9.3) — the caller renders "some claims were withheld", not
@@ -40,7 +48,8 @@ export type BindingRejectReason =
   | "source_version_mismatch"
   | "quote_not_verbatim"
   | "evidence_kind_not_bound"
-  | "no_evidence_bound";
+  | "no_evidence_bound"
+  | "source_fact_not_quote";
 // `span_out_of_range` is gone: it had no producer left, because the only span in a bound claim is
 // one pass 1 derived from text that is by construction inside the chunk. A reason no code path can
 // choose is audit noise (the same rule #97 applied to the refusal vocabulary).
@@ -66,6 +75,11 @@ interface RefBinding {
   /** The citation with its derived span, when the reference is bindable at all. */
   ref?: EvidenceRef;
   reasons: BindingRejectReason[];
+}
+
+/** Whitespace normalization for the source_fact text/quote rule (#457); nothing else is folded. */
+function normalizeWs(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
 }
 
 function bindRef(ref: UnboundEvidenceRef, evidence: Map<string, RunEvidence>): RefBinding {
@@ -104,8 +118,14 @@ export function bindClaimsToEvidence(
 
   for (const claim of claims) {
     const reasons = new Set<BindingRejectReason>();
-    if (claim.evidence.length === 0 && claim.type !== "inference") {
-      reasons.add("no_evidence_bound");
+    if (claim.evidence.length === 0) reasons.add("no_evidence_bound");
+    if (claim.type === "source_fact") {
+      const quotes = claim.evidence.flatMap((ref) =>
+        ref.kind === "chunk" ? [normalizeWs(ref.quotedText)] : [],
+      );
+      if (quotes.length > 0 && !quotes.includes(normalizeWs(claim.text))) {
+        reasons.add("source_fact_not_quote");
+      }
     }
     const boundRefs: EvidenceRef[] = [];
     for (const ref of claim.evidence) {
@@ -115,8 +135,6 @@ export function bindClaimsToEvidence(
     }
 
     if (reasons.size === 0) {
-      // A claim with no evidence and type `inference` binds with an empty evidence list; the frozen
-      // contract allows exactly that (answer.ts superRefine).
       bound.push({ ...claim, evidence: boundRefs, verificationStatus: "binding_passed" });
     } else {
       rejected.push({
