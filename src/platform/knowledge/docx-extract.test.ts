@@ -469,6 +469,10 @@ describe("pStyleVal and outlineLvlVal (T-212)", () => {
     ["style start tags with empty values", '<w:pStyle w:val=""'.repeat(55_000)],
     ["outline start tags with no >", "<w:outlineLvl ".repeat(75_000)],
     ["outline start tags with non-digit values", '<w:outlineLvl w:val="x"'.repeat(45_000)],
+    // One shared `>` at the end: a scan that resumed from each start instead of past that `>` would
+    // re-walk to it from every start tag, the quadratic case the cases above (no `>` at all) miss.
+    ["style start tags closed by one >", `${"<w:pStyle ".repeat(100_000)}>`],
+    ["outline start tags closed by one >", `${"<w:outlineLvl ".repeat(75_000)}>`],
   ])("stays linear on %s", (_, xml) => {
     expect(timed(() => [pStyleVal(xml), outlineLvlVal(xml)])).toEqual([undefined, undefined]);
   });
