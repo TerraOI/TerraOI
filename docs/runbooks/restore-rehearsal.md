@@ -11,13 +11,40 @@ pgTAP and `pg_dump`/`psql` against a real Postgres also do not run on this machi
 
 A backup proves bytes exist. This rehearsal proves four things the plan cares about: the migration sequence replays in order, auth dependencies come back with the rows, object references still resolve, and **permission state and tenancy survive the round trip**. §16's row is "restore to an isolated environment"; the isolation is what makes it safe to run at all.
 
+## Credentials: never on the command line · `OWNER`
+
+No command below carries a password or a connection string that holds one: a value typed into a command lands in shell history and in the process list (AGENTS §4). The connection details live in a `pg_service.conf` with **no password in it**, and each password is read without echo into a variable that only the one command sees:
+
+```ini
+# <WORK>/pg_service.conf — hosts, ports, databases and users only; no `password=` line
+[toi_staging_owner]
+host=<STAGING_DB_HOST>
+port=<STAGING_DB_PORT>
+dbname=postgres
+user=<STAGING_DB_OWNER_USER>
+sslmode=require
+
+[toi_rehearsal]
+host=<REHEARSAL_DB_HOST>
+port=<REHEARSAL_DB_PORT>
+dbname=postgres
+user=<REHEARSAL_DB_OWNER_USER>
+sslmode=require
+```
+
+```bash
+export PGSERVICEFILE=<WORK>/pg_service.conf
+read -rs -p "Staging owner DB password: " STAGING_PW && echo
+read -rs -p "Rehearsal DB password: " REHEARSAL_PW && echo
+```
+
+`toi_staging_owner` is the staging project's direct owner connection (not the Hyperdrive `SESSION_DB` login — `toi_session_worker` cannot dump the full schema); `toi_rehearsal` is the isolated project's owner connection. Both are owner connections, never Hyperdrive worker roles. The passwords live in the password manager, never in this file, a shell history file, `pg_service.conf`, or a log (AGENTS §4.6). A `PGPASSFILE` (mode `0600`, outside the repository, deleted after the run) is an acceptable alternative to the two variables. Run `unset STAGING_PW REHEARSAL_PW` when the rehearsal ends.
+
 ## Step 1 — capture · `OWNER` (credentials) + `AGENT` (the command)
 
 ```bash
-# <STAGING_DB_OWNER_URL> is the staging project's direct owner connection (not the Hyperdrive
-# SESSION_DB login — toi_session_worker cannot dump the full schema). It lives in the password
-# manager, never in this file, a shell history file committed anywhere, or a log (AGENTS §4.6).
-pg_dump --format=custom --file=<WORK>/staging-$(date -u +%Y%m%dT%H%M%SZ).dump "<STAGING_DB_OWNER_URL>"
+PGPASSWORD="$STAGING_PW" pg_dump --format=custom \
+  --file=<WORK>/staging-$(date -u +%Y%m%dT%H%M%SZ).dump "service=toi_staging_owner"
 ```
 
 Record the dump's sha256, the `wrangler` version id then serving staging, and the pinned `embedding_indexes` generation. Those three are the artifact set the restore is judged against.
@@ -29,12 +56,12 @@ Two different replays, because they prove different things (§17.2 step 3: "an e
 ```bash
 # (a) empty replay: use an isolated Supabase project (or `supabase db reset` against a local
 # stack) so auth schema and extensions exist — a bare createdb is not enough.
-# <REHEARSAL_DB_URL> and <STAGING_DB_OWNER_URL> are owner connections, never Hyperdrive worker roles.
+# Connections and passwords come from the "Credentials" section above, never from this line.
 git ls-files 'supabase/migrations/*.sql' | sort | while read -r f; do
-  psql -v ON_ERROR_STOP=1 -d "<REHEARSAL_DB_URL>" -f "$f" || break
+  PGPASSWORD="$REHEARSAL_PW" psql -v ON_ERROR_STOP=1 -d "service=toi_rehearsal" -f "$f" || break
 done
-pg_dump --schema-only -d "<REHEARSAL_DB_URL>" > <WORK>/built.sql
-pg_dump --schema-only -d "<STAGING_DB_OWNER_URL>" > <WORK>/live.sql
+PGPASSWORD="$REHEARSAL_PW" pg_dump --schema-only -d "service=toi_rehearsal" > <WORK>/built.sql
+PGPASSWORD="$STAGING_PW" pg_dump --schema-only -d "service=toi_staging_owner" > <WORK>/live.sql
 diff -u <WORK>/live.sql <WORK>/built.sql     # empty diff, or the drift is written down as a finding
 ```
 
@@ -42,7 +69,7 @@ diff -u <WORK>/live.sql <WORK>/built.sql     # empty diff, or the drift is writt
 
 ```bash
 # (b) realistic upgrade: restore the capture, then apply the migrations added since it was taken
-pg_restore -d <REHEARSAL_DB> --exit-on-error <WORK>/staging-<STAMP>.dump
+PGPASSWORD="$REHEARSAL_PW" pg_restore -d "service=toi_rehearsal" --exit-on-error <WORK>/staging-<STAMP>.dump
 ```
 
 A migration that fails partway is reported as **failed**, with the sequence position recorded — never as half-restored-and-serving. That is §17.2's failure rule, and it is the reason the environment is isolated: a broken replay must not be reachable by a user.
