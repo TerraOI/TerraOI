@@ -880,6 +880,25 @@ describe("extractXlsx: resource limits on sheets and scan work (T-212)", () => {
     expect(result.notes).toContain("scan_cap_reached");
   });
 
+  // One `<si>` or `<is>` is one scan step however long it is, so the budget cannot bound the work
+  // inside it. The text-run regex took about 4 s locally on each 180 KB input; a linear scan takes ms.
+  it.each([
+    [
+      "a shared string",
+      (runs: string) => sharedSheetZip(`<si>${runs}</si>`, `<row r="1"><c r="A1" t="s"><v>0</v></c></row>`),
+    ],
+    [
+      "an inline string",
+      (runs: string) => sharedSheetZip("", `<row r="1"><c r="A1" t="inlineStr"><is>${runs}</is></c></row>`),
+    ],
+  ])("reads the text runs of %s in linear time", async (_, zip) => {
+    const bytes = zip(`${"<t ".repeat(60_000)}><t>kept</t>`);
+    const started = performance.now();
+    const result = await extractXlsx(bytes);
+    expect(performance.now() - started).toBeLessThan(1000);
+    expect(result.cells.map((c) => c.value)).toEqual(["kept"]);
+  });
+
   it("has finite default sheet and scan caps, with the scan cap above the cell cap", () => {
     expect(MAX_SHEETS).toBe(256);
     expect(DEFAULT_XLSX_LIMITS.maxSheets).toBe(MAX_SHEETS);
