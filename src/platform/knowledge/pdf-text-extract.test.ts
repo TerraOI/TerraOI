@@ -1504,6 +1504,44 @@ describe("extractPdfTextLayer", () => {
     });
   });
 
+  describe("an object whose writer left out endobj, or whose /Length is wrong, keeps the next object", () => {
+    // One writer ends every stream object `endstream` and the next header, with no `endobj`: the scan
+    // searched on to the next object's `endobj` and took the page tree into a content stream, so the
+    // document routed as `page_object_missing` though nothing was missing.
+    const TEXT = "Written without endobj.";
+    const CONTENT = `BT /F1 12 Tf 72 720 Td (${TEXT}) Tj ET`;
+    const document = async (contentObject: (zlib: string) => string, catalog = "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n"): Promise<Uint8Array> => {
+      const zlib = latin1(await deflateZlib(ascii(CONTENT)));
+      return fromLatin1(
+        [
+          "%PDF-1.4\n",
+          contentObject(zlib),
+          catalog,
+          "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+          "3 0 obj\n<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>\nendobj\n",
+          "5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
+          "trailer\n<< /Root 1 0 R /Size 8 >>\n%%EOF\n",
+        ].join(""),
+      );
+    };
+
+    it.each([
+      ["a direct /Length and no endobj", (zlib: string) => `4 0 obj\n<< /Length ${zlib.length} /Filter /FlateDecode >>\nstream\n${zlib}\nendstream\n`],
+      ["an indirect /Length and no endobj", (zlib: string) => `7 0 obj\n${zlib.length}\nendobj\n4 0 obj\n<< /Length 7 0 R /Filter /FlateDecode >>\nstream\n${zlib}\nendstream\n`],
+      // Past this object's `endobj` and into the catalog, page tree and page: read as written, it took all three.
+      ["a /Length too long, into the page tree", (zlib: string) => `4 0 obj\n<< /Length ${zlib.length + 150} /Filter /FlateDecode >>\nstream\n${zlib}\nendstream\nendobj\n`],
+    ])("a content stream with %s, written before the page tree: extracted", async (_label, contentObject) => {
+      const result = await extractPdfTextLayer(await document(contentObject));
+      expect(result).toMatchObject({ outcome: "extracted", pages: [{ page: 1, text: TEXT }], text: TEXT, notes: [] });
+    });
+
+    it("a catalog with no endobj before the page tree: extracted", async () => {
+      const contentObject = (zlib: string): string => `4 0 obj\n<< /Length ${zlib.length} /Filter /FlateDecode >>\nstream\n${zlib}\nendstream\nendobj\n`;
+      const result = await extractPdfTextLayer(await document(contentObject, "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\n"));
+      expect(result).toMatchObject({ outcome: "extracted", text: TEXT, notes: [] });
+    });
+  });
+
   it("a page with no text operators is reported, never stored as an empty success", async () => {
     const bytes = await buildSyntheticPdf({ pages: [{ content: "0.5 w 100 100 m 200 200 l S" }] });
     const result = await extractPdfTextLayer(bytes);

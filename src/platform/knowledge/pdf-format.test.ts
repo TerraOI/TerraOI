@@ -7,7 +7,9 @@ import {
   parseFilterChain,
   parseObjectStreamHeader,
   readReferenceArray,
+  readStream,
   scanObjects,
+  sliceLatin1,
   unsupportedFilterNote,
   UNREADABLE_FILTER,
 } from "./pdf-format";
@@ -216,5 +218,137 @@ describe("parseObjectStreamHeader", () => {
     ["a /N that is not an integer", DATA, HEADER.length, 2.5],
   ])("is null for %s", (_label, data, first, n) => {
     expect(parseObjectStreamHeader(data, first, n)).toBeNull();
+  });
+});
+
+// Where an indirect object ends, with no xref to say (ISO 32000-1 §7.3.8, §7.3.10). Every case is
+// synthetic structure; the shapes are the ones real writers and hostile files produce.
+describe("scanObjects", () => {
+  // About 50x what these shapes take: a regression to one search per object running to the end of
+  // the file blows through it, CI jitter does not.
+  const TIMING_LIMIT_MS = 750;
+  const bytesOf = (text: string): Uint8Array => Uint8Array.from(text, (ch) => ch.charCodeAt(0));
+  const scan = (text: string) => {
+    const bytes = bytesOf(text);
+    const result = scanObjects(bytes, 100);
+    const body = (index: number): string => {
+      const span = result.spans[index];
+      if (!span) throw new Error(`no span ${index}`);
+      return sliceLatin1(bytes, span.bodyStart, span.bodyEnd);
+    };
+    // As every caller reads a stream: cut at its span.
+    const data = (index: number): string | null => {
+      const span = result.spans[index];
+      if (!span) throw new Error(`no span ${index}`);
+      const stream = readStream(bytes.subarray(0, span.bodyEnd), span);
+      return stream ? sliceLatin1(stream.data, 0, stream.data.length) : null;
+    };
+    return { numbers: result.spans.map((span) => span.objectNumber), truncated: result.truncated, body, data };
+  };
+  const PAGES = "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n";
+
+  it.each([
+    ["a direct /Length", "/Length 5"],
+    ["an indirect /Length", "/Length 9 0 R"],
+    ["no /Length", ""],
+  ])("a stream whose writer left out endobj ends after endstream, and the next object is its own (%s)", (_label, length) => {
+    // One writer's stream objects end `endstream` and the next header. Searching on for an `endobj`
+    // took the next object (here the page tree) into the stream.
+    const result = scan(`1 0 obj\n<< ${length} >>\nstream\nHello\nendstream\n${PAGES}3 0 obj\n<< /Length 3 >>\nstream\nabc\nendstream\n`);
+    expect(result.numbers).toEqual([1, 2, 3]);
+    expect(result.body(0)).toBe(`\n<< ${length} >>\nstream\nHello\nendstream`);
+    expect(result.data(0)).toBe("Hello");
+    expect(result.body(1)).toBe("\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\n");
+    expect(result.data(2)).toBe("abc");
+    expect(result.truncated).toBe(false);
+  });
+
+  it("endobj after endstream is the object's, across any whitespace", () => {
+    const result = scan(`1 0 obj\n<< /Length 5 >>\nstream\nHello\nendstream \r\n\t endobj\n${PAGES}`);
+    expect(result.numbers).toEqual([1, 2]);
+    expect(result.body(0)).toBe("\n<< /Length 5 >>\nstream\nHello\nendstream \r\n\t ");
+  });
+
+  it.each([
+    ["too long, past this object's endobj", 120],
+    ["too long, past the end of the file", 99_999],
+    ["too short", 2],
+  ])("a direct /Length %s is not trusted: the data runs to endstream and the next object is its own", (_label, length) => {
+    const filler = `9 0 obj\n(${"x".repeat(200)})\nendobj\n`;
+    const result = scan(`1 0 obj\n<< /Length ${length} >>\nstream\nHello, world\nendstream\nendobj\n${PAGES}${filler}`);
+    expect(result.numbers).toEqual([1, 2, 9]);
+    expect(result.body(0)).toBe(`\n<< /Length ${length} >>\nstream\nHello, world\nendstream\n`);
+    expect(result.body(1)).toBe("\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\n");
+  });
+
+  it.each([
+    ["LF", "\n"],
+    ["CR LF", "\r\n"],
+    ["CR", "\r"],
+    ["no EOL (a /Length that counts it)", ""],
+  ])("a /Length that endstream follows (after %s) is trusted, so endstream and endobj in the data are data", (_label, eol) => {
+    const content = "BT (endstream endobj 7 0 obj) Tj ET\nendstream\nendobj\n";
+    const result = scan(`1 0 obj\n<< /Length ${content.length} >>\nstream\n${content}${eol}endstream\nendobj\n${PAGES}`);
+    expect(result.numbers).toEqual([1, 2]);
+    expect(result.data(0)).toBe(content);
+  });
+
+  it("a stream that never writes endstream ends at its first endobj, and only a /Length that fits reads it", () => {
+    // No `endstream` anywhere after the data: the scan cannot place the data's end, so it takes the
+    // first `endobj` and goes on. `readStream` reads such a stream only by a direct `/Length` (and the
+    // capture validator meters that); without one it is no stream at all, so nothing inflates it.
+    const result = scan(
+      "1 0 obj\n<< /Filter /FlateDecode >>\nstream\nxyz\nendobj\n2 0 obj\n<< /Length 3 >>\nstream\nabc\nendobj\n3 0 obj\n<< /Type /Catalog >>\nendobj\n",
+    );
+    expect(result.numbers).toEqual([1, 2, 3]);
+    expect(result.body(0)).toBe("\n<< /Filter /FlateDecode >>\nstream\nxyz\n");
+    expect(result.data(0)).toBeNull();
+    expect(result.data(1)).toBe("abc");
+    expect(result.body(2)).toBe("\n<< /Type /Catalog >>\n");
+  });
+
+  it("an object with no stream and no endobj ends at the next object's header", () => {
+    const result = scan(`1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\n${PAGES}4 0 obj\n<< /A 1 >>5 0 obj\n<< /Length 3 >>\nstream\nabc\nendstream\nendobj\n`);
+    expect(result.numbers).toEqual([1, 2, 4, 5]);
+    expect(result.body(0)).toBe("\n<< /Type /Catalog /Pages 2 0 R >>\n");
+    expect(result.body(2)).toBe("\n<< /A 1 >>");
+    expect(result.data(2)).toBeNull(); // the `stream` after it is object 5's
+    expect(result.data(3)).toBe("abc");
+  });
+
+  it.each([
+    ["a literal string", "<< /T (see 2 0 obj) >>"],
+    ["a nested literal string with an escaped parenthesis", String.raw`<< /T (a (b) \) 2 0 obj) >>`],
+    ["a hex string", "<< /T <2 0 obj> >>"],
+    ["a comment", "<< /T 1 % 2 0 obj\n>>"],
+    ["a name with an escape", "<< /A#202 0 obj >>"],
+  ])("a header inside %s is data: the object still ends at its endobj", (_label, dict) => {
+    const result = scan(`1 0 obj\n${dict}\nendobj\n${PAGES}`);
+    expect(result.numbers).toEqual([1, 2]);
+    expect(result.body(0)).toBe(`\n${dict}\n`);
+  });
+
+  it("an object with no stream, no endobj and no header after it truncates the scan", () => {
+    const result = scan(`${PAGES}4 0 obj\n<< /A (1 0 obj) >>\ntrailer\n<< /Size 5 >>\n%%EOF\n`);
+    expect(result.numbers).toEqual([2]);
+    expect(result.truncated).toBe(true);
+  });
+
+  const PADDING = " ".repeat(900_000);
+  it.each([
+    ["each a stream with no endobj", (n: number) => `${n} 0 obj\n<< /Length 3 >>\nstream\nabc\nendstream\n`],
+    ["each with a /Length past the end of the file", (n: number) => `${n} 0 obj\n<< /Length 99999999 >>\nstream\nabc\nendstream\nendobj\n`],
+    // Each declared end lands in the padding or past the end: checked in place, then the data runs to its endstream.
+    ["each with a wrong /Length into the padding", (n: number) => `${n} 0 obj\n<< /Length 1800000 >>\nstream\nabc\nendstream\nendobj\n`],
+    ["each a stream with no endstream anywhere after it", (n: number) => `${n} 0 obj\n<< /Filter /FlateDecode >>\nstream\nabc\nendobj\n`],
+    ["each with no stream and no endobj", (n: number) => `${n} 0 obj\n<< /A (x) >>\n`],
+  ])("stays linear on 20,000 objects, %s, ahead of 900 KB of padding", (_label, object) => {
+    const count = 20_000;
+    const bytes = bytesOf(`%PDF-1.7\n${Array.from({ length: count }, (_, i) => object(i + 1)).join("")}9 0 obj\n1\nendobj\n${PADDING}\n%%EOF\n`);
+    const started = performance.now();
+    const result = scanObjects(bytes, count + 1);
+    expect(performance.now() - started).toBeLessThan(TIMING_LIMIT_MS);
+    expect(result.spans).toHaveLength(count + 1);
+    expect(result.truncated).toBe(false);
   });
 });

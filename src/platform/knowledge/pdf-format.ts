@@ -20,7 +20,10 @@ export interface PdfObjectSpan {
   objectNumber: number;
   /** Byte offset just after `N G obj`. */
   bodyStart: number;
-  /** Byte offset just before the matching `endobj`. */
+  /**
+   * Byte offset just before the matching `endobj`. Where a writer left `endobj` out (see
+   * `scanObjects`): just after a stream's `endstream`, or at the next object's header.
+   */
   bodyEnd: number;
 }
 
@@ -78,14 +81,37 @@ const isWhitespace = (code: number | undefined): boolean =>
   code === 0x20 || code === 0x09 || code === 0x0a || code === 0x0d || code === 0x0c;
 
 /**
- * Lists indirect objects in file order, up to `maxObjects`. A stream body is skipped by its
- * `/Length`, because stream payload bytes may contain the words `endobj` or `endstream`; a stream
- * whose `/Length` lies is recovered by scanning for `endstream` (the usual case in damaged writers).
+ * Lists indirect objects in file order, up to `maxObjects`, in one forward pass.
+ *
+ * Where an object ends. A stream's data is skipped by its direct `/Length` when `endstream` follows
+ * the declared end (after its EOL, §7.3.8.1), because the data may hold the words `endobj` or
+ * `endstream`; any other `/Length` (absent, indirect, or one `endstream` does not follow: too long
+ * or too short) is not trusted, and the data runs to the first `endstream`. The object then ends at
+ * the `endobj` that follows `endstream` after whitespace; when none does, just after `endstream`.
+ * Real readers tolerate a missing `endobj` (they go by the xref), and some writers omit it: one
+ * writer's stream objects end `endstream` and the next object's header. Searching on for the next
+ * `endobj` took that object, and the one a too-long `/Length` ran into, into this one, so a page or
+ * the catalog went missing. A stream with no `endstream` anywhere after its data cannot be delimited:
+ * it ends at the first `endobj` after `stream` (the rest of the file when there is none), and
+ * `readStream` reads it only by a `/Length` that fits, so nothing inflates bytes this scan could not
+ * place.
+ *
+ * An object with no stream ends at its `endobj`, or at the next `<number> <generation> obj` header
+ * before it (`nextHeaderIn`, which skips strings and comments, so a header written inside one is
+ * data): an object whose writer left `endobj` out no longer swallows the object after it. A stream
+ * object's dictionary is checked the same way, before its `stream`. Stream data is never searched for
+ * headers: a header-shaped run of bytes there is data.
+ *
+ * Linear: every search for a keyword starts at or after the previous one (`forwardSearch` keeps its
+ * last answer), the header check reads each object once up to its `stream` or `endobj`, and the
+ * declared end is checked in place. A search that ran on to the end of the file once per object made this quadratic before:
+ * for `stream` past a stream-less object, and for an `endstream` that is never written.
  *
  * `truncated` is part of the contract, not an optimization detail: it says "there may be more
  * objects after the last one I returned". Every caller has to fail closed on it — a document with
  * 100,000 streams whose payload lives in stream #99,001 is exactly how a partial check turns into a
- * false "verified" (the seam this function's cap would otherwise create).
+ * false "verified" (the seam this function's cap would otherwise create). An object with no stream,
+ * no `endobj` and no header after it truncates the scan too.
  */
 export interface PdfObjectScan {
   spans: PdfObjectSpan[];
@@ -98,11 +124,105 @@ export interface PdfObjectScan {
  */
 const LENGTH_ENTRY = /\/Length\s+(\d+)(?!\d|\s+\d+\s+R)/;
 
+/**
+ * Whitespace allowed between a stream's declared end and `endstream`: the EOL §7.3.8.1 asks for (CR,
+ * LF or CR LF; every direct `/Length` in the local corpus lands on one of those or on `endstream`
+ * itself) and a little slack. Bounded, so a check never walks a long run of whitespace.
+ */
+const MAX_GAP_BEFORE_ENDSTREAM = 4;
+
+/**
+ * `indexOfAscii` for one needle, remembering its last answer: a search from inside the stretch the
+ * last one covered (from its start up to its match) has the same answer, so searches whose starts only
+ * move forward read each byte once in all. A miss is remembered too: no `endstream` from here means
+ * none from anywhere after it.
+ */
+function forwardSearch(bytes: Uint8Array, needle: string): (from: number) => number {
+  let lastFrom = -1;
+  let lastAt = -1;
+  return (from) => {
+    if (lastFrom >= 0 && from >= lastFrom && (lastAt < 0 || from <= lastAt)) return lastAt;
+    lastFrom = from;
+    lastAt = indexOfAscii(bytes, needle, from);
+    return lastAt;
+  };
+}
+
+/** Where `endstream` starts, when it follows `at` after at most `MAX_GAP_BEFORE_ENDSTREAM` whitespace bytes; else -1. */
+function endstreamAfter(bytes: Uint8Array, at: number): number {
+  let p = at;
+  while (p < at + MAX_GAP_BEFORE_ENDSTREAM && isWhitespace(bytes[p])) p += 1;
+  return startsWithAscii(bytes, p, "endstream") ? p : -1;
+}
+
+/**
+ * Where the `<number> <generation> obj` header whose keyword is at `keyword` starts, or -1 when the
+ * bytes before it are not one. Strict: the number must start the token (a delimiter or `floor` before
+ * it), so `/A#201 0 obj` is no header. Never reads before `floor`.
+ */
+function headerStart(bytes: Uint8Array, keyword: number, floor: number): number {
+  let p = keyword - 1;
+  while (p >= floor && isWhitespace(bytes[p])) p -= 1;
+  const genEnd = p + 1;
+  while (p >= floor && isDigit(bytes[p])) p -= 1;
+  if (p + 1 === genEnd || p < floor || !isWhitespace(bytes[p])) return -1;
+  while (p >= floor && isWhitespace(bytes[p])) p -= 1;
+  const numEnd = p + 1;
+  while (p >= floor && isDigit(bytes[p])) p -= 1;
+  if (p + 1 === numEnd) return -1;
+  return p < floor || NAME_END[bytes[p] as number] === 1 ? p + 1 : -1;
+}
+
+/**
+ * The start of the first `<number> <generation> obj` header in `[from, to)`, or -1. Read as tokens:
+ * a literal string (nesting and escapes counted, §7.3.4.2), a hex string and a comment (§7.2.3) are
+ * skipped, so a header written inside one is data. One pass over the range; a string left open runs
+ * to `to`, which finds nothing (the object then ends where it did before this check).
+ */
+function nextHeaderIn(bytes: Uint8Array, from: number, to: number): number {
+  let i = from;
+  while (i < to) {
+    const code = bytes[i] as number;
+    if (code === 0x28) {
+      // `(`: a literal string.
+      let depth = 0;
+      while (i < to) {
+        const inner = bytes[i] as number;
+        if (inner === 0x5c) i += 1;
+        else if (inner === 0x28) depth += 1;
+        else if (inner === 0x29 && --depth === 0) break;
+        i += 1;
+      }
+      i += 1;
+    } else if (code === 0x25) {
+      // `%`: a comment, to the end of the line.
+      while (i < to && bytes[i] !== 0x0a && bytes[i] !== 0x0d) i += 1;
+    } else if (code === 0x3c && bytes[i + 1] !== 0x3c) {
+      // `<` alone: a hex string, to its `>`.
+      while (i < to && bytes[i] !== 0x3e) i += 1;
+      i += 1;
+    } else if (code === 0x3c) {
+      i += 2; // `<<`: a dictionary opens, its keys are tokens like any others
+    } else {
+      if (code === 0x6f && bytes[i + 1] === 0x62 && bytes[i + 2] === 0x6a && i + 3 <= to && (i + 3 >= bytes.length || NAME_END[bytes[i + 3] as number] === 1)) {
+        const start = headerStart(bytes, i, from);
+        if (start >= 0) return start;
+      }
+      i += 1;
+    }
+  }
+  return -1;
+}
+
 export function scanObjects(bytes: Uint8Array, maxObjects: number): PdfObjectScan {
   const objects: PdfObjectSpan[] = [];
+  const findObj = forwardSearch(bytes, "obj");
+  const findEndobj = forwardSearch(bytes, "endobj");
+  const findStream = forwardSearch(bytes, "stream");
+  const findEndstream = forwardSearch(bytes, "endstream");
   let cursor = 0;
   for (;;) {
-    const keyword = indexOfAscii(bytes, "obj", cursor);
+    const keyword = findObj(cursor);
     if (keyword < 0) return { spans: objects, truncated: false };
     if (objects.length >= maxObjects) return { spans: objects, truncated: true };
     // Read `<number> <generation> obj` backwards from the keyword.
@@ -125,28 +245,45 @@ export function scanObjects(bytes: Uint8Array, maxObjects: number): PdfObjectSca
     }
     const objectNumber = Number(sliceLatin1(bytes, numStart, numEnd));
     const bodyStart = keyword + 3;
-    let bodyEnd = indexOfAscii(bytes, "endobj", bodyStart);
-    // Searched only up to this object's `endobj`: a `stream` past it is not this object's, and an
-    // unbounded search ran to the end of the file once per stream-less object (quadratic in a file
-    // that ends in many of them).
-    const streamAt = indexOfAscii(bodyEnd >= 0 ? bytes.subarray(0, bodyEnd) : bytes, "stream", bodyStart);
-    if (streamAt >= 0 && (bodyEnd < 0 || streamAt < bodyEnd)) {
+    const endobjAt = findEndobj(bodyStart);
+    // A `stream` past this object's `endobj` is not this object's.
+    const streamAt = findStream(bodyStart);
+    const hasStream = streamAt >= 0 && (endobjAt < 0 || streamAt < endobjAt);
+    const headerAt = nextHeaderIn(bytes, bodyStart, hasStream ? streamAt : endobjAt >= 0 ? endobjAt : bytes.length);
+    let bodyEnd: number;
+    if (headerAt >= 0) {
+      // No `endobj` before the next object's header: this object ends there.
+      bodyEnd = headerAt;
+      cursor = headerAt;
+    } else if (hasStream) {
       const dict = sliceLatin1(bytes, bodyStart, streamAt);
       const lengthMatch = LENGTH_ENTRY.exec(dict);
       let dataStart = streamAt + "stream".length;
       if (bytes[dataStart] === 0x0d) dataStart += 1;
       if (bytes[dataStart] === 0x0a) dataStart += 1;
       const declared = lengthMatch ? Number(lengthMatch[1]) : Number.NaN;
-      const dataEnd =
-        Number.isFinite(declared) && dataStart + declared <= bytes.length
-          ? dataStart + declared
-          : Math.max(dataStart, indexOfAscii(bytes, "endstream", dataStart));
-      const afterStream = indexOfAscii(bytes, "endobj", dataEnd);
-      bodyEnd = afterStream >= 0 ? afterStream : bytes.length;
+      let endstreamAt = Number.isFinite(declared) && dataStart + declared <= bytes.length ? endstreamAfter(bytes, dataStart + declared) : -1;
+      if (endstreamAt < 0) endstreamAt = findEndstream(dataStart);
+      if (endstreamAt < 0) {
+        // Never closed: up to the first `endobj` (the rest of the file without one), and `readStream`
+        // reads the data only by a `/Length` that fits inside it.
+        bodyEnd = endobjAt >= 0 ? endobjAt : bytes.length;
+        cursor = bodyEnd + "endobj".length;
+      } else {
+        const afterEndstream = endstreamAt + "endstream".length;
+        let next = afterEndstream;
+        while (isWhitespace(bytes[next])) next += 1;
+        const closed = startsWithAscii(bytes, next, "endobj");
+        bodyEnd = closed ? next : afterEndstream;
+        cursor = closed ? next + "endobj".length : afterEndstream;
+      }
+    } else if (endobjAt >= 0) {
+      bodyEnd = endobjAt;
+      cursor = endobjAt + "endobj".length;
+    } else {
+      return { spans: objects, truncated: true };
     }
-    if (bodyEnd < 0) return { spans: objects, truncated: true };
     objects.push({ objectNumber, bodyStart, bodyEnd });
-    cursor = bodyEnd + "endobj".length;
   }
 }
 
