@@ -315,6 +315,113 @@ describe("F37 circuit open/close (plan §12.4 (b))", () => {
     expect(book.availability("workers_ai", T0 + 1 + 10_004)).toBe("available");
   });
 
+  it("a failing scheduled pass after the cooldown keeps a passively opened circuit open, and says so", async () => {
+    const COOLDOWN = 60_000;
+    const book = new CircuitBook({
+      openAfterFailures: 3,
+      cooldownMs: COOLDOWN,
+      checkIntervalMs: INTERVAL,
+    });
+    const sink = new InMemoryHealthObservationSink();
+    const probe = fakeProbe("local_box", { healthy: false });
+
+    book.recordFailure("local_box", T0);
+    book.recordFailure("local_box", T0);
+    book.recordFailure("local_box", T0);
+    expect(book.snapshot("local_box").state).toBe("open");
+
+    // The pass lands exactly when the cooldown has elapsed; the provider is still down.
+    await runScheduledHealthChecks({
+      providerKeys: ["local_box"],
+      probes: registryOf(probe),
+      book,
+      nowMs: T0 + COOLDOWN,
+      sink,
+    });
+    expect(probe.healthChecks).toBe(1);
+    expect(sink.observations).toHaveLength(1);
+    expect(sink.observations[0]).toMatchObject({
+      providerKey: "local_box",
+      status: "down",
+      circuitOpen: true,
+      observedBy: "scheduled",
+    });
+
+    // The next user call must skip the dead provider, not be sent to it as a "probe".
+    expect(book.availability("local_box", T0 + COOLDOWN + 1)).not.toBe(
+      "available",
+    );
+    const snap = readHealthSnapshot(book, "local_box", T0 + COOLDOWN + 1);
+    expect(snap.circuitOpen).toBe(true);
+    expect(snap.status).toBe("down");
+    const decision = selectModelRoute(
+      {
+        task: "compose",
+        dataClass: "public",
+        chain: ["local_box", "workers_ai"],
+        nowMs: T0 + COOLDOWN + 2,
+      },
+      {
+        config: testConfiguration({
+          openAfterFailures: 3,
+          cooldownMs: COOLDOWN,
+          checkIntervalMs: INTERVAL,
+        }),
+        health: book,
+        adapters: registryOf(
+          fakeAdapter("local_box", [failed("connection")]),
+          fakeAdapter("workers_ai", [answered("ok", "hosted-beta")]),
+        ),
+      },
+    );
+    expect(decision.eligible.map((e) => e.providerKey)).toEqual(["workers_ai"]);
+  });
+
+  it("a later successful scheduled probe makes that provider available again", async () => {
+    const COOLDOWN = 60_000;
+    const book = new CircuitBook({
+      openAfterFailures: 3,
+      cooldownMs: COOLDOWN,
+      checkIntervalMs: INTERVAL,
+    });
+    const sink = new InMemoryHealthObservationSink();
+    const probe = fakeProbe("local_box", { healthy: false });
+
+    book.recordFailure("local_box", T0);
+    book.recordFailure("local_box", T0);
+    book.recordFailure("local_box", T0);
+    await runScheduledHealthChecks({
+      providerKeys: ["local_box"],
+      probes: registryOf(probe),
+      book,
+      nowMs: T0 + COOLDOWN,
+      sink,
+    });
+    expect(book.availability("local_box", T0 + COOLDOWN + 1)).not.toBe(
+      "available",
+    );
+
+    probe.healthy = true;
+    await runScheduledHealthChecks({
+      providerKeys: ["local_box"],
+      probes: registryOf(probe),
+      book,
+      nowMs: T0 + COOLDOWN + INTERVAL,
+      sink,
+    });
+    expect(book.availability("local_box", T0 + COOLDOWN + INTERVAL + 1)).toBe(
+      "available",
+    );
+    expect(sink.observations.map((o) => [o.status, o.circuitOpen])).toEqual([
+      ["down", true],
+      ["healthy", false],
+    ]);
+    expect(
+      readHealthSnapshot(book, "local_box", T0 + COOLDOWN + INTERVAL + 1)
+        .circuitOpen,
+    ).toBe(false);
+  });
+
   it("an open circuit skips that provider for every tenant; no tenant setting re-opens it", () => {
     const book = new CircuitBook({
       openAfterFailures: 1,

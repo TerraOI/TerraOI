@@ -199,15 +199,18 @@ async function runHybrid(
   exactSkipReason: string | undefined,
 ): Promise<QueryPlanResult> {
   const exactSkipped = exactSkipReason !== undefined;
+  // `hybrid` is spread first so the top-level scope always wins: a `hybrid` carrying an explicit
+  // `collectionIds: undefined` must not erase the caller's narrowing and widen the search. A scope
+  // key given only on `hybrid` is still forwarded, so an absent top-level key erases nothing either.
   const hybrid = await deps.hybrid.search({
+    ...input.hybrid,
     context: input.context,
     accessToken: input.accessToken,
     queryText: searchedQuery,
-    serviceKeys: input.serviceKeys,
-    collectionIds: input.collectionIds,
-    projectId: input.projectId,
-    limit: input.limit,
-    ...input.hybrid,
+    serviceKeys: input.serviceKeys ?? input.hybrid?.serviceKeys,
+    collectionIds: input.collectionIds ?? input.hybrid?.collectionIds,
+    projectId: input.projectId ?? input.hybrid?.projectId,
+    limit: input.limit ?? input.hybrid?.limit,
   });
 
   return {
