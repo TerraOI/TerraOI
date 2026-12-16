@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 
 import { buildSyntheticPdf, sha256Hex, syntheticExecutableBytes, syntheticPngBytes, syntheticZipBytes, ascii, concatBytes, deflateZlib } from "./fixtures";
 import {
@@ -10,6 +10,7 @@ import {
   type CaptureOutcome,
   type UploadFailureReason,
 } from "./object-validator";
+import { extractPdfTextLayer } from "./pdf-text-extract";
 
 // T-112 capture verification (plan §7.2 steps 1–2, §9.2.1): the bytes decide everything. A file
 // name, a declared size or a declared hash is a claim; the signature, the measured size and the
@@ -395,5 +396,77 @@ describe("verifyCapturedObject", () => {
       expectedSha256: await sha256Hex(bytes),
     });
     expect(reason).toBe("size_exceeded");
+  });
+});
+
+// What capture does with a stream the object scan cannot delimit (pdf-format.ts `scanObjects`). The
+// invariant is the validator's: everything the extractor can inflate was metered here first, and
+// the two read streams the same way (`readStream`, cut at each object's span).
+describe("verifyCapturedObject on a stream with no endstream or no endobj", () => {
+  const LIMIT = 200_000;
+  const fromLatin1 = (text: string): Uint8Array => Uint8Array.from(text, (ch) => ch.charCodeAt(0));
+  const latin1 = (bytes: Uint8Array): string => Array.from(bytes, (b) => String.fromCharCode(b)).join("");
+  const pdf = (...objects: string[]): Uint8Array =>
+    fromLatin1(
+      [
+        "%PDF-1.4\n",
+        "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+        "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+        "3 0 obj\n<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>\nendobj\n",
+        ...objects,
+        "trailer\n<< /Root 1 0 R /Size 10 >>\n%%EOF\n",
+      ].join(""),
+    );
+  const verify = async (bytes: Uint8Array) =>
+    verifyCapturedObject({ read: { status: "ok", bytes }, maxBytes: MAX_UPLOAD_BYTES, expectedSha256: await sha256Hex(bytes), limits: { maxDecompressedBytes: LIMIT } });
+  // Ten times the budget once inflated; 2 KB stored.
+  let bomb = "";
+  let small = "";
+  beforeAll(async () => {
+    bomb = latin1(await deflateZlib(new Uint8Array(10 * LIMIT)));
+    small = latin1(await deflateZlib(ascii("BT (Small.) Tj ET")));
+  });
+
+  it.each([
+    ["no /Length", "<< /Filter /FlateDecode >>", ""],
+    ["an indirect /Length", "<< /Length 9 0 R /Filter /FlateDecode >>", "9 0 obj\n2000\nendobj\n"],
+  ])("a FlateDecode bomb with %s and no endstream anywhere after it passes capture unmeasured, and the extractor never inflates it", async (_label, dict, extra) => {
+    // The scan ends the object at its first endobj; readStream finds no endstream inside it and
+    // returns no stream, here and in the extractor alike. So capture has nothing to meter (verified,
+    // no note), and extraction has nothing to inflate: the page's content is missing and the
+    // document routes. Inflated, the bomb would be quarantined here and fail extraction on the budget.
+    const bytes = pdf(`4 0 obj\n${dict}\nstream\n${bomb}\nendobj\n`, extra);
+    expect(await verify(bytes)).toMatchObject({ ok: true, outcome: "verified", notes: [] });
+    const extracted = await extractPdfTextLayer(bytes, { maxDecompressedBytes: LIMIT });
+    expect(extracted).toMatchObject({ outcome: "no_text_layer", notes: ["content_stream_missing", "no_text_layer"] });
+  });
+
+  it("the same stream ahead of another stream's endstream is metered with what follows it: a bomb is quarantined, anything else is malformed", async () => {
+    // No usable /Length, so the data runs to the first endstream, which is the next stream's: the
+    // scan cannot tell a missing endstream from an endobj inside the data (an uncompressed page may
+    // well show the word). What it reads is the zlib stream with the next object after it.
+    const later = "6 0 obj\n<< /Length 3 >>\nstream\nabc\nendstream\nendobj\n";
+    expect(await verify(pdf(`4 0 obj\n<< /Filter /FlateDecode >>\nstream\n${bomb}\nendobj\n`, later))).toMatchObject({ outcome: "quarantined", reason: "decompression_bomb" });
+    expect(await verify(pdf(`4 0 obj\n<< /Filter /FlateDecode >>\nstream\n${small}\nendobj\n`, later))).toMatchObject({ outcome: "quarantined", reason: "malformed_pdf" });
+  });
+
+  it.each([
+    ["a direct /Length", (data: string) => `/Length ${data.length}`, ""],
+    ["no /Length", () => "", ""],
+    ["an indirect /Length", () => "/Length 9 0 R", "9 0 obj\n2000\nendobj\n"],
+    ["a /Length too long, into a later object", (data: string) => `/Length ${data.length + 150}`, `9 0 obj\n(${"x".repeat(300)})\nendobj\n`],
+  ])("a bomb in a stream with %s whose writer left out endobj is still quarantined", async (_label, length, extra) => {
+    const bytes = pdf(`4 0 obj\n<< ${length(bomb)} /Filter /FlateDecode >>\nstream\n${bomb}\nendstream\n`, "8 0 obj\n<< /Type /Font >>\nendobj\n", extra);
+    expect(await verify(bytes)).toMatchObject({ outcome: "quarantined", reason: "decompression_bomb" });
+  });
+
+  it("stays fast on many stream objects that never write endstream", async () => {
+    // Each one's search for endstream ran to the end of the file: 4,000 ahead of 900 KB took 3 s.
+    const objects = Array.from({ length: 4000 }, (_, i) => `${i + 10} 0 obj\n<< /Filter /FlateDecode >>\nstream\nabc\nendobj\n`).join("");
+    const bytes = fromLatin1(`%PDF-1.7\n${objects}${" ".repeat(900_000)}\n%%EOF\n`);
+    const started = performance.now();
+    const result = await verify(bytes);
+    expect(performance.now() - started).toBeLessThan(750);
+    expect(result).toMatchObject({ ok: true, outcome: "verified" });
   });
 });
