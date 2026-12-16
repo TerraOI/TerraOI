@@ -481,11 +481,12 @@ describe("chatRequest with the production run deps, over two sockets", () => {
     });
   });
 
-  it("a foreign conversation refused with 28000 ends the stream with no frames and no diagnosis", { timeout: 5_000 }, async () => {
+  it("a foreign conversation refused with 42501 is a 403 before any stream opens, with no diagnosis", { timeout: 5_000 }, async () => {
+    // chat_ensure_conversation_v1 raises 42501 for an id another user or tenant holds (#459 ruling).
     ensureOverride = {
       status: 403,
       body: JSON.stringify({
-        code: "28000",
+        code: "42501",
         details: null,
         hint: null,
         message: `synthetic: conversations row owned by organisation ${ORG_COMPANY2} refused`,
@@ -493,11 +494,14 @@ describe("chatRequest with the production run deps, over two sockets", () => {
     };
     const response = await send(envelope({ conversationId: "4a000000-0000-4000-8000-0000000000f2" }), { cookie });
 
-    // What main does today (run-chat.test.ts, http.test.ts): the run stops before emitting anything,
-    // and the stream closes rather than hanging. Not a refusal frame.
-    await expect(outcomes[0]).resolves.toMatchObject({ kind: "store_failure", stage: "conversation", failure: "membership" });
-    expect(response.status).toBe(200);
-    expect(records(response.text)).toEqual([]);
+    // #459: the refusal is a status code with the shared generic sentence, not a 200 stream.
+    await expect(outcomes[0]).resolves.toMatchObject({ kind: "store_failure", stage: "conversation", failure: "refused" });
+    expect(response.status).toBe(403);
+    expect(response.contentType).not.toContain("text/event-stream");
+    expectClosedErrorBody(response.text, "refused");
+    // STORE_MESSAGE.refused (store.ts), spelled out so this file gains no import outside the authorized test.
+    expect((JSON.parse(response.text) as Record<string, unknown>).message).toBe("You do not have access to this conversation.");
+    expect(response.text).not.toContain("event:");
     expect(seen.map((call) => rpcName(call.path))).toEqual([CHAT_RPCS.ensureConversation]);
     expectNoDiagnosis(response.text);
     expect(response.text).not.toContain("synthetic:");

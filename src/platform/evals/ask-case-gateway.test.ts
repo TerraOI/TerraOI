@@ -63,6 +63,7 @@ describe("providerKeysFromAttempts", () => {
         reservedUnits: { maxInputUnits: 1, maxOutputUnits: 1 },
         reconciled: null,
         model: null,
+        truncationReported: false,
       },
       {
         attemptId: "a2",
@@ -73,6 +74,7 @@ describe("providerKeysFromAttempts", () => {
         reservedUnits: { maxInputUnits: 1, maxOutputUnits: 1 },
         reconciled: "settled",
         model: "hosted",
+        truncationReported: false,
       },
       {
         attemptId: "a3",
@@ -83,6 +85,7 @@ describe("providerKeysFromAttempts", () => {
         reservedUnits: { maxInputUnits: 1, maxOutputUnits: 1 },
         reconciled: "settled",
         model: "hosted",
+        truncationReported: false,
       },
     ];
     expect(providerKeysFromAttempts(attempts)).toEqual(["local_box", "workers_ai"]);
@@ -105,6 +108,7 @@ describe("gatewayResultToObservation", () => {
           reservedUnits: { maxInputUnits: 1, maxOutputUnits: 1 },
           reconciled: "released",
           model: null,
+          truncationReported: false,
         },
       ],
       skipped: [],
@@ -134,6 +138,7 @@ describe("gatewayResultToObservation", () => {
           reservedUnits: { maxInputUnits: 1, maxOutputUnits: 1 },
           reconciled: "settled",
           model: "box",
+          truncationReported: false,
         },
       ],
       skipped: [],

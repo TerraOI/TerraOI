@@ -10,7 +10,7 @@ import {
 } from "@/platform/identity/session-store";
 
 import type { AdminRpcClient } from "./admin-rpc";
-import { handleCreateCollection, type AdminPorts } from "./admin-service";
+import { handleCreateCollection, handleRenameCollection, type AdminPorts } from "./admin-service";
 
 // Supervisor round 1 on #234: POST /admin/collections/create runs the same guard pipeline as the
 // project route, exercised on an authenticated request. Synthetic ids, keys and tokens only.
@@ -48,12 +48,14 @@ function memoryStore(): SessionStore {
 }
 
 type CreateCollection = AdminRpcClient["createCollection"];
+type RenameCollection = AdminRpcClient["renameCollection"];
 
 async function harness(
   createCollection: CreateCollection = vi.fn<CreateCollection>(async () => ({
     ok: true,
     id: ORG,
   })),
+  renameCollection: RenameCollection = vi.fn<RenameCollection>(async () => ({ ok: true })),
 ) {
   const store = memoryStore();
   const issued = await issueSession({
@@ -93,6 +95,7 @@ async function harness(
       addProjectMember: vi.fn(),
       removeProjectMember: vi.fn(),
       createCollection,
+      renameCollection,
     } as unknown as AdminRpcClient,
   };
   const csrfToken = await issueCsrfToken({
@@ -101,8 +104,12 @@ async function harness(
     now: NOW,
   });
   const cookie = `${cookieName(SESSION_COOKIE_BASE, true)}=${issued.sessionId}`;
-  const post = (body: unknown, headers: Record<string, string> = {}) =>
-    handleCreateCollection({
+  const post = (
+    body: unknown,
+    headers: Record<string, string> = {},
+    handler: typeof handleCreateCollection = handleCreateCollection,
+  ) =>
+    handler({
       request: new Request(`https://${HOST}/admin/collections/create`, {
         method: "POST",
         headers: {
@@ -115,7 +122,9 @@ async function harness(
       }),
       ports,
     });
-  return { post, csrfToken, createCollection };
+  const rename = (body: unknown, headers: Record<string, string> = {}) =>
+    post(body, headers, handleRenameCollection);
+  return { post, rename, csrfToken, createCollection, renameCollection };
 }
 
 const PROJECT = "00000000-0000-4000-8000-0000000000d1";
@@ -179,6 +188,67 @@ describe("POST /admin/collections/create guards (T-202 PR-2c)", () => {
       ok: false,
       code: "validation",
       message: "A client-confidential collection must belong to a project.",
+    });
+  });
+});
+
+const COLLECTION = "00000000-0000-4000-8000-0000000000e1";
+
+describe("POST /admin/collections/rename guards (T-202, #41)", () => {
+  it("renames in the host's organisation with only the collection id and name", async () => {
+    const h = await harness();
+    const response = await h.rename({ collectionId: COLLECTION, name: "UAV field ops", csrfToken: h.csrfToken });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ ok: true });
+    const call = vi.mocked(h.renameCollection).mock.calls[0]?.[0];
+    expect(call?.context.organisationId).toBe(ORG);
+    expect(Object.keys(call ?? {}).sort()).toEqual(["accessToken", "collectionId", "context", "name"]);
+  });
+
+  it("refuses a body naming an organisation, a data class or a project, and a non-UUID id", async () => {
+    const h = await harness();
+    const base = { collectionId: COLLECTION, name: "UAV field ops", csrfToken: h.csrfToken };
+    for (const body of [
+      { ...base, organisationId: ORG },
+      { ...base, dataClass: "public" },
+      { ...base, projectId: PROJECT },
+      { ...base, collectionId: "uav-ops" },
+    ]) {
+      expect((await h.rename(body)).status).toBe(400);
+    }
+    expect(h.renameCollection).not.toHaveBeenCalled();
+  });
+
+  it("refuses a foreign Origin and a forged CSRF token", async () => {
+    const h = await harness();
+    const body = { collectionId: COLLECTION, name: "UAV field ops" };
+    expect((await h.rename({ ...body, csrfToken: h.csrfToken }, { origin: "https://company2.terraoi.app" })).status).toBe(403);
+    const forged = await h.rename({ ...body, csrfToken: "forged" });
+    expect(forged.status).toBe(403);
+    expect(((await forged.json()) as { code: string }).code).toBe("csrf_invalid");
+    expect(h.renameCollection).not.toHaveBeenCalled();
+  });
+
+  it("maps validation to 422 and tenancy to 403 with the fixed copy", async () => {
+    const renameCollection = vi
+      .fn<RenameCollection>()
+      .mockResolvedValueOnce({ ok: false, kind: "validation", message: "Check the fields and try again." })
+      .mockResolvedValueOnce({
+        ok: false,
+        kind: "tenancy",
+        message: "You do not have permission to perform this action in this workspace.",
+      });
+    const h = await harness(undefined, renameCollection);
+    const body = { collectionId: COLLECTION, name: "UAV field ops", csrfToken: h.csrfToken };
+    const invalid = await h.rename(body);
+    expect(invalid.status).toBe(422);
+    expect(((await invalid.json()) as { code: string }).code).toBe("validation");
+    const denied = await h.rename(body);
+    expect(denied.status).toBe(403);
+    expect(await denied.json()).toEqual({
+      ok: false,
+      code: "tenancy",
+      message: "You do not have permission to perform this action in this workspace.",
     });
   });
 });

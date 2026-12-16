@@ -4,7 +4,9 @@
 -- rulings of 2026-11-11 that this file used to assume around: #161 (authority filters refused and never
 -- reported applied; `p_effective_on` is a UTC calendar day — assertions 65-70) and #163 / FAQ-0011 (the
 -- RPC establishes its own tenant scope as its first statement and is volatile — assertions 71-77, and
--- the re-scoped 30-33).
+-- the re-scoped 30-33). The R-1 ruling on #298 (FAQ-0028, fixed by #468 in
+-- 20261209100000_embedding_index_column_privilege.sql) closes `embedding_indexes.provider_key` and
+-- `model` to members and makes the RPC name its index columns — assertions 78-83.
 --
 -- Structure follows 020_knowledge.test.sql and 040_knowledge_uploads.test.sql: every authorization
 -- claim is asserted as `authenticated` with a real JWT subject, under a tenant scope established through
@@ -35,7 +37,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(77);
+select plan(83);
 
 -- ---------------------------------------------------------------- helpers
 create function pg_temp.syn_hash(p_seed text) returns text
@@ -830,6 +832,93 @@ select is((select result from t_out where case_name = 'a4_still_company1') || '/
           (select count(*)::int from t_rows where case_name = 'a4_after_refusal' and evidence_kind = 'chunk'
              and organisation_id = '22222222-2222-4222-8222-222222222222'::uuid),
   'ok/true/0', '77 the refusal is a refusal, not a re-point: after it the transaction is still company1-scoped and still answers for company1 alone, so a denied call cannot leave the session looking at the other tenant (FAQ-0011 rule 3)');
+
+-- ---------------------------------------------------------------- 78-83 the R-1 ruling on #298 (#468)
+-- Provider identity is tenant-admin-only (plan §9.3), so 20261209100000 closes
+-- `embedding_indexes.provider_key` and `model` to `authenticated` at the column level (FAQ-0028) and
+-- rewrites this RPC's index read to name its columns. 78-80 pin the grants; 81 is the same closure
+-- seen from a member's session; 82 is the trap the ruling names: a caller-rights `select *` would turn
+-- every vector-lane search into 42501, so a vector-lane call as `authenticated` must still run and
+-- rank; 83 is the diagnostics half, which used to echo the model name back to every member.
+select is(has_column_privilege('authenticated', 'public.embedding_indexes', 'provider_key', 'select'), false,
+  '78 authenticated holds no SELECT on embedding_indexes.provider_key: provider identity is tenant-admin-only (§9.3, #298 R-1, FAQ-0028)');
+
+select is(has_column_privilege('authenticated', 'public.embedding_indexes', 'model', 'select'), false,
+  '79 authenticated holds no SELECT on embedding_indexes.model either (§9.3, #298 R-1, FAQ-0028)');
+
+-- The column list is read from the catalog, so a column added later shows up here as a decision to make
+-- rather than passing silently. Expected: no table-level grant (it would override the column revoke) and
+-- every one of the ten other columns still readable, which is what the RPC and the RLS policy rely on.
+select is((select 'table=' || has_table_privilege('authenticated', 'public.embedding_indexes', 'select')::text
+                  || ' unreadable=' || coalesce(string_agg(a.attname::text, ',' order by a.attname)
+                                                  filter (where not has_column_privilege('authenticated', a.attrelid, a.attnum, 'select')), 'none')
+                  || ' readable=' || (count(*) filter (where has_column_privilege('authenticated', a.attrelid, a.attnum, 'select')))::text
+             from pg_attribute a
+            where a.attrelid = 'public.embedding_indexes'::regclass
+              and a.attnum > 0 and not a.attisdropped
+              and a.attname not in ('provider_key', 'model')),
+  'table=false unreadable=none readable=10',
+  '80 the table-level SELECT is gone and each of the ten other columns is granted back by name, so the column revoke is not a no-op and nothing else closed (FAQ-0028)');
+
+-- A member's own read, scoped to its own tenant: the provider columns refuse, the rest still answer.
+create function pg_temp.try_read(p_sql text) returns text
+language plpgsql security invoker as $fn$
+declare
+  v_result text;
+begin
+  begin
+    execute p_sql into v_result;
+    return coalesce(v_result, '(null)');
+  exception when others then
+    return 'error:' || sqlstate;
+  end;
+end;
+$fn$;
+
+insert into t_out values ('clear_scope_r1', pg_temp.try_clear_scope());
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+insert into t_out values
+  ('r1_scope', pg_temp.try_scope('11111111-1111-4111-8111-111111111111')),
+  ('r1_provider_key', pg_temp.try_read($q$ select provider_key from public.embedding_indexes
+                                          where id = '91000000-0000-4000-8000-000000000001' $q$)),
+  ('r1_model', pg_temp.try_read($q$ select model from public.embedding_indexes
+                                   where id = '91000000-0000-4000-8000-000000000001' $q$)),
+  ('r1_star', pg_temp.try_read($q$ select count(*)::text from (select * from public.embedding_indexes) s $q$)),
+  ('r1_named', pg_temp.try_read($q$ select index_key || '/' || dimensions || '/' || metric || '/' || generation || '/' || status
+                                   from public.embedding_indexes
+                                  where id = '91000000-0000-4000-8000-000000000001' $q$)),
+  ('r1_vector_call', pg_temp.try_search('11111111-1111-4111-8111-111111111111', array['uav-compliance']::text[], null, null,
+     'quadrant', pg_temp.spike_vector(3), '91000000-0000-4000-8000-000000000001', null, null, 10));
+insert into t_rows
+  select 'r1_vector', o_result_status, o_evidence_kind, o_chunk_id, o_collection_id, o_organisation_id,
+         o_data_class, o_lane, o_rank, o_lexical_rank, o_vector_rank, o_exact_match, o_locator, o_rrf_score, o_diagnostics
+    from public.search_corpus_v1('11111111-1111-4111-8111-111111111111', array['uav-compliance']::text[], null, null,
+         'quadrant', pg_temp.spike_vector(3)::extensions.vector, '91000000-0000-4000-8000-000000000001', null, null, 10);
+reset role;
+
+select is((select result from t_out where case_name = 'r1_scope') || ' '
+          || (select result from t_out where case_name = 'r1_provider_key') || ' '
+          || (select result from t_out where case_name = 'r1_model') || ' '
+          || (select result from t_out where case_name = 'r1_star') || ' '
+          || (select result from t_out where case_name = 'r1_named'),
+  'ok error:42501 error:42501 error:42501 corpus/1024/cosine/1/active',
+  '81 an active member scoped to its own tenant is refused provider_key, model and a select * (42501), and still reads the named columns of its own index: the closure is the two columns, not the row (§9.3, FAQ-0028)');
+
+select is((select result from t_out where case_name = 'r1_vector_call') || '/'
+          || (select (count(*) filter (where evidence_kind = 'chunk' and lane = 'vector' and vector_rank = 1) = 1)::text
+                from t_rows where case_name = 'r1_vector') || '/'
+          || (select diagnostics -> 'lanes' -> 'vector' ->> 'index_key' || ':' || (diagnostics -> 'lanes' -> 'vector' ->> 'generation')
+                from t_rows where case_name = 'r1_vector' and rank = 1),
+  'ok/true/corpus:1',
+  '82 a vector-lane call as authenticated still runs, ranks a vector-lane first candidate and reports the pinned index it used: the RPC names its columns instead of select *, so the revoke does not turn every vector search into 42501 (#298 ruling)');
+
+select is((select ((diagnostics -> 'lanes' -> 'vector') ? 'model')::text || '/'
+                  || (position('synthetic-multilingual-e5' in diagnostics::text) > 0)::text || '/'
+                  || (position('workers_ai' in diagnostics::text) > 0)::text
+             from t_rows where case_name = 'r1_vector' and rank = 1),
+  'false/false/false',
+  '83 the diagnostics no longer carry the model name or the provider key, so provider identity does not reach a member through the RPC either (§9.3, #298 R-1)');
 
 select * from finish();
 rollback;

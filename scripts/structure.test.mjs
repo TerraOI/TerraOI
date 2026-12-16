@@ -35,6 +35,12 @@ describe("checkStructure", () => {
     expect(checkStructure(ok, () => "no status")[0]).toMatch(/Status/));
   it("skips archived plans", () =>
     expect(checkStructure([...ok, "docs/plan/archive/old-notes.md"], read)).toEqual([]));
+  it("refuses a committed copy of the generated public/brand/ (FAQ-0008)", () => {
+    expect(checkStructure([...ok, "public/brand/v1.0.0/svg/terraoi-logo-color.svg"], read)).toEqual([
+      "public/brand/v1.0.0/svg/terraoi-logo-color.svg: public/brand/ is generated at build from brand/ and must not be committed (FAQ-0008)",
+    ]);
+    expect(checkStructure([...ok, "public/_headers"], read)).toEqual([]);
+  });
   it("refuses CONTROL_PLANE_DB in wrangler.jsonc (ADR-0012)", () => {
     const withBinding = [...ok, "wrangler.jsonc"];
     const clean = (p) => (/(^|\/)wrangler\.jsonc$/.test(p) ? '{ "vars": {} }\n' : "Status: ready");

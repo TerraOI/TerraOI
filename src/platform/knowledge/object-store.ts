@@ -10,14 +10,23 @@
  *
  * A read is always bounded: an object larger than the session's bound is reported, never pulled
  * into memory (plan §7.2 step 2: meter the limits before the expensive work).
+ *
+ * `remove` has one caller (#40 item 5): when capture refuses an object (quarantined or failed), the
+ * rejected bytes are deleted under the caller's own token while the session is still open, before
+ * the refusal is recorded, so they are neither kept nor handed to an extractor. `missing` means
+ * nothing was deleted (no object, or the bucket's policy admitted nothing); any other failure throws
+ * a message that names neither the object key nor a credential.
  */
 export type ObjectReadResult =
   | { status: "ok"; bytes: Uint8Array }
   | { status: "oversize"; sizeBytes: number | null }
   | { status: "missing" };
 
+export type ObjectRemoveResult = { status: "removed" | "missing" };
+
 export interface ObjectStore {
   readBounded(objectRef: string, maxBytes: number): Promise<ObjectReadResult>;
+  remove(objectRef: string): Promise<ObjectRemoveResult>;
 }
 
 /**

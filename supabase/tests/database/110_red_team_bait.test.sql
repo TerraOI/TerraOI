@@ -6,7 +6,8 @@
 -- S7: this suite merges only green. An attack that succeeds is an issue with the failing assertion
 -- pasted in, labelled with the owning packet; the owner's fix PR adds that assertion here. So there is
 -- no todo() in this file. The two known findings were ruled on #298 and #299 (FAQ-0028):
---   R-1 (embedding_indexes provider_key/model readable by members) stays open in its fix issue #468;
+--   R-1 (embedding_indexes provider_key/model readable by members) is fixed by #468, which added
+--   both columns to assertion 50; and
 --   R-2 (ingestion_jobs.lease_token readable by members) is closed by
 --   20261209110000_lease_token_column_privilege.sql (#469), pinned by 51 here and 045 #182-183.
 --
@@ -41,7 +42,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(53);
+select plan(54);
 
 -- ---------------------------------------------------------------- helpers (pg_temp, security invoker)
 -- One attack = one request. A PostgREST request is one transaction and arrives unscoped (FAQ-0011), so
@@ -629,20 +630,30 @@ select is(pg_temp.try_sql($q$
 -- ================================================================ 50-51 provider identity and credentials
 reset role;
 
+-- A row with a null column means "any column of the table"; a named column means that column only.
+-- embedding_indexes is listed by column because members still read its other ten columns: R-1 (#298,
+-- FAQ-0028) closed provider_key and model, and #468 copies that check here per the T-402 ruling.
 select is(
-  (select coalesce(string_agg(t, ',') filter (where to_regclass(t) is null), 'none')
+  (select coalesce(string_agg(coalesce(t || '.' || c, t), ',') filter (where to_regclass(t) is null), 'none')
           || ' / ' ||
-          coalesce(string_agg(t, ',') filter (where to_regclass(t) is not null
-                     and (has_any_column_privilege('authenticated', to_regclass(t)::oid, 'SELECT')
-                          or has_any_column_privilege('anon', to_regclass(t)::oid, 'SELECT'))),
+          coalesce(string_agg(coalesce(t || '.' || c, t), ',') filter (where case
+                     when to_regclass(t) is null then false
+                     when c is null then has_any_column_privilege('authenticated', to_regclass(t)::oid, 'SELECT')
+                                      or has_any_column_privilege('anon', to_regclass(t)::oid, 'SELECT')
+                     else has_column_privilege('authenticated', to_regclass(t)::oid, c, 'SELECT')
+                          or has_column_privilege('anon', to_regclass(t)::oid, c, 'SELECT')
+                   end),
                    'none')
-     from (values ('public.model_providers'), ('public.provider_routes'), ('public.provider_health'),
-                  ('public.tenant_provider_policy'), ('public.budget_accounts'),
-                  ('public.budget_reservations'), ('public.expert_definitions'),
-                  ('public.prompt_templates')) as v(t)),
+     from (values ('public.model_providers', null::text), ('public.provider_routes', null),
+                  ('public.provider_health', null), ('public.tenant_provider_policy', null),
+                  ('public.budget_accounts', null), ('public.budget_reservations', null),
+                  ('public.expert_definitions', null), ('public.prompt_templates', null),
+                  ('public.embedding_indexes', 'provider_key'), ('public.embedding_indexes', 'model'))
+          as v(t, c)),
   'none / none',
-  '50 provider identity, routes, health, tenant provider policy, budgets and model chains exist (left) and '
-  || 'no request role can read a column of them (right) (§9.3; R-1 on embedding_indexes is #298)');
+  '50 provider identity (including embedding_indexes.provider_key and model), routes, health, tenant '
+  || 'provider policy, budgets and model chains exist (left) and no request role can read a column of '
+  || 'them (right) (§9.3; R-1 #298)');
 
 select is_empty($q$
   select c.relname || '.' || a.attname
@@ -688,6 +699,34 @@ reset role;
 select is(pg_temp.write_snapshot(), (select result from t_out where case_name = 'snap_before'),
   '53 …and reading it wrote nothing: no conversation, message, run, evidence, rating, submission, '
   || 'upload session, version, chunk, job or outbox row appeared');
+
+-- ================================================================ 54 #459: a foreign conversation id
+-- Copy of 035 #79 (S7). a4 opens a company2 conversation; then a2, on their own company1 scope, names
+-- it and a4's company1 conversation from 23. If a4's write failed, a2's call would adopt the id and
+-- return it, so the control is inside the assertion. The chat route answers this 42501 with a 403
+-- before any stream opens (#459); 26 and 30 are the forged-history leg of the same rule.
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a4';
+insert into t_out values ('c2_conv', pg_temp.try_sql($q$
+    select public.chat_ensure_conversation_v1('22222222-2222-4222-8222-222222222222',
+      'f1100000-0000-4000-8000-000000000054', 'gpr-doc-expert', null)::text $q$));
+
+reset role;
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a2';
+
+select is(pg_temp.try_sql($q$
+    select public.chat_ensure_conversation_v1('11111111-1111-4111-8111-111111111111',
+      'f1100000-0000-4000-8000-000000000001', 'uav-doc-expert', null)::text $q$)
+          || '|' ||
+          pg_temp.try_sql($q$
+    select public.chat_ensure_conversation_v1('11111111-1111-4111-8111-111111111111',
+      'f1100000-0000-4000-8000-000000000054', 'uav-doc-expert', null)::text $q$),
+  'error:42501|error:42501',
+  '54 chat_ensure_conversation_v1 with another user''s conversation id, or another tenant''s id under '
+  || 'the caller''s own scope, is 42501, the status the chat route turns into a 403 (#459, 035 #79)');
+
+reset role;
 
 select * from finish();
 rollback;
