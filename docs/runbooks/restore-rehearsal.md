@@ -34,8 +34,9 @@ sslmode=require
 
 ```bash
 export PGSERVICEFILE=<WORK>/pg_service.conf
-read -rs -p "Staging owner DB password: " STAGING_PW && echo
-read -rs -p "Rehearsal DB password: " REHEARSAL_PW && echo
+# printf + `IFS= read -rs` works in bash and zsh (zsh's `read -p` reads a coprocess instead)
+printf 'Staging owner DB password: ' >&2; IFS= read -rs STAGING_PW; echo
+printf 'Rehearsal DB password: ' >&2; IFS= read -rs REHEARSAL_PW; echo
 ```
 
 `toi_staging_owner` is the staging project's direct owner connection (not the Hyperdrive `SESSION_DB` login — `toi_session_worker` cannot dump the full schema); `toi_rehearsal` is the isolated project's owner connection. Both are owner connections, never Hyperdrive worker roles. The passwords live in the password manager, never in this file, a shell history file, `pg_service.conf`, or a log (AGENTS §4.6). A `PGPASSFILE` (mode `0600`, outside the repository, deleted after the run) is an acceptable alternative to the two variables. Run `unset STAGING_PW REHEARSAL_PW` when the rehearsal ends.

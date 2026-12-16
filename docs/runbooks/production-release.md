@@ -76,7 +76,9 @@ node scripts/check-release-preflight.mjs --env production
 # 2. schema (compatible changes first, as deploy-staging.yml does for staging).
 #    The password never goes on the command line: read it without echo into the variable the
 #    Supabase CLI reads, so it stays out of shell history and the process list (AGENTS §4).
-read -rs -p "Production DB password: " SUPABASE_DB_PASSWORD && echo && export SUPABASE_DB_PASSWORD
+#    printf + `IFS= read -rs` works in bash and zsh (zsh's `read -p` reads a coprocess instead).
+printf 'Production DB password: ' >&2; IFS= read -rs SUPABASE_DB_PASSWORD; echo
+export SUPABASE_DB_PASSWORD
 pnpm exec supabase db push --remote --yes
 unset SUPABASE_DB_PASSWORD
 # 3. the extraction Worker, FIRST: the web Worker's OBJECT_URL_MINT binding needs it to exist
