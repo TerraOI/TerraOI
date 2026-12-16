@@ -1010,6 +1010,15 @@ export async function extractPdfTextLayer(
   const documentGlyphs: GlyphCodeCount = { shown: 0, codes: 0 };
   const refusedFilters: string[] = [];
   let contentMissing = false;
+  /**
+   * Every reason found so far to send the document to the local box: a route that ends the page loop
+   * early keeps them, so a refused filter on page 1 is still named when page 2 is glyph codes.
+   */
+  const routedSoFar = (): string[] => [
+    ...refusedFilters,
+    ...(contentMissing ? ["content_stream_missing"] : []),
+    ...(pageMissing ? ["page_object_missing"] : []),
+  ];
 
   for (let index = 0; index < pageStreams.length; index += 1) {
     let content = "";
@@ -1033,7 +1042,7 @@ export async function extractPdfTextLayer(
           // might have fit, as it did before they were read, so the document routes rather than
           // fail a valid file. With none taken, it fails as it always did.
           if (inflated.reason === "budget" && objectStreamBytes > 0) {
-            return wholeDocumentToLocalBox(featureNotesList, "decompression_budget_exceeded");
+            return wholeDocumentToLocalBox(featureNotesList, ...routedSoFar(), "decompression_budget_exceeded");
           }
           return failed([inflated.reason === "budget" ? "decompression_budget_exceeded" : "stream_decode_failed", ...featureNotesList]);
         }
@@ -1061,7 +1070,7 @@ export async function extractPdfTextLayer(
     const available = Math.max(0, charBudget - (index === 0 ? 0 : 2));
     const full = contentText(content, Number.MAX_SAFE_INTEGER);
     const pageGlyphs = countGlyphCodes(full);
-    if (looksLikeGlyphCodes(pageGlyphs)) return wholeDocumentToLocalBox(featureNotesList, "undecoded_glyph_codes");
+    if (looksLikeGlyphCodes(pageGlyphs)) return wholeDocumentToLocalBox(featureNotesList, ...routedSoFar(), "undecoded_glyph_codes");
     documentGlyphs.shown += pageGlyphs.shown;
     documentGlyphs.codes += pageGlyphs.codes;
     const text = full.slice(0, available);
@@ -1070,10 +1079,7 @@ export async function extractPdfTextLayer(
     pages.push({ page: index + 1, text });
   }
 
-  if (refusedFilters.length > 0 || contentMissing || pageMissing) {
-    const missing = [...(contentMissing ? ["content_stream_missing"] : []), ...(pageMissing ? ["page_object_missing"] : [])];
-    return wholeDocumentToLocalBox(featureNotesList, ...refusedFilters, ...missing);
-  }
+  if (refusedFilters.length > 0 || contentMissing || pageMissing) return wholeDocumentToLocalBox(featureNotesList, ...routedSoFar());
   if (looksLikeGlyphCodes(documentGlyphs)) return wholeDocumentToLocalBox(featureNotesList, "undecoded_glyph_codes");
   // Only a document that would otherwise publish text: with none, it is `no_text_layer` anyway.
   // `visited` now holds every page-tree object read (the fallback's pages too) and every `/Contents`

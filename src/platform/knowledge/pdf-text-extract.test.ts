@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { ascii, buildSyntheticPdf, concatBytes, deflateZlib } from "./fixtures";
+import { ascii, buildSyntheticPdf, concatBytes, deflateZlib, type PdfPageSpec } from "./fixtures";
 import * as pdfFormat from "./pdf-format";
 import { DEFAULT_EXTRACTION_LIMITS, extractPdfTextLayer } from "./pdf-text-extract";
 
@@ -324,6 +324,56 @@ describe("extractPdfTextLayer", () => {
         ],
       });
       expectRouted(await extractPdfTextLayer(bytes));
+    });
+
+    describe("a glyph-code page after another reason to route keeps that reason's note", () => {
+      // The glyph check returns from inside the page loop; it returned only its own note, so a page
+      // refused for its filter, or one whose content or page object was missing, went unnamed.
+      const GLYPHS = { content: `BT /F1 12 Tf 72 720 Td ${IDENTITY_H_HELLO} Tj ET` };
+      const routedAs = async (pages: PdfPageSpec[], edits: [string, string][] = []): Promise<string[]> => {
+        let text = latin1(await buildSyntheticPdf({ pages }));
+        for (const [from, to] of edits) {
+          expect(text).toContain(from);
+          text = text.replace(from, to);
+        }
+        const result = await extractPdfTextLayer(fromLatin1(text));
+        expect(result).toMatchObject({ outcome: "no_text_layer", pages: [], text: "" });
+        return result.notes;
+      };
+
+      it("a refused filter on an earlier page", async () => {
+        expect(await routedAs([{ filters: ["LZWDecode"], lines: ["Refused page."] }, GLYPHS])).toEqual([
+          "unsupported_filter_lzwdecode",
+          "undecoded_glyph_codes",
+          "no_text_layer",
+        ]);
+      });
+
+      it("two refused filters, one of them a chain, on the glyph-code page itself", async () => {
+        const pages = [{ filters: ["LZWDecode"], lines: ["Refused."] }, { filters: ["ASCII85Decode", "FlateDecode"], lines: ["Chain."] }, GLYPHS];
+        expect(await routedAs(pages, [["/Contents 9 0 R", "/Contents [7 0 R 8 0 R 9 0 R]"]])).toEqual([
+          "unsupported_filter_lzwdecode",
+          "unsupported_filter_chain_ascii85decode_flatedecode",
+          "undecoded_glyph_codes",
+          "no_text_layer",
+        ]);
+      });
+
+      it("a content stream missing on an earlier page", async () => {
+        expect(await routedAs([{ lines: ["Its content is gone."] }, GLYPHS], [["/Contents 6 0 R", "/Contents 99 0 R"]])).toEqual([
+          "content_stream_missing",
+          "undecoded_glyph_codes",
+          "no_text_layer",
+        ]);
+      });
+
+      it("a page object missing from the tree", async () => {
+        expect(await routedAs([{ lines: ["Page one."] }, GLYPHS], [["[4 0 R 5 0 R]", "[4 0 R 98 0 R 5 0 R]"]])).toEqual([
+          "page_object_missing",
+          "undecoded_glyph_codes",
+          "no_text_layer",
+        ]);
+      });
     });
 
     // The ratio needs a sample. A page counts alone only with at least 8 non-whitespace characters;
@@ -1105,6 +1155,12 @@ describe("extractPdfTextLayer", () => {
           expectThree(await extractPdfTextLayer(bytes));
           const { result } = await inflatedBytes(bytes);
           expectRoutedAs(result, ["decompression_budget_exceeded"]);
+        });
+
+        it("that route keeps a refused filter's note from an earlier page", async () => {
+          const pages = [{ filters: ["LZWDecode"], lines: ["Refused page."] }, ...spec.pages];
+          const bytes = await edited({ pages }, [], await fontStream(20_000));
+          expectRoutedAs(await extractPdfTextLayer(bytes, limits), ["unsupported_filter_lzwdecode", "decompression_budget_exceeded"]);
         });
 
         it("nor when the tree is in it: the document routes, it does not fail", async () => {
