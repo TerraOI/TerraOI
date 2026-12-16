@@ -96,7 +96,7 @@ interface Harness {
   store: SessionStore & { rows: Map<string, StoredSession> };
   attempts: Array<{ email: string; password: string; host: string }>;
   memberships: string[];
-  redeemed: Array<{ organisationId: string; userId: string; email: string }>;
+  redeemed: Array<{ organisationId: string; accessToken: string }>;
   identity: IdentityExchange;
   membershipFor: (organisationId: string, userId: string) => Membership | null;
   boom: boolean;
@@ -274,16 +274,14 @@ describe("handlePasswordSignIn (POST /auth/password)", () => {
         // The provider verified an address different from the form's: the invite is bound to the
         // verified one, so only that one may reach the claim (plan §4.2, F05).
         s.identity = exchangeFor(FIELD2, "someone.else@example.test");
-        s.membershipFor = (organisationId, userId) =>
-          organisationId === C1 && userId === FIELD2 ? member("invited") : null;
+        // The #179 model: an invitee holds no membership row before the claim.
+        s.membershipFor = () => null;
       },
     });
-    expect(h.redeemed).toHaveLength(1);
-    const claim = h.redeemed[0] as { organisationId: string; userId: string; email: string };
-    expect(claim.email).toBe("someone.else@example.test");
-    expect(claim.email).not.toBe("field2@company1.test");
-    expect(claim.organisationId).toBe(C1);
-    expect(claim.userId).toBe(FIELD2);
+    // The claim carries the provider's token and nothing typed into the form: `redeem_invitation_v1`
+    // reads the verified address from `auth.users` itself (#186 note item 2).
+    expect(h.redeemed).toEqual([{ organisationId: C1, accessToken: exchangeFor(FIELD2, "someone.else@example.test").accessToken }]);
+    expect(JSON.stringify(h.redeemed)).not.toContain("field2@company1.test");
     // The claim did not succeed, so access did not follow it — only a session and the no-access page.
     expect(outcomeOf(response)).toBe("not_a_member");
     expect(sessionCookieOf(response)).toContain("__Host-toi_session=");

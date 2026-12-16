@@ -3,7 +3,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(88);
+select plan(93);
 
 -- ---------------------------------------------------------------- helpers
 create function pg_temp.try_submit(
@@ -790,6 +790,34 @@ select is(pg_temp.try_audiences('11111111-1111-4111-8111-111111111111', '{}'::uu
 select matches(pg_temp.try_audiences('11111111-1111-4111-8111-111111111111', '{}'::uuid[],
   (select id from fx_runs where name = 'a1_partial')), '^rows=[0-9]+$',
   '88 the read accepts a partial run (control for 72 and 87, as 62 is for 60-61)');
+reset role;
+
+-- ---------------------------------------------------------------- 89-93 whitespace other than spaces (#443)
+-- btrim(text) strips spaces only, so before 20261209120000 a note of tabs or newlines passed the
+-- not-empty check and was stored. submit_employee_knowledge_v1 now trims space, tab, newline,
+-- vertical tab, form feed and carriage return before it counts. a1 saves a run-less note into the
+-- readable tenant-wide public collection (as 7 does), so only the text can refuse; 93 is the control.
+create temporary table ks_before_087_ws as select count(*)::int as n from public.knowledge_submissions;
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+select is(pg_temp.try_submit('11111111-1111-4111-8111-111111111111',
+  '51000000-0000-4000-8000-000000000001', 'note', E'\t\t', 'public'), '22023',
+  '89 a tab-only submission is a validation error');
+select is(pg_temp.try_submit('11111111-1111-4111-8111-111111111111',
+  '51000000-0000-4000-8000-000000000001', 'note', E'\n\r\n', 'public'), '22023',
+  '90 a newline-only submission is a validation error');
+select is(pg_temp.try_submit('11111111-1111-4111-8111-111111111111',
+  '51000000-0000-4000-8000-000000000001', 'note', E' \t\n\f\r' || chr(11), 'public'), '22023',
+  '91 a submission of mixed whitespace (space, tab, newline, form feed, return, vertical tab) is a validation error');
+reset role;
+select is((select count(*)::int from public.knowledge_submissions), (select n from ks_before_087_ws),
+  '92 the refused whitespace-only submissions wrote no row');
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+select matches(pg_temp.try_submit('11111111-1111-4111-8111-111111111111',
+  '51000000-0000-4000-8000-000000000001', 'note', E'\tSynthetic 087 note wrapped in whitespace.\n', 'public'),
+  '^[0-9a-f-]{36}$',
+  '93 a note with text inside the whitespace is accepted (control for 89-91)');
 reset role;
 
 select * from finish();

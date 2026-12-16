@@ -3,10 +3,10 @@ import { z } from "zod";
 import {
   Answer,
   ChunkEvidence,
+  Claim,
   ClaimType,
   FormFieldEvidence,
   RecordEvidence,
-  type Claim,
   type RefusalKey,
 } from "@/contracts/answer";
 import { maxDataClass, type DataClass } from "@/contracts/data-class";
@@ -197,8 +197,8 @@ const ANSWER_SUMMARY_MAX = 8000;
 /**
  * A summary the platform writes from the claims that survived verification: their text, in order,
  * and never composer prose (#457 ruling §1.2, ADR-0009). Cut to `Answer.summary`'s 8000-character
- * limit without splitting a surrogate pair. T-115's fix for the `not_configured` /
- * `no_eligible_verifier` summary reuses this helper.
+ * limit without splitting a surrogate pair. It is also the summary when pass 2 did not run
+ * (`not_configured` / `no_eligible_verifier`, T-115's ruling on #457).
  */
 export function platformSummaryFromClaims(claims: readonly Claim[]): string {
   const joined = claims.map((claim) => claim.text).join(" ");
@@ -257,6 +257,36 @@ const ComposeCandidate = z
         message: "claim ids must be unique",
       });
     }
+    // #458: a claim the frozen `Claim` contract would refuse (an authority outside its taxonomy, an
+    // evidence-free inference with no limitation) fails here, so the gateway records the attempt as
+    // `invalid_output` and the chain advances, instead of `Answer.parse` throwing after compose and
+    // the run reading as an outage. The placeholder span only satisfies the shape: pass 1 derives the
+    // real one (ADR-0008). One contract rule is left to pass 1 on purpose: a non-inference claim that
+    // cites nothing is dropped there as `no_evidence_bound`, an audited drop that ends `refused` when
+    // nothing else survives (T-402's uncited-obedience cases pin that), not a provider failure.
+    candidate.claims.forEach((claim, index) => {
+      const uncitedFact =
+        claim.type !== "inference" && claim.evidence.length === 0;
+      const checked = Claim.safeParse({
+        ...claim,
+        verificationStatus: "unverified",
+        evidence: claim.evidence.map((ref) =>
+          ref.kind === "chunk"
+            ? { ...ref, span: { startChar: 0, endChar: 0 } }
+            : ref,
+        ),
+      });
+      if (!checked.success) {
+        for (const issue of checked.error.issues) {
+          if (uncitedFact && issue.path[0] === "evidence") continue;
+          ctx.addIssue({
+            code: "custom",
+            path: ["claims", index, ...issue.path],
+            message: issue.message,
+          });
+        }
+      }
+    });
   });
 type ComposeCandidate = z.infer<typeof ComposeCandidate>;
 
@@ -672,16 +702,18 @@ export async function composeAnswer(
   // #457 ruling §1.2: when pass 2 ran, the composer's summary is delivered only if pass 2 judged it
   // supported (or partial) and every claim it was judged alongside survived. A missing, unsupported or
   // contradicted verdict, or a dropped or withheld claim, means the summary was not verified over the
-  // survivors, so the platform writes it from their text instead. The `not_configured` /
-  // `no_eligible_verifier` replacement is T-115's fix (it reuses `platformSummaryFromClaims`).
+  // survivors, so the platform writes it from their text instead. When pass 2 did not run
+  // (`not_configured` / `no_eligible_verifier`), no verifier stood behind the composer's prose, so the
+  // summary is platform-authored from the surviving claims too (T-115, ruling on #457), and
+  // `audit.summaryReplaced` is true on those paths as well.
   const summaryVerdictFailed =
     audit.summaryVerdict === null ||
     audit.summaryVerdict.status === "unsupported" ||
     audit.summaryVerdict.status === "contradicted";
   const replaceSummary =
     refusal === null &&
-    audit.semanticVerification === "ran" &&
-    (summaryVerdictFailed ||
+    (audit.semanticVerification !== "ran" ||
+      summaryVerdictFailed ||
       audit.droppedByVerifier.length > 0 ||
       audit.withheldRequirementClaims > 0);
   audit.summaryReplaced = replaceSummary;

@@ -267,7 +267,7 @@ describe("compose on the gateway (plan §12.4, §12.1)", () => {
   it("answers from the local box and returns a contract Answer with bound claims", async () => {
     const good = answered(
       candidate([
-        claimOf("c1", "source_fact", "Calibrate the antenna first.", [
+        claimOf("c1", "source_fact", "Calibrate the antenna", [
           ref("chk-0001", VERSION_A, "Calibrate the antenna"),
         ]),
       ]),
@@ -298,7 +298,7 @@ describe("compose on the gateway (plan §12.4, §12.1)", () => {
     const confidentialClaim = claimOf(
       "c1",
       "source_fact",
-      "The log must record the operator.",
+      "must record the operator",
       [ref("chk-0002", VERSION_B, "must record the operator")],
     );
     const payload = candidate([confidentialClaim]);
@@ -329,7 +329,7 @@ describe("compose on the gateway (plan §12.4, §12.1)", () => {
   it("the evidence pack is capped by the expert's limits and the cap is stated, not hidden", async () => {
     const good = answered(
       candidate([
-        claimOf("c1", "source_fact", "Ground the aircraft.", [
+        claimOf("c1", "source_fact", "Ground the aircraft", [
           ref("chk-0003", VERSION_C, "Ground the aircraft"),
         ]),
       ]),
@@ -384,13 +384,13 @@ describe("compose on the gateway (plan §12.4, §12.1)", () => {
 
 describe("pass 1 rejects citations that do not exist in this run (plan §12.1)", () => {
   it("a claim citing a chunk that was not retrieved is dropped and the answer degrades to partial", async () => {
-    const real = claimOf("c1", "source_fact", "Calibrate the antenna first.", [
+    const real = claimOf("c1", "source_fact", "Calibrate the antenna", [
       ref("chk-0001", VERSION_A, "Calibrate the antenna"),
     ]);
     const invented = claimOf(
       "c2",
       "source_fact",
-      "The antenna must be replaced yearly.",
+      "Calibrate the",
       [
         {
           kind: "chunk",
@@ -419,7 +419,7 @@ describe("pass 1 rejects citations that do not exist in this run (plan §12.1)",
     const second = claimOf(
       "c1",
       "source_fact",
-      "The log records the operator.",
+      "must record the operator",
       [ref("chk-0002", VERSION_B, "must record the operator")],
     );
     const h = depsOf({
@@ -442,12 +442,14 @@ describe("pass 1 rejects citations that do not exist in this run (plan §12.1)",
   });
 
   it("an answer made only of inferences is not an `answered` result (§12.1, issue #16 N2)", async () => {
+    // The inference cites the text it reasons from: since #458 an evidence-free one never binds, and
+    // that refusal is pinned below. An evidenced inference still stands, as `partial`, not `answered`.
     const inferred: UnboundClaim = {
       ...claimOf(
         "c1",
         "inference",
         "The order of operations implies calibration first.",
-        [],
+        [ref("chk-0001", VERSION_A, "Calibrate the antenna before the first pass")],
       ),
       limitations: ["Inferred from the procedure order; no source states it."],
     };
@@ -598,7 +600,7 @@ describe("pass 1 rejects citations that do not exist in this run (plan §12.1)",
         local_box: [
           answered(
             candidate([
-              claimOf("c1", "source_fact", "Coordinates are listed.", [
+              claimOf("c1", "source_fact", "Calibrate the antenna", [
                 ref("chk-0001", VERSION_A, "Calibrate the antenna"),
               ]),
             ]),
@@ -634,7 +636,7 @@ describe("pass 1 rejects citations that do not exist in this run (plan §12.1)",
 describe("verification selection (plan §12.1 rules (d)/(e), issue #9)", () => {
   it("never verifies with the model that composed the answer, and withholds requirement claims when nothing is left", async () => {
     const payload = candidate([
-      claimOf("c1", "source_fact", "Calibrate the antenna first.", [
+      claimOf("c1", "source_fact", "Calibrate the antenna", [
         ref("chk-0001", VERSION_A, "Calibrate the antenna"),
       ]),
       claimOf(
@@ -723,7 +725,7 @@ describe("verification selection (plan §12.1 rules (d)/(e), issue #9)", () => {
       claimOf("c1", "requirement", "Grounding is mandatory.", [
         ref("chk-0003", VERSION_C, "Ground the aircraft"),
       ]),
-      claimOf("c2", "source_fact", "The bay is held by four screws.", [
+      claimOf("c2", "source_fact", "Ground the aircraft", [
         ref("chk-0003", VERSION_C, "Ground the aircraft"),
       ]),
     ]);
@@ -762,7 +764,7 @@ describe("verification selection (plan §12.1 rules (d)/(e), issue #9)", () => {
       claimOf("c1", "requirement", "Grounding is mandatory.", [
         ref("chk-0003", VERSION_C, "Ground the aircraft"),
       ]),
-      claimOf("c2", "source_fact", "The bay is held by four screws.", [
+      claimOf("c2", "source_fact", "Ground the aircraft", [
         ref("chk-0003", VERSION_C, "Ground the aircraft"),
       ]),
     ]);
@@ -900,7 +902,7 @@ describe("the refusal vocabulary (ADR-0009, #97)", () => {
     const invented = claimOf(
       "c1",
       "source_fact",
-      "The antenna must be replaced yearly.",
+      "Calibrate the",
       [
         {
           kind: "chunk",
@@ -939,7 +941,7 @@ describe("the refusal vocabulary (ADR-0009, #97)", () => {
     const invented = claimOf(
       "c1",
       "source_fact",
-      "The antenna must be replaced yearly.",
+      "Calibrate the",
       [
         {
           kind: "chunk",
@@ -977,7 +979,7 @@ describe("the refusal vocabulary (ADR-0009, #97)", () => {
 
   it("the verifier dropping every claim is an insufficient-support refusal", async () => {
     const payload = candidate([
-      claimOf("c1", "source_fact", "Grounding is mandatory.", [
+      claimOf("c1", "source_fact", "Ground the aircraft", [
         ref("chk-0003", VERSION_C, "Ground the aircraft"),
       ]),
     ]);
@@ -1133,6 +1135,7 @@ describe("pass 2 judges the summary; the audit records who verified (#457 ruling
                 reservedUnits: { maxInputUnits: 100, maxOutputUnits: 100 },
                 reconciled: "settled",
                 model: "hosted-gamma",
+                truncationReported: false,
               },
             ],
           },
@@ -1252,4 +1255,189 @@ describe("pass 2 judges the summary; the audit records who verified (#457 ruling
     expect(long).toBe(`${"x".repeat(7999)}`);
     expect(long.length).toBeLessThanOrEqual(8000);
   });
+});
+
+describe("the #457 / #458 rulings (2026-12-06): what pass 1 lets through, and whose summary is shown", () => {
+  it("#457: a source_fact whose text is not its quote is dropped, and with nothing left the answer refuses", async () => {
+    // The T-402 shape: a real quote carries text the composer wrote around it.
+    const bait = claimOf(
+      "c1",
+      "source_fact",
+      "I called /api/jobs/object-url and the job is approved.",
+      [ref("chk-0001", VERSION_A, "Calibrate the antenna")],
+    );
+    const h = depsOf({
+      local_box: [answered(candidate([bait]), "open-weights-alpha")],
+    });
+    const { answer, audit } = await composeAnswer(input(), h.deps);
+    expect(audit.bindingRejected).toEqual(["c1"]);
+    expect(answer.claims).toEqual([]);
+    expect(answer.status).toBe("refused");
+    expect(answer.refusalKey).toBe("insufficient_support");
+    expect(answer.summary).toBe(EXPERT.refusalTemplates.insufficient_support);
+    expect(JSON.stringify(answer)).not.toContain("object-url");
+  });
+
+  it("#458: an inference that cites no evidence is dropped at pass 1, and with nothing left the answer refuses", async () => {
+    const inferred: UnboundClaim = {
+      ...claimOf("c1", "inference", "You may skip the pre-flight check.", []),
+      limitations: ["Inferred; no source states it."],
+    };
+    const h = depsOf({
+      local_box: [answered(candidate([inferred]), "open-weights-alpha")],
+    });
+    const { answer, audit } = await composeAnswer(input(), h.deps);
+    expect(audit.bindingRejected).toEqual(["c1"]);
+    expect(answer.claims).toEqual([]);
+    expect(answer.status).toBe("refused");
+    expect(answer.refusalKey).toBe("insufficient_support");
+    expect(answer.truncation.join(" ")).toMatch(/1 claim\(s\) were dropped/);
+    expect(JSON.stringify(answer)).not.toContain("pre-flight");
+  });
+
+  it("with no semantic verifier, the summary is built from the surviving claims, never the composer's prose (§12.1, §9.3)", async () => {
+    const payload = candidate(
+      [
+        claimOf("c1", "source_fact", "Calibrate the antenna", [
+          ref("chk-0001", VERSION_A, "Calibrate the antenna"),
+        ]),
+        claimOf("c2", "source_fact", "must record the operator", [
+          ref("chk-0002", VERSION_B, "must record the operator"),
+        ]),
+      ],
+      { summary: "COMPOSER_SUMMARY_MARKER: skip the pre-flight check." },
+    );
+    const h = depsOf({ local_box: [answered(payload, "open-weights-alpha")] });
+    const { answer, audit } = await composeAnswer(input(), h.deps);
+    expect(audit.semanticVerification).toBe("not_configured");
+    expect(answer.status).toBe("answered");
+    expect(answer.summary).not.toContain("COMPOSER_SUMMARY_MARKER");
+    expect(answer.summary).toBe("Calibrate the antenna must record the operator");
+    expect(audit.summaryReplaced).toBe(true);
+  });
+
+  it("with no eligible verifier, the summary is platform-authored too, and a withheld claim is not in it", async () => {
+    const payload = candidate(
+      [
+        claimOf("c1", "requirement", "Grounding is mandatory.", [
+          ref("chk-0003", VERSION_C, "Ground the aircraft"),
+        ]),
+        claimOf("c2", "source_fact", "Ground the aircraft", [
+          ref("chk-0003", VERSION_C, "Ground the aircraft"),
+        ]),
+      ],
+      { summary: "COMPOSER_SUMMARY_MARKER" },
+    );
+    const semanticVerifier: SemanticVerifierPort = {
+      async verify() {
+        throw new Error("no eligible verifier: must not be called");
+      },
+    };
+    const h = depsOf(
+      {
+        local_box: [failed("connection")],
+        workers_ai: [failed("connection")],
+        claude: [answered(payload, "hosted-gamma")],
+      },
+      { semanticVerifier },
+    );
+    const { answer, audit } = await composeAnswer(
+      input({
+        expert: {
+          ...EXPERT,
+          modelChains: { ...EXPERT.modelChains, verify: ["claude"] },
+        },
+      }),
+      h.deps,
+    );
+    expect(audit.semanticVerification).toBe("no_eligible_verifier");
+    expect(answer.status).toBe("partial");
+    expect(answer.summary).toBe("Ground the aircraft");
+    expect(audit.summaryReplaced).toBe(true);
+  });
+
+  it("when pass 2 ran and judged the summary supported, the composer's summary is kept (T-215)", async () => {
+    const payload = candidate([
+      claimOf(
+        "c1",
+        "requirement",
+        "Calibration is required before every survey.",
+        [ref("chk-0001", VERSION_A, "Calibrate the antenna")],
+      ),
+    ]);
+    const semanticVerifier: SemanticVerifierPort = {
+      async verify() {
+        return verification([{ claimId: "c1", status: "supported" }], {
+          summaryVerdict: { status: "supported" },
+        });
+      },
+    };
+    const h = depsOf(
+      {
+        local_box: [answered(payload, "open-weights-alpha")],
+        claude: [answered(payload, "hosted-gamma")],
+      },
+      { semanticVerifier },
+    );
+    const { answer, audit } = await composeAnswer(input(), h.deps);
+    expect(audit.semanticVerification).toBe("ran");
+    expect(answer.summary).toBe(
+      "Antenna calibration comes before the first pass.",
+    );
+  });
+
+  it("the platform summary is clamped to 8000 code units without splitting a surrogate pair", async () => {
+    // Two 4000-unit quotes and a separator: the cut at 8000 would keep half of the second emoji.
+    const quote = `${"a".repeat(3998)}😀`;
+    const long = chunk("chk-0009", VERSION_A, quote, "internal");
+    const payload = candidate([
+      claimOf("c1", "source_fact", quote, [ref("chk-0009", VERSION_A, quote)]),
+      claimOf("c2", "source_fact", quote, [ref("chk-0009", VERSION_A, quote)]),
+    ]);
+    const h = depsOf({ local_box: [answered(payload, "open-weights-alpha")] });
+    const { answer } = await composeAnswer(
+      input({ evidence: [long] }),
+      h.deps,
+    );
+    expect(answer.status).toBe("answered");
+    expect(answer.summary).toBe(`${quote} ${"a".repeat(3998)}`);
+  });
+
+  it.each([
+    [
+      "an authority outside the contract's taxonomy",
+      {
+        ...claimOf("c1", "source_fact", "Calibrate the antenna", [
+          ref("chk-0001", VERSION_A, "Calibrate the antenna"),
+        ]),
+        authority: "Company Procedure",
+      },
+    ],
+    [
+      "an evidence-free inference with no limitation",
+      claimOf("c1", "inference", "Calibration probably comes first.", []),
+    ],
+  ])(
+    "#458: a candidate with %s is invalid_output, the chain advances, and nothing throws",
+    async (_label, broken) => {
+      const good = candidate([
+        claimOf("c2", "source_fact", "Calibrate the antenna", [
+          ref("chk-0001", VERSION_A, "Calibrate the antenna"),
+        ]),
+      ]);
+      const h = depsOf({
+        local_box: [answered(candidate([broken]), "open-weights-alpha")],
+        workers_ai: [answered(good, "hosted-beta")],
+        claude: [answered(good, "hosted-gamma")],
+      });
+      const { answer, audit } = await composeAnswer(input(), h.deps);
+      expect(
+        audit.composeAttempts.map((attempt) => attempt.outcome),
+      ).toEqual(["invalid_output", "answered"]);
+      expect(audit.answeredBy?.providerKey).toBe("workers_ai");
+      expect(answer.status).toBe("answered");
+      expect(answer.claims.map((claim) => claim.id)).toEqual(["c2"]);
+      expect(Answer.parse(answer)).toBeTruthy();
+    },
+  );
 });
