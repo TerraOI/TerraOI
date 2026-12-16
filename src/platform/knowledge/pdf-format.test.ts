@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { hasFlateOutermost, hasNameToken, isFlateOnlyChain, parseFilterChain, unsupportedFilterNote, UNREADABLE_FILTER } from "./pdf-format";
+import {
+  hasFlateOutermost,
+  hasNameToken,
+  isFlateOnlyChain,
+  parseFilterChain,
+  readReferenceArray,
+  scanObjects,
+  unsupportedFilterNote,
+  UNREADABLE_FILTER,
+} from "./pdf-format";
 
 // The `/Filter` parser pinned at its own level (T-112e): dictionary strings, not documents. ISO
 // 32000-1 §7.4 (Table 6) spells the entry as a name *or* an array, and the array order is the
@@ -119,5 +128,30 @@ describe("hasNameToken", () => {
     expect(has("/Subtype /Type1 /Type")).toBe(false);
     expect(has("/Type#3")).toBe(false);
     expect(has("Type0")).toBe(false);
+  });
+});
+
+describe("readReferenceArray", () => {
+  // An indirect `/Contents` array (ISO 32000-1 §7.7.3.3): the object's whole body is the array.
+  const read = (body: string): number[] | null => {
+    const bytes = new TextEncoder().encode(`9 0 obj\n${body}\nendobj\n10 0 obj\n[11 0 R]\nendobj\n`);
+    const span = scanObjects(bytes, 10).spans[0];
+    if (!span) throw new Error("fixture has no object");
+    return readReferenceArray(bytes, span);
+  };
+
+  it("reads the references in order, however they are spaced", () => {
+    expect(read("[6 0 R 7 0 R]")).toEqual([6, 7]);
+    expect(read(" \r\n[ 6 0 R\n7 0 R ]")).toEqual([6, 7]);
+    expect(read("[]")).toEqual([]);
+    expect(read("[16 0 R 120 0 R]")).toEqual([16, 120]);
+  });
+
+  it("is null for any other body", () => {
+    expect(read("<< /Type /XObject >>")).toBeNull();
+    expect(read("[6 0 R null]")).toBeNull();
+    // Unclosed. Null either way, so the cut at the object's end is guarded by the timing test on
+    // unclosed arrays in pdf-text-extract.test.ts, not here.
+    expect(read("[6 0 R")).toBeNull();
   });
 });

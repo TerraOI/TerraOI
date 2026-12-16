@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { buildSyntheticPdf, sha256Hex, syntheticExecutableBytes, syntheticPngBytes, syntheticZipBytes, ascii, concatBytes } from "./fixtures";
+import { buildSyntheticPdf, sha256Hex, syntheticExecutableBytes, syntheticPngBytes, syntheticZipBytes, ascii, concatBytes, deflateZlib } from "./fixtures";
 import {
   MAX_DECOMPRESSED_BYTES,
   MAX_STREAMS_INSPECTED,
@@ -332,6 +332,59 @@ describe("verifyCapturedObject", () => {
     expect(result.notes).toContain("embedded_files_refused");
     // Nothing in the file decides the type or the key; only the bytes and the server do.
     expect(result.mediaType).toBe("application/pdf");
+  });
+
+  // An indirect `/Length` (§7.3.10, pdfTeX and Ghostscript write them) leaves `endstream` as the
+  // only end: the EOL before it is not data (§7.3.8.1), and a zlib stream read with it fails to
+  // inflate, which quarantined the whole upload as malformed_pdf. A last data byte of 0x0D before a
+  // plain LF is the ambiguous case.
+  const indirectLengthPdf = async (content: string, eol: string): Promise<Uint8Array> => {
+    const zlib = await deflateZlib(ascii(content));
+    const object = `80 0 obj\n<< /Length 81 0 R /Filter /FlateDecode >>\nstream\n${String.fromCharCode(...zlib)}${eol}endstream\nendobj\n81 0 obj\n${zlib.length}\nendobj\n`;
+    const pdf = await buildSyntheticPdf({ pages: [{ lines: ["One."] }] });
+    let text = String.fromCharCode(...pdf).replace("/Contents 5 0 R", "/Contents 80 0 R");
+    text = text.replace("trailer", `${object}trailer`);
+    return ascii(text);
+  };
+  const crEnding = async (): Promise<string> => {
+    // Tabs add 9 to the Adler-32's low sum, so one of the first 256 paddings ends the stream in 0x0D.
+    for (let pad = 0; pad < 512; pad += 1) {
+      const content = `BT /F1 12 Tf 72 720 Td (Checksum ends in CR.) Tj ET${"\t".repeat(pad)}`;
+      const zlib = await deflateZlib(ascii(content));
+      if (zlib[zlib.length - 1] === 0x0d) return content;
+    }
+    throw new Error("no padding gave a zlib stream ending in 0x0D");
+  };
+  it.each([
+    ["LF", "\n", false],
+    ["CRLF", "\r\n", false],
+    ["LF after a final 0x0D data byte", "\n", true],
+    ["CRLF after a final 0x0D data byte", "\r\n", true],
+  ])("an indirect-/Length FlateDecode stream ending in %s before endstream verifies", async (_label, eol, cr) => {
+    const bytes = await indirectLengthPdf(cr ? await crEnding() : "BT /F1 12 Tf 72 720 Td (Indirect.) Tj ET", eol);
+    const result = await verifyCapturedObject({ read: { status: "ok", bytes }, maxBytes: MAX_UPLOAD_BYTES, expectedSha256: await sha256Hex(bytes) });
+    expect(result).toMatchObject({ ok: true, outcome: "verified" });
+  });
+
+  it("an indirect-/Length FlateDecode stream is still metered by the decompression budget", async () => {
+    const bytes = await indirectLengthPdf(`BT (${"x".repeat(50_000)}) Tj ET`, "\n");
+    const { reason, outcome } = await expectRefusal({
+      read: { status: "ok", bytes },
+      maxBytes: MAX_UPLOAD_BYTES,
+      expectedSha256: await sha256Hex(bytes),
+      limits: { maxDecompressedBytes: 10_000 },
+    });
+    expect({ reason, outcome }).toEqual({ reason: "decompression_bomb", outcome: "quarantined" });
+  });
+
+  it("stays fast on many stream-less objects followed by padding", async () => {
+    // readStream searched for `stream` from each object to the end of the file: 4,000 objects ahead
+    // of 900 KB of padding took about 3 s.
+    const objects = Array.from({ length: 4000 }, (_, i) => `${i + 1} 0 obj\n1\nendobj\n`).join("");
+    const bytes = ascii(`%PDF-1.7\n${objects}${" ".repeat(900_000)}\n%%EOF\n`);
+    const started = performance.now();
+    await verifyCapturedObject({ read: { status: "ok", bytes }, maxBytes: MAX_UPLOAD_BYTES, expectedSha256: await sha256Hex(bytes) });
+    expect(performance.now() - started).toBeLessThan(750);
   });
 
   it("the byte budget is the session bound, whatever the client declared", async () => {
