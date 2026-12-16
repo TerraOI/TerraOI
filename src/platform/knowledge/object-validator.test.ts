@@ -10,6 +10,7 @@ import {
   type CaptureOutcome,
   type UploadFailureReason,
 } from "./object-validator";
+import { readStream, scanObjects } from "./pdf-format";
 import { extractPdfTextLayer } from "./pdf-text-extract";
 
 // T-112 capture verification (plan §7.2 steps 1–2, §9.2.1): the bytes decide everything. A file
@@ -399,10 +400,11 @@ describe("verifyCapturedObject", () => {
   });
 });
 
-// What capture does with a stream the object scan cannot delimit (pdf-format.ts `scanObjects`). The
-// invariant is the validator's: everything the extractor can inflate was metered here first, and
-// the two read streams the same way (`readStream`, cut at each object's span).
-describe("verifyCapturedObject on a stream with no endstream or no endobj", () => {
+// What capture does with a stream the object scan has to delimit on its own (pdf-format.ts
+// `scanObjects`): no endstream, no endobj, or a header in front of it. The invariant is the
+// validator's: everything the extractor can inflate was metered here first, and the two read streams
+// the same way (`readStream`, cut at each object's span).
+describe("verifyCapturedObject on a stream the scan has to delimit: no endstream, no endobj, or a header in front of it", () => {
   const LIMIT = 200_000;
   const fromLatin1 = (text: string): Uint8Array => Uint8Array.from(text, (ch) => ch.charCodeAt(0));
   const latin1 = (bytes: Uint8Array): string => Array.from(bytes, (b) => String.fromCharCode(b)).join("");
@@ -481,12 +483,42 @@ describe("verifyCapturedObject on a stream with no endstream or no endobj", () =
     expect(await verify(bytes)).toMatchObject({ outcome: "quarantined", reason: "decompression_bomb" });
   });
 
-  it("a header after a closed dictionary starts the object that owns the stream: an unfiltered stream passes", async () => {
-    // Base quarantined this as a bomb (object 4 ran on to the endobj). That was wrong: object 4 is a
-    // plain dictionary, since the token after its `>>` is `99`, not `stream`, and object 99 declares
-    // no filter. pdf.js, MuPDF and PDFium all read it so: nothing inflates these bytes.
+  it.each([
+    ["with a direct /Length", (n: number) => `<< /Filter /FlateDecode /Foo >>\n99 0 obj\n/Length ${n} >>`],
+    ["with no /Length", () => "<< /Filter /FlateDecode /Foo >>\n99 0 obj\n>>"],
+  ])("a header after a key with no value (%s) does not hide the bomb: quarantined", async (_label, dict) => {
+    // `/Foo >>`: a lenient reader (poppler, pdf.js) takes `>>` as /Foo's value, reads on through the
+    // header-shaped bytes and inflates the data with object 4's /Filter. Cut at that header, the
+    // stream would be a filter-less object 99's and never metered.
+    const bytes = pdf(`4 0 obj\n${dict(bomb.length)}\nstream\n${bomb}\nendstream\nendobj\n`);
+    expect(await verify(bytes)).toMatchObject({ outcome: "quarantined", reason: "decompression_bomb" });
+  });
+
+  it.each([
+    ["/F, the abbreviation", "/F /FlateDecode"],
+    ["/Filter spelled with an escape", "/Fil#74er /FlateDecode"],
+  ])("a header after %s and a key with no value leaves the name in the stream's dictionary, judged as without the header", async (_label, filter) => {
+    // Capture does not read these two spellings yet (a pre-existing gap in `parseFilterChain`, fixed
+    // apart), so neither shape is quarantined today. What this pins: the header never moves the name
+    // out of the dictionary capture reads, so once the filter check reads it, the bomb is metered.
+    const objectWith = (between: string): string => `4 0 obj\n<< ${filter} /Foo >>${between}/Length ${bomb.length} >>\nstream\n${bomb}\nendstream\nendobj\n`;
+    const bytes = pdf(objectWith("\n99 0 obj\n"));
+    const scan = scanObjects(bytes, 100);
+    expect(scan.spans.map((span) => span.objectNumber)).toEqual([1, 2, 3, 4]);
+    const span = scan.spans[3];
+    if (!span) throw new Error("no span for object 4");
+    expect(readStream(bytes.subarray(0, span.bodyEnd), span)?.dict).toContain(filter);
+    const without = pdf(objectWith("\n"));
+    expect((await verify(bytes)).outcome).toBe((await verify(without)).outcome);
+  });
+
+  it("a header after a closed dictionary does not cut the object in front of its stream: a /Filter before the header still meters it", async () => {
+    // Read without a dangling key, object 4 is a plain dictionary (the token after its `>>` is `99`,
+    // not `stream`) and object 99 declares no filter, so pdf.js, MuPDF and PDFium inflate nothing
+    // here, and this quarantine is over-cautious. It is kept: telling this shape from the one above
+    // with `/Foo >>` is a reader's call, and the scan never cuts in front of a stream.
     const bytes = pdf(`4 0 obj\n<< /Filter /FlateDecode >>\n99 0 obj\n<< /Length ${bomb.length} >>\nstream\n${bomb}\nendstream\nendobj\n`);
-    expect(await verify(bytes)).toMatchObject({ ok: true, outcome: "verified", notes: [] });
+    expect(await verify(bytes)).toMatchObject({ outcome: "quarantined", reason: "decompression_bomb" });
   });
 
   it("stays fast on many stream objects that never write endstream", async () => {

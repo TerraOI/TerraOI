@@ -22,8 +22,9 @@ export interface PdfObjectSpan {
   bodyStart: number;
   /**
    * Byte offset just before the matching `endobj`. Where a writer left `endobj` out (see
-   * `scanObjects`): just after a stream's `endstream`, or at the next object's header. For a stream
-   * with no `endstream` after its data: its first `endobj` (the end of the file when there is none).
+   * `scanObjects`): just after a stream's `endstream`, or, for an object with no stream, at the next
+   * object's header. For a stream with no `endstream` after its data: its first `endobj` (the end of
+   * the file when there is none).
    */
   bodyEnd: number;
 }
@@ -97,17 +98,28 @@ const isWhitespace = (code: number | undefined): boolean =>
  * `readStream` reads it only by a `/Length` that fits, so nothing inflates bytes this scan could not
  * place.
  *
- * An object with no stream ends at its `endobj`, or at the next `<number> <generation> obj` header
- * before it (`nextHeaderIn`, which skips strings and comments, so a header written inside one is
- * data, and counts only a header where every dictionary and array has closed): an object whose
- * writer left `endobj` out no longer swallows the object after it. A stream object's dictionary is
- * checked the same way, before its `stream`. Stream data is never searched for headers: a
- * header-shaped run of bytes there is data.
+ * An object with no `stream` before the next `endobj` ends at that `endobj`, or at a
+ * `<number> <generation> obj` header before it (`nextHeaderIn`, which skips strings and comments, so
+ * a header written inside one is data, and counts only a header where every dictionary and array has
+ * closed): an object whose writer left `endobj` out no longer swallows the object after it, unless a
+ * `stream` comes first (below). No `stream` lies in that stretch, so this cut never moves a stream
+ * from one object to another.
+ *
+ * An object with a `stream` before its `endobj` is never cut at a header, not even one after a closed
+ * dictionary (`4 0 obj << /A 1 >> 5 0 obj << /Length 3 >> stream`): everything from its header to
+ * `stream` is its dictionary, as before the cut existed. Which `<< >>` owns a stream is a reader's
+ * call (after a key with no value, `/Foo >>`, a lenient reader takes `>>` as the value and reads on),
+ * and a cut that guessed wrong would hand a filtered stream to a filter-less object that capture does
+ * not meter. Kept whole, every name in front of `stream` stays in the dictionary capture's filter
+ * check reads. The price: an object written after a stream-less one that has no `endobj`, and ahead
+ * of a stream, is still taken into it, so it goes unread (no file in the local corpus has the shape).
+ * Stream data is never searched for headers: a header-shaped run of bytes there is data.
  *
  * Linear: every search for a keyword starts at or after the previous one (`forwardSearch` keeps its
- * last answer), the header check reads each object once up to its `stream` or `endobj`, and the
- * declared end is checked in place. A search that ran on to the end of the file once per object made this quadratic before:
- * for `stream` past a stream-less object, and for an `endstream` that is never written.
+ * last answer), the header check reads the bytes of each object with no stream once, and the
+ * declared end is checked in place. A search that ran on to the end of the file once per object made
+ * this quadratic before: for `stream` past a stream-less object, and for an `endstream` that is never
+ * written.
  *
  * `truncated` is part of the contract, not an optimization detail: it says "there may be more
  * objects after the last one I returned". Every caller has to fail closed on it — a document with
@@ -186,11 +198,11 @@ function headerStart(bytes: Uint8Array, keyword: number, floor: number): number 
  *
  * Only a header at the top level counts: where every dictionary and array the object opened has
  * closed. A writer that leaves `endobj` out has finished the object's value before the next header,
- * so this costs it nothing. A header inside an open dictionary would cut a stream object's
- * dictionary in two (`<< /Filter /FlateDecode 7 0 obj >> stream`), leaving its data to a filter-less
- * "object 7" the capture validator does not meter, while a reader going by the xref skips the bad
- * key, keeps `/Filter` and inflates the data. Dictionary and array depth are counted apart and never
- * go below 0, so a stray `]` cannot close a `<<` (or `>>` a `[`).
+ * so this costs it nothing; a header inside an open dictionary or array is not where such a writer
+ * starts the next object, and the object runs on to its `endobj` (or truncates the scan without one),
+ * as before this check. Dictionary and array
+ * depth are counted apart and never go below 0, so a stray `]` cannot close a `<<` (or `>>` a `[`).
+ * `scanObjects` calls this only for an object with no `stream` before its `endobj`.
  */
 function nextHeaderIn(bytes: Uint8Array, from: number, to: number): number {
   let dictDepth = 0;
@@ -228,7 +240,7 @@ function nextHeaderIn(bytes: Uint8Array, from: number, to: number): number {
       else if (arrayDepth > 0) arrayDepth -= 1;
       i += 1;
     } else {
-      if (dictDepth === 0 && arrayDepth === 0 && code === 0x6f && bytes[i + 1] === 0x62 && bytes[i + 2] === 0x6a && i + 3 <= to && (i + 3 >= bytes.length || NAME_END[bytes[i + 3] as number] === 1)) {
+      if (dictDepth === 0 && arrayDepth === 0 && code === 0x6f && bytes[i + 1] === 0x62 && bytes[i + 2] === 0x6a && (i + 3 >= bytes.length || NAME_END[bytes[i + 3] as number] === 1)) {
         const start = headerStart(bytes, i, from);
         if (start >= 0) return start;
       }
@@ -273,7 +285,9 @@ export function scanObjects(bytes: Uint8Array, maxObjects: number): PdfObjectSca
     // A `stream` past this object's `endobj` is not this object's.
     const streamAt = findStream(bodyStart);
     const hasStream = streamAt >= 0 && (endobjAt < 0 || streamAt < endobjAt);
-    const headerAt = nextHeaderIn(bytes, bodyStart, hasStream ? streamAt : endobjAt >= 0 ? endobjAt : bytes.length);
+    // Only an object with no stream is cut at a header (see above): a stream's dictionary runs from
+    // this header to `stream`, whatever it holds.
+    const headerAt = hasStream ? -1 : nextHeaderIn(bytes, bodyStart, endobjAt >= 0 ? endobjAt : bytes.length);
     let bodyEnd: number;
     if (headerAt >= 0) {
       // No `endobj` before the next object's header: this object ends there.

@@ -319,16 +319,16 @@ describe("scanObjects", () => {
   });
 
   it("an object with no stream and no endobj ends at the next object's header", () => {
-    const result = scan(`1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\n${PAGES}4 0 obj\n<< /A 1 >>5 0 obj\n<< /Length 3 >>\nstream\nabc\nendstream\nendobj\n`);
+    const result = scan(`1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\n${PAGES}4 0 obj\n<< /A 1 >>5 0 obj\n<< /B 2 >>\nendobj\n`);
     expect(result.numbers).toEqual([1, 2, 4, 5]);
     expect(result.body(0)).toBe("\n<< /Type /Catalog /Pages 2 0 R >>\n");
     expect(result.body(2)).toBe("\n<< /A 1 >>");
-    expect(result.data(2)).toBeNull(); // the `stream` after it is object 5's
-    expect(result.data(3)).toBe("abc");
+    expect(result.body(3)).toBe("\n<< /B 2 >>\n");
   });
 
-  // Each value is at the top level, outside any dictionary or array, so only the token rule keeps
-  // the header-shaped bytes from cutting the object.
+  // In an object with no stream. Up to the open dictionary, each header sits inside a token at the
+  // top level, so only the token rule keeps it from cutting the object; from there on, inside an open
+  // dictionary or array, the depth rule does.
   it.each([
     ["a literal string", "(see 2 0 obj)"],
     ["a nested literal string with an escaped parenthesis", String.raw`(a (b) \) 2 0 obj)`],
@@ -353,6 +353,8 @@ describe("scanObjects", () => {
     ["a comment ended by a lone CR", "\n1 % note\r"],
     ["a closed dictionary and array", "\n<< /A [1 << /B 2 >>] >> "],
     ["a stray closer at the top level", "\n<< /A 1 >> ] >> "],
+    ["a closed literal string with nesting and an escape", "\n(a (b) \\) c) "],
+    ["a closed hex string", "\n<AB> "],
     ["nothing: the header follows obj directly", ""],
   ])("a header after %s ends the object", (_label, value) => {
     const result = scan(`1 0 obj${value}2 0 obj\n<< /Type /Pages >>\nendobj\n`);
@@ -361,6 +363,10 @@ describe("scanObjects", () => {
     expect(result.body(1)).toBe("\n<< /Type /Pages >>\n");
   });
 
+  // A stream's dictionary is never cut at a header, wherever the header sits: which `<< >>` owns the
+  // stream is a reader's call, and a cut that guessed wrong hands a filtered stream to a filter-less
+  // "object 99" that capture does not meter, while a reader going by the xref keeps /Filter (or /F)
+  // and inflates it.
   it.each([
     ["a direct /Length", "<< /Filter /FlateDecode /Length 3 99 0 obj >>"],
     ["no /Length", "<< /Filter /FlateDecode 99 0 obj >>"],
@@ -369,21 +375,30 @@ describe("scanObjects", () => {
     ["a stray ] first", "<< /Filter /FlateDecode /Length 3 ] 99 0 obj >>"],
     ["a stray >> inside an array first", "<< /Filter /FlateDecode /K [ >> 99 0 obj ] /Length 3 >>"],
     ["a stray >> before it opens", ">> << /Filter /FlateDecode 99 0 obj >>"],
-  ])("a header inside a stream's open dictionary (%s) is data: the stream keeps its /Filter", (_label, dict) => {
-    // Cut there, the stream would belong to a filter-less "object 99" that capture does not meter,
-    // while a reader going by the xref keeps /Filter and inflates it.
+    // `/Foo` has no value: a lenient reader takes the `>>` after it as the value and reads on.
+    ["a key with no value first, then /Length", "<< /Filter /FlateDecode /Foo >>\n99 0 obj\n/Length 3 >>"],
+    ["a key with no value first, and no /Length", "<< /Filter /FlateDecode /Foo >>\n99 0 obj\n>>"],
+    ["/F, the abbreviation, and a key with no value", "<< /F /FlateDecode /Foo >>\n99 0 obj\n/Length 3 >>"],
+    ["/Filter spelled with an escape, and a key with no value", "<< /Fil#74er /FlateDecode /Foo >>\n99 0 obj\n/Length 3 >>"],
+    // Read with no dangling key, object 4 is a plain dictionary and the stream is object 99's, which
+    // declares no filter (pdf.js, MuPDF and PDFium read it so). Not cut all the same: the scan does
+    // not decide which dictionary owns a stream, and a /Filter kept in front of it is metered (at
+    // worst a bomb nothing would inflate is quarantined).
+    ["a closed dictionary, then a whole object", "<< /Filter /FlateDecode >>\n99 0 obj\n<< /Length 3 >>"],
+  ])("a header in front of a stream (%s) never cuts the object: the stream keeps every name before it", (_label, dict) => {
     const result = scan(`4 0 obj\n${dict}\nstream\nabc\nendstream\nendobj\n${PAGES}`);
     expect(result.numbers).toEqual([4, 2]);
     expect(result.body(0)).toBe(`\n${dict}\nstream\nabc\nendstream\n`);
+    expect(result.data(0)).toBe("abc");
   });
 
-  it("a header after a stream-less object's closed dictionary takes the stream that follows", () => {
-    // Object 4 is a plain dictionary (the token after `>>` is not `stream`), and the stream is object
-    // 99's, which declares no filter: what an xref-based reader sees too.
-    const result = scan(`4 0 obj\n<< /Filter /FlateDecode >>\n99 0 obj\n<< /Length 3 >>\nstream\nabc\nendstream\nendobj\n${PAGES}`);
-    expect(result.numbers).toEqual([4, 99, 2]);
-    expect(result.body(0)).toBe("\n<< /Filter /FlateDecode >>\n");
-    expect(result.data(1)).toBe("abc");
+  it("an object with no endobj written ahead of a stream object is not cut at its header: the stream object goes into it", () => {
+    // The price of never cutting in front of a stream: object 5 is lost into object 4 (as it was
+    // before any header cut), so a reader of object 5 finds nothing and the document routes.
+    const result = scan(`4 0 obj\n<< /A 1 >>\n5 0 obj\n<< /Length 3 >>\nstream\nabc\nendstream\nendobj\n${PAGES}`);
+    expect(result.numbers).toEqual([4, 2]);
+    expect(result.body(0)).toBe("\n<< /A 1 >>\n5 0 obj\n<< /Length 3 >>\nstream\nabc\nendstream\n");
+    expect(result.data(0)).toBe("abc");
   });
 
   it("an object with no stream, no endobj and no header after it truncates the scan", () => {
