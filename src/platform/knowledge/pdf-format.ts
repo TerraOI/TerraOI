@@ -27,7 +27,8 @@ export interface PdfObjectSpan {
    * the next `endobj` at the latest, and before its `stream` when its data would run past that
    * `endobj`. For a stream whose `endstream` is not where the scan looks: the first `endobj` at or
    * after its declared end (after `stream` when no direct `/Length` fits), the end of the file when
-   * there is none.
+   * there is none. With no direct `/Length` that fits and an `endstream` with no `endobj` after it: the
+   * first `endobj` after that `endstream`, the end of the file when there is none.
    */
   bodyEnd: number;
 }
@@ -113,9 +114,9 @@ const isWhitespace = (code: number | undefined): boolean =>
  * When `endstream` is not where the scan looks (a `/Length` that fits with no `endstream` after its
  * declared end, too long or too short; or no `endstream` anywhere after the data), the object ends at
  * the first `endobj` at or after the declared end (after `stream` when no `/Length` fits), the rest of
- * the file without one, and `readStream` reads the data by a `/Length` that fits, and by nothing
- * else. A `/Length` too long so still takes the objects up to that `endobj` into its data (a known
- * limit, as before: a FlateDecode stream then fails to inflate, so capture finds it malformed and the
+ * the file without one, and `readStream` reads the data by its `/Length` when that ends no more than
+ * 64 bytes past the object (`readStream`'s own tolerance), and finds no stream otherwise. A `/Length`
+ * too long so still takes the objects up to that `endobj` into its data (a known limit, as before: a FlateDecode stream then fails to inflate, so capture finds it malformed and the
  * document fails to parse, while an uncompressed one is read with the following objects' bytes as its
  * data). Running the data to the first `endstream` instead could end a stream before bytes a reader
  * takes as its data by `/Length`, or run it on over a later object.

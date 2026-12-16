@@ -401,6 +401,17 @@ describe("scanObjects", () => {
     expect(result.data(2)).toBe("def");
   });
 
+  it("inside the bound a missing endobj sets, a stream whose /Length runs past the file still ends at its own endstream: only a /Length that fits can cross the bound", () => {
+    // Object 1 leaves out endobj, so the bound is object 2's endobj. Object 2's /Length does not fit
+    // the file, so its data runs to its first endstream, which lies inside the bound: it keeps its
+    // stream. Treating any finite /Length as crossing the bound cut the stream out of the object.
+    const result = scan("1 0 obj\n<< /Length 3 >>\nstream\nabc\nendstream\n2 0 obj\n<< /Length 99999 >>\nstream\nxyz\nendstream\nendobj\n");
+    expect(result.numbers).toEqual([1, 2]);
+    expect(result.data(0)).toBe("abc");
+    expect(result.body(1)).toBe("\n<< /Length 99999 >>\nstream\nxyz\nendstream\n");
+    expect(result.data(1)).toBe("xyz");
+  });
+
   it("an object whose header ends the file, after a stream with no endobj and no endobj after it, does not truncate the scan", () => {
     const result = scan("%PDF-1.7\n1 0 obj << /Length 1 >> stream\nx\nendstream\n%%EOF\n2 0 obj");
     expect(result.numbers).toEqual([1, 2]);
