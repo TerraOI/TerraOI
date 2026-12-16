@@ -286,11 +286,22 @@ describe("scanObjects", () => {
     ["CR LF", "\r\n"],
     ["CR", "\r"],
     ["no EOL (a /Length that counts it)", ""],
+    ["CR LF and a space", "\r\n "],
+    ["64 whitespace bytes, the most allowed", "\r\n".repeat(32)],
   ])("a /Length that endstream follows (after %s) is trusted, so endstream and endobj in the data are data", (_label, eol) => {
     const content = "BT (endstream endobj 7 0 obj) Tj ET\nendstream\nendobj\n";
     const result = scan(`1 0 obj\n<< /Length ${content.length} >>\nstream\n${content}${eol}endstream\nendobj\n${PAGES}`);
     expect(result.numbers).toEqual([1, 2]);
     expect(result.data(0)).toBe(content);
+  });
+
+  it("a /Length with more than 64 whitespace bytes before endstream is not trusted: the data runs to the first endstream", () => {
+    // A known limit, as for a wrong /Length: an endstream written inside the data then ends it. The
+    // object after is still its own (the scan resumes after that endstream's endobj).
+    const content = "BT (x) Tj ET\nendstream\nendobj\n";
+    const result = scan(`1 0 obj\n<< /Length ${content.length} >>\nstream\n${content}${" ".repeat(65)}endstream\nendobj\n${PAGES}`);
+    expect(result.numbers).toEqual([1, 2]);
+    expect(result.body(0)).toBe(`\n<< /Length ${content.length} >>\nstream\nBT (x) Tj ET\nendstream\n`);
   });
 
   it("a stream that never writes endstream ends at its first endobj, and only a /Length that fits reads it", () => {
@@ -316,16 +327,63 @@ describe("scanObjects", () => {
     expect(result.data(3)).toBe("abc");
   });
 
+  // Each value is at the top level, outside any dictionary or array, so only the token rule keeps
+  // the header-shaped bytes from cutting the object.
   it.each([
-    ["a literal string", "<< /T (see 2 0 obj) >>"],
-    ["a nested literal string with an escaped parenthesis", String.raw`<< /T (a (b) \) 2 0 obj) >>`],
-    ["a hex string", "<< /T <2 0 obj> >>"],
-    ["a comment", "<< /T 1 % 2 0 obj\n>>"],
-    ["a name with an escape", "<< /A#202 0 obj >>"],
-  ])("a header inside %s is data: the object still ends at its endobj", (_label, dict) => {
-    const result = scan(`1 0 obj\n${dict}\nendobj\n${PAGES}`);
+    ["a literal string", "(see 2 0 obj)"],
+    ["a nested literal string with an escaped parenthesis", String.raw`(a (b) \) 2 0 obj)`],
+    ["a hex string", "<2 0 obj>"],
+    ["a comment", "1 % 2 0 obj\n"],
+    ["a name with an escape", "/A#202 0 obj"],
+    ["a string where the number should be", "(x) 0 obj"],
+    ["a token that only starts with obj", "2 0 objx"],
+    ["an open dictionary", "<< /A 2 0 obj >>"],
+    ["an open array", "[ 2 0 obj ]"],
+    ["an open dictionary after a stray ]", "<< /A ] 2 0 obj >>"],
+    ["an open array after a stray >>", "[ >> 2 0 obj ]"],
+    ["a dictionary opened after a stray >>", ">> << /A 2 0 obj >>"],
+    ["an array opened after a stray ]", "] [ 2 0 obj ]"],
+  ])("a header inside %s is data: the object still ends at its endobj", (_label, value) => {
+    const result = scan(`1 0 obj\n${value}\nendobj\n${PAGES}`);
     expect(result.numbers).toEqual([1, 2]);
-    expect(result.body(0)).toBe(`\n${dict}\n`);
+    expect(result.body(0)).toBe(`\n${value}\n`);
+  });
+
+  it.each([
+    ["a comment ended by a lone CR", "\n1 % note\r"],
+    ["a closed dictionary and array", "\n<< /A [1 << /B 2 >>] >> "],
+    ["a stray closer at the top level", "\n<< /A 1 >> ] >> "],
+    ["nothing: the header follows obj directly", ""],
+  ])("a header after %s ends the object", (_label, value) => {
+    const result = scan(`1 0 obj${value}2 0 obj\n<< /Type /Pages >>\nendobj\n`);
+    expect(result.numbers).toEqual([1, 2]);
+    expect(result.body(0)).toBe(value);
+    expect(result.body(1)).toBe("\n<< /Type /Pages >>\n");
+  });
+
+  it.each([
+    ["a direct /Length", "<< /Filter /FlateDecode /Length 3 99 0 obj >>"],
+    ["no /Length", "<< /Filter /FlateDecode 99 0 obj >>"],
+    ["an array", "<< /Filter /FlateDecode /DecodeParms [ 99 0 obj ] /Length 3 >>"],
+    ["a nested dictionary", "<< /Filter /FlateDecode /DecodeParms << /X 99 0 obj >> /Length 3 >>"],
+    ["a stray ] first", "<< /Filter /FlateDecode /Length 3 ] 99 0 obj >>"],
+    ["a stray >> inside an array first", "<< /Filter /FlateDecode /K [ >> 99 0 obj ] /Length 3 >>"],
+    ["a stray >> before it opens", ">> << /Filter /FlateDecode 99 0 obj >>"],
+  ])("a header inside a stream's open dictionary (%s) is data: the stream keeps its /Filter", (_label, dict) => {
+    // Cut there, the stream would belong to a filter-less "object 99" that capture does not meter,
+    // while a reader going by the xref keeps /Filter and inflates it.
+    const result = scan(`4 0 obj\n${dict}\nstream\nabc\nendstream\nendobj\n${PAGES}`);
+    expect(result.numbers).toEqual([4, 2]);
+    expect(result.body(0)).toBe(`\n${dict}\nstream\nabc\nendstream\n`);
+  });
+
+  it("a header after a stream-less object's closed dictionary takes the stream that follows", () => {
+    // Object 4 is a plain dictionary (the token after `>>` is not `stream`), and the stream is object
+    // 99's, which declares no filter: what an xref-based reader sees too.
+    const result = scan(`4 0 obj\n<< /Filter /FlateDecode >>\n99 0 obj\n<< /Length 3 >>\nstream\nabc\nendstream\nendobj\n${PAGES}`);
+    expect(result.numbers).toEqual([4, 99, 2]);
+    expect(result.body(0)).toBe("\n<< /Filter /FlateDecode >>\n");
+    expect(result.data(1)).toBe("abc");
   });
 
   it("an object with no stream, no endobj and no header after it truncates the scan", () => {
@@ -338,13 +396,29 @@ describe("scanObjects", () => {
   it.each([
     ["each a stream with no endobj", (n: number) => `${n} 0 obj\n<< /Length 3 >>\nstream\nabc\nendstream\n`],
     ["each with a /Length past the end of the file", (n: number) => `${n} 0 obj\n<< /Length 99999999 >>\nstream\nabc\nendstream\nendobj\n`],
-    // Each declared end lands in the padding or past the end: checked in place, then the data runs to its endstream.
-    ["each with a wrong /Length into the padding", (n: number) => `${n} 0 obj\n<< /Length 1800000 >>\nstream\nabc\nendstream\nendobj\n`],
     ["each a stream with no endstream anywhere after it", (n: number) => `${n} 0 obj\n<< /Filter /FlateDecode >>\nstream\nabc\nendobj\n`],
     ["each with no stream and no endobj", (n: number) => `${n} 0 obj\n<< /A (x) >>\n`],
   ])("stays linear on 20,000 objects, %s, ahead of 900 KB of padding", (_label, object) => {
     const count = 20_000;
     const bytes = bytesOf(`%PDF-1.7\n${Array.from({ length: count }, (_, i) => object(i + 1)).join("")}9 0 obj\n1\nendobj\n${PADDING}\n%%EOF\n`);
+    const started = performance.now();
+    const result = scanObjects(bytes, count + 1);
+    expect(performance.now() - started).toBeLessThan(TIMING_LIMIT_MS);
+    expect(result.spans).toHaveLength(count + 1);
+    expect(result.truncated).toBe(false);
+  });
+
+  it("stays linear when every object's wrong /Length lands in a long run of whitespace", () => {
+    // The check for endstream after a declared end walks at most 64 bytes of whitespace; walked to
+    // the end of the run, every object would read most of the padding.
+    const count = 8_000;
+    const declared = 600_000;
+    const objects = Array.from({ length: count }, (_, i) => `${i + 1} 0 obj\n<< /Length ${declared} >>\nstream\nabc\nendstream\nendobj\n`).join("");
+    const head = `%PDF-1.7\n${objects}9 0 obj\n1\nendobj\n`;
+    const bytes = bytesOf(`${head}${PADDING}\n%%EOF\n`);
+    // Every declared end is inside the padding (the last object's data starts before `head` ends).
+    expect(head.length).toBeLessThan(declared);
+    expect(head.length + declared).toBeLessThan(head.length + PADDING.length);
     const started = performance.now();
     const result = scanObjects(bytes, count + 1);
     expect(performance.now() - started).toBeLessThan(TIMING_LIMIT_MS);

@@ -579,9 +579,11 @@ interface ObjectStreamRead {
 }
 
 /**
- * A stream that was not read, fresh each time: the reads are mutated after this (`indexObjectStreams`,
- * and the release before the pages inflate), so one shared object would carry a write to every stream
- * of every document that pushed it.
+ * A stream that was not read, fresh each time. Defensive: the reads are mutated after this (the
+ * release before the pages inflate), but today the only write that reaches an unread record is
+ * `data = null` over null, and `indexObjectStreams` skips a record with no data. A fresh record keeps
+ * a later write to one stream from ever reaching every other unread stream, in this document or the
+ * next.
  */
 const unreadStream = (retry: PdfStreamData | null = null): ObjectStreamRead => ({
   inflated: false,

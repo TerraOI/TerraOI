@@ -460,6 +460,35 @@ describe("verifyCapturedObject on a stream with no endstream or no endobj", () =
     expect(await verify(bytes)).toMatchObject({ outcome: "quarantined", reason: "decompression_bomb" });
   });
 
+  it.each([
+    ["after /Filter, with a direct /Length", (n: number) => `<< /Filter /FlateDecode /Length ${n} 99 0 obj >>`],
+    ["after /Filter, with no /Length", () => "<< /Filter /FlateDecode 99 0 obj >>"],
+    ["in an array", (n: number) => `<< /Filter [/FlateDecode] /DecodeParms [ 99 0 obj ] /Length ${n} >>`],
+    ["in a nested dictionary", (n: number) => `<< /Filter /FlateDecode /DecodeParms << /X 99 0 obj >> /Length ${n} >>`],
+    ["after a stray ]", (n: number) => `<< /Filter /FlateDecode /Length ${n} ] 99 0 obj >>`],
+  ])("a header written inside a bomb's dictionary (%s) does not hide it: quarantined", async (_label, dict) => {
+    // Cut at that header, the data would be a filter-less object 99's, stored as written and never
+    // metered, while a reader going by the xref skips the bad key, keeps /Filter and inflates it.
+    const bytes = pdf(`4 0 obj\n${dict(bomb.length)}\nstream\n${bomb}\nendstream\nendobj\n`);
+    expect(await verify(bytes)).toMatchObject({ outcome: "quarantined", reason: "decompression_bomb" });
+  });
+
+  it("a header inside the dictionary of a bomb no page uses does not hide it: quarantined", async () => {
+    const bytes = pdf(
+      `4 0 obj\n<< /Length 25 >>\nstream\nBT /F1 12 Tf (Hi) Tj ET\n\nendstream\nendobj\n`,
+      `6 0 obj\n<< /Type /XObject /Subtype /Image /Filter /FlateDecode /Length ${bomb.length} 7 0 obj >>\nstream\n${bomb}\nendstream\nendobj\n`,
+    );
+    expect(await verify(bytes)).toMatchObject({ outcome: "quarantined", reason: "decompression_bomb" });
+  });
+
+  it("a header after a closed dictionary starts the object that owns the stream: an unfiltered stream passes", async () => {
+    // Base quarantined this as a bomb (object 4 ran on to the endobj). That was wrong: object 4 is a
+    // plain dictionary, since the token after its `>>` is `99`, not `stream`, and object 99 declares
+    // no filter. pdf.js, MuPDF and PDFium all read it so: nothing inflates these bytes.
+    const bytes = pdf(`4 0 obj\n<< /Filter /FlateDecode >>\n99 0 obj\n<< /Length ${bomb.length} >>\nstream\n${bomb}\nendstream\nendobj\n`);
+    expect(await verify(bytes)).toMatchObject({ ok: true, outcome: "verified", notes: [] });
+  });
+
   it("stays fast on many stream objects that never write endstream", async () => {
     // Each one's search for endstream ran to the end of the file: 4,000 ahead of 900 KB took 3 s.
     const objects = Array.from({ length: 4000 }, (_, i) => `${i + 10} 0 obj\n<< /Filter /FlateDecode >>\nstream\nabc\nendobj\n`).join("");

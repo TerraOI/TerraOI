@@ -22,7 +22,8 @@ export interface PdfObjectSpan {
   bodyStart: number;
   /**
    * Byte offset just before the matching `endobj`. Where a writer left `endobj` out (see
-   * `scanObjects`): just after a stream's `endstream`, or at the next object's header.
+   * `scanObjects`): just after a stream's `endstream`, or at the next object's header. For a stream
+   * with no `endstream` after its data: its first `endobj` (the end of the file when there is none).
    */
   bodyEnd: number;
 }
@@ -98,9 +99,10 @@ const isWhitespace = (code: number | undefined): boolean =>
  *
  * An object with no stream ends at its `endobj`, or at the next `<number> <generation> obj` header
  * before it (`nextHeaderIn`, which skips strings and comments, so a header written inside one is
- * data): an object whose writer left `endobj` out no longer swallows the object after it. A stream
- * object's dictionary is checked the same way, before its `stream`. Stream data is never searched for
- * headers: a header-shaped run of bytes there is data.
+ * data, and counts only a header where every dictionary and array has closed): an object whose
+ * writer left `endobj` out no longer swallows the object after it. A stream object's dictionary is
+ * checked the same way, before its `stream`. Stream data is never searched for headers: a
+ * header-shaped run of bytes there is data.
  *
  * Linear: every search for a keyword starts at or after the previous one (`forwardSearch` keeps its
  * last answer), the header check reads each object once up to its `stream` or `endobj`, and the
@@ -127,9 +129,12 @@ const LENGTH_ENTRY = /\/Length\s+(\d+)(?!\d|\s+\d+\s+R)/;
 /**
  * Whitespace allowed between a stream's declared end and `endstream`: the EOL §7.3.8.1 asks for (CR,
  * LF or CR LF; every direct `/Length` in the local corpus lands on one of those or on `endstream`
- * itself) and a little slack. Bounded, so a check never walks a long run of whitespace.
+ * itself) and room for a writer that pads more. A correct `/Length` that is not trusted lets the
+ * data run to the first `endstream`, which may be one written inside it, so the slack is generous;
+ * it is bounded so the check never walks a long run of whitespace (one check per object, at most this
+ * many bytes each). A gap past it is treated like a wrong `/Length`.
  */
-const MAX_GAP_BEFORE_ENDSTREAM = 4;
+const MAX_GAP_BEFORE_ENDSTREAM = 64;
 
 /**
  * `indexOfAscii` for one needle, remembering its last answer: a search from inside the stretch the
@@ -178,8 +183,18 @@ function headerStart(bytes: Uint8Array, keyword: number, floor: number): number 
  * a literal string (nesting and escapes counted, §7.3.4.2), a hex string and a comment (§7.2.3) are
  * skipped, so a header written inside one is data. One pass over the range; a string left open runs
  * to `to`, which finds nothing (the object then ends where it did before this check).
+ *
+ * Only a header at the top level counts: where every dictionary and array the object opened has
+ * closed. A writer that leaves `endobj` out has finished the object's value before the next header,
+ * so this costs it nothing. A header inside an open dictionary would cut a stream object's
+ * dictionary in two (`<< /Filter /FlateDecode 7 0 obj >> stream`), leaving its data to a filter-less
+ * "object 7" the capture validator does not meter, while a reader going by the xref skips the bad
+ * key, keeps `/Filter` and inflates the data. Dictionary and array depth are counted apart and never
+ * go below 0, so a stray `]` cannot close a `<<` (or `>>` a `[`).
  */
 function nextHeaderIn(bytes: Uint8Array, from: number, to: number): number {
+  let dictDepth = 0;
+  let arrayDepth = 0;
   let i = from;
   while (i < to) {
     const code = bytes[i] as number;
@@ -202,9 +217,18 @@ function nextHeaderIn(bytes: Uint8Array, from: number, to: number): number {
       while (i < to && bytes[i] !== 0x3e) i += 1;
       i += 1;
     } else if (code === 0x3c) {
-      i += 2; // `<<`: a dictionary opens, its keys are tokens like any others
+      dictDepth += 1; // `<<`
+      i += 2;
+    } else if (code === 0x3e && bytes[i + 1] === 0x3e) {
+      if (dictDepth > 0) dictDepth -= 1; // `>>`
+      i += 2;
+    } else if (code === 0x5b || code === 0x5d) {
+      // `[` / `]`
+      if (code === 0x5b) arrayDepth += 1;
+      else if (arrayDepth > 0) arrayDepth -= 1;
+      i += 1;
     } else {
-      if (code === 0x6f && bytes[i + 1] === 0x62 && bytes[i + 2] === 0x6a && i + 3 <= to && (i + 3 >= bytes.length || NAME_END[bytes[i + 3] as number] === 1)) {
+      if (dictDepth === 0 && arrayDepth === 0 && code === 0x6f && bytes[i + 1] === 0x62 && bytes[i + 2] === 0x6a && i + 3 <= to && (i + 3 >= bytes.length || NAME_END[bytes[i + 3] as number] === 1)) {
         const start = headerStart(bytes, i, from);
         if (start >= 0) return start;
       }
