@@ -11,7 +11,8 @@ import { join, dirname, resolve } from "node:path";
 
 import { escapeNonAscii, findMojibake, looksBinary } from "./encoding.mjs";
 
-const SKIP = new Set(["node_modules", ".git", ".next", ".open-next", ".wrangler", "archive"]);
+// .agents/ and .superpowers/ are untracked agent worktrees: whole, stale repository copies.
+const SKIP = new Set(["node_modules", ".git", ".next", ".open-next", ".wrangler", "archive", ".agents", ".superpowers"]);
 // Local agent state under .claude/ (session worktrees, drafts, scratch) is untracked and can hold
 // whole repository copies; only the tracked .claude/commands/ is checked (housekeeping 2026-W49 H9).
 const CLAUDE_KEEP = new Set(["commands"]);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { checkLanes, laneOf } from "./lanes.mjs";
+import { checkLanes, laneOf, parseChangedPaths } from "./lanes.mjs";
 
 describe("laneOf", () => {
   it("maps owned paths to their lane and shared paths to null", () => {
@@ -33,5 +33,20 @@ describe("checkLanes", () => {
   });
   it("passes a two-lane PR that carries the cross-lane label", () => {
     expect(checkLanes(["src/app/page.tsx", "workers/ingest.ts"], ["cross-lane"]).ok).toBe(true);
+  });
+});
+
+describe("parseChangedPaths", () => {
+  // The shape of `git diff --no-renames -z --name-only`: NUL-terminated, never C-quoted.
+  it("splits NUL-separated output and keeps a non-ASCII path whole", () => {
+    expect(parseChangedPaths("src/app/café.ts\0docs/a b.md\0")).toEqual(["src/app/café.ts", "docs/a b.md"]);
+    expect(laneOf(parseChangedPaths("src/app/café.ts\0")[0])).toBe("lane-1-platform-experience");
+  });
+  it("returns no paths for an empty diff", () => expect(parseChangedPaths("")).toEqual([]));
+  it("sees both sides of a move out of the other lane (a rename would print only the destination)", () => {
+    // --no-renames reports the move as a delete plus an add, so the source path is listed too.
+    const changed = parseChangedPaths("src/app/page.tsx\0src/platform/gateway/chain.ts\0src/platform/tenancy/chain.ts\0");
+    expect(changed).toContain("src/platform/gateway/chain.ts");
+    expect(checkLanes(changed).ok).toBe(false);
   });
 });

@@ -28,7 +28,7 @@ Next.js (App Router) + React + TypeScript on Cloudflare Workers through OpenNext
 | Workers build / local Workers preview | `pnpm cf:build` / `pnpm cf:preview` |
 | Lane check for your branch | `pnpm check:lanes` |
 
-`pnpm verify` = lint + typecheck + unit tests + docs link check + Next build. CI also runs the database tests, the Workers build, the lane check and a secret scan.
+`pnpm verify` = lint + typecheck + unit tests + structure check + docs link check + Next build. CI also runs the database tests, the Workers build, the lane check and a secret scan.
 
 ## 3. Repository map and lane ownership
 
