@@ -1560,7 +1560,7 @@ describe("extractPdfTextLayer", () => {
     });
   });
 
-  describe("an object whose writer left out endobj, or whose /Length is wrong, keeps the next object", () => {
+  describe("an object whose writer left out endobj keeps the next object (a /Length past its endobj does not)", () => {
     // One writer ends every stream object `endstream` and the next header, with no `endobj`: the scan
     // searched on to the next object's `endobj` and took the page tree into a content stream, so the
     // document routed as `page_object_missing` though nothing was missing.
@@ -1584,11 +1584,19 @@ describe("extractPdfTextLayer", () => {
     it.each([
       ["a direct /Length and no endobj", (zlib: string) => `4 0 obj\n<< /Length ${zlib.length} /Filter /FlateDecode >>\nstream\n${zlib}\nendstream\n`],
       ["an indirect /Length and no endobj", (zlib: string) => `7 0 obj\n${zlib.length}\nendobj\n4 0 obj\n<< /Length 7 0 R /Filter /FlateDecode >>\nstream\n${zlib}\nendstream\n`],
-      // Past this object's `endobj` and into the catalog, page tree and page: read as written, it took all three.
-      ["a /Length too long, into the page tree", (zlib: string) => `4 0 obj\n<< /Length ${zlib.length + 150} /Filter /FlateDecode >>\nstream\n${zlib}\nendstream\nendobj\n`],
     ])("a content stream with %s, written before the page tree: extracted", async (_label, contentObject) => {
       const result = await extractPdfTextLayer(await document(contentObject));
       expect(result).toMatchObject({ outcome: "extracted", pages: [{ page: 1, text: TEXT }], text: TEXT, notes: [] });
+    });
+
+    it("a content stream whose /Length runs past its endobj into the page tree still takes the page tree: parse_failed, never extracted", async () => {
+      // A known limit. No endstream follows the declared end, so the object runs on to the first
+      // endobj after it (the page's) and the catalog, page tree and page go into it. Ending the data at
+      // the first endstream instead would read this page, but it is also how a stream ends before bytes
+      // a reader takes as its data by /Length, or runs on over a later object capture meters.
+      const contentObject = (zlib: string): string => `4 0 obj\n<< /Length ${zlib.length + 150} /Filter /FlateDecode >>\nstream\n${zlib}\nendstream\nendobj\n`;
+      const result = await extractPdfTextLayer(await document(contentObject));
+      expect(result).toMatchObject({ outcome: "parse_failed", text: "", notes: ["no_page_tree"] });
     });
 
     it("a catalog with no endobj before the page tree: extracted", async () => {

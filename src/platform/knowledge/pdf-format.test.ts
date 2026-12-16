@@ -270,15 +270,33 @@ describe("scanObjects", () => {
   });
 
   it.each([
-    ["too long, past this object's endobj", 120],
-    ["too long, past the end of the file", 99_999],
-    ["too short", 2],
-  ])("a direct /Length %s is not trusted: the data runs to endstream and the next object is its own", (_label, length) => {
+    ["too long, past the end of the file, so the data runs to endstream", 99_999],
+    ["too short, so the object runs to the endobj after its declared end", 2],
+  ])("a direct /Length %s: the next object is its own", (_label, length) => {
     const filler = `9 0 obj\n(${"x".repeat(200)})\nendobj\n`;
     const result = scan(`1 0 obj\n<< /Length ${length} >>\nstream\nHello, world\nendstream\nendobj\n${PAGES}${filler}`);
     expect(result.numbers).toEqual([1, 2, 9]);
     expect(result.body(0)).toBe(`\n<< /Length ${length} >>\nstream\nHello, world\nendstream\n`);
     expect(result.body(1)).toBe("\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\n");
+  });
+
+  it("a direct /Length that fits but runs past this object's endobj takes the objects up to the endobj after its declared end", () => {
+    // A known limit: no endstream follows the declared end, so the object runs on to the first endobj
+    // at or after it, here the filler's, and the page tree goes into it. Letting the data run to the
+    // first endstream instead would keep the page tree, but it lets a stream end before bytes a
+    // reader going by /Length takes as its data, or run on over objects after that endobj.
+    const filler = `9 0 obj\n(${"x".repeat(200)})\nendobj\n`;
+    const result = scan(`1 0 obj\n<< /Length 120 >>\nstream\nHello, world\nendstream\nendobj\n${PAGES}${filler}`);
+    expect(result.numbers).toEqual([1]);
+    expect(result.body(0)).toBe(`\n<< /Length 120 >>\nstream\nHello, world\nendstream\nendobj\n${PAGES}${filler.slice(0, -"endobj\n".length)}`);
+  });
+
+  it("a direct /Length that fits with no endstream after it ends at the first endobj after its declared end, even one past an endstream or endobj inside the data", () => {
+    const content = "ab endobj cd endstream ef";
+    const result = scan(`1 0 obj\n<< /Length ${content.length} >>\nstream\n${content}\nendobj\n${PAGES}`);
+    expect(result.numbers).toEqual([1, 2]);
+    expect(result.body(0)).toBe(`\n<< /Length ${content.length} >>\nstream\n${content}\n`);
+    expect(result.data(0)).toBe(content);
   });
 
   it.each([
@@ -295,19 +313,56 @@ describe("scanObjects", () => {
     expect(result.data(0)).toBe(content);
   });
 
-  it("a /Length with more than 64 whitespace bytes before endstream is not trusted: the data runs to the first endstream", () => {
-    // A known limit, as for a wrong /Length: an endstream written inside the data then ends it. The
-    // object after is still its own (the scan resumes after that endstream's endobj).
+  it("a /Length with more than 64 whitespace bytes before endstream does not place endstream: the object runs to the endobj after its declared end", () => {
+    // The endstream and endobj inside the data are passed over all the same, by the declared end.
     const content = "BT (x) Tj ET\nendstream\nendobj\n";
     const result = scan(`1 0 obj\n<< /Length ${content.length} >>\nstream\n${content}${" ".repeat(65)}endstream\nendobj\n${PAGES}`);
     expect(result.numbers).toEqual([1, 2]);
-    expect(result.body(0)).toBe(`\n<< /Length ${content.length} >>\nstream\nBT (x) Tj ET\nendstream\n`);
+    expect(result.body(0)).toBe(`\n<< /Length ${content.length} >>\nstream\n${content}${" ".repeat(65)}endstream\n`);
+    expect(result.data(0)).toBe(content);
   });
 
-  it("a stream that never writes endstream ends at its first endobj, and only a /Length that fits reads it", () => {
+  it("a /Length with more than 64 whitespace bytes before endstream and no endobj after takes the next object, as a wrong /Length does", () => {
+    const result = scan(`1 0 obj\n<< /Length 3 >>\nstream\nabc${" ".repeat(65)}endstream\n${PAGES}`);
+    expect(result.numbers).toEqual([1]);
+  });
+
+  it.each([
+    ["no /Length, so its data runs to the next stream's endstream", "\n<< >>\nstream\nxx\n"],
+    ["a direct /Length past the next endobj", "\n<< /Length 40 >>\nstream\nxx\n"],
+    ["no stream", "\n<< /A 1 >>\n"],
+  ])("an object found after a stream whose writer left out endobj (%s) ends by the next endobj at the latest: the object after it is its own", (_label, middle) => {
+    // Without endobj, the stream ends just after endstream, and the scan reads on from there. Up to
+    // the next endobj, those bytes would otherwise have stayed in the stream's object: no object
+    // found there runs past that endobj, so object 6 is still read where it was.
+    const result = scan(`4 0 obj\n<< /Length 3 >>\nstream\nabc\nendstream\n9 0 obj${middle}endobj\n6 0 obj\n<< /Length 3 >>\nstream\ndef\nendstream\nendobj\n`);
+    expect(result.numbers).toEqual([4, 9, 6]);
+    expect(result.body(1)).toBe(middle);
+    expect(result.data(0)).toBe("abc");
+    expect(result.data(2)).toBe("def");
+    expect(result.truncated).toBe(false);
+  });
+
+  it("each stream whose writer left out endobj bounds the objects found after it, not only the first", () => {
+    const group = (n: number): string =>
+      `${n} 0 obj\n<< /Length 3 >>\nstream\nabc\nendstream\n${n + 5} 0 obj\n<< >>\nstream\nxx\nendobj\n${n + 2} 0 obj\n<< /Length 3 >>\nstream\ndef\nendstream\nendobj\n`;
+    const result = scan(`${group(4)}${group(14)}`);
+    expect(result.numbers).toEqual([4, 9, 6, 14, 19, 16]);
+    expect(result.data(5)).toBe("def");
+  });
+
+  it("an object found after a stream whose writer left out endobj, with no endobj anywhere after, runs to the end of the file without truncating the scan", () => {
+    const result = scan(`4 0 obj\n<< /Length 3 >>\nstream\nabc\nendstream\n9 0 obj\n<< /A 1 >>\ntrailer\n`);
+    expect(result.numbers).toEqual([4, 9]);
+    expect(result.body(1)).toBe("\n<< /A 1 >>\ntrailer\n");
+    expect(result.truncated).toBe(false);
+  });
+
+  it("a stream that never writes endstream ends at its first endobj after its declared end, and only a /Length that fits reads it", () => {
     // No `endstream` anywhere after the data: the scan cannot place the data's end, so it takes the
-    // first `endobj` and goes on. `readStream` reads such a stream only by a direct `/Length` (and the
-    // capture validator meters that); without one it is no stream at all, so nothing inflates it.
+    // first `endobj` after a `/Length` that fits (after `stream` without one) and goes on. `readStream`
+    // reads such a stream only by that `/Length` (and the capture validator meters that); without one
+    // it is no stream at all, so nothing inflates it.
     const result = scan(
       "1 0 obj\n<< /Filter /FlateDecode >>\nstream\nxyz\nendobj\n2 0 obj\n<< /Length 3 >>\nstream\nabc\nendobj\n3 0 obj\n<< /Type /Catalog >>\nendobj\n",
     );
@@ -423,17 +478,13 @@ describe("scanObjects", () => {
     expect(result.truncated).toBe(false);
   });
 
-  it("stays linear when every object's wrong /Length lands in a long run of whitespace", () => {
-    // The check for endstream after a declared end walks at most 64 bytes of whitespace; walked to
-    // the end of the run, every object would read most of the padding.
-    const count = 8_000;
-    const declared = 600_000;
-    const objects = Array.from({ length: count }, (_, i) => `${i + 1} 0 obj\n<< /Length ${declared} >>\nstream\nabc\nendstream\nendobj\n`).join("");
-    const head = `%PDF-1.7\n${objects}9 0 obj\n1\nendobj\n`;
-    const bytes = bytesOf(`${head}${PADDING}\n%%EOF\n`);
-    // Every declared end is inside the padding (the last object's data starts before `head` ends).
-    expect(head.length).toBeLessThan(declared);
-    expect(head.length + declared).toBeLessThan(head.length + PADDING.length);
+  it("stays linear on 20,000 objects whose /Length lands in a long run of whitespace before endstream, ahead of 900 KB of padding", () => {
+    // The check for endstream after a declared end walks at most 64 bytes of whitespace, and a run
+    // longer than that sends the object to the endobj after its declared end, its own.
+    const count = 20_000;
+    const run = " ".repeat(200);
+    const objects = Array.from({ length: count }, (_, i) => `${i + 1} 0 obj\n<< /Length 3 >>\nstream\nabc${run}endstream\nendobj\n`).join("");
+    const bytes = bytesOf(`%PDF-1.7\n${objects}9 0 obj\n1\nendobj\n${PADDING}\n%%EOF\n`);
     const started = performance.now();
     const result = scanObjects(bytes, count + 1);
     expect(performance.now() - started).toBeLessThan(TIMING_LIMIT_MS);

@@ -462,6 +462,68 @@ describe("verifyCapturedObject on a stream the scan has to delimit: no endstream
     expect(await verify(bytes)).toMatchObject({ outcome: "quarantined", reason: "decompression_bomb" });
   });
 
+  // Ending a stream object early (just after endstream, with no endobj) exposes bytes the object
+  // would otherwise have kept, up to the next endobj. A stream object found there must not run past
+  // that endobj: if it did, it would swallow a later bomb object (here object 6) that capture meters
+  // on its own and an xref reader inflates at its own offset.
+  const bombObject = (): string => `6 0 obj\n<< /Filter /FlateDecode /Length ${bomb.length} >>\nstream\n${bomb}\nendstream\nendobj\n`;
+  it.each([
+    ["no /Length, so its data runs to the bomb's endstream", () => `9 0 obj\n<< >>\nstream\nxx\nendobj\n${bombObject()}`],
+    [
+      "a direct /Length that ends just before the bomb's endstream",
+      () => {
+        const whole = bombObject();
+        const tail = `xx\nendobj\n${whole.slice(0, whole.lastIndexOf("\nendstream"))}`;
+        return `9 0 obj\n<< /Length ${tail.length} >>\nstream\n${tail}\nendstream\nendobj\n`;
+      },
+    ],
+  ])("a stream object after one whose writer left out endobj, with %s, does not hide the bomb after it: quarantined", async (_label, after) => {
+    const bytes = pdf(`4 0 obj\n<< /Filter /FlateDecode /Length ${small.length} >>\nstream\n${small}\nendstream\n`, after());
+    expect(scanObjects(bytes, 100).spans.map((span) => span.objectNumber)).toContain(6);
+    expect(await verify(bytes)).toMatchObject({ outcome: "quarantined", reason: "decompression_bomb" });
+  });
+
+  it.each([
+    ["endobj right after the data", () => `\nendobj\n${bombObject()}`],
+    ["endobj after more than 64 whitespace bytes", () => `\n${" ".repeat(70)}endobj\n${bombObject()}`],
+    ["the bomb object inside the data a later endstream would close", () => `\nendobj\n${bombObject()}\nendstream\nendobj\n`],
+  ])("a direct /Length that fits with no endstream after it (%s) ends the object at the first endobj after the data: the bomb after it is quarantined", async (_label, after) => {
+    // Letting the data run on to the first endstream instead took object 6 into object 4, whose
+    // /Length still reads only the small stream, so the bomb went unmetered.
+    const bytes = pdf(`4 0 obj\n<< /Filter /FlateDecode /Length ${small.length} >>\nstream\n${small}${after()}`);
+    expect(scanObjects(bytes, 100).spans.map((span) => span.objectNumber)).toContain(6);
+    expect(await verify(bytes)).toMatchObject({ outcome: "quarantined", reason: "decompression_bomb" });
+  });
+
+  it("a bomb with endobj inside its compressed bytes, a direct /Length and no endstream is measured by its /Length: quarantined", async () => {
+    // A zlib stream that starts with a stored block holding the word, then the bomb's own blocks.
+    // Ended at that first endobj, the object would be too short for its /Length and readStream would
+    // find no stream, so nothing was metered while a reader going by /Length inflates the bomb.
+    const word = "xx endobj xx";
+    const raw = bomb.slice(2, -4);
+    let a = 1;
+    let b = 0;
+    for (const ch of `${word}${"\0".repeat(10 * LIMIT)}`) {
+      a = (a + ch.charCodeAt(0)) % 65521;
+      b = (b + a) % 65521;
+    }
+    const adler = String.fromCharCode(b >> 8, b & 0xff, a >> 8, a & 0xff);
+    const stored = `\x00${String.fromCharCode(word.length, 0, ~word.length & 0xff, 0xff)}${word}`;
+    const data = `${bomb.slice(0, 2)}${stored}${raw}${adler}`;
+    expect(data.indexOf("endobj")).toBeLessThan(data.length - 64);
+    expect(data).not.toContain("endstream");
+    const bytes = pdf(`4 0 obj\n<< /Filter /FlateDecode /Length ${data.length} >>\nstream\n${data}\nendobj\n`);
+    expect(await verify(bytes)).toMatchObject({ outcome: "quarantined", reason: "decompression_bomb" });
+  });
+
+  it("a /Length too long for a small FlateDecode stream reads the bytes after it as data: quarantined as malformed", async () => {
+    // As before endstream placement was checked: a direct /Length that fits is the data's length
+    // whenever no endstream follows it, so the zlib stream carries trailing bytes and capture refuses
+    // it. Over-cautious (readers that go by endstream read the page), and never lets a bomb past.
+    const bytes = pdf(`4 0 obj\n<< /Length ${small.length + 150} /Filter /FlateDecode >>\nstream\n${small}\nendstream\nendobj\n`, `9 0 obj\n(${"x".repeat(300)})\nendobj\n`);
+    expect(await verify(bytes)).toMatchObject({ outcome: "quarantined", reason: "malformed_pdf" });
+  });
+
   it.each([
     ["after /Filter, with a direct /Length", (n: number) => `<< /Filter /FlateDecode /Length ${n} 99 0 obj >>`],
     ["after /Filter, with no /Length", () => "<< /Filter /FlateDecode 99 0 obj >>"],
