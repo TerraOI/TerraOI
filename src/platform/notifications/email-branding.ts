@@ -5,7 +5,7 @@ import { platformBrandForHost } from "@/platform/branding/kit-brand";
 import { LoadedBrandSchema, type LoadedBrand } from "@/platform/branding/tenant-brand";
 import { parseHost, type HostClass } from "@/platform/tenancy/host";
 
-import { senderDisplayNameIsSendable } from "./email";
+import { brandTextIsSendable, senderDisplayNameIsSendable } from "./email";
 
 /**
  * T-204 email slice: the validated brand plus the surface's mode become the header/footer brand
@@ -79,6 +79,10 @@ function usable(candidate: unknown, expected: { host: string; class: HostClass }
   if (brand.showPoweredBy !== showPoweredByFor(brand.mode)) return null;
   // A sender name the transport would refuse means no email at all; the platform brand still sends.
   if (!senderDisplayNameIsSendable(brand.emailSenderName)) return null;
+  // The same for the text a template puts in the subject and the body (`email-templates.ts`).
+  for (const text of [brand.displayName, brand.emailSenderName, brand.supportLabel]) {
+    if (!brandTextIsSendable(text, expected.host)) return null;
+  }
   return brand;
 }
 
