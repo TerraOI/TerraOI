@@ -33,7 +33,8 @@ import {
 /**
  * Cron entry for the extraction deployment (#170): `triggers.crons` → `scheduled()` →
  * outbox dispatch (#99) then extract / index / publish pulls, each bounded by
- * `DEFAULT_MAX_JOBS_PER_INVOCATION`.
+ * `DEFAULT_MAX_JOBS_PER_INVOCATION` and each isolated: a pull that throws is recorded as
+ * `{ skipped: "<stage>_pull_failed" }` and the later pulls still run.
  *
  * Outbox dispatch runs whenever `JOB_DB` + `TOI_WORKER_TOKEN` are bound. Extract pull runs with the
  * T-212-backed port from `resolveCloudExtractor()`. Index pull stays idle until `resolveIndexEmbed()`
@@ -148,10 +149,28 @@ export async function runScheduledTick(
     deps.log?.({ kind: "scheduled_skip", reason: outbox.skipped });
   }
 
-  const pull = await runScheduledCloudPull(env, deps);
-  const indexPull = await runScheduledIndexPull(env, deps);
-  const publishPull = await runScheduledPublishPull(env, deps);
+  // Each pull drains its own stage queue, so one that throws must not stop the ones after it.
+  const pull = await isolatePull("extract_pull_failed", deps, () => runScheduledCloudPull(env, deps));
+  const indexPull = await isolatePull("index_pull_failed", deps, () => runScheduledIndexPull(env, deps));
+  const publishPull = await isolatePull("publish_pull_failed", deps, () => runScheduledPublishPull(env, deps));
   return { outbox, pull, indexPull, publishPull };
+}
+
+/**
+ * Run one pull so that a throw becomes a fixed marker in the tick result, in the shape the outbox
+ * dispatch uses. The error is dropped, not logged: its text can carry connection detail.
+ */
+async function isolatePull<T>(
+  marker: "extract_pull_failed" | "index_pull_failed" | "publish_pull_failed",
+  deps: ScheduledDeps,
+  run: () => Promise<T | { skipped: string }>,
+): Promise<T | { skipped: string }> {
+  try {
+    return await run();
+  } catch {
+    deps.log?.({ kind: "scheduled_skip", reason: marker });
+    return { skipped: marker };
+  }
 }
 
 export async function runScheduledCloudPull(
