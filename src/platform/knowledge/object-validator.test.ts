@@ -484,6 +484,43 @@ describe("verifyCapturedObject on a stream the scan has to delimit: no endstream
   });
 
   it.each([
+    ["a byte that is no header in front of that endobj, then a stream with no /Length", "x\n", "\n<< >>\nstream\n"],
+    ["a comment in front of that endobj, then a stream with no /Length", "%c\n", "\n<< >>\nstream\n"],
+    ["a byte that is no header in front of that endobj, then a /Length that lands in the bomb's data", "x\n", "LENGTH"],
+  ])("the bound a missing endobj sets is gone once the scan passes it (%s): the next stream with no endobj bounds what follows it, and the bomb is quarantined", async (_label, junk, middle) => {
+    // The `obj` inside that endobj is read as a keyword and skipped. The bound was kept past it, so
+    // object 6 (no endobj either) set none of its own, and object 7 ran on over the bomb.
+    const bombTail = `${bombObject().replace("6 0 obj", "8 0 obj")}`;
+    const lengthInto = (): string => {
+      const after = `endobj\n${bombTail.slice(0, bombTail.indexOf("stream\n") + "stream\n".length)}`;
+      return `\n<< /Length ${after.length + 10} >>\nstream\n`;
+    };
+    const seven = `7 0 obj${middle === "LENGTH" ? lengthInto() : middle}endobj\n`;
+    const bytes = pdf(`4 0 obj\n<< /Length 3 >>\nstream\nabc\nendstream\n${junk}endobj\n`, "6 0 obj\n<< /Length 3 >>\nstream\ndef\nendstream\n", seven, bombTail);
+    expect(scanObjects(bytes, 100).spans.map((span) => span.objectNumber)).toEqual([1, 2, 3, 4, 6, 7, 8]);
+    expect(await verify(bytes)).toMatchObject({ outcome: "quarantined", reason: "decompression_bomb" });
+  });
+
+  it("a stream with no endobj inside the bytes another one's missing endobj exposes, whose data runs on past them, does not hide a bomb with no endobj after it", async () => {
+    const bomb8 = bombObject().replace("6 0 obj", "8 0 obj").replace(/endobj\n$/, "");
+    const bytes = pdf("6 0 obj\n<< /Length 3 >>\nstream\nabc\nendstream\n", "7 0 obj\n<< >>\nstream\nendobj\n", bomb8, "9 0 obj\n<< >>\nendobj\n");
+    expect(scanObjects(bytes, 100).spans.map((span) => span.objectNumber)).toEqual([1, 2, 3, 6, 7, 8, 9]);
+    expect(await verify(bytes)).toMatchObject({ outcome: "quarantined", reason: "decompression_bomb" });
+  });
+
+  it("a FlateDecode stream whose /Length runs just past the end of the file, with no endobj after its endstream, is read to the end of the file: malformed", async () => {
+    // No /Length that fits places this endstream, so the object runs to the end of the file, as it
+    // always did, and readStream reads the data by that /Length, which takes in the trailer.
+    const build = (length: number): string =>
+      `%PDF-1.7\n1 0 obj<</Filter/FlateDecode/Length ${length}>>stream\n${small}\nendstream\ntrailer << /Root 1 0 R /Size 2 /Info 3 0 R /ID [<00><00>] >> startxref 0\n%%EOF\n`;
+    const dataStart = build(100).indexOf("stream\n") + "stream\n".length;
+    const length = build(100).length - dataStart + 5;
+    const text = build(length);
+    expect(text.length).toBe(build(100).length);
+    expect(await verify(fromLatin1(text))).toMatchObject({ outcome: "quarantined", reason: "malformed_pdf" });
+  });
+
+  it.each([
     ["endobj right after the data", () => `\nendobj\n${bombObject()}`],
     ["endobj after more than 64 whitespace bytes", () => `\n${" ".repeat(70)}endobj\n${bombObject()}`],
     ["the bomb object inside the data a later endstream would close", () => `\nendobj\n${bombObject()}\nendstream\nendobj\n`],

@@ -22,10 +22,12 @@ export interface PdfObjectSpan {
   bodyStart: number;
   /**
    * Byte offset just before the matching `endobj`. Where a writer left `endobj` out (see
-   * `scanObjects`): just after a stream's `endstream`, or, for an object with no stream, at the next
-   * object's header; an object found after such a stream ends by the next `endobj` at the latest. For
-   * a stream whose `endstream` is not where the scan looks: the first `endobj` at or after its
-   * declared end (after `stream` when no direct `/Length` fits), the end of the file when there is none.
+   * `scanObjects`): just after a stream's `endstream` that a direct `/Length` placed, or, for an
+   * object with no stream, at the next object's header; an object found after such a stream ends by
+   * the next `endobj` at the latest, and before its `stream` when its data would run past that
+   * `endobj`. For a stream whose `endstream` is not where the scan looks: the first `endobj` at or
+   * after its declared end (after `stream` when no direct `/Length` fits), the end of the file when
+   * there is none.
    */
   bodyEnd: number;
 }
@@ -90,25 +92,33 @@ const isWhitespace = (code: number | undefined): boolean =>
  * follow the declared end after at most 64 whitespace bytes (its EOL, §7.3.8.1), and the data may then
  * hold the words `endobj` or `endstream`. With no `/Length` that fits (absent, indirect, or past the
  * end of the file) the data runs to the first `endstream`. The object then ends at the `endobj` that
- * follows `endstream` after whitespace; when none does, just after `endstream`. Real readers tolerate
- * a missing `endobj` (they go by the xref), and some writers omit it: one writer's stream objects end
- * `endstream` and the next object's header. Searching on for the next `endobj` took that object into
- * this one, so a page or the catalog went missing.
+ * follows `endstream` after whitespace. Real readers tolerate a missing `endobj` (they go by the xref),
+ * and some writers omit it: one writer's stream objects end `endstream` and the next object's header,
+ * each with a direct `/Length`. Searching on for the next `endobj` took that object into this one, so
+ * a page or the catalog went missing. So when no `endobj` follows an `endstream` that a direct
+ * `/Length` placed, the object ends just after `endstream`. An `endstream` found by searching (no
+ * `/Length` that fits) may be the word inside the data, so there the object still runs on to the
+ * first `endobj` after it (the end of the file without one): data is never scanned for objects.
  *
- * Ending there leaves the bytes up to the next `endobj` (the end of the file without one), which the
+ * Ending early leaves the bytes up to the next `endobj` (the end of the file without one), which the
  * object would otherwise have kept, to be scanned as objects. That `endobj` is a fence: an object found
- * before it ends there at the latest, and the scan resumes after it, where it would have. Otherwise an
- * object found there, with a `/Length` or an `endstream` past the fence, ran on over a later object
- * that capture meters on its own and a reader inflates at its own offset.
+ * before it ends there at the latest, and the scan resumes after it, where it would have: every
+ * object found there lies inside the span the stream object would otherwise have had, and every
+ * object after that span is found where it was. A stream object found there whose data would run past the fence (a
+ * `/Length`, or the `endstream` its data runs to, past it) ends before its `stream`: `readStream` then
+ * finds no stream in it, so data cut short is never read (a page whose content stream it is routes as
+ * missing content), and no search for its end runs past the fence. The fence is gone once the scan is
+ * past it, on every path.
  *
  * When `endstream` is not where the scan looks (a `/Length` that fits with no `endstream` after its
  * declared end, too long or too short; or no `endstream` anywhere after the data), the object ends at
  * the first `endobj` at or after the declared end (after `stream` when no `/Length` fits), the rest of
  * the file without one, and `readStream` reads the data by a `/Length` that fits, and by nothing
  * else. A `/Length` too long so still takes the objects up to that `endobj` into its data (a known
- * limit: the document routes or fails to parse, and capture finds trailing bytes after a zlib stream
- * malformed). Running the data to the first `endstream` instead could end a stream before bytes a
- * reader takes as its data by `/Length`, or run it on over a later object.
+ * limit, as before: a FlateDecode stream then fails to inflate, so capture finds it malformed and the
+ * document fails to parse, while an uncompressed one is read with the following objects' bytes as its
+ * data). Running the data to the first `endstream` instead could end a stream before bytes a reader
+ * takes as its data by `/Length`, or run it on over a later object.
  *
  * An object with no `stream` before the next `endobj` ends at that `endobj`, or at a
  * `<number> <generation> obj` header before it (`nextHeaderIn`, which skips strings and comments, so
@@ -127,9 +137,12 @@ const isWhitespace = (code: number | undefined): boolean =>
  * of a stream, is still taken into it, so it goes unread (no file in the local corpus has the shape).
  * Stream data is never searched for headers: a header-shaped run of bytes there is data.
  *
- * Linear: every search for a keyword starts at or after the previous one (`forwardSearch` keeps its
- * last answer), the header check reads the bytes of each object with no stream once, and the check
- * for `endstream` at a declared end reads at most 64 bytes. A search that ran on to the end of the
+ * Linear: the cursor only moves forward, every search for a keyword starts at or after the previous
+ * one or inside the stretch it covered (`forwardSearch` keeps its last answer), none starts past a
+ * fence while it is set (so resuming after the fence never sends a search back), the header
+ * check reads the bytes of each object with no stream once, the check for `endstream` at a declared
+ * end reads at most 64 whitespace bytes and the keyword, and the whitespace after an `endstream` is
+ * walked once (only for an `endstream` before any fence). A search that ran on to the end of the
  * file once per object made this quadratic before: for `stream` past a stream-less object, and for an
  * `endstream` that is never written.
  *
@@ -154,10 +167,10 @@ const LENGTH_ENTRY = /\/Length\s+(\d+)(?!\d|\s+\d+\s+R)/;
 /**
  * Whitespace allowed between a stream's declared end and `endstream`: the EOL §7.3.8.1 asks for (CR,
  * LF or CR LF; every direct `/Length` in the local corpus lands on one of those or on `endstream`
- * itself) and room for a writer that pads more. Only a `/Length` that `endstream` follows lets a
- * stream object with no `endobj` end just after `endstream`; a gap past this is read as no `endstream`
- * there (the object runs to the `endobj` after its declared end). Bounded so the check never walks a
- * long run of whitespace (one check per object, at most this many bytes each).
+ * itself) and room for a writer that pads more. A `/Length` that fits but is not followed by
+ * `endstream` within this many whitespace bytes never ends the object at an `endstream`: the object
+ * runs to the `endobj` after its declared end. Bounded so the check never walks a long run of
+ * whitespace (one check per object, at most this many bytes and the keyword each).
  */
 const MAX_GAP_BEFORE_ENDSTREAM = 64;
 
@@ -270,12 +283,15 @@ export function scanObjects(bytes: Uint8Array, maxObjects: number): PdfObjectSca
   const findStream = forwardSearch(bytes, "stream");
   const findEndstream = forwardSearch(bytes, "endstream");
   let cursor = 0;
-  // Where an object ended early just after its `endstream` would otherwise have ended: the first
-  // `endobj` after it (the end of the file without one). No object that starts before it ends past
-  // it, so the objects found in between only ever split that span, and the scan resumes where it
-  // would have.
+  // Where a stream object that ended early just after its `endstream` would otherwise have ended: the
+  // first `endobj` after it (the end of the file without one), -1 when there is none. While it is set,
+  // every object the scan finds starts at or before it (its `endobj` is the next one the scan can
+  // reach) and ends at or before it, and the scan resumes after it, where it would have.
   let fence = -1;
   for (;;) {
+    // Cleared once the scan is past it, on every path: also when the `obj` inside its `endobj` was
+    // read as a keyword and skipped (a header that does not parse).
+    if (fence >= 0 && cursor >= fence) fence = -1;
     const keyword = findObj(cursor);
     if (keyword < 0) return { spans: objects, truncated: false };
     if (objects.length >= maxObjects) return { spans: objects, truncated: true };
@@ -320,12 +336,19 @@ export function scanObjects(bytes: Uint8Array, maxObjects: number): PdfObjectSca
       const declared = lengthMatch ? Number(lengthMatch[1]) : Number.NaN;
       const fits = Number.isFinite(declared) && dataStart + declared <= bytes.length;
       // A direct `/Length` that fits places `endstream`, which must follow its declared end; with no
-      // `/Length` that fits, the data runs to the first `endstream`.
-      const endstreamAt = fits ? endstreamAfter(bytes, dataStart + declared) : findEndstream(dataStart);
-      if (endstreamAt < 0) {
+      // `/Length` that fits, the data runs to the first `endstream`. Neither is searched for past a
+      // fence: data that runs past it is cut by it.
+      const crossesFence = fence >= 0 && fits && dataStart + declared > fence;
+      const endstreamAt = crossesFence ? -1 : fits ? endstreamAfter(bytes, dataStart + declared) : findEndstream(dataStart);
+      if (crossesFence || (fence >= 0 && endstreamAt > fence)) {
+        // Data the fence cuts is not handed out: the object ends before `stream`, so `readStream`
+        // finds no stream in it (the scan without the fence took these bytes into the stream object
+        // before it, and no reader read them as this object's data).
+        bodyEnd = streamAt;
+        cursor = fence + "endobj".length;
+      } else if (endstreamAt < 0) {
         // No `endstream` where it should be: up to the first `endobj` at or after the declared end
-        // (after `stream` when no `/Length` fits), the rest of the file without one. `readStream` then
-        // reads the data by a `/Length` that fits, and by nothing else.
+        // (after `stream` when no `/Length` fits), the rest of the file without one.
         const endobjAfterData = fits ? findEndobj(dataStart + declared) : endobjAt;
         bodyEnd = endobjAfterData >= 0 ? endobjAfterData : bytes.length;
         cursor = bodyEnd + "endobj".length;
@@ -333,18 +356,30 @@ export function scanObjects(bytes: Uint8Array, maxObjects: number): PdfObjectSca
         const afterEndstream = endstreamAt + "endstream".length;
         let next = afterEndstream;
         while (isWhitespace(bytes[next])) next += 1;
-        const closed = startsWithAscii(bytes, next, "endobj");
-        bodyEnd = closed ? next : afterEndstream;
-        cursor = closed ? next + "endobj".length : afterEndstream;
-        if (!closed && fence < 0) {
+        if (startsWithAscii(bytes, next, "endobj")) {
+          bodyEnd = next;
+          cursor = next + "endobj".length;
+        } else if (fits) {
+          // No `endobj` after an `endstream` that a `/Length` placed: end just after `endstream`, and
+          // fence the bytes up to the `endobj` the object would otherwise have ended at (inside a
+          // fence, that is the same fence: this `endstream` lies before it).
+          bodyEnd = afterEndstream;
+          cursor = afterEndstream;
           const endobjAfter = findEndobj(afterEndstream);
           fence = endobjAfter >= 0 ? endobjAfter : bytes.length;
+        } else {
+          // No `/Length` that fits: the first `endstream` may be data, so the object runs on to the
+          // first `endobj` after it (the end of the file without one), and the bytes in between are
+          // never searched for objects.
+          const endobjAfter = findEndobj(afterEndstream);
+          bodyEnd = endobjAfter >= 0 ? endobjAfter : bytes.length;
+          cursor = bodyEnd + "endobj".length;
         }
       }
     } else if (endobjAt >= 0) {
       bodyEnd = endobjAt;
       cursor = endobjAt + "endobj".length;
-    } else if (fence >= 0 && bodyStart < fence) {
+    } else if (fence >= 0) {
       // No `endobj` after this object, so the fence is the end of the file: run to it, as the stream
       // object that set it would have.
       bodyEnd = bytes.length;
@@ -352,11 +387,6 @@ export function scanObjects(bytes: Uint8Array, maxObjects: number): PdfObjectSca
     } else {
       return { spans: objects, truncated: true };
     }
-    if (fence >= 0 && bodyStart < fence && bodyEnd > fence) {
-      bodyEnd = fence;
-      cursor = fence + "endobj".length;
-    }
-    if (fence >= 0 && cursor >= fence) fence = -1;
     objects.push({ objectNumber, bodyStart, bodyEnd });
   }
 }

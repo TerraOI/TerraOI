@@ -1581,12 +1581,51 @@ describe("extractPdfTextLayer", () => {
       );
     };
 
-    it.each([
-      ["a direct /Length and no endobj", (zlib: string) => `4 0 obj\n<< /Length ${zlib.length} /Filter /FlateDecode >>\nstream\n${zlib}\nendstream\n`],
-      ["an indirect /Length and no endobj", (zlib: string) => `7 0 obj\n${zlib.length}\nendobj\n4 0 obj\n<< /Length 7 0 R /Filter /FlateDecode >>\nstream\n${zlib}\nendstream\n`],
-    ])("a content stream with %s, written before the page tree: extracted", async (_label, contentObject) => {
+    it("a content stream with a direct /Length and no endobj, written before the page tree: extracted", async () => {
+      const contentObject = (zlib: string): string => `4 0 obj\n<< /Length ${zlib.length} /Filter /FlateDecode >>\nstream\n${zlib}\nendstream\n`;
       const result = await extractPdfTextLayer(await document(contentObject));
       expect(result).toMatchObject({ outcome: "extracted", pages: [{ page: 1, text: TEXT }], text: TEXT, notes: [] });
+    });
+
+    it("a content stream with an indirect /Length and no endobj still takes the catalog after it, as before: the page tree is found by the fallback", async () => {
+      // A known limit. No /Length places this endstream, so it may be the word inside the data, and
+      // the object runs on to the next endobj (the catalog's): the bytes after an endstream are
+      // searched for objects only when a direct /Length placed it.
+      const contentObject = (zlib: string): string => `7 0 obj\n${zlib.length}\nendobj\n4 0 obj\n<< /Length 7 0 R /Filter /FlateDecode >>\nstream\n${zlib}\nendstream\n`;
+      const result = await extractPdfTextLayer(await document(contentObject));
+      expect(result).toMatchObject({ outcome: "extracted", text: TEXT, notes: ["page_tree_fallback"] });
+    });
+
+    it("a header-shaped run after an endstream inside data with no usable /Length is never read as a later revision", async () => {
+      // Object 7's /Length is indirect, so its data runs to its first endstream; what follows that
+      // endstream up to the next endobj stays in object 7, and the decoy object 4 inside it is data.
+      const decoy = "7 0 obj\n<< /Length 8 0 R >>\nstream\nxx endstream\n4 0 obj << >> stream\nBT /F1 12 Tf (FAKE) Tj ET\nendstream yy\nendstream\nendobj\n";
+      const contentObject = (zlib: string): string => `4 0 obj\n<< /Length ${zlib.length} /Filter /FlateDecode >>\nstream\n${zlib}\nendstream\nendobj\n${decoy}`;
+      const result = await extractPdfTextLayer(await document(contentObject));
+      expect(result).toMatchObject({ outcome: "extracted", text: TEXT, notes: [] });
+    });
+
+    it.each([
+      ["no endobj", ""],
+      ["its own endobj", "endobj\n"],
+    ])("a content stream cut by the endobj after a stream with no endobj (with %s) is never read in part: the page routes", async (_label, close) => {
+      // The word endobj inside object 5's data is the first one after object 4's endstream, so it
+      // bounds what the scan finds there. Read up to it, the page would publish the text before it as
+      // the whole page; the object ends before its stream instead, as if it were missing.
+      const content = "BT /F1 12 Tf 72 712 Td (Hello world) Tj (endobj) Tj ET";
+      const bytes = fromLatin1(
+        [
+          "%PDF-1.4\n",
+          "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+          "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+          "3 0 obj\n<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>\nendobj\n",
+          "4 0 obj\n<< /Length 3 >>\nstream\nabc\nendstream\n",
+          `5 0 obj\n<< /Length ${content.length} >>\nstream\n${content}\nendstream\n${close}`,
+          "trailer\n<< /Root 1 0 R >>\n%%EOF\n",
+        ].join(""),
+      );
+      const result = await extractPdfTextLayer(bytes);
+      expect(result).toMatchObject({ outcome: "no_text_layer", text: "", notes: ["content_stream_missing", "no_text_layer"] });
     });
 
     it("a content stream whose /Length runs past its endobj into the page tree still takes the page tree: parse_failed, never extracted", async () => {
