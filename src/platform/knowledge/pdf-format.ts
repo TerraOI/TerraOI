@@ -310,6 +310,47 @@ export function parseFilterChain(dict: string): string[] {
   return rooted && !closed ? [UNREADABLE_FILTER] : [];
 }
 
+/** Bytes that end a name token (§7.2.2 whitespace and delimiters), as a table: hot in `hasNameToken`. */
+const NAME_END = new Uint8Array(256);
+for (const ch of PDF_DELIMITERS) NAME_END[ch.charCodeAt(0)] = 1;
+
+const hexDigit = (code: number | undefined): number => {
+  if (code === undefined) return -1;
+  if (code >= 0x30 && code <= 0x39) return code - 0x30;
+  const lower = code | 0x20;
+  return lower >= 0x61 && lower <= 0x66 ? lower - 0x57 : -1;
+};
+
+/**
+ * Whether the name token `/<name>` appears anywhere in `bytes`, spelled plainly or with `#xx`
+ * escapes (ISO 32000-1 §7.3.5: `/Type#30` is `/Type0`), with or without whitespace before it
+ * (`/Subtype/Type0`). Work per `/` is bounded by `name.length`, so the scan is linear on any input.
+ * It cannot tell a string or a stream payload from structure: use it only where a false "yes" is
+ * the safe answer.
+ */
+export function hasNameToken(bytes: Uint8Array, name: string): boolean {
+  for (let i = 0; i < bytes.length; i += 1) {
+    if (bytes[i] !== 0x2f) continue;
+    let j = i + 1;
+    let matched = 0;
+    while (matched < name.length && j < bytes.length && NAME_END[bytes[j] as number] !== 1) {
+      let code = bytes[j] as number;
+      let width = 1;
+      const hi = code === 0x23 ? hexDigit(bytes[j + 1]) : -1;
+      const lo = hi >= 0 ? hexDigit(bytes[j + 2]) : -1;
+      if (lo >= 0) {
+        code = hi * 16 + lo;
+        width = 3;
+      }
+      if (code !== name.charCodeAt(matched)) break;
+      matched += 1;
+      j += width;
+    }
+    if (matched === name.length && (j >= bytes.length || NAME_END[bytes[j] as number] === 1)) return true;
+  }
+  return false;
+}
+
 /** The only chain this codebase can fully decode today: exactly one filter, FlateDecode. */
 export function isFlateOnlyChain(filters: readonly string[]): boolean {
   return filters.length === 1 && filters[0] === FLATE_FILTER;

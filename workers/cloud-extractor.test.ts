@@ -114,6 +114,28 @@ describe("createCloudExtractor (T-211 × T-212)", () => {
     expect(result.notes).toContain("undecoded_glyph_codes");
   });
 
+  it("a PDF with one page behind an undecodable filter retargets whole as unsupported_filter (T-212)", async () => {
+    const good = "Payload capacity stays under 120 kg on pad Alpha during the pre-flight check.";
+    const bytes = await buildSyntheticPdf({
+      pages: [{ lines: [good] }, { filters: ["LZWDecode"], lines: [good] }, { lines: [good] }],
+    });
+    const result = await extractor.extract({ payload: BASE_PAYLOAD, bytes });
+    expect(result).toMatchObject({ outcome: "needs_local_box", reason: "unsupported_filter" });
+    expect(result.notes).toContain("unsupported_filter_lzwdecode");
+  });
+
+  it("a PDF shown with a /Type0 font retargets as replacement_ratio_high (T-212)", async () => {
+    const pdf = await buildSyntheticPdf({
+      pages: [{ lines: ["Payload capacity stays under 120 kg on pad Alpha during the pre-flight check."] }],
+    });
+    const bytes = new TextEncoder().encode(
+      Array.from(pdf, (b) => String.fromCharCode(b)).join("").replace("/Subtype /Type1", "/Subtype /Type0"),
+    );
+    const result = await extractor.extract({ payload: BASE_PAYLOAD, bytes });
+    expect(result).toMatchObject({ outcome: "needs_local_box", reason: "replacement_ratio_high" });
+    expect(result.notes).toContain("composite_font_type0");
+  });
+
   it("extracts DOCX with a section locator and no organisation field", async () => {
     const bytes = syntheticDocx(["3.2 Compass check", "Calibrate within 2 m of the pad."]);
     const result = await extractor.extract({ payload: BASE_PAYLOAD, bytes });
