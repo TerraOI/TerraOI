@@ -578,7 +578,20 @@ interface ObjectStreamRead {
   entries: CompressedObjectEntry[] | null;
 }
 
-const UNREAD_STREAM: ObjectStreamRead = { inflated: false, data: null, header: null, retry: null, hasType0: false, first: null, entries: null };
+/**
+ * A stream that was not read, fresh each time: the reads are mutated after this (`indexObjectStreams`,
+ * and the release before the pages inflate), so one shared object would carry a write to every stream
+ * of every document that pushed it.
+ */
+const unreadStream = (retry: PdfStreamData | null = null): ObjectStreamRead => ({
+  inflated: false,
+  data: null,
+  header: null,
+  retry,
+  hasType0: false,
+  first: null,
+  entries: null,
+});
 
 /** An object stream's `/First` (§7.5.7), or null when there is none or it is past `MAX_OBJECT_STREAM_HEADER`. */
 function firstOf(stream: PdfStreamData): number | null {
@@ -616,7 +629,7 @@ async function readObjectStreams(
     // Each inflate has a fixed setup cost, so a flood of tiny object streams would cost more time
     // than its bytes suggest; past the cap the rest are unread, which routes (the safe side).
     if (streams.length >= MAX_OBJECT_STREAMS) {
-      streams.push(UNREAD_STREAM);
+      streams.push(unreadStream());
       break;
     }
     // Cut at the span: readStream's `stream` search and its `endstream` fallback (no usable
@@ -629,14 +642,14 @@ async function readObjectStreams(
       !isFlateOnlyChain(stream.filters) ||
       hasNameToken(bytes.subarray(span.bodyStart, span.bodyStart + stream.dict.length), "DecodeParms")
     ) {
-      streams.push(UNREAD_STREAM);
+      streams.push(unreadStream());
       continue;
     }
     const inflated = budgetLeft > 0 ? await inflateStream(stream, budgetLeft) : null;
     if (!inflated?.ok) {
       // Corrupt, it is unread for good; out of budget, it is retried after the pages. Either way it
       // may have decoded what it was allowed, twice when the CR reading was tried as well.
-      streams.push(inflated?.reason === "corrupt" ? UNREAD_STREAM : { ...UNREAD_STREAM, retry: stream });
+      streams.push(unreadStream(inflated?.reason === "corrupt" ? null : stream));
       if (inflated) spent += budgetLeft * (inflated.reason === "corrupt" && stream.dataWithCr ? 2 : 1);
       budgetLeft = 0;
       continue;
