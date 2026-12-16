@@ -26,6 +26,11 @@
 /scripts/lanes.mjs             @wyu610
 /scripts/migrations.mjs        @wyu610
 /scripts/provisional.mjs       @wyu610
+# Release gate and rollback (#467): the preflight runs in deploy-staging.yml before any deploy, and
+# workers-rollback.mjs is the only repo script that can roll back the production Worker.
+/scripts/check-release-preflight.mjs @wyu610
+/scripts/release-preflight.mjs       @wyu610
+/scripts/workers-rollback.mjs        @wyu610
 /AGENTS.md                     @wyu610
 /wrangler.jsonc                @wyu610
 /docs/plan/                    @wyu610

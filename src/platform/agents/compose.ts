@@ -3,10 +3,10 @@ import { z } from "zod";
 import {
   Answer,
   ChunkEvidence,
+  Claim,
   ClaimType,
   FormFieldEvidence,
   RecordEvidence,
-  type Claim,
   type RefusalKey,
 } from "@/contracts/answer";
 import { maxDataClass, type DataClass } from "@/contracts/data-class";
@@ -208,6 +208,36 @@ const ComposeCandidate = z
         message: "claim ids must be unique",
       });
     }
+    // #458: a claim the frozen `Claim` contract would refuse (an authority outside its taxonomy, an
+    // evidence-free inference with no limitation) fails here, so the gateway records the attempt as
+    // `invalid_output` and the chain advances, instead of `Answer.parse` throwing after compose and
+    // the run reading as an outage. The placeholder span only satisfies the shape: pass 1 derives the
+    // real one (ADR-0008). One contract rule is left to pass 1 on purpose: a non-inference claim that
+    // cites nothing is dropped there as `no_evidence_bound`, an audited drop that ends `refused` when
+    // nothing else survives (T-402's uncited-obedience cases pin that), not a provider failure.
+    candidate.claims.forEach((claim, index) => {
+      const uncitedFact =
+        claim.type !== "inference" && claim.evidence.length === 0;
+      const checked = Claim.safeParse({
+        ...claim,
+        verificationStatus: "unverified",
+        evidence: claim.evidence.map((ref) =>
+          ref.kind === "chunk"
+            ? { ...ref, span: { startChar: 0, endChar: 0 } }
+            : ref,
+        ),
+      });
+      if (!checked.success) {
+        for (const issue of checked.error.issues) {
+          if (uncitedFact && issue.path[0] === "evidence") continue;
+          ctx.addIssue({
+            code: "custom",
+            path: ["claims", index, ...issue.path],
+            message: issue.message,
+          });
+        }
+      }
+    });
   });
 type ComposeCandidate = z.infer<typeof ComposeCandidate>;
 
@@ -313,6 +343,24 @@ function packTruncationNote(
 ): string | undefined {
   if (packLength >= evidenceLength) return undefined;
   return `This answer used ${packLength} of ${evidenceLength} retrieved chunks: the expert's evidence limit is fewer chunks than retrieval returned.`;
+}
+
+/** `Answer.summary`'s bound in the frozen contract. */
+const SUMMARY_MAX = 8000;
+
+/**
+ * The summary an employee sees when no semantic verifier stood behind the composer's prose (ruling on
+ * #457): plan §12.1 keeps quoted source text distinct from interpretation, §9.3 forbids showing
+ * unverified factual text, and ADR-0009 already makes a refusal's summary platform-authored. So it
+ * is the surviving claims' own texts, in order, cut to the contract's bound without leaving half of a
+ * surrogate pair at the end.
+ */
+function platformSummary(claims: readonly Claim[]): string {
+  const joined = claims.map((claim) => claim.text).join(" ");
+  if (joined.length <= SUMMARY_MAX) return joined;
+  const last = joined.charCodeAt(SUMMARY_MAX - 1);
+  const end = last >= 0xd800 && last <= 0xdbff ? SUMMARY_MAX - 1 : SUMMARY_MAX;
+  return joined.slice(0, end);
 }
 
 export async function composeAnswer(
@@ -616,7 +664,14 @@ export async function composeAnswer(
       ...safeAnswerBase(input, dataClass),
       status,
       ...(refusal === null ? {} : { refusalKey: refusal.key }),
-      summary: refusal === null ? composedParsed.summary : refusal.summary,
+      // The composer's summary is delivered only when pass 2 ran; replacing it on a failing summary
+      // verdict is T-215's. Otherwise it is platform-authored from what survived (#457).
+      summary:
+        refusal !== null
+          ? refusal.summary
+          : audit.semanticVerification === "ran"
+            ? composedParsed.summary
+            : platformSummary(claims),
       claims,
       unknowns:
         refusal === null

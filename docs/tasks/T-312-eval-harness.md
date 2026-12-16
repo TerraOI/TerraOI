@@ -11,6 +11,17 @@ These supersede anything below that disagrees.
 - **Pilot feedback** ([#102](https://github.com/TerraOI/TerraOI/issues/102)): `draft_eval_case_from_feedback_v1` creates `origin = 'pilot'` drafted rows; `eval_cases` gains `data_class` (highest of run evidence and conversation) and `derived_from_run_id`/`derived_from_message_id`; export refuses any `origin = 'pilot'` row (tested); pilot cases count toward the running set and the exit report, not the pilot-entry threshold.
 - **Format defects** ([#137](https://github.com/TerraOI/TerraOI/issues/137)), in the first PR with **ADR-0010**: `expectedEvidence` is `[]` while `drafted` and ≥ 1 in the approved export when `citationRequired`; M1 evidence for document QA is `chunk` only (no widening of §3); a new `expectedRefusalKey` (`no_evidence`, `insufficient_support`, `out_of_scope`, `unavailable`), required exactly when `expectedAnswerStatus` is `refused` or `unavailable` and paired with it, scored as its own dimension against `Answer.refusalKey`. The validator tests each rule. Mechanical draft fixes in the same PR: `SITE-02`/`SITE-09` → `SYNTH-SITE-02`/`SYNTH-SITE-09`; `SYNTH-UAV-MAN-A17` added to `UAV-E013`'s `expectedFixtures`. At review (not by editing drafts): `UAV-E013`, `UAV-E022`, `GPR-E012` restated as `source_fact` or rejected; `UAV-E046`, `GPR-E046` rejected; unresolved-project cases take the highest candidate class (§6.2).
 
+## Supervisor rulings to apply (2026-12-08)
+[#474 ruling](https://github.com/TerraOI/TerraOI/issues/474#issuecomment-7521300858). These supersede anything below that disagrees.
+- **The nightly never reports "passed" without a measurement.** It now runs 18 Vitest files that `pnpm verify` already runs on every PR, and its summary says "passed". Until a live run happens:
+  - `scripts/eval-nightly.mjs` gates on three things and names each one missing: the five staging secrets, a wired live asker, and at least one approved case per expert (`loadApprovedEvalCases`).
+  - While any is missing it prints `unavailable: <each missing item>`, the summary step turns that into a `::warning::`, and the job exits 0 (#74's rule stands).
+  - The Vitest stand-in stops running in the nightly.
+  - Once live, the summary says `measured` with the §14.1 table from `evaluatePublishGate`, or `failed` on a harness error or a `provider_outage`/`corpus_generation_drift` run. A short threshold does not fail the job. "passed" is not in the vocabulary.
+  - This depends on nothing and can land now.
+- **This packet wires the live asker.** One PR, stacked after [T-116](./T-116-provider-configuration.md) PR-5b, builds the staging `GatewayDeps` and calls `runExpertEvalAndPersist` once per expert. It also waits on #333, #396 and the leads' approvals (§20.8). The comment at `scripts/eval-nightly.mjs:53` names this packet, not T-315 or T-403.
+- **Owns** gains `scripts/eval-nightly.mjs` and `scripts/eval-nightly.test.mjs`, which PR-7a added (#74) but no packet listed.
+
 ## Goal
 An expert version is only as good as its approved case set. This packet lands the harness: F34 drafts
 candidate cases from published collection versions (marked `agent_drafted`, and never drafted from a
@@ -28,6 +39,7 @@ selectable for rollback. A fast subset runs on PRs; the full set runs nightly on
   merged migrations are never edited
 - `supabase/tests/database/090_eval_cases_and_runs.test.sql`; the `pnpm eval:ci` / `pnpm eval:nightly`
   script entries in `package.json` (shared root config — coordinate the change in the daily sync)
+- `scripts/eval-nightly.mjs` and `scripts/eval-nightly.test.mjs` (#74; listed by the [#474 ruling](https://github.com/TerraOI/TerraOI/issues/474#issuecomment-7521300858))
 
 ## Must not edit
 `.github/` other than `.github/workflows/eval-nightly.yml`, which this packet owns since [#74](https://github.com/TerraOI/TerraOI/issues/74) (protected: supervisor review); `src/contracts/` beyond `eval-case.ts` ([#84](https://github.com/TerraOI/TerraOI/issues/84)); merged migrations;
@@ -67,6 +79,12 @@ not *published*, until this packet's F36 gate can pass.
       the wrong way; a corpus generation that changed mid-run discards the run; F36 refuses publication when any
       threshold or the approved count is short and the previous expert version stays selectable; a case whose
       expected source was revoked (T-213) re-queues for review instead of silently scoring zero
+- [ ] negative (#474): `scripts/eval-nightly.test.mjs` — with the staging secrets set but no live asker, or with
+      no approved case for one expert, the nightly reports `unavailable` naming each missing item and exits 0;
+      the stand-in Vitest command is not run; the summary step never writes "passed". No existing assertion is
+      loosened
+- [ ] positive (#474): once the live asker is wired, the nightly calls `runExpertEvalAndPersist` for each expert
+      and its summary reports `measured` with the §14.1 table, or `failed` on a harness or infrastructure error
 
 ## Done evidence
 `pnpm eval:ci` subset output in the PR; `pnpm verify`; `pnpm db:test` (CI `database` job — no Docker on

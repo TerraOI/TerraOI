@@ -87,6 +87,12 @@ jobs:
           cache: pnpm
       - if: steps.gate.outputs.ready == 'true'
         run: pnpm install --frozen-lockfile
+      # T-404 / #467: the §17.2 step-2 release preflight is the gate, so it runs before the schema
+      # push and both deploys. Exit 1 is a finding, exit 2 means the check could not run; either stops
+      # the job here, before staging changes.
+      - name: Release preflight (staging env)
+        if: steps.gate.outputs.ready == 'true'
+        run: node scripts/check-release-preflight.mjs --env staging
       - name: Apply migrations to staging (compatible changes first, plan §17.2)
         if: steps.gate.outputs.ready == 'true'
         env:

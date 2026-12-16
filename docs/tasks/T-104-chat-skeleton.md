@@ -3,6 +3,11 @@
 Lane: 1 · Week: 1 · Protected: yes (`supabase/migrations/`) · Depends on: T-002, T-003, T-102, T-103, T-113, T-114, T-115 · Status: in progress (wyuinline) — **code complete; staging evidence owed** ([T-004](T-004-infrastructure.md) §20.8 / COORDINATION §6a). Open for review as [PR #178](https://github.com/TerraOI/TerraOI/pull/178) (`t-104-chat-skeleton`): migration `20261120216000_chat_persistence.sql`, `src/platform/chat/`, `/chat`, pgTAP slot **035**. Narrative evidence stays in the PR body (Round-1 B4). Branch: `t-104-chat-skeleton`
 Plan refs: §9.1–§9.4, §6.1–§6.2, §10.1; F17, F22, F23 (and the client half of F21)
 
+## Supervisor rulings to apply (2026-12-06)
+These supersede anything below that disagrees. From the T-402 finding [#459](https://github.com/TerraOI/TerraOI/issues/459) ([ruling](https://github.com/TerraOI/TerraOI/issues/457#issuecomment-7466186623)).
+- **A store refusal before the first frame is a status code, not an empty 200.** Every store step that runs before the first frame (conversation, question, run, resume; `run-chat.ts`:164-207 at `27b3e66`) moves ahead of the point where `http.ts` returns the SSE response. Failures map through `http.ts`'s existing helpers: `refused` (42501) is 403 with the shared generic message (`store.ts`:311), `membership` (28000) is 401, and `backend` or `not_configured` is 503. A store failure after the first frame ends in a claim-free `unavailable` template frame, as the `complete` stage already does. No contract change.
+- **Proof:** re-pin `run-chat.test.ts`:477-485, add an `http.test.ts` case, and tighten T-402's `forged-history.loopback.test.ts`:484-500 under FAQ-0007 (see T-402's 2026-12-06 ruling and [FAQ-0032](../FAQ.md)). Add a pgTAP assertion that `chat_ensure_conversation_v1` with a foreign id gives 42501, in `035` with a copy in `110` (T-402 S7).
+
 ## Goal
 An employee picks an expert, asks a question on the tenant origin, sees typed progress events, and
 receives only a **verified, audited** answer with citations — the walking-skeleton end of the loop,
