@@ -9,7 +9,7 @@
 --   R-1 (embedding_indexes provider_key/model readable by members) is fixed by #468, which added
 --   both columns to assertion 50; and
 --   R-2 (ingestion_jobs.lease_token readable by members) is closed by
---   20261209110000_lease_token_column_privilege.sql (#469), pinned by 51 here and 045 #182-183.
+--   20261217210000_lease_token_column_privilege.sql (#469), pinned by 51 here and 045 #182-183.
 --
 -- What this file does NOT prove, so nothing here is read as more than it is:
 --   * the citation surface (F24 re-authorization at citation open, T-203 / #296) and the derived

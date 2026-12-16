@@ -1694,7 +1694,7 @@ $allowjobfn$, '181 toi_job_api executes exactly the ten job_api functions the mi
    || '#134)');
 
 -- 182-183 close R-2 (#299 ruling, #469, FAQ-0028): a lease token is a capability, so no request role
--- reads it. 20261209110000_lease_token_column_privilege.sql replaces the table-level SELECT with a
+-- reads it. 20261217210000_lease_token_column_privilege.sql replaces the table-level SELECT with a
 -- column list. has_column_privilege is true while any table-level grant stands, so 182 also fails if
 -- the table grant comes back; 183 pins the exact readable set, so lease_fence stays readable and a
 -- column added later is not readable until a migration names it.
