@@ -20,7 +20,7 @@
 
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(157);
+select plan(158);
 
 -- ---------------------------------------------------------------- probes: SQLSTATE or a value
 create function pg_temp.try_draft(
@@ -927,7 +927,7 @@ select is((select ks.current_version_id is null and v.state = 'awaiting_review'
           true,
   '129 the unreviewed form version is still awaiting_review and not retrievable at the end');
 
--- ------------------------------------- 130..154 draft reopen and correction prefill reads (#220 N1, N2)
+-- ------------------------- 130..154 (and 138b) draft reopen and correction prefill reads (#220 N1, N2)
 -- `20261204110000_forms_draft_read.sql`: two SECURITY INVOKER reads in the FAQ-0011 shape, so the
 -- form_submissions RLS policies (author_read, submitted_read) are the ceiling and the explicit
 -- predicates only narrow them. State here: template ...001 is retired, ...002 (Site A v1) and ...0b2
@@ -992,7 +992,11 @@ set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a4';
 insert into pg_temp.drafts (tag, result) values
   ('a4_resume', pg_temp.try_draft('11111111-1111-4111-8111-111111111111'::uuid,
                                   '80000000-0000-4000-8000-000000000002'::uuid, 'v1',
-                                  '{"location": "resume grid", "observation": "resume note"}'::jsonb));
+                                  '{"location": "resume grid", "observation": "resume note"}'::jsonb)),
+  -- #471: the same author's draft in company2, so 138 has a real company2 row to keep out.
+  ('a4_company2', pg_temp.try_draft('22222222-2222-4222-8222-222222222222'::uuid,
+                                    '80000000-0000-4000-8000-000000000003'::uuid, 'v1',
+                                    '{"line_id": "L-471", "passes": 1}'::jsonb));
 select is(pg_temp.try_list_drafts('11111111-1111-4111-8111-111111111111',
                                   '80000000-0000-4000-8000-000000000002'),
           (select result from pg_temp.drafts where tag = 'a4_resume'),
@@ -1007,6 +1011,11 @@ select is(pg_temp.try_list_drafts('11111111-1111-4111-8111-111111111111', null),
           (select string_agg(result, ',' order by result) from pg_temp.drafts
             where tag in ('a4_uav', 'a4_resume')),
   '138 a null template lists all of the author''s drafts in the scoped tenant only, not company2''s');
+select ok((select result from pg_temp.drafts where tag = 'a4_company2')
+             ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+          and strpos(pg_temp.try_list_drafts('22222222-2222-4222-8222-222222222222', null),
+                     (select result from pg_temp.drafts where tag = 'a4_company2')) > 0,
+  '138b the author''s company2 draft exists and lists under company2''s scope, so 138 keeps a real row out (#471)');
 
 set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
 select is(strpos(pg_temp.try_list_drafts('11111111-1111-4111-8111-111111111111', null),

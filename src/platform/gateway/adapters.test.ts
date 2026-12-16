@@ -234,11 +234,13 @@ describe("workers_ai adapter (Cloudflare Workers AI REST)", () => {
       maxOutputUnits: 200,
       timeoutMs: 5_000,
     });
+    // Issue #87: no Workers AI finish field is verified until a recorded staging response for the
+    // pinned model is committed as a fixture (#396), so a success envelope reports "unknown".
     expect(outcome).toEqual({
       ok: true,
       text: "Set the gain to 4.",
       model: "hosted-beta",
-      finishReason: "stop",
+      finishReason: "unknown",
       usage: { inputUnits: 22, outputUnits: 5 },
     });
     const [request] = capture.requests;
@@ -246,6 +248,26 @@ describe("workers_ai adapter (Cloudflare Workers AI REST)", () => {
       "https://api.cloudflare.com/client/v4/accounts/synthetic-account/ai/run/hosted-beta",
     );
     expect(new Headers(request?.init.headers).get("authorization")).toBe("Bearer synthetic-token");
+  });
+
+  it('reads no guessed finish field: an envelope carrying one still reports "unknown" (issue #87)', async () => {
+    const capture = capturingFetch([
+      () =>
+        Response.json({
+          success: true,
+          result: { response: "Set the", finish_reason: "stop", stop_reason: "end_turn" },
+        }),
+    ]);
+    const outcome = await adapterFor(capture.fetch).complete({
+      attemptId: "attempt-1",
+      model: "hosted-beta",
+      task: "condense",
+      dataClass: "public",
+      messages: [{ role: "user", text: "Summarise." }],
+      maxOutputUnits: 200,
+      timeoutMs: 5_000,
+    });
+    expect(outcome).toMatchObject({ ok: true, text: "Set the", finishReason: "unknown" });
   });
 
   it("a context-length rejection is context_overflow, and the body is not carried out", async () => {
