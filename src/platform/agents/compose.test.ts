@@ -1111,12 +1111,15 @@ describe("pass 2 judges the summary; the audit records who verified (#457 ruling
     statuses: Record<string, SemanticVerdict["status"]>,
     summary: SemanticVerification["summaryVerdict"],
     seen: { summary?: string }[] = [],
+    unjudged: readonly string[] = [],
   ): SemanticVerifierPort {
     return {
       async verify(call) {
         seen.push({ summary: call.summary });
         return verification(
-          call.claims.map((claim) => ({ claimId: claim.id, status: statuses[claim.id] ?? "supported" })),
+          call.claims
+            .filter((claim) => !unjudged.includes(claim.id))
+            .map((claim) => ({ claimId: claim.id, status: statuses[claim.id] ?? "supported" })),
           {
             summaryVerdict: summary,
             verifiedBy: VERIFIED_BY,
@@ -1138,12 +1141,12 @@ describe("pass 2 judges the summary; the audit records who verified (#457 ruling
     };
   }
 
-  async function composeWith(port: SemanticVerifierPort) {
+  async function composeWith(port: SemanticVerifierPort, composed: string = TWO_FACTS) {
     const h = depsOf(
       // Claude is registered so the verify route has an eligible tier; the hand port answers for it.
       {
-        local_box: [answered(TWO_FACTS, "open-weights-alpha")],
-        claude: [answered(TWO_FACTS, "hosted-gamma")],
+        local_box: [answered(composed, "open-weights-alpha")],
+        claude: [answered(composed, "hosted-gamma")],
       },
       { semanticVerifier: port },
     );
@@ -1175,6 +1178,52 @@ describe("pass 2 judges the summary; the audit records who verified (#457 ruling
     const { answer, audit } = await composeWith(portOf({}, undefined));
     expect(answer.summary).toBe(platformSummaryFromClaims(answer.claims));
     expect(audit.summaryVerdict).toBeNull();
+    expect(audit.summaryReplaced).toBe(true);
+  });
+
+  it("an unsupported summary verdict replaces the summary (the ruling's main case)", async () => {
+    const { answer, audit } = await composeWith(
+      portOf({}, { status: "unsupported", reason: "Not in the cited spans." }),
+    );
+    expect(audit.droppedByVerifier).toEqual([]);
+    expect(answer.status).toBe("answered");
+    expect(answer.summary).not.toBe(COMPOSER_SUMMARY);
+    expect(answer.summary).toBe(platformSummaryFromClaims(answer.claims));
+    expect(audit.summaryVerdict).toEqual({ status: "unsupported", reason: "Not in the cited spans." });
+    expect(audit.summaryReplaced).toBe(true);
+  });
+
+  it("the wired verifier's missing_verdict for the summary replaces it", async () => {
+    // verifier-pass2 reports a summary it sent but got no verdict for as unsupported/missing_verdict.
+    const { answer, audit } = await composeWith(
+      portOf({}, { status: "unsupported", reason: "missing_verdict" }),
+    );
+    expect(answer.summary).not.toBe(COMPOSER_SUMMARY);
+    expect(answer.summary).toBe("Calibrate the antenna Ground the aircraft");
+    expect(audit.summaryVerdict).toEqual({ status: "unsupported", reason: "missing_verdict" });
+    expect(audit.summaryReplaced).toBe(true);
+  });
+
+  it("a supported summary is still replaced when a requirement claim it was judged with is withheld", async () => {
+    // Pass 2 ran but returned no verdict for the requirement claim, so §12.1 withholds it.
+    const withRequirement = candidate([
+      claimOf("c1", "source_fact", "Calibrate the antenna", [
+        ref("chk-0001", VERSION_A, "Calibrate the antenna"),
+      ]),
+      claimOf("c2", "requirement", "Ground the aircraft", [
+        ref("chk-0003", VERSION_C, "Ground the aircraft"),
+      ]),
+    ]);
+    const { answer, audit } = await composeWith(
+      portOf({}, { status: "supported" }, [], ["c2"]),
+      withRequirement,
+    );
+    expect(audit.semanticVerification).toBe("ran");
+    expect(audit.droppedByVerifier).toEqual([]);
+    expect(audit.withheldRequirementClaims).toBe(1);
+    expect(answer.status).toBe("partial");
+    expect(answer.claims.map((claim) => claim.id)).toEqual(["c1"]);
+    expect(answer.summary).toBe("Calibrate the antenna");
     expect(audit.summaryReplaced).toBe(true);
   });
 
