@@ -393,3 +393,68 @@ describe("listInvitations (T-202, #179 ruling)", () => {
     await expect(listVia(() => errorResponse("XX000", 500)).outcome).resolves.toEqual(UNAVAILABLE);
   });
 });
+
+describe("duplicate key copy (23505, T-202)", () => {
+  function clientAnswering(code: string) {
+    const { fetchImpl } = recordingFetch(async () => errorResponse(code, 409));
+    return createAdminRpcClient({
+      postgrestBaseUrl: "https://db.example/rest/v1",
+      publishableKey: PUBLISHABLE_KEY,
+      fetchImpl,
+    });
+  }
+  const AUTH = { context: CTX, accessToken: TOKEN };
+  const PROJECT_INPUT = { ...AUTH, key: "site-z", name: "Site Z", visibility: "project" } as const;
+  const COLLECTION_INPUT = {
+    ...AUTH,
+    key: "site-z-docs",
+    name: "Site Z documents",
+    service: "gpr",
+    dataClass: "internal",
+    projectId: null,
+  } as const;
+  const RENAME_INPUT = { ...AUTH, collectionId: PROJECT, name: "Site Z documents" };
+  const GENERIC = { ok: false, kind: "constraint", message: SAFE_ADMIN_RPC_MESSAGE.constraint };
+
+  it("says what is already in use where the only unique keys are this workspace's own", async () => {
+    const client = clientAnswering("23505");
+    await expect(client.createProject(PROJECT_INPUT)).resolves.toEqual({
+      ok: false,
+      kind: "constraint",
+      message: "That key is already in use in this workspace.",
+    });
+    await expect(client.createCollection(COLLECTION_INPUT)).resolves.toEqual({
+      ok: false,
+      kind: "constraint",
+      message: "That key or name is already in use in this workspace.",
+    });
+    await expect(client.renameCollection(RENAME_INPUT)).resolves.toEqual({
+      ok: false,
+      kind: "constraint",
+      message: "That name is already in use in this workspace.",
+    });
+  });
+
+  it("keeps the generic copy for every RPC that takes an address, a person or a role", async () => {
+    const client = clientAnswering("23505");
+    const role = { ...AUTH, userId: USER, roleId: ROLE };
+    const member = { ...AUTH, projectId: PROJECT, userId: USER };
+    for (const outcome of [
+      await client.inviteMember({ ...AUTH, email: "field.tech@company1.test", roleId: ROLE }),
+      await client.grantMembershipRole(role),
+      await client.revokeMembershipRole(role),
+      await client.addProjectMember(member),
+      await client.removeProjectMember(member),
+      await client.listInvitations(AUTH),
+    ]) {
+      expect(outcome).toEqual(GENERIC);
+    }
+  });
+
+  it("keeps the generic copy for a refused reference (23503)", async () => {
+    const client = clientAnswering("23503");
+    await expect(client.createProject(PROJECT_INPUT)).resolves.toEqual(GENERIC);
+    await expect(client.createCollection(COLLECTION_INPUT)).resolves.toEqual(GENERIC);
+    await expect(client.renameCollection(RENAME_INPUT)).resolves.toEqual(GENERIC);
+  });
+});
