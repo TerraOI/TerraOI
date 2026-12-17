@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { REQUIRED_FILES, checkStructure } from "./structure.mjs";
+import { REQUIRED_FILES, checkStructure, parsePathList, splitReadable } from "./structure.mjs";
 
 const read = () => "Status: ready";
 const ok = [...REQUIRED_FILES, "src/app/page.tsx", "docs/tasks/T-101-host-resolver.md", "docs/status/2026-W45.md"];
@@ -51,5 +51,29 @@ describe("checkStructure", () => {
     expect(checkStructure(withBinding, clean)).toEqual([]);
     expect(checkStructure(withBinding, dirty)[0]).toMatch(/CONTROL_PLANE_DB/);
     expect(checkStructure([...ok, "workers/wrangler.jsonc"], dirty)[0]).toMatch(/CONTROL_PLANE_DB/);
+  });
+});
+
+describe("parsePathList", () => {
+  // The shape of `git ls-files -z`: NUL-terminated, never C-quoted.
+  it("splits NUL-separated output and keeps a non-ASCII path whole", () =>
+    expect(parsePathList("README.md\0src/app/café.ts\0docs/a b.md\0")).toEqual(["README.md", "src/app/café.ts", "docs/a b.md"]));
+  it("returns no paths for empty output", () => expect(parsePathList("")).toEqual([]));
+});
+
+describe("splitReadable", () => {
+  const canRead = (p) => !p.startsWith("gone/");
+  it("keeps readable paths and reports nothing", () =>
+    expect(splitReadable(["README.md", "src/app/café.ts"], [], canRead)).toEqual({
+      paths: ["README.md", "src/app/café.ts"],
+      problems: [],
+    }));
+  it("drops a tracked file deleted in the working tree without a problem", () =>
+    expect(splitReadable(["README.md", "gone/old.md"], ["gone/old.md"], canRead)).toEqual({ paths: ["README.md"], problems: [] }));
+  it("reports a listed path that cannot be read and is not a working-tree deletion", () => {
+    const r = splitReadable(["README.md", "gone/café.md"], ["gone/old.md"], canRead);
+    expect(r.paths).toEqual(["README.md"]);
+    expect(r.problems).toHaveLength(1);
+    expect(r.problems[0]).toMatch(/^gone\/café\.md: .*cannot be read/);
   });
 });

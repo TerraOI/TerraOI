@@ -2,18 +2,17 @@
 // CI: migration ordering and immutability (docs/COORDINATION.md §3).
 // Usage: BASE_REF=origin/main node scripts/check-migrations.mjs
 import { execFileSync } from "node:child_process";
-import { checkMigrations } from "./migrations.mjs";
+import { checkMigrations, parseNameStatus } from "./migrations.mjs";
 
 const base = process.env.BASE_REF || "origin/main";
 const git = (...args) => execFileSync("git", args, { encoding: "utf8" });
 
-const baseFiles = git("ls-tree", "--name-only", `${base}`, "supabase/migrations/")
-  .split("\n").filter(Boolean).map((p) => p.slice(p.lastIndexOf("/") + 1)).filter((n) => n.endsWith(".sql"));
-const changes = git("diff", "--name-status", "-M", `${base}...HEAD`, "--", "supabase/migrations/")
-  .split("\n").filter(Boolean).map((line) => {
-    const [status, a, b] = line.split("\t");
-    return status.startsWith("R") ? { status: "R", oldPath: a, path: b } : { status: status[0], path: a };
-  });
+// -z everywhere: NUL-separated git output is never C-quoted, so a non-ASCII name is read as it is.
+const baseFiles = git("ls-tree", "-z", "--name-only", `${base}`, "supabase/migrations/")
+  .split("\0").filter(Boolean).map((p) => p.slice(p.lastIndexOf("/") + 1)).filter((n) => n.endsWith(".sql"));
+const changes = parseNameStatus(
+  git("diff", "--no-renames", "-z", "--name-status", `${base}...HEAD`, "--", "supabase/migrations/"),
+);
 
 const result = checkMigrations(baseFiles, changes);
 if (result.ok) {
