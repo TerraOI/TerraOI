@@ -2,6 +2,10 @@
 // CI / release-job entry point for the §17.2 step-2 preflight (T-404).
 // Usage: node scripts/check-release-preflight.mjs --env staging
 //        node scripts/check-release-preflight.mjs --env production --config wrangler.jsonc
+//        node scripts/check-release-preflight.mjs --env production --config workers/wrangler.jsonc
+//
+// Each run checks one Worker, the one the config names (printed in the result): a release of both
+// Workers needs both runs.
 //
 // The rules live in release-preflight.mjs and are tested there; this file only reads the config,
 // picks the environment and sets the exit code. It is the "thin CLI" shape scripts/README.md asks for,
@@ -12,7 +16,7 @@
 // (missing argument, unreadable or unparseable config). Distinguishing 1 from 2 matters: "the check
 // refused this deploy" and "the check never ran" are different facts for whoever reads the log.
 import { readFileSync } from "node:fs";
-import { checkReleaseConfig, parseJsonc } from "./release-preflight.mjs";
+import { checkReleaseConfig, parseJsonc, workerOf } from "./release-preflight.mjs";
 
 const argv = process.argv.slice(2);
 const flag = (name) => {
@@ -36,8 +40,9 @@ try {
 }
 
 const result = checkReleaseConfig(config, env);
+const worker = workerOf(config);
 if (result.ok) {
-  console.log(`Release preflight passed for "${env}".`);
+  console.log(`Release preflight passed for "${env}" (${worker}).`);
 } else if (result.findings.every((f) => f.rule === "unknown-environment")) {
   // Nothing in the config matches the requested environment: that is a mis-set job, not a leak, and the
   // log should not read as if a staging value had been found in production.
@@ -48,7 +53,7 @@ if (result.ok) {
   process.exit(2);
 } else {
   console.error(
-    `Release preflight refused "${env}" (${result.findings.length} finding(s)); no deploy step runs:\n` +
+    `Release preflight refused "${env}" (${worker}, ${result.findings.length} finding(s)); no deploy step runs:\n` +
       result.findings.map((f) => `- ${f.rule}: ${f.detail}`).join("\n"),
   );
   process.exit(1);
