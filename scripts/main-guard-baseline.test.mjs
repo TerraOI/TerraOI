@@ -14,6 +14,7 @@ const inline = /<<'BASELINE'\n([\s\S]*?)\n\s*BASELINE\n/.exec(workflow)?.[1] ?? 
 const [OLD, SKIPPED, BEFORE, AFTER] = ["a", "b", "c", "d"].map((c) => c.repeat(40));
 const CHECK = "Every new commit came through a merged PR";
 const ISSUE = "Open a policy-violation issue";
+const RECORDED = "Recorded on the open violation issue";
 const run = (id, head_sha, conclusion = "success", extra = {}) => ({
   id,
   head_sha,
@@ -23,7 +24,9 @@ const run = (id, head_sha, conclusion = "success", extra = {}) => ({
   path: ".github/workflows/main-guard.yml",
   ...extra,
 });
-const jobs = (check, issue) => ({ jobs: [{ name: "provenance", steps: [{ name: CHECK, conclusion: check }, { name: ISSUE, conclusion: issue }] }] });
+const jobs = (check, issue, recorded = "skipped") => ({
+  jobs: [{ name: "provenance", steps: [{ name: CHECK, conclusion: check }, { name: RECORDED, conclusion: recorded }, { name: ISSUE, conclusion: issue }] }],
+});
 
 /** `routes` maps a path fragment to a JSON body; an unlisted path answers 500. */
 function baseline({ before = BEFORE, routes }) {
@@ -41,7 +44,7 @@ globalThis.fetch = async (url) => {
       encoding: "utf8",
       env: { ...process.env, GITHUB_OUTPUT: out, GITHUB_REPOSITORY: "o/r", GITHUB_RUN_ID: "99", GH_TOKEN: "x", BEFORE: before, AFTER },
     });
-    return { status: done.status, start: /^start=(.*)$/m.exec(readFileSync(out, "utf8"))?.[1] ?? null };
+    return { status: done.status, start: /^start=(.*)$/m.exec(readFileSync(out, "utf8"))?.[1] ?? null, problem: /^problem=(.*)$/m.exec(readFileSync(out, "utf8"))?.[1] ?? null };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -57,7 +60,7 @@ describe("main-guard baseline: the range starts at the last commit the guard jud
   it("is carried inline by the workflow", () => expect(inline).toContain("GITHUB_OUTPUT"));
 
   it("keeps an ordinary push's own range", () =>
-    expect(baseline({ routes: { ...history(run(1, BEFORE)), ...ahead(BEFORE) } })).toEqual({ status: 0, start: BEFORE }));
+    expect(baseline({ routes: { ...history(run(1, BEFORE)), ...ahead(BEFORE) } })).toEqual({ status: 0, start: BEFORE, problem: null }));
 
   it("reaches back over a push that never ran the guard", () =>
     expect(baseline({ before: SKIPPED, routes: { ...history(run(1, OLD)), ...ahead(OLD) } }).start).toBe(OLD));
@@ -73,8 +76,14 @@ describe("main-guard baseline: the range starts at the last commit the guard jud
   it("passes over a failed verdict that was never recorded in an issue", () =>
     expect(baseline({ routes: { ...history(run(3, SKIPPED, "failure"), run(2, OLD)), "/runs/3/jobs": jobs("failure", "failure"), ...ahead(OLD) } }).start).toBe(OLD));
 
-  it.each(["success", "skipped"])("accepts a failed verdict recorded in an issue (issue step %s), so a resolved violation does not block main forever", (issue) =>
-    expect(baseline({ routes: { ...history(run(3, SKIPPED, "failure"), run(2, OLD)), "/runs/3/jobs": jobs("failure", issue), ...ahead(SKIPPED) } }).start).toBe(SKIPPED));
+  it.each([
+    ["in a new issue", "success", "skipped"],
+    ["on the open issue", "skipped", "success"],
+  ])("accepts a failed verdict recorded %s, so a resolved violation does not block main forever", (_n, issue, recorded) =>
+    expect(baseline({ routes: { ...history(run(3, SKIPPED, "failure"), run(2, OLD)), "/runs/3/jobs": jobs("failure", issue, recorded), ...ahead(SKIPPED) } }).start).toBe(SKIPPED));
+
+  it("passes over a failed check that recorded nothing: the issue step was skipped and there is no marker", () =>
+    expect(baseline({ routes: { ...history(run(3, SKIPPED, "failure"), run(2, OLD)), "/runs/3/jobs": jobs("failure", "skipped"), ...ahead(OLD) } }).start).toBe(OLD));
 
   it("uses the push's own range when a later push was judged first", () =>
     expect(baseline({ routes: { ...history(run(1, OLD)), [`/compare/${OLD}...`]: { status: "behind" } } }).start).toBe(BEFORE));
@@ -99,6 +108,58 @@ describe("main-guard baseline: the range starts at the last commit the guard jud
     ["an API error", {}],
     ["a rewritten history", { ...history(run(1, OLD)), [`/compare/${OLD}...`]: { status: "diverged" } }],
   ])("gives no starting point on %s, so the guard fails closed", (_n, routes) => expect(baseline({ routes }).start).toBeNull());
+
+  it("says why there is no starting point", () =>
+    expect(baseline({ routes: { ...history(run(1, OLD)), [`/compare/${OLD}...`]: { status: "diverged" } } }).problem).toContain("diverged"));
+});
+
+// Needs a POSIX bash; on Windows that means running the suite from Git Bash.
+describe.skipIf(process.platform === "win32" && !process.env.MSYSTEM)("main-guard check step: every failure is recorded", () => {
+  const body = workflow.split(`- name: ${CHECK}\n`)[1].split("        run: |\n")[1].split("\n      - name:")[0].replace(/^ {10}/gm, "");
+
+  function check(env, guard = "") {
+    const dir = mkdtempSync(join(tmpdir(), "guard-")).replaceAll("\\", "/");
+    try {
+      writeFileSync(`${dir}/out`, "");
+      writeFileSync(`${dir}/check-pr-provenance.mjs`, guard);
+      // A stand-in gh that logs its arguments; GH_FAILS makes it fail.
+      const script = `gh() { printf '%s\\n' "$*" >> "$GUARD_DIR/gh"; [ -z "${"$"}{GH_FAILS:-}" ]; }\n${body}`;
+      writeFileSync(`${dir}/gh`, "");
+      const done = spawnSync("bash", ["-e", "-o", "pipefail", "-c", script], {
+        encoding: "utf8",
+        env: { ...process.env, GITHUB_OUTPUT: `${dir}/out`, GITHUB_REPOSITORY: "o/r", GUARD_DIR: dir, BEFORE: "", PUSH_BEFORE: "", AFTER, FORCED: "", OPEN_ISSUES: "", PROBLEM: "", RUN_URL: "u", ...env },
+      });
+      return { status: done.status, out: readFileSync(`${dir}/out`, "utf8"), gh: readFileSync(`${dir}/gh`, "utf8") };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  it("records the range when the trusted guard dies without a verdict", () => {
+    const r = check({ STATE: "trusted", BEFORE }, "throw new Error('boom');");
+    expect(r.status).toBe(1);
+    expect(r.out).toContain("violations<<EOF");
+    expect(r.out).toContain(`${BEFORE}..${AFTER}`);
+  });
+  it("keeps the guard's own verdict when it gives one", () => {
+    const r = check({ STATE: "trusted", BEFORE }, "import fs from 'node:fs'; fs.appendFileSync(process.env.GITHUB_OUTPUT, 'violations<<EOF\\nmine\\nEOF\\n'); process.exit(1);");
+    expect(r.status).toBe(1);
+    expect(r.out).toBe("violations<<EOF\nmine\nEOF\n");
+  });
+  it("passes when the guard passes", () => expect(check({ STATE: "trusted", BEFORE })).toMatchObject({ status: 0, out: "" }));
+  it("marks a blocked push recorded once the open issue has the comment", () => {
+    const r = check({ STATE: "blocked", OPEN_ISSUES: "7", PUSH_BEFORE: SKIPPED });
+    expect(r).toMatchObject({ status: 1, out: "recorded=true\n" });
+    expect(r.gh).toContain("issue comment 7");
+    expect(r.gh).toContain(`${SKIPPED}..${AFTER}`);
+    expect(r.gh).toContain("forced: n/a");
+  });
+  it("opens a new issue instead when the comment fails, and does not claim it was recorded", () => {
+    const r = check({ STATE: "blocked", OPEN_ISSUES: "7", BEFORE, GH_FAILS: "1" });
+    expect(r.out).toContain("violations<<EOF");
+    expect(r.out).not.toContain("recorded=true");
+  });
+  it("says why no trusted guard could be loaded", () => expect(check({ STATE: "unloadable", PROBLEM: "x is diverged relative to y" }).out).toContain("diverged"));
 });
 
 describe("main-guard and deploy-staging wiring", () => {
@@ -106,6 +167,8 @@ describe("main-guard and deploy-staging wiring", () => {
     expect(workflow.match(/BEFORE: \$\{\{ steps\.baseline\.outputs\.start \}\}/g)).toHaveLength(2);
     expect(workflow).toContain("actions: read");
   });
+  it("marks a failure recorded only when the check step says it commented", () =>
+    expect(workflow).toContain(`- name: ${RECORDED}\n        if: failure() && steps.check.outputs.recorded == 'true'\n`));
   it("also runs on a schedule and on demand, on main only", () => {
     expect(workflow).toMatch(/\n {2}schedule:\n/);
     expect(workflow).toMatch(/\n {2}workflow_dispatch:\n/);
