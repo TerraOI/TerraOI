@@ -1,6 +1,5 @@
 import {
   detectPdfFeatures,
-  dictionaryEnd,
   featureNotes,
   hasNameToken,
   hasPdfEof,
@@ -242,6 +241,54 @@ function mayBePage({ bytes, span }: ObjectBody): boolean {
 
 /** §7.2.2 white-space characters: NUL, tab, LF, FF, CR and space. */
 const PDF_WHITESPACE = new Set([0x00, 0x09, 0x0a, 0x0c, 0x0d, 0x20]);
+
+/**
+ * The end of the dictionary `bytes[start, end)` opens with (after any whitespace): the index just past
+ * the `>>` that closes its first `<<`. Nested dictionaries are counted, and literal strings (escapes
+ * and nesting, §7.3.4.2), hex strings and comments are skipped, so a `>>` or a `stream` inside a
+ * string ("(flow > stream bank)") is not the end. -1 when the bytes do not open with a dictionary or
+ * it does not close before `end`. One pass, no strings built.
+ */
+function dictionaryEnd(bytes: Uint8Array, start: number, end: number): number {
+  let i = start;
+  while (i < end && PDF_WHITESPACE.has(bytes[i] as number)) i += 1;
+  if (i + 1 >= end || bytes[i] !== 0x3c || bytes[i + 1] !== 0x3c) return -1;
+  let depth = 0;
+  while (i < end) {
+    const byte = bytes[i] as number;
+    if (byte === 0x3c && i + 1 < end && bytes[i + 1] === 0x3c) {
+      depth += 1;
+      i += 2;
+    } else if (byte === 0x3e && i + 1 < end && bytes[i + 1] === 0x3e) {
+      depth -= 1;
+      i += 2;
+      if (depth === 0) return i;
+    } else if (byte === 0x3c) {
+      // A hex string: to its `>`.
+      i += 1;
+      while (i < end && bytes[i] !== 0x3e) i += 1;
+      i += 1;
+    } else if (byte === 0x28) {
+      let nesting = 1;
+      i += 1;
+      while (i < end && nesting > 0) {
+        const inString = bytes[i] as number;
+        if (inString === 0x5c) {
+          i += 2;
+          continue;
+        }
+        if (inString === 0x28) nesting += 1;
+        else if (inString === 0x29) nesting -= 1;
+        i += 1;
+      }
+    } else if (byte === 0x25) {
+      while (i < end && bytes[i] !== 0x0a && bytes[i] !== 0x0d) i += 1;
+    } else {
+      i += 1;
+    }
+  }
+  return -1;
+}
 
 /**
  * An object's dictionary window: its first `DICT_WINDOW` bytes, cut at the end of its dictionary

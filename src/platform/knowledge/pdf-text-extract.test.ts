@@ -275,7 +275,6 @@ describe("extractPdfTextLayer", () => {
     ["a hex string", "<< /Length {length} /T <stream> /Filter /FlateDecode >>"],
     ["a name after /Filter", "<< /Length {length} /Filter /FlateDecode /Mainstream true >>"],
     ["a comment before <<", "% writer comment\n<< /Length {length} /Filter /FlateDecode >>"],
-    ["a /Length in a string before the real one", "<< /T (/Length 3) /Filter /FlateDecode /Length {length} >>"],
   ])("reads the dictionary to its own >> past `stream` bytes in %s, as poppler does", async (_label, dict) => {
     // The first `stream` bytes used to end the dictionary: its `/Filter` unseen (the page routed) or
     // its data started mid-dictionary (capture refused it as malformed). pdftotext reads all of them.

@@ -4,26 +4,23 @@ import {
   decodeTextLayer,
   detectPdfFeatures,
   featureNotes,
+  filterReadings,
   hasFlateOutermost,
   hasPdfEof,
   indexOfAscii,
   inflateLenient,
   inflateStream,
   isFlateOnlyChain,
-  hintCount,
-  HINT_BITS,
-  layerHints,
   looksLikePdf,
+  meteredChain,
+  nextLineStart,
   readStream,
   scanObjects,
   streamDataStarts,
-  TEXT_LAYERS,
-  textLayerShape,
-  textLayerSniffsZlib,
   unsupportedFilterNote,
   zlibDataStart,
   type LayerReader,
-  type TextLayer,
+  type MeteredFilter,
 } from "./pdf-format";
 
 /**
@@ -179,124 +176,74 @@ function refusal(
 }
 
 /**
- * Decodings the backstop follows behind one data start: a text layer, a zlib stream, another...
- * Past that many, data that still looks like one more is refused, never left unmetered.
- */
-const MAX_LAYERS = 16;
-/** What a text layer found only by its first decoded bytes may decode to before more is asked of it. */
-const SNIFFED_LAYER_BYTES = 64 * 1024;
-/**
- * Work the backstop may do (`StreamMeter`), in bytes read plus `inflateLenient`'s weights: a multiple
- * of the file's size (its own bytes are read by inflates, shape scans and layer decodes) and of the
- * budget (decoded bytes are read again, one layer deeper), plus slack. Across 2,225 real PDFs the
- * backstop used at most 17% of it.
+ * The work `StreamMeter` may do, in input bytes read plus `inflateLenient`'s weights: a multiple of
+ * the file's size (its bytes are read by inflates and layer decodes) and of the budget (decoded bytes
+ * are read again by the next filter of a chain), plus slack.
  */
 const WORK_PER_FILE_BYTE = 2;
 const WORK_PER_BUDGET_BYTE = 1;
 const WORK_SLACK = 1024 * 1024;
-/**
- * Work charged per data start for what looking at one costs (a header check, three layer sniffs),
- * so a file that is nothing but `stream` keywords stops at the work cap rather than after all of
- * them: about 800,000 in a 20 MB file. Across 2,225 real PDFs no file had more than 379.
- */
-const START_WORK = 128;
 const READERS: readonly LayerReader[] = ["poppler", "pdfjs"];
 
 type MeterRefusal = "decompression_bomb" | "scan_truncated";
-
-/**
- * Why a text layer is decoded: a name hints at it, its bytes have its shape, they decode to a zlib
- * header, or (ASCII85 in decoded bytes) they are its alphabet to their end with no `~>`.
- */
-type LayerCause = "hinted" | "shaped" | "sniffed" | "unmarked";
-/** `LayerCause` by its code in `at`, three bits per `TEXT_LAYERS` index; 2 and up are what the bytes look like. */
-const LAYER_CAUSES: readonly (LayerCause | null)[] = [null, "hinted", "shaped", "sniffed", "unmarked"];
-const CAUSE_BITS = 3;
-const RUN_LENGTH = TEXT_LAYERS.indexOf("RunLengthDecode");
-/** The RunLength count of a hint (`hintCount`). */
-const RUN_LENGTH_HINTS = 0xf << (HINT_BITS * RUN_LENGTH);
-/** ASCII85 digits that make decoded bytes, read to their end, an unmarked ASCII85 layer. */
-const UNMARKED_RUN = 32;
-/** How much of an unmarked ASCII85 layer is decoded to see whether it leads anywhere. */
-const UNMARKED_PREFIX = 4096;
-const ASCII85 = TEXT_LAYERS.indexOf("ASCII85Decode");
-/** `StreamMeter.shape`'s answers. */
-const SHAPED = 1;
-const UNMARKED = 2;
-
-/** The last shape scan of the file's own bytes for one layer: from `from`, the run ended at `end`. */
-interface ShapeRun {
-  from: number;
-  end: number;
-  shaped: boolean;
+/** One pass of `StreamMeter.meterChain` (`walk`). */
+interface ChainPass {
+  refused: MeterRefusal | null;
+  diverged: boolean;
+  cutShort: boolean;
 }
 
 /**
- * Capture's metering backstop (plan §7.2 step 2): zlib data a real reader (poppler, pdf.js) may
- * inflate, found from the bytes rather than from the dictionaries. Every filter spelling and
- * dictionary layout a reader parses differently from `parseFilterChain` (abbreviations, escapes,
- * `/F`, a later or a referenced `/Filter`, keys past an early `>>`, a wrong `/Length`, an object
- * `scanObjects` splits elsewhere) still leaves the stream's data where the readers start it: after a
- * `stream` keyword (`streamDataStarts`). There, whatever the dictionary says, this meters
+ * Capture's metering beyond the strict per-object inflate (plan §7.2 step 2): what a lenient real
+ * reader (poppler, pdf.js) may inflate where `parseFilterChain`'s strict chain does not say
+ * FlateDecode. Two things, under the one capture budget the strict metering draws on too:
  *
- * - a zlib stream (`zlibDataStart`), inflated as poppler inflates it (`inflateLenient`) to its end,
- *   however far into the file: `endstream` bytes inside its data do not stop it, because a reader
- *   whose `/Length` (an indirect one too) reaches past them does not stop there either;
- * - an ASCIIHex, ASCII85 or RunLength layer, decoded the way each reader decodes it (`decodeTextLayer`)
- *   up to the next `endstream`, when a name in the 4 KB before the keyword hints at it (and a
- *   dictionary could end just before the keyword, `streamDataStarts`), when its bytes have its shape
- *   (`textLayerShape`: ASCIIHex with no `>` too), or when its first decoded bytes are a zlib header;
- *   and decoded again to the end of the file when it was cut short there and a zlib stream in it
- *   runs on past;
- * - and then the same again in what those decoded to (`[/FlateDecode /FlateDecode]`, `[/AHx /AHx
- *   /Fl]`), where ASCII85 with no `~>` that runs to the end of the decoded bytes is decoded too
- *   when it expands or what it decodes to leads somewhere (`leads`), up to `MAX_LAYERS` decodings
- *   deep; past that, data that still has a zlib header, a text layer's shape or a zlib header under
- *   one, or a RunLength name left for it, is refused (`scan_truncated`). An ASCIIHex or ASCII85
- *   name hints only at the stored bytes; deeper, those layers are found by their shape or their
- *   head, so a legitimate stream's decoded content is not decoded again and charged. RunLength has
- *   no shape, so its names hint at whatever depth a reader applies it (`[/Fl /RL]` names it for
- *   what the zlib stream inflates to), each one used once along one line of decodings.
+ * - **Every zlib start** (`meterZlibStarts`). After every `stream` keyword a reader could take as a
+ *   stream's start (`streamDataStarts`: in a string, in another stream's data, past an `endobj`, in an
+ *   object `scanObjects` never found), data that begins with a zlib header a reader accepts
+ *   (`zlibDataStart`: any window size; a preset dictionary too, which readers refuse: more metering
+ *   is the safe side) is inflated as poppler inflates it (`inflateLenient`, which goes on where zlib
+ *   stops: a match before the output's start, a stored block's bad NLEN) to its end, however far into
+ *   the file, whatever the dictionary says or however it is spelled. A data start the strict metering
+ *   already inflated is not inflated again.
+ * - **Named chains** (`meterChain`). Where a stream's filter, read strictly or as a reader reads it
+ *   (`filterReadings`: `/F`, `#xx` escapes, abbreviations, keys past an early `>>`, a later duplicate
+ *   `/Filter`), names ASCIIHex, ASCII85 or RunLength layers or more FlateDecode hops along with a
+ *   FlateDecode (`[/AHx /Fl]`, `[/Fl /Fl]`, `[/Fl /RL]`), the named filters are applied in order
+ *   (`meteredChain`), each text layer each reader's way where they differ (`decodeTextLayer`), each
+ *   zlib stream inflated as above. Only what a name says is decoded: data is never decoded for what
+ *   it looks like (a solid `#333333` image inflates to ASCIIHex-looking text, and stays an image),
+ *   and what a chain decodes to is not decoded past its names.
  *
- * Every byte any of them puts out, a failed decode's included, is charged to the one capture budget
- * the strict per-object metering also draws on; past it the upload is a decompression bomb. A data
- * start the strict metering already inflated is not metered again. A sniff that finds no zlib
- * stream, or a zlib stream that goes bad, is no refusal and leaves no note: that is what an image
- * whose bytes happen to start like a zlib header looks like.
+ * Every byte any of them puts out, a failed inflate's included, is charged; past the budget the
+ * upload is a `decompression_bomb`. Bounded on any input: the keyword pass is linear; inflates and
+ * layer decodes together are capped at `MAX_STREAMS_INSPECTED`, their output by the budget, and what
+ * they read (with `inflateLenient`'s weights for blocks, code tables and long codes) at
+ * `WORK_PER_FILE_BYTE` times the file's size plus `WORK_PER_BUDGET_BYTE` times the budget, checked
+ * inside an inflate as it goes. Past a cap the upload is refused as `scan_truncated`, never passed.
  *
- * Bounded on any input: the keyword pass is linear; each data start costs `START_WORK`; a shape scan
- * of the file's own bytes is not repeated for a data start inside a run it already scanned;
- * inflates and layer decodes are each capped at `MAX_STREAMS_INSPECTED`, their output by the budget;
- * and everything they read, at any depth, with `inflateLenient`'s weights for blocks, code tables and
- * long codes, is capped at `WORK_PER_FILE_BYTE` times the file's size plus `WORK_PER_BUDGET_BYTE`
- * times the budget, checked inside an inflate as it goes. Past a cap the upload is refused as
- * `scan_truncated`, never passed unread.
+ * What it does not meter, by design: a filter over a zlib stream that no name capture reads says is
+ * there. A `/Filter 7 0 R` whose object is `[/AHx /Fl]`, a chain with a reference before its
+ * FlateDecode (`[/AHx 8 0 R]`), ASCIIHex data under no name at all, or a named chain in a dictionary
+ * `scanObjects` does not reach (inside another stream's data, or past an `endobj` inside one of its
+ * own strings): the stored bytes do not start with a zlib header, so neither half sees a zlib
+ * stream. Nor text layers with no FlateDecode in their chain (`[/RL /RL]`), LZWDecode (named in the
+ * notes, `unsupportedFilterNote`), the image codecs, or inline images in a content stream (`BI ... ID
+ * ... EI`), which have no `stream` keyword. The extractor never decodes any of these (it routes such
+ * a stream, `parseFilterChain`, or decodes FlateDecode alone), so nothing in this pipeline expands
+ * them without a bound; only a third-party reader on the local box could, and the box's parsers are
+ * isolated (plan §7). So capture does not catch every bomb a lenient reader could expand: it
+ * catches every one behind a zlib header at a data start and every one a name it reads leads to.
  *
- * What it does not meter:
- *
- * - a RunLength layer that neither a name nor its head gives away (RunLength has no shape): one
- *   stored over anything but a zlib stream, with no name for it in the 4 KB before the keyword of a
- *   dictionary that ends there, such as `[/RL /RL /Fl]` with its names pushed out of that window;
- * - filters with no zlib stream in them: LZWDecode (named in the notes, `unsupportedFilterNote`),
- *   and the image codecs;
- * - inline images in a content stream (`BI ... ID ... EI`), which have no `stream` keyword: an
- *   inline image's zlib data, in an unfiltered content stream or in an inflated one, is not inflated.
- *
- * It errs the other way too: it meters what a reader would not inflate, and more metering is the
- * safe side, but it costs budget and work. The streams of a PDF attached unfiltered as an embedded
- * file, whose data is itself a PDF, are metered, so a document whose attachments are large may be
- * refused. And each data start is metered on its own: where many `stream` words sit in one
- * uncompressed text and the lines after them happen to read as zlib or layer data (a line opening
- * `(4`, `(S` or `(r` is a zlib header), their decodes overlap and each is charged, so thousands of
- * such words in one content stream (about 10,000 in a 200 KB one) refuse it.
+ * It errs the other way too, which is the safe side but costs budget: the streams of a PDF attached
+ * unfiltered as an embedded file are metered, and each data start is metered on its own, so where many
+ * `stream` words sit in one uncompressed text and the lines after them read as zlib data (a line
+ * opening `(4`, `(S` or `(r` is a zlib header), their inflates overlap and each is charged.
  */
 class StreamMeter {
-  private inflates = 0;
-  private decodes = 0;
+  private attempts = 0;
   private work = 0;
   private readonly workLimit: number;
-  /** Per text layer, the last shape scan of the file's own bytes (`at`, depth 0). */
-  private readonly runs: (ShapeRun | null)[] = TEXT_LAYERS.map(() => null);
 
   constructor(
     public budget: number,
@@ -311,177 +258,80 @@ class StreamMeter {
     return this.budget <= 0 ? "decompression_bomb" : null;
   }
 
-  /** Meters every reader's data start in the file but those in `metered`. */
-  meterFile(metered: ReadonlySet<number>): MeterRefusal | null {
+  /** Inflates the zlib stream at every data start in the file but those in `metered`. */
+  meterZlibStarts(metered: ReadonlySet<number>): MeterRefusal | null {
     let refused: MeterRefusal | null = null;
-    let cut = -1;
-    streamDataStarts(this.file, (at, hints) => {
-      if (metered.has(at)) return true;
-      if (this.spend(START_WORK)) {
-        refused = "scan_truncated";
-        return false;
-      }
-      if (cut < at) {
-        cut = indexOfAscii(this.file, "endstream", at);
-        if (cut < 0) cut = this.file.length;
-      }
-      refused = this.at(this.file, at, cut, hints, 0);
+    streamDataStarts(this.file, (at) => {
+      const start = metered.has(at) ? -1 : zlibDataStart(this.file, at);
+      if (start >= 0) refused = this.inflate(this.file, start).refused;
       return refused === null;
     });
     return refused;
   }
 
   /**
-   * Meters what a reader may decode from `data` at `at`, `depth` decodings deep (0: the file's own
-   * bytes), where the stream's data ends at `cut`: a zlib stream there, and each text layer `hints`
-   * names, whose shape the bytes have, whose first decoded bytes are a zlib header, or (ASCII85 in
-   * decoded bytes) that runs to their end with no `~>` and leads somewhere (`unmarkedLeads`).
+   * Applies `chain` (`meteredChain`) to `input` from `at`, each reader's way where a text layer reads
+   * differently to them. The first filter, when it is a text layer, reads up to `cut` (where the
+   * stream's data ends by its `/Length` or its `endstream`); when that left it short of its end
+   * marker and a zlib stream it led to ran out of input (or to a header), the chain is applied again
+   * to the end of the file, as a reader whose `/Length` (an indirect one, say) reaches past
+   * `endstream` bytes in the data would. Both passes are charged.
    */
-  at(data: Uint8Array, at: number, cut: number, hints: number, depth: number): MeterRefusal | null {
-    if (at >= data.length) return null;
-    const start = zlibDataStart(data, at);
-    // Each layer's cause, its `LAYER_CAUSES` code, `CAUSE_BITS` bits per `TEXT_LAYERS` index (0: none).
-    let causes = 0;
-    let looks = false;
-    for (let k = 0; k < TEXT_LAYERS.length; k += 1) {
-      const layer = TEXT_LAYERS[k] as TextLayer;
-      let cause = hintCount(hints, k) > 0 ? 1 : 0;
-      if (!cause) {
-        const shape = this.shape(data, at, cut, k, depth);
-        if (shape < 0) return "scan_truncated";
-        if (shape === SHAPED) cause = 2;
-        else if (textLayerSniffsZlib(data, at, layer)) cause = 3;
-        else if (shape === UNMARKED) cause = 4;
-        if (cause === 2 || cause === 3) looks = true;
-        else if (cause === 4 && depth >= MAX_LAYERS) {
-          const leads = this.unmarkedLeads(data, at, hints);
-          if (leads === null) return "scan_truncated";
-          looks ||= leads;
-        }
-      }
-      causes |= cause << (CAUSE_BITS * k);
-    }
-    // One decoding more than the cap allows: refused if the bytes still look like one more, or a
-    // RunLength name is left for them (the only names carried this deep, `inflate`).
-    if (depth >= MAX_LAYERS) return start >= 0 || looks || hints !== 0 ? "scan_truncated" : null;
-    // What this decodes to keeps only the RunLength names: ASCIIHex and ASCII85 are found deeper by
-    // their shape, RunLength by nothing else.
-    const refused = start >= 0 ? this.inflate(data, start, hints & RUN_LENGTH_HINTS, depth) : null;
-    if (refused) return refused;
-    for (let k = 0; k < TEXT_LAYERS.length; k += 1) {
-      const cause = LAYER_CAUSES[(causes >> (CAUSE_BITS * k)) & 7];
-      if (!cause) continue;
-      // A name used here is used up for what this decodes to.
-      const rest = (hintCount(hints, k) > 0 ? hints - (1 << (HINT_BITS * k)) : hints) & RUN_LENGTH_HINTS;
-      const layered = this.layer(data, at, cut, TEXT_LAYERS[k] as TextLayer, cause, rest, depth);
-      if (layered) return layered;
+  meterChain(chain: readonly MeteredFilter[], input: Uint8Array, at: number, cut: number): MeterRefusal | null {
+    for (const reader of READERS) {
+      let walked = this.walk(chain, input, at, cut, reader);
+      if (walked.cutShort) walked = this.walk(chain, input, at, input.length, reader);
+      if (walked.refused || !walked.diverged) return walked.refused;
     }
     return null;
   }
 
   /**
-   * Whether `data` at `at` has text layer `k`'s shape (`textLayerShape`): `SHAPED`, `UNMARKED` (in
-   * decoded bytes, ASCII85's alphabet to their end with no `~>`), 0 for neither, -1 once the work
-   * is spent. In the file's own bytes, a data start inside the run the last scan read takes that
-   * scan's answer: a run ends where it ends wherever it is entered, and `cut` (the next `endstream`)
-   * is the same for both, so a run holding many `stream` keywords is read once, not once per keyword.
+   * One pass of `meterChain` the way `reader` decodes: the refusal, whether a text layer had a spot
+   * the readers decode differently, and whether the first layer was cut short (`meterChain`).
    */
-  private shape(data: Uint8Array, at: number, cut: number, k: number, depth: number): number {
-    const run = depth === 0 ? this.runs[k] : null;
-    if (run && at >= run.from && at < run.end) return run.shaped ? SHAPED : 0;
-    const shape = textLayerShape(data, at, cut, TEXT_LAYERS[k] as TextLayer);
-    if (this.spend(shape.scanned)) return -1;
-    if (depth === 0 && shape.scanned > 0) this.runs[k] = { from: at, end: at + shape.scanned, shaped: shape.shaped };
-    if (shape.shaped) return SHAPED;
-    // A decoded buffer ends where the layer that made it ended, so an ASCII85 layer read to there
-    // with no `~>` is where a reader stops it too (`textLayerShape` asks for `~>` in the file). One
-    // that expands (`z`) is decoded as a shaped one is; the rest only if they lead somewhere.
-    const unmarked = depth > 0 && k === ASCII85 && shape.digits >= UNMARKED_RUN && at + shape.scanned === data.length;
-    return unmarked ? (shape.expands ? SHAPED : UNMARKED) : 0;
+  private walk(chain: readonly MeteredFilter[], input: Uint8Array, at: number, cut: number, reader: LayerReader): ChainPass {
+    let data = input;
+    let from = at;
+    let diverged = false;
+    let short = false;
+    for (let k = 0; k < chain.length; k += 1) {
+      const filter = chain[k] as MeteredFilter;
+      if (filter === "FlateDecode") {
+        const start = zlibDataStart(data, from);
+        // No reader inflates it, unless what the first layer left short held no header yet.
+        if (start < 0) return { refused: null, diverged, cutShort: short && data.length - from < 2 };
+        const inflated = this.inflate(data, start);
+        if (inflated.refused || (short && inflated.truncated)) return { refused: inflated.refused, diverged, cutShort: !inflated.refused };
+        data = inflated.data;
+      } else {
+        if (++this.attempts > MAX_STREAMS_INSPECTED) return { refused: "scan_truncated", diverged, cutShort: false };
+        const decoded = decodeTextLayer(k === 0 ? input.subarray(0, cut) : data, from, filter, reader, this.budget);
+        const refused = this.spend(decoded.consumed) ? "scan_truncated" : this.charge(decoded.data.length);
+        if (refused) return { refused, diverged, cutShort: false };
+        diverged ||= decoded.diverged;
+        if (k === 0) short = !decoded.ended && cut < input.length;
+        data = decoded.data;
+      }
+      from = 0;
+    }
+    return { refused: null, diverged, cutShort: false };
   }
 
-  /**
-   * Whether an unmarked ASCII85 layer at `at` leads anywhere (`leads`), by what the first
-   * `UNMARKED_PREFIX` bytes of it decode to, each reader's way; null once the work is spent.
-   */
-  private unmarkedLeads(data: Uint8Array, at: number, hints: number): boolean | null {
-    for (const reader of READERS) {
-      const prefix = decodeTextLayer(data.subarray(0, Math.min(data.length, at + UNMARKED_PREFIX)), at, "ASCII85Decode", reader, UNMARKED_PREFIX);
-      if (this.spend(prefix.consumed)) return null;
-      const leads = this.leads(prefix.data, hints);
-      if (leads !== false || !prefix.diverged) return leads;
-    }
-    return false;
-  }
-
-  /**
-   * Whether decoded bytes lead a reader anywhere a bomb could be: a zlib header, a text layer's shape
-   * or one unmarked, a zlib header under a layer, or a RunLength name still unused. What an unmarked
-   * ASCII85 layer decodes to is kept only when it does (or when it expanded, `z` making four bytes of
-   * one): ordinary content in ASCII85's alphabet decodes to noise, which leads nowhere.
-   */
-  private leads(bytes: Uint8Array, hints: number): boolean | null {
-    if (bytes.length < 2) return false;
-    if (hintCount(hints, RUN_LENGTH) > 0 || zlibDataStart(bytes, 0) >= 0) return true;
-    for (let k = 0; k < TEXT_LAYERS.length; k += 1) {
-      if (textLayerSniffsZlib(bytes, 0, TEXT_LAYERS[k] as TextLayer)) return true;
-      const shape = this.shape(bytes, 0, bytes.length, k, 1);
-      if (shape < 0) return null;
-      if (shape > 0) return true;
-    }
-    return false;
+  /** Inflates the deflate data at `start` as poppler does, under the budget, and charges what it put out. */
+  private inflate(data: Uint8Array, start: number): { refused: MeterRefusal | null; data: Uint8Array; truncated: boolean } {
+    const refuse = (refused: MeterRefusal) => ({ refused, data, truncated: false });
+    if (++this.attempts > MAX_STREAMS_INSPECTED) return refuse("scan_truncated");
+    const inflated = inflateLenient(data, start, this.budget, this.workLimit - this.work);
+    if (this.spend(inflated.work) || inflated.end === "work") return refuse("scan_truncated");
+    if (inflated.end === "over") return refuse("decompression_bomb");
+    return { refused: this.charge(inflated.data.length), data: inflated.data, truncated: inflated.end === "truncated" };
   }
 
   /** Counts `count` units of work; true once that passes `workLimit`. */
   private spend(count: number): boolean {
     this.work += count;
     return this.work > this.workLimit;
-  }
-
-  private inflate(data: Uint8Array, start: number, hints: number, depth: number): MeterRefusal | null {
-    if (++this.inflates > MAX_STREAMS_INSPECTED) return "scan_truncated";
-    const inflated = inflateLenient(data, start, this.budget, this.workLimit - this.work);
-    if (this.spend(inflated.work) || inflated.end === "work") return "scan_truncated";
-    if (inflated.end === "over") return "decompression_bomb";
-    return this.charge(inflated.data.length) ?? this.at(inflated.data, 0, inflated.data.length, hints, depth + 1);
-  }
-
-  /**
-   * One text layer at `at`, decoded as poppler does and, where the bytes had a spot the readers
-   * disagree on, as pdf.js does too. A layer found only by its first bytes (`sniffed`) is decoded
-   * `SNIFFED_LAYER_BYTES` at a time, so an image whose bytes happen to read as one never costs its
-   * whole size (RunLength turns two bytes into 128). A decode cut short, by that
-   * cap or at `cut` before its end-of-data marker, is decoded again whole and to the end of the file
-   * when a zlib stream in it runs on past the cut: `endstream` bytes in a layer's text do not stop a
-   * reader whose `/Length` reaches past them.
-   */
-  private layer(data: Uint8Array, at: number, cut: number, layer: TextLayer, cause: LayerCause, hints: number, depth: number): MeterRefusal | null {
-    if (cause === "unmarked") {
-      const leads = this.unmarkedLeads(data, at, hints);
-      if (leads === null) return "scan_truncated";
-      if (!leads) return null;
-    }
-    for (const reader of READERS) {
-      if (++this.decodes > MAX_STREAMS_INSPECTED) return "scan_truncated";
-      const limit = cause === "sniffed" ? Math.min(this.budget, SNIFFED_LAYER_BYTES) : this.budget;
-      let decoded = decodeTextLayer(data.subarray(0, cut), at, layer, reader, limit);
-      if (this.spend(decoded.consumed)) return "scan_truncated";
-      const cutShort = (decoded.over && limit < this.budget) || (!decoded.ended && cut < data.length);
-      const start = cutShort ? zlibDataStart(decoded.data, 0) : -1;
-      if (start >= 0) {
-        if (++this.inflates > MAX_STREAMS_INSPECTED) return "scan_truncated";
-        const trial = inflateLenient(decoded.data, start, this.budget, this.workLimit - this.work);
-        if (this.spend(trial.work) || trial.end === "work") return "scan_truncated";
-        if (trial.end === "over") return "decompression_bomb";
-        if (trial.end === "truncated") {
-          decoded = decodeTextLayer(data, at, layer, reader, this.budget);
-          if (this.spend(decoded.consumed)) return "scan_truncated";
-        }
-      }
-      const refused = this.charge(decoded.data.length) ?? this.at(decoded.data, 0, decoded.data.length, hints, depth + 1);
-      if (refused || !decoded.diverged) return refused;
-    }
-    return null;
   }
 }
 
@@ -571,16 +421,20 @@ export async function verifyCapturedObject(input: VerifyObjectInput): Promise<Ve
     refusal("quarantined", reason, { sizeBytes: bytes.length, mediaType: guess.mediaType, notes });
   const scan = scanObjects(bytes, MAX_STREAMS_INSPECTED);
   if (scan.truncated) return quarantine("scan_truncated");
-  /** Where the data of each stream inflated below starts, so the backstop does not meter it again. */
+  /** Where the data of each stream inflated below starts, so `meterZlibStarts` does not inflate it again. */
   const metered = new Set<number>();
   for (const span of scan.spans) {
     // Cut at the span, as the extractor does: readStream's `stream` and `endstream` searches stay
     // inside this object, or every stream-less object ahead of padding searched on to the end of file.
     const stream = readStream(bytes.subarray(0, span.bodyEnd), span);
     if (!stream) continue;
-    const chain = stream.filters;
-    if (chain.length === 0) continue; // no `/Filter` entry: stored as written, nothing to inflate
-    if (hasFlateOutermost(chain)) {
+    const readings = filterReadings(stream.dict);
+    const strict = readings.strict ?? [];
+    const dataStart = stream.data.byteOffset - bytes.byteOffset;
+    // Where a reader starts the data: the line after the `stream` keyword, which ends the dictionary.
+    const readerStart = nextLineStart(bytes, span.bodyStart + stream.dict.length + "stream".length);
+    let firstHop: Uint8Array | null = null;
+    if (hasFlateOutermost(strict)) {
       // The first name in a `/Filter` array is the outermost filter, i.e. the one applied *first*
       // when decoding (ISO 32000-1 §7.4, Table 6). So `/FlateDecode` and `[/FlateDecode
       // /ASCII85Decode]` both store zlib bytes, and this first hop is metered either way: the
@@ -588,29 +442,41 @@ export async function verifyCapturedObject(input: VerifyObjectInput): Promise<Ve
       // FlateDecode stream used to be skipped here, which is how a ZIP bomb walked past the budget.
       const inflated = await inflateStream(stream, meter.budget);
       if (!inflated.ok) return quarantine(inflated.reason === "budget" ? "decompression_bomb" : "malformed_pdf");
-      metered.add(stream.data.byteOffset - bytes.byteOffset);
-      // What it inflated to is metered as any data is (`[/FlateDecode /FlateDecode]` is a bomb in its
-      // second hop), the rest of the chain's text layers hinted.
-      const refused =
-        meter.charge(inflated.data.byteLength) ?? meter.at(inflated.data, 0, inflated.data.byteLength, layerHints(chain.slice(1)), 1);
+      metered.add(dataStart);
+      const refused = meter.charge(inflated.data.byteLength);
       if (refused) return quarantine(refused);
-      if (!isFlateOnlyChain(chain)) notes.push(unsupportedFilterNote(chain));
-      continue;
+      firstHop = inflated.data;
     }
-    // A chain whose outermost filter is not FlateDecode (and a `/Filter` value that could not be
-    // read) is never inflated by the extractor, and its decompressed volume cannot be measured here
-    // past what the backstop below finds in its bytes (LZWDecode, for one). It does not escape
+    // Then each chain the strict scan or a reader reads that names more than one filter on the way to
+    // a FlateDecode (`[/AHx /Fl]`, `[/FlateDecode /FlateDecode]`), from what was inflated above when
+    // the strict chain's first hop was, else from the stored bytes (`StreamMeter.meterChain`).
+    const walked = new Set<string>();
+    for (const names of [strict, ...readings.loose]) {
+      const chain = meteredChain(names);
+      if (!chain) return quarantine("scan_truncated");
+      const key = chain.join("/");
+      if (chain.length < 2 || walked.has(key)) continue; // one FlateDecode: inflated above or by `meterZlibStarts`
+      walked.add(key);
+      const refused =
+        firstHop && names === strict
+          ? meter.meterChain(chain.slice(1), firstHop, 0, firstHop.length)
+          : meter.meterChain(chain, bytes, readerStart, Math.max(readerStart, dataStart + stream.data.length));
+      if (refused) return quarantine(refused);
+    }
+    // A chain this code cannot fully decode (and a `/Filter` value that could not be read, or that a
+    // reader may read otherwise) is never decoded by the extractor, and its decompressed volume is
+    // measured here only as far as `StreamMeter` reaches (not LZWDecode, for one). It does not escape
     // silently: the note names what was left unmeasured, and it is the same note the extractor emits
     // when it refuses the same stream, so nothing in this pipeline ever expands those bytes.
     // Refusing the upload instead would quarantine ordinary PDFs — some real writers emit `/Filter
     // [/ASCII85Decode /FlateDecode]` — on a document-support-policy call this packet does not own,
     // and the object's own size is already bounded by `maxBytes`. If the supervisor decides such
-    // documents are unacceptable, this branch is the seam: a note becomes a refusal and one reason
-    // code is added.
-    notes.push(unsupportedFilterNote(chain));
+    // documents are unacceptable, this is the seam: a note becomes a refusal and one reason code is
+    // added.
+    if (stream.filters.length > 0 && !isFlateOnlyChain(stream.filters)) notes.push(unsupportedFilterNote(stream.filters));
   }
-  // Then every stream a reader could find, however its filter is spelled (`StreamMeter`).
-  const refused = meter.meterFile(metered);
+  // Then every zlib stream a reader could find, however its filter is spelled (`StreamMeter`).
+  const refused = meter.meterZlibStarts(metered);
   if (refused) return quarantine(refused);
 
   return {
