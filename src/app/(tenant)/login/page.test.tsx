@@ -158,6 +158,58 @@ describe("/login surface selection", () => {
     expect(screen.getByLabelText("Work email")).toBeTruthy();
   });
 
+  // T-201: the password method posts to `POST /auth/password` (handlePasswordSignIn), which reads
+  // `csrf_token`, `email` and `password` (signin-request.ts, password-signin.ts).
+  it("wires the password form to POST /auth/password with the same CSRF token", async () => {
+    buildLoginView.mockResolvedValue({ kind: "sign_in", csrfToken: "csrf-test-token", outcome: null });
+    await renderPage({ [ROUTED_HOST_HEADER]: "company1.terraoi.app" });
+    const form = screen.getByLabelText("Password").closest("form");
+    expect(form?.getAttribute("action")).toBe("/auth/password");
+    expect(form?.getAttribute("method")).toBe("post");
+    const csrf = form?.querySelector('input[name="csrf_token"]') as HTMLInputElement | null;
+    expect(csrf?.value).toBe("csrf-test-token");
+    expect(form?.querySelector('input[name="email"]')).toBeTruthy();
+    expect(form?.querySelector('input[name="password"][type="password"]')).toBeTruthy();
+  });
+
+  it("keeps the magic-link form first, ahead of the password form", async () => {
+    buildLoginView.mockResolvedValue({ kind: "sign_in", csrfToken: "csrf-test-token", outcome: null });
+    await renderPage({ [ROUTED_HOST_HEADER]: "company1.terraoi.app" });
+    const actions = [...document.querySelectorAll("form")].map((form) => form.getAttribute("action"));
+    expect(actions).toEqual(["/auth/magic-link", "/auth/password"]);
+  });
+
+  it("renders neither form when CSRF cannot be issued", async () => {
+    buildLoginView.mockResolvedValue({ kind: "sign_in", csrfToken: null, outcome: null });
+    await renderPage({ [ROUTED_HOST_HEADER]: "company1.terraoi.app" });
+    expect(document.querySelector("form")).toBeNull();
+    expect(screen.queryByLabelText("Password")).toBeNull();
+  });
+
+  it("shows invalid_credentials and keeps both forms, the password one open", async () => {
+    buildLoginView.mockResolvedValue({
+      kind: "sign_in",
+      csrfToken: "csrf-test-token",
+      outcome: "invalid_credentials",
+    });
+    await renderPage({ [ROUTED_HOST_HEADER]: "company1.terraoi.app" }, "invalid_credentials");
+    expect(screen.getByRole("status").textContent).toBe("Email or password is incorrect.");
+    expect(screen.getByLabelText("Work email").closest("form")?.getAttribute("action")).toBe("/auth/magic-link");
+    expect(screen.getByLabelText("Password").closest("form")?.getAttribute("action")).toBe("/auth/password");
+    expect(screen.getByLabelText("Password").closest("details")?.open).toBe(true);
+  });
+
+  it.each([
+    ["no-access", { kind: "no_access", reason: "not_a_member" }],
+    ["unknown-address", { kind: "unknown_address" }],
+    ["check-email", { kind: "sign_in", csrfToken: "csrf-test-token", outcome: "link_sent" }],
+  ])("the %s page renders no password form", async (_name, view) => {
+    buildLoginView.mockResolvedValue(view);
+    await renderPage({ [ROUTED_HOST_HEADER]: "company1.terraoi.app" });
+    expect(screen.queryByLabelText("Password")).toBeNull();
+    expect(document.querySelector('form[action="/auth/password"]')).toBeNull();
+  });
+
   it("redirects signed-in members away from /login", async () => {
     await expect(
       renderLoginSurface({ view: { kind: "signed_in" }, host: "company1.terraoi.app" }),

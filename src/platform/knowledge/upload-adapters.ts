@@ -32,6 +32,12 @@ export type UploadEnv = Pick<
   "SUPABASE_URL" | "IDENTITY_SESSION_KEY" | "SESSION_TOKEN_KEY" | "SESSION_TOKEN_KEY_PREVIOUS" | "SESSION_DB" | "SUPABASE_ANON_KEY"
 >;
 
+/** Narrow identity surface used by the request wire (and injectable in unit tests). */
+export type UploadIdentityPorts = Pick<
+  ReturnType<typeof buildIdentityPorts>,
+  "sessionStore" | "tokenCipher" | "now" | "findHost" | "findMembership" | "policyRevision"
+>;
+
 export function uploadEnv(): Partial<UploadEnv> {
   try {
     return getCloudflareContext().env as Partial<UploadEnv>;
@@ -51,10 +57,7 @@ function postgrestConfig(supabaseUrl: string, publishableKey: string | undefined
   return { postgrestBaseUrl: `${supabaseUrl.replace(/\/+$/, "")}/rest/v1`, publishableKey };
 }
 
-function tenancyStoreForToken(
-  ports: ReturnType<typeof buildIdentityPorts>,
-  accessToken: string | null,
-): TenancyStore {
+function tenancyStoreForToken(ports: UploadIdentityPorts, accessToken: string | null): TenancyStore {
   return {
     findHost: (host) => ports.findHost(host),
     findMembership: (organisationId) => {
@@ -89,11 +92,12 @@ export async function uploadDepsForRequest(
   request: Request,
   env: Partial<UploadEnv> = uploadEnv(),
   hostOptions: HostAdapterOptions = DEV_HOST_OPTIONS,
+  portsOverride?: UploadIdentityPorts | null,
 ): Promise<UploadDeps | null> {
   const supabaseUrl = typeof env.SUPABASE_URL === "string" ? env.SUPABASE_URL.trim() : "";
   if (supabaseUrl.length === 0) return null;
 
-  const ports = buildIdentityPorts(env);
+  const ports: UploadIdentityPorts = portsOverride ?? buildIdentityPorts(env);
   const sessionStore = ports.sessionStore();
   const cipher = ports.tokenCipher();
   if (sessionStore === null || cipher === null) return null;

@@ -441,6 +441,15 @@ export async function handleCompleteUpload(request: Request, deps: UploadDeps): 
   if (!verified.ok) {
     const reason = verified.reason as UploadFailureReason;
     if (reason !== "object_missing") {
+      // #40 item 5: the refused bytes are not kept. Delete first, while the session is still open:
+      // the Storage delete policy (`user_may_access_knowledge_object`) admits only an
+      // `awaiting_upload`, unexpired, caller-owned session, so after recordOutcome it would admit
+      // nothing. A failed delete is logged and changes neither the recorded refusal nor the answer.
+      try {
+        await deps.objects.remove(session.objectRef);
+      } catch (error) {
+        logFailure("removeObject", error);
+      }
       try {
         await deps.store.recordOutcome({
           uploadId,

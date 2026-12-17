@@ -2,10 +2,11 @@
 -- Tests 1-10 pin the objects and the predicate as the owner. Tests 11-21 run the real path: an
 -- `insert into storage.objects` / `select` **as `authenticated`**, so the policies, the EXECUTE
 -- grant they depend on and the predicate are exercised together (supervisor review of #223, B2).
+-- Tests 22-28 run `delete from storage.objects` as `authenticated` against the delete policy (#40 item 5).
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(21);
+select plan(28);
 
 select has_function(
   'public', 'find_upload_session_v1', array['uuid', 'uuid'],
@@ -215,6 +216,97 @@ select is((select n from t_seen where case_name = 'a1_reads_own'), 1,
   '20 the uploader can read back the object of their open session');
 select is((select n from t_seen where case_name = 'a2_reads_a1'), 0,
   '21 another member cannot read it');
+
+-- ---------------------------------------------------------------- 22-28 delete policy (#40 item 5)
+-- A refused capture's object is deleted by the capture path under the caller's token, before the
+-- refusal is recorded (20261209171000_knowledge_object_delete.sql). The deletes below run **as
+-- `authenticated`** against the real policy. Newer Storage versions guard direct SQL deletes with
+-- `storage.protect_delete()`, which yields to this transaction-local setting; where the trigger is
+-- absent (CI starts without storage-api) the setting is inert.
+set local storage.allow_delete_query = 'true';
+
+-- Owner-side fixtures: an object for a1's second open session (c…007), then a non-knowledge bucket
+-- holding an object under a1's own path, which the knowledge policy must not reach.
+insert into storage.objects (bucket_id, name) values
+  ('knowledge', 'knowledge/11111111-1111-4111-8111-111111111111/uploads/c0000000-0000-4000-8000-000000000007/object');
+insert into storage.buckets (id, name) values ('other_042', 'other_042');
+insert into storage.objects (bucket_id, name) values
+  ('other_042', 'knowledge/11111111-1111-4111-8111-111111111111/uploads/c0000000-0000-4000-8000-000000000001/object');
+
+set local role authenticated;
+create temp table t_del (case_name text, n int);
+
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a2';
+with d as (
+  delete from storage.objects
+   where bucket_id = 'knowledge'
+     and name = 'knowledge/11111111-1111-4111-8111-111111111111/uploads/c0000000-0000-4000-8000-000000000001/object'
+  returning 1
+) insert into t_del select 'a2_deletes_a1', count(*)::int from d;
+
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000b1';
+with d as (
+  delete from storage.objects
+   where bucket_id = 'knowledge'
+     and name = 'knowledge/11111111-1111-4111-8111-111111111111/uploads/c0000000-0000-4000-8000-000000000001/object'
+  returning 1
+) insert into t_del select 'b1_deletes_a1', count(*)::int from d;
+
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+with d as (
+  delete from storage.objects where bucket_id = 'other_042' returning 1
+) insert into t_del select 'a1_other_bucket', count(*)::int from d;
+with d as (
+  delete from storage.objects
+   where bucket_id = 'knowledge'
+     and name = 'knowledge/11111111-1111-4111-8111-111111111111/uploads/c0000000-0000-4000-8000-000000000001/object'
+  returning 1
+) insert into t_del select 'a1_deletes_own', count(*)::int from d;
+reset role;
+
+-- The capture records the refusal: c…007's session leaves awaiting_upload for good.
+update public.knowledge_upload_sessions
+   set state = 'quarantined', reason_code = 'signature_mismatch'
+ where object_ref = 'knowledge/11111111-1111-4111-8111-111111111111/uploads/c0000000-0000-4000-8000-000000000007/object';
+
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+with d as (
+  delete from storage.objects
+   where bucket_id = 'knowledge'
+     and name = 'knowledge/11111111-1111-4111-8111-111111111111/uploads/c0000000-0000-4000-8000-000000000007/object'
+  returning 1
+) insert into t_del select 'a1_after_quarantine', count(*)::int from d;
+reset role;
+
+select ok(
+  exists (
+    select 1 from pg_policies
+     where schemaname = 'storage' and tablename = 'objects'
+       and policyname = 'knowledge_objects_delete'
+       and cmd = 'DELETE'
+       and roles = array['authenticated']::name[]
+  ),
+  '22 storage delete policy is present, for DELETE, to authenticated only'
+);
+select is((select n from t_del where case_name = 'a1_deletes_own'), 1,
+  '23 the uploader deletes the object of their own open session');
+select is((select n from t_del where case_name = 'a2_deletes_a1'), 0,
+  '24 another member of the same tenant cannot delete it');
+select is((select n from t_del where case_name = 'b1_deletes_a1'), 0,
+  '25 another tenant''s member cannot delete it');
+select is((select n from t_del where case_name = 'a1_after_quarantine'), 0,
+  '26 once the session is quarantined the uploader can delete nothing: the delete must precede the refusal');
+select is((select n from t_del where case_name = 'a1_other_bucket'), 0,
+  '27 the knowledge delete policy reaches no other bucket');
+select is(
+  (select count(*)::int from storage.objects
+    where (bucket_id = 'other_042')
+       or (bucket_id = 'knowledge'
+           and name = 'knowledge/11111111-1111-4111-8111-111111111111/uploads/c0000000-0000-4000-8000-000000000007/object')),
+  2,
+  '28 the refused deletes left both objects in place'
+);
 
 select * from finish();
 rollback;

@@ -178,3 +178,87 @@ describe("every chunk carries the highest data class among its inputs (plan §6.
     }
   });
 });
+
+describe("a chunk never carries a locator its text did not come from (F12, plan §7.2 steps 3-4)", () => {
+  const base = { sourceVersionId: VERSION, parserGeneration: "v1", dataClass: "public" as const };
+
+  it("does not pack two heading-less pages into one chunk labelled with the first page", async () => {
+    const chunks = await chunkExtractedText({
+      ...base,
+      pages: [
+        { page: 1, text: "Trace spacing a quarter metre." },
+        { page: 2, text: "Rebar at 12 cm along line L1." },
+      ],
+    });
+    expect(chunks.map((chunk) => [chunk.page, chunk.text])).toEqual([
+      [1, "Trace spacing a quarter metre."],
+      [2, "Rebar at 12 cm along line L1."],
+    ]);
+  });
+
+  it("ends a chunk when the section locator changes, and keeps the section on each chunk", async () => {
+    const chunks = await chunkExtractedText({
+      ...base,
+      pages: [
+        { section: "Scope > Rebar", text: "Rebar cover is 40 mm." },
+        { section: "Scope > Rebar", text: "Laps are 50 diameters." },
+        { section: "Scope > Concrete", text: "Grade C30/37." },
+      ],
+    });
+    expect(chunks.map((chunk) => [chunk.section, chunk.text])).toEqual([
+      ["Scope > Rebar", "Rebar cover is 40 mm.\nLaps are 50 diameters."],
+      ["Scope > Concrete", "Grade C30/37."],
+    ]);
+    for (const chunk of chunks) expect(chunk).not.toHaveProperty("page");
+  });
+
+  it("keeps a table locator only when every block of the chunk shares it", async () => {
+    const mixed = await chunkExtractedText({
+      ...base,
+      pages: [
+        { table: "Sheet1!B3 under header Depth", text: "1.4 m" },
+        { table: "Sheet1!B4 under header Depth", text: "1.6 m" },
+      ],
+    });
+    // A table change does not flush (cell-per-artifact sizing is T-403/T-212 tuning); it drops the key.
+    expect(mixed.map((chunk) => chunk.text)).toEqual(["1.4 m\n1.6 m"]);
+    expect(mixed[0]).not.toHaveProperty("table");
+
+    const uniform = await chunkExtractedText({
+      ...base,
+      pages: [
+        { table: "Sheet1!B3 under header Depth", text: "1.4 m" },
+        { table: "Sheet1!B3 under header Depth", text: "1.6 m" },
+      ],
+    });
+    expect(uniform.map((chunk) => chunk.table)).toEqual(["Sheet1!B3 under header Depth"]);
+  });
+
+  it("carries the block's locators onto every piece of an over-long block", async () => {
+    const rows = Array.from({ length: 20 }, (_unused, i) => `Line L${i}: rebar response.`).join("\n");
+    const chunks = await chunkExtractedText({
+      ...base,
+      maxChars: 120,
+      pages: [{ section: "Findings", table: "Sheet1!A1 under header Line", text: rows }],
+    });
+    expect(chunks.length).toBeGreaterThan(1);
+    for (const chunk of chunks) {
+      expect(chunk.section).toBe("Findings");
+      expect(chunk.table).toBe("Sheet1!A1 under header Line");
+      expect(chunk).not.toHaveProperty("page");
+    }
+  });
+
+  it("invents no page, section or table when the input had none", async () => {
+    const chunks = await chunkExtractedText({
+      ...base,
+      pages: [{ text: "First." }, { text: "Second." }],
+    });
+    expect(chunks.map((chunk) => chunk.text)).toEqual(["First.\nSecond."]);
+    for (const chunk of chunks) {
+      expect(chunk).not.toHaveProperty("page");
+      expect(chunk).not.toHaveProperty("section");
+      expect(chunk).not.toHaveProperty("table");
+    }
+  });
+});

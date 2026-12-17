@@ -33,10 +33,18 @@ import { type DataClass, maxDataClass } from "@/contracts/data-class";
  * instructions (AGENTS.md §4.8); markdown structure is recognised only as a splitting boundary.
  */
 
-/** One page of extracted text, the shape `pdf-text-extract.ts` returns (`ExtractedPage`). */
+/**
+ * One located segment of extracted text: a PDF page (`pdf-text-extract.ts`'s `ExtractedPage`) or
+ * one `extraction_artifacts` row. The locator keys mirror `knowledge_chunks.locator` (F12); each is
+ * optional and only ever copied from here, never made up.
+ */
 export interface PageText {
   /** 1-based page number from the page tree; F12 locator. */
-  page: number;
+  page?: number;
+  /** Section path, e.g. a DOCX heading trail (`artifact-mapper.ts`). */
+  section?: string;
+  /** Table locator, e.g. an XLSX cell under its header (`artifact-mapper.ts`). */
+  table?: string;
   text: string;
 }
 
@@ -67,6 +75,10 @@ export interface Chunk {
   dataClass: DataClass;
   /** Absent when the input was flat text with no page boundaries. */
   page?: number;
+  /** The section every block of this chunk came from; a section change ends a chunk. */
+  section?: string;
+  /** Present only when every block of this chunk carried this same table locator. */
+  table?: string;
 }
 
 /**
@@ -89,7 +101,22 @@ interface Block {
   level: number;
   title: string;
   lines: string[];
+  loc: Locator;
+}
+
+/** The F12 locator keys a block inherits from its segment; absent keys stay absent. */
+interface Locator {
   page?: number;
+  section?: string;
+  table?: string;
+}
+
+function locatorOf(segment: Locator): Locator {
+  return {
+    ...(segment.page === undefined ? {} : { page: segment.page }),
+    ...(segment.section === undefined ? {} : { section: segment.section }),
+    ...(segment.table === undefined ? {} : { table: segment.table }),
+  };
 }
 
 function isTableSeparator(line: string): boolean {
@@ -97,13 +124,13 @@ function isTableSeparator(line: string): boolean {
 }
 
 /** Split one page's text into structure-aware blocks. Blank lines end a block. */
-function blocksOfPage(source: string, page?: number): Block[] {
+function blocksOfPage(source: string, loc: Locator): Block[] {
   const lines = source.replace(/\r\n?/g, "\n").split("\n");
   const blocks: Block[] = [];
   let paragraph: string[] = [];
   const flushParagraph = (): void => {
     if (paragraph.length > 0) {
-      blocks.push({ kind: "paragraph", level: 0, title: "", lines: paragraph, page });
+      blocks.push({ kind: "paragraph", level: 0, title: "", lines: paragraph, loc });
       paragraph = [];
     }
   };
@@ -121,7 +148,7 @@ function blocksOfPage(source: string, page?: number): Block[] {
         level: (heading[1] as string).length,
         title: (heading[2] as string).trim(),
         lines: [line],
-        page,
+        loc,
       });
       continue;
     }
@@ -135,7 +162,7 @@ function blocksOfPage(source: string, page?: number): Block[] {
         i += 1;
       }
       i -= 1;
-      blocks.push({ kind: "table", level: 0, title: "", lines: rows, page });
+      blocks.push({ kind: "table", level: 0, title: "", lines: rows, loc });
       continue;
     }
     paragraph.push(line);
@@ -212,7 +239,11 @@ async function deterministicChunkId(
 interface Draft {
   lines: string[];
   headings: string[];
-  page?: number;
+  /** Page and section of every block in the draft (a change of either flushes first). */
+  page: number | undefined;
+  section: string | undefined;
+  /** The table locator all blocks share; undefined once two blocks disagree or none had one. */
+  table: string | undefined;
   size: number;
 }
 
@@ -234,9 +265,9 @@ export async function chunkExtractedText(input: ChunkerInput): Promise<Chunk[]> 
 
   const blocks: Block[] = [];
   if (input.pages && input.pages.length > 0) {
-    for (const page of input.pages) blocks.push(...blocksOfPage(page.text, page.page));
+    for (const page of input.pages) blocks.push(...blocksOfPage(page.text, locatorOf(page)));
   } else if (typeof input.text === "string" && input.text.trim() !== "") {
-    blocks.push(...blocksOfPage(input.text));
+    blocks.push(...blocksOfPage(input.text, {}));
   } else {
     // An empty extraction is a parser outcome, not an empty document: the extract stage reports
     // `no_text_layer`. Chunking nothing here would create a version with no chunks that still
@@ -260,7 +291,7 @@ export async function chunkExtractedText(input: ChunkerInput): Promise<Chunk[]> 
         text,
         headings: draft.headings,
         dataClass,
-        ...(draft.page === undefined ? {} : { page: draft.page }),
+        ...locatorOf(draft),
       });
     }
     draft = null;
@@ -285,20 +316,28 @@ export async function chunkExtractedText(input: ChunkerInput): Promise<Chunk[]> 
           text: piece.join("\n").trim(),
           headings: trail.map((entry) => entry.title),
           dataClass,
-          ...(block.page === undefined ? {} : { page: block.page }),
+          ...block.loc,
         });
       }
       continue;
     }
     const blockText = block.lines.join("\n");
+    // A chunk never straddles a page or a section, so its stored locator is the locator of every
+    // line in it. A table change does not flush (XLSX chunk sizing is T-403/T-212 tuning); a chunk
+    // whose blocks disagree on the table simply carries no table key.
+    if (draft && (draft.page !== block.loc.page || draft.section !== block.loc.section)) flush();
     if (draft && draft.size + blockText.length + 1 > maxChars) flush();
     if (!draft) {
       draft = {
         lines: [],
         headings: trail.map((entry) => entry.title),
-        ...(block.page === undefined ? {} : { page: block.page }),
+        page: block.loc.page,
+        section: block.loc.section,
+        table: block.loc.table,
         size: 0,
       };
+    } else if (draft.table !== block.loc.table) {
+      draft.table = undefined;
     }
     draft.lines.push(blockText);
     draft.size += blockText.length + 1;
