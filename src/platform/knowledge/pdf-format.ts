@@ -519,12 +519,10 @@ for (const ch of PDF_DELIMITERS) NAME_END[ch.charCodeAt(0)] = 1;
 const PDF_SPACE = new Uint8Array(256);
 for (const ch of PDF_WHITESPACE) PDF_SPACE[ch.charCodeAt(0)] = 1;
 
-const hexDigit = (code: number | undefined): number => {
-  if (code === undefined) return -1;
-  if (code >= 0x30 && code <= 0x39) return code - 0x30;
-  const lower = code | 0x20;
-  return lower >= 0x61 && lower <= 0x66 ? lower - 0x57 : -1;
-};
+/** Each byte's hex digit value, -1 for none: a table, as it is hot in the backstop's sniffs. */
+const HEX_DIGITS = new Int8Array(256).fill(-1);
+for (let d = 0; d < 16; d += 1) HEX_DIGITS["0123456789abcdef".charCodeAt(d)] = HEX_DIGITS["0123456789ABCDEF".charCodeAt(d)] = d;
+const hexDigit = (code: number | undefined): number => (code === undefined ? -1 : (HEX_DIGITS[code] as number));
 
 /**
  * Whether the name token `/<name>` appears anywhere in `bytes`, spelled plainly or with `#xx`
@@ -933,10 +931,15 @@ export interface LenientInflate {
   data: Uint8Array;
   /**
    * `done`: the final block ended (what follows is ignored, as readers ignore it); `truncated`: the
-   * input ran out first; `bad`: data no reader decodes further; `over`: the output passed `limit`.
+   * input ran out first; `bad`: data no reader decodes further; `over`: the output passed `limit`;
+   * `work`: the work passed `workLimit`, so decoding stopped there.
    */
-  end: "done" | "truncated" | "bad" | "over";
-  /** Input bytes read, plus a weight per block for the decoder setup a block costs (`BLOCK_WORK`). */
+  end: "done" | "truncated" | "bad" | "over" | "work";
+  /**
+   * What decoding cost, in input bytes read plus a weight for each thing that costs more than a byte:
+   * a block (`BLOCK_WORK`), a dynamic block's code tables (`TABLE_WORK`), a code decoded bit by bit
+   * (`SLOW_CODE_WORK`). It passes `workLimit` by at most one block's weights and code lengths.
+   */
   work: number;
 }
 
@@ -945,9 +948,16 @@ const LENGTH_EXTRA = Uint8Array.of(0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 
 const DIST_BASE = Uint16Array.of(1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577);
 const DIST_EXTRA = Uint8Array.of(0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13);
 const CODE_LENGTH_ORDER = Uint8Array.of(16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15);
-/** Work charged per block, and per dynamic block's code tables, so many empty blocks stay bounded. */
-const BLOCK_WORK = 16;
-const TABLE_WORK = 1024;
+/**
+ * Work charged per block, per dynamic block's three code tables (each a `1 << FAST_BITS` lookup
+ * table to fill), and per code too long for the lookup table, decoded bit by bit: what makes many
+ * tiny blocks or long codes cost more time than their input bytes do: with these weights a unit of
+ * work took at most about 2 ns on this decoder, whatever the blocks (tiny dynamic, empty fixed or
+ * stored, long codes).
+ */
+const BLOCK_WORK = 32;
+const TABLE_WORK = 3 << 10;
+const SLOW_CODE_WORK = 32;
 /** Codes up to this long decode by one table lookup; longer ones bit by bit. */
 const FAST_BITS = 10;
 
@@ -962,8 +972,12 @@ interface Huffman {
   fast: Uint32Array;
 }
 
-function huffman(lengths: Uint8Array, offset: number, n: number): Huffman {
-  const counts = new Uint16Array(16);
+const newHuffman = (): Huffman => ({ counts: new Uint16Array(16), symbols: new Uint16Array(288 + 32), fast: new Uint32Array(1 << FAST_BITS) });
+
+/** Builds the code for `lengths[offset, offset + n)` into `h`, whose buffers a decoder reuses block after block. */
+function huffman(lengths: Uint8Array, offset: number, n: number, h: Huffman = newHuffman()): Huffman {
+  const { counts, symbols, fast } = h;
+  counts.fill(0);
   for (let s = 0; s < n; s += 1) {
     const len = lengths[offset + s] as number;
     counts[len] = (counts[len] as number) + 1;
@@ -971,7 +985,6 @@ function huffman(lengths: Uint8Array, offset: number, n: number): Huffman {
   counts[0] = 0;
   const next = new Uint16Array(16);
   for (let len = 1; len < 15; len += 1) next[len + 1] = (next[len] as number) + (counts[len] as number);
-  const symbols = new Uint16Array(n);
   for (let s = 0; s < n; s += 1) {
     const len = lengths[offset + s] as number;
     if (!len) continue;
@@ -979,7 +992,7 @@ function huffman(lengths: Uint8Array, offset: number, n: number): Huffman {
     next[len] = (next[len] as number) + 1;
   }
   // Canonical codes, MSB first: the first code of each length, then bit-reversed into the table.
-  const fast = new Uint32Array(1 << FAST_BITS);
+  fast.fill(0);
   let code = 0;
   let index = 0;
   for (let len = 1; len <= FAST_BITS; len += 1) {
@@ -991,7 +1004,7 @@ function huffman(lengths: Uint8Array, offset: number, n: number): Huffman {
     }
     code <<= 1;
   }
-  return { counts, symbols, fast };
+  return h;
 }
 
 const FIXED_LENGTHS = new Uint8Array(288 + 30);
@@ -1009,16 +1022,23 @@ const INPUT_END = Symbol("input end");
  * checked (poppler only logs it); an incomplete code is used as far as it goes. The window size of
  * the zlib header is irrelevant here (every distance is allowed), and the Adler-32 trailer is not
  * read. Output past `limit` stops it (`over`); so does the end of the final block, the end of the
- * input, or a code no reader decodes (each kept as `end`). Synchronous and allocation-light: a block
- * costs its input and a table build, and every byte it puts out is counted by the caller.
+ * input, or a code no reader decodes (each kept as `end`), and so does work past `workLimit` (`work`),
+ * checked as it goes rather than after: what decoding costs is bounded by `workLimit`, however the
+ * blocks are built, and what it puts out by `limit`. Synchronous; a decoder allocates its tables once.
  */
-export function inflateLenient(input: Uint8Array, start: number, limit: number): LenientInflate {
+export function inflateLenient(input: Uint8Array, start: number, limit: number, workLimit = Number.POSITIVE_INFINITY): LenientInflate {
   let pos = start;
   let bitBuf = 0;
   let bitCount = 0;
   let out = new Uint8Array(Math.min(Math.max(limit, 0), 1 << 16) + 258);
   let n = 0;
   let work = 0;
+  /** The input position past which `work + pos - start` passes `workLimit`. */
+  let workEnd = start + workLimit;
+  const spend = (units: number): void => {
+    work += units;
+    workEnd -= units;
+  };
   const need = (count: number): void => {
     while (bitCount < count) {
       if (pos >= input.length) throw INPUT_END;
@@ -1045,6 +1065,7 @@ export function inflateLenient(input: Uint8Array, start: number, limit: number):
       bitCount -= entry & 15;
       return entry >> 4;
     }
+    spend(SLOW_CODE_WORK);
     let code = 0;
     let first = 0;
     let index = 0;
@@ -1069,10 +1090,11 @@ export function inflateLenient(input: Uint8Array, start: number, limit: number):
     return true;
   };
   const lengths = new Uint8Array(288 + 32);
+  let tables: [Huffman, Huffman, Huffman] | null = null;
   const finish = (end: LenientInflate["end"]): LenientInflate => ({ data: out.subarray(0, n), end, work: work + pos - start });
   try {
     for (;;) {
-      work += BLOCK_WORK;
+      spend(BLOCK_WORK);
       const final = bits(1);
       const type = bits(2);
       if (type === 3) return finish("bad");
@@ -1084,6 +1106,7 @@ export function inflateLenient(input: Uint8Array, start: number, limit: number):
         const length = (input[pos] as number) | ((input[pos + 1] as number) << 8);
         pos += 4; // LEN, and NLEN, which poppler does not hold against it
         const count = Math.min(length, input.length - pos);
+        if (pos + count > workEnd) return finish("work");
         if (!room(count)) return finish("over");
         out.set(input.subarray(pos, pos + count), n);
         n += count;
@@ -1093,13 +1116,14 @@ export function inflateLenient(input: Uint8Array, start: number, limit: number):
         let literals = FIXED_LITERALS;
         let distances = FIXED_DISTANCES;
         if (type === 2) {
-          work += TABLE_WORK;
+          spend(TABLE_WORK);
+          tables ??= [newHuffman(), newHuffman(), newHuffman()];
           const nlen = bits(5) + 257;
           const ndist = bits(5) + 1;
           const ncode = bits(4) + 4;
           lengths.fill(0);
           for (let k = 0; k < ncode; k += 1) lengths[CODE_LENGTH_ORDER[k] as number] = bits(3);
-          const codeLengths = huffman(lengths, 0, 19);
+          const codeLengths = huffman(lengths, 0, 19, tables[0]);
           lengths.fill(0);
           for (let index = 0; index < nlen + ndist; ) {
             const symbol = decode(codeLengths);
@@ -1114,11 +1138,12 @@ export function inflateLenient(input: Uint8Array, start: number, limit: number):
             lengths.fill(symbol === 16 ? (lengths[index - 1] as number) : 0, index, index + repeat);
             index += repeat;
           }
-          literals = huffman(lengths, 0, nlen);
-          distances = huffman(lengths, nlen, ndist);
+          literals = huffman(lengths, 0, nlen, tables[1]);
+          distances = huffman(lengths, nlen, ndist, tables[2]);
         }
         for (;;) {
           const symbol = decode(literals);
+          if (pos > workEnd) return finish("work");
           if (symbol < 0) return finish("bad");
           if (symbol < 256) {
             if (!room(1)) return finish("over");
@@ -1321,26 +1346,124 @@ export function textLayerHead(input: Uint8Array, at: number, layer: TextLayer, r
   return hex ? value : value >>> 16;
 }
 
+/** Whether `head` (`textLayerHead`) is a zlib header a reader accepts (`zlibDataStart`). */
+export const isZlibHead = (head: number): boolean => head >= 0 && ((head >> 8) & 0x0f) === 8 && head % 31 === 0;
+
 /**
- * Whether `input[at, end)` is shaped like `layer`'s encoding, whatever names it: ASCIIHex is hex
- * digits and whitespace up to a `>`, ASCII85 its alphabet (`!` to `u`, and `z`) and whitespace up to a
- * `~>`. RunLength has no shape (any bytes decode), so never. `scanned` is how far it read: to the
- * first byte outside the alphabet, at most `end`.
+ * Whether poppler's or pdf.js's first two decoded bytes of `layer` at `at` are a zlib header: the
+ * same answer as `textLayerHead` for both readers, in one pass, as it runs at every data start.
  */
-export function textLayerShape(input: Uint8Array, at: number, end: number, layer: TextLayer): { shaped: boolean; scanned: number } {
-  if (layer === "RunLengthDecode") return { shaped: false, scanned: 0 };
-  const hex = layer === "ASCIIHexDecode";
-  let i = at;
-  for (; i < end; i += 1) {
-    const code = input[i] as number;
-    if (PDF_SPACE[code] === 1 || (hex ? hexDigit(code) >= 0 : code >= 0x21 && code <= 0x75) || (!hex && code === 0x7a)) continue;
-    break;
+export function textLayerSniffsZlib(input: Uint8Array, at: number, layer: TextLayer): boolean {
+  if (layer === "RunLengthDecode") return isZlibHead(textLayerHead(input, at, layer, "poppler")); // the readers agree
+  // Each reader's value and digit count; a count of -1 is a reader that decodes no head.
+  let popplerValue = 0;
+  let popplerCount = 0;
+  let pdfjsValue = 0;
+  let pdfjsCount = 0;
+  if (layer === "ASCIIHexDecode") {
+    for (let i = at; i < input.length && (popplerCount < 4 || pdfjsCount < 4); i += 1) {
+      const code = input[i] as number;
+      if (code === 0x3e) break; // `>`
+      const digit = HEX_DIGITS[code] as number;
+      if (digit < 0) {
+        if (code === 0x20 || (code >= 0x09 && code <= 0x0d)) continue;
+        // Junk: a 0 digit to poppler, skipped by pdf.js.
+        if (popplerCount < 4) {
+          popplerValue *= 16;
+          popplerCount += 1;
+        }
+        continue;
+      }
+      if (popplerCount < 4) {
+        popplerValue = popplerValue * 16 + digit;
+        popplerCount += 1;
+      }
+      if (pdfjsCount < 4) {
+        pdfjsValue = pdfjsValue * 16 + digit;
+        pdfjsCount += 1;
+      }
+    }
+    return (popplerCount === 4 && isZlibHead(popplerValue)) || (pdfjsCount === 4 && isZlibHead(pdfjsValue));
   }
-  const shaped = hex ? input[i] === 0x3e : input[i] === 0x7e && input[i + 1] === 0x3e;
-  return { shaped: i < end && shaped, scanned: i - at };
+  for (let i = at; i < input.length && ((popplerCount >= 0 && popplerCount < 5) || (pdfjsCount >= 0 && pdfjsCount < 5)); i += 1) {
+    const code = input[i] as number;
+    if (code === 0x7e) break; // `~`
+    if (code === 0x20 || code === 0x09 || code === 0x0a || code === 0x0d) continue;
+    const digit = code - 0x21;
+    // NUL and form feed: whitespace to poppler, digits to pdf.js. A group-leading `z`: four zero bytes.
+    if (code !== 0x00 && code !== 0x0c && popplerCount >= 0 && popplerCount < 5) {
+      if (code === 0x7a && popplerCount === 0) popplerCount = -1;
+      else {
+        popplerValue = (popplerValue * 85 + digit) >>> 0;
+        popplerCount += 1;
+      }
+    }
+    if (pdfjsCount >= 0 && pdfjsCount < 5) {
+      if (code === 0x7a && pdfjsCount === 0) pdfjsCount = -1;
+      else {
+        pdfjsValue = (pdfjsValue * 85 + digit) >>> 0;
+        pdfjsCount += 1;
+      }
+    }
+  }
+  return (popplerCount === 5 && isZlibHead(popplerValue >>> 16)) || (pdfjsCount === 5 && isZlibHead(pdfjsValue >>> 16));
 }
 
-/** Bits of a text layer hint (`streamDataStarts`, `layerHints`), by `TEXT_LAYERS` index. */
+const NO_SHAPE: TextLayerShape = Object.freeze({ shaped: false, scanned: 0, digits: 0, expands: false });
+
+/**
+ * Whether `input[at, end)` is shaped like `layer`'s encoding, whatever names it: ASCIIHex is hex
+ * digits and whitespace up to a `>`, or at least `HEX_RUN` hex digits whatever follows them (a
+ * reader decodes ASCIIHex with no `>` to the end of the stream's data, which only a dictionary's
+ * `/Length` says); ASCII85 is its alphabet (`!` to `u`, and `z`) and whitespace up to a `~>` (an
+ * ordinary content stream can be that alphabet, so its end marker is asked for). RunLength has no
+ * shape (any bytes decode), so never. `scanned` is how far it read: to the first byte outside the
+ * alphabet, at most `end`.
+ */
+export function textLayerShape(input: Uint8Array, at: number, end: number, layer: TextLayer): TextLayerShape {
+  if (layer === "RunLengthDecode") return NO_SHAPE;
+  const hex = layer === "ASCIIHexDecode";
+  let i = at;
+  let digits = 0;
+  let zs = 0;
+  for (; i < end; i += 1) {
+    const code = input[i] as number;
+    if (PDF_SPACE[code] === 1) continue;
+    if (hex ? HEX_DIGITS[code] !== -1 : (code >= 0x21 && code <= 0x75) || code === 0x7a) {
+      digits += 1;
+      if (code === 0x7a) zs += 1;
+      continue;
+    }
+    break;
+  }
+  const marked = hex ? input[i] === 0x3e : input[i] === 0x7e && input[i + 1] === 0x3e;
+  const shaped = (i < end && marked) || (hex && digits >= HEX_RUN);
+  // ASCII85: four bytes from a `z`, four from five other digits; more out than in past 1 `z` in 16.
+  return i === at && !shaped ? NO_SHAPE : { shaped, scanned: i - at, digits, expands: !hex && 16 * zs > digits };
+}
+
+export interface TextLayerShape {
+  shaped: boolean;
+  /** How far the scan read: to the first byte outside the alphabet, at most `end`. */
+  scanned: number;
+  /** The digits among them (the rest is whitespace). */
+  digits: number;
+  /** ASCII85 whose run (`z` counted) decodes to more bytes than it holds. */
+  expands: boolean;
+}
+/** Hex digits in a row that are ASCIIHex text to the backstop, `>` or not (`textLayerShape`). */
+const HEX_RUN = 32;
+
+/**
+ * A text layer hint (`streamDataStarts`, `layerHints`) counts the times each layer is named:
+ * `HINT_BITS` bits per `TEXT_LAYERS` index, at most `HINT_MAX` (`hintCount`).
+ */
+export const HINT_BITS = 4;
+const HINT_MAX = 15;
+/** How many times a hint names `TEXT_LAYERS[k]`. */
+export const hintCount = (hints: number, k: number): number => (hints >> (HINT_BITS * k)) & HINT_MAX;
+
+/** `TEXT_LAYERS` indexes by the names a reader takes for them. */
 const LAYER_NAMES = new Map<string, number>([
   ["AHx", 0],
   ["ASCIIHexDecode", 0],
@@ -1351,12 +1474,12 @@ const LAYER_NAMES = new Map<string, number>([
 ]);
 const LONGEST_LAYER_NAME = 15;
 
-/** The text layers `names` holds (a `/Filter` chain, escapes decoded), as `streamDataStarts`'s hint bits. */
+/** The text layers `names` holds (a `/Filter` chain, escapes decoded), as a hint like `streamDataStarts`'s. */
 export function layerHints(names: readonly string[]): number {
   let hints = 0;
   for (const name of names) {
     const layer = LAYER_NAMES.get(decodeNameAt(name, 0, LONGEST_LAYER_NAME + 1).name);
-    if (layer !== undefined) hints |= 1 << layer;
+    if (layer !== undefined && hintCount(hints, layer) < HINT_MAX) hints += 1 << (HINT_BITS * layer);
   }
   return hints;
 }
@@ -1383,22 +1506,47 @@ function layerNameAt(bytes: Uint8Array, at: number): number {
  * those or the end of the file after it), wherever it sits: inside a string, inside another stream's
  * data, past an `endobj`, in an object `scanObjects` never found. The data starts at the next line, as
  * the readers' lexers skip to it (`skipToNextLine`: LF, CR, or CR LF). `visit` gets the data start and
- * the text layers (bits by `TEXT_LAYERS` index) named, in any spelling `hasNameToken` accepts, in the
- * `HINT_WINDOW` bytes before the keyword and after the last `endstream`; it returns false to stop.
- * Linear: each byte is looked at a bounded number of times, and the next line break is remembered.
+ * the text layers named (a count for each, `hintCount`), in any spelling `hasNameToken` accepts, in the
+ * `HINT_WINDOW` bytes before the keyword and after the last `endstream`, when a dictionary's `>>`
+ * could be the token a reader reads just before the keyword: only whitespace and comments between
+ * them, as poppler's and pdf.js's parsers take a stream only right after its dictionary. A name in a
+ * content stream's text, ahead of the word `stream` there, is no hint. Generous where it cannot tell:
+ * a `%` after a `>>` is taken to open a comment, and a `>>` anywhere (in a string, in a comment) to
+ * end a dictionary. `visit` returns false to stop. Linear: each byte is looked at a bounded number of
+ * times, and the next line break is remembered.
  */
 export function streamDataStarts(bytes: Uint8Array, visit: (dataStart: number, hints: number) => boolean): void {
-  const lastNamed = [-HINT_WINDOW - 1, -HINT_WINDOW - 1, -HINT_WINDOW - 1];
+  // Per layer, where its last `HINT_MAX` names were.
+  const named: number[][] = TEXT_LAYERS.map(() => []);
   let floor = 0; // just past the last `endstream`
   let lineEnd = -1;
+  // Whether only whitespace and comments came since the last `>>`, and whether in a comment after one.
+  let afterDictionary = false;
+  let comment = false;
   for (let i = 0; i < bytes.length; i += 1) {
-    const byte = bytes[i];
+    const byte = bytes[i] as number;
+    if (comment) {
+      if (byte === 0x0a || byte === 0x0d) comment = false;
+    } else if (byte === 0x3e) {
+      afterDictionary = bytes[i - 1] === 0x3e;
+    } else if (byte === 0x25) {
+      comment = afterDictionary;
+    } else if (byte !== 0x73 && PDF_SPACE[byte] !== 1) {
+      afterDictionary = false;
+    }
     if (byte === 0x2f) {
       const layer = layerNameAt(bytes, i);
-      if (layer >= 0) lastNamed[layer] = i;
+      if (layer >= 0) {
+        const positions = named[layer] as number[];
+        positions.push(i);
+        if (positions.length > HINT_MAX) positions.shift();
+      }
       continue;
     }
-    if (byte !== 0x73 || !startsWithAscii(bytes, i, "stream")) continue;
+    if (byte !== 0x73) continue;
+    const dictionary = afterDictionary;
+    if (!comment) afterDictionary = false;
+    if (!startsWithAscii(bytes, i, "stream")) continue;
     const after = i + "stream".length;
     if (after < bytes.length && NAME_END[bytes[after] as number] !== 1) continue; // `streams`, `streamX`
     if (i > 0 && NAME_END[bytes[i - 1] as number] !== 1) {
@@ -1412,7 +1560,9 @@ export function streamDataStarts(bytes: Uint8Array, visit: (dataStart: number, h
     const dataStart = bytes[lineEnd] === 0x0d && bytes[lineEnd + 1] === 0x0a ? lineEnd + 2 : Math.min(lineEnd + 1, bytes.length);
     const from = Math.max(floor, i - HINT_WINDOW);
     let hints = 0;
-    for (let k = 0; k < lastNamed.length; k += 1) if ((lastNamed[k] as number) >= from) hints |= 1 << k;
+    if (dictionary) {
+      for (let k = 0; k < named.length; k += 1) for (const position of named[k] as number[]) if (position >= from) hints += 1 << (HINT_BITS * k);
+    }
     if (!visit(dataStart, hints)) return;
   }
 }

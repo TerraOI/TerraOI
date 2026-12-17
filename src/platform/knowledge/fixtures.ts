@@ -374,6 +374,84 @@ async function buildDeflatedZip(parts: ReadonlyArray<{ name: string; data: Uint8
 }
 
 /** One MiB past the production decompression budget (`MAX_DECOMPRESSED_BYTES`, 64 MiB). */
+/**
+ * `count` raw DEFLATE blocks (RFC 1951), none of them final, each only an end code in dynamic Huffman
+ * form: 60 bits in, nothing out, and three code tables for a decoder to build per block. The 15
+ * bytes this produces for two end on a byte boundary, so they repeat to fill any length.
+ */
+export function tinyDynamicDeflateBlocks(count: number): Uint8Array {
+  const out: number[] = [];
+  let acc = 0;
+  let used = 0;
+  const bits = (value: number, length: number) => {
+    for (let k = 0; k < length; k += 1) {
+      acc |= ((value >> k) & 1) << used;
+      used += 1;
+      if (used === 8) {
+        out.push(acc);
+        acc = 0;
+        used = 0;
+      }
+    }
+  };
+  const code = (text: string) => {
+    for (const ch of text) bits(ch === "1" ? 1 : 0, 1);
+  };
+  for (let block = 0; block < count; block += 1) {
+    bits(0, 1); // not final
+    bits(2, 2); // dynamic
+    bits(0, 5); // 257 literal/length codes
+    bits(0, 5); // 1 distance code
+    bits(1, 4); // 5 code length codes, for 16, 17, 18, 0 and 8
+    for (const length of [0, 0, 1, 2, 2]) bits(length, 3);
+    code("0"); // 18: 127 zero lengths...
+    bits(127, 7);
+    code("0"); // 18: 117 more, up to symbol 256
+    bits(107, 7);
+    code("11"); // 8: symbol 256 has an 8-bit code
+    code("10"); // 0: the distance code has none
+    code("00000000"); // the end code
+  }
+  if (used) out.push(acc);
+  return Uint8Array.from(out);
+}
+
+/**
+ * One final dynamic-Huffman raw DEFLATE block (RFC 1951) of about `size` bytes whose 257
+ * literal/length codes are all 15 bits long, holding only the literal 255: every code is longer
+ * than a decoder's lookup table, so each is decoded bit by bit. It has no end code.
+ */
+export function longCodeDeflateBlock(size: number): Uint8Array {
+  const out: number[] = [];
+  let acc = 0;
+  let used = 0;
+  const bits = (value: number, length: number) => {
+    for (let k = 0; k < length; k += 1) {
+      acc |= ((value >> k) & 1) << used;
+      used += 1;
+      if (used === 8) {
+        out.push(acc);
+        acc = 0;
+        used = 0;
+      }
+    }
+  };
+  bits(1, 1); // final
+  bits(2, 2); // dynamic
+  bits(0, 5); // 257 literal/length codes
+  bits(1, 5); // 2 distance codes
+  bits(15, 4); // all 19 code length codes
+  for (const symbol of [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]) bits(symbol === 16 || symbol === 15 ? 1 : 0, 3);
+  bits(0, 1); // 15 (code 0), then 16 (code 1) repeating it six times, 43 times: 259 lengths of 15
+  for (let k = 0; k < 43; k += 1) {
+    bits(1, 1);
+    bits(3, 2);
+  }
+  const literal = 255; // its canonical 15-bit code is 255, sent most significant bit first
+  while (out.length < size) for (let k = 14; k >= 0; k -= 1) bits((literal >> k) & 1, 1);
+  return Uint8Array.from(out);
+}
+
 export const OOXML_BOMB_INFLATED_BYTES = 65 * 1024 * 1024;
 
 /**

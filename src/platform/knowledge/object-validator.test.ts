@@ -1,4 +1,4 @@
-import { deflateRawSync } from "node:zlib";
+import { deflateRawSync, deflateSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -12,7 +12,9 @@ import {
   syntheticExecutableBytes,
   syntheticPdfWithContentStream,
   syntheticPngBytes,
+  longCodeDeflateBlock,
   syntheticZipBytes,
+  tinyDynamicDeflateBlocks,
 } from "./fixtures";
 import {
   MAX_DECOMPRESSED_BYTES,
@@ -951,6 +953,166 @@ describe("verifyCapturedObject's metering backstop", () => {
     expect(performance.now() - started).toBeLessThan(750);
     // Verified, or refused as unbounded work: never a bomb, which there is none of.
     expect(result.reason === null || result.reason === "scan_truncated", String(result.reason)).toBe(true);
+  });
+
+  /** `unit` repeated to `size` bytes (whole units). */
+  const repeated = (unit: Uint8Array, size: number): Uint8Array => {
+    const out = new Uint8Array(Math.floor(size / unit.length) * unit.length);
+    for (let at = 0; at < out.length; at += unit.length) out.set(unit, at);
+    return out;
+  };
+  const timed = async (bytes: Uint8Array, limits?: { maxDecompressedBytes: number }) => {
+    const started = performance.now();
+    const result = await verify(bytes, limits);
+    return { result, ms: performance.now() - started };
+  };
+
+  it("stays under the time limit on tiny dynamic blocks, a code table each, stored or inflated from a small stream", async () => {
+    // Two blocks of only an end code in 15 bytes: each block's three code tables cost far more than
+    // its bytes, so the inflate stops once that work passes its limit, not after the whole input.
+    const blocks = concatBytes([Uint8Array.of(0x78, 0x01), repeated(tinyDynamicDeflateBlocks(2), 19_000_000)]);
+    // ... and 60 MB of them inflated from a 120 KB FlateDecode stream: work counts at every depth.
+    const inner = concatBytes([Uint8Array.of(0x78, 0x01), repeated(tinyDynamicDeflateBlocks(2), 60_000_000)]);
+    const outer = new Uint8Array(deflateSync(inner));
+    for (const [label, dict, body] of [
+      ["stored, no filter key", "<< /Length {length} >>", blocks],
+      ["stored, under /F", "<< /Length {length} /F /Fl >>", blocks],
+      ["inflated, FlateDecode", "<< /Length {length} /Filter /FlateDecode >>", outer],
+      ["inflated, under /F", "<< /Length {length} /F /Fl >>", outer],
+    ] as const) {
+      const { result, ms } = await timed(await withObjects(object(90, dict, body)));
+      expect(ms, label).toBeLessThan(750);
+      // No bomb (they put nothing out), but work no reader-sized document needs: refused, not passed.
+      expect(result, label).toMatchObject({ ok: false, outcome: "quarantined", reason: "scan_truncated" });
+    }
+  });
+
+  it("stays under the time limit on one dynamic block of 19 MB of 15-bit codes, refused for the work they cost", async () => {
+    // Every literal misses the lookup table and is decoded bit by bit, which the work counts.
+    const block = concatBytes([Uint8Array.of(0x78, 0x01), longCodeDeflateBlock(19_000_000)]);
+    const { result, ms } = await timed(await withObjects(object(90, "<< /Length {length} >>", block)));
+    expect(ms).toBeLessThan(750);
+    expect(result).toMatchObject({ ok: false, outcome: "quarantined", reason: "scan_truncated" });
+  });
+
+  it("counts every inflate's work against one cap, so many streams of tiny blocks are refused under the time limit", async () => {
+    // Each 40 KB stream alone is well under the cap; together they are not.
+    const body = concatBytes([Uint8Array.of(0x78, 0x01), repeated(tinyDynamicDeflateBlocks(2), 40_000)]);
+    const streams = Array.from({ length: 120 }, (_, i) => object(90 + i, "<< /Length {length} >>", body));
+    const { result, ms } = await timed(await withObjects(...streams));
+    expect(ms).toBeLessThan(750);
+    expect(result).toMatchObject({ ok: false, outcome: "quarantined", reason: "scan_truncated" });
+  });
+
+  it("refuses a file that is nothing but stream keywords at the work cap, as each data start costs work", async () => {
+    const { result, ms } = await timed(ascii(`%PDF-1.7\n${"stream\n".repeat(2_850_000)}%%EOF\n`));
+    expect(ms).toBeLessThan(750);
+    expect(result).toMatchObject({ ok: false, outcome: "quarantined", reason: "scan_truncated" });
+  });
+
+  it("verifies a large uncompressed content stream whose text says `stream`, near a resource named like a layer", async () => {
+    // Every `stream` in the text is a data start; the runs of ASCII85's alphabet after them are
+    // scanned once, not once per start, and `/RL` in the text is no hint: no dictionary ends there.
+    // Read once per start, 40 starts in 8 MB would be 160 MB of scanning, past the work cap.
+    const points = Array.from({ length: 2_000 }, (_, point) => `${(point * 37) % 600}.5 ${(point * 53) % 800}.25 l\n`).join("");
+    for (const head of ["", "/RL gs "]) {
+      let text = `${head}BT /F1 8 Tf 10 TL 40 780 Td\n`;
+      for (let row = 0; row < 40; row += 1) text += `(stream ${row}) Tj T*\n${points.repeat(8)}`;
+      const pdf = await syntheticPdfWithContentStream("<< /Length {length} >>", ascii(`${text}S ET\n`));
+      expect(pdf.length).toBeGreaterThan(8_000_000);
+      const { result, ms } = await timed(pdf);
+      expect(result, head).toMatchObject({ ok: true, outcome: "verified" });
+      expect(ms, head).toBeLessThan(750);
+    }
+  });
+
+  it("meters a bomb behind up to fifteen text layers, and refuses one behind more", async () => {
+    // Every layer's output is charged; past `MAX_LAYERS` decodings, data that still looks like one
+    // more is refused, never passed unmetered.
+    const layered = async (size: number, layers: number): Promise<Uint8Array> => {
+      let data = await zlib(size);
+      for (let k = 0; k < layers; k += 1) data = ascii85Encode(data);
+      return data;
+    };
+    for (const layers of [3, 5, 15]) {
+      for (const dict of [`<< /Length {length} /Filter [${"/A85 ".repeat(layers)}/Fl] >>`, "<< /Length {length} >>"]) {
+        expect(await verify(await withObjects(object(90, dict, await layered(2_000_000, layers))), LIMIT), `${layers} ${dict}`).toMatchObject({
+          ok: false,
+          reason: "decompression_bomb",
+        });
+        expect(await verify(await withObjects(object(90, dict, await layered(100, layers))), LIMIT), `${layers} ${dict}`).toMatchObject({ ok: true });
+      }
+    }
+    expect(await verify(await withObjects(object(90, "<< /Length {length} >>", await layered(100, 17))), LIMIT)).toMatchObject({
+      ok: false,
+      outcome: "quarantined",
+      reason: "scan_truncated",
+    });
+    // RunLength past the cap (2-byte runs of 128 copies, behind 15 layers and a zlib stream): no
+    // shape and no zlib header, only its name says what is left.
+    let deep: Uint8Array = deflateSync(Uint8Array.from({ length: 40_000 }, (_, i) => (i % 2 === 0 ? 0x81 : 0x41)));
+    for (let k = 0; k < 15; k += 1) deep = ascii85Encode(deep);
+    expect(await verify(await withObjects(object(90, `<< /Length {length} /Filter [${"/A85 ".repeat(15)}/Fl /RL] >>`, deep)), LIMIT)).toMatchObject({
+      ok: false,
+      reason: "scan_truncated",
+    });
+  });
+
+  it("meters a RunLength layer a name puts behind a FlateDecode hop", async () => {
+    // RunLength has no shape: what the zlib stream inflates to is decoded as RunLength only because
+    // the chain names it there. 2-byte runs of 128 copies expand 64 times.
+    const expanding = (size: number): Uint8Array => Uint8Array.from({ length: 2 * Math.ceil(size / 128) }, (_, i) => (i % 2 === 0 ? 0x81 : 0x41));
+    for (const dict of ["<< /Length {length} /Filter [/FlateDecode /RunLengthDecode] >>", "<< /Length {length} /F [/Fl /RL] >>"]) {
+      expect(await verify(await withObjects(object(90, dict, deflateSync(expanding(3_000_000)))), LIMIT), dict).toMatchObject({
+        ok: false,
+        reason: "decompression_bomb",
+      });
+      expect(await verify(await withObjects(object(90, dict, deflateSync(expanding(10_000)))), LIMIT), dict).toMatchObject({ ok: true });
+    }
+  });
+
+  it("meters ASCIIHex with no `>` and decoded ASCII85 with no `~>`, which readers decode to their end", async () => {
+    // A filter by reference names nothing: the layers are found by their bytes alone.
+    const unmarked = (bytes: Uint8Array, layer: "hex" | "a85"): Uint8Array => {
+      const text = latin1(layer === "hex" ? asciiHexEncode(bytes) : ascii85Encode(bytes));
+      return ascii(text.slice(0, text.lastIndexOf(layer === "hex" ? ">" : "~>")));
+    };
+    for (const build of [
+      async (size: number) => unmarked(await zlib(size), "hex"),
+      async (size: number) => asciiHexEncode(unmarked(await zlib(size), "a85")),
+      async (size: number) => unmarked(unmarked(await zlib(size), "a85"), "hex"),
+      // ASCII85 over ASCIIHex: what it decodes to leads somewhere, though its head is no zlib header.
+      async (size: number) => asciiHexEncode(unmarked(asciiHexEncode(await zlib(size)), "a85")),
+      // ASCII85 of `z`s, four zero bytes each: it decodes to more than it holds.
+      async (size: number) => asciiHexEncode(ascii("z".repeat(size < 1_000 ? 100 : 60_000))),
+    ]) {
+      const bomb = object(90, "<< /Length {length} /Filter 9 0 R >>", await build(2_000_000));
+      expect(await verify(await withObjects(bomb), LIMIT)).toMatchObject({ ok: false, reason: "decompression_bomb" });
+      expect(await verify(await withObjects(object(90, "<< /Length {length} /Filter 9 0 R >>", await build(100))), LIMIT)).toMatchObject({ ok: true });
+    }
+  });
+
+  it("charges what a zlib stream put out before it went bad, across streams", async () => {
+    // Each inflates 80 KB, then meets a block type no reader decodes: 240 KB together, past 200 KB.
+    const failing = concatBytes([Uint8Array.of(0x78, 0x01), new Uint8Array(deflateRawSync(content(80_000), { finishFlush: 2 })), Uint8Array.of(0x07)]);
+    const streams = (count: number) => Array.from({ length: count }, (_, i) => object(90 + i, "<< /Length {length} /F /Fl >>", failing));
+    expect(await verify(await withObjects(...streams(3)), LIMIT)).toMatchObject({ ok: false, reason: "decompression_bomb" });
+    expect(await verify(await withObjects(...streams(2)), LIMIT)).toMatchObject({ ok: true });
+  });
+
+  it("caps the layer decodes, so 20 MB of tiny hinted layers is refused under the time limit", async () => {
+    const unit = "<</F[/RL/AHx/A85]>>stream\n\x80>~>\n";
+    const { result, ms } = await timed(ascii(`%PDF-1.7\n${unit.repeat(Math.floor(20_000_000 / unit.length))}%%EOF\n`));
+    expect(ms).toBeLessThan(750);
+    expect(result).toMatchObject({ ok: false, outcome: "quarantined", reason: "scan_truncated" });
+  });
+
+  it("decodes a layer found only by its first bytes a slice at a time, so an image that reads as one is charged little", async () => {
+    // Read as RunLength: a literal run that is a complete, empty zlib stream, then runs of 128 zeros
+    // from two bytes each. Decoded whole, the 300 KB image would be 19 MB of RunLength output.
+    const data = concatBytes([Uint8Array.of(0x03, 0x78, 0x9c, 0x03, 0x00), repeated(Uint8Array.of(0x81, 0x00), 300_000)]);
+    const dict = "<< /Type /XObject /Subtype /Image /Width 500 /Height 200 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length {length} >>";
+    expect(await verify(await withObjects(object(90, dict, data)), { maxDecompressedBytes: 2_000_000 })).toMatchObject({ ok: true, outcome: "verified" });
   });
 
   it("stays under the time limit on 4,000 small streams the backstop inflates", async () => {
