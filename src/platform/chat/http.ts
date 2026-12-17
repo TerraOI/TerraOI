@@ -1,3 +1,4 @@
+import { ChatRequest } from "@/contracts/chat";
 import type { TenantContext } from "@/contracts/tenant-context";
 import { SAFE_FAILURE_MESSAGE, type TenantFailureReason } from "@/platform/tenancy/resolve-tenant-context";
 
@@ -45,8 +46,16 @@ export const CHAT_ENVELOPE_MESSAGE: Record<EnvelopeRejection, string> = {
   invalid_question: "That question cannot be used as sent.",
 };
 
-/** A request body bigger than a chat turn can need. Checked before it is parsed. */
-export const MAX_CHAT_BODY_BYTES = 64 * 1024;
+/** The contract's own question limit. Were it ever removed, 0 keeps the cap closed, not unbounded. */
+const MAX_QUESTION_CHARS = ChatRequest.shape.message.shape.text.maxLength ?? 0;
+
+/**
+ * A request body bigger than a chat turn can need, checked before it is parsed. Derived from the
+ * question limit so every valid question fits, as `MAX_FEEDBACK_BODY_BYTES` is (PR #309 Round 1 B1):
+ * at most 4 UTF-8 bytes per character, doubled as headroom for JSON escaping (a control character
+ * escapes to six bytes, `\uXXXX`, which is still under 4 × 2), plus 1 KiB for the ids and keys.
+ */
+export const MAX_CHAT_BODY_BYTES = MAX_QUESTION_CHARS * 4 * 2 + 1024;
 
 export type ChatSessionRead =
   | { ok: true; context: TenantContext; accessToken: string | null }
