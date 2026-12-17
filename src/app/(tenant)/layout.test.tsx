@@ -229,14 +229,14 @@ describe("tenant layout metadata (T-204 'layout metadata', #65 category 1)", () 
     expect(checkProductContent(brand, "metadata", title).ok).toBe(true);
   });
 
-  it("titles the platform brand TerraOI in terraoi mode and sets no tenant icon", async () => {
+  it("titles the platform brand TerraOI in terraoi mode and sets the platform icon, not a tenant's", async () => {
     const brand = platformBrand();
     loadTenantBrand.mockResolvedValue({ brand, origin: "platform", fallback: null });
     requestHeaders = new Headers({ [ROUTED_HOST_HEADER]: "terraoi.app" });
     const metadata = await generateMetadata();
     expect(titleOf(metadata)).toBe("TerraOI");
     expect(checkProductContent(brand, "metadata", titleOf(metadata)).ok).toBe(true);
-    expect(metadata.icons).toBeUndefined();
+    expect(metadata.icons).toEqual({ icon: `/brand/${brand.faviconPath}` });
   });
 
   it("leaves icons to the platform default when the favicon path is missing or not versioned", async () => {
@@ -258,7 +258,7 @@ describe("tenant layout metadata (T-204 'layout metadata', #65 category 1)", () 
     requestHeaders = new Headers({ [ROUTED_HOST_HEADER]: TENANT_HOST });
     const metadata = await generateMetadata();
     expect(titleOf(metadata)).toBe(platformBrand().displayName);
-    expect(metadata.icons).toBeUndefined();
+    expect(metadata.icons).toEqual({ icon: `/brand/${platformBrand().faviconPath}` });
   });
 
   it("selects the brand by the proxy-stamped host only, never a client host header or a query", async () => {
