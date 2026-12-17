@@ -238,7 +238,8 @@ interface ChainPass {
  * It errs the other way too, which is the safe side but costs budget: the streams of a PDF attached
  * unfiltered as an embedded file are metered, and each data start is metered on its own, so where many
  * `stream` words sit in one uncompressed text and the lines after them read as zlib data (a line
- * opening `(4`, `(S` or `(r` is a zlib header), their inflates overlap and each is charged.
+ * opening `(4`, `(S` or `(r` is a zlib header), their inflates overlap and each is charged: about
+ * 10,000 such words in one 200 KB content stream refuse it.
  */
 class StreamMeter {
   private attempts = 0;
