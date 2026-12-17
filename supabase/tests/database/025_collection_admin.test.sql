@@ -39,6 +39,8 @@
 --   #153 no project membership is required to create or rename; 49-53 pin the two properties that make
 --        that safe: the creating admin reads **zero** rows of what it created through the ordinary read
 --        path, and the RPC answers with the id only.
+-- 54-63 pin the contract halves 1-53 asserted only in part: missing-id parity with test 37, the key is
+--        unique per tenant (not globally), and the rename's name rules and unauthenticated refusal.
 --
 -- What CI alone can prove: `auth.uid()` is Supabase's reader of the request's JWT claims, so every
 -- identity-dependent branch below (no user, member vs admin, suspended membership) is exercised only
@@ -195,7 +197,7 @@ create temp table t_out (case_name text, result text);
 create temp table t_scope (case_name text, org uuid);
 reset role;
 
-select plan(53);
+select plan(63);
 
 -- ---------------------------------------------------------------- shape, definer clause, privileges
 select is(pg_temp.args_of('public.create_collection_v1(uuid,text,text,text,uuid,text)'),
@@ -553,6 +555,72 @@ select is((select result from t_out where case_name = 'nonmember_rename'), 'ok',
 select is((select name from public.knowledge_collections where key = 'field-notes-corpus'),
   'Field notes corpus renamed (synthetic)',
   '53 the rename landed on the row 50 could not see, so 52 is a real update and not a no-op');
+
+-- ---------------------------------------------------------------- contract halves 37, 17 and 27 left open
+-- (1) "another tenant's id is refused like a missing one": 37 pinned the foreign half only.
+-- (2) "the key is unique per tenant": 17 pinned the same-tenant 23505 only. The other tenant's admin
+--     cannot show it by a write, because the seed gives company2 no `admin` role, so …b1 holds no
+--     knowledge.admin (seed.sql roles block). 56 pins what the seed allows; 58-59 pin the per-tenant
+--     shape from the catalog instead of adding a fixture.
+-- (3) "one safe error code per refusal": the rename's 1-200 name rule, pinned on create only at 27.
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+insert into t_out values
+  ('rename_missing_collection', pg_temp.try_rename('11111111-1111-4111-8111-111111111111',
+                                                   '5f000000-0000-4000-8000-0000000000ff', 'x')),
+  ('rename_blank_name', pg_temp.try_rename('11111111-1111-4111-8111-111111111111',
+                                           '51000000-0000-4000-8000-000000000001', '')),
+  ('rename_long_name', pg_temp.try_rename('11111111-1111-4111-8111-111111111111',
+                                          '51000000-0000-4000-8000-000000000001', repeat('x', 201)));
+reset role;
+
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000b1';
+insert into t_out values
+  ('other_tenant_same_key', pg_temp.try_create('22222222-2222-4222-8222-222222222222', 'site-a-corpus',
+                                               'Same key, other tenant (synthetic)', 'uav-compliance',
+                                               null, 'public'));
+reset role;
+
+set local role authenticated;
+set local request.jwt.claim.sub = '';
+insert into t_out values
+  ('rename_no_user', pg_temp.try_rename('11111111-1111-4111-8111-111111111111',
+                                        '51000000-0000-4000-8000-000000000001', 'Renamed by nobody'));
+reset role;
+
+select is((select result from t_out where case_name = 'rename_missing_collection'), '42501',
+  '54 an id that exists in no tenant is refused with 42501, the code 37 pins for company2''s id');
+select is((select result from t_out where case_name = 'rename_missing_collection'),
+  (select result from t_out where case_name = 'rename_foreign_collection'),
+  '55 and the two answers are equal: id and tenant are one predicate, so a foreign id and a missing id '
+  || 'cannot be told apart (packet Contract, #13(2), #156)');
+select is((select result from t_out where case_name = 'other_tenant_same_key'), '42501',
+  '56 company2''s seeded admin holds no knowledge.admin (no company2 admin role in seed.sql), so its '
+  || 'create of company1''s key is refused at the permission gate, not by the key index');
+select is((select count(*)::int from public.knowledge_collections where key = 'site-a-corpus'), 1::int,
+  '57 and nothing was written for company2: the only site-a-corpus row is company1''s from 15');
+select col_is_unique('public', 'knowledge_collections', array['organisation_id', 'key'],
+  '58 the key is unique per tenant: the unique constraint is on (organisation_id, key), which 17''s '
+  || '23505 hits (acceptance box 1)');
+select is((select count(*)::int
+             from pg_index i
+             join pg_attribute a
+               on a.attrelid = i.indrelid and a.attnum = i.indkey[0] and a.attname = 'key'
+            where i.indrelid = 'public.knowledge_collections'::regclass
+              and i.indisunique
+              and i.indnkeyatts = 1), 0::int,
+  '59 and not globally: no unique index on key alone, so two tenants may each own the same key');
+select is((select result from t_out where case_name = 'rename_blank_name'), '22023',
+  '60 a rename to an empty name is refused with 22023, the code 27 pins on create');
+select is((select result from t_out where case_name = 'rename_long_name'), '22023',
+  '61 and a rename to a 201-character name too: the rule is 1-200 characters on both RPCs');
+select is((select result from t_out where case_name = 'rename_no_user'), '28000',
+  '62 an authenticated role with no subject cannot rename: set_tenant_scope refuses a null auth.uid() '
+  || 'with 28000 before the gate is reached (tenancy_core.sql:208-210)');
+select is((select name from public.knowledge_collections where id = '51000000-0000-4000-8000-000000000001'),
+  'UAV reference library (synthetic)',
+  '63 the refused renames at 60-62 left the seeded name exactly as the seed wrote it');
 
 select * from finish();
 rollback;

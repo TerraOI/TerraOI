@@ -3,7 +3,9 @@
   // Separate extraction deployment (#152 / ADR-0011): only home of the storage service-role key.
   // Owner binds JOB_DB (toi_job_api) and puts TOI_STORAGE_SERVICE_ROLE_KEY via `wrangler secret`
   // (T-004 §20.8). Never put connection strings or key material in this file.
-  "name": "terraoi-extraction",
+  // #466: the top level is what a bare `wrangler deploy --config workers/wrangler.jsonc` (no --env)
+  // deploys, so it is a non-production `-dev` Worker. Production is env.production only.
+  "name": "terraoi-extraction-dev",
   "main": "./object-url-entrypoint.ts",
   "compatibility_date": "2026-11-21",
   "compatibility_flags": ["nodejs_compat"],
@@ -30,9 +32,25 @@
         "TOI_SUPABASE_URL": "",
         "TOI_STORAGE_BUCKET": "knowledge"
       }
+    },
+    // #466: the production extraction Worker, which the app Worker's env.production binds as
+    // OBJECT_URL_MINT. Deploy it with `--env production` (docs/runbooks/production-release.md). As in
+    // the app Worker's env.production, each value in angle brackets is created by the owner on T-004
+    // (plan §20.8); nothing here is a secret or a real resource id (AGENTS §4.6). `vars`, `hyperdrive`
+    // and the closed surface are repeated because a named environment does not inherit them.
+    "production": {
+      "name": "terraoi-extraction",
+      "workers_dev": false,
+      "preview_urls": false,
+      // Login user IN ROLE toi_job_api, as for the app Worker's JOB_DB. Binding + id only.
+      "hyperdrive": [{ "binding": "JOB_DB", "id": "<PROD_JOB_DB_HYPERDRIVE_ID>" }],
+      "vars": {
+        "TOI_SUPABASE_URL": "",
+        "TOI_STORAGE_BUCKET": "knowledge"
+      }
     }
   }
-  // Secrets (wrangler secret put): TOI_STORAGE_SERVICE_ROLE_KEY, TOI_WORKER_TOKEN
-  // Hyperdrive JOB_DB: bind under the staging/production env by the owner — same pattern as
-  // the app Worker's JOB_DB, login user IN ROLE toi_job_api.
+  // Secrets (wrangler secret put --env <name>): TOI_STORAGE_SERVICE_ROLE_KEY, TOI_WORKER_TOKEN
+  // Hyperdrive JOB_DB: bound under env.staging by the owner; env.production carries a placeholder
+  // the owner fills (T-004) — same pattern as the app Worker's JOB_DB, login user IN ROLE toi_job_api.
 }

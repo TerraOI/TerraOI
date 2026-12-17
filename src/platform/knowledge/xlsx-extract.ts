@@ -1,6 +1,6 @@
 import { MAX_DECOMPRESSED_BYTES } from "./object-validator";
 import { entryText, readZipEntries, type ZipEntry } from "./ooxml-zip";
-import { attr, decodeXmlText, elementPattern, NAME_END, PREFIX, START_TAG } from "./xml-text";
+import { attr, decodeXmlText, elements, elementTexts, NAME_END, PREFIX, START_TAG, withoutElements } from "./xml-text";
 import { displayNumber, readNumberFormats, type XlsxNumberFormats } from "./xlsx-number-format";
 
 /**
@@ -53,35 +53,27 @@ export interface XlsxExtractResult {
   notes: string[];
 }
 
-const SHARED_STRING_ELEMENT = elementPattern("si");
-const ROW_ELEMENT = elementPattern("row");
-const CELL_ELEMENT = elementPattern("c");
-const INLINE_STRING_ELEMENT = elementPattern("is");
-// Phonetic guide text (`<rPh>`, e.g. furigana) is a reading aid, not the cell's value.
-const PHONETIC_RUN = elementPattern("rPh");
-const SHEET_ELEMENT = elementPattern("sheet");
-const RELATIONSHIP_ELEMENT = elementPattern("Relationship");
 // `r:id` on `<sheet>`; the relationships namespace may be bound to any prefix.
 const REL_ID_ATTR = /\s[A-Za-z_][\w.-]*:id\s*=\s*(?:"([^"]*)"|'([^']*)')/;
 const WORKSHEET_PART = /^xl\/worksheets\/sheet(\d+)\.xml$/i;
-const TEXT_RUN = new RegExp(`<${PREFIX}t${NAME_END}[^>]*>([^<]*)<\\/\\1t>`, "g");
 const CELL_START_TAG = new RegExp(`^<${PREFIX}c${NAME_END}[^>]*>`);
 const FORMULA = new RegExp(`<${PREFIX}f${NAME_END}`);
 const CACHED_VALUE = new RegExp(`<${PREFIX}v>([^<]*)<\\/\\1v>`);
 
 /** Text content of every `<t>` (any prefix) in `xml`, in order. */
 function textRuns(xml: string): string[] {
-  return [...xml.matchAll(TEXT_RUN)].map((m) => m[2] ?? "");
+  return Array.from(elementTexts(xml, "t"));
 }
 
 /** A shared or inline string item: every `<t>` run joined and decoded, phonetic runs excluded. */
 function stringItemText(xml: string): string {
-  return decodeXmlText(textRuns(xml.replace(PHONETIC_RUN, "")).join(""));
+  // Phonetic guide text (`<rPh>`, e.g. furigana) is a reading aid, not the cell's value.
+  return decodeXmlText(textRuns(withoutElements(xml, "rPh")).join(""));
 }
 
 function parseSharedStrings(xml: string): string[] {
   // A self-closing `<si/>` is an empty item: it must still take an index, or every later index shifts.
-  return [...xml.matchAll(SHARED_STRING_ELEMENT)].map((m) => stringItemText(m[0]));
+  return Array.from(elements(xml, "si"), stringItemText);
 }
 
 interface SheetRef {
@@ -140,8 +132,8 @@ function listSheets(
 ): SheetRef[] | null {
   if (workbookXml === null) return null;
   const rels = new Map<string, { type: string; target: string; mode: string | undefined }>();
-  for (const m of (entryText(entries, "xl/_rels/workbook.xml.rels") ?? "").matchAll(RELATIONSHIP_ELEMENT)) {
-    const tag = START_TAG.exec(m[0])?.[0] ?? "";
+  for (const relXml of elements(entryText(entries, "xl/_rels/workbook.xml.rels") ?? "", "Relationship")) {
+    const tag = START_TAG.exec(relXml)?.[0] ?? "";
     const id = attr(tag, "Id");
     if (id !== undefined) {
       rels.set(id, {
@@ -156,9 +148,9 @@ function listSheets(
   const sheets: SheetRef[] = [];
   const seen = new Set<string>();
   let position = 0;
-  for (const m of workbookXml.matchAll(SHEET_ELEMENT)) {
+  for (const sheetElement of elements(workbookXml, "sheet")) {
     position += 1;
-    const tag = START_TAG.exec(m[0])?.[0] ?? "";
+    const tag = START_TAG.exec(sheetElement)?.[0] ?? "";
     const relIdMatch = REL_ID_ATTR.exec(tag);
     const rel = relIdMatch ? rels.get(relIdMatch[1] ?? relIdMatch[2] ?? "") : undefined;
     if (!rel) {
@@ -286,11 +278,10 @@ function readSheetCells(
   notes: string[],
 ): "cell_cap_reached" | "scan_cap_reached" | null {
   const headers = new Map<string, string>();
-  for (const rowMatch of sheetXml.matchAll(ROW_ELEMENT)) {
+  for (const rowXml of elements(sheetXml, "row")) {
     if (--scan.left < 0) return "scan_cap_reached";
-    for (const cellMatch of rowMatch[0].matchAll(CELL_ELEMENT)) {
+    for (const cXml of elements(rowXml, "c")) {
       if (--scan.left < 0) return "scan_cap_reached";
-      const cXml = cellMatch[0];
       // Read `r` and `t` from the `<c>` start tag only: inner elements such as `<f t="shared">`
       // carry their own `t`, which is not the cell type. `[^>]*` also takes a self-closing `/`.
       const startTag = CELL_START_TAG.exec(cXml)?.[0] ?? "";
@@ -326,7 +317,7 @@ function readSheetCells(
           value = decodeXmlText(raw);
         }
       } else {
-        const isXml = cXml.match(INLINE_STRING_ELEMENT)?.[0];
+        const isXml = elements(cXml, "is").next().value;
         if (isXml !== undefined) value = stringItemText(isXml);
       }
 

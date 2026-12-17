@@ -198,6 +198,47 @@ describe("createComposeDepsWithSemanticVerifier (T-215 PR-3)", () => {
     expect(Answer.parse(answer)).toBeTruthy();
   });
 
+  it("the wired verifier judges the summary in the same call; a contradicted one is replaced and the verifier goes to the audit only (#457)", async () => {
+    const payload = candidate([
+      claimOf("c1", "source_fact", "Calibrate the antenna", [ref("chk-0001", VERSION_A, "Calibrate the antenna")]),
+    ]);
+    const h = gatewayOf({
+      local_box: [answered(payload, "open-weights-alpha")],
+      claude: [
+        answered(
+          JSON.stringify({
+            verdicts: [{ claimId: "c1", status: "supported" }],
+            summary: { status: "contradicted" },
+          }),
+          "hosted-gamma",
+        ),
+      ],
+    });
+    const deps = createComposeDepsWithSemanticVerifier(h.deps, wireMeta());
+    const { answer, audit } = await composeAnswer(input(), deps);
+
+    const claude = adapterFor(h.adapters, "claude");
+    expect(claude.calls).toHaveLength(1);
+    const user = JSON.parse(claude.calls[0]!.messages.find((m) => m.role === "user")!.text);
+    expect(user.summary).toEqual({
+      text: "Antenna calibration comes before the first pass.",
+      spans: [{ chunkId: "chk-0001", quotedText: "Calibrate the antenna" }],
+    });
+    expect(answer.status).toBe("answered");
+    expect(answer.summary).toBe("Calibrate the antenna");
+    expect(audit.summaryReplaced).toBe(true);
+    expect(audit.verifiedBy).toEqual({
+      providerKey: "claude",
+      model: "hosted-gamma",
+      chainPosition: 1,
+      capabilityTier: "large",
+    });
+    expect(audit.verifyAttempts).toHaveLength(1);
+    const surface = JSON.stringify(answer);
+    expect(surface).not.toContain("claude");
+    expect(surface).not.toContain("hosted-gamma");
+  });
+
   it("material pass-2 unsupported drops the claim via the wired verifier (recording adapters)", async () => {
     const payload = candidate([
       claimOf("c1", "requirement", "Grounding is mandatory.", [
@@ -245,6 +286,9 @@ describe("createComposeDepsWithSemanticVerifier (T-215 PR-3)", () => {
 
     expect(audit.composeAttempts.filter((a) => a.outcome === "answered")).toHaveLength(2);
     expect(adapterFor(h.adapters, "claude").calls.map((c) => c.task)).toEqual(["verify", "verify"]);
+    // Both pass-2 runs are in the audit; the verifier recorded is the one behind the delivered answer.
+    expect(audit.verifyAttempts).toHaveLength(2);
+    expect(audit.verifiedBy?.providerKey).toBe("claude");
     expect(answer.claims.map((c) => c.id)).toEqual(["c2"]);
     expect(answer.claims[0]?.verificationStatus).toBe("supported");
     expect(answer.status).toBe("answered");
@@ -285,7 +329,7 @@ describe("withDefaultSemanticVerifier", () => {
       semanticVerifier: {
         async verify() {
           handInjectedCalls += 1;
-          return [{ claimId: "c1", status: "supported", reason: "hand" }];
+          return { verdicts: [{ claimId: "c1", status: "supported", reason: "hand" }], verifiedBy: null, attempts: [] };
         },
       },
     };

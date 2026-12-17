@@ -1,17 +1,21 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "terraoi-web",
+  // #466: the top level is what a bare `wrangler deploy` (no --env) and local preview use, so it is a
+  // non-production `-dev` Worker with no routes. Production is env.production only; every deploy
+  // passes --env (scripts/wrangler-configs.test.mjs fails if this name becomes a production name).
+  "name": "terraoi-web-dev",
   "main": ".open-next/worker.js",
   "compatibility_date": "2026-11-03",
   "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   "assets": { "directory": ".open-next/assets", "binding": "ASSETS" },
   "services": [
-    { "binding": "WORKER_SELF_REFERENCE", "service": "terraoi-web" },
+    { "binding": "WORKER_SELF_REFERENCE", "service": "terraoi-web-dev" },
     // T-211 PR-3b / #170: app Worker is the only config that declares this binding.
-    // Targets named WorkerEntrypoint RPC `mintObjectUrl` on terraoi-extraction — not fetch.
+    // Targets named WorkerEntrypoint RPC `mintObjectUrl` on the extraction Worker — not fetch.
+    // The top level pairs with workers/wrangler.jsonc's top level (`terraoi-extraction-dev`).
     {
       "binding": "OBJECT_URL_MINT",
-      "service": "terraoi-extraction",
+      "service": "terraoi-extraction-dev",
       "entrypoint": "ObjectUrlMint"
     }
   ],
@@ -69,7 +73,7 @@
       // staging value would be the bug. scripts/check-release-preflight.mjs refuses this block if it
       // ever points at a staging Worker, a staging host, or a secret-shaped value, and if it lacks a
       // binding or var name that env.staging declares. OBJECT_URL_MINT targets the production
-      // extraction Worker (workers/wrangler.jsonc top level, `terraoi-extraction`), which must be
+      // extraction Worker (workers/wrangler.jsonc env.production, `terraoi-extraction`), which must be
       // deployed before this Worker: Cloudflare rejects a binding to a Worker that does not exist.
       "services": [
         { "binding": "WORKER_SELF_REFERENCE", "service": "terraoi-web" },

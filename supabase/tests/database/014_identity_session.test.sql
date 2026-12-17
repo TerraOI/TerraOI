@@ -326,8 +326,8 @@ select is(
      join pg_namespace n on n.oid = p.pronamespace
     where n.nspname = 'toi_identity'
       and p.prosecdef),
-  5::int,
-  '44 (final) the five session functions really are SECURITY DEFINER, so assertion 5 is not vacuous'
+  6::int,
+  '44 (final) the six session functions really are SECURITY DEFINER, so assertion 5 is not vacuous (FAQ-0007 per #184)'
 );
 
 select * from finish();

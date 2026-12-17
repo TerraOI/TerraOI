@@ -1,6 +1,6 @@
 # T-215 Verifier pass 2 (semantic entailment), compose retry
 
-Lane: 2 · Week: 2 · Protected: yes (`src/platform/gateway/`) · Depends on: T-115, T-114, T-113, T-104 · Status: in progress (wyuinline) — **PR-1** [#245](https://github.com/TerraOI/TerraOI/pull/245) `createSemanticVerifier`, **PR-2** [#246](https://github.com/TerraOI/TerraOI/pull/246) compose retry and **PR-3** [#284](https://github.com/TerraOI/TerraOI/pull/284) default wiring, all merged 2026-11-26. Remaining: the malformed-verifier-output acceptance box below; no open PR.
+Lane: 2 · Week: 2 · Protected: yes (`src/platform/gateway/`) · Depends on: T-115, T-114, T-113, T-104 · Status: in progress (wyuinline) — **PR-1** [#245](https://github.com/TerraOI/TerraOI/pull/245) `createSemanticVerifier`, **PR-2** [#246](https://github.com/TerraOI/TerraOI/pull/246) compose retry and **PR-3** [#284](https://github.com/TerraOI/TerraOI/pull/284) default wiring, all merged 2026-11-26. Open: [#503](https://github.com/TerraOI/TerraOI/pull/503) (pass 2 verifies the summary, [#457](https://github.com/TerraOI/TerraOI/issues/457)). Remaining: the malformed-verifier-output acceptance box below.
 Plan refs: §12.1 (M1 two-pass verifier), §12.4 (chain walking, clearance), §9.3, §16 (model chain row); F20, F21, F31, F38
 
 ## Supervisor rulings to apply (2026-12-06)

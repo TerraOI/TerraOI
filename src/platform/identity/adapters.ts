@@ -11,7 +11,7 @@ import type { PasswordSignInPorts } from "./password-signin";
 import type { MagicLinkRequestPorts } from "./request-magic-link";
 import type { SetPasswordPorts } from "./set-password";
 import type { SignOutPorts } from "./sign-out";
-import { createSessionStore } from "./session-db";
+import { createSessionStore, createUserSessionRevoker } from "./session-db";
 import type { SessionStore } from "./session-store";
 import { createTokenCipher } from "./session-store";
 import type { TokenCipher } from "./session-store";
@@ -108,10 +108,6 @@ export function unresolvedTenancyStore(): TenancyStore {
     findMembership: async () => refuse(),
     policyRevision: async () => refuse(),
   };
-}
-
-async function unresolvedRedeemInvitation(): Promise<"not_found"> {
-  throw new Error("invite redemption RPC not landed (t-102e-identity-invites-sql, shape pending on #37)");
 }
 
 /**
@@ -267,6 +263,11 @@ export function buildIdentityPorts(env: Partial<IdentityEnv>, options: { fetchIm
   const sessionStore = createSessionStore({
     binding: env.SESSION_DB ?? null,
   });
+  // T-201 (#182, #183, #184): the reset revocation over the same carrier. Null when unbound, and the
+  // port is then left out of the object below rather than stubbed (see the note at its end).
+  const revokeUserSessions = createUserSessionRevoker({
+    binding: env.SESSION_DB ?? null,
+  });
 
   return {
     findHost: async (host) => {
@@ -285,8 +286,13 @@ export function buildIdentityPorts(env: Partial<IdentityEnv>, options: { fetchIm
       if (tenancy === null) throw new Error("SUPABASE_URL and SUPABASE_ANON_KEY bindings are required");
       return tenancy.currentAccess(organisationId, accessToken);
     },
-    redeemInvitation: async () => unresolvedRedeemInvitation(),
+    // T-201 (#186): `redeem_invitation_v1` as the user, so the database reads who and which address.
+    redeemInvitation: async ({ organisationId, accessToken }) => {
+      if (tenancy === null) throw new Error("SUPABASE_URL and SUPABASE_ANON_KEY bindings are required");
+      return tenancy.redeemInvitation(organisationId, accessToken);
+    },
     sessionStore: () => sessionStore,
+    ...(revokeUserSessions === null ? {} : { revokeUserSessions }),
     tokenCipher: () => sessionTokenCipher(env),
 
     now: () => Math.floor(Date.now() / 1000),
@@ -401,14 +407,14 @@ export function buildIdentityPorts(env: Partial<IdentityEnv>, options: { fetchIm
 
     supabaseBaseUrl: () => (baseUrl.length > 0 ? baseUrl : null),
 
-    // ---- the two ports whose SQL has not landed are **absent**, not stubbed (T-201 PR-2) ----------
-    // `allowedEntraIssuers` and `revokeUserSessions` are deliberately not implemented here. A port that
-    // exists and throws would let the *front* halves of those endpoints do real work first: `POST
-    // /auth/entra` would hand the browser to Microsoft, and `POST /auth/password-reset` would send a
-    // real recovery email whose link is certain to end at a refusal. Absence is the honest shape of
-    // "the SQL is not there", and the handlers check it **before** they dial a provider
-    // (`entra-linking.ts`, `password-reset.ts`), so both endpoints are inert until PR-2's
-    // `identity_methods` migration — which also brings their pgTAP half and the `001` allow-list
-    // entries. Nothing here falls back to "unrestricted".
+    // ---- the one port whose SQL has not landed is **absent**, not stubbed (T-201, #185) -------------
+    // `allowedEntraIssuers` is deliberately not implemented here. A port that exists and throws would
+    // let the *front* half of its endpoint do real work first: `POST /auth/entra` would hand the
+    // browser to Microsoft for a sign-in certain to end at a refusal. Absence is the honest shape of
+    // "the SQL is not there", and the handler checks it **before** it dials a provider
+    // (`entra-linking.ts`), so the endpoint is inert until the issuer read and its pgTAP and `001`
+    // allow-list entry land. Nothing here falls back to "unrestricted". `revokeUserSessions` follows
+    // the same rule: it is present above only when `SESSION_DB` is bound, so `POST
+    // /auth/password-reset` and the recovery completion still answer unavailable without it.
   };
 }

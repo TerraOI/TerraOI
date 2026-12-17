@@ -174,6 +174,33 @@ begin
 end;
 $fn$;
 
+-- T-202 list_invitations_v1 (201-220): the rows the caller gets back, as a jsonb array text, or
+-- 'error:<sqlstate>'. A missing function is 'error:42883', so a red run names itself.
+create function pg_temp.try_list_invitations(p_organisation_id uuid)
+returns text language plpgsql security invoker as $fn$
+declare v_out jsonb;
+begin
+  begin
+    select coalesce(jsonb_agg(to_jsonb(l)), '[]'::jsonb) into v_out
+      from public.list_invitations_v1(p_organisation_id) l;
+    return v_out::text;
+  exception when others then
+    return 'error:' || sqlstate::text;
+  end;
+end;
+$fn$;
+
+-- The captured list as jsonb, read back by the owner; null when the call errored, so a refused or
+-- missing RPC fails the assertion that reads it instead of aborting the file on a bad cast. plpgsql,
+-- not sql, because `t_out` is created below the helpers and a sql body is checked at creation.
+create function pg_temp.list_of(p_case_name text) returns jsonb
+language plpgsql stable security invoker as $fn$
+begin
+  return (select case when o.result like 'error:%' then null else o.result::jsonb end
+            from t_out o where o.case_name = p_case_name);
+end;
+$fn$;
+
 -- Catalog readers, so a missing function or a changed signature says which object it looked for.
 create function pg_temp.priv_of(p_role text, p_signature text) returns text
 language plpgsql security invoker as $fn$
@@ -340,11 +367,11 @@ insert into public.organisation_memberships (organisation_id, user_id, status)
   values ('11111111-1111-4111-8111-111111111111', '00000000-0000-4000-8000-0000000000b1', 'invited')
 on conflict (organisation_id, user_id) do nothing;
 
--- 182 assertions below; their labels run to 200 and are not a count (some numbers are skipped, a few
+-- 202 assertions below; their labels run to 220 and are not a count (some numbers are skipped, a few
 -- repeat). pgTAP fails if plan and finish() disagree.
 -- PR-1b grows this slot (COORDINATION §6b): invite_member_v1 + tenant_invitations bump watch; #229
 -- adds the last-admin guard (186-194); #339 and its review follow-up add projects (195-200).
-select plan(182);
+select plan(202);
 
 -- ================================================================ privileges, shape, no activate
 -- PostgreSQL hands EXECUTE on a new function in `public` to PUBLIC, and a migration cannot close that
@@ -1618,6 +1645,104 @@ select is((select result::bigint from t_out where case_name = 'proj_delete_delta
   '200 deleting a project moves policy_revision by one, so projects_bump_policy_rev_delete is pinned by '
   || 'what it does and not only by its name (#339 review N1: a delete trigger re-pointed at AFTER TRUNCATE '
   || 'passed 153 and 198)');
+
+-- ================================================================ 201-220 list_invitations_v1
+-- #179 ruling (2026-11-18) / FAQ-0011: the UI reads invitations only through a scoped RPC, because a
+-- PostgREST select on tenant_invitations has no `current_organisation_id()`. Migration
+-- 20261209222000_list_invitations.sql. State here: …a1 is company1's only active admin, …a2 and …a3
+-- are suspended (193, seed), …a4 is an active company1 member without members.admin (184), and
+-- company1 holds pending invitations from 164-171 plus company2's owner-written row (183).
+select is(pg_temp.priv_of('authenticated', 'public.list_invitations_v1(uuid)'), 'true',
+  '201 list_invitations_v1 is granted to authenticated (FAQ-0010)');
+select is(pg_temp.priv_of('anon', 'public.list_invitations_v1(uuid)'), 'false',
+  '202 anon cannot execute list_invitations_v1');
+select is(pg_temp.priv_of('service_role', 'public.list_invitations_v1(uuid)'), 'false',
+  '203 service_role cannot execute list_invitations_v1');
+select is(pg_temp.args_of('public.list_invitations_v1(uuid)'), 'p_organisation_id uuid',
+  '204 list_invitations_v1 takes the tenant and nothing else (FAQ-0011)');
+select is(pg_temp.definer_of('public.list_invitations_v1(uuid)'),
+  'definer=false config=search_path=public,pg_temp',
+  '205 list_invitations_v1 is SECURITY INVOKER (prosecdef = false), so tenant_invitations_admin_read '
+  || 'is the ceiling, with a pinned search_path');
+select is(pg_temp.vol_of('public.list_invitations_v1(uuid)'), 'v',
+  '206 list_invitations_v1 is volatile (sets tenant scope)');
+
+-- Owner-written fixtures, rolled back with this file: a pending row whose 7 days have run out (the
+-- status still says pending: nothing flips it to expired in M1) and a revoked row.
+insert into public.tenant_invitations (organisation_id, email, role_id, status, invited_by, expires_at)
+values ('11111111-1111-4111-8111-111111111111', 'lapsed@company1.test',
+        '31000000-0000-4000-8000-000000000001', 'pending', '00000000-0000-4000-8000-0000000000a1',
+        now() - interval '1 day'),
+       ('11111111-1111-4111-8111-111111111111', 'revoked@company1.test',
+        '31000000-0000-4000-8000-000000000001', 'revoked', '00000000-0000-4000-8000-0000000000a1',
+        now() + interval '7 days');
+
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+insert into t_out values ('list_invite',
+  pg_temp.try_invite('11111111-1111-4111-8111-111111111111',
+                     '  Listed@Company1.TEST',
+                     '31000000-0000-4000-8000-000000000001'));
+insert into t_out values ('list_a1', pg_temp.try_list_invitations('11111111-1111-4111-8111-111111111111'));
+insert into t_out values ('list_reinvite',
+  pg_temp.try_invite('11111111-1111-4111-8111-111111111111',
+                     'listed@company1.test',
+                     '31000000-0000-4000-8000-000000000001'));
+insert into t_out values ('list_a1_again', pg_temp.try_list_invitations('11111111-1111-4111-8111-111111111111'));
+insert into t_out values ('list_a1_company2', pg_temp.try_list_invitations('22222222-2222-4222-8222-222222222222'));
+reset role;
+
+select is((select result from t_out where case_name = 'list_invite'), 'invited',
+  '207 fixture: the company1 admin invites an address with stray case and whitespace');
+select is((select count(*)::int from jsonb_array_elements(pg_temp.list_of('list_a1')) e
+            where e->>'email' = 'listed@company1.test'), 1::int,
+  '208 list_invitations_v1 returns exactly one row for it, under the normalized email');
+select is((select e->>'status' || '|' || (e->>'role_id')
+             from jsonb_array_elements(pg_temp.list_of('list_a1')) e
+            where e->>'email' = 'listed@company1.test'),
+  'pending|31000000-0000-4000-8000-000000000001',
+  '209 …and that row is pending with the role it was invited to');
+select is((select count(*)::int from public.organisation_memberships m
+             join public.profiles p on p.id = m.user_id
+            where p.email = 'listed@company1.test'), 0::int,
+  '210 …and no membership row exists for the address (an invitation is not a membership, #179)');
+select is(jsonb_array_length(pg_temp.list_of('list_a1')),
+  (select count(*)::int from public.tenant_invitations
+    where organisation_id = '11111111-1111-4111-8111-111111111111' and status = 'pending'),
+  '211 the admin sees every company1 pending invitation, no more and no fewer');
+select is((select count(*)::int from jsonb_array_elements(pg_temp.list_of('list_a1')) e
+            where e->>'email' = 'pending@company2.test'), 0::int,
+  '212 …and none of company2''s');
+select is((select count(*)::int from jsonb_array_elements(pg_temp.list_of('list_a1')) e
+            where e->>'email' = 'lapsed@company1.test'
+              and (e->>'expires_at')::timestamptz < now()), 1::int,
+  '213 a pending row past its expires_at is still listed, with expires_at, so the page can mark it');
+select is((select count(*)::int from jsonb_array_elements(pg_temp.list_of('list_a1')) e
+            where e->>'email' = 'revoked@company1.test'), 0::int,
+  '214 a revoked invitation is not listed (pending only)');
+select is((select string_agg(k, ',' order by k)
+             from jsonb_object_keys(pg_temp.list_of('list_a1')->0) k),
+  'created_at,email,expires_at,id,role_id,status',
+  '215 the row shape is exactly id, email, role_id, status, expires_at, created_at (no invited_by, '
+  || 'no organisation id)');
+select is((select result from t_out where case_name = 'list_reinvite'), 'invited',
+  '216 fixture: a duplicate invite of the same address answers invited');
+select is((select count(*)::int from jsonb_array_elements(pg_temp.list_of('list_a1_again')) e
+            where e->>'email' = 'listed@company1.test'), 1::int,
+  '217 …and the list still shows one row for it');
+select is((select result from t_out where case_name = 'list_a1_company2'), 'error:28000',
+  '218 the company1 admin naming company2 is refused 28000 and sees no company2 row');
+
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a4';
+insert into t_out values ('list_a4', pg_temp.try_list_invitations('11111111-1111-4111-8111-111111111111'));
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a3';
+insert into t_out values ('list_a3', pg_temp.try_list_invitations('11111111-1111-4111-8111-111111111111'));
+reset role;
+select is((select result from t_out where case_name = 'list_a4'), 'error:42501',
+  '219 an active member without members.admin is refused 42501, not handed an empty list');
+select is((select result from t_out where case_name = 'list_a3'), 'error:28000',
+  '220 the suspended member …a3 is refused 28000');
 
 select * from finish();
 rollback;
