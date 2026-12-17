@@ -319,6 +319,29 @@ describe("decodeTextLayer", () => {
     expect(asText(decode("\x05ab", ["RunLengthDecode"]))).toBe("ab"); // a literal run cut short
   });
 
+  it("undoes RunLength runs and literals of every length, short runs byte by byte and long ones filled", () => {
+    // Every length byte but 128, each with its own byte or bytes, then the end-of-data marker.
+    const input: number[] = [];
+    const expected: number[] = [];
+    for (let length = 0; length < 256; length += 1) {
+      if (length === 128) continue;
+      input.push(length);
+      if (length < 128) {
+        for (let k = 0; k <= length; k += 1) {
+          input.push((length + 3 * k) & 0xff);
+          expected.push((length + 3 * k) & 0xff);
+        }
+      } else {
+        input.push(length ^ 0x5a);
+        for (let k = 0; k < 257 - length; k += 1) expected.push(length ^ 0x5a);
+      }
+    }
+    input.push(128, 0x41);
+    const decoded = decodeTextLayer(Uint8Array.from(input), 0, "RunLengthDecode", "poppler", 1_000_000);
+    expect(decoded).toMatchObject({ size: expected.length, consumed: input.length - 1 });
+    expect(Array.from(decoded.data)).toEqual(expected);
+  });
+
   it("says how much it read: up to its end-of-data marker, or to where the input ran out", () => {
     expect(decodeTextLayer(ascii("xx4142>43"), 2, "ASCIIHexDecode", "poppler", 100)).toMatchObject({ consumed: 5 });
     expect(decodeTextLayer(ascii("4142"), 0, "ASCIIHexDecode", "poppler", 100)).toMatchObject({ consumed: 4 });
@@ -915,7 +938,7 @@ describe("inflateStrict", () => {
 });
 
 describe("streamDataStarts", () => {
-  const starts = (text: string): number[] => streamDataStarts(ascii(text));
+  const starts = (text: string): number[] => Array.from(streamDataStarts(ascii(text)));
 
   it("finds every stream keyword a reader could take, wherever it sits, its data on the next line", () => {
     expect(starts("<<>>stream\nDATA")).toEqual([11]);

@@ -1496,6 +1496,9 @@ const HEX_VALUES = Int8Array.from({ length: 256 }, (_, code) =>
 );
 
 /** The text layers (§7.4.2, §7.4.3, §7.4.5), and which reader's decoding of them to follow. */
+/** RunLength's runs this long or longer are put out with one `fill`, shorter ones byte by byte. */
+const RUN_FILL = 32;
+
 export type TextLayer = "ASCIIHexDecode" | "ASCII85Decode" | "RunLengthDecode";
 export type LayerReader = "poppler" | "pdfjs";
 
@@ -1615,9 +1618,11 @@ export function decodeTextLayer(
       if (length === 128) break;
       const count = length < 128 ? Math.min(length + 1, end - i) : 257 - length;
       if (length > 128 && i >= end) break;
-      grow(count);
-      // Byte by byte: a `set` of a subarray allocates, slow over many short runs.
+      if (w + count > out.length) grow(count);
+      // Byte by byte, but for a long run: a `set` of a subarray allocates, and a `fill` is a call,
+      // each slow over many short runs (2-byte runs `FF 00` cost 6 to 7 ns a byte read, filled).
       if (length < 128) for (let k = 0; k < count; k += 1) out[w + k] = input[i++] as number;
+      else if (count < RUN_FILL) for (let k = 0, value = input[i++] as number; k < count; k += 1) out[w + k] = value;
       else out.fill(input[i++] as number, w, w + count);
       w += count;
       n += count;
@@ -1881,16 +1886,25 @@ export function candidateChains(bytes: Uint8Array, work: WorkCounter = { spent: 
 
 /**
  * Every place a reader could start a stream's data, in order: the next line (LF, CR or CR LF) after
- * each `stream` keyword token, wherever it sits (a string, another stream's data, past an `endobj`). Linear.
+ * each `stream` keyword token, wherever it sits (a string, another stream's data, past an `endobj`).
+ * Linear. Typed: 20 MiB of `stream` lines are 3 million starts, which as an array of numbers took the
+ * validator's peak from about 120 MB to 230 to 260 MB; as these, 12 MB and the copy a doubling makes.
  */
-export function streamDataStarts(bytes: Uint8Array): number[] {
-  const starts: number[] = [];
+export function streamDataStarts(bytes: Uint8Array): Int32Array {
+  let starts = new Int32Array(64);
+  let count = 0;
   for (let i = indexOfAscii(bytes, "stream"); i >= 0; i = indexOfAscii(bytes, "stream", i + 1)) {
-    if ((starts.at(-1) ?? -1) > i) continue; // on the line the last one was on
+    if (count > 0 && (starts[count - 1] as number) > i) continue; // on the line the last one was on
     const start = streamDataStart(bytes, i);
-    if (start >= 0) starts.push(start);
+    if (start < 0) continue;
+    if (count === starts.length) {
+      const grown = new Int32Array(count * 2);
+      grown.set(starts);
+      starts = grown;
+    }
+    starts[count++] = start;
   }
-  return starts;
+  return starts.subarray(0, count);
 }
 
 /** Where a reader starts the data of a `stream` keyword token at `at`, or -1 when no such token is there. */

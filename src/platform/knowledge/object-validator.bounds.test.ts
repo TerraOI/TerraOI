@@ -300,6 +300,51 @@ describe("verifyCapturedObject's metering backstop, what it holds", () => {
     expect(Math.max(...short.map((call) => call.held))).toBeLessThanOrEqual(1024);
   });
 
+  /**
+   * `size` bytes of PDF: one object of `[/RL /Fl ...]` arrays, and a stream with no /Filter of RunLength
+   * data: a literal zlib header, a literal empty last block, then 2-byte runs (`FF 00`) to the end.
+   */
+  const runLengthChains = (size: number): Uint8Array => {
+    const tails = ["", "/Fl", "/RL", "/A85", "/AHx", "/Fl /Fl", "/Fl /RL", "/RL /Fl"];
+    const head = concatBytes([
+      ascii(`%PDF-1.4\n1 0 obj\n<< ${tails.map((tail, k) => `/K${k} [/RL /Fl ${tail}]`).join(" ")} >>\nendobj\n2 0 obj\n<< /Length 0 >>\nstream\n`),
+      Uint8Array.of(0x01, 0x78, 0x9c, 0x01, 0x03, 0x00),
+    ]);
+    const tail = ascii("\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n");
+    const runs = new Uint8Array(size - head.length - tail.length);
+    for (let k = 0; k < runs.length; k += 2) runs[k] = 0xff;
+    return concatBytes([head, runs, tail]);
+  };
+
+  it("charges 2-byte RunLength runs behind [/RL /Fl ...] chains a unit a byte read, pinned, to the cap at 20 MiB", async () => {
+    // Seven chains (`[/RL /Fl]` drops a last ASCIIHex) each walk the whole layer: a unit for each byte
+    // it reads and nothing for what it puts out (as much again, which a FlateDecode stops at once).
+    // Pinned so that a weight changed here is a decision; what a unit of it costs is the next test's.
+    decoded.calls.length = 0;
+    const bytes = runLengthChains(MAX_UPLOAD_BYTES);
+    expect(await verify(bytes)).toMatchObject({ ok: false, reason: "scan_truncated" });
+    const work = decoded.work as pdfFormat.WorkCounter;
+    expect(work.limit).toBe(2 * bytes.length + 1.5 * MAX_DECOMPRESSED_BYTES + MiB);
+    expect(work.spent).toBe(work.limit + 1);
+    const walked = decoded.calls.filter((call) => call.consumed > MiB);
+    expect(walked).toHaveLength(7);
+    expect(walked.reduce((sum, call) => sum + call.consumed, 0)).toBe(143_640_014); // the cap but the scan and the calls; the 7th cut there
+  });
+
+  it("walks 19 MB of 2-byte RunLength runs behind eight [/RL /Fl ...] arrays in well under 750 ms", async () => {
+    // A `fill` a run cost 6 to 7 ns a unit of work there, about 925 ms in all (base: 57 ms); written byte
+    // by byte, 1.4 to 1.9 ns, about 250 to 370 ms: two to three times under the limit. Best of two.
+    const bytes = runLengthChains(19_000_000);
+    const times: number[] = [];
+    for (let run = 0; run < 2; run += 1) {
+      const started = performance.now();
+      expect(await verify(bytes)).toMatchObject({ ok: true, outcome: "verified" });
+      times.push(performance.now() - started);
+    }
+    expect(Math.min(...times)).toBeLessThan(750);
+    expect((decoded.work as pdfFormat.WorkCounter).spent).toBeGreaterThan(7 * 18_900_000);
+  }, 20_000);
+
   it("holds only a part of a chain's last layer, whose size is all that is charged", async () => {
     // `[/Fl /RL]` over 2 MB of runs: RunLength puts out 128 bytes for every two, past the budget. As the
     // last layer it was held whole: a 64 MiB buffer.

@@ -185,8 +185,14 @@ function refusal(
  * 2 x 20 MiB + 1.5 x 64 MiB + 1 MiB is about 143 million units. Measured on an M-series laptop (Node
  * 26), a unit costs 1.5 to 1.9 ns in code tables and headers (tiny blocks, 1-bit and 8-bit codes,
  * 15-bit tables), 2.4 to 3.5 ns where an inflate puts out (literals, matches, runs, text at any
- * level; zlib's at a strict start with its Adler-32), 1.5 to 2.6 ns in the candidate scan, 2.6 in
- * many tries that read nothing, and under 1.5 elsewhere. What puts out is bounded by the budget
+ * level; zlib's at a strict start with its Adler-32), 1.5 to 2.6 ns in the candidate scan, 2.3 to
+ * 2.8 in many tries and text-layer calls that read a few bytes or nothing, and under 1.5 elsewhere
+ * but in text layers. There, a unit (a byte read; one put out, in `head`, or grown, as budget) costs
+ * up to 2.7 ns in ASCII85 (digits 2.4 to 2.7, NULs and form feeds 1.2 to 2.6, `z` 0.6 to 0.9),
+ * up to 2.0 in ASCIIHex (digits, junk either reader's way, whitespace), and up to 1.8 in RunLength
+ * (1-byte literals 1.0 to 1.5, 2-byte runs 0.7 to 1.8, 128-byte runs 0.1), whether the layer is
+ * held, a last one or cut, for either reader; 2.9 to 3.0 at most in a whole walk of 20 MB. A `fill`
+ * a run cost 6 to 7 ns a unit over 2-byte runs (`FF 00`). What puts out is bounded by the budget
  * (about 95 million units at most, input and Adler-32 included), so the cap is about 430 to 470 ms at
  * worst, not counting `scanObjects` and hashing; an 18 MB document of 60 MB ordinary text, inflated
  * by zlib and read for chains, spends about 90 million.
