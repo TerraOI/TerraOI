@@ -29,6 +29,7 @@ function ports(
       removeProjectMember: vi.fn(),
       createCollection: overrides.createCollection ?? vi.fn(),
       renameCollection: vi.fn(),
+      listInvitations: vi.fn(),
     },
   };
 }
