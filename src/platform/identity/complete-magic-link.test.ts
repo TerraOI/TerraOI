@@ -77,13 +77,15 @@ interface Harness {
   store: SessionStore & { rows: Map<string, StoredSession> };
   exchanges: Array<{ code: string; state: string; host: string; codeVerifier: string }>;
   memberships: string[];
-  redeemed: Array<{ organisationId: string; userId: string; email: string }>;
+  redeemed: Array<{ organisationId: string; accessToken: string }>;
   identity:
     | { ok: true; userId: string; email: string; emailVerified: boolean; accessToken: string; refreshToken: string; tokenExpiresAt: number }
     | { ok: false; reason: "invalid_or_expired" };
   membershipFor: (organisationId: string, userId: string, callIndex: number) => Membership | null;
   redeemResult: "redeemed" | "not_found" | "email_mismatch";
   boom: boolean;
+  /** The claim RPC itself fails (an outage, an unreadable answer): the caller must not get access. */
+  redeemBoom: boolean;
   /** Overridden by the cases that want to test the unwired deployment (#75). */
   sessionStore: () => SessionStore | null;
   tokenCipher: () => ReturnType<typeof createTokenCipher> | null;
@@ -113,6 +115,7 @@ function harness(overrides: Partial<Harness> = {}): Harness {
             : null,
     redeemResult: "redeemed",
     boom: false,
+    redeemBoom: false,
     ports: {} as MagicLinkCallbackPorts,
     // Defaults a case may replace: an unwired deployment returns null from either (#75).
     store: memoryStore(),
@@ -141,8 +144,11 @@ function harness(overrides: Partial<Harness> = {}): Harness {
       state.memberships.push(`${organisationId}:${userId}`);
       return state.membershipFor(organisationId, userId, state.memberships.length);
     },
+    // `redeem_invitation_v1` keys on `auth.uid()` and the address in `auth.users`, so the fake is handed
+    // only the tenant and the token, exactly as the RPC is.
     redeemInvitation: async (input) => {
       state.redeemed.push(input);
+      if (state.redeemBoom) throw new Error("claim unavailable");
       return state.redeemResult;
     },
   };
@@ -299,7 +305,7 @@ describe("completeMagicLink (GET /auth/callback)", () => {
     expect(h.redeemed).toHaveLength(0);
   });
 
-  it("claims an invited membership with the canonical address, never the raw one", async () => {
+  it("offers a legacy invited row to the claim with the user's own token and no address", async () => {
     const { response, h } = await callback({
       configure: (state) => {
         state.identity = identityOf(INVITED, " User@Example.test ", true);
@@ -309,16 +315,76 @@ describe("completeMagicLink (GET /auth/callback)", () => {
             : null;
       },
     });
-    expect(h.redeemed).toHaveLength(1);
-    const claim = h.redeemed[0] as { organisationId: string; userId: string; email: string };
-    expect(claim.email).toBe("user@example.test");
-    expect(claim.email).toBe(claim.email.trim().toLowerCase());
-    expect(claim.organisationId).toBe(C1);
-    expect(claim.userId).toBe(INVITED);
+    // `redeem_invitation_v1` reads the caller from the token and the verified address from
+    // `auth.users` (#186 note item 2): the port carries no user id and no address to get wrong.
+    expect(h.redeemed).toEqual([{ organisationId: C1, accessToken: ACCESS_TOKEN }]);
     // The handler does not take "redeemed" on trust: it re-reads current membership state.
     expect(h.memberships.length).toBeGreaterThanOrEqual(2);
     expect(locationOf(response).pathname).toBe("/");
     expect(sessionCookie(response)).toContain("__Host-toi_session=");
+  });
+
+  // The #179 model: an invitee holds a `tenant_invitations` row and **no** membership row, so a claim
+  // gated on an `invited` row would never run. No row is what the claim is for.
+  it("with no membership row, a redeemed claim is re-read and an active row lands on the workspace", async () => {
+    const { response, h } = await callback({
+      configure: (state) => {
+        state.identity = identityOf(INVITED, "user@example.test", true);
+        state.membershipFor = (organisationId, userId, callIndex) =>
+          organisationId === C1 && userId === INVITED && callIndex > 1
+            ? { membershipId: MEMBERSHIP, status: "active", roles: ["member"], permittedServiceKeys: [], permittedProjectIds: [] }
+            : null;
+      },
+    });
+    expect(h.redeemed).toEqual([{ organisationId: C1, accessToken: ACCESS_TOKEN }]);
+    expect(h.memberships).toEqual([`${C1}:${INVITED}`, `${C1}:${INVITED}`]);
+    expect(locationOf(response).host).toBe(HOST_A);
+    expect(locationOf(response).pathname).toBe("/");
+    expect(sessionCookie(response)).toContain("__Host-toi_session=");
+  });
+
+  it("a redeemed answer whose re-read still finds no active row grants no access", async () => {
+    const { response, h } = await callback({
+      configure: (state) => {
+        state.identity = identityOf(INVITED, "user@example.test", true);
+        state.membershipFor = () => null;
+      },
+    });
+    expect(h.redeemed).toHaveLength(1);
+    expect(h.memberships).toHaveLength(2);
+    expect(locationOf(response).searchParams.get("outcome")).toBe("not_a_member");
+  });
+
+  for (const answer of ["not_found", "email_mismatch"] as const) {
+    it(`with no membership row, a claim answering ${answer} lands on the no-access surface`, async () => {
+      const { response, h } = await callback({
+        configure: (state) => {
+          state.identity = identityOf(INVITED, "user@example.test", true);
+          state.membershipFor = () => null;
+          state.redeemResult = answer;
+        },
+      });
+      expect(h.redeemed).toEqual([{ organisationId: C1, accessToken: ACCESS_TOKEN }]);
+      // Only "redeemed" earns a re-read.
+      expect(h.memberships).toEqual([`${C1}:${INVITED}`]);
+      expect(locationOf(response).searchParams.get("outcome")).toBe("not_a_member");
+      expect(locationOf(response).pathname).toBe("/login");
+      expect(sessionCookie(response)).toContain("__Host-toi_session=");
+    });
+  }
+
+  it("a claim that throws is a failure: unavailable, and no session cookie", async () => {
+    const { response, h } = await callback({
+      configure: (state) => {
+        state.identity = identityOf(INVITED, "user@example.test", true);
+        state.membershipFor = () => null;
+        state.redeemBoom = true;
+      },
+    });
+    expect(h.redeemed).toHaveLength(1);
+    expect(locationOf(response).searchParams.get("outcome")).toBe("unavailable");
+    expect(sessionCookie(response)).toBe("");
+    expect(h.store.rows.size).toBe(0);
   });
 
   it("an invite cannot be redeemed on another tenant", async () => {
@@ -326,12 +392,15 @@ describe("completeMagicLink (GET /auth/callback)", () => {
       host: HOST_B,
       configure: (state) => {
         state.identity = identityOf(INVITED, "user@example.test", true);
+        // The invitation is company1's: `redeem_invitation_v1` keyed on company2 finds nothing.
+        state.redeemResult = "not_found";
       },
     });
     expect(locationOf(response).searchParams.get("outcome")).toBe("not_a_member");
-    // company2 is the organization under discussion, because company2 is the host that was routed.
+    // company2 is the organization under discussion, because company2 is the host that was routed:
+    // the claim is asked of company2 and of nothing else.
     expect(h.memberships).toEqual([`${C2}:${INVITED}`]);
-    expect(h.redeemed).toHaveLength(0);
+    expect(h.redeemed).toEqual([{ organisationId: C2, accessToken: ACCESS_TOKEN }]);
     expect(locationOf(response).pathname).toBe("/login");
     expect(locationOf(response).host).toBe(HOST_B);
   });

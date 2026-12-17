@@ -41,6 +41,12 @@ export interface PdfStreamData {
    * mistaken for "stored as written".
    */
   filters: string[];
+  /**
+   * Set only when `data` was read up to `endstream` (no usable `/Length`) and ended in CR LF: the
+   * same bytes with that CR kept. Either the EOL was CR LF or it was a lone LF after a data byte of
+   * 0x0D (§7.3.8.1 allows both), and only the decoder can tell; `inflateStream` tries both.
+   */
+  dataWithCr?: Uint8Array;
 }
 
 export function indexOfAscii(haystack: Uint8Array, needle: string, from = 0): number {
@@ -86,6 +92,12 @@ export interface PdfObjectScan {
   truncated: boolean;
 }
 
+/**
+ * A direct `/Length`. `/Length 30 0 R` (an indirect length, §7.3.10) is not 30: read as 30 it cut a
+ * content stream to its first 30 bytes, so callers search for `endstream` instead.
+ */
+const LENGTH_ENTRY = /\/Length\s+(\d+)(?!\d|\s+\d+\s+R)/;
+
 export function scanObjects(bytes: Uint8Array, maxObjects: number): PdfObjectScan {
   const objects: PdfObjectSpan[] = [];
   let cursor = 0;
@@ -114,10 +126,13 @@ export function scanObjects(bytes: Uint8Array, maxObjects: number): PdfObjectSca
     const objectNumber = Number(sliceLatin1(bytes, numStart, numEnd));
     const bodyStart = keyword + 3;
     let bodyEnd = indexOfAscii(bytes, "endobj", bodyStart);
-    const streamAt = indexOfAscii(bytes, "stream", bodyStart);
+    // Searched only up to this object's `endobj`: a `stream` past it is not this object's, and an
+    // unbounded search ran to the end of the file once per stream-less object (quadratic in a file
+    // that ends in many of them).
+    const streamAt = indexOfAscii(bodyEnd >= 0 ? bytes.subarray(0, bodyEnd) : bytes, "stream", bodyStart);
     if (streamAt >= 0 && (bodyEnd < 0 || streamAt < bodyEnd)) {
       const dict = sliceLatin1(bytes, bodyStart, streamAt);
-      const lengthMatch = /\/Length\s+(\d+)/.exec(dict);
+      const lengthMatch = LENGTH_ENTRY.exec(dict);
       let dataStart = streamAt + "stream".length;
       if (bytes[dataStart] === 0x0d) dataStart += 1;
       if (bytes[dataStart] === 0x0a) dataStart += 1;
@@ -310,6 +325,47 @@ export function parseFilterChain(dict: string): string[] {
   return rooted && !closed ? [UNREADABLE_FILTER] : [];
 }
 
+/** Bytes that end a name token (§7.2.2 whitespace and delimiters), as a table: hot in `hasNameToken`. */
+const NAME_END = new Uint8Array(256);
+for (const ch of PDF_DELIMITERS) NAME_END[ch.charCodeAt(0)] = 1;
+
+const hexDigit = (code: number | undefined): number => {
+  if (code === undefined) return -1;
+  if (code >= 0x30 && code <= 0x39) return code - 0x30;
+  const lower = code | 0x20;
+  return lower >= 0x61 && lower <= 0x66 ? lower - 0x57 : -1;
+};
+
+/**
+ * Whether the name token `/<name>` appears anywhere in `bytes`, spelled plainly or with `#xx`
+ * escapes (ISO 32000-1 §7.3.5: `/Type#30` is `/Type0`), with or without whitespace before it
+ * (`/Subtype/Type0`). Work per `/` is bounded by `name.length`, so the scan is linear on any input.
+ * It cannot tell a string or a stream payload from structure: use it only where a false "yes" is
+ * the safe answer.
+ */
+export function hasNameToken(bytes: Uint8Array, name: string): boolean {
+  for (let i = 0; i < bytes.length; i += 1) {
+    if (bytes[i] !== 0x2f) continue;
+    let j = i + 1;
+    let matched = 0;
+    while (matched < name.length && j < bytes.length && NAME_END[bytes[j] as number] !== 1) {
+      let code = bytes[j] as number;
+      let width = 1;
+      const hi = code === 0x23 ? hexDigit(bytes[j + 1]) : -1;
+      const lo = hi >= 0 ? hexDigit(bytes[j + 2]) : -1;
+      if (lo >= 0) {
+        code = hi * 16 + lo;
+        width = 3;
+      }
+      if (code !== name.charCodeAt(matched)) break;
+      matched += 1;
+      j += width;
+    }
+    if (matched === name.length && (j >= bytes.length || NAME_END[bytes[j] as number] === 1)) return true;
+  }
+  return false;
+}
+
 /** The only chain this codebase can fully decode today: exactly one filter, FlateDecode. */
 export function isFlateOnlyChain(filters: readonly string[]): boolean {
   return filters.length === 1 && filters[0] === FLATE_FILTER;
@@ -339,16 +395,35 @@ export function readStream(bytes: Uint8Array, span: PdfObjectSpan): PdfStreamDat
   let dataStart = streamAt + "stream".length;
   if (bytes[dataStart] === 0x0d) dataStart += 1;
   if (bytes[dataStart] === 0x0a) dataStart += 1;
-  const lengthMatch = /\/Length\s+(\d+)/.exec(dict);
+  const lengthMatch = LENGTH_ENTRY.exec(dict);
   const declared = lengthMatch ? Number(lengthMatch[1]) : Number.NaN;
-  const dataEnd =
-    Number.isFinite(declared) && dataStart + declared <= span.bodyEnd + 64
-      ? Math.min(dataStart + declared, span.bodyEnd)
-      : indexOfAscii(bytes, "endstream", dataStart);
+  const measured = Number.isFinite(declared) && dataStart + declared <= span.bodyEnd + 64;
+  let dataEnd = measured ? Math.min(dataStart + declared, span.bodyEnd) : indexOfAscii(bytes, "endstream", dataStart);
   if (dataEnd < 0 || dataEnd < dataStart) return null;
+  // Read up to `endstream`, the EOL before it is not data (§7.3.8.1), and a zlib stream with even
+  // one byte after its end fails to inflate: a FlateDecode stream with an indirect `/Length`. A CR
+  // before the LF may be the EOL's or the data's last byte, so both readings are kept.
+  let dataWithCr: Uint8Array | undefined;
+  if (!measured && dataEnd > dataStart && bytes[dataEnd - 1] === 0x0a) {
+    dataEnd -= 1;
+    if (dataEnd > dataStart && bytes[dataEnd - 1] === 0x0d) dataWithCr = bytes.subarray(dataStart, dataEnd);
+  }
+  if (!measured && dataEnd > dataStart && bytes[dataEnd - 1] === 0x0d) dataEnd -= 1;
   const filters = parseFilterChain(dict);
   const single = filters.length === 1 && filters[0] !== UNREADABLE_FILTER ? (filters[0] as string) : null;
-  return { dict, data: bytes.subarray(dataStart, dataEnd), filter: single, filters };
+  const data = bytes.subarray(dataStart, dataEnd);
+  return dataWithCr ? { dict, data, filter: single, filters, dataWithCr } : { dict, data, filter: single, filters };
+}
+
+/**
+ * `inflateBounded` on a stream's stored bytes, and once more with the CR `readStream` dropped when
+ * that reading was ambiguous (`dataWithCr`) and the first one is not a zlib stream. At most two
+ * inflates of the same stored bytes, each under the same budget.
+ */
+export async function inflateStream(stream: PdfStreamData, budgetBytes: number): Promise<InflateResult> {
+  const first = await inflateBounded(stream.data, budgetBytes);
+  if (first.ok || first.reason === "budget" || !stream.dataWithCr) return first;
+  return inflateBounded(stream.dataWithCr, budgetBytes);
 }
 
 export type InflateResult = { ok: true; data: Uint8Array } | { ok: false; reason: "budget" | "corrupt" };
@@ -409,20 +484,46 @@ const FEATURE_TOKENS: Record<PdfFeature, readonly string[]> = {
 };
 
 /**
+ * The feature tokens by their first two bytes (`(b0 << 8) | b1`), as an index into a list: one table
+ * read per byte decides whether a token can start there, so the scan is one pass however many
+ * tokens there are. Eight passes of `indexOfAscii`, each stopping at every `/`, took 200 ms over the
+ * 14 MiB of `/` an object stream can inflate to.
+ */
+const FEATURE_PREFIXES = new Uint8Array(65_536);
+const FEATURE_CANDIDATES: [PdfFeature, string][][] = [[]];
+for (const [feature, tokens] of Object.entries(FEATURE_TOKENS) as [PdfFeature, readonly string[]][]) {
+  for (const token of tokens) {
+    const prefix = (token.charCodeAt(0) << 8) | token.charCodeAt(1);
+    if (FEATURE_PREFIXES[prefix] === 0) {
+      FEATURE_PREFIXES[prefix] = FEATURE_CANDIDATES.length;
+      FEATURE_CANDIDATES.push([]);
+    }
+    FEATURE_CANDIDATES[FEATURE_PREFIXES[prefix] as number]?.push([feature, token]);
+  }
+}
+
+/**
  * Which dangerous PDF facilities this file mentions. Detection is a byte scan, because a PDF is
  * untrusted input: the answer decides what is *reported*, never what is *run* (AGENTS.md §4.8).
+ * A feature is found when any of its tokens occurs anywhere in `bytes`, as a substring.
  */
 export function detectPdfFeatures(bytes: Uint8Array): Set<PdfFeature> {
   const found = new Set<PdfFeature>();
-  for (const feature of Object.keys(FEATURE_TOKENS) as PdfFeature[]) {
-    for (const token of FEATURE_TOKENS[feature]) {
-      if (indexOfAscii(bytes, token) >= 0) {
-        found.add(feature);
-        break;
-      }
+  const featureCount = Object.keys(FEATURE_TOKENS).length;
+  for (let i = 0; i + 1 < bytes.length && found.size < featureCount; i += 1) {
+    const candidates = FEATURE_PREFIXES[((bytes[i] as number) << 8) | (bytes[i + 1] as number)] as number;
+    if (candidates === 0) continue;
+    for (const [feature, token] of FEATURE_CANDIDATES[candidates] as [PdfFeature, string][]) {
+      if (!found.has(feature) && startsWithAscii(bytes, i, token)) found.add(feature);
     }
   }
   return found;
+}
+
+function startsWithAscii(bytes: Uint8Array, at: number, token: string): boolean {
+  if (at + token.length > bytes.length) return false;
+  for (let j = 0; j < token.length; j += 1) if (bytes[at + j] !== token.charCodeAt(j)) return false;
+  return true;
 }
 
 /** Metadata a reviewer must see: the file offered these facilities and the parser refused them. */
@@ -443,6 +544,81 @@ export function hasPdfEof(bytes: Uint8Array): boolean {
   return indexOfAscii(bytes, "%%EOF", from) >= 0;
 }
 
+/**
+ * `N G R`, matched only from the first digit of a run. Without the lookbehind every digit of a long
+ * run started a match that read the rest of the run (quadratic: 40 KB of digits took a second), and
+ * a page's `/Contents` and an indirect array are read whole, not through a 4 KB window.
+ */
+const reference = (): RegExp => /(?<!\d)(\d+)\s+\d+\s+R/g;
+
+/**
+ * The references of an object whose whole body is an array of them, `N 0 obj [6 0 R 7 0 R] endobj`
+ * (an indirect `/Contents` array, ISO 32000-1 §7.7.3.3); null when the body is anything else. Reads
+ * only inside the span, and only past a leading `[`, so a large object of another kind costs nothing.
+ */
+export function readReferenceArray(bytes: Uint8Array, span: PdfObjectSpan): number[] | null {
+  let at = span.bodyStart;
+  while (at < span.bodyEnd && isWhitespace(bytes[at])) at += 1;
+  if (at >= span.bodyEnd || bytes[at] !== 0x5b) return null;
+  const close = indexOfAscii(bytes.subarray(0, span.bodyEnd), "]", at);
+  if (close < 0) return null;
+  const inside = sliceLatin1(bytes, at + 1, close);
+  if (inside.replace(reference(), "").trim() !== "") return null; // not only references
+  return Array.from(inside.matchAll(reference()), (match) => Number(match[1]));
+}
+
+/** One object of an object stream: its number, and its body's bounds in the inflated data. */
+export interface CompressedObjectEntry {
+  objectNumber: number;
+  start: number;
+  end: number;
+}
+
+/** Past this an integer in an object-stream header is no object number or offset any writer emits. */
+const MAX_HEADER_INTEGER = 0x7fffffff;
+
+/**
+ * The header of an object stream (ISO 32000-1 §7.5.7): `n` pairs of integers in the bytes before
+ * `first`, an object number and that object's offset from `first`. An object's body runs from
+ * `first + offset` to the next object's start, the last one to the end of the data.
+ *
+ * Null unless the header parses cleanly: nothing but integers and whitespace before `first`, exactly
+ * `n` pairs, offsets strictly increasing and inside the data. A null header is unreadable, not
+ * empty: the caller does not know which objects the stream holds. One pass over the header bytes,
+ * no strings: a hostile `/N` or `/First` costs at most the header's length, never an allocation of
+ * that size.
+ */
+export function parseObjectStreamHeader(data: Uint8Array, first: number, n: number): CompressedObjectEntry[] | null {
+  if (!Number.isSafeInteger(first) || first < 0 || first > data.length) return null;
+  if (!Number.isSafeInteger(n) || n < 0) return null;
+  const entries: CompressedObjectEntry[] = [];
+  let value = -1;
+  let pendingNumber = -1;
+  for (let i = 0; i <= first; i += 1) {
+    const byte = i < first ? (data[i] as number) : 0x20;
+    if (isDigit(byte)) {
+      value = (value < 0 ? 0 : value * 10) + (byte - 0x30);
+      if (value > MAX_HEADER_INTEGER) return null;
+      continue;
+    }
+    // §7.2.2 whitespace, NUL included; anything else (a comment, a delimiter, a sign) is not a header.
+    if (!isWhitespace(byte) && byte !== 0x00) return null;
+    if (value < 0) continue;
+    if (pendingNumber < 0) {
+      pendingNumber = value;
+    } else {
+      const start = first + value;
+      const previous = entries.at(-1);
+      if (start > data.length || (previous && start <= previous.start)) return null;
+      if (previous) previous.end = start;
+      entries.push({ objectNumber: pendingNumber, start, end: data.length });
+      pendingNumber = -1;
+    }
+    value = -1;
+  }
+  return pendingNumber < 0 && entries.length === n ? entries : null;
+}
+
 /** `/Kids [ 3 0 R 5 0 R ... ]` — the page-tree order, which is the page-number order (F12). */
 export function referenceNumbers(text: string, entry: string): number[] {
   const start = text.indexOf(entry);
@@ -455,6 +631,6 @@ export function referenceNumbers(text: string, entry: string): number[] {
   if (bracketEnd < 0) return [];
   const inside = text.slice(bracketStart + 1, bracketEnd);
   const refs: number[] = [];
-  for (const match of inside.matchAll(/(\d+)\s+\d+\s+R/g)) refs.push(Number(match[1]));
+  for (const match of inside.matchAll(reference())) refs.push(Number(match[1]));
   return refs;
 }
