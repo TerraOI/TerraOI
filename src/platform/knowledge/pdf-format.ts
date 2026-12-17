@@ -805,6 +805,14 @@ const fixedTable = (lengths: Uint8Array): FlateTable => {
 };
 const FIXED_LITERALS = fixedTable(new Uint8Array(288).fill(8, 0, 144).fill(9, 144, 256).fill(7, 256, 280).fill(8, 280));
 const FIXED_DISTANCES = fixedTable(new Uint8Array(30).fill(5));
+/**
+ * A dynamic block's tables, one pair for every call: `inflateLenient` runs to its end without yielding,
+ * and `flateTable` clears the part a table reads, so a call allocates none (capture may make thousands).
+ */
+const DYNAMIC_TABLES: [FlateTable, FlateTable] = [
+  { codes: new Uint32Array(1 << 15), maxLen: 0 },
+  { codes: new Uint32Array(1 << 15), maxLen: 0 },
+];
 
 /**
  * Raw DEFLATE from `start` as xpdf's `FlateStream` (poppler's and pdf.js's) decodes what zlib refuses:
@@ -817,7 +825,7 @@ export function inflateLenient(input: Uint8Array, start: number, limit: number, 
   let pos = start;
   let buf = 0;
   let size = 0;
-  let out = new Uint8Array(Math.min(Math.max(limit, 0), 1 << 16) + 258);
+  let out = new Uint8Array(Math.min(Math.max(limit, 0), 1 << 14) + 258);
   let n = 0;
   let work = 0;
   const finish = (end: LenientInflate["end"]): LenientInflate => ({ data: out.subarray(0, n), end, work: work + pos - start });
@@ -858,7 +866,6 @@ export function inflateLenient(input: Uint8Array, start: number, limit: number, 
   };
   const lengths = new Uint8Array(288 + 30);
   const codeLengths: FlateTable = { codes: new Uint32Array(1 << 7), maxLen: 0 };
-  let dynamic: [FlateTable, FlateTable] | null = null;
   for (;;) {
     if (work + pos - start > workLimit) return finish("work");
     work += BLOCK_WORK;
@@ -890,10 +897,6 @@ export function inflateLenient(input: Uint8Array, start: number, limit: number, 
           if (length < 0) return finish("ended");
           lengths[CODE_LENGTH_ORDER[k] as number] = length;
         }
-        dynamic ??= [
-          { codes: new Uint32Array(1 << 15), maxLen: 0 },
-          { codes: new Uint32Array(1 << 15), maxLen: 0 },
-        ];
         let cost = flateTable(lengths, 0, 19, codeLengths, workLimit - work - pos + start);
         if (cost < 0) return finish("work");
         work += cost;
@@ -911,7 +914,7 @@ export function inflateLenient(input: Uint8Array, start: number, limit: number, 
           lengths.fill(previous, index, index + repeat);
           index += repeat;
         }
-        [literals, distances] = dynamic;
+        [literals, distances] = DYNAMIC_TABLES;
         cost = flateTable(lengths, 0, nlen, literals, workLimit - work - pos + start);
         if (cost >= 0) work += cost;
         cost = cost < 0 ? -1 : flateTable(lengths, nlen, ndist, distances, workLimit - work - pos + start);
@@ -944,17 +947,102 @@ export function inflateLenient(input: Uint8Array, start: number, limit: number, 
   }
 }
 
+/** Places `mayHoldStoredBlock` looks for a stored block's payload in the output before it gives up (true). */
+const MAX_STORED_CHECKS = 8;
+/** Words of the output that match a part of a payload before `mayHoldStoredBlock` gives up (true) on it. */
+const MAX_WORD_HITS = 64;
+const LITTLE_ENDIAN = new Uint8Array(Uint32Array.of(1).buffer)[0] === 1;
+
+/**
+ * Whether zlib's reading of `stored`, deflate data it inflated without an error to `inflated`, may
+ * hold a stored block: false only when it holds none, so `inflateLenient` from the same zlib header
+ * puts out exactly `inflated` and need not run.
+ *
+ * Why only a stored block: xpdf's `FlateStream` (poppler's, and pdf.js's port of it) differs from zlib
+ * on data zlib accepts in one place. At a stored block's header it drops its whole bit buffer
+ * (`startBlock`: `codeBuf = 0`), and that buffer may hold whole bytes past the header's:
+ * `getHuffmanCodeWord` reads ahead to the table's longest code, so after a dynamic block's end code
+ * up to 18 bits are left past the header, and it reads LEN, NLEN and the data one or two bytes late
+ * (`inflateLenient` does the same). Everything else it does otherwise is an error to zlib, so it is
+ * not in data zlib inflated: literal/length codes 286 and 287 and distance codes 30 and 31, an
+ * over-subscribed or incomplete code (zlib takes only a lone 1-bit code, or no distance codes, and
+ * both refuse the codes those leave unused), a leading repeat code, more than 286 or 30 lengths, a
+ * bad NLEN, a distance before the output's start, a preset dictionary and the Adler-32. And it
+ * stops at the same last block, so what follows the data in the file is never read.
+ *
+ * A stored block in zlib's reading has, at a byte, LEN and NLEN = ~LEN (zlib checks it), LEN bytes
+ * after them inside `stored`, and those bytes verbatim in `inflated`. True at the first place all
+ * three may hold (a payload under 8 bytes is not looked for), past `MAX_STORED_CHECKS` places with
+ * the first two, or past `MAX_WORD_HITS` near-matches of one payload (it is then cheaper to run the
+ * inflate). The pairs are found four bytes a word; each place costs four native searches of
+ * `inflated`'s words, so a file's worth of Flate costs about one fast pass, and at most eight passes
+ * over the budget (what every strict output together may hold), about 200 ms.
+ */
+export function mayHoldStoredBlock(stored: Uint8Array, inflated: Uint8Array): boolean {
+  let checks = 0;
+  const end = stored.length - 3;
+  const holds = (p: number): boolean => {
+    if (((stored[p] as number) ^ (stored[p + 2] as number)) !== 0xff || ((stored[p + 1] as number) ^ (stored[p + 3] as number)) !== 0xff) return false;
+    const length = (stored[p] as number) | ((stored[p + 1] as number) << 8);
+    if (p + 4 + length > stored.length) return false;
+    if (length < 8 || (checks += 1) > MAX_STORED_CHECKS) return true;
+    return containsBytes(inflated, stored.subarray(p + 4, p + 4 + Math.min(length, 16)));
+  };
+  let p = 0;
+  if (LITTLE_ENDIAN && end > 8) {
+    for (const first = (4 - (stored.byteOffset & 3)) & 3; p < first; p += 1) if (holds(p)) return true;
+    const words = new Uint32Array(stored.buffer, stored.byteOffset + p, (stored.length - p) >>> 2);
+    for (let k = 0; k + 1 < words.length; k += 1) {
+      const x = words[k] as number;
+      // Byte j of `pairs` is stored[4k + j] ^ stored[4k + j + 2]: a pair at 4k + j needs it 0xff, a
+      // zero byte in `~pairs` (the usual has-a-zero-byte test), and almost no word has one.
+      const pairs = ~(x ^ ((x >>> 16) | ((words[k + 1] as number) << 16)));
+      if (((pairs - 0x01010101) & ~pairs & 0x80808080) === 0) continue;
+      for (let j = 0; j < 4; j += 1) if (holds(p + 4 * k + j)) return true;
+    }
+    p += 4 * Math.max(words.length - 1, 0);
+  }
+  for (; p < end; p += 1) if (holds(p)) return true;
+  return false;
+}
+
+/**
+ * Whether `needle` (8 bytes or more) may be in `haystack`: one of its four-byte groups lies on a word
+ * of `haystack`'s, found by the native `indexOf` of a word array, then the whole is compared; past
+ * `MAX_WORD_HITS` words that match a group, true without looking further.
+ */
+function containsBytes(haystack: Uint8Array, needle: Uint8Array): boolean {
+  const base = Math.min((4 - (haystack.byteOffset & 3)) & 3, haystack.length);
+  const words = new Uint32Array(haystack.buffer, haystack.byteOffset + base, (haystack.length - base) >>> 2);
+  let hits = 0;
+  for (let shift = 0; shift < 4; shift += 1) {
+    const word = new Uint32Array(Uint8Array.from(needle.subarray(shift, shift + 4)).buffer)[0] as number;
+    for (let k = words.indexOf(word); k >= 0; k = words.indexOf(word, k + 1)) {
+      if ((hits += 1) > MAX_WORD_HITS) return true;
+      const at = base + 4 * k - shift;
+      if (at < 0 || at + needle.length > haystack.length) continue;
+      let same = 0;
+      while (same < needle.length && haystack[at + same] === needle[same]) same += 1;
+      if (same === needle.length) return true;
+    }
+  }
+  return false;
+}
+
 /** The text layers (§7.4.2, §7.4.3, §7.4.5), and which reader's decoding of them to follow. */
 export type TextLayer = "ASCIIHexDecode" | "ASCII85Decode" | "RunLengthDecode";
 export type LayerReader = "poppler" | "pdfjs";
 
 /**
  * Decodes one text layer from `at` as `reader` does, to its end-of-data marker or the input's end,
- * stopping past `limit` bytes out; `consumed` is the input read. Not `final` (`input` is only the
- * start of a layer's output), a part digit pair or group at its end is left for the bytes after it,
- * so what comes out is the start of what the whole would. `diverged` says the readers differ
- * here: an ASCIIHex non-digit is a 0 to poppler and skipped by pdf.js; ASCII85 NUL and form feed are
- * whitespace to poppler, digits to pdf.js (any other byte but `~` is a digit; groups wrap at 2^32).
+ * stopping past `limit` bytes out or `maxRead` bytes in; `consumed` is the input read and `size` the
+ * bytes put out. What it holds is at most `limit` plus 132 bytes, so a caller bounds the allocation
+ * and the work before the call; not `keep`, it holds 64 KB at most and `data` is only its last part
+ * (for a caller that needs the size alone). Not `final` (`input` is only the start of a layer's
+ * output), a part digit pair or group at its end is left for the bytes after it, so what comes out
+ * is the start of what the whole would. `diverged` says the readers differ here: an ASCIIHex
+ * non-digit is a 0 to poppler and skipped by pdf.js; ASCII85 NUL and form feed are whitespace to
+ * poppler, digits to pdf.js (any other byte but `~` is a digit; groups wrap at 2^32).
  */
 export function decodeTextLayer(
   input: Uint8Array,
@@ -963,20 +1051,30 @@ export function decodeTextLayer(
   reader: LayerReader,
   limit: number,
   final = true,
-): { data: Uint8Array; consumed: number; diverged: boolean } {
-  let out = new Uint8Array(Math.min(Math.max(limit, 0), 1 << 16) + 132);
-  let n = 0;
+  maxRead = Number.POSITIVE_INFINITY,
+  keep = true,
+): { data: Uint8Array; size: number; consumed: number; diverged: boolean } {
+  const end = Math.min(input.length, at + Math.max(maxRead, 0));
+  // A layer puts out at most 128 bytes past `limit` (a run) before it stops: the most it holds.
+  const most = Math.max(limit, 0) + 132;
+  let out = new Uint8Array(Math.min(most, 1 << 16, 4 * Math.max(end - at, 0) + 132));
+  let n = 0; // bytes put out
+  let w = 0; // where the next goes in `out`: `n`, unless not `keep`
   let diverged = false;
   let i = at;
   const grow = (count: number): void => {
-    if (n + count <= out.length) return;
-    const grown = new Uint8Array(Math.max(out.length * 2, n + count));
-    grown.set(out.subarray(0, n));
+    if (w + count <= out.length) return;
+    if (!keep) {
+      w = 0; // `out` holds 132 bytes or more, and a step puts out 128 at most
+      return;
+    }
+    const grown = new Uint8Array(Math.min(Math.max(out.length * 2, w + count), most));
+    grown.set(out.subarray(0, w));
     out = grown;
   };
   if (layer === "ASCIIHexDecode") {
     let high = -1;
-    for (; i < input.length && n <= limit; i += 1) {
+    for (; i < end && n <= limit; i += 1) {
       const code = input[i] as number;
       if (code === 0x3e) {
         i += 1; // `>`
@@ -993,21 +1091,23 @@ export function decodeTextLayer(
         high = digit;
         continue;
       }
-      if (n === out.length) grow(1);
-      out[n++] = (high << 4) | digit;
+      if (w === out.length) grow(1);
+      out[w++] = (high << 4) | digit;
+      n += 1;
       high = -1;
     }
     if (high >= 0 && n <= limit && final) {
       grow(1);
-      out[n++] = high << 4;
+      out[w++] = high << 4;
+      n += 1;
     }
   } else if (layer === "ASCII85Decode") {
     let group = 0;
     let count = 0;
-    for (; i < input.length && n <= limit; i += 1) {
+    for (; i < end && n <= limit; i += 1) {
       const code = input[i] as number;
       if (code === 0x7e) {
-        i += input[i + 1] === 0x3e ? 2 : 1; // `~>`
+        i += i + 1 < end && input[i + 1] === 0x3e ? 2 : 1; // `~>`
         break;
       }
       if (code === 0x20 || code === 0x09 || code === 0x0a || code === 0x0d) continue;
@@ -1015,19 +1115,21 @@ export function decodeTextLayer(
         diverged = true;
         if (reader === "poppler") continue;
       }
-      if (n + 4 > out.length) grow(4);
+      if (w + 4 > out.length) grow(4);
       if (code === 0x7a && count === 0) {
-        out.fill(0, n, n + 4);
+        out.fill(0, w, w + 4);
+        w += 4;
         n += 4;
         continue;
       }
       group = (group * 85 + (code - 0x21)) >>> 0;
       count += 1;
       if (count < 5) continue;
-      out[n] = group >>> 24;
-      out[n + 1] = (group >>> 16) & 0xff;
-      out[n + 2] = (group >>> 8) & 0xff;
-      out[n + 3] = group & 0xff;
+      out[w] = group >>> 24;
+      out[w + 1] = (group >>> 16) & 0xff;
+      out[w + 2] = (group >>> 8) & 0xff;
+      out[w + 3] = group & 0xff;
+      w += 4;
       n += 4;
       group = 0;
       count = 0;
@@ -1035,22 +1137,24 @@ export function decodeTextLayer(
     if (count > 1 && n <= limit && final) {
       for (let k = count; k < 5; k += 1) group = (group * 85 + 84) >>> 0;
       grow(4);
-      for (let k = 0; k < count - 1; k += 1) out[n++] = (group >>> (24 - 8 * k)) & 0xff;
+      for (let k = 0; k < count - 1; k += 1) out[w++] = (group >>> (24 - 8 * k)) & 0xff;
+      n += count - 1;
     }
   } else {
-    while (i < input.length && n <= limit) {
+    while (i < end && n <= limit) {
       const length = input[i++] as number;
       if (length === 128) break;
-      const count = length < 128 ? Math.min(length + 1, input.length - i) : 257 - length;
-      if (length > 128 && i >= input.length) break;
+      const count = length < 128 ? Math.min(length + 1, end - i) : 257 - length;
+      if (length > 128 && i >= end) break;
       grow(count);
       // Byte by byte: a `set` of a subarray allocates, slow over many short runs.
-      if (length < 128) for (let k = 0; k < count; k += 1) out[n + k] = input[i++] as number;
-      else out.fill(input[i++] as number, n, n + count);
+      if (length < 128) for (let k = 0; k < count; k += 1) out[w + k] = input[i++] as number;
+      else out.fill(input[i++] as number, w, w + count);
+      w += count;
       n += count;
     }
   }
-  return { data: out.subarray(0, n), consumed: i - at, diverged };
+  return { data: out.subarray(0, w), size: n, consumed: i - at, diverged };
 }
 
 export type MeteredFilter = TextLayer | typeof FLATE_FILTER;
@@ -1300,15 +1404,18 @@ const FEATURE_TOKENS: Record<PdfFeature, readonly string[]> = {
 };
 
 /**
- * The feature tokens by their first two bytes (`(b0 << 8) | b1`), as an index into a list: one table
- * read per byte decides whether a token can start there, so the scan is one pass however many
- * tokens there are. Eight passes of `indexOfAscii`, each stopping at every `/`, took 200 ms over the
- * 14 MiB of `/` an object stream can inflate to.
+ * The feature tokens by their first two bytes (`(b0 << 8) | b1`), as an index into a list: every
+ * token starts with `/`, so the scan is a tight loop to the next `/` and one table read there,
+ * however many tokens there are. Eight passes of `indexOfAscii`, each stopping at every `/`, took
+ * 200 ms over the 14 MiB of `/` an object stream can inflate to; a table read at every byte, 190 ms
+ * over a corpus a loop to each `/` scans in 60.
  */
+const TOKEN_START = 0x2f;
 const FEATURE_PREFIXES = new Uint8Array(65_536);
 const FEATURE_CANDIDATES: [PdfFeature, string][][] = [[]];
 for (const [feature, tokens] of Object.entries(FEATURE_TOKENS) as [PdfFeature, readonly string[]][]) {
   for (const token of tokens) {
+    if (token.charCodeAt(0) !== TOKEN_START || token.length < 2) throw new Error(`feature token ${token} must start with / and a byte more`);
     const prefix = (token.charCodeAt(0) << 8) | token.charCodeAt(1);
     if (FEATURE_PREFIXES[prefix] === 0) {
       FEATURE_PREFIXES[prefix] = FEATURE_CANDIDATES.length;
@@ -1326,8 +1433,11 @@ for (const [feature, tokens] of Object.entries(FEATURE_TOKENS) as [PdfFeature, r
 export function detectPdfFeatures(bytes: Uint8Array): Set<PdfFeature> {
   const found = new Set<PdfFeature>();
   const featureCount = Object.keys(FEATURE_TOKENS).length;
-  for (let i = 0; i + 1 < bytes.length && found.size < featureCount; i += 1) {
-    const candidates = FEATURE_PREFIXES[((bytes[i] as number) << 8) | (bytes[i + 1] as number)] as number;
+  const last = bytes.length - 1;
+  for (let i = 0; found.size < featureCount; i += 1) {
+    while (i < last && bytes[i] !== TOKEN_START) i += 1;
+    if (i >= last) break;
+    const candidates = FEATURE_PREFIXES[(TOKEN_START << 8) | (bytes[i + 1] as number)] as number;
     if (candidates === 0) continue;
     for (const [feature, token] of FEATURE_CANDIDATES[candidates] as [PdfFeature, string][]) {
       if (!found.has(feature) && startsWithAscii(bytes, i, token)) found.add(feature);

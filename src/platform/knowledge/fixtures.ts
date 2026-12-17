@@ -451,6 +451,156 @@ export function longCodeDeflateBlock(size: number): Uint8Array {
   return Uint8Array.from(out);
 }
 
+/** RFC 1951 bits: `bits` least significant first (header fields), `code` most significant first (Huffman codes). */
+function deflateBitWriter() {
+  const out: number[] = [];
+  let acc = 0;
+  let used = 0;
+  const bit = (value: number) => {
+    acc |= (value & 1) << used;
+    used += 1;
+    if (used === 8) {
+      out.push(acc);
+      acc = 0;
+      used = 0;
+    }
+  };
+  return {
+    bits: (value: number, length: number) => {
+      for (let k = 0; k < length; k += 1) bit(value >> k);
+    },
+    code: (value: number, length: number) => {
+      for (let k = length - 1; k >= 0; k -= 1) bit(value >> k);
+    },
+    position: () => out.length * 8 + used,
+    bytes: (values: ArrayLike<number>) => {
+      if (used) bit(0);
+      while (used) bit(0);
+      for (let k = 0; k < values.length; k += 1) out.push(values[k] as number);
+    },
+    done: () => {
+      while (used) bit(0);
+      return Uint8Array.from(out);
+    },
+  };
+}
+
+/** Canonical Huffman codes for `lengths` (RFC 1951 §3.2.2). */
+function canonicalCodes(lengths: readonly number[]): number[] {
+  const counts = new Array<number>(16).fill(0);
+  for (const length of lengths) if (length) counts[length] = (counts[length] as number) + 1;
+  const next = new Array<number>(16).fill(0);
+  for (let length = 1, code = 0; length < 16; length += 1) {
+    code = (code + (counts[length - 1] as number)) << 1;
+    next[length] = code;
+  }
+  return lengths.map((length) => (length ? (next[length] = (next[length] as number) + 1) - 1 : 0));
+}
+
+function adler32(bytes: Uint8Array): number {
+  let a = 1;
+  let b = 0;
+  for (const byte of bytes) {
+    a = (a + byte) % 65521;
+    b = (b + a) % 65521;
+  }
+  return ((b << 16) | a) >>> 0;
+}
+
+/**
+ * A valid zlib stream that zlib and xpdf's `FlateStream` (poppler's, pdf.js's port of it) inflate
+ * differently. A dynamic block whose longest literal code is 15 bits ends in a 1-bit end code on a
+ * byte boundary; then a 65,535-byte stored block of spaces holding `hidden` at its 256th byte; then
+ * an empty last block. zlib puts out the block's padding spaces and the stored bytes. xpdf, which
+ * read 15 bits ahead for the end code and drops them at the stored header, reads LEN one byte late
+ * (255: LEN's high byte and NLEN's low one), copies 255 spaces and then inflates `hidden` as deflate
+ * blocks.
+ */
+export function misreadStoredZlib(hidden: Uint8Array): Uint8Array {
+  if (hidden.length > 65_535 - 256) throw new Error("hidden data must fit in the stored block");
+  const w = deflateBitWriter();
+  w.bits(0, 1); // not final
+  w.bits(2, 2); // dynamic
+  // Literals 32 to 45 have codes of 2 to 15 bits, 46 one of 15, the end code one bit: a full code.
+  const literals = new Array<number>(257).fill(0);
+  for (let k = 0; k < 14; k += 1) literals[32 + k] = k + 2;
+  literals[46] = 15;
+  literals[256] = 1;
+  const lengths = [...literals, 1]; // and one 1-bit distance code
+  // Code length codes: 0 to 14 four bits each, 15 and 18 five: a full code.
+  const lengthCodes = new Array<number>(19).fill(0);
+  for (let value = 0; value < 15; value += 1) lengthCodes[value] = 4;
+  lengthCodes[15] = 5;
+  lengthCodes[18] = 5;
+  const lengthCodeCodes = canonicalCodes(lengthCodes);
+  w.bits(0, 5); // 257 literal/length codes
+  w.bits(0, 5); // 1 distance code
+  w.bits(15, 4); // 19 code length codes
+  for (const symbol of [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]) w.bits(lengthCodes[symbol] as number, 3);
+  for (let i = 0; i < lengths.length; ) {
+    let zeros = 0;
+    while (lengths[i + zeros] === 0 && zeros < 138) zeros += 1;
+    if (zeros >= 11) {
+      w.code(lengthCodeCodes[18] as number, 5);
+      w.bits(zeros - 11, 7);
+      i += zeros;
+      continue;
+    }
+    const length = lengths[i] as number;
+    w.code(lengthCodeCodes[length] as number, lengthCodes[length] as number);
+    i += 1;
+  }
+  const literalCodes = canonicalCodes(literals);
+  let padding = 0;
+  for (; w.position() % 8 !== 0; padding += 1) w.code(literalCodes[32] as number, 2); // a space
+  w.code(literalCodes[256] as number, 1);
+  w.bits(0, 3); // a stored block, not final
+  const stored = new Uint8Array(65_535).fill(0x20);
+  stored.set(hidden, 256);
+  w.bytes([0xff, 0xff, 0x00, 0x00]);
+  w.bytes(stored);
+  w.bits(1, 1); // final
+  w.bits(1, 2); // fixed
+  w.code(0, 7); // end code
+  const adler = adler32(concatBytes([new Uint8Array(padding).fill(0x20), stored]));
+  return concatBytes([Uint8Array.of(0x78, 0x01), w.done(), Uint8Array.of(adler >>> 24, (adler >>> 16) & 0xff, (adler >>> 8) & 0xff, adler & 0xff)]);
+}
+
+/**
+ * Raw DEFLATE that inflates to `text` and then `matches` copies of its last byte, 258 at a time: a
+ * fixed block for the text, then a last dynamic block whose only codes are 1 bit long, so each copy
+ * of 258 bytes costs two bits (about 4,100 times smaller than it inflates).
+ */
+export function deflateRuns(text: string, matches: number): Uint8Array {
+  const w = deflateBitWriter();
+  w.bits(0, 1);
+  w.bits(1, 2); // fixed
+  const fixed = (symbol: number) =>
+    symbol < 144 ? w.code(0x30 + symbol, 8) : symbol < 256 ? w.code(0x190 + symbol - 144, 9) : symbol < 280 ? w.code(symbol - 256, 7) : w.code(0xc0 + symbol - 280, 8);
+  for (const ch of text) fixed(ch.charCodeAt(0));
+  fixed(256);
+  w.bits(1, 1); // final
+  w.bits(2, 2); // dynamic
+  w.bits(29, 5); // 286 literal/length codes
+  w.bits(0, 5); // 1 distance code
+  w.bits(15, 4); // 19 code length codes: 18 one bit, 0 and 1 two
+  for (const symbol of [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]) w.bits(symbol === 18 ? 1 : symbol <= 1 ? 2 : 0, 3);
+  const zeros = (count: number) => {
+    w.code(0, 1);
+    w.bits(count - 11, 7);
+  };
+  const one = () => w.code(3, 2);
+  zeros(138);
+  zeros(118); // literals 0 to 255: none
+  one(); // the end code: 0
+  zeros(28); // lengths 257 to 284: none
+  one(); // 285, a copy of 258: 1
+  one(); // the one distance code, distance 1: 0
+  for (let k = 0; k < matches; k += 1) w.code(2, 2);
+  w.code(0, 1);
+  return w.done();
+}
+
 /** One MiB past the production decompression budget (`MAX_DECOMPRESSED_BYTES`, 64 MiB). */
 export const OOXML_BOMB_INFLATED_BYTES = 65 * 1024 * 1024;
 

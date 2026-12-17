@@ -1,6 +1,6 @@
-import { constants, deflateSync } from "node:zlib";
+import { constants, deflateRawSync, deflateSync, inflateSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
-import { ascii, ascii85Encode, concatBytes, deflateZlib, longCodeDeflateBlock, tinyDynamicDeflateBlocks } from "./fixtures";
+import { ascii, ascii85Encode, concatBytes, deflateRuns, deflateZlib, longCodeDeflateBlock, misreadStoredZlib, tinyDynamicDeflateBlocks } from "./fixtures";
 import {
   candidateChains,
   decodeTextLayer,
@@ -11,6 +11,7 @@ import {
   hasFlateOutermost,
   inflateBounded,
   inflateLenient,
+  mayHoldStoredBlock,
   hasNameToken,
   isFlateOnlyChain,
   parseFilterChain,
@@ -370,6 +371,22 @@ describe("decodeTextLayer", () => {
     expect(decodeTextLayer(nuls, 0, "ASCII85Decode", "pdfjs", 64 * 1024 * 1024).consumed).toBe(19_000_000);
     expect(performance.now() - started).toBeLessThan(750);
   });
+
+  it("reads no more than maxRead bytes and holds no more than limit and 132, so a caller bounds both before the call", () => {
+    const runs = new Uint8Array(1_000_000).fill(0x81); // 128 bytes out for every two in
+    for (const [limit, maxRead] of [
+      [10_000, 1_000_000],
+      [100_000_000, 5_000],
+      [0, 1_000_000],
+    ] as const) {
+      const decoded = decodeTextLayer(runs, 0, "RunLengthDecode", "poppler", limit, true, maxRead);
+      expect(decoded.consumed).toBeLessThanOrEqual(maxRead);
+      expect(decoded.data.buffer.byteLength).toBeLessThanOrEqual(limit + 132);
+      expect(decoded.data.length).toBeLessThanOrEqual(Math.min(limit + 128, 64 * maxRead));
+    }
+    expect(decodeTextLayer(ascii("41 42 43>"), 0, "ASCIIHexDecode", "pdfjs", 100, true, 5)).toMatchObject({ consumed: 5 });
+    expect(Array.from(decodeTextLayer(ascii("87cURD]i,\"Ebo80~>"), 0, "ASCII85Decode", "pdfjs", 100, false, 7).data)).toEqual([0x48, 0x65, 0x6c, 0x6c]);
+  });
 });
 
 describe("zlibDataStart and inflateLenient", () => {
@@ -556,6 +573,89 @@ describe("zlibDataStart and inflateLenient", () => {
     expect(inflated.data).toHaveLength(0);
     expect(inflated.work).toBeGreaterThan(20_000_000);
   });
+});
+
+describe("mayHoldStoredBlock", () => {
+  const inflate = (zlib: Uint8Array): Uint8Array => new Uint8Array(inflateSync(zlib));
+  const same = (a: Uint8Array, b: Uint8Array): boolean => a.length === b.length && a.every((byte, k) => byte === b[k]);
+  const sample = (size: number, seed: number, alphabet: number): Uint8Array => {
+    let state = seed;
+    return Uint8Array.from({ length: size }, () => {
+      state = (state * 1103515245 + 12345) >>> 0;
+      return 0x20 + ((state >>> 16) % alphabet);
+    });
+  };
+
+  it("is false only where inflateLenient puts out what zlib does, over the streams zlib's encoder makes", () => {
+    // Levels, strategies and windows; text-like, binary and repetitive data; with no stored block
+    // (where it says so) poppler's inflate is zlib's, byte for byte.
+    let unflagged = 0;
+    for (let seed = 1; seed <= 60; seed += 1) {
+      const data = sample(1_000 + seed * 4_000, seed, [4, 40, 224][seed % 3] as number);
+      const options = { level: 1 + (seed % 9), strategy: [0, 1, 2, 3, 4][seed % 5] as number, windowBits: 9 + (seed % 7) };
+      const zlib = new Uint8Array(deflateSync(data, options));
+      const inflated = inflate(zlib);
+      if (mayHoldStoredBlock(zlib, inflated)) continue;
+      unflagged += 1;
+      expect(same(inflateLenient(zlib, 2, 10_000_000).data, inflated), `seed ${seed}`).toBe(true);
+    }
+    expect(unflagged).toBeGreaterThan(50);
+  });
+
+  it("is true wherever zlib's reading holds a stored block: level 0, a sync flush after a Huffman block, and one poppler reads late", () => {
+    expect(mayHoldStoredBlock(...withOutput(new Uint8Array(deflateSync(sample(100_000, 7, 224), { level: 0 }))))).toBe(true);
+    // A stream that ends in a sync flush (an empty stored block), then a second deflate stream.
+    const flushed = concatBytes([
+      Uint8Array.of(0x78, 0x01),
+      new Uint8Array(deflateRawSync(sample(20_000, 8, 40), { finishFlush: constants.Z_SYNC_FLUSH })),
+      new Uint8Array(deflateRawSync(sample(20_000, 9, 40))),
+    ]);
+    const output = concatBytes([sample(20_000, 8, 40), sample(20_000, 9, 40)]);
+    const adler = adler32(output);
+    const zlib = concatBytes([flushed, Uint8Array.of(adler >>> 24, (adler >>> 16) & 0xff, (adler >>> 8) & 0xff, adler & 0xff)]);
+    expect(same(inflate(zlib), output)).toBe(true);
+    expect(mayHoldStoredBlock(zlib, output)).toBe(true);
+    const misread = misreadStoredZlib(deflateRuns("BT ET\n", 100));
+    expect(same(inflateLenient(misread, 2, 1_000_000).data, inflate(misread))).toBe(false);
+    expect(mayHoldStoredBlock(misread, inflate(misread))).toBe(true);
+  });
+
+  it("looks for a LEN and NLEN pair whose payload is in the output, and gives up (true) past eight of them", () => {
+    const pair = (payload: number[]) => [payload.length, 0, ~payload.length & 0xff, 0xff, ...payload];
+    const payload = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+    const stored = (pairs: number) => Uint8Array.from([0x10, 0x20, ...Array.from({ length: pairs }, (_, k) => pair(payload.map((b) => b + 16 * k))).flat(), 0x30]);
+    expect(mayHoldStoredBlock(stored(1), Uint8Array.from([9, 9, ...payload, 9]))).toBe(true);
+    expect(mayHoldStoredBlock(stored(1), Uint8Array.from([9, 9, ...payload.slice(1), 9]))).toBe(false);
+    expect(mayHoldStoredBlock(stored(1).subarray(0, 12), Uint8Array.from(payload))).toBe(false); // the payload runs past the data
+    expect(mayHoldStoredBlock(Uint8Array.from([0x10, ...pair([1, 2, 3])]), new Uint8Array(100))).toBe(true); // too short to look for
+    expect(mayHoldStoredBlock(stored(8), new Uint8Array(1_000))).toBe(false);
+    expect(mayHoldStoredBlock(stored(9), new Uint8Array(1_000))).toBe(true);
+    // Past 64 words that match a part of the payload, it gives up rather than compare them all.
+    const near = (count: number) => concatBytes(Array.from({ length: count }, () => Uint8Array.of(...payload.slice(0, 4), 0, 0, 0, 0)));
+    expect(mayHoldStoredBlock(stored(1), near(64))).toBe(false);
+    expect(mayHoldStoredBlock(stored(1), near(65))).toBe(true);
+    // Every alignment of the pair and of the payload in the output, on a word scan and its tail.
+    for (let offset = 0; offset < 24; offset += 1) {
+      const data = concatBytes([new Uint8Array(offset + 40).fill(0x55), stored(1), new Uint8Array(40).fill(0x55)]);
+      const output = concatBytes([new Uint8Array(offset).fill(0x66), Uint8Array.from(payload), new Uint8Array(7).fill(0x66)]);
+      expect(mayHoldStoredBlock(data.subarray(offset % 4), output), `offset ${offset}`).toBe(true);
+      expect(mayHoldStoredBlock(data.subarray(offset % 4), output.subarray(0, offset)), `offset ${offset}`).toBe(false);
+    }
+  });
+
+  /** A zlib stream and what zlib inflates it to. */
+  function withOutput(zlib: Uint8Array): [Uint8Array, Uint8Array] {
+    return [zlib, inflate(zlib)];
+  }
+  function adler32(bytes: Uint8Array): number {
+    let a = 1;
+    let b = 0;
+    for (const byte of bytes) {
+      a = (a + byte) % 65521;
+      b = (b + a) % 65521;
+    }
+    return ((b << 16) | a) >>> 0;
+  }
 });
 
 describe("streamDataStarts", () => {

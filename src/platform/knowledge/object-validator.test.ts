@@ -1,4 +1,4 @@
-import { deflateRawSync, deflateSync } from "node:zlib";
+import { deflateRawSync, deflateSync, inflateSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -7,7 +7,9 @@ import {
   asciiHexEncode,
   buildSyntheticPdf,
   concatBytes,
+  deflateRuns,
   deflateZlib,
+  misreadStoredZlib,
   sha256Hex,
   syntheticExecutableBytes,
   syntheticPdfWithContentStream,
@@ -1276,13 +1278,79 @@ describe("verifyCapturedObject's metering backstop", () => {
     expect(await verify(await withObjects(...streams(2)), LIMIT)).toMatchObject({ ok: true });
   });
 
-  it("caps the decodes and inflates, so thousands of tiny candidate chains are refused under the time limit", async () => {
-    // Each chain is one ASCIIHex decode and one inflate of an empty zlib stream: 3,000 of them pass
-    // `MAX_STREAMS_INSPECTED` together.
-    const objects = Array.from({ length: 3_000 }, (_, i) => object(100 + i, "<< /Length {length} /Filter [/AHx /Fl] >>", ascii("78 9c 03 00 00 00 00 01>")));
-    const { result, ms } = await timed(await withObjects(...objects));
+  it("caps the inflates, so thousands of tiny candidate chains are refused under the time limit", async () => {
+    // Each data start is one ASCIIHex decode and one inflate of an empty zlib stream: 4,200 of them
+    // (two in each object) pass `MAX_STREAMS_INSPECTED`; 4,000 do not.
+    const tiny = ascii("78 9c 03 00 00 00 00 01>");
+    const objects = (count: number) =>
+      Array.from({ length: count }, (_, i) => object(100 + i, "<< /Length {length} /Filter [/AHx /Fl] >>", concatBytes([tiny, ascii("\nstream\n"), tiny])));
+    const { result, ms } = await timed(await withObjects(...objects(2_100)));
     expect(ms).toBeLessThan(750);
     expect(result).toMatchObject({ ok: false, outcome: "quarantined", reason: "scan_truncated" });
+    expect((await timed(await withObjects(...objects(2_000)))).result).toMatchObject({ ok: true });
+  });
+
+  it("verifies thousands of FlateDecode streams with FlateDecode-first arrays in a string: a chain's walk is not an inflate", async () => {
+    // Each array is tried from every strict stream's output: 2 x 2,101 walks, more than
+    // `MAX_STREAMS_INSPECTED`, each a few bytes of work. They used to count against it.
+    const stream = deflateSync(content(40));
+    const streams = Array.from({ length: 2_100 }, (_, i) => object(100 + i, "<< /Length {length} /Filter /FlateDecode >>", stream));
+    const arrays = ascii("95 0 obj\n<< /T ([/FlateDecode /ASCII85Decode] [/FlateDecode /RunLengthDecode]) >>\nendobj\n");
+    const { result, ms } = await timed(await withObjects(...streams, arrays));
+    expect(ms).toBeLessThan(750);
+    expect(result).toMatchObject({ ok: true, outcome: "verified" });
+  });
+
+  it("refuses 20 MiB of runs under text layers within the time limit, each decode bounded by the work left before it runs", async () => {
+    // Each RunLength pair is 128 bytes out: the prefix a layer decodes grows four times a round, and a
+    // round decoded and held up to three times the work cap (900 ms, 1.3 GB) before it was charged.
+    for (const [chain, pair] of [
+      ["[/RL /RL /AHx /Fl]", [0x81, 0x81]],
+      ["[/RL /AHx /Fl]", [0x81, 0x20]],
+    ] as const) {
+      const head = ascii(`%PDF-1.7\n1 0 obj\n<< /Filter ${chain} >>\nstream\n`);
+      const tail = ascii("\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n");
+      const body = repeated(Uint8Array.from(pair), MAX_UPLOAD_BYTES - head.length - tail.length);
+      const { result, ms } = await timed(concatBytes([head, body, tail]));
+      expect(ms, chain).toBeLessThan(750);
+      expect(result.ok || result.reason === "scan_truncated", `${chain}: ${result.reason}`).toBe(true);
+    }
+  });
+
+  it.each([
+    ["/Filter /FlateDecode and its /Length", (z: Uint8Array) => object(90, "<< /Filter /FlateDecode /Length {length} >>", z)],
+    ["/Filter [/FlateDecode]", (z: Uint8Array) => object(90, "<< /Length {length} /Filter [/FlateDecode] >>", z)],
+    ["no /Length", (z: Uint8Array) => concatBytes([ascii("90 0 obj\n<< /Filter /FlateDecode >>\nstream\n"), z, ascii("\nendstream\nendobj\n")])],
+  ])("meters what poppler inflates where it reads a valid stream's stored block late, at the default budget: %s", async (_label, wrap) => {
+    // zlib inflates 65,537 bytes, and that was all the strict metering charged; pdftotext inflates
+    // 67.2 MB from the same 66 KB, past the 64 MiB budget. The same shape inflating 258 KB passes.
+    const misread = misreadStoredZlib(deflateRuns("BT /F1 24 Tf 72 700 Td (x) Tj ET\n", 260_500));
+    expect(inflateSync(misread)).toHaveLength(65_537);
+    expect(await verify(await withObjects(wrap(misread)))).toMatchObject({ ok: false, outcome: "quarantined", reason: "decompression_bomb" });
+    expect(await verify(await withObjects(wrap(misreadStoredZlib(deflateRuns("BT ET\n", 1_000)))))).toMatchObject({ ok: true, outcome: "verified" });
+  });
+
+  it("charges what poppler inflates where it reads a stored block late, not only what zlib does, toward the file's budget", async () => {
+    // Each stream alone is within the budget, either way; poppler's two outputs together are not.
+    const misread = misreadStoredZlib(deflateRuns("BT ET\n", 450));
+    const plain = await zlib(100_000);
+    const both = await withObjects(object(90, "<< /Length {length} /Filter /FlateDecode >>", misread), object(91, "<< /Length {length} /Filter /FlateDecode >>", plain));
+    expect(await verify(both, LIMIT)).toMatchObject({ ok: false, outcome: "quarantined", reason: "decompression_bomb" });
+    expect(await verify(await withObjects(object(90, "<< /Length {length} /Filter /FlateDecode >>", misread)), LIMIT)).toMatchObject({ ok: true });
+    expect(await verify(await withObjects(object(91, "<< /Length {length} /Filter /FlateDecode >>", plain)), LIMIT)).toMatchObject({ ok: true });
+  });
+
+  it("meters a chain after a FlateDecode from what poppler inflates where it reads a stored block late", async () => {
+    // poppler's inflate is ASCIIHex of a zlib bomb, which `[/Fl /AHx /Fl]` in a string decodes; zlib's
+    // is spaces and the hidden blocks' bytes, which it does not.
+    const hidden = async (size: number) => misreadStoredZlib(new Uint8Array(deflateRawSync(asciiHexEncode(await zlib(size)))));
+    const chain = ascii("95 0 obj\n<< /T ([/Fl /AHx /Fl]) >>\nendobj\n");
+    expect(await verify(await withObjects(object(90, "<< /Length {length} /Filter /FlateDecode >>", await hidden(2_000_000)), chain), LIMIT)).toMatchObject({
+      ok: false,
+      outcome: "quarantined",
+      reason: "decompression_bomb",
+    });
+    expect(await verify(await withObjects(object(90, "<< /Length {length} /Filter /FlateDecode >>", await hidden(100)), chain), LIMIT)).toMatchObject({ ok: true });
   });
 
   it.each([
