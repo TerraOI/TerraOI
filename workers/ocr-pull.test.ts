@@ -770,3 +770,31 @@ describe("workers/ocr-pull.ts — the cloud executor (#135, ADR-0011)", () => {
     expect(outcomes.map((outcome) => outcome.action)).toEqual(["completed", "no_work"]);
   });
 });
+
+// A connection reset, or the AbortSignal timeout firing, after the headers have arrived surfaces as
+// a rejected `reader.read()`. That is the same network failure as a refused connect, and it must be
+// the same typed answer: a throw here rejects the whole cron tick.
+describe("createSignedByteReader — a body that fails mid-stream", () => {
+  const signer: ObjectUrlSigner = async () => ({ status: "ok", url: "https://storage.example.test/signed?token=t" });
+
+  function bodyFailingAfterFirstChunk(error: Error): ReadableStream<Uint8Array> {
+    let pulls = 0;
+    return new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulls += 1;
+        if (pulls === 1) controller.enqueue(new Uint8Array([1, 2, 3]));
+        else controller.error(error);
+      },
+    });
+  }
+
+  it.each([
+    ["a connection reset", Object.assign(new Error("read ECONNRESET https://storage.example.test/signed?token=t"), { code: "ECONNRESET" })],
+    ["the timeout signal", new DOMException("The operation was aborted due to timeout", "TimeoutError")],
+  ])("returns unavailable/network on %s instead of throwing", async (_label, error) => {
+    const fetchImpl = vi.fn(async () => new Response(bodyFailingAfterFirstChunk(error), { status: 200 }));
+    const reader = createSignedByteReader({ signer, fetchImpl });
+    await expect(reader("org/key.pdf", 10_000)).resolves.toEqual({ status: "unavailable", reason: "network" });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+});

@@ -75,18 +75,45 @@ describe("createSupabaseObjectStore.remove (#40 item 5)", () => {
 });
 
 describe("createSignedUploadUrl (#38)", () => {
-  it("builds an absolute upload URL from a relative Storage response", async () => {
-    const fetchImpl = vi.fn(
-      async () =>
-        new Response(JSON.stringify({ url: "/storage/v1/object/upload/sign/knowledge/path?token=t" }), { status: 200 }),
-    );
-    const signed = await createSignedUploadUrl({
-      supabaseUrl: URL,
+  function signWith(url: string, supabaseUrl: string = URL) {
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ url }), { status: 200 }));
+    return createSignedUploadUrl({
+      supabaseUrl,
       accessToken: TOKEN,
       objectRef: "knowledge/org/uploads/id/object",
       fetchImpl,
     });
+  }
+
+  // Real Storage answers with a path relative to `/storage/v1`, not to the project root.
+  it("joins Storage's relative path onto the storage base", async () => {
+    const signed = await signWith("/object/upload/sign/knowledge/path?token=t");
     expect(signed?.uploadUrl).toBe(`${URL}/storage/v1/object/upload/sign/knowledge/path?token=t`);
+  });
+
+  it("joins a relative path without a leading slash, and ignores a trailing slash on the project URL", async () => {
+    const signed = await signWith("object/upload/sign/knowledge/path?token=t", `${URL}/`);
+    expect(signed?.uploadUrl).toBe(`${URL}/storage/v1/object/upload/sign/knowledge/path?token=t`);
+  });
+
+  it("does not prefix a path that already carries /storage/v1/", async () => {
+    const signed = await signWith("/storage/v1/object/upload/sign/knowledge/path?token=t");
+    expect(signed?.uploadUrl).toBe(`${URL}/storage/v1/object/upload/sign/knowledge/path?token=t`);
+  });
+
+  it("keeps an absolute URL on the project's own origin", async () => {
+    const absolute = `${URL}/storage/v1/object/upload/sign/knowledge/path?token=t`;
+    await expect(signWith(absolute)).resolves.toMatchObject({ uploadUrl: absolute });
+  });
+
+  it("refuses an absolute URL on another origin", async () => {
+    await expect(
+      signWith("https://elsewhere.example.test/storage/v1/object/upload/sign/knowledge/path?token=t"),
+    ).resolves.toBeNull();
+    // Same host on plain http is another origin too.
+    await expect(
+      signWith("http://example.supabase.test/storage/v1/object/upload/sign/knowledge/path?token=t"),
+    ).resolves.toBeNull();
   });
 
   it("returns null when Storage refuses", async () => {
