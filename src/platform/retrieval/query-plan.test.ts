@@ -329,4 +329,22 @@ describe("planCorpusQuery (T-216 PR-2: exact before hybrid)", () => {
     );
     expect(hybridSearch.mock.calls[1]?.[0].collectionIds).toEqual([OTHER]);
   });
+
+  it.each([
+    ["an empty top-level serviceKeys (tenant-wide) does not erase a hybrid narrowing", { serviceKeys: [] }, { serviceKeys: ["gpr"] }, "serviceKeys", ["gpr"]],
+    ["a stated top-level serviceKeys wins over hybrid's", { serviceKeys: ["uav"] }, { serviceKeys: ["gpr"] }, "serviceKeys", ["uav"]],
+    ["an empty serviceKeys with no hybrid narrowing stays tenant-wide", { serviceKeys: [] }, {}, "serviceKeys", []],
+    ["an empty top-level collectionIds (matches nothing) is not widened by hybrid's", { collectionIds: [] }, { collectionIds: ["7b7b1a5d-4a5d-4e33-9b0e-7c2f1a5d8e06"] }, "collectionIds", []],
+    ["a stated top-level projectId wins over hybrid's", { projectId: PROJECT }, { projectId: "7b7b1a5d-4a5d-4e33-9b0e-7c2f1a5d8e06" }, "projectId", PROJECT],
+  ] as const)("%s", async (_name, top, hybrid, key, expected) => {
+    const hybridSearch = vi.fn<SearchCorpusClient["search"]>(async () => HYBRID_OK);
+    await planCorpusQuery(
+      { context: context(), accessToken: "synth-token", originalQuery: "rotor clearance", ...top, hybrid },
+      {
+        exact: exactClient(async () => ({ ok: true, hits: [], dataClass: null })),
+        hybrid: hybridClient(hybridSearch),
+      },
+    );
+    expect(hybridSearch.mock.calls[0]?.[0][key]).toEqual(expected);
+  });
 });

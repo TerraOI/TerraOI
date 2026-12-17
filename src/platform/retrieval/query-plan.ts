@@ -202,12 +202,15 @@ async function runHybrid(
   // `hybrid` is spread first so the top-level scope always wins: a `hybrid` carrying an explicit
   // `collectionIds: undefined` must not erase the caller's narrowing and widen the search. A scope
   // key given only on `hybrid` is still forwarded, so an absent top-level key erases nothing either.
+  // An empty `serviceKeys` means the tenant-wide corpus (§8.2), so it is no narrowing and yields to one on
+  // `hybrid`. An empty `collectionIds` matches nothing, so it is a narrowing and stands.
+  const serviceKeys = input.serviceKeys?.length ? input.serviceKeys : (input.hybrid?.serviceKeys ?? input.serviceKeys);
   const hybrid = await deps.hybrid.search({
     ...input.hybrid,
     context: input.context,
     accessToken: input.accessToken,
     queryText: searchedQuery,
-    serviceKeys: input.serviceKeys ?? input.hybrid?.serviceKeys,
+    serviceKeys,
     collectionIds: input.collectionIds ?? input.hybrid?.collectionIds,
     projectId: input.projectId ?? input.hybrid?.projectId,
     limit: input.limit ?? input.hybrid?.limit,
