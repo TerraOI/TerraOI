@@ -285,6 +285,45 @@ export async function buildSyntheticPdf(spec: PdfSpec): Promise<Uint8Array> {
   return concatBytes(parts);
 }
 
+/**
+ * A one-page synthetic PDF whose page content is object 80, written with exactly `dict` (each
+ * `{length}` in it replaced by the stored length) and `body` as its stored bytes: for stream
+ * dictionaries `buildSyntheticPdf` would never write, such as the other spellings of `/Filter`.
+ */
+export async function syntheticPdfWithContentStream(dict: string, body: Uint8Array): Promise<Uint8Array> {
+  const pdf = await buildSyntheticPdf({ pages: [{ lines: ["Synthetic visible page."] }] });
+  const text = String.fromCharCode(...pdf).replace("/Contents 5 0 R", "/Contents 80 0 R");
+  const at = text.indexOf("trailer");
+  const object = `80 0 obj\n${dict.replaceAll("{length}", String(body.byteLength))}\nstream\n`;
+  return concatBytes([ascii(text.slice(0, at)), ascii(object), body, ascii("\nendstream\nendobj\n"), ascii(text.slice(at))]);
+}
+
+/** ASCIIHexDecode's encoding (ISO 32000-1 §7.4.2), `>`-terminated. */
+export function asciiHexEncode(bytes: Uint8Array): Uint8Array {
+  return ascii(`${Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")}>`);
+}
+
+/** ASCII85Decode's encoding (ISO 32000-1 §7.4.3): `z` for a zero group, a short last group, `~>`. */
+export function ascii85Encode(bytes: Uint8Array): Uint8Array {
+  let out = "";
+  for (let i = 0; i < bytes.length; i += 4) {
+    const group = bytes.subarray(i, i + 4);
+    let value = 0;
+    for (let k = 0; k < 4; k += 1) value = value * 256 + (group[k] ?? 0);
+    if (value === 0 && group.length === 4) {
+      out += "z";
+      continue;
+    }
+    const digits: string[] = [];
+    for (let k = 0; k < 5; k += 1) {
+      digits.unshift(String.fromCharCode(0x21 + (value % 85)));
+      value = Math.floor(value / 85);
+    }
+    out += digits.slice(0, group.length + 1).join("");
+  }
+  return ascii(`${out}~>`);
+}
+
 /** Raw DEFLATE (no zlib header): what ZIP method 8 stores, and what Word and Excel write. */
 async function deflateRaw(bytes: Uint8Array): Promise<Uint8Array> {
   const stream = new Blob([bytes as Uint8Array<ArrayBuffer>]).stream().pipeThrough(new CompressionStream("deflate-raw"));

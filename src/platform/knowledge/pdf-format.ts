@@ -36,9 +36,10 @@ export interface PdfStreamData {
   filter: string | null;
   /**
    * The whole `/Filter` chain in decoding order (see `parseFilterChain`); `[]` only when the
-   * dictionary has no `/Filter` entry, which means the payload is genuinely uncompressed. A present
-   * but unreadable value yields `[UNREADABLE_FILTER]` instead, so a malformed entry is never
-   * mistaken for "stored as written".
+   * dictionary has no `/Filter` entry and no `/Filter` or `/F` key a reader could take for one
+   * (`plausibleFilterReadings`), which means the payload is genuinely uncompressed. A present but
+   * unreadable value, or such a key, yields `[UNREADABLE_FILTER]` instead, so a malformed entry is
+   * never mistaken for "stored as written".
    */
   filters: string[];
   /**
@@ -47,6 +48,8 @@ export interface PdfStreamData {
    * 0x0D (§7.3.8.1 allows both), and only the decoder can tell; `inflateStream` tries both.
    */
   dataWithCr?: Uint8Array;
+  /** `plausibleFilterReadings(dict)`, when reading `filters` already took that pass. */
+  readings?: FilterReadings;
 }
 
 export function indexOfAscii(haystack: Uint8Array, needle: string, from = 0): number {
@@ -65,12 +68,21 @@ export function indexOfAscii(haystack: Uint8Array, needle: string, from = 0): nu
   return -1;
 }
 
-/** Decodes a byte slice as latin1, so one byte is one character (PDF strings are byte strings). */
+const LATIN1_CHUNK = 8192;
+
+/**
+ * Decodes a byte slice as latin1, so one byte is one character (PDF strings are byte strings). In
+ * chunks: one `+=` per byte took half a second over a 19 MB dictionary, this takes 50 ms.
+ * (`TextDecoder("latin1")` is windows-1252, which differs at 0x80-0x9F.)
+ */
 export function sliceLatin1(bytes: Uint8Array, start: number, end: number): string {
-  let out = "";
+  const parts: string[] = [];
   const stop = Math.min(end, bytes.length);
-  for (let i = start; i < stop; i += 1) out += String.fromCharCode(bytes[i] as number);
-  return out;
+  for (let i = start; i < stop; i += LATIN1_CHUNK) {
+    // `apply` takes the typed array as it is; a spread iterates it first, five times slower here.
+    parts.push(String.fromCharCode.apply(null, bytes.subarray(i, Math.min(stop, i + LATIN1_CHUNK)) as unknown as number[]));
+  }
+  return parts.join("");
 }
 
 const isDigit = (code: number | undefined): boolean => code !== undefined && code >= 0x30 && code <= 0x39;
@@ -276,9 +288,30 @@ function readFilterValue(text: string, at: number): string[] {
  * And a dictionary that never closes is *unreadable*, not *unfiltered*: `[]` tells every caller
  * "there is no `/Filter`, the payload is stored as written", which is how an unclosed `<<` would hand
  * the extractor a payload to publish as the document's text layer. Only a balanced scan may answer
- * that way.
+ * that way. A fragment without its leading `<<` (what `readStream` passes when the object's body does
+ * not start with one) is balanced only when one `>>` closes it, with no `[` left open, and nothing
+ * but whitespace or comments follows.
+ *
+ * Nor may it answer that way while a real reader could find a filter this scan does not: `[]` is
+ * also refused when `plausibleFilterReadings` finds a `/Filter` or `/F` key anywhere in the
+ * dictionary (escaped, abbreviated, nested or past an early `>>`). The strict chain is otherwise
+ * unchanged: what it reads is what the extractor decodes.
  */
 export function parseFilterChain(dict: string): string[] {
+  return filterChainAndReadings(dict).filters;
+}
+
+/** `parseFilterChain`, with the readings it computed on the way (only when the strict chain is `[]`). */
+function filterChainAndReadings(dict: string): { filters: string[]; readings?: FilterReadings } {
+  const own = ownFilterChain(dict);
+  if (own === null) return { filters: [UNREADABLE_FILTER] };
+  if (own.length > 0) return { filters: own };
+  const readings = plausibleFilterReadings(dict);
+  return { filters: readings.any ? [UNREADABLE_FILTER] : own, readings };
+}
+
+/** The strict scan behind `parseFilterChain`: null when the dictionary does not balance. */
+function ownFilterChain(dict: string): string[] | null {
   // Consume the dictionary's own `<<` when it is there, so "level 1" means the dictionary these
   // keys belong to. A fragment without it is scanned as if already inside it.
   let i = 0;
@@ -286,6 +319,7 @@ export function parseFilterChain(dict: string): string[] {
   const rooted = dict.startsWith("<<", i);
   if (rooted) i += 2;
   let depth = 1;
+  let brackets = 0;
   let closed = false;
   while (i < dict.length) {
     const ch = dict[i] as string;
@@ -320,14 +354,182 @@ export function parseFilterChain(dict: string): string[] {
     if (ch === "/" && depth === 1 && dict.startsWith("Filter", i + 1) && isDelimiterAt(dict, i + 7)) {
       return readFilterValue(dict, i + 7);
     }
+    if (ch === "[") brackets += 1;
+    else if (ch === "]") brackets -= 1;
     i += 1;
   }
-  return rooted && !closed ? [UNREADABLE_FILTER] : [];
+  if (rooted) return closed ? [] : null;
+  if (!closed || brackets !== 0) return null;
+  // Unrooted: whatever follows the `>>` that closed it is outside every dictionary this scan knows.
+  for (;;) {
+    while (isPdfWhitespace(dict, i)) i += 1;
+    if (dict[i] !== "%") break;
+    i = skipPdfComment(dict, i);
+  }
+  return i >= dict.length ? [] : null;
+}
+
+/** ISO 32000-1 §8.9.7 (Table 94): the abbreviated filter names, which poppler and pdf.js accept anywhere. */
+const FILTER_ABBREVIATIONS = new Map([
+  ["AHx", "ASCIIHexDecode"],
+  ["A85", "ASCII85Decode"],
+  ["LZW", "LZWDecode"],
+  ["Fl", FLATE_FILTER],
+  ["RL", "RunLengthDecode"],
+  ["CCF", "CCITTFaxDecode"],
+  ["DCT", "DCTDecode"],
+]);
+/** Text encodings over a zlib stream that capture decodes to meter it (`decodeTextLayers`). */
+const TEXT_FILTERS = new Set(["ASCIIHexDecode", "ASCII85Decode"]);
+/**
+ * Distinct inflatable readings capture meters in one dictionary. No real writer gives more than one;
+ * two leave room for a `/Filter` and an `/F` that disagree, and keep a stream at two inflates.
+ */
+export const MAX_INFLATABLE_READINGS = 2;
+
+export interface FilterReadings {
+  /** Some `/Filter` or `/F` key in the dictionary has a name, or an array starting with one, as value. */
+  any: boolean;
+  /**
+   * The distinct readings whose stored bytes are a zlib stream, possibly under ASCIIHex/ASCII85 text
+   * layers: each is those text layers then `FlateDecode` (full names), at most `MAX_INFLATABLE_READINGS`.
+   */
+  inflatable: string[][];
+  /** More distinct inflatable readings than that: the rest were not kept. */
+  overflow: boolean;
+}
+
+/**
+ * A name token's decoded characters (§7.3.5: `#xx` is one byte), from just past its `/`, stopping
+ * after `max` of them; `next` is the index where reading stopped.
+ */
+function decodeNameAt(text: string, at: number, max: number): { name: string; next: number } {
+  let i = at;
+  while (i < text.length && i - at < max && NAME_END[text.charCodeAt(i)] !== 1 && text.charCodeAt(i) !== 0x23) i += 1;
+  if (i === text.length || i - at === max || NAME_END[text.charCodeAt(i)] === 1) return { name: text.slice(at, i), next: i };
+  let name = text.slice(at, i); // an escape: decoded from here on
+  while (i < text.length && NAME_END[text.charCodeAt(i)] !== 1 && name.length < max) {
+    const hi = text.charCodeAt(i) === 0x23 ? hexDigit(text.charCodeAt(i + 1)) : -1;
+    const lo = hi >= 0 ? hexDigit(text.charCodeAt(i + 2)) : -1;
+    name += lo >= 0 ? String.fromCharCode(hi * 16 + lo) : text[i];
+    i += lo >= 0 ? 3 : 1;
+  }
+  return { name, next: i };
+}
+
+/**
+ * Where the name token starting at `at` (just past its `/`) ends, when it decodes to `Filter` or `F`;
+ * -1 for any other name. Compares escaped bytes in place: it runs at every `/`, so it allocates nothing.
+ */
+function filterKeyEnd(text: string, at: number): number {
+  const key = "Filter";
+  let matched = 0;
+  let i = at;
+  while (i < text.length && NAME_END[text.charCodeAt(i)] !== 1) {
+    const hi = text.charCodeAt(i) === 0x23 ? hexDigit(text.charCodeAt(i + 1)) : -1;
+    const lo = hi >= 0 ? hexDigit(text.charCodeAt(i + 2)) : -1;
+    if (matched === key.length || (lo >= 0 ? hi * 16 + lo : text.charCodeAt(i)) !== key.charCodeAt(matched)) return -1;
+    matched += 1;
+    i += lo >= 0 ? 3 : 1;
+  }
+  return matched === 1 || matched === key.length ? i : -1;
+}
+
+function skipWhitespaceAndComments(text: string, at: number): number {
+  let i = at;
+  for (;;) {
+    while (PDF_SPACE[text.charCodeAt(i)] === 1) i += 1;
+    if (text.charCodeAt(i) !== 0x25) return i;
+    i = skipPdfComment(text, i);
+  }
+}
+
+/**
+ * A loose `/Filter` value: one name, or the names an array starts with, decoded and with
+ * abbreviations expanded. Undefined when it is no name at all (no reading); otherwise the inflatable
+ * reading it starts with (text layers, then FlateDecode), or null when it starts with anything else.
+ * It stops at the first name that decides which.
+ */
+function readLooseFilterValue(text: string, at: number): string[] | null | undefined {
+  let i = skipWhitespaceAndComments(text, at);
+  const inArray = text.charCodeAt(i) === 0x5b; // `[`
+  if (inArray) i = skipWhitespaceAndComments(text, i + 1);
+  let layers: string[] | undefined;
+  for (let count = 0; text.charCodeAt(i) === 0x2f && count < MAX_FILTER_NAMES; count += 1) {
+    const read = decodeNameAt(text, i + 1, MAX_FILTER_NAME_CHARS);
+    if (read.name === "") break;
+    const name = FILTER_ABBREVIATIONS.get(read.name) ?? read.name;
+    if (name === FLATE_FILTER) return [...(layers ?? []), name];
+    if (!inArray || !TEXT_FILTERS.has(name)) return null;
+    (layers ??= []).push(name);
+    i = read.next;
+    while (i < text.length && NAME_END[text.charCodeAt(i)] !== 1) i += 1; // the rest of a capped name
+    i = skipWhitespaceAndComments(text, i);
+  }
+  return layers ? null : undefined;
+}
+
+/**
+ * Every way a real reader might read a stream's filter from its dictionary bytes (everything before
+ * `stream`), in one linear pass. `parseFilterChain` reads the chain the way the spec writes it; a
+ * reader is more forgiving, and what it inflates is what capture has to meter:
+ *
+ * - poppler and pdf.js take `/F` when `/Filter` is absent, and accept the abbreviated names of
+ *   §8.9.7 (Table 94) in any stream: `<< /F /Fl >>` is FlateDecode to them;
+ * - a key or value may be spelled with `#xx` escapes (§7.3.5): `/Fil#74er /Flate#44ecode`;
+ * - a key with no value takes the next token as its value, `>>` included, so `<< /Foo >> /Filter
+ *   /FlateDecode >>` keeps reading past the first `>>`, and a `/Filter` that looks nested may be the
+ *   stream's own.
+ *
+ * So every `/Filter` or `/F` key token counts, at any depth and past any `>>`; only strings (literal
+ * and hex) and comments are skipped, as every lexer skips them. A value that is not a name or an
+ * array of names (a file specification string or dictionary, §7.3.8.2 Table 5, or a reference) is
+ * not a filter. Each key reads at most `MAX_FILTER_NAMES` names of its value, so the pass stays
+ * linear.
+ */
+export function plausibleFilterReadings(dict: string): FilterReadings {
+  const readings: FilterReadings = { any: false, inflatable: [], overflow: false };
+  const seen = new Set<string>();
+  let i = 0;
+  while (i < dict.length) {
+    const code = dict.charCodeAt(i);
+    if (code === 0x28) {
+      i = skipLiteralString(dict, i); // `(`
+      continue;
+    }
+    if (code === 0x25) {
+      i = skipPdfComment(dict, i); // `%`
+      continue;
+    }
+    if (code === 0x3c) {
+      // `<<` opens a dictionary, which counts for nothing here; `<` a hex string, read to its `>`.
+      const close = dict.charCodeAt(i + 1) === 0x3c ? i + 1 : dict.indexOf(">", i + 1);
+      i = close < 0 ? dict.length : close + 1;
+      continue;
+    }
+    i += 1;
+    if (code !== 0x2f) continue;
+    const keyEnd = filterKeyEnd(dict, i);
+    if (keyEnd < 0) continue;
+    const inflatable = readLooseFilterValue(dict, keyEnd);
+    if (inflatable === undefined) continue;
+    readings.any = true;
+    if (inflatable === null) continue;
+    const id = inflatable.join("/");
+    if (seen.has(id)) continue;
+    seen.add(id);
+    if (readings.inflatable.length < MAX_INFLATABLE_READINGS) readings.inflatable.push(inflatable);
+    else readings.overflow = true;
+  }
+  return readings;
 }
 
 /** Bytes that end a name token (§7.2.2 whitespace and delimiters), as a table: hot in `hasNameToken`. */
 const NAME_END = new Uint8Array(256);
 for (const ch of PDF_DELIMITERS) NAME_END[ch.charCodeAt(0)] = 1;
+/** §7.2.2 whitespace, as a table (`charCodeAt` past the end is NaN, which reads as not whitespace). */
+const PDF_SPACE = new Uint8Array(256);
+for (const ch of PDF_WHITESPACE) PDF_SPACE[ch.charCodeAt(0)] = 1;
 
 const hexDigit = (code: number | undefined): number => {
   if (code === undefined) return -1;
@@ -409,10 +611,12 @@ export function readStream(bytes: Uint8Array, span: PdfObjectSpan): PdfStreamDat
     if (dataEnd > dataStart && bytes[dataEnd - 1] === 0x0d) dataWithCr = bytes.subarray(dataStart, dataEnd);
   }
   if (!measured && dataEnd > dataStart && bytes[dataEnd - 1] === 0x0d) dataEnd -= 1;
-  const filters = parseFilterChain(dict);
+  const { filters, readings } = filterChainAndReadings(dict);
   const single = filters.length === 1 && filters[0] !== UNREADABLE_FILTER ? (filters[0] as string) : null;
-  const data = bytes.subarray(dataStart, dataEnd);
-  return dataWithCr ? { dict, data, filter: single, filters, dataWithCr } : { dict, data, filter: single, filters };
+  const stream: PdfStreamData = { dict, data: bytes.subarray(dataStart, dataEnd), filter: single, filters };
+  if (dataWithCr) stream.dataWithCr = dataWithCr;
+  if (readings) stream.readings = readings;
+  return stream;
 }
 
 /**
@@ -423,10 +627,16 @@ export function readStream(bytes: Uint8Array, span: PdfObjectSpan): PdfStreamDat
 export async function inflateStream(stream: PdfStreamData, budgetBytes: number): Promise<InflateResult> {
   const first = await inflateBounded(stream.data, budgetBytes);
   if (first.ok || first.reason === "budget" || !stream.dataWithCr) return first;
-  return inflateBounded(stream.dataWithCr, budgetBytes);
+  const second = await inflateBounded(stream.dataWithCr, budgetBytes);
+  return second.ok || second.reason === "budget" ? second : { ...second, produced: first.produced + second.produced };
 }
 
-export type InflateResult = { ok: true; data: Uint8Array } | { ok: false; reason: "budget" | "corrupt" };
+/**
+ * `produced` on a failure is what was decoded before it (both tries, for `inflateStream`): a zlib
+ * stream damaged near its end decodes nearly all of itself first, so a caller that meters failed
+ * inflates charges it.
+ */
+export type InflateResult = { ok: true; data: Uint8Array } | { ok: false; reason: "budget" | "corrupt"; produced: number };
 
 /**
  * zlib inflate with a hard output cap (plan §7.2 step 2: decompression limits). A stream that
@@ -440,7 +650,15 @@ export async function inflateBounded(
   /** `deflate` is the zlib-wrapped stream PDFs use; ZIP entries (method 8) are `deflate-raw`. */
   format: "deflate" | "deflate-raw" = "deflate",
 ): Promise<InflateResult> {
-  if (budgetBytes <= 0) return { ok: false, reason: "budget" };
+  if (budgetBytes <= 0) return { ok: false, reason: "budget", produced: 0 };
+  // RFC 1950 §2.2: deflate (8), a window of at most 32K, a header checksum, and no preset dictionary
+  // (which DecompressionStream cannot supply). The decoder rejects anything else too; checked here
+  // so a guess at a filter (`plausibleFilterReadings`) that is not zlib costs no decoder setup.
+  const [cmf = 0, flg = 0] = data;
+  if (format === "deflate" && ((cmf & 0x0f) !== 8 || cmf >> 4 > 7 || ((cmf << 8) | flg) % 31 !== 0 || flg & 0x20)) {
+    return { ok: false, reason: "corrupt", produced: 0 };
+  }
+  let total = 0;
   try {
     const stream = new DecompressionStream(format);
     const writer = stream.writable.getWriter();
@@ -452,14 +670,13 @@ export async function inflateBounded(
     void writer.close().catch(() => undefined);
     const reader = stream.readable.getReader();
     const chunks: Uint8Array[] = [];
-    let total = 0;
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
       total += value.byteLength;
       if (total > budgetBytes) {
         await reader.cancel().catch(() => undefined);
-        return { ok: false, reason: "budget" };
+        return { ok: false, reason: "budget", produced: total };
       }
       chunks.push(value);
     }
@@ -473,8 +690,63 @@ export async function inflateBounded(
     }
     return { ok: true, data: out };
   } catch {
-    return { ok: false, reason: "corrupt" };
+    return { ok: false, reason: "corrupt", produced: total };
   }
+}
+
+/**
+ * Undoes ASCIIHexDecode (§7.4.2) and ASCII85Decode (§7.4.3) layers, outermost first, so capture can
+ * meter the zlib stream under them. As leniently as a reader, so a stray byte cannot hide what a
+ * reader inflates: ASCIIHex skips a character that is not a hex digit (pdf.js); ASCII85 takes any
+ * byte but whitespace, `~` and a group-leading `z` as a digit, and a group wraps at 2^32 (poppler
+ * and pdf.js both). One pass per layer; ASCIIHex halves its input,
+ * ASCII85 keeps at most 4/5 of it except `z` (four zero bytes from one), so the output is capped at
+ * `maxBytes` ("budget").
+ */
+export function decodeTextLayers(data: Uint8Array, layers: readonly string[], maxBytes: number): Uint8Array | "budget" {
+  let input = data;
+  for (const layer of layers) {
+    const hex = layer === "ASCIIHexDecode";
+    const [base, size] = hex ? [16, 2] : [85, 5];
+    let out = new Uint8Array(Math.min(maxBytes, input.length) + 4);
+    let n = 0;
+    let group = 0;
+    let count = 0;
+    // The bytes of a group, high first: one for ASCIIHex, `kept` of four for ASCII85.
+    const emit = (kept: number): boolean => {
+      for (let k = hex ? 0 : 3; k > (hex ? -1 : 3 - kept); k -= 1) {
+        if (n >= maxBytes) return false;
+        if (n === out.length) {
+          const grown = new Uint8Array(Math.min(maxBytes, out.length * 2) + 4);
+          grown.set(out);
+          out = grown;
+        }
+        out[n++] = Math.floor(group / 256 ** k) % 256;
+      }
+      return true;
+    };
+    for (let i = 0; i < input.length; i += 1) {
+      const code = input[i] as number;
+      if (code === (hex ? 0x3e : 0x7e)) break; // `>` and `~>` end the data
+      if (isWhitespace(code) || code === 0) continue;
+      const zeros = !hex && code === 0x7a && count === 0;
+      const digit = hex ? hexDigit(code) : code - 0x21; // poppler and pdf.js take any other byte as a digit
+      if (digit < 0 && hex) continue;
+      group = zeros ? 0 : (group * base + digit) >>> 0;
+      count = zeros ? size : count + 1;
+      if (count < size) continue;
+      if (!emit(4)) return "budget";
+      group = 0;
+      count = 0;
+    }
+    if (count > (hex ? 0 : 1)) {
+      // A final partial group: ASCIIHex pads with 0, ASCII85 with `u` and keeps count - 1 bytes.
+      for (let k = count; k < size; k += 1) group = (group * base + (hex ? 0 : 84)) >>> 0;
+      if (!emit(count - 1)) return "budget";
+    }
+    input = out.subarray(0, n);
+  }
+  return input;
 }
 
 const FEATURE_TOKENS: Record<PdfFeature, readonly string[]> = {

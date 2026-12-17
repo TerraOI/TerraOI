@@ -1,17 +1,21 @@
 import type { ObjectReadResult } from "./object-store";
 import { entryText, readZipEntries } from "./ooxml-zip";
 import {
+  decodeTextLayers,
   detectPdfFeatures,
   featureNotes,
   hasFlateOutermost,
   hasPdfEof,
   indexOfAscii,
+  inflateBounded,
   inflateStream,
   isFlateOnlyChain,
   looksLikePdf,
+  plausibleFilterReadings,
   readStream,
   scanObjects,
   unsupportedFilterNote,
+  type PdfStreamData,
 } from "./pdf-format";
 
 /**
@@ -166,6 +170,22 @@ function refusal(
   };
 }
 
+/**
+ * Inflates one plausible reading of a stream (`plausibleFilterReadings`: optional ASCIIHex/ASCII85
+ * layers, then FlateDecode) under `budget`. Returns the bytes to charge, or "budget" when it does not
+ * fit. A reading that turns out not to be what the bytes hold (a zlib stream that does not inflate)
+ * was a guess, not damage: it is charged what it decoded before failing, and nothing else. One inflate per reading, without `inflateStream`'s retry with the CR
+ * before `endstream`: a zlib stream short of its last byte still decodes all of its output before it
+ * fails, so a bomb is caught (or charged) on the first try.
+ */
+async function meterReading(stream: PdfStreamData, reading: readonly string[], budget: number): Promise<number | "budget"> {
+  const decoded = decodeTextLayers(stream.data, reading.slice(0, -1), budget);
+  if (decoded === "budget") return "budget";
+  const inflated = await inflateBounded(decoded, budget);
+  if (inflated.ok) return inflated.data.byteLength;
+  return inflated.reason === "budget" ? "budget" : inflated.produced;
+}
+
 export async function verifyCapturedObject(input: VerifyObjectInput): Promise<VerifyObjectResult> {
   if (input.read.status === "missing") return refusal("retryable", "object_missing");
   if (input.read.status === "oversize") {
@@ -275,15 +295,33 @@ export async function verifyCapturedObject(input: VerifyObjectInput): Promise<Ve
       if (!isFlateOnlyChain(chain)) notes.push(unsupportedFilterNote(chain));
       continue;
     }
+    // Not FlateDecode to this parser, but a real reader may read the dictionary another way: `/F`
+    // for `/Filter`, `/Fl` for `/FlateDecode`, `#xx` escapes, a key past an early `>>` — or decode
+    // ASCIIHex/ASCII85 text over a zlib stream. Each such reading is inflated under the same budget,
+    // so a bomb is quarantined however its filter is spelled. The verdict does not otherwise rest on
+    // it: a reading that does not decode is not `malformed_pdf`, and one that does is still noted
+    // below, because the extractor refuses the same stream. A dictionary with more distinct readings
+    // than are metered cannot be bounded, so it is refused as one.
+    const readings = stream.readings ?? plausibleFilterReadings(stream.dict);
+    if (readings.overflow) {
+      return refusal("quarantined", "decompression_bomb", { sizeBytes: bytes.length, mediaType: guess.mediaType, notes });
+    }
+    for (const reading of readings.inflatable) {
+      const charged = await meterReading(stream, reading, budget);
+      if (charged !== "budget") budget -= charged;
+      if (charged === "budget" || budget <= 0) {
+        return refusal("quarantined", "decompression_bomb", { sizeBytes: bytes.length, mediaType: guess.mediaType, notes });
+      }
+    }
     // A chain whose outermost filter is not FlateDecode (and a `/Filter` value that could not be
-    // read) cannot be inflated here, so its decompressed volume cannot be measured at capture. It
-    // does not escape silently: the note names what was left unmeasured, and it is the same note the
-    // extractor emits when it refuses the same stream, so nothing in this pipeline ever expands
-    // those bytes. Refusing the upload instead would quarantine ordinary PDFs — some real writers
-    // emit `/Filter [/ASCII85Decode /FlateDecode]` — on a document-support-policy call this packet
-    // does not own, and the object's own size is already bounded by `maxBytes`. If the supervisor
-    // decides such documents are unacceptable, this branch is the seam: a note becomes a refusal and
-    // one reason code is added.
+    // read) is never inflated by the extractor, and past the readings metered above its
+    // decompressed volume cannot be measured at capture. It does not escape silently: the note
+    // names what was left unmeasured, and it is the same note the extractor emits when it refuses
+    // the same stream, so nothing in this pipeline ever expands those bytes. Refusing the upload
+    // instead would quarantine ordinary PDFs — some real writers emit `/Filter [/ASCII85Decode
+    // /FlateDecode]` — on a document-support-policy call this packet does not own, and the object's
+    // own size is already bounded by `maxBytes`. If the supervisor decides such documents are
+    // unacceptable, this branch is the seam: a note becomes a refusal and one reason code is added.
     notes.push(unsupportedFilterNote(chain));
   }
 

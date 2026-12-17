@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { ascii, buildSyntheticPdf, concatBytes, deflateZlib } from "./fixtures";
+import { ascii, ascii85Encode, buildSyntheticPdf, concatBytes, deflateZlib, syntheticPdfWithContentStream } from "./fixtures";
 import * as pdfFormat from "./pdf-format";
 import { DEFAULT_EXTRACTION_LIMITS, extractPdfTextLayer } from "./pdf-text-extract";
 
@@ -203,6 +203,57 @@ describe("extractPdfTextLayer", () => {
     const result = await extractPdfTextLayer(bytes);
     expect(result).toMatchObject({ outcome: "no_text_layer", pages: [], text: "" });
     expect(result.notes).toEqual([note, "no_text_layer"]);
+  });
+
+  // A real reader (poppler, pdf.js) reads these dictionaries as filtered, so the stored bytes are
+  // not the page's content: published, they would be text no reader ever shows. The strict chain
+  // reads `[]` or a name it cannot decode for each; any plausible reading of a filter routes.
+  const STORED = "BT /F1 12 Tf 72 720 Td (STORED-BYTES-A-READER-WOULD-DECODE) Tj ET";
+  it.each([
+    ["the abbreviated key", "<< /Length {length} /F /FlateDecode >>", "unsupported_filter_unparsed"],
+    ["the abbreviated key and name", "<< /Length {length} /F /Fl >>", "unsupported_filter_unparsed"],
+    ["the abbreviated name", "<< /Length {length} /Filter /Fl >>", "unsupported_filter_fl"],
+    ["an escaped key", "<< /Length {length} /Fil#74er /FlateDecode >>", "unsupported_filter_unparsed"],
+    ["an escaped name", "<< /Length {length} /Filter /Flate#44ecode >>", "unsupported_filter_flate#44ecode"],
+    ["a key past an early >>", "<< /Foo >> /Filter /FlateDecode /Length {length} >>", "unsupported_filter_unparsed"],
+    ["a later /Filter in a fragment with no <<", "/Length {length} >> /Filter /FlateDecode", "unsupported_filter_unparsed"],
+    ["a nested /Filter in a fragment with no <<", "/Length {length} /DecodeParms << /Filter /Fl >> >>", "unsupported_filter_unparsed"],
+    ["an unbalanced fragment with no <<", "/Length {length} /Foo [1 2 >>", "unsupported_filter_unparsed"],
+    ["ASCII85 over Flate under /F", "<< /Length {length} /F [/A85 /Fl] >>", "unsupported_filter_unparsed"],
+  ])("%s routes the document and never publishes the stored bytes", async (_label, dict, note) => {
+    const result = await extractPdfTextLayer(await syntheticPdfWithContentStream(dict, ascii(STORED)));
+    expect(result.text, "stored bytes must not become text").not.toContain("STORED-BYTES");
+    expect(result).toMatchObject({ outcome: "no_text_layer", pages: [], text: "" });
+    expect(result.notes).toEqual([note, "no_text_layer"]);
+  });
+
+  it("ASCII85 over Flate is refused however it is spelled, not decoded", async () => {
+    const stored = ascii85Encode(await deflateZlib(ascii(STORED)));
+    for (const dict of ["<< /Length {length} /Filter [/A85 /Fl] >>", "<< /Length {length} /F [/ASCII85Decode /FlateDecode] >>"]) {
+      const result = await extractPdfTextLayer(await syntheticPdfWithContentStream(dict, stored));
+      expect(result, dict).toMatchObject({ outcome: "no_text_layer", text: "" });
+    }
+  });
+
+  it("a /F that names a file, not a filter, leaves the stored content as it was read", async () => {
+    // §7.3.8.2 (Table 5): a file specification string. No reading calls these bytes filtered.
+    const result = await extractPdfTextLayer(await syntheticPdfWithContentStream("<< /Length {length} /F (synthetic-external.bin) >>", ascii(STORED)));
+    expect(result.outcome).toBe("extracted");
+    expect(result.text).toContain("STORED-BYTES-A-READER-WOULD-DECODE");
+  });
+
+  it("stays linear on 20,000 objects that each carry many /F and /Filter keys", async () => {
+    // Object streams by their `/Type`, so the extractor reads each one's filter (the first 256 of
+    // them; past that cap the font check is unverified and the document routes).
+    const dict = `<< /Type /ObjStm ${"/F /Fl /Filter /Fl#20 /F [/AHx /Fl] /Fil#74er /LZW ".repeat(4)}>>`;
+    const objects = Array.from({ length: 19_990 }, (_, i) => `${100 + i} 0 obj\n${dict}\nstream\nx^789C\r\nendstream\nendobj\n`).join("");
+    const pdf = latin1(await buildSyntheticPdf({ pages: [{ lines: ["Synthetic visible page."] }] }));
+    const at = pdf.indexOf("1 0 obj");
+    const bytes = fromLatin1(`${pdf.slice(0, at)}${objects}${pdf.slice(at)}`);
+    const started = performance.now();
+    const result = await extractPdfTextLayer(bytes);
+    expect(performance.now() - started).toBeLessThan(TIMING_LIMIT_MS);
+    expect(result).toMatchObject({ outcome: "no_text_layer", notes: ["undecoded_glyph_codes", "composite_font_unverified", "no_text_layer"] });
   });
 
   it("a later page that blows the decompression budget still fails the parse, as it did before", async () => {

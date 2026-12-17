@@ -1,6 +1,18 @@
 import { describe, expect, it } from "vitest";
 
-import { buildSyntheticPdf, sha256Hex, syntheticExecutableBytes, syntheticPngBytes, syntheticZipBytes, ascii, concatBytes, deflateZlib } from "./fixtures";
+import {
+  ascii,
+  ascii85Encode,
+  asciiHexEncode,
+  buildSyntheticPdf,
+  concatBytes,
+  deflateZlib,
+  sha256Hex,
+  syntheticExecutableBytes,
+  syntheticPdfWithContentStream,
+  syntheticPngBytes,
+  syntheticZipBytes,
+} from "./fixtures";
 import {
   MAX_DECOMPRESSED_BYTES,
   MAX_STREAMS_INSPECTED,
@@ -395,5 +407,143 @@ describe("verifyCapturedObject", () => {
       expectedSha256: await sha256Hex(bytes),
     });
     expect(reason).toBe("size_exceeded");
+  });
+});
+
+// A real reader decodes more spellings of `/Filter` than the spec writes, and inflates what it
+// decodes (poppler and pdf.js, checked with pdftotext): the abbreviated `/F` key and abbreviated
+// names (ISO 32000-1 §8.9.7, Table 94), `#xx` escapes (§7.3.5), a key read past an early `>>`, a
+// dictionary whose leading `<<` is missing, and ASCIIHex/ASCII85 text over a zlib stream. Each is
+// a way to hand capture a bomb it never measured, so each is metered under the same budget.
+describe("verifyCapturedObject meters every plausible reading of a stream's filter", () => {
+  const BOMB_LIMIT = { maxDecompressedBytes: 200_000 };
+  const content = (size: number): Uint8Array => ascii(`BT /F1 12 Tf 72 720 Td (${"A".repeat(size)}) Tj ET`);
+  const verify = async (bytes: Uint8Array, limits?: { maxDecompressedBytes: number }) =>
+    verifyCapturedObject({ read: { status: "ok", bytes }, maxBytes: MAX_UPLOAD_BYTES, expectedSha256: await sha256Hex(bytes), limits });
+  const flate = async (size: number): Promise<Uint8Array> => deflateZlib(content(size));
+  const encoded = {
+    zlib: flate,
+    hex: async (size: number) => asciiHexEncode(await flate(size)),
+    a85: async (size: number) => ascii85Encode(await flate(size)),
+  };
+
+  it.each([
+    ["the abbreviated key", "<< /Length {length} /F /FlateDecode >>", "zlib", "unsupported_filter_unparsed"],
+    ["the abbreviated key and name", "<< /Length {length} /F /Fl >>", "zlib", "unsupported_filter_unparsed"],
+    ["the abbreviated name", "<< /Length {length} /Filter /Fl >>", "zlib", "unsupported_filter_fl"],
+    ["an abbreviated array", "<< /Length {length} /F [/Fl] >>", "zlib", "unsupported_filter_unparsed"],
+    ["an escaped key", "<< /Length {length} /Fil#74er /FlateDecode >>", "zlib", "unsupported_filter_unparsed"],
+    ["an escaped name", "<< /Length {length} /Filter /Flate#44ecode >>", "zlib", "unsupported_filter_flate#44ecode"],
+    ["a key past an early >>", "<< /Foo >> /Filter /FlateDecode /Length {length} >>", "zlib", "unsupported_filter_unparsed"],
+    ["a later /Filter in a fragment with no <<", "/Length {length} >> /Filter /FlateDecode", "zlib", "unsupported_filter_unparsed"],
+    ["a nested /Filter in a fragment with no <<", "/Length {length} /DecodeParms << /Filter /FlateDecode >> >>", "zlib", "unsupported_filter_unparsed"],
+    ["ASCII85 over Flate", "<< /Length {length} /Filter [/ASCII85Decode /FlateDecode] >>", "a85", "unsupported_filter_chain_ascii85decode_flatedecode"],
+    ["ASCIIHex over Flate, abbreviated", "<< /Length {length} /Filter [/AHx /Fl] >>", "hex", "unsupported_filter_chain_ahx_fl"],
+    ["ASCII85 over Flate under /F", "<< /Length {length} /F [/A85 /Fl] >>", "a85", "unsupported_filter_unparsed"],
+  ] as const)("%s: a bomb is quarantined, a small stream verifies with its note", async (_label, dict, encoding, note) => {
+    const bomb = await syntheticPdfWithContentStream(dict, await encoded[encoding](2_000_000));
+    expect(await verify(bomb, BOMB_LIMIT)).toMatchObject({ ok: false, outcome: "quarantined", reason: "decompression_bomb" });
+    const small = await syntheticPdfWithContentStream(dict, await encoded[encoding](100));
+    const result = await verify(small, BOMB_LIMIT);
+    expect(result).toMatchObject({ ok: true, outcome: "verified" });
+    expect(result.notes).toContain(note);
+  });
+
+  it.each([
+    ["a file specification string", "<< /Length {length} /F (synthetic-external.bin) >>"],
+    ["a file specification dictionary", "<< /Length {length} /F << /Type /Filespec /F (synthetic-external.bin) >> >>"],
+    ["a reference", "<< /Length {length} /F 9 0 R >>"],
+    ["an external-file filter (/FFilter)", "<< /Length {length} /F (synthetic-external.bin) /FFilter /FlateDecode >>"],
+  ])("a /F that is %s names no filter of the stored bytes: not metered, no note", async (_label, dict) => {
+    // §7.3.8.2 (Table 5): such a /F says the data lives in an external file. The stored bytes here
+    // are a bomb, but nothing reads them as one, so nothing meters them.
+    const result = await verify(await syntheticPdfWithContentStream(dict, await flate(2_000_000)), BOMB_LIMIT);
+    expect(result).toMatchObject({ ok: true, outcome: "verified" });
+    expect(result.notes.filter((n) => n.startsWith("unsupported_filter_"))).toEqual([]);
+  });
+
+  it("a reading that does not inflate was a guess: noted, not malformed_pdf", async () => {
+    // Under the strict chain a zlib stream that does not inflate is a damaged document; here only a
+    // reader's leniency calls the bytes zlib at all.
+    for (const dict of ["<< /Length {length} /F /Fl >>", "<< /Length {length} /F [/A85 /Fl] >>", "<< /Length {length} /F [/AHx /Fl] >>"]) {
+      const result = await verify(await syntheticPdfWithContentStream(dict, content(100)));
+      expect(result, dict).toMatchObject({ ok: true, outcome: "verified" });
+      expect(result.notes).toContain("unsupported_filter_unparsed");
+    }
+  });
+
+  it("what a failed reading inflated before it failed is charged to the budget", async () => {
+    // A zlib stream cut before its checksum inflates all of itself, then fails. 150 KB of it and an
+    // honest 100 KB stream do not fit 200 KB together: uncharged, any number of such streams would.
+    const zlib = await flate(150_000);
+    const failing = await syntheticPdfWithContentStream("<< /Length {length} /F /Fl >>", zlib.subarray(0, zlib.length - 4));
+    const payload = await flate(100_000);
+    const honest = concatBytes([
+      ascii(`81 0 obj\n<< /Length ${payload.length} /Filter /FlateDecode >>\nstream\n`),
+      payload,
+      ascii("\nendstream\nendobj\n"),
+    ]);
+    const text = String.fromCharCode(...failing);
+    const at = text.indexOf("trailer");
+    const bytes = concatBytes([ascii(text.slice(0, at)), honest, ascii(text.slice(at))]);
+    expect(await verify(bytes, BOMB_LIMIT)).toMatchObject({ ok: false, reason: "decompression_bomb" });
+    expect(await verify(bytes, { maxDecompressedBytes: 300_000 })).toMatchObject({ ok: true, outcome: "verified" });
+  });
+
+  it("more distinct readings than are metered cannot be bounded, so the stream is refused as a bomb", async () => {
+    // MAX_INFLATABLE_READINGS is 2: a `/Filter` and an `/F` that disagree. A third is no writer's.
+    const two = "/F /Fl /DecodeParms << /F [/AHx /Fl] >> /Filter /LZW";
+    expect(await verify(await syntheticPdfWithContentStream(`<< /Length {length} ${two} >>`, content(100)))).toMatchObject({ ok: true });
+    const three = `<< /Length {length} ${two} /X [/F [/A85 /Fl]] >>`;
+    expect(await verify(await syntheticPdfWithContentStream(three, content(100)))).toMatchObject({
+      ok: false,
+      outcome: "quarantined",
+      reason: "decompression_bomb",
+    });
+  });
+
+  it("junk after the text cannot hide a bomb a reader still inflates", async () => {
+    // pdftotext decodes both of these (the junk becomes bytes after the zlib stream's end, which a
+    // reader ignores), so a decoder that gave up on the junk would leave the bomb unmetered.
+    const a85 = ascii85Encode(await flate(2_000_000));
+    const hex = asciiHexEncode(await flate(2_000_000));
+    const cases: [string, Uint8Array][] = [
+      ["<< /Length {length} /Filter [/A85 /Fl] >>", concatBytes([a85.subarray(0, a85.length - 2), ascii("uuuuu{|}~>")])],
+      ["<< /Length {length} /Filter [/AHx /Fl] >>", concatBytes([hex.subarray(0, hex.length - 1), ascii("zz q>")])],
+    ];
+    for (const [dict, body] of cases) {
+      expect(await verify(await syntheticPdfWithContentStream(dict, body), BOMB_LIMIT), dict).toMatchObject({ reason: "decompression_bomb" });
+    }
+  });
+
+  it("an ASCII85 layer that expands past the budget by itself is refused", async () => {
+    // `z` is four zero bytes from one character: 300,000 of them decode to 1.2 MB.
+    const bytes = await syntheticPdfWithContentStream("<< /Length {length} /Filter [/A85 /Fl] >>", ascii(`${"z".repeat(300_000)}~>`));
+    expect(await verify(bytes, BOMB_LIMIT)).toMatchObject({ ok: false, reason: "decompression_bomb" });
+    expect(await verify(bytes)).toMatchObject({ ok: true, outcome: "verified" });
+  });
+
+  it("stays linear on 2,000 streams that each carry many /F and /Filter keys", async () => {
+    // Two readings per stream, both a valid zlib header (`x^` as stored, and `789C` once ASCIIHex skips
+    // the `x^`), so each costs a real decoder: the most a stream can ask for. Decoder setup is the
+    // cost (tens of microseconds each), so this is half the object cap, for headroom on a busy CI.
+    const dict = `<< ${"/F /Fl /Filter /Fl#20 /F [/AHx /Fl] /Fil#74er /LZW ".repeat(40)}>>`;
+    const objects = Array.from({ length: 2000 }, (_, i) => `${100 + i} 0 obj\n${dict}\nstream\nx^789C\r\nendstream\nendobj\n`).join("");
+    const bytes = ascii(`%PDF-1.7\n${objects}trailer\n<< /Root 1 0 R >>\n%%EOF\n`);
+    const started = performance.now();
+    const result = await verify(bytes);
+    expect(performance.now() - started).toBeLessThan(750);
+    expect(result).toMatchObject({ ok: true, outcome: "verified" });
+  });
+
+  it("stays linear on a 4 MB dictionary of escaped keys and abbreviated readings", async () => {
+    // The 19 MB case is pinned on the dictionary readers themselves (pdf-format.test.ts): end to end,
+    // the object scan's own cost on 19 MB is near the limit before any filter is read.
+    const dict = `<< /Length 4 ${"/Fil#74e#72s /F#69lter#41 /F /F /F [/A85 /AHx /Fl] ".repeat(4_000_000 / 50)}>>`;
+    const bytes = ascii(`%PDF-1.7\n1 0 obj\n${dict}\nstream\nBT E\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n`);
+    const started = performance.now();
+    const result = await verify(bytes);
+    expect(performance.now() - started).toBeLessThan(750);
+    expect(result).toMatchObject({ ok: true, outcome: "verified" });
   });
 });
