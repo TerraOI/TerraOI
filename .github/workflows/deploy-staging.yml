@@ -15,6 +15,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
   pull-requests: read
   issues: read
 
@@ -27,7 +28,7 @@ jobs:
     name: provenance
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -40,6 +41,23 @@ jobs:
         run: |
           open=$(gh issue list --repo "$GITHUB_REPOSITORY" --label policy-violation --state open --json number --jq 'length') || open=unknown
           [ "$open" = "0" ] || { echo "::error::$open policy-violation issue(s) open; staging deploys stay blocked."; exit 1; }
+      # main-guard starts from the last commit it judged, so its pass also covers pushes that ran no
+      # workflow. The check below sees only this push. Only this repository's push, schedule and
+      # manual runs count: a pull_request run from a head branch named main runs the PR's copy.
+      - name: main-guard passed for this commit
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          for _ in $(seq 40); do
+            verdict=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/main-guard.yml/runs?branch=main&head_sha=$GITHUB_SHA&per_page=20" --jq '[.workflow_runs[] | select((.event == "push" or .event == "schedule" or .event == "workflow_dispatch") and .head_repository.full_name == env.GITHUB_REPOSITORY)][0] | "\(.status) \(.conclusion)"') || verdict=unknown
+            case "$verdict" in
+              "completed success") exit 0 ;;
+              completed*) echo "::error::main-guard did not pass for $GITHUB_SHA ($verdict)."; exit 1 ;;
+            esac
+            sleep 15
+          done
+          echo "::error::No main-guard verdict for $GITHUB_SHA; run the Main guard workflow, then deploy again."
+          exit 1
       - name: Every commit came through a merged, reviewed PR; no open violations
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

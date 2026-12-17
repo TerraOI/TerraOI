@@ -9,33 +9,105 @@ name: Main guard
 on:
   push:
     branches: [main]
+  # GitHub skips push workflows for some commit messages, and an outage has the same effect. These
+  # runs judge whatever landed since the last commit this guard judged.
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
 
 permissions:
   contents: read
+  actions: read
   pull-requests: read
   issues: write
 
 jobs:
   provenance:
     name: provenance
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
-      # #63: judge a push with the guard and CODEOWNERS as they were BEFORE it, so a merged PR
+      # Start from the last commit this guard judged, not from the push's own "before": a push whose
+      # workflows never ran would otherwise go unjudged and then be trusted by the next one. "Judged"
+      # is a pass, or a failure that was recorded on a policy-violation issue (the supervisor closes
+      # those). Inline on purpose: this picks the commit whose scripts are trusted, so it cannot be
+      # loaded from one. No answer means no `start`, and the next step fails closed.
+      - name: Find the last commit this guard judged
+        id: baseline
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+        run: |
+          node --input-type=module <<'BASELINE'
+          import { appendFileSync } from "node:fs";
+          const { GITHUB_REPOSITORY: repo, GITHUB_RUN_ID: self, GITHUB_OUTPUT: output, GH_TOKEN: token, BEFORE: before, AFTER: after } = process.env;
+          const api = async (path) => {
+            const r = await fetch(`https://api.github.com/repos/${repo}${path}`, { headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json" } });
+            if (!r.ok) throw new Error(`GitHub API ${path} -> ${r.status}`);
+            return r.json();
+          };
+          // Only this repository's own push, schedule and manual runs of this file judge main. A
+          // pull_request run whose head branch is named main (from this repository or a fork) also
+          // lists under ?branch=main, and it runs the PR's copy of this file, so it proves nothing.
+          const TRUSTED_EVENTS = ["push", "schedule", "workflow_dispatch"];
+          const trusted = (run) =>
+            TRUSTED_EVENTS.includes(run.event) &&
+            run.head_repository?.full_name === repo &&
+            String(run.path ?? "").split("@")[0] === ".github/workflows/main-guard.yml";
+          const judged = async (run) => {
+            if (!trusted(run)) return false;
+            if (run.conclusion !== "success" && run.conclusion !== "failure") return false;
+            const { jobs } = await api(`/actions/runs/${run.id}/jobs`);
+            const step = (name) => jobs.flatMap((j) => j.steps ?? []).find((s) => s.name === name)?.conclusion;
+            const check = step("Every new commit came through a merged PR");
+            // A pass counts only if the check itself ran and passed, not just the run as a whole.
+            if (run.conclusion === "success") return check === "success";
+            // A failure counts only if it was recorded: in a new issue, or as a comment on the open one.
+            return check === "failure" && (step("Open a policy-violation issue") === "success" || step("Recorded on the open violation issue") === "success");
+          };
+          try {
+            const { workflow_runs: runs } = await api("/actions/workflows/main-guard.yml/runs?branch=main&status=completed&per_page=50");
+            let last;
+            for (const run of runs) {
+              if (String(run.id) !== self && (await judged(run))) { last = run.head_sha; break; }
+            }
+            if (!last) throw new Error("no earlier run judged a commit");
+            const { status } = await api(`/compare/${last}...${after}`);
+            let start;
+            if (status === "ahead" || status === "identical") start = last;
+            else if (status === "behind" && before) start = before; // a later push was judged first
+            else throw new Error(`${last} is ${status} relative to ${after}`);
+            // A push never judges less than its own range: if the baseline is not BEFORE or an
+            // ancestor of it, start from BEFORE.
+            if (before && start === last && last !== before) {
+              const { status: sinceBefore } = await api(`/compare/${last}...${before}`);
+              if (sinceBefore !== "ahead" && sinceBefore !== "identical") start = before;
+            }
+            appendFileSync(output, `start=${start}\n`);
+            console.log(`Judging ${start}..${after}`);
+          } catch (e) {
+            const problem = String(e.message).replace(/\s+/g, " ");
+            appendFileSync(output, `problem=${problem}\n`);
+            console.log(`::warning::No trusted starting point: ${problem}`);
+          }
+          BASELINE
+      # #63: judge a push with the guard and CODEOWNERS as they were at that commit, so a merged PR
       # cannot weaken the rule that judges it. Trusting BEFORE is sound only while nothing on main
       # is under an open policy violation: once one is open, every later push fails here, in the
       # shell, until the supervisor resolves and closes it. No pushed code ever decides the verdict.
       # (This workflow file itself still comes from the pushed commit; only branch protection
       # closes that, option (c) in #63.)
-      - name: Load the guard and CODEOWNERS from the pre-push commit
+      - name: Load the guard and CODEOWNERS from the last judged commit
         id: trusted
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          BEFORE: ${{ github.event.before }}
+          BEFORE: ${{ steps.baseline.outputs.start }}
           GUARD_DIR: ${{ runner.temp }}/guard
         run: |
           if ! open=$(gh issue list --repo "$GITHUB_REPOSITORY" --label policy-violation --state open --json number --jq 'map(.number) | join(" ")'); then
@@ -57,8 +129,10 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SUPERVISOR_LOGINS: ${{ vars.SUPERVISOR_LOGINS }}
-          BEFORE: ${{ github.event.before }}
-          AFTER: ${{ github.event.after }}
+          BEFORE: ${{ steps.baseline.outputs.start }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PROBLEM: ${{ steps.baseline.outputs.problem }}
+          AFTER: ${{ github.sha }}
           FORCED: ${{ github.event.forced }}
           GUARD_DIR: ${{ runner.temp }}/guard
           STATE: ${{ steps.trusted.outputs.state }}
@@ -69,31 +143,48 @@ jobs:
           case "$STATE" in
             trusted)
               # The pre-push list and the pushed list, unioned: a removal never narrows protection.
-              CODEOWNERS_PATHS="$GUARD_DIR/CODEOWNERS:.github/CODEOWNERS" node "$GUARD_DIR/check-pr-provenance.mjs" ;;
+              CODEOWNERS_PATHS="$GUARD_DIR/CODEOWNERS:.github/CODEOWNERS" node "$GUARD_DIR/check-pr-provenance.mjs" || {
+                # A guard that died without a verdict has judged nothing: record the range, so it is reviewed.
+                grep -q '^violations<<' "$GITHUB_OUTPUT" ||
+                  printf 'violations<<EOF\n%s\nEOF\n' "- \`$BEFORE..$AFTER\`: the guard stopped without a verdict; this range is not verified" >> "$GITHUB_OUTPUT"
+                exit 1
+              } ;;
             blocked)
+              if [ "$BEFORE" = "$AFTER" ]; then
+                echo "::error::Policy-violation issue(s) $OPEN_ISSUES open; nothing new since the last recorded push."
+                echo "recorded=true" >> "$GITHUB_OUTPUT"
+                exit 1
+              fi
               # Record this push on every open issue, so nothing lands unseen while main is blocked;
               # the supervisor reviews these ranges before closing. If the comment fails, open a new
               # issue instead (via `violations`), so the push is always recorded somewhere.
-              note="Another push reached \`main\` while this issue is open and was **not** verified: \`$BEFORE..$AFTER\` (forced: $FORCED). Review this range too before closing. Run: $RUN_URL"
+              range="${BEFORE:-${PUSH_BEFORE:-unknown}}..$AFTER"
+              note="Another push reached \`main\` while this issue is open and was **not** verified: \`$range\` (forced: ${FORCED:-n/a}). Review this range too before closing. Run: $RUN_URL"
               for n in $OPEN_ISSUES; do
                 gh issue comment "$n" --repo "$GITHUB_REPOSITORY" --body "$note" || recorded=no
               done
               if [ "${recorded:-yes}" = "no" ]; then
-                printf 'violations<<EOF\n%s\nEOF\n' "- \`$BEFORE..$AFTER\`: pushed while policy-violation issue(s) $OPEN_ISSUES were open; not verified" >> "$GITHUB_OUTPUT"
+                printf 'violations<<EOF\n%s\nEOF\n' "- \`$range\`: pushed while policy-violation issue(s) $OPEN_ISSUES were open; not verified" >> "$GITHUB_OUTPUT"
+              else
+                echo "recorded=true" >> "$GITHUB_OUTPUT"
               fi
               echo "::error::Policy-violation issue(s) $OPEN_ISSUES open; this push is recorded there and main stays unverified until the supervisor closes them."
               exit 1 ;;
             *)
-              printf 'violations<<EOF\n%s\nEOF\n' "- \`(guard)\`: the guard could not be loaded from the pre-push commit ($BEFORE); no pushed code was run to judge this push" >> "$GITHUB_OUTPUT"
-              echo "::error::The pre-push guard could not be loaded; failing closed."
+              printf 'violations<<EOF\n%s\nEOF\n' "- \`(guard)\`: the guard could not be loaded from the last judged commit (${BEFORE:-none found}${PROBLEM:+: $PROBLEM}); no pushed code was run to judge this push" >> "$GITHUB_OUTPUT"
+              echo "::error::The trusted guard could not be loaded; failing closed."
               exit 1 ;;
           esac
+      # Read by the baseline step of later runs: this failure is on record, so it counts as judged.
+      - name: Recorded on the open violation issue
+        if: failure() && steps.check.outputs.recorded == 'true'
+        run: "true"
       - name: Open a policy-violation issue
         if: failure() && steps.check.outputs.violations != ''
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VIOLATIONS: ${{ steps.check.outputs.violations }}
-          PUSHER: ${{ github.event.pusher.name }}
+          PUSHER: ${{ github.event.pusher.name || github.event_name }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           gh label create policy-violation --color B60205 \
@@ -102,6 +193,6 @@ jobs:
             "Commits reached \`main\` without a merged pull request approved by a non-author (AGENTS.md section 6)." \
             "$VIOLATIONS" \
             "Pushed by: \`$PUSHER\`. Detected by: $RUN_URL" \
-            "Staging deploys stay blocked while this issue is open. Revert the commits or get them reviewed in a PR, then close this issue.")
+            "Staging deploys stay blocked while this issue is open, and the guard's scheduled run fails every 6 hours even with nothing new. Revert the commits or get them reviewed in a PR, then close this issue.")
           gh issue create --title "Policy violation: unreviewed change on main" \
             --label policy-violation --body "$body"
