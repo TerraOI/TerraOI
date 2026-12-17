@@ -1,3 +1,4 @@
+import v8 from "node:v8";
 import { constants, deflateRawSync, deflateSync, inflateSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import {
@@ -195,6 +196,9 @@ describe("parseFilterChain routes a filter a reader reads and the strict chain d
     ["a name that swallows a key's /", "<< /A /X#7/Filter /FlateDecode 0 >>"],
     ["a name that swallows a string's (", "<< /A /X#7(/Filter /FlateDecode) >>"],
     ["a name that swallows an array's ]", "<< /Filter [/FlateDecode /Cry#7]t /AHx] >>"],
+    // More `/Filter` and `/F` keys than a writer writes: none of them is read, none agrees.
+    ["nine /Filter keys that agree", `<< ${"/Filter /FlateDecode ".repeat(9)}>>`],
+    ["a /Filter and eight /F keys naming files", `<< /Filter /FlateDecode ${"/F (synthetic-external.bin) ".repeat(8)}>>`],
   ])("%s", (_label, dict) => {
     expect(parseFilterChain(dict)).toEqual([UNREADABLE_FILTER]);
     expect(isFlateOnlyChain(parseFilterChain(dict))).toBe(false);
@@ -202,6 +206,7 @@ describe("parseFilterChain routes a filter a reader reads and the strict chain d
 
   it("keeps the strict chain where every reader reads it, and [] where none reads a filter", () => {
     expect(parseFilterChain("<< /Filter /FlateDecode /Filter /FlateDecode >>")).toEqual(["FlateDecode"]);
+    expect(parseFilterChain(`<< ${"/Filter /FlateDecode ".repeat(8)}>>`)).toEqual(["FlateDecode"]); // MAX_FILTER_KEYS
     expect(parseFilterChain("<< /Filter /FlateDecode /F (synthetic-external.bin) >>")).toEqual(["FlateDecode"]); // `/F` naming a file
     expect(parseFilterChain("<< /Filter [/FlateDecode] /X [/Filter /Fl] >>")).toEqual(["FlateDecode"]); // `/Filter` as a value
     expect(parseFilterChain("<< /Filter /FlateDecode /DecodeParms << /Filter /Fl >> >>")).toEqual(["FlateDecode"]);
@@ -223,6 +228,22 @@ describe("parseFilterChain routes a filter a reader reads and the strict chain d
     ]) {
       expect(parseFilterChain(dict), dict).toEqual([]);
     }
+  });
+
+  it("holds next to nothing for a 19 MB stream dictionary of /F keys, which it reads as unreadable", () => {
+    // Every `/F` value a reader read was kept, an array each: 19 MB of `/F[{]` held 766 MB of heap (the
+    // file's 40 times), for an answer the first two values that differ already give.
+    const head = ascii("%PDF-1.4\n1 0 obj\n<< ");
+    const tail = ascii(" >>\nstream\nabc\nendstream\nendobj\n");
+    const unit = ascii("/F[{]");
+    const body = new Uint8Array(19_000_000);
+    for (let k = 0; k < body.length; k += 1) body[k] = unit[k % unit.length] as number;
+    const bytes = concatBytes([head, body, tail]);
+    const span = scanObjects(bytes, 16).spans[0]!;
+    const before = v8.getHeapStatistics().total_heap_size;
+    const stream = readStream(bytes.subarray(0, span.bodyEnd), span);
+    expect(v8.getHeapStatistics().total_heap_size - before).toBeLessThan(200 * 1024 * 1024);
+    expect(stream?.filters).toEqual([UNREADABLE_FILTER]);
   });
 
   it("stays linear on a 19 MB dictionary of #xx escapes", () => {
@@ -994,7 +1015,7 @@ describe("candidateChains", () => {
       return work.spent;
     };
     expect(counted("[/AHx /Fl]")).toBe(50);
-    expect(counted("[/AHx /Fl] [8 0 R /Fl] 8 0 obj /A85 endobj")).toBe(136);
+    expect(counted("[/AHx /Fl] [8 0 R /Fl] 8 0 obj /A85 endobj")).toBe(140); // `/A85`, read for a name object, 4 of it
     expect(counted("[/".repeat(1_000))).toBe(31_000);
     expect(counted("[".repeat(1_000))).toBe(6_000);
     // Past its limit: null, which capture refuses.

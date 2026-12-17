@@ -1536,16 +1536,48 @@ describe("verifyCapturedObject's metering backstop", () => {
   });
 
   it.each([
-    ["names in unclosed arrays", (k: number) => `${k} 0 obj\n<< /A [${"/x".repeat(2400)}\nstream\nx\nendstream\nendobj\n`],
-    ["/F keys in unclosed dictionaries", (k: number) => `${k} 0 obj\n<< ${"/F/x".repeat(1200)}\nstream\nx\nendstream\nendobj\n`],
-    ["/Filter keys in closed dictionaries", (k: number) => `${k} 0 obj\n<<${"/Filter/Fl".repeat(480)}>>\nstream\nx\nendstream\nendobj\n`],
-  ])("stays under the time limit on 4,000 objects of dense %s", async (_label, make) => {
+    // The candidate scan's walks of 9.6 million names were 134.6 million units of the cap's 140.5
+    // already; the dictionaries' parse (to each object's end: they never close) is the rest.
+    ["names in unclosed arrays", (k: number) => `${k} 0 obj\n<< /A [${"/x".repeat(2400)}\nstream\nx\nendstream\nendobj\n`, "scan_truncated"],
+    ["/F keys in unclosed dictionaries", (k: number) => `${k} 0 obj\n<< ${"/F/x".repeat(1200)}\nstream\nx\nendstream\nendobj\n`, null],
+    ["/Filter keys in closed dictionaries", (k: number) => `${k} 0 obj\n<<${"/Filter/Fl".repeat(480)}>>\nstream\nx\nendstream\nendobj\n`, null],
+  ])("stays under the time limit on 4,000 objects of dense %s", async (_label, make, reason) => {
     const bytes = ascii(`%PDF-1.7\n${Array.from({ length: 4_000 }, (_, k) => make(k + 2)).join("")}trailer\n<< /Root 1 0 R >>\n%%EOF\n`);
     expect(bytes.length).toBeGreaterThan(18_000_000);
     const { result, ms } = await timed(bytes);
     expect(ms).toBeLessThan(750);
-    expect(result).toMatchObject({ ok: true, outcome: "verified" });
+    expect(result.reason).toBe(reason);
   });
+
+  it.each([
+    // The first `stream` bytes in a string, a reader's keyword past a 20 MB /Filter array (base reads
+    // the short dictionary before the string): head parsed it whole, 16 to 23 ns a byte charged
+    // nothing, then the walks spent the cap: 1,046 to 1,072 ms (base 93 to 99).
+    ["a 20 MB /Filter array of `{ ////...` after a (stream) string", "<< /X (stream) /Filter [ { ", "/", " ] >>\nstream\nabc\nendstream"],
+    ["a 20 MB /Filter array of `{`", "<< /X (stream) /Filter [ ", "{", " ] >>\nstream\nabc\nendstream"],
+    // An object with no stream: both readings were parsed in full and found none (837 to 846 ms).
+    ["a stream-less 20 MB dictionary of /F/a keys", "<< ", "/F/a", " >>"],
+    ["a stream-less 20 MB array of /", "<< /A [ ", "/", " ] >>"],
+  ])("stays under the time limit on %s, under seven [/A85 /Fl ...] chains walking the file", async (_label, open, unit, close) => {
+    // Seven chains walk the file from a data start at its top (`Ganj9` is ASCII85 for a zlib stream's
+    // first four bytes, with no end-of-data marker): they spend the cap, and the dictionary's parse
+    // is charged before it runs, under the same cap. About 400 to 570 ms in a fresh process, best of
+    // three (base: 90 to 130): the limit is 1.3 to 1.9 times that.
+    const tails = ["", "/A85", "/RL", "/Fl", "/A85 /A85", "/RL /RL", "/A85 /RL"];
+    const top = ascii(`%PDF-1.4\n%${tails.map((tail) => `[/A85 /Fl ${tail}]`).join(" ")}\nstream\nGanj9\n1 0 obj\n${open}`);
+    const end = ascii(`${close}\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n`);
+    const pattern = ascii(unit);
+    const body = new Uint8Array(19_999_000 - top.length - end.length);
+    for (let k = 0; k < body.length; k += 1) body[k] = pattern[k % pattern.length] as number;
+    const bytes = concatBytes([top, body, end]);
+    const times: number[] = [];
+    for (let run = 0; run < 2; run += 1) {
+      const { result, ms } = await timed(bytes);
+      expect([null, "scan_truncated"]).toContain(result.reason);
+      times.push(ms);
+    }
+    expect(Math.min(...times)).toBeLessThan(750);
+  }, 20_000);
 
   it("starts a RunLength chain at the line after its keyword, past bytes on the keyword's own line", async () => {
     // `stream  \n`: a reader's lexer skips to the next line; a run length read from the spaces

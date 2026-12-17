@@ -160,7 +160,9 @@ describe("verifyCapturedObject's metering backstop, what it holds", () => {
 
   it("counts a small file's work exactly: the scan, a strict start, data starts, tries and inflates", async () => {
     // Pinned: a weight changed here (`TRY_WORK`, `START_WORK`, `INFLATE_CALL_WORK`, `LAYER_CALL_WORK`,
-    // the scan's) is a decision on what a unit costs, not an accident.
+    // the scan's, `READER_PARSE_WORK` and `DICTIONARY_TEXT_WORK`) is a decision on what a unit costs,
+    // not an accident. The two dictionaries, 38 and 34 bytes to their `>>` and 39 and 35 to their
+    // keyword, cost 3 x 72 + 2 x 74 = 364 of it.
     const z = new Uint8Array(deflateSync(ascii("BT /F1 12 Tf (hello) Tj ET\n".repeat(40))));
     const bytes = concatBytes([
       ascii(`%PDF-1.7\n1 0 obj\n<< /Length ${z.length} /Filter /FlateDecode >>\nstream\n`),
@@ -169,7 +171,35 @@ describe("verifyCapturedObject's metering backstop, what it holds", () => {
       ascii("stream\nx\x9c\x03\x00\nendstream\n%%EOF\n"),
     ]);
     expect(await verify(bytes)).toMatchObject({ ok: true, outcome: "verified" });
-    expect((decoded.work as pdfFormat.WorkCounter).spent).toBe(9_839);
+    expect((decoded.work as pdfFormat.WorkCounter).spent).toBe(10_203);
+  });
+
+  it("charges a stream dictionary's reader parse and its text, a byte each, before they run", async () => {
+    // A reader parse of a stream's dictionary, and the text read of it, ran outside the cap at 8 to 23
+    // ns a byte: a 20 MB one after a `(stream)` string was free (the strict reading ends at the string).
+    const spent = async (pad: number) => {
+      const bytes = ascii(`%PDF-1.7\n1 0 obj\n<< /X (stream) /Pad (${"x".repeat(pad)}) >>\nstream\nabc\nendstream\nendobj\n%%EOF\n`);
+      expect(await verify(bytes)).toMatchObject({ ok: true });
+      return (decoded.work as pdfFormat.WorkCounter).spent;
+    };
+    const base = await spent(0);
+    expect(await spent(1000)).toBe(base + (pdfFormat.READER_PARSE_WORK + pdfFormat.DICTIONARY_TEXT_WORK) * 1000);
+  });
+
+  it("cuts a stream dictionary's reader parse where the work left ends, and refuses the file", async () => {
+    // With no budget the cap is twice the file and a MiB: 20 MB of dictionary to parse at 3 a byte is past it.
+    const pad = "x".repeat(20_000_000);
+    const bytes = ascii(`%PDF-1.7\n1 0 obj\n<< /X (stream) /Pad (${pad}) >>\nstream\nabc\nendstream\nendobj\n%%EOF\n`);
+    const result = await verifyCapturedObject({
+      read: { status: "ok", bytes },
+      maxBytes: MAX_UPLOAD_BYTES,
+      expectedSha256: await sha256Hex(bytes),
+      limits: { maxDecompressedBytes: 0 },
+    });
+    expect(result).toMatchObject({ ok: false, reason: "scan_truncated" });
+    const work = decoded.work as pdfFormat.WorkCounter;
+    expect(work.limit).toBe(2 * bytes.length + MiB);
+    expect(work.spent).toBe(work.limit + 1);
   });
 
   it.each([
@@ -328,7 +358,8 @@ describe("verifyCapturedObject's metering backstop, what it holds", () => {
     expect(work.spent).toBe(work.limit + 1);
     const walked = decoded.calls.filter((call) => call.consumed > MiB);
     expect(walked).toHaveLength(7);
-    expect(walked.reduce((sum, call) => sum + call.consumed, 0)).toBe(143_640_014); // the cap but the scan and the calls; the 7th cut there
+    // The cap but the scan, the calls and the stream's dictionary (16 bytes parsed, 17 read: 82); the 7th cut there.
+    expect(walked.reduce((sum, call) => sum + call.consumed, 0)).toBe(143_639_932);
   });
 
   it("walks 19 MB of 2-byte RunLength runs behind eight [/RL /Fl ...] arrays in well under 750 ms", async () => {

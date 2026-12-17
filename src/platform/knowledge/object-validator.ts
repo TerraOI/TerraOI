@@ -181,21 +181,29 @@ function refusal(
 /**
  * `StreamMeter`'s work cap, per file byte and budget byte, plus slack: input read, what a text layer
  * puts out for the next and what an inflate puts out, the inflates' blocks, code lengths and tables,
- * the candidate scan (`candidateChains`), and a weight a call for what a call costs beyond those.
+ * the candidate scan (`candidateChains`), each stream dictionary's reader parse and text
+ * (`READER_PARSE_WORK`, `DICTIONARY_TEXT_WORK`), and a weight a call for what a call costs beyond those.
  * 2 x 20 MiB + 1.5 x 64 MiB + 1 MiB is about 143 million units. Measured on an M-series laptop (Node
  * 26), a unit costs 1.5 to 1.9 ns in code tables and headers (tiny blocks, 1-bit and 8-bit codes,
  * 15-bit tables), 2.4 to 3.5 ns where an inflate puts out (literals, matches, runs, text at any
- * level; zlib's at a strict start with its Adler-32), 1.5 to 2.6 ns in the candidate scan, 2.3 to
- * 2.8 in many tries and text-layer calls that read a few bytes or nothing, and under 1.5 elsewhere
- * but in text layers. There, a unit (a byte read; one put out, in `head`, or grown, as budget) costs
- * up to 2.7 ns in ASCII85 (digits 2.4 to 2.7, NULs and form feeds 1.2 to 2.6, `z` 0.6 to 0.9),
- * up to 2.0 in ASCIIHex (digits, junk either reader's way, whitespace), and up to 1.8 in RunLength
- * (1-byte literals 1.0 to 1.5, 2-byte runs 0.7 to 1.8, 128-byte runs 0.1), whether the layer is
- * held, a last one or cut, for either reader; 2.9 to 3.0 at most in a whole walk of 20 MB. A `fill`
- * a run cost 6 to 7 ns a unit over 2-byte runs (`FF 00`). What puts out is bounded by the budget
- * (about 95 million units at most, input and Adler-32 included), so the cap is about 430 to 470 ms at
- * worst, not counting `scanObjects` and hashing; an 18 MB document of 60 MB ordinary text, inflated
- * by zlib and read for chains, spends about 90 million.
+ * level; zlib's at a strict start with its Adler-32), 0.7 to 3.0 ns in the candidate scan (3.0 on
+ * 9-digit object headers split by NULs, 2.2 to 2.7 on names of one-digit and 32 `#xx` escapes; a
+ * name is decoded into scratch, not a string, which cost 7 a unit on 32-character names), 2.3 to 2.8
+ * in many tries and text-layer calls that read a few bytes or nothing, up to 2.2 in a dictionary's
+ * reader parse and 2.8 in its text (one-byte tokens, `/F` keys), and under 1.5 elsewhere but in text
+ * layers. There, a unit (a byte read; one put out, in `head`, or grown, as budget) costs up to 2.6 ns
+ * in ASCII85 (digits 2.4 to 2.6, NULs and form feeds 1.2 to 2.6, `z` 0.6 to 0.9), up to 2.0 in
+ * ASCIIHex (digits, junk either reader's way, whitespace), and up to 1.8 in RunLength (1-byte
+ * literals 1.0 to 1.5, 2-byte runs 0.7 to 1.8, written byte by byte below `RUN_FILL`, 128-byte runs
+ * 0.1), whether the layer is held, a last one or cut, for either reader, and 2.3 to 2.5 a call that
+ * reads a few bytes. In a whole walk of 20 MB in a fresh process, with what ran before it to
+ * collect, a unit costs more: 3.0 to 3.3 in ASCII85 (digits; up to 3.9 after a large earlier phase),
+ * 2.4 to 2.5 in ASCIIHex junk, 2.1 to 2.2 in RunLength's 2-byte runs. What puts out is bounded by
+ * the budget (about 95 million units at most, input and Adler-32 included), so the cap is about 430
+ * to 475 ms at worst, not counting what no unit counts, a pass or two over the file each:
+ * `scanObjects`, hashing, `streamDataStarts` (40 to 65 ms over 20 MB) and `obj` bytes that are no
+ * token (about 55); an 18 MB document of 60 MB ordinary text, inflated by zlib and read for chains,
+ * spends about 90 million.
  */
 const WORK_PER_FILE_BYTE = 2;
 const WORK_PER_BUDGET_BYTE = 1.5;
@@ -246,12 +254,13 @@ type MeterRefusal = "decompression_bomb" | "scan_truncated";
  * (ASCII85's `z`, RunLength's runs: the bytes it read were charged already, as the file or an
  * inflate's output); past the budget, `decompression_bomb`. Inflates (but a strict start's, which
  * `scanObjects` bounds) are capped at `MAX_STREAMS_INSPECTED`, tries at `MAX_CANDIDATE_CHAINS` per
- * that, and work (the candidate scan, bytes read, what a text layer or an inflate puts out, the
- * inflates' tables, and a weight a call) at `WORK_PER_FILE_BYTE` times the file plus
- * `WORK_PER_BUDGET_BYTE` times the budget, one counter from the candidate scan on; past a cap, or past
- * `candidateChains`' own, `scan_truncated`, never a pass. Each text-layer decode and each inflate, a
- * strict start's too, is bounded by the work left before it runs, so none decodes more than the cap,
- * and none holds more than that and the budget (a chain's last text layer, only a part).
+ * that, and work (the candidate scan, each stream dictionary's reader parse and text, bytes read,
+ * what a text layer or an inflate puts out, the inflates' tables, and a weight a call) at
+ * `WORK_PER_FILE_BYTE` times the file plus `WORK_PER_BUDGET_BYTE` times the budget, one counter from
+ * the candidate scan on; past a cap, or past `candidateChains`' own, `scan_truncated`, never a pass.
+ * Each text-layer decode, each inflate (a strict start's too) and each dictionary parse is bounded by
+ * the work left before it runs, so none decodes more than the cap, and none holds more than that and
+ * the budget (a chain's last text layer, only a part).
  *
  * The residual, by design: a chain whose array or names a reader reads only from an object stream
  * (§7.5.7) or decrypts, so they are not in the file's bytes; text layers over a zlib stream that no
@@ -565,11 +574,16 @@ export async function verifyCapturedObject(input: VerifyObjectInput): Promise<Ve
     // Cut at the span, as the extractor does: readStream's `stream` and `endstream` searches stay
     // inside this object, or every stream-less object ahead of padding searched on to the end of file.
     const cut = bytes.subarray(0, span.bodyEnd);
-    const stream = readStream(cut, span);
+    // An object with no `stream` bytes has no stream to either reading: neither is read.
+    const first = indexOfAscii(cut, "stream", span.bodyStart);
+    if (first < 0) continue;
+    // Both readings parse the dictionary, as work (`READER_PARSE_WORK`): a 20 MB one is no free pass.
+    const stream = readStream(cut, span, false, work);
+    if (work.spent > work.limit) return quarantine("scan_truncated");
     // The strict metering reads the stream at the first `stream` bytes in the object and decides on
     // its strict chain, as it always has, whatever a reader's parse or `parseFilterChain` says.
-    const first = indexOfAscii(cut, "stream", span.bodyStart);
-    const strict = stream && span.bodyStart + stream.dict.length === first ? stream : readStream(cut, span, true);
+    const strict = stream && span.bodyStart + stream.dict.length === first ? stream : readStream(cut, span, true, work);
+    if (work.spent > work.limit) return quarantine("scan_truncated");
     if (strict && hasFlateOutermost(strict.strictFilters)) {
       // The first name in a `/Filter` array is the outermost filter, i.e. the one applied *first*
       // when decoding (ISO 32000-1 §7.4, Table 6). So `/FlateDecode` and `[/FlateDecode

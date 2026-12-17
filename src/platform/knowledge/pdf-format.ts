@@ -191,16 +191,15 @@ const MAX_FILTER_NAME_CHARS = 32;
 const PDF_WHITESPACE = " \t\r\n\f\x00";
 const PDF_DELIMITERS = `${PDF_WHITESPACE}()<>[]{}/%`;
 
-const isDelimiterAt = (text: string, at: number): boolean =>
-  at >= text.length || PDF_DELIMITERS.includes(text[at] as string);
+// By the byte tables (`NAME_END`, `PDF_SPACE`): a character past 0xFF is in neither, as in the strings.
+const isDelimiterAt = (text: string, at: number): boolean => at >= text.length || NAME_END[text.charCodeAt(at)] === 1;
 
-const isPdfWhitespace = (text: string, at: number): boolean =>
-  at < text.length && PDF_WHITESPACE.includes(text[at] as string);
+const isPdfWhitespace = (text: string, at: number): boolean => at < text.length && PDF_SPACE[text.charCodeAt(at)] === 1;
 
 /** A PDF name after its `/`, length-capped: `/FlateDecode` → `FlateDecode`. */
 function readFilterName(text: string, at: number): { name: string; next: number } | null {
   let end = at;
-  while (end < text.length && !PDF_DELIMITERS.includes(text[end] as string)) end += 1;
+  while (end < text.length && NAME_END[text.charCodeAt(end)] !== 1) end += 1;
   if (end === at) return null;
   return { name: text.slice(at, Math.min(end, at + MAX_FILTER_NAME_CHARS)), next: end };
 }
@@ -307,9 +306,9 @@ function readFilterValue(text: string, at: number): string[] {
  * Nor with a chain a real reader may not take. poppler and pdf.js read `#xx` escapes (§7.3.5), §8.9.7's
  * abbreviations, `/F` as the filter, the last of two `/Filter` keys, keys past an early `>>` and
  * references however their lexers spell them (`readerFilterValues`): any `/Filter` or `/F` value at
- * the dictionary's own level that spells another chain, a strict chain with no such value, or a
- * dictionary a reader-style parse does not close (a name the two lexers end apart, `splitsName`,
- * included), makes it `[UNREADABLE_FILTER]`.
+ * the dictionary's own level that spells another chain, a strict chain with no such value, more such
+ * keys than a writer writes (`MAX_FILTER_KEYS`), or a dictionary a reader-style parse does not close
+ * (a name the two lexers end apart, `splitsName`, included), makes it `[UNREADABLE_FILTER]`.
  */
 export function parseFilterChain(dict: string): string[] {
   const bytes = new Uint8Array(dict.length);
@@ -318,13 +317,12 @@ export function parseFilterChain(dict: string): string[] {
 }
 
 /** `parseFilterChain` of `dict` given its reader-read `values`, and the strict chain it checks. */
-function filterChains(dict: string, values: string[][] | null): { filters: string[]; strict: string[] } {
+function filterChains(dict: string, values: FilterReadings | null): { filters: string[]; strict: string[] } {
   const strict = ownFilterChain(dict);
   if (strict === null) return { filters: [UNREADABLE_FILTER], strict: [UNREADABLE_FILTER] };
   const expected = strict.map(decodeNameText).join("/");
-  const agrees = (names: readonly string[]) => strict.length > 0 && names.filter((name) => name !== MORE_FILTERS).join("/") === expected;
   // A strict chain no reading finds (`/K [/Filter /Fl]`, `/Type /Filter /Fl`) is no agreement either.
-  const read = values !== null && (strict.length === 0 || values.length > 0) && values.every(agrees);
+  const read = values !== null && !values.tooMany && (strict.length === 0 || values.count > 0) && values.distinct.every((reading) => strict.length > 0 && reading === expected);
   return { filters: read ? strict : [UNREADABLE_FILTER], strict };
 }
 
@@ -354,8 +352,10 @@ function ownFilterChain(dict: string): string[] | null {
         depth += 1;
         i += 2;
       } else {
-        const close = dict.indexOf(">", i + 1);
-        i = close < 0 ? dict.length : close + 1;
+        // A hex string, to its `>` (a loop: `indexOf` a call costs as much as about 16 characters).
+        i += 1;
+        while (i < dict.length && dict.charCodeAt(i) !== 0x3e) i += 1;
+        i = Math.min(i + 1, dict.length);
       }
       continue;
     }
@@ -453,18 +453,69 @@ function looseFilterNames(bytes: Uint8Array, at: number): string[] | null {
 const MORE_FILTERS = "more_filters";
 
 /**
+ * The `/Filter` and `/F` values `readerFilterValues` found, as much as `filterChains` needs: how many,
+ * each distinct reading (`chainReading`), at most two (two that differ already disagree), and whether
+ * the dictionary has more than `MAX_FILTER_KEYS` such keys (then none is read, and none agrees).
+ */
+interface FilterReadings {
+  count: number;
+  distinct: string[];
+  tooMany: boolean;
+}
+
+/**
+ * `/Filter` and `/F` keys one dictionary may have and still have its filter read: a writer writes one
+ * of each. Past this, the chain is `UNREADABLE_FILTER` (refused, noted) and no value is read: a value
+ * read allocates, and 20 MB of `/F[{]` keys cost 13 ns a byte where the parse alone costs about 2.
+ */
+const MAX_FILTER_KEYS = 8;
+
+/** How `filterChains` compares a reader's value with the strict chain: its names joined, `MORE_FILTERS` left out. */
+const chainReading = (names: readonly string[]): string => names.filter((name) => name !== MORE_FILTERS).join("/");
+
+/** The letters of `Filter`, for `filterKeyLength`. */
+const FILTER_KEY = Uint8Array.from("Filter", (ch) => ch.charCodeAt(0));
+
+/**
+ * Which of `/F` and `/Filter` the name from `at` (past its `/`) is, escapes decoded as `decodeName`
+ * reads them: 1, 6, or 0 for neither. Allocates nothing: a key at a time in a long dictionary.
+ */
+function filterKeyLength(bytes: Uint8Array, at: number): number {
+  let i = at;
+  let n = 0;
+  while (i < bytes.length && NAME_END[bytes[i] as number] !== 1) {
+    const hi = bytes[i] === 0x23 ? hexDigit(bytes[i + 1]) : -1;
+    const lo = hi >= 0 ? hexDigit(bytes[i + 2]) : -1;
+    const code = lo >= 0 ? hi * 16 + lo : (bytes[i] as number);
+    if (n >= FILTER_KEY.length || code !== FILTER_KEY[n]) return 0;
+    n += 1;
+    i += lo >= 0 ? 3 : 1;
+  }
+  return n === 1 || n === FILTER_KEY.length ? n : 0;
+}
+
+/**
  * Where the dictionary at `start` closes to poppler and pdf.js (`readerDictionaryEnd`) and each
  * `/Filter` and `/F` value at its own level as they read it (a `/Filter` that is no filter is
- * `[UNREADABLE_FILTER]`; an `/F` naming a file is left out); values null when it does not close.
+ * `[UNREADABLE_FILTER]`; an `/F` naming a file is left out), kept as `FilterReadings` so a dictionary
+ * of a million `/F` keys holds two; values null when it does not close.
  */
-function readerFilterValues(bytes: Uint8Array, start: number, end: number): { close: number; values: string[][] | null } {
-  const values: string[][] = [];
+function readerFilterValues(bytes: Uint8Array, start: number, end: number): { close: number; values: FilterReadings | null } {
+  const values: FilterReadings = { count: 0, distinct: [], tooMany: false };
+  let keys = 0;
+  const add = (names: readonly string[]) => {
+    values.count += 1;
+    const reading = chainReading(names);
+    if (values.distinct.length < 2 && !values.distinct.includes(reading)) values.distinct.push(reading);
+  };
   const close = readerDictionaryEnd(bytes, start, end, (key, value) => {
-    const { name } = decodeName(bytes, key + 1, 7);
-    if (name !== "Filter" && name !== "F") return;
+    const length = filterKeyLength(bytes, key + 1);
+    if (length === 0 || values.tooMany) return;
+    values.tooMany = ++keys > MAX_FILTER_KEYS;
+    if (values.tooMany) return;
     const names = looseFilterNames(bytes, value);
-    if (names) values.push(names);
-    else if (name === "Filter") values.push([UNREADABLE_FILTER]);
+    if (names) add(names);
+    else if (length === FILTER_KEY.length) add([UNREADABLE_FILTER]);
   });
   return { close, values: close < 0 ? null : values };
 }
@@ -545,13 +596,23 @@ function skipSpaceAndCommentBytes(bytes: Uint8Array, at: number, end: number): n
 }
 
 /**
- * One token as poppler's and pdf.js's lexers cut it (`error`: a lone `>` or `)`), enough to find where
- * a dictionary ends; `split`: a name the two cut apart differently (`splitsName`).
+ * One token as poppler's and pdf.js's lexers cut it (`TOKEN_ERROR`: a lone `>` or `)`), enough to find
+ * where a dictionary ends; `TOKEN_SPLIT`: a name the two cut apart differently (`splitsName`). The
+ * lexer returns the kind and leaves where the token ends in `tokenEnd`, so a token allocates nothing:
+ * an object a token cost 16 to 23 ns a byte over a dictionary of one-byte tokens.
  */
-interface ReaderToken {
-  kind: "<<" | ">>" | "[" | "]" | "name" | "error" | "split" | "eof" | "other";
-  end: number;
-}
+const TOKEN_OPEN_DICT = 0;
+const TOKEN_CLOSE_DICT = 1;
+const TOKEN_OPEN_ARRAY = 2;
+const TOKEN_CLOSE_ARRAY = 3;
+const TOKEN_NAME = 4;
+const TOKEN_ERROR = 5;
+const TOKEN_SPLIT = 6;
+const TOKEN_EOF = 7;
+const TOKEN_OTHER = 8;
+/** Where the token `readerToken` read last starts and ends. */
+let tokenStart = 0;
+let tokenEnd = 0;
 
 /**
  * Whether a name's `#` at `at` has one hex digit and then a byte that ends a name to pdf.js: poppler
@@ -565,9 +626,12 @@ const splitsName = (bytes: Uint8Array, at: number, end: number): boolean => {
   return PDF_SPACE[bytes[at + 2] as number] !== 1 || (at + 3 < end && NAME_END[bytes[at + 3] as number] !== 1);
 };
 
-function readerToken(bytes: Uint8Array, at: number, end: number): ReaderToken {
-  let i = skipSpaceAndCommentBytes(bytes, at, end);
-  if (i >= end) return { kind: "eof", end: i };
+function readerToken(bytes: Uint8Array, at: number, end: number): number {
+  const first = bytes[at] as number;
+  let i = at < end && PDF_SPACE[first] !== 1 && first !== 0x25 ? at : skipSpaceAndCommentBytes(bytes, at, end);
+  tokenStart = i;
+  tokenEnd = i;
+  if (i >= end) return TOKEN_EOF;
   const byte = bytes[i] as number;
   if (byte === 0x28) {
     // A literal string (escapes and nesting, §7.3.4.2); one left open runs to the end.
@@ -583,20 +647,37 @@ function readerToken(bytes: Uint8Array, at: number, end: number): ReaderToken {
       else if (inString === 0x29) nesting -= 1;
       i += 1;
     }
-    return { kind: "other", end: Math.min(i, end) };
+    tokenEnd = Math.min(i, end);
+    return TOKEN_OTHER;
   }
   if (byte === 0x3c) {
-    if (bytes[i + 1] === 0x3c) return { kind: "<<", end: i + 2 };
+    if (bytes[i + 1] === 0x3c) {
+      tokenEnd = i + 2;
+      return TOKEN_OPEN_DICT;
+    }
     while (i < end && bytes[i] !== 0x3e) i += 1; // a hex string, to its `>`
-    return { kind: "other", end: Math.min(i + 1, end) };
+    tokenEnd = Math.min(i + 1, end);
+    return TOKEN_OTHER;
   }
-  if (byte === 0x3e) return bytes[i + 1] === 0x3e ? { kind: ">>", end: i + 2 } : { kind: "error", end: i + 1 };
-  if (byte === 0x29) return { kind: "error", end: i + 1 };
-  if (byte === 0x5b || byte === 0x5d) return { kind: byte === 0x5b ? "[" : "]", end: i + 1 };
-  if (byte === 0x7b || byte === 0x7d) return { kind: "other", end: i + 1 };
+  if (byte === 0x3e) {
+    const close = bytes[i + 1] === 0x3e;
+    tokenEnd = i + (close ? 2 : 1);
+    return close ? TOKEN_CLOSE_DICT : TOKEN_ERROR;
+  }
+  tokenEnd = i + 1;
+  if (byte === 0x29) return TOKEN_ERROR;
+  if (byte === 0x5b) return TOKEN_OPEN_ARRAY;
+  if (byte === 0x5d) return TOKEN_CLOSE_ARRAY;
+  if (byte === 0x7b || byte === 0x7d) return TOKEN_OTHER;
   const name = byte === 0x2f;
-  for (i += 1; i < end && NAME_END[bytes[i] as number] !== 1; i += 1) if (name && bytes[i] === 0x23 && splitsName(bytes, i, end)) return { kind: "split", end: i + 3 };
-  return { kind: name ? "name" : "other", end: i };
+  for (i += 1; i < end && NAME_END[bytes[i] as number] !== 1; i += 1) {
+    if (name && bytes[i] === 0x23 && splitsName(bytes, i, end)) {
+      tokenEnd = i + 3;
+      return TOKEN_SPLIT;
+    }
+  }
+  tokenEnd = i;
+  return name ? TOKEN_NAME : TOKEN_OTHER;
 }
 
 /** Deeper than this, `readerDictionaryEnd` gives up (poppler's own parser stops at 500). */
@@ -605,18 +686,27 @@ const READER_NESTING_LIMIT = 64;
 /** The end of one object a reader's parser reads from `at` (`readerDictionaryEnd`), or -1. */
 function readerObjectEnd(bytes: Uint8Array, at: number, end: number, nesting: number): number {
   if (nesting > READER_NESTING_LIMIT) return -1;
-  const token = readerToken(bytes, at, end);
-  if (token.kind === "eof" || token.kind === "split") return -1;
-  if (token.kind === "<<") return readerDictionaryBodyEnd(bytes, token.end, end, nesting + 1);
-  if (token.kind !== "[") return token.end; // `>>` and `]` too: a key with no value takes them
-  let i = token.end;
+  const kind = readerToken(bytes, at, end);
+  if (kind === TOKEN_EOF || kind === TOKEN_SPLIT) return -1;
+  if (kind === TOKEN_OPEN_DICT) return readerDictionaryBodyEnd(bytes, tokenEnd, end, nesting + 1);
+  if (kind !== TOKEN_OPEN_ARRAY) return tokenEnd; // `>>` and `]` too: a key with no value takes them
+  let i = tokenEnd;
   for (;;) {
     const next = readerToken(bytes, i, end);
-    if (next.kind === "eof") return -1;
-    if (next.kind === "]") return next.end;
-    i = readerObjectEnd(bytes, i, end, nesting + 1);
+    if (next === TOKEN_EOF) return -1;
+    if (next === TOKEN_CLOSE_ARRAY) return tokenEnd;
+    i = readerElementEnd(bytes, i, end, nesting + 1, next);
     if (i < 0) return -1;
   }
+}
+
+/**
+ * `readerObjectEnd` from `at` where `readerToken` just read the token there (`kind`, to `tokenEnd`):
+ * a token that is a whole object is not read again, so a run of one-byte tokens is lexed once.
+ */
+function readerElementEnd(bytes: Uint8Array, at: number, end: number, nesting: number, kind: number): number {
+  if (kind === TOKEN_OPEN_DICT || kind === TOKEN_OPEN_ARRAY) return readerObjectEnd(bytes, at, end, nesting);
+  return nesting > READER_NESTING_LIMIT || kind === TOKEN_EOF || kind === TOKEN_SPLIT ? -1 : tokenEnd;
 }
 
 /** Called with each key of a dictionary's own level: where its `/` is, and where its value starts. */
@@ -625,17 +715,18 @@ type ReaderKeyVisitor = (key: number, value: number) => void;
 function readerDictionaryBodyEnd(bytes: Uint8Array, at: number, end: number, nesting: number, visit?: ReaderKeyVisitor): number {
   let i = at;
   for (;;) {
-    const token = readerToken(bytes, i, end);
-    if (token.kind === "eof" || token.kind === "split") return -1;
-    if (token.kind === ">>") return token.end;
-    if (token.kind !== "name") {
-      i = token.end; // not a key: skipped
+    const kind = readerToken(bytes, i, end);
+    if (kind === TOKEN_EOF || kind === TOKEN_SPLIT) return -1;
+    if (kind === TOKEN_CLOSE_DICT) return tokenEnd;
+    if (kind !== TOKEN_NAME) {
+      i = tokenEnd; // not a key: skipped
       continue;
     }
-    visit?.(skipSpaceAndCommentBytes(bytes, i, end), token.end);
-    const value = readerToken(bytes, token.end, end);
-    if (value.kind === "eof" || value.kind === "error") return -1;
-    i = readerObjectEnd(bytes, token.end, end, nesting);
+    const valueAt = tokenEnd;
+    visit?.(tokenStart, valueAt);
+    const value = readerToken(bytes, valueAt, end);
+    if (value === TOKEN_EOF || value === TOKEN_ERROR) return -1;
+    i = readerElementEnd(bytes, valueAt, end, nesting, value);
     if (i < 0) return -1;
   }
 }
@@ -647,22 +738,53 @@ function readerDictionaryBodyEnd(bytes: Uint8Array, at: number, end: number, nes
  * `end`, or nests too deep. Linear. `visit` sees its own level's keys.
  */
 function readerDictionaryEnd(bytes: Uint8Array, start: number, end: number, visit?: ReaderKeyVisitor): number {
-  const open = readerToken(bytes, start, end);
-  return open.kind === "<<" ? readerDictionaryBodyEnd(bytes, open.end, end, 1, visit) : -1;
+  return readerToken(bytes, start, end) === TOKEN_OPEN_DICT ? readerDictionaryBodyEnd(bytes, tokenEnd, end, 1, visit) : -1;
 }
+
+/**
+ * Work (`WorkCounter`) `readStream` charges a byte its reader parse crosses, and a byte of the
+ * dictionary it reads as text (`sliceLatin1`, `LENGTH_ENTRY`, `ownFilterChain`), each charged before
+ * it runs. Measured on an M-series laptop (Node 26) over 20 MB of the slowest shapes: the parse costs
+ * up to 6.7 ns a byte (one-byte tokens, `/` or `{`, and `/F` keys), the text up to 5.5 (2.1 to slice,
+ * up to 2.9 for `ownFilterChain` in an array of `/`), so a unit costs 2.2 and 2.8 at most, as one
+ * does elsewhere (`WORK_PER_FILE_BYTE`). Uncharged, a token allocated and a string scan called
+ * `includes` a character, 16 to 23 ns a byte: 20 MB after a `(stream)` string was 450 ms of free work.
+ */
+export const READER_PARSE_WORK = 3;
+export const DICTIONARY_TEXT_WORK = 2;
 
 /**
  * The dictionary + payload of one indirect object, or null when it carries no stream. Its `stream`
  * keyword is the token after the dictionary's `>>` as a reader finds it (`readerDictionaryEnd`), not
  * `stream` bytes in a string, name or comment before it; failing that, or with `firstKeyword` (what
- * capture's strict metering reads), the first `stream` bytes, as before.
+ * capture's strict metering reads), the first `stream` bytes, as before. An object with no `stream`
+ * bytes is not parsed. With `work`, the parse and the dictionary's text are charged to it
+ * (`READER_PARSE_WORK`, `DICTIONARY_TEXT_WORK`) before they run, the parse cut where the work left
+ * ends; past the cap, null with `work.spent` over `work.limit`.
  */
-export function readStream(bytes: Uint8Array, span: PdfObjectSpan, firstKeyword = false): PdfStreamData | null {
-  const reader = firstKeyword ? null : readerFilterValues(bytes, span.bodyStart, bytes.length);
+export function readStream(bytes: Uint8Array, span: PdfObjectSpan, firstKeyword = false, work?: WorkCounter): PdfStreamData | null {
+  const first = indexOfAscii(bytes, "stream", span.bodyStart);
+  if (first < 0 || first > span.bodyEnd) return null;
+  let reader: { close: number; values: FilterReadings | null } | null = null;
+  if (!firstKeyword) {
+    const reach = work ? Math.min(bytes.length, span.bodyStart + Math.max(0, Math.floor((work.limit - work.spent) / READER_PARSE_WORK))) : bytes.length;
+    reader = readerFilterValues(reach < bytes.length ? bytes.subarray(0, reach) : bytes, span.bodyStart, reach);
+    if (work) {
+      // A parse that stopped at (or a token short of) the cut may have read on past it.
+      work.spent += READER_PARSE_WORK * (Math.min(tokenEnd, reach) - span.bodyStart);
+      if (reach < bytes.length && reader.close < 0 && tokenEnd + 2 >= reach) work.spent = work.limit + 1;
+      if (work.spent > work.limit) return null;
+    }
+  }
   const after = !reader || reader.close < 0 ? -1 : skipSpaceAndCommentBytes(bytes, reader.close, bytes.length);
   const keyword = after >= 0 && startsWithAscii(bytes, after, "stream") && NAME_END[bytes[after + 6] ?? 0x20] === 1;
-  const streamAt = keyword ? after : indexOfAscii(bytes, "stream", span.bodyStart);
-  if (streamAt < 0 || streamAt > span.bodyEnd) return null;
+  const streamAt = keyword ? after : first;
+  if (streamAt > span.bodyEnd) return null;
+  if (work) {
+    // The dictionary's text, and the parse of it a first-keyword reading runs below.
+    work.spent += (DICTIONARY_TEXT_WORK + (reader ? 0 : READER_PARSE_WORK)) * (streamAt - span.bodyStart);
+    if (work.spent > work.limit) return null;
+  }
   const dict = sliceLatin1(bytes, span.bodyStart, streamAt);
   let dataStart = streamAt + "stream".length;
   if (bytes[dataStart] === 0x0d) dataStart += 1;
@@ -681,8 +803,9 @@ export function readStream(bytes: Uint8Array, span: PdfObjectSpan, firstKeyword 
     if (dataEnd > dataStart && bytes[dataEnd - 1] === 0x0d) dataWithCr = bytes.subarray(dataStart, dataEnd);
   }
   if (!measured && dataEnd > dataStart && bytes[dataEnd - 1] === 0x0d) dataEnd -= 1;
-  // The parse already read is the cut dictionary's too: it closes by `streamAt` or not at all.
-  const values = reader ? (reader.close <= streamAt ? reader.values : null) : readerFilterValues(bytes, span.bodyStart, streamAt).values;
+  // The parse already read is the cut dictionary's too: it closes by `streamAt` or not at all. A
+  // value read past `streamAt` is in no dictionary that closes, so the bytes are cut there too.
+  const values = reader ? (reader.close <= streamAt ? reader.values : null) : readerFilterValues(bytes.subarray(0, streamAt), span.bodyStart, streamAt).values;
   const { filters, strict } = filterChains(dict, values);
   const single = filters.length === 1 && filters[0] !== UNREADABLE_FILTER ? (filters[0] as string) : null;
   const data = bytes.subarray(dataStart, dataEnd);
@@ -1495,10 +1618,10 @@ const HEX_VALUES = Int8Array.from({ length: 256 }, (_, code) =>
   code === 0x3e ? HEX_END : code === 0x20 || (code >= 0x09 && code <= 0x0d) ? HEX_SPACE : hexDigit(code),
 );
 
-/** The text layers (§7.4.2, §7.4.3, §7.4.5), and which reader's decoding of them to follow. */
 /** RunLength's runs this long or longer are put out with one `fill`, shorter ones byte by byte. */
 const RUN_FILL = 32;
 
+/** The text layers (§7.4.2, §7.4.3, §7.4.5), and which reader's decoding of them to follow. */
 export type TextLayer = "ASCIIHexDecode" | "ASCII85Decode" | "RunLengthDecode";
 export type LayerReader = "poppler" | "pdfjs";
 
@@ -1659,11 +1782,12 @@ export interface WorkCounter {
 }
 /**
  * The candidate scan's work beyond the bytes it looks at (each charged a unit, as the skipper looks at
- * them and as an element is read): a `[`, an array read from it, an element read, an `obj` token read
- * for a name. Measured on an M-series laptop over 20 MiB of each shape (`[`, `[/`, `[0`, `[/A/`,
- * `[//`, `[0 0 R `, `[%` and a line, `obj /Foo`, `[/Fl/`): 1.0 to 2.5 ns a unit, 3.1 on `[%`
- * comments. 20 MiB of `[/` was 600 ms of walks charged nothing; at most the cap (about 143 million
- * units) of them is about 300 ms, and 450 of `[%`, and then the file is refused.
+ * them, as an element is read and as an `obj` token's name is read): a `[`, an array read from it, an
+ * element read, an `obj` token read for a name. Measured on an M-series laptop over 20 MiB of each
+ * shape (`[`, `[/`, `[0`, `[/A/`, `[//`, `[0 0 R `, `[%` and a line, `obj /Foo`, `[/Fl/`, escapes):
+ * 0.7 to 2.7 ns a unit, 2.0 on `[%` comments, 3.0 on 9-digit object headers split by NULs. 20 MiB of
+ * `[/` was 600 ms of walks charged nothing; at most the cap (about 143 million units) of them is
+ * about 300 to 330 ms, and then the file is refused.
  */
 const BRACKET_WORK = 6;
 const ARRAY_WORK = 12;
@@ -1734,6 +1858,34 @@ const plainFilterCode = (bytes: Uint8Array, at: number, end: number): number => 
   }
   return 0;
 };
+/** `meteredNameCode`'s scratch: a name's first `MAX_FILTER_NAME_CHARS` characters, escapes decoded. */
+const NAME_SCRATCH = new Uint8Array(MAX_FILTER_NAME_CHARS);
+/** Where `meteredNameCode` stopped reading. */
+let nameCodeEnd = 0;
+/**
+ * `filterCode` of the name from `at` (past its `/`) as `decodeName` reads it, at most
+ * `MAX_FILTER_NAME_CHARS` characters; where it stopped in `nameCodeEnd`. Decoded into scratch, not a
+ * string: a string a name cost 7 ns a unit of work over 32-character names.
+ */
+function meteredNameCode(bytes: Uint8Array, at: number): number {
+  let i = at;
+  let n = 0;
+  while (i < bytes.length && n < MAX_FILTER_NAME_CHARS && NAME_END[bytes[i] as number] !== 1) {
+    const hi = bytes[i] === 0x23 ? hexDigit(bytes[i + 1]) : -1;
+    const lo = hi >= 0 ? hexDigit(bytes[i + 2]) : -1;
+    NAME_SCRATCH[n] = lo >= 0 ? hi * 16 + lo : (bytes[i] as number);
+    n += 1;
+    i += lo >= 0 ? 3 : 1;
+  }
+  nameCodeEnd = i;
+  for (const name of METERED_NAMES) {
+    if (name.bytes.length !== n) continue;
+    let k = 0;
+    while (k < n && NAME_SCRATCH[k] === name.bytes[k]) k += 1;
+    if (k === n) return name.code;
+  }
+  return 0;
+}
 /** A set of codes, a bit each, as the list of them. */
 const READINGS: readonly (readonly number[])[] = Array.from({ length: 32 }, (_, set) => [0, 1, 2, 3, 4].filter((code) => set & (1 << code)));
 
@@ -1758,7 +1910,9 @@ function nameObjects(bytes: Uint8Array, work: WorkCounter): { fetch: (number: nu
     charged = skipped();
     if (work.spent > work.limit) return null;
     if (bytes[at] !== 0x2f) continue;
-    const code = filterCode(decodeName(bytes, at + 1, MAX_FILTER_NAME_CHARS).name);
+    const code = meteredNameCode(bytes, at + 1);
+    work.spent += nameCodeEnd - at; // the name's bytes read, up to 32 characters
+    if (work.spent > work.limit) return null;
     const numbers = headerNumbers(bytes, k);
     if (code === 0) for (const number of numbers) passing.add(passing.size < MAX_NAME_OBJECTS ? number : -1);
     else if ((count += 1) > MAX_NAME_OBJECTS) return null;
@@ -1832,7 +1986,7 @@ export function candidateChains(bytes: Uint8Array, work: WorkCounter = { spent: 
         }
         // A split name is no metered filter either way: pdf.js's keeps the `#`, and the byte poppler
         // makes (a hex digit times 16) is in none. A name with no escape is compared as it is.
-        set = 1 << (escaped ? filterCode(decodeName(bytes, from + 1, MAX_FILTER_NAME_CHARS).name) : plainFilterCode(bytes, from + 1, i));
+        set = 1 << (escaped ? meteredNameCode(bytes, from + 1) : plainFilterCode(bytes, from + 1, i));
         split ||= cut;
       } else if (isNumberStart(bytes[i])) {
         // `N G R` of plain digits is object N; a reference spelled otherwise may be any object.
