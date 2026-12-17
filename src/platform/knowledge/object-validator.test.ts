@@ -6,6 +6,7 @@ import {
   ascii85Encode,
   asciiHexEncode,
   buildSyntheticPdf,
+  byteCodeHeaderDeflateBlocks,
   concatBytes,
   deflateRuns,
   deflateZlib,
@@ -1053,8 +1054,9 @@ describe("verifyCapturedObject's metering backstop", () => {
   ])("stays under the time limit on 20 MiB of dynamic headers of 1-bit code-length codes, %s", async (label, dict) => {
     // 287 code-length symbols and two tables a block, nothing out. Charged far less than they cost,
     // poppler's inflate ran 650 ms under the work cap, after zlib's own 300 ms at the strict start
-    // (where the empty stored block makes capture run poppler's too): 1,000 ms, and 700 with no
-    // filter. Measured on an M-series laptop: about 440 and 180 ms.
+    // (where the empty stored block made capture run poppler's too): 1,000 ms, and 700 with no
+    // filter. zlib's inflate there is capture's own now, and work: measured on an M-series laptop,
+    // about 240 ms each (the work pins are in object-validator.bounds.test.ts).
     const body = concatBytes([
       Uint8Array.of(0x78, 0x01, 0x00, 0x00, 0x00, 0xff, 0xff), // an empty stored block
       repeated(oneBitHeaderDeflateBlocks(8), MAX_UPLOAD_BYTES - 64 * 1024),
@@ -1396,9 +1398,10 @@ describe("verifyCapturedObject's metering backstop", () => {
     ["1-bit 3-byte matches after random literals and a sync flush", "matches", "random"],
   ] as const)("stays under the time limit where poppler's inflate runs at a strict start too, on %s, alone and before 20 MiB of text-layer work", async (_label, kind, lead) => {
     // zlib inflates the stream to just under the 64 MiB budget, and the stored block in its reading
-    // makes capture run poppler's inflate as well, on the bytes slowest to put out. Its output, the
+    // made capture run poppler's inflate as well, on the bytes slowest to put out. Its output, the
     // stored-block search and a compare of the two outputs were no work, and both were held: 780 to
-    // 1,070 ms, and twice the budget, on top of the work cap's filler.
+    // 1,070 ms, and twice the budget, on top of the work cap's filler. Capture's own zlib inflate now
+    // says where poppler's could part from it, and is work itself.
     const z = oneBitCodeZlib(kind, MAX_DECOMPRESSED_BYTES - 100_000, lead);
     const strict = ascii(`%PDF-1.7\n1 0 obj\n<< /Length ${z.length} /Filter /FlateDecode >>\nstream\n`);
     const tail = ascii("trailer\n<< /Root 1 0 R >>\n%%EOF\n");
@@ -1411,6 +1414,74 @@ describe("verifyCapturedObject's metering backstop", () => {
     expect(filled.ms).toBeLessThan(750);
     // What poppler's inflate puts out is work: with it, the filler's text layers pass the work cap.
     expect(filled.result).toMatchObject({ ok: false, reason: "scan_truncated" });
+  });
+
+  it("stays under the time limit on many candidate-chain tries that read nothing, beside a stream zlib inflates slowly", async () => {
+    // 16 arrays of eight filters and 4,095 data starts whose `\0~>` both readers take: about 14
+    // calls a try that read next to nothing, each 600 ns and no work, after 9 MB of zlib's slowest
+    // blocks at a strict start, which were not work either: 880 ms.
+    const L = ["/A85", "/RL", "/AHx"];
+    const chains = Array.from({ length: 16 }, (_, c) => `[/A85 ${Array.from({ length: 6 }, (_, k) => L[Math.floor(c / 3 ** k) % 3]).join(" ")} /Fl]`);
+    const slow = concatBytes([Uint8Array.of(0x78, 0x01), byteCodeHeaderDeflateBlocks(8 * 52_000), Uint8Array.of(0x03, 0x00, 0x00, 0x00, 0x00, 0x01)]);
+    for (const [label, z] of [
+      ["alone", new Uint8Array(0)],
+      ["beside 9 MB of slow zlib", slow],
+    ] as const) {
+      const bytes = concatBytes([
+        ascii(`%PDF-1.7\n2 0 obj\n<< /X ${chains.join(" ")} >>\nendobj\n`),
+        z.length ? concatBytes([ascii(`3 0 obj\n<< /Length ${z.length} /Filter /FlateDecode >>\nstream\n`), z, ascii("\nendstream\nendobj\n")]) : z,
+        ascii("stream\n\x00~>\n".repeat(4_095)),
+        ascii("trailer\n<< /Root 1 0 R >>\n%%EOF\n"),
+      ]);
+      const { result, ms } = await timed(bytes);
+      expect(ms, label).toBeLessThan(750);
+      expect(result.reason === null || result.reason === "scan_truncated", `${label}: ${String(result.reason)}`).toBe(true);
+    }
+  });
+
+  it.each([
+    ["two strict streams: 11 MB zlib inflates slowly, then 1-bit literals to 60 MB", 11_000_000, 60_000_000],
+    ["one strict stream: a stored block, 1-bit literals to 60 MB, then slow blocks to 16 MB", 0, 60_000_000],
+  ])("stays under the time limit where zlib's own inflate at a strict start is slow: %s", async (label, slowBytes, literals) => {
+    // zlib's inflate at a strict start ran outside the work cap: 640 ms of these, and 850 to 900 with
+    // poppler's beside it. It is capture's own now, metered as poppler's is.
+    const slowBlocks = (size: number) => byteCodeHeaderDeflateBlocks(8 * Math.floor(size / 175));
+    const lits = oneBitCodeZlib("literals", literals, "decoys");
+    const streams = slowBytes
+      ? [concatBytes([Uint8Array.of(0x78, 0x01), slowBlocks(slowBytes), Uint8Array.of(0x03, 0x00, 0x00, 0x00, 0x00, 0x01)]), lits]
+      : [
+          // The literal stream's blocks, not final, then the slow ones and an empty last block.
+          concatBytes([
+            Uint8Array.of(0x78, 0x01, 0x00, 0x00, 0x00, 0xff, 0xff),
+            new Uint8Array(deflateRawSync(inflateSync(lits), { level: 1, finishFlush: 2 })),
+            slowBlocks(16_000_000),
+            Uint8Array.of(0x03, 0x00),
+            lits.subarray(lits.length - 4),
+          ]),
+        ];
+    const parts: Uint8Array[] = [ascii("%PDF-1.7\n")];
+    streams.forEach((z, k) => parts.push(ascii(`${k + 1} 0 obj\n<< /Length ${z.length} /Filter /FlateDecode >>\nstream\n`), z, ascii("\nendstream\nendobj\n")));
+    parts.push(ascii("trailer\n<< /Root 1 0 R >>\n%%EOF\n"));
+    const bytes = concatBytes(parts);
+    expect(bytes.length, label).toBeLessThanOrEqual(MAX_UPLOAD_BYTES);
+    const { result, ms } = await timed(bytes);
+    expect(ms, label).toBeLessThan(750);
+    expect(result.reason === null || result.reason === "scan_truncated", `${label}: ${String(result.reason)}`).toBe(true);
+  });
+
+  it.each([
+    ["[/", "[/"],
+    ["[0", "[0"],
+    ["obj /Foo", "\nobj /Foo"],
+    ["ooo", "o"],
+  ])("stays under the time limit on 20 MiB of %s, which the candidate scan reads", async (_label, unit) => {
+    // Each array walked and name object read cost 40 to 80 ns and was no work: 20 MiB of `[/` took
+    // 550 to 600 ms before any inflate, and past 1.2 s beside a slow stream.
+    const head = ascii("%PDF-1.7\n");
+    const tail = ascii("\n%%EOF\n");
+    const { result, ms } = await timed(concatBytes([head, repeated(ascii(unit), MAX_UPLOAD_BYTES - head.length - tail.length), tail]));
+    expect(ms).toBeLessThan(750);
+    expect(result.reason === null || result.reason === "scan_truncated", String(result.reason)).toBe(true);
   });
 
   it.each([

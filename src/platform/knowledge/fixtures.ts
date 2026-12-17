@@ -545,6 +545,53 @@ function canonicalCodes(lengths: readonly number[]): number[] {
   return lengths.map((length) => (length ? (next[length] = (next[length] as number) + 1) - 1 : 0));
 }
 
+/**
+ * A zlib stream of dynamic and stored blocks (RFC 1951 §3.2.4, §3.2.7), the last one final, for its
+ * tests' own shapes. A dynamic block's `literals` and `distances` are its code lengths (257 or more,
+ * and 1 or more), sent under a code-length code of 4-bit codes for 0 to 15 (no repeats); `symbols`
+ * are written with them: a literal/length symbol, or a match as `[length symbol, its extra bits'
+ * value, their count, distance symbol, its extra bits' value, their count]` (a distance with no code
+ * is not written). A stored block holds `stored`. `output` is what the blocks put out, for the Adler-32.
+ */
+export function dynamicDeflateZlib(
+  blocks: readonly ({ literals: readonly number[]; distances: readonly number[]; symbols: readonly (number | readonly number[])[] } | { stored: Uint8Array })[],
+  output: Uint8Array,
+): Uint8Array {
+  const w = deflateBitWriter();
+  blocks.forEach((block, k) => {
+    w.bits(k === blocks.length - 1 ? 1 : 0, 1);
+    if ("stored" in block) {
+      w.bits(0, 2);
+      const length = block.stored.length;
+      w.bytes([length & 0xff, length >> 8, ~length & 0xff, (~length >> 8) & 0xff]);
+      w.bytes(block.stored);
+      return;
+    }
+    w.bits(2, 2); // dynamic
+    w.bits(block.literals.length - 257, 5);
+    w.bits(block.distances.length - 1, 5);
+    w.bits(15, 4); // 19 code-length codes: 0 to 15 of 4 bits, 16 to 18 none
+    for (const symbol of [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]) w.bits(symbol < 16 ? 4 : 0, 3);
+    for (const length of [...block.literals, ...block.distances]) w.code(length, 4);
+    const literalCodes = canonicalCodes(block.literals);
+    const distanceCodes = canonicalCodes(block.distances);
+    const put = (symbol: number) => w.code(literalCodes[symbol] as number, block.literals[symbol] as number);
+    for (const symbol of [...block.symbols, 256]) {
+      if (typeof symbol === "number") {
+        put(symbol);
+        continue;
+      }
+      const [length, extra, extraBits, distance, distanceExtra, distanceBits] = symbol as readonly number[];
+      put(length as number);
+      w.bits(extra as number, extraBits as number);
+      w.code(distanceCodes[distance as number] ?? 0, block.distances[distance as number] ?? 0);
+      w.bits(distanceExtra as number, distanceBits as number);
+    }
+  });
+  const adler = adler32(output);
+  return concatBytes([Uint8Array.of(0x78, 0x01), w.done(), Uint8Array.of(adler >>> 24, (adler >>> 16) & 0xff, (adler >>> 8) & 0xff, adler & 0xff)]);
+}
+
 function adler32(bytes: Uint8Array): number {
   let a = 1;
   let b = 0;

@@ -53,8 +53,10 @@ export interface PdfStreamData {
 
 export function indexOfAscii(haystack: Uint8Array, needle: string, from = 0): number {
   const first = needle.charCodeAt(0);
-  // The native `indexOf` finds each candidate first byte: capture runs this over every byte of a file.
-  for (let i = haystack.indexOf(first, Math.max(from, 0)); i >= 0 && i <= haystack.length - needle.length; i = haystack.indexOf(first, i + 1)) {
+  // Each candidate first byte found by the native `indexOf` (capture runs this over every byte of a
+  // file), or by a loop where the last was close by (`nextNear`): a call a byte of a file of nothing
+  // else, as `ooo`, cost five times a loop.
+  for (let i = haystack.indexOf(first, Math.max(from, 0)), last = Number.NEGATIVE_INFINITY; i >= 0 && i <= haystack.length - needle.length; ) {
     let matched = true;
     for (let j = 1; j < needle.length; j += 1) {
       if (haystack[i + j] !== needle.charCodeAt(j)) {
@@ -63,8 +65,27 @@ export function indexOfAscii(haystack: Uint8Array, needle: string, from = 0): nu
       }
     }
     if (matched) return i;
+    const next = nextNear(haystack, first, i, last);
+    last = i;
+    i = next;
   }
   return -1;
+}
+
+/**
+ * The first `code` in `bytes` from `from`, or -1: the next few bytes one by one, then the native
+ * `indexOf`, whose call costs as much as looking at about 16 bytes (so a file of nothing but `code`
+ * costs a loop, 2 ns a byte, not a call a byte, 10).
+ */
+function nextByte(bytes: Uint8Array, code: number, from: number): number {
+  const stop = Math.min(from + 16, bytes.length);
+  for (let i = from; i < stop; i += 1) if (bytes[i] === code) return i;
+  return stop < bytes.length ? bytes.indexOf(code, stop) : -1;
+}
+
+/** The next `code` in `bytes` after the one at `at`: by `nextByte` where the one before it, at `last`, was close by, else by the native `indexOf`. */
+function nextNear(bytes: Uint8Array, code: number, at: number, last: number): number {
+  return at - last < 16 ? nextByte(bytes, code, at + 1) : bytes.indexOf(code, at + 1);
 }
 
 /**
@@ -768,11 +789,12 @@ const CODE_LENGTH_ORDER = Uint8Array.of(16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4,
 const BLOCK_WORK = 16;
 /**
  * Work charged per code-length symbol a dynamic block's header decodes (a repeat code is one, and
- * its run is the tables' to pay), on top of the tables (`flateTable`): measured 2.6 ns a symbol.
- * With them, a dynamic block costs 0.9 to 1.4 ns a unit whatever its header holds; the code lengths
- * of 1-bit codes, 287 of them in 45 bytes for an empty block, cost 5 ns a unit before they counted.
+ * its run is the tables' to pay), on top of the tables (`flateTable`). With them, a dynamic block
+ * costs 1.5 to 1.9 ns a unit whatever its header holds (measured on an M-series laptop: 287 1-bit
+ * code lengths and their tables for an empty block, 992 units, 1.5 ns each; a full table of 8-bit
+ * codes, 1.9); they cost 5 ns a unit before they counted, and 0.6 when each counted three.
  */
-const CODE_LENGTH_WORK = 3;
+const CODE_LENGTH_WORK = 1;
 
 /** A Huffman code as xpdf's `compHuffmanCode` builds it: `codes[next maxLen bits]` is `length << 16 | symbol`. */
 interface FlateTable {
@@ -791,6 +813,15 @@ const REVERSED = Uint16Array.from({ length: 1 << 15 }, (_, value) => {
  * codes each length has, where its codes start in `BY_LENGTH`, and the symbols in xpdf's order.
  */
 const LENGTH_COUNTS = new Uint32Array(16);
+/**
+ * `flateTable`'s weights: a call, and a unit for each `2^TABLE_CLEAR_SHIFT` entries cleared and each
+ * `2^TABLE_ENTRY_SHIFT` written. Clearing is a fill, about 0.03 ns an entry, and writing an entry
+ * about 0.25; a unit an entry of each overcharged a 15-bit table some 20 times, so ordinary large
+ * Flate documents of many blocks passed the work cap.
+ */
+const TABLE_WORK = 8;
+const TABLE_CLEAR_SHIFT = 5;
+const TABLE_ENTRY_SHIFT = 3;
 const LENGTH_STARTS = new Uint32Array(16);
 const BY_LENGTH = new Uint16Array(288 + 32);
 
@@ -800,8 +831,9 @@ const BY_LENGTH = new Uint16Array(288 + 32);
  *
  * The same table as xpdf's loop over every length and every symbol, in the same order (by length,
  * then symbol, so a later code overwrites an earlier one as there), but from the symbols sorted by
- * length, in two passes over them: its cost is two units a symbol read, two a code placed and one an
- * entry cleared or written (measured 0.6 to 0.8 ns a unit; 32K-entry tables, mostly cleared, less).
+ * length, in two passes over them: its cost is `TABLE_WORK`, two units a symbol read and two a code
+ * placed, and a unit for every 32 entries cleared and every 8 written (measured 1.5 to 2 ns a unit,
+ * from 19-entry code-length tables to 32K-entry ones).
  */
 function flateTable(lengths: Uint8Array, offset: number, n: number, table: FlateTable, workLeft: number): number {
   for (let length = 0; length < 16; length += 1) LENGTH_COUNTS[length] = 0;
@@ -812,8 +844,11 @@ function flateTable(lengths: Uint8Array, offset: number, n: number, table: Flate
     if (length > maxLen) maxLen = length;
   }
   const size = 1 << maxLen;
-  let work = size + 2 * n;
-  for (let length = 1; length <= maxLen; length += 1) work += (LENGTH_COUNTS[length] as number) * (2 + (size >> length));
+  let placed = 0;
+  for (let length = 1; length <= maxLen; length += 1) placed += LENGTH_COUNTS[length] as number;
+  let entries = 0;
+  for (let length = 1; length <= maxLen; length += 1) entries += (LENGTH_COUNTS[length] as number) * (size >> length);
+  const work = TABLE_WORK + 2 * n + 2 * placed + (size >> TABLE_CLEAR_SHIFT) + (entries >> TABLE_ENTRY_SHIFT);
   if (work > workLeft) return -1;
   table.maxLen = maxLen;
   const codes = table.codes;
@@ -871,30 +906,41 @@ const DYNAMIC_LENGTHS = new Uint8Array(288 + 32);
  * (`flateTable`), checked at each code and code length, before each table and before each match or
  * stored block is put out, so it stops at `workLimit` however the blocks are built (past it by a
  * block's weight and the header bits before its first table at most). A unit costs at most about
- * 3 ns (`WORK_PER_FILE_BYTE` in object-validator.ts has the measures).
+ * 3.5 ns (`WORK_PER_FILE_BYTE` in object-validator.ts has the measures).
  *
  * Given `same` (zlib's output from the same data), it holds nothing while its output is `same`'s: a
  * byte is compared rather than written and a match reads `same`. Where they part it copies what came
  * before into a buffer of its own and goes on there, under `limit` for the whole; before that, `limit`
- * does not apply (the bytes are `same`'s, held and charged already).
+ * does not apply (the bytes are `same`'s, held and charged already). Given `resume` too (where
+ * `inflateStrict`'s reading of the same data parts from xpdf's, `parts`), it starts at that block's
+ * header with `same`'s first `resume.n` bytes put out, and its work is what it does from there.
  */
-export function inflateLenient(input: Uint8Array, start: number, limit: number, workLimit = Number.POSITIVE_INFINITY, same?: Uint8Array): LenientInflate {
+export function inflateLenient(
+  input: Uint8Array,
+  start: number,
+  limit: number,
+  workLimit = Number.POSITIVE_INFINITY,
+  same?: Uint8Array,
+  resume?: InflateResume,
+): LenientInflate {
   const most = Math.max(limit, 0);
   const inputLength = input.length;
-  let pos = start;
-  let buf = 0;
-  let size = 0;
+  let pos = resume ? resume.pos : start;
+  let buf = resume ? resume.buf : 0;
+  let size = resume ? resume.size : 0;
   let inStep = same !== undefined;
   const sameLength = same ? same.length : 0;
   let out = same ?? new Uint8Array(Math.min(most, 1 << 14) + 258);
   /** Where `out` is full, or `limit` is: a write at `n` needs `room` past it. */
   let outEnd = inStep ? 0 : Math.min(out.length, most);
-  let n = 0;
+  let n = resume && same ? Math.min(resume.n, sameLength) : 0;
   let work = 0;
+  // What a resumed run read and put out before it was another's, and charged there: not its work.
+  const origin = pos + n;
   const finish = (end: LenientInflate["end"]): LenientInflate => ({
     data: out.subarray(0, n),
     end,
-    work: work + pos - start + n,
+    work: work + pos + n - origin,
     diverged: same !== undefined && !inStep,
   });
   /** The next `count` bits, or -1 where the input ends (xpdf `getCodeWord`). */
@@ -933,7 +979,7 @@ export function inflateLenient(input: Uint8Array, start: number, limit: number, 
   const lengths = DYNAMIC_LENGTHS;
   const codeLengths = CODE_LENGTH_TABLE;
   for (;;) {
-    if (work + pos - start + n > workLimit) return finish("work");
+    if (work + pos + n - origin > workLimit) return finish("work");
     work += BLOCK_WORK;
     const header = bits(3);
     if (header < 0 || header >> 1 === 3) return finish("ended");
@@ -946,7 +992,7 @@ export function inflateLenient(input: Uint8Array, start: number, limit: number, 
       buf = 0;
       size = 0;
       const count = Math.min(length, inputLength - pos);
-      if (work + pos - start + n + count > workLimit) return finish("work");
+      if (work + pos + n - origin + count > workLimit) return finish("work");
       let k = 0;
       if (inStep) {
         const stop = Math.min(count, sameLength - n);
@@ -970,7 +1016,7 @@ export function inflateLenient(input: Uint8Array, start: number, limit: number, 
           if (length < 0) return finish("ended");
           lengths[CODE_LENGTH_ORDER[k] as number] = length;
         }
-        let cost = flateTable(lengths, 0, 19, codeLengths, workLimit - work - pos + start - n);
+        let cost = flateTable(lengths, 0, 19, codeLengths, workLimit - work - pos - n + origin);
         if (cost < 0) return finish("work");
         work += cost;
         // The code lengths, `symbol` inlined: a header of 1-bit codes is mostly this loop. Each symbol
@@ -979,7 +1025,7 @@ export function inflateLenient(input: Uint8Array, start: number, limit: number, 
         const lengthMaxLen = codeLengths.maxLen;
         const lengthMask = (1 << lengthMaxLen) - 1;
         const total = nlen + ndist;
-        const lengthCap = workLimit + start - n;
+        const lengthCap = workLimit + origin - n;
         for (let index = 0, previous = 0; index < total; ) {
           work += CODE_LENGTH_WORK;
           if (work + pos > lengthCap) return finish("work");
@@ -1005,9 +1051,9 @@ export function inflateLenient(input: Uint8Array, start: number, limit: number, 
           for (const end = index + repeat; index < end; index += 1) lengths[index] = previous;
         }
         [literals, distances] = DYNAMIC_TABLES;
-        cost = flateTable(lengths, 0, nlen, literals, workLimit - work - pos + start - n);
+        cost = flateTable(lengths, 0, nlen, literals, workLimit - work - pos - n + origin);
         if (cost >= 0) work += cost;
-        cost = cost < 0 ? -1 : flateTable(lengths, nlen, ndist, distances, workLimit - work - pos + start - n);
+        cost = cost < 0 ? -1 : flateTable(lengths, nlen, ndist, distances, workLimit - work - pos - n + origin);
         if (cost < 0) return finish("work");
         work += cost;
       }
@@ -1018,7 +1064,7 @@ export function inflateLenient(input: Uint8Array, start: number, limit: number, 
       const distanceCodes = distances.codes;
       const distanceMaxLen = distances.maxLen;
       const distanceMask = (1 << distanceMaxLen) - 1;
-      const cap = workLimit - work + start;
+      const cap = workLimit - work + origin;
       for (;;) {
         if (pos + n > cap) return finish("work");
         while (size < maxLen && pos < inputLength) {
@@ -1081,87 +1127,365 @@ export function inflateLenient(input: Uint8Array, start: number, limit: number, 
   }
 }
 
-/** Places `mayHoldStoredBlock` looks for a stored block's payload in the output before it gives up (true). */
-const MAX_STORED_CHECKS = 8;
-/** Words of the output that match a part of a payload before `mayHoldStoredBlock` gives up (true) on it. */
-const MAX_WORD_HITS = 64;
-const LITTLE_ENDIAN = new Uint8Array(Uint32Array.of(1).buffer)[0] === 1;
-
 /**
- * Whether zlib's reading of `stored`, deflate data it inflated without an error to `inflated`, may
- * hold a stored block: false only when it holds none, so `inflateLenient` from the same zlib header
- * puts out exactly `inflated` and need not run.
- *
- * Why only a stored block: xpdf's `FlateStream` (poppler's, and pdf.js's port of it) differs from zlib
- * on data zlib accepts in one place. At a stored block's header it drops its whole bit buffer
- * (`startBlock`: `codeBuf = 0`), and that buffer may hold whole bytes past the header's:
- * `getHuffmanCodeWord` reads ahead to the table's longest code, so after a dynamic block's end code
- * up to 18 bits are left past the header, and it reads LEN, NLEN and the data one or two bytes late
- * (`inflateLenient` does the same). Everything else it does otherwise is an error to zlib, so it is
- * not in data zlib inflated: literal/length codes 286 and 287 and distance codes 30 and 31, an
- * over-subscribed or incomplete code (zlib takes only a lone 1-bit code, or no distance codes, and
- * both refuse the codes those leave unused), a leading repeat code, more than 286 or 30 lengths, a
- * bad NLEN, a distance before the output's start, a preset dictionary and the Adler-32. And it
- * stops at the same last block, so what follows the data in the file is never read.
- *
- * A stored block in zlib's reading has, at a byte, LEN and NLEN = ~LEN (zlib checks it), LEN bytes
- * after them inside `stored`, and those bytes verbatim in `inflated`. True at the first place all
- * three may hold (a payload under 8 bytes is not looked for), past `MAX_STORED_CHECKS` places with
- * the first two, past `MAX_WORD_HITS` near-matches of one payload, or once its searches would pass
- * `scan.left` bytes (a caller's allowance across a file, which each search draws down): it is then
- * cheaper to run the inflate. The pairs are found four bytes a word; each place costs four native
- * searches of `inflated`'s words (four times its length in `scan`, about 30 ms over 64 MiB), so a
- * file's worth of Flate costs about one fast pass.
+ * Where `inflateStrict`'s reading parts from xpdf's: a block's header (`pos`, and the bit buffer `buf`
+ * of `size` bits read ahead to it, as xpdf's is) and the bytes put out before it (`n`).
  */
-export function mayHoldStoredBlock(stored: Uint8Array, inflated: Uint8Array, scan = { left: Number.POSITIVE_INFINITY }): boolean {
-  let checks = 0;
-  const end = stored.length - 3;
-  const holds = (p: number): boolean => {
-    if (((stored[p] as number) ^ (stored[p + 2] as number)) !== 0xff || ((stored[p + 1] as number) ^ (stored[p + 3] as number)) !== 0xff) return false;
-    const length = (stored[p] as number) | ((stored[p + 1] as number) << 8);
-    if (p + 4 + length > stored.length) return false;
-    if (length < 8 || (checks += 1) > MAX_STORED_CHECKS || (scan.left -= 4 * inflated.length) < 0) return true;
-    return containsBytes(inflated, stored.subarray(p + 4, p + 4 + Math.min(length, 16)));
-  };
-  let p = 0;
-  if (LITTLE_ENDIAN && end > 8) {
-    for (const first = (4 - (stored.byteOffset & 3)) & 3; p < first; p += 1) if (holds(p)) return true;
-    const words = new Uint32Array(stored.buffer, stored.byteOffset + p, (stored.length - p) >>> 2);
-    for (let k = 0; k + 1 < words.length; k += 1) {
-      const x = words[k] as number;
-      // Byte j of `pairs` is stored[4k + j] ^ stored[4k + j + 2]: a pair at 4k + j needs it 0xff, a
-      // zero byte in `~pairs` (the usual has-a-zero-byte test), and almost no word has one.
-      const pairs = ~(x ^ ((x >>> 16) | ((words[k + 1] as number) << 16)));
-      if (((pairs - 0x01010101) & ~pairs & 0x80808080) === 0) continue;
-      for (let j = 0; j < 4; j += 1) if (holds(p + 4 * k + j)) return true;
-    }
-    p += 4 * Math.max(words.length - 1, 0);
-  }
-  for (; p < end; p += 1) if (holds(p)) return true;
-  return false;
+export interface InflateResume {
+  pos: number;
+  buf: number;
+  size: number;
+  n: number;
 }
 
 /**
- * Whether `needle` (8 bytes or more) may be in `haystack`: one of its four-byte groups lies on a word
- * of `haystack`'s, found by the native `indexOf` of a word array, then the whole is compared; past
- * `MAX_WORD_HITS` words that match a group, true without looking further.
+ * `inflateStrict`'s output: `end` is `ok`, `corrupt` (what zlib refuses), `over` past `limit`, `work`
+ * past `workLimit`; `work` is what it cost, and `parts` where xpdf's reading parts from it, or null.
  */
-function containsBytes(haystack: Uint8Array, needle: Uint8Array): boolean {
-  const base = Math.min((4 - (haystack.byteOffset & 3)) & 3, haystack.length);
-  const words = new Uint32Array(haystack.buffer, haystack.byteOffset + base, (haystack.length - base) >>> 2);
-  let hits = 0;
-  for (let shift = 0; shift < 4; shift += 1) {
-    const word = new Uint32Array(Uint8Array.from(needle.subarray(shift, shift + 4)).buffer)[0] as number;
-    for (let k = words.indexOf(word); k >= 0; k = words.indexOf(word, k + 1)) {
-      if ((hits += 1) > MAX_WORD_HITS) return true;
-      const at = base + 4 * k - shift;
-      if (at < 0 || at + needle.length > haystack.length) continue;
-      let same = 0;
-      while (same < needle.length && haystack[at + same] === needle[same]) same += 1;
-      if (same === needle.length) return true;
-    }
+export interface StrictInflate {
+  data: Uint8Array;
+  end: "ok" | "corrupt" | "over" | "work";
+  work: number;
+  parts: InflateResume | null;
+}
+
+/** What is left of the code space after the last table `flateTable` built: 0 complete, below 0 over-subscribed. */
+const codeSpaceLeft = (): number => {
+  let left = 1;
+  for (let length = 1; length < 16; length += 1) {
+    left = 2 * left - (LENGTH_COUNTS[length] as number);
+    if (left < 0) return -1;
   }
-  return false;
+  return left;
+};
+
+/**
+ * Adler-32 (RFC 1950 §8.2) of `data[0, length)`. Four lanes of every fourth byte, each a sum and a sum
+ * of sums, are independent (so they run side by side: twice as fast as a byte a step), and fold into
+ * the two sums every `ADLER_RUN` bytes: after n bytes d_i, a grows by their sum and b by n times a and
+ * the sum of (n - i) d_i, which is 4 times the lanes' sums of sums less (j d) for each lane j.
+ */
+const ADLER_WORK_SHIFT = 3;
+const ADLER_RUN = 4096;
+function adler32(data: Uint8Array, length: number): number {
+  let a = 1;
+  let b = 0;
+  let at = 0;
+  while (length - at >= 4) {
+    const run = Math.min(ADLER_RUN, (length - at) & ~3);
+    let s0 = 0;
+    let s1 = 0;
+    let s2 = 0;
+    let s3 = 0;
+    let t0 = 0;
+    let t1 = 0;
+    let t2 = 0;
+    let t3 = 0;
+    for (const end = at + run; at < end; at += 4) {
+      s0 += data[at] as number;
+      t0 += s0;
+      s1 += data[at + 1] as number;
+      t1 += s1;
+      s2 += data[at + 2] as number;
+      t2 += s2;
+      s3 += data[at + 3] as number;
+      t3 += s3;
+    }
+    // Each lane's sums stay under 2^31 (1,024 bytes of 255): the fold is in doubles, exact.
+    b = (b + run * a + 4 * (t0 + t1 + t2 + t3) - (s1 + 2 * s2 + 3 * s3)) % 65_521;
+    a = (a + s0 + s1 + s2 + s3) % 65_521;
+  }
+  for (; at < length; at += 1) {
+    a += data[at] as number;
+    b += a;
+  }
+  return (b % 65_521) * 65_536 + (a % 65_521);
+}
+
+/**
+ * A zlib stream (RFC 1950) whose header is `input[0]`, inflated as zlib's `inflate` does, which is what
+ * decides a strict FlateDecode start (`inflateBounded`'s `DecompressionStream`, which this replaces
+ * there so that its work is counted): the same output, and refused (`corrupt`) where zlib refuses it.
+ * zlib refuses a header that is not method 8 with a valid checksum, a window over 32 KiB or a preset
+ * dictionary; block type 3; a stored block whose NLEN is not ~LEN; more than 286 or 30 lengths; a
+ * code-length code that is not complete; a repeat of no previous length, or past the lengths; no end
+ * code; an over-subscribed code, or an incomplete one but a lone 1-bit code (or no distance codes);
+ * a code that is not in it (codes 286, 287, 30 and 31 in fixed blocks); a distance before the output's
+ * start; data that ends early; a wrong Adler-32; and any byte after it. It also refuses a distance past
+ * the window the header names, which zlib takes or not as its output buffers fall (encoders write
+ * none). Work is counted as `inflateLenient`'s is, and checked at the same places, so it stops at
+ * `workLimit` the same way; and the Adler-32, a unit every `2^ADLER_WORK_SHIFT` bytes it sums.
+ *
+ * Its bit buffer reads ahead as xpdf's does (to the table's longest code, to the bits a field needs),
+ * which is how it finds `parts`: at a stored block's header xpdf drops its whole buffer and reads LEN
+ * from the byte after it, zlib from the byte after the header's bits, and where that buffer holds a
+ * whole byte past them the two read different bytes from there. That is the one place the two read
+ * data zlib accepts differently (everything else xpdf reads otherwise, above, zlib refuses), so where
+ * `parts` is null `inflateLenient` from the same header puts out `data` exactly; otherwise it does up
+ * to `parts` and may not after it.
+ */
+export function inflateStrict(input: Uint8Array, limit: number, workLimit = Number.POSITIVE_INFINITY): StrictInflate {
+  const most = Math.max(limit, 0);
+  const inputLength = input.length;
+  let pos = 2;
+  let buf = 0;
+  let size = 0;
+  let out = new Uint8Array(Math.min(most, 1 << 14) + 258);
+  /** Where `out` is full, or `limit` is: a write at `n` needs `room` past it. */
+  let outEnd = Math.min(out.length, most);
+  let n = 0;
+  let work = 0;
+  let parts: InflateResume | null = null;
+  const finish = (end: StrictInflate["end"]): StrictInflate => ({ data: out.subarray(0, n), end, work: work + pos + n, parts });
+  // `inflateBounded` refuses a budget already spent, whatever the data.
+  if (limit <= 0) return finish("over");
+  const cmf = input[0] as number;
+  const flg = input[1] as number;
+  if (inputLength < 2 || (cmf & 0x0f) !== 8 || cmf >> 4 > 7 || ((cmf << 8) | flg) % 31 !== 0 || flg & 0x20) return finish("corrupt");
+  // zlib's window is the header's; a match from past it fails there (or not, as its output buffers
+  // fall: refused here, the safe way).
+  const window = 1 << ((cmf >> 4) + 8);
+  /** The next `count` bits, or -1 where the input ends. */
+  const bits = (count: number): number => {
+    while (size < count) {
+      if (pos >= inputLength) return -1;
+      buf |= (input[pos++] as number) << size;
+      size += 8;
+    }
+    const value = buf & ((1 << count) - 1);
+    buf >>>= count;
+    size -= count;
+    return value;
+  };
+  /** Room for `count` more output bytes, false past `limit`. */
+  const room = (count: number): boolean => {
+    if (n + count > most) return false;
+    if (n + count > out.length) {
+      const grown = new Uint8Array(Math.min(most, Math.max(out.length * 2, n + count)) + 258);
+      grown.set(out.subarray(0, n));
+      out = grown;
+    }
+    outEnd = Math.min(out.length, most);
+    return true;
+  };
+  const lengths = DYNAMIC_LENGTHS;
+  const codeLengths = CODE_LENGTH_TABLE;
+  for (;;) {
+    if (work + pos + n > workLimit) return finish("work");
+    work += BLOCK_WORK;
+    const blockPos = pos;
+    const blockBuf = buf;
+    const blockSize = size;
+    const header = bits(3);
+    if (header < 0 || header >> 1 === 3) return finish("corrupt");
+    let literals = FIXED_LITERALS;
+    let distances = FIXED_DISTANCES;
+    if (header >> 1 === 0) {
+      // zlib reads LEN from the byte after the header's bits; xpdf, past every byte its buffer holds.
+      if (size >= 8) parts ??= { pos: blockPos, buf: blockBuf, size: blockSize, n };
+      pos -= size >> 3;
+      buf = 0;
+      size = 0;
+      if (pos + 4 > inputLength) return finish("corrupt");
+      const length = (input[pos] as number) | ((input[pos + 1] as number) << 8);
+      if ((length ^ ((input[pos + 2] as number) | ((input[pos + 3] as number) << 8))) !== 0xffff) return finish("corrupt");
+      pos += 4;
+      // What there is of it is put out before the data's end is refused, as zlib does.
+      const count = Math.min(length, inputLength - pos);
+      if (work + pos + n + count > workLimit) return finish("work");
+      if (n + count > outEnd && !room(count)) return finish("over");
+      if (count > 0) out.set(input.subarray(pos, pos + count), n);
+      n += count;
+      pos += count;
+      if (count < length) return finish("corrupt");
+    } else {
+      if (header >> 1 === 2) {
+        const nlen = bits(5) + 257;
+        const ndist = bits(5) + 1;
+        const ncode = bits(4) + 4;
+        if (nlen < 257 || nlen > 286 || ndist < 1 || ndist > 30 || ncode < 4) return finish("corrupt");
+        for (let k = 0; k < 19; k += 1) lengths[k] = 0;
+        for (let k = 0; k < ncode; k += 1) {
+          const length = bits(3);
+          if (length < 0) return finish("corrupt");
+          lengths[CODE_LENGTH_ORDER[k] as number] = length;
+        }
+        let cost = flateTable(lengths, 0, 19, codeLengths, workLimit - work - pos - n);
+        if (cost < 0) return finish("work");
+        work += cost;
+        if (codeSpaceLeft() !== 0) return finish("corrupt"); // over-subscribed, incomplete or empty
+        const lengthCodes = codeLengths.codes;
+        const lengthMaxLen = codeLengths.maxLen;
+        const lengthMask = (1 << lengthMaxLen) - 1;
+        const total = nlen + ndist;
+        const lengthCap = workLimit - n;
+        for (let index = 0; index < total; ) {
+          work += CODE_LENGTH_WORK;
+          if (work + pos > lengthCap) return finish("work");
+          while (size < lengthMaxLen && pos < inputLength) {
+            buf |= (input[pos++] as number) << size;
+            size += 8;
+          }
+          const entry = lengthCodes[buf & lengthMask] as number;
+          const codeLength = entry >>> 16;
+          if (size < codeLength) return finish("corrupt");
+          buf >>>= codeLength;
+          size -= codeLength;
+          const code = entry & 0xffff;
+          if (code < 16) {
+            lengths[index++] = code;
+            continue;
+          }
+          if (code === 16 && index === 0) return finish("corrupt");
+          const extra = bits(code === 16 ? 2 : code === 17 ? 3 : 7);
+          const repeat = extra + (code === 18 ? 11 : 3);
+          if (extra < 0 || index + repeat > total) return finish("corrupt");
+          const value = code === 16 ? (lengths[index - 1] as number) : 0;
+          for (const end = index + repeat; index < end; index += 1) lengths[index] = value;
+        }
+        if (lengths[256] === 0) return finish("corrupt");
+        [literals, distances] = DYNAMIC_TABLES;
+        cost = flateTable(lengths, 0, nlen, literals, workLimit - work - pos - n);
+        if (cost < 0) return finish("work");
+        work += cost;
+        let left = codeSpaceLeft();
+        if (left < 0 || (left > 0 && literals.maxLen !== 1)) return finish("corrupt");
+        cost = flateTable(lengths, nlen, ndist, distances, workLimit - work - pos - n);
+        if (cost < 0) return finish("work");
+        work += cost;
+        left = codeSpaceLeft();
+        if (left < 0 || (left > 0 && distances.maxLen > 1)) return finish("corrupt");
+      }
+      // As `inflateLenient`'s loop, but a code not in the table, 286 and 287, a distance past the
+      // output's start and data that ends early are refused. Past `cap`, `pos + n` is past the work limit.
+      // The reader's state is copied to locals here, which no closure holds (so they stay in
+      // registers), and back before `room` or the end: zlib's speed on real files is the bar here.
+      const codes = literals.codes;
+      const maxLen = literals.maxLen;
+      const mask = (1 << maxLen) - 1;
+      const distanceCodes = distances.codes;
+      const distanceMaxLen = distances.maxLen;
+      const distanceMask = (1 << distanceMaxLen) - 1;
+      const cap = workLimit - work;
+      let at = pos;
+      let bits32 = buf;
+      let held = size;
+      let made = n;
+      let output = out;
+      let full = outEnd;
+      let failed: StrictInflate["end"] | null = null;
+      for (;;) {
+        if (at + made > cap) {
+          failed = "work";
+          break;
+        }
+        while (held < maxLen && at < inputLength) {
+          bits32 |= (input[at++] as number) << held;
+          held += 8;
+        }
+        const entry = codes[bits32 & mask] as number;
+        const codeLength = entry >>> 16;
+        if (held < codeLength || codeLength === 0) {
+          failed = "corrupt";
+          break;
+        }
+        bits32 >>>= codeLength;
+        held -= codeLength;
+        const code = entry & 0xffff;
+        if (code < 256) {
+          if (made >= full) {
+            n = made;
+            if (!room(1)) {
+              failed = "over";
+              break;
+            }
+            output = out;
+            full = outEnd;
+          }
+          output[made++] = code;
+          continue;
+        }
+        if (code === 256) break;
+        if (code > 285) {
+          failed = "corrupt";
+          break;
+        }
+        const lengthBits = LENGTH_EXTRA[code - 257] as number;
+        while (held < lengthBits && at < inputLength) {
+          bits32 |= (input[at++] as number) << held;
+          held += 8;
+        }
+        if (held < lengthBits) {
+          failed = "corrupt";
+          break;
+        }
+        const lengthExtra = bits32 & ((1 << lengthBits) - 1);
+        bits32 >>>= lengthBits;
+        held -= lengthBits;
+        while (held < distanceMaxLen && at < inputLength) {
+          bits32 |= (input[at++] as number) << held;
+          held += 8;
+        }
+        const distanceEntry = distanceCodes[bits32 & distanceMask] as number;
+        const distanceLength = distanceEntry >>> 16;
+        if (held < distanceLength || distanceLength === 0) {
+          failed = "corrupt";
+          break;
+        }
+        bits32 >>>= distanceLength;
+        held -= distanceLength;
+        const distanceCode = distanceEntry & 0xffff; // 30 and 31 have no code: fixed blocks' table holds 30
+        const distanceBits = DIST_EXTRA[distanceCode] as number;
+        while (held < distanceBits && at < inputLength) {
+          bits32 |= (input[at++] as number) << held;
+          held += 8;
+        }
+        if (held < distanceBits) {
+          failed = "corrupt";
+          break;
+        }
+        const distance = (DIST_BASE[distanceCode] as number) + (bits32 & ((1 << distanceBits) - 1));
+        bits32 >>>= distanceBits;
+        held -= distanceBits;
+        if (distance > made || distance > window) {
+          failed = "corrupt";
+          break;
+        }
+        const stop = made + (LENGTH_BASE[code - 257] as number) + lengthExtra;
+        if (at + stop > cap) {
+          failed = "work";
+          break;
+        }
+        if (stop > full) {
+          n = made;
+          if (!room(stop - made)) {
+            failed = "over";
+            break;
+          }
+          output = out;
+          full = outEnd;
+        }
+        for (let k = made; k < stop; k += 1) output[k] = output[k - distance] as number;
+        made = stop;
+      }
+      pos = at;
+      buf = bits32;
+      size = held;
+      n = made;
+      if (failed) return finish(failed);
+    }
+    if (header & 1) break;
+  }
+  // The Adler-32, from the byte after the last block's bits, and nothing after it: a unit for every
+  // `ADLER_WORK_SHIFT` bytes it sums.
+  pos -= size >> 3;
+  size = 0;
+  if (pos + 4 !== inputLength) return finish("corrupt");
+  work += n >> ADLER_WORK_SHIFT;
+  if (work + pos + n > workLimit) return finish("work");
+  const expected = (input[pos] as number) * 0x1000000 + (((input[pos + 1] as number) << 16) | ((input[pos + 2] as number) << 8) | (input[pos + 3] as number));
+  pos += 4;
+  return finish(adler32(out, n) === expected ? "ok" : "corrupt");
 }
 
 /** ASCIIHex's reading of each byte: a digit's value, else `HEX_END` (`>`), `HEX_SPACE` or -1. */
@@ -1321,6 +1645,27 @@ const MAX_NAME_OBJECTS = 4096;
 const MAX_CHAIN_READINGS = 4096;
 
 /**
+ * Capture's work cap (object-validator.ts `StreamMeter`), shared by the candidate scan and the
+ * metering after it: `spent` past `limit` refuses the file (`scan_truncated`).
+ */
+export interface WorkCounter {
+  spent: number;
+  readonly limit: number;
+}
+/**
+ * The candidate scan's work beyond the bytes it looks at (each charged a unit, as the skipper looks at
+ * them and as an element is read): a `[`, an array read from it, an element read, an `obj` token read
+ * for a name. Measured on an M-series laptop over 20 MiB of each shape (`[`, `[/`, `[0`, `[/A/`,
+ * `[//`, `[0 0 R `, `[%` and a line, `obj /Foo`, `[/Fl/`): 1.0 to 2.5 ns a unit, 3.1 on `[%`
+ * comments. 20 MiB of `[/` was 600 ms of walks charged nothing; at most the cap (about 143 million
+ * units) of them is about 300 ms, and 450 of `[%`, and then the file is refused.
+ */
+const BRACKET_WORK = 6;
+const ARRAY_WORK = 12;
+const ELEMENT_WORK = 12;
+const OBJECT_WORK = 32;
+
+/**
  * `skipSpaceAndCommentBytes` for a scan of a whole file: a `%` inside the run it last crossed ends
  * where that run did (its comment ends at the same line end), so comments full of brackets are
  * crossed once, not once per bracket. `work` is the bytes it looked at.
@@ -1393,8 +1738,9 @@ const READINGS: readonly (readonly number[])[] = Array.from({ length: 32 }, (_, 
  * any N; with no name, no filter is applied), and `any`: every name's, for a reference whose N a reader
  * may lex otherwise. Null past `MAX_NAME_OBJECTS` metered names.
  */
-function nameObjects(bytes: Uint8Array): { fetch: (number: number) => number; any: number } | null {
-  const { skip } = fileSkipper(bytes);
+function nameObjects(bytes: Uint8Array, work: WorkCounter): { fetch: (number: number) => number; any: number } | null {
+  const { skip, work: skipped } = fileSkipper(bytes);
+  let charged = 0;
   const metered = new Map<number, number>();
   const passing = new Set<number>(); // names pdf.js passes bytes through, past `MAX_NAME_OBJECTS` any N
   let count = 0;
@@ -1403,6 +1749,9 @@ function nameObjects(bytes: Uint8Array): { fetch: (number: number) => number; an
     // `obj` as a token, or after its generation's digits (`0obj` lexes as `0 obj`).
     if ((k > 0 && NAME_END[bytes[k - 1] as number] !== 1 && !isDigit(bytes[k - 1])) || (k + 3 < bytes.length && NAME_END[bytes[k + 3] as number] !== 1)) continue;
     const at = skip(k + 3);
+    work.spent += OBJECT_WORK + skipped() - charged;
+    charged = skipped();
+    if (work.spent > work.limit) return null;
     if (bytes[at] !== 0x2f) continue;
     const code = filterCode(decodeName(bytes, at + 1, MAX_FILTER_NAME_CHARS).name);
     const numbers = headerNumbers(bytes, k);
@@ -1438,12 +1787,19 @@ function nameObjects(bytes: Uint8Array): { fetch: (number: number) => number; an
  * (plus slack): only arrays opened in comments, and names that split, make it read an element twice.
  * Linear.
  */
-export function candidateChains(bytes: Uint8Array): MeteredFilter[][] | null {
-  const objects = nameObjects(bytes);
+export function candidateChains(bytes: Uint8Array, work: WorkCounter = { spent: 0, limit: Number.POSITIVE_INFINITY }): MeteredFilter[][] | null {
+  const objects = nameObjects(bytes, work);
   if (!objects) return null;
-  const { skip, work } = fileSkipper(bytes);
+  const { skip, work: skipped } = fileSkipper(bytes);
+  let charged = 0;
+  /** Charges `count` and what the skipper looked at since; true past the work cap. */
+  const spend = (count: number): boolean => {
+    work.spent += count + skipped() - charged;
+    charged = skipped();
+    return work.spent > work.limit;
+  };
   // Elements read past the file's length: some were read twice. The skipper's work is linear on its own.
-  const over = (): boolean => walked > bytes.length + 65_536 || work() > 4 * bytes.length + 65_536;
+  const over = (): boolean => walked > bytes.length + 65_536 || skipped() > 4 * bytes.length + 65_536 || work.spent > work.limit;
   const chains = new Map<number, MeteredFilter[] | null>(); // null: a reading that is no chain to meter
   let kept = 0;
   let readings = 0;
@@ -1455,6 +1811,7 @@ export function candidateChains(bytes: Uint8Array): MeteredFilter[][] | null {
     array.length = 0;
     sets = 0;
     let split = false;
+    if (spend(ARRAY_WORK)) return false;
     for (let i = first; ; i = skip(i)) {
       const from = i;
       let set: number;
@@ -1478,18 +1835,20 @@ export function candidateChains(bytes: Uint8Array): MeteredFilter[][] | null {
         i = run.end;
         if (!run.reference) {
           walked += i - from;
+          spend(ELEMENT_WORK + i - from);
           return split; // a number: no reader applies a chain that holds one
         }
         set = run.plain && run.tokens === 2 ? objects.fetch(run.number) : objects.any;
       } else return split;
       walked += i - from;
-      if (over()) return false;
+      if (spend(ELEMENT_WORK + i - from) || over()) return false;
       if (array.length <= MAX_FILTER_NAMES) array.push(set);
       sets |= set;
     }
   };
-  for (let open = bytes.indexOf(0x5b); open >= 0; open = bytes.indexOf(0x5b, open + 1)) {
+  for (let open = bytes.indexOf(0x5b), last = Number.NEGATIVE_INFINITY, next = 0; open >= 0; next = nextNear(bytes, 0x5b, open, last), last = open, open = next) {
     const first = skip(open + 1);
+    if (spend(BRACKET_WORK)) return null;
     if (bytes[first] !== 0x2f && !isNumberStart(bytes[first])) continue; // no name or reference
     for (let poppler = false; ; poppler = true) {
       const split = walk(first, poppler);

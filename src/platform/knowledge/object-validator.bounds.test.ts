@@ -1,4 +1,4 @@
-import { inflateSync } from "node:zlib";
+import { constants, deflateRawSync, deflateSync, inflateSync } from "node:zlib";
 import { describe, expect, it, vi } from "vitest";
 
 import { ascii, concatBytes, deflateZlib, misreadStoredZlib, oneBitCodeZlib, oneBitHeaderDeflateBlocks, sha256Hex } from "./fixtures";
@@ -10,6 +10,9 @@ import * as pdfFormat from "./pdf-format";
 const decoded = vi.hoisted(() => ({
   calls: [] as { held: number; consumed: number; input: number }[],
   inflates: [] as { held: number; size: number; workLimit: number; inStep: boolean }[],
+  stricts: [] as { size: number; end: string; work: number; workLimit: number }[],
+  /** The work cap the candidate scan was given, shared with the metering after it. */
+  work: null as pdfFormat.WorkCounter | null,
 }));
 vi.mock("./pdf-format", async (importOriginal) => {
   const actual = await importOriginal<typeof pdfFormat>();
@@ -18,6 +21,15 @@ vi.mock("./pdf-format", async (importOriginal) => {
     decodeTextLayer: vi.fn((...args: Parameters<typeof actual.decodeTextLayer>) => {
       const result = actual.decodeTextLayer(...args);
       decoded.calls.push({ held: result.data.buffer.byteLength, consumed: result.consumed, input: args[0].length });
+      return result;
+    }),
+    candidateChains: vi.fn((...args: Parameters<typeof actual.candidateChains>) => {
+      decoded.work = args[1] ?? null;
+      return actual.candidateChains(...args);
+    }),
+    inflateStrict: vi.fn((...args: Parameters<typeof actual.inflateStrict>) => {
+      const result = actual.inflateStrict(...args);
+      decoded.stricts.push({ size: result.data.length, end: result.end, work: result.work, workLimit: args[2] ?? Number.POSITIVE_INFINITY });
       return result;
     }),
     inflateLenient: vi.fn((...args: Parameters<typeof actual.inflateLenient>) => {
@@ -87,10 +99,12 @@ describe("verifyCapturedObject's metering backstop, what it holds", () => {
   it.each([
     ["1-bit literals after a stored block", "literals", "decoys"],
     ["1-bit matches after a sync flush", "matches", "random"],
-  ] as const)("holds no second output where poppler's inflate at a strict start puts out what zlib's did: %s", async (_label, kind, lead) => {
-    // zlib's output, just under the budget, is held as it always was; poppler's ran beside it in a
-    // buffer of its own that grew by doubling (32 and 64 MiB at once), only to be found equal.
+  ] as const)("holds one output at a strict start where poppler's reading cannot part from zlib's: %s", async (_label, kind, lead) => {
+    // zlib's output, just under the budget, is held as it always was. poppler's inflate ran beside it
+    // (a stored block may have been there), in step; zlib's own reading now says where poppler's
+    // could part from it, and here it cannot, so that inflate does not run at all.
     decoded.inflates.length = 0;
+    decoded.stricts.length = 0;
     const z = oneBitCodeZlib(kind, MAX_DECOMPRESSED_BYTES - 100_000, lead);
     const bytes = concatBytes([
       ascii(`%PDF-1.7\n1 0 obj\n<< /Length ${z.length} /Filter /FlateDecode >>\nstream\n`),
@@ -98,30 +112,157 @@ describe("verifyCapturedObject's metering backstop, what it holds", () => {
       ascii("\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n"),
     ]);
     expect(await verify(bytes)).toMatchObject({ ok: true, outcome: "verified" });
-    expect(Math.max(...decoded.inflates.map((call) => call.size))).toBeGreaterThan(MAX_DECOMPRESSED_BYTES - 200_000);
-    expect(decoded.inflates.reduce((sum, call) => sum + call.held, 0)).toBeLessThan(MiB);
+    expect(decoded.stricts).toEqual([expect.objectContaining({ end: "ok" })]);
+    expect(decoded.stricts[0]?.size).toBeGreaterThan(MAX_DECOMPRESSED_BYTES - 200_000);
+    expect(decoded.inflates).toHaveLength(0);
   });
 
-  it("charges zlib's inflate at a strict start before poppler's runs on the same bytes, so the two share the work cap", async () => {
-    // zlib's inflate of these 200 KB of dynamic headers ran outside the cap; poppler's, beside it at
-    // the strict start (an empty stored block leads), was given the whole cap all the same. Read
-    // with no /Filter, only poppler's inflate runs: the cap is its own.
-    const z = concatBytes([
-      Uint8Array.of(0x78, 0x01, 0x00, 0x00, 0x00, 0xff, 0xff),
-      oneBitHeaderDeflateBlocks(8 * 600),
-      Uint8Array.of(0x03, 0x00, 0x00, 0x00, 0x00, 0x01),
-    ]);
-    const workLeft = async (dict: string): Promise<number> => {
-      decoded.inflates.length = 0;
-      const bytes = concatBytes([ascii(`%PDF-1.7\n1 0 obj\n${dict}\nstream\n`), z, ascii("\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n")]);
-      expect(await verify(bytes), dict).toMatchObject({ ok: true, outcome: "verified" });
-      expect(decoded.inflates, dict).toHaveLength(1);
-      return (decoded.inflates[0] as { workLimit: number }).workLimit;
-    };
-    const strict = await workLeft(`<< /Length ${z.length} /Filter /FlateDecode >>`);
-    const plain = await workLeft(`<< /Length ${z.length}               >>`); // the same length
-    expect(plain - strict).toBeGreaterThanOrEqual(z.length);
+  it("counts zlib's inflate at a strict start as work under the one cap, from the cap the candidate scan left", async () => {
+    // zlib's inflate there ran outside the cap: 20 MB of these headers took it 300 ms (and of 8-bit
+    // tables, 1.25 s) before any work counted. It is the cap's now, as poppler's is.
+    decoded.stricts.length = 0;
+    const z = concatBytes([Uint8Array.of(0x78, 0x01), oneBitHeaderDeflateBlocks(8 * 600), Uint8Array.of(0x03, 0x00, 0x00, 0x00, 0x00, 0x01)]);
+    const bytes = concatBytes([ascii(`%PDF-1.7\n1 0 obj\n<< /Length ${z.length} /Filter /FlateDecode >>\nstream\n`), z, ascii("\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n")]);
+    expect(await verify(bytes)).toMatchObject({ ok: true, outcome: "verified" });
+    const work = decoded.work as pdfFormat.WorkCounter;
+    // The cap: twice the file and one and a half times the budget, and 1 MiB of slack.
+    expect(work.limit).toBe(2 * bytes.length + 1.5 * MAX_DECOMPRESSED_BYTES + MiB);
+    const strict = decoded.stricts[0] as { work: number; workLimit: number };
+    expect(strict.work).toBe(4_762_824); // pinned: about 992 a block, the header, the last block and the Adler-32
+    expect(strict.workLimit).toBeLessThan(work.limit);
+    expect(work.spent).toBeGreaterThan(strict.work);
+    // Past the cap it is refused, as poppler's inflate is: 20 MiB of them.
+    decoded.stricts.length = 0;
+    const big = concatBytes([Uint8Array.of(0x78, 0x01), oneBitHeaderDeflateBlocks(8 * 57_000), Uint8Array.of(0x03, 0x00, 0x00, 0x00, 0x00, 0x01)]);
+    const file = concatBytes([ascii(`%PDF-1.7\n1 0 obj\n<< /Length ${big.length} /Filter /FlateDecode >>\nstream\n`), big, ascii("\nendstream\nendobj\n%%EOF\n")]);
+    expect(await verify(file)).toMatchObject({ ok: false, reason: "scan_truncated" });
+    expect(decoded.stricts).toEqual([expect.objectContaining({ end: "work" })]);
+    expect((decoded.work as pdfFormat.WorkCounter).spent).toBeLessThan((decoded.work as pdfFormat.WorkCounter).limit + 64 * 1024);
   });
+
+  it("charges each try of a candidate chain and each text-layer decode a call's weight, so many tries that read nothing reach the cap", async () => {
+    // 16 arrays of eight filters, and 4,095 data starts whose `\0~>` both readers decode (ASCII85's
+    // NUL), so each try is about 14 calls that read next to nothing: 250 ms of them were no work.
+    const L = ["/A85", "/RL", "/AHx"];
+    const chains = Array.from({ length: 16 }, (_, c) => `[/A85 ${Array.from({ length: 6 }, (_, k) => L[Math.floor(c / 3 ** k) % 3]).join(" ")} /Fl]`);
+    const bytes = concatBytes([
+      ascii(`%PDF-1.7\n2 0 obj\n<< /X ${chains.join(" ")} >>\nendobj\n`),
+      ascii("stream\n\x00~>\n".repeat(4_095)),
+      ascii("trailer\n<< /Root 1 0 R >>\n%%EOF\n"),
+    ]);
+    decoded.calls.length = 0;
+    expect(await verify(bytes)).toMatchObject({ ok: true, outcome: "verified" });
+    const work = decoded.work as pdfFormat.WorkCounter;
+    expect(decoded.calls.length).toBeGreaterThan(800_000);
+    expect(work.spent).toBeGreaterThanOrEqual(100 * decoded.calls.length);
+    expect(work.spent).toBeGreaterThan(0.9 * work.limit);
+  });
+
+  it("counts a small file's work exactly: the scan, a strict start, data starts, tries and inflates", async () => {
+    // Pinned: a weight changed here (`TRY_WORK`, `START_WORK`, `INFLATE_CALL_WORK`, `LAYER_CALL_WORK`,
+    // the scan's) is a decision on what a unit costs, not an accident.
+    const z = new Uint8Array(deflateSync(ascii("BT /F1 12 Tf (hello) Tj ET\n".repeat(40))));
+    const bytes = concatBytes([
+      ascii(`%PDF-1.7\n1 0 obj\n<< /Length ${z.length} /Filter /FlateDecode >>\nstream\n`),
+      z,
+      ascii("\nendstream\nendobj\n2 0 obj\n<< /X [/AHx /Fl] /Y [/Fl /A85] >>\nstream\n789c>\nendstream\nendobj\n"),
+      ascii("stream\nx\x9c\x03\x00\nendstream\n%%EOF\n"),
+    ]);
+    expect(await verify(bytes)).toMatchObject({ ok: true, outcome: "verified" });
+    expect((decoded.work as pdfFormat.WorkCounter).spent).toBe(9_839);
+  });
+
+  it.each([
+    ["[/", "[/"],
+    ["[0", "[0"],
+    ["[/A/", "[/A/"],
+    ["obj /Foo", "\nobj /Foo"],
+  ])("charges the candidate scan against the cap, on 20 MiB of %s", async (_label, unit) => {
+    // Each array walked and each name object read cost 40 to 80 ns, and none of it was work: 20 MB of
+    // `[/` took 600 ms past the cap.
+    const head = ascii("%PDF-1.7\n");
+    const tail = ascii("\n%%EOF\n");
+    const body = new Uint8Array(MAX_UPLOAD_BYTES - head.length - tail.length);
+    const pattern = ascii(unit);
+    for (let k = 0; k < body.length; k += 1) body[k] = pattern[k % pattern.length] as number;
+    const result = await verify(concatBytes([head, body, tail]));
+    const work = decoded.work as pdfFormat.WorkCounter;
+    const units = body.length / pattern.length;
+    expect(work.spent).toBeGreaterThan(Math.min(work.limit, 20 * units));
+    if (work.spent > work.limit) expect(result).toMatchObject({ ok: false, reason: "scan_truncated" });
+    else expect(result).toMatchObject({ ok: true });
+  });
+
+  it.each([
+    ["one stream", 1, 0],
+    ["two streams", 2, 0],
+    ["one stream, a sync flush every 4 KB (52 MB out)", 1, 4096],
+  ] as const)("verifies large ordinary Flate text, 18 MB in and 60 MB out, with room under the cap: %s", async (_label, count, flush) => {
+    // Default zlib (level 6), words of text: zlib's inflate and poppler's beside it (a stored block may
+    // have been there) and zlib's own weight, with each table charged an entry a unit, passed the cap.
+    let state = 1234;
+    const next = (): number => (state = (Math.imul(state, 1103515245) + 12345) >>> 0) / 2 ** 32;
+    const words = ["BT", "ET", "Tj", "Td", "/F1", "12", "0", "1", "re", "f", "q", "Q", "cm"];
+    const base: number[] = [];
+    while (base.length < 4_000_000) {
+      const word = next() < 0.25 ? (words[Math.floor(next() * words.length)] as string) : Array.from({ length: 1 + Math.floor(next() * 8) }, () => "ABC"[Math.floor(next() * 3)]).join("");
+      for (const ch of `${word} `) base.push(ch.charCodeAt(0));
+    }
+    /** `size` bytes of the text, repeated, a letter changed every 997 bytes so that matches stay short. */
+    const text = (size: number): Uint8Array => {
+      const out = new Uint8Array(size);
+      for (let at = 0; at < size; at += base.length) out.set(base.slice(0, Math.min(base.length, size - at)), at);
+      for (let at = 0; at < size; at += 997) out[at] = 0x41 + Math.floor(next() * 3);
+      return out;
+    };
+    const adler32 = (bytes: Uint8Array): number => {
+      let a = 1;
+      let b = 0;
+      for (let at = 0; at < bytes.length; at += 5552) {
+        for (let k = at, end = Math.min(at + 5552, bytes.length); k < end; k += 1) {
+          a += bytes[k] as number;
+          b += a;
+        }
+        a %= 65521;
+        b %= 65521;
+      }
+      return b * 65536 + a;
+    };
+    const size = Math.floor((flush ? 52_000_000 : 60_000_000) / count);
+    const parts: Uint8Array[] = [ascii("%PDF-1.7\n")];
+    for (let k = 0; k < count; k += 1) {
+      const raw = text(size);
+      let z: Uint8Array;
+      if (flush) {
+        // Each 4 KB its own deflate stream's blocks, ended by a sync flush: an empty stored block.
+        const blocks: Uint8Array[] = [Uint8Array.of(0x78, 0x9c)];
+        for (let at = 0; at < raw.length; at += flush) blocks.push(new Uint8Array(deflateRawSync(raw.subarray(at, at + flush), { level: 9, finishFlush: at + flush < raw.length ? constants.Z_SYNC_FLUSH : constants.Z_FINISH })));
+        const adler = adler32(raw);
+        blocks.push(Uint8Array.of(adler >>> 24, (adler >>> 16) & 0xff, (adler >>> 8) & 0xff, adler & 0xff));
+        z = concatBytes(blocks);
+      } else z = new Uint8Array(deflateSync(raw));
+      parts.push(ascii(`${k + 1} 0 obj\n<< /Length ${z.length} /Filter /FlateDecode >>\nstream\n`), z, ascii("\nendstream\nendobj\n"));
+    }
+    parts.push(ascii("trailer\n<< /Root 1 0 R >>\n%%EOF\n"));
+    const bytes = concatBytes(parts);
+    expect(bytes.length).toBeGreaterThan(17_000_000);
+    expect(await verify(bytes)).toMatchObject({ ok: true, outcome: "verified" });
+    const work = decoded.work as pdfFormat.WorkCounter;
+    expect(work.spent).toBeLessThan(0.9 * work.limit);
+  }, 30_000);
+
+  it("refuses Flate of tiny blocks a code table each, which zlib writes at memLevel 1 (the known false positive)", async () => {
+    // Huffman-only at memLevel 1: a block, and its tables, every 128 symbols. zlib inflates 20 MB of
+    // it in about 370 ms; capture's inflate counts its work, which passes the cap (about 1.6 ns a
+    // unit, so about 250 ms of it), and refuses it rather than take 600 ms past zlib. Pinned so that
+    // a change here is a decision, not an accident.
+    let state = 7;
+    const raw = Uint8Array.from({ length: 30_000_000 }, () => 0x61 + ((state = (state * 1103515245 + 12345) >>> 0) >>> 16) % 20);
+    const z = new Uint8Array(deflateSync(raw, { memLevel: 1, strategy: constants.Z_HUFFMAN_ONLY }));
+    const bytes = concatBytes([ascii(`%PDF-1.7\n1 0 obj\n<< /Length ${z.length} /Filter /FlateDecode >>\nstream\n`), z, ascii("\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n")]);
+    expect(bytes.length).toBeLessThan(MAX_UPLOAD_BYTES);
+    expect(await verify(bytes)).toMatchObject({ ok: false, reason: "scan_truncated" });
+  }, 20_000);
 
   it("tries a chain after a FlateDecode from poppler's output where it stops early in step with zlib's", async () => {
     // poppler reads the stored block a byte late, copies 255 of its spaces and stops at the empty last
