@@ -133,6 +133,7 @@ One file per packet under `supabase/tests/database/`. Claim a new number in the 
 | 035 | `035_chat_persistence` | T-104 |
 | 036 | `036_chunk_publish` | T-113 ([#136](https://github.com/TerraOI/TerraOI/issues/136)) |
 | 037 | `037_search_corpus` | T-114 ([#136](https://github.com/TerraOI/TerraOI/issues/136)) |
+| 038 | `038_cite_source_object` | T-214 ([#296](https://github.com/TerraOI/TerraOI/issues/296); reader access to cited objects: Storage policy and `cite_source_object_v1`, ADR-0014) |
 | 040 | `040_knowledge_uploads` | T-112 (merged) |
 | 041 | `041_knowledge_uploads_guard` | T-112c ([#96](https://github.com/TerraOI/TerraOI/issues/96)) |
 | 042 | `042_knowledge_storage` | T-112d ([#38](https://github.com/TerraOI/TerraOI/issues/38); Storage RLS and `find_upload_session_v1`) |
