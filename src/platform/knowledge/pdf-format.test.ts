@@ -4,6 +4,8 @@ import { ascii, ascii85Encode, concatBytes, deflateZlib, longCodeDeflateBlock, t
 import {
   decodeTextLayer,
   detectPdfFeatures,
+  filterReadings,
+  MORE_FILTERS,
   readStream,
   type LayerReader,
   type TextLayer,
@@ -156,6 +158,11 @@ describe("parseFilterChain routes a filter a reader reads and the strict chain d
     ["a later /Filter past an early >>", "<< /Filter /FlateDecode /Foo >> /Filter [/Fl /Fl] >>"],
     ["a later /Filter spelled otherwise", "<< /Filter /FlateDecode /Filter /Fl >>"],
     ["/F after a string with an escaped backslash", "<< /T (a\\\\) /F /D >>"],
+    // Where a reader's parse gives up, the strict chain is not taken on trust.
+    ["a lone ) where a value belongs", "<< /Filter /FlateDecode /Foo ) >>"],
+    ["a lone > where a value belongs", "<< /Filter /FlateDecode /Foo > /Bar 1 >>"],
+    ["dictionaries nested past the reader parse's limit", `<< /Filter /FlateDecode /A ${"<< /B ".repeat(70)}1 ${">> ".repeat(70)}>>`],
+    ["a last key with no value, which takes the dictionary's own >>", "<< /F [] /F [ 1 /Fl ] /F >>"],
   ])("%s", (_label, dict) => {
     expect(parseFilterChain(dict)).toEqual([UNREADABLE_FILTER]);
     expect(isFlateOnlyChain(parseFilterChain(dict))).toBe(false);
@@ -171,7 +178,7 @@ describe("parseFilterChain routes a filter a reader reads and the strict chain d
       "<< /Filters /FlateDecode /FFilter /FlateDecode /Fil#74ers /Fl >>",
       "<< /F (synthetic-external.bin) >>", // a file specification string (§7.3.8.2, Table 5)
       "<< /F << /Type /Filespec /F (synthetic-external.bin) >> >>",
-      "<< /F [] /F [ 1 /Fl ] /F >>",
+      "<< /F [] /F [ 1 /Fl ] >>",
       "<< /Fi /FlateDecode /Filte /Fl /Fil#74 /Fl /FilterX /Fl >>", // prefixes and extensions of Filter
       "<< /Type /Annot /F 4 >>", // annotation flags (Table 165): a number
       "<< /Title (/F /Fl) /T <2F462F466C> >>",
@@ -204,7 +211,7 @@ describe("parseFilterChain routes a filter a reader reads and the strict chain d
   ])("stays linear on 4 MB of %s", (_label, unit) => {
     const dict = `<< /Length 4 ${unit.repeat(Math.floor(4_000_000 / unit.length))}>>`;
     const started = performance.now();
-    expect(parseFilterChain(dict)).toEqual(unit.startsWith("/Filter") ? ["F", "F", "F", "F", "F", "F", "F", "F"] : [UNREADABLE_FILTER]);
+    expect(parseFilterChain(dict)).toEqual([UNREADABLE_FILTER]);
     expect(performance.now() - started).toBeLessThan(750);
   });
 });
@@ -238,13 +245,30 @@ describe("parseFilterChain reads [] only when no reading finds a filter", () => 
     expect(parseFilterChain("<< /Filter /Flate#44ecode >>")).toEqual(["Flate#44ecode"]);
     expect(parseFilterChain("<< /Filter /FlateDecode /F /LZW >>")).toEqual(["FlateDecode"]);
     expect(parseFilterChain("<< /Length 5 /F (synthetic-external.bin) >>")).toEqual([]);
-    expect(parseFilterChain("/Length 5 >>")).toEqual([]);
-    expect(parseFilterChain(" /Length 5 /DecodeParms << /K 1 >> /Foo [1 2] >> % done\n")).toEqual([]);
+    // A fragment without its `<<` is no dictionary a reader parses: routed, however plain.
+    expect(parseFilterChain("/Length 5 >>")).toEqual([UNREADABLE_FILTER]);
+    expect(parseFilterChain(" /Length 5 /DecodeParms << /K 1 >> /Foo [1 2] >> % done\n")).toEqual([UNREADABLE_FILTER]);
     // A comment before the `<<` (§7.2.3: wherever whitespace may be) leaves the dictionary rooted.
     // Read as a fragment, its own `>>` never closed it, and a plain stream routed.
     expect(parseFilterChain("\n% writer comment\n<< /Length 5 >>\n")).toEqual([]);
     expect(parseFilterChain("%a\r%b\n << /Length 5 /Filter /FlateDecode >>")).toEqual(["FlateDecode"]);
   });
+});
+
+describe("filterReadings", () => {
+  it("reads every chain the strict scan or a reader takes, names decoded", () => {
+    expect(filterReadings("<< /Filter /FlateDecode >>")).toEqual({ strict: ["FlateDecode"], loose: [["FlateDecode"]], parsed: true });
+    expect(filterReadings("<< /Foo >> /F [/A#48x /Fl] >>")).toEqual({ strict: [], loose: [["AHx", "Fl"]], parsed: true });
+    expect(filterReadings("<< /Filter /DCTDecode /F [/AHx /Fl] >>").loose).toEqual([["DCTDecode"]]); // `/F` is not read beside `/Filter`
+    expect(filterReadings("<< /Filter /Fl /Filter [/A85 6 0 R] >>").loose).toEqual([["Fl"], ["A85", UNREADABLE_FILTER]]);
+    expect(filterReadings(`<< /Filter [${"/RL ".repeat(9)}] >>`).loose).toEqual([[..."RL".repeat(8).match(/RL/g)!, MORE_FILTERS]]);
+    // A dictionary a reader's parse does not close: every such key anywhere, an over-read.
+    expect(filterReadings("<< /Filter /Fl /Foo ) /DecodeParms << /Filter [/AHx /Fl] >> >>")).toMatchObject({
+      loose: [["Fl"], ["AHx", "Fl"]],
+      parsed: false,
+    });
+  });
+
 });
 
 describe("decodeTextLayer", () => {

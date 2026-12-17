@@ -227,6 +227,9 @@ describe("extractPdfTextLayer", () => {
     ["a reference in a /F array", "<< /Length {length} /F [90 0 R] >>", "unsupported_filter_unparsed"],
     ["the empty name under /F", "<< /Length {length} /F / >>", "unsupported_filter_unparsed"],
     ["a text layer alone under /F", "<< /Length {length} /F [/AHx] >>", "unsupported_filter_unparsed"],
+    // A dictionary a reader's parse gives up on: the strict chain is not taken on trust.
+    ["an error token where a value belongs", "<< /Length {length} /Filter /FlateDecode /Foo ) >>", "unsupported_filter_unparsed"],
+    ["dictionaries nested deeper than the reader parse follows", `<< /Length {length} /Filter /FlateDecode /A ${"<< /B ".repeat(70)}1 ${">> ".repeat(70)}>>`, "unsupported_filter_unparsed"],
   ])("%s routes the document and never publishes the stored bytes", async (_label, dict, note) => {
     const pdf = latin1(await syntheticPdfWithContentStream(dict, ascii(STORED)));
     const at = pdf.indexOf("trailer");

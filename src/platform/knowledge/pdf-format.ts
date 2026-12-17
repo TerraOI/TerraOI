@@ -285,19 +285,22 @@ function readFilterValue(text: string, at: number): string[] {
  * And a dictionary that never closes is *unreadable*, not *unfiltered*: `[]` tells every caller
  * "there is no `/Filter`, the payload is stored as written", which is how an unclosed `<<` would hand
  * the extractor a payload to publish as the document's text layer. Only a balanced scan may answer
- * that way. A fragment without its leading `<<` (what `readStream` passes when the object's body does
- * not start with one) is balanced only when one `>>` closes it, with no `[` left open, and nothing
- * but whitespace or comments follows.
+ * that way.
  *
- * Nor may it answer with a chain a real reader may not take (`readersMayDisagree`): a reader that
- * finds a filter where this scan finds none, a later `/Filter` that replaces this one, or a reference
- * as the value makes the chain `[UNREADABLE_FILTER]`. The extractor decodes only the strict chain, so
- * a stream whose stored bytes some reader decodes further is never published as text, and a strict
- * `[FlateDecode]` a reader reads as `[FlateDecode FlateDecode]` is not inflated one hop and published.
+ * Nor may it answer with a chain a real reader may not take (`filterReadings`): a reader that finds
+ * a filter where this scan finds none, a later `/Filter` that replaces this one, a reference as the
+ * value, or a dictionary a reader's parse does not close (a fragment without its `<<` included) makes
+ * the chain `[UNREADABLE_FILTER]`. The extractor decodes only the strict chain, so a stream whose
+ * stored bytes some reader decodes further is never published as text, and a strict `[FlateDecode]`
+ * a reader reads as `[FlateDecode FlateDecode]` is not inflated one hop and published.
  */
 export function parseFilterChain(dict: string): string[] {
-  const own = ownFilterChain(dict);
-  return own === null || readersMayDisagree(dict, own) ? [UNREADABLE_FILTER] : own;
+  const { strict, loose, parsed } = filterReadings(dict);
+  if (strict === null || !parsed) return [UNREADABLE_FILTER];
+  const expected = spelled(strict);
+  // Past `MAX_FILTER_NAMES` the strict chain is cut too (`readFilterValue`): the names read must agree.
+  const disagrees = (names: readonly string[]) => strict.length === 0 || names.filter((name) => name !== MORE_FILTERS).join("/") !== expected;
+  return loose.some(disagrees) ? [UNREADABLE_FILTER] : strict;
 }
 
 /** The strict scan behind `parseFilterChain`: null when the dictionary does not balance. */
@@ -309,7 +312,6 @@ function ownFilterChain(dict: string): string[] | null {
   const rooted = dict.startsWith("<<", i);
   if (rooted) i += 2;
   let depth = 1;
-  let brackets = 0;
   let closed = false;
   while (i < dict.length) {
     const ch = dict[i] as string;
@@ -344,19 +346,9 @@ function ownFilterChain(dict: string): string[] | null {
     if (ch === "/" && depth === 1 && dict.startsWith("Filter", i + 1) && isDelimiterAt(dict, i + 7)) {
       return readFilterValue(dict, i + 7);
     }
-    if (ch === "[") brackets += 1;
-    else if (ch === "]") brackets -= 1;
     i += 1;
   }
-  if (rooted) return closed ? [] : null;
-  if (!closed || brackets !== 0) return null;
-  // Unrooted: whatever follows the `>>` that closed it is outside every dictionary this scan knows.
-  for (;;) {
-    while (isPdfWhitespace(dict, i)) i += 1;
-    if (dict[i] !== "%") break;
-    i = skipPdfComment(dict, i);
-  }
-  return i >= dict.length ? [] : null;
+  return rooted && !closed ? null : [];
 }
 
 /**
@@ -422,8 +414,9 @@ function referenceEnd(text: string, at: number): number {
 /**
  * The filter names a loose value spells (decoded, abbreviations kept as written): one name, or the
  * names an array starts with. A reference, as the value or as an array element, is a filter this
- * parser cannot see, so it reads as `UNREADABLE_FILTER`. Null when the value is no filter at all (a
- * string, a dictionary, a number, an empty array).
+ * parser cannot see, so it reads as `UNREADABLE_FILTER`. An array is read to `MAX_FILTER_NAMES`
+ * names, and `MORE_FILTERS` marks one that goes on past them. Null when the value is no filter at
+ * all (a string, a dictionary, a number, an empty array).
  */
 function looseFilterNames(text: string, at: number): string[] | null {
   let i = skipWhitespaceAndComments(text, at);
@@ -446,12 +439,36 @@ function looseFilterNames(text: string, at: number): string[] | null {
     }
     i = skipWhitespaceAndComments(text, i);
   }
+  if (names.length === MAX_FILTER_NAMES && (text.charCodeAt(i) === 0x2f || referenceEnd(text, i) >= 0)) names.push(MORE_FILTERS);
   return names.length > 0 ? names : null;
 }
 
+/** Ends a loose reading whose array names more filters than `MAX_FILTER_NAMES` (`looseFilterNames`). */
+export const MORE_FILTERS = "more_filters";
+
+/** A stream dictionary's `/Filter` as the strict scan reads it and as real readers may (`filterReadings`). */
+export interface FilterReadings {
+  /** The strict chain, as written (`ownFilterChain`); null when the dictionary does not balance. */
+  strict: string[] | null;
+  /**
+   * The value of each key a reader may take for the filter (`looseFilterNames`: names decoded,
+   * abbreviations kept, a reference read as `UNREADABLE_FILTER`): each `/Filter` key, and each `/F`
+   * key when the strict scan found no `/Filter`. With a strict chain, a value that is no filter at all
+   * reads as `[UNREADABLE_FILTER]`; without one, it is left out.
+   */
+  loose: string[][];
+  /**
+   * Whether a reader's parse of the dictionary closed it (`readerDictionaryEnd`), so `loose` holds the
+   * keys of its own level only. When it did not (a nesting limit, a lone `)` or `>`, no `>>`), `loose`
+   * holds every such key anywhere instead, nested, in value position or past an early `>>`: an
+   * over-read, which is the safe side for metering; `parseFilterChain` routes such a dictionary.
+   */
+  parsed: boolean;
+}
+
 /**
- * Whether a real reader may read `dict`'s filter other than as `own`, the strict chain. `ownFilterChain`
- * reads the chain the way the spec writes it; poppler and pdf.js are more forgiving:
+ * The readings of `dict`'s filter. `ownFilterChain` reads the chain the way the spec writes it;
+ * poppler and pdf.js are more forgiving:
  *
  * - they keep the *last* `/Filter` of a dictionary, and take `/F` when there is no `/Filter`;
  * - a key or value may be spelled with `#xx` escapes (§7.3.5), and §8.9.7's abbreviations (`/Fl`)
@@ -460,30 +477,27 @@ function looseFilterNames(text: string, at: number): string[] | null {
  *   /FlateDecode >>` keeps reading past the first `>>`;
  * - a value may be a reference, which they follow.
  *
- * So the dictionary is read as they parse it (`readerDictionaryEnd`), and every `/Filter` key of its
- * own level must spell `own`, name for name once escapes are decoded; with no strict chain, no
- * `/Filter` or `/F` key of that level may hold a filter (`looseFilterNames`: a name, an array of
- * names, a reference). A dictionary they cannot parse that way falls back to every `/Filter` (and,
- * with no strict chain, `/F`) key anywhere, nested, in value position or past an early `>>`: that
- * over-reads on purpose, since a false "yes" routes the stream. Linear: each key reads at most
- * `MAX_FILTER_NAMES` names of its value.
+ * So the dictionary is read as they parse it (`readerDictionaryEnd`), keys of its own level only.
+ * Linear: each key reads at most `MAX_FILTER_NAMES` names of its value.
  */
-function readersMayDisagree(dict: string, own: readonly string[]): boolean {
-  const expected = own.length > 0 ? spelled(own) : null;
-  /** Whether the filter value at `at` is one a reader may take other than as `own`. */
-  const disagrees = (at: number): boolean => {
+export function filterReadings(dict: string): FilterReadings {
+  const strict = ownFilterChain(dict);
+  // With a strict chain there is a `/Filter`, so a reader never looks at `/F`.
+  const withF = strict === null || strict.length === 0;
+  const loose: string[][] = [];
+  const read = (at: number): void => {
     const names = looseFilterNames(dict, at);
-    return expected === null ? names !== null : (names ?? [UNREADABLE_FILTER]).join("/") !== expected;
+    if (names) loose.push(names);
+    else if (!withF) loose.push([UNREADABLE_FILTER]);
   };
   const bytes = new Uint8Array(dict.length);
   for (let i = 0; i < dict.length; i += 1) bytes[i] = dict.charCodeAt(i);
-  const values: number[] = [];
   const close = readerDictionaryEnd(bytes, 0, bytes.length, (key, value) => {
-    // With a strict chain there is a `/Filter`, so a reader never looks at `/F`.
     const found = filterKeyAt(dict, key + 1);
-    if (found && found.end === value && (!found.isF || expected === null)) values.push(value);
+    if (found && found.end === value && (!found.isF || withF)) read(value);
   });
-  if (close >= 0) return values.some(disagrees);
+  if (close >= 0) return { strict, loose, parsed: true };
+  loose.length = 0;
   let i = 0;
   while (i < dict.length) {
     const code = dict.charCodeAt(i);
@@ -497,19 +511,19 @@ function readersMayDisagree(dict: string, own: readonly string[]): boolean {
     }
     if (code === 0x3c) {
       // `<<` opens a dictionary, which counts for nothing here; `<` a hex string, read to its `>`.
-      const close = dict.charCodeAt(i + 1) === 0x3c ? i + 1 : dict.indexOf(">", i + 1);
-      i = close < 0 ? dict.length : close + 1;
+      const end = dict.charCodeAt(i + 1) === 0x3c ? i + 1 : dict.indexOf(">", i + 1);
+      i = end < 0 ? dict.length : end + 1;
       continue;
     }
     i += 1;
     if (code !== 0x2f) continue;
     const key = filterKeyAt(dict, i);
-    if (key && !(key.isF && expected !== null) && disagrees(key.end)) return true;
+    if (key && (!key.isF || withF)) read(key.end);
   }
-  return false;
+  return { strict, loose, parsed: false };
 }
 
-/** A chain's names with their escapes decoded, joined: what `readersMayDisagree` compares. */
+/** A chain's names with their escapes decoded, joined: what `parseFilterChain` compares. */
 const spelled = (names: readonly string[]): string => names.map((name) => decodeNameAt(name, 0, MAX_FILTER_NAME_CHARS).name).join("/");
 
 /** Bytes that end a name token (§7.2.2 whitespace and delimiters), as a table: hot in `hasNameToken`. */
