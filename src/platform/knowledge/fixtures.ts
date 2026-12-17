@@ -373,7 +373,6 @@ async function buildDeflatedZip(parts: ReadonlyArray<{ name: string; data: Uint8
   return concatBytes([...locals, ...centrals, eocd]);
 }
 
-/** One MiB past the production decompression budget (`MAX_DECOMPRESSED_BYTES`, 64 MiB). */
 /**
  * `count` raw DEFLATE blocks (RFC 1951), none of them final, each only an end code in dynamic Huffman
  * form: 60 bits in, nothing out, and three code tables for a decoder to build per block. The 15
@@ -452,6 +451,7 @@ export function longCodeDeflateBlock(size: number): Uint8Array {
   return Uint8Array.from(out);
 }
 
+/** One MiB past the production decompression budget (`MAX_DECOMPRESSED_BYTES`, 64 MiB). */
 export const OOXML_BOMB_INFLATED_BYTES = 65 * 1024 * 1024;
 
 /**

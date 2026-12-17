@@ -230,6 +230,8 @@ describe("extractPdfTextLayer", () => {
     // A dictionary a reader's parse gives up on: the strict chain is not taken on trust.
     ["an error token where a value belongs", "<< /Length {length} /Filter /FlateDecode /Foo ) >>", "unsupported_filter_unparsed"],
     ["dictionaries nested deeper than the reader parse follows", `<< /Length {length} /Filter /FlateDecode /A ${"<< /B ".repeat(70)}1 ${">> ".repeat(70)}>>`, "unsupported_filter_unparsed"],
+    // A comment before the `<<`: the strict scan reads a fragment, so its `/Filter` is nested.
+    ["a comment before <<", "% writer comment\n<< /Length {length} /Filter /FlateDecode >>", "unsupported_filter_unparsed"],
   ])("%s routes the document and never publishes the stored bytes", async (_label, dict, note) => {
     const pdf = latin1(await syntheticPdfWithContentStream(dict, ascii(STORED)));
     const at = pdf.indexOf("trailer");
@@ -244,6 +246,10 @@ describe("extractPdfTextLayer", () => {
     ["a later /Filter", "<< /Length {length} /Filter /FlateDecode /Filter [/FlateDecode /FlateDecode] >>"],
     ["a later /Filter past an early >>", "<< /Length {length} /Filter /FlateDecode /Foo >> /Filter [/Fl /Fl] >>"],
     ["a later /Filter spelled otherwise", "<< /Length {length} /Filter /FlateDecode /Filter [/Fl /Fl] >>"],
+    // A `/Filter` token where no key belongs: poppler, finding no `/Filter` key, takes `/F`.
+    ["a /F beside a /Filter value", "<< /F [/Fl /Fl] /Length {length} /K /Filter /FlateDecode /X 1 >>"],
+    ["a /F beside a /Filter in an array", "<< /F [/Fl /Fl] /Length {length} /K [/Filter /FlateDecode] >>"],
+    ["a /F beside a /Filter key (pdf.js takes /F first)", "<< /Filter /FlateDecode /F [/Fl /Fl] /Length {length} >>"],
   ])("%s that disagrees with the strict FlateDecode routes, never one hop published", async (_label, dict) => {
     // Poppler and pdf.js keep the last `/Filter` and inflate twice; the strict chain reads the first
     // and would inflate once, publishing the inner zlib stream as the page's text.
@@ -274,7 +280,6 @@ describe("extractPdfTextLayer", () => {
     ["a comment", "<< /Length {length} %stream\n /Filter /FlateDecode >>"],
     ["a hex string", "<< /Length {length} /T <stream> /Filter /FlateDecode >>"],
     ["a name after /Filter", "<< /Length {length} /Filter /FlateDecode /Mainstream true >>"],
-    ["a comment before <<", "% writer comment\n<< /Length {length} /Filter /FlateDecode >>"],
   ])("reads the dictionary to its own >> past `stream` bytes in %s, as poppler does", async (_label, dict) => {
     // The first `stream` bytes used to end the dictionary: its `/Filter` unseen (the page routed) or
     // its data started mid-dictionary (capture refused it as malformed). pdftotext reads all of them.
@@ -288,14 +293,6 @@ describe("extractPdfTextLayer", () => {
     const result = await extractPdfTextLayer(await syntheticPdfWithContentStream("% writer comment\n<< /Length {length} >>", ascii(STORED)));
     expect(result).toMatchObject({ outcome: "extracted", notes: [] });
     expect(result.text).toContain("STORED-BYTES-A-READER-WOULD-DECODE");
-  });
-
-  it("a stream with an indirect /Length and no endstream is read to its endobj, not lost", async () => {
-    const pdf = latin1(await syntheticPdfWithContentStream("<< /Length 6 0 R /Filter /FlateDecode >>", await deflateZlib(ascii(STORED))));
-    const cut = pdf.replace(/\nendstream\nendobj\n(?=trailer)/, "\n\nendobj\n");
-    expect(cut).not.toContain("endstream\nendobj\ntrailer");
-    const result = await extractPdfTextLayer(fromLatin1(cut));
-    expect(result).toMatchObject({ outcome: "extracted", notes: [] });
   });
 
   it("a /F that names a file, not a filter, leaves the stored content as it was read", async () => {

@@ -41,6 +41,8 @@ export interface PdfStreamData {
    * `[UNREADABLE_FILTER]` instead, so a malformed entry is never mistaken for "stored as written".
    */
   filters: string[];
+  /** The strict scan's chain, before `parseFilterChain` checks it against a reader's: what capture's strict metering inflates. */
+  strictFilters: string[];
   /**
    * Set only when `data` was read up to `endstream` (no usable `/Length`) and ended in CR LF: the
    * same bytes with that CR kept. Either the EOL was CR LF or it was a lone LF after a data byte of
@@ -51,8 +53,8 @@ export interface PdfStreamData {
 
 export function indexOfAscii(haystack: Uint8Array, needle: string, from = 0): number {
   const first = needle.charCodeAt(0);
-  for (let i = from; i <= haystack.length - needle.length; i += 1) {
-    if (haystack[i] !== first) continue;
+  // The native `indexOf` finds each candidate first byte: capture runs this over every byte of a file.
+  for (let i = haystack.indexOf(first, Math.max(from, 0)); i >= 0 && i <= haystack.length - needle.length; i = haystack.indexOf(first, i + 1)) {
     let matched = true;
     for (let j = 1; j < needle.length; j += 1) {
       if (haystack[i + j] !== needle.charCodeAt(j)) {
@@ -65,20 +67,14 @@ export function indexOfAscii(haystack: Uint8Array, needle: string, from = 0): nu
   return -1;
 }
 
-const LATIN1_CHUNK = 8192;
-
 /**
- * Decodes a byte slice as latin1, so one byte is one character (PDF strings are byte strings). In
- * chunks: one `+=` per byte took half a second over a 19 MB dictionary, this takes 50 ms.
- * (`TextDecoder("latin1")` is windows-1252, which differs at 0x80-0x9F.)
+ * Decodes a byte slice as latin1, so one byte is one character (PDF strings are byte strings), in
+ * 8 KB chunks: a `+=` per byte took 500 ms over a 19 MB dictionary. (`TextDecoder("latin1")` is windows-1252.)
  */
 export function sliceLatin1(bytes: Uint8Array, start: number, end: number): string {
   const parts: string[] = [];
   const stop = Math.min(end, bytes.length);
-  for (let i = start; i < stop; i += LATIN1_CHUNK) {
-    // `apply` takes the typed array as it is; a spread iterates it first, five times slower here.
-    parts.push(String.fromCharCode.apply(null, bytes.subarray(i, Math.min(stop, i + LATIN1_CHUNK)) as unknown as number[]));
-  }
+  for (let i = start; i < stop; i += 8192) parts.push(String.fromCharCode.apply(null, bytes.subarray(i, Math.min(stop, i + 8192)) as unknown as number[]));
   return parts.join("");
 }
 
@@ -287,28 +283,32 @@ function readFilterValue(text: string, at: number): string[] {
  * the extractor a payload to publish as the document's text layer. Only a balanced scan may answer
  * that way.
  *
- * Nor may it answer with a chain a real reader may not take (`filterReadings`): a reader that finds
- * a filter where this scan finds none, a later `/Filter` that replaces this one, a reference as the
- * value, or a dictionary a reader's parse does not close (a fragment without its `<<` included) makes
- * the chain `[UNREADABLE_FILTER]`. The extractor decodes only the strict chain, so a stream whose
- * stored bytes some reader decodes further is never published as text, and a strict `[FlateDecode]`
- * a reader reads as `[FlateDecode FlateDecode]` is not inflated one hop and published.
+ * Nor with a chain a real reader may not take. poppler and pdf.js read `#xx` escapes (§7.3.5), §8.9.7's
+ * abbreviations, `/F` as the filter, the last of two `/Filter` keys, keys past an early `>>` and
+ * references (`readerFilterValues`): any `/Filter` or `/F` value at the dictionary's own level that
+ * spells another chain, or a dictionary a reader-style parse does not close, makes it `[UNREADABLE_FILTER]`.
  */
 export function parseFilterChain(dict: string): string[] {
-  const { strict, loose, parsed } = filterReadings(dict);
-  if (strict === null || !parsed) return [UNREADABLE_FILTER];
-  const expected = spelled(strict);
-  // Past `MAX_FILTER_NAMES` the strict chain is cut too (`readFilterValue`): the names read must agree.
-  const disagrees = (names: readonly string[]) => strict.length === 0 || names.filter((name) => name !== MORE_FILTERS).join("/") !== expected;
-  return loose.some(disagrees) ? [UNREADABLE_FILTER] : strict;
+  const bytes = new Uint8Array(dict.length);
+  for (let i = 0; i < dict.length; i += 1) bytes[i] = dict.charCodeAt(i);
+  return filterChains(dict, readerFilterValues(bytes, 0, bytes.length).values).filters;
+}
+
+/** `parseFilterChain` of `dict` given its reader-read `values`, and the strict chain it checks. */
+function filterChains(dict: string, values: string[][] | null): { filters: string[]; strict: string[] } {
+  const strict = ownFilterChain(dict);
+  if (strict === null) return { filters: [UNREADABLE_FILTER], strict: [UNREADABLE_FILTER] };
+  const expected = strict.map(decodeNameText).join("/");
+  const agrees = (names: readonly string[]) => strict.length > 0 && names.filter((name) => name !== MORE_FILTERS).join("/") === expected;
+  return { filters: values !== null && values.every(agrees) ? strict : [UNREADABLE_FILTER], strict };
 }
 
 /** The strict scan behind `parseFilterChain`: null when the dictionary does not balance. */
 function ownFilterChain(dict: string): string[] | null {
   // Consume the dictionary's own `<<` when it is there, so "level 1" means the dictionary these
-  // keys belong to. A fragment without it is scanned as if already inside it. A comment may come
-  // before it, as anywhere whitespace may (§7.2.3): `N 0 obj % note` then `<<` is still rooted.
-  let i = skipWhitespaceAndComments(dict, 0);
+  // keys belong to. A fragment without it is scanned as if already inside it.
+  let i = 0;
+  while (isPdfWhitespace(dict, i)) i += 1;
   const rooted = dict.startsWith("<<", i);
   if (rooted) i += 2;
   let depth = 1;
@@ -351,175 +351,87 @@ function ownFilterChain(dict: string): string[] | null {
   return rooted && !closed ? null : [];
 }
 
-/**
- * A name token's decoded characters (§7.3.5: `#xx` is one byte), from just past its `/`, stopping
- * after `max` of them; `next` is the index where reading stopped.
- */
-function decodeNameAt(text: string, at: number, max: number): { name: string; next: number } {
+/** A name with its `#xx` escapes decoded (§7.3.5). */
+const decodeNameText = (name: string): string =>
+  name.replace(/#([0-9A-Fa-f]{2})/g, (_, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
+
+/** The name token from `at` (past its `/`), escapes decoded, at most `max` characters; `next` is where it stopped. */
+function decodeName(bytes: Uint8Array, at: number, max: number): { name: string; next: number } {
+  let name = "";
   let i = at;
-  while (i < text.length && i - at < max && NAME_END[text.charCodeAt(i)] !== 1 && text.charCodeAt(i) !== 0x23) i += 1;
-  if (i === text.length || i - at === max || NAME_END[text.charCodeAt(i)] === 1) return { name: text.slice(at, i), next: i };
-  let name = text.slice(at, i); // an escape: decoded from here on
-  while (i < text.length && NAME_END[text.charCodeAt(i)] !== 1 && name.length < max) {
-    const hi = text.charCodeAt(i) === 0x23 ? hexDigit(text.charCodeAt(i + 1)) : -1;
-    const lo = hi >= 0 ? hexDigit(text.charCodeAt(i + 2)) : -1;
-    name += lo >= 0 ? String.fromCharCode(hi * 16 + lo) : text[i];
+  while (i < bytes.length && name.length < max && NAME_END[bytes[i] as number] !== 1) {
+    const hi = bytes[i] === 0x23 ? hexDigit(bytes[i + 1]) : -1;
+    const lo = hi >= 0 ? hexDigit(bytes[i + 2]) : -1;
+    name += String.fromCharCode(lo >= 0 ? hi * 16 + lo : (bytes[i] as number));
     i += lo >= 0 ? 3 : 1;
   }
   return { name, next: i };
 }
 
-/** The name token from `at` (just past its `/`) when it decodes to `Filter` or `F`: where it ends, and which. */
-function filterKeyAt(text: string, at: number): { end: number; isF: boolean } | null {
-  const { name, next } = decodeNameAt(text, at, 7);
-  return name === "Filter" || name === "F" ? { end: next, isF: name === "F" } : null;
-}
-
-function skipWhitespaceAndComments(text: string, at: number): number {
+/** `N G R` (§7.3.10) from `at`: the index past the `R`, or -1. */
+function referenceEnd(bytes: Uint8Array, at: number): number {
   let i = at;
-  for (;;) {
-    while (PDF_SPACE[text.charCodeAt(i)] === 1) i += 1;
-    if (text.charCodeAt(i) !== 0x25) return i;
-    i = skipPdfComment(text, i);
+  for (let part = 0; part < 2; part += 1) {
+    const digits = i;
+    while (isDigit(bytes[i])) i += 1;
+    if (i === digits || PDF_SPACE[bytes[i] as number] !== 1) return -1;
+    while (PDF_SPACE[bytes[i] as number] === 1) i += 1;
   }
-}
-
-/** `N G R` (§7.3.10) starting at `at`: the index past the `R`, or -1. */
-function referenceEnd(text: string, at: number): number {
-  let i = at;
-  while (isDigit(text.charCodeAt(i))) i += 1;
-  if (i === at || PDF_SPACE[text.charCodeAt(i)] !== 1) return -1;
-  while (PDF_SPACE[text.charCodeAt(i)] === 1) i += 1;
-  const generation = i;
-  while (isDigit(text.charCodeAt(i))) i += 1;
-  if (i === generation || PDF_SPACE[text.charCodeAt(i)] !== 1) return -1;
-  while (PDF_SPACE[text.charCodeAt(i)] === 1) i += 1;
-  if (text.charCodeAt(i) !== 0x52 || !(i + 1 >= text.length || NAME_END[text.charCodeAt(i + 1)] === 1)) return -1;
-  return i + 1;
+  return bytes[i] === 0x52 && (i + 1 >= bytes.length || NAME_END[bytes[i + 1] as number] === 1) ? i + 1 : -1;
 }
 
 /**
- * The filter names a loose value spells (decoded, abbreviations kept as written): one name, or the
- * names an array starts with. A reference, as the value or as an array element, is a filter this
- * parser cannot see, so it reads as `UNREADABLE_FILTER`. An array is read to `MAX_FILTER_NAMES`
- * names, and `MORE_FILTERS` marks one that goes on past them. Null when the value is no filter at
- * all (a string, a dictionary, a number, an empty array).
+ * The filter names a value at `at` spells to a reader, escapes decoded: a reference is
+ * `UNREADABLE_FILTER`, `MORE_FILTERS` ends an array past `MAX_FILTER_NAMES`. Null when it is no filter.
  */
-function looseFilterNames(text: string, at: number): string[] | null {
-  let i = skipWhitespaceAndComments(text, at);
-  if (referenceEnd(text, i) >= 0) return [UNREADABLE_FILTER];
-  if (text.charCodeAt(i) === 0x2f) return [decodeNameAt(text, i + 1, MAX_FILTER_NAME_CHARS).name]; // `/` alone too
-  if (text.charCodeAt(i) !== 0x5b) return null; // `[`
-  i = skipWhitespaceAndComments(text, i + 1);
+function looseFilterNames(bytes: Uint8Array, at: number): string[] | null {
+  let i = skipSpaceAndCommentBytes(bytes, at, bytes.length);
+  if (referenceEnd(bytes, i) >= 0) return [UNREADABLE_FILTER];
+  if (bytes[i] === 0x2f) return [decodeName(bytes, i + 1, MAX_FILTER_NAME_CHARS).name];
+  if (bytes[i] !== 0x5b) return null; // `[`
+  i = skipSpaceAndCommentBytes(bytes, i + 1, bytes.length);
   const names: string[] = [];
   while (names.length < MAX_FILTER_NAMES) {
-    if (text.charCodeAt(i) === 0x2f) {
-      const read = decodeNameAt(text, i + 1, MAX_FILTER_NAME_CHARS);
-      names.push(read.name);
-      i = read.next;
-      while (i < text.length && NAME_END[text.charCodeAt(i)] !== 1) i += 1; // the rest of a capped name
-    } else {
-      const end = referenceEnd(text, i);
-      if (end < 0) break;
+    const end = referenceEnd(bytes, i);
+    if (bytes[i] === 0x2f) {
+      names.push(decodeName(bytes, i + 1, MAX_FILTER_NAME_CHARS).name);
+      i += 1;
+      while (i < bytes.length && NAME_END[bytes[i] as number] !== 1) i += 1; // the rest of a long name
+    } else if (end >= 0) {
       names.push(UNREADABLE_FILTER);
       i = end;
-    }
-    i = skipWhitespaceAndComments(text, i);
+    } else break;
+    i = skipSpaceAndCommentBytes(bytes, i, bytes.length);
   }
-  if (names.length === MAX_FILTER_NAMES && (text.charCodeAt(i) === 0x2f || referenceEnd(text, i) >= 0)) names.push(MORE_FILTERS);
+  if (names.length === MAX_FILTER_NAMES && (bytes[i] === 0x2f || referenceEnd(bytes, i) >= 0)) names.push(MORE_FILTERS);
   return names.length > 0 ? names : null;
 }
 
-/** Ends a loose reading whose array names more filters than `MAX_FILTER_NAMES` (`looseFilterNames`). */
-export const MORE_FILTERS = "more_filters";
-
-/** A stream dictionary's `/Filter` as the strict scan reads it and as real readers may (`filterReadings`). */
-export interface FilterReadings {
-  /** The strict chain, as written (`ownFilterChain`); null when the dictionary does not balance. */
-  strict: string[] | null;
-  /**
-   * The value of each key a reader may take for the filter (`looseFilterNames`: names decoded,
-   * abbreviations kept, a reference read as `UNREADABLE_FILTER`): each `/Filter` key, and each `/F`
-   * key when the strict scan found no `/Filter`. With a strict chain, a value that is no filter at all
-   * reads as `[UNREADABLE_FILTER]`; without one, it is left out.
-   */
-  loose: string[][];
-  /**
-   * Whether a reader's parse of the dictionary closed it (`readerDictionaryEnd`), so `loose` holds the
-   * keys of its own level only. When it did not (a nesting limit, a lone `)` or `>`, no `>>`), `loose`
-   * holds every such key anywhere instead, nested, in value position or past an early `>>`: an
-   * over-read, which is the safe side for metering; `parseFilterChain` routes such a dictionary.
-   */
-  parsed: boolean;
-}
+const MORE_FILTERS = "more_filters";
 
 /**
- * The readings of `dict`'s filter. `ownFilterChain` reads the chain the way the spec writes it;
- * poppler and pdf.js are more forgiving:
- *
- * - they keep the *last* `/Filter` of a dictionary, and take `/F` when there is no `/Filter`;
- * - a key or value may be spelled with `#xx` escapes (§7.3.5), and §8.9.7's abbreviations (`/Fl`)
- *   are accepted in any stream;
- * - a key with no value takes the next token as its value, `>>` included, so `<< /Foo >> /Filter
- *   /FlateDecode >>` keeps reading past the first `>>`;
- * - a value may be a reference, which they follow.
- *
- * So the dictionary is read as they parse it (`readerDictionaryEnd`), keys of its own level only.
- * Linear: each key reads at most `MAX_FILTER_NAMES` names of its value.
+ * Where the dictionary at `start` closes to poppler and pdf.js (`readerDictionaryEnd`) and each
+ * `/Filter` and `/F` value at its own level as they read it (a `/Filter` that is no filter is
+ * `[UNREADABLE_FILTER]`; an `/F` naming a file is left out); values null when it does not close.
  */
-export function filterReadings(dict: string): FilterReadings {
-  const strict = ownFilterChain(dict);
-  // With a strict chain there is a `/Filter`, so a reader never looks at `/F`.
-  const withF = strict === null || strict.length === 0;
-  const loose: string[][] = [];
-  const read = (at: number): void => {
-    const names = looseFilterNames(dict, at);
-    if (names) loose.push(names);
-    else if (!withF) loose.push([UNREADABLE_FILTER]);
-  };
-  const bytes = new Uint8Array(dict.length);
-  for (let i = 0; i < dict.length; i += 1) bytes[i] = dict.charCodeAt(i);
-  const close = readerDictionaryEnd(bytes, 0, bytes.length, (key, value) => {
-    const found = filterKeyAt(dict, key + 1);
-    if (found && found.end === value && (!found.isF || withF)) read(value);
+function readerFilterValues(bytes: Uint8Array, start: number, end: number): { close: number; values: string[][] | null } {
+  const values: string[][] = [];
+  const close = readerDictionaryEnd(bytes, start, end, (key, value) => {
+    const { name } = decodeName(bytes, key + 1, 7);
+    if (name !== "Filter" && name !== "F") return;
+    const names = looseFilterNames(bytes, value);
+    if (names) values.push(names);
+    else if (name === "Filter") values.push([UNREADABLE_FILTER]);
   });
-  if (close >= 0) return { strict, loose, parsed: true };
-  loose.length = 0;
-  let i = 0;
-  while (i < dict.length) {
-    const code = dict.charCodeAt(i);
-    if (code === 0x28) {
-      i = skipLiteralString(dict, i); // `(`
-      continue;
-    }
-    if (code === 0x25) {
-      i = skipPdfComment(dict, i); // `%`
-      continue;
-    }
-    if (code === 0x3c) {
-      // `<<` opens a dictionary, which counts for nothing here; `<` a hex string, read to its `>`.
-      const end = dict.charCodeAt(i + 1) === 0x3c ? i + 1 : dict.indexOf(">", i + 1);
-      i = end < 0 ? dict.length : end + 1;
-      continue;
-    }
-    i += 1;
-    if (code !== 0x2f) continue;
-    const key = filterKeyAt(dict, i);
-    if (key && (!key.isF || withF)) read(key.end);
-  }
-  return { strict, loose, parsed: false };
+  return { close, values: close < 0 ? null : values };
 }
-
-/** A chain's names with their escapes decoded, joined: what `parseFilterChain` compares. */
-const spelled = (names: readonly string[]): string => names.map((name) => decodeNameAt(name, 0, MAX_FILTER_NAME_CHARS).name).join("/");
 
 /** Bytes that end a name token (§7.2.2 whitespace and delimiters), as a table: hot in `hasNameToken`. */
 const NAME_END = new Uint8Array(256);
 for (const ch of PDF_DELIMITERS) NAME_END[ch.charCodeAt(0)] = 1;
-/** §7.2.2 whitespace, as a table (`charCodeAt` past the end is NaN, which reads as not whitespace). */
+/** §7.2.2 whitespace, as a table (an index past the end is undefined, which reads as not whitespace). */
 const PDF_SPACE = new Uint8Array(256);
 for (const ch of PDF_WHITESPACE) PDF_SPACE[ch.charCodeAt(0)] = 1;
-
 
 const hexDigit = (code: number | undefined): number => {
   if (code === undefined) return -1;
@@ -589,9 +501,8 @@ function skipSpaceAndCommentBytes(bytes: Uint8Array, at: number, end: number): n
   }
 }
 
-/** One token as poppler's and pdf.js's lexers cut it, enough to find where a dictionary ends. */
+/** One token as poppler's and pdf.js's lexers cut it (`error`: a lone `>` or `)`), enough to find where a dictionary ends. */
 interface ReaderToken {
-  /** `<<`, `>>`, `[`, `]`, a name, an `error` (a lone `>` or `)`), `eof`, or any `other` token. */
   kind: "<<" | ">>" | "[" | "]" | "name" | "error" | "eof" | "other";
   end: number;
 }
@@ -673,12 +584,10 @@ function readerDictionaryBodyEnd(bytes: Uint8Array, at: number, end: number, nes
 }
 
 /**
- * Where the dictionary `bytes[start, end)` opens with ends to poppler and pdf.js, whose parsers read
- * it as keys and values (poppler `Parser::getObj`, pdf.js `Parser.getObj`): a token that is not a
- * name where a key belongs is skipped, a key with no value takes the next token as its value, `>>`
- * included, and only a `>>` where a key belongs closes it. So `<< /Foo >> stream /Filter /FlateDecode
- * >>` closes at its second `>>`. -1 when it does not open with `<<`, does not close before `end`, or
- * nests too deep. Linear: each token is cut at most twice. `visit` sees its own level's keys.
+ * Where the dictionary opening at `start` ends to poppler's and pdf.js's `Parser.getObj`: a non-name
+ * where a key belongs is skipped and a key with no value takes the next token, `>>` included, so
+ * `<< /Foo >> /Filter /Fl >>` closes at its second `>>`. -1 when it does not open, close before
+ * `end`, or nests too deep. Linear. `visit` sees its own level's keys.
  */
 function readerDictionaryEnd(bytes: Uint8Array, start: number, end: number, visit?: ReaderKeyVisitor): number {
   const open = readerToken(bytes, start, end);
@@ -686,22 +595,16 @@ function readerDictionaryEnd(bytes: Uint8Array, start: number, end: number, visi
 }
 
 /**
- * The dictionary + payload of one indirect object, or null when it carries no stream.
- *
- * The `stream` keyword is the token after the dictionary's closing `>>` as a reader's parser finds it
- * (`readerDictionaryEnd`): the first `stream` bytes in the object may sit inside a string (`/T
- * (stream)`), a name (`/Upstream`), a hex string or a comment, or be a token the reader skips past an
- * early `>>` (`<< /Foo >> stream /Filter /FlateDecode >> stream`), and cutting the dictionary there hid
- * its `/Filter` from `parseFilterChain`, so the extractor took the stream for unfiltered. When no
- * `stream` follows that `>>`, the first `stream` bytes are taken, as before; `parseFilterChain` then
- * routes the stream whenever its dictionary, cut there, is not one a reader's parse closes.
- *
- * The payload runs for `/Length` bytes, else to `endstream`, else to the object's end.
+ * The dictionary + payload of one indirect object, or null when it carries no stream. Its `stream`
+ * keyword is the token after the dictionary's `>>` as a reader finds it (`readerDictionaryEnd`), not
+ * `stream` bytes in a string, name or comment before it; failing that, or with `firstKeyword` (what
+ * capture's strict metering reads), the first `stream` bytes, as before.
  */
-export function readStream(bytes: Uint8Array, span: PdfObjectSpan): PdfStreamData | null {
-  const readerClose = readerDictionaryEnd(bytes, span.bodyStart, bytes.length);
-  const after = readerClose < 0 ? -1 : skipSpaceAndCommentBytes(bytes, readerClose, bytes.length);
-  const streamAt = after >= 0 && startsWithAscii(bytes, after, "stream") ? after : indexOfAscii(bytes, "stream", span.bodyStart);
+export function readStream(bytes: Uint8Array, span: PdfObjectSpan, firstKeyword = false): PdfStreamData | null {
+  const reader = firstKeyword ? null : readerFilterValues(bytes, span.bodyStart, bytes.length);
+  const after = !reader || reader.close < 0 ? -1 : skipSpaceAndCommentBytes(bytes, reader.close, bytes.length);
+  const keyword = after >= 0 && startsWithAscii(bytes, after, "stream") && NAME_END[bytes[after + 6] ?? 0x20] === 1;
+  const streamAt = keyword ? after : indexOfAscii(bytes, "stream", span.bodyStart);
   if (streamAt < 0 || streamAt > span.bodyEnd) return null;
   const dict = sliceLatin1(bytes, span.bodyStart, streamAt);
   let dataStart = streamAt + "stream".length;
@@ -711,13 +614,7 @@ export function readStream(bytes: Uint8Array, span: PdfObjectSpan): PdfStreamDat
   const declared = lengthMatch ? Number(lengthMatch[1]) : Number.NaN;
   const measured = Number.isFinite(declared) && dataStart + declared <= span.bodyEnd + 64;
   let dataEnd = measured ? Math.min(dataStart + declared, span.bodyEnd) : indexOfAscii(bytes, "endstream", dataStart);
-  if (dataEnd < 0) {
-    // No `endstream` (an indirect `/Length`, which poppler reads through its cross-reference table):
-    // the data runs to the object's `endobj`, less the whitespace before it.
-    dataEnd = Math.min(bytes.length, span.bodyEnd);
-    while (dataEnd > dataStart && PDF_SPACE[bytes[dataEnd - 1] as number] === 1) dataEnd -= 1;
-  }
-  if (dataEnd < dataStart) return null;
+  if (dataEnd < 0 || dataEnd < dataStart) return null;
   // Read up to `endstream`, the EOL before it is not data (§7.3.8.1), and a zlib stream with even
   // one byte after its end fails to inflate: a FlateDecode stream with an indirect `/Length`. A CR
   // before the LF may be the EOL's or the data's last byte, so both readings are kept.
@@ -727,10 +624,13 @@ export function readStream(bytes: Uint8Array, span: PdfObjectSpan): PdfStreamDat
     if (dataEnd > dataStart && bytes[dataEnd - 1] === 0x0d) dataWithCr = bytes.subarray(dataStart, dataEnd);
   }
   if (!measured && dataEnd > dataStart && bytes[dataEnd - 1] === 0x0d) dataEnd -= 1;
-  const filters = parseFilterChain(dict);
+  // The parse already read is the cut dictionary's too: it closes by `streamAt` or not at all.
+  const values = reader ? (reader.close <= streamAt ? reader.values : null) : readerFilterValues(bytes, span.bodyStart, streamAt).values;
+  const { filters, strict } = filterChains(dict, values);
   const single = filters.length === 1 && filters[0] !== UNREADABLE_FILTER ? (filters[0] as string) : null;
   const data = bytes.subarray(dataStart, dataEnd);
-  return dataWithCr ? { dict, data, filter: single, filters, dataWithCr } : { dict, data, filter: single, filters };
+  const stream = { dict, data, filter: single, filters, strictFilters: strict };
+  return dataWithCr ? { ...stream, dataWithCr } : stream;
 }
 
 /**
@@ -795,15 +695,12 @@ export async function inflateBounded(
   }
 }
 
-// Stream reading for capture's metering (object-validator.ts `StreamMeter`): where a reader could
-// start a stream's data, and decoding the bytes there the way poppler and pdf.js do.
+// Capture's metering (object-validator.ts `StreamMeter`): data starts, named chains, reader decoding.
 
 /**
- * Where the deflate data starts behind a zlib header at `at` (RFC 1950 §2.2), or -1 when there is
- * none a reader accepts: compression method 8 and a valid header checksum. The window size (CINFO) is
- * not checked, as poppler does not check it. A preset dictionary (FDICT) is refused by poppler and
- * pdf.js alike; it is taken here anyway, with the data after its 4-byte DICTID, so a reader that
- * tolerates one cannot inflate what capture never metered: more metering is the safe side.
+ * Where the deflate data starts behind a zlib header at `at` (RFC 1950 §2.2), or -1: method 8 and a
+ * valid checksum, any window size (poppler checks none). A preset dictionary, which readers refuse, is
+ * taken too (past its DICTID): more metering is the safe side.
  */
 export function zlibDataStart(bytes: Uint8Array, at: number): number {
   if (at + 2 > bytes.length) return -1;
@@ -813,158 +710,105 @@ export function zlibDataStart(bytes: Uint8Array, at: number): number {
   return flg & 0x20 ? at + 6 : at + 2;
 }
 
-export interface LenientInflate {
-  /** What was decoded: all of it, or up to `limit` when `end` is `over`. */
+/** `inflateLenient`'s output; `end` is `over` past `limit`, `work` past `workLimit`; `work` is what it cost. */
+interface LenientInflate {
   data: Uint8Array;
-  /**
-   * `done`: the final block ended (what follows is ignored, as readers ignore it); `truncated`: the
-   * input ran out first; `bad`: data no reader decodes further; `over`: the output passed `limit`;
-   * `work`: the work passed `workLimit`, so decoding stopped there.
-   */
-  end: "done" | "truncated" | "bad" | "over" | "work";
-  /**
-   * What decoding cost, in input bytes read plus a weight for each thing that costs more than a byte:
-   * a block (`BLOCK_WORK`), a dynamic block's code tables (`TABLE_WORK`), a code decoded bit by bit
-   * (`SLOW_CODE_WORK`). It passes `workLimit` by at most one block's weights and code lengths.
-   */
+  end: "ended" | "over" | "work";
   work: number;
 }
 
-const LENGTH_BASE = Uint16Array.of(3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258);
-const LENGTH_EXTRA = Uint8Array.of(0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0);
+/** Xpdf's `lengthDecode` and `distDecode`: literal/length codes 286 and 287 are matches of 258 bytes too. */
+const LENGTH_BASE = Uint16Array.of(3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258, 258, 258);
+const LENGTH_EXTRA = Uint8Array.of(0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0, 0, 0);
 const DIST_BASE = Uint16Array.of(1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577);
 const DIST_EXTRA = Uint8Array.of(0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13);
 const CODE_LENGTH_ORDER = Uint8Array.of(16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15);
-/**
- * Work charged per block, per dynamic block's three code tables (each a `1 << FAST_BITS` lookup
- * table to fill), and per code too long for the lookup table, decoded bit by bit: what makes many
- * tiny blocks or long codes cost more time than their input bytes do: with these weights a unit of
- * work took at most about 2 ns on this decoder, whatever the blocks (tiny dynamic, empty fixed or
- * stored, long codes).
- */
-const BLOCK_WORK = 32;
-const TABLE_WORK = 3 << 10;
-const SLOW_CODE_WORK = 32;
-/** Codes up to this long decode by one table lookup; longer ones bit by bit. */
-const FAST_BITS = 10;
+/** Work charged per block on top of its input bytes. */
+const BLOCK_WORK = 16;
 
-/**
- * A canonical Huffman code (RFC 1951 §3.2.2), as zlib's `puff` decodes it, plus a lookup table for
- * its short codes: `fast[next FAST_BITS bits]` is `symbol << 4 | length`, 0 for a longer code. An
- * incomplete or over-subscribed code is not refused: a missing code decodes to -1 when it is met.
- */
-interface Huffman {
-  counts: Uint16Array;
-  symbols: Uint16Array;
-  fast: Uint32Array;
+/** A Huffman code as xpdf's `compHuffmanCode` builds it: `codes[next maxLen bits]` is `length << 16 | symbol`. */
+interface FlateTable {
+  codes: Uint32Array;
+  maxLen: number;
 }
 
-const newHuffman = (): Huffman => ({ counts: new Uint16Array(16), symbols: new Uint16Array(288 + 32), fast: new Uint32Array(1 << FAST_BITS) });
-
-/** Builds the code for `lengths[offset, offset + n)` into `h`, whose buffers a decoder reuses block after block. */
-function huffman(lengths: Uint8Array, offset: number, n: number, h: Huffman = newHuffman()): Huffman {
-  const { counts, symbols, fast } = h;
-  counts.fill(0);
-  for (let s = 0; s < n; s += 1) {
-    const len = lengths[offset + s] as number;
-    counts[len] = (counts[len] as number) + 1;
+/**
+ * Builds `table` from `lengths[offset, offset + n)` as xpdf does: an over-subscribed code wraps, a
+ * later code overwriting an earlier one (zlib refuses it). Returns its cost, or -1 when over `workLeft`.
+ */
+function flateTable(lengths: Uint8Array, offset: number, n: number, table: FlateTable, workLeft: number): number {
+  const counts = new Uint32Array(16);
+  let maxLen = 0;
+  for (let symbol = 0; symbol < n; symbol += 1) {
+    const length = lengths[offset + symbol] as number;
+    counts[length] = (counts[length] as number) + 1;
+    maxLen = Math.max(maxLen, length);
   }
-  counts[0] = 0;
-  const next = new Uint16Array(16);
-  for (let len = 1; len < 15; len += 1) next[len + 1] = (next[len] as number) + (counts[len] as number);
-  for (let s = 0; s < n; s += 1) {
-    const len = lengths[offset + s] as number;
-    if (!len) continue;
-    symbols[next[len] as number] = s;
-    next[len] = (next[len] as number) + 1;
-  }
-  // Canonical codes, MSB first: the first code of each length, then bit-reversed into the table.
-  fast.fill(0);
-  let code = 0;
-  let index = 0;
-  for (let len = 1; len <= FAST_BITS; len += 1) {
-    for (let k = 0; k < (counts[len] as number); k += 1, code += 1, index += 1) {
-      if (code >= 1 << len) continue; // over-subscribed: no code left at this length
+  const size = 1 << maxLen;
+  let work = size + n * maxLen;
+  for (let length = 1; length <= maxLen; length += 1) work += (counts[length] as number) * (size >> length);
+  if (work > workLeft) return -1;
+  table.maxLen = maxLen;
+  table.codes.fill(0, 0, size);
+  for (let length = 1, code = 0; length <= maxLen; length += 1, code <<= 1) {
+    for (let symbol = 0; symbol < n; symbol += 1) {
+      if (lengths[offset + symbol] !== length) continue;
       let reversed = 0;
-      for (let b = 0; b < len; b += 1) reversed |= ((code >> b) & 1) << (len - 1 - b);
-      for (let at = reversed; at < 1 << FAST_BITS; at += 1 << len) fast[at] = ((symbols[index] as number) << 4) | len;
+      for (let bit = 0, rest = code; bit < length; bit += 1, rest >>= 1) reversed = (reversed << 1) | (rest & 1);
+      for (let at = reversed; at < size; at += 1 << length) table.codes[at] = (length << 16) | symbol;
+      code += 1;
     }
-    code <<= 1;
   }
-  return h;
+  return work;
 }
 
-const FIXED_LENGTHS = new Uint8Array(288 + 30);
-FIXED_LENGTHS.fill(8, 0, 144).fill(9, 144, 256).fill(7, 256, 280).fill(8, 280, 288).fill(5, 288);
-const FIXED_LITERALS = huffman(FIXED_LENGTHS, 0, 288);
-const FIXED_DISTANCES = huffman(FIXED_LENGTHS, 288, 30);
-
-/** Ends `inflateLenient`'s decoding where the input runs out. */
-const INPUT_END = Symbol("input end");
+const fixedTable = (lengths: Uint8Array): FlateTable => {
+  const table = { codes: new Uint32Array(1 << 9), maxLen: 0 };
+  flateTable(lengths, 0, lengths.length, table, Number.POSITIVE_INFINITY);
+  return table;
+};
+const FIXED_LITERALS = fixedTable(new Uint8Array(288).fill(8, 0, 144).fill(9, 144, 256).fill(7, 256, 280).fill(8, 280));
+const FIXED_DISTANCES = fixedTable(new Uint8Array(30).fill(5));
 
 /**
- * Raw DEFLATE (RFC 1951) from `start`, decoded the way poppler's FlateStream does: with less checking
- * than zlib, which is what makes a reader inflate what zlib refuses. A distance reaching before the
- * output's start copies from a zeroed window (pdf.js does the same); a stored block's NLEN is not
- * checked (poppler only logs it); an incomplete code is used as far as it goes. The window size of
- * the zlib header is irrelevant here (every distance is allowed), and the Adler-32 trailer is not
- * read. Output past `limit` stops it (`over`); so does the end of the final block, the end of the
- * input, or a code no reader decodes (each kept as `end`), and so does work past `workLimit` (`work`),
- * checked as it goes rather than after: what decoding costs is bounded by `workLimit`, however the
- * blocks are built, and what it puts out by `limit`. Synchronous; a decoder allocates its tables once.
+ * Raw DEFLATE from `start` as xpdf's `FlateStream` (poppler's and pdf.js's) decodes what zlib refuses:
+ * codes 286 and 287 are 258-byte matches, a leading length code 16 repeats 0, bad codes are used
+ * (`flateTable`), a stored block's LEN is read past the bytes read ahead (dropped) and its NLEN
+ * unchecked, a match before the output's start copies zeroes, no Adler-32. Work is checked at each
+ * code and before each table, so it stops at `workLimit` however the blocks are built.
  */
 export function inflateLenient(input: Uint8Array, start: number, limit: number, workLimit = Number.POSITIVE_INFINITY): LenientInflate {
   let pos = start;
-  let bitBuf = 0;
-  let bitCount = 0;
+  let buf = 0;
+  let size = 0;
   let out = new Uint8Array(Math.min(Math.max(limit, 0), 1 << 16) + 258);
   let n = 0;
   let work = 0;
-  /** The input position past which `work + pos - start` passes `workLimit`. */
-  let workEnd = start + workLimit;
-  const spend = (units: number): void => {
-    work += units;
-    workEnd -= units;
-  };
-  const need = (count: number): void => {
-    while (bitCount < count) {
-      if (pos >= input.length) throw INPUT_END;
-      bitBuf |= (input[pos++] as number) << bitCount;
-      bitCount += 8;
-    }
-  };
+  const finish = (end: LenientInflate["end"]): LenientInflate => ({ data: out.subarray(0, n), end, work: work + pos - start });
+  /** The next `count` bits, or -1 where the input ends (xpdf `getCodeWord`). */
   const bits = (count: number): number => {
-    need(count);
-    const value = bitBuf & ((1 << count) - 1);
-    bitBuf >>>= count;
-    bitCount -= count;
+    while (size < count) {
+      if (pos >= input.length) return -1;
+      buf |= (input[pos++] as number) << size;
+      size += 8;
+    }
+    const value = buf & ((1 << count) - 1);
+    buf >>>= count;
+    size -= count;
     return value;
   };
-  const decode = (h: Huffman): number => {
-    while (bitCount <= 24 && pos < input.length) {
-      bitBuf |= (input[pos++] as number) << bitCount;
-      bitCount += 8;
+  /** The next symbol of `table`, or -1 where no code fits what is left (xpdf `getHuffmanCodeWord`). */
+  const symbol = (table: FlateTable): number => {
+    while (size < table.maxLen && pos < input.length) {
+      buf |= (input[pos++] as number) << size;
+      size += 8;
     }
-    // A short code by one lookup; a long one, or the last few bits of the input, bit by bit.
-    const entry = bitCount >= FAST_BITS ? (h.fast[bitBuf & ((1 << FAST_BITS) - 1)] as number) : 0;
-    if (entry) {
-      bitBuf >>>= entry & 15;
-      bitCount -= entry & 15;
-      return entry >> 4;
-    }
-    spend(SLOW_CODE_WORK);
-    let code = 0;
-    let first = 0;
-    let index = 0;
-    for (let len = 1; len < 16; len += 1) {
-      code |= bits(1);
-      const count = h.counts[len] as number;
-      if (code - count < first) return h.symbols[index + (code - first)] as number;
-      index += count;
-      first = (first + count) << 1;
-      code <<= 1;
-    }
-    return -1;
+    const entry = table.codes[buf & ((1 << table.maxLen) - 1)] as number;
+    const length = entry >>> 16;
+    if (size === 0 || size < length || length === 0) return -1;
+    buf >>>= length;
+    size -= length;
+    return entry & 0xffff;
   };
   /** Room for `count` more output bytes, false past `limit`. */
   const room = (count: number): boolean => {
@@ -976,128 +820,116 @@ export function inflateLenient(input: Uint8Array, start: number, limit: number, 
     }
     return true;
   };
-  const lengths = new Uint8Array(288 + 32);
-  let tables: [Huffman, Huffman, Huffman] | null = null;
-  const finish = (end: LenientInflate["end"]): LenientInflate => ({ data: out.subarray(0, n), end, work: work + pos - start });
-  try {
-    for (;;) {
-      spend(BLOCK_WORK);
-      const final = bits(1);
-      const type = bits(2);
-      if (type === 3) return finish("bad");
-      if (type === 0) {
-        pos -= bitCount >> 3; // a stored block starts at the next byte: whole bytes read ahead go back
-        bitBuf = 0;
-        bitCount = 0;
-        if (pos + 4 > input.length) throw INPUT_END;
-        const length = (input[pos] as number) | ((input[pos + 1] as number) << 8);
-        pos += 4; // LEN, and NLEN, which poppler does not hold against it
-        const count = Math.min(length, input.length - pos);
-        if (pos + count > workEnd) return finish("work");
-        if (!room(count)) return finish("over");
-        out.set(input.subarray(pos, pos + count), n);
-        n += count;
-        pos += count;
-        if (count < length) throw INPUT_END;
-      } else {
-        let literals = FIXED_LITERALS;
-        let distances = FIXED_DISTANCES;
-        if (type === 2) {
-          spend(TABLE_WORK);
-          tables ??= [newHuffman(), newHuffman(), newHuffman()];
-          const nlen = bits(5) + 257;
-          const ndist = bits(5) + 1;
-          const ncode = bits(4) + 4;
-          lengths.fill(0);
-          for (let k = 0; k < ncode; k += 1) lengths[CODE_LENGTH_ORDER[k] as number] = bits(3);
-          const codeLengths = huffman(lengths, 0, 19, tables[0]);
-          lengths.fill(0);
-          for (let index = 0; index < nlen + ndist; ) {
-            const symbol = decode(codeLengths);
-            if (symbol < 0) return finish("bad");
-            if (symbol < 16) {
-              lengths[index++] = symbol;
-              continue;
-            }
-            if (symbol === 16 && index === 0) return finish("bad");
-            const repeat = symbol === 16 ? 3 + bits(2) : symbol === 17 ? 3 + bits(3) : 11 + bits(7);
-            if (index + repeat > nlen + ndist) return finish("bad");
-            lengths.fill(symbol === 16 ? (lengths[index - 1] as number) : 0, index, index + repeat);
-            index += repeat;
-          }
-          literals = huffman(lengths, 0, nlen, tables[1]);
-          distances = huffman(lengths, nlen, ndist, tables[2]);
+  const lengths = new Uint8Array(288 + 30);
+  const codeLengths: FlateTable = { codes: new Uint32Array(1 << 7), maxLen: 0 };
+  let dynamic: [FlateTable, FlateTable] | null = null;
+  for (;;) {
+    if (work + pos - start > workLimit) return finish("work");
+    work += BLOCK_WORK;
+    const header = bits(3);
+    if (header < 0 || header >> 1 === 3) return finish("ended");
+    let literals = FIXED_LITERALS;
+    let distances = FIXED_DISTANCES;
+    if (header >> 1 === 0) {
+      if (pos + 4 > input.length) return finish("ended");
+      const length = (input[pos] as number) | ((input[pos + 1] as number) << 8);
+      pos += 4;
+      buf = 0;
+      size = 0;
+      const count = Math.min(length, input.length - pos);
+      if (!room(count)) return finish("over");
+      out.set(input.subarray(pos, pos + count), n);
+      n += count;
+      pos += count;
+      if (count < length) return finish("ended");
+    } else {
+      if (header >> 1 === 2) {
+        const nlen = bits(5) + 257;
+        const ndist = bits(5) + 1;
+        const ncode = bits(4) + 4;
+        if (nlen < 257 || ndist < 1 || ndist > 30 || ncode < 4) return finish("ended");
+        lengths.fill(0, 0, 19);
+        for (let k = 0; k < ncode; k += 1) {
+          const length = bits(3);
+          if (length < 0) return finish("ended");
+          lengths[CODE_LENGTH_ORDER[k] as number] = length;
         }
-        for (;;) {
-          const symbol = decode(literals);
-          if (pos > workEnd) return finish("work");
-          if (symbol < 0) return finish("bad");
-          if (symbol < 256) {
-            if (!room(1)) return finish("over");
-            out[n++] = symbol;
+        dynamic ??= [
+          { codes: new Uint32Array(1 << 15), maxLen: 0 },
+          { codes: new Uint32Array(1 << 15), maxLen: 0 },
+        ];
+        let cost = flateTable(lengths, 0, 19, codeLengths, workLimit - work - pos + start);
+        if (cost < 0) return finish("work");
+        work += cost;
+        for (let index = 0, previous = 0; index < nlen + ndist; ) {
+          const code = symbol(codeLengths);
+          if (code < 0) return finish("ended");
+          if (code < 16) {
+            lengths[index++] = previous = code;
             continue;
           }
-          if (symbol === 256) break;
-          if (symbol > 285) return finish("bad");
-          const length = (LENGTH_BASE[symbol - 257] as number) + bits(LENGTH_EXTRA[symbol - 257] as number);
-          const code = decode(distances);
-          if (code < 0 || code > 29) return finish("bad");
-          const distance = (DIST_BASE[code] as number) + bits(DIST_EXTRA[code] as number);
-          if (!room(length)) return finish("over");
-          if (distance === 1 && n > 0) {
-            out.fill(out[n - 1] as number, n, n + length);
-          } else {
-            // Before the output's start the window is zeroed, as poppler's and pdf.js's are.
-            for (let k = 0, from = n - distance; k < length; k += 1, from += 1) out[n + k] = from >= 0 ? (out[from] as number) : 0;
-          }
-          n += length;
+          const extra = bits(code === 16 ? 2 : code === 17 ? 3 : 7);
+          const repeat = extra + (code === 18 ? 11 : 3);
+          if (extra < 0 || index + repeat > nlen + ndist) return finish("ended");
+          if (code !== 16) previous = 0;
+          lengths.fill(previous, index, index + repeat);
+          index += repeat;
         }
+        [literals, distances] = dynamic;
+        cost = flateTable(lengths, 0, nlen, literals, workLimit - work - pos + start);
+        if (cost >= 0) work += cost;
+        cost = cost < 0 ? -1 : flateTable(lengths, nlen, ndist, distances, workLimit - work - pos + start);
+        if (cost < 0) return finish("work");
+        work += cost;
       }
-      if (final) return finish("done");
+      for (;;) {
+        if (work + pos - start > workLimit) return finish("work");
+        const code = symbol(literals);
+        if (code < 0) return finish("ended");
+        if (code < 256) {
+          if (!room(1)) return finish("over");
+          out[n++] = code;
+          continue;
+        }
+        if (code === 256) break;
+        const lengthExtra = bits(LENGTH_EXTRA[code - 257] as number);
+        const distanceCode = lengthExtra < 0 ? -1 : symbol(distances);
+        const distanceExtra = distanceCode < 0 ? -1 : bits(DIST_EXTRA[distanceCode] as number);
+        if (distanceExtra < 0) return finish("ended");
+        const length = (LENGTH_BASE[code - 257] as number) + lengthExtra;
+        const distance = (DIST_BASE[distanceCode] as number) + distanceExtra;
+        if (!room(length)) return finish("over");
+        if (distance === 1 && n > 0) out.fill(out[n - 1] as number, n, n + length);
+        else for (let k = n; k < n + length; k += 1) out[k] = k >= distance ? (out[k - distance] as number) : 0;
+        n += length;
+      }
     }
-  } catch (error) {
-    if (error !== INPUT_END) throw error;
-    return finish("truncated");
+    if (header & 1) return finish("ended");
   }
 }
 
-/** The text layers a reader may decode on the way to a zlib stream (§7.4.2, §7.4.3, §7.4.5). */
+/** The text layers (§7.4.2, §7.4.3, §7.4.5), and which reader's decoding of them to follow. */
 export type TextLayer = "ASCIIHexDecode" | "ASCII85Decode" | "RunLengthDecode";
-/** Which reader's decoding a layer follows where poppler and pdf.js differ (`decodeTextLayer`). */
 export type LayerReader = "poppler" | "pdfjs";
 
-export interface TextLayerDecode {
-  data: Uint8Array;
-  /** Input bytes read, its end-of-data marker included. */
-  consumed: number;
-  /** The bytes had a spot poppler and pdf.js decode differently. */
-  diverged: boolean;
-  /** The output passed `limit`, so decoding stopped there. */
-  over: boolean;
-  /** Decoding stopped at the layer's end-of-data marker (`>`, `~`, or a RunLength 128). */
-  ended: boolean;
-}
-
 /**
- * Decodes one text layer of `input` from `at`, as a reader does, up to its end-of-data marker or the
- * end of the input; past `limit` output bytes it stops (`over`). ASCII85's `z` turns one byte into
- * four and a RunLength run one pair into 128, so the output is capped, never trusted. One pass.
- *
- * Where the readers decode the same bytes differently, `reader` picks one and `diverged` says the
- * bytes had such a spot, so the caller can decode the other way too: ASCIIHex, a byte that is
- * neither a hex digit nor whitespace is a 0 digit to poppler and skipped by pdf.js; ASCII85, NUL and
- * form feed are whitespace to poppler and digits to pdf.js. Otherwise both readers agree: ASCII85
- * takes any other byte but `~` as a digit and a group wraps at 2^32, a group-leading `z` is four zero
- * bytes, a short last group is padded with `u`; a lone last hex digit is padded with 0.
+ * Decodes one text layer from `at` as `reader` does, to its end-of-data marker or the input's end,
+ * stopping past `limit` bytes out; `consumed` is the input read. `diverged` says the readers differ
+ * here: an ASCIIHex non-digit is a 0 to poppler and skipped by pdf.js; ASCII85 NUL and form feed are
+ * whitespace to poppler, digits to pdf.js (any other byte but `~` is a digit; groups wrap at 2^32).
  */
-export function decodeTextLayer(input: Uint8Array, at: number, layer: TextLayer, reader: LayerReader, limit: number): TextLayerDecode {
-  let out = new Uint8Array(Math.min(limit, LAYER_CHUNK) + 132);
+export function decodeTextLayer(
+  input: Uint8Array,
+  at: number,
+  layer: TextLayer,
+  reader: LayerReader,
+  limit: number,
+): { data: Uint8Array; consumed: number; diverged: boolean } {
+  let out = new Uint8Array(Math.min(Math.max(limit, 0), 1 << 16) + 132);
   let n = 0;
   let diverged = false;
-  let ended = false;
   let i = at;
-  /** Room for `count` more bytes in `out` (the loops stop once `n` passes `limit`). */
-  const room = (count: number): void => {
+  const grow = (count: number): void => {
     if (n + count <= out.length) return;
     const grown = new Uint8Array(Math.max(out.length * 2, n + count));
     grown.set(out.subarray(0, n));
@@ -1109,7 +941,6 @@ export function decodeTextLayer(input: Uint8Array, at: number, layer: TextLayer,
       const code = input[i] as number;
       if (code === 0x3e) {
         i += 1; // `>`
-        ended = true;
         break;
       }
       let digit = hexDigit(code);
@@ -1123,12 +954,12 @@ export function decodeTextLayer(input: Uint8Array, at: number, layer: TextLayer,
         high = digit;
         continue;
       }
-      room(1);
+      if (n === out.length) grow(1);
       out[n++] = (high << 4) | digit;
       high = -1;
     }
     if (high >= 0 && n <= limit) {
-      room(1);
+      grow(1);
       out[n++] = high << 4;
     }
   } else if (layer === "ASCII85Decode") {
@@ -1138,7 +969,6 @@ export function decodeTextLayer(input: Uint8Array, at: number, layer: TextLayer,
       const code = input[i] as number;
       if (code === 0x7e) {
         i += input[i + 1] === 0x3e ? 2 : 1; // `~>`
-        ended = true;
         break;
       }
       if (code === 0x20 || code === 0x09 || code === 0x0a || code === 0x0d) continue;
@@ -1146,7 +976,7 @@ export function decodeTextLayer(input: Uint8Array, at: number, layer: TextLayer,
         diverged = true;
         if (reader === "poppler") continue;
       }
-      room(4);
+      if (n + 4 > out.length) grow(4);
       if (code === 0x7a && count === 0) {
         out.fill(0, n, n + 4);
         n += 4;
@@ -1165,37 +995,27 @@ export function decodeTextLayer(input: Uint8Array, at: number, layer: TextLayer,
     }
     if (count > 1 && n <= limit) {
       for (let k = count; k < 5; k += 1) group = (group * 85 + 84) >>> 0;
-      room(4);
+      grow(4);
       for (let k = 0; k < count - 1; k += 1) out[n++] = (group >>> (24 - 8 * k)) & 0xff;
     }
   } else {
     while (i < input.length && n <= limit) {
       const length = input[i++] as number;
-      if (length === 128) {
-        ended = true;
-        break;
-      }
+      if (length === 128) break;
       const count = length < 128 ? Math.min(length + 1, input.length - i) : 257 - length;
       if (length > 128 && i >= input.length) break;
-      room(count);
-      if (length < 128) {
-        out.set(input.subarray(i, i + count), n);
-        i += count;
-      } else {
-        out.fill(input[i++] as number, n, n + count);
-      }
+      grow(count);
+      // Byte by byte: a `set` of a subarray allocates, slow over many short runs.
+      if (length < 128) for (let k = 0; k < count; k += 1) out[n + k] = input[i++] as number;
+      else out.fill(input[i++] as number, n, n + count);
       n += count;
     }
   }
-  return { data: out.subarray(0, n), consumed: i - at, diverged, over: n > limit, ended };
+  return { data: out.subarray(0, n), consumed: i - at, diverged };
 }
 
-/** Output a layer decode starts with room for; it doubles from there. */
-const LAYER_CHUNK = 64 * 1024;
-
-/** The filters capture meters along a named chain (§7.4.2, §7.4.3, §7.4.4, §7.4.5). */
 export type MeteredFilter = TextLayer | typeof FLATE_FILTER;
-/** `MeteredFilter`s by every name a reader takes for them: §8.9.7's abbreviations are read in any stream. */
+/** `MeteredFilter`s by every name a reader takes for them (§8.9.7's abbreviations in any stream). */
 const METERED_FILTERS = new Map<string, MeteredFilter>([
   ["AHx", "ASCIIHexDecode"],
   ["ASCIIHexDecode", "ASCIIHexDecode"],
@@ -1208,45 +1028,48 @@ const METERED_FILTERS = new Map<string, MeteredFilter>([
 ]);
 
 /**
- * What capture meters of a filter chain (`filterReadings`' names): its filters in decoding order,
- * stopping at the first one not metered (a reference, LZW, an image codec); [] when they hold no
- * FlateDecode. Names are decoded first (`/A#48x` is `/AHx`). Null when every name read is metered
- * and more follow than were read (`MORE_FILTERS`): no real writer chains that many.
+ * The filters capture meters of decoded names, in order. Others are skipped, the safe side (`/Crypt`
+ * and names pdf.js does not know pass bytes through). [] with no FlateDecode; null past `MAX_FILTER_NAMES`.
  */
 export function meteredChain(names: readonly string[]): MeteredFilter[] | null {
-  const chain: MeteredFilter[] = [];
-  for (const name of names) {
-    if (name === MORE_FILTERS) return null;
-    const filter = METERED_FILTERS.get(decodeNameAt(name, 0, MAX_FILTER_NAME_CHARS).name);
-    if (!filter) break;
-    chain.push(filter);
-  }
+  if (names.includes(MORE_FILTERS)) return null;
+  const chain = names.flatMap((name) => METERED_FILTERS.get(name) ?? []);
   return chain.includes(FLATE_FILTER) ? chain : [];
 }
 
 /**
- * Every place a reader could start a stream's data, in one forward pass over the whole file: after
- * each `stream` keyword token (a delimiter, whitespace or the start of the file before it, one of
- * those or the end of the file after it), wherever it sits: inside a string, inside another stream's
- * data, past an `endobj`, in an object `scanObjects` never found. The data starts at the next line,
- * as the readers' lexers skip to it (LF, CR, or CR LF). `visit` returns false to stop. Linear: the
- * next line break is remembered, so a line of many keywords is read once.
+ * Calls `visit` with every `/Filter` and `/F` key in `bytes`, escaped or not and wherever it sits, and
+ * the names its value spells (`looseFilterNames`), until `visit` returns false. Linear.
  */
-export function streamDataStarts(bytes: Uint8Array, visit: (dataStart: number) => boolean): void {
-  let dataStart = -1;
-  for (let i = indexOfAscii(bytes, "stream"); i >= 0; i = indexOfAscii(bytes, "stream", i + 1)) {
-    const after = i + "stream".length;
-    if ((i > 0 && NAME_END[bytes[i - 1] as number] !== 1) || (after < bytes.length && NAME_END[bytes[after] as number] !== 1)) continue;
-    if (dataStart <= after) dataStart = nextLineStart(bytes, after); // else on the line the last one was
-    if (!visit(dataStart)) return;
+export function filterKeys(bytes: Uint8Array, visit: (at: number, names: string[]) => boolean): void {
+  for (let i = bytes.indexOf(0x2f); i >= 0; i = bytes.indexOf(0x2f, i + 1)) {
+    if (bytes[i + 1] !== 0x46 && bytes[i + 1] !== 0x23) continue; // `F`, or an escape
+    const { name, next } = decodeName(bytes, i + 1, 7);
+    const names = name === "Filter" || name === "F" ? looseFilterNames(bytes, next) : null;
+    if (names && !visit(i, names)) return;
   }
 }
 
-/** The start of the line after the one `at` is on (LF, CR, or CR LF ends it), or the end of `bytes`. */
-export function nextLineStart(bytes: Uint8Array, at: number): number {
-  let i = at;
-  while (i < bytes.length && bytes[i] !== 0x0a && bytes[i] !== 0x0d) i += 1;
-  return bytes[i] === 0x0d && bytes[i + 1] === 0x0a ? i + 2 : Math.min(i + 1, bytes.length);
+/**
+ * Every place a reader could start a stream's data, in order: the next line (LF, CR or CR LF) after
+ * each `stream` keyword token, wherever it sits (a string, another stream's data, past an `endobj`). Linear.
+ */
+export function streamDataStarts(bytes: Uint8Array): number[] {
+  const starts: number[] = [];
+  for (let i = indexOfAscii(bytes, "stream"); i >= 0; i = indexOfAscii(bytes, "stream", i + 1)) {
+    if ((starts.at(-1) ?? -1) > i) continue; // on the line the last one was on
+    const start = streamDataStart(bytes, i);
+    if (start >= 0) starts.push(start);
+  }
+  return starts;
+}
+
+/** Where a reader starts the data of a `stream` keyword token at `at`, or -1 when no such token is there. */
+export function streamDataStart(bytes: Uint8Array, at: number): number {
+  let line = at + "stream".length;
+  if (!startsWithAscii(bytes, at, "stream") || (at > 0 && NAME_END[bytes[at - 1] as number] !== 1) || (line < bytes.length && NAME_END[bytes[line] as number] !== 1)) return -1;
+  while (line < bytes.length && bytes[line] !== 0x0a && bytes[line] !== 0x0d) line += 1;
+  return bytes[line] === 0x0d && bytes[line + 1] === 0x0a ? line + 2 : Math.min(line + 1, bytes.length);
 }
 
 const FEATURE_TOKENS: Record<PdfFeature, readonly string[]> = {
