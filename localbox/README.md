@@ -36,7 +36,7 @@ This folder does **not** ship an OCR binary and does not add an npm OCR engine d
 1. Install whatever OCR/CLI tool the site trusts (Tesseract, a commercial engine, a site wrapper script, …). TerraOI does not prescribe one.
 2. Set `OCR_COMMAND` to a shell command that:
    - reads **document bytes on stdin**
-   - writes **JSON on stdout** — either an artifact array, or `{ "artifacts": [ … ] }` matching `ArtifactInput` (`artifactIndex`, `bodyText`, optional `locator` / `confidence` / `notes`)
+   - writes **JSON on stdout** — either an artifact array, or `{ "artifacts": [ … ] }` matching `ArtifactInput` (`artifactIndex`, `bodyText`, optional `locator` / `confidence` / `notes`). The site wrapper maps its engine's score onto 0..1 so that 0.6 means "a reviewer should look".
    - exits `0` on success; non-zero → the box aborts `quality_failed`
 3. Keep credentials out of the command string and out of engine logs that the box might inherit. The adapter never logs stdout/stderr.
 
