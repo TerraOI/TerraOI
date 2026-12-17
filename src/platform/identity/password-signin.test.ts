@@ -109,6 +109,8 @@ interface Harness {
    * one case that needs it.
    */
   issuers: readonly string[] | null | undefined;
+  /** Every argument the issuer read was given, whole. */
+  policyReads: unknown[];
 }
 
 function harness(overrides: Partial<Harness> = {}): Harness {
@@ -122,6 +124,7 @@ function harness(overrides: Partial<Harness> = {}): Harness {
     boom: false,
     allowRequest: true,
     issuers: undefined,
+    policyReads: [],
     ports: {} as PasswordSignInPorts,
     store: memoryStore(),
     sessionStore: () => state.store,
@@ -163,7 +166,10 @@ function harness(overrides: Partial<Harness> = {}): Harness {
     get allowedEntraIssuers() {
       return state.issuers === undefined
         ? undefined
-        : async () => (state.issuers === null ? null : (state.issuers as readonly string[]));
+        : async (input: unknown) => {
+            state.policyReads.push(input);
+            return state.issuers === null ? null : (state.issuers as readonly string[]);
+          };
     },
   };
   return state;
@@ -476,6 +482,8 @@ describe("handlePasswordSignIn (POST /auth/password)", () => {
         s.identity = { ...exchangeFor(OWNER1, "owner1@company1.test"), provider: "azure", issuerTenantId: ISSUER_A };
       },
     });
+    // #185: asked about the routed host, as the identity, with no organisation id.
+    expect(h.policyReads).toEqual([{ host: HOST_A, accessToken: exchangeFor(OWNER1, "owner1@company1.test").accessToken }]);
     expect(locationOf(response).pathname).toBe("/");
     expect(h.memberships).toHaveLength(1);
     expect(sessionCookieOf(response)).toContain("__Host-toi_session=");
