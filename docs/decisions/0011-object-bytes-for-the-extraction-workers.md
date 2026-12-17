@@ -2,7 +2,7 @@
 
 Status: **accepted** · Date: 2026-11-09 · Deciders: supervisor ([#146](https://github.com/TerraOI/TerraOI/issues/146)), Lane 2 (implementation)
 Plan refs: §7.2 (extraction executors, line 386; steps 2–3), §7.3 (private storage), §12.4 (clearance), §13 (the local box, lines 824–831), §20.8 (human steps); F09, F10, F12, F32
-Related: [ADR-0005](0005-ocr-job-api-and-artifact-home.md) (the job API, the lease, the artifact home), [ADR-0002](0002-pilot-inquiry-intake.md) §4 (hash-only storage discipline), [ADR-0007](0007-e1-embedding-clearance.md) (what a clearance widening looks like on the record)
+Related: [ADR-0005](0005-ocr-job-api-and-artifact-home.md) (the job API, the lease, the artifact home), [ADR-0002](0002-pilot-inquiry-intake.md) §4 (hash-only storage discipline), [ADR-0007](0007-e1-embedding-clearance.md) (what a clearance widening looks like on the record), [ADR-0014](0014-reader-access-to-cited-objects.md) (how a *reader* opens a cited object: no signer, no service-role key)
 
 ## Context
 
