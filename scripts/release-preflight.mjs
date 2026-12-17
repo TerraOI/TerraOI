@@ -81,26 +81,64 @@ export function parseJsonc(text) {
  * is not a mistake). OBJECT_URL_MINT is the app Worker's RPC binding to the extraction Worker's
  * `ObjectUrlMint` entrypoint (#228, ADR-0011), declared in both environments on main. Production: the
  * same names plus the T-404 checklist of Hyperdrive binding names the owner creates before traffic.
- * SESSION_DB, INQUIRY_DB, CONFIG_DB and JOB_DB are all read by code on main. A test keeps both lists
- * in step with what the real env.staging declares, and `production-lacks-staging-binding` catches a
- * staging binding that production lacks even when nobody remembered to list it here.
+ * SESSION_DB, INQUIRY_DB, CONFIG_DB, JOB_DB and BUDGET_DB are all read by code on main. BUDGET_DB is the
+ * only path to the budget ledger's own role (#134, T-004): without it `createProductionMeterPort`
+ * returns null and every metered call is refused. A test keeps both lists in step with what the real
+ * env.staging declares, and `production-lacks-staging-binding` catches a staging binding that
+ * production lacks even when nobody remembered to list it here.
+ *
+ * The extraction Worker (workers/wrangler.jsonc) has its own, shorter list: the names `workers/*.ts`
+ * reads from `env`, which a test compares with the source. Its staging JOB_DB is an owner step, like
+ * staging Hyperdrive above. Its two secrets are not in any config file, so they cannot be checked here.
  */
-const REQUIRED = {
-  staging: ["ASSETS", "WORKER_SELF_REFERENCE", "OBJECT_URL_MINT", "INQUIRY_RATE_LIMITER"],
-  production: [
-    "ASSETS",
-    "WORKER_SELF_REFERENCE",
-    "OBJECT_URL_MINT",
-    "INQUIRY_RATE_LIMITER",
-    "SESSION_DB",
-    "CONFIG_DB",
-    "JOB_DB",
-    "INQUIRY_DB",
-  ],
+const EXTRACTION_VARS = ["TOI_SUPABASE_URL", "TOI_STORAGE_BUCKET"];
+const WORKERS = {
+  "terraoi-web": {
+    bindings: {
+      staging: ["ASSETS", "WORKER_SELF_REFERENCE", "OBJECT_URL_MINT", "INQUIRY_RATE_LIMITER"],
+      production: [
+        "ASSETS",
+        "WORKER_SELF_REFERENCE",
+        "OBJECT_URL_MINT",
+        "INQUIRY_RATE_LIMITER",
+        "SESSION_DB",
+        "CONFIG_DB",
+        "JOB_DB",
+        "INQUIRY_DB",
+        "BUDGET_DB",
+      ],
+    },
+    vars: {},
+    isolatedVars: [],
+    closed: false,
+  },
+  "terraoi-extraction": {
+    bindings: { staging: [], production: ["JOB_DB"] },
+    vars: { staging: EXTRACTION_VARS, production: EXTRACTION_VARS },
+    // Names one environment's own project. TOI_STORAGE_BUCKET is the same name in every project.
+    isolatedVars: ["TOI_SUPABASE_URL"],
+    // ADR-0011: no public surface, so it declares no routes; the web Worker must declare some.
+    closed: true,
+  },
 };
 
-export function requiredBindings(envName) {
-  return REQUIRED[envName] ?? [];
+export function requiredBindings(envName, worker = "terraoi-web") {
+  return WORKERS[worker]?.bindings[envName] ?? [];
+}
+
+export function requiredVars(envName, worker = "terraoi-web") {
+  return WORKERS[worker]?.vars[envName] ?? [];
+}
+
+/**
+ * Which Worker a config describes, read from the names it declares rather than from a flag, so the
+ * shorter extraction list cannot be applied to the web config by mistake. Every name must agree;
+ * anything else gets the web Worker's list, the stricter one.
+ */
+export function workerOf(config) {
+  const names = [config, ...Object.values(config?.env ?? {})].map((block) => block?.name).filter(Boolean);
+  const isExtraction = names.length > 0 && names.every((name) => /^terraoi-extraction(-dev|-staging)?$/.test(name));
+  return isExtraction ? "terraoi-extraction" : "terraoi-web";
 }
 
 /** A host is staging-marked when one of its labels is `staging` or ends in `-staging`. */
@@ -146,6 +184,16 @@ const RESOURCE_ARRAY_KEYS = [
 /** Angle-bracket placeholders the owner fills later — not real Cloudflare resource ids. */
 function isPlaceholder(value) {
   return typeof value === "string" && /^<[^<>]+>$/.test(value.trim());
+}
+
+/** The unfilled part of a value: all of it, or a `<LIKE_THIS>` inside it (`<PROD_HOST>/*`). */
+function placeholderIn(value) {
+  return isPlaceholder(value) ? value.trim() : value.match(/<[A-Z][A-Z0-9_]*>/)?.[0];
+}
+
+/** `staging` as a whole word: `knowledge-staging`, `staging.example.test`. */
+function hasStagingMarker(value) {
+  return /(^|[^a-z0-9])staging([^a-z0-9]|$)/i.test(value);
 }
 
 /**
@@ -267,8 +315,13 @@ export function checkReleaseConfig(config, envName) {
   const productionName = envs.production?.name ?? config.name;
   const routes = merged.routes ?? [];
   const envBlock = topLevelIsTarget ? {} : (envs[envName] ?? {});
+  const worker = workerOf(config);
+  const { closed, isolatedVars } = WORKERS[worker];
 
-  if (routes.length === 0) {
+  if (closed) {
+    const declaredRoutes = [...routes, ...(merged.route ? [merged.route] : [])];
+    for (const route of declaredRoutes) add("route-on-closed-worker", String(route?.pattern ?? route));
+  } else if (routes.length === 0) {
     // No routes means the Worker answers only on workers.dev/preview URLs, which plan §4.1 forbids as
     // a tenant entry point — and a deploy that changes nothing looks like a success without this rule.
     add("no-routes-declared", `${envName} declares 0 routes, so nothing new would be reachable`);
@@ -304,8 +357,19 @@ export function checkReleaseConfig(config, envName) {
   }
 
   const declared = collectBindings(merged);
-  for (const binding of REQUIRED[envName] ?? []) {
+  for (const binding of requiredBindings(envName, worker)) {
     if (!declared.has(binding)) add("missing-binding", binding);
+  }
+  for (const name of requiredVars(envName, worker)) {
+    if (!Object.hasOwn(merged.vars ?? {}, name)) add("missing-var", name);
+  }
+
+  // A var that names one environment's project must differ between the two. An empty value is the
+  // owner's line to set, not a shared one. The value itself is never printed.
+  const other = envName === "production" ? "staging" : "production";
+  for (const name of isolatedVars) {
+    const value = merged.vars?.[name];
+    if (value && value === envs[other]?.vars?.[name]) add(`${envName}-reuses-${other}-var`, name);
   }
 
   // Parity: every binding and var name staging declares needs a production counterpart, because main
@@ -331,7 +395,8 @@ export function checkReleaseConfig(config, envName) {
     }
   }
 
-  // Plan §17.2 step 2: resource ids must be isolated. Placeholders (`<LIKE_THIS>`) are exempt.
+  // Plan §17.2 step 2: resource ids must be isolated. Placeholders (`<LIKE_THIS>`) are exempt from this
+  // comparison only; one left in the target environment is refused by `placeholder-in-target` below.
   const topSource = topLevelResourceSource(config);
   const topIds = collectResourceIds(topSource).filter((r) => !isPlaceholder(r.id));
   // Production's declared resource arrays when env.production exists; otherwise the top level is production.
@@ -373,6 +438,10 @@ export function checkReleaseConfig(config, envName) {
           `${row.kind} ${row.binding || "(unnamed)"} id ${row.id} is also a staging resource id`,
         );
       }
+      if (hasStagingMarker(row.id)) add("staging-value-in-production", `${row.kind} ${row.binding || "(unnamed)"}`);
+    }
+    for (const { key, value } of stringValues(merged.vars)) {
+      if (!isPlaceholder(value) && hasStagingMarker(value)) add("staging-value-in-production", `var ${key}`);
     }
   }
 
@@ -386,6 +455,12 @@ export function checkReleaseConfig(config, envName) {
     reported.add(`${rule}|${detail}`);
     add(rule, detail);
   };
+  // A placeholder in the environment being deployed is a value the owner has not filled (#465). Only
+  // the target is scanned: production's unfilled ids must not stop a staging deploy.
+  for (const { key, value } of stringValues(merged)) {
+    const placeholder = placeholderIn(value);
+    if (placeholder) report("placeholder-in-target", `${key || "a value"} is still ${placeholder}`);
+  }
   for (const { key, value } of scanned) {
     for (const { re, why } of SECRET_SHAPES) {
       if (re.test(value)) report("secret-shaped-var", `${key || "a value"} holds ${why}`);
