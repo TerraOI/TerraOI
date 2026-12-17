@@ -170,6 +170,15 @@ describe("fail closed: an invalid brand yields the platform brand, whole, on the
     ["terraoi mode carrying tenant colours", { ...platform, host: TENANT_HOST, primary: "#183B66" }],
     ["a sender name the transport refuses", { ...good, emailSenderName: "Company1 <x@evil.example>" }],
     ["a sender name with header punctuation", { ...good, emailSenderName: "Company1: Support" }],
+    // Text the port would refuse once rendered: `displayName` is in the subject and the body,
+    // `supportLabel` and the sender name are in the body, and the body's links must be the tenant's.
+    ["a support label with a link off the tenant host", { ...good, supportLabel: "Need help? https://support.acme.example" }],
+    ["a support label with a protocol-relative link", { ...good, supportLabel: "Need help? //support.acme.example" }],
+    ["a support label with a control character", { ...good, supportLabel: "Contact\u0007your administrator" }],
+    ["a display name with a tab", { ...good, displayName: "Acme\tOperations" }],
+    ["a display name with a line break", { ...good, displayName: "Acme\nOperations" }],
+    ["a display name with a link off the tenant host", { ...good, displayName: "Acme http://acme.example" }],
+    ["a sender name with a protocol-relative link", { ...good, emailSenderName: "Acme //acme.example" }],
   ];
 
   it.each(BAD)("%s", (_name, candidate) => {
@@ -189,6 +198,12 @@ describe("fail closed: an invalid brand yields the platform brand, whole, on the
       expect(serialized).not.toMatch(/company1/i);
       expect(serialized).not.toContain("#183B66");
     }
+  });
+
+  it("a link on the tenant's own host in the support label is still the tenant's brand", () => {
+    const fields = emailBrandFields({ ...good, supportLabel: `Help: https://${TENANT_HOST}/help` }, "invite", TENANT_HOST);
+    expect(fields.fallback).toBe(false);
+    expect(fields.supportLabel).toBe(`Help: https://${TENANT_HOST}/help`);
   });
 
   it("a tenant brand handed to a platform-host email falls back on the platform origin", () => {

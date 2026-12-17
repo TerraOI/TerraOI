@@ -15,6 +15,8 @@ export type InquiryEnv = {
 };
 
 const SITEVERIFY_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
+// A stalled siteverify must not hold the form open: the abort throws → the handler's generic 503.
+const DEFAULT_TIMEOUT_MS = 10_000;
 
 function toHex(buffer: ArrayBuffer): string {
   return [...new Uint8Array(buffer)].map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -33,7 +35,7 @@ export function buildInquiryDeps(env: Partial<InquiryEnv>): InquiryDeps {
       form.set("secret", env.TURNSTILE_SECRET);
       form.set("response", token);
       if (ip) form.set("remoteip", ip);
-      const res = await fetch(SITEVERIFY_URL, { method: "POST", body: form });
+      const res = await fetch(SITEVERIFY_URL, { method: "POST", body: form, signal: AbortSignal.timeout(DEFAULT_TIMEOUT_MS) });
       if (!res.ok) return false;
       const outcome = (await res.json()) as { success?: unknown };
       return outcome.success === true;
