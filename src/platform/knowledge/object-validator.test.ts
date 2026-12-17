@@ -11,6 +11,7 @@ import {
   deflateZlib,
   misreadStoredZlib,
   oneBitCodeZlib,
+  oneBitHeaderDeflateBlocks,
   sha256Hex,
   syntheticExecutableBytes,
   syntheticPdfWithContentStream,
@@ -1044,6 +1045,27 @@ describe("verifyCapturedObject's metering backstop", () => {
       // No bomb (they put nothing out), but work no reader-sized document needs: refused, not passed.
       expect(result, label).toMatchObject({ ok: false, outcome: "quarantined", reason: "scan_truncated" });
     }
+  });
+
+  it.each([
+    ["at a strict FlateDecode start led by a stored block", "<< /Length {length} /Filter /FlateDecode >>"],
+    ["with no /Filter", "<< /Length {length} >>"],
+  ])("stays under the time limit on 20 MiB of dynamic headers of 1-bit code-length codes, %s", async (label, dict) => {
+    // 287 code-length symbols and two tables a block, nothing out. Charged far less than they cost,
+    // poppler's inflate ran 650 ms under the work cap, after zlib's own 300 ms at the strict start
+    // (where the empty stored block makes capture run poppler's too): 1,000 ms, and 700 with no
+    // filter. Measured on an M-series laptop: about 440 and 180 ms.
+    const body = concatBytes([
+      Uint8Array.of(0x78, 0x01, 0x00, 0x00, 0x00, 0xff, 0xff), // an empty stored block
+      repeated(oneBitHeaderDeflateBlocks(8), MAX_UPLOAD_BYTES - 64 * 1024),
+      Uint8Array.of(0x03, 0x00, 0x00, 0x00, 0x00, 0x01), // an empty last block, and the Adler-32 of nothing
+    ]);
+    const pdf = await withObjects(object(90, dict, body));
+    expect(pdf.length).toBeLessThanOrEqual(MAX_UPLOAD_BYTES);
+    const { result, ms } = await timed(pdf);
+    expect(ms, label).toBeLessThan(750);
+    // Nothing out, but work no reader-sized document needs: refused, not passed.
+    expect(result, label).toMatchObject({ ok: false, outcome: "quarantined", reason: "scan_truncated" });
   });
 
   it("stays under the time limit on one dynamic block of 19 MB of 15-bit codes", async () => {

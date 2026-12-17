@@ -178,16 +178,35 @@ function refusal(
 
 /**
  * `StreamMeter`'s work cap, per file byte and budget byte, plus slack: input read, what a text layer
- * puts out for the next and what an inflate puts out, and `inflateLenient`'s tables and blocks. The
- * inflates' outputs together fit the budget, so they take one of its units, and a file of large
- * outputs that `inflateLenient` reads again (where a stored block may be) and a chain reads too keeps
- * the room it had. A unit costs 1 to 3 ns (the most: an inflate's 1-bit codes, ASCIIHex's head
- * rounds), so the cap on 20 MiB at the default budget (about 143 million) stays within the time
- * limit with zlib's inflate and the stored-block searches beside it.
+ * puts out for the next and what an inflate puts out, `inflateLenient`'s blocks, code lengths and
+ * tables, and zlib's inflate where `inflateLenient` reads the same bytes again. The inflates' outputs
+ * together fit the budget, so they take one of its units, and a file of large outputs that
+ * `inflateLenient` reads again (where a stored block may be) and a chain reads too keeps the room it
+ * had. Measured (Node 26, an M-series laptop), a unit costs at most about 3 ns: 2.2 to 3 for
+ * `inflateLenient`'s literals and 3-byte matches (the most: 1-bit literal codes, up to 3.4 in a cold
+ * run) and ASCIIHex's head rounds; 0.9 to 1.4 for dynamic headers of any shape (1-bit code-length
+ * codes, 8-bit tables, repeat codes), 0.2 to 1.4 for empty and stored blocks, long matches and long
+ * codes. So the cap on 20 MiB at the default budget (about 143 million) is at most about 430 ms of
+ * it, with the stored-block searches beside it.
  */
 const WORK_PER_FILE_BYTE = 2;
 const WORK_PER_BUDGET_BYTE = 1.5;
 const WORK_SLACK = 1024 * 1024;
+/**
+ * What zlib's inflate at a strict start is charged, per byte it read, before `inflateLenient` runs on
+ * the same bytes (only where it does), so that the two together stay under the cap: zlib's time on
+ * ordinary deflate data, about 6 ns a byte read with what it puts out, at the unit's 3 ns. Measured
+ * (`DecompressionStream`): 0.6 ns a byte for stored blocks, 3 to 6 on ordinary data, 15 on dynamic
+ * headers of 1-bit code-length codes (300 ms on 20 MB, which this charge and their own weight in
+ * `inflateLenient` keep with it under 500 ms), and up to 57 on short dynamic headers with tables of
+ * 8-bit codes: 1.25 s on 20 MB in zlib's inflate alone, as it always has been (no charge here can
+ * take back time already spent; `inflateLenient` adds about 100 ms to it). Higher, the large strict
+ * streams of real files (20 MB in, 60 MB out, which `inflateLenient` reads in step) would pass the
+ * cap. So a weight a byte does not cover a stream that leads with what `inflateLenient` is slowest on
+ * (1-bit literals, to the budget) and ends in what zlib is slowest on: measured about 230 ms past
+ * zlib's own time. Only metering zlib's inflate itself would.
+ */
+const ZLIB_WORK_PER_STORED_BYTE = 2;
 /**
  * The longest prefix of a text layer `StreamMeter.head` decodes to reach a FlateDecode's two header
  * bytes; past it, `scan_truncated`. A writer's layers reach them within a few bytes, and a round
@@ -231,11 +250,13 @@ type MeterRefusal = "decompression_bomb" | "scan_truncated";
  * `WORK_PER_FILE_BYTE` times the file plus `WORK_PER_BUDGET_BYTE` times the budget; past a cap, or
  * past `candidateChains`' own, `scan_truncated`, never a pass. Each text-layer decode and each
  * `inflateLenient` is bounded by the work left before it runs, so none decodes more than the cap, and
- * none holds more than that and the budget (a chain's last text layer, only a part). Outside the work
- * cap, bounded by the budget alone: zlib's inflate at strict starts (its outputs together fit the
- * budget, as they always have) and `mayHoldStoredBlock`'s searches of them (at most
- * `STORED_SCAN_PER_BUDGET_BYTE` times the budget across a file; past that it says a stored block may
- * be there, and the inflate it then lets run is work).
+ * none holds more than that and the budget (a chain's last text layer, only a part). Where
+ * `inflateLenient` runs at a strict start, zlib's inflate of the same bytes is work too, charged
+ * before it (`ZLIB_WORK_PER_STORED_BYTE`). Outside the work cap, bounded by the budget alone: zlib's
+ * inflate at the other strict starts (its outputs together fit the budget, as they always have) and
+ * `mayHoldStoredBlock`'s searches of them (at most `STORED_SCAN_PER_BUDGET_BYTE` times the budget
+ * across a file; past that it says a stored block may be there, and the inflates it then lets run
+ * are work).
  *
  * The residual, by design: a chain whose array or names a reader reads only from an object stream
  * (§7.5.7) or decrypts, so they are not in the file's bytes; text layers over a zlib stream that no
@@ -285,9 +306,9 @@ class StreamMeter {
   /**
    * Meters a strict start `at`, whose stored bytes `stored` zlib inflated to `inflated` (that inflate
    * decides `malformed_pdf`, as it always has): it is charged; where zlib's reading may hold a stored
-   * block (`mayHoldStoredBlock`), `inflateLenient` from the same header runs in step with it, as work,
-   * and where it parts from `inflated` its output is held and charged too; then every candidate chain,
-   * a FlateDecode-first one from each output.
+   * block (`mayHoldStoredBlock`), zlib's inflate is charged as work and `inflateLenient` from the same
+   * header runs in step with it, as work, and where it parts from `inflated` its output is held and
+   * charged too; then every candidate chain, a FlateDecode-first one from each output.
    */
   meterStrict(at: number, stored: Uint8Array, inflated: Uint8Array): MeterRefusal | null {
     this.inflated.add(at);
@@ -296,6 +317,9 @@ class StreamMeter {
     const flates = [inflated];
     const start = zlibDataStart(this.file, at);
     if (start >= 0 && mayHoldStoredBlock(stored, inflated, this.storedScan)) {
+      // zlib's inflate of the same bytes ran outside the work cap; charged now, so that it and this
+      // one together stay under it (`ZLIB_WORK_PER_STORED_BYTE`).
+      if (this.spend(ZLIB_WORK_PER_STORED_BYTE * stored.length)) return "scan_truncated";
       // Not an attempt: one per strict start at most, so `scanObjects`' cap bounds these.
       const lenient = inflateLenient(this.file, start, Math.max(this.budget, 0), this.workLimit - this.work, inflated);
       if (this.spend(lenient.work) || lenient.end === "work") return "scan_truncated";

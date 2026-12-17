@@ -766,6 +766,13 @@ const DIST_EXTRA = Uint8Array.of(0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6,
 const CODE_LENGTH_ORDER = Uint8Array.of(16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15);
 /** Work charged per block on top of the bytes it reads and puts out. */
 const BLOCK_WORK = 16;
+/**
+ * Work charged per code-length symbol a dynamic block's header decodes (a repeat code is one, and
+ * its run is the tables' to pay), on top of the tables (`flateTable`): measured 2.6 ns a symbol.
+ * With them, a dynamic block costs 0.9 to 1.4 ns a unit whatever its header holds; the code lengths
+ * of 1-bit codes, 287 of them in 45 bytes for an empty block, cost 5 ns a unit before they counted.
+ */
+const CODE_LENGTH_WORK = 3;
 
 /** A Huffman code as xpdf's `compHuffmanCode` builds it: `codes[next maxLen bits]` is `length << 16 | symbol`. */
 interface FlateTable {
@@ -773,31 +780,64 @@ interface FlateTable {
   maxLen: number;
 }
 
+/** The low 15 bits of an index, reversed. */
+const REVERSED = Uint16Array.from({ length: 1 << 15 }, (_, value) => {
+  let reversed = 0;
+  for (let bit = 0; bit < 15; bit += 1) reversed |= ((value >> bit) & 1) << (14 - bit);
+  return reversed;
+});
+/**
+ * `flateTable`'s scratch, one set for every call (the same reasoning as `DYNAMIC_TABLES`): how many
+ * codes each length has, where its codes start in `BY_LENGTH`, and the symbols in xpdf's order.
+ */
+const LENGTH_COUNTS = new Uint32Array(16);
+const LENGTH_STARTS = new Uint32Array(16);
+const BY_LENGTH = new Uint16Array(288 + 32);
+
 /**
  * Builds `table` from `lengths[offset, offset + n)` as xpdf does: an over-subscribed code wraps, a
  * later code overwriting an earlier one (zlib refuses it). Returns its cost, or -1 when over `workLeft`.
+ *
+ * The same table as xpdf's loop over every length and every symbol, in the same order (by length,
+ * then symbol, so a later code overwrites an earlier one as there), but from the symbols sorted by
+ * length, in two passes over them: its cost is two units a symbol read, two a code placed and one an
+ * entry cleared or written (measured 0.6 to 0.8 ns a unit; 32K-entry tables, mostly cleared, less).
  */
 function flateTable(lengths: Uint8Array, offset: number, n: number, table: FlateTable, workLeft: number): number {
-  const counts = new Uint32Array(16);
+  for (let length = 0; length < 16; length += 1) LENGTH_COUNTS[length] = 0;
   let maxLen = 0;
   for (let symbol = 0; symbol < n; symbol += 1) {
     const length = lengths[offset + symbol] as number;
-    counts[length] = (counts[length] as number) + 1;
-    maxLen = Math.max(maxLen, length);
+    LENGTH_COUNTS[length] = (LENGTH_COUNTS[length] as number) + 1;
+    if (length > maxLen) maxLen = length;
   }
   const size = 1 << maxLen;
-  let work = size + n * maxLen;
-  for (let length = 1; length <= maxLen; length += 1) work += (counts[length] as number) * (size >> length);
+  let work = size + 2 * n;
+  for (let length = 1; length <= maxLen; length += 1) work += (LENGTH_COUNTS[length] as number) * (2 + (size >> length));
   if (work > workLeft) return -1;
   table.maxLen = maxLen;
-  table.codes.fill(0, 0, size);
-  for (let length = 1, code = 0; length <= maxLen; length += 1, code <<= 1) {
-    for (let symbol = 0; symbol < n; symbol += 1) {
-      if (lengths[offset + symbol] !== length) continue;
-      let reversed = 0;
-      for (let bit = 0, rest = code; bit < length; bit += 1, rest >>= 1) reversed = (reversed << 1) | (rest & 1);
-      for (let at = reversed; at < size; at += 1 << length) table.codes[at] = (length << 16) | symbol;
-      code += 1;
+  const codes = table.codes;
+  if (size > 64) codes.fill(0, 0, size);
+  else for (let index = 0; index < size; index += 1) codes[index] = 0;
+  for (let length = 1, at = 0; length <= maxLen; length += 1) {
+    LENGTH_STARTS[length] = at;
+    at += LENGTH_COUNTS[length] as number;
+  }
+  for (let symbol = 0; symbol < n; symbol += 1) {
+    const length = lengths[offset + symbol] as number;
+    if (length === 0) continue;
+    const at = LENGTH_STARTS[length] as number;
+    BY_LENGTH[at] = symbol;
+    LENGTH_STARTS[length] = at + 1;
+  }
+  // xpdf's `code` runs on past a length's codes where the code is over-subscribed, and only its low
+  // `length` bits are used: the same here.
+  for (let length = 1, code = 0, at = 0; length <= maxLen; length += 1, code *= 2) {
+    const step = 1 << length;
+    const shift = 15 - length;
+    for (const end = at + (LENGTH_COUNTS[length] as number); at < end; at += 1, code += 1) {
+      const entry = (length << 16) | (BY_LENGTH[at] as number);
+      for (let index = (REVERSED[code & 0x7fff] as number) >> shift; index < size; index += step) codes[index] = entry;
     }
   }
   return work;
@@ -818,14 +858,20 @@ const DYNAMIC_TABLES: [FlateTable, FlateTable] = [
   { codes: new Uint32Array(1 << 15), maxLen: 0 },
   { codes: new Uint32Array(1 << 15), maxLen: 0 },
 ];
+/** A dynamic block's code-length code and the lengths it reads, shared the same way. */
+const CODE_LENGTH_TABLE: FlateTable = { codes: new Uint32Array(1 << 7), maxLen: 0 };
+const DYNAMIC_LENGTHS = new Uint8Array(288 + 32);
 
 /**
  * Raw DEFLATE from `start` as xpdf's `FlateStream` (poppler's and pdf.js's) decodes what zlib refuses:
  * codes 286 and 287 are 258-byte matches, a leading length code 16 repeats 0, bad codes are used
  * (`flateTable`), a stored block's LEN is read past the bytes read ahead (dropped) and its NLEN
  * unchecked, a match before the output's start copies zeroes, no Adler-32. Work is what it reads, what
- * it puts out and its tables, checked at each code, before each table and before each match or stored
- * block is put out, so it stops at `workLimit` however the blocks are built.
+ * it puts out, a weight a block (`BLOCK_WORK`), its code lengths (`CODE_LENGTH_WORK`) and its tables
+ * (`flateTable`), checked at each code and code length, before each table and before each match or
+ * stored block is put out, so it stops at `workLimit` however the blocks are built (past it by a
+ * block's weight and the header bits before its first table at most). A unit costs at most about
+ * 3 ns (`WORK_PER_FILE_BYTE` in object-validator.ts has the measures).
  *
  * Given `same` (zlib's output from the same data), it holds nothing while its output is `same`'s: a
  * byte is compared rather than written and a match reads `same`. Where they part it copies what came
@@ -863,19 +909,6 @@ export function inflateLenient(input: Uint8Array, start: number, limit: number, 
     size -= count;
     return value;
   };
-  /** The next symbol of `table`, or -1 where no code fits what is left (xpdf `getHuffmanCodeWord`). */
-  const symbol = (table: FlateTable): number => {
-    while (size < table.maxLen && pos < inputLength) {
-      buf |= (input[pos++] as number) << size;
-      size += 8;
-    }
-    const entry = table.codes[buf & ((1 << table.maxLen) - 1)] as number;
-    const length = entry >>> 16;
-    if (size === 0 || size < length || length === 0) return -1;
-    buf >>>= length;
-    size -= length;
-    return entry & 0xffff;
-  };
   /** Room for `count` more output bytes in a buffer of its own, false past `limit`. */
   const room = (count: number): boolean => {
     if (n + count > most) return false;
@@ -897,8 +930,8 @@ export function inflateLenient(input: Uint8Array, start: number, limit: number, 
     outEnd = Math.min(out.length, most);
     return true;
   };
-  const lengths = new Uint8Array(288 + 30);
-  const codeLengths: FlateTable = { codes: new Uint32Array(1 << 7), maxLen: 0 };
+  const lengths = DYNAMIC_LENGTHS;
+  const codeLengths = CODE_LENGTH_TABLE;
   for (;;) {
     if (work + pos - start + n > workLimit) return finish("work");
     work += BLOCK_WORK;
@@ -931,7 +964,7 @@ export function inflateLenient(input: Uint8Array, start: number, limit: number, 
         const ndist = bits(5) + 1;
         const ncode = bits(4) + 4;
         if (nlen < 257 || ndist < 1 || ndist > 30 || ncode < 4) return finish("ended");
-        lengths.fill(0, 0, 19);
+        for (let k = 0; k < 19; k += 1) lengths[k] = 0;
         for (let k = 0; k < ncode; k += 1) {
           const length = bits(3);
           if (length < 0) return finish("ended");
@@ -940,19 +973,36 @@ export function inflateLenient(input: Uint8Array, start: number, limit: number, 
         let cost = flateTable(lengths, 0, 19, codeLengths, workLimit - work - pos + start - n);
         if (cost < 0) return finish("work");
         work += cost;
-        for (let index = 0, previous = 0; index < nlen + ndist; ) {
-          const code = symbol(codeLengths);
-          if (code < 0) return finish("ended");
+        // The code lengths, `symbol` inlined: a header of 1-bit codes is mostly this loop. Each symbol
+        // is charged before it is read, so a header stops at the work limit like a block's codes.
+        const lengthCodes = codeLengths.codes;
+        const lengthMaxLen = codeLengths.maxLen;
+        const lengthMask = (1 << lengthMaxLen) - 1;
+        const total = nlen + ndist;
+        const lengthCap = workLimit + start - n;
+        for (let index = 0, previous = 0; index < total; ) {
+          work += CODE_LENGTH_WORK;
+          if (work + pos > lengthCap) return finish("work");
+          while (size < lengthMaxLen && pos < inputLength) {
+            buf |= (input[pos++] as number) << size;
+            size += 8;
+          }
+          const entry = lengthCodes[buf & lengthMask] as number;
+          const codeLength = entry >>> 16;
+          if (size === 0 || size < codeLength || codeLength === 0) return finish("ended");
+          buf >>>= codeLength;
+          size -= codeLength;
+          const code = entry & 0xffff;
           if (code < 16) {
             lengths[index++] = previous = code;
             continue;
           }
           const extra = bits(code === 16 ? 2 : code === 17 ? 3 : 7);
           const repeat = extra + (code === 18 ? 11 : 3);
-          if (extra < 0 || index + repeat > nlen + ndist) return finish("ended");
+          if (extra < 0 || index + repeat > total) return finish("ended");
           if (code !== 16) previous = 0;
-          lengths.fill(previous, index, index + repeat);
-          index += repeat;
+          // A loop, not `fill`: a call costs more than a run this short (138 at most).
+          for (const end = index + repeat; index < end; index += 1) lengths[index] = previous;
         }
         [literals, distances] = DYNAMIC_TABLES;
         cost = flateTable(lengths, 0, nlen, literals, workLimit - work - pos + start - n);

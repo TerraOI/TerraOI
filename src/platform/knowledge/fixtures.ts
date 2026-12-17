@@ -416,6 +416,54 @@ export function tinyDynamicDeflateBlocks(count: number): Uint8Array {
 }
 
 /**
+ * `count` raw DEFLATE blocks (RFC 1951), none of them final, each only an end code behind the
+ * longest header 1-bit codes make: 257 literal/length and 30 distance code lengths, each a 1-bit
+ * code-length code (the literal 0 and the end code one bit long, none else), so a decoder reads 287
+ * code-length symbols and builds a 257-entry and a 30-entry table for nothing out. zlib takes them.
+ * Eight blocks are 362 bytes, so a multiple of eight repeats to fill any length.
+ */
+export function oneBitHeaderDeflateBlocks(count: number): Uint8Array {
+  const w = deflateBitWriter();
+  for (let block = 0; block < count; block += 1) {
+    w.bits(0, 1); // not final
+    w.bits(2, 2); // dynamic
+    w.bits(0, 5); // 257 literal/length codes
+    w.bits(29, 5); // 30 distance codes
+    w.bits(15, 4); // 19 code length codes, only 0 and 1 used
+    for (const symbol of [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]) w.bits(symbol <= 1 ? 1 : 0, 3);
+    for (let symbol = 0; symbol < 257 + 30; symbol += 1) w.code(symbol === 0 || symbol === 256 ? 1 : 0, 1);
+    w.code(1, 1); // the end code
+  }
+  return w.done();
+}
+
+/**
+ * `count` raw DEFLATE blocks (RFC 1951), none of them final, each only an end code behind a short
+ * header for a full table of 8-bit codes: the literals 1 to 255 and the end code, their lengths a
+ * repeat code each six of them. 175 bits a block, so eight are 175 bytes; zlib takes them.
+ */
+export function byteCodeHeaderDeflateBlocks(count: number): Uint8Array {
+  const w = deflateBitWriter();
+  for (let block = 0; block < count; block += 1) {
+    w.bits(0, 1); // not final
+    w.bits(2, 2); // dynamic
+    w.bits(0, 5); // 257 literal/length codes
+    w.bits(0, 5); // 1 distance code
+    w.bits(1, 4); // 5 code length codes, for 16, 17, 18, 0 and 8
+    for (const length of [1, 0, 0, 2, 2]) w.bits(length, 3); // 16: 0, 0: 10, 8: 11
+    w.code(2, 2); // literal 0: none
+    w.code(3, 2); // literal 1: 8 bits
+    for (let run = 0; run < 43; run += 1) {
+      w.code(0, 1); // 16: the last length again, 6 (42 times) or 3 times: up to the end code
+      w.bits(run < 42 ? 3 : 0, 2);
+    }
+    w.code(2, 2); // the distance code: none
+    w.code(255, 8); // the end code, the last 8-bit code
+  }
+  return w.done();
+}
+
+/**
  * One final dynamic-Huffman raw DEFLATE block (RFC 1951) of about `size` bytes whose 257
  * literal/length codes are all 15 bits long, holding only the literal 255: every code is longer
  * than a decoder's lookup table, so each is decoded bit by bit. It has no end code.

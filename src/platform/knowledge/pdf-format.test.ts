@@ -1,6 +1,18 @@
 import { constants, deflateRawSync, deflateSync, inflateSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
-import { ascii, ascii85Encode, concatBytes, deflateRuns, deflateZlib, longCodeDeflateBlock, misreadStoredZlib, oneBitCodeZlib, tinyDynamicDeflateBlocks } from "./fixtures";
+import {
+  ascii,
+  ascii85Encode,
+  byteCodeHeaderDeflateBlocks,
+  concatBytes,
+  deflateRuns,
+  deflateZlib,
+  longCodeDeflateBlock,
+  misreadStoredZlib,
+  oneBitCodeZlib,
+  oneBitHeaderDeflateBlocks,
+  tinyDynamicDeflateBlocks,
+} from "./fixtures";
 import {
   candidateChains,
   decodeTextLayer,
@@ -551,7 +563,7 @@ describe("zlibDataStart and inflateLenient", () => {
     const blocks = concatBytes([Uint8Array.of(0x78, 0x01), tinyDynamicDeflateBlocks(20_000)]);
     expect(inflateLenient(blocks, 2, 1_000).end).toBe("ended");
     // Each block's code tables count, not only its eight bytes.
-    expect(inflateLenient(blocks, 2, 1_000).work).toBeGreaterThan(20_000 * 2_000);
+    expect(inflateLenient(blocks, 2, 1_000).work).toBeGreaterThan(20_000 * 800);
     for (const workLimit of [0, 10_000, 1_000_000]) {
       const inflated = inflateLenient(blocks, 2, 1_000, workLimit);
       expect(inflated.end, String(workLimit)).toBe("work");
@@ -571,6 +583,29 @@ describe("zlibDataStart and inflateLenient", () => {
     const zlib = new Uint8Array(deflateSync(sample(100_000, 9)));
     expect(inflateLenient(zlib, 2, 1_000_000, 50).end).toBe("work");
     expect(inflateLenient(zlib, 2, 1_000_000, 10_000_000).end).toBe("ended");
+  });
+
+  it("charges a dynamic header by the code lengths it reads and the tables it builds, and stops inside one at the work limit", () => {
+    // 287 code-length symbols of one bit and two tables for nothing out: 45 bytes a block, about
+    // 1.6 us each. Charged 346 units, 5 ns each, they took 20 MiB past the time limit under the work
+    // cap; at 1,551 a block, measured 0.9 to 1.4 ns a unit, the cap is under 200 ms of them.
+    const blocks = oneBitHeaderDeflateBlocks(8_000);
+    const z = concatBytes([Uint8Array.of(0x78, 0x01), blocks, Uint8Array.of(0x03, 0x00, 0x00, 0x00, 0x00, 0x01)]);
+    expect(inflateSync(z)).toHaveLength(0); // zlib takes them
+    const whole = inflateLenient(z, 2, 1_000);
+    expect(whole).toMatchObject({ end: "ended", data: new Uint8Array(0) });
+    expect(whole.work / 8_000).toBeGreaterThanOrEqual(1_500);
+    expect(whole.work / blocks.length).toBeGreaterThan(30);
+    // A table of 256 8-bit codes for 22 bytes: each code placed and its entry written count, about 2.2 us a block.
+    const full = concatBytes([Uint8Array.of(0x78, 0x01), byteCodeHeaderDeflateBlocks(8_000), Uint8Array.of(0x03, 0x00, 0x00, 0x00, 0x00, 0x01)]);
+    expect(inflateSync(full)).toHaveLength(0);
+    expect(inflateLenient(full, 2, 1_000).work / 8_000).toBeGreaterThanOrEqual(1_700);
+    // Checked at each code-length symbol, not only before a table: a limit anywhere in a header stops it there.
+    for (let workLimit = 20_000; workLimit < 23_200; workLimit += 7) {
+      const stopped = inflateLenient(z, 2, 1_000, workLimit);
+      expect(stopped.end, String(workLimit)).toBe("work");
+      expect(stopped.work, String(workLimit)).toBeLessThanOrEqual(workLimit + 32); // a block's weight and header bits past it
+    }
   });
 
   it("counts what it puts out as work, so the bytes slowest to put out stop at the work limit", () => {

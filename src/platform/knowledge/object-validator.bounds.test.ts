@@ -1,13 +1,16 @@
 import { inflateSync } from "node:zlib";
 import { describe, expect, it, vi } from "vitest";
 
-import { ascii, concatBytes, deflateZlib, misreadStoredZlib, oneBitCodeZlib, sha256Hex } from "./fixtures";
+import { ascii, concatBytes, deflateZlib, misreadStoredZlib, oneBitCodeZlib, oneBitHeaderDeflateBlocks, sha256Hex } from "./fixtures";
 import { MAX_DECOMPRESSED_BYTES, MAX_UPLOAD_BYTES, verifyCapturedObject } from "./object-validator";
 import * as pdfFormat from "./pdf-format";
 
 // Every text layer the metering decodes and every inflate it runs go through the real decoders;
 // these tests read the calls to check what they held, which a Worker's 128 MB must fit.
-const decoded = vi.hoisted(() => ({ calls: [] as { held: number; consumed: number; input: number }[], inflates: [] as { held: number; size: number }[] }));
+const decoded = vi.hoisted(() => ({
+  calls: [] as { held: number; consumed: number; input: number }[],
+  inflates: [] as { held: number; size: number; workLimit: number; inStep: boolean }[],
+}));
 vi.mock("./pdf-format", async (importOriginal) => {
   const actual = await importOriginal<typeof pdfFormat>();
   return {
@@ -21,7 +24,12 @@ vi.mock("./pdf-format", async (importOriginal) => {
       const result = actual.inflateLenient(...args);
       // What it held of its own: nothing where its output is a part of the output it was given.
       const same = args[4] as Uint8Array | undefined;
-      decoded.inflates.push({ held: result.data.buffer === same?.buffer ? 0 : result.data.buffer.byteLength, size: result.data.length });
+      decoded.inflates.push({
+        held: result.data.buffer === same?.buffer ? 0 : result.data.buffer.byteLength,
+        size: result.data.length,
+        workLimit: args[3] ?? Number.POSITIVE_INFINITY,
+        inStep: same !== undefined,
+      });
       return result;
     }),
   };
@@ -92,6 +100,27 @@ describe("verifyCapturedObject's metering backstop, what it holds", () => {
     expect(await verify(bytes)).toMatchObject({ ok: true, outcome: "verified" });
     expect(Math.max(...decoded.inflates.map((call) => call.size))).toBeGreaterThan(MAX_DECOMPRESSED_BYTES - 200_000);
     expect(decoded.inflates.reduce((sum, call) => sum + call.held, 0)).toBeLessThan(MiB);
+  });
+
+  it("charges zlib's inflate at a strict start before poppler's runs on the same bytes, so the two share the work cap", async () => {
+    // zlib's inflate of these 200 KB of dynamic headers ran outside the cap; poppler's, beside it at
+    // the strict start (an empty stored block leads), was given the whole cap all the same. Read
+    // with no /Filter, only poppler's inflate runs: the cap is its own.
+    const z = concatBytes([
+      Uint8Array.of(0x78, 0x01, 0x00, 0x00, 0x00, 0xff, 0xff),
+      oneBitHeaderDeflateBlocks(8 * 600),
+      Uint8Array.of(0x03, 0x00, 0x00, 0x00, 0x00, 0x01),
+    ]);
+    const workLeft = async (dict: string): Promise<number> => {
+      decoded.inflates.length = 0;
+      const bytes = concatBytes([ascii(`%PDF-1.7\n1 0 obj\n${dict}\nstream\n`), z, ascii("\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n")]);
+      expect(await verify(bytes), dict).toMatchObject({ ok: true, outcome: "verified" });
+      expect(decoded.inflates, dict).toHaveLength(1);
+      return (decoded.inflates[0] as { workLimit: number }).workLimit;
+    };
+    const strict = await workLeft(`<< /Length ${z.length} /Filter /FlateDecode >>`);
+    const plain = await workLeft(`<< /Length ${z.length}               >>`); // the same length
+    expect(plain - strict).toBeGreaterThanOrEqual(z.length);
   });
 
   it("tries a chain after a FlateDecode from poppler's output where it stops early in step with zlib's", async () => {
