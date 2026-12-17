@@ -69,8 +69,10 @@ points may be committed **at all** (§4.7 + §6.2) is a decision owed, not made 
       `suspended` membership, and its drafted cases never appear for a reviewer who cannot read them
 - [ ] negative: nothing client-identifying is committed — the validator fails on a client name, object key, site
       identifier or quoted document sentence in any `evals/` file (AGENTS.md §4.7). Client names come from
-      the `EVAL_CLIENT_DENYLIST` CI secret, never the repo; quotes over 11 words fail; SharePoint site ids,
-      tenant URLs and `-my.sharepoint.com` OneDrive URLs fail (owner ruling 2026-12-03, [FAQ-0019](../FAQ.md))
+      the `EVAL_CLIENT_DENYLIST` secret of the `eval-denylist` environment, never the repo, and are checked
+      only by the trusted `client-names` workflow, never in PR CI ([FAQ-0023](../FAQ.md)); quotes over 11 words
+      fail; SharePoint site ids, tenant URLs and `-my.sharepoint.com` OneDrive URLs fail (owner ruling
+      2026-12-03, [FAQ-0019](../FAQ.md))
 - [ ] failure: a scanned PDF with the box offline stays in `extracting` as "queued for OCR" (T-211) and the
       runbook records that as expected, not as a failed load; an unsupported type is refused with a message,
       never half-ingested; an unapproved draft never enters a scored run
