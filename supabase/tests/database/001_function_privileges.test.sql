@@ -231,6 +231,10 @@ select is_empty($$
            -- `auth.uid()` and the caller's verified `auth.users` email; does not scope, because the
            -- caller is not yet a member (the WHERE on the locked invitation binds the tenant).
            ('public.redeem_invitation_v1(uuid)'::regprocedure),
+           -- T-202 (`20261209222000_list_invitations.sql`, #179 ruling / FAQ-0011): the scoped read of
+           -- pending invitations for the admin page. SECURITY INVOKER under tenant_invitations_admin_read,
+           -- `p_organisation_id` first, scope set inside; 013 tests 201-220.
+           ('public.list_invitations_v1(uuid)'::regprocedure),
            -- T-213 PR-1 (`20261124130000_review_publish.sql`): review / publish / revoke.
            ('public.review_decision_v1(uuid, uuid, text, text)'::regprocedure),
            ('public.publish_knowledge_version_v1(uuid, uuid)'::regprocedure),
