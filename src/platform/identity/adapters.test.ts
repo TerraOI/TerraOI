@@ -161,6 +161,31 @@ describe("buildIdentityPorts — Supabase magic link (PKCE, anon key only)", () 
     }
   });
 
+  // #44: a provider that is down or throttling says nothing about the link or the password, so it is a
+  // thrown fault (the handlers answer `unavailable`), never "invalid".
+  it("a provider fault (5xx, 429) throws from both exchanges instead of blaming the credential", async () => {
+    for (const status of [429, 500, 502, 503, 504]) {
+      const { fetchImpl } = recorder({ ok: false, status, json: async () => ({ msg: "provider detail" }) });
+      const ports = buildIdentityPorts(env, { fetchImpl });
+      for (const exchange of [
+        ports.exchangeLoginCode({ code: "c", state: "s", host: "company1.terraoi.app", codeVerifier: VERIFIER }),
+        ports.exchangePasswordCredentials({ email: "a@b.test", password: "synthetic-password", host: "company1.terraoi.app" }),
+      ]) {
+        await expect(exchange, String(status)).rejects.toThrow(new RegExp(`refused with status ${status}$`));
+      }
+    }
+  });
+
+  it("a refused password stays the one credential answer", async () => {
+    for (const status of [400, 401, 422]) {
+      const { fetchImpl } = recorder({ ok: false, status, json: async () => ({ error: "invalid_grant" }) });
+      const ports = buildIdentityPorts(env, { fetchImpl });
+      await expect(
+        ports.exchangePasswordCredentials({ email: "a@b.test", password: "synthetic-password", host: "company1.terraoi.app" }),
+      ).resolves.toEqual({ ok: false, reason: "invalid_or_expired" });
+    }
+  });
+
   it("fails closed when the Auth bindings are missing", async () => {
     for (const partial of [{ ...env, SUPABASE_URL: undefined }, { ...env, SUPABASE_ANON_KEY: undefined }, {}]) {
       const { fetchImpl, calls } = recorder({ ok: true, status: 200, json: async () => ({}) });
