@@ -237,6 +237,26 @@ describe("extractPdfTextLayer", () => {
     expect(result.notes).toEqual([note, "no_text_layer"]);
   });
 
+  it.each([
+    ["a later /Filter", "<< /Length {length} /Filter /FlateDecode /Filter [/FlateDecode /FlateDecode] >>"],
+    ["a later /Filter past an early >>", "<< /Length {length} /Filter /FlateDecode /Foo >> /Filter [/Fl /Fl] >>"],
+    ["a later /Filter spelled otherwise", "<< /Length {length} /Filter /FlateDecode /Filter [/Fl /Fl] >>"],
+  ])("%s that disagrees with the strict FlateDecode routes, never one hop published", async (_label, dict) => {
+    // Poppler and pdf.js keep the last `/Filter` and inflate twice; the strict chain reads the first
+    // and would inflate once, publishing the inner zlib stream as the page's text.
+    const twice = await deflateZlib(await deflateZlib(ascii(STORED)));
+    const result = await extractPdfTextLayer(await syntheticPdfWithContentStream(dict, twice));
+    expect(result).toMatchObject({ outcome: "no_text_layer", pages: [], text: "" });
+    expect(result.notes).toEqual(["unsupported_filter_unparsed", "no_text_layer"]);
+  });
+
+  it("a repeated /Filter that agrees with the strict chain is still read", async () => {
+    const once = await deflateZlib(ascii(STORED));
+    const result = await extractPdfTextLayer(await syntheticPdfWithContentStream("<< /Length {length} /Filter /FlateDecode /Filter /FlateDecode >>", once));
+    expect(result).toMatchObject({ outcome: "extracted", notes: [] });
+    expect(result.text).toContain("STORED-BYTES-A-READER-WOULD-DECODE");
+  });
+
   it("ASCII85 over Flate is refused however it is spelled, not decoded", async () => {
     const stored = ascii85Encode(await deflateZlib(ascii(STORED)));
     for (const dict of ["<< /Length {length} /Filter [/A85 /Fl] >>", "<< /Length {length} /F [/ASCII85Decode /FlateDecode] >>"]) {
