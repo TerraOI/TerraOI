@@ -7,14 +7,17 @@ import { DEFAULT_TASK_CHAIN_ORDER, PLATFORM_DEFAULT_CLEARANCE } from "@/contract
 import {
   answered,
   CONVERSATION_ID,
+  failed,
   fakeAdapter,
   FULL_COMPOSE_CHAIN,
+  M1_ENDPOINTS,
   recordingMeter,
   registryOf,
   RUN_ID,
   syntheticContext,
   testConfiguration,
   type FakeAdapter,
+  type FixtureOptions,
 } from "@/platform/gateway/gateway-fixtures";
 import { CircuitBook } from "@/platform/gateway/circuit";
 import type { AdapterCallOutcome } from "@/platform/gateway/adapters";
@@ -117,7 +120,10 @@ function input(overrides: Partial<ComposeRunInput> = {}): ComposeRunInput {
   };
 }
 
-function gatewayOf(scripts: Record<string, AdapterCallOutcome[]>): {
+function gatewayOf(
+  scripts: Record<string, AdapterCallOutcome[]>,
+  fixture: FixtureOptions = {},
+): {
   adapters: FakeAdapter[];
   deps: ComposeDeps;
 } {
@@ -125,7 +131,7 @@ function gatewayOf(scripts: Record<string, AdapterCallOutcome[]>): {
   return {
     adapters,
     deps: {
-      config: testConfiguration({ clearance: PLATFORM_DEFAULT_CLEARANCE }),
+      config: testConfiguration({ clearance: PLATFORM_DEFAULT_CLEARANCE, ...fixture }),
       adapters: registryOf(...adapters),
       health: new CircuitBook({ openAfterFailures: 2, cooldownMs: 30_000 }),
       meter: recordingMeter(),
@@ -145,7 +151,6 @@ function wireMeta(overrides: Partial<SemanticVerifierWireMeta> = {}): SemanticVe
     context: syntheticContext(),
     runId: RUN_ID,
     conversationId: CONVERSATION_ID,
-    dataClass: "internal",
     verifyChain: EXPERT.modelChains.verify,
     minVerifierTier: EXPERT.minVerifierTier,
     maxOutputUnits: EXPERT.limits.maxOutputTokens,
@@ -339,5 +344,70 @@ describe("withDefaultSemanticVerifier", () => {
     expect(handInjectedCalls).toBe(1);
     expect(audit.semanticVerification).toBe("ran");
     expect(adapterFor(h.adapters, "claude").calls).toHaveLength(0);
+  });
+});
+
+describe("the wired verifier verifies under the run's data class and tenant policy (#532)", () => {
+  // Workers AI gets an evaluated verifier model so the verify chain has a second tier to fall to,
+  // and the expert accepts a medium verifier, so only clearance or tenant policy can rule it out.
+  const TWO_VERIFIERS: FixtureOptions = {
+    endpoints: M1_ENDPOINTS.map((endpoint) =>
+      endpoint.providerKey === "workers_ai"
+        ? { ...endpoint, verifierModel: { model: "hosted-beta-v", evalSetVersion: "ev-0001" } }
+        : endpoint,
+    ),
+  };
+  const MEDIUM_EXPERT: ExpertComposePolicy = {
+    ...EXPERT,
+    modelChains: { ...EXPERT.modelChains, compose: ["local_box"] },
+    minVerifierTier: "medium",
+  };
+  const PAYLOAD = candidate([
+    claimOf("c1", "requirement", "Calibration is required before every survey.", [
+      ref("chk-0001", VERSION_A, "Calibrate the antenna"),
+    ]),
+  ]);
+
+  it("client_confidential evidence never reaches a verifier cleared only to internal, even when Claude fails", async () => {
+    const h = gatewayOf(
+      {
+        local_box: [answered(PAYLOAD, "open-weights-alpha")],
+        claude: [failed("connection"), failed("connection")],
+        workers_ai: [answered(supportedVerdict("c1"), "hosted-beta-v")],
+      },
+      TWO_VERIFIERS,
+    );
+    const deps = createComposeDepsWithSemanticVerifier(h.deps, wireMeta({ minVerifierTier: "medium" }));
+    const { answer, audit } = await composeAnswer(
+      input({ expert: MEDIUM_EXPERT, evidence: [{ ...CALIBRATION_CHUNK, dataClass: "client_confidential" }] }),
+      deps,
+    );
+
+    expect(audit.dataClass).toBe("client_confidential");
+    expect(audit.verifierRoute?.eligible.map((entry) => entry.providerKey)).toEqual(["claude"]);
+    expect(adapterFor(h.adapters, "workers_ai").calls).toHaveLength(0);
+    expect(audit.verdicts).toEqual([{ claimId: "c1", status: "unsupported", reason: "verifier_unavailable" }]);
+    expect(answer.status).toBe("refused");
+  });
+
+  it("a provider the tenant excluded gets no verify call: the route built from the run's policy cuts the wired chain", async () => {
+    const h = gatewayOf(
+      {
+        local_box: [answered(PAYLOAD, "open-weights-alpha")],
+        claude: [answered(supportedVerdict("c1"), "hosted-gamma")],
+        workers_ai: [answered(supportedVerdict("c1"), "hosted-beta-v")],
+      },
+      TWO_VERIFIERS,
+    );
+    const deps = createComposeDepsWithSemanticVerifier(h.deps, wireMeta({ minVerifierTier: "medium" }));
+    const { answer, audit } = await composeAnswer(
+      input({ expert: MEDIUM_EXPERT, tenantPolicy: { internal: ["local_box", "workers_ai"] } }),
+      deps,
+    );
+
+    expect(adapterFor(h.adapters, "claude").calls).toHaveLength(0);
+    expect(adapterFor(h.adapters, "workers_ai").calls.map((call) => call.task)).toEqual(["verify"]);
+    expect(audit.verifiedBy?.providerKey).toBe("workers_ai");
+    expect(answer.status).toBe("answered");
   });
 });

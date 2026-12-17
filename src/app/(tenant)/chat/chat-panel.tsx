@@ -84,8 +84,8 @@ export function ChatPanel({ experts, notice, initial }: ChatPanelProps) {
     setError(null);
     setTurns((current) => [...current, { role: "user", text }, { role: "assistant", answer: null, progress: [] }]);
 
-    // The same key is reused if this turn is retried, so a retry resumes the existing run instead of
-    // paying for a second one (plan §9.2). A deliberate new question gets a new key.
+    // A fresh key for every ask. The panel has no retry of its own, so no key is ever reused here:
+    // asking again, even with the same text, is a new question to the server (plan §9.2).
     const idempotencyKey = newId();
     const clientMessageId = newId();
     setQuestion("");
@@ -113,12 +113,15 @@ export function ChatPanel({ experts, notice, initial }: ChatPanelProps) {
       }
       if (!response.ok) {
         setError("The assistant could not answer just now.");
+        // No stream will fill the pending assistant turn: drop it, or it stays as an empty progress list.
+        setTurns((current) => current.slice(0, -1));
         return;
       }
 
       const read = readChatStream(response);
       if (!read.ok) {
         setError("The assistant could not answer just now.");
+        setTurns((current) => current.slice(0, -1));
         return;
       }
       let delivered = false;

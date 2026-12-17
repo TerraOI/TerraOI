@@ -68,7 +68,7 @@ describe("createJobApi — JOB_DB Hyperdrive adapter (T-211 PR-3a)", () => {
         o_index_generation: 1,
         o_data_class: "internal",
         o_lease_token: "lease-token-1",
-        o_fence: 3,
+        o_fence: "3",
         o_attempt: 2,
       },
     ]);
@@ -88,6 +88,75 @@ describe("createJobApi — JOB_DB Hyperdrive adapter (T-211 PR-3a)", () => {
     });
   });
 
+  // `o_fence` is SQL `bigint`, and the `postgres` driver hands int8 back as a string.
+  describe("o_fence as the driver returns it (int8)", () => {
+    const LEASE_ROW = {
+      o_found: true,
+      o_job_id: JOB,
+      o_organisation_id: ORG,
+      o_source_version_id: VERSION,
+      o_stage: "extract",
+      o_executor: "local_box",
+      o_parser_generation: "v1",
+      o_index_generation: 1,
+      o_data_class: "internal",
+      o_lease_token: "lease-token-1",
+      o_attempt: 2,
+    };
+    // The lease and renew every job API shares; each port takes the same arguments.
+    type LeaseRenew = Pick<NonNullable<ReturnType<typeof createJobApi>>, "lease" | "renew">;
+    type Factory = (deps: { openSql: () => JobSql }) => LeaseRenew | null;
+    const FACTORIES: [string, Factory][] = [
+      ["createJobApi", createJobApi],
+      ["createIndexJobApi", createIndexJobApi],
+      ["createPublishJobApi", createPublishJobApi],
+    ];
+    const ACCEPTED: [string, unknown, number][] = [
+      ["an all-digit string", "4", 4],
+      ["a number", 4, 4],
+      ["zero as a string", "0", 0],
+    ];
+    const REFUSED: [string, unknown][] = [
+      ["a non-numeric string", "4x"],
+      ["an empty string", ""],
+      ["a negative string", "-4"],
+      ["a negative number", -4],
+      ["a fractional number", 4.5],
+      ["a string past the safe integer range", "9007199254740993"],
+      ["null", null],
+    ];
+
+    function apiReturning(factory: Factory, fence: unknown): LeaseRenew {
+      const { sql } = recordingSql(async (call) =>
+        call.sql.includes("renew_parse_lease_v1")
+          ? [{ o_outcome: "renewed", o_expires_at: new Date("2026-11-21T12:00:00.000Z"), o_fence: fence }]
+          : [{ ...LEASE_ROW, o_fence: fence }],
+      );
+      return factory({ openSql: () => sql })!;
+    }
+
+    describe.each(FACTORIES)("%s", (_name, factory) => {
+      it.each(ACCEPTED)("lease and renew accept %s", async (_label, fence, expected) => {
+        const api = apiReturning(factory, fence);
+        await expect(api.lease({ credential: TOKEN, stage: "extract", leaseSeconds: 300 })).resolves.toMatchObject({
+          jobId: JOB,
+          fence: expected,
+        });
+        await expect(
+          api.renew({ credential: TOKEN, jobId: JOB, leaseToken: "t", fence: 3, leaseSeconds: 300 }),
+        ).resolves.toEqual({ outcome: "renewed", expiresAt: "2026-11-21T12:00:00.000Z", fence: expected });
+      });
+
+      it.each(REFUSED)("lease and renew refuse %s", async (_label, fence) => {
+        const api = apiReturning(factory, fence);
+        await expect(api.lease({ credential: TOKEN, stage: "extract", leaseSeconds: 300 })).resolves.toBeNull();
+        await expect(
+          api.renew({ credential: TOKEN, jobId: JOB, leaseToken: "t", fence: 3, leaseSeconds: 300 }),
+        ).resolves.toEqual({ outcome: "refused" });
+      });
+    });
+  });
+
   it("returns null when lease reports o_found=false (no existence oracle)", async () => {
     const { sql } = recordingSql(async () => [{ o_found: false }]);
     const api = createJobApi({ openSql: () => sql })!;
@@ -97,7 +166,7 @@ describe("createJobApi — JOB_DB Hyperdrive adapter (T-211 PR-3a)", () => {
   it("maps renew / abort / retarget closed outcomes", async () => {
     const { sql, calls } = recordingSql(async (call) => {
       if (call.sql.includes("renew_parse_lease_v1")) {
-        return [{ o_outcome: "renewed", o_expires_at: new Date("2026-11-21T12:00:00.000Z"), o_fence: 4 }];
+        return [{ o_outcome: "renewed", o_expires_at: new Date("2026-11-21T12:00:00.000Z"), o_fence: "4" }];
       }
       if (call.sql.includes("abort_parse_job_v1")) {
         return [{ o_outcome: "refused", o_status: null }];
@@ -139,9 +208,10 @@ describe("createJobApi — JOB_DB Hyperdrive adapter (T-211 PR-3a)", () => {
         confidence: 0.8,
       }),
     ).resolves.toEqual({ outcome: "completed", artifactCount: 1 });
-    // complete_parse_job_v1 types p_artifacts and p_notes as jsonb (20261120212000:454-455). A JS
-    // array would be sent as a Postgres array and fail function resolution, so both go as JSON
-    // text with an explicit cast, independent of driver type inference.
+    // complete_parse_job_v1 types p_artifacts and p_notes as jsonb (20261120212000:454-455). Both
+    // go as JSON text cast through `text`: with a bare `::jsonb` the driver sees a jsonb parameter
+    // and JSON-encodes the already-encoded string, so SQL receives a jsonb string scalar and the
+    // function raises 22023. `::text::jsonb` keeps the parameter text, whatever the driver infers.
     const artifactsArg = calls[0]?.values[7];
     const notesArg = calls[0]?.values[8];
     expect(typeof artifactsArg).toBe("string");
@@ -150,8 +220,8 @@ describe("createJobApi — JOB_DB Hyperdrive adapter (T-211 PR-3a)", () => {
       { artifact_index: 0, body_text: "hello", locator: { page: 1 }, confidence: 0.9 },
     ]);
     expect(JSON.parse(notesArg as string)).toEqual(["n1"]);
-    expect(calls[0]?.sql).toContain("$8::jsonb");
-    expect(calls[0]?.sql).toContain("$9::jsonb");
+    expect(calls[0]?.sql).toContain("$8::text::jsonb");
+    expect(calls[0]?.sql).toContain("$9::text::jsonb");
   });
 
   it("maps SQL 42501 to refused without leaking postgres detail", async () => {
@@ -383,7 +453,7 @@ describe("job-db — a failure to close the client", () => {
         o_index_generation: 1,
         o_data_class: "internal",
         o_lease_token: "lease-token-1",
-        o_fence: 3,
+        o_fence: "3",
         o_attempt: 2,
       },
     ]);
@@ -521,7 +591,7 @@ describe("job-db — a failure to close the client", () => {
       o_index_generation: 1,
       o_data_class: "internal",
       o_lease_token: "lease-token-1",
-      o_fence: 3,
+      o_fence: "3",
       o_attempt: 2,
     };
 
@@ -529,7 +599,7 @@ describe("job-db — a failure to close the client", () => {
       const { sql } = recordingSql(async (call) => {
         if (call.sql.includes("lease_parse_job_v1")) return [LEASE_ROW];
         if (call.sql.includes("renew_parse_lease_v1")) {
-          return [{ o_outcome: "renewed", o_expires_at: new Date("2026-11-21T12:00:00.000Z"), o_fence: 4 }];
+          return [{ o_outcome: "renewed", o_expires_at: new Date("2026-11-21T12:00:00.000Z"), o_fence: "4" }];
         }
         if (call.sql.includes("abort_parse_job_v1")) return [{ o_outcome: "aborted" }];
         if (call.sql.includes("retarget_extract_job_v1")) return [{ o_outcome: "retargeted" }];

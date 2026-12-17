@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 
 import type { Claim } from "@/contracts/answer";
+import type { DataClass } from "@/contracts/data-class";
 import type { ProviderKey } from "@/contracts/keys";
 
 import type { AdapterCallOutcome } from "./adapters";
 import type { GatewayDeps } from "./call";
+import type { RouteDecision } from "./route";
 import { CircuitBook } from "./circuit";
 import {
   answered,
@@ -90,14 +92,35 @@ const META_BASE = {
   composedWith: { providerKey: "local_box" as const, model: "open-weights-alpha" },
 };
 
-const INTERNAL_ROUTE = {
-  task: "verify" as const,
-  dataClass: "internal" as const,
-  eligible: [],
-  skipped: [],
-  matrixRevision: 7,
-};
-const CONFIDENTIAL_ROUTE = { ...INTERNAL_ROUTE, dataClass: "client_confidential" as const };
+/**
+ * A verifier route as compose hands it over (#532): its data class is the run's and only its
+ * `eligible` providers may be called. Entries other than the provider key are placeholders.
+ */
+function routeOver(dataClass: DataClass, providers: readonly ProviderKey[]): RouteDecision {
+  return {
+    task: "verify",
+    dataClass,
+    eligible: providers.map((providerKey, index) => ({
+      providerKey,
+      chainPosition: index + 1,
+      capabilityTier: "large",
+      costRank: index + 1,
+      model: "placeholder",
+    })),
+    skipped: [],
+    matrixRevision: 7,
+  };
+}
+
+// Deliberately wide: these tests exercise the gateway's own clearance, tier and composer rules.
+const INTERNAL_ROUTE = routeOver("internal", ["claude", "workers_ai"]);
+const CONFIDENTIAL_ROUTE = routeOver("client_confidential", [
+  "local_box",
+  "claude",
+  "workers_ai",
+  "deepseek",
+  "openrouter",
+]);
 
 describe("buildPass2Claims / messages (claim+span only)", () => {
   it("includes only claim text and cited span quotes — never the question or pack", () => {
@@ -135,20 +158,14 @@ describe("createSemanticVerifier", () => {
     });
     const port = createSemanticVerifier(h.deps, {
       ...META_BASE,
-      dataClass: "internal",
       verifyChain: ["claude"],
     });
 
     const { verdicts } = await port.verify({
       claims: [chunkClaim("c1", "Calibration is required.", "Calibrate the antenna")],
       evidence: EVIDENCE,
-      route: {
-        task: "verify",
-        dataClass: "internal",
-        eligible: [],
-        skipped: [],
-        matrixRevision: 7,
-      },
+      route: INTERNAL_ROUTE,
+      tenantPolicy: undefined,
       composedWith: META_BASE.composedWith,
     });
 
@@ -174,7 +191,6 @@ describe("createSemanticVerifier", () => {
     const port = createSemanticVerifier(h.deps, {
       ...META_BASE,
       composedWith: { providerKey: "workers_ai", model: "hosted-beta" },
-      dataClass: "client_confidential",
       verifyChain: ["local_box", "claude", "workers_ai", "deepseek", "openrouter"],
     });
 
@@ -182,6 +198,7 @@ describe("createSemanticVerifier", () => {
       claims: [chunkClaim("c1", "Calibration is required.", "Calibrate the antenna")],
       evidence: EVIDENCE,
       route: CONFIDENTIAL_ROUTE,
+      tenantPolicy: undefined,
       composedWith: { providerKey: "workers_ai", model: "hosted-beta" },
     });
 
@@ -202,13 +219,13 @@ describe("createSemanticVerifier", () => {
     const port = createSemanticVerifier(h.deps, {
       ...META_BASE,
       composedWith: { providerKey: "claude", model: "hosted-gamma" },
-      dataClass: "internal",
       verifyChain: ["claude"],
     });
     const { verdicts } = await port.verify({
       claims: [chunkClaim("c1", "Calibration is required.", "Calibrate the antenna")],
       evidence: EVIDENCE,
       route: INTERNAL_ROUTE,
+      tenantPolicy: undefined,
       composedWith: { providerKey: "claude", model: "hosted-gamma" },
     });
     expect(h.adapters.get("claude")!.calls).toHaveLength(0);
@@ -222,13 +239,13 @@ describe("createSemanticVerifier", () => {
     });
     const port = createSemanticVerifier(h.deps, {
       ...META_BASE,
-      dataClass: "internal",
       verifyChain: ["claude"],
     });
     const { verdicts } = await port.verify({
       claims: [chunkClaim("c1", "Calibration is required.", "Calibrate the antenna")],
       evidence: EVIDENCE,
       route: INTERNAL_ROUTE,
+      tenantPolicy: undefined,
       composedWith: { providerKey: "claude", model: "hosted-gamma" },
       composePass: 2,
     });
@@ -250,13 +267,13 @@ describe("createSemanticVerifier", () => {
     const port = createSemanticVerifier(h.deps, {
       ...META_BASE,
       minVerifierTier: "large",
-      dataClass: "internal",
       verifyChain: ["claude"],
     });
     const { verdicts } = await port.verify({
       claims: [chunkClaim("c1", "Calibration is required.", "Calibrate the antenna")],
       evidence: EVIDENCE,
       route: INTERNAL_ROUTE,
+      tenantPolicy: undefined,
       composedWith: META_BASE.composedWith,
     });
     expect(h.adapters.get("claude")!.calls).toHaveLength(0);
@@ -269,13 +286,13 @@ describe("createSemanticVerifier", () => {
     });
     const port = createSemanticVerifier(h.deps, {
       ...META_BASE,
-      dataClass: "internal",
       verifyChain: ["claude"],
     });
     const { verdicts } = await port.verify({
       claims: [chunkClaim("c1", "Calibration is required.", "Calibrate the antenna")],
       evidence: [],
       route: INTERNAL_ROUTE,
+      tenantPolicy: undefined,
       composedWith: META_BASE.composedWith,
     });
     expect(h.adapters.get("claude")!.calls).toHaveLength(0);
@@ -288,20 +305,14 @@ describe("createSemanticVerifier", () => {
     });
     const port = createSemanticVerifier(h.deps, {
       ...META_BASE,
-      dataClass: "internal",
       verifyChain: ["claude"],
     });
 
     const { verdicts } = await port.verify({
       claims: [chunkClaim("c1", "Calibration is required.", "Calibrate the antenna")],
       evidence: EVIDENCE,
-      route: {
-        task: "verify",
-        dataClass: "internal",
-        eligible: [],
-        skipped: [],
-        matrixRevision: 7,
-      },
+      route: INTERNAL_ROUTE,
+      tenantPolicy: undefined,
       composedWith: META_BASE.composedWith,
     });
     expect(verdicts[0]?.status).toBe("unsupported");
@@ -344,11 +355,12 @@ describe("pass 2 verifies the summary (#457 ruling §1.2)", () => {
         ),
       ],
     });
-    const port = createSemanticVerifier(h.deps, { ...META_BASE, dataClass: "internal", verifyChain: ["claude"] });
+    const port = createSemanticVerifier(h.deps, { ...META_BASE, verifyChain: ["claude"] });
     const result = await port.verify({
       claims,
       evidence: TWO_CHUNKS,
       route: INTERNAL_ROUTE,
+      tenantPolicy: undefined,
       composedWith: META_BASE.composedWith,
       summary: SUMMARY,
     });
@@ -379,11 +391,12 @@ describe("pass 2 verifies the summary (#457 ruling §1.2)", () => {
     const h = harness({
       claude: [answered(JSON.stringify({ verdicts: [{ claimId: "c1", status: "supported" }] }), "hosted-gamma")],
     });
-    const port = createSemanticVerifier(h.deps, { ...META_BASE, dataClass: "internal", verifyChain: ["claude"] });
+    const port = createSemanticVerifier(h.deps, { ...META_BASE, verifyChain: ["claude"] });
     const result = await port.verify({
       claims: [claims[0]!],
       evidence: TWO_CHUNKS,
       route: INTERNAL_ROUTE,
+      tenantPolicy: undefined,
       composedWith: META_BASE.composedWith,
       summary: SUMMARY,
     });
@@ -395,11 +408,12 @@ describe("pass 2 verifies the summary (#457 ruling §1.2)", () => {
     const h = harness({
       claude: [answered(JSON.stringify({ verdicts: [{ claimId: "c1", status: "supported" }] }), "hosted-gamma")],
     });
-    const port = createSemanticVerifier(h.deps, { ...META_BASE, dataClass: "internal", verifyChain: ["claude"] });
+    const port = createSemanticVerifier(h.deps, { ...META_BASE, verifyChain: ["claude"] });
     const result = await port.verify({
       claims: [claims[0]!],
       evidence: TWO_CHUNKS,
       route: INTERNAL_ROUTE,
+      tenantPolicy: undefined,
       composedWith: META_BASE.composedWith,
     });
     const user = JSON.parse(h.adapters.get("claude")!.calls[0]!.messages.find((m) => m.role === "user")!.text);
@@ -409,11 +423,12 @@ describe("pass 2 verifies the summary (#457 ruling §1.2)", () => {
 
   it("an unavailable verifier fails the summary closed along with the claims", async () => {
     const h = harness({ claude: [failed("connection")] });
-    const port = createSemanticVerifier(h.deps, { ...META_BASE, dataClass: "internal", verifyChain: ["claude"] });
+    const port = createSemanticVerifier(h.deps, { ...META_BASE, verifyChain: ["claude"] });
     const result = await port.verify({
       claims: [claims[0]!],
       evidence: TWO_CHUNKS,
       route: INTERNAL_ROUTE,
+      tenantPolicy: undefined,
       composedWith: META_BASE.composedWith,
       summary: SUMMARY,
     });
@@ -455,13 +470,13 @@ describe("malformed or off-schema verifier output advances to the next verify pr
     const port = createSemanticVerifier(h.deps, {
       ...META_BASE,
       minVerifierTier: "medium",
-      dataClass: "internal",
       verifyChain: ["claude", "workers_ai"],
     });
     const result = await port.verify({
       claims: [chunkClaim("c1", "Calibration is required.", "Calibrate the antenna")],
       evidence: EVIDENCE,
       route: INTERNAL_ROUTE,
+      tenantPolicy: undefined,
       composedWith: META_BASE.composedWith,
     });
     return { h, result };
@@ -491,5 +506,147 @@ describe("malformed or off-schema verifier output advances to the next verify pr
     expect(result.verifiedBy).toBeNull();
     expect(result.attempts).toHaveLength(2);
     expect(result.attempts.every((attempt) => attempt.outcome === "invalid_output")).toBe(true);
+  });
+});
+
+describe("pass 2 calls only what the run's verifier route made eligible (#532)", () => {
+  const TWO_VERIFIERS: FixtureOptions = {
+    endpoints: [
+      { providerKey: "local_box", model: "open-weights-alpha" },
+      {
+        providerKey: "workers_ai",
+        model: "hosted-beta",
+        verifierModel: { model: "hosted-beta-v", evalSetVersion: "ev-0001" },
+      },
+      {
+        providerKey: "claude",
+        model: "hosted-gamma",
+        verifierModel: { model: "hosted-gamma", evalSetVersion: "ev-0001" },
+      },
+      { providerKey: "deepseek", model: "hosted-delta" },
+      { providerKey: "openrouter", model: "hosted-epsilon" },
+    ],
+  };
+  const SUPPORTED = JSON.stringify({ verdicts: [{ claimId: "c1", status: "supported" }] });
+
+  it("a chain provider absent from route.eligible is never called", async () => {
+    const h = harness(
+      {
+        claude: [answered(SUPPORTED, "hosted-gamma")],
+        workers_ai: [answered(SUPPORTED, "hosted-beta-v")],
+      },
+      TWO_VERIFIERS,
+    );
+    const port = createSemanticVerifier(h.deps, {
+      ...META_BASE,
+      minVerifierTier: "medium",
+      verifyChain: ["claude", "workers_ai"],
+    });
+    const result = await port.verify({
+      claims: [chunkClaim("c1", "Calibration is required.", "Calibrate the antenna")],
+      evidence: EVIDENCE,
+      route: routeOver("internal", ["workers_ai"]),
+      tenantPolicy: undefined,
+      composedWith: META_BASE.composedWith,
+    });
+    expect(h.adapters.get("claude")!.calls).toHaveLength(0);
+    expect(h.adapters.get("workers_ai")!.calls).toHaveLength(1);
+    expect(result.verdicts).toEqual([{ claimId: "c1", status: "supported" }]);
+  });
+
+  it("nothing eligible left: every claim and the summary fail closed and no call is made", async () => {
+    const h = harness({ claude: [answered(SUPPORTED, "hosted-gamma")] });
+    const port = createSemanticVerifier(h.deps, { ...META_BASE, verifyChain: ["claude"] });
+    const result = await port.verify({
+      claims: [chunkClaim("c1", "Calibration is required.", "Calibrate the antenna")],
+      evidence: EVIDENCE,
+      route: routeOver("internal", []),
+      tenantPolicy: undefined,
+      composedWith: META_BASE.composedWith,
+      summary: "Calibrate first.",
+    });
+    expect(h.adapters.get("claude")!.calls).toHaveLength(0);
+    expect(result.verdicts).toEqual([{ claimId: "c1", status: "unsupported", reason: "no_eligible_verifier" }]);
+    expect(result.summaryVerdict).toEqual({ status: "unsupported", reason: "no_eligible_verifier" });
+    expect(result.verifiedBy).toBeNull();
+    expect(result.attempts).toEqual([]);
+  });
+
+  it("the route's data class is sent to the gateway, not a looser one fixed at wiring", async () => {
+    // Wired for internal; the run is client_confidential. Claude fails, so only clearance can stop
+    // the gateway falling through to Workers AI (cleared to internal only).
+    const h = harness(
+      {
+        claude: [failed("connection"), failed("connection")],
+        workers_ai: [answered(SUPPORTED, "hosted-beta-v")],
+      },
+      TWO_VERIFIERS,
+    );
+    const port = createSemanticVerifier(h.deps, {
+      ...META_BASE,
+      minVerifierTier: "medium",
+      verifyChain: ["claude", "workers_ai"],
+    });
+    const result = await port.verify({
+      claims: [chunkClaim("c1", "Calibration is required.", "Calibrate the antenna")],
+      evidence: EVIDENCE,
+      // An over-wide route: the gateway's own clearance check must still hold.
+      route: routeOver("client_confidential", ["claude", "workers_ai"]),
+      tenantPolicy: undefined,
+      composedWith: META_BASE.composedWith,
+    });
+    expect(h.adapters.get("workers_ai")!.calls).toHaveLength(0);
+    expect(result.verdicts[0]?.status).toBe("unsupported");
+  });
+
+  it("a route below a cited span's data class cannot carry that span to a provider not cleared for it", async () => {
+    // The route says internal, but the cited chunk is client_confidential. Claude fails, so only the
+    // span's own class can stop the gateway falling through to Workers AI (cleared to internal only).
+    const h = harness(
+      {
+        claude: [failed("connection"), failed("connection")],
+        workers_ai: [answered(SUPPORTED, "hosted-beta-v")],
+      },
+      TWO_VERIFIERS,
+    );
+    const port = createSemanticVerifier(h.deps, {
+      ...META_BASE,
+      minVerifierTier: "medium",
+      verifyChain: ["claude", "workers_ai"],
+    });
+    const result = await port.verify({
+      claims: [chunkClaim("c1", "Calibration is required.", "Calibrate the antenna")],
+      evidence: [{ ...EVIDENCE[0]!, dataClass: "client_confidential" }],
+      route: routeOver("internal", ["claude", "workers_ai"]),
+      tenantPolicy: undefined,
+      composedWith: META_BASE.composedWith,
+    });
+    expect(h.adapters.get("workers_ai")!.calls).toHaveLength(0);
+    expect(result.verdicts[0]?.status).toBe("unsupported");
+    expect(result.verifiedBy).toBeNull();
+  });
+
+  it("the tenant policy on the call is enforced by the gateway, not one fixed at wiring", async () => {
+    const h = harness(
+      {
+        claude: [answered(SUPPORTED, "hosted-gamma")],
+        workers_ai: [answered(SUPPORTED, "hosted-beta-v")],
+      },
+      TWO_VERIFIERS,
+    );
+    const port = createSemanticVerifier(h.deps, {
+      ...META_BASE,
+      minVerifierTier: "medium",
+      verifyChain: ["claude", "workers_ai"],
+    });
+    const result = await port.verify({
+      claims: [chunkClaim("c1", "Calibration is required.", "Calibrate the antenna")],
+      evidence: EVIDENCE,
+      route: routeOver("internal", ["claude", "workers_ai"]),
+      tenantPolicy: { internal: ["local_box", "workers_ai"] },
+      composedWith: META_BASE.composedWith,
+    });
+    expect(h.adapters.get("claude")!.calls).toHaveLength(0);
+    expect(result.verifiedBy?.providerKey).toBe("workers_ai");
   });
 });

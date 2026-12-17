@@ -19,6 +19,10 @@ vi.mock("./pdf-format", async (importOriginal) => {
 // About 50x the ~13 ms the 1 MB hostile-name case takes on a laptop: a regression to a
 // super-linear scan blows through it, CI jitter does not.
 const TIMING_LIMIT_MS = 750;
+// The two object-stream bomb cases below do bounded but real work (inflating up to the budget's
+// share): about 330 ms and 110 ms alone on a laptop, enough that 750 ms failed under a loaded full
+// run. Without the share guard they take about 9 s and 29 s, so 3 s still catches that regression.
+const HEAVY_TIMING_LIMIT_MS = 3000;
 
 const latin1 = (bytes: Uint8Array): string => Array.from(bytes, (b) => String.fromCharCode(b)).join("");
 const fromLatin1 = (text: string): Uint8Array => Uint8Array.from(text, (ch) => ch.charCodeAt(0));
@@ -1387,10 +1391,13 @@ describe("extractPdfTextLayer", () => {
       });
 
       describe("stays linear on hostile object streams", () => {
-        const timed = async (bytes: Uint8Array): Promise<Awaited<ReturnType<typeof extractPdfTextLayer>>> => {
+        const timed = async (
+          bytes: Uint8Array,
+          limitMs = TIMING_LIMIT_MS,
+        ): Promise<Awaited<ReturnType<typeof extractPdfTextLayer>>> => {
           const started = performance.now();
           const result = await extractPdfTextLayer(bytes);
-          expect(performance.now() - started).toBeLessThan(TIMING_LIMIT_MS);
+          expect(performance.now() - started).toBeLessThan(limitMs);
           return result;
         };
 
@@ -1437,13 +1444,13 @@ describe("extractPdfTextLayer", () => {
           const bomb = await deflateZlib(new Uint8Array(17 * 1024 * 1024));
           const bytes = await flood(bomb, ` /Length ${bomb.length}`);
           expect(bytes.length).toBeLessThan(5_000_000);
-          expect((await timed(bytes)).notes).toEqual(["undecoded_glyph_codes", "composite_font_unverified", "no_text_layer"]);
+          expect((await timed(bytes, HEAVY_TIMING_LIMIT_MS)).notes).toEqual(["undecoded_glyph_codes", "composite_font_unverified", "no_text_layer"]);
         });
 
         it("256 truncated object streams, each tried twice for the CR before endstream", async () => {
           const whole = await deflateZlib(new Uint8Array(15 * 1024 * 1024));
           const bytes = await flood(whole.subarray(0, whole.length - 6), "", "\r\n");
-          expect((await timed(bytes)).notes).toEqual(["undecoded_glyph_codes", "composite_font_unverified", "no_text_layer"]);
+          expect((await timed(bytes, HEAVY_TIMING_LIMIT_MS)).notes).toEqual(["undecoded_glyph_codes", "composite_font_unverified", "no_text_layer"]);
         });
 
         it("14 MiB of compressed pages padded with /, a catalog first whose /Pages is missing", async () => {

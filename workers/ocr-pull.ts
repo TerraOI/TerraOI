@@ -306,16 +306,23 @@ export function createSignedByteReader(options: {
     const reader = body.getReader();
     const chunks: Uint8Array[] = [];
     let size = 0;
-    for (;;) {
-      const next = await reader.read();
-      if (next.done) break;
-      size += next.value.byteLength;
-      if (size > maxBytes) {
-        // Stop reading; the rest of a 20 MB scan is not going into this invocation's memory.
-        await reader.cancel().catch(() => undefined);
-        return { status: "oversize", sizeBytes: null };
+    try {
+      for (;;) {
+        const next = await reader.read();
+        if (next.done) break;
+        size += next.value.byteLength;
+        if (size > maxBytes) {
+          // Stop reading; the rest of a 20 MB scan is not going into this invocation's memory.
+          await reader.cancel().catch(() => undefined);
+          return { status: "oversize", sizeBytes: null };
+        }
+        chunks.push(next.value);
       }
-      chunks.push(next.value);
+    } catch {
+      // A reset or the timeout signal after the headers: the same network failure as a refused
+      // connect, and the same typed answer. The error is dropped; its text can carry the URL.
+      void reader.cancel().catch(() => undefined);
+      return { status: "unavailable", reason: "network" };
     }
     const merged = new Uint8Array(size);
     let offset = 0;

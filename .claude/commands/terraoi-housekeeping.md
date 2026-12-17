@@ -8,9 +8,9 @@ You are the TerraOI repository steward, working with the supervisor. Goal: a new
 ## 1. Start from evidence
 
 - `git fetch` and look at `origin/main`, not just the local branch.
-- Read the latest comment on the open `housekeeping` issue (`gh issue list --label housekeeping`), produced by the weekly `repo-hygiene` workflow.
+- Read the latest comment on the open `housekeeping` issue (`gh issue list --label housekeeping --limit 500`), produced by the weekly `repo-hygiene` workflow.
 - Run `pnpm -s check:structure` and `pnpm -s check:docs`.
-- `gh pr list --state open`, `gh issue list --state open`, `gh run list --limit 20` (failing or skipped workflows).
+- `gh pr list --state open --limit 500`, `gh issue list --state open --limit 500`, `gh run list --limit 20` (failing or skipped workflows).
 
 ## 2. Judge what scripts cannot
 

@@ -118,7 +118,17 @@ export interface SemanticVerifierPort {
   verify(input: {
     claims: readonly Claim[];
     evidence: readonly RunEvidence[];
+    /**
+     * The verifier route compose built from this run's data class and tenant policy. Its
+     * `dataClass` is the class pass 2 runs under, and only its `eligible` providers may be called
+     * (#532): the route already carries the class, so it is not repeated as its own field.
+     */
     route: RouteDecision;
+    /**
+     * The run's tenant policy, the one the route was built with (#532). A required key, so a caller
+     * states it even when it is `undefined`; nothing fixed at wiring stands in for it.
+     */
+    tenantPolicy: Partial<ClearanceMatrix> | undefined;
     /**
      * Who just composed this candidate. Required so a material-failure retry excludes the *current*
      * composer (§12.4 (e)), not a composer fixed at deps construction.
@@ -577,6 +587,7 @@ export async function composeAnswer(
         claims,
         evidence: runEvidence,
         route: verifierRoute,
+        tenantPolicy: input.tenantPolicy,
         composedWith: { providerKey: composed.providerKey, model: composed.model },
         composePass,
         summary: composed.parsed.summary,

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { loadTenantBrand } from "./load-tenant-brand";
 import { brandAssetUrl, brandSourceReader, BrandSourceFailure, readBrandAsset } from "./brand-source";
@@ -147,6 +147,60 @@ describe("loadTenantBrand over the real reader (F04 wired up)", () => {
     expect(serialized).not.toMatch(/member/i);
     expect(serialized).not.toMatch(/user/i);
     expect(serialized).toContain("company2.terraoi.app");
+  });
+});
+
+describe("a stalled brand read is bounded, and ends as the source_error fallback", () => {
+  /** A fetch that never answers: it settles only when the signal it was handed aborts. */
+  function stalledFetch() {
+    const signals: (AbortSignal | null | undefined)[] = [];
+    const impl = (_input: string, init?: RequestInit): Promise<Response> => {
+      signals.push(init?.signal);
+      return new Promise<Response>((_resolve, reject) => {
+        const signal = init?.signal;
+        if (signal === null || signal === undefined) return;
+        if (signal.aborted) reject(signal.reason);
+        else signal.addEventListener("abort", () => reject(signal.reason));
+      });
+    };
+    return { impl, signals };
+  }
+
+  function timeoutThatHasAlreadyFired() {
+    return vi
+      .spyOn(AbortSignal, "timeout")
+      .mockImplementation(() => AbortSignal.abort(new DOMException("synthetic timeout", "TimeoutError")));
+  }
+
+  it("hands the request a timeout signal, and its abort is source_error with platform branding", async () => {
+    const timeout = timeoutThatHasAlreadyFired();
+    try {
+      const { impl, signals } = stalledFetch();
+      const resolved = await loadTenantBrand({
+        host: "company1.terraoi.app",
+        readSource: brandSourceReader(env, { fetchImpl: impl }),
+      });
+      expect(timeout).toHaveBeenCalledWith(10_000);
+      expect(signals).toHaveLength(1);
+      expect(signals[0]).toBeInstanceOf(AbortSignal);
+      expect(resolved.origin).toBe("platform");
+      expect(resolved.fallback?.reason).toBe("source_error");
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
+  it("bounds the asset read the same way", async () => {
+    const timeout = timeoutThatHasAlreadyFired();
+    try {
+      const { impl, signals } = stalledFetch();
+      await expect(
+        readBrandAsset(env, { host: "company1.terraoi.app", configVersion: "1", name: "logo.svg" }, { fetchImpl: impl }),
+      ).rejects.toMatchObject({ name: "TimeoutError" });
+      expect(signals[0]).toBeInstanceOf(AbortSignal);
+    } finally {
+      timeout.mockRestore();
+    }
   });
 });
 

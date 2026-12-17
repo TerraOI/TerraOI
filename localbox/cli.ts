@@ -41,6 +41,9 @@ export const CLI_ENV_MESSAGES: Record<CliEnvFailure, string> = {
   missing_worker_token: "localbox cli: TOI_WORKER_TOKEN is unbound",
 };
 
+/** What the process prints when the run rejects. Fixed, like the messages above. */
+export const CLI_UNEXPECTED_FAILURE_MESSAGE = "localbox cli: stopped on an unexpected failure";
+
 /**
  * Parse argv after the script name. Unknown flags fail closed (throw) so an OPERATOR typo
  * cannot silently become a long-running poll with wrong settings.
@@ -206,7 +209,13 @@ function isDirectCliInvocation(): boolean {
 }
 
 if (isDirectCliInvocation()) {
-  void runLocalboxCli().then((code) => {
-    process.exitCode = code;
-  });
+  void runLocalboxCli()
+    .then((code) => {
+      process.exitCode = code;
+    })
+    .catch(() => {
+      // Fixed text only: the error can carry the job API URL or token material.
+      process.stderr.write(`${CLI_UNEXPECTED_FAILURE_MESSAGE}\n`);
+      process.exitCode = 1;
+    });
 }

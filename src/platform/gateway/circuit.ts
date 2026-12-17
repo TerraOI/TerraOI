@@ -161,6 +161,11 @@ export class CircuitBook implements HealthReader, HealthWriter {
       current.state = "closed";
       current.consecutiveFailures = 0;
       current.openedAtMs = null;
+    } else if (current.state === "open") {
+      // A failed probe of an open circuit restarts the cooldown, as a failed call does. Without
+      // this, a pass landing after the cooldown has its result erased by the very next
+      // `availability()` read, which half-opens and sends a user call to a provider just seen down.
+      current.openedAtMs = nowMs;
     }
   }
 
