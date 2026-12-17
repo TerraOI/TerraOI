@@ -26,6 +26,18 @@ export interface DocxExtractResult {
   notes: string[];
 }
 
+/**
+ * Heading text carried into a section path, in UTF-16 code units. Every block under a heading carries
+ * it, so an uncut heading would multiply; with nine levels at most, a path stays under 2,400. The same
+ * cap as a header in an XLSX locator (`MAX_LOCATOR_HEADER_CHARS`). The heading's own block is not cut.
+ */
+export const MAX_PATH_HEADING_CHARS = 256;
+/**
+ * Section-path text built for one document, each heading's path counted once. The 2,000 artifacts one
+ * set may store need less than half of it even when every block is a ninth-level heading.
+ */
+export const MAX_TOTAL_PATH_CHARS = 10_000_000;
+
 // `\s` and `\w` exactly as the replaced regexes read them (no `u` flag).
 const SPACE = /\s/;
 const WORD = /\w/;
@@ -186,13 +198,53 @@ function paragraphText(pXml: string): string {
   return decodeXmlText(raw).replace(/\s+/g, " ").trim();
 }
 
+/**
+ * A paragraph's heading level, 1 to 9, or null for body text. A `w:outlineLvl` wins over the style:
+ * 0 to 8 are levels 1 to 9, and 9 is body text (ECMA-376 Part 1 §17.3.1.20). Any other value is
+ * undefined there and ignored. `Heading0` and `Heading10` are not Word's heading styles.
+ */
 function headingLevel(pXml: string): number | null {
-  const style = pStyleVal(pXml) ?? "";
-  const outline = outlineLvlVal(pXml);
-  if (outline !== undefined) return Number(outline) + 1;
-  const m = /^Heading(\d+)$/i.exec(style) ?? /^heading\s*(\d+)$/i.exec(style);
-  if (m) return Number(m[1]);
-  return null;
+  const outline = Number(outlineLvlVal(pXml) ?? Number.NaN);
+  if (outline === 9) return null;
+  const level = outline < 9 ? outline + 1 : Number(/^heading\s*(\d+)$/i.exec(pStyleVal(pXml) ?? "")?.[1]);
+  return level >= 1 && level <= 9 ? level : null;
+}
+
+/** Heading text as a path carries it: cut to the cap, never through a surrogate pair. */
+function pathHeading(text: string): string {
+  if (text.length <= MAX_PATH_HEADING_CHARS) return text;
+  const last = text.charCodeAt(MAX_PATH_HEADING_CHARS - 1);
+  const end = last >= 0xd800 && last <= 0xdbff ? MAX_PATH_HEADING_CHARS - 1 : MAX_PATH_HEADING_CHARS;
+  return text.slice(0, end).trimEnd();
+}
+
+export type DocumentBlocks = { ok: true; blocks: DocxBlock[]; notes: string[] } | { ok: false; note: string };
+
+/** The blocks of `word/document.xml`. Synchronous, so a test can run it under a time limit. */
+export function documentBlocks(documentXml: string): DocumentBlocks {
+  const blocks: DocxBlock[] = [];
+  // The open headings, outermost first, levels strictly rising: at most nine.
+  const open: { level: number; text: string }[] = [];
+  let sectionPath = "";
+  let pathChars = 0;
+  let truncated = false;
+  for (const p of paragraphs(documentXml)) {
+    const text = paragraphText(p);
+    if (text.length === 0) continue;
+    const level = headingLevel(p);
+    if (level !== null) {
+      // By level, not by depth: after a skipped level (1, 3, 3) the second 3 replaces the first.
+      while ((open.at(-1)?.level ?? 0) >= level) open.pop();
+      const heading = pathHeading(text);
+      truncated ||= heading.length < text.length;
+      open.push({ level, text: heading });
+      sectionPath = open.map((h) => h.text).join(" / ");
+      pathChars += sectionPath.length;
+      if (pathChars > MAX_TOTAL_PATH_CHARS) return { ok: false, note: "section_path_budget_exceeded" };
+    }
+    blocks.push({ sectionPath, text });
+  }
+  return { ok: true, blocks, notes: truncated ? ["section_path_truncated"] : [] };
 }
 
 export async function extractDocx(bytes: Uint8Array): Promise<DocxExtractResult> {
@@ -228,21 +280,10 @@ export async function extractDocx(bytes: Uint8Array): Promise<DocxExtractResult>
     return { outcome: "parse_failed", blocks: [], notes: [...notes, "missing_document_xml"] };
   }
 
-  const blocks: DocxBlock[] = [];
-  const path: string[] = [];
-  for (const p of paragraphs(documentXml)) {
-    const text = paragraphText(p);
-    if (text.length === 0) continue;
-    const level = headingLevel(p);
-    if (level !== null) {
-      while (path.length >= level) path.pop();
-      path.push(text);
-      blocks.push({ sectionPath: path.join(" / "), text });
-    } else {
-      blocks.push({ sectionPath: path.join(" / "), text });
-    }
-  }
-
+  const read = documentBlocks(documentXml);
+  if (!read.ok) return { outcome: "parse_failed", blocks: [], notes: [...notes, read.note] };
+  const { blocks } = read;
+  notes.push(...read.notes);
   if (blocks.length === 0) {
     return { outcome: "parse_failed", blocks: [], notes: [...notes, "no_text_runs"] };
   }
