@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { cookieName } from "@/platform/identity/cookie";
 import {
@@ -26,6 +26,14 @@ const TOKEN_KEY = "synthetic-session-token-key-32b!!!!";
 const ACCESS = "eyJhbGciOiJFUzI1NiJ9.eyJzdWIiOiJhY2Nlc3MifQ.sig";
 const REFRESH = "eyJhbGciOiJFUzI1NiJ9.eyJzdWIiOiJyZWZyZXNoIn0.sig";
 const SUPABASE_URL = "https://example.supabase.co";
+// Shape only: no '.', no `sb_secret_` prefix, so the privileged-key check lets it through.
+const SYNTHETIC_ANON_KEY = "synthetic-publishable-key-not-a-real-key";
+const COLLECTION = "22222222-2222-4222-8222-222222222222";
+const SUBMISSION = "77777777-7777-4777-8777-777777777777";
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 function memoryStore(): SessionStore & { rows: Map<string, StoredSession> } {
   const rows = new Map<string, StoredSession>();
@@ -137,5 +145,65 @@ describe("submissionDeps / submissionDepsForRequest", () => {
     expect(resolution.context.userId).toBe(USER);
     expect(await deps!.accessToken(request(cookieHeader))).toBe(ACCESS);
     expect(deps!.client).toBeDefined();
+  });
+
+  it("bound: the RPC client sends the bound anon key only as apikey, beside the caller's Bearer (#385 N3)", async () => {
+    const seen: { url: string; method: string; headers: Record<string, string>; body: string }[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const headers: Record<string, string> = {};
+        new Headers(init?.headers).forEach((value, name) => {
+          headers[name.toLowerCase()] = value;
+        });
+        seen.push({
+          url: typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
+          method: init?.method ?? "GET",
+          headers,
+          body: typeof init?.body === "string" ? init.body : "",
+        });
+        return new Response(JSON.stringify(SUBMISSION), { status: 200, headers: { "content-type": "application/json" } });
+      }),
+    );
+    const store = memoryStore();
+    const issued = await issueSession({
+      userId: USER,
+      host: HOST,
+      now: NOW,
+      secureTransport: true,
+      store,
+      cipher: cipher(),
+      tokens: { accessToken: ACCESS, refreshToken: REFRESH, expiresAt: NOW + 3600 },
+    });
+    const cookieHeader = `${cookieName(SESSION_COOKIE_BASE, true)}=${issued.sessionId}`;
+    const deps = await submissionDepsForRequest(
+      request(cookieHeader),
+      { SUPABASE_URL, SUPABASE_ANON_KEY: SYNTHETIC_ANON_KEY },
+      {},
+      ports(store),
+    );
+    expect(deps).not.toBeNull();
+    const resolution = await deps!.resolveContext(request(cookieHeader));
+    if (!resolution.ok) throw new Error("expected ok");
+    const accessToken = await deps!.accessToken(request(cookieHeader));
+    expect(accessToken).toBe(ACCESS);
+
+    const outcome = await deps!.client.submit({
+      context: resolution.context,
+      accessToken: accessToken!,
+      collectionId: COLLECTION,
+      kind: "note",
+      proposedText: "Grid four was surveyed twice.",
+      contextDataClass: "internal",
+    });
+    expect(outcome).toEqual({ ok: true, id: SUBMISSION });
+
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.url).toBe(`${SUPABASE_URL}/rest/v1/rpc/submit_employee_knowledge_v1`);
+    expect(seen[0]?.headers.authorization).toBe(`Bearer ${ACCESS}`);
+    // FAQ-0027 (#366, #385): the publishable key is the `apikey` header, and nowhere else.
+    expect(seen[0]?.headers.apikey).toBe(SYNTHETIC_ANON_KEY);
+    const otherHeaders = Object.fromEntries(Object.entries(seen[0]?.headers ?? {}).filter(([name]) => name !== "apikey"));
+    expect(JSON.stringify({ ...seen[0], headers: otherHeaders })).not.toContain(SYNTHETIC_ANON_KEY);
   });
 });

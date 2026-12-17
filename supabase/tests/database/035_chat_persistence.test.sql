@@ -329,7 +329,7 @@ $fn$;
 --                 4a000000-…-003 a2/company1, the withheld-citation attempt · …004 a2/company1 refused
 --   runs          4b000000-…-001 a2's answer · …002 a4's client_confidential answer ·
 --                 4b000000-…-003 a2's withheld attempt · …004 a2's refused run
-select plan(78);
+select plan(79);
 
 -- ================================================================ 1-8 the shape of the surface
 -- 1-4 a red run here says "the migration did not land", which is a different diagnosis from "the
@@ -1111,6 +1111,25 @@ select is((
   '78 the agent_run_evidence policy hides the Site A citation once it is unreadable, while the '
   || 'still-readable public dependency remains — a plain SELECT cannot leak the withheld quote '
   || '(Round-1 B2)');
+
+-- ================================================================ 79 #459: a foreign id is 42501
+-- a2 holds chat.ask in company1 and opened 4a…001 there (14), so a refusal here can only come from the
+-- ownership branch (20261120216000_chat_persistence.sql:542-552), never from the permission gate.
+-- 4a…002 is a4's company1 conversation (38); 4a…005 is a4's company2 conversation (54), named here
+-- under a2's own company1 scope. The chat route maps this 42501 to a 403 before any stream opens.
+reset role;
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a2';
+select pg_temp.try_clear_scope();
+
+select is(pg_temp.ensure_conversation('11111111-1111-4111-8111-111111111111',
+                                      '4a000000-0000-4000-8000-000000000002', 'uav-doc-expert', null)
+          || '|' ||
+          pg_temp.ensure_conversation('11111111-1111-4111-8111-111111111111',
+                                      '4a000000-0000-4000-8000-000000000005', 'uav-doc-expert', null),
+  'error:42501|error:42501',
+  '79 chat_ensure_conversation_v1 with another user''s conversation id, or another tenant''s id under '
+  || 'the caller''s own scope, is 42501: neither adopted nor re-pointed (#459)');
 
 select * from finish();
 rollback;

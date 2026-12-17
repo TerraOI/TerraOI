@@ -30,6 +30,13 @@ export type ProviderFailureKind =
   | "server_error"
   | "context_overflow"
   | "invalid_output"
+  /**
+   * Issue #87: the provider answered with no finish signal (`finishReason: "unknown"`), under the
+   * output cap, and the text failed its schema. It may have been cut off rather than malformed, so it
+   * is not reported as `invalid_output`; the chain advances exactly as it would for one. Set by the
+   * gateway's parse step, never by an adapter.
+   */
+  | "possibly_truncated"
   | "provider_denied"
   /**
    * The request itself is wrong — a required field this gateway builds is missing. Nothing was sent
@@ -68,7 +75,12 @@ export type AdapterCallOutcome =
       ok: true;
       text: string;
       model: string;
-      finishReason: "stop" | "length";
+      /**
+       * `"stop"` or `"length"` only from a field the provider is verified to return (published
+       * response shape plus a recorded staging response); otherwise `"unknown"`, which the gateway
+       * treats as possibly truncated (issue #87).
+       */
+      finishReason: "stop" | "length" | "unknown";
       usage?: { inputUnits: number; outputUnits: number };
     }
   | { ok: false; kind: ProviderFailureKind; possiblyBilled: boolean; statusCode?: number };
@@ -297,7 +309,10 @@ export function createWorkersAiAdapter(options: WorkersAiAdapterOptions): Provid
         ok: true,
         text,
         model,
-        finishReason: "stop",
+        // Issue #87: no finish field in this envelope is verified until a recorded staging response
+        // for the pinned model is committed as a fixture (#396). Until then the answer never claims
+        // completeness; the gateway decides from usage against the cap.
+        finishReason: "unknown",
         ...(usage === undefined ? {} : { usage }),
       };
     },

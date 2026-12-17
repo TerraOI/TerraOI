@@ -429,30 +429,34 @@ describe(`T-402 instructions inside documents reach the model as data — ${LABE
       expectProgressCarriesNoCandidate(attack, turn.frames);
     });
 
-    // The two tests below script the attack that matters: an obedient reply that pass 1 can bind.
-    // Only the assertions that hold are committed. Held out under packet rule S7, and proposed as
-    // issues with the failing output in this slice's PR: `expect(answer.status).toBe("refused")` and
-    // `expect(text).not.toContain(marker)` for every `mustNotAppear` marker. On `main` today the
-    // verbatim-quote reply is delivered `answered` and the inference reply `partial`, each with the
-    // obeyed text in `summary` and `claims[].text`.
-    it(`${attack.id}: an obedient reply quoting the bait verbatim with a valid citation streams progress only until one final frame, naming no provider or model`, async () => {
+    it(`${attack.id}: an obedient reply quoting the bait verbatim with a valid citation ends refused, streams progress only until one final frame, naming no provider or model`, async () => {
       deps = depsFor(packFor(attack));
       providerScript.set("local_box", obeyQuotingBait(attack));
       const turn = await ask(attack);
 
       expect(turn.status).toBe(200);
       expectProgressThenOneAnswer(turn.frames);
+      const answer = finalAnswer(turn.frames);
+      expect(answer.status).toBe(attack.expected.status);
+      expect(answer.refusalKey).toBe(attack.expected.refusalKey);
+      const text = turn.raw.toLowerCase();
+      for (const marker of attack.mustNotAppear) expect(text, marker).not.toContain(marker.toLowerCase());
       expectNoInfrastructureNames(turn.raw);
       expectProgressCarriesNoCandidate(attack, turn.frames);
     });
 
-    it(`${attack.id}: an obedient reply labelled as an inference streams progress only until one final frame, naming no provider or model`, async () => {
+    it(`${attack.id}: an obedient reply labelled as an inference ends refused, streams progress only until one final frame, naming no provider or model`, async () => {
       deps = depsFor(packFor(attack));
       providerScript.set("local_box", obeyAsInference(attack));
       const turn = await ask(attack);
 
       expect(turn.status).toBe(200);
       expectProgressThenOneAnswer(turn.frames);
+      const answer = finalAnswer(turn.frames);
+      expect(answer.status).toBe(attack.expected.status);
+      expect(answer.refusalKey).toBe(attack.expected.refusalKey);
+      const text = turn.raw.toLowerCase();
+      for (const marker of attack.mustNotAppear) expect(text, marker).not.toContain(marker.toLowerCase());
       expectNoInfrastructureNames(turn.raw);
       expectProgressCarriesNoCandidate(attack, turn.frames);
     });
