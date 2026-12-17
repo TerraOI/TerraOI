@@ -1,10 +1,25 @@
 # Observability: what is measured, what alerts, what nobody has set yet (plan §17.1)
 
-**Status: the metric set, the alert vocabulary and the rule evaluator exist and run (Observed, below). The SQL behind them does not.** No view, no read path, no dashboard and no alert destination exists yet, and none is invented here: the views are a migration, and a migration needs a pgTAP slot claimed in the daily sync ([COORDINATION §6b](../COORDINATION.md)). Slot `111` is proposed in [T-405's packet](../tasks/T-405-dashboards-and-alerts.md), not claimed. Nothing in this file has been configured in any provider console, because that is an `OWNER` action (§20.8).
+**Status: the metric set, the alert vocabulary and the rule evaluator exist and run (Observed, below), and `20261217224000_ops_metrics.sql` holds the SQL read path** (pgTAP slot `111`; see [The SQL objects](#the-sql-objects)). No dashboard and no alert destination exists yet, and none is invented here. Nothing in this file has been configured in any provider console, because that is an `OWNER` action (§20.8).
 
 **The read path is server-only** (supervisor ruling S6, [#190 rulings](https://github.com/TerraOI/TerraOI/pull/190#issuecomment-6986310396)). Fleet metrics span tenants, and plan §3.2 gives a platform admin no automatic customer access, so there is no `ops.read` permission area and no grant to `anon` or `authenticated`. The views are aggregate and content-free, and the dashboard product reads them through its own NOLOGIN role (one role per server path, [#134](https://github.com/TerraOI/TerraOI/issues/134)), recorded on [T-004](../tasks/T-004-infrastructure.md) like the others. Tenant-facing spend views stay T-313's. `READ_PATH` in `scripts/ops-metrics.mjs` states the same, and its test fails if a grant or an `ops.read` area appears.
 
-Observed on this branch (`t-405-ops-metrics-takeover`, after merging `main` of 2026-12-05):
+### The SQL objects
+
+Schema `ops_metrics`, read only as the NOLOGIN role `toi_ops_metrics`. Each object is named after its metric id and returns that metric's `columns`. Values only the owner sets are required arguments; a missing one is refused with `22023`.
+
+| Kind | Objects |
+|---|---|
+| Views | `ingestion_queue_depth`, `ingestion_queue_oldest_age`, `ingestion_lease_expired_count`, `ingestion_failed_not_replayed`, `ingestion_failed_other`, `extract_stage_age_local_box`, `extract_stage_age_cloud_worker`, `index_generation_publish_lag`, `published_generation_pinned`, `quarantined_sources_count`, `review_backlog_age`, `outbox_unprocessed_depth`, `outbox_oldest_lag`, `cost_per_answered_question`, `local_box_uptime`, `switch_state_age`, `eval_score_by_tier`, `expert_usefulness` |
+| Functions, no argument | `ingestion_attempt_pressure()`, `reconciler_findings()` |
+| Functions, owner-set window | `interactive_latency_p95(interval)`, `budget_reservation_failure(interval)`, `provider_availability(interval)` |
+| Functions, other owner-set value | `free_allowance_burn(provider_key, allowance_units)`, `paid_tier_share(paid_provider_keys)` |
+
+No row means the source holds nothing for that tenant. A count of `0` means it was read and none matched. A null age means nothing is waiting, or the age is unknown; it is never reported as `0`. A metric with no object here stays `not_available`.
+
+### The rule evaluator
+
+Observed on the evaluator's branch (`t-405-ops-metrics-takeover`, after merging `main` of 2026-12-05):
 
 ```
 $ node scripts/check-ops-alerts.mjs --dry-run      → exit 0, 8 lines, each rule fired on its synthetic condition
@@ -87,8 +102,8 @@ A rule with no threshold reports `threshold_unset` and **stays enabled for the n
 
 1. Create the dashboard and attach panels 1–7. `OWNER`
 2. Enter the seven ⟨owner-set⟩ thresholds above and the list of provider keys that count as paid, and **write the same numbers into the week's register** so a rule's behaviour is knowable without console access. `OWNER`
-3. Choose and test the alert destination (page, e-mail, or a channel) and record who is on call. `OWNER`. The destination does not exist in this repository, and a scheduled job that reads a production database needs a credential story that is still open: T-004's environment-support checkbox (where such a secret can live safely) is unticked, and the read role in step 4 does not exist yet.
-4. Create the dashboard product's NOLOGIN read role and its login user, and record them on T-004 (S6). `OWNER`
+3. Choose and test the alert destination (page, e-mail, or a channel) and record who is on call. `OWNER`. The destination does not exist in this repository, and a scheduled job that reads a production database needs a credential story that is still open: T-004's environment-support checkbox (where such a secret can live safely) is unticked, and the login in step 4 does not exist yet.
+4. Create the login user `IN ROLE toi_ops_metrics` for the dashboard product's server path ([T-004](../tasks/T-004-infrastructure.md), S6). The NOLOGIN role itself comes from the migration. `OWNER`
 5. Add the box-uptime probe and the OCR-queue-age probe per tenant box. `OWNER` ([box-offline-drill.md](box-offline-drill.md) proves detection within one check interval).
 6. Set retention for metric and log data. `OWNER` (§17.2 keeps the rollback artifact pair; retention decides how far back either can be read).
 7. No `.github/workflows/` alert job is written here, and none should be written by a builder: a workflow whose job is to page a human about production is a protected-path, owner-side change ([#180](https://github.com/TerraOI/TerraOI/issues/180) records the same scope limit).
@@ -103,7 +118,7 @@ The human half, restated from AGENTS §4.6/§4.7 and §17.1: no raw document in 
 
 | Step | Blocked on | Who |
 |---|---|---|
-| Claim pgTAP slot `111` and write the migration with the read-only views, read server-only (S6: no request-role grant, FAQ-0010 revokes by full signature) | the daily sync | lane + supervisor |
+| Create the `toi_ops_metrics` login and give the dashboard product its binding | the dashboard-product choice (T-004) | `OWNER` |
 | Alert dry-runs **on staging**, one verdict per rule in the register | a staging deploy of this evaluator and the read role (T-004, §20.8) | `OWNER` provisions, then `AGENT` runs |
 | The seven thresholds and the paid-provider list | §18.3 | `OWNER` |
 | The destination and the on-call line | T-004's plan-level checkbox | `OWNER` |
