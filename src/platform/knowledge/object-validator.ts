@@ -21,6 +21,7 @@ import {
   type LayerReader,
   type ObjectResolver,
   type PdfObjectSpan,
+  type PdfStreamData,
 } from "./pdf-format";
 
 /**
@@ -227,7 +228,9 @@ async function meterLayers(data: Uint8Array, layers: readonly string[], budget: 
  *   any reader either: the reading was a guess, and it is charged nothing more;
  * - a zlib stream that runs out of data was decoded up to there by a reader too, and that much is
  *   charged. Its data may have been cut short by a wrong `/Length`, which poppler can repair from the
- *   object's `endstream`, so it is metered once more over that extent (`extent`) when it is longer;
+ *   object's `endstream`, so it is metered once more over that extent (`extent`) when it is longer.
+ *   So is a reading without a zlib header: a `/Length` of 0 or 1 holds none, and poppler, finding no
+ *   `endstream` there, reads on past it;
  * - a zlib stream with a valid header that then meets bad data is `malformed`, as it is under the
  *   strict chain: zlib is stricter than poppler (a match reaching before the output's start, which
  *   poppler copies from a zeroed window; a stored block whose length check fails), so a guess that
@@ -248,7 +251,7 @@ async function meterReading(
     // valid document's bytes may well fail, and the reading poppler takes of them decoded.
     if (metered.end === "bad_data" && reader === "poppler") return "malformed";
     most = Math.max(most, metered.charged);
-    const longer = metered.end === "truncated" ? extent() : null;
+    const longer = metered.end === "truncated" || metered.end === "not_zlib" ? extent() : null;
     if (longer) {
       const retried = await meterLayers(longer, reading, budget, reader);
       if (retried === "budget") return "budget";
@@ -370,6 +373,28 @@ export async function verifyCapturedObject(input: VerifyObjectInput): Promise<Ve
   const resolve = resolveObjects(bytes, scan.spans);
   const quarantine = (reason: UploadFailureReason) =>
     refusal("quarantined", reason, { sizeBytes: bytes.length, mediaType: guess.mediaType, notes });
+  /**
+   * Meters each inflatable reading of a stream's dictionary (`plausibleFilterReadings`) but `skip`,
+   * the one already metered, under the shared budget; a refusal, or null when all fit.
+   */
+  const meterReadings = async (
+    stream: PdfStreamData,
+    spanBytes: Uint8Array,
+    span: PdfObjectSpan,
+    skip: string | null,
+  ): Promise<VerifyObjectResult | null> => {
+    const readings = plausibleFilterReadings(stream.dict, resolve);
+    if (readings.overflow) return quarantine("decompression_bomb");
+    for (const reading of readings.inflatable) {
+      if (reading.join("/") === skip) continue;
+      const metered = await meterReading(stream.data, reading, budget, () => dataToEndstream(spanBytes, span, stream));
+      if (metered === "budget") return quarantine("decompression_bomb");
+      if (metered === "malformed") return quarantine("malformed_pdf");
+      budget -= metered;
+      if (budget <= 0) return quarantine("decompression_bomb");
+    }
+    return null;
+  };
   for (const span of scan.spans) {
     // Cut at the span, as the extractor does: readStream's `stream` and `endstream` searches stay
     // inside this object, or every stream-less object ahead of padding searched on to the end of file.
@@ -398,6 +423,12 @@ export async function verifyCapturedObject(input: VerifyObjectInput): Promise<Ve
         budget -= metered;
         if (budget <= 0) return quarantine("decompression_bomb");
       }
+      // The strict chain is the first `/Filter` of the dictionary's own level; poppler and pdf.js keep
+      // the last one, and read keys past an early `>>`, so `<< /Filter /FlateDecode /Filter
+      // [/FlateDecode /FlateDecode] >>` is a bomb to them in its second hop. Every other reading is
+      // metered too.
+      const refused = await meterReadings(stream, spanBytes, span, (inflatablePrefix(chain) ?? []).join("/"));
+      if (refused) return refused;
       if (!isFlateOnlyChain(chain)) notes.push(unsupportedFilterNote(chain));
       continue;
     }
@@ -407,15 +438,8 @@ export async function verifyCapturedObject(input: VerifyObjectInput): Promise<Ve
     // over FlateDecode). Each such reading is metered under the same budget (`meterReading`), and
     // the stream is still noted below, because the extractor refuses it. A dictionary with more
     // distinct readings than are metered cannot be bounded, so it is refused as one.
-    const readings = plausibleFilterReadings(stream.dict, resolve);
-    if (readings.overflow) return quarantine("decompression_bomb");
-    for (const reading of readings.inflatable) {
-      const metered = await meterReading(stream.data, reading, budget, () => dataToEndstream(spanBytes, span, stream));
-      if (metered === "budget") return quarantine("decompression_bomb");
-      if (metered === "malformed") return quarantine("malformed_pdf");
-      budget -= metered;
-      if (budget <= 0) return quarantine("decompression_bomb");
-    }
+    const refused = await meterReadings(stream, spanBytes, span, null);
+    if (refused) return refused;
     // A chain whose outermost filter is not FlateDecode (and a `/Filter` value that could not be
     // read) is never inflated by the extractor, and past the readings metered above its
     // decompressed volume cannot be measured at capture (LZWDecode, for one). It does not escape

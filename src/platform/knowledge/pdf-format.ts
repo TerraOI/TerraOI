@@ -853,27 +853,128 @@ function trimEndOfLine(bytes: Uint8Array, start: number, end: number): { end: nu
   return withCr ? { end: at, withCr } : { end: at };
 }
 
+/** One token as poppler's and pdf.js's lexers cut it, enough to find where a dictionary ends. */
+interface ReaderToken {
+  /** `<<`, `>>`, `[`, `]`, a name, an `error` (a lone `>` or `)`), `eof`, or any `other` token. */
+  kind: "<<" | ">>" | "[" | "]" | "name" | "error" | "eof" | "other";
+  end: number;
+}
+
+function readerToken(bytes: Uint8Array, at: number, end: number): ReaderToken {
+  let i = skipSpaceAndCommentBytes(bytes, at, end);
+  if (i >= end) return { kind: "eof", end: i };
+  const byte = bytes[i] as number;
+  if (byte === 0x28) {
+    // A literal string (escapes and nesting, §7.3.4.2); one left open runs to the end.
+    let nesting = 1;
+    i += 1;
+    while (i < end && nesting > 0) {
+      const inString = bytes[i] as number;
+      if (inString === 0x5c) {
+        i += 2;
+        continue;
+      }
+      if (inString === 0x28) nesting += 1;
+      else if (inString === 0x29) nesting -= 1;
+      i += 1;
+    }
+    return { kind: "other", end: Math.min(i, end) };
+  }
+  if (byte === 0x3c) {
+    if (bytes[i + 1] === 0x3c) return { kind: "<<", end: i + 2 };
+    while (i < end && bytes[i] !== 0x3e) i += 1; // a hex string, to its `>`
+    return { kind: "other", end: Math.min(i + 1, end) };
+  }
+  if (byte === 0x3e) return bytes[i + 1] === 0x3e ? { kind: ">>", end: i + 2 } : { kind: "error", end: i + 1 };
+  if (byte === 0x29) return { kind: "error", end: i + 1 };
+  if (byte === 0x5b || byte === 0x5d) return { kind: byte === 0x5b ? "[" : "]", end: i + 1 };
+  if (byte === 0x7b || byte === 0x7d) return { kind: "other", end: i + 1 };
+  const name = byte === 0x2f;
+  i += 1;
+  while (i < end && NAME_END[bytes[i] as number] !== 1) i += 1;
+  return { kind: name ? "name" : "other", end: i };
+}
+
+/** Deeper than this, `readerDictionaryEnd` gives up (poppler's own parser stops at 500). */
+const READER_NESTING_LIMIT = 64;
+
+/** The end of one object a reader's parser reads from `at` (`readerDictionaryEnd`), or -1. */
+function readerObjectEnd(bytes: Uint8Array, at: number, end: number, nesting: number): number {
+  if (nesting > READER_NESTING_LIMIT) return -1;
+  const token = readerToken(bytes, at, end);
+  if (token.kind === "eof") return -1;
+  if (token.kind === "<<") return readerDictionaryBodyEnd(bytes, token.end, end, nesting + 1);
+  if (token.kind !== "[") return token.end; // `>>` and `]` too: a key with no value takes them
+  let i = token.end;
+  for (;;) {
+    const next = readerToken(bytes, i, end);
+    if (next.kind === "eof") return -1;
+    if (next.kind === "]") return next.end;
+    i = readerObjectEnd(bytes, i, end, nesting + 1);
+    if (i < 0) return -1;
+  }
+}
+
+function readerDictionaryBodyEnd(bytes: Uint8Array, at: number, end: number, nesting: number): number {
+  let i = at;
+  for (;;) {
+    const token = readerToken(bytes, i, end);
+    if (token.kind === "eof") return -1;
+    if (token.kind === ">>") return token.end;
+    if (token.kind !== "name") {
+      i = token.end; // not a key: skipped
+      continue;
+    }
+    const value = readerToken(bytes, token.end, end);
+    if (value.kind === "eof" || value.kind === "error") return -1;
+    i = readerObjectEnd(bytes, token.end, end, nesting);
+    if (i < 0) return -1;
+  }
+}
+
+/**
+ * Where the dictionary `bytes[start, end)` opens with ends to poppler and pdf.js, whose parsers read
+ * it as keys and values (poppler `Parser::getObj`, pdf.js `Parser.getObj`): a token that is not a
+ * name where a key belongs is skipped, a key with no value takes the next token as its value, `>>`
+ * included, and only a `>>` where a key belongs closes it. So `<< /Foo >> stream /Filter /FlateDecode
+ * >>` closes at its second `>>`. -1 when it does not open with `<<`, does not close before `end`, or
+ * nests too deep. Linear: each token is cut at most twice.
+ */
+function readerDictionaryEnd(bytes: Uint8Array, start: number, end: number): number {
+  const open = readerToken(bytes, start, end);
+  return open.kind === "<<" ? readerDictionaryBodyEnd(bytes, open.end, end, 1) : -1;
+}
+
 /**
  * The dictionary + payload of one indirect object, or null when it carries no stream.
  *
- * The `stream` keyword is the one after the dictionary's real closing `>>` (`dictionaryEnd`): the
- * first `stream` bytes in the object may sit inside a string (`/T (stream)`), a name (`/Upstream`), a
- * hex string or a comment, and cutting the dictionary there hid its `/Filter` from every reader of
- * it while poppler inflated the stream. Only a dictionary that does not close falls back to the first
- * `stream` bytes, as before.
+ * The `stream` keyword is the token after the dictionary's closing `>>` as a reader's parser finds it
+ * (`readerDictionaryEnd`): the first `stream` bytes in the object may sit inside a string (`/T
+ * (stream)`), a name (`/Upstream`), a hex string or a comment, or be a token the reader skips past an
+ * early `>>` (`<< /Foo >> stream /Filter /FlateDecode >> stream`), and cutting the dictionary there hid
+ * its `/Filter` from every reader of it while poppler inflated the stream. When no `stream` follows
+ * that `>>`, the first `stream` after the balanced dictionary (`dictionaryEnd`) is taken, and only a
+ * dictionary that closes neither way falls back to the first `stream` bytes, as before.
  *
  * The payload runs for `/Length` bytes (`lengthEntry`; an indirect one through `resolve`, when given),
  * else to `endstream`, else to the object's end: a stream with an indirect `/Length` and no
  * `endstream` is one poppler reads through its cross-reference table, so it is not dropped.
  */
 export function readStream(bytes: Uint8Array, span: PdfObjectSpan, resolve?: ObjectResolver): PdfStreamData | null {
-  const close = dictionaryEnd(bytes, span.bodyStart, bytes.length);
-  let streamAt: number;
-  if (close < 0) {
-    streamAt = indexOfAscii(bytes, "stream", span.bodyStart);
-  } else {
-    const at = skipSpaceAndCommentBytes(bytes, close, bytes.length);
-    streamAt = startsWithAscii(bytes, at, "stream") ? at : indexOfAscii(bytes, "stream", close);
+  let streamAt = -1;
+  const readerClose = readerDictionaryEnd(bytes, span.bodyStart, bytes.length);
+  if (readerClose >= 0) {
+    const at = skipSpaceAndCommentBytes(bytes, readerClose, bytes.length);
+    if (startsWithAscii(bytes, at, "stream")) streamAt = at;
+  }
+  if (streamAt < 0) {
+    const close = dictionaryEnd(bytes, span.bodyStart, bytes.length);
+    if (close < 0) {
+      streamAt = indexOfAscii(bytes, "stream", span.bodyStart);
+    } else {
+      const at = skipSpaceAndCommentBytes(bytes, close, bytes.length);
+      streamAt = startsWithAscii(bytes, at, "stream") ? at : indexOfAscii(bytes, "stream", close);
+    }
   }
   if (streamAt < 0 || streamAt > span.bodyEnd) return null;
   const dict = sliceLatin1(bytes, span.bodyStart, streamAt);

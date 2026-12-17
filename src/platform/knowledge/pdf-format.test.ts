@@ -443,6 +443,31 @@ describe("readStream", () => {
     expect(read(`${dict}\nstream\nDATA\nendstream`)).toMatchObject({ filters: ["FlateDecode"], data: "DATA" });
   });
 
+  it.each([
+    ["a string", "<< /Length 4 /Foo >> /T (stream) /Filter /FlateDecode >>"],
+    ["a name", "<< /Length 4 /Foo >> /Filter /FlateDecode /Upstream 1 >>"],
+    ["a comment", "<< /Length 4 /Foo >> %stream\n /Filter /FlateDecode >>"],
+    ["a token the reader skips as no key", "<< /Length 4 /Foo >> stream /Filter /FlateDecode >>"],
+  ])("past an early >> (a key with no value), takes the stream keyword token, not the bytes in %s", (_label, dict) => {
+    // `/Foo` takes the first `>>` as its value, so to a reader the dictionary goes on to the second.
+    expect(read(`${dict}\nstream\nDATA\nendstream`)).toMatchObject({ filters: [UNREADABLE_FILTER], data: "DATA" });
+  });
+
+  it("stays linear on a 16 MB dictionary of keys with no value, skipped tokens and strings", () => {
+    const span = (bytes: Uint8Array) => {
+      const found = scanObjects(bytes, 10).spans[0];
+      if (!found) throw new Error("fixture has no object");
+      return found;
+    };
+    for (const unit of ["/a >> stream x ", "/K [ >> ] (s) <00> ", "/K " + "[".repeat(70)]) {
+      const bytes = ascii(`1 0 obj\n<< ${unit.repeat(Math.floor(16_000_000 / unit.length))}>>\nstream\nDATA\nendstream\nendobj\n`);
+      const object = span(bytes);
+      const started = performance.now();
+      expect(readStream(bytes.subarray(0, object.bodyEnd), object)).not.toBeNull();
+      expect(performance.now() - started, unit).toBeLessThan(750);
+    }
+  });
+
   it("takes the last /Length of the dictionary's own level", () => {
     for (const dict of [
       "<< /Length 2 /F /Fl /Length 4 >>",

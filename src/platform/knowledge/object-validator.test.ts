@@ -660,6 +660,11 @@ describe("verifyCapturedObject meters what a reader inflates", () => {
     ["`stream` in a comment", "<< /Length {length} %stream\n /Filter /FlateDecode >>", "zlib", ""],
     ["`stream` in a hex string", "<< /Length {length} /T <stream> /Filter /FlateDecode >>", "zlib", ""],
     ["`stream` in a string, under /F", "<< /T (stream) /F /Fl /Length {length} >>", "zlib", ""],
+    // The same past an early `>>` (a key with no value takes it, so the dictionary goes on).
+    ["`stream` in a string past an early >>", "<< /Length {length} /Foo >> /T (stream) /Filter /FlateDecode >>", "zlib", ""],
+    ["`stream` in a name past an early >>", "<< /Length {length} /Foo >> /Filter /FlateDecode /Upstream 1 >>", "zlib", ""],
+    ["`stream` in a comment past an early >>, under /F", "<< /Length {length} /Foo >> %stream\n /F /Fl >>", "zlib", ""],
+    ["a `stream` token past an early >>, which a reader skips as no key", "<< /Length {length} /Foo >>\nstream\n/F /Fl >>", "zlib", ""],
     // The `/Length` a reader takes: the last one of the dictionary's own level.
     ["a /Length in a string", "<< /T (/Length 20) /F /Fl /Length {length} >>", "zlib", ""],
     ["a /Length in a nested dictionary", "<< /DecodeParms << /Length 20 >> /F /Fl /Length {length} >>", "zlib", ""],
@@ -668,6 +673,13 @@ describe("verifyCapturedObject meters what a reader inflates", () => {
     ["an earlier /Length over ASCII85", "<< /Length 20 /Filter [/A85 /FlateDecode] /Length {length} >>", "a85", ""],
     // A `/Length` short of the data: poppler finds `endstream` and reads to it.
     ["a /Length shorter than the data", "<< /Length 20 /F /Fl >>", "zlib", ""],
+    // One too short to hold a zlib header: poppler, finding no `endstream` there, reads on.
+    ["a /Length of 0 under /F", "<< /Length 0 /F /Fl >>", "zlib", ""],
+    ["a /Length of 1 under /F", "<< /Length 1 /F /Fl >>", "zlib", ""],
+    ["a /Length of 0 over ASCII85", "<< /Length 0 /Filter [/A85 /FlateDecode] >>", "a85", ""],
+    // A later `/Filter` replaces the first one the strict chain reads (poppler and pdf.js keep the last).
+    ["a later /Filter with a second Flate hop", "<< /Length {length} /Filter /FlateDecode /Filter [/FlateDecode /FlateDecode] >>", "twice", ""],
+    ["a later /Filter past an early >>", "<< /Length {length} /Filter /FlateDecode /Foo >> /Filter [/Fl /Fl] >>", "twice", ""],
     // What zlib refuses and poppler does not: a 64K window.
     ["a 64K window under /F", "<< /Length {length} /F /Fl >>", "wide", ""],
     // Layers poppler decodes on the way to the zlib stream, and a second FlateDecode hop.
