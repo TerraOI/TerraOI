@@ -1,25 +1,28 @@
+import { constants, deflateSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import { ascii, ascii85Encode, concatBytes, deflateZlib } from "./fixtures";
 import {
-  dataToEndstream,
-  decodeFilterLayer,
+  decodeTextLayer,
   detectPdfFeatures,
-  inflatablePrefix,
   readStream,
   type LayerReader,
-  type ObjectResolver,
+  type TextLayer,
   hasFlateOutermost,
   inflateBounded,
-  MAX_INFLATABLE_READINGS,
-  plausibleFilterReadings,
+  inflateLenient,
+  layerHints,
   hasNameToken,
   isFlateOnlyChain,
   parseFilterChain,
   parseObjectStreamHeader,
   readReferenceArray,
   scanObjects,
+  streamDataStarts,
+  textLayerHead,
+  textLayerShape,
   unsupportedFilterNote,
   UNREADABLE_FILTER,
+  zlibDataStart,
 } from "./pdf-format";
 
 // The `/Filter` parser pinned at its own level (T-112e): dictionary strings, not documents. ISO
@@ -51,11 +54,9 @@ describe("parseFilterChain", () => {
     // `[/FlateDecode /ASCII85Decode]` reads as `[/FlateDecode]`: one hop inflated, the rest of the
     // chain never applied, and the bytes published as `extracted` with no note. The lead's
     // reproduction on #78, and the same fail-open class this PR exists to close.
-    // The nested key alone is not the stream's chain either; but it is not "no filter" any more: a
-    // key with no value eats the next `>>` in poppler and pdf.js, so which level a `/Filter` sits at
-    // is a guess, and a stream that a reading this parser knows of calls filtered is never published
-    // as stored (`plausibleFilterReadings`).
-    expect(parseFilterChain("<< /DecodeParms << /Filter /Crypt >> /Length 5 >>")).toEqual([UNREADABLE_FILTER]);
+    // The nested key alone is not the stream's chain either: poppler and pdf.js parse it as the
+    // parameter dictionary's key too, so the stream is read as stored.
+    expect(parseFilterChain("<< /DecodeParms << /Filter /Crypt >> /Length 5 >>")).toEqual([]);
     expect(parseFilterChain("<< /DecodeParms << /Filter /Crypt >> /Length 5 /Filter /FlateDecode >>")).toEqual(["FlateDecode"]);
     expect(parseFilterChain("<< /Length 78 /DecodeParms << /Filter /FlateDecode >> /Filter [/FlateDecode /ASCII85Decode] >>")).toEqual([
       "FlateDecode",
@@ -127,101 +128,42 @@ describe("parseFilterChain", () => {
   });
 });
 
-// What a real reader might take for a stream's filter (poppler and pdf.js, confirmed with
-// pdftotext): the strict chain stays what the extractor decodes, and these readings decide what
-// capture meters and when `[]` ("stored as written") may be answered at all.
-describe("plausibleFilterReadings", () => {
-  const inflatable = (dict: string): string[][] => plausibleFilterReadings(dict).inflatable;
-
-  it("reads /F for /Filter and the abbreviated names (ISO 32000-1 §8.9.7, Table 94)", () => {
-    expect(inflatable("<< /Length 5 /F /FlateDecode >>")).toEqual([["FlateDecode"]]);
-    expect(inflatable("<< /F /Fl >>")).toEqual([["FlateDecode"]]);
-    expect(inflatable("<< /F[/Fl] >>")).toEqual([["FlateDecode"]]);
-    expect(inflatable("<< /F [ /AHx /Fl /DCT ] >>")).toEqual([["ASCIIHexDecode", "FlateDecode"]]);
-    expect(inflatable("<< /Filter [/A85 % c\n /A85 /Fl] >>")).toEqual([["ASCII85Decode", "ASCII85Decode", "FlateDecode"]]);
-    expect(plausibleFilterReadings("<< /F /LZW >>")).toEqual({ any: true, inflatable: [], overflow: false });
-    expect(plausibleFilterReadings("<< /F [/LZW /Fl] >>")).toEqual({ any: true, inflatable: [], overflow: false });
+// What a real reader may take for a stream's filter where the strict chain reads none, or another
+// (poppler and pdf.js, confirmed with pdftotext): the chain is then unreadable, so the extractor routes
+// the stream instead of publishing its stored bytes or one hop of a longer chain.
+describe("parseFilterChain routes a filter a reader reads and the strict chain does not", () => {
+  it.each([
+    ["/F for /Filter", "<< /Length 5 /F /FlateDecode >>"],
+    ["/F and an abbreviated name (ISO 32000-1 §8.9.7, Table 94)", "<< /F /Fl >>"],
+    ["/F with an array", "<< /F[/Fl] >>"],
+    ["/F with a text layer over Flate", "<< /F [ /AHx /Fl /DCT ] >>"],
+    ["/F with a filter the extractor cannot decode", "<< /F /LZW >>"],
+    ["/F with a text layer alone", "<< /F [/AHx] >>"],
+    ["/F with the empty name", "<< /F / >>"],
+    ["/F with a name before a stray one", "<< /F /AHx /Fl >>"],
+    ["a reference as /Filter", "<< /Filter 6 0 R >>"],
+    ["a reference as /F", "<< /F 6 0 R >>"],
+    ["a reference in a /Filter array", "<< /Filter [6 0 R] >>"],
+    ["a reference after a text layer", "<< /Filter [/AHx 6 0 R] >>"],
+    ["an escaped key (§7.3.5)", "<< /Fil#74er /FlateDecode >>"],
+    ["escaped keys and names", "<< /#46 /#46#6c >>"],
+    ["escaped names in an array", "<< /F [/A#38#35 /F#6C] >>"],
+    ["a key past an early >> (a key with no value takes it)", "<< /Foo >> /Filter /FlateDecode /Length 5 >>"],
+    ["/F in an unrooted fragment past its >>", "/Length 5 >> /F /Fl"],
+    ["a later /Filter with a second hop (readers keep the last)", "<< /Filter /FlateDecode /Filter [/FlateDecode /FlateDecode] >>"],
+    ["a later /Filter past an early >>", "<< /Filter /FlateDecode /Foo >> /Filter [/Fl /Fl] >>"],
+    ["a later /Filter spelled otherwise", "<< /Filter /FlateDecode /Filter /Fl >>"],
+    ["/F after a string with an escaped backslash", "<< /T (a\\\\) /F /D >>"],
+  ])("%s", (_label, dict) => {
+    expect(parseFilterChain(dict)).toEqual([UNREADABLE_FILTER]);
+    expect(isFlateOnlyChain(parseFilterChain(dict))).toBe(false);
   });
 
-  it("reads through every layer capture decodes to the last FlateDecode of the run", () => {
-    // RunLength and Crypt (a pass-through without /Encrypt) over zlib, and a second FlateDecode hop:
-    // poppler inflates each, so each is a reading to meter.
-    expect(inflatable("<< /F [/RL /Fl] >>")).toEqual([["RunLengthDecode", "FlateDecode"]]);
-    expect(inflatable("<< /Filter [/Crypt /FlateDecode] >>")).toEqual([["Crypt", "FlateDecode"]]);
-    expect(inflatable("<< /F [/Fl /Fl] >>")).toEqual([["FlateDecode", "FlateDecode"]]);
-    expect(inflatable("<< /F [/Fl /A85 /Fl /DCT /Fl] >>")).toEqual([["FlateDecode", "ASCII85Decode", "FlateDecode"]]);
-    expect(inflatablePrefix(["A85", "Fl", "RL"])).toEqual(["ASCII85Decode", "FlateDecode"]);
-    expect(inflatablePrefix(["AHx", "LZW", "Fl"])).toBeNull();
-  });
-
-  it("is a filter but no reading for text layers alone, the empty name, or a text layer outside an array", () => {
-    // A reader applies these (poppler reports `Unknown filter ''` for the empty name and shows
-    // nothing), so the stored bytes are not the text, but there is no zlib stream to meter.
-    for (const dict of ["<< /F [/AHx] >>", "<< /F [/A85] >>", "<< /F / >>", "<< /F /AHx /Fl >>", "<< /F /RL >>"]) {
-      expect(plausibleFilterReadings(dict), dict).toEqual({ any: true, inflatable: [], overflow: false });
-    }
-  });
-
-  it("follows a reference as poppler does, and reads one it cannot follow as FlateDecode", () => {
-    // Poppler fetches `/Filter 6 0 R` (to a name or an array) and each referenced array element (to
-    // a name); pdftotext inflates a bomb behind every one of these.
-    const objects: Record<number, string[]> = {
-      6: ["\n/FlateDecode\n"],
-      7: ["[/AHx /Fl]"],
-      8: ["/LZWDecode"],
-      9: ["10 0 R"],
-      10: ["/FlateDecode"],
-      11: ["/Fl", "/A85"],
-    };
-    const resolve: ObjectResolver = (n) => objects[n] ?? [];
-    const read = (dict: string) => plausibleFilterReadings(dict, resolve);
-    expect(read("<< /Filter 6 0 R >>").inflatable).toEqual([["FlateDecode"]]);
-    expect(read("<< /F 6 0 R >>").inflatable).toEqual([["FlateDecode"]]);
-    expect(read("<< /F 7 0 R >>").inflatable).toEqual([["ASCIIHexDecode", "FlateDecode"]]);
-    expect(read("<< /Filter [6 0 R] >>").inflatable).toEqual([["FlateDecode"]]);
-    expect(read("<< /Filter [/AHx 6 0 R] >>").inflatable).toEqual([["ASCIIHexDecode", "FlateDecode"]]);
-    expect(read("<< /F 8 0 R >>")).toEqual({ any: true, inflatable: [], overflow: false });
-    // Unresolvable, a reference to a reference (poppler stops there; FlateDecode is the cheap guess),
-    // and an element whose definitions disagree: FlateDecode.
-    expect(read("<< /F 99 0 R >>").inflatable).toEqual([["FlateDecode"]]);
-    expect(read("<< /F 9 0 R >>").inflatable).toEqual([["FlateDecode"]]);
-    expect(read("<< /F [/AHx 11 0 R] >>").inflatable).toEqual([["ASCIIHexDecode", "FlateDecode"]]);
-    // Several definitions of the value itself: one reading per definition.
-    expect(read("<< /F 11 0 R >>").inflatable).toEqual([["FlateDecode"]]);
-    // Without a resolver (the extractor), a reference is a filter, read as FlateDecode.
-    expect(plausibleFilterReadings("<< /F 9 0 R >>")).toEqual({ any: true, inflatable: [["FlateDecode"]], overflow: false });
-    // Not a reference: a number, or numbers without the `R`.
-    expect(plausibleFilterReadings("<< /F 4 /Filter 9 0 >>").any).toBe(false);
-  });
-
-  it("resolves each referenced object once, however often the dictionary repeats it", () => {
-    let calls = 0;
-    const resolve: ObjectResolver = () => {
-      calls += 1;
-      return ["[/A85 /Fl]"];
-    };
-    const dict = `<< ${"/F 6 0 R /Filter [6 0 R] ".repeat(160_000)}>>`;
-    const started = performance.now();
-    expect(plausibleFilterReadings(dict, resolve).inflatable).toEqual([["ASCII85Decode", "FlateDecode"], ["FlateDecode"]]);
-    expect(performance.now() - started).toBeLessThan(750);
-    expect(calls).toBe(2); // once as a value, once as an element
-  });
-
-  it("decodes #xx escapes in the key and the value (§7.3.5)", () => {
-    expect(inflatable("<< /Fil#74er /FlateDecode >>")).toEqual([["FlateDecode"]]);
-    expect(inflatable("<< /Filter /Flate#44ecode >>")).toEqual([["FlateDecode"]]);
-    expect(inflatable("<< /#46 /#46#6c >>")).toEqual([["FlateDecode"]]);
-    expect(inflatable("<< /F [/A#38#35 /F#6C] >>")).toEqual([["ASCII85Decode", "FlateDecode"]]);
-  });
-
-  it("finds a key at any depth and past an early >>, where a reader keeps reading", () => {
-    // A key with no value takes the next token, `>>` included, in poppler and pdf.js.
-    expect(inflatable("<< /Foo >> /Filter /FlateDecode /Length 5 >>")).toEqual([["FlateDecode"]]);
-    expect(inflatable("<< /DecodeParms << /Filter /Fl >> >>")).toEqual([["FlateDecode"]]);
-    expect(inflatable("/Length 5 >> /F /Fl")).toEqual([["FlateDecode"]]);
-  });
-
-  it("is not fooled by a longer key, a string, a comment or a value that is not a name", () => {
+  it("keeps the strict chain where every reader reads it, and [] where none reads a filter", () => {
+    expect(parseFilterChain("<< /Filter /FlateDecode /Filter /FlateDecode >>")).toEqual(["FlateDecode"]);
+    expect(parseFilterChain("<< /Filter /FlateDecode /F /LZW >>")).toEqual(["FlateDecode"]); // `/F` is not read beside `/Filter`
+    expect(parseFilterChain("<< /Filter [/FlateDecode] /X [/Filter /Fl] >>")).toEqual(["FlateDecode"]); // `/Filter` as a value
+    expect(parseFilterChain("<< /Filter /FlateDecode /DecodeParms << /Filter /Fl >> >>")).toEqual(["FlateDecode"]);
     for (const dict of [
       "<< /Length 5 >>",
       "<< /Filters /FlateDecode /FFilter /FlateDecode /Fil#74ers /Fl >>",
@@ -233,21 +175,16 @@ describe("plausibleFilterReadings", () => {
       "<< /Title (/F /Fl) /T <2F462F466C> >>",
       "<< /Length 5 % /F /Fl\n >>",
       "<< /Subtype /Form#20 /F#2 /Fl >>",
+      // Keys of a nested dictionary, and `/F` as a value: readers parse them as such.
+      "<< /DecodeParms << /Filter /Fl >> >>",
+      "<< /Name /F /Length 4 >>",
+      "<< /Resources << /ColorSpace << /F /DeviceRGB >> >> >>",
+      "<< /PieceInfo << /App << /Private << /F /Fit >> >> >> >>",
     ]) {
-      expect(plausibleFilterReadings(dict), dict).toEqual({ any: false, inflatable: [], overflow: false });
+      expect(parseFilterChain(dict), dict).toEqual([]);
     }
   });
 
-  it("keeps each distinct inflatable reading once, and says when there are more than it keeps", () => {
-    expect(inflatable("<< /F /Fl /Filter /FlateDecode /F [/Fl /LZW] /Fil#74er /Fl >>")).toEqual([["FlateDecode"]]);
-    const prefixes = ["/Fl", "[/AHx /Fl]", "[/A85 /Fl]", "[/AHx /AHx /Fl]", "[/A85 /A85 /Fl]"];
-    const dict = (n: number): string => `<< ${prefixes.slice(0, n).map((value) => `/F ${value}`).join(" ")} >>`;
-    expect(plausibleFilterReadings(dict(MAX_INFLATABLE_READINGS))).toMatchObject({ overflow: false });
-    expect(plausibleFilterReadings(dict(MAX_INFLATABLE_READINGS + 1))).toMatchObject({ overflow: true });
-    expect(inflatable(dict(MAX_INFLATABLE_READINGS + 1))).toHaveLength(MAX_INFLATABLE_READINGS);
-  });
-
-  // `parseFilterChain` takes both passes here (the strict chain is `[]`, so the readings decide).
   it("stays linear on a 19 MB dictionary of #xx escapes", () => {
     const unit = "/Fil#74e#72s /F#69lter#41 #46#69#6C#74#65#72 ";
     const dict = `<< /Length 4 ${unit.repeat(Math.floor(19_000_000 / unit.length))}>>`;
@@ -266,7 +203,6 @@ describe("plausibleFilterReadings", () => {
     const dict = `<< /Length 4 ${unit.repeat(Math.floor(4_000_000 / unit.length))}>>`;
     const started = performance.now();
     expect(parseFilterChain(dict)).toEqual(unit.startsWith("/Filter") ? ["F", "F", "F", "F", "F", "F", "F", "F"] : [UNREADABLE_FILTER]);
-    plausibleFilterReadings(dict);
     expect(performance.now() - started).toBeLessThan(750);
   });
 });
@@ -309,18 +245,18 @@ describe("parseFilterChain reads [] only when no reading finds a filter", () => 
   });
 });
 
-describe("decodeFilterLayer", () => {
-  const decode = (text: string, layers: string[], max = 1000, reader: LayerReader = "poppler"): Uint8Array | "budget" => {
+describe("decodeTextLayer", () => {
+  const decode = (text: string, layers: TextLayer[], max = 1000, reader: LayerReader = "poppler"): Uint8Array | "budget" => {
     let data = ascii(text);
     for (const layer of layers) {
-      const decoded = decodeFilterLayer(data, layer, max, reader);
-      if (decoded === "budget") return "budget";
+      const decoded = decodeTextLayer(data, 0, layer, reader, max);
+      if (decoded.over) return "budget";
       data = decoded.data;
     }
     return data;
   };
   const asText = (result: Uint8Array | "budget"): string => (result instanceof Uint8Array ? String.fromCharCode(...result) : result);
-  const diverged = (text: string, layer: string): boolean => (decodeFilterLayer(ascii(text), layer, 1000, "poppler") as { diverged: boolean }).diverged;
+  const diverged = (text: string, layer: TextLayer): boolean => decodeTextLayer(ascii(text), 0, layer, "poppler", 1000).diverged;
 
   it("undoes ASCIIHex (§7.4.2): whitespace skipped, an odd last digit padded with 0, > ends it", () => {
     expect(asText(decode("48 65\n6c6C\v6f>ignored", ["ASCIIHexDecode"]))).toBe("Hello");
@@ -338,11 +274,16 @@ describe("decodeFilterLayer", () => {
     }
   });
 
-  it("undoes RunLength (§7.4.5) and passes Crypt through", () => {
+  it("undoes RunLength (§7.4.5)", () => {
     expect(asText(decode("\x02abc\xfeZ\x80junk", ["RunLengthDecode"]))).toBe("abcZZZ");
     expect(asText(decode("\x05ab", ["RunLengthDecode"]))).toBe("ab"); // a literal run cut short
-    expect(asText(decode("anything", ["Crypt"]))).toBe("anything");
-    expect(() => decodeFilterLayer(ascii("x"), "LZWDecode", 10, "poppler")).toThrow();
+  });
+
+  it("says where it stopped: at the end-of-data marker, or where the input ran out", () => {
+    expect(decodeTextLayer(ascii("xx4142>43"), 2, "ASCIIHexDecode", "poppler", 100)).toMatchObject({ consumed: 5, ended: true, over: false });
+    expect(decodeTextLayer(ascii("4142"), 0, "ASCIIHexDecode", "poppler", 100)).toMatchObject({ consumed: 4, ended: false });
+    expect(decodeTextLayer(ascii("87cUR~>!!"), 0, "ASCII85Decode", "poppler", 100)).toMatchObject({ consumed: 7, ended: true });
+    expect(decodeTextLayer(ascii("\x01ab\x80cd"), 0, "RunLengthDecode", "poppler", 100)).toMatchObject({ consumed: 4, ended: true });
   });
 
   it("decodes junk each reader's way and says so, so a stray byte cannot hide what either inflates", () => {
@@ -366,7 +307,7 @@ describe("decodeFilterLayer", () => {
     expect(Array.from(decode("!!!!\x01~>", ["ASCII85Decode"]) as Uint8Array)).toEqual([0xff, 0xff, 0xff, 0xe0]);
   });
 
-  it("applies the layers outermost first, and stops at the cap", () => {
+  it("applies the layers outermost first, and stops past the cap", () => {
     expect(asText(decode("383763555 27E3E>", ["ASCIIHexDecode", "ASCII85Decode"]))).toBe("Hell");
     expect(decode("zzzz", ["ASCII85Decode"], 15)).toBe("budget");
     expect(decode("zzzz", ["ASCII85Decode"], 16)).toHaveLength(16);
@@ -379,56 +320,227 @@ describe("decodeFilterLayer", () => {
     let data: Uint8Array = new Uint8Array(19_000_000).fill(0x75); // `u`: every group wraps to 0xff bytes
     const started = performance.now();
     for (let k = 0; k < 7; k += 1) {
-      const decoded = decodeFilterLayer(data, "ASCII85Decode", 64 * 1024 * 1024, "pdfjs");
-      if (decoded === "budget") break;
+      const decoded = decodeTextLayer(data, 0, "ASCII85Decode", "pdfjs", 64 * 1024 * 1024);
+      if (decoded.over) break;
       data = decoded.data;
     }
     expect(performance.now() - started).toBeLessThan(750);
   });
 });
 
-describe("inflateBounded", () => {
-  it("reports what a failed inflate decoded before it failed, and how it failed", async () => {
-    const zlib = await deflateZlib(ascii("A".repeat(50_000)));
-    expect(await inflateBounded(zlib.subarray(0, zlib.length - 4), 100_000)).toEqual({
-      ok: false,
-      reason: "corrupt",
-      produced: 50_000,
-      damage: "truncated",
-    });
-    expect(await inflateBounded(ascii("not zlib"), 100_000)).toEqual({ ok: false, reason: "corrupt", produced: 0, damage: "header" });
-    expect(await inflateBounded(concatBytes([zlib, ascii("\n")]), 100_000)).toMatchObject({ ok: false, damage: "trailing" });
-    const bad = zlib.slice();
-    bad[2] = 0xff; // a reserved block type
-    expect(await inflateBounded(bad, 100_000)).toMatchObject({ ok: false, damage: "data" });
+describe("textLayerHead and textLayerShape", () => {
+  const head = (text: string, layer: TextLayer, reader: LayerReader = "poppler"): number => textLayerHead(ascii(text), 0, layer, reader);
+  const first = (text: string, layer: TextLayer, reader: LayerReader = "poppler"): number => {
+    const data = decodeTextLayer(ascii(text), 0, layer, reader, 1000).data;
+    return data.length >= 2 ? ((data[0] as number) << 8) | (data[1] as number) : -1;
+  };
+
+  it("gives the first two decoded bytes, as the decoder would, without decoding the layer", () => {
+    const cases: [string, TextLayer][] = [
+      ["78 9c 0a>", "ASCIIHexDecode"],
+      ["7g9c>", "ASCIIHexDecode"], // poppler's 0 digit, pdf.js's skip
+      ["\x00 78\n9C", "ASCIIHexDecode"],
+      ["78>", "ASCIIHexDecode"],
+      ["87cURD]i", "ASCII85Decode"],
+      ["87\x00cU\x0cRD", "ASCII85Decode"],
+      ["z!!!!!", "ASCII85Decode"],
+      ["8~>", "ASCII85Decode"],
+      ["\x02xyz", "RunLengthDecode"],
+      ["\xfex", "RunLengthDecode"],
+      ["\x00x\x00y", "RunLengthDecode"],
+      ["\x80xy", "RunLengthDecode"],
+    ];
+    for (const [text, layer] of cases) {
+      for (const reader of ["poppler", "pdfjs"] as const) {
+        // A one-byte first run, a short last group or a lone digit decode to more than the head sees:
+        // the head says -1 (no zlib header), never a wrong two bytes.
+        const expected = first(text, layer, reader);
+        const got = head(text, layer, reader);
+        if (got !== -1) expect(got, `${layer} ${reader} ${JSON.stringify(text)}`).toBe(expected);
+      }
+    }
+    expect(head("78 9c", "ASCIIHexDecode")).toBe(0x789c);
+    expect(head("7g9c0a>", "ASCIIHexDecode")).toBe(0x709c);
+    expect(head("7g9c0a>", "ASCIIHexDecode", "pdfjs")).toBe(0x79c0);
+    expect(head("\x02xyz", "RunLengthDecode")).toBe(0x7879);
+    expect(head("z!!!!!", "ASCII85Decode")).toBe(-1);
   });
 
-  it("takes a header with a window over 32K, as poppler does, and decodes the same bytes", async () => {
-    // RFC 1950 CINFO 8: zlib and DecompressionStream refuse it; poppler checks only the method, the
-    // header checksum and the preset-dictionary bit, and pdftotext inflates a bomb behind it.
+  it("finds the shape of an ASCIIHex or ASCII85 layer up to its marker, inside the bounds only", () => {
+    const shape = (text: string, layer: TextLayer, end = text.length) => textLayerShape(ascii(text), 0, end, layer);
+    expect(shape("78 9c\n0A>", "ASCIIHexDecode")).toEqual({ shaped: true, scanned: 8 });
+    expect(shape("78 9g>", "ASCIIHexDecode")).toEqual({ shaped: false, scanned: 4 });
+    expect(shape("789c", "ASCIIHexDecode")).toMatchObject({ shaped: false });
+    expect(shape("789c>", "ASCIIHexDecode", 4)).toMatchObject({ shaped: false }); // its `>` past the end
+    expect(shape("87cUR z\n!!~>", "ASCII85Decode")).toEqual({ shaped: true, scanned: 10 });
+    expect(shape("87cUR~", "ASCII85Decode")).toMatchObject({ shaped: false });
+    expect(shape("BT /F1 12 Tf (x) Tj ET", "ASCII85Decode")).toMatchObject({ shaped: false });
+    expect(shape("BT /F1 12 Tf (vw) Tj ET~>", "ASCII85Decode")).toMatchObject({ shaped: false });
+    expect(shape("4142>", "RunLengthDecode")).toEqual({ shaped: false, scanned: 0 });
+  });
+
+  it("maps a chain's text layers to hint bits, escapes decoded", () => {
+    expect(layerHints(["ASCIIHexDecode", "FlateDecode"])).toBe(1);
+    expect(layerHints(["A85", "RL"])).toBe(6);
+    expect(layerHints(["A#48x", "DCTDecode"])).toBe(1);
+    expect(layerHints(["FlateDecode"])).toBe(0);
+  });
+});
+
+describe("zlibDataStart and inflateLenient", () => {
+  const sample = (size: number, seed: number): Uint8Array => {
+    // Words and a little noise: dynamic blocks with matches near and far, deterministic.
+    let state = seed;
+    const words = ["BT", "ET", "Tj", "(text)", "72 720 Td", "q", "Q", "/F1 12 Tf", "\n"];
+    const out = new Uint8Array(size);
+    for (let i = 0; i < size; i += 1) {
+      state = (state * 1103515245 + 12345) >>> 0;
+      out[i] = state % 7 === 0 ? state >>> 24 : (words[state % words.length] as string).charCodeAt(i % 2);
+    }
+    return out;
+  };
+
+  it("decodes what zlib decodes, byte for byte, through stored, fixed and dynamic blocks", () => {
+    for (const [size, seed] of [[0, 1], [10, 2], [300, 3], [70_000, 4], [400_000, 5]] as const) {
+      const raw = sample(size, seed);
+      for (const options of [{}, { level: 0 }, { level: 1 }, { strategy: constants.Z_FIXED }, { strategy: constants.Z_HUFFMAN_ONLY }, { strategy: constants.Z_RLE }]) {
+        const zlib = new Uint8Array(deflateSync(raw, options));
+        const start = zlibDataStart(zlib, 0);
+        expect(start).toBe(2);
+        const inflated = inflateLenient(zlib, start, 1_000_000);
+        expect(inflated.end, `${size} ${JSON.stringify(options)}`).toBe("done");
+        expect(Buffer.from(inflated.data).equals(Buffer.from(raw)), `${size} ${JSON.stringify(options)}`).toBe(true);
+      }
+    }
+  });
+
+  it("says how it ended: past the limit, out of input, or at data no reader decodes", async () => {
     const zlib = await deflateZlib(ascii("A".repeat(50_000)));
-    const wide = zlib.slice();
-    wide[0] = 0x88;
-    let flg = (wide[1] as number) & 0xc0;
-    while (((0x88 << 8) | flg) % 31 !== 0) flg += 1;
-    wide[1] = flg;
-    const inflated = await inflateBounded(wide, 100_000);
-    expect(inflated.ok && inflated.data.length).toBe(50_000);
-    expect(await inflateBounded(wide, 10_000)).toMatchObject({ ok: false, reason: "budget" });
-    // A broken checksum, a preset dictionary, or another method are still no zlib stream.
-    for (const header of [[0x88, flg ^ 1], [0x78, 0xbb], [0x79, 0x9c]]) {
-      expect(await inflateBounded(concatBytes([Uint8Array.from(header), zlib.subarray(2)]), 100_000)).toMatchObject({ damage: "header" });
+    expect(inflateLenient(zlib, 2, 10_000)).toMatchObject({ end: "over" });
+    expect(inflateLenient(zlib.subarray(0, 8), 2, 100_000)).toMatchObject({ end: "truncated" });
+    expect(inflateLenient(Uint8Array.of(0x78, 0x9c, 0x07), 2, 100)).toMatchObject({ end: "bad" }); // block type 3
+    expect(inflateLenient(concatBytes([zlib, ascii("trailing")]), 2, 100_000)).toMatchObject({ end: "done" });
+    expect(inflateLenient(zlib, 2, 100_000).data).toHaveLength(50_000);
+  });
+
+  it("decodes what zlib refuses and poppler does not: a match before the output's start, a stored block's bad NLEN", async () => {
+    // One final fixed-Huffman block: `matches` copies of length 258 at distance 1 before any byte was
+    // written, then `AB`. zlib stops at once ("invalid distance too far back"); poppler and pdf.js
+    // copy zeros from their window and go on.
+    const bits: number[] = [1, 1, 0];
+    const code = (value: number, length: number) => {
+      for (let k = length - 1; k >= 0; k -= 1) bits.push((value >> k) & 1);
+    };
+    for (let k = 0; k < 3; k += 1) {
+      code(0xc5, 8); // literal/length 285: length 258
+      code(0, 5); // distance code 0: distance 1
+    }
+    code(0x30 + 0x41, 8);
+    code(0x30 + 0x42, 8);
+    code(0, 7); // end of block
+    const tooFar = new Uint8Array(2 + Math.ceil(bits.length / 8));
+    tooFar.set([0x78, 0x01]);
+    bits.forEach((bit, k) => {
+      tooFar[2 + (k >> 3)] = (tooFar[2 + (k >> 3)] as number) | (bit << (k & 7));
+    });
+    expect(await inflateBounded(tooFar, 10_000)).toMatchObject({ ok: false, reason: "corrupt" });
+    const inflated = inflateLenient(tooFar, 2, 10_000);
+    expect(inflated.end).toBe("done");
+    expect(inflated.data).toHaveLength(3 * 258 + 2);
+    expect(inflated.data.subarray(0, 3 * 258).every((byte) => byte === 0)).toBe(true);
+    expect(String.fromCharCode(...inflated.data.subarray(3 * 258))).toBe("AB");
+    // A stored final block whose NLEN is not LEN's complement: poppler only logs it.
+    const stored = Uint8Array.of(0x78, 0x01, 0x01, 0x03, 0x00, 0x00, 0x00, 0x61, 0x62, 0x63);
+    expect(await inflateBounded(stored, 100)).toMatchObject({ ok: false });
+    expect(inflateLenient(stored, 2, 100)).toMatchObject({ end: "done" });
+    expect(String.fromCharCode(...inflateLenient(stored, 2, 100).data)).toBe("abc");
+  });
+
+  it("takes the zlib headers a reader takes: method 8 and a valid checksum, any window, a preset dictionary skipped", async () => {
+    expect(zlibDataStart(Uint8Array.of(0x78, 0x9c), 0)).toBe(2);
+    expect(zlibDataStart(Uint8Array.of(0x78, 0x01), 0)).toBe(2);
+    expect(zlibDataStart(Uint8Array.of(0x88, 0x98), 0)).toBe(2); // CINFO 8: a 64K window, which zlib refuses
+    expect(zlibDataStart(Uint8Array.of(0x78, 0xbb, 1, 2, 3, 4), 0)).toBe(6); // FDICT: the DICTID skipped
+    expect(zlibDataStart(Uint8Array.of(0x78, 0x9d), 0)).toBe(-1); // a broken checksum
+    expect(zlibDataStart(Uint8Array.of(0x79, 0x9c), 0)).toBe(-1); // not deflate
+    expect(zlibDataStart(Uint8Array.of(0xff, 0xd8), 0)).toBe(-1); // a JPEG's start
+    expect(zlibDataStart(Uint8Array.of(0x78), 0)).toBe(-1);
+    expect(zlibDataStart(ascii("xx\x78\x9c"), 2)).toBe(4);
+    const zlib = await deflateZlib(ascii("A".repeat(5_000)));
+    expect(inflateLenient(zlib, zlibDataStart(zlib, 0), 10_000).data).toHaveLength(5_000);
+  });
+
+  it("stays linear on 20 MB of empty blocks, and reports the work they cost", () => {
+    // A fixed-Huffman block that is only its end code: ten bits in (0, 1, 0, then seven 0s), nothing
+    // out. Four of them fill five bytes.
+    const bytes = new Uint8Array(20_000_000);
+    for (let bit = 17; bit + 9 <= bytes.length * 8; bit += 10) bytes[bit >> 3] = (bytes[bit >> 3] as number) | (1 << (bit & 7));
+    bytes[0] = 0x78;
+    bytes[1] = 0x9c;
+    const started = performance.now();
+    const inflated = inflateLenient(bytes, 2, 1_000_000);
+    expect(performance.now() - started).toBeLessThan(750);
+    expect(inflated.data).toHaveLength(0);
+    expect(inflated.work).toBeGreaterThan(20_000_000);
+  });
+});
+
+describe("streamDataStarts", () => {
+  const starts = (text: string): [number, number][] => {
+    const found: [number, number][] = [];
+    streamDataStarts(ascii(text), (at, hints) => {
+      found.push([at, hints]);
+      return true;
+    });
+    return found;
+  };
+
+  it("finds every stream keyword a reader could take, wherever it sits, its data on the next line", () => {
+    expect(starts("<<>>stream\nDATA")).toEqual([[11, 0]]);
+    expect(starts("<<>> stream\r\nDATA")).toEqual([[13, 0]]);
+    expect(starts("<<>>\nstream\rDATA")).toEqual([[12, 0]]);
+    expect(starts("<<>>stream  % junk\nDATA")).toEqual([[19, 0]]);
+    expect(starts("stream")).toEqual([[6, 0]]);
+    // In a string, in another stream's data, past an `endobj`: all of them.
+    expect(starts("(x stream\nA) endobj stream\nB").map(([at]) => at)).toEqual([10, 27]);
+    // Not part of a longer token.
+    expect(starts("endstream /Upstream streams xstream streamx")).toEqual([]);
+  });
+
+  it("hints at the text layers named, in any spelling, in the 4 KB before the keyword and after the last endstream", () => {
+    expect(starts("/Filter [/AHx /Fl] stream\n")[0]?.[1]).toBe(1);
+    expect(starts("/Filter [/ASCII85Decode /FlateDecode] stream\n")[0]?.[1]).toBe(2);
+    expect(starts("/F [/A#38#35 /#52L] stream\n")[0]?.[1]).toBe(6);
+    expect(starts(`/AHx ${" ".repeat(5000)}stream\n`)[0]?.[1]).toBe(0);
+    expect(starts("/AHx endstream stream\n")[0]?.[1]).toBe(0);
+    expect(starts("/AHxx /AH /RLE stream\n")[0]?.[1]).toBe(0);
+  });
+
+  it("stops when the visitor says so, and stays linear on 20 MB of keywords", () => {
+    let seen = 0;
+    streamDataStarts(ascii("stream\nstream\nstream\n"), () => (seen += 1) < 2);
+    expect(seen).toBe(2);
+    for (const unit of ["stream\n", "stream ", "/A85 stream\n", "/#41#48x"]) {
+      const bytes = ascii(unit.repeat(Math.floor(20_000_000 / unit.length)));
+      let count = 0;
+      const started = performance.now();
+      streamDataStarts(bytes, () => {
+        count += 1;
+        return true;
+      });
+      expect(performance.now() - started, unit).toBeLessThan(750);
+      expect(count, unit).toBe(unit.includes("stream") ? Math.floor(20_000_000 / unit.length) : 0);
     }
   });
 });
 
 describe("readStream", () => {
-  const read = (body: string, resolve?: ObjectResolver) => {
+  const read = (body: string) => {
     const bytes = ascii(`1 0 obj\n${body}\nendobj\n`);
     const span = scanObjects(bytes, 10).spans[0];
     if (!span) throw new Error("fixture has no object");
-    const stream = readStream(bytes.subarray(0, span.bodyEnd), span, resolve);
-    return stream && { filters: stream.filters, data: String.fromCharCode(...stream.data), longer: dataToEndstream(bytes.subarray(0, span.bodyEnd), span, stream) };
+    const stream = readStream(bytes.subarray(0, span.bodyEnd), span);
+    return stream && { filters: stream.filters, data: String.fromCharCode(...stream.data) };
   };
 
   it.each([
@@ -475,27 +587,18 @@ describe("readStream", () => {
       "<< /DecodeParms << /Length 2 >> /Length 4 >>",
       "<< /Length1 2 /Length 4 /Length2 2 >>",
       "<< /Length 4 /DecodeParms << /Length 2 >> /T (/Length 2) % /Length 2\n >>",
-      "<< /Length 2 /Length 6 0 R >>",
       "% c\n<< /Length 4 >>",
     ]) {
-      expect(read(`${dict}\nstream\nDATAMORE\nendstream`, (n) => (n === 6 ? ["4"] : []))?.data, dict).toBe("DATA");
+      expect(read(`${dict}\nstream\nDATAMORE\nendstream`)?.data, dict).toBe("DATA");
     }
+    // The last one indirect: no number here, so the data runs to `endstream`.
+    expect(read("<< /Length 4 /Length 6 0 R >>\nstream\nDATAMORE\nendstream")?.data).toBe("DATAMORE");
   });
 
-  it("reads an indirect /Length through the resolver, and without endstream runs to the object's end", () => {
-    const resolve: ObjectResolver = (n) => (n === 6 ? [" 4 "] : n === 7 ? ["4", "5"] : []);
-    expect(read("<< /Length 6 0 R >>\nstream\nDATAMORE\nendstream", resolve)?.data).toBe("DATA");
-    // Unresolved, or defined twice with different values: up to `endstream`, as before.
-    expect(read("<< /Length 7 0 R >>\nstream\nDATAMORE\nendstream", resolve)?.data).toBe("DATAMORE");
+  it("reads an indirect /Length to endstream, and without endstream to the object's end", () => {
     expect(read("<< /Length 6 0 R >>\nstream\nDATAMORE\nendstream")?.data).toBe("DATAMORE");
     // No `endstream` at all: up to `endobj`, less the whitespace before it. It used to be dropped.
     expect(read("<< /Length 9 0 R >>\nstream\nDATAMORE\n\n")?.data).toBe("DATAMORE");
-  });
-
-  it("gives the longer extent to endstream when /Length stopped short of it", () => {
-    expect(read("<< /Length 4 >>\nstream\nDATAMORE\r\nendstream")).toMatchObject({ data: "DATA" });
-    expect(String.fromCharCode(...(read("<< /Length 4 >>\nstream\nDATAMORE\r\nendstream")?.longer ?? []))).toBe("DATAMORE");
-    expect(read("<< /Length 8 >>\nstream\nDATAMORE\nendstream")?.longer).toBeNull();
   });
 });
 
