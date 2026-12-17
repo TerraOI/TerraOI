@@ -14,7 +14,15 @@ const inline = /<<'BASELINE'\n([\s\S]*?)\n\s*BASELINE\n/.exec(workflow)?.[1] ?? 
 const [OLD, SKIPPED, BEFORE, AFTER] = ["a", "b", "c", "d"].map((c) => c.repeat(40));
 const CHECK = "Every new commit came through a merged PR";
 const ISSUE = "Open a policy-violation issue";
-const run = (id, head_sha, conclusion = "success") => ({ id, head_sha, conclusion });
+const run = (id, head_sha, conclusion = "success", extra = {}) => ({
+  id,
+  head_sha,
+  conclusion,
+  event: "push",
+  head_repository: { full_name: "o/r" },
+  path: ".github/workflows/main-guard.yml",
+  ...extra,
+});
 const jobs = (check, issue) => ({ jobs: [{ name: "provenance", steps: [{ name: CHECK, conclusion: check }, { name: ISSUE, conclusion: issue }] }] });
 
 /** `routes` maps a path fragment to a JSON body; an unlisted path answers 500. */
@@ -38,7 +46,11 @@ globalThis.fetch = async (url) => {
     rmSync(dir, { recursive: true, force: true });
   }
 }
-const history = (...runs) => ({ "/runs?": { workflow_runs: runs } });
+/** The run list, plus a passing check step for every successful run (a failed one brings its own). */
+const history = (...runs) => ({
+  ...Object.fromEntries(runs.filter((r) => r.conclusion === "success").map((r) => [`/runs/${r.id}/jobs`, jobs("success", "skipped")])),
+  "/runs?": { workflow_runs: runs },
+});
 const ahead = (sha) => ({ [`/compare/${sha}...`]: { status: "ahead" } });
 
 describe("main-guard baseline: the range starts at the last commit the guard judged", () => {
@@ -68,6 +80,21 @@ describe("main-guard baseline: the range starts at the last commit the guard jud
     expect(baseline({ routes: { ...history(run(1, OLD)), [`/compare/${OLD}...`]: { status: "behind" } } }).start).toBe(BEFORE));
 
   it.each([
+    ["a pull_request run from a head branch named main", { event: "pull_request" }],
+    ["a fork's run", { head_repository: { full_name: "fork/r" } }],
+    ["a run of another workflow file", { path: ".github/workflows/other.yml" }],
+  ])("never takes %s as the baseline", (_n, extra) =>
+    expect(baseline({ routes: { ...history(run(5, AFTER, "success", extra), run(2, OLD)), ...ahead(OLD) } }).start).toBe(OLD));
+
+  it("does not count a successful run whose check step did not pass", () =>
+    expect(baseline({ routes: { ...history(run(5, AFTER), run(2, OLD)), "/runs/5/jobs": jobs("skipped", "skipped"), ...ahead(OLD) } }).start).toBe(OLD));
+
+  it("never starts a push later than its own BEFORE", () =>
+    expect(
+      baseline({ routes: { [`/compare/${OLD}...${BEFORE}`]: { status: "behind" }, ...history(run(1, OLD)), ...ahead(OLD) } }).start,
+    ).toBe(BEFORE));
+
+  it.each([
     ["no judged run", history()],
     ["an API error", {}],
     ["a rewritten history", { ...history(run(1, OLD)), [`/compare/${OLD}...`]: { status: "diverged" } }],
@@ -86,6 +113,7 @@ describe("main-guard and deploy-staging wiring", () => {
   });
   it("deploys only a commit main-guard passed", () => {
     expect(deploy).toContain("main-guard.yml/runs?branch=main&head_sha=$GITHUB_SHA");
+    expect(deploy).toContain('select((.event == "push" or .event == "schedule" or .event == "workflow_dispatch") and .head_repository.full_name == env.GITHUB_REPOSITORY)');
     expect(deploy).toContain("actions: read");
   });
 });

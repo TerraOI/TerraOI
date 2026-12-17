@@ -52,13 +52,24 @@ jobs:
             if (!r.ok) throw new Error(`GitHub API ${path} -> ${r.status}`);
             return r.json();
           };
+          // Only this repository's own push, schedule and manual runs of this file judge main. A
+          // pull_request run whose head branch is named main (from this repository or a fork) also
+          // lists under ?branch=main, and it runs the PR's copy of this file, so it proves nothing.
+          const TRUSTED_EVENTS = ["push", "schedule", "workflow_dispatch"];
+          const trusted = (run) =>
+            TRUSTED_EVENTS.includes(run.event) &&
+            run.head_repository?.full_name === repo &&
+            String(run.path ?? "").split("@")[0] === ".github/workflows/main-guard.yml";
           const judged = async (run) => {
-            if (run.conclusion === "success") return true;
-            if (run.conclusion !== "failure") return false;
+            if (!trusted(run)) return false;
+            if (run.conclusion !== "success" && run.conclusion !== "failure") return false;
             const { jobs } = await api(`/actions/runs/${run.id}/jobs`);
             const step = (name) => jobs.flatMap((j) => j.steps ?? []).find((s) => s.name === name)?.conclusion;
+            const check = step("Every new commit came through a merged PR");
+            // A pass counts only if the check itself ran and passed, not just the run as a whole.
+            if (run.conclusion === "success") return check === "success";
             // "skipped" is the blocked path, which comments on the open issue instead of opening one.
-            return step("Every new commit came through a merged PR") === "failure" && ["success", "skipped"].includes(step("Open a policy-violation issue"));
+            return check === "failure" && ["success", "skipped"].includes(step("Open a policy-violation issue"));
           };
           try {
             const { workflow_runs: runs } = await api("/actions/workflows/main-guard.yml/runs?branch=main&status=completed&per_page=50");
@@ -72,6 +83,12 @@ jobs:
             if (status === "ahead" || status === "identical") start = last;
             else if (status === "behind" && before) start = before; // a later push was judged first
             else throw new Error(`${last} is ${status} relative to ${after}`);
+            // A push never judges less than its own range: if the baseline is not BEFORE or an
+            // ancestor of it, start from BEFORE.
+            if (before && start === last && last !== before) {
+              const { status: sinceBefore } = await api(`/compare/${last}...${before}`);
+              if (sinceBefore !== "ahead" && sinceBefore !== "identical") start = before;
+            }
             appendFileSync(output, `start=${start}\n`);
             console.log(`Judging ${start}..${after}`);
           } catch (e) {
