@@ -3,10 +3,11 @@
 -- `insert into storage.objects` / `select` **as `authenticated`**, so the policies, the EXECUTE
 -- grant they depend on and the predicate are exercised together (supervisor review of #223, B2).
 -- Tests 22-28 run `delete from storage.objects` as `authenticated` against the delete policy (#40 item 5).
+-- Tests 29-30 pin the bucket's accepted types and size limit (#135, T-212).
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(28);
+select plan(30);
 
 select has_function(
   'public', 'find_upload_session_v1', array['uuid', 'uuid'],
@@ -306,6 +307,26 @@ select is(
            and name = 'knowledge/11111111-1111-4111-8111-111111111111/uploads/c0000000-0000-4000-8000-000000000007/object')),
   2,
   '28 the refused deletes left both objects in place'
+);
+
+-- ---------------------------------------------------------------- 29-30 bucket types and limit (#135)
+select is(
+  (select allowed_mime_types from storage.buckets where id = 'knowledge'),
+  array[
+    'application/pdf',
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    'image/png',
+    'image/jpeg',
+    'image/tiff',
+    'image/heic'
+  ]::text[],
+  '29 the knowledge bucket accepts exactly the types capture verifies, and no bare ZIP or generic type'
+);
+select is(
+  (select file_size_limit from storage.buckets where id = 'knowledge'),
+  20971520::bigint,
+  '30 the knowledge bucket keeps its 20 MB limit'
 );
 
 select * from finish();
