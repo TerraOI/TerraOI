@@ -449,7 +449,7 @@ describe("the Entra leg of GET /auth/callback", () => {
   });
 
   it("an Entra callback for company1 replayed on company2's host never reaches the provider", async () => {
-    const loginState = await createLoginState({ host: HOST_A, secret: SECRET, now: NOW, secureTransport: true });
+    const loginState = await createLoginState({ host: HOST_A, secret: SECRET, now: NOW, secureTransport: true, provider: "entra" });
     const h = harness();
     const response = await completeMagicLink({
       request: new Request(`https://${HOST_B}/auth/callback?code=synthetic-code&state=${loginState.nonce}`, {

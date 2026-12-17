@@ -113,9 +113,16 @@ describe("/login surface selection", () => {
     expect(screen.getByRole("status").textContent).toMatch(/temporarily unavailable/i);
   });
 
-  it("keeps the form after an untrusted ?outcome=unavailable, so an expired-link user can ask again", async () => {
-    // The callback redirects here with `unavailable` for an expired or used link (#44); the gate did
-    // not fail, it issued a token, so the page shows the status and still lets the user retry.
+  it("shows the one bad-link message after ?outcome=link_invalid and keeps the form to ask again (#44)", async () => {
+    buildLoginView.mockResolvedValue({ kind: "sign_in", csrfToken: "csrf-test-token", outcome: "link_invalid" });
+    await renderPage({ [ROUTED_HOST_HEADER]: "company1.terraoi.app" }, "link_invalid");
+    expect(screen.getByRole("status").textContent).toBe("That sign-in link is not valid or has expired. Request a new one.");
+    expect(screen.getByLabelText("Work email").closest("form")?.getAttribute("action")).toBe("/auth/magic-link");
+  });
+
+  it("keeps the form after an untrusted ?outcome=unavailable, so the user can retry", async () => {
+    // A service fault during the last attempt redirects here with `unavailable`; the gate did not
+    // fail, it issued a token, so the page shows the status and still lets the user retry.
     buildLoginView.mockResolvedValue({
       kind: "sign_in",
       csrfToken: "csrf-test-token",
