@@ -220,8 +220,18 @@ describe("extractPdfTextLayer", () => {
     ["a nested /Filter in a fragment with no <<", "/Length {length} /DecodeParms << /Filter /Fl >> >>", "unsupported_filter_unparsed"],
     ["an unbalanced fragment with no <<", "/Length {length} /Foo [1 2 >>", "unsupported_filter_unparsed"],
     ["ASCII85 over Flate under /F", "<< /Length {length} /F [/A85 /Fl] >>", "unsupported_filter_unparsed"],
+    // Poppler fetches a referenced filter (object 90 below is /FlateDecode or /AHx) and shows nothing
+    // of these stored bytes; an empty name is an unknown filter to it.
+    ["a reference under /F", "<< /Length {length} /F 90 0 R >>", "unsupported_filter_unparsed"],
+    ["a reference under /F to a text filter", "<< /Length {length} /F 91 0 R >>", "unsupported_filter_unparsed"],
+    ["a reference in a /F array", "<< /Length {length} /F [90 0 R] >>", "unsupported_filter_unparsed"],
+    ["the empty name under /F", "<< /Length {length} /F / >>", "unsupported_filter_unparsed"],
+    ["a text layer alone under /F", "<< /Length {length} /F [/AHx] >>", "unsupported_filter_unparsed"],
   ])("%s routes the document and never publishes the stored bytes", async (_label, dict, note) => {
-    const result = await extractPdfTextLayer(await syntheticPdfWithContentStream(dict, ascii(STORED)));
+    const pdf = latin1(await syntheticPdfWithContentStream(dict, ascii(STORED)));
+    const at = pdf.indexOf("trailer");
+    const objects = "90 0 obj\n/FlateDecode\nendobj\n91 0 obj\n/AHx\nendobj\n";
+    const result = await extractPdfTextLayer(fromLatin1(`${pdf.slice(0, at)}${objects}${pdf.slice(at)}`));
     expect(result.text, "stored bytes must not become text").not.toContain("STORED-BYTES");
     expect(result).toMatchObject({ outcome: "no_text_layer", pages: [], text: "" });
     expect(result.notes).toEqual([note, "no_text_layer"]);
@@ -233,6 +243,37 @@ describe("extractPdfTextLayer", () => {
       const result = await extractPdfTextLayer(await syntheticPdfWithContentStream(dict, stored));
       expect(result, dict).toMatchObject({ outcome: "no_text_layer", text: "" });
     }
+  });
+
+  it.each([
+    ["a string", "<< /Length {length} /T (stream) /Filter /FlateDecode >>"],
+    ["a name", "<< /Length {length} /Upstream 1 /Filter /FlateDecode >>"],
+    ["a comment", "<< /Length {length} %stream\n /Filter /FlateDecode >>"],
+    ["a hex string", "<< /Length {length} /T <stream> /Filter /FlateDecode >>"],
+    ["a name after /Filter", "<< /Length {length} /Filter /FlateDecode /Mainstream true >>"],
+    ["a comment before <<", "% writer comment\n<< /Length {length} /Filter /FlateDecode >>"],
+    ["a /Length in a string before the real one", "<< /T (/Length 3) /Filter /FlateDecode /Length {length} >>"],
+  ])("reads the dictionary to its own >> past `stream` bytes in %s, as poppler does", async (_label, dict) => {
+    // The first `stream` bytes used to end the dictionary: its `/Filter` unseen (the page routed) or
+    // its data started mid-dictionary (capture refused it as malformed). pdftotext reads all of them.
+    const result = await extractPdfTextLayer(await syntheticPdfWithContentStream(dict, await deflateZlib(ascii(STORED))));
+    expect(result).toMatchObject({ outcome: "extracted", notes: [] });
+    expect(result.text).toContain("STORED-BYTES-A-READER-WOULD-DECODE");
+  });
+
+  it("a plain stream with a comment before its << is still read as stored", async () => {
+    // Read as a fragment, the comment made `<< ... >>` never close, so the page routed.
+    const result = await extractPdfTextLayer(await syntheticPdfWithContentStream("% writer comment\n<< /Length {length} >>", ascii(STORED)));
+    expect(result).toMatchObject({ outcome: "extracted", notes: [] });
+    expect(result.text).toContain("STORED-BYTES-A-READER-WOULD-DECODE");
+  });
+
+  it("a stream with an indirect /Length and no endstream is read to its endobj, not lost", async () => {
+    const pdf = latin1(await syntheticPdfWithContentStream("<< /Length 6 0 R /Filter /FlateDecode >>", await deflateZlib(ascii(STORED))));
+    const cut = pdf.replace(/\nendstream\nendobj\n(?=trailer)/, "\n\nendobj\n");
+    expect(cut).not.toContain("endstream\nendobj\ntrailer");
+    const result = await extractPdfTextLayer(fromLatin1(cut));
+    expect(result).toMatchObject({ outcome: "extracted", notes: [] });
   });
 
   it("a /F that names a file, not a filter, leaves the stored content as it was read", async () => {
