@@ -9,33 +9,86 @@ name: Main guard
 on:
   push:
     branches: [main]
+  # GitHub skips push workflows for some commit messages, and an outage has the same effect. These
+  # runs judge whatever landed since the last commit this guard judged.
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
 
 permissions:
   contents: read
+  actions: read
   pull-requests: read
   issues: write
 
 jobs:
   provenance:
     name: provenance
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
-      # #63: judge a push with the guard and CODEOWNERS as they were BEFORE it, so a merged PR
+      # Start from the last commit this guard judged, not from the push's own "before": a push whose
+      # workflows never ran would otherwise go unjudged and then be trusted by the next one. "Judged"
+      # is a pass, or a failure that was recorded on a policy-violation issue (the supervisor closes
+      # those). Inline on purpose: this picks the commit whose scripts are trusted, so it cannot be
+      # loaded from one. No answer means no `start`, and the next step fails closed.
+      - name: Find the last commit this guard judged
+        id: baseline
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+        run: |
+          node --input-type=module <<'BASELINE'
+          import { appendFileSync } from "node:fs";
+          const { GITHUB_REPOSITORY: repo, GITHUB_RUN_ID: self, GITHUB_OUTPUT: output, GH_TOKEN: token, BEFORE: before, AFTER: after } = process.env;
+          const api = async (path) => {
+            const r = await fetch(`https://api.github.com/repos/${repo}${path}`, { headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json" } });
+            if (!r.ok) throw new Error(`GitHub API ${path} -> ${r.status}`);
+            return r.json();
+          };
+          const judged = async (run) => {
+            if (run.conclusion === "success") return true;
+            if (run.conclusion !== "failure") return false;
+            const { jobs } = await api(`/actions/runs/${run.id}/jobs`);
+            const step = (name) => jobs.flatMap((j) => j.steps ?? []).find((s) => s.name === name)?.conclusion;
+            // "skipped" is the blocked path, which comments on the open issue instead of opening one.
+            return step("Every new commit came through a merged PR") === "failure" && ["success", "skipped"].includes(step("Open a policy-violation issue"));
+          };
+          try {
+            const { workflow_runs: runs } = await api("/actions/workflows/main-guard.yml/runs?branch=main&status=completed&per_page=50");
+            let last;
+            for (const run of runs) {
+              if (String(run.id) !== self && (await judged(run))) { last = run.head_sha; break; }
+            }
+            if (!last) throw new Error("no earlier run judged a commit");
+            const { status } = await api(`/compare/${last}...${after}`);
+            let start;
+            if (status === "ahead" || status === "identical") start = last;
+            else if (status === "behind" && before) start = before; // a later push was judged first
+            else throw new Error(`${last} is ${status} relative to ${after}`);
+            appendFileSync(output, `start=${start}\n`);
+            console.log(`Judging ${start}..${after}`);
+          } catch (e) {
+            console.log(`::warning::No trusted starting point: ${e.message}`);
+          }
+          BASELINE
+      # #63: judge a push with the guard and CODEOWNERS as they were at that commit, so a merged PR
       # cannot weaken the rule that judges it. Trusting BEFORE is sound only while nothing on main
       # is under an open policy violation: once one is open, every later push fails here, in the
       # shell, until the supervisor resolves and closes it. No pushed code ever decides the verdict.
       # (This workflow file itself still comes from the pushed commit; only branch protection
       # closes that, option (c) in #63.)
-      - name: Load the guard and CODEOWNERS from the pre-push commit
+      - name: Load the guard and CODEOWNERS from the last judged commit
         id: trusted
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          BEFORE: ${{ github.event.before }}
+          BEFORE: ${{ steps.baseline.outputs.start }}
           GUARD_DIR: ${{ runner.temp }}/guard
         run: |
           if ! open=$(gh issue list --repo "$GITHUB_REPOSITORY" --label policy-violation --state open --json number --jq 'map(.number) | join(" ")'); then
@@ -57,8 +110,8 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SUPERVISOR_LOGINS: ${{ vars.SUPERVISOR_LOGINS }}
-          BEFORE: ${{ github.event.before }}
-          AFTER: ${{ github.event.after }}
+          BEFORE: ${{ steps.baseline.outputs.start }}
+          AFTER: ${{ github.sha }}
           FORCED: ${{ github.event.forced }}
           GUARD_DIR: ${{ runner.temp }}/guard
           STATE: ${{ steps.trusted.outputs.state }}
@@ -71,6 +124,10 @@ jobs:
               # The pre-push list and the pushed list, unioned: a removal never narrows protection.
               CODEOWNERS_PATHS="$GUARD_DIR/CODEOWNERS:.github/CODEOWNERS" node "$GUARD_DIR/check-pr-provenance.mjs" ;;
             blocked)
+              if [ "$BEFORE" = "$AFTER" ]; then
+                echo "::error::Policy-violation issue(s) $OPEN_ISSUES open; nothing new since the last recorded push."
+                exit 1
+              fi
               # Record this push on every open issue, so nothing lands unseen while main is blocked;
               # the supervisor reviews these ranges before closing. If the comment fails, open a new
               # issue instead (via `violations`), so the push is always recorded somewhere.
@@ -84,8 +141,8 @@ jobs:
               echo "::error::Policy-violation issue(s) $OPEN_ISSUES open; this push is recorded there and main stays unverified until the supervisor closes them."
               exit 1 ;;
             *)
-              printf 'violations<<EOF\n%s\nEOF\n' "- \`(guard)\`: the guard could not be loaded from the pre-push commit ($BEFORE); no pushed code was run to judge this push" >> "$GITHUB_OUTPUT"
-              echo "::error::The pre-push guard could not be loaded; failing closed."
+              printf 'violations<<EOF\n%s\nEOF\n' "- \`(guard)\`: the guard could not be loaded from the last judged commit (${BEFORE:-none found}); no pushed code was run to judge this push" >> "$GITHUB_OUTPUT"
+              echo "::error::The trusted guard could not be loaded; failing closed."
               exit 1 ;;
           esac
       - name: Open a policy-violation issue
@@ -93,7 +150,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VIOLATIONS: ${{ steps.check.outputs.violations }}
-          PUSHER: ${{ github.event.pusher.name }}
+          PUSHER: ${{ github.event.pusher.name || github.event_name }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           gh label create policy-violation --color B60205 \
