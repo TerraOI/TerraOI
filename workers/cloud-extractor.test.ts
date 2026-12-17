@@ -80,6 +80,62 @@ describe("createCloudExtractor (T-211 × T-212)", () => {
     expect(result.artifacts[0]?.bodyText).toContain("120 kg");
   });
 
+  it("a NUL in a PDF string reaches the artifact as U+FFFD, never as U+0000 (T-212)", async () => {
+    // The fixture writes the NUL as a `\000` escape. Postgres `text`/`jsonb` reject U+0000, so one
+    // in `body_text` would fail the whole parse-job completion.
+    const bytes = await buildSyntheticPdf({
+      pages: [
+        {
+          lines: [
+            "Payload capacity stays under 120\u0000kg on pad Alpha during the pre-flight check.",
+          ],
+        },
+      ],
+    });
+    const result = await extractor.extract({ payload: BASE_PAYLOAD, bytes });
+    expect(result.outcome).toBe("extracted");
+    if (result.outcome !== "extracted") return;
+    expect(result.artifacts[0]?.bodyText).toContain("120�kg");
+    expect(JSON.stringify(result.artifacts)).not.toContain("\\u0000");
+  });
+
+  it("an Identity-H PDF whose glyph ids decode to NULs goes to the local box, not into body_text (T-212)", async () => {
+    // 2-byte glyph ids `00xx`, with no CMap decoding here: every other character was U+0000. That
+    // must not become an `extracted` artifact of U+FFFD and control characters.
+    const hello = "<002B0048004F004F0052000300370048005600570003002B0048004F004F0052>";
+    const content = `BT /F1 12 Tf 72 720 Td ${hello} Tj T* ${hello} Tj T* ${hello} Tj ET`;
+    const result = await extractor.extract({
+      payload: BASE_PAYLOAD,
+      bytes: await buildSyntheticPdf({ pages: [{ content }] }),
+    });
+    // Retarget notes are not persisted, so the reason itself must say why: undecoded glyph codes,
+    // not a missing text layer.
+    expect(result).toMatchObject({ outcome: "needs_local_box", reason: "replacement_ratio_high" });
+    expect(result.notes).toContain("undecoded_glyph_codes");
+  });
+
+  it("a PDF with one page behind an undecodable filter retargets whole as unsupported_filter (T-212)", async () => {
+    const good = "Payload capacity stays under 120 kg on pad Alpha during the pre-flight check.";
+    const bytes = await buildSyntheticPdf({
+      pages: [{ lines: [good] }, { filters: ["LZWDecode"], lines: [good] }, { lines: [good] }],
+    });
+    const result = await extractor.extract({ payload: BASE_PAYLOAD, bytes });
+    expect(result).toMatchObject({ outcome: "needs_local_box", reason: "unsupported_filter" });
+    expect(result.notes).toContain("unsupported_filter_lzwdecode");
+  });
+
+  it("a PDF shown with a /Type0 font retargets as replacement_ratio_high (T-212)", async () => {
+    const pdf = await buildSyntheticPdf({
+      pages: [{ lines: ["Payload capacity stays under 120 kg on pad Alpha during the pre-flight check."] }],
+    });
+    const bytes = new TextEncoder().encode(
+      Array.from(pdf, (b) => String.fromCharCode(b)).join("").replace("/Subtype /Type1", "/Subtype /Type0"),
+    );
+    const result = await extractor.extract({ payload: BASE_PAYLOAD, bytes });
+    expect(result).toMatchObject({ outcome: "needs_local_box", reason: "replacement_ratio_high" });
+    expect(result.notes).toContain("composite_font_type0");
+  });
+
   it("extracts DOCX with a section locator and no organisation field", async () => {
     const bytes = syntheticDocx(["3.2 Compass check", "Calibrate within 2 m of the pad."]);
     const result = await extractor.extract({ payload: BASE_PAYLOAD, bytes });

@@ -21,7 +21,7 @@ import {
 import type { ChatFrame } from "./envelope";
 import type { PreDeliveryState } from "./deps";
 import type { ChatRunDeps, ChatRunOutcome } from "./run-chat";
-import { runChat } from "./run-chat";
+import { prepareChat, runChat } from "./run-chat";
 
 /**
  * The turn, end to end. The packet's acceptance list for this file is four claims, and each is
@@ -474,17 +474,44 @@ describe("the permission check runs before anything is written", () => {
     expect(h.adapterCalls()).toBe(0);
   });
 
-  it("a store refusal at the conversation stage stops the turn with no frames at all", async () => {
+  it("a store refusal at the conversation stage stops the turn before any frame exists (#459)", async () => {
     const store = new RecordingStore();
     store.answers.ensureConversation = { ok: false, kind: "membership", detail: "chat_ensure_conversation_v1:28000" };
     const h = harness({ store });
-    const outcome = await h.run();
-    expect(outcome.kind).toBe("store_failure");
-    if (outcome.kind !== "store_failure") return;
-    expect({ stage: outcome.stage, failure: outcome.failure }).toEqual({ stage: "conversation", failure: "membership" });
+    // The pre-stream phase is what `http.ts` runs before it opens the SSE response, so this refusal
+    // becomes a status code there rather than a 200 stream with nothing in it.
+    const prepared = await prepareChat({ context: contextFor(), request: request() }, h.deps);
+    expect(prepared.ok).toBe(false);
+    if (prepared.ok) return;
+    expect(prepared.outcome).toEqual({
+      kind: "store_failure",
+      stage: "conversation",
+      failure: "membership",
+      detail: "chat_ensure_conversation_v1:28000",
+      runId: null,
+    });
     expect(h.frames).toEqual([]);
     // Nothing after the refused step was dialled, so no half-state was written.
     expect(h.store.calls.map((call) => call.name)).toEqual(["ensureConversation"]);
+  });
+
+  it.each([
+    ["appendUserMessage", "question", ["ensureConversation", "appendUserMessage"]],
+    ["startRun", "run", ["ensureConversation", "appendUserMessage", "startRun"]],
+    ["getRun", "resume", ["ensureConversation", "appendUserMessage", "startRun", "getRun"]],
+  ] as const)("a %s refusal is a %s-stage failure before any frame exists", async (step, stage, calls) => {
+    const store = new RecordingStore();
+    store.answers[step] = { ok: false, kind: "refused", detail: "synthetic:42501" };
+    const h = harness({ store });
+    const prepared = await prepareChat({ context: contextFor(), request: request() }, h.deps);
+    expect(prepared.ok).toBe(false);
+    if (prepared.ok) return;
+    expect(prepared.outcome).toMatchObject({ kind: "store_failure", stage, failure: "refused" });
+    expect(h.frames).toEqual([]);
+    expect(h.store.calls.map((call) => call.name)).toEqual(calls);
+    // The composed turn reports the same stage, still without a frame.
+    expect(await h.run()).toMatchObject({ kind: "store_failure", stage, failure: "refused" });
+    expect(h.frames).toEqual([]);
   });
 });
 

@@ -181,6 +181,51 @@ describe("D-4: the access read is one scoped RPC (FAQ-0022)", () => {
   });
 });
 
+// T-201 (#179 B5, #186 note): the invite claim keys on `auth.uid()` and the provider-verified address
+// in `auth.users`, so the call carries the user's token and the tenant, and nothing else.
+describe("the invite claim is redeem_invitation_v1 as the signed-in user", () => {
+  it("dials redeem_invitation_v1 with the user's bearer and a body of exactly the tenant", async () => {
+    const { api, calls } = harness(json(true, 200, JSON.stringify("redeemed")));
+
+    await expect(api.redeemInvitation(ORG, TOKEN)).resolves.toBe("redeemed");
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.url).toBe(`${BASE}/rest/v1/rpc/redeem_invitation_v1`);
+    expect(calls[0]?.method).toBe("POST");
+    expect(calls[0]?.headers.authorization).toBe(`Bearer ${TOKEN}`);
+    expect(calls[0]?.headers.apikey).toBe(ANON);
+    // No address and no user id: there is nothing in the body a caller could point at someone else.
+    expect(JSON.parse(String(calls[0]?.body))).toEqual({ p_organisation_id: ORG });
+  });
+
+  it("passes each answer in the closed set through unchanged", async () => {
+    for (const answer of ["redeemed", "not_found", "email_mismatch"] as const) {
+      const { api } = harness(json(true, 200, JSON.stringify(answer)));
+      await expect(api.redeemInvitation(ORG2, TOKEN)).resolves.toBe(answer);
+    }
+  });
+
+  it("an answer outside the closed set is backend_failure, never a guess", async () => {
+    const bodies = ["", "[]", "null", "redeemed", JSON.stringify("accepted"), JSON.stringify("REDEEMED"), JSON.stringify(["redeemed"]), "<html>gateway</html>"];
+    for (const body of bodies) {
+      const { api } = harness(json(true, 200, body));
+      await expect(api.redeemInvitation(ORG, TOKEN)).rejects.toMatchObject({ kind: "backend_failure" });
+    }
+  });
+
+  it("refuses before dialling when there is no user token, and keeps refusals and outages apart", async () => {
+    const empty = harness(json(true, 200, JSON.stringify("redeemed")));
+    await expect(empty.api.redeemInvitation(ORG, " ")).rejects.toMatchObject({ kind: "not_configured" });
+    expect(empty.calls).toHaveLength(0);
+
+    const denied = harness(json(false, 401, JSON.stringify({ code: "28000", message: "no authenticated user" })));
+    await expect(denied.api.redeemInvitation(ORG, TOKEN)).rejects.toMatchObject({ kind: "tenancy" });
+
+    const down = harness(json(false, 503, "upstream"));
+    await expect(down.api.redeemInvitation(ORG, TOKEN)).rejects.toMatchObject({ kind: "backend_failure" });
+  });
+});
+
 describe("the host read stays on its anon RPC", () => {
   it("resolves through resolve_tenant_host and validates the row", async () => {
     const { api, calls } = harness(json(true, 200, JSON.stringify([
@@ -273,6 +318,7 @@ describe("a privileged key in the binding is refused before any request (#385 ru
           api.findMembership(ORG, TOKEN),
           api.policyRevision(ORG, TOKEN),
           api.currentAccess(ORG, TOKEN),
+          api.redeemInvitation(ORG, TOKEN),
         ];
         for (const read of reads) {
           const error = await read.then(

@@ -4,27 +4,28 @@ Short, because an incident is not the time to discover what a runbook means. Eve
 
 ## The note §17.1 requires, stated first
 
-**Cancelling new model calls does not erase data already sent.** A kill switch stops the next request; it does not recall the last one. So an incident that involves a provider you no longer trust has two halves: stop the flow, and record what had already left. §12.4's clearance matrix and §18.2 ("Client data reaches an uncleared provider") decide how seriously the second half is treated, and the answer to "what did we send, when, to whom" comes from the audit trail — [T-313](../tasks/T-313-budgets-run-audit.md) — not from memory.
+**Cancelling new model calls does not erase data already sent.** A kill switch is meant to stop the next request; it never recalls the last one. On `main` today the tenant and expert switches act; a provider switch records `off`, but no routing reads it yet (Unverified: not built — see the table below). So an incident that involves a provider you no longer trust has two halves: stop the flow, and record what had already left. §12.4's clearance matrix and §18.2 ("Client data reaches an uncleared provider") decide how seriously the second half is treated, and the answer to "what did we send, when, to whom" comes from the audit trail — [T-313](../tasks/T-313-budgets-run-audit.md) — not from memory.
 
 ## First five minutes · `OWNER` decides, `AGENT` measures
 
 1. Name the symptom in one line, with the time and the environment (`staging` or `production`). Write it in the register before anything else.
 2. Is a tenant reading another tenant's data? If yes, that is the top-severity case: the isolation guard is pgTAP `010`/`020`/`025`, and the answer to "did a restore or a route change cause it" comes from [restore-rehearsal.md](restore-rehearsal.md)'s assertion list and the preflight output — `node scripts/check-release-preflight.mjs --env <env>` is a two-second check that has a real chance of explaining a wrong-host deploy.
-3. Is a provider call going somewhere it should not? Stop the flow (kill switch, below), then read the audit trail for what already went out.
+3. Is a provider call going somewhere it should not? Record the provider as `off` (kill switch, below; routing does not read it yet, so until that is built the flow is stopped by suspending the affected tenant, switching off the affected expert, or a rollback), then read the audit trail for what already went out.
 4. Is the local box involved (offline, slow, or returning garbage)? §13's contract is that it degrades rather than blocks; the drill that proves detection within one check interval is [T-314](../tasks/T-314-external-adapters-health.md)'s owed staging evidence ([box-offline-drill.md](box-offline-drill.md)).
 5. Decide rollback or forward-fix, using [rollback.md](rollback.md) step 3 — the schema-compatibility check, not the reflex.
 
 ## Kill switches are T-304's, not this runbook's
 
-The switches themselves are [T-304](../tasks/T-304-kill-switch-provisioning.md) (platform, tenant and provider switches, with the provider key from #143's registry). This file only says how they are used, and what they do **not** do:
+The switches themselves are [T-304](../tasks/T-304-kill-switch-provisioning.md) (`20261120214000_lifecycle_switches.sql`). On `main`, `set_lifecycle_switch_v1` stores only `expert` and `provider` rows; a tenant is stopped with `suspend_tenant_v1`, and there is no platform switch in M1 (#74 / #199 §4). A provider key must match `ProviderKey` (test 18) and be registered in #143's `public.model_providers` (foreign key, `20261203221000_provider_switch_fk.sql`; tests 34b-34d). An unregistered key is refused, not stored. This file only says how they are used, and what they do **not** do. Test numbers are pgTAP `100_lifecycle_switches`.
 
 | Switch | Stops | Does not undo |
 |---|---|---|
-| platform | new model calls platform-wide | data already sent; queued jobs already leased |
-| tenant | that tenant's agent runs and chat | published sources; rows already written |
-| provider | routing to one provider | the requests that provider already received |
+| platform | Not in M1: not a storable switch kind (test 16). The migration treats a platform-wide stop as a runbook rollback ([rollback.md](rollback.md)) | — |
+| tenant | Not a switch row: `suspend_tenant_v1` / `resume_tenant_v1` (test 15). A suspended tenant resolves no tenant context (`tenant_not_live`), and `set_tenant_scope` grants its admin nothing (test 95) | published sources; rows already written (tests 94-101) |
+| expert | Records one expert as `off` (`set_lifecycle_switch_v1`, `lifecycle_switch_state_v1`); the gateway's `load_expert_release_v1` then returns no release for it (test 27d) | anything already answered |
+| provider | Records one provider as `off`; `provider_switch_state_v1` reads it (tests 23, 32). No routing code on `main` reads it yet, so "stops routing to one provider" is Unverified: not built | the requests that provider already received |
 
-A switch flipped during an incident is recorded with its reason in the audit trail, and the §15.2 gate item "kill switches verified" is a *drill*, owned by T-304 — rehearsing around it is this packet's job, performing it is not.
+Every flip, a suspend or resume included, is recorded with its actor and reason in `toi_control.lifecycle_switch_flips` (tests 24-25, 27e, 40); that flip history is T-304's, not the T-313 audit trail. The §15.2 gate item "kill switches verified" is a *drill*, owned by T-304 — rehearsing around it is this packet's job, performing it is not.
 
 ## What to record, in one table in the week's register
 
