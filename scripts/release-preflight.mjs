@@ -245,10 +245,10 @@ export function checkReleaseConfig(config, envName) {
   const add = (rule, detail) => findings.push({ rule, env: envName, detail });
 
   const envs = config?.env ?? {};
-  // In this repository's config the top level *is* the production deployment and `env.staging` is the
-  // override (see wrangler.jsonc: `"name": "terraoi-web"` at the top, `"terraoi-web-staging"` under
-  // env.staging). So "production" is a valid target with no `env.production` block — and it is then
-  // the *least* specified one, which is exactly what the packet's `env.production` work fixes.
+  // Before T-404 and #466 the top level of this repository's config *was* the production deployment and
+  // `env.staging` the override. Since #466 the top level is a `-dev` Worker and production is
+  // `env.production` only. A config with no `env.production` block is still accepted as a target, as
+  // the top level — and it is then the *least* specified one, which the rule below reports.
   const topLevelIsTarget = envName === "production" && !Object.hasOwn(envs, "production");
   if (!Object.hasOwn(envs, envName) && !topLevelIsTarget) {
     // Passing silently because there is nothing to check is the zero-step-passes failure COORDINATION
@@ -262,7 +262,9 @@ export function checkReleaseConfig(config, envName) {
   }
 
   const merged = mergeEnvironment(config, envName);
-  const productionName = config.name;
+  // #466: the top level is now a non-production `-dev` Worker, so the production name is env.production's
+  // when that block exists; the top-level name is the fallback for a config that has no such block.
+  const productionName = envs.production?.name ?? config.name;
   const routes = merged.routes ?? [];
   const envBlock = topLevelIsTarget ? {} : (envs[envName] ?? {});
 

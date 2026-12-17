@@ -14,7 +14,7 @@ The single description of **where things go** in TerraOI. `scripts/check-structu
 | `localbox/` | Local-box OCR pull worker and setup notes; never secrets | Lane 2 |
 | `evals/` | Approved evaluation fixtures per expert | Lane 2 |
 | `brand/` | TerraOI Brand Kit, a design source ([brand/README.md](../brand/README.md)) | Supervisor |
-| `public/` | Static files served as-is by Next.js | Lane 1 |
+| `public/` | Static files served as-is by Next.js | Shared |
 | `scripts/` | Repository policy checks and dev tooling ([scripts/README.md](../scripts/README.md)) | Shared |
 | `docs/` | Plan, coordination, tasks, decisions, status, operator runbooks under `runbooks/` ([#74](https://github.com/TerraOI/TerraOI/issues/74)), and `BACKLOG.md`, the register of unowned or blocked work ([docs/README.md](README.md)) | Supervisor |
 | `.github/` | CI/CD workflows, CODEOWNERS, PR/issue templates, labels | Supervisor |
@@ -30,7 +30,7 @@ src/
   README.md            # what is where in src/, and who owns it
   proxy.ts             # Next 16's proxy (ADR-0006): stamps the routed host for pages; see below
   app/                 # routes, pages, API handlers only; thin; call platform modules
-  components/          # React UI components (tenant-shell, chat, citations, knowledge, approvals)
+  components/          # React UI components (admin, auth, brand, chat, evals, forms, knowledge, site, tenant-shell)
   contracts/           # Zod schemas + generated database.types.ts; protected
   platform/<module>/   # one folder per platform module (list below); business logic lives here
   modules/<service>/   # service add-ons (uav, gpr) when their operational work starts
@@ -54,7 +54,7 @@ Allowed platform modules (plan §3.3): `tenancy`, `identity`, `policy`, `brandin
 | pgTAP test | `supabase/tests/database/NNN_topic.test.sql` | `010_tenancy.test.sql` |
 | Unit test | next to the code: `name.test.ts` | `host.test.ts` |
 | Branch | `t-NNN-short-name` (task) or `chore/…`, `fix/…`, `docs/…` | `t-101-host-resolver` |
-| TypeScript files | `kebab-case.ts`; React components `PascalCase.tsx` | `host-resolver.ts`, `EvidencePanel.tsx` |
+| TypeScript files | `kebab-case.ts`; React components `kebab-case.tsx` as well | `tenant-context.ts`, `tenant-shell.tsx` |
 
 ## Hygiene rules
 

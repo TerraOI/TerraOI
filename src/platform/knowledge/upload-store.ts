@@ -102,6 +102,11 @@ export function createPostgresUploadStore(deps: PostgresUploadStoreDeps): Upload
           if (outcome.sqlstate === "28000") return { status: "no_tenant_scope" };
           return { status: "not_publishable" };
         }
+        // 53100 is raised at one site in this RPC: the per-user open-session quota. Its 22023s are a
+        // malformed idempotency key or filename, which the handler's schema refuses first.
+        if (outcome.kind === "backend_failure" && outcome.sqlstate === "53100") {
+          return { status: "quota_exceeded" };
+        }
         throw new Error("begin_upload_session_v1 unavailable");
       }
       const rows = asRows(outcome.data);
@@ -109,8 +114,8 @@ export function createPostgresUploadStore(deps: PostgresUploadStoreDeps): Upload
       const parsed = BeginRow.safeParse(rows[0]);
       if (!parsed.success) throw new Error("begin_upload_session_v1 shape mismatch");
       const row = parsed.data;
-      // Map SQLSTATE-shaped refusals that PostgREST may surface as empty + error already handled.
-      // Quota and collection refusals arrive as tenancy above; a successful row is always ok.
+      // SQLSTATE refusals were handled above (collection as tenancy, quota as 53100); a successful
+      // row is always ok.
       return {
         status: "ok",
         session: {
@@ -169,6 +174,12 @@ export function createPostgresUploadStore(deps: PostgresUploadStoreDeps): Upload
       );
       if (!outcome.ok) {
         if (outcome.kind === "tenancy") return { status: "refused", reason: "not_publishable" };
+        // 55000 is raised at one site in this RPC: no active `corpus` embedding index. 22023 is not
+        // mapped: the RPC raises it for the content hash, the media type and the measured size, and
+        // the SQLSTATE alone does not say which.
+        if (outcome.kind === "backend_failure" && outcome.sqlstate === "55000") {
+          return { status: "refused", reason: "index_generation_missing" };
+        }
         throw new Error("register_source_version_v1 unavailable");
       }
       const rows = asRows(outcome.data);

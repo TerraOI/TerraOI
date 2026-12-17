@@ -83,6 +83,27 @@ export function createSupabaseObjectStore(config: SupabaseObjectStoreConfig): Ob
 }
 
 /**
+ * Storage answers a sign call with a path relative to `/storage/v1`
+ * (`/object/upload/sign/<bucket>/<key>?token=…`), not to the project root. Join it onto the storage
+ * base unless it already carries that prefix (some clients echo `/storage/v1/object/...`). An
+ * absolute URL is kept only on the project's own origin: any other origin would send the upload
+ * token, and the uploaded bytes, somewhere this deployment did not configure. Same rule as the
+ * download signer in `workers/object-signing.ts`.
+ */
+function absoluteSignedUrl(supabaseUrl: string, signed: string): string | null {
+  const projectBase = supabaseUrl.replace(/\/+$/, "");
+  if (/^https?:\/\//i.test(signed)) {
+    try {
+      return new URL(signed).origin === new URL(projectBase).origin ? signed : null;
+    } catch {
+      return null;
+    }
+  }
+  if (signed.startsWith("/storage/v1/")) return `${projectBase}${signed}`;
+  return `${storageBase(supabaseUrl)}${signed.startsWith("/") ? "" : "/"}${signed}`;
+}
+
+/**
  * Mint a signed upload URL for the server-issued object key (#38). Uses the caller's token;
  * Storage RLS must allow insert on that path for the open session.
  */
@@ -110,10 +131,8 @@ export async function createSignedUploadUrl(input: {
   if (!response.ok) return null;
   const body = (await response.json()) as { url?: unknown; token?: unknown };
   if (typeof body.url !== "string" || body.url.length === 0) return null;
-  const absolute =
-    body.url.startsWith("http://") || body.url.startsWith("https://")
-      ? body.url
-      : `${input.supabaseUrl.replace(/\/+$/, "")}${body.url.startsWith("/") ? "" : "/"}${body.url}`;
+  const absolute = absoluteSignedUrl(input.supabaseUrl, body.url);
+  if (absolute === null) return null;
   return {
     uploadUrl: absolute,
     token: typeof body.token === "string" ? body.token : "",

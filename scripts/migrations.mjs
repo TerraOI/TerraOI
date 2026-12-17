@@ -6,8 +6,30 @@ const nameOf = (path) => path.slice(path.lastIndexOf("/") + 1);
 const isMigration = (path) => path.startsWith(DIR) && path.endsWith(".sql");
 
 /**
+ * Changes from `git diff --no-renames -z --name-status`: `status NUL path NUL` records, never
+ * C-quoted, so a non-ASCII path keeps its real prefix. With --no-renames a moved file arrives as a
+ * delete plus an add; a rename or copy record (`R100 NUL old NUL new NUL`) is still read in case
+ * git is run without that flag. Returns [{ status, path, oldPath? }].
+ */
+export function parseNameStatus(out) {
+  const fields = out.split("\0");
+  const changes = [];
+  for (let i = 0; i < fields.length && fields[i]; ) {
+    const status = fields[i][0];
+    if (status === "R" || status === "C") {
+      changes.push({ status, oldPath: fields[i + 1], path: fields[i + 2] });
+      i += 3;
+    } else {
+      changes.push({ status, path: fields[i + 1] });
+      i += 2;
+    }
+  }
+  return changes;
+}
+
+/**
  * baseFiles: migration filenames on the base branch.
- * changes: [{ status: "A"|"M"|"D"|"R", path, oldPath? }] from `git diff --name-status`.
+ * changes: [{ status: "A"|"M"|"D"|"R", path, oldPath? }] from parseNameStatus().
  * Returns { ok, problems: string[] }.
  */
 export function checkMigrations(baseFiles, changes) {

@@ -578,7 +578,22 @@ interface ObjectStreamRead {
   entries: CompressedObjectEntry[] | null;
 }
 
-const UNREAD_STREAM: ObjectStreamRead = { inflated: false, data: null, header: null, retry: null, hasType0: false, first: null, entries: null };
+/**
+ * A stream that was not read, fresh each time. Defensive: the reads are mutated after this (the
+ * release before the pages inflate), but today the only write that reaches an unread record is
+ * `data = null` over null, and `indexObjectStreams` skips a record with no data. A fresh record keeps
+ * a later write to one stream from ever reaching every other unread stream, in this document or the
+ * next.
+ */
+const unreadStream = (retry: PdfStreamData | null = null): ObjectStreamRead => ({
+  inflated: false,
+  data: null,
+  header: null,
+  retry,
+  hasType0: false,
+  first: null,
+  entries: null,
+});
 
 /** An object stream's `/First` (§7.5.7), or null when there is none or it is past `MAX_OBJECT_STREAM_HEADER`. */
 function firstOf(stream: PdfStreamData): number | null {
@@ -616,7 +631,7 @@ async function readObjectStreams(
     // Each inflate has a fixed setup cost, so a flood of tiny object streams would cost more time
     // than its bytes suggest; past the cap the rest are unread, which routes (the safe side).
     if (streams.length >= MAX_OBJECT_STREAMS) {
-      streams.push(UNREAD_STREAM);
+      streams.push(unreadStream());
       break;
     }
     // Cut at the span: readStream's `stream` search and its `endstream` fallback (no usable
@@ -629,14 +644,14 @@ async function readObjectStreams(
       !isFlateOnlyChain(stream.filters) ||
       hasNameToken(bytes.subarray(span.bodyStart, span.bodyStart + stream.dict.length), "DecodeParms")
     ) {
-      streams.push(UNREAD_STREAM);
+      streams.push(unreadStream());
       continue;
     }
     const inflated = budgetLeft > 0 ? await inflateStream(stream, budgetLeft) : null;
     if (!inflated?.ok) {
       // Corrupt, it is unread for good; out of budget, it is retried after the pages. Either way it
       // may have decoded what it was allowed, twice when the CR reading was tried as well.
-      streams.push(inflated?.reason === "corrupt" ? UNREAD_STREAM : { ...UNREAD_STREAM, retry: stream });
+      streams.push(unreadStream(inflated?.reason === "corrupt" ? null : stream));
       if (inflated) spent += budgetLeft * (inflated.reason === "corrupt" && stream.dataWithCr ? 2 : 1);
       budgetLeft = 0;
       continue;
@@ -997,6 +1012,15 @@ export async function extractPdfTextLayer(
   const documentGlyphs: GlyphCodeCount = { shown: 0, codes: 0 };
   const refusedFilters: string[] = [];
   let contentMissing = false;
+  /**
+   * Every reason found so far to send the document to the local box: a route that ends the page loop
+   * early keeps them, so a refused filter on page 1 is still named when page 2 is glyph codes.
+   */
+  const routedSoFar = (): string[] => [
+    ...refusedFilters,
+    ...(contentMissing ? ["content_stream_missing"] : []),
+    ...(pageMissing ? ["page_object_missing"] : []),
+  ];
 
   for (let index = 0; index < pageStreams.length; index += 1) {
     let content = "";
@@ -1020,7 +1044,7 @@ export async function extractPdfTextLayer(
           // might have fit, as it did before they were read, so the document routes rather than
           // fail a valid file. With none taken, it fails as it always did.
           if (inflated.reason === "budget" && objectStreamBytes > 0) {
-            return wholeDocumentToLocalBox(featureNotesList, "decompression_budget_exceeded");
+            return wholeDocumentToLocalBox(featureNotesList, ...routedSoFar(), "decompression_budget_exceeded");
           }
           return failed([inflated.reason === "budget" ? "decompression_budget_exceeded" : "stream_decode_failed", ...featureNotesList]);
         }
@@ -1048,7 +1072,7 @@ export async function extractPdfTextLayer(
     const available = Math.max(0, charBudget - (index === 0 ? 0 : 2));
     const full = contentText(content, Number.MAX_SAFE_INTEGER);
     const pageGlyphs = countGlyphCodes(full);
-    if (looksLikeGlyphCodes(pageGlyphs)) return wholeDocumentToLocalBox(featureNotesList, "undecoded_glyph_codes");
+    if (looksLikeGlyphCodes(pageGlyphs)) return wholeDocumentToLocalBox(featureNotesList, ...routedSoFar(), "undecoded_glyph_codes");
     documentGlyphs.shown += pageGlyphs.shown;
     documentGlyphs.codes += pageGlyphs.codes;
     const text = full.slice(0, available);
@@ -1057,10 +1081,7 @@ export async function extractPdfTextLayer(
     pages.push({ page: index + 1, text });
   }
 
-  if (refusedFilters.length > 0 || contentMissing || pageMissing) {
-    const missing = [...(contentMissing ? ["content_stream_missing"] : []), ...(pageMissing ? ["page_object_missing"] : [])];
-    return wholeDocumentToLocalBox(featureNotesList, ...refusedFilters, ...missing);
-  }
+  if (refusedFilters.length > 0 || contentMissing || pageMissing) return wholeDocumentToLocalBox(featureNotesList, ...routedSoFar());
   if (looksLikeGlyphCodes(documentGlyphs)) return wholeDocumentToLocalBox(featureNotesList, "undecoded_glyph_codes");
   // Only a document that would otherwise publish text: with none, it is `no_text_layer` anyway.
   // `visited` now holds every page-tree object read (the fallback's pages too) and every `/Contents`

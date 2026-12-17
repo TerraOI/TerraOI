@@ -333,6 +333,26 @@ describe("a fallback is reported to the caller as a flag, with nothing of the te
     expect(Object.keys(email).sort()).toEqual(["fallback", "html", "subject", "text"]);
   });
 
+  it.each([
+    ["a support label with a link off the tenant host", { supportLabel: "Need help? https://support.acme.example" }],
+    ["a display name with a tab", { displayName: "Company1\tOperations" }],
+  ])("%s falls back to an email the port still sends", async (_name, overrides) => {
+    for (const surface of EMAIL_SURFACES) {
+      const fields = emailBrandFields({ ...tenantBrand("customer"), ...overrides }, surface, TENANT_HOST);
+      const email = renderEmail(surface, fields, {});
+      const fake = transport();
+      const result = await sendEmail(
+        { to: "member@company1.example", subject: email.subject, text: email.text, html: email.html, senderDisplayName: fields.senderDisplayName },
+        fake,
+      );
+      // Tenant text sent as-is would have the port refuse the whole message (`link_host` / `subject`),
+      // and this tenant would receive no transactional email at all.
+      expect(result).toEqual({ status: "sent", providerMessageId: "synthetic-message-id" });
+      expect(email.fallback).toBe(true);
+      expect(withoutRoutingHost(`${email.subject}${email.text}${email.html}`)).not.toMatch(/acme|company1/i);
+    }
+  });
+
   it("a valid tenant brand is not a fallback", () => {
     expect(renderEmail("invite", fieldsFor("powered", "invite"), {}).fallback).toBe(false);
   });

@@ -470,6 +470,33 @@ describe("sendEmail — an unconfigured transport is typed unavailable with no n
   });
 });
 
+describe("sendEmail — a character reference outside Unicode is not a way to make the port throw", () => {
+  it.each([
+    ["a hex reference past U+10FFFF", "&#x110000;"],
+    ["a decimal reference past U+10FFFF", "&#99999999999;"],
+    ["a lone surrogate", "&#xD800;"],
+  ])("%s in the HTML body still gets a typed result", async (_name, reference) => {
+    const { transport } = transportFor();
+    const html = `<p>${reference}</p><a href="https://${HOST}/auth/callback?code=abc123">Sign in</a>`;
+    await expect(sendEmail(message({ html }), transport)).resolves.toEqual({
+      status: "sent",
+      providerMessageId: "synthetic-message-id",
+    });
+  });
+
+  it("an out-of-range reference inside a link is refused, not thrown", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const { transport } = transportFor();
+      const html = `<a href="https://${HOST}&#x110000;.evil.example/">Sign in</a>`;
+      await expect(sendEmail(message({ html }), transport)).resolves.toEqual({ status: "rejected", reason: "link_host" });
+      expect(transport.sent).toHaveLength(0);
+    } finally {
+      errors.mockRestore();
+    }
+  });
+});
+
 describe("tenantEmailLink — the link builder is the host resolver, not a global site URL (#64)", () => {
   it("builds an absolute https link for a resolved tenant host", () => {
     expect(tenantEmailLink(HOST, "/auth/callback?code=abc123")).toBe(`https://${HOST}/auth/callback?code=abc123`);

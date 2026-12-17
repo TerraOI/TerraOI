@@ -23,10 +23,11 @@ import type { ChatFrame } from "./envelope";
  * - **A stream that starts before the answer exists must say nothing factual.** Progress frames carry
  *   the five `ProgressEvent` types and no text field (`contracts/chat.ts`); the final frame is one
  *   whole `Answer`, never a token-by-token candidate (§9.3 — "progress only until verified").
- * - **The transport refuses, not just the caller.** `encodeFrame` declines any answer frame that
- *   carries claims without `persisted: true` (see `envelope.ts`), so a future caller that forgets the
- *   order cannot leak an unverified or unwritten answer. A claim-free template answer is allowed
- *   unpersisted, because its only text is the expert's own published refusal sentence.
+ * - **The transport refuses, not just the caller.** `encodeFrame` declines any answer frame without
+ *   `persisted: true` (see `envelope.ts`) unless it is a claim-free `refused` or `unavailable`
+ *   template, so a future caller that forgets the order cannot leak an unverified or unwritten
+ *   answer. The template is allowed unpersisted because its only text is the expert's own published
+ *   refusal sentence.
  *
  * Both event names are validated against the merged contracts on the way out and on the way back in,
  * so a malformed frame is a loud failure in our own code rather than a partially-rendered answer in
@@ -59,7 +60,9 @@ export function encodeFrame(frame: ChatFrame): FrameEncoding {
     return { ok: true, text: sseRecord(PROGRESS_EVENT_NAME, ProgressEvent.parse(frame.event)) };
   }
   const answer = Answer.parse(frame.answer);
-  if (answer.claims.length > 0 && !frame.persisted) return { ok: false, reason: "answer_not_persisted" };
+  // Unpersisted, only a claim-free refusal template passes: `partial` may carry free text with no claims.
+  const template = answer.claims.length === 0 && (answer.status === "refused" || answer.status === "unavailable");
+  if (!frame.persisted && !template) return { ok: false, reason: "answer_not_persisted" };
   return { ok: true, text: sseRecord(ANSWER_EVENT_NAME, answer) };
 }
 
@@ -109,9 +112,10 @@ export function createFrameChannel(): FrameChannel {
 export interface SseResponse {
   response: Response;
   /**
-   * Frames the transport refused and therefore never sent. A route logs this: a refused frame means
-   * a caller broke the persist-before-deliver order, which is a defect to find, not a condition to
-   * render (it is also the assertion `http.test.ts` reads).
+   * Frames the transport refused and therefore never sent. Nothing logs this today; `http.ts` exposes
+   * the count as `refusedFrames`. A refused frame means a caller broke the persist-before-deliver
+   * order, which is a defect to find, not a condition to render (it is also the assertion
+   * `http.test.ts` reads).
    */
   refused: ChatFrame[];
 }

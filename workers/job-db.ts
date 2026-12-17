@@ -138,6 +138,19 @@ function expiresAtIso(value: unknown): string | null {
   return null;
 }
 
+/**
+ * A SQL `bigint` as a JS number. The `postgres` driver returns int8 as a **string** (it cannot
+ * promise the value fits a double), so `typeof … === "number"` is never true for `o_fence` against a
+ * real database. Accepts a non-negative safe integer, or an all-digit string that is one; anything
+ * else (non-numeric text, a negative, a fraction, a value past 2^53-1) is `null`.
+ */
+function asSafeBigint(value: unknown): number | null {
+  if (typeof value === "number") return Number.isSafeInteger(value) && value >= 0 ? value : null;
+  if (typeof value !== "string" || !/^\d+$/.test(value)) return null;
+  const parsed = Number(value);
+  return Number.isSafeInteger(parsed) ? parsed : null;
+}
+
 function asStage(value: unknown): IngestionStage | null {
   return value === "validate" || value === "extract" || value === "index" || value === "publish"
     ? value
@@ -159,6 +172,7 @@ function mapLeaseRow(row: Record<string, unknown>): LeaseRow | null {
   const stage = asStage(row.o_stage);
   const executor = asExecutor(row.o_executor);
   const dataClass = asDataClass(row.o_data_class);
+  const fence = asSafeBigint(row.o_fence);
   if (
     typeof row.o_job_id !== "string" ||
     typeof row.o_organisation_id !== "string" ||
@@ -166,7 +180,7 @@ function mapLeaseRow(row: Record<string, unknown>): LeaseRow | null {
     typeof row.o_parser_generation !== "string" ||
     typeof row.o_lease_token !== "string" ||
     typeof row.o_index_generation !== "number" ||
-    typeof row.o_fence !== "number" ||
+    fence === null ||
     typeof row.o_attempt !== "number" ||
     stage === null ||
     executor === null ||
@@ -184,7 +198,7 @@ function mapLeaseRow(row: Record<string, unknown>): LeaseRow | null {
     indexGeneration: row.o_index_generation,
     dataClass,
     leaseToken: row.o_lease_token,
-    fence: row.o_fence,
+    fence,
     attempt: row.o_attempt,
   };
 }
@@ -226,7 +240,7 @@ export function createJobApi(deps: JobDbDeps): JobApiPort | null {
     async renew({ credential, jobId, leaseToken, fence, leaseSeconds }) {
       const tokenHash = digestOf(credential);
       const rows = await withSql(async (sql) =>
-        sql<{ o_outcome: string; o_expires_at: Date | string | null; o_fence: number | null }>`
+        sql<{ o_outcome: string; o_expires_at: Date | string | null; o_fence: number | string | null }>`
           select o_outcome, o_expires_at, o_fence
             from job_api.renew_parse_lease_v1(
               ${tokenHash}, ${jobId}::uuid, ${leaseToken}, ${fence}, ${leaseSeconds}
@@ -236,8 +250,9 @@ export function createJobApi(deps: JobDbDeps): JobApiPort | null {
       const row = rows[0];
       if (!row || row.o_outcome !== "renewed") return { outcome: "refused" };
       const expiresAt = expiresAtIso(row.o_expires_at);
-      if (expiresAt === null || typeof row.o_fence !== "number") return { outcome: "refused" };
-      return { outcome: "renewed", expiresAt, fence: row.o_fence } satisfies RenewOutcome;
+      const renewedFence = asSafeBigint(row.o_fence);
+      if (expiresAt === null || renewedFence === null) return { outcome: "refused" };
+      return { outcome: "renewed", expiresAt, fence: renewedFence } satisfies RenewOutcome;
     },
 
     async objectRefForLease({ credential, jobId, leaseToken, fence }) {
@@ -264,6 +279,9 @@ export function createJobApi(deps: JobDbDeps): JobApiPort | null {
       const tokenHash = digestOf(args.credential);
       const artifacts = artifactsToSql(args.artifacts);
       const notes = [...args.notes];
+      // `::text::jsonb`, not `::jsonb`: a parameter the server types as jsonb is JSON-encoded by the
+      // driver, and these are already JSON text — encoded twice they arrive as a jsonb *string* and
+      // `complete_parse_job_v1` raises 22023. As text the driver passes the string through.
       try {
         const rows = await withSql(async (sql) =>
           sql<{ o_outcome: string; o_artifact_count: number | null }>`
@@ -276,8 +294,8 @@ export function createJobApi(deps: JobDbDeps): JobApiPort | null {
                 ${args.sourceVersionId}::uuid,
                 ${args.stage},
                 ${args.indexGeneration},
-                ${JSON.stringify(artifacts)}::jsonb,
-                ${JSON.stringify(notes)}::jsonb,
+                ${JSON.stringify(artifacts)}::text::jsonb,
+                ${JSON.stringify(notes)}::text::jsonb,
                 ${args.confidence}
               )
           `,
@@ -428,7 +446,7 @@ export function createIndexJobApi(deps: JobDbDeps): IndexJobApiPort | null {
     async renew({ credential, jobId, leaseToken, fence, leaseSeconds }) {
       const tokenHash = digestOf(credential);
       const rows = await withSql(async (sql) =>
-        sql<{ o_outcome: string; o_expires_at: Date | string | null; o_fence: number | null }>`
+        sql<{ o_outcome: string; o_expires_at: Date | string | null; o_fence: number | string | null }>`
           select o_outcome, o_expires_at, o_fence
             from job_api.renew_parse_lease_v1(
               ${tokenHash}, ${jobId}::uuid, ${leaseToken}, ${fence}, ${leaseSeconds}
@@ -438,8 +456,9 @@ export function createIndexJobApi(deps: JobDbDeps): IndexJobApiPort | null {
       const row = rows[0];
       if (!row || row.o_outcome !== "renewed") return { outcome: "refused" };
       const expiresAt = expiresAtIso(row.o_expires_at);
-      if (expiresAt === null || typeof row.o_fence !== "number") return { outcome: "refused" };
-      return { outcome: "renewed", expiresAt, fence: row.o_fence } satisfies RenewOutcome;
+      const renewedFence = asSafeBigint(row.o_fence);
+      if (expiresAt === null || renewedFence === null) return { outcome: "refused" };
+      return { outcome: "renewed", expiresAt, fence: renewedFence } satisfies RenewOutcome;
     },
 
     async abort({ credential, jobId, leaseToken, fence, reason }) {
@@ -575,7 +594,7 @@ export function createPublishJobApi(deps: JobDbDeps): PublishJobApiPort | null {
     async renew({ credential, jobId, leaseToken, fence, leaseSeconds }) {
       const tokenHash = digestOf(credential);
       const rows = await withSql(async (sql) =>
-        sql<{ o_outcome: string; o_expires_at: Date | string | null; o_fence: number | null }>`
+        sql<{ o_outcome: string; o_expires_at: Date | string | null; o_fence: number | string | null }>`
           select o_outcome, o_expires_at, o_fence
             from job_api.renew_parse_lease_v1(
               ${tokenHash}, ${jobId}::uuid, ${leaseToken}, ${fence}, ${leaseSeconds}
@@ -585,8 +604,9 @@ export function createPublishJobApi(deps: JobDbDeps): PublishJobApiPort | null {
       const row = rows[0];
       if (!row || row.o_outcome !== "renewed") return { outcome: "refused" };
       const expiresAt = expiresAtIso(row.o_expires_at);
-      if (expiresAt === null || typeof row.o_fence !== "number") return { outcome: "refused" };
-      return { outcome: "renewed", expiresAt, fence: row.o_fence } satisfies RenewOutcome;
+      const renewedFence = asSafeBigint(row.o_fence);
+      if (expiresAt === null || renewedFence === null) return { outcome: "refused" };
+      return { outcome: "renewed", expiresAt, fence: renewedFence } satisfies RenewOutcome;
     },
 
     async abort({ credential, jobId, leaseToken, fence, reason }) {

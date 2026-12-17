@@ -44,6 +44,28 @@ const JUNK = [/(^|\/)\.DS_Store$/, /(^|\/)Thumbs\.db$/, /\.log$/, /(^|\/)\.env(\
 
 const PACKET_STATUS = /Status: (ready|in progress|in review|blocked|done)\b/;
 
+/** Paths from `git ls-files -z`. NUL-separated output is never C-quoted, so a non-ASCII path is read as it is. */
+export function parsePathList(out) {
+  return out.split("\0").filter(Boolean);
+}
+
+/**
+ * Separates the listed paths the check can read from those it cannot. A tracked file deleted in
+ * the working tree (`git ls-files -z --deleted`) is dropped quietly; any other unreadable path is
+ * a problem, because skipping it would exempt it from every rule below.
+ * canRead(path) -> boolean. Returns { paths, problems }.
+ */
+export function splitReadable(listed, deleted, canRead) {
+  const gone = new Set(deleted);
+  const paths = [];
+  const problems = [];
+  for (const p of listed) {
+    if (canRead(p)) paths.push(p);
+    else if (!gone.has(p)) problems.push(`${p}: listed by git but cannot be read, so it cannot be checked`);
+  }
+  return { paths, problems };
+}
+
 /** paths: repo-relative file paths. read(path) -> string. Returns problems[]. */
 export function checkStructure(paths, read) {
   const problems = [];

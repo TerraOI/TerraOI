@@ -38,6 +38,9 @@ export interface BrandSourceEnv {
 
 const RPC_LOAD_BRAND = "/rpc/load_public_brand";
 const RPC_LOAD_ASSET = "/rpc/load_public_brand_asset";
+// Every tenant page waits on this read, so a stalled upstream is bounded like the other outbound
+// calls (`tenant-rpc.ts`); the abort is a throw, which `loadTenantBrand` reports as `source_error`.
+const DEFAULT_TIMEOUT_MS = 10_000;
 
 /**
  * The row exactly as `load_public_brand` returns it: snake_case, because that is the SQL projection,
@@ -114,6 +117,7 @@ async function callRpc<T>(
     // allowed to see, and a service-role key here would be a §4.2 privileged path with no ADR.
     headers: { apikey: anonKey, authorization: `Bearer ${anonKey}`, "content-type": "application/json", accept: "application/json" },
     body: JSON.stringify(body),
+    signal: AbortSignal.timeout(DEFAULT_TIMEOUT_MS),
   });
   if (!response.ok) throw new BrandSourceFailure(`brand read refused with status ${response.status}`);
   let payload: unknown;

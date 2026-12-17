@@ -403,6 +403,16 @@ describe("buildIdentityPorts — the session store seam (#75) and the SESSION_TO
     expect(await alone.open(legacy)).toBeNull();
   });
 
+  it("revokeUserSessions is present iff SESSION_DB is bound; allowedEntraIssuers stays absent (#182-#185)", () => {
+    // Absent, not a throwing stub: `POST /auth/password-reset` checks for the port before it sends mail.
+    expect(buildIdentityPorts(env).revokeUserSessions).toBeUndefined();
+    expect(buildIdentityPorts({}).revokeUserSessions).toBeUndefined();
+    // Binding only builds the caller; nothing connects until a reset completes.
+    const wired = buildIdentityPorts({ ...env, SESSION_DB: { connectionString: "postgres://worker@hyperdrive.invalid/db" } });
+    expect(typeof wired.revokeUserSessions).toBe("function");
+    expect(wired.allowedEntraIssuers).toBeUndefined();
+  });
+
   it("a short or blank SESSION_TOKEN_KEY binding is refused, not used", () => {
     for (const value of ["", "short"]) {
       expect(buildIdentityPorts({ SESSION_TOKEN_KEY: value }).tokenCipher()).toBeNull();

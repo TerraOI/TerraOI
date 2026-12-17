@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { ascii, buildSyntheticPdf, concatBytes, deflateZlib } from "./fixtures";
+import { ascii, buildSyntheticPdf, concatBytes, deflateZlib, type PdfPageSpec } from "./fixtures";
 import * as pdfFormat from "./pdf-format";
 import { DEFAULT_EXTRACTION_LIMITS, extractPdfTextLayer } from "./pdf-text-extract";
 
@@ -19,6 +19,10 @@ vi.mock("./pdf-format", async (importOriginal) => {
 // About 50x the ~13 ms the 1 MB hostile-name case takes on a laptop: a regression to a
 // super-linear scan blows through it, CI jitter does not.
 const TIMING_LIMIT_MS = 750;
+// The two object-stream bomb cases below do bounded but real work (inflating up to the budget's
+// share): about 330 ms and 110 ms alone on a laptop, enough that 750 ms failed under a loaded full
+// run. Without the share guard they take about 9 s and 29 s, so 3 s still catches that regression.
+const HEAVY_TIMING_LIMIT_MS = 3000;
 
 const latin1 = (bytes: Uint8Array): string => Array.from(bytes, (b) => String.fromCharCode(b)).join("");
 const fromLatin1 = (text: string): Uint8Array => Uint8Array.from(text, (ch) => ch.charCodeAt(0));
@@ -324,6 +328,56 @@ describe("extractPdfTextLayer", () => {
         ],
       });
       expectRouted(await extractPdfTextLayer(bytes));
+    });
+
+    describe("a glyph-code page after another reason to route keeps that reason's note", () => {
+      // The glyph check returns from inside the page loop; it returned only its own note, so a page
+      // refused for its filter, or one whose content or page object was missing, went unnamed.
+      const GLYPHS = { content: `BT /F1 12 Tf 72 720 Td ${IDENTITY_H_HELLO} Tj ET` };
+      const routedAs = async (pages: PdfPageSpec[], edits: [string, string][] = []): Promise<string[]> => {
+        let text = latin1(await buildSyntheticPdf({ pages }));
+        for (const [from, to] of edits) {
+          expect(text).toContain(from);
+          text = text.replace(from, to);
+        }
+        const result = await extractPdfTextLayer(fromLatin1(text));
+        expect(result).toMatchObject({ outcome: "no_text_layer", pages: [], text: "" });
+        return result.notes;
+      };
+
+      it("a refused filter on an earlier page", async () => {
+        expect(await routedAs([{ filters: ["LZWDecode"], lines: ["Refused page."] }, GLYPHS])).toEqual([
+          "unsupported_filter_lzwdecode",
+          "undecoded_glyph_codes",
+          "no_text_layer",
+        ]);
+      });
+
+      it("two refused filters, one of them a chain, on the glyph-code page itself", async () => {
+        const pages = [{ filters: ["LZWDecode"], lines: ["Refused."] }, { filters: ["ASCII85Decode", "FlateDecode"], lines: ["Chain."] }, GLYPHS];
+        expect(await routedAs(pages, [["/Contents 9 0 R", "/Contents [7 0 R 8 0 R 9 0 R]"]])).toEqual([
+          "unsupported_filter_lzwdecode",
+          "unsupported_filter_chain_ascii85decode_flatedecode",
+          "undecoded_glyph_codes",
+          "no_text_layer",
+        ]);
+      });
+
+      it("a content stream missing on an earlier page", async () => {
+        expect(await routedAs([{ lines: ["Its content is gone."] }, GLYPHS], [["/Contents 6 0 R", "/Contents 99 0 R"]])).toEqual([
+          "content_stream_missing",
+          "undecoded_glyph_codes",
+          "no_text_layer",
+        ]);
+      });
+
+      it("a page object missing from the tree", async () => {
+        expect(await routedAs([{ lines: ["Page one."] }, GLYPHS], [["[4 0 R 5 0 R]", "[4 0 R 98 0 R 5 0 R]"]])).toEqual([
+          "page_object_missing",
+          "undecoded_glyph_codes",
+          "no_text_layer",
+        ]);
+      });
     });
 
     // The ratio needs a sample. A page counts alone only with at least 8 non-whitespace characters;
@@ -1107,6 +1161,12 @@ describe("extractPdfTextLayer", () => {
           expectRoutedAs(result, ["decompression_budget_exceeded"]);
         });
 
+        it("that route keeps a refused filter's note from an earlier page", async () => {
+          const pages = [{ filters: ["LZWDecode"], lines: ["Refused page."] }, ...spec.pages];
+          const bytes = await edited({ pages }, [], await fontStream(20_000));
+          expectRoutedAs(await extractPdfTextLayer(bytes, limits), ["unsupported_filter_lzwdecode", "decompression_budget_exceeded"]);
+        });
+
         it("nor when the tree is in it: the document routes, it does not fail", async () => {
           const bytes = await packed(TREE, [], { spec, padding: 20_000 });
           expectThree(await extractPdfTextLayer(bytes));
@@ -1199,10 +1259,13 @@ describe("extractPdfTextLayer", () => {
       });
 
       describe("stays linear on hostile object streams", () => {
-        const timed = async (bytes: Uint8Array): Promise<Awaited<ReturnType<typeof extractPdfTextLayer>>> => {
+        const timed = async (
+          bytes: Uint8Array,
+          limitMs = TIMING_LIMIT_MS,
+        ): Promise<Awaited<ReturnType<typeof extractPdfTextLayer>>> => {
           const started = performance.now();
           const result = await extractPdfTextLayer(bytes);
-          expect(performance.now() - started).toBeLessThan(TIMING_LIMIT_MS);
+          expect(performance.now() - started).toBeLessThan(limitMs);
           return result;
         };
 
@@ -1249,13 +1312,13 @@ describe("extractPdfTextLayer", () => {
           const bomb = await deflateZlib(new Uint8Array(17 * 1024 * 1024));
           const bytes = await flood(bomb, ` /Length ${bomb.length}`);
           expect(bytes.length).toBeLessThan(5_000_000);
-          expect((await timed(bytes)).notes).toEqual(["undecoded_glyph_codes", "composite_font_unverified", "no_text_layer"]);
+          expect((await timed(bytes, HEAVY_TIMING_LIMIT_MS)).notes).toEqual(["undecoded_glyph_codes", "composite_font_unverified", "no_text_layer"]);
         });
 
         it("256 truncated object streams, each tried twice for the CR before endstream", async () => {
           const whole = await deflateZlib(new Uint8Array(15 * 1024 * 1024));
           const bytes = await flood(whole.subarray(0, whole.length - 6), "", "\r\n");
-          expect((await timed(bytes)).notes).toEqual(["undecoded_glyph_codes", "composite_font_unverified", "no_text_layer"]);
+          expect((await timed(bytes, HEAVY_TIMING_LIMIT_MS)).notes).toEqual(["undecoded_glyph_codes", "composite_font_unverified", "no_text_layer"]);
         });
 
         it("14 MiB of compressed pages padded with /, a catalog first whose /Pages is missing", async () => {
@@ -1501,6 +1564,91 @@ describe("extractPdfTextLayer", () => {
       const result = await extractPdfTextLayer(bytes);
       expect(performance.now() - started).toBeLessThan(TIMING_LIMIT_MS);
       expectMissing(result);
+    });
+  });
+
+  describe("an object whose writer left out endobj keeps the next object (a /Length past its endobj does not)", () => {
+    // One writer ends every stream object `endstream` and the next header, with no `endobj`: the scan
+    // searched on to the next object's `endobj` and took the page tree into a content stream, so the
+    // document routed as `page_object_missing` though nothing was missing.
+    const TEXT = "Written without endobj.";
+    const CONTENT = `BT /F1 12 Tf 72 720 Td (${TEXT}) Tj ET`;
+    const document = async (contentObject: (zlib: string) => string, catalog = "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n"): Promise<Uint8Array> => {
+      const zlib = latin1(await deflateZlib(ascii(CONTENT)));
+      return fromLatin1(
+        [
+          "%PDF-1.4\n",
+          contentObject(zlib),
+          catalog,
+          "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+          "3 0 obj\n<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>\nendobj\n",
+          "5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
+          "trailer\n<< /Root 1 0 R /Size 8 >>\n%%EOF\n",
+        ].join(""),
+      );
+    };
+
+    it("a content stream with a direct /Length and no endobj, written before the page tree: extracted", async () => {
+      const contentObject = (zlib: string): string => `4 0 obj\n<< /Length ${zlib.length} /Filter /FlateDecode >>\nstream\n${zlib}\nendstream\n`;
+      const result = await extractPdfTextLayer(await document(contentObject));
+      expect(result).toMatchObject({ outcome: "extracted", pages: [{ page: 1, text: TEXT }], text: TEXT, notes: [] });
+    });
+
+    it("a content stream with an indirect /Length and no endobj still takes the catalog after it, as before: the page tree is found by the fallback", async () => {
+      // A known limit. No /Length places this endstream, so it may be the word inside the data, and
+      // the object runs on to the next endobj (the catalog's): the bytes after an endstream are
+      // searched for objects only when a direct /Length placed it.
+      const contentObject = (zlib: string): string => `7 0 obj\n${zlib.length}\nendobj\n4 0 obj\n<< /Length 7 0 R /Filter /FlateDecode >>\nstream\n${zlib}\nendstream\n`;
+      const result = await extractPdfTextLayer(await document(contentObject));
+      expect(result).toMatchObject({ outcome: "extracted", text: TEXT, notes: ["page_tree_fallback"] });
+    });
+
+    it("a header-shaped run after an endstream inside data with no usable /Length is never read as a later revision", async () => {
+      // Object 7's /Length is indirect, so its data runs to its first endstream; what follows that
+      // endstream up to the next endobj stays in object 7, and the decoy object 4 inside it is data.
+      const decoy = "7 0 obj\n<< /Length 8 0 R >>\nstream\nxx endstream\n4 0 obj << >> stream\nBT /F1 12 Tf (FAKE) Tj ET\nendstream yy\nendstream\nendobj\n";
+      const contentObject = (zlib: string): string => `4 0 obj\n<< /Length ${zlib.length} /Filter /FlateDecode >>\nstream\n${zlib}\nendstream\nendobj\n${decoy}`;
+      const result = await extractPdfTextLayer(await document(contentObject));
+      expect(result).toMatchObject({ outcome: "extracted", text: TEXT, notes: [] });
+    });
+
+    it.each([
+      ["no endobj", ""],
+      ["its own endobj", "endobj\n"],
+    ])("a content stream cut by the endobj after a stream with no endobj (with %s) is never read in part: the page routes", async (_label, close) => {
+      // The word endobj inside object 5's data is the first one after object 4's endstream, so it
+      // bounds what the scan finds there. Read up to it, the page would publish the text before it as
+      // the whole page; the object ends before its stream instead, as if it were missing.
+      const content = "BT /F1 12 Tf 72 712 Td (Hello world) Tj (endobj) Tj ET";
+      const bytes = fromLatin1(
+        [
+          "%PDF-1.4\n",
+          "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+          "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+          "3 0 obj\n<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>\nendobj\n",
+          "4 0 obj\n<< /Length 3 >>\nstream\nabc\nendstream\n",
+          `5 0 obj\n<< /Length ${content.length} >>\nstream\n${content}\nendstream\n${close}`,
+          "trailer\n<< /Root 1 0 R >>\n%%EOF\n",
+        ].join(""),
+      );
+      const result = await extractPdfTextLayer(bytes);
+      expect(result).toMatchObject({ outcome: "no_text_layer", text: "", notes: ["content_stream_missing", "no_text_layer"] });
+    });
+
+    it("a content stream whose /Length runs past its endobj into the page tree still takes the page tree: parse_failed, never extracted", async () => {
+      // A known limit. No endstream follows the declared end, so the object runs on to the first
+      // endobj after it (the page's) and the catalog, page tree and page go into it. Ending the data at
+      // the first endstream instead would read this page, but it is also how a stream ends before bytes
+      // a reader takes as its data by /Length, or runs on over a later object capture meters.
+      const contentObject = (zlib: string): string => `4 0 obj\n<< /Length ${zlib.length + 150} /Filter /FlateDecode >>\nstream\n${zlib}\nendstream\nendobj\n`;
+      const result = await extractPdfTextLayer(await document(contentObject));
+      expect(result).toMatchObject({ outcome: "parse_failed", text: "", notes: ["no_page_tree"] });
+    });
+
+    it("a catalog with no endobj before the page tree: extracted", async () => {
+      const contentObject = (zlib: string): string => `4 0 obj\n<< /Length ${zlib.length} /Filter /FlateDecode >>\nstream\n${zlib}\nendstream\nendobj\n`;
+      const result = await extractPdfTextLayer(await document(contentObject, "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\n"));
+      expect(result).toMatchObject({ outcome: "extracted", text: TEXT, notes: [] });
     });
   });
 

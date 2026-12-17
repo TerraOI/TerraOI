@@ -348,3 +348,34 @@ describe("rating controls under a delivered answer (T-302, plan §7.4)", () => {
     expect(screen.queryByRole("group", RATE)).toBeNull();
   });
 });
+
+describe("a failed ask leaves nothing half-shown (audit 2026-12-11)", () => {
+  const GENERIC = "The assistant could not answer just now.";
+
+  function askWith(response: () => Response) {
+    vi.stubGlobal("fetch", async () => response());
+    const view = render(<ChatPanel experts={EXPERTS} />);
+    const box = view.container.querySelector("textarea") as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: "Was grid four surveyed twice?" } });
+    fireEvent.click(view.container.querySelector('button[type="submit"]') as HTMLButtonElement);
+    return { view, box };
+  }
+
+  it("a failed response with a stream content type removes the pending turn and shows the generic error", async () => {
+    const { view } = askWith(() => new Response("", { status: 500, headers: { "content-type": "text/event-stream" } }));
+    expect((await screen.findByRole("status")).textContent).toBe(GENERIC);
+    expect(view.container.querySelector('ul[aria-label="Progress"]')).toBeNull();
+    const items = view.container.querySelectorAll("ol > li");
+    expect(items).toHaveLength(1);
+    expect(items[0]?.textContent).toContain("Was grid four surveyed twice?");
+  });
+
+  it("a stream that cannot be read removes the pending turn and shows the generic error", async () => {
+    const { view } = askWith(() => new Response(null, { status: 200, headers: { "content-type": "text/event-stream" } }));
+    expect((await screen.findByRole("status")).textContent).toBe(GENERIC);
+    expect(view.container.querySelector('ul[aria-label="Progress"]')).toBeNull();
+    const items = view.container.querySelectorAll("ol > li");
+    expect(items).toHaveLength(1);
+    expect(items[0]?.textContent).toContain("Was grid four surveyed twice?");
+  });
+});
