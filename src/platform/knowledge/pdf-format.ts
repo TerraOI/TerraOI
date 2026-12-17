@@ -285,9 +285,10 @@ function readFilterValue(text: string, at: number): string[] {
  *
  * Nor with a chain a real reader may not take. poppler and pdf.js read `#xx` escapes (§7.3.5), §8.9.7's
  * abbreviations, `/F` as the filter, the last of two `/Filter` keys, keys past an early `>>` and
- * references (`readerFilterValues`): any `/Filter` or `/F` value at the dictionary's own level that
- * spells another chain, a strict chain with no such value, or a dictionary a reader-style parse does
- * not close, makes it `[UNREADABLE_FILTER]`.
+ * references however their lexers spell them (`readerFilterValues`): any `/Filter` or `/F` value at
+ * the dictionary's own level that spells another chain, a strict chain with no such value, or a
+ * dictionary a reader-style parse does not close (a name the two lexers end apart, `splitsName`,
+ * included), makes it `[UNREADABLE_FILTER]`.
  */
 export function parseFilterChain(dict: string): string[] {
   const bytes = new Uint8Array(dict.length);
@@ -371,50 +372,60 @@ function decodeName(bytes: Uint8Array, at: number, max: number): { name: string;
   return { name, next: i };
 }
 
+/** A byte a number token can start with to poppler or pdf.js: a digit, a sign or a point. */
+const isNumberStart = (code: number | undefined): boolean => isDigit(code) || code === 0x2b || code === 0x2d || code === 0x2e;
+
 /**
- * `N G R` (§7.3.10) from `at` as poppler's and pdf.js's lexers cut it (a sign, comments, no space
- * before the `R`): N, and the index past the `R`; null when none is there. `skip` crosses space and comments.
+ * The number tokens from `at` as poppler or pdf.js may lex them (signs, points, exponents; `8-0` is
+ * one token here, two or one to them), crossing space and comments with `skip`: how many, whether all
+ * are plain digits, the first one's value, whether an `R` ends them (a reference, `8 0 R`, `8 - R`),
+ * and the index past it or past the last token.
  */
-function referenceAt(bytes: Uint8Array, at: number, skip = (i: number) => skipSpaceAndCommentBytes(bytes, i, bytes.length)): { number: number; end: number } | null {
-  let i = at;
+function numberRun(bytes: Uint8Array, at: number, skip: (at: number) => number): { tokens: number; plain: boolean; number: number; reference: boolean; end: number } {
+  let tokens = 0;
+  let plain = true;
   let number = 0;
-  for (let part = 0; part < 2; part += 1) {
-    if (bytes[i] === 0x2b || bytes[i] === 0x2d) i += 1; // `+`, `-`
-    const digits = i;
-    for (; isDigit(bytes[i]); i += 1) if (part === 0) number = Math.min(number * 10 + (bytes[i] as number) - 0x30, 2 ** 31);
-    const next = i === digits ? i : skip(i);
-    if (next === i && (i === digits || part === 0)) return null;
-    i = next;
-  }
-  return bytes[i] === 0x52 && (i + 1 >= bytes.length || NAME_END[bytes[i + 1] as number] === 1) ? { number, end: i + 1 } : null;
+  let i = at;
+  let next = at;
+  do {
+    for (i = next; isNumberStart(bytes[i]) || bytes[i] === 0x45 || bytes[i] === 0x65; i += 1) {
+      plain &&= isDigit(bytes[i]);
+      if (tokens === 0 && plain) number = Math.min(number * 10 + (bytes[i] as number) - 0x30, 2 ** 31);
+    }
+    tokens += 1;
+    next = skip(i);
+  } while (isNumberStart(bytes[next]));
+  const reference = bytes[next] === 0x52 && (next + 1 >= bytes.length || NAME_END[bytes[next + 1] as number] === 1);
+  return { tokens, plain, number, reference, end: reference ? next + 1 : i };
 }
 
-const referenceEnd = (bytes: Uint8Array, at: number): number => referenceAt(bytes, at)?.end ?? -1;
-
 /**
- * The filter names a value at `at` spells to a reader, escapes decoded: a reference is
- * `UNREADABLE_FILTER`, `MORE_FILTERS` ends an array past `MAX_FILTER_NAMES`. Null when it is no filter.
+ * The filter names a value at `at` spells to a reader, escapes decoded: a reference however a reader
+ * lexes it (`numberRun`), a number not spelled as plain digits, and anything in an array that is no
+ * name are `UNREADABLE_FILTER`; `MORE_FILTERS` ends an array past `MAX_FILTER_NAMES`. Null when it is
+ * no filter (a file, or a number: `/F 4`).
  */
 function looseFilterNames(bytes: Uint8Array, at: number): string[] | null {
   let i = skipSpaceAndCommentBytes(bytes, at, bytes.length);
-  if (referenceEnd(bytes, i) >= 0) return [UNREADABLE_FILTER];
+  if (isNumberStart(bytes[i])) {
+    const run = numberRun(bytes, i, (at) => skipSpaceAndCommentBytes(bytes, at, bytes.length));
+    return run.reference || !run.plain ? [UNREADABLE_FILTER] : null;
+  }
   if (bytes[i] === 0x2f) return [decodeName(bytes, i + 1, MAX_FILTER_NAME_CHARS).name];
   if (bytes[i] !== 0x5b) return null; // `[`
   i = skipSpaceAndCommentBytes(bytes, i + 1, bytes.length);
   const names: string[] = [];
-  while (names.length < MAX_FILTER_NAMES) {
-    const end = referenceEnd(bytes, i);
-    if (bytes[i] === 0x2f) {
-      names.push(decodeName(bytes, i + 1, MAX_FILTER_NAME_CHARS).name);
-      i += 1;
-      while (i < bytes.length && NAME_END[bytes[i] as number] !== 1) i += 1; // the rest of a long name
-    } else if (end >= 0) {
+  while (names.length < MAX_FILTER_NAMES && i < bytes.length && bytes[i] !== 0x5d) {
+    if (bytes[i] !== 0x2f) {
       names.push(UNREADABLE_FILTER);
-      i = end;
-    } else break;
+      break;
+    }
+    names.push(decodeName(bytes, i + 1, MAX_FILTER_NAME_CHARS).name);
+    i += 1;
+    while (i < bytes.length && NAME_END[bytes[i] as number] !== 1) i += 1; // the rest of a long name
     i = skipSpaceAndCommentBytes(bytes, i, bytes.length);
   }
-  if (names.length === MAX_FILTER_NAMES && (bytes[i] === 0x2f || referenceEnd(bytes, i) >= 0)) names.push(MORE_FILTERS);
+  if (names.length === MAX_FILTER_NAMES && i < bytes.length && bytes[i] !== 0x5d) names.push(MORE_FILTERS);
   return names.length > 0 ? names : null;
 }
 
@@ -512,11 +523,26 @@ function skipSpaceAndCommentBytes(bytes: Uint8Array, at: number, end: number): n
   }
 }
 
-/** One token as poppler's and pdf.js's lexers cut it (`error`: a lone `>` or `)`), enough to find where a dictionary ends. */
+/**
+ * One token as poppler's and pdf.js's lexers cut it (`error`: a lone `>` or `)`), enough to find where
+ * a dictionary ends; `split`: a name the two cut apart differently (`splitsName`).
+ */
 interface ReaderToken {
-  kind: "<<" | ">>" | "[" | "]" | "name" | "error" | "eof" | "other";
+  kind: "<<" | ">>" | "[" | "]" | "name" | "error" | "split" | "eof" | "other";
   end: number;
 }
+
+/**
+ * Whether a name's `#` at `at` has one hex digit and then a byte that ends a name to pdf.js: poppler
+ * takes that byte into the name and reads on, so the two end the name in different places (`/Cry#7]t`
+ * is `/Crypt` to poppler, `/Cry#7` and then `]` to pdf.js); whitespace taken in only matters where a
+ * name byte follows it. Any other byte taken in leaves both ending the name where it ends, neither
+ * reading naming a filter or a key that matters here (poppler's byte is the digit times 16).
+ */
+const splitsName = (bytes: Uint8Array, at: number, end: number): boolean => {
+  if (bytes[at] !== 0x23 || at + 2 >= end || hexDigit(bytes[at + 1]) < 0 || NAME_END[bytes[at + 2] as number] !== 1) return false;
+  return PDF_SPACE[bytes[at + 2] as number] !== 1 || (at + 3 < end && NAME_END[bytes[at + 3] as number] !== 1);
+};
 
 function readerToken(bytes: Uint8Array, at: number, end: number): ReaderToken {
   let i = skipSpaceAndCommentBytes(bytes, at, end);
@@ -548,8 +574,7 @@ function readerToken(bytes: Uint8Array, at: number, end: number): ReaderToken {
   if (byte === 0x5b || byte === 0x5d) return { kind: byte === 0x5b ? "[" : "]", end: i + 1 };
   if (byte === 0x7b || byte === 0x7d) return { kind: "other", end: i + 1 };
   const name = byte === 0x2f;
-  i += 1;
-  while (i < end && NAME_END[bytes[i] as number] !== 1) i += 1;
+  for (i += 1; i < end && NAME_END[bytes[i] as number] !== 1; i += 1) if (name && bytes[i] === 0x23 && splitsName(bytes, i, end)) return { kind: "split", end: i + 3 };
   return { kind: name ? "name" : "other", end: i };
 }
 
@@ -560,7 +585,7 @@ const READER_NESTING_LIMIT = 64;
 function readerObjectEnd(bytes: Uint8Array, at: number, end: number, nesting: number): number {
   if (nesting > READER_NESTING_LIMIT) return -1;
   const token = readerToken(bytes, at, end);
-  if (token.kind === "eof") return -1;
+  if (token.kind === "eof" || token.kind === "split") return -1;
   if (token.kind === "<<") return readerDictionaryBodyEnd(bytes, token.end, end, nesting + 1);
   if (token.kind !== "[") return token.end; // `>>` and `]` too: a key with no value takes them
   let i = token.end;
@@ -580,7 +605,7 @@ function readerDictionaryBodyEnd(bytes: Uint8Array, at: number, end: number, nes
   let i = at;
   for (;;) {
     const token = readerToken(bytes, i, end);
-    if (token.kind === "eof") return -1;
+    if (token.kind === "eof" || token.kind === "split") return -1;
     if (token.kind === ">>") return token.end;
     if (token.kind !== "name") {
       i = token.end; // not a key: skipped
@@ -706,7 +731,7 @@ export async function inflateBounded(
   }
 }
 
-// Capture's metering (object-validator.ts `StreamMeter`): data starts, named chains, reader decoding.
+// Capture's metering (object-validator.ts `StreamMeter`): data starts, candidate chains, reader decoding.
 
 /**
  * Where the deflate data starts behind a zlib header at `at` (RFC 1950 §2.2), or -1: method 8 and a
@@ -1073,54 +1098,78 @@ function fileSkipper(bytes: Uint8Array): { skip: (at: number) => number; work: (
   return { skip, work: () => work };
 }
 
-/** N of the `N G obj` header ending before `obj` at `at`, read back over spaces and digits; -1 when it does not read so. */
-function headerNumber(bytes: Uint8Array, at: number): number {
+/**
+ * The numbers a reader may take the `N G obj` header ending before `obj` at `at` for: N, and each
+ * shorter tail of its digits, since an xref offset may point inside it (`28 0 obj` read from its `8`
+ * is object 8); [-1] when it does not read back as `N G`.
+ */
+function headerNumbers(bytes: Uint8Array, at: number): number[] {
   let p = at - 1;
   for (let part = 0; part < 2; part += 1) {
     const space = p;
     while (p >= 0 && PDF_SPACE[bytes[p] as number] === 1) p -= 1;
     const end = p;
     while (p >= 0 && isDigit(bytes[p])) p -= 1;
-    if (p === end || end - p > 9 || (part === 1 && space === end)) return -1;
-    if (part === 1 && (p < 0 || NAME_END[bytes[p] as number] === 1)) return Number(sliceLatin1(bytes, p + 1, end + 1));
+    if (p === end || end - p > 9 || (part === 1 && space === end)) return [-1];
+    if (part === 1 && (p < 0 || NAME_END[bytes[p] as number] === 1)) {
+      const numbers: number[] = [];
+      for (let k = end, value = 0, place = 1; k > p; k -= 1, place *= 10) numbers.push((value += ((bytes[k] as number) - 0x30) * place));
+      return numbers;
+    }
   }
-  return -1;
+  return [-1];
 }
 
 /** Metered filters as digits 1 to 4 of a base-5 chain code (0: a name pdf.js passes bytes through), first filter most significant. */
 const FILTER_CODES: readonly MeteredFilter[] = ["ASCIIHexDecode", "ASCII85Decode", "RunLengthDecode", FLATE_FILTER];
 const FLATE_CODE = 4;
 const filterCode = (name: string): number => FILTER_CODES.indexOf(METERED_FILTERS.get(name) as MeteredFilter) + 1;
-/** Each code as a one-reading element, shared: arrays of names are many. */
-const ONE_READING: readonly (readonly number[])[] = [0, 1, 2, 3, 4].map((code) => [code]);
+const METERED_NAMES = [...METERED_FILTERS.keys()].map((name) => ({ bytes: Uint8Array.from(name, (ch) => ch.charCodeAt(0)), code: filterCode(name) }));
+/** `filterCode` of the name from `at` to `end`, which has no escape. */
+const plainFilterCode = (bytes: Uint8Array, at: number, end: number): number => {
+  for (const name of METERED_NAMES) {
+    if (name.bytes.length !== end - at) continue;
+    let k = 0;
+    while (k < end - at && bytes[at + k] === name.bytes[k]) k += 1;
+    if (k === end - at) return name.code;
+  }
+  return 0;
+};
+/** A set of codes, a bit each, as the list of them. */
+const READINGS: readonly (readonly number[])[] = Array.from({ length: 32 }, (_, set) => [0, 1, 2, 3, 4].filter((code) => set & (1 << code)));
 
 /**
- * What a reference to object N may fetch, as `filterCode`s, from the `N G obj /Name` objects anywhere
- * (one whose header does not read back as `N G` may be any N; with no name, no filter is applied).
- * Null past `MAX_NAME_OBJECTS` metered names.
+ * What a reference to object N may fetch, as a set of `filterCode`s (a bit each), from the `N G obj
+ * /Name` objects anywhere (under each number `headerNumbers` gives; one that does not read back may be
+ * any N; with no name, no filter is applied), and `any`: every name's, for a reference whose N a reader
+ * may lex otherwise. Null past `MAX_NAME_OBJECTS` metered names.
  */
-function nameObjects(bytes: Uint8Array): ((number: number) => readonly number[]) | null {
+function nameObjects(bytes: Uint8Array): { fetch: (number: number) => number; any: number } | null {
   const { skip } = fileSkipper(bytes);
-  const metered = new Map<number, number[]>();
+  const metered = new Map<number, number>();
   const passing = new Set<number>(); // names pdf.js passes bytes through, past `MAX_NAME_OBJECTS` any N
   let count = 0;
+  let any = 1;
   for (let k = indexOfAscii(bytes, "obj"); k >= 0; k = indexOfAscii(bytes, "obj", k + 3)) {
     // `obj` as a token, or after its generation's digits (`0obj` lexes as `0 obj`).
     if ((k > 0 && NAME_END[bytes[k - 1] as number] !== 1 && !isDigit(bytes[k - 1])) || (k + 3 < bytes.length && NAME_END[bytes[k + 3] as number] !== 1)) continue;
     const at = skip(k + 3);
     if (bytes[at] !== 0x2f) continue;
     const code = filterCode(decodeName(bytes, at + 1, MAX_FILTER_NAME_CHARS).name);
-    const number = headerNumber(bytes, k);
-    if (code === 0) passing.add(passing.size < MAX_NAME_OBJECTS ? number : -1);
+    const numbers = headerNumbers(bytes, k);
+    if (code === 0) for (const number of numbers) passing.add(passing.size < MAX_NAME_OBJECTS ? number : -1);
     else if ((count += 1) > MAX_NAME_OBJECTS) return null;
-    else metered.set(number, [...new Set([...(metered.get(number) ?? []), code])]);
+    else for (const number of numbers) metered.set(number, (metered.get(number) ?? 0) | (1 << code));
+    any |= 1 << code;
   }
-  const none = [0];
-  if (metered.size === 0) return () => none;
-  return (number) => {
-    const codes = new Set([...(metered.get(number) ?? []), ...(metered.get(-1) ?? [])]);
-    if (codes.size === 0 || passing.has(number) || passing.has(-1)) codes.add(0);
-    return [...codes];
+  const wild = metered.get(-1) ?? 0;
+  const passAll = passing.has(-1);
+  return {
+    any,
+    fetch: (number) => {
+      const set = (metered.get(number) ?? 0) | wild;
+      return set === 0 || passAll || passing.has(number) ? set | 1 : set;
+    },
   };
 }
 
@@ -1129,61 +1178,94 @@ function nameObjects(bytes: Uint8Array): ((number: number) => readonly number[])
  * so no reading of which dictionary goes with which data decides it. A chain of more than one filter
  * is an array, and a reader reads that array from the bytes (a `/Filter` or `/F` value, or the object
  * a reference there names), so every array anywhere is read, in a string or comment too: its names
- * (§8.9.7's abbreviations, escapes decoded) and its references, each as any `N G obj /Name` object
- * numbered N is (no name: no filter), the readers' one level of fetching an element. Kept: the readings
- * with a FlateDecode and more, metered filters only (`/Crypt`, image codecs and unknown names pass bytes
- * through to pdf.js), deduped. Null, which refuses the file, past `MAX_CANDIDATE_CHAINS`, an array with a
- * FlateDecode and more than `MAX_FILTER_NAMES` elements, `MAX_CHAIN_READINGS` readings of references, or
- * when the scan's work passes a few times the file. Linear.
+ * (§8.9.7's abbreviations, escapes decoded; a second time poppler's way where a name splits,
+ * `splitsName`) and its references, each as any `N G obj /Name` object numbered N is (no name: no
+ * filter), the readers' one level of fetching an element; a reference spelled otherwise than plain
+ * digits (`8 - R`, `+8 0 R`, `8e0 0 R`), as any of them. Kept: the readings with a FlateDecode and
+ * more, metered filters only (`/Crypt`, image codecs and unknown names pass bytes through to pdf.js),
+ * a last ASCIIHex layer dropped (it never grows), deduped. Null, which refuses the file, past
+ * `MAX_CANDIDATE_CHAINS`, an array with a FlateDecode and more than `MAX_FILTER_NAMES` elements,
+ * `MAX_CHAIN_READINGS` readings of references, or when the elements it reads pass the file's length
+ * (plus slack): only arrays opened in comments, and names that split, make it read an element twice.
+ * Linear.
  */
 export function candidateChains(bytes: Uint8Array): MeteredFilter[][] | null {
-  const fetch = nameObjects(bytes);
-  if (!fetch) return null;
+  const objects = nameObjects(bytes);
+  if (!objects) return null;
   const { skip, work } = fileSkipper(bytes);
+  // Elements read past the file's length: some were read twice. The skipper's work is linear on its own.
+  const over = (): boolean => walked > bytes.length + 65_536 || work() > 4 * bytes.length + 65_536;
   const chains = new Map<number, MeteredFilter[] | null>(); // null: a reading that is no chain to meter
   let kept = 0;
   let readings = 0;
-  let elements = 0;
-  // Each element's readings (`filterCode`s), and how many readings the array has.
-  const array: (readonly number[])[] = [];
+  let walked = 0;
+  const array: number[] = []; // each element's readings, a `filterCode` bit each, up to one past `MAX_FILTER_NAMES`
+  let sets = 0; // every element's readings together
+  /** Reads the array from `first` into `array` and `sets`, a split name poppler's way or the other: whether a name split. */
+  const walk = (first: number, poppler: boolean): boolean => {
+    array.length = 0;
+    sets = 0;
+    let split = false;
+    for (let i = first; ; i = skip(i)) {
+      const from = i;
+      let set: number;
+      if (bytes[i] === 0x2f) {
+        let escaped = false;
+        let cut = false;
+        for (i += 1; i < bytes.length && NAME_END[bytes[i] as number] !== 1; i += 1) {
+          if (bytes[i] !== 0x23) continue;
+          escaped = true;
+          if (!splitsName(bytes, i, bytes.length)) continue;
+          cut = true;
+          if (poppler) i += 2;
+        }
+        // A split name is no metered filter either way: pdf.js's keeps the `#`, and the byte poppler
+        // makes (a hex digit times 16) is in none. A name with no escape is compared as it is.
+        set = 1 << (escaped ? filterCode(decodeName(bytes, from + 1, MAX_FILTER_NAME_CHARS).name) : plainFilterCode(bytes, from + 1, i));
+        split ||= cut;
+      } else if (isNumberStart(bytes[i])) {
+        // `N G R` of plain digits is object N; a reference spelled otherwise may be any object.
+        const run = numberRun(bytes, i, skip);
+        i = run.end;
+        if (!run.reference) {
+          walked += i - from;
+          return split; // a number: no reader applies a chain that holds one
+        }
+        set = run.plain && run.tokens === 2 ? objects.fetch(run.number) : objects.any;
+      } else return split;
+      walked += i - from;
+      if (over()) return false;
+      if (array.length <= MAX_FILTER_NAMES) array.push(set);
+      sets |= set;
+    }
+  };
   for (let open = bytes.indexOf(0x5b); open >= 0; open = bytes.indexOf(0x5b, open + 1)) {
     const first = skip(open + 1);
-    if (bytes[first] !== 0x2f && !isDigit(bytes[first]) && bytes[first] !== 0x2b && bytes[first] !== 0x2d) continue; // no name or reference
-    array.length = 0;
-    let product = 1;
-    let flate = false;
-    for (let i = first; ; i = skip(i)) {
-      let element: readonly number[];
-      if (bytes[i] === 0x2f) {
-        // Only a name starting `A`, `R`, `F` or an escape can be a metered filter.
-        const initial = bytes[i + 1];
-        const named = initial === 0x41 || initial === 0x52 || initial === 0x46 || initial === 0x23;
-        const { name, next } = named ? decodeName(bytes, i + 1, MAX_FILTER_NAME_CHARS) : { name: "", next: i + 1 };
-        element = ONE_READING[filterCode(name)] as readonly number[];
-        for (i = next; i < bytes.length && NAME_END[bytes[i] as number] !== 1; ) i += 1; // the rest of a long name
-      } else {
-        const reference = referenceAt(bytes, i, skip);
-        if (!reference) break;
-        element = fetch(reference.number);
-        i = reference.end;
+    if (bytes[first] !== 0x2f && !isNumberStart(bytes[first])) continue; // no name or reference
+    for (let poppler = false; ; poppler = true) {
+      const split = walk(first, poppler);
+      if (over()) return null;
+      if (sets & (1 << FLATE_CODE)) {
+        if (array.length > MAX_FILTER_NAMES) return null;
+        let codes = [0];
+        for (const set of array) {
+          const filters = READINGS[set] as readonly number[];
+          if ((readings += codes.length * (filters.length - 1)) > MAX_CHAIN_READINGS) return null;
+          if (filters.length === 1) codes = filters[0] ? codes.map((code) => code * 5 + (filters[0] as number)) : codes;
+          else codes = codes.flatMap((code) => filters.map((filter) => (filter ? code * 5 + filter : code)));
+        }
+        for (let code of codes) {
+          // A last ASCIIHex layer puts out less than it reads, and nothing after it inflates.
+          while (code % 5 === 1) code = Math.floor(code / 5);
+          if (chains.has(code)) continue;
+          const chain: MeteredFilter[] = [];
+          for (let rest = code; rest > 0; rest = Math.floor(rest / 5)) chain.unshift(FILTER_CODES[(rest % 5) - 1] as MeteredFilter);
+          const metered = chain.length > 1 && chain.includes(FLATE_FILTER);
+          chains.set(code, metered ? chain : null);
+          if (metered && (kept += 1) > MAX_CANDIDATE_CHAINS) return null;
+        }
       }
-      array.push(element);
-      product *= element.length;
-      flate ||= element.includes(FLATE_CODE);
-    }
-    elements += array.length;
-    if (work() + elements > 4 * bytes.length + 65_536) return null;
-    if (!flate) continue;
-    if (array.length > MAX_FILTER_NAMES || (readings += product - 1) > MAX_CHAIN_READINGS) return null;
-    let codes = [0];
-    for (const element of array) codes = codes.flatMap((code) => element.map((filter) => (filter ? code * 5 + filter : code)));
-    for (const code of codes) {
-      if (chains.has(code)) continue;
-      const chain: MeteredFilter[] = [];
-      for (let rest = code; rest > 0; rest = Math.floor(rest / 5)) chain.unshift(FILTER_CODES[(rest % 5) - 1] as MeteredFilter);
-      const metered = chain.length > 1 && chain.includes(FLATE_FILTER);
-      chains.set(code, metered ? chain : null);
-      if (metered && (kept += 1) > MAX_CANDIDATE_CHAINS) return null;
+      if (poppler || !split) break;
     }
   }
   return [...chains.values()].filter((chain) => chain !== null);

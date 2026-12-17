@@ -227,6 +227,14 @@ describe("extractPdfTextLayer", () => {
     ["a reference in a /F array", "<< /Length {length} /F [90 0 R] >>", "unsupported_filter_unparsed"],
     ["the empty name under /F", "<< /Length {length} /F / >>", "unsupported_filter_unparsed"],
     ["a text layer alone under /F", "<< /Length {length} /F [/AHx] >>", "unsupported_filter_unparsed"],
+    // References as poppler's lexer reads them: a sign ends a number, a bare sign is 0. Object 90.
+    ["a reference with an attached minus under /F", "<< /Length {length} /F 90- R >>", "unsupported_filter_unparsed"],
+    ["a reference with a bare minus under /F", "<< /Length {length} /F 90 - R >>", "unsupported_filter_unparsed"],
+    ["a reference with an attached minus in a /F array", "<< /Length {length} /F [90- R] >>", "unsupported_filter_unparsed"],
+    // `#` and one hex digit: poppler takes the next byte into the name, `%` and `(` too, so it reads
+    // the `/Filter` that the strict scan reads as a comment or a string.
+    ["a key that takes in a comment's %", "<< /Length {length} /X#7% 0 /Filter /FlateDecode\n0 >>", "unsupported_filter_unparsed"],
+    ["a name that takes in a string's (", "<< /Length {length} /A /X#7(/Filter /FlateDecode) >>", "unsupported_filter_unparsed"],
     // A dictionary a reader's parse gives up on: the strict chain is not taken on trust.
     ["an error token where a value belongs", "<< /Length {length} /Filter /FlateDecode /Foo ) >>", "unsupported_filter_unparsed"],
     ["dictionaries nested deeper than the reader parse follows", `<< /Length {length} /Filter /FlateDecode /A ${"<< /B ".repeat(70)}1 ${">> ".repeat(70)}>>`, "unsupported_filter_unparsed"],
@@ -262,6 +270,8 @@ describe("extractPdfTextLayer", () => {
   it.each([
     ["a /Filter name inside an array value", "<< /Length {length} /K [/Filter /FlateDecode] >>"],
     ["a /Filter name that is a value", "<< /Type /Filter /FlateDecode /Length {length} >>"],
+    // Poppler takes the `/` after `#7` into the name `/Xp`, so `Filter` is no key to it.
+    ["a /Filter whose / a name before it takes in", "<< /Length {length} /A /X#7/Filter /FlateDecode 0 >>"],
   ])("%s, a strict /Filter no reader's parse finds, routes, never the inflated bytes published", async (_label, dict) => {
     // pdftotext shows nothing of either: to poppler the dictionary has no filter, so the zlib bytes
     // are the content stream as stored.

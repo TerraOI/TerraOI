@@ -164,6 +164,23 @@ describe("parseFilterChain routes a filter a reader reads and the strict chain d
     ["a lone > where a value belongs", "<< /Filter /FlateDecode /Foo > /Bar 1 >>"],
     ["dictionaries nested past the reader parse's limit", `<< /Filter /FlateDecode /A ${"<< /B ".repeat(70)}1 ${">> ".repeat(70)}>>`],
     ["a last key with no value, which takes the dictionary's own >>", "<< /F [] /F [ 1 /Fl ] /F >>"],
+    // An array element that is no name: poppler decodes nothing past it, pdf.js throws.
+    ["a number in a later /F array", "<< /F [] /F [ 1 /Fl ] >>"],
+    ["a number after a name in a /Filter array", "<< /Filter [/FlateDecode 5] >>"],
+    // References spelled as poppler's lexer reads them (a bare sign is 0, a sign ends a number) or
+    // as pdf.js's does: object 6 either way, never a file specification.
+    ["a reference with a bare minus as /F", "<< /F 6 - R >>"],
+    ["a reference with an attached minus as /F", "<< /F 6- R >>"],
+    ["a reference with a signed generation as /F", "<< /F 6 +0 R >>"],
+    ["a reference with a point as /F", "<< /F 6. 0 R >>"],
+    ["a reference with an exponent as /F", "<< /F 6e0 0 R >>"],
+    ["a signed reference in a /F array", "<< /F [6- R] >>"],
+    ["a signed number as /F", "<< /F -1 >>"],
+    // `#` and one hex digit: poppler takes the next byte into the name, a delimiter too, pdf.js does not.
+    ["a key that swallows a comment's %", "<< /X#7% 0 /Filter /FlateDecode\n0 >>"],
+    ["a name that swallows a key's /", "<< /A /X#7/Filter /FlateDecode 0 >>"],
+    ["a name that swallows a string's (", "<< /A /X#7(/Filter /FlateDecode) >>"],
+    ["a name that swallows an array's ]", "<< /Filter [/FlateDecode /Cry#7]t /AHx] >>"],
   ])("%s", (_label, dict) => {
     expect(parseFilterChain(dict)).toEqual([UNREADABLE_FILTER]);
     expect(isFlateOnlyChain(parseFilterChain(dict))).toBe(false);
@@ -179,7 +196,6 @@ describe("parseFilterChain routes a filter a reader reads and the strict chain d
       "<< /Filters /FlateDecode /FFilter /FlateDecode /Fil#74ers /Fl >>",
       "<< /F (synthetic-external.bin) >>", // a file specification string (§7.3.8.2, Table 5)
       "<< /F << /Type /Filespec /F (synthetic-external.bin) >> >>",
-      "<< /F [] /F [ 1 /Fl ] >>",
       "<< /Fi /FlateDecode /Filte /Fl /Fil#74 /Fl /FilterX /Fl >>", // prefixes and extensions of Filter
       "<< /Type /Annot /F 4 >>", // annotation flags (Table 165): a number
       "<< /Title (/F /Fl) /T <2F462F466C> >>",
@@ -585,6 +601,56 @@ describe("candidateChains", () => {
       "ASCIIHexDecode FlateDecode",
     ]);
     expect(chains("[/AHx %c\n /Fl]")).toEqual(["ASCIIHexDecode FlateDecode"]);
+    // A last ASCIIHex layer is dropped: it puts out less than it reads, and nothing after it inflates.
+    expect(chains("[/Fl /AHx] [/A85 /Fl /AHx /AHx] [/A85 /Fl]")).toEqual(["ASCII85Decode FlateDecode"]);
+    // A name that opens with an escape.
+    expect(chains("[/#41Hx /Fl] [/AHx /#46l] [/#46lateDecode /#52L]")).toEqual(["ASCIIHexDecode FlateDecode", "FlateDecode RunLengthDecode"]);
+  });
+
+  it.each([
+    ["]", "[/AHx /Cry#7]t /Fl]"],
+    ["%", "[/AHx /Cry#7%t /Fl]"],
+    [")", "[/AHx /Cry#7)t /Fl]"],
+    ["[", "[/AHx /Cry#7[t /Fl]"],
+    ["a space", "[/AHx /Cry#7 t /Fl]"],
+  ])("reads an array on past a name that takes %s in after `#` and one hex digit, as poppler does", (_label, array) => {
+    // `/Cry#7]t` is `/Crypt` to poppler (0x70), which passes the bytes through; pdf.js ends the name,
+    // and the array, at the `]`. Both readings are kept.
+    expect(chains(array)).toEqual(["ASCIIHexDecode FlateDecode"]);
+    expect(chains(`[/Fl /AHx#7]] ${array.replace("/Fl", "/RL /Fl")}`)?.sort()).toEqual(["ASCIIHexDecode RunLengthDecode FlateDecode"]);
+  });
+
+  it.each([
+    ["a bare minus", "[8 - R /Fl]"],
+    ["a bare plus", "[8 + R /Fl]"],
+    ["an attached minus", "[8- R /Fl]"],
+    ["an attached plus", "[8+ R /Fl]"],
+    ["a signed generation, attached", "[8-0 R /Fl]"],
+    ["a plus generation, attached", "[8+0 R /Fl]"],
+    ["a sign on the R", "[8 -R /Fl]"],
+    ["a signed number", "[+8 0 R /Fl]"],
+    ["a sign and a line break (pdf.js)", "[+\n8 0 R /Fl]"],
+    ["a point (pdf.js)", "[8. 0 R /Fl]"],
+    ["a point in the generation (pdf.js)", "[8 0. R /Fl]"],
+    ["an exponent (pdf.js)", "[8e0 0 R /Fl]"],
+  ])("reads a reference spelled with %s as any name object, since a reader may lex it as object 8", (_label, array) => {
+    expect(chains(`8 0 obj /AHx endobj ${array}`)).toEqual(["ASCIIHexDecode FlateDecode"]);
+    expect(chains(`8 0 obj /AHx endobj 9 0 obj /RL endobj ${array}`)?.sort()).toEqual(["ASCIIHexDecode FlateDecode", "RunLengthDecode FlateDecode"]);
+  });
+
+  it("reads a reference after a name however it is spelled, and a plain one as the object it names", () => {
+    expect(chains("9 0 obj /RL endobj [/Fl 9 - R]")).toEqual(["FlateDecode RunLengthDecode"]);
+    expect(chains("8 0 obj /AHx endobj 9 0 obj /RL endobj [8 0 R /Fl]")).toEqual(["ASCIIHexDecode FlateDecode"]);
+    // A number with no `R` after it: no reader applies a chain that holds one.
+    expect(chains("8 0 obj /AHx endobj [/AHx 8 /Fl] [/AHx 8 0 /Fl]")).toEqual([]);
+  });
+
+  it("takes a name object for each number its header may be read as, an xref offset inside it included", () => {
+    // `28 0 obj` read from its `8` is `8 0 obj` to poppler and pdf.js; `08` is 8.
+    expect(chains("28 0 obj /AHx endobj [8 0 R /Fl]")).toEqual(["ASCIIHexDecode FlateDecode"]);
+    expect(chains("98 0 obj /A85 endobj [8 0 R /Fl] [98 0 R /Fl]")).toEqual(["ASCII85Decode FlateDecode"]);
+    expect(chains("108 0 obj /RL endobj [8 0 R /Fl]")).toEqual(["RunLengthDecode FlateDecode"]);
+    expect(chains("28 0 obj /AHx endobj [2 0 R /Fl] [7 0 R /Fl]")).toEqual([]);
   });
 
   it("reads each reference in an array as any `N G obj /Name` object numbered N, or as no filter without one", () => {
@@ -613,15 +679,44 @@ describe("candidateChains", () => {
     expect(chains(`[${"/Kid ".repeat(500)}] [${"9 0 R ".repeat(500)}]`)).toEqual([]);
     expect(chains(`1 0 obj /AHx endobj 1 0 obj /RL endobj ${"[1 0 R 1 0 R /Fl] ".repeat(1000)}`)).toHaveLength(4);
     expect(chains(`1 0 obj /AHx endobj 1 0 obj /RL endobj ${"[1 0 R 1 0 R /Fl] ".repeat(2000)}`)).toBeUndefined();
+    // Name objects, and the bytes its scan crosses: arrays opened in a comment read the same elements again.
+    const names = (count: number) => Array.from({ length: count }, (_, i) => `${i + 1} 0 obj /AHx endobj`).join(" ");
+    expect(chains(`${names(4_096)} [1 0 R /Fl]`)).toEqual(["ASCIIHexDecode FlateDecode"]);
+    expect(chains(`${names(4_097)} [1 0 R /Fl]`)).toBeUndefined();
+    const elements = (count: number) => `/${"A".repeat(31)}`.repeat(count);
+    expect(chains(`[%\n${elements(10_000)}] [/AHx /Fl]`)).toEqual(["ASCIIHexDecode FlateDecode"]);
+    expect(chains(`${"[%".repeat(4)}\n${elements(10_000)}] [/AHx /Fl]`)).toBeUndefined();
   });
 
   it("stays linear on 20 MB of arrays, names, references and comments", () => {
-    for (const unit of ["[/AHx /Fl] ", "[/F [/F [/F ", "[/AHx %", "[%", `[/${"#41".repeat(500)} `, "[1 0 R 2 0 R ", "1 0 obj /Kid ", "[/a %[/a\n/a "]) {
+    for (const unit of ["[/AHx /Fl] ", "[/F [/F [/F ", "[/AHx %", "[%", `[/${"#41".repeat(500)} `, "[1 0 R 2 0 R ", "1 0 obj /Kid ", "[/a %[/a\n/a ", "[/A#7]#7]#7] ", "[8 - R 8- R "]) {
       const bytes = ascii(unit.repeat(Math.floor(20_000_000 / unit.length)));
       const started = performance.now();
       candidateChains(bytes);
       expect(performance.now() - started, unit).toBeLessThan(750);
     }
+  });
+
+  it.each([
+    ["names", (k: number) => `${"[%".repeat(k)}\n`, `/${"A".repeat(31)}`],
+    ["short names", (k: number) => `${"[%".repeat(k)}\n`, "/A"],
+    ["references, with a name object", (k: number) => `9 0 obj /AHx endobj ${"[%".repeat(k)}\n`, "1 0 R "],
+    ["references, each line opening an array in its comment", () => "9 0 obj /AHx endobj\n", "1 0 R %[\n"],
+    ["names, each line opening an array in its comment", () => "", "/X %[\n"],
+  ])("refuses 20 MB of %s that arrays opened in comments read again, under the time limit", (_label, head, unit) => {
+    // Each `[` in a comment followed by `%` (or each `[` in a comment line) reads the elements after
+    // the comment again: past twice the file, the scan refuses.
+    for (const k of [16, 128, 2_000]) {
+      const top = head(k);
+      const bytes = ascii(`${top}${unit.repeat(Math.floor((20_000_000 - top.length) / unit.length))}`);
+      const started = performance.now();
+      expect(candidateChains(bytes), `${k}`).toBeNull();
+      expect(performance.now() - started, `${k}`).toBeLessThan(750);
+    }
+    const name = ascii(`${"[%".repeat(2_000)}\n/${"A".repeat(20_000_000)}`);
+    const started = performance.now();
+    expect(candidateChains(name)).toBeNull();
+    expect(performance.now() - started).toBeLessThan(750);
   });
 });
 

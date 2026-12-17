@@ -496,7 +496,7 @@ describe("verifyCapturedObject meters the readings a real reader takes of a stre
 
   it("any number of readings of a dictionary costs nothing more: what is metered is the bytes", async () => {
     // Capture used to meter each reading of the dictionary, and refuse past two. Now a data start that
-    // opens with a zlib header is inflated once whatever the dictionary says, and the one named chain
+    // opens with a zlib header is inflated once whatever the dictionary says, and the one candidate chain
     // with more than a FlateDecode (`[/AHx /Fl]`, `[/A85 /Fl]`) is applied there once each: plain
     // text, nothing to refuse; a bomb, refused.
     const dict = "<< /Length {length} /F /Fl /DecodeParms << /F [/AHx /Fl] >> /Filter /LZW /X [/F [/A85 /Fl]] >>";
@@ -703,8 +703,8 @@ describe("verifyCapturedObject meters what a reader inflates", () => {
     ["a /F beside a /Filter in an array", "<< /F [/Fl /Fl] /Length {length} /K [/Filter /FlateDecode] >>", "twice", ""],
     ["a /F beside a /Filter key, pdf.js's reading", "<< /Filter /FlateDecode /F [/Fl /Fl] /Length {length} >>", "twice", ""],
     // Dictionaries a reader-style parse gives up on, and `stream` bytes before their keyword.
-    ["an error token before a named chain", "<< /Length {length} /T (stream) /X ) /F [/AHx /Fl] >>", "hex", ""],
-    ["a named chain past nesting the reader parse follows", `<< /Length {length} /A ${"<< /B ".repeat(70)}1 ${">> ".repeat(70)}/F [/AHx /Fl] >>`, "hex", ""],
+    ["an error token before a candidate chain", "<< /Length {length} /T (stream) /X ) /F [/AHx /Fl] >>", "hex", ""],
+    ["a candidate chain past nesting the reader parse follows", `<< /Length {length} /A ${"<< /B ".repeat(70)}1 ${">> ".repeat(70)}/F [/AHx /Fl] >>`, "hex", ""],
     // A direct `/Length` that cuts a text layer short: readers decode it to its end-of-data marker.
     ["a /Length of 3 over ASCIIHex", "<< /Length 3 /Filter [/AHx /Fl] >>", "hex", ""],
     ["a /Length of 4 over ASCII85", "<< /Length 4 /Filter [/A85 /Fl] >>", "a85", ""],
@@ -712,7 +712,7 @@ describe("verifyCapturedObject meters what a reader inflates", () => {
     ["Crypt ahead of ASCIIHex", "<< /Length {length} /Filter [/Crypt /AHx /Fl] >>", "hex", ""],
     ["Crypt ahead of ASCII85 under /F", "<< /Length {length} /F [/Crypt /A85 /Fl] >>", "a85", ""],
     // A dictionary `scanObjects` ends early, at an `endobj` in one of its strings.
-    ["a named chain before an endobj in a string", "<< /Length {length} /Filter [/AHx /Fl] /T (endobj) >>", "hex", ""],
+    ["a candidate chain before an endobj in a string", "<< /Length {length} /Filter [/AHx /Fl] /T (endobj) >>", "hex", ""],
   ] as const)("%s: a bomb is quarantined, a small stream verifies", async (_label, dict, encoding, extra) => {
     const bomb = await build(dict, await encodings[encoding](2_000_000), extra);
     expect(await verify(bomb, LIMIT)).toMatchObject({ ok: false, outcome: "quarantined", reason: "decompression_bomb" });
@@ -794,14 +794,25 @@ describe("verifyCapturedObject meters what a reader inflates", () => {
     expect(await verify(await build(dict, await zlib(100)), LIMIT)).toMatchObject({ ok: false, reason: "malformed_pdf" });
   });
 
-  it("charges every decoded layer, and refuses exactly at the budget", async () => {
-    // 1,000 bytes of content, under ASCIIHex: the 2,000 hex digits decode to the zlib stream (its
-    // size charged), which inflates to the content (charged too).
+  it("charges every inflate and each text layer's growth, and refuses exactly at the budget", async () => {
+    // 1,000 bytes of content under ASCIIHex: the hex digits shrink to the zlib stream (nothing to
+    // charge: what a layer reads is charged already, here as the file), which inflates to the content.
     const zlibbed = await zlib(1_000 - "BT /F1 12 Tf 72 720 Td () Tj ET".length);
     const pdf = await build("<< /Length {length} /F [/AHx /Fl] >>", asciiHexEncode(zlibbed));
-    const total = zlibbed.length + 1_000;
-    expect(await verify(pdf, { maxDecompressedBytes: total })).toMatchObject({ ok: false, reason: "decompression_bomb" });
-    expect(await verify(pdf, { maxDecompressedBytes: total + 1 })).toMatchObject({ ok: true });
+    expect(await verify(pdf, { maxDecompressedBytes: 1_000 })).toMatchObject({ ok: false, reason: "decompression_bomb" });
+    expect(await verify(pdf, { maxDecompressedBytes: 1_001 })).toMatchObject({ ok: true });
+    // RunLength after an inflate: 100 runs of 128 copies, 201 bytes inflated (charged), then grown
+    // by 12,800 - 201. ASCII85 after one: 1,002 bytes inflated, 1,000 `z`s of them grown to 4 bytes each.
+    const runs = Uint8Array.from([...Array.from({ length: 100 }, () => [0x81, 0x41]).flat(), 0x80]);
+    const zeros = ascii(`${"z".repeat(1_000)}~>`);
+    for (const [chain, stored, total] of [
+      ["[/Fl /RL]", runs, 12_800],
+      ["[/Fl /A85]", zeros, 4_000],
+    ] as const) {
+      const layered = await build(`<< /Length {length} /F ${chain} >>`, deflateSync(stored));
+      expect(await verify(layered, { maxDecompressedBytes: total }), chain).toMatchObject({ ok: false, reason: "decompression_bomb" });
+      expect(await verify(layered, { maxDecompressedBytes: total + 1 }), chain).toMatchObject({ ok: true });
+    }
   });
 
   it("keeps the strict reading's verdict on an embedded file with `stream` bytes in its /Subtype", async () => {
@@ -1139,6 +1150,88 @@ describe("verifyCapturedObject's metering backstop", () => {
     }
   });
 
+  it.each([
+    // Poppler's lexer reads a bare sign as 0 and ends a number at a sign; pdf.js reads a point, an
+    // exponent and a sign before a line break too. Any reference not spelled `N G R` may be any name object.
+    ["a bare minus", "[93 - R /Fl]", "93 0 obj /AHx endobj\n"],
+    ["an attached minus", "[93- R /Fl]", "93 0 obj /AHx endobj\n"],
+    ["an attached generation", "[93+0 R /Fl]", "93 0 obj /AHx endobj\n"],
+    ["a signed number", "[+93 0 R /Fl]", "93 0 obj /AHx endobj\n"],
+    ["a point (pdf.js)", "[93. 0 R /Fl]", "93 0 obj /AHx endobj\n"],
+    ["a sign after a text layer", "[/AHx 94 - R]", "94 0 obj /Fl endobj\n"],
+    // An xref entry may point inside a longer header: `98 0 obj` read from its `8` is object 8.
+    ["an xref offset inside a longer header", "[8 0 R /Fl]", "98 0 obj /AHx endobj\n"],
+    // `#` and one hex digit: poppler takes the next byte into the name (`/Crypt`, which passes bytes
+    // through), a delimiter too, and reads the array on.
+    ["a name that takes in ]", "[/AHx /Cry#7]t /Fl]", ""],
+    ["a name that takes in %", "[/AHx /Cry#7%t /Fl]", ""],
+    ["a name that takes in )", "[/AHx /Cry#7)t /Fl]", ""],
+    ["a name that takes in [", "[/AHx /Cry#7[t /Fl]", ""],
+    ["an escaped first letter", "[/#41Hx /Fl]", ""],
+    ["an escaped FlateDecode", "[/AHx /#46l]", ""],
+  ])("meters a chain spelled with %s, which pdftotext decodes", async (_label, filter, extra) => {
+    const hex = asciiHexEncode(await zlib(2_000_000));
+    expect(await verify(await withObjects(object(90, `<< /Length {length} /Filter ${filter} >>`, hex), ascii(extra)), LIMIT)).toMatchObject({
+      ok: false,
+      reason: "decompression_bomb",
+    });
+    expect(await verify(await withObjects(object(90, `<< /Length {length} /Filter ${filter} >>`, asciiHexEncode(await zlib(100))), ascii(extra)), LIMIT)).toMatchObject({
+      ok: true,
+    });
+  });
+
+  it.each([
+    ["62 spaces", "[/AHx /AHx /Fl]", 62],
+    ["300 spaces", "[/AHx /AHx /Fl]", 300],
+    ["63 spaces, an ASCII85 group cut", "[/AHx /A85 /Fl]", 63],
+  ])("meters a chain whose inner text layer opens with %s, growing the prefix it decodes", async (_label, filter, spaces) => {
+    // The first prefix of the outer layer decodes to spaces and a part of the zlib header's digits:
+    // too short, or cut mid pair or group, to tell, so the prefix grows until it does.
+    const bomb = await deflateZlib(new Uint8Array(4_000_000));
+    const inner = latin1(filter.includes("A85") ? ascii85Encode(bomb) : asciiHexEncode(bomb));
+    const stored = asciiHexEncode(ascii(`${" ".repeat(spaces)}${inner}`));
+    expect(await verify(await withObjects(object(90, `<< /Length {length} /Filter ${filter} >>`, stored)), { maxDecompressedBytes: 1_000_000 })).toMatchObject({
+      ok: false,
+      reason: "decompression_bomb",
+    });
+  });
+
+  it("refuses a chain whose zlib header lies past the work cap, never passes it", async () => {
+    // Three ASCIIHex layers over 3.5 million spaces: each prefix grows four times and is decoded
+    // again, through every layer, until the work cap; the file is refused, not passed unread.
+    const bomb = await deflateZlib(new Uint8Array(4_000_000));
+    let text = latin1(ascii(`${" ".repeat(3_500_000)}${latin1(asciiHexEncode(bomb))}`));
+    for (let k = 0; k < 2; k += 1) text = latin1(asciiHexEncode(ascii(text)));
+    const { result, ms } = await timed(await withObjects(object(90, "<< /Length {length} /Filter [/AHx /AHx /AHx /Fl] >>", ascii(text))), { maxDecompressedBytes: 1_000_000 });
+    expect(ms).toBeLessThan(750);
+    expect(result).toMatchObject({ ok: false, outcome: "quarantined", reason: "scan_truncated" });
+  });
+
+  it("caps the tries of candidate chains at data starts, so they are refused under the time limit", async () => {
+    // Sixteen chains at 4,200 data starts are 67,200 tries, past 16 times MAX_STREAMS_INSPECTED; each
+    // decodes a byte or a few and finds no zlib header. At 4,000 data starts they are all tried: a
+    // RunLength layer that runs on to the end of the file under an ASCIIHex layer that ended at its
+    // `>` is decoded no further.
+    const layers = ["/AHx", "/A85", "/RL", "/Fl"];
+    const arrays = Array.from({ length: 16 }, (_, i) => `[${layers[i % 4]} ${layers[i >> 2]} /Fl]`).join(" ");
+    const starts = (count: number) => ascii(`90 0 obj\n<< /K ${arrays} >>\nendobj\n${"stream\n~>\n".repeat(count)}`);
+    const { result, ms } = await timed(await withObjects(starts(4_200)));
+    expect(ms).toBeLessThan(750);
+    expect(result).toMatchObject({ ok: false, outcome: "quarantined", reason: "scan_truncated" });
+    expect((await timed(await withObjects(starts(4_000)))).result).toMatchObject({ ok: true });
+  });
+
+  it("verifies a document under the budget whatever chain after a FlateDecode an array names: a text layer is charged its growth only", async () => {
+    // Three content streams inflate to 2.4 MB of the 3 MB; each output is decoded again as ASCII85,
+    // since `[/FlateDecode /ASCII85Decode]` is in the file. That shrinks it: charged in full, as it was,
+    // the document came to 1.8 times its volume. `[/Fl /AHx]` is not decoded at all (a last ASCIIHex
+    // layer never grows): decoded too, it took the work past its cap.
+    const streams = [0, 1, 2].map((i) => object(91 + i, "<< /Length {length} /Filter /FlateDecode >>", deflateSync(content(800_000 - i))));
+    const small = object(94, "<< /Length {length} /Filter [/FlateDecode /ASCII85Decode] >>", deflateSync(ascii85Encode(ascii("hello world ".repeat(100)))));
+    const bytes = await withObjects(...streams, small, ascii("95 0 obj\n<< /T ([/Fl /AHx]) >>\nendobj\n"));
+    expect(await verify(bytes, { maxDecompressedBytes: 3_000_000 })).toMatchObject({ ok: true, outcome: "verified" });
+  });
+
   it("does not meter a text layer over a bomb that no name says is there (the documented residual)", async () => {
     // `StreamMeter`'s residual: the stored bytes are ASCIIHex, not a zlib header, and no array in the
     // file names a text layer before a FlateDecode. The extractor routes such a stream (it never
@@ -1183,7 +1276,7 @@ describe("verifyCapturedObject's metering backstop", () => {
     expect(await verify(await withObjects(...streams(2)), LIMIT)).toMatchObject({ ok: true });
   });
 
-  it("caps the decodes and inflates, so thousands of tiny named chains are refused under the time limit", async () => {
+  it("caps the decodes and inflates, so thousands of tiny candidate chains are refused under the time limit", async () => {
     // Each chain is one ASCIIHex decode and one inflate of an empty zlib stream: 3,000 of them pass
     // `MAX_STREAMS_INSPECTED` together.
     const objects = Array.from({ length: 3_000 }, (_, i) => object(100 + i, "<< /Length {length} /Filter [/AHx /Fl] >>", ascii("78 9c 03 00 00 00 00 01>")));
@@ -1218,6 +1311,14 @@ describe("verifyCapturedObject's metering backstop", () => {
     for (let i = 0; i < pixels.length; i += 3) pixels.set([0x18, 0x95, 0x0a], i);
     const dict = "<< /Type /XObject /Subtype /Image /Width 800 /Height 600 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length {length} >>";
     expect(await verify(await withObjects(object(90, dict, pixels)))).toMatchObject({ ok: false, reason: "decompression_bomb" });
+    // The same pixels Flate-compressed, with a `[/Fl /Fl]` anywhere: a reader that applies that chain
+    // inflates them again, so they are.
+    const flate = dict.replace("/Length", "/Filter /FlateDecode /Length");
+    expect(await verify(await withObjects(object(90, flate, deflateSync(pixels))))).toMatchObject({ ok: true });
+    expect(await verify(await withObjects(object(90, flate, deflateSync(pixels)), ascii("91 0 obj\n<< /T ([/Fl /Fl]) >>\nendobj\n")))).toMatchObject({
+      ok: false,
+      reason: "decompression_bomb",
+    });
   });
 
   it.each([
@@ -1225,7 +1326,7 @@ describe("verifyCapturedObject's metering backstop", () => {
     ["ASCII85 over 19 MB of NULs", "[/A85 /Fl]", "Ga", 0x00],
     ["ASCIIHex over 19 MB of spaces", "[/AHx /Fl]", "78", 0x20],
     ["RunLength over 19 MB of one-byte runs", "[/RL /Fl]", "\x01", -1],
-  ])("stays under the time limit on 200 short named chains, each decoded on through %s", async (_label, chain, data, fill) => {
+  ])("stays under the time limit on 200 short candidate chains, each decoded on through %s", async (_label, chain, data, fill) => {
     // No end-of-data marker anywhere: every chain decodes to the end of the file, and the work cap
     // (the input each decode reads) or the budget (the spaces RunLength puts out) is what stops them.
     const head = concatBytes(Array.from({ length: 200 }, (_, i) => object(100 + i, `<< /Filter ${chain} /Length {length} >>`, ascii(data))));

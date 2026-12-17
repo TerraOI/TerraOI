@@ -179,8 +179,6 @@ function refusal(
 const WORK_PER_FILE_BYTE = 2;
 const WORK_PER_BUDGET_BYTE = 1;
 const WORK_SLACK = 1024 * 1024;
-/** What one chain's try at one data start costs, before any byte it reads. */
-const WORK_PER_TRY = 64;
 const READERS: readonly LayerReader[] = ["poppler", "pdfjs"];
 
 type MeterRefusal = "decompression_bomb" | "scan_truncated";
@@ -200,11 +198,12 @@ type MeterRefusal = "decompression_bomb" | "scan_truncated";
  *   where they differ; only a zlib header there decodes the whole chain. A chain after a FlateDecode
  *   continues from that start's inflate.
  *
- * Every byte put out is charged, a failed inflate's too; past the budget, `decompression_bomb`.
- * Inflates and whole-chain decodes are capped at `MAX_STREAMS_INSPECTED`, tries at
- * `MAX_CANDIDATE_CHAINS` per that, and work (bytes read, `inflateLenient`'s weights, `WORK_PER_TRY`
- * each try) at `WORK_PER_FILE_BYTE` times the file plus `WORK_PER_BUDGET_BYTE` times the budget; past a
- * cap, or past `candidateChains`' own, `scan_truncated`, never a pass.
+ * Every inflate's output is charged, a failed one's too, and a text layer's growth over what it read
+ * (ASCII85's `z`, RunLength's runs: the bytes it read were charged already, as the file or an
+ * inflate's output); past the budget, `decompression_bomb`. Inflates and whole-chain decodes are capped
+ * at `MAX_STREAMS_INSPECTED`, tries at `MAX_CANDIDATE_CHAINS` per that, and work (bytes read,
+ * `inflateLenient`'s weights) at `WORK_PER_FILE_BYTE` times the file plus `WORK_PER_BUDGET_BYTE` times
+ * the budget; past a cap, or past `candidateChains`' own, `scan_truncated`, never a pass.
  *
  * The residual, by design: a chain whose array or names a reader reads only from an object stream
  * (§7.5.7) or decrypts, so they are not in the file's bytes; text layers over a zlib stream that no
@@ -212,10 +211,18 @@ type MeterRefusal = "decompression_bomb" | "scan_truncated";
  * extractor decodes none of these (it routes them, `parseFilterChain`); only a third-party reader on
  * the isolated box could (plan §7). Capture does not claim to catch every bomb a reader could expand.
  *
- * It errs the safe way: data a reader takes as stored is inflated wherever it opens with a zlib
- * header, since any `stream` keyword may be the one a hostile xref pairs with a filter. The known
- * false positive: an uncompressed image whose pixels form a zlib header that inflates past the
- * budget (solid #18950A RGB: 0x18 0x95 is a valid header) is refused as a bomb.
+ * It errs the safe way, so it has known false positives: data at a data start, as stored, after a
+ * text layer or after an inflate a candidate chain applies, that opens with a zlib header readers
+ * accept and inflates past the budget is refused as a bomb, though no reading of its own dictionary
+ * inflates it: any `stream` keyword may be the one a hostile xref pairs with a filter, and any chain
+ * in the file may be the one a reader applies. Measured: solid uncompressed RGB images in about 2,000
+ * of the 16.7 million colours (#18950A among them: 0x18 0x95 is a valid header) inflate more than 3.2
+ * times, up to 86, so from about 750 KB of pixels the default budget is spent; a few 16-bit grey
+ * levels (56/234: 40 times); unwrapped ASCIIHex text of some #80xxxx colours (`80` is a valid header;
+ * #80BEF2: 78 times); and the same pixels Flate-compressed with a `[/Fl /Fl]` array anywhere in the
+ * file. And each chain that decodes on after a FlateDecode (but for a last ASCIIHex layer) reads every
+ * inflate's output again, as work: two of them (`[/Fl /A85]` and `[/Fl /RL]`) over 45 MB inflated
+ * pass the work cap, `scan_truncated`.
  */
 class StreamMeter {
   /** Data starts the strict metering inflated: their chains were tried from its output. */
@@ -252,7 +259,7 @@ class StreamMeter {
       flate = lenient.data;
     }
     for (const chain of this.chains) {
-      if (++this.tries > MAX_CANDIDATE_CHAINS * MAX_STREAMS_INSPECTED || this.spend(WORK_PER_TRY)) return "scan_truncated";
+      if (++this.tries > MAX_CANDIDATE_CHAINS * MAX_STREAMS_INSPECTED) return "scan_truncated";
       const refused = chain[0] !== "FlateDecode" ? this.meterChain(chain, this.file, at) : flate ? this.meterChain(chain.slice(1), flate, 0) : null;
       if (refused) return refused;
     }
@@ -278,8 +285,9 @@ class StreamMeter {
 
   /**
    * Whether `chain`'s text layers before its first FlateDecode decode to a zlib header from `at`,
-   * decoding only a prefix of each (four times longer each time a layer's cut is too short), true
-   * with no FlateDecode; null past the work cap.
+   * decoding only a prefix of each (four times longer each time a layer's cut is too short, unless a
+   * layer after the cut ended at its end-of-data marker, which more input does not move), true with
+   * no FlateDecode; null past the work cap.
    */
   private head(chain: readonly MeteredFilter[], input: Uint8Array, at: number, reader: LayerReader): { zlib: boolean; diverged: boolean } | null {
     const flate = chain.indexOf("FlateDecode");
@@ -288,6 +296,7 @@ class StreamMeter {
       let data = input;
       let from = at;
       let cut = false;
+      let ended = false;
       let diverged = false;
       for (let k = 0; k < flate; k += 1) {
         const limit = k === flate - 1 ? 2 : size;
@@ -295,10 +304,11 @@ class StreamMeter {
         if (this.spend(decoded.consumed)) return null;
         diverged ||= decoded.diverged;
         if (k < flate - 1) cut ||= decoded.data.length > limit;
+        if (k > 0) ended ||= decoded.consumed < data.length - from && decoded.data.length <= limit;
         data = decoded.data;
         from = 0;
       }
-      if (data.length - from >= 2 || !cut) return { zlib: zlibDataStart(data, from) >= 0, diverged };
+      if (data.length - from >= 2 || !cut || ended) return { zlib: zlibDataStart(data, from) >= 0, diverged };
     }
   }
 
@@ -315,8 +325,10 @@ class StreamMeter {
         if (inflated.refused) return { refused: inflated.refused, diverged };
         data = inflated.data;
       } else {
-        const decoded = decodeTextLayer(data, from, filter, reader, this.budget);
-        const refused = this.spend(decoded.consumed) ? "scan_truncated" : this.charge(decoded.data.length);
+        // Charged what it grows by over what it read (ASCII85's `z`, RunLength's runs): the bytes it
+        // read are charged already, as the file or an inflate's output. Past `limit` it grew past the budget.
+        const decoded = decodeTextLayer(data, from, filter, reader, this.budget + data.length - from);
+        const refused = this.spend(decoded.consumed) ? "scan_truncated" : this.charge(Math.max(0, decoded.data.length - decoded.consumed));
         if (refused) return { refused, diverged };
         diverged ||= decoded.diverged;
         data = decoded.data;
