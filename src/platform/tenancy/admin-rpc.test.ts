@@ -319,3 +319,77 @@ describe("createAdminRpcClient (T-202)", () => {
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 });
+
+describe("listInvitations (T-202, #179 ruling)", () => {
+  const ROW = {
+    id: "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+    email: "field.tech@company1.test",
+    role_id: ROLE,
+    status: "pending",
+    expires_at: "2026-12-24T14:05:00.123456+00:00",
+    created_at: "2026-12-17T14:05:00.123456+00:00",
+  };
+  const UNAVAILABLE = {
+    ok: false,
+    kind: "backend_failure",
+    message: SAFE_ADMIN_RPC_MESSAGE.backend_failure,
+  };
+
+  function listVia(respond: () => Response) {
+    const { fetchImpl, calls } = recordingFetch(async () => respond());
+    const client = createAdminRpcClient({
+      postgrestBaseUrl: "https://db.example/rest/v1",
+      publishableKey: PUBLISHABLE_KEY,
+      fetchImpl,
+    });
+    return { calls, outcome: client.listInvitations({ context: CTX, accessToken: TOKEN }) };
+  }
+
+  it("dials list_invitations_v1 with only the context's organisation and maps the rows", async () => {
+    const { calls, outcome } = listVia(() => okResponse([ROW]));
+    await expect(outcome).resolves.toEqual({
+      ok: true,
+      invitations: [
+        {
+          id: ROW.id,
+          email: ROW.email,
+          roleId: ROLE,
+          expiresAt: "2026-12-24T14:05:00.123Z",
+          createdAt: "2026-12-17T14:05:00.123Z",
+        },
+      ],
+    });
+    expect(calls).toEqual([
+      {
+        url: "https://db.example/rest/v1/rpc/list_invitations_v1",
+        body: { p_organisation_id: ORG },
+      },
+    ]);
+  });
+
+  it("an empty array is an empty list", async () => {
+    await expect(listVia(() => okResponse([])).outcome).resolves.toEqual({ ok: true, invitations: [] });
+  });
+
+  it.each([
+    ["no body", null],
+    ["a single object", ROW],
+    ["a row with no expiry", [{ ...ROW, expires_at: null }]],
+    ["a row that is not pending", [ROW, { ...ROW, status: "accepted" }]],
+    ["a malformed id", [{ ...ROW, id: "not-a-uuid" }]],
+  ])("refuses %s as a failure, never as an empty or shortened list", async (_label, data) => {
+    await expect(listVia(() => okResponse(data)).outcome).resolves.toEqual(UNAVAILABLE);
+  });
+
+  it.each(["42501", "28000"])("maps a %s refusal to tenancy", async (code) => {
+    await expect(listVia(() => errorResponse(code, 403)).outcome).resolves.toEqual({
+      ok: false,
+      kind: "tenancy",
+      message: SAFE_ADMIN_RPC_MESSAGE.tenancy,
+    });
+  });
+
+  it("maps a server error to backend_failure without repeating the database's text", async () => {
+    await expect(listVia(() => errorResponse("XX000", 500)).outcome).resolves.toEqual(UNAVAILABLE);
+  });
+});
