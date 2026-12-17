@@ -27,8 +27,12 @@ import { isUsableTokenPair, type SessionStore, type TokenCipher } from "./sessio
  *   3. for a recovery, the user's other sessions on this host go first — a reset that did not revoke
  *      is not reported as one;
  *   4. the caller's own membership, read as `current_membership_v1` with their token (no user argument
- *      to get wrong, ADR-0003 §3b); an `invited` row may be claimed, and the claim is not taken on
- *      trust — access follows the row as it is now;
+ *      to get wrong, ADR-0003 §3b). No row — the #179 model, where an invitee holds a
+ *      `tenant_invitations` row and no membership — or a legacy `invited` row is offered to
+ *      `redeem_invitation_v1`, which keys on `auth.uid()` and the provider-verified address in
+ *      `auth.users`, so it gets the user's own token and no address. A suspended or removed row is
+ *      never offered. The claim is not taken on trust — access follows the row as it is now, and a
+ *      claim that throws is a failure like any other read here;
  *   5. one host-only session, then — for a recovery — the set-password surface (plan §4.2: a reset
  *      that never sets a new password is only a second magic link); otherwise the workspace or the
  *      no-access surface.
@@ -72,7 +76,11 @@ export interface SignInCompletionPorts {
   /** Null means the token pair cannot be sealed, so there is no session to issue. */
   tokenCipher(): TokenCipher | null;
   findMembership(organisationId: string, accessToken: string): Promise<MembershipRecord | null>;
-  redeemInvitation(input: { organisationId: string; userId: string; email: string }): Promise<"redeemed" | "not_found" | "email_mismatch">;
+  /**
+   * `redeem_invitation_v1` as the signed-in user (T-201, #179 B5, #186 note): the database reads the
+   * caller from the token and the verified address from `auth.users`, so neither is an argument here.
+   */
+  redeemInvitation(input: { organisationId: string; accessToken: string }): Promise<"redeemed" | "not_found" | "email_mismatch">;
   /**
    * The revocation a completed password reset owes: every *other* session this user holds on this
    * host. Host-scoped like every other session rule — a company1 reset cannot reach a company2 row.
@@ -161,11 +169,10 @@ export async function completeSignIn(input: {
 
   try {
     let membership = await ports.findMembership(input.organisationId, identity.accessToken);
-    if (membership !== null && membership.status === "invited") {
+    if (membership === null || membership.status === "invited") {
       const claim = await ports.redeemInvitation({
         organisationId: input.organisationId,
-        userId: identity.userId,
-        email,
+        accessToken: identity.accessToken,
       });
       // "redeemed" is not taken on trust: access follows the row as it is now.
       if (claim === "redeemed") {

@@ -1,11 +1,11 @@
-import type { ObjectReadResult, ObjectStore } from "./object-store";
+import type { ObjectReadResult, ObjectRemoveResult, ObjectStore } from "./object-store";
 
 /**
  * Supabase Storage `ObjectStore` (#38): private bucket, caller's access token only — no service-role.
  *
  * The object key is the server-issued `object_ref` from `begin_upload_session_v1`
- * (`knowledge/<org>/uploads/<uuid>/object`). Storage RLS (migration) gates insert/select on that
- * path against an open session owned by the caller.
+ * (`knowledge/<org>/uploads/<uuid>/object`). Storage RLS (migrations) gates insert/select/delete on
+ * that path against an open session owned by the caller; delete is for refused captures (#40 item 5).
  */
 
 export const KNOWLEDGE_STORAGE_BUCKET = "knowledge";
@@ -59,6 +59,25 @@ export function createSupabaseObjectStore(config: SupabaseObjectStoreConfig): Ob
         return { status: "oversize", sizeBytes: buffer.byteLength };
       }
       return { status: "ok", bytes: buffer };
+    },
+
+    async remove(objectRef: string): Promise<ObjectRemoveResult> {
+      // Same header policy as readBounded: the caller's Bearer only (#366 status), so the bucket's
+      // delete policy decides, never a privileged key.
+      const response = await fetchImpl(
+        `${storageBase(config.supabaseUrl)}/object/${encodeURIComponent(KNOWLEDGE_STORAGE_BUCKET)}/${objectRef
+          .split("/")
+          .map(encodeURIComponent)
+          .join("/")}`,
+        {
+          method: "DELETE",
+          headers: { authorization: `Bearer ${config.accessToken}` },
+        },
+      );
+      if (response.status === 404 || response.status === 400) return { status: "missing" };
+      // The message names neither the key nor the token; callers log it as-is.
+      if (!response.ok) throw new Error("storage_delete_failed");
+      return { status: "removed" };
     },
   };
 }

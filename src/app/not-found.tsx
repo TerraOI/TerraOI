@@ -6,8 +6,7 @@ import Link from "next/link";
 import { shellHost } from "@/app/(tenant)/layout";
 import { AuthShell } from "@/components/auth/auth-shell";
 import styles from "@/components/auth/sign-in.module.css";
-import { BrandFact } from "@/components/brand/brand-fact";
-import { brandSurfaceContract } from "@/platform/branding/brand-modes";
+import { brandMetadata } from "@/platform/branding/brand-metadata";
 import { brandSourceReader, type BrandSourceEnv } from "@/platform/branding/brand-source";
 import { loadTenantBrand, type ResolvedBrand } from "@/platform/branding/load-tenant-brand";
 import { toSignInBrand } from "@/platform/branding/sign-in-brand";
@@ -36,26 +35,26 @@ async function resolveBrand(): Promise<ResolvedBrand> {
   return loadTenantBrand({ host: host ?? "", readSource: brandSourceReader(brandEnv()) });
 }
 
-/** The tab names the host's product, as the tenant layout's title does (#65 category 1). */
+/**
+ * The tab names the host's product, and the page carries the same descriptor, manifest, favicon and
+ * social metadata as the tenant layout (#65 category 1, #473): one shared builder, so a 404 outside the
+ * (tenant) group does not fall back to the root layout's provider description.
+ */
 export async function generateMetadata(): Promise<Metadata> {
   const { brand } = await resolveBrand();
-  return { title: `Page not found | ${brandSurfaceContract(brand, "metadata").productName}` };
+  return brandMetadata(brand, { pageTitle: "Page not found" });
 }
 
 export default async function NotFound() {
   const resolved = await resolveBrand();
   const isTenant = resolved.origin === "tenant";
+  // The routing fact (#65 category 2) through AuthShell's own island, only for a resolved tenant: the
+  // platform fallback on an unknown host shows no address, as the unknown-address page does (PR #20
+  // ruling).
   return (
-    <AuthShell brand={toSignInBrand(resolved.brand)}>
+    <AuthShell brand={toSignInBrand(resolved.brand)} host={isTenant ? resolved.brand.host : undefined}>
       <h1 className={styles.heading}>Page not found</h1>
       <p className={styles.body}>This page does not exist or is not available to you.</p>
-      {/* The routing fact (#65 category 2) only for a resolved tenant: the platform fallback on an
-          unknown host shows no address, as the unknown-address page does (PR #20 ruling). */}
-      {isTenant ? (
-        <p className={styles.body}>
-          Workspace address: <BrandFact kind="routing" host={resolved.brand.host} />
-        </p>
-      ) : null}
       <p className={styles.body}>
         <Link href={isTenant ? "/chat" : "/"}>{isTenant ? "Back to the workspace" : "Go to the home page"}</Link>
       </p>

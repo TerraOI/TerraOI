@@ -4,7 +4,7 @@ import { createTenantContext, type TenantContext } from "@/contracts/tenant-cont
 import type { TenantResolution } from "@/platform/tenancy/resolve-tenant-context";
 
 import { buildSyntheticPdf, sha256Hex, syntheticExecutableBytes } from "./fixtures";
-import type { ObjectReadResult } from "./object-store";
+import type { ObjectStore } from "./object-store";
 import {
   handleCompleteUpload,
   handleCreateUpload,
@@ -98,6 +98,7 @@ function makeFakeStore(options: FakeOptions = {}) {
   const jobs: { organisationId: string; sourceVersionId: string; stage: string; parserGeneration: string; indexGeneration: number }[] = [];
   const outbox: { organisationId: string; eventType: string; aggregateId: string }[] = [];
   const reads: string[] = [];
+  const removes: string[] = [];
   // The store's caller identity is the verified token, never a command argument (#163): this is the
   // fake's stand-in for auth.uid(), and makeDeps sets it to whoever the route actually resolved.
   const ident = { user: OWNER1 };
@@ -215,13 +216,13 @@ function makeFakeStore(options: FakeOptions = {}) {
     },
   };
 
-  return { store, sessions, versions, jobs, outbox, reads, mayPublish, mayRead, token: ident };
+  return { store, sessions, versions, jobs, outbox, reads, removes, mayPublish, mayRead, token: ident };
 }
 
-function makeObjects(objects: Map<string, Uint8Array>, fake: { reads: string[] }): {
-  objects: Map<string, Uint8Array>;
-  readBounded(ref: string, maxBytes: number): Promise<ObjectReadResult>;
-} {
+function makeObjects(
+  objects: Map<string, Uint8Array>,
+  fake: { reads: string[]; removes: string[]; sessions: Map<string, UploadSession> },
+): ObjectStore & { objects: Map<string, Uint8Array> } {
   return {
     objects,
     async readBounded(ref, maxBytes) {
@@ -230,6 +231,17 @@ function makeObjects(objects: Map<string, Uint8Array>, fake: { reads: string[] }
       if (!bytes) return { status: "missing" };
       if (bytes.byteLength > maxBytes) return { status: "oversize", sizeBytes: bytes.byteLength };
       return { status: "ok", bytes };
+    },
+    async remove(ref) {
+      fake.removes.push(ref);
+      // Mirrors the Storage RLS predicate `user_may_access_knowledge_object` (#40 item 5): only an
+      // open (`awaiting_upload`, unexpired) session admits the delete, so a remove issued after the
+      // refusal was recorded deletes nothing, exactly as the bucket would.
+      const session = [...fake.sessions.values()].find((s) => s.objectRef === ref);
+      if (!session || session.state !== "awaiting_upload" || Date.parse(session.expiresAt) <= Date.now()) {
+        return { status: "missing" };
+      }
+      return objects.delete(ref) ? { status: "removed" } : { status: "missing" };
     },
   };
 }
@@ -678,7 +690,72 @@ describe("POST /api/knowledge/uploads/:id/complete", () => {
       const session = fake.sessions.get(uploadId);
       expect(session?.state, testCase.label).toBe(testCase.state);
       expect(session?.reasonCode, testCase.label).toBe(testCase.code);
+      // #40 item 5: the refused bytes are not kept. The object is gone from the store, removed
+      // while the session was still open (the Storage RLS predicate admits nothing later).
+      expect(fake.removes, testCase.label).toEqual([objectRef]);
+      expect(objects.has(objectRef), testCase.label).toBe(false);
     }
+  });
+
+  it("a refused object is gone; an accepted one stays in place (#40 item 5)", async () => {
+    const refused = await capture(syntheticExecutableBytes());
+    expect(refused.fake.sessions.values().next().value?.state).toBe("quarantined");
+    expect(refused.fake.removes).toEqual([refused.objectRef]);
+
+    const fake = makeFakeStore();
+    const objects = new Map<string, Uint8Array>();
+    const deps = makeDeps({ fake, objects }) as UploadDeps;
+    const { uploadId, objectRef } = await begin(deps);
+    const bytes = await buildSyntheticPdf({ pages: [{ lines: ["Synthetic kept object."] }] });
+    objects.set(objectRef, bytes);
+    const response = await finish(deps, uploadId, bytes);
+    expect(response.status).toBe(200);
+    expect(fake.removes).toEqual([]);
+    expect(objects.get(objectRef)).toBe(bytes);
+  });
+
+  it("a remove that throws still records the refusal and answers the same safe code", async () => {
+    const fake = makeFakeStore();
+    const objects = new Map<string, Uint8Array>();
+    const base = makeDeps({ fake, objects });
+    const deps = {
+      ...base,
+      objects: {
+        readBounded: (base.objects as ObjectStore).readBounded,
+        remove: async (): Promise<never> => {
+          throw new Error("storage_delete_failed");
+        },
+      },
+    } as UploadDeps;
+    const { uploadId, objectRef } = await begin(deps);
+    const bytes = await buildSyntheticPdf({ encrypted: true });
+    objects.set(objectRef, bytes);
+    const response = await finish(deps, uploadId, bytes);
+    expect(response.status).toBe(422);
+    expect(await errorCode(response)).toBe("encrypted_pdf");
+    expect(fake.sessions.get(uploadId)?.state).toBe("quarantined");
+    expect(fake.sessions.get(uploadId)?.reasonCode).toBe("encrypted_pdf");
+  });
+
+  it("an object that has not landed calls neither remove nor recordOutcome", async () => {
+    const fake = makeFakeStore();
+    const outcomes: unknown[] = [];
+    const base = makeDeps({ fake, objects: new Map() });
+    const deps = {
+      ...base,
+      store: {
+        ...fake.store,
+        recordOutcome: async (cmd: unknown) => {
+          outcomes.push(cmd);
+        },
+      },
+    } as UploadDeps;
+    const { uploadId } = await begin(deps);
+    const response = await handleCompleteUpload(completeRequest(uploadId, { sha256: "0".repeat(64) }), deps);
+    expect(response.status).toBe(409);
+    expect(await errorCode(response)).toBe("object_missing");
+    expect(fake.removes).toEqual([]);
+    expect(outcomes).toEqual([]);
   });
 
   it("an object larger than the session bound is refused and never read whole", async () => {
