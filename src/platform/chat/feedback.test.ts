@@ -208,9 +208,24 @@ describe("rateAnswer: the eval draft (#102)", () => {
         rating: "incorrect",
         derived_from_run_id: RUN_ID,
         derived_from_message_id: ANSWER_ID,
+        case_type: "answerable",
       },
       p_organisation_id: ORG_COMPANY1,
     });
+  });
+
+  // #446 ruling, change 3 (FAQ-0030): with no case_type the SQL files every draft as `must_refuse`.
+  it.each(["answered", "partial", "refused"])("drafts an answerable case from either rating on a run that is %s", async (status) => {
+    const replies = { ...OK_REPLIES, chat_get_run_v1: { status: 200, body: { ...RUN, status, answerStatus: status } } };
+    for (const input of [
+      { runId: RUN_ID, kind: "incorrect" },
+      { runId: RUN_ID, kind: "suggest_correction", correctionText: "The manual covers this." },
+    ]) {
+      const { t, outcome } = run(input, replies);
+      expect(await outcome).toMatchObject({ ok: true, evalDraft: "drafted" });
+      const draft = t.calls.find((c) => c.rpc === "draft_eval_case_from_feedback_v1");
+      expect(draft?.body.p_body).toMatchObject({ rating: input.kind, case_type: "answerable" });
+    }
   });
 
   it("a suggested correction carries its text into the draft payload as data, not into the question", async () => {

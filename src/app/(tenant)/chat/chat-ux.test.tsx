@@ -340,9 +340,15 @@ describe("rating controls under a delivered answer (T-302, plan §7.4)", () => {
     channel.close();
   });
 
-  it("shows no controls on a refusal or an unavailable answer (nothing was answered to rate)", async () => {
+  // #446 ruling, change 2 (FAQ-0030): a wrongful refusal is worth reporting; an outage is not rated.
+  it("shows only Incorrect and Suggest correction on a refusal, and no controls on an unavailable answer", async () => {
     await deliver(refusedAnswer(RUN_ID, "The documents you may read do not cover this."));
-    expect(screen.queryByRole("group", RATE)).toBeNull();
+    const labels = within(screen.getByRole("group", RATE)).getAllByRole("button").map((control) => control.textContent);
+    expect(labels).toEqual(["Incorrect", "Suggest correction"]);
+    expect(screen.queryByRole("button", { name: /useful|save as knowledge/i })).toBeNull();
+    cleanup();
+    await deliver({ ...answeredFixture(RUN_ID), status: "partial" });
+    expect(screen.getByRole("button", { name: "Useful" })).toBeTruthy();
     cleanup();
     await deliver({ ...refusedAnswer(RUN_ID, "This expert is not available just now."), status: "unavailable", refusalKey: "unavailable" });
     expect(screen.queryByRole("group", RATE)).toBeNull();
