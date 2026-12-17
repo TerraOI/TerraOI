@@ -1,6 +1,6 @@
 import { constants, deflateRawSync, deflateSync, inflateSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
-import { ascii, ascii85Encode, concatBytes, deflateRuns, deflateZlib, longCodeDeflateBlock, misreadStoredZlib, tinyDynamicDeflateBlocks } from "./fixtures";
+import { ascii, ascii85Encode, concatBytes, deflateRuns, deflateZlib, longCodeDeflateBlock, misreadStoredZlib, oneBitCodeZlib, tinyDynamicDeflateBlocks } from "./fixtures";
 import {
   candidateChains,
   decodeTextLayer,
@@ -387,6 +387,19 @@ describe("decodeTextLayer", () => {
     expect(decodeTextLayer(ascii("41 42 43>"), 0, "ASCIIHexDecode", "pdfjs", 100, true, 5)).toMatchObject({ consumed: 5 });
     expect(Array.from(decodeTextLayer(ascii("87cURD]i,\"Ebo80~>"), 0, "ASCII85Decode", "pdfjs", 100, false, 7).data)).toEqual([0x48, 0x65, 0x6c, 0x6c]);
   });
+
+  it("starts small, so a layer that ends at once holds a kilobyte however much input and room it has", () => {
+    const text = concatBytes([ascii("x>"), new Uint8Array(1_000_000).fill(0x41)]);
+    for (const keep of [true, false]) {
+      const decoded = decodeTextLayer(text, 0, "ASCIIHexDecode", "poppler", 64 * 1024 * 1024, true, Number.POSITIVE_INFINITY, keep);
+      expect(decoded).toMatchObject({ consumed: 2, size: 1, diverged: true });
+      expect(decoded.data.buffer.byteLength).toBeLessThanOrEqual(1024);
+    }
+    // And grows to what it puts out: 750,000 bytes of ASCII85 zero groups.
+    const zeros = decodeTextLayer(new Uint8Array(187_500).fill(0x7a), 0, "ASCII85Decode", "poppler", 64 * 1024 * 1024);
+    expect(zeros.data).toHaveLength(750_000);
+    expect(zeros.data.every((byte) => byte === 0)).toBe(true);
+  });
 });
 
 describe("zlibDataStart and inflateLenient", () => {
@@ -560,6 +573,67 @@ describe("zlibDataStart and inflateLenient", () => {
     expect(inflateLenient(zlib, 2, 1_000_000, 10_000_000).end).toBe("ended");
   });
 
+  it("counts what it puts out as work, so the bytes slowest to put out stop at the work limit", () => {
+    // A byte out for each bit in: its input alone was the work, an eighth of what it cost.
+    const z = oneBitCodeZlib("literals", 10_000_000, "decoys");
+    const whole = inflateLenient(z, 2, 20_000_000);
+    expect(whole.end).toBe("ended");
+    expect(whole.work).toBeGreaterThan(whole.data.length + z.length - 2);
+    const stopped = inflateLenient(z, 2, 20_000_000, 1_000_000);
+    expect(stopped.end).toBe("work");
+    expect(stopped.work).toBeLessThan(1_000_000 + 64);
+    expect(stopped.data.length).toBeLessThan(1_000_000);
+    // A stored block and a long match are checked before they are put out, not after.
+    const stored = Uint8Array.of(0x78, 0x01, 0x01, 0x00, 0x10, 0xff, 0xef, ...new Uint8Array(4096).fill(0x41));
+    expect(inflateLenient(stored, 2, 10_000, 4_000)).toMatchObject({ end: "work", data: new Uint8Array(0) });
+    const runs = new Uint8Array(deflateSync(new Uint8Array(100_000))); // 258-byte matches
+    for (let workLimit = 10_000; workLimit < 10_300; workLimit += 1) {
+      const stopped = inflateLenient(runs, 2, 200_000, workLimit);
+      expect(stopped.end).toBe("work");
+      expect(stopped.work, String(workLimit)).toBeLessThanOrEqual(workLimit + 16);
+    }
+  });
+
+  it("given zlib's output, holds nothing while it puts out the same, and a buffer of its own from where it parts", async () => {
+    const streams = [
+      new Uint8Array(deflateSync(sample(200_000, 3))),
+      new Uint8Array(deflateSync(sample(200_000, 4), { level: 0 })), // stored blocks
+      oneBitCodeZlib("matches", 3_000_000, "random"),
+      oneBitCodeZlib("literals", 3_000_000, "decoys"),
+    ];
+    for (const zlib of streams) {
+      const same = new Uint8Array(inflateSync(zlib));
+      const plain = inflateLenient(zlib, 2, 10_000_000);
+      const inStep = inflateLenient(zlib, 2, 10, Number.POSITIVE_INFINITY, same); // `limit` is for what parts
+      expect(inStep).toMatchObject({ end: "ended", diverged: false, work: plain.work });
+      expect(inStep.data.buffer).toBe(same.buffer);
+      expect(inStep.data).toHaveLength(same.length);
+      // Where `same` runs on past it, its output is the start of `same`; past its end, it parts.
+      const longer = concatBytes([same, ascii("more")]);
+      expect(inflateLenient(zlib, 2, 10, Number.POSITIVE_INFINITY, longer)).toMatchObject({ diverged: false, data: same });
+      const shorter = same.subarray(0, same.length - 1);
+      const past = inflateLenient(zlib, 2, 10_000_000, Number.POSITIVE_INFINITY, shorter);
+      expect(past.diverged).toBe(true);
+      expect(Buffer.from(past.data).equals(Buffer.from(plain.data))).toBe(true);
+      // A byte that differs anywhere, in a literal, a match or a stored block: from there it is its own.
+      for (const at of [0, 1, 7, 70_000, Math.floor(same.length / 2), same.length - 1]) {
+        const changed = same.slice();
+        changed[at] = (changed[at] as number) ^ 1;
+        const parted = inflateLenient(zlib, 2, 10_000_000, Number.POSITIVE_INFINITY, changed);
+        expect(parted.diverged, String(at)).toBe(true);
+        expect(Buffer.from(parted.data).equals(Buffer.from(plain.data)), String(at)).toBe(true);
+        expect(parted.data.buffer).not.toBe(changed.buffer);
+        expect(inflateLenient(zlib, 2, at, Number.POSITIVE_INFINITY, changed).end, String(at)).toBe("over");
+      }
+    }
+    // poppler's reading of a stored block a byte late: zlib's output is 65,537 bytes.
+    const misread = misreadStoredZlib(deflateRuns("BT ET\n", 100));
+    const zlibOutput = new Uint8Array(inflateSync(misread));
+    const parted = inflateLenient(misread, 2, 1_000_000, Number.POSITIVE_INFINITY, zlibOutput);
+    expect(parted.diverged).toBe(true);
+    expect(Buffer.from(parted.data).equals(Buffer.from(inflateLenient(misread, 2, 1_000_000).data))).toBe(true);
+  });
+
   it("stays linear on 20 MB of empty blocks, and reports the work they cost", () => {
     // A fixed-Huffman block that is only its end code: ten bits in (0, 1, 0, then seven 0s), nothing
     // out. Four of them fill five bytes.
@@ -641,6 +715,18 @@ describe("mayHoldStoredBlock", () => {
       expect(mayHoldStoredBlock(data.subarray(offset % 4), output), `offset ${offset}`).toBe(true);
       expect(mayHoldStoredBlock(data.subarray(offset % 4), output.subarray(0, offset)), `offset ${offset}`).toBe(false);
     }
+  });
+
+  it("gives up (true) once its searches would pass the allowance a caller gives it, and draws it down", () => {
+    const payload = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+    const stored = Uint8Array.from([0x10, 0x20, payload.length, 0, ~payload.length & 0xff, 0xff, ...payload, 0x30]);
+    const output = new Uint8Array(1_000); // the payload is not in it: no stored block
+    expect(mayHoldStoredBlock(stored, output)).toBe(false);
+    const scan = { left: 4 * output.length };
+    expect(mayHoldStoredBlock(stored, output, scan)).toBe(false);
+    expect(scan.left).toBe(0);
+    expect(mayHoldStoredBlock(stored, output, scan)).toBe(true);
+    expect(mayHoldStoredBlock(stored, output, { left: 4 * output.length - 1 })).toBe(true);
   });
 
   /** A zlib stream and what zlib inflates it to. */

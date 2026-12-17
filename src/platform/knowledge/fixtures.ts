@@ -500,9 +500,14 @@ function canonicalCodes(lengths: readonly number[]): number[] {
 function adler32(bytes: Uint8Array): number {
   let a = 1;
   let b = 0;
-  for (const byte of bytes) {
-    a = (a + byte) % 65521;
-    b = (b + a) % 65521;
+  // 5,552 bytes at most between reductions keep both sums exact (zlib's NMAX).
+  for (let at = 0; at < bytes.length; at += 5552) {
+    for (let k = at, end = Math.min(at + 5552, bytes.length); k < end; k += 1) {
+      a += bytes[k] as number;
+      b += a;
+    }
+    a %= 65521;
+    b %= 65521;
   }
   return ((b << 16) | a) >>> 0;
 }
@@ -599,6 +604,98 @@ export function deflateRuns(text: string, matches: number): Uint8Array {
   for (let k = 0; k < matches; k += 1) w.code(2, 2);
   w.code(0, 1);
   return w.done();
+}
+
+/**
+ * A valid zlib stream that costs a reader's inflate (xpdf's `FlateStream`, `inflateLenient`) the most
+ * time for each byte it puts out, with a stored block in zlib's reading so that capture runs that
+ * inflate too: `lead` blocks, then a last dynamic block whose one 1-bit code is the literal `A`
+ * (`literals`: a byte out for each bit in) or a 3-byte match at distance 2 (`matches`: 3 bytes for
+ * every 2 bits), to about `total` bytes out. `decoys` leads with a fixed block whose literal codes
+ * spell eight LEN/NLEN pairs whose payloads are not in the output (each a search of the output), then
+ * a 19-byte stored block; `random` leads with a fixed block of 900,000 random literals, then an empty
+ * stored block (a sync flush). The 1-bit codes are all zero bits, so the bulk is zero bytes.
+ */
+export function oneBitCodeZlib(kind: "literals" | "matches", total: number, lead: "decoys" | "random"): Uint8Array {
+  const build = (split: boolean) => {
+    const w = deflateBitWriter();
+    const out: number[] = [];
+    w.bits(0, 1);
+    w.bits(1, 2); // fixed
+    const fixed = (symbol: number) =>
+      symbol < 144 ? w.code(0x30 + symbol, 8) : symbol < 256 ? w.code(0x190 + symbol - 144, 9) : symbol < 280 ? w.code(symbol - 256, 7) : w.code(0xc0 + symbol - 280, 8);
+    const literal = (value: number) => {
+      fixed(value);
+      out.push(value);
+    };
+    if (lead === "decoys") {
+      // Five 9-bit codes put the 8-bit ones on byte boundaries: 0x40 0x50 0x5f 0x4f are stored as
+      // 0e 01 f1 fe, a pair (LEN 270), and the 20 zeros after it as 0c bytes, which the output lacks.
+      for (let k = 0; k < 5; k += 1) literal(200);
+      for (let d = 0; d < 8; d += 1) for (const value of [0x40, 0x50, 0x5f, 0x4f, ...new Array<number>(20).fill(0)]) literal(value);
+    } else {
+      let state = 12345;
+      for (let k = 0; k < 900_000; k += 1) literal((state = (state * 1103515245 + 12345) >>> 0) % 144);
+    }
+    fixed(256);
+    w.bits(0, 3); // stored, not final
+    const payload = lead === "decoys" ? Array.from("0123456789abcdefXYZ", (ch) => ch.charCodeAt(0)) : [];
+    w.bytes([payload.length, 0, ~payload.length & 0xff, 0xff, ...payload]);
+    out.push(...payload);
+    w.bits(1, 1); // final
+    w.bits(2, 2); // dynamic
+    const literals = new Array<number>(258).fill(0);
+    if (kind === "literals") [literals[0x41], literals[0x42], literals[256]] = [1, 2, 2];
+    else [literals[0x41], literals[256], literals[257]] = [2, 2, 1];
+    const distances = [0, 1]; // one 1-bit code: distance 2
+    const lengthCodes = new Array<number>(19).fill(0);
+    for (const symbol of [0, 1, 2, 18]) lengthCodes[symbol] = 2;
+    const lengthCodeCodes = canonicalCodes(lengthCodes);
+    w.bits(1, 5); // 258 literal/length codes
+    w.bits(1, 5); // 2 distance codes
+    w.bits(15, 4);
+    for (const symbol of [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]) w.bits(lengthCodes[symbol] as number, 3);
+    const lengths = [...literals, ...distances];
+    for (let i = 0, runs = 0; i < lengths.length; ) {
+      let zeros = 0;
+      while (lengths[i + zeros] === 0 && zeros < 138) zeros += 1;
+      if (zeros >= 11) {
+        // One run cut in two, where that puts the symbols that follow on an even bit.
+        const cut = split && (runs += 1) === 1 ? 11 : zeros;
+        w.code(lengthCodeCodes[18] as number, 2);
+        w.bits(cut - 11, 7);
+        i += cut;
+        continue;
+      }
+      w.code(lengthCodeCodes[lengths[i] as number] as number, 2);
+      i += 1;
+    }
+    const codes = canonicalCodes(literals);
+    if (kind === "matches") {
+      for (let k = 0; k < 2; k += 1) w.code(codes[0x41] as number, 2);
+      out.push(0x41, 0x41);
+    }
+    return { w, out, codes };
+  };
+  let { w, out, codes } = build(false);
+  if (kind === "matches" && w.position() % 2 === 1) ({ w, out, codes } = build(true));
+  // The 1-bit code is 0 (and the distance code too): symbols up to a byte boundary, then zero bytes.
+  const step = kind === "literals" ? 1 : 3;
+  let made = 0;
+  while (w.position() % 8 !== 0) {
+    w.code(0, kind === "literals" ? 1 : 2);
+    made += step;
+  }
+  const zeros = Math.max(0, Math.floor((total - out.length - made) / (8 * (kind === "literals" ? 1 : 1.5))));
+  made += zeros * (kind === "literals" ? 8 : 12);
+  const head = w.done();
+  const end = deflateBitWriter();
+  end.code(codes[256] as number, 2);
+  const output = new Uint8Array(out.length + made);
+  output.set(out);
+  output.fill(0x41, out.length);
+  const adler = adler32(output);
+  return concatBytes([Uint8Array.of(0x78, 0x01), head, new Uint8Array(zeros), end.done(), Uint8Array.of(adler >>> 24, (adler >>> 16) & 0xff, (adler >>> 8) & 0xff, adler & 0xff)]);
 }
 
 /** One MiB past the production decompression budget (`MAX_DECOMPRESSED_BYTES`, 64 MiB). */

@@ -746,11 +746,16 @@ export function zlibDataStart(bytes: Uint8Array, at: number): number {
   return flg & 0x20 ? at + 6 : at + 2;
 }
 
-/** `inflateLenient`'s output; `end` is `over` past `limit`, `work` past `workLimit`; `work` is what it cost. */
+/**
+ * `inflateLenient`'s output; `end` is `over` past `limit`, `work` past `workLimit`; `work` is what it
+ * cost. Given `same`, `diverged` says the output left it, and `data` is then a buffer of its own;
+ * otherwise `data` is the start of `same` (all of it where the two are equal).
+ */
 interface LenientInflate {
   data: Uint8Array;
   end: "ended" | "over" | "work";
   work: number;
+  diverged: boolean;
 }
 
 /** Xpdf's `lengthDecode` and `distDecode`: literal/length codes 286 and 287 are matches of 258 bytes too. */
@@ -759,7 +764,7 @@ const LENGTH_EXTRA = Uint8Array.of(0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 
 const DIST_BASE = Uint16Array.of(1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577);
 const DIST_EXTRA = Uint8Array.of(0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13);
 const CODE_LENGTH_ORDER = Uint8Array.of(16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15);
-/** Work charged per block on top of its input bytes. */
+/** Work charged per block on top of the bytes it reads and puts out. */
 const BLOCK_WORK = 16;
 
 /** A Huffman code as xpdf's `compHuffmanCode` builds it: `codes[next maxLen bits]` is `length << 16 | symbol`. */
@@ -818,21 +823,38 @@ const DYNAMIC_TABLES: [FlateTable, FlateTable] = [
  * Raw DEFLATE from `start` as xpdf's `FlateStream` (poppler's and pdf.js's) decodes what zlib refuses:
  * codes 286 and 287 are 258-byte matches, a leading length code 16 repeats 0, bad codes are used
  * (`flateTable`), a stored block's LEN is read past the bytes read ahead (dropped) and its NLEN
- * unchecked, a match before the output's start copies zeroes, no Adler-32. Work is checked at each
- * code and before each table, so it stops at `workLimit` however the blocks are built.
+ * unchecked, a match before the output's start copies zeroes, no Adler-32. Work is what it reads, what
+ * it puts out and its tables, checked at each code, before each table and before each match or stored
+ * block is put out, so it stops at `workLimit` however the blocks are built.
+ *
+ * Given `same` (zlib's output from the same data), it holds nothing while its output is `same`'s: a
+ * byte is compared rather than written and a match reads `same`. Where they part it copies what came
+ * before into a buffer of its own and goes on there, under `limit` for the whole; before that, `limit`
+ * does not apply (the bytes are `same`'s, held and charged already).
  */
-export function inflateLenient(input: Uint8Array, start: number, limit: number, workLimit = Number.POSITIVE_INFINITY): LenientInflate {
+export function inflateLenient(input: Uint8Array, start: number, limit: number, workLimit = Number.POSITIVE_INFINITY, same?: Uint8Array): LenientInflate {
+  const most = Math.max(limit, 0);
+  const inputLength = input.length;
   let pos = start;
   let buf = 0;
   let size = 0;
-  let out = new Uint8Array(Math.min(Math.max(limit, 0), 1 << 14) + 258);
+  let inStep = same !== undefined;
+  const sameLength = same ? same.length : 0;
+  let out = same ?? new Uint8Array(Math.min(most, 1 << 14) + 258);
+  /** Where `out` is full, or `limit` is: a write at `n` needs `room` past it. */
+  let outEnd = inStep ? 0 : Math.min(out.length, most);
   let n = 0;
   let work = 0;
-  const finish = (end: LenientInflate["end"]): LenientInflate => ({ data: out.subarray(0, n), end, work: work + pos - start });
+  const finish = (end: LenientInflate["end"]): LenientInflate => ({
+    data: out.subarray(0, n),
+    end,
+    work: work + pos - start + n,
+    diverged: same !== undefined && !inStep,
+  });
   /** The next `count` bits, or -1 where the input ends (xpdf `getCodeWord`). */
   const bits = (count: number): number => {
     while (size < count) {
-      if (pos >= input.length) return -1;
+      if (pos >= inputLength) return -1;
       buf |= (input[pos++] as number) << size;
       size += 8;
     }
@@ -843,7 +865,7 @@ export function inflateLenient(input: Uint8Array, start: number, limit: number, 
   };
   /** The next symbol of `table`, or -1 where no code fits what is left (xpdf `getHuffmanCodeWord`). */
   const symbol = (table: FlateTable): number => {
-    while (size < table.maxLen && pos < input.length) {
+    while (size < table.maxLen && pos < inputLength) {
       buf |= (input[pos++] as number) << size;
       size += 8;
     }
@@ -854,35 +876,53 @@ export function inflateLenient(input: Uint8Array, start: number, limit: number, 
     size -= length;
     return entry & 0xffff;
   };
-  /** Room for `count` more output bytes, false past `limit`. */
+  /** Room for `count` more output bytes in a buffer of its own, false past `limit`. */
   const room = (count: number): boolean => {
-    if (n + count > limit) return false;
+    if (n + count > most) return false;
     if (n + count > out.length) {
-      const grown = new Uint8Array(Math.min(limit, Math.max(out.length * 2, n + count)) + 258);
+      const grown = new Uint8Array(Math.min(most, Math.max(out.length * 2, n + count)) + 258);
       grown.set(out.subarray(0, n));
       out = grown;
     }
+    outEnd = Math.min(out.length, most);
+    return true;
+  };
+  /** Parts from `same` at `n`, with room for `count` more; false past `limit`. */
+  const leave = (count: number): boolean => {
+    inStep = false;
+    if (n + count > most) return false;
+    const own = new Uint8Array(Math.min(most, Math.max(2 * n, n + count, 1 << 14)) + 258);
+    own.set(out.subarray(0, n));
+    out = own;
+    outEnd = Math.min(out.length, most);
     return true;
   };
   const lengths = new Uint8Array(288 + 30);
   const codeLengths: FlateTable = { codes: new Uint32Array(1 << 7), maxLen: 0 };
   for (;;) {
-    if (work + pos - start > workLimit) return finish("work");
+    if (work + pos - start + n > workLimit) return finish("work");
     work += BLOCK_WORK;
     const header = bits(3);
     if (header < 0 || header >> 1 === 3) return finish("ended");
     let literals = FIXED_LITERALS;
     let distances = FIXED_DISTANCES;
     if (header >> 1 === 0) {
-      if (pos + 4 > input.length) return finish("ended");
+      if (pos + 4 > inputLength) return finish("ended");
       const length = (input[pos] as number) | ((input[pos + 1] as number) << 8);
       pos += 4;
       buf = 0;
       size = 0;
-      const count = Math.min(length, input.length - pos);
-      if (!room(count)) return finish("over");
-      out.set(input.subarray(pos, pos + count), n);
-      n += count;
+      const count = Math.min(length, inputLength - pos);
+      if (work + pos - start + n + count > workLimit) return finish("work");
+      let k = 0;
+      if (inStep) {
+        const stop = Math.min(count, sameLength - n);
+        while (k < stop && out[n + k] === input[pos + k]) k += 1;
+        n += k;
+        if (k < count && !leave(count - k)) return finish("over");
+      } else if (!room(count)) return finish("over");
+      out.set(input.subarray(pos + k, pos + count), n);
+      n += count - k;
       pos += count;
       if (count < length) return finish("ended");
     } else {
@@ -897,7 +937,7 @@ export function inflateLenient(input: Uint8Array, start: number, limit: number, 
           if (length < 0) return finish("ended");
           lengths[CODE_LENGTH_ORDER[k] as number] = length;
         }
-        let cost = flateTable(lengths, 0, 19, codeLengths, workLimit - work - pos + start);
+        let cost = flateTable(lengths, 0, 19, codeLengths, workLimit - work - pos + start - n);
         if (cost < 0) return finish("work");
         work += cost;
         for (let index = 0, previous = 0; index < nlen + ndist; ) {
@@ -915,32 +955,76 @@ export function inflateLenient(input: Uint8Array, start: number, limit: number, 
           index += repeat;
         }
         [literals, distances] = DYNAMIC_TABLES;
-        cost = flateTable(lengths, 0, nlen, literals, workLimit - work - pos + start);
+        cost = flateTable(lengths, 0, nlen, literals, workLimit - work - pos + start - n);
         if (cost >= 0) work += cost;
-        cost = cost < 0 ? -1 : flateTable(lengths, nlen, ndist, distances, workLimit - work - pos + start);
+        cost = cost < 0 ? -1 : flateTable(lengths, nlen, ndist, distances, workLimit - work - pos + start - n);
         if (cost < 0) return finish("work");
         work += cost;
       }
+      // `symbol` inlined: this loop is where the time goes. Past `cap`, `pos + n` is past the work limit.
+      const codes = literals.codes;
+      const maxLen = literals.maxLen;
+      const mask = (1 << maxLen) - 1;
+      const distanceCodes = distances.codes;
+      const distanceMaxLen = distances.maxLen;
+      const distanceMask = (1 << distanceMaxLen) - 1;
+      const cap = workLimit - work + start;
       for (;;) {
-        if (work + pos - start > workLimit) return finish("work");
-        const code = symbol(literals);
-        if (code < 0) return finish("ended");
+        if (pos + n > cap) return finish("work");
+        while (size < maxLen && pos < inputLength) {
+          buf |= (input[pos++] as number) << size;
+          size += 8;
+        }
+        const entry = codes[buf & mask] as number;
+        const codeLength = entry >>> 16;
+        if (size === 0 || size < codeLength || codeLength === 0) return finish("ended");
+        buf >>>= codeLength;
+        size -= codeLength;
+        const code = entry & 0xffff;
         if (code < 256) {
-          if (!room(1)) return finish("over");
+          if (inStep) {
+            if (n < sameLength && out[n] === code) {
+              n += 1;
+              continue;
+            }
+            if (!leave(1)) return finish("over");
+          } else if (n >= outEnd && !room(1)) return finish("over");
           out[n++] = code;
           continue;
         }
         if (code === 256) break;
-        const lengthExtra = bits(LENGTH_EXTRA[code - 257] as number);
-        const distanceCode = lengthExtra < 0 ? -1 : symbol(distances);
-        const distanceExtra = distanceCode < 0 ? -1 : bits(DIST_EXTRA[distanceCode] as number);
+        const lengthBits = LENGTH_EXTRA[code - 257] as number;
+        const lengthExtra = lengthBits === 0 ? 0 : bits(lengthBits);
+        if (lengthExtra < 0) return finish("ended");
+        while (size < distanceMaxLen && pos < inputLength) {
+          buf |= (input[pos++] as number) << size;
+          size += 8;
+        }
+        const distanceEntry = distanceCodes[buf & distanceMask] as number;
+        const distanceLength = distanceEntry >>> 16;
+        if (size === 0 || size < distanceLength || distanceLength === 0) return finish("ended");
+        buf >>>= distanceLength;
+        size -= distanceLength;
+        const distanceCode = distanceEntry & 0xffff;
+        const distanceBits = DIST_EXTRA[distanceCode] as number;
+        const distanceExtra = distanceBits === 0 ? 0 : bits(distanceBits);
         if (distanceExtra < 0) return finish("ended");
         const length = (LENGTH_BASE[code - 257] as number) + lengthExtra;
         const distance = (DIST_BASE[distanceCode] as number) + distanceExtra;
-        if (!room(length)) return finish("over");
-        if (distance === 1 && n > 0) out.fill(out[n - 1] as number, n, n + length);
-        else for (let k = n; k < n + length; k += 1) out[k] = k >= distance ? (out[k - distance] as number) : 0;
-        n += length;
+        const stop = n + length;
+        if (pos + stop > cap) return finish("work");
+        if (inStep) {
+          const end = Math.min(stop, sameLength);
+          let k = n;
+          if (distance <= n) while (k < end && out[k] === out[k - distance]) k += 1;
+          else while (k < end && out[k] === (k >= distance ? (out[k - distance] as number) : 0)) k += 1;
+          n = k;
+          if (k === stop) continue;
+          if (!leave(stop - k)) return finish("over");
+        } else if (stop > outEnd && !room(length)) return finish("over");
+        if (distance <= n) for (let k = n; k < stop; k += 1) out[k] = out[k - distance] as number;
+        else for (let k = n; k < stop; k += 1) out[k] = k >= distance ? (out[k - distance] as number) : 0;
+        n = stop;
       }
     }
     if (header & 1) return finish("ended");
@@ -973,19 +1057,20 @@ const LITTLE_ENDIAN = new Uint8Array(Uint32Array.of(1).buffer)[0] === 1;
  * A stored block in zlib's reading has, at a byte, LEN and NLEN = ~LEN (zlib checks it), LEN bytes
  * after them inside `stored`, and those bytes verbatim in `inflated`. True at the first place all
  * three may hold (a payload under 8 bytes is not looked for), past `MAX_STORED_CHECKS` places with
- * the first two, or past `MAX_WORD_HITS` near-matches of one payload (it is then cheaper to run the
- * inflate). The pairs are found four bytes a word; each place costs four native searches of
- * `inflated`'s words, so a file's worth of Flate costs about one fast pass, and at most eight passes
- * over the budget (what every strict output together may hold), about 200 ms.
+ * the first two, past `MAX_WORD_HITS` near-matches of one payload, or once its searches would pass
+ * `scan.left` bytes (a caller's allowance across a file, which each search draws down): it is then
+ * cheaper to run the inflate. The pairs are found four bytes a word; each place costs four native
+ * searches of `inflated`'s words (four times its length in `scan`, about 30 ms over 64 MiB), so a
+ * file's worth of Flate costs about one fast pass.
  */
-export function mayHoldStoredBlock(stored: Uint8Array, inflated: Uint8Array): boolean {
+export function mayHoldStoredBlock(stored: Uint8Array, inflated: Uint8Array, scan = { left: Number.POSITIVE_INFINITY }): boolean {
   let checks = 0;
   const end = stored.length - 3;
   const holds = (p: number): boolean => {
     if (((stored[p] as number) ^ (stored[p + 2] as number)) !== 0xff || ((stored[p + 1] as number) ^ (stored[p + 3] as number)) !== 0xff) return false;
     const length = (stored[p] as number) | ((stored[p + 1] as number) << 8);
     if (p + 4 + length > stored.length) return false;
-    if (length < 8 || (checks += 1) > MAX_STORED_CHECKS) return true;
+    if (length < 8 || (checks += 1) > MAX_STORED_CHECKS || (scan.left -= 4 * inflated.length) < 0) return true;
     return containsBytes(inflated, stored.subarray(p + 4, p + 4 + Math.min(length, 16)));
   };
   let p = 0;
@@ -1029,6 +1114,13 @@ function containsBytes(haystack: Uint8Array, needle: Uint8Array): boolean {
   return false;
 }
 
+/** ASCIIHex's reading of each byte: a digit's value, else `HEX_END` (`>`), `HEX_SPACE` or -1. */
+const HEX_END = -3;
+const HEX_SPACE = -2;
+const HEX_VALUES = Int8Array.from({ length: 256 }, (_, code) =>
+  code === 0x3e ? HEX_END : code === 0x20 || (code >= 0x09 && code <= 0x0d) ? HEX_SPACE : hexDigit(code),
+);
+
 /** The text layers (§7.4.2, §7.4.3, §7.4.5), and which reader's decoding of them to follow. */
 export type TextLayer = "ASCIIHexDecode" | "ASCII85Decode" | "RunLengthDecode";
 export type LayerReader = "poppler" | "pdfjs";
@@ -1037,7 +1129,7 @@ export type LayerReader = "poppler" | "pdfjs";
  * Decodes one text layer from `at` as `reader` does, to its end-of-data marker or the input's end,
  * stopping past `limit` bytes out or `maxRead` bytes in; `consumed` is the input read and `size` the
  * bytes put out. What it holds is at most `limit` plus 132 bytes, so a caller bounds the allocation
- * and the work before the call; not `keep`, it holds 64 KB at most and `data` is only its last part
+ * and the work before the call; not `keep`, it holds 1 KB at most and `data` is only its last part
  * (for a caller that needs the size alone). Not `final` (`input` is only the start of a layer's
  * output), a part digit pair or group at its end is left for the bytes after it, so what comes out
  * is the start of what the whole would. `diverged` says the readers differ here: an ASCIIHex
@@ -1057,7 +1149,8 @@ export function decodeTextLayer(
   const end = Math.min(input.length, at + Math.max(maxRead, 0));
   // A layer puts out at most 128 bytes past `limit` (a run) before it stops: the most it holds.
   const most = Math.max(limit, 0) + 132;
-  let out = new Uint8Array(Math.min(most, 1 << 16, 4 * Math.max(end - at, 0) + 132));
+  // Small at first: a walk whose layer ends at once (`x>>`) costs a byte of work, so holds next to nothing.
+  let out = new Uint8Array(Math.min(most, 1 << 10, 4 * Math.max(end - at, 0) + 132));
   let n = 0; // bytes put out
   let w = 0; // where the next goes in `out`: `n`, unless not `keep`
   let diverged = false;
@@ -1068,21 +1161,20 @@ export function decodeTextLayer(
       w = 0; // `out` holds 132 bytes or more, and a step puts out 128 at most
       return;
     }
-    const grown = new Uint8Array(Math.min(Math.max(out.length * 2, w + count), most));
+    const grown = new Uint8Array(Math.min(Math.max(out.length * 4, w + count), most));
     grown.set(out.subarray(0, w));
     out = grown;
   };
   if (layer === "ASCIIHexDecode") {
     let high = -1;
     for (; i < end && n <= limit; i += 1) {
-      const code = input[i] as number;
-      if (code === 0x3e) {
-        i += 1; // `>`
-        break;
-      }
-      let digit = hexDigit(code);
+      let digit = HEX_VALUES[input[i] as number] as number;
       if (digit < 0) {
-        if (code === 0x20 || (code >= 0x09 && code <= 0x0d)) continue; // whitespace to both
+        if (digit === HEX_END) {
+          i += 1; // `>`
+          break;
+        }
+        if (digit === HEX_SPACE) continue; // whitespace to both
         diverged = true;
         if (reader === "pdfjs") continue;
         digit = 0;
@@ -1117,7 +1209,10 @@ export function decodeTextLayer(
       }
       if (w + 4 > out.length) grow(4);
       if (code === 0x7a && count === 0) {
-        out.fill(0, w, w + 4);
+        out[w] = 0;
+        out[w + 1] = 0;
+        out[w + 2] = 0;
+        out[w + 3] = 0;
         w += 4;
         n += 4;
         continue;

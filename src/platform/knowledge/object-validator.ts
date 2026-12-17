@@ -176,19 +176,29 @@ function refusal(
   };
 }
 
-/** `StreamMeter`'s work cap: input read plus `inflateLenient`'s weights, per file byte and budget byte, plus slack. */
+/**
+ * `StreamMeter`'s work cap, per file byte and budget byte, plus slack: input read, what a text layer
+ * puts out for the next and what an inflate puts out, and `inflateLenient`'s tables and blocks. The
+ * inflates' outputs together fit the budget, so they take one of its units, and a file of large
+ * outputs that `inflateLenient` reads again (where a stored block may be) and a chain reads too keeps
+ * the room it had. A unit costs 1 to 3 ns (the most: an inflate's 1-bit codes, ASCIIHex's head
+ * rounds), so the cap on 20 MiB at the default budget (about 143 million) stays within the time
+ * limit with zlib's inflate and the stored-block searches beside it.
+ */
 const WORK_PER_FILE_BYTE = 2;
-const WORK_PER_BUDGET_BYTE = 1;
+const WORK_PER_BUDGET_BYTE = 1.5;
 const WORK_SLACK = 1024 * 1024;
+/**
+ * The longest prefix of a text layer `StreamMeter.head` decodes to reach a FlateDecode's two header
+ * bytes; past it, `scan_truncated`. A writer's layers reach them within a few bytes, and a round
+ * holds its prefix: this keeps one at 16 MiB however much work is left.
+ */
+const MAX_TEXT_PREFIX = 16 * 1024 * 1024;
+/** `mayHoldStoredBlock`'s searches across a file, in bytes per budget byte: one search of a whole budget's output, about 30 ms. */
+const STORED_SCAN_PER_BUDGET_BYTE = 4;
 const READERS: readonly LayerReader[] = ["poppler", "pdfjs"];
 
 type MeterRefusal = "decompression_bomb" | "scan_truncated";
-
-const sameBytes = (a: Uint8Array, b: Uint8Array): boolean => {
-  if (a.length !== b.length) return false;
-  for (let k = 0; k < a.length; k += 1) if (a[k] !== b[k]) return false;
-  return true;
-};
 
 /**
  * What a lenient reader (poppler, pdf.js) may inflate beyond the strict metering (plan §7.2 step 2),
@@ -203,23 +213,29 @@ const sameBytes = (a: Uint8Array, b: Uint8Array): boolean => {
  *   zlib accepts the two differ only at a stored block xpdf reads one or two bytes late (after a
  *   dynamic block), which can hide another, bigger stream in its payload. So where zlib's reading
  *   may hold a stored block (`mayHoldStoredBlock`, a necessary condition, cheap on real files),
- *   `inflateLenient` runs too and the larger output is charged.
+ *   `inflateLenient` runs too, in step with zlib's output: it holds nothing while the two agree, and
+ *   where they part its whole output is held and charged as well.
  * - **Every candidate chain at every data start**: each chain of a FlateDecode and more that an array
  *   anywhere in the file spells (`candidateChains`: `[/AHx /Fl]`, `[/Fl /Fl]`, `[8 0 R /Fl]` with
  *   `8 0 obj /A85`) is tried at each data start. Its text layers are decoded only as far as the first
  *   FlateDecode's two header bytes (`decodeTextLayer`, growing the prefix as needed), each reader's way
  *   where they differ; only a zlib header there decodes the whole chain. A chain after a FlateDecode
- *   continues from that start's inflate (a strict start's: from both outputs, where they differ).
+ *   continues from that start's inflate (a strict start's: from zlib's output and, where it differs,
+ *   from xpdf's too).
  *
  * Every inflate's output is charged, a failed one's too, and a text layer's growth over what it read
  * (ASCII85's `z`, RunLength's runs: the bytes it read were charged already, as the file or an
  * inflate's output); past the budget, `decompression_bomb`. Inflates (but a strict start's, which
  * `scanObjects` bounds) are capped at `MAX_STREAMS_INSPECTED`, tries at `MAX_CANDIDATE_CHAINS` per
- * that, and work (bytes read, what a text layer puts out for the next, `inflateLenient`'s weights) at
+ * that, and work (bytes read, what a text layer or an inflate puts out, `inflateLenient`'s tables) at
  * `WORK_PER_FILE_BYTE` times the file plus `WORK_PER_BUDGET_BYTE` times the budget; past a cap, or
- * past `candidateChains`' own, `scan_truncated`, never a pass. Every decode is bounded by the work left
- * before it runs, so none decodes or holds more than the cap, and a text layer holds at most that and
- * the budget (the last of a chain, only a part).
+ * past `candidateChains`' own, `scan_truncated`, never a pass. Each text-layer decode and each
+ * `inflateLenient` is bounded by the work left before it runs, so none decodes more than the cap, and
+ * none holds more than that and the budget (a chain's last text layer, only a part). Outside the work
+ * cap, bounded by the budget alone: zlib's inflate at strict starts (its outputs together fit the
+ * budget, as they always have) and `mayHoldStoredBlock`'s searches of them (at most
+ * `STORED_SCAN_PER_BUDGET_BYTE` times the budget across a file; past that it says a stored block may
+ * be there, and the inflate it then lets run is work).
  *
  * The residual, by design: a chain whose array or names a reader reads only from an object stream
  * (§7.5.7) or decrypts, so they are not in the file's bytes; text layers over a zlib stream that no
@@ -236,17 +252,20 @@ const sameBytes = (a: Uint8Array, b: Uint8Array): boolean => {
  * times, up to 86, so from about 750 KB of pixels the default budget is spent; a few 16-bit grey
  * levels (56/234: 40 times); unwrapped ASCIIHex text of some #80xxxx colours (`80` is a valid header;
  * #80BEF2: 78 times); and the same pixels Flate-compressed with a `[/Fl /Fl]` array anywhere in the
- * file. And each chain that decodes on after a FlateDecode (but for a last ASCIIHex layer) reads every
- * inflate's output again, as work: two of them (`[/Fl /A85]` and `[/Fl /RL]`) over 45 MB inflated
- * pass the work cap, `scan_truncated`.
+ * file. A strict stream that zlib and xpdf inflate differently is charged both outputs. And each chain
+ * that decodes on after a FlateDecode (but for a last ASCIIHex layer) reads every inflate's output
+ * again, as work: two of them (`[/Fl /A85]` and `[/Fl /RL]`) over about 50 MB inflated pass the work
+ * cap, `scan_truncated`.
  */
 class StreamMeter {
-  /** Data starts the strict metering inflated: their chains were tried from its output. */
+  /** Data starts the strict metering inflated: their chains were tried from its outputs. */
   readonly inflated = new Set<number>();
   private attempts = 0;
   private tries = 0;
   private work = 0;
   private readonly workLimit: number;
+  /** What `mayHoldStoredBlock` may still search, in bytes, across the file. */
+  private readonly storedScan: { left: number };
 
   constructor(
     public budget: number,
@@ -254,6 +273,7 @@ class StreamMeter {
     private readonly chains: readonly MeteredFilter[][],
   ) {
     this.workLimit = WORK_PER_FILE_BYTE * file.length + WORK_PER_BUDGET_BYTE * Math.max(budget, 0) + WORK_SLACK;
+    this.storedScan = { left: STORED_SCAN_PER_BUDGET_BYTE * Math.max(budget, 0) };
   }
 
   /** Charges `count` decoded bytes; a refusal once the budget is spent. */
@@ -264,23 +284,31 @@ class StreamMeter {
 
   /**
    * Meters a strict start `at`, whose stored bytes `stored` zlib inflated to `inflated` (that inflate
-   * decides `malformed_pdf`, as it always has): it is charged, and so is what `inflateLenient` puts
-   * out from the same header past it, where that may differ (`mayHoldStoredBlock`: a stored block a
-   * reader reads late); then every candidate chain, a FlateDecode-first one from both outputs.
+   * decides `malformed_pdf`, as it always has): it is charged; where zlib's reading may hold a stored
+   * block (`mayHoldStoredBlock`), `inflateLenient` from the same header runs in step with it, as work,
+   * and where it parts from `inflated` its output is held and charged too; then every candidate chain,
+   * a FlateDecode-first one from each output.
    */
   meterStrict(at: number, stored: Uint8Array, inflated: Uint8Array): MeterRefusal | null {
     this.inflated.add(at);
+    const refused = this.charge(inflated.length);
+    if (refused) return refused;
     const flates = [inflated];
     const start = zlibDataStart(this.file, at);
-    let size = inflated.length;
-    if (start >= 0 && mayHoldStoredBlock(stored, inflated)) {
+    if (start >= 0 && mayHoldStoredBlock(stored, inflated, this.storedScan)) {
       // Not an attempt: one per strict start at most, so `scanObjects`' cap bounds these.
-      const lenient = this.inflateUncounted(this.file, start);
-      if (lenient.refused) return lenient.refused;
-      if (!sameBytes(lenient.data, inflated)) flates.push(lenient.data);
-      size = Math.max(size, lenient.data.length);
+      const lenient = inflateLenient(this.file, start, Math.max(this.budget, 0), this.workLimit - this.work, inflated);
+      if (this.spend(lenient.work) || lenient.end === "work") return "scan_truncated";
+      if (lenient.end === "over") return "decompression_bomb";
+      if (lenient.diverged) {
+        const over = this.charge(lenient.data.length);
+        if (over) return over;
+      }
+      // Ended early in step, it is the start of zlib's output, held already, and still a reading of
+      // its own: a text layer's last part group decodes otherwise at a part's end. Equal, nothing new.
+      if (lenient.data.length !== inflated.length || lenient.diverged) flates.push(lenient.data);
     }
-    return this.charge(size) ?? this.meterStart(at, flates);
+    return this.meterStart(at, flates);
   }
 
   /**
@@ -334,14 +362,15 @@ class StreamMeter {
    * decoding only a prefix of each (four times longer each time a layer's cut is too short, unless a
    * layer after the cut ended at its end-of-data marker, which more input does not move), true with
    * no FlateDecode; null past the work cap. Work is what a layer reads and what it puts out for the
-   * next, and each decode is bounded by the work left before it runs; a prefix longer than that is
-   * refused before it is decoded, so no round decodes or holds more than the cap.
+   * next, and each decode is bounded by the work left before it runs; a prefix longer than that, or
+   * than `MAX_TEXT_PREFIX`, is refused before it is decoded, so no round decodes more than the cap or
+   * holds more than 16 MiB a layer.
    */
   private head(chain: readonly MeteredFilter[], input: Uint8Array, at: number, reader: LayerReader): { zlib: boolean; diverged: boolean } | null {
     const flate = chain.indexOf("FlateDecode");
     if (flate < 0) return { zlib: true, diverged: false };
     for (let size = 64; ; size *= 4) {
-      if (size > this.workLimit - this.work) return null;
+      if (size > this.workLimit - this.work || size > MAX_TEXT_PREFIX) return null;
       let data = input;
       let from = at;
       let cut = false;
@@ -392,19 +421,13 @@ class StreamMeter {
     return { refused: null, diverged };
   }
 
-  /** Inflates the deflate data at `start` as a reader does and charges what it put out: an attempt. */
+  /** Inflates the deflate data at `start` as a reader does, under the budget and the work left, and charges what it put out: an attempt. */
   private inflate(data: Uint8Array, start: number): { refused: MeterRefusal | null; data: Uint8Array } {
     if (++this.attempts > MAX_STREAMS_INSPECTED) return { refused: "scan_truncated", data };
-    const inflated = this.inflateUncounted(data, start);
-    return inflated.refused ? inflated : { refused: this.charge(inflated.data.length), data: inflated.data };
-  }
-
-  /** `inflateLenient` from `start` under the budget and the work left, uncharged. */
-  private inflateUncounted(data: Uint8Array, start: number): { refused: MeterRefusal | null; data: Uint8Array } {
     const inflated = inflateLenient(data, start, Math.max(this.budget, 0), this.workLimit - this.work);
     if (this.spend(inflated.work) || inflated.end === "work") return { refused: "scan_truncated", data };
     if (inflated.end === "over") return { refused: "decompression_bomb", data };
-    return { refused: null, data: inflated.data };
+    return { refused: this.charge(inflated.data.length), data: inflated.data };
   }
 
   /** Counts `count` units of work; true once that passes `workLimit`. */

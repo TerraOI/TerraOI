@@ -10,6 +10,7 @@ import {
   deflateRuns,
   deflateZlib,
   misreadStoredZlib,
+  oneBitCodeZlib,
   sha256Hex,
   syntheticExecutableBytes,
   syntheticPdfWithContentStream,
@@ -1351,6 +1352,43 @@ describe("verifyCapturedObject's metering backstop", () => {
       reason: "decompression_bomb",
     });
     expect(await verify(await withObjects(object(90, "<< /Length {length} /Filter /FlateDecode >>", await hidden(100)), chain), LIMIT)).toMatchObject({ ok: true });
+  });
+
+  it("meters a chain after a FlateDecode from zlib's inflate too, where poppler's differs from it", async () => {
+    // zlib's inflate is spaces, then ASCIIHex of a zlib bomb, which `[/Fl /AHx /Fl]` in a string
+    // decodes; poppler reads the stored block late, takes the hex text for deflate blocks and stops,
+    // so its output does not. A reader that inflates with zlib reads the first.
+    const hidden = async (size: number) => misreadStoredZlib(asciiHexEncode(await zlib(size)));
+    const chain = ascii("95 0 obj\n<< /T ([/Fl /AHx /Fl]) >>\nendobj\n");
+    expect(await verify(await withObjects(object(90, "<< /Length {length} /Filter /FlateDecode >>", await hidden(2_000_000)), chain), LIMIT)).toMatchObject({
+      ok: false,
+      outcome: "quarantined",
+      reason: "decompression_bomb",
+    });
+    expect(await verify(await withObjects(object(90, "<< /Length {length} /Filter /FlateDecode >>", await hidden(100)), chain), LIMIT)).toMatchObject({ ok: true });
+  });
+
+  it.each([
+    ["1-bit literals after eight decoy stored-block headers and a stored block", "literals", "decoys"],
+    ["1-bit 3-byte matches after eight decoy stored-block headers and a stored block", "matches", "decoys"],
+    ["1-bit 3-byte matches after random literals and a sync flush", "matches", "random"],
+  ] as const)("stays under the time limit where poppler's inflate runs at a strict start too, on %s, alone and before 20 MiB of text-layer work", async (_label, kind, lead) => {
+    // zlib inflates the stream to just under the 64 MiB budget, and the stored block in its reading
+    // makes capture run poppler's inflate as well, on the bytes slowest to put out. Its output, the
+    // stored-block search and a compare of the two outputs were no work, and both were held: 780 to
+    // 1,070 ms, and twice the budget, on top of the work cap's filler.
+    const z = oneBitCodeZlib(kind, MAX_DECOMPRESSED_BYTES - 100_000, lead);
+    const strict = ascii(`%PDF-1.7\n1 0 obj\n<< /Length ${z.length} /Filter /FlateDecode >>\nstream\n`);
+    const tail = ascii("trailer\n<< /Root 1 0 R >>\n%%EOF\n");
+    const alone = await timed(concatBytes([strict, z, ascii("\nendstream\nendobj\n"), tail]));
+    expect(alone.ms).toBeLessThan(750);
+    expect(alone.result).toMatchObject({ ok: true, outcome: "verified" });
+    const head = concatBytes([strict, z, ascii("\nendstream\nendobj\n2 0 obj\n<< /Filter [/AHx /AHx /AHx /Fl] >>\nstream\n")]);
+    const end = ascii("\nendstream\nendobj\n");
+    const filled = await timed(concatBytes([head, repeated(ascii("20"), MAX_UPLOAD_BYTES - head.length - end.length - tail.length), end, tail]));
+    expect(filled.ms).toBeLessThan(750);
+    // What poppler's inflate puts out is work: with it, the filler's text layers pass the work cap.
+    expect(filled.result).toMatchObject({ ok: false, reason: "scan_truncated" });
   });
 
   it.each([
