@@ -86,6 +86,15 @@ interface Wire {
   body: Buffer;
 }
 
+/**
+ * The header set minus `date`. Node stamps `Date` with one-second resolution, so two requests that
+ * straddle a second boundary differ there and nowhere else (#488). Every other header still has to
+ * match exactly: that identity is what keeps a probe from telling the 404s apart (FAQ-0008).
+ */
+function withoutDate(headers: NodeJS.Dict<string | string[]>): NodeJS.Dict<string | string[]> {
+  return Object.fromEntries(Object.entries(headers).filter(([name]) => name !== "date"));
+}
+
 function wire(path: string, hostHeader: string): Promise<Wire> {
   return new Promise((resolve, reject) => {
     const client = httpRequest(
@@ -146,7 +155,12 @@ describe("the brand asset route over a real socket (FAQ-0008)", () => {
       expect(response.headers["cache-control"]).toBeUndefined();
       expect(response.headers["content-type"]).toBeUndefined();
     }
-    expect(unknownVersion.headers).toEqual(unknownName.headers);
+    for (const response of [unknownVersion, unknownName, unknownHost]) {
+      // `date` is left out of the identity check below, so assert it on its own.
+      expect(typeof response.headers.date).toBe("string");
+    }
+    expect(withoutDate(unknownVersion.headers)).toEqual(withoutDate(unknownName.headers));
+    expect(withoutDate(unknownHost.headers)).toEqual(withoutDate(unknownName.headers));
   });
 
   it("refuses a loopback authority that is not a tenant host, before the store is consulted", async () => {

@@ -12,6 +12,7 @@ import type { TenantFailureReason } from "@/platform/tenancy/resolve-tenant-cont
 import type { ChatHttpDeps, ChatSessionRead } from "./http";
 import { MAX_CHAT_BODY_BYTES, chatRequest } from "./http";
 import type { ExpertCatalog } from "./deps";
+import { STORE_MESSAGE } from "./store";
 
 /**
  * The HTTP surface (packet: "a client that posts `organisationId`, `userId`, `role` or `host` gets a
@@ -322,17 +323,42 @@ describe("the stream itself", () => {
     expect(frame).toContain('"claims":[]');
   });
 
-  it("a mid-run store failure ends the stream rather than hanging it", async () => {
+  it("a store refusal before the first frame is a 403 before any stream opens (#459)", async () => {
     const store = new RecordingStore();
     store.answers.startRun = { ok: false, kind: "refused", detail: "chat_start_run_v1:42501" };
     const h = httpHarness({ store });
     const handled = await chatRequest(post(body()), h.deps);
     const text = await handled.response.text();
     const outcome = await handled.outcome;
+    expect(handled.response.status).toBe(403);
+    expect(handled.response.headers.get("content-type")).toContain("application/json");
+    expect(JSON.parse(text)).toEqual({ error: "refused", message: STORE_MESSAGE.refused });
+    expect(text).not.toContain("event:");
     expect(outcome).toMatchObject({ kind: "store_failure", stage: "run", failure: "refused" });
-    // No answer frame was emitted, and the stream still terminated.
-    expect(text).not.toContain("event: answer");
-    expect(recordsOf(text).every((record) => record.startsWith("event: progress"))).toBe(true);
+    // The refused step was the last one dialled: no completeRun, no half-written answer.
+    expect(store.calls.map((call) => call.name)).toEqual(["ensureConversation", "appendUserMessage", "startRun"]);
+  });
+
+  it.each([
+    ["ensureConversation", "membership", "chat_ensure_conversation_v1:28000", 401, "conversation"],
+    ["ensureConversation", "refused", "chat_ensure_conversation_v1:42501", 403, "conversation"],
+    ["appendUserMessage", "backend", "chat_append_user_message_v1:XX000", 503, "question"],
+    ["getRun", "not_configured", "chat_get_run_v1:unbound", 503, "resume"],
+  ] as const)("a pre-stream %s %s failure is a %i JSON body, not a stream", async (step, failure, detail, status, stage) => {
+    const store = new RecordingStore();
+    store.answers[step] = { ok: false, kind: failure, detail };
+    const h = httpHarness({ store });
+    const handled = await chatRequest(post(body()), h.deps);
+    const text = await handled.response.text();
+    expect(handled.response.status).toBe(status);
+    expect(handled.response.headers.get("content-type")).toContain("application/json");
+    expect(handled.response.headers.get("content-type")).not.toContain("text/event-stream");
+    expect(JSON.parse(text)).toEqual({ error: failure, message: STORE_MESSAGE[failure] });
+    expect(text).not.toContain("event:");
+    // The body is one safe sentence: no SQLSTATE, no RPC name, no detail string.
+    for (const needle of [detail, "chat_", "42501", "28000", "XX000"]) expect(text).not.toContain(needle);
+    expect(await handled.outcome).toMatchObject({ kind: "store_failure", stage, failure, detail });
+    expect(handled.refusedFrames()).toBe(0);
   });
 
   it("the waitUntil hook is offered the run, so a Worker cannot cut it mid-write", async () => {

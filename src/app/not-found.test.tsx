@@ -21,10 +21,11 @@ vi.mock("@/platform/branding/load-tenant-brand", () => ({
   loadTenantBrand: (...args: unknown[]) => loadTenantBrand(...args),
 }));
 
+import { scanCustomerModePage } from "@/components/brand/customer-mode-scan";
 import { checkProductContent } from "@/platform/branding/brand-modes";
 import { platformBrand, platformBrandForHost } from "@/platform/branding/kit-brand";
 import type { LoadBrandOptions } from "@/platform/branding/load-tenant-brand";
-import { parseTenantBrand, type LoadedBrand } from "@/platform/branding/tenant-brand";
+import { parseTenantBrand, type BrandSource, type LoadedBrand } from "@/platform/branding/tenant-brand";
 import NotFound, { generateMetadata } from "./not-found";
 
 /**
@@ -35,7 +36,7 @@ import NotFound, { generateMetadata } from "./not-found";
 
 const TENANT_HOST = "company1.terraoi.app";
 
-function tenantBrand(mode: "powered" | "customer"): LoadedBrand {
+function tenantBrand(mode: "powered" | "customer", overrides: Partial<BrandSource> = {}): LoadedBrand {
   const parsed = parseTenantBrand(TENANT_HOST, {
     mode,
     displayName: "Company1",
@@ -49,6 +50,7 @@ function tenantBrand(mode: "powered" | "customer"): LoadedBrand {
     reportOwner: "Company1",
     emailSenderName: "Company1 Workspace",
     documentPrefix: "C1OPS",
+    ...overrides,
   });
   if (!parsed.ok) throw new Error(`fixture brand refused: ${parsed.reasons.join(", ")}`);
   return parsed.brand;
@@ -110,12 +112,10 @@ describe("root not-found brand modes", () => {
     loadTenantBrand.mockResolvedValue(tenant(brand));
     const { container } = await renderFor({ [ROUTED_HOST_HEADER]: TENANT_HOST });
 
+    // The page-level check every customer-mode surface runs (#65, ADR-0004 §7): no provider identity
+    // outside the islands, and exactly one routing island showing the host.
+    expect(scanCustomerModePage(brand, "shell", container)).toEqual({ ok: true, reasons: [] });
     expect(routingIslands().map((island) => island.textContent)).toEqual([TENANT_HOST]);
-    const stripped = container.cloneNode(true) as Element;
-    for (const island of [...stripped.querySelectorAll("[data-brand-fact]")]) island.remove();
-    const verdict = checkProductContent(brand, "shell", stripped.innerHTML);
-    expect(verdict.references).toEqual([]);
-    expect(verdict.ok).toBe(true);
   });
 
   it("customer mode titles the page with the tenant's product name, never the provider", async () => {
@@ -125,6 +125,38 @@ describe("root not-found brand modes", () => {
     const { title } = await generateMetadata();
     expect(title).toBe("Page not found | Company1");
     expect(checkProductContent(brand, "metadata", String(title)).ok).toBe(true);
+  });
+
+  it("carries the tenant's descriptor, manifest, favicon and social metadata like the (tenant) layout (#473)", async () => {
+    const brand = tenantBrand("customer", {
+      descriptor: "Company1 field intelligence",
+      favicon: { path: "7/company1-favicon.png", bytes: 1024 },
+    });
+    loadTenantBrand.mockResolvedValue(tenant(brand));
+    requestHeaders = new Headers({ [ROUTED_HOST_HEADER]: TENANT_HOST });
+    const metadata = await generateMetadata();
+    expect(metadata.description).toBe("Company1 field intelligence");
+    expect(metadata.applicationName).toBe("Company1");
+    expect(metadata.manifest).toBe("/manifest.webmanifest");
+    expect(metadata.icons).toEqual({ icon: "/brand-assets/7/company1-favicon.png" });
+    expect(metadata.openGraph).toEqual({
+      siteName: "Company1",
+      title: "Company1",
+      description: "Company1 field intelligence",
+    });
+    const text = JSON.stringify(metadata);
+    expect(text).not.toMatch(/terraoi/i);
+    expect(checkProductContent(brand, "metadata", text).ok).toBe(true);
+  });
+
+  it("gives the platform fallback its own descriptor and manifest, not the root layout's", async () => {
+    loadTenantBrand.mockResolvedValue({ brand: platformBrandForHost(""), origin: "platform", fallback: null });
+    requestHeaders = new Headers();
+    const metadata = await generateMetadata();
+    const platform = platformBrand();
+    expect(metadata.title).toBe(`Page not found | ${platform.displayName}`);
+    expect(metadata.description).toBe(platform.descriptor);
+    expect(metadata.manifest).toBe("/manifest.webmanifest");
   });
 
   it("powered mode shows the attribution line", async () => {

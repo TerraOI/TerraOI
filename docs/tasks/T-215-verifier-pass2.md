@@ -3,6 +3,10 @@
 Lane: 2 · Week: 2 · Protected: yes (`src/platform/gateway/`) · Depends on: T-115, T-114, T-113, T-104 · Status: in progress (wyuinline) — **PR-1** [#245](https://github.com/TerraOI/TerraOI/pull/245) `createSemanticVerifier`, **PR-2** [#246](https://github.com/TerraOI/TerraOI/pull/246) compose retry and **PR-3** [#284](https://github.com/TerraOI/TerraOI/pull/284) default wiring, all merged 2026-11-26. Remaining: the malformed-verifier-output acceptance box below; no open PR.
 Plan refs: §12.1 (M1 two-pass verifier), §12.4 (chain walking, clearance), §9.3, §16 (model chain row); F20, F21, F31, F38
 
+## Supervisor rulings to apply (2026-12-06)
+These supersede anything below that disagrees. From the T-402 finding [#457](https://github.com/TerraOI/TerraOI/issues/457) ([ruling](https://github.com/TerraOI/TerraOI/issues/457#issuecomment-7466186623)).
+- **Pass 2 also verifies the summary.** When pass 2 runs, it judges the answer's `summary` as one more claim over the union of the surviving claims' cited spans. An `unsupported` or `contradicted` verdict replaces the summary with a platform-authored one built from the surviving claims ([T-115](./T-115-gateway-skeleton.md) owns that replacement). This may land in the same PR as T-115's fix or in one stacked on it. Its proof is a test in `verifier-pass2.test.ts`, plus the tightened tests in T-402's `document-bait.loopback.test.ts` (FAQ-0007, [FAQ-0032](../FAQ.md)).
+
 ## Supervisor rulings to apply (2026-11-09)
 These supersede anything below that disagrees.
 - **Refusal** ([#97](https://github.com/TerraOI/TerraOI/issues/97)): if pass 2 removes every claim, the answer is `refused` with `insufficient_support`.

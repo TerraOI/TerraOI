@@ -56,6 +56,10 @@ export function checkStructure(paths, read) {
 
   for (const p of paths) {
     if (JUNK.some((re) => re.test(p))) problems.push(`${p}: must not be committed`);
+    // #118 / FAQ-0008: scripts/copy-brand-kit.mjs writes public/brand/ at build; the kit is the source.
+    if (p.startsWith("public/brand/")) {
+      problems.push(`${p}: public/brand/ is generated at build from brand/ and must not be committed (FAQ-0008)`);
+    }
     // Dotfiles under src/ (.env.example and friends) are governed by JUNK above, not here.
     const srcRoot = /^src\/([^/]+)$/.exec(p);
     if (srcRoot && !srcRoot[1].startsWith(".") && !SRC_ROOT_FILES.has(srcRoot[1])) {

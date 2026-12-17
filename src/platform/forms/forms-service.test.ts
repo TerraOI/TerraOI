@@ -268,6 +268,53 @@ describe("draft reopen and correction prefill (#220 N1, N2)", () => {
     expect(getSubmittedValues).not.toHaveBeenCalled();
   });
 
+  it("reopens the draft asked for, not the caller's newest draft on that version (#471)", async () => {
+    const { ports, cookieHeader, listDrafts } = await setupFixture();
+    const OLDER_ID = "aa000000-0000-4000-8000-0000000000d2";
+    const OLDER_VALUES = { airframe_check: "Props swapped", battery_pct: 64, weather_notes: "Gusty" };
+    const olderDraft = {
+      ...uavDraft,
+      id: OLDER_ID,
+      values: OLDER_VALUES,
+      supersedesSubmissionId: null,
+      updatedAt: "2026-12-03T08:00:00.000Z",
+    };
+    // Newest first, as list_form_drafts_v1 orders them: the newest draft must not win.
+    listDrafts.mockResolvedValue({ ok: true, drafts: [uavDraft, olderDraft] });
+
+    const view = await buildFormDetailView({
+      request: detailRequest(cookieHeader, `?draft=${OLDER_ID}`),
+      templateId: UAV_TEMPLATE_ID,
+      draftSubmissionId: OLDER_ID,
+      ports,
+    });
+
+    expect(view.kind).toBe("ready");
+    if (view.kind === "ready") {
+      expect(view.draftSubmissionId).toBe(OLDER_ID);
+      expect(view.initialValues).toEqual(OLDER_VALUES);
+      expect(view.supersedesSubmissionId).toBeUndefined();
+    }
+  });
+
+  it("refuses an unlisted draft id while the caller has other drafts on that version (#471)", async () => {
+    const { ports, cookieHeader, listDrafts } = await setupFixture();
+    const UNLISTED_ID = "aa000000-0000-4000-8000-0000000000e9";
+    listDrafts.mockResolvedValue({
+      ok: true,
+      drafts: [uavDraft, { ...uavDraft, id: "aa000000-0000-4000-8000-0000000000d2", supersedesSubmissionId: null }],
+    });
+
+    const view = await buildFormDetailView({
+      request: detailRequest(cookieHeader, `?draft=${UNLISTED_ID}`),
+      templateId: UAV_TEMPLATE_ID,
+      draftSubmissionId: UNLISTED_ID,
+      ports,
+    });
+
+    expect(view).toEqual({ kind: "not_found", message: "That draft is not available." });
+  });
+
   it("refuses a draft id the caller cannot list, or one pinned to another version, with one answer", async () => {
     const { ports, cookieHeader, listDrafts } = await setupFixture();
     listDrafts.mockResolvedValue({ ok: true, drafts: [{ ...uavDraft, templateVersion: "v0" }] });
