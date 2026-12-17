@@ -9,7 +9,7 @@
 // Four properties this file exists to keep, each pinned in provision-tenant.test.mjs:
 //
 // 1. **The rules here are the rules in the migration, not a paraphrase of them.** `RULES` and
-//    `RESERVED_SLUGS` are compared character-for-character against the SQL off disk (tests 8-9).
+//    `RESERVED_SLUGS` are compared character-for-character against the SQL off disk (tests 8-9c).
 // 2. **No credential passes through a string this file writes.** The DSN arrives in
 //    `CONTROL_PLANE_DB` and is handed to the driver and nowhere else (tests 22, 30, 33). AGENTS §4.6.
 // 3. **A provisioning run reports what the database ended up with.** The RPC returns status, host,
@@ -26,13 +26,17 @@ import postgres from "postgres";
 export const RULES = {
   slug: /^[a-z0-9][a-z0-9-]{1,62}$/,
   host: /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9]))+$/,
-  locale: /^[a-z]{2}(-[A-Z][a-z]{2})?$/,
-  timezone: /^[A-Za-z]{1,32}(\/[A-Za-z0-9_+.-]{1,32})?$/,
+  // #67: the widened organisations CHECKs (20261203210000), which provision_tenant_v1 checks exactly.
+  locale: /^[a-z]{2,3}(-([A-Z]{2}|[0-9]{3}))?$/,
+  timezone: /^[A-Za-z][A-Za-z0-9_+-]*(\/[A-Za-z0-9_+-]+){0,2}$/,
 };
 
 export const RESERVED_SLUGS = ["admin", "platform", "staging", "www", "terraoi"];
 
 export const HOST_MAX_DOTS = 2;
+
+// The timezone CHECK's length ceiling; a regex alone cannot say it (tests 9b, 9c).
+export const TIMEZONE_MAX_LENGTH = 64;
 
 const LIMITS = { displayName: 200, reason: 500, requestedBy: 200 };
 
@@ -41,8 +45,8 @@ const USAGE = [
   "     --slug <tenant-slug>       lowercase, 2-63, dashes not at either end",
   "     --host <exact-host>        one host, no scheme, at most one subdomain level below the zone",
   "     --name <display-name>      up to 200 characters",
-  "     --locale <locale>          default en; the merged CHECK rejects en-GB today (#67)",
-  "     --timezone <IANA-name>     default UTC; the merged CHECK allows exactly one slash (#67)",
+  "     --locale <locale>          default en; a language with an optional region, e.g. en-GB, es-419",
+  "     --timezone <IANA-name>     default UTC; up to three levels and 64 characters, e.g. Europe/London",
   "     --reason <text>            required: why this tenant is being created",
   "     --requested-by <text>      required: who asked, recorded as named and not verified",
   "     --service <service-key>    repeatable: entitle the tenant to this active service (T-311)",
@@ -116,6 +120,58 @@ export function parseArgs(argv) {
   return { ok: true, request, entitlements };
 }
 
+// ---------------------------------------------------------------- real values, by Intl
+// The CHECKs above are a coarse floor. docs/contracts/tenancy-and-context.md (Locale and timezone, the
+// #67 ruling) puts the real-value check on the application: Intl.getCanonicalLocales for locale and a
+// timeZone construction for timezone, which "may be stricter, never looser". So this layer is kept
+// apart from RULES (which must equal the SQL, tests 9-9c), runs only on a value the floor accepted,
+// and only ever refuses: it never rewrites what the operator typed. Node's ICU zone list can differ
+// from Postgres's tzdata, so it refuses only what Intl rejects outright or spells differently only by
+// case. The locale check is of form, not a registry: getCanonicalLocales accepts an unassigned but
+// well-formed tag such as xx-XX.
+
+/**
+ * A locale that is not well formed, or that Intl would canonicalise to something else (iw → he,
+ * eng → en, en-UK → en-GB), is refused. No language or region registry is consulted, so xx-XX passes.
+ */
+function intlLocaleProblem(locale) {
+  let canonical;
+  try {
+    [canonical] = Intl.getCanonicalLocales(locale);
+  } catch (error) {
+    if (error instanceof RangeError) return `locale "${locale}" is not a well-formed locale (Intl.getCanonicalLocales refuses it)`;
+    throw error;
+  }
+  if (canonical !== locale) {
+    return `locale "${locale}" is not in canonical form: Intl.getCanonicalLocales gives "${canonical}", so give that instead (nothing is rewritten for you)`;
+  }
+  return null;
+}
+
+/**
+ * A zone Intl cannot construct a formatter for (Europe/Lndon, Factory, posixrules) is refused. So is
+ * one whose resolved zone equals it ignoring case but differs in case (europe/london, utc), because
+ * Intl matches zone names case-insensitively and the value would be stored as typed. Exact equality
+ * is never required: Intl resolves some valid links to another name (Europe/Kyiv → Europe/Kiev,
+ * US/Eastern → America/New_York). Remaining gap: a lowercase link that resolves to a different name
+ * (etc/utc → UTC, us/eastern → America/New_York) still passes, since nothing here lists every link.
+ */
+function intlTimezoneProblem(timezone) {
+  let resolved;
+  try {
+    resolved = new Intl.DateTimeFormat("en", { timeZone: timezone }).resolvedOptions().timeZone;
+  } catch (error) {
+    if (error instanceof RangeError) {
+      return `timezone "${timezone}" is not a zone Intl knows (new Intl.DateTimeFormat refuses it): check the spelling against the IANA list, e.g. Europe/London`;
+    }
+    throw error;
+  }
+  if (resolved !== timezone && resolved.toLowerCase() === timezone.toLowerCase()) {
+    return `timezone "${timezone}" differs from the zone Intl resolves it to only by case: give "${resolved}" instead (nothing is rewritten for you)`;
+  }
+  return null;
+}
+
 export function validateRequest(request) {
   const errors = [];
 
@@ -138,11 +194,18 @@ export function validateRequest(request) {
   }
 
   if (typeof request.locale !== "string" || !RULES.locale.test(request.locale)) {
-    errors.push(`locale must match the merged organisations.locale CHECK — #67: en-GB does not match it today, and this script will not work around that CHECK`);
+    errors.push("locale must match the organisations.locale CHECK: a two- or three-letter lowercase language, optionally a two-capital or three-digit region (en, en-GB, es-419)");
+  } else {
+    const problem = intlLocaleProblem(request.locale);
+    if (problem) errors.push(problem);
   }
 
-  if (typeof request.timezone !== "string" || !RULES.timezone.test(request.timezone)) {
-    errors.push(`timezone must match the merged CHECK — #67: it allows exactly one slash, so America/Argentina/Buenos_Aires is refused until someone widens it`);
+  if (typeof request.timezone !== "string" || !RULES.timezone.test(request.timezone)
+    || request.timezone.length > TIMEZONE_MAX_LENGTH) {
+    errors.push(`timezone must match the organisations.timezone CHECK: an IANA-shaped name of up to three levels and ${TIMEZONE_MAX_LENGTH} characters, letters, digits, _ + - only (UTC, Europe/London, America/Argentina/Buenos_Aires)`);
+  } else {
+    const problem = intlTimezoneProblem(request.timezone);
+    if (problem) errors.push(problem);
   }
 
   if (typeof request.reason !== "string" || request.reason.trim() === "") {
@@ -443,7 +506,19 @@ export async function run({ argv, env, connect = connectWithPostgres, log = cons
     log("next: activation out of provisioning is a human step (resume_tenant_v1 is for a suspended tenant, not a new one).");
     return 0;
   } finally {
+    await closeQuietly(client, log);
+  }
+}
+
+// A close failure must not replace the result (the #357 N3 pattern, as in #371 and #372):
+// provision_tenant_v1 and entitle_tenant_service_v1 may already have committed, and a rejected
+// end() would turn exit 0 or 1 into an unhandled rejection whose message and stack node prints.
+// The error text is not logged (it can carry connection detail).
+async function closeQuietly(client, log) {
+  try {
     await client.end();
+  } catch {
+    log("warning: the control-plane client did not close cleanly; the result above stands.");
   }
 }
 

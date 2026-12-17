@@ -1,10 +1,38 @@
 import { MAX_DECOMPRESSED_BYTES } from "./object-validator";
-import { entryText, readZipEntries } from "./ooxml-zip";
+import { entryText, readZipEntries, type ZipEntry } from "./ooxml-zip";
+import { attr, decodeXmlText, elements, elementTexts, NAME_END, PREFIX, START_TAG, withoutElements } from "./xml-text";
+import { displayNumber, readNumberFormats, type XlsxNumberFormats } from "./xlsx-number-format";
 
 /**
  * Bounded XLSX extraction with sheet/row/column + header context (T-212). Formulas are never
  * evaluated: only the cached `<v>` value is read. Macros and external links are notes, not code.
+ * Every worksheet is read in workbook order under its real name (`xl/workbook.xml` + its rels).
+ * A numeric cell's value is what Excel shows for its style (`xlsx-number-format.ts`).
  */
+
+export interface XlsxExtractionLimits {
+  /** Total cells across all sheets; past it extraction stops with a visible `cell_cap_reached` note. */
+  maxCells: number;
+  /** Distinct worksheet parts walked; later sheets are dropped with a visible `sheet_cap_reached` note. */
+  maxSheets: number;
+  /**
+   * `<row>` and `<c>` elements visited across all sheets, blank or not; past it extraction stops with a
+   * visible `scan_cap_reached` note. `maxCells` counts only emitted cells, so it cannot bound this work.
+   */
+  maxScannedCells: number;
+}
+
+/** Sheets walked per workbook. A hostile `<sheet>` list can be far longer than any real one. */
+export const MAX_SHEETS = 256;
+
+export const DEFAULT_XLSX_LIMITS: XlsxExtractionLimits = {
+  maxCells: 50_000,
+  maxSheets: MAX_SHEETS,
+  maxScannedCells: 1_000_000,
+};
+
+/** Excel's own limit on a sheet name; a longer name in the XML is cut with a note. */
+const MAX_SHEET_NAME_CHARS = 31;
 
 export type XlsxExtractOutcome = "extracted" | "parse_failed" | "bomb";
 
@@ -25,14 +53,152 @@ export interface XlsxExtractResult {
   notes: string[];
 }
 
+// `r:id` on `<sheet>`; the relationships namespace may be bound to any prefix.
+const REL_ID_ATTR = /\s[A-Za-z_][\w.-]*:id\s*=\s*(?:"([^"]*)"|'([^']*)')/;
+const WORKSHEET_PART = /^xl\/worksheets\/sheet(\d+)\.xml$/i;
+const CELL_START_TAG = new RegExp(`^<${PREFIX}c${NAME_END}[^>]*>`);
+const FORMULA = new RegExp(`<${PREFIX}f${NAME_END}`);
+const CACHED_VALUE = new RegExp(`<${PREFIX}v>([^<]*)<\\/\\1v>`);
+
+/** Text content of every `<t>` (any prefix) in `xml`, in order. */
+function textRuns(xml: string): string[] {
+  return Array.from(elementTexts(xml, "t"));
+}
+
+/** A shared or inline string item: every `<t>` run joined and decoded, phonetic runs excluded. */
+function stringItemText(xml: string): string {
+  // Phonetic guide text (`<rPh>`, e.g. furigana) is a reading aid, not the cell's value.
+  return decodeXmlText(textRuns(withoutElements(xml, "rPh")).join(""));
+}
+
 function parseSharedStrings(xml: string): string[] {
-  const out: string[] = [];
-  const items = xml.match(/<si[\s>][\s\S]*?<\/si>/g) ?? [];
-  for (const si of items) {
-    const texts = [...si.matchAll(/<t\b[^>]*>([^<]*)<\/t>/g)].map((m) => m[1] ?? "");
-    out.push(texts.join(""));
+  // A self-closing `<si/>` is an empty item: it must still take an index, or every later index shifts.
+  return Array.from(elements(xml, "si"), stringItemText);
+}
+
+interface SheetRef {
+  name: string;
+  part: string;
+}
+
+type SheetPart = { part: string } | { note: "sheet_part_refused" | "sheet_part_missing" };
+
+/**
+ * Resolves a workbook relationship target to a zip part. Only a relative path, or a package-absolute
+ * one (`/xl/...`), that stays under `xl/` and is present in the zip; `..`, empty segments,
+ * backslashes, URI schemes and `TargetMode="External"` are refused and nothing is fetched.
+ */
+function resolveSheetPart(target: string, targetMode: string | undefined, names: ReadonlySet<string>): SheetPart {
+  if (targetMode?.toLowerCase() === "external") return { note: "sheet_part_refused" };
+  if (/^[a-z][a-z\d+.-]*:/i.test(target) || target.includes("\\")) return { note: "sheet_part_refused" };
+  const segments = (target.startsWith("/") ? target.slice(1) : `xl/${target}`).split("/").filter((s) => s !== ".");
+  if (segments[0] !== "xl" || segments.some((s) => s === "" || s === "..")) return { note: "sheet_part_refused" };
+  const part = segments.join("/");
+  return names.has(part) ? { part } : { note: "sheet_part_missing" };
+}
+
+function cleanSheetName(raw: string, position: number, notes: string[]): string {
+  // Control characters (a decoded `&#10;`) would break the one-line `Sheet!A1` locator.
+  const chars = Array.from(decodeXmlText(raw).replace(/[\u0000-\u001f\u007f]/g, " ").trim());
+  if (chars.length === 0) {
+    notes.push("sheet_name_missing");
+    return `Sheet${position}`;
   }
-  return out;
+  if (chars.length > MAX_SHEET_NAME_CHARS) notes.push("sheet_name_truncated");
+  return chars.slice(0, MAX_SHEET_NAME_CHARS).join("").trimEnd();
+}
+
+/**
+ * Whether a resolved part may be walked as the next sheet. Each part is walked at most once, so many
+ * `<sheet>` entries (or duplicate zip entries) naming one large part cannot multiply the scan work.
+ */
+function admitPart(
+  part: string,
+  seen: Set<string>,
+  maxSheets: number,
+): "admit" | "duplicate_sheet_part" | "sheet_cap_reached" {
+  if (seen.has(part)) return "duplicate_sheet_part";
+  if (seen.size >= maxSheets) return "sheet_cap_reached";
+  seen.add(part);
+  return "admit";
+}
+
+/** Worksheets in workbook order, or `null` when the package has no `xl/workbook.xml`. */
+function listSheets(
+  entries: readonly ZipEntry[],
+  workbookXml: string | null,
+  maxSheets: number,
+  notes: string[],
+): SheetRef[] | null {
+  if (workbookXml === null) return null;
+  const rels = new Map<string, { type: string; target: string; mode: string | undefined }>();
+  for (const relXml of elements(entryText(entries, "xl/_rels/workbook.xml.rels") ?? "", "Relationship")) {
+    const tag = START_TAG.exec(relXml)?.[0] ?? "";
+    const id = attr(tag, "Id");
+    if (id !== undefined) {
+      rels.set(id, {
+        type: attr(tag, "Type") ?? "",
+        target: decodeXmlText(attr(tag, "Target") ?? ""),
+        mode: attr(tag, "TargetMode"),
+      });
+    }
+  }
+
+  const names = new Set(entries.map((e) => e.name));
+  const sheets: SheetRef[] = [];
+  const seen = new Set<string>();
+  let position = 0;
+  for (const sheetElement of elements(workbookXml, "sheet")) {
+    position += 1;
+    const tag = START_TAG.exec(sheetElement)?.[0] ?? "";
+    const relIdMatch = REL_ID_ATTR.exec(tag);
+    const rel = relIdMatch ? rels.get(relIdMatch[1] ?? relIdMatch[2] ?? "") : undefined;
+    if (!rel) {
+      notes.push("sheet_part_missing");
+      continue;
+    }
+    const kind = rel.type.slice(rel.type.lastIndexOf("/") + 1);
+    if (kind !== "worksheet") {
+      notes.push(kind === "chartsheet" || kind === "dialogsheet" ? `${kind}_skipped` : "non_worksheet_sheet_skipped");
+      continue;
+    }
+    const resolved = resolveSheetPart(rel.target, rel.mode, names);
+    if ("note" in resolved) {
+      notes.push(resolved.note);
+      continue;
+    }
+    const admitted = admitPart(resolved.part, seen, maxSheets);
+    if (admitted !== "admit") {
+      notes.push(admitted);
+      if (admitted === "sheet_cap_reached") break;
+      continue;
+    }
+    const state = attr(tag, "state");
+    if (state === "hidden" || state === "veryHidden") notes.push("hidden_sheet_extracted_as_data");
+    sheets.push({ name: cleanSheetName(attr(tag, "name") ?? "", position, notes), part: resolved.part });
+  }
+  return sheets;
+}
+
+/** No workbook.xml: every `xl/worksheets/sheetN.xml` in N order, named `SheetN`, with a note. */
+function fallbackSheets(entries: readonly ZipEntry[], maxSheets: number, notes: string[]): SheetRef[] {
+  const parts = entries
+    .map((e) => ({ part: e.name, n: Number(WORKSHEET_PART.exec(e.name)?.[1] ?? Number.NaN) }))
+    .filter((p) => Number.isFinite(p.n))
+    .sort((a, b) => a.n - b.n);
+  if (parts.length > 0) notes.push("workbook_sheet_list_missing");
+  const sheets: SheetRef[] = [];
+  const seen = new Set<string>();
+  for (const p of parts) {
+    const admitted = admitPart(p.part, seen, maxSheets);
+    if (admitted !== "admit") {
+      notes.push(admitted);
+      if (admitted === "sheet_cap_reached") break;
+      continue;
+    }
+    sheets.push({ name: `Sheet${p.n}`, part: p.part });
+  }
+  return sheets;
 }
 
 function cellRefParts(ref: string): { col: string; row: number } | null {
@@ -41,7 +207,11 @@ function cellRefParts(ref: string): { col: string; row: number } | null {
   return { col: (m[1] ?? "").toUpperCase(), row: Number(m[2]) };
 }
 
-export async function extractXlsx(bytes: Uint8Array): Promise<XlsxExtractResult> {
+export async function extractXlsx(
+  bytes: Uint8Array,
+  limits?: Partial<XlsxExtractionLimits>,
+): Promise<XlsxExtractResult> {
+  const budget: XlsxExtractionLimits = { ...DEFAULT_XLSX_LIMITS, ...limits };
   const notes: string[] = [];
   const unzipped = await readZipEntries(bytes, MAX_DECOMPRESSED_BYTES);
   if (!unzipped.ok) {
@@ -62,54 +232,97 @@ export async function extractXlsx(bytes: Uint8Array): Promise<XlsxExtractResult>
   const sharedXml = entryText(unzipped.entries, "xl/sharedStrings.xml") ?? "";
   const shared = sharedXml.length > 0 ? parseSharedStrings(sharedXml) : [];
 
-  const sheetEntry =
-    unzipped.entries.find((e) => e.name === "xl/worksheets/sheet1.xml") ??
-    unzipped.entries.find((e) => /^xl\/worksheets\/sheet\d+\.xml$/i.test(e.name));
-  if (!sheetEntry) {
-    return { outcome: "parse_failed", cells: [], notes: [...notes, "no_worksheet"] };
+  const workbookXml = entryText(unzipped.entries, "xl/workbook.xml");
+  const sheets =
+    listSheets(unzipped.entries, workbookXml, budget.maxSheets, notes) ??
+    fallbackSheets(unzipped.entries, budget.maxSheets, notes);
+  if (sheets.length === 0) {
+    return { outcome: "parse_failed", cells: [], notes: [...new Set([...notes, "no_worksheet"])] };
   }
 
-  const sheetName = "Sheet1";
-  const sheetXml = new TextDecoder("utf-8").decode(sheetEntry.data);
-  const headers = new Map<string, string>();
+  const formats = readNumberFormats(entryText(unzipped.entries, "xl/styles.xml"), workbookXml, notes);
   const cells: XlsxCell[] = [];
+  const scan: ScanBudget = { left: budget.maxScannedCells };
+  for (const sheet of sheets) {
+    const sheetXml = entryText(unzipped.entries, sheet.part) ?? "";
+    const stop = readSheetCells(sheet.name, sheetXml, shared, formats, budget.maxCells, scan, cells, notes);
+    if (stop !== null) {
+      notes.push(stop);
+      break;
+    }
+  }
 
-  const rows = sheetXml.match(/<row\b[^>]*>[\s\S]*?<\/row>/g) ?? [];
-  for (const rowXml of rows) {
-    const cellXmls = rowXml.match(/<c\b[^>]*>[\s\S]*?<\/c>|<c\b[^>]*\/>/g) ?? [];
-    for (const cXml of cellXmls) {
-      const ref = /r="([A-Z]+\d+)"/i.exec(cXml)?.[1];
-      if (!ref) continue;
-      const parts = cellRefParts(ref);
-      if (!parts) continue;
+  if (cells.length === 0) {
+    return { outcome: "parse_failed", cells: [], notes: [...new Set([...notes, "no_cells"])] };
+  }
+  return { outcome: "extracted", cells, notes: [...new Set(notes)] };
+}
+
+/** `<row>` and `<c>` visits left, shared by every sheet of one extraction. */
+interface ScanBudget {
+  left: number;
+}
+
+/**
+ * Appends one sheet's cells (with its own row-1 header map) to `cells`. Returns the note to stop
+ * with once a cap is hit, or `null`. Elements are matched lazily, so stopping also stops the scan.
+ */
+function readSheetCells(
+  sheetName: string,
+  sheetXml: string,
+  shared: readonly string[],
+  formats: XlsxNumberFormats,
+  maxCells: number,
+  scan: ScanBudget,
+  cells: XlsxCell[],
+  notes: string[],
+): "cell_cap_reached" | "scan_cap_reached" | null {
+  const headers = new Map<string, string>();
+  for (const rowXml of elements(sheetXml, "row")) {
+    if (--scan.left < 0) return "scan_cap_reached";
+    for (const cXml of elements(rowXml, "c")) {
+      if (--scan.left < 0) return "scan_cap_reached";
+      // Read `r` and `t` from the `<c>` start tag only: inner elements such as `<f t="shared">`
+      // carry their own `t`, which is not the cell type. `[^>]*` also takes a self-closing `/`.
+      const startTag = CELL_START_TAG.exec(cXml)?.[0] ?? "";
+      const ref = attr(startTag, "r");
+      const parts = ref === undefined ? null : cellRefParts(ref);
+      if (!parts) {
+        notes.push("unreadable_cell_ref");
+        continue;
+      }
 
       // Formula present: keep only the cached value. Never evaluate `<f>`.
-      if (/<f[\s>]/.test(cXml)) {
+      if (FORMULA.test(cXml)) {
         notes.push("formula_cached_value_only");
       }
 
-      const t = /t="([^"]+)"/.exec(cXml)?.[1] ?? "";
+      const t = attr(startTag, "t") ?? "";
       // Error cells (`#REF!`, `#DIV/0!`, ...) carry no knowledge: skip them, leave a visible note.
       if (t === "e") {
         notes.push("formula_error_cell");
         continue;
       }
       let value = "";
-      const vMatch = /<v>([^<]*)<\/v>/.exec(cXml);
+      const vMatch = CACHED_VALUE.exec(cXml);
       if (vMatch) {
-        const raw = vMatch[1] ?? "";
+        const raw = vMatch[2] ?? "";
         if (t === "s") {
           const idx = Number(raw);
           value = Number.isFinite(idx) ? (shared[idx] ?? "") : "";
+        } else if (t === "" || t === "n") {
+          // A number's evidence text is what Excel shows: a date, time or percent, not the raw serial.
+          value = displayNumber(decodeXmlText(raw), Number(attr(startTag, "s") ?? "0"), formats, notes);
         } else {
-          value = raw;
+          value = decodeXmlText(raw);
         }
       } else {
-        const inline = /<is>[\s\S]*?<t\b[^>]*>([^<]*)<\/t>/.exec(cXml)?.[1];
-        if (inline !== undefined) value = inline;
+        const isXml = elements(cXml, "is").next().value;
+        if (isXml !== undefined) value = stringItemText(isXml);
       }
 
       if (value.length === 0) continue;
+      if (cells.length >= maxCells) return "cell_cap_reached";
 
       if (parts.row === 1) {
         headers.set(parts.col, value);
@@ -124,9 +337,5 @@ export async function extractXlsx(bytes: Uint8Array): Promise<XlsxExtractResult>
       });
     }
   }
-
-  if (cells.length === 0) {
-    return { outcome: "parse_failed", cells: [], notes: [...notes, "no_cells"] };
-  }
-  return { outcome: "extracted", cells, notes: [...new Set(notes)] };
+  return null;
 }

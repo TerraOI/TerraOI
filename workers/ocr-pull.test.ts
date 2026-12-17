@@ -32,7 +32,8 @@ import { createStorageUrlSigner, type ObjectUrlSigner } from "./object-signing";
  * socket evidence covers the mint and the read. The job-API leg is the injected `JobApiPort`: the
  * deployment's adapter is the `JOB_DB` connection (PR-3), so that double is in-memory, and it keeps
  * the merged compare arms — credential digest, executor, lease token, fence, status, server-side
- * expiry, revoked version (`20261109230000_ocr_job_leases.sql:351-361`, `:722-768`).
+ * expiry, revoked version (`20261120212000_ocr_job_leases.sql`: renew `:417-428`, complete
+ * `:532-553`, the object locator `:753-763`).
  *
  * Everything here is synthetic and low-entropy. `LEAK_MARKERS` is the leak check: none of those
  * strings may appear in an event, an artifact note or an outbox payload.
@@ -360,7 +361,7 @@ class FakeJobApi implements JobApiPort {
   }
 }
 
-// ── the extractor port: T-212 is not merged, and this is the whole of what the loop assumes ──────
+// ── the extractor port: all the loop assumes; production wires createCloudExtractor() ────────────
 
 const ONE_ARTIFACT: ArtifactInput[] = [
   { artifactIndex: 0, bodyText: "synthetic extracted text", locator: { page: 1 }, confidence: 0.91 },
@@ -767,5 +768,33 @@ describe("workers/ocr-pull.ts — the cloud executor (#135, ADR-0011)", () => {
     const jobApi = new FakeJobApi([queuedJob()]);
     const outcomes: IterationOutcome[] = await runCloudWorkerPull(depsOf({ jobApi }), { maxJobs: 4 });
     expect(outcomes.map((outcome) => outcome.action)).toEqual(["completed", "no_work"]);
+  });
+});
+
+// A connection reset, or the AbortSignal timeout firing, after the headers have arrived surfaces as
+// a rejected `reader.read()`. That is the same network failure as a refused connect, and it must be
+// the same typed answer: a throw here rejects the whole cron tick.
+describe("createSignedByteReader — a body that fails mid-stream", () => {
+  const signer: ObjectUrlSigner = async () => ({ status: "ok", url: "https://storage.example.test/signed?token=t" });
+
+  function bodyFailingAfterFirstChunk(error: Error): ReadableStream<Uint8Array> {
+    let pulls = 0;
+    return new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulls += 1;
+        if (pulls === 1) controller.enqueue(new Uint8Array([1, 2, 3]));
+        else controller.error(error);
+      },
+    });
+  }
+
+  it.each([
+    ["a connection reset", Object.assign(new Error("read ECONNRESET https://storage.example.test/signed?token=t"), { code: "ECONNRESET" })],
+    ["the timeout signal", new DOMException("The operation was aborted due to timeout", "TimeoutError")],
+  ])("returns unavailable/network on %s instead of throwing", async (_label, error) => {
+    const fetchImpl = vi.fn(async () => new Response(bodyFailingAfterFirstChunk(error), { status: 200 }));
+    const reader = createSignedByteReader({ signer, fetchImpl });
+    await expect(reader("org/key.pdf", 10_000)).resolves.toEqual({ status: "unavailable", reason: "network" });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 });

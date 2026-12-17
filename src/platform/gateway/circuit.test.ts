@@ -65,6 +65,19 @@ describe("circuit state (plan §12.4 (b))", () => {
     expect(book.availability("local_box", T0 + 15_000)).toBe("circuit_open");
   });
 
+  it("a failed scheduled probe on an open circuit restarts the cooldown instead of half-opening", () => {
+    const book = new CircuitBook({ openAfterFailures: 1, cooldownMs: 10_000 });
+    book.recordFailure("local_box", T0);
+    // The scheduled pass lands exactly when the cooldown elapses and the provider is still down.
+    book.noteScheduledProbe("local_box", false, T0 + 10_000);
+    expect(book.availability("local_box", T0 + 10_000)).toBe("circuit_open");
+    expect(book.availability("local_box", T0 + 19_999)).toBe("circuit_open");
+    expect(book.snapshot("local_box").lastProbeHealthy).toBe(false);
+    // A later successful probe closes it.
+    book.noteScheduledProbe("local_box", true, T0 + 20_000);
+    expect(book.availability("local_box", T0 + 20_001)).toBe("available");
+  });
+
   it("one provider's circuit never affects another provider's chain entry", () => {
     const book = new CircuitBook({ openAfterFailures: 1, cooldownMs: 30_000 });
     book.recordFailure("local_box", T0);

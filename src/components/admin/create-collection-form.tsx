@@ -5,8 +5,17 @@ import Link from "next/link";
 
 import styles from "./admin.module.css";
 
+/**
+ * The platform service catalog's keys (`uav-compliance`, `gpr`: plan §5.2, #83). A collection's
+ * service must be one of these or no expert retrieves it. Stopgap default until the page can pass the
+ * tenant's own keys: the admin view does not expose them yet.
+ */
+export const CATALOG_SERVICE_KEYS: readonly string[] = ["uav-compliance", "gpr"];
+
 export type CreateCollectionFormProps = {
   csrfToken: string;
+  /** Service keys this form may offer, resolved server-side. The first is the default. */
+  services?: readonly string[];
 };
 
 type DataClass = "public" | "internal" | "client_confidential";
@@ -21,16 +30,19 @@ type SubmitState =
  * Create-collection form for `/admin/collections`. Posts JSON to the same-origin route; the org
  * id never leaves the server (FAQ-0011 / #41).
  */
-export function CreateCollectionForm({ csrfToken }: CreateCollectionFormProps) {
+export function CreateCollectionForm({ csrfToken, services = CATALOG_SERVICE_KEYS }: CreateCollectionFormProps) {
+  const defaultService = services[0] ?? "";
+  const noServices = services.length === 0;
   const [key, setKey] = useState("");
   const [name, setName] = useState("");
-  const [service, setService] = useState("uav");
+  const [service, setService] = useState(defaultService);
   const [dataClass, setDataClass] = useState<DataClass>("internal");
   const [projectId, setProjectId] = useState("");
   const [state, setState] = useState<SubmitState>({ kind: "idle" });
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (noServices) return;
     setState({ kind: "submitting" });
     const trimmedProject = projectId.trim();
     try {
@@ -61,7 +73,7 @@ export function CreateCollectionForm({ csrfToken }: CreateCollectionFormProps) {
       setState({ kind: "success", collectionId: body.collectionId });
       setKey("");
       setName("");
-      setService("uav");
+      setService(defaultService);
       setDataClass("internal");
       setProjectId("");
     } catch {
@@ -133,11 +145,15 @@ export function CreateCollectionForm({ csrfToken }: CreateCollectionFormProps) {
             name="service"
             value={service}
             onChange={(event) => setService(event.target.value)}
-            disabled={state.kind === "submitting"}
+            disabled={noServices || state.kind === "submitting"}
           >
-            <option value="uav">uav</option>
-            <option value="gpr">gpr</option>
+            {services.map((key) => (
+              <option key={key} value={key}>
+                {key}
+              </option>
+            ))}
           </select>
+          {noServices ? <p className={styles.hint}>No services are available to this workspace.</p> : null}
         </div>
 
         <div className={styles.field}>
@@ -188,7 +204,7 @@ export function CreateCollectionForm({ csrfToken }: CreateCollectionFormProps) {
         ) : null}
 
         <div className={styles.actions}>
-          <button className={styles.primaryButton} type="submit" disabled={state.kind === "submitting"}>
+          <button className={styles.primaryButton} type="submit" disabled={noServices || state.kind === "submitting"}>
             {state.kind === "submitting" ? "Creating…" : "Create collection"}
           </button>
         </div>

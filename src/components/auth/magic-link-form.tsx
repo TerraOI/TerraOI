@@ -1,3 +1,4 @@
+import { isUsableAction } from "./form-action";
 import styles from "./sign-in.module.css";
 import type { SignInFormAction } from "./types";
 
@@ -10,6 +11,8 @@ export function MagicLinkForm({
   action: FormAction | string;
   csrfToken?: string;
 }) {
+  // A refused string action (off-site path or no CSRF token) renders no form: fail closed (#44).
+  if (!isUsableAction(action, csrfToken)) return null;
   const postsToUrl = typeof action === "string";
   return (
     <form className={styles.form} action={action} method={postsToUrl ? "post" : undefined}>

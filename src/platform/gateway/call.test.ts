@@ -1090,3 +1090,142 @@ describe("progress events and employee-visible output (plan §9.3, issue #16 N5)
     expect(h.meter.reserveCalls.map((call) => call.runId)).toEqual([RUN_ID]);
   });
 });
+
+describe('finishReason "unknown" is possibly truncated (issue #87 ruling, plan §12.4, F38, F40)', () => {
+  const OK = JSON.stringify({ answer: "ok" });
+  const CAP = baseInput().maxOutputUnits;
+
+  for (const outputUnits of [CAP, CAP + 1]) {
+    it(`"unknown" with ${outputUnits} output units against a cap of ${CAP} is handled as "length": no parse, context_overflow, advance`, async () => {
+      const h = harness({
+        local_box: [
+          answered(OK, "open-weights-alpha", {
+            finishReason: "unknown",
+            usage: { inputUnits: 40, outputUnits },
+          }),
+        ],
+        workers_ai: [answered(OK, "hosted-beta")],
+      });
+      const result = await callModelGateway(
+        baseInput({ chain: ["local_box", "workers_ai"] }),
+        h.deps,
+      );
+      if (!result.ok) throw new Error(`expected an answer, got ${result.reason}`);
+      expect(result.providerKey).toBe("workers_ai");
+      // A body that would parse is still not used: at the cap the provider may have cut it off.
+      expect(result.attempts[0]).toMatchObject({
+        providerKey: "local_box",
+        outcome: "context_overflow",
+        reconciled: "settled",
+        truncationReported: false,
+      });
+      expect(h.events[0]).toMatchObject({ type: "tier_changed", reason: "output_rejected" });
+    });
+  }
+
+  it('"unknown" under the cap that parses is used, and the attempt says no finish signal was reported', async () => {
+    const h = harness({
+      local_box: [
+        answered(OK, "open-weights-alpha", {
+          finishReason: "unknown",
+          usage: { inputUnits: 40, outputUnits: CAP - 1 },
+        }),
+      ],
+    });
+    const result = await callModelGateway(baseInput({ chain: ["local_box"] }), h.deps);
+    if (!result.ok) throw new Error(`expected an answer, got ${result.reason}`);
+    expect(result.parsed).toEqual({ answer: "ok" });
+    expect(result.attempts).toHaveLength(1);
+    expect(result.attempts[0]).toMatchObject({ outcome: "answered", truncationReported: false });
+  });
+
+  it('"unknown" with no usage that parses is used: nothing says it reached the cap', async () => {
+    const h = harness({
+      local_box: [answered(OK, "open-weights-alpha", { finishReason: "unknown", usage: null })],
+    });
+    const result = await callModelGateway(baseInput({ chain: ["local_box"] }), h.deps);
+    if (!result.ok) throw new Error(`expected an answer, got ${result.reason}`);
+    expect(result.attempts[0]).toMatchObject({ outcome: "answered", truncationReported: false });
+  });
+
+  it('"unknown" under the cap that fails to parse is possibly_truncated, not invalid_output, and advances', async () => {
+    const h = harness({
+      local_box: [
+        answered('{"answer":"cut off mid-', "open-weights-alpha", {
+          finishReason: "unknown",
+          usage: { inputUnits: 40, outputUnits: 120 },
+        }),
+      ],
+      workers_ai: [answered(OK, "hosted-beta")],
+    });
+    const result = await callModelGateway(
+      baseInput({ chain: ["local_box", "workers_ai"] }),
+      h.deps,
+    );
+    if (!result.ok) throw new Error(`expected an answer, got ${result.reason}`);
+    expect(result.providerKey).toBe("workers_ai");
+    expect(result.attempts[0]).toMatchObject({
+      providerKey: "local_box",
+      outcome: "possibly_truncated",
+      reconciled: "settled",
+      truncationReported: false,
+    });
+    expect(h.events).toHaveLength(1);
+    ProgressEvent.parse(h.events[0]);
+    expect(h.events[0]).toMatchObject({ type: "tier_changed", reason: "output_rejected" });
+  });
+
+  it("a possibly_truncated attempt with no usage keeps its reservation as ambiguous (spend unchanged, §12.3)", async () => {
+    const h = harness({
+      local_box: [
+        answered("not json", "open-weights-alpha", { finishReason: "unknown", usage: null }),
+      ],
+    });
+    const result = await callModelGateway(baseInput({ chain: ["local_box"] }), h.deps);
+    expect(result.ok).toBe(false);
+    expect(result.attempts[0]).toMatchObject({
+      outcome: "possibly_truncated",
+      reconciled: "ambiguous",
+    });
+  });
+
+  it("a stop or length finish is a reported signal; a failed attempt with no outcome is not", async () => {
+    const h = harness({
+      local_box: [failed("server_error", true)],
+      workers_ai: [answered('{"answer":"cut', "hosted-beta", { finishReason: "length" })],
+      claude: [answered(OK, "hosted-gamma", { finishReason: "stop" })],
+    });
+    const result = await callModelGateway(
+      baseInput({ chain: ["local_box", "workers_ai", "claude"] }),
+      h.deps,
+    );
+    if (!result.ok) throw new Error(`expected an answer, got ${result.reason}`);
+    expect(
+      result.attempts.map((attempt) => [attempt.outcome, attempt.truncationReported]),
+    ).toEqual([
+      ["server_error", false],
+      ["context_overflow", true],
+      ["answered", true],
+    ]);
+  });
+
+  it("the run audit records possibly_truncated as invalid_output until T-313 carries the new kind", async () => {
+    const runAudit = createInMemoryRunAuditStore();
+    const h = harness(
+      {
+        local_box: [answered("not json", "open-weights-alpha", { finishReason: "unknown" })],
+        workers_ai: [answered(OK, "hosted-beta")],
+      },
+      { runAudit },
+    );
+    const result = await callModelGateway(
+      baseInput({ chain: ["local_box", "workers_ai"], runAuditMeta: RUN_AUDIT_META }),
+      h.deps,
+    );
+    expect(result.ok).toBe(true);
+    expect(runAudit.commits()[0]?.attempts.map((attempt) => attempt.outcome)).toEqual([
+      "invalid_output",
+      "answered",
+    ]);
+  });
+});

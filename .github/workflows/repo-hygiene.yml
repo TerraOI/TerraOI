@@ -43,24 +43,24 @@ jobs:
           five_days_ago=$(date -u -d '5 days ago' +%Y-%m-%dT%H:%M:%SZ)
 
           section "Open PRs with no update for 7+ days"
-          stale=$(gh pr list --state open --json number,title,updatedAt,isDraft \
+          stale=$(gh pr list --state open --limit 500 --json number,title,updatedAt,isDraft \
             --jq ".[] | select(.isDraft == false and .updatedAt < \"$week_ago\") | \"- #\(.number) \(.title) (updated \(.updatedAt[:10]))\"")
           if [ -n "$stale" ]; then echo "$stale" >> "$report"; found=1; else echo "None." >> "$report"; fi
 
           section "Draft PRs (task claims) idle for 5+ days"
-          idle=$(gh pr list --state open --draft --json number,title,updatedAt \
+          idle=$(gh pr list --state open --limit 500 --draft --json number,title,updatedAt \
             --jq ".[] | select(.updatedAt < \"$five_days_ago\") | \"- #\(.number) \(.title) (updated \(.updatedAt[:10]))\"")
           if [ -n "$idle" ]; then echo "$idle" >> "$report"; found=1; else echo "None." >> "$report"; fi
 
           section "Waiting on someone (question / blocked / needs-supervisor / needs-contract)"
           for l in question blocked needs-supervisor needs-contract; do
-            gh issue list --state open --label "$l" --json number,title --jq ".[] | \"- #\(.number) [$l] \(.title)\"" >> "$report.wait"
-            gh pr list --state open --label "$l" --json number,title --jq ".[] | \"- PR #\(.number) [$l] \(.title)\"" >> "$report.wait"
+            gh issue list --state open --limit 500 --label "$l" --json number,title --jq ".[] | \"- #\(.number) [$l] \(.title)\"" >> "$report.wait"
+            gh pr list --state open --limit 500 --label "$l" --json number,title --jq ".[] | \"- PR #\(.number) [$l] \(.title)\"" >> "$report.wait"
           done
           if [ -s "$report.wait" ]; then sort -u "$report.wait" >> "$report"; found=1; else echo "None." >> "$report"; fi
 
           section "Open policy violations"
-          pv=$(gh issue list --state open --label policy-violation --json number,title --jq '.[] | "- #\(.number) \(.title)"')
+          pv=$(gh issue list --state open --limit 500 --label policy-violation --json number,title --jq '.[] | "- #\(.number) \(.title)"')
           if [ -n "$pv" ]; then echo "$pv" >> "$report"; found=1; else echo "None." >> "$report"; fi
 
           cat "$report"
@@ -73,7 +73,11 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           body=$(printf '## Weekly hygiene findings (%s)\n%s\n\nRun: %s\n\nSupervisor: start `/terraoi-housekeeping` from this list.' "$(date -u +%Y-%m-%d)" "$REPORT" "$RUN_URL")
-          existing=$(gh issue list --state open --label housekeeping --json number --jq '.[0].number')
+          # The rolling issue is the oldest open one titled exactly "Repo housekeeping". Other issues
+          # may carry the `housekeeping` label (#301 and #338 did), and picking the newest labeled
+          # issue sent the 2026-12-01 report to #301 instead (housekeeping 2026-W49 H1).
+          existing=$(gh issue list --state open --label housekeeping --limit 100 --json number,title \
+            --jq '[.[] | select(.title == "Repo housekeeping")] | sort_by(.number) | .[0].number // empty')
           if [ -n "$existing" ]; then
             gh issue comment "$existing" --body "$body"
           else

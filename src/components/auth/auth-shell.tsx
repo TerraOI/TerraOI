@@ -1,4 +1,6 @@
 import type { CSSProperties, ReactNode } from "react";
+
+import { BrandFact } from "@/components/brand/brand-fact";
 import { inter } from "./fonts";
 import { PoweredBy } from "./powered-by";
 import styles from "./sign-in.module.css";
@@ -26,8 +28,15 @@ export function brandVariables(brand: SignInBrand): CSSProperties {
   } as CSSProperties;
 }
 
-/** Split layout shared by every sign-in screen: brand panel + form card. */
-export function AuthShell({ brand, children }: { brand: SignInBrand; children: ReactNode }) {
+/**
+ * Split layout shared by every sign-in screen: brand panel + form card.
+ *
+ * `host` is the address the user is on, shown as a `data-brand-fact="routing"` island in every mode
+ * (#65 category 2, ADR-0004 §7) so a customer-mode page still shows the real address. It is a
+ * separate prop, not a `SignInBrand` field: `SignInBrand` stays the presentational projection of the
+ * validated brand (ADR-0004 §3), and the host is a fact about the request, not about the brand.
+ */
+export function AuthShell({ brand, host, children }: { brand: SignInBrand; host?: string; children: ReactNode }) {
   return (
     <div className={`${styles.page} ${inter.variable}`} style={brandVariables(brand)}>
       <aside className={styles.brandPanel}>
@@ -43,6 +52,11 @@ export function AuthShell({ brand, children }: { brand: SignInBrand; children: R
           )}
           {children}
           <p className={styles.support}>{brand.supportLabel}</p>
+          {host ? (
+            <p className={styles.host}>
+              Workspace address: <BrandFact kind="routing" host={host} />
+            </p>
+          ) : null}
           {brand.showPoweredBy && <PoweredBy />}
         </div>
       </main>

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { BROWSER_TOKEN_SHAPE, containsTokenMaterial, providerRedirect, redirectSameHost, statusOnly } from "./http-response";
+import { BROWSER_TOKEN_SHAPE, containsTokenMaterial, providerRedirect, readCappedBody, redirectSameHost, statusOnly } from "./http-response";
 import { clearedCookie, serializeSetCookie } from "./cookie";
 import { createLoginState } from "./login-state";
 import { SESSION_COOKIE_BASE, issueSession } from "./session";
@@ -137,5 +137,85 @@ describe("http-response — the sign-in responses cannot carry a Supabase token"
     expect(await response.text()).toBe("");
     expect(response.headers.getSetCookie()).toHaveLength(0);
     expect(response.headers.get("cache-control")).toBe("no-store");
+  });
+});
+
+/**
+ * A POST whose body arrives as exactly these chunks. `highWaterMark: 0` keeps the stream from pulling
+ * ahead on its own, so `pulls` counts only what the reader asked for, and `cancelled` records whether
+ * the reader gave the rest of the body back.
+ */
+function chunkedRequest(chunks: readonly number[][], headers: Record<string, string> = {}) {
+  const probe = { pulls: 0, cancelled: false };
+  let next = 0;
+  const body = new ReadableStream<Uint8Array>(
+    {
+      pull(controller) {
+        probe.pulls += 1;
+        const chunk = chunks[next++];
+        if (chunk === undefined) controller.close();
+        else controller.enqueue(new Uint8Array(chunk));
+      },
+      cancel() {
+        probe.cancelled = true;
+      },
+    },
+    { highWaterMark: 0 },
+  );
+  const request = new Request(`https://${HOST}/api/synthetic`, { method: "POST", body, headers, duplex: "half" } as RequestInit);
+  return { request, probe };
+}
+
+const bytes = (text: string) => [...new TextEncoder().encode(text)];
+
+// The shared body cap for every form and JSON endpoint (#400 N3, #401 N2). It is security-relevant twice
+// over: it is the only bound on what a caller can make the Worker buffer, and it must not corrupt the
+// text it does accept, because the parsers behind it read that text as-is.
+describe("readCappedBody — the shared request-body cap", () => {
+  it("decodes a three-byte character split across chunks intact, even one byte per chunk", async () => {
+    expect(bytes("€")).toEqual([0xe2, 0x82, 0xac]);
+    const oneBytePerChunk = chunkedRequest([[0xe2], [0x82], [0xac]]);
+    expect(await readCappedBody(oneBytePerChunk.request, 64)).toBe("€");
+    const splitMidCharacter = chunkedRequest([[...bytes("a"), 0xe2], [0x82, 0xac, ...bytes("b")]]);
+    expect(await readCappedBody(splitMidCharacter.request, 64)).toBe("a€b");
+  });
+
+  it("returns an empty string, not null, for a request with no body", async () => {
+    const request = new Request(`https://${HOST}/api/synthetic`, { method: "POST" });
+    expect(request.body).toBeNull();
+    expect(await readCappedBody(request, 64)).toBe("");
+  });
+
+  it("accepts a body of exactly `limit` bytes", async () => {
+    const { request, probe } = chunkedRequest([bytes("abcd"), bytes("efgh")]);
+    expect(await readCappedBody(request, 8)).toBe("abcdefgh");
+    expect(probe.cancelled).toBe(false);
+  });
+
+  it("refuses limit + 1 bytes and cancels the rest of the stream", async () => {
+    const { request, probe } = chunkedRequest([bytes("abcd"), bytes("efghi"), bytes("never-read")]);
+    expect(await readCappedBody(request, 8)).toBeNull();
+    expect(probe.cancelled).toBe(true);
+    expect(probe.pulls).toBe(2);
+  });
+
+  it("refuses a declared content-length over the limit before pulling a single chunk", async () => {
+    const { request, probe } = chunkedRequest([bytes("abcd")], { "content-length": "9" });
+    expect(await readCappedBody(request, 8)).toBeNull();
+    expect(probe.pulls).toBe(0);
+  });
+
+  it("ignores a non-numeric content-length and falls through to counting the streamed bytes", async () => {
+    const small = chunkedRequest([bytes("ok")], { "content-length": "100abc" });
+    expect(await readCappedBody(small.request, 8)).toBe("ok");
+    const oversize = chunkedRequest([bytes("abcd"), bytes("efghi")], { "content-length": "100abc" });
+    expect(await readCappedBody(oversize.request, 8)).toBeNull();
+    expect(oversize.probe.cancelled).toBe(true);
+  });
+
+  it("counts bytes, not characters", async () => {
+    // Three characters, nine bytes: under the limit by character count, over it by byte count.
+    const { request } = chunkedRequest([bytes("€€€")]);
+    expect(await readCappedBody(request, 8)).toBeNull();
   });
 });

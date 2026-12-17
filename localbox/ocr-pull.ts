@@ -58,7 +58,7 @@ export const OBJECT_DOWNLOAD_TIMEOUT_MS = 120_000;
 export const MAX_OBJECT_URL_SECONDS = 300;
 
 /**
- * Mirrors `job_api.abort_reasons()` (`20261109230000_ocr_job_leases.sql:109-114`). The SQL array is
+ * Mirrors `job_api.abort_reasons()` (`20261120212000_ocr_job_leases.sql:108-113`). The SQL array is
  * the authority; this union is a compile-time echo so a call site cannot invent a reason — and the
  * box names fewer of them than exist, because it owns no other decision.
  */
@@ -332,15 +332,22 @@ export function createBoxByteReader(options: { fetchImpl?: FetchImpl; timeoutMs?
     const reader = body.getReader();
     const chunks: Uint8Array[] = [];
     let size = 0;
-    for (;;) {
-      const next = await reader.read();
-      if (next.done) break;
-      size += next.value.byteLength;
-      if (size > maxBytes) {
-        await reader.cancel().catch(() => undefined);
-        return { status: "oversize", sizeBytes: null };
+    try {
+      for (;;) {
+        const next = await reader.read();
+        if (next.done) break;
+        size += next.value.byteLength;
+        if (size > maxBytes) {
+          await reader.cancel().catch(() => undefined);
+          return { status: "oversize", sizeBytes: null };
+        }
+        chunks.push(next.value);
       }
-      chunks.push(next.value);
+    } catch {
+      // A reset or the timeout signal after the headers: the same network failure as a refused
+      // connect, and the same typed answer. The error is dropped; its text can carry the URL.
+      void reader.cancel().catch(() => undefined);
+      return { status: "unavailable", reason: "network" };
     }
     const merged = new Uint8Array(size);
     let offset = 0;
@@ -540,7 +547,7 @@ export function createHttpBoxJobApi(options: {
 const MAX_ARTIFACT_ROWS = 2000;
 const MAX_ARTIFACT_TOTAL_CHARS = 2_000_000;
 const MAX_ARTIFACT_ROW_CHARS = 100_000;
-const MAX_ARTIFACT_NOTES = 50;
+export const MAX_ARTIFACT_NOTES = 50;
 const MAX_ARTIFACT_NOTE_CHARS = 500;
 
 export type ArtifactRejectionRule =

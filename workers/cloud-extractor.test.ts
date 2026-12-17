@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
 
 import { IngestionJobPayload } from "@/contracts/ingestion-job";
-import { buildSyntheticPdf, syntheticPngBytes } from "@/platform/knowledge/fixtures";
+import {
+  buildSyntheticPdf,
+  syntheticOoxmlBomb,
+  syntheticPngBytes,
+  syntheticZipBytes,
+} from "@/platform/knowledge/fixtures";
 import { buildStoredZip } from "@/platform/knowledge/ooxml-zip";
 
 import { createCloudExtractor } from "./cloud-extractor";
@@ -19,6 +24,12 @@ const BASE_PAYLOAD = IngestionJobPayload.parse({
   issuedAt: "2026-11-21T20:00:00.000Z",
 });
 
+const DOCX_TYPES = `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>`;
+
+function documentXml(body: string): string {
+  return `<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${body}</w:body></w:document>`;
+}
+
 function syntheticDocx(paragraphs: string[]): Uint8Array {
   const body = paragraphs
     .map((text, i) => {
@@ -28,11 +39,23 @@ function syntheticDocx(paragraphs: string[]): Uint8Array {
       return `<w:p><w:r><w:t>${text}</w:t></w:r></w:p>`;
     })
     .join("");
-  const documentXml = `<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${body}</w:body></w:document>`;
-  const contentTypes = `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>`;
+  return buildStoredZip([
+    { name: "[Content_Types].xml", body: DOCX_TYPES },
+    { name: "word/document.xml", body: documentXml(body) },
+  ]);
+}
+
+function syntheticXlsx(): Uint8Array {
+  const shared = `<?xml version="1.0"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="2" uniqueCount="2"><si><t>Payload capacity</t></si><si><t>120 kg</t></si></sst>`;
+  const sheet = `<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>
+    <row r="1"><c r="B1" t="s"><v>0</v></c></row>
+    <row r="7"><c r="B7" t="s"><v>1</v></c><c r="C7"><f>A1+A2</f><v>42</v></c></row>
+  </sheetData></worksheet>`;
+  const contentTypes = `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/></Types>`;
   return buildStoredZip([
     { name: "[Content_Types].xml", body: contentTypes },
-    { name: "word/document.xml", body: documentXml },
+    { name: "xl/sharedStrings.xml", body: shared },
+    { name: "xl/worksheets/sheet1.xml", body: sheet },
   ]);
 }
 
@@ -55,6 +78,62 @@ describe("createCloudExtractor (T-211 × T-212)", () => {
     expect(result.artifacts.length).toBeGreaterThan(0);
     expect(result.artifacts[0]?.locator).toMatchObject({ page: 1 });
     expect(result.artifacts[0]?.bodyText).toContain("120 kg");
+  });
+
+  it("a NUL in a PDF string reaches the artifact as U+FFFD, never as U+0000 (T-212)", async () => {
+    // The fixture writes the NUL as a `\000` escape. Postgres `text`/`jsonb` reject U+0000, so one
+    // in `body_text` would fail the whole parse-job completion.
+    const bytes = await buildSyntheticPdf({
+      pages: [
+        {
+          lines: [
+            "Payload capacity stays under 120\u0000kg on pad Alpha during the pre-flight check.",
+          ],
+        },
+      ],
+    });
+    const result = await extractor.extract({ payload: BASE_PAYLOAD, bytes });
+    expect(result.outcome).toBe("extracted");
+    if (result.outcome !== "extracted") return;
+    expect(result.artifacts[0]?.bodyText).toContain("120�kg");
+    expect(JSON.stringify(result.artifacts)).not.toContain("\\u0000");
+  });
+
+  it("an Identity-H PDF whose glyph ids decode to NULs goes to the local box, not into body_text (T-212)", async () => {
+    // 2-byte glyph ids `00xx`, with no CMap decoding here: every other character was U+0000. That
+    // must not become an `extracted` artifact of U+FFFD and control characters.
+    const hello = "<002B0048004F004F0052000300370048005600570003002B0048004F004F0052>";
+    const content = `BT /F1 12 Tf 72 720 Td ${hello} Tj T* ${hello} Tj T* ${hello} Tj ET`;
+    const result = await extractor.extract({
+      payload: BASE_PAYLOAD,
+      bytes: await buildSyntheticPdf({ pages: [{ content }] }),
+    });
+    // Retarget notes are not persisted, so the reason itself must say why: undecoded glyph codes,
+    // not a missing text layer.
+    expect(result).toMatchObject({ outcome: "needs_local_box", reason: "replacement_ratio_high" });
+    expect(result.notes).toContain("undecoded_glyph_codes");
+  });
+
+  it("a PDF with one page behind an undecodable filter retargets whole as unsupported_filter (T-212)", async () => {
+    const good = "Payload capacity stays under 120 kg on pad Alpha during the pre-flight check.";
+    const bytes = await buildSyntheticPdf({
+      pages: [{ lines: [good] }, { filters: ["LZWDecode"], lines: [good] }, { lines: [good] }],
+    });
+    const result = await extractor.extract({ payload: BASE_PAYLOAD, bytes });
+    expect(result).toMatchObject({ outcome: "needs_local_box", reason: "unsupported_filter" });
+    expect(result.notes).toContain("unsupported_filter_lzwdecode");
+  });
+
+  it("a PDF shown with a /Type0 font retargets as replacement_ratio_high (T-212)", async () => {
+    const pdf = await buildSyntheticPdf({
+      pages: [{ lines: ["Payload capacity stays under 120 kg on pad Alpha during the pre-flight check."] }],
+    });
+    const bytes = new TextEncoder().encode(
+      Array.from(pdf, (b) => String.fromCharCode(b)).join("").replace("/Subtype /Type1", "/Subtype /Type0"),
+    );
+    const result = await extractor.extract({ payload: BASE_PAYLOAD, bytes });
+    expect(result).toMatchObject({ outcome: "needs_local_box", reason: "replacement_ratio_high" });
+    expect(result.notes).toContain("composite_font_type0");
   });
 
   it("extracts DOCX with a section locator and no organisation field", async () => {
@@ -80,5 +159,72 @@ describe("createCloudExtractor (T-211 × T-212)", () => {
       outcome: "unsupported",
       reason: "unsupported_document",
     });
+  });
+
+  it("extracts XLSX with a sheet!cell locator under its header", async () => {
+    const result = await extractor.extract({ payload: BASE_PAYLOAD, bytes: syntheticXlsx() });
+    expect(result.outcome).toBe("extracted");
+    if (result.outcome !== "extracted") return;
+    const cell = result.artifacts.find((a) => a.bodyText === "120 kg");
+    expect(cell?.locator).toEqual({ table: expect.stringContaining("Sheet1!B7") });
+    expect(String(cell?.locator?.table)).toContain("Payload capacity");
+    expect(result.notes).toContain("formula_cached_value_only");
+  });
+
+  // A corrupt DOCX never becomes an empty "successful" source: each failure is `unsupported`
+  // with its own safe note. The loop persists only the reason code (`abortWith`, ocr-pull.ts).
+  it.each([
+    ["a bad zip", () => syntheticZipBytes(), "malformed_zip"],
+    [
+      "a package without word/document.xml",
+      () => buildStoredZip([{ name: "[Content_Types].xml", body: DOCX_TYPES }]),
+      "missing_document_xml",
+    ],
+    [
+      "a document with no text runs",
+      () =>
+        buildStoredZip([
+          { name: "[Content_Types].xml", body: DOCX_TYPES },
+          { name: "word/document.xml", body: documentXml(`<w:p><w:r><w:t></w:t></w:r></w:p>`) },
+        ]),
+      "no_text_runs",
+    ],
+  ])("refuses a corrupt DOCX (%s) as unsupported with a named note", async (_label, build, note) => {
+    const result = await extractor.extract({ payload: BASE_PAYLOAD, bytes: build() });
+    expect(result).toMatchObject({ outcome: "unsupported", reason: "unsupported_document" });
+    expect(result.notes).toContain(note);
+    expect(result).not.toHaveProperty("artifacts");
+  });
+
+  it.each(["docx", "xlsx"] as const)(
+    "refuses a %s decompression bomb as unsupported with decompression_bomb",
+    async (kind) => {
+      const result = await extractor.extract({
+        payload: BASE_PAYLOAD,
+        bytes: await syntheticOoxmlBomb(kind),
+      });
+      expect(result).toMatchObject({ outcome: "unsupported", reason: "unsupported_document" });
+      expect(result.notes).toContain("decompression_bomb");
+    },
+  );
+
+  it("retargets a PDF whose text layer is too sparse to trust as too_few_chars", async () => {
+    // Below MIN_CHARS_PER_PAGE (40) non-whitespace characters on its one page.
+    const bytes = await buildSyntheticPdf({ pages: [{ lines: ["Pad A"] }] });
+    const result = await extractor.extract({ payload: BASE_PAYLOAD, bytes });
+    expect(result).toMatchObject({ outcome: "needs_local_box", reason: "too_few_chars" });
+  });
+
+  it("retargets a PDF past the page budget as over_page_count", async () => {
+    // DEFAULT_EXTRACTION_LIMITS.maxPages is 200; the parser refuses more instead of truncating.
+    const pages = Array.from({ length: 201 }, (_, i) => ({
+      lines: [`Page ${i + 1}: payload capacity stays under 120 kg on pad Alpha.`],
+    }));
+    const result = await extractor.extract({
+      payload: BASE_PAYLOAD,
+      bytes: await buildSyntheticPdf({ pages }),
+    });
+    expect(result).toMatchObject({ outcome: "needs_local_box", reason: "over_page_count" });
+    expect(result.notes).toContain("page_budget_exceeded");
   });
 });

@@ -22,6 +22,11 @@ export type AuthorizeSourcePurpose = z.infer<typeof PURPOSE>;
 
 export interface SourceAclDeps {
   postgrestBaseUrl?: string;
+  /**
+   * The project's publishable key, sent as `apikey` by `withTenantRpc` (#366 ruling, FAQ-0027).
+   * Never a secret or privileged key.
+   */
+  publishableKey: string | undefined;
   fetchImpl?: FetchImpl;
 }
 
@@ -105,6 +110,7 @@ export async function authorizeSourceAccess(
 
   const config = {
     postgrestBaseUrl: deps?.postgrestBaseUrl,
+    publishableKey: deps?.publishableKey,
     ...(deps?.fetchImpl === undefined ? {} : { fetchImpl: deps.fetchImpl }),
   };
 

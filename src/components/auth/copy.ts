@@ -9,4 +9,5 @@ export const STATUS_COPY: Record<Exclude<SignInStatus, "idle">, string> = {
   invalid_credentials: "Email or password is incorrect.",
   rate_limited: "Too many requests. Try again later.",
   unavailable: "The service is temporarily unavailable. Try again later.",
+  link_invalid: "That sign-in link is not valid or has expired. Request a new one.",
 };

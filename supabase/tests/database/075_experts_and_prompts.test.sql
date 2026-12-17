@@ -1185,11 +1185,12 @@ select is(
   '86 the loader is SECURITY DEFINER, STRICT (a null argument returns no row) and STABLE'
 );
 
-select ok(
-  (select exists (
-     select 1 from unnest(proconfig) as c(setting) where c.setting like 'search_path=%')
+-- Exact match (013/025 idiom), spaces stripped because PostgreSQL re-serializes the value list.
+select is(
+  (select coalesce(nullif(replace(array_to_string(proconfig, ','), ' ', ''), ''), '(none)')
      from pg_proc where oid = 'gateway_config.load_expert_release_v1(uuid, text, text)'::regprocedure),
-  '87 the loader pins search_path'
+  'search_path=pg_catalog,pg_temp',
+  '87 the loader pins search_path to exactly pg_catalog, pg_temp (#334 N2)'
 );
 
 -- Index-loop + string_agg (076's idiom; avoids results_eq collation trouble on name columns).
@@ -1444,9 +1445,18 @@ select is(
   '108 a second published expert under the same service at the same version is never joined in: the release is matched by expert key'
 );
 
+-- A provider switch row must name a registered provider (20261203221000_provider_switch_fk.sql,
+-- #45 / #199), so the setup registers 'uav-expert' as a provider first, at 100's fixture values (rank
+-- and revision follow what is registered). The decoy still shares the expert's key, and the
+-- subtransaction rolls both rows back.
 select is(
   pg_temp.as_gateway(
-    $s$ insert into toi_control.lifecycle_switches (scope_kind, scope_key, state, reason, actor_role, requested_by)
+    $s$ insert into public.model_providers (
+          provider_key, capability_tier, cost_rank, max_cleared_class, clearance_revision)
+        select 'uav-expert', 'large', coalesce(max(cost_rank), 0) + 1, 'public', coalesce(max(clearance_revision), 1)
+          from public.model_providers
+        on conflict (provider_key) do nothing;
+        insert into toi_control.lifecycle_switches (scope_kind, scope_key, state, reason, actor_role, requested_by)
         values ('expert', 'uav-expert', 'on', '075 PR-4b switched back on', current_user, 'supervisor@terraoi.test'),
                ('provider', 'uav-expert', 'off', '075 PR-4b provider scope', current_user, 'supervisor@terraoi.test') $s$,
     $q$ select count(*)::text from gateway_config.load_expert_release_v1(

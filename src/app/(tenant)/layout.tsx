@@ -1,8 +1,10 @@
 import { getCloudflareContext } from "@opennextjs/cloudflare";
+import type { Metadata } from "next";
 import { headers } from "next/headers";
 import type { ReactNode } from "react";
 
 import { TenantFrame } from "@/components/tenant-shell/tenant-frame";
+import { brandMetadata } from "@/platform/branding/brand-metadata";
 import { brandSourceReader, type BrandSourceEnv } from "@/platform/branding/brand-source";
 import { loadTenantBrand } from "@/platform/branding/load-tenant-brand";
 import { toSignInBrand } from "@/platform/branding/sign-in-brand";
@@ -58,6 +60,23 @@ async function signOutToken(host: string | null): Promise<string | undefined> {
   }
 }
 
+/**
+ * T-204 "layout metadata" (#65 category 1): the browser tab names the tenant's product, not the
+ * provider, so a customer-mode workspace stops inheriting the root "TerraOI" title. The brand is the
+ * same host-resolved F04 brand the layout renders (proxy-stamped host only; no query, cookie or client
+ * header), so missing bindings or a refused row fall closed to platform metadata. The descriptor,
+ * manifest, favicon and social metadata come from `brandMetadata`, which the root not-found shares
+ * (#473).
+ */
+export async function generateMetadata(): Promise<Metadata> {
+  const host = shellHost(await headers());
+  const resolved = await loadTenantBrand({
+    host: host ?? "",
+    readSource: brandSourceReader(brandEnv()),
+  });
+  return brandMetadata(resolved.brand);
+}
+
 export default async function TenantLayout({ children }: { children: ReactNode }) {
   const headerList = await headers();
   const host = shellHost(headerList);
@@ -67,8 +86,14 @@ export default async function TenantLayout({ children }: { children: ReactNode }
     readSource: brandSourceReader(brandEnv()),
   });
   const csrfToken = await signOutToken(host);
+  // The routing fact (#65 category 2): the host the brand was resolved for, beside the projection
+  // rather than inside it (ADR-0004 §3). No stamp, or one `shellHost` refuses as non-bare (folded or
+  // path-bearing), shows no island. A bare stamp the host parser refuses (an IP, a nested workers.dev
+  // name) falls back to platform branding (unknown_host), but the fallback keeps the request host, so
+  // the island still shows the address the user is on.
+  const routedHost = resolved.brand.host.length > 0 ? resolved.brand.host : undefined;
   return (
-    <TenantFrame brand={toSignInBrand(resolved.brand)} csrfToken={csrfToken}>
+    <TenantFrame brand={toSignInBrand(resolved.brand)} host={routedHost} csrfToken={csrfToken}>
       {children}
     </TenantFrame>
   );

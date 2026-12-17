@@ -17,6 +17,8 @@ const CTX = createTenantContext({
   policyRevision: 1,
   resolvedAt: "2026-11-25T00:00:00.000Z",
 });
+// Synthetic, never a real key: stands for the project's publishable key (#366 ruling, FAQ-0027).
+const PUBLISHABLE_KEY = "synthetic-publishable-key-not-a-real-key";
 const OWN = "c0000000-0000-4000-8000-000000000001";
 const FOREIGN = "c0000000-0000-4000-8000-000000000099";
 
@@ -98,12 +100,17 @@ describe("readChatHistory (T-203, F17)", () => {
 
   it("dials PostgREST at <SUPABASE_URL>/rest/v1/rpc/, never the project root (R-5)", async () => {
     const urls: string[] = [];
-    const fetchImpl = async (input: string) => {
+    const headers: Array<Record<string, string>> = [];
+    const fetchImpl = async (input: string, init?: RequestInit) => {
       urls.push(input);
+      headers.push(init?.headers as Record<string, string>);
       return new Response("[]", { status: 200, headers: { "content-type": "application/json" } });
     };
-    const page = chatHistoryStore("user-token", { SUPABASE_URL: "https://ref.supabase.co" }, fetchImpl);
+    const env = { SUPABASE_URL: "https://ref.supabase.co", SUPABASE_ANON_KEY: PUBLISHABLE_KEY };
+    const page = chatHistoryStore("user-token", env, fetchImpl);
     await readChatHistory(page, CTX, { conversationId: null });
     expect(urls).toEqual(["https://ref.supabase.co/rest/v1/rpc/chat_list_conversations_v1"]);
+    // The builder forwards the binding as it is: `apikey` is the env's publishable key (#366 ruling).
+    expect(headers[0]?.apikey).toBe(env.SUPABASE_ANON_KEY);
   });
 });

@@ -1,0 +1,50 @@
+# Incident notes (plan §17.1)
+
+Short, because an incident is not the time to discover what a runbook means. Every line is either `AGENT` (a command that exists in this repository) or `OWNER` (an action plan §20.8 reserves to a human).
+
+## The note §17.1 requires, stated first
+
+**Cancelling new model calls does not erase data already sent.** A kill switch is meant to stop the next request; it never recalls the last one. On `main` today the tenant and expert switches act; a provider switch records `off`, but no routing reads it yet (Unverified: not built — see the table below). So an incident that involves a provider you no longer trust has two halves: stop the flow, and record what had already left. §12.4's clearance matrix and §18.2 ("Client data reaches an uncleared provider") decide how seriously the second half is treated, and the answer to "what did we send, when, to whom" comes from the audit trail — [T-313](../tasks/T-313-budgets-run-audit.md) — not from memory.
+
+## First five minutes · `OWNER` decides, `AGENT` measures
+
+1. Name the symptom in one line, with the time and the environment (`staging` or `production`). Write it in the register before anything else.
+2. Is a tenant reading another tenant's data? If yes, that is the top-severity case: the isolation guard is pgTAP `010`/`020`/`025`, and the answer to "did a restore or a route change cause it" comes from [restore-rehearsal.md](restore-rehearsal.md)'s assertion list and the preflight output — `node scripts/check-release-preflight.mjs --env <env>` is a two-second check that has a real chance of explaining a wrong-host deploy.
+3. Is a provider call going somewhere it should not? Record the provider as `off` (kill switch, below; routing does not read it yet, so until that is built the flow is stopped by suspending the affected tenant, switching off the affected expert, or a rollback), then read the audit trail for what already went out.
+4. Is the local box involved (offline, slow, or returning garbage)? §13's contract is that it degrades rather than blocks; the drill that proves detection within one check interval is [T-314](../tasks/T-314-external-adapters-health.md)'s owed staging evidence ([box-offline-drill.md](box-offline-drill.md)).
+5. Decide rollback or forward-fix, using [rollback.md](rollback.md) step 3 — the schema-compatibility check, not the reflex.
+
+## Kill switches are T-304's, not this runbook's
+
+The switches themselves are [T-304](../tasks/T-304-kill-switch-provisioning.md) (`20261120214000_lifecycle_switches.sql`). On `main`, `set_lifecycle_switch_v1` stores only `expert` and `provider` rows; a tenant is stopped with `suspend_tenant_v1`, and there is no platform switch in M1 (#74 / #199 §4). A provider key must match `ProviderKey` (test 18) and be registered in #143's `public.model_providers` (foreign key, `20261203221000_provider_switch_fk.sql`; tests 34b-34d). An unregistered key is refused, not stored. This file only says how they are used, and what they do **not** do. Test numbers are pgTAP `100_lifecycle_switches`.
+
+| Switch | Stops | Does not undo |
+|---|---|---|
+| platform | Not in M1: not a storable switch kind (test 16). The migration treats a platform-wide stop as a runbook rollback ([rollback.md](rollback.md)) | — |
+| tenant | Not a switch row: `suspend_tenant_v1` / `resume_tenant_v1` (test 15). A suspended tenant resolves no tenant context (`tenant_not_live`), and `set_tenant_scope` grants its admin nothing (test 95) | published sources; rows already written (tests 94-101) |
+| expert | Records one expert as `off` (`set_lifecycle_switch_v1`, `lifecycle_switch_state_v1`); the gateway's `load_expert_release_v1` then returns no release for it (test 27d) | anything already answered |
+| provider | Records one provider as `off`; `provider_switch_state_v1` reads it (tests 23, 32). No routing code on `main` reads it yet, so "stops routing to one provider" is Unverified: not built | the requests that provider already received |
+
+Every flip, a suspend or resume included, is recorded with its actor and reason in `toi_control.lifecycle_switch_flips` (tests 24-25, 27e, 40); that flip history is T-304's, not the T-313 audit trail. The §15.2 gate item "kill switches verified" is a *drill*, owned by T-304 — rehearsing around it is this packet's job, performing it is not.
+
+## What to record, in one table in the week's register
+
+| Field | Why |
+|---|---|
+| Symptom, environment, first-observed time | the sequence is the evidence |
+| What the preflight said, verbatim line | it distinguishes a config leak from a code bug, in seconds |
+| Artifact pair before and after (tag + `wrangler` version id + index generation) | §17.2: a rollback without the pair is a story |
+| Migrations applied during the window (`scripts/check-migrations.mjs` output) | decides whether a rollback is even legal |
+| Which switch was flipped, when, by whom, with what reason | and that it did not recall earlier calls |
+| Data that left the platform, if any: provider, time range, clearance class | §12.4 and §18.2 make this the part with consequences |
+| Every step that could not be performed, and the human step that would have allowed it | §6a: owed, never waived |
+
+## Escalation, staffing and thresholds — all `<owner-set>`
+
+Who is paged, in which hours, who may flip a switch, and what number of stale jobs or failed verifications counts as an incident: none of those is a builder's decision, and §17.1 leaves them owner-set. Until they are named, this section stays a placeholder on purpose — a runbook that invents an escalation path is worse than one that admits there is none.
+
+## Post-incident, while it is still true
+
+- File a `question` or `needs-supervisor` issue for anything the runbook could not answer, then propose a [BACKLOG.md](../BACKLOG.md) row that points at it (every row links its issue) — the issue and the row are what make it survive to the next session.
+- If the incident was caused by a check that exists but does not gate anything, that is the §100 / [#180](https://github.com/TerraOI/TerraOI/issues/180) class of defect: a step that cannot fail is not evidence. Report it as such.
+- Add the missing assertion to the runbook **in the same PR** as the fix, so the next person inherits the lesson rather than the scar.

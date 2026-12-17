@@ -10,20 +10,26 @@ import type { ChatRefusalKey, ExpertCatalog, ExpertGrant, RefusalNotice } from "
  * Which expert a chat request may use, and the policy a run is executed under.
  *
  * **What belongs to this packet and what does not.** An expert is a governed, versioned release
- * (plan §5.2, F36) and its durable home is T-113's `expert_versions` table plus T-102c's
- * `expert_grants`; the prompt body is T-103's prompt registry. None of those exist on `main` yet, so
- * this module holds a **provisional, in-code** definition — validated by the merged
- * `ExpertDefinition` contract at module load, so it cannot drift into something the contract would
- * reject — behind two seams that are already the right shape: `ExpertCatalog` (who may use which
- * expert) and `ExpertComposePolicy` (what a run obeys). When T-113 lands, production wiring swaps the
- * catalog for a scoped read and this list goes away; nothing in `run-chat.ts` changes. That swap is
- * stated in the PR rather than left for a reader to find, and the definition below is labelled
- * unevaluated because it has not been through an eval set (F36).
+ * (plan §5.2, F36), and its registry reads are now merged: `list_authorized_experts_v1` (who may use
+ * which expert), `load_expert_release_v1` (the published release and its prompt) and that read's
+ * reader, `src/platform/agents/expert-release-db.ts`. Chat does not use them yet — the registry-backed
+ * catalog is T-117 PR-3a and the definition swap is PR-3c, blocked on D-2, D-5 and D-12 — so this
+ * module still holds a **provisional, in-code** definition, validated by the merged `ExpertDefinition`
+ * contract at module load so it cannot drift into something the contract would reject. It sits behind
+ * two seams that are already the right shape: `ExpertCatalog` (who may use which expert) and
+ * `ExpertComposePolicy` (what a run obeys). The provisional list is **test-only**: production wires
+ * `NOT_WIRED_CATALOG` and refuses every expert key (Round-1 B5 / ruling #83). When PR-3a and PR-3c
+ * land, production swaps the catalog and definition source for the registry and this list moves to
+ * the test fixtures; nothing in `run-chat.ts` changes. The definition below is labelled unevaluated
+ * because it has not been through an eval set (F36).
  *
  * Three rules this module enforces, all of them from the non-negotiables rather than preference:
  *
  * - **The service grant comes from the context.** `context.permittedServiceKeys` is computed
- *   server-side from the membership (`resolve-tenant-context.ts:24-35`), so an expert whose service
+ *   server-side by `resolveTenantContext`: from `current_access_v1`'s enabled `tenant_services` keys
+ *   when the store binds `currentAccess` (T-102 D-4, FAQ-0022; `resolve-tenant-context.ts:37-62`,
+ *   141-142), otherwise from the membership's fail-closed empty list (`resolve-tenant-context.ts:24-35`).
+ *   Chat's stores do not bind `currentAccess` yet (T-117 PR-3a). Either way an expert whose service
  *   is not in that list is refused before a question is stored, and a request cannot widen it.
  * - **A posted `projectId` is a filter, never a grant** (issue #16 N5): it must be a project the
  *   context already permits, and an expert whose grant narrows to other projects is refused.
@@ -178,8 +184,9 @@ export async function resolveExpertAccess(input: ExpertAccessInput): Promise<Exp
   }
 
   // The service that licenses the expert has to be one this membership holds. An empty
-  // `permittedServiceKeys` is today's fail-closed value (the service registry is not built), and an
-  // empty list means no expert may run — which is the direction the plan wants, not a bug to widen.
+  // `permittedServiceKeys` is today's fail-closed value in production (chat's TenancyStores in
+  // `adapters.ts` do not bind `currentAccess` until T-117 PR-3a), and an empty list means no expert
+  // may run — which is the direction the plan wants, not a bug to widen.
   const permitted: readonly string[] = input.context.permittedServiceKeys;
   if (!permitted.includes(grant.serviceKey)) {
     return {

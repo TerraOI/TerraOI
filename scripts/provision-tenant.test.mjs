@@ -20,6 +20,7 @@ import {
   HOST_MAX_DOTS,
   RESERVED_SLUGS,
   RULES,
+  TIMEZONE_MAX_LENGTH,
   connectFromEnv,
   connectWithPostgres,
   entitleTenant,
@@ -31,15 +32,26 @@ import {
 } from "./provision-tenant.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
+const migrationsDir = path.join(here, "..", "supabase", "migrations");
+// The provisioning rules live in whichever migration last (re)defines provision_tenant_v1: the
+// lifecycle migration created it, and the #67 follow-up re-creates it. Located by content, not by
+// full name: COORDINATION §3 may re-rule a timestamp, and that must not take this test down with it,
+// and a later `create or replace` must not leave tests 8, 9, 9c and 14b reading a superseded body.
 const migrationPath = path.join(
-  here,
-  "..",
-  "supabase",
-  "migrations",
-  // Located by suffix, not by full name: COORDINATION §3 may re-rule the timestamp, and that must not
-  // take this test down with it.
-  readdirSync(path.join(here, "..", "supabase", "migrations"))
-    .filter((f) => f.endsWith("_lifecycle_switches.sql"))
+  migrationsDir,
+  readdirSync(migrationsDir)
+    .filter((f) => f.endsWith(".sql"))
+    .sort()
+    .filter((f) => readFileSync(path.join(migrationsDir, f), "utf8")
+      .includes("create or replace function toi_control.provision_tenant_v1("))
+    .at(-1),
+);
+// #67: the organisations.locale and timezone CHECKs that the provisioning rules must equal (test 9b).
+// Located by suffix, for the same reason.
+const localeTimezoneMigrationPath = path.join(
+  migrationsDir,
+  readdirSync(migrationsDir)
+    .filter((f) => f.endsWith("_locale_timezone_checks.sql"))
     .sort()
     .at(-1),
 );
@@ -173,6 +185,25 @@ describe("validateRequest mirrors the database", () => {
     }
   });
 
+  it("9b the locale and timezone rules are the organisations CHECKs (#67), so the RPC never accepts what the table refuses", () => {
+    const sql = readFileSync(localeTimezoneMigrationPath, "utf8");
+    const normalize = (p) => p.replace(/\\\//g, "/");
+    const locale = sql.match(/check \(locale ~ '(.*?)'\)/);
+    const timezone = sql.match(/check \(timezone ~ '(.*?)' and char_length\(timezone\) <= (\d+)\)/);
+    expect(locale, "the organisations.locale CHECK was not found").not.toBeNull();
+    expect(timezone, "the organisations.timezone CHECK was not found").not.toBeNull();
+    expect(normalize(RULES.locale.source)).toBe(locale[1]);
+    expect(normalize(RULES.timezone.source)).toBe(timezone[1]);
+    expect(TIMEZONE_MAX_LENGTH).toBe(Number(timezone[2]));
+  });
+
+  it("9c the timezone length ceiling here is the ceiling in provision_tenant_v1", () => {
+    const sql = readFileSync(migrationPath, "utf8");
+    const m = sql.match(/char_length\(p_timezone\) > (\d+)/);
+    expect(m, "provision_tenant_v1's timezone length clause was not found").not.toBeNull();
+    expect(TIMEZONE_MAX_LENGTH).toBe(Number(m[1]));
+  });
+
   it("14b the host dot ceiling here is the ceiling in the migration, not one I remembered", () => {
     // The regex cannot express "at most one subdomain level", so the limit lives twice: in SQL as a
     // comparison, and here as a constant. Pinning the two against each other is the only reason a
@@ -212,14 +243,104 @@ describe("validateRequest mirrors the database", () => {
     expect(errors.join(" ")).toMatch(/host/);
   });
 
-  it("16 en-GB is refused with #67 named, and no workaround offered", () => {
-    const errors = validateRequest({ ...VALID, locale: "en-GB" });
-    expect(errors.join(" ")).toMatch(/#67/);
-    expect(errors.join(" ")).toMatch(/locale/);
+  it("16 en-GB is accepted: Company1 is a UK tenant, and the widened CHECK stores it (#67)", () => {
+    expect(validateRequest({ ...VALID, locale: "en-GB" })).toEqual([]);
+    expect(validateRequest({ ...VALID, locale: "es-419" })).toEqual([]);
   });
 
-  it("17 a timezone with two slashes is refused, because the merged CHECK allows exactly one", () => {
-    expect(validateRequest({ ...VALID, timezone: "America/Argentina/Buenos_Aires" }).join(" ")).toMatch(/timezone/);
+  it("16b en-Gbr is refused here, as the widened CHECK refuses it, rather than reaching the table as a raw 23514", () => {
+    for (const locale of ["en-Gbr", "en-gb", "EN", "en_US", "e"]) {
+      expect(validateRequest({ ...VALID, locale }).join(" "), locale).toMatch(/locale/);
+    }
+  });
+
+  it("17 a three-level IANA zone is accepted (#67)", () => {
+    expect(validateRequest({ ...VALID, timezone: "America/Argentina/Buenos_Aires" })).toEqual([]);
+    expect(validateRequest({ ...VALID, timezone: "Europe/London" })).toEqual([]);
+  });
+
+  it("17b a dotted segment, a fourth level and an over-long zone are refused, as the widened CHECK refuses them", () => {
+    for (const timezone of ["Europe/Lon.don", "A/B/C/D", "../etc", "Europe//London",
+      `Etc/${"a".repeat(TIMEZONE_MAX_LENGTH - 3)}`]) {
+      expect(validateRequest({ ...VALID, timezone }).join(" "), timezone).toMatch(/timezone/);
+    }
+    // The over-long one is refused by the floor's length clause itself, not by the Intl layer behind
+    // it (that layer runs only once the floor passes), so dropping the length check still goes red.
+    const overLong = `Etc/${"a".repeat(TIMEZONE_MAX_LENGTH - 3)}`;
+    expect(validateRequest({ ...VALID, timezone: overLong }).join(" ")).toMatch(/organisations\.timezone CHECK/);
+    // The boundary itself is accepted by the floor: 64 characters is the ceiling, not past it. It is
+    // asserted on the floor (RULES.timezone and TIMEZONE_MAX_LENGTH) because validateRequest now also
+    // asks Intl, and Intl knows no zone called Etc/aaa...a (test 17c).
+    const boundary = `Etc/${"a".repeat(TIMEZONE_MAX_LENGTH - 4)}`;
+    expect(boundary).toHaveLength(TIMEZONE_MAX_LENGTH);
+    expect(RULES.timezone.test(boundary)).toBe(true);
+    expect(boundary.length <= TIMEZONE_MAX_LENGTH).toBe(true);
+  });
+
+  // The contract (docs/contracts/tenancy-and-context.md, Locale and timezone; the #67 ruling) puts a
+  // real-value check on the application: Intl, stricter than the CHECK floor and never looser.
+  it("16c a locale Intl would rewrite is refused, and the message names the canonical form to give instead", () => {
+    for (const [locale, canonical] of [["iw", "he"], ["eng", "en"], ["en-UK", "en-GB"]]) {
+      const errors = validateRequest({ ...VALID, locale });
+      expect(errors, locale).toHaveLength(1);
+      expect(errors[0], locale).toMatch(/locale/);
+      expect(errors[0], locale).toContain(`"${canonical}"`);
+    }
+    for (const locale of ["en", "en-GB", "es-419"]) {
+      expect(validateRequest({ ...VALID, locale }), locale).toEqual([]);
+    }
+  });
+
+  it("17c a zone the floor accepts but Intl does not know is refused, with one timezone error", () => {
+    for (const timezone of ["Europe/Lndon", "Factory", "posixrules", "localtime",
+      `Etc/${"a".repeat(TIMEZONE_MAX_LENGTH - 4)}`]) {
+      expect(RULES.timezone.test(timezone), timezone).toBe(true);
+      const errors = validateRequest({ ...VALID, timezone });
+      expect(errors, timezone).toHaveLength(1);
+      expect(errors[0], timezone).toMatch(/timezone/);
+    }
+    for (const timezone of ["UTC", "Etc/GMT+5", "Europe/London", "America/Argentina/Buenos_Aires"]) {
+      expect(validateRequest({ ...VALID, timezone }), timezone).toEqual([]);
+    }
+  });
+
+  it("17d a floor-failing locale or zone gets the floor's error only, not a second one from Intl", () => {
+    expect(validateRequest({ ...VALID, locale: "en_US" })).toHaveLength(1);
+    expect(validateRequest({ ...VALID, timezone: "Europe/Lon.don" })).toHaveLength(1);
+  });
+
+  it("17e the Intl layer only refuses: a request it accepts is sent as typed, never canonicalised", () => {
+    const request = { ...VALID, locale: "en-GB", timezone: "Europe/London" };
+    const before = { ...request };
+    expect(validateRequest(request)).toEqual([]);
+    expect(request).toEqual(before);
+  });
+
+  // #408 N1: new Intl.DateTimeFormat ignores case, so `europe/london` constructed a formatter and was
+  // stored as typed. The supervisor's rule: refuse when Intl's resolved zone equals the input ignoring
+  // case but differs in case. Never exact equality, since Intl resolves some valid links to another
+  // name (Europe/Kyiv -> Europe/Kiev, US/Eastern -> America/New_York on this Node).
+  it("17f a zone that differs from Intl's resolved zone only by case is refused, naming the cased form", () => {
+    for (const [timezone, cased] of [["europe/london", "Europe/London"], ["EUROPE/LONDON", "Europe/London"],
+      ["utc", "UTC"], ["Utc", "UTC"], ["etc/gmt+5", "Etc/GMT+5"]]) {
+      expect(RULES.timezone.test(timezone), timezone).toBe(true);
+      const errors = validateRequest({ ...VALID, timezone });
+      expect(errors, timezone).toHaveLength(1);
+      expect(errors[0], timezone).toMatch(/timezone/);
+      expect(errors[0], timezone).toContain(`"${cased}"`);
+    }
+    for (const timezone of ["Europe/Kyiv", "US/Eastern", "Etc/UTC", "GMT", "Europe/London", "UTC"]) {
+      expect(validateRequest({ ...VALID, timezone }), timezone).toEqual([]);
+    }
+  });
+
+  // #408 N2: Intl.getCanonicalLocales checks form, not a registry, so an unassigned but well-formed
+  // tag passes. The script must say what it checks and no more.
+  it("16d a well-formed locale no registry assigns (xx-XX) is accepted, and the wording claims only form", () => {
+    expect(validateRequest({ ...VALID, locale: "xx-XX" })).toEqual([]);
+    const source = readFileSync(path.join(here, "provision-tenant.mjs"), "utf8");
+    expect(source).not.toMatch(/locale Intl recognises/);
+    expect(source).toMatch(/not a well-formed locale/);
   });
 
   it("18 an empty reason is refused", () => {
@@ -380,6 +501,62 @@ describe("run", () => {
     expect(code).toBe(2);
     expect(connect).not.toHaveBeenCalled();
     expect(out.join("\n")).toMatch(/reserved/);
+  });
+
+  it("31b a misspelled zone exits 2 without dialling, so it is never provisioned", async () => {
+    const connect = vi.fn();
+    const out = [];
+    const code = await run({
+      argv: ["--slug", "acme-surveys", "--host", "acme-surveys.terraoi.app", "--name", "Acme Surveys",
+        "--timezone", "Europe/Lndon", "--reason", "because", "--requested-by", "ops@terraoi.test"],
+      env,
+      connect,
+      log: (l) => out.push(l),
+    });
+    expect(code).toBe(2);
+    expect(connect).not.toHaveBeenCalled();
+    expect(out.join("\n")).toMatch(/timezone/);
+  });
+
+  it("31c a zone in the wrong case exits 2 with one timezone error and dials nothing (#408 N1)", async () => {
+    const connect = vi.fn();
+    const out = [];
+    const code = await run({
+      argv: ["--slug", "acme-surveys", "--host", "acme-surveys.terraoi.app", "--name", "Acme Surveys",
+        "--timezone", "europe/london", "--reason", "because", "--requested-by", "ops@terraoi.test"],
+      env,
+      connect,
+      log: (l) => out.push(l),
+    });
+    expect(code).toBe(2);
+    expect(connect).not.toHaveBeenCalled();
+    const errors = out.filter((l) => l.startsWith("error: "));
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatch(/timezone/);
+    expect(errors[0]).toContain('"Europe/London"');
+  });
+
+  it("31d an accepted non-canonical zone and a region locale reach provision_tenant_v1 as typed (#408 N3)", async () => {
+    // US/Eastern is a valid link Intl resolves to America/New_York; en-GB is canonical. Neither may be
+    // rewritten on the way to the definer: the Intl layer only refuses.
+    const query = vi.fn(async () => provisionRow({
+      organisation_id: "9b8d0000-0000-4000-8000-000000000008",
+      host: "acme.terraoi.app",
+    }));
+    const code = await run({
+      argv: ["--slug", "acme", "--host", "acme.terraoi.app", "--name", "Acme",
+        "--timezone", "US/Eastern", "--locale", "en-GB",
+        "--reason", "pilot", "--requested-by", "ops@terraoi.test"],
+      env,
+      connect: () => ({ query, end: vi.fn() }),
+      log: () => {},
+    });
+    expect(code).toBe(0);
+    expect(query).toHaveBeenCalledTimes(1);
+    const [sqlText, params] = query.mock.calls[0];
+    expect(sqlText).toMatch(/toi_control\.provision_tenant_v1\(/);
+    expect(params[3]).toBe("en-GB");
+    expect(params[4]).toBe("US/Eastern");
   });
 
   it("32 exits 2 with not_configured when the binding is absent, and names the variable", async () => {
@@ -802,5 +979,77 @@ describe("run with entitlements", () => {
     expect(code).toBe(0);
     expect(query).toHaveBeenCalledTimes(1);
     expect(out.join("\n")).toMatch(/no service entitled/i);
+  });
+});
+
+// A close failure must not replace the result (the #357 N3 pattern, fixed in src/ by #371 and #372):
+// provision_tenant_v1 and entitle_tenant_service_v1 may already have committed, and a rejected
+// end() would otherwise turn exit 0 or 1 into an unhandled top-level rejection whose message and
+// stack node prints. The close error's text is not logged (it can carry connection detail).
+describe("run when the client fails to close", () => {
+  const env = { CONTROL_PLANE_DB: dsnWith("supersecretvalue") };
+  const closeError = () => new Error("secret-dsn-detail: connection to toi_provisioner@db.internal reset");
+  const closeWarnings = (out) => out.filter((l) => /did not close cleanly/.test(l));
+
+  it("57 a completed provisioning still exits 0 and logs one sanitized close warning", async () => {
+    const end = vi.fn().mockRejectedValue(closeError());
+    const out = [];
+    const code = await run({
+      argv: [...BASE_ARGV, "--service", "uav-compliance"],
+      env,
+      connect: () => ({ query: scriptedQuery(), end }),
+      log: (l) => out.push(l),
+    });
+    expect(code).toBe(0);
+    expect(end).toHaveBeenCalledTimes(1);
+    const printed = out.join("\n");
+    expect(printed).toMatch(new RegExp(`provisioned tenant ${ORG}`));
+    expect(printed).toMatch(/entitled service uav-compliance/);
+    expect(closeWarnings(out)).toHaveLength(1);
+    expect(printed).not.toMatch(/secret-dsn-detail|toi_provisioner|db\.internal|supersecretvalue/);
+  });
+
+  it("58 a provisioning failure still exits 1 with its own error line, not the close error", async () => {
+    const end = vi.fn().mockRejectedValue(closeError());
+    const out = [];
+    const code = await run({
+      argv: BASE_ARGV,
+      env,
+      connect: () => ({
+        query: vi.fn(async () => {
+          throw sqlError("23505", "duplicate key");
+        }),
+        end,
+      }),
+      log: (l) => out.push(l),
+    });
+    expect(code).toBe(1);
+    expect(end).toHaveBeenCalledTimes(1);
+    expect(out[0]).toBe("error: the database refused the provisioning call (23505)");
+    expect(closeWarnings(out)).toHaveLength(1);
+    expect(out.join("\n")).not.toMatch(/secret-dsn-detail|toi_provisioner|db\.internal/);
+  });
+
+  it("59 an entitlement failure still exits 1 and keeps its resume hint", async () => {
+    const end = vi.fn().mockRejectedValue(closeError());
+    const out = [];
+    const code = await run({
+      argv: [...BASE_ARGV, "--service", "no-such-service"],
+      env,
+      connect: () => ({
+        query: scriptedQuery(() => {
+          throw sqlError("23503", "no such service_key: no-such-service");
+        }),
+        end,
+      }),
+      log: (l) => out.push(l),
+    });
+    expect(code).toBe(1);
+    expect(end).toHaveBeenCalledTimes(1);
+    const printed = out.join("\n");
+    expect(printed).toMatch(/23503/);
+    expect(printed).toMatch(/re-running the same command resumes it/);
+    expect(closeWarnings(out)).toHaveLength(1);
+    expect(printed).not.toMatch(/secret-dsn-detail|toi_provisioner|db\.internal/);
   });
 });

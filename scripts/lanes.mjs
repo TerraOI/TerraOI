@@ -50,6 +50,15 @@ export function laneOf(path) {
 }
 
 /**
+ * Paths from `git diff --no-renames -z --name-only`. NUL-separated output is never C-quoted, so a
+ * non-ASCII path keeps its real prefix; --no-renames lists a moved file's source as well as its
+ * destination, so moving a file out of the other lane still counts as touching that lane.
+ */
+export function parseChangedPaths(out) {
+  return out.split("\0").filter(Boolean);
+}
+
+/**
  * A PR may touch one lane plus shared paths. Touching both lanes needs the cross-lane label.
  * Returns { ok, lanes, message }.
  */

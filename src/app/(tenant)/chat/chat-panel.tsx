@@ -2,6 +2,7 @@
 
 import { useCallback, useMemo, useRef, useState } from "react";
 
+import { AnswerFeedback } from "@/components/chat/feedback";
 import type { Answer } from "@/contracts/answer";
 import type { ProgressEvent } from "@/contracts/chat";
 import { readChatStream } from "@/platform/chat/stream";
@@ -83,8 +84,8 @@ export function ChatPanel({ experts, notice, initial }: ChatPanelProps) {
     setError(null);
     setTurns((current) => [...current, { role: "user", text }, { role: "assistant", answer: null, progress: [] }]);
 
-    // The same key is reused if this turn is retried, so a retry resumes the existing run instead of
-    // paying for a second one (plan §9.2). A deliberate new question gets a new key.
+    // A fresh key for every ask. The panel has no retry of its own, so no key is ever reused here:
+    // asking again, even with the same text, is a new question to the server (plan §9.2).
     const idempotencyKey = newId();
     const clientMessageId = newId();
     setQuestion("");
@@ -112,12 +113,15 @@ export function ChatPanel({ experts, notice, initial }: ChatPanelProps) {
       }
       if (!response.ok) {
         setError("The assistant could not answer just now.");
+        // No stream will fill the pending assistant turn: drop it, or it stays as an empty progress list.
+        setTurns((current) => current.slice(0, -1));
         return;
       }
 
       const read = readChatStream(response);
       if (!read.ok) {
         setError("The assistant could not answer just now.");
+        setTurns((current) => current.slice(0, -1));
         return;
       }
       let delivered = false;
@@ -240,9 +244,16 @@ export function ChatPanel({ experts, notice, initial }: ChatPanelProps) {
  * unknowns, conflicts, limitations and truncation. There is deliberately no link to open a document
  * here: citation open must be re-authorized on click (F24, #296), so a locator without access would
  * be a leak. Only the platform-derived span is shown, never a chunk, record or run id.
+ *
+ * An `answered` or `partial` answer also carries T-302's rating controls (plan §7.4). They post the
+ * run id to `/chat/feedback` and never touch the answer shown here. A refusal or an `unavailable`
+ * answer has nothing answered to rate, and a withheld, unavailable or in-flight turn never reaches
+ * this block. A resumed turn starts unrated: no read of the stored rating exists yet. "Save as
+ * knowledge" stays absent until its audience picker exists (#307, D-53).
  */
 function AnswerBlock({ answer, reducedSearch: reduced }: { answer: Answer; reducedSearch: boolean }) {
   const limitations = answer.claims.flatMap((claim) => claim.limitations);
+  const rateable = answer.status === "answered" || answer.status === "partial";
   return (
     <div className={styles.answer} data-status={answer.status}>
       <p className={styles.summary}>{answer.summary}</p>
@@ -303,6 +314,7 @@ function AnswerBlock({ answer, reducedSearch: reduced }: { answer: Answer; reduc
           </ul>
         </details>
       )}
+      {rateable && <AnswerFeedback runId={answer.runId} />}
     </div>
   );
 }

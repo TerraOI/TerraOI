@@ -53,6 +53,14 @@ describe("encodeFrame", () => {
     expect(encoded.ok).toBe(true);
   });
 
+  it("refuses an unpersisted claim-free answer that is not a refusal template", () => {
+    // The Answer contract allows `partial` with zero claims and free-text summary and unknowns, so
+    // "no claims" alone does not mean "no unverified text".
+    const partial = { ...answeredFixture(RUN_ID), status: "partial" as const, claims: [] };
+    expect(encodeFrame({ kind: "answer", answer: partial, persisted: false })).toEqual({ ok: false, reason: "answer_not_persisted" });
+    expect(encodeFrame({ kind: "answer", answer: partial, persisted: true }).ok).toBe(true);
+  });
+
   it("validates against the merged contracts on the way out", () => {
     // A progress frame naming a provider is unrepresentable, so it cannot be smuggled through here
     // even by a caller that builds the object by hand (contracts/chat.ts:59-78).

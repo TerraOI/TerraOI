@@ -10,6 +10,8 @@ import type { EvalRunRow } from "./run";
 const ORG = "11111111-1111-4111-8111-111111111111";
 const TOKEN =
   "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJleHAiOjE4MDAwMDM2MDB9.c2ln";
+// Synthetic publishable key for tests only (#366 ruling, FAQ-0027): not JWT-shaped, not a real key.
+const PUBLISHABLE_KEY = "synthetic-publishable-key-not-a-real-key";
 
 const CTX = createTenantContext({
   organisationId: ORG,
@@ -44,11 +46,12 @@ const RUN_ROW: EvalRunRow = {
 };
 
 function transport(answer: () => Response) {
-  const sent: { url: string; body: string }[] = [];
+  const sent: { url: string; body: string; apikey: string | undefined }[] = [];
   const fetchImpl: FetchImpl = async (input, init) => {
     sent.push({
       url: input,
       body: typeof init?.body === "string" ? init.body : "",
+      apikey: (init?.headers as Record<string, string> | undefined)?.apikey,
     });
     return answer();
   };
@@ -95,12 +98,15 @@ describe("recordEvalRun", () => {
 
     const outcome = await recordEvalRun(CTX, TOKEN, RUN_ROW, { "UAV-E001": CASE_A }, {
       postgrestBaseUrl: "http://127.0.0.1:1",
+      publishableKey: PUBLISHABLE_KEY,
       fetchImpl,
     });
 
     expect(outcome).toEqual({ ok: true, runId: returnedRunId });
     expect(sent).toHaveLength(1);
     expect(sent[0]?.url).toMatch(/\/rpc\/record_eval_run_v1$/);
+    // FAQ-0027 (#366): the configured publishable key travels as `apikey` (#384).
+    expect(sent[0]?.apikey).toBe(PUBLISHABLE_KEY);
     const body = JSON.parse(sent[0]?.body ?? "{}") as Record<string, unknown>;
     expect(body.p_organisation_id).toBe(ORG);
     expect(body.p_run).toBeTruthy();
@@ -111,6 +117,7 @@ describe("recordEvalRun", () => {
     const { fetchImpl } = transport(() => new Response("{}", { status: 500 }));
     const outcome = await recordEvalRun(CTX, TOKEN, RUN_ROW, {}, {
       postgrestBaseUrl: "http://127.0.0.1:1",
+      publishableKey: PUBLISHABLE_KEY,
       fetchImpl,
     });
     expect(outcome.ok).toBe(false);

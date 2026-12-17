@@ -11,20 +11,20 @@
 // The same digest discipline as ADR-0002 §4's `ip_hash`: SHA-256, lowercase hex, and a token with
 // enough entropy that the digest is not guessable (256 bits).
 //
-// Usage (the human steps around it are ADR-0005 §9 and T-004 §20.8; there is no runbook yet — the
-// box-offline drill that needs one is T-314's):
+// Usage (the human steps around it are ADR-0005 §9 and T-004 §20.8; credential issuance has no
+// runbook yet — docs/runbooks/box-offline-drill.md, T-314's, covers only the box-offline drill):
 //   node scripts/worker-credential.mjs issue --label syn-box-company1 --executor local_box \
 //        --org 11111111-1111-4111-8111-111111111111
 //   node scripts/worker-credential.mjs revoke --label syn-box-company1
 //   OWNER_DB_URL=postgresql://… node scripts/worker-credential.mjs …  # owner connection (can INSERT
 //   into job_api.worker_credentials); otherwise it prints SQL for the owner to run. The revoke path
 //   ignores this URL and only prints SQL. (Round-1 N5: was JOB_DB_URL — that role cannot insert.)
-//                                                                    # the SQL for the owner to run
 // Connecting to a database from a development machine is an owner action on a documented server path
 // (AGENTS §6, "touching production resources … from a development machine"): the target is staging
 // first, and the connection string comes from the operator's environment, never from this file.
 
 import { createHash, randomBytes } from "node:crypto";
+import { pathToFileURL } from "node:url";
 
 const LABEL_RE = /^[a-z0-9][a-z0-9-]{2,63}$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -97,37 +97,74 @@ export function revokeSql({ label }) {
   );
 }
 
-// Run only when invoked directly, so the test file can import the helpers above.
-if (import.meta.url === `file://${process.argv[1]}`) {
-  const spec = parseArgs(process.argv.slice(2));
+/** The owner connection. `postgres` is imported lazily so `revoke` and the no-URL path need no driver. */
+export async function connectWithPostgres(dsn) {
+  const { default: postgres } = await import("postgres");
+  const sql = postgres(dsn, { max: 1, ssl: "require" });
+  return {
+    async insertCredential({ label, digest, executor, orgs }) {
+      await sql`insert into job_api.worker_credentials
+                  (label, token_hash, executor, organisations)
+                values (${label}, ${digest}, ${executor}, ${orgs}::uuid[])`;
+    },
+    async end() {
+      await sql.end({ timeout: 5 });
+    },
+  };
+}
+
+/** The CLI body. Returns the exit code; an INSERT error is thrown, as before, and wins over a close
+ *  error. `connect` and `log` are injected so the tests never dial a database. */
+export async function runCli({ argv, env, connect = connectWithPostgres, log = console.log }) {
+  const spec = parseArgs(argv);
   if (spec.action === "revoke") {
-    console.log(revokeSql(spec));
-    console.log("\nRevocation stops new leases *and* in-flight renew/complete: every job-API compare");
-    console.log("joins worker_credentials with revoked_at is null (#134).");
-    process.exit(0);
+    log(revokeSql(spec));
+    log("\nRevocation stops new leases *and* in-flight renew/complete: every job-API compare");
+    log("joins worker_credentials with revoked_at is null (#134).");
+    return 0;
   }
   const token = newToken();
   const digest = digestOf(token);
   const sql = insertSql({ ...spec });
-  if (!process.env.OWNER_DB_URL) {
-    console.log("No OWNER_DB_URL in the environment, so nothing was written. Run this as the owner");
-    console.log("(a connection that can INSERT into job_api.worker_credentials — not toi_job_api):");
-    console.log(`\n${sql.replace("<64-hex-sha256-of-the-token>", digest)}\n`);
-    console.log(`Token for ${spec.label} (shown once, store it in the box's secret store):`);
-    console.log(token);
-    process.exit(0);
+  if (!env.OWNER_DB_URL) {
+    log("No OWNER_DB_URL in the environment, so nothing was written. Run this as the owner");
+    log("(a connection that can INSERT into job_api.worker_credentials — not toi_job_api):");
+    log(`\n${sql.replace("<64-hex-sha256-of-the-token>", digest)}\n`);
+    log(`Token for ${spec.label} (shown once, store it in the box's secret store):`);
+    log(token);
+    return 0;
   }
-  const { default: postgres } = await import("postgres");
-  const sqlClient = postgres(process.env.OWNER_DB_URL, { max: 1, ssl: "require" });
+  const client = await connect(env.OWNER_DB_URL);
   try {
-    await sqlClient`insert into job_api.worker_credentials
-                      (label, token_hash, executor, organisations)
-                    values (${spec.label}, ${digest}, ${spec.executor},
-                            ${spec.orgs.map((o) => o.toLowerCase())}::uuid[])`;
-    console.log(`Stored the digest for ${spec.label} (${spec.executor}, ${spec.orgs.length} tenant(s)).`);
-    console.log(`Token for ${spec.label} (shown once — the database cannot give it back later):`);
-    console.log(token);
+    await client.insertCredential({
+      label: spec.label,
+      digest,
+      executor: spec.executor,
+      orgs: spec.orgs.map((o) => o.toLowerCase()),
+    });
+    log(`Stored the digest for ${spec.label} (${spec.executor}, ${spec.orgs.length} tenant(s)).`);
+    log(`Token for ${spec.label} (shown once — the database cannot give it back later):`);
+    log(token);
+    return 0;
   } finally {
-    await sqlClient.end({ timeout: 5 });
+    await closeQuietly(client, log);
   }
+}
+
+// A close failure must not replace the result (the #357 N3 pattern, as in #402 and #403): the
+// INSERT may already have committed and the token been printed, and a rejected end() would turn
+// exit 0 into a non-zero exit with driver text, inviting the operator to issue a second credential.
+// The error text is not logged (it can carry connection detail).
+async function closeQuietly(client, log) {
+  try {
+    await client.end();
+  } catch {
+    log("warning: the database client did not close cleanly; the result above stands.");
+  }
+}
+
+// Run only when invoked directly, so the test file can import the helpers above. pathToFileURL
+// percent-encodes the path the way import.meta.url is, so a checkout path with a space still runs.
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  process.exitCode = await runCli({ argv: process.argv.slice(2), env: process.env });
 }

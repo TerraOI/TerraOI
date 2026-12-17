@@ -181,6 +181,51 @@ describe("D-4: the access read is one scoped RPC (FAQ-0022)", () => {
   });
 });
 
+// T-201 (#179 B5, #186 note): the invite claim keys on `auth.uid()` and the provider-verified address
+// in `auth.users`, so the call carries the user's token and the tenant, and nothing else.
+describe("the invite claim is redeem_invitation_v1 as the signed-in user", () => {
+  it("dials redeem_invitation_v1 with the user's bearer and a body of exactly the tenant", async () => {
+    const { api, calls } = harness(json(true, 200, JSON.stringify("redeemed")));
+
+    await expect(api.redeemInvitation(ORG, TOKEN)).resolves.toBe("redeemed");
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.url).toBe(`${BASE}/rest/v1/rpc/redeem_invitation_v1`);
+    expect(calls[0]?.method).toBe("POST");
+    expect(calls[0]?.headers.authorization).toBe(`Bearer ${TOKEN}`);
+    expect(calls[0]?.headers.apikey).toBe(ANON);
+    // No address and no user id: there is nothing in the body a caller could point at someone else.
+    expect(JSON.parse(String(calls[0]?.body))).toEqual({ p_organisation_id: ORG });
+  });
+
+  it("passes each answer in the closed set through unchanged", async () => {
+    for (const answer of ["redeemed", "not_found", "email_mismatch"] as const) {
+      const { api } = harness(json(true, 200, JSON.stringify(answer)));
+      await expect(api.redeemInvitation(ORG2, TOKEN)).resolves.toBe(answer);
+    }
+  });
+
+  it("an answer outside the closed set is backend_failure, never a guess", async () => {
+    const bodies = ["", "[]", "null", "redeemed", JSON.stringify("accepted"), JSON.stringify("REDEEMED"), JSON.stringify(["redeemed"]), "<html>gateway</html>"];
+    for (const body of bodies) {
+      const { api } = harness(json(true, 200, body));
+      await expect(api.redeemInvitation(ORG, TOKEN)).rejects.toMatchObject({ kind: "backend_failure" });
+    }
+  });
+
+  it("refuses before dialling when there is no user token, and keeps refusals and outages apart", async () => {
+    const empty = harness(json(true, 200, JSON.stringify("redeemed")));
+    await expect(empty.api.redeemInvitation(ORG, " ")).rejects.toMatchObject({ kind: "not_configured" });
+    expect(empty.calls).toHaveLength(0);
+
+    const denied = harness(json(false, 401, JSON.stringify({ code: "28000", message: "no authenticated user" })));
+    await expect(denied.api.redeemInvitation(ORG, TOKEN)).rejects.toMatchObject({ kind: "tenancy" });
+
+    const down = harness(json(false, 503, "upstream"));
+    await expect(down.api.redeemInvitation(ORG, TOKEN)).rejects.toMatchObject({ kind: "backend_failure" });
+  });
+});
+
 describe("the host read stays on its anon RPC", () => {
   it("resolves through resolve_tenant_host and validates the row", async () => {
     const { api, calls } = harness(json(true, 200, JSON.stringify([
@@ -237,5 +282,77 @@ describe("the RPC base is PostgREST under the project URL (R-5)", () => {
     });
     await api.findHost("company1.terraoi.app");
     expect(calls).toEqual([`${BASE}/rest/v1/rpc/resolve_tenant_host`]);
+  });
+});
+
+describe("a privileged key in the binding is refused before any request (#385 ruling, FAQ-0027)", () => {
+  // Synthetic values only, built here; neither is a real key.
+  const b64 = (value: string) => Buffer.from(value, "utf8").toString("base64url");
+  const privileged = [
+    { what: "secret-prefixed key", key: `${["sb", "secret", ""].join("_")}synthetic` },
+    {
+      what: "service_role JWT (role in the payload)",
+      key: `${b64('{"alg":"HS256","typ":"JWT"}')}.${b64('{"role":"service_role","iss":"synthetic"}')}.${b64("synthetic-signature-not-a-real-key")}`,
+    },
+  ];
+
+  function withKey(anonKey: string) {
+    const calls: string[] = [];
+    const api = createTenancyDataApi({
+      supabaseUrl: BASE,
+      anonKey,
+      fetchImpl: async (url) => {
+        calls.push(url);
+        return { ok: true, status: 200, text: async () => "[]" };
+      },
+    });
+    return { api, calls };
+  }
+
+  it("every read throws not_configured with zero fetches, as for an unbound base", async () => {
+    for (const { what, key } of privileged) {
+      for (const anonKey of [key, `  ${key}\n`]) {
+        const { api, calls } = withKey(anonKey);
+        const reads: Array<Promise<unknown>> = [
+          api.findHost("company1.terraoi.app"),
+          api.findMembership(ORG, TOKEN),
+          api.policyRevision(ORG, TOKEN),
+          api.currentAccess(ORG, TOKEN),
+          api.redeemInvitation(ORG, TOKEN),
+        ];
+        for (const read of reads) {
+          const error = await read.then(
+            () => undefined,
+            (e: unknown) => e,
+          );
+          expect(isTenancyReadError(error), what).toBe(true);
+          expect(error, what).toMatchObject({ kind: "not_configured" });
+          expect(String((error as Error).message), what).not.toContain(key);
+        }
+        expect(calls, what).toHaveLength(0);
+      }
+    }
+  });
+
+  it("matches the unbound-base refusal exactly", async () => {
+    const unbound = createTenancyDataApi({ supabaseUrl: "", anonKey: ANON, fetchImpl: async () => {
+      throw new Error("must not dial");
+    } });
+    const expected = await unbound.findHost("company1.terraoi.app").catch((e: unknown) => e);
+    for (const { what, key } of privileged) {
+      const { api } = withKey(key);
+      const actual = await api.findHost("company1.terraoi.app").catch((e: unknown) => e);
+      expect(actual, what).toEqual(expected);
+      expect((actual as Error).message, what).toBe((expected as Error).message);
+    }
+  });
+
+  it("the existing synthetic publishable key still goes out as the apikey", async () => {
+    const { api, calls } = harness(json(true, 200, "[]"));
+    await expect(api.findHost("company1.terraoi.app")).resolves.toBeNull();
+    await expect(api.findMembership(ORG, TOKEN)).resolves.toBeNull();
+    expect(calls).toHaveLength(2);
+    expect(calls[0]?.headers.apikey).toBe(ANON);
+    expect(calls[1]?.headers.apikey).toBe(ANON);
   });
 });

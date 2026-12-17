@@ -1,4 +1,4 @@
-import { chunkExtractedText } from "@/platform/knowledge/chunker";
+import { chunkExtractedText, type PageText } from "@/platform/knowledge/chunker";
 
 import {
   createIndexJobApi,
@@ -33,7 +33,8 @@ import {
 /**
  * Cron entry for the extraction deployment (#170): `triggers.crons` → `scheduled()` →
  * outbox dispatch (#99) then extract / index / publish pulls, each bounded by
- * `DEFAULT_MAX_JOBS_PER_INVOCATION`.
+ * `DEFAULT_MAX_JOBS_PER_INVOCATION` and each isolated: a pull that throws is recorded as
+ * `{ skipped: "<stage>_pull_failed" }` and the later pulls still run.
  *
  * Outbox dispatch runs whenever `JOB_DB` + `TOI_WORKER_TOKEN` are bound. Extract pull runs with the
  * T-212-backed port from `resolveCloudExtractor()`. Index pull stays idle until `resolveIndexEmbed()`
@@ -87,21 +88,27 @@ export function resolveIndexEmbed(): IndexEmbedPort | null {
   return null;
 }
 
-/** Default chunker: in-process `chunkExtractedText` over extract artifact pages/text. */
+/**
+ * Default chunker: in-process `chunkExtractedText` over the extract artifacts, in artifact order.
+ * Each artifact's own `page` / `section` / `table` locator (F12, the same CHECKed shape as
+ * `knowledge_chunks.locator`) is passed through when it has the right type, and nothing else: a DOCX
+ * section or an XLSX cell never gets a page number made up for it.
+ */
 export function createDefaultIndexChunker(): IndexChunkerPort {
   return {
     async chunk(input) {
-      const pages = input.artifacts
+      const pages: PageText[] = [...input.artifacts]
+        .sort((a, b) => a.artifactIndex - b.artifactIndex)
+        .filter((artifact) => artifact.bodyText.trim().length > 0)
         .map((artifact) => {
-          const page =
-            artifact.locator !== undefined && typeof artifact.locator.page === "number"
-              ? artifact.locator.page
-              : undefined;
-          return page === undefined
-            ? { page: artifact.artifactIndex + 1, text: artifact.bodyText }
-            : { page, text: artifact.bodyText };
-        })
-        .filter((page) => page.text.trim().length > 0);
+          const { page, section, table } = artifact.locator ?? {};
+          return {
+            text: artifact.bodyText,
+            ...(typeof page === "number" ? { page } : {}),
+            ...(typeof section === "string" ? { section } : {}),
+            ...(typeof table === "string" ? { table } : {}),
+          };
+        });
       if (pages.length === 0) return [];
       return chunkExtractedText({
         sourceVersionId: input.sourceVersionId,
@@ -148,10 +155,28 @@ export async function runScheduledTick(
     deps.log?.({ kind: "scheduled_skip", reason: outbox.skipped });
   }
 
-  const pull = await runScheduledCloudPull(env, deps);
-  const indexPull = await runScheduledIndexPull(env, deps);
-  const publishPull = await runScheduledPublishPull(env, deps);
+  // Each pull drains its own stage queue, so one that throws must not stop the ones after it.
+  const pull = await isolatePull("extract_pull_failed", deps, () => runScheduledCloudPull(env, deps));
+  const indexPull = await isolatePull("index_pull_failed", deps, () => runScheduledIndexPull(env, deps));
+  const publishPull = await isolatePull("publish_pull_failed", deps, () => runScheduledPublishPull(env, deps));
   return { outbox, pull, indexPull, publishPull };
+}
+
+/**
+ * Run one pull so that a throw becomes a fixed marker in the tick result, in the shape the outbox
+ * dispatch uses. The error is dropped, not logged: its text can carry connection detail.
+ */
+async function isolatePull<T>(
+  marker: "extract_pull_failed" | "index_pull_failed" | "publish_pull_failed",
+  deps: ScheduledDeps,
+  run: () => Promise<T | { skipped: string }>,
+): Promise<T | { skipped: string }> {
+  try {
+    return await run();
+  } catch {
+    deps.log?.({ kind: "scheduled_skip", reason: marker });
+    return { skipped: marker };
+  }
 }
 
 export async function runScheduledCloudPull(

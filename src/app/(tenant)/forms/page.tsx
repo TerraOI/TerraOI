@@ -22,7 +22,7 @@ export default async function FormsListPage() {
     case "redirect":
       redirect(view.location);
     case "ready":
-      return <FormTemplateList templates={view.templates} />;
+      return <FormTemplateList templates={view.templates} drafts={view.drafts} />;
     case "no_access":
     case "not_found":
     case "unavailable":

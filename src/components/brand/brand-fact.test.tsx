@@ -6,11 +6,13 @@ import { BRAND_FACT_MARKERS } from "@/contracts/tenant-brand";
 import { checkProductContent } from "@/platform/branding/brand-modes";
 import { parseTenantBrand, type BrandSource, type LoadedBrand } from "@/platform/branding/tenant-brand";
 import { BrandFact, brandFactMarker } from "./brand-fact";
+import { scanCustomerModePage } from "./customer-mode-scan";
 
 /**
  * #65's remove-then-scan mechanism, in code: a production island component plus the pair that strips
  * marked islands and asserts no `/terraoi/i` remains (ruling cited once in `brand-modes.ts`). Fixture
- * pages only — real login/shell/chat wiring is slice 2.
+ * pages here pin the pair itself; the real login, shell and chat surfaces run the same
+ * `scanCustomerModePage` in their own tests.
  */
 
 afterEach(cleanup);
@@ -68,33 +70,13 @@ describe("the island component", () => {
 });
 
 describe("the remove-then-scan pair #65 prescribes", () => {
-  /** The ruling's first half: drop the marked islands, then scan what is left. */
-  function withoutIslands(container: HTMLElement): string {
-    for (const island of [...container.querySelectorAll("[data-brand-fact]")]) island.remove();
-    return container.innerHTML;
-  }
-
-  /** The ruling's second half: the routing island has to be there, and it has to show the host. */
-  function routingIslands(container: HTMLElement): Element[] {
-    return [...container.querySelectorAll(`[data-brand-fact="${BRAND_FACT_MARKERS.routing}"]`)];
-  }
-
   /**
    * Both halves together, which is the whole point of the pair: a page passes only if nothing
    * outside the islands names the provider **and** a routing island shows the real host. Either half
    * alone is satisfiable by a mistake - or, as the ruling puts it, by hiding the host.
    */
   function customerModePagePasses(brand: LoadedBrand, container: HTMLElement): { ok: boolean; reasons: string[] } {
-    const reasons: string[] = [];
-    // Islands are read before they are removed: stripping first would make every page look like it
-    // hides the host, and the failure would be about the helper rather than about the page.
-    const islands = routingIslands(container);
-    const stripped = withoutIslands(container);
-    const scan = checkProductContent(brand, "shell", stripped);
-    if (!scan.ok) reasons.push("identity outside the islands");
-    if (islands.length === 0) reasons.push("no routing island showing the host");
-    else if (!islands.some((island) => island.textContent === brand.host)) reasons.push("routing island does not show the host");
-    return { ok: reasons.length === 0, reasons };
+    return scanCustomerModePage(brand, "shell", container);
   }
 
   it("passes a page that names the provider only inside marked islands", () => {
@@ -153,5 +135,39 @@ describe("the remove-then-scan pair #65 prescribes", () => {
       ok: false,
       reasons: ["identity outside the islands", "no routing island showing the host"],
     });
+  });
+
+  it("fails a page whose routing island shows another host, or that has two routing islands", () => {
+    const brand = customerBrand();
+    const other = render(
+      <div>
+        <BrandFact kind="routing" host="company2.terraoi.app" />
+      </div>,
+    );
+    expect(customerModePagePasses(brand, other.container)).toEqual({
+      ok: false,
+      reasons: ["routing island does not show the host"],
+    });
+    cleanup();
+
+    // Exactly one routing island: a second one could carry a different address next to the real one.
+    const twice = render(
+      <div>
+        <BrandFact kind="routing" host={TENANT_HOST} />
+        <BrandFact kind="routing" host={TENANT_HOST} />
+      </div>,
+    );
+    expect(customerModePagePasses(brand, twice.container)).toEqual({ ok: false, reasons: ["more than one routing island"] });
+  });
+
+  it("scans a copy, so the rendered page keeps its islands after the check", () => {
+    const brand = customerBrand();
+    const { container } = render(
+      <div>
+        <BrandFact kind="routing" host={TENANT_HOST} />
+      </div>,
+    );
+    customerModePagePasses(brand, container);
+    expect(container.querySelector("[data-brand-fact]")?.textContent).toBe(TENANT_HOST);
   });
 });

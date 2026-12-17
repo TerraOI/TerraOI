@@ -2,7 +2,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(28);
+select plan(31);
 
 create function pg_temp.try_reclass(
   p_organisation_id uuid, p_collection_id uuid, p_new_class text
@@ -95,6 +95,14 @@ insert into public.embedding_indexes (
 create function pg_temp.zero_vector(p_dims integer) returns text
 language sql immutable as $fn$
   select '[' || string_agg('0', ',' order by g) || ']'
+    from generate_series(1, p_dims) as g;
+$fn$;
+
+-- Nonzero, non-constant vector (k/8 values are exact in float4), so test 26 can tell "unchanged"
+-- from "rewritten as zeros" (#318 N1).
+create function pg_temp.distinct_vector(p_dims integer) returns text
+language sql immutable as $fn$
+  select '[' || string_agg((((g % 7) + 1) * 0.125)::text, ',' order by g) || ']'
     from generate_series(1, p_dims) as g;
 $fn$;
 
@@ -309,7 +317,7 @@ insert into public.chunk_embeddings (
   '81000000-0000-4000-8000-0000000000b3',
   '91000000-0000-4000-8000-0000000000e3',
   1,
-  pg_temp.zero_vector(1024)::extensions.vector
+  pg_temp.distinct_vector(1024)::extensions.vector
 );
 
 select is((select count(*)::int from public.chunk_embeddings
@@ -336,8 +344,10 @@ select is((select id from public.chunk_embeddings
             where chunk_id = '81000000-0000-4000-8000-0000000000b3'),
   'a1000000-0000-4000-8000-0000000000b3'::uuid,
   '25 the vector row id is unchanged: it was not deleted and re-embedded');
-select is((select embedding::text = pg_temp.zero_vector(1024) from public.chunk_embeddings
-            where id = 'a1000000-0000-4000-8000-0000000000b3'), true,
+select is((select embedding = pg_temp.distinct_vector(1024)::extensions.vector
+                   and embedding <> pg_temp.zero_vector(1024)::extensions.vector
+              from public.chunk_embeddings
+             where id = 'a1000000-0000-4000-8000-0000000000b3'), true,
   '26 the vector value is unchanged');
 select is((select data_class from public.knowledge_chunks
             where id = '81000000-0000-4000-8000-0000000000b3'), 'internal',
@@ -345,6 +355,38 @@ select is((select data_class from public.knowledge_chunks
 select is((select embeddings_removed from public.knowledge_reclass_audits
             where id = (select id from reclass_keep_ids limit 1)), 0,
   '28 audit row records embeddings_removed = 0');
+
+-- ---------------------------------------------------------------- 29-31 deactivated member (AGENTS.md §4.2)
+-- Seeded a3 is suspended in company1. Give that membership the reviewer role, so the only thing a3
+-- lacks is an active membership: the refusal below is the membership gate, not a missing permission.
+-- The transaction-local scope is still company1 (set by the active callers above) and three audit rows
+-- exist there (tests 12, 18 and 28), so a 0 below is RLS refusing a3, not an empty table or a lost scope.
+-- These pin results, not one clause: 28000 comes from set_tenant_scope and from review_reclass_v1's own
+-- check (user_may_review_knowledge also re-checks status = 'active', so without both it is 42501), and
+-- the policy refuses a3 through its is_active_member clause and again inside collection_is_readable.
+insert into public.membership_roles (organisation_id, membership_id, role_id)
+select m.organisation_id, m.id, '31000000-0000-4000-8000-0000000000f1'::uuid
+  from public.organisation_memberships m
+ where m.user_id = '00000000-0000-4000-8000-0000000000a3'
+   and m.organisation_id = '11111111-1111-4111-8111-111111111111';
+
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a3';
+select is(pg_temp.try_reclass(
+  '11111111-1111-4111-8111-111111111111',
+  '51000000-0000-4000-8000-0000000000b1',
+  'client_confidential'), '28000',
+  '29 a suspended member who still holds knowledge.review cannot reclass');
+select is((select count(*)::int from public.knowledge_reclass_audits), 0,
+  '30 a suspended member sees no reclass audit rows under a scope an active member established');
+reset role;
+
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+select is((select count(*)::int from public.knowledge_reclass_audits
+            where collection_id = '51000000-0000-4000-8000-0000000000b1'), 1,
+  '31 an active member still sees exactly the one reclass-public audit in the same transaction, so 30 is the membership gate and 29 wrote nothing');
+reset role;
 
 select * from finish();
 rollback;

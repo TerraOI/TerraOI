@@ -14,6 +14,8 @@ const DECISION_ID = "cccccccc-cccc-4ccc-8ccc-ccccccccccc1";
 const COLLECTION = "dddddddd-dddd-4ddd-8ddd-ddddddddddd1";
 const AUDIT_ID = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee1";
 const TOKEN = "eyJhbGciOiJFUzI1NiJ9.eyJzdWIiOiJ1In0.sig";
+// Synthetic publishable key (#366 ruling, FAQ-0027): not a real key and not JWT-shaped.
+const PUBLISHABLE_KEY = "synthetic-publishable-key-not-a-real-key";
 
 function context(organisationId: string): TenantContext {
   return createTenantContext({
@@ -47,6 +49,7 @@ describe("createReviewRpcClient", () => {
     const t = recordingFetch(200, DECISION_ID);
     const client = createReviewRpcClient({
       postgrestBaseUrl: "https://postgrest.test",
+      publishableKey: PUBLISHABLE_KEY,
       fetchImpl: t.fetchImpl,
     });
     const outcome = await client.reviewDecision({
@@ -68,6 +71,7 @@ describe("createReviewRpcClient", () => {
     const t2 = recordingFetch(200, DECISION_ID);
     const client2 = createReviewRpcClient({
       postgrestBaseUrl: "https://postgrest.test",
+      publishableKey: PUBLISHABLE_KEY,
       fetchImpl: t2.fetchImpl,
     });
     await client2.reviewDecision({
@@ -86,6 +90,7 @@ describe("createReviewRpcClient", () => {
     const ok = recordingFetch(200, VERSION);
     const client = createReviewRpcClient({
       postgrestBaseUrl: "https://postgrest.test",
+      publishableKey: PUBLISHABLE_KEY,
       fetchImpl: ok.fetchImpl,
     });
     const published = await client.publishKnowledgeVersion({
@@ -118,6 +123,7 @@ describe("createReviewRpcClient", () => {
     const tenancy = recordingFetch(401, { code: "42501", message: "not permitted to review knowledge" });
     const clientTenancy = createReviewRpcClient({
       postgrestBaseUrl: "https://postgrest.test",
+      publishableKey: PUBLISHABLE_KEY,
       fetchImpl: tenancy.fetchImpl,
     });
     const refused = await clientTenancy.reviewDecision({
@@ -134,6 +140,7 @@ describe("createReviewRpcClient", () => {
     const t = recordingFetch(200, AUDIT_ID);
     const client = createReviewRpcClient({
       postgrestBaseUrl: "https://postgrest.test",
+      publishableKey: PUBLISHABLE_KEY,
       fetchImpl: t.fetchImpl,
     });
     const outcome = await client.reclassCollection({
@@ -154,6 +161,7 @@ describe("createReviewRpcClient", () => {
     const t2 = recordingFetch(200, AUDIT_ID);
     const client2 = createReviewRpcClient({
       postgrestBaseUrl: "https://postgrest.test",
+      publishableKey: PUBLISHABLE_KEY,
       fetchImpl: t2.fetchImpl,
     });
     await client2.reclassCollection({
@@ -171,6 +179,7 @@ describe("createReviewRpcClient", () => {
     const t = recordingFetch(200, AUDIT_ID);
     const client = createReviewRpcClient({
       postgrestBaseUrl: "https://postgrest.test",
+      publishableKey: PUBLISHABLE_KEY,
       fetchImpl: t.fetchImpl,
     });
     const badId = await client.reclassCollection({
@@ -203,6 +212,7 @@ describe("createReviewRpcClient", () => {
     const tenancy = recordingFetch(401, { code: "42501", message: "not permitted to reclass knowledge" });
     const clientTenancy = createReviewRpcClient({
       postgrestBaseUrl: "https://postgrest.test",
+      publishableKey: PUBLISHABLE_KEY,
       fetchImpl: tenancy.fetchImpl,
     });
     const refused = await clientTenancy.reclassCollection({

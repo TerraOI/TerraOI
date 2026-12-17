@@ -20,7 +20,7 @@ import {
  * conversation ownership, project audience, source readability, data class), and this module is a
  * transport that cannot change any of them. It sends no `p_organisation_id` of its own —
  * `TenantRpcArgs` makes that a compile error and the helper spreads the context's value last
- * (`tenant-rpc.ts:200-202`) — and it forges no actor, because no chat RPC takes a user parameter at
+ * (`tenant-rpc.ts:224-226`) — and it forges no actor, because no chat RPC takes a user parameter at
  * all: the database takes the actor from `auth.uid()` off the caller's own bearer.
  *
  * What a transport still owes, and what this module adds:
@@ -203,14 +203,20 @@ function parseWith<T>(schema: z.ZodType<T>, data: unknown, rpc: string): StoreRe
 export interface ChatStoreConfig {
   /** Where PostgREST lives, from deployment configuration — no default host (`tenant-rpc.ts:69-73`). */
   postgrestBaseUrl: string | undefined;
+  /**
+   * The project's publishable key, sent as `apikey` beside the user's bearer (#366 ruling, FAQ-0027).
+   * Never a secret or privileged key; an unbound one is refused by `withTenantRpc` with nothing dialled.
+   */
+  publishableKey: string | undefined;
   fetchImpl?: FetchImpl;
   timeoutMs?: number;
 }
 
 /**
  * The store for one request. The access token is bound here rather than passed per call, so the only
- * credential in scope is the signed-in user's own and no call site can supply a different one by
- * accident; `withTenantRpc` still reads it at call time (`tenant-rpc.ts:214-217`). A null token is
+ * user credential in scope is the signed-in user's own and no call site can supply a different one by
+ * accident (the publishable key in `config` is the gateway's, not an identity: #366 ruling,
+ * FAQ-0027); `withTenantRpc` still reads it at call time (`tenant-rpc.ts:241-243`). A null token is
  * legal input and produces `not_configured` with nothing dialled.
  */
 export function createChatStore(
@@ -219,6 +225,7 @@ export function createChatStore(
 ): ChatStore {
   const rpcConfig = {
     postgrestBaseUrl: config.postgrestBaseUrl,
+    publishableKey: config.publishableKey,
     ...(config.fetchImpl === undefined ? {} : { fetchImpl: config.fetchImpl }),
     ...(config.timeoutMs === undefined ? {} : { timeoutMs: config.timeoutMs }),
   };

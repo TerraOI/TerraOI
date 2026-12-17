@@ -3,7 +3,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(45);
+select plan(48);
 
 -- ---------------------------------------------------------------- helpers
 create function pg_temp.try_scope(p_organisation_id uuid) returns text
@@ -55,6 +55,15 @@ begin
   end;
 end;
 $fn$;
+
+-- #98: organisations.policy_revision snapshots, read as the owner between calls; 46-48 compare them.
+create temp table rev_snap (label text primary key, rev bigint not null);
+create function pg_temp.snap_rev(p_label text) returns void
+language sql as $$
+  insert into rev_snap (label, rev)
+  select p_label, policy_revision from public.organisations
+   where id = '11111111-1111-4111-8111-111111111111';
+$$;
 
 -- Builds a source (if new), one awaiting_review version and, unless p_chunk is false, one chunk.
 create function pg_temp.mk(
@@ -181,16 +190,20 @@ set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a4';
 select is(pg_temp.try_review('11111111-1111-4111-8111-111111111111', '71000000-0000-4000-8000-0000000000a6', 'approve', null), 'ok',
   '10 a knowledge.review holder approves another members upload');
 reset role;
+select pg_temp.snap_rev('dup_review_before');
 set local role authenticated;
 set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a4';
 select is(pg_temp.try_review('11111111-1111-4111-8111-111111111111', '71000000-0000-4000-8000-0000000000a6', 'approve', null), 'ok',
   '11 the same decision again is a no-op');
 reset role;
+select pg_temp.snap_rev('dup_review_after');
+select pg_temp.snap_rev('publish_before');
 set local role authenticated;
 set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a4';
 select is(pg_temp.try_publish('11111111-1111-4111-8111-111111111111', '71000000-0000-4000-8000-0000000000a6'), 'ok',
   '12 …and publishes it after approval');
 reset role;
+select pg_temp.snap_rev('publish_after');
 
 select is((select state from public.source_versions where id = '71000000-0000-4000-8000-0000000000a6'), 'published',
   '13 version is published');
@@ -267,11 +280,13 @@ insert into public.ingestion_jobs (
 ) values
   ('11111111-1111-4111-8111-111111111111', '71000000-0000-4000-8000-0000000000a6', 'index', 'cloud_worker', 'queued', 'public', 1, null, null),
   ('11111111-1111-4111-8111-111111111111', '71000000-0000-4000-8000-0000000000a6', 'publish', 'cloud_worker', 'leased', 'public', 1, 'lease-token-050-0001', now() + interval '5 minutes');
+select pg_temp.snap_rev('revoke_before');
 set local role authenticated;
 set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
 select is(pg_temp.try_revoke('11111111-1111-4111-8111-111111111111', '61000000-0000-4000-8000-0000000000a6'), 'ok',
   '28 knowledge.admin can revoke a published source');
 reset role;
+select pg_temp.snap_rev('revoke_after');
 set local role authenticated;
 set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
 select is(pg_temp.try_revoke('11111111-1111-4111-8111-111111111111', '61000000-0000-4000-8000-0000000000a6'), 'ok',
@@ -357,6 +372,21 @@ set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
 select is(pg_temp.try_publish('11111111-1111-4111-8111-111111111111', '71000000-0000-4000-8000-0000000000c1'), 'ok',
   '45 …and publishes it');
 reset role;
+
+-- ---------------------------------------------------------------- 46-48 policy_revision moves (#98)
+-- The #98 ruling: publish and revoke bump the tenant's policy_revision so cached access decisions
+-- revalidate. The bump is statement-level, once per UPDATE that changes a row, so publish and revoke
+-- move it by more than one today; these pin only "moved" so a later narrowing of the triggers stays
+-- green. A no-op duplicate decision writes nothing and must not move it.
+select is((select a.rev - b.rev from rev_snap a, rev_snap b
+            where a.label = 'dup_review_after' and b.label = 'dup_review_before'), 0::bigint,
+  '46 a duplicate review decision (the no-op at 11) does not move policy_revision');
+select cmp_ok((select a.rev - b.rev from rev_snap a, rev_snap b
+                where a.label = 'publish_after' and b.label = 'publish_before'), '>', 0::bigint,
+  '47 publish_knowledge_version_v1 (12) moves policy_revision (#98)');
+select cmp_ok((select a.rev - b.rev from rev_snap a, rev_snap b
+                where a.label = 'revoke_after' and b.label = 'revoke_before'), '>', 0::bigint,
+  '48 revoke_source_v1 (28) moves policy_revision (#98)');
 
 select * from finish();
 rollback;

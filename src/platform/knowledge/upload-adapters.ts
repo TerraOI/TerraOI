@@ -29,7 +29,13 @@ import { SAFE_UPLOAD_MESSAGES } from "./upload-session";
 
 export type UploadEnv = Pick<
   IdentityEnv,
-  "SUPABASE_URL" | "IDENTITY_SESSION_KEY" | "SESSION_TOKEN_KEY" | "SESSION_TOKEN_KEY_PREVIOUS" | "SESSION_DB"
+  "SUPABASE_URL" | "IDENTITY_SESSION_KEY" | "SESSION_TOKEN_KEY" | "SESSION_TOKEN_KEY_PREVIOUS" | "SESSION_DB" | "SUPABASE_ANON_KEY"
+>;
+
+/** Narrow identity surface used by the request wire (and injectable in unit tests). */
+export type UploadIdentityPorts = Pick<
+  ReturnType<typeof buildIdentityPorts>,
+  "sessionStore" | "tokenCipher" | "now" | "findHost" | "findMembership" | "policyRevision"
 >;
 
 export function uploadEnv(): Partial<UploadEnv> {
@@ -46,14 +52,12 @@ const DEV_HOST_OPTIONS: HostAdapterOptions = {
     : {}),
 };
 
-function postgrestConfig(supabaseUrl: string): TenantRpcConfig {
-  return { postgrestBaseUrl: `${supabaseUrl.replace(/\/+$/, "")}/rest/v1` };
+function postgrestConfig(supabaseUrl: string, publishableKey: string | undefined): TenantRpcConfig {
+  // #366 ruling, FAQ-0027: the binding goes through as it is; `withTenantRpc` refuses an unbound key.
+  return { postgrestBaseUrl: `${supabaseUrl.replace(/\/+$/, "")}/rest/v1`, publishableKey };
 }
 
-function tenancyStoreForToken(
-  ports: ReturnType<typeof buildIdentityPorts>,
-  accessToken: string | null,
-): TenancyStore {
+function tenancyStoreForToken(ports: UploadIdentityPorts, accessToken: string | null): TenancyStore {
   return {
     findHost: (host) => ports.findHost(host),
     findMembership: (organisationId) => {
@@ -88,11 +92,12 @@ export async function uploadDepsForRequest(
   request: Request,
   env: Partial<UploadEnv> = uploadEnv(),
   hostOptions: HostAdapterOptions = DEV_HOST_OPTIONS,
+  portsOverride?: UploadIdentityPorts | null,
 ): Promise<UploadDeps | null> {
   const supabaseUrl = typeof env.SUPABASE_URL === "string" ? env.SUPABASE_URL.trim() : "";
   if (supabaseUrl.length === 0) return null;
 
-  const ports = buildIdentityPorts(env);
+  const ports: UploadIdentityPorts = portsOverride ?? buildIdentityPorts(env);
   const sessionStore = ports.sessionStore();
   const cipher = ports.tokenCipher();
   if (sessionStore === null || cipher === null) return null;
@@ -124,7 +129,7 @@ export async function uploadDepsForRequest(
     return depsForResolution(resolution);
   }
 
-  const rpc = postgrestConfig(supabaseUrl);
+  const rpc = postgrestConfig(supabaseUrl, env.SUPABASE_ANON_KEY);
   const store = createPostgresUploadStore({
     context: resolution.context,
     accessToken: tokens.tokens.accessToken,

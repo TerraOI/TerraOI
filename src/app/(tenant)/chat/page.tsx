@@ -47,8 +47,9 @@ export default async function ChatPage({
     );
   }
 
-  // Round-1 B5: no production expert catalog until T-113 / T-102c. The panel renders with an empty
-  // list rather than a provisional key that contradicts ruling #83.
+  // Round-1 B5: no production expert catalog until T-117 PR-3a (#297); who builds the picker's data
+  // is pending D-11 (T-117 PR-8 or T-203). The panel renders with an empty list rather than a
+  // provisional key that contradicts ruling #83.
   const experts: Array<{ key: string; label: string }> = [];
 
   // F17 (T-203): the caller's own history and, if asked for, one transcript, read with the user's own

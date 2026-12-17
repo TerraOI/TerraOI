@@ -11,6 +11,11 @@ export type { FetchImpl };
 
 export interface ListEvalCasesDeps {
   postgrestBaseUrl?: string;
+  /**
+   * The project's publishable key, sent as `apikey` (#366 ruling, FAQ-0027). Never a secret or
+   * privileged key.
+   */
+  publishableKey: string | undefined;
   fetchImpl?: FetchImpl;
 }
 
@@ -59,7 +64,11 @@ export async function listEvalCases(
     "list_eval_cases_v1",
     { p_status: status },
     accessToken,
-    { postgrestBaseUrl: deps.postgrestBaseUrl, fetchImpl: deps.fetchImpl },
+    {
+      postgrestBaseUrl: deps.postgrestBaseUrl,
+      publishableKey: deps.publishableKey,
+      fetchImpl: deps.fetchImpl,
+    },
   );
 
   if (!outcome.ok) {

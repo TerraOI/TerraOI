@@ -22,6 +22,8 @@ export const REQUIRED_FILES = [
   "README.md", "AGENTS.md", "CLAUDE.md",
   "docs/README.md", "docs/COORDINATION.md", "docs/REPO-STRUCTURE.md", "docs/FAQ.md",
   "brand/README.md", "scripts/README.md",
+  // REPO-STRUCTURE.md: every top-level folder that people browse has a README (housekeeping 2026-W49 H7).
+  "src/README.md", "supabase/README.md", "workers/README.md", "localbox/README.md", "evals/README.md",
   ".github/CODEOWNERS", ".github/pull_request_template.md",
 ];
 
@@ -29,7 +31,7 @@ export const REQUIRED_FILES = [
 // source names; today TerraOI uses exactly one. ADR-0006 rule 1 puts the trusted-host proxy at
 // `src/proxy.ts`, and naming it here is what keeps a second root-level entry — or the Next 15 name
 // `src/middleware.ts`, which Next 16 no longer treats as the proxy — from arriving unnoticed.
-export const SRC_ROOT_FILES = new Set(["proxy.ts", "proxy.test.ts", "proxy.loopback.test.ts"]);
+export const SRC_ROOT_FILES = new Set(["README.md", "proxy.ts", "proxy.test.ts", "proxy.loopback.test.ts"]);
 
 const NAMING = [
   { dir: "docs/tasks/", re: /^(_TEMPLATE|T-\d{3}[a-z]?-[a-z0-9-]+)\.md$/, hint: "T-123-short-name.md or T-123b-short-name.md (a split packet)" },
@@ -41,6 +43,28 @@ const NAMING = [
 const JUNK = [/(^|\/)\.DS_Store$/, /(^|\/)Thumbs\.db$/, /\.log$/, /(^|\/)\.env(\.|$)(?!example)/, /(^|\/)\.dev\.vars/, /(^|\/)node_modules\//];
 
 const PACKET_STATUS = /Status: (ready|in progress|in review|blocked|done)\b/;
+
+/** Paths from `git ls-files -z`. NUL-separated output is never C-quoted, so a non-ASCII path is read as it is. */
+export function parsePathList(out) {
+  return out.split("\0").filter(Boolean);
+}
+
+/**
+ * Separates the listed paths the check can read from those it cannot. A tracked file deleted in
+ * the working tree (`git ls-files -z --deleted`) is dropped quietly; any other unreadable path is
+ * a problem, because skipping it would exempt it from every rule below.
+ * canRead(path) -> boolean. Returns { paths, problems }.
+ */
+export function splitReadable(listed, deleted, canRead) {
+  const gone = new Set(deleted);
+  const paths = [];
+  const problems = [];
+  for (const p of listed) {
+    if (canRead(p)) paths.push(p);
+    else if (!gone.has(p)) problems.push(`${p}: listed by git but cannot be read, so it cannot be checked`);
+  }
+  return { paths, problems };
+}
 
 /** paths: repo-relative file paths. read(path) -> string. Returns problems[]. */
 export function checkStructure(paths, read) {
@@ -54,6 +78,10 @@ export function checkStructure(paths, read) {
 
   for (const p of paths) {
     if (JUNK.some((re) => re.test(p))) problems.push(`${p}: must not be committed`);
+    // #118 / FAQ-0008: scripts/copy-brand-kit.mjs writes public/brand/ at build; the kit is the source.
+    if (p.startsWith("public/brand/")) {
+      problems.push(`${p}: public/brand/ is generated at build from brand/ and must not be committed (FAQ-0008)`);
+    }
     // Dotfiles under src/ (.env.example and friends) are governed by JUNK above, not here.
     const srcRoot = /^src\/([^/]+)$/.exec(p);
     if (srcRoot && !srcRoot[1].startsWith(".") && !SRC_ROOT_FILES.has(srcRoot[1])) {

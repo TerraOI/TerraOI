@@ -4,8 +4,10 @@
 [#137](https://github.com/TerraOI/TerraOI/issues/137); recorded in
 [ADR-0010](../decisions/0010-eval-case-format.md). The executable schema is
 [`src/contracts/eval-case.ts`](../../src/contracts/eval-case.ts); Vitest parses every JSON file under
-`evals/<expert>/` and `evals/<expert>/drafts/`. The nightly runner and `.github/` schedule remain
-T-312 later slices ([#74](https://github.com/TerraOI/TerraOI/issues/74)).
+`evals/<expert>/` and `evals/<expert>/drafts/`. The nightly run is on `main`
+([`.github/workflows/eval-nightly.yml`](../../.github/workflows/eval-nightly.yml),
+[#74](https://github.com/TerraOI/TerraOI/issues/74)), as are the `eval:ci` and `eval:nightly` scripts in
+[`package.json`](../../package.json).
 
 Schemas: [`eval-case.ts`](../../src/contracts/eval-case.ts), [`answer.ts`](../../src/contracts/answer.ts),
 [`data-class.ts`](../../src/contracts/data-class.ts), [`keys.ts`](../../src/contracts/keys.ts) · Plan
@@ -158,40 +160,45 @@ Committed case files are fixtures, and fixtures use synthetic or explicitly appr
 These are quoted as evidence, not resolved. Anything here that blocks a merge goes through the packet's
 own question issue (COORDINATION.md §6).
 
-**Blank 1 — which expert key is canonical.** The folder name and `expertKey` depend on a name that two
-sources disagree about:
+**Blank 1 — which expert key is canonical.** Resolved by
+[#83](https://github.com/TerraOI/TerraOI/issues/83) and by T-311's merged migration. Two kinds of key are
+in use, and they name different things:
 
-| Source | Value |
-|---|---|
-| plan §5.2 and §9.2 examples — `docs/plan/TerraOI-plan-v1.3.md:282` (`key: string; // e.g. 'uav-expert' or 'gpr-expert'`), `:502` (`"expertKey": "gpr-expert"`) | `uav-expert`, `gpr-expert` |
-| contract tests — [`expert-definition.test.ts:12`](../../src/contracts/expert-definition.test.ts) `key: "gpr-expert"`, [`chat.test.ts:11`](../../src/contracts/chat.test.ts) `expertKey: "gpr-expert"` | `…-expert` |
-| [`supabase/seed.sql:118`](../../supabase/seed.sql), [`:122`](../../supabase/seed.sql) — `service_key` `'uav-compliance'`, `'gpr'` | service keys, no `-expert` suffix |
-| week-3 packets (PR #72) — `docs/tasks/T-315-staging-corpora-eval-cases.md:15` Owns `evals/uav-expert/` and `evals/gpr-expert/`; `docs/tasks/T-311-expert-definitions.md:54-55` routes to `uav-compliance` and `gpr` | both, in the same packet set |
+| Key | Values | Names | Where it is on `main` |
+|---|---|---|---|
+| expert key | `uav-expert`, `gpr-expert` | what runs: `expert_definitions.expert_key`, `evals/<expert-key>/`, `expertKey` in each case file | [`20261120218000_experts_and_prompts.sql:956`](../../supabase/migrations/20261120218000_experts_and_prompts.sql) (`'uav-expert', '1.0.0', 'uav-compliance'`) and `:986` (`'gpr-expert', '1.0.0', 'gpr'`) |
+| service key | `uav-compliance`, `gpr` | what a tenant is entitled to: `service_definitions.service_key`, `tenant_services`, `knowledge_collections.service_key` | the same rows' `service_key` column; the migration header (`:7-8`) cites #83 for the split |
 
-Both forms satisfy `ExpertKey` (`keys.ts:19-20`), so nothing mechanical picks one. **Assumed until
-answered:** the folder names the packets use, `evals/uav-expert/` and `evals/gpr-expert/`, restated in
-[`evals/README.md`](../../evals/README.md). Cheap to reverse: two folder renames plus `expertKey` in each
-file; nothing else in the layout depends on the choice.
+Each expert definition links to its service through `expert_definitions.service_key`. The folder names
+and `expertKey` are therefore the expert keys, `evals/uav-expert/` and `evals/gpr-expert/`, which is what
+this layout already used, so no file moves. Both forms satisfy `ExpertKey` (`keys.ts:19-20`), so the
+shape check alone does not tell them apart; the §2 rule that `expertKey` matches the folder name does.
 
-**Blank 2 — who is an eligible reviewer (`evals.review` does not exist).**
-[`supabase/seed.sql:70-78`](../../supabase/seed.sql) seeds only `chat.ask`, `knowledge.read`,
-`projects.read`, `knowledge.admin`, `members.admin` and `projects.admin`. The column accepts the shape
-(`area ~ '^[a-z0-9_]+(\.[a-z0-9_]+){1,3}$'`,
-[`supabase/migrations/20261105060000_tenancy_core.sql:98`](../../supabase/migrations/20261105060000_tenancy_core.sql))
-and an unseeded-area precedent already exists in a merged migration ("the area #39 will seed",
-[`20261106100000_knowledge_uploads.sql:162`](../../supabase/migrations/20261106100000_knowledge_uploads.sql)).
-The week-3 review-view packet states the same gap ("an `evals.review` area is a scope decision for the
-supervisor", `docs/tasks/T-303-eval-review-view.md:36-40`), and plan §18.3 still has no named UAV/GPR
-reviewers (§20.8 makes it a human step). So step 3 of §14.1 — the only thing that turns a draft into a
-fixture — has no enforced gate yet. **Nothing here grants a permission or names a reviewer.**
+**Blank 2 — who is an eligible reviewer.** Partly resolved by
+[#82](https://github.com/TerraOI/TerraOI/issues/82): the `evals.review` area exists.
+[`supabase/seed.sql:85-88`](../../supabase/seed.sql) seeds it (`admin` on the tenant `admin` role, `write`
+on role `eval_reviewer`), and `member_has_evals_review`
+([`20261125100000_evals.sql:6-39`](../../supabase/migrations/20261125100000_evals.sql)) gates the
+eval-case RPCs with it, so step 3 of §14.1 now has an enforced gate. Still open: plan §18.3 names no
+UAV/GPR reviewers (§20.8 makes it a human step); whether a reviewer must also be entitled to the expert's
+collections (D-20; T-312's negative acceptance box,
+[`docs/tasks/T-312-eval-harness.md:61-64`](../tasks/T-312-eval-harness.md)); the review read for T-303
+([#306](https://github.com/TerraOI/TerraOI/issues/306)); and the review view's nav entry and route
+(T-303). **Nothing here grants a permission or names a reviewer.**
 
-**Blank 3 — the unowned machinery around approval and running.**
-[#74](https://github.com/TerraOI/TerraOI/issues/74): the nightly eval run needs a `schedule:` entry in
-`.github/`, which no packet owns — so this batch ships **no CI wiring**: no `package.json` script, no
-workflow, no validator in `scripts/`. [#73](https://github.com/TerraOI/TerraOI/issues/73): which lane
-delivers F15 and who creates `knowledge_submissions` — that decides how pilot feedback becomes
-`origin: "pilot"` draft cases (plan §14.1 step 5), so the `origin` enum is recorded here but only
-`agent_drafted` is in use in this batch.
+**Blank 3 — the unowned machinery around approval and running.** Resolved by
+[#74](https://github.com/TerraOI/TerraOI/issues/74) and [#73](https://github.com/TerraOI/TerraOI/issues/73).
+T-312 owns the nightly run: [`.github/workflows/eval-nightly.yml`](../../.github/workflows/eval-nightly.yml)
+(schedule and `workflow_dispatch` only, never on a PR) runs `pnpm eval:nightly`. `pnpm eval:ci`
+([`package.json`](../../package.json)) is the eval subset; no workflow calls it, and PR CI runs the same
+files through `pnpm test` ([`ci.yml`](../../.github/workflows/ci.yml)). Pilot feedback (plan §14.1 step 5,
+[#102](https://github.com/TerraOI/TerraOI/issues/102)) becomes `origin: "pilot"` drafts through
+`draft_eval_case_from_feedback_v1`
+([`20261126170000_draft_eval_case_from_feedback.sql`](../../supabase/migrations/20261126170000_draft_eval_case_from_feedback.sql),
+[`draft-from-feedback.ts`](../../src/platform/evals/draft-from-feedback.ts)). Those rows stay in the
+database: export omits `origin = 'pilot'`
+([`20261125100000_evals.sql:386`](../../supabase/migrations/20261125100000_evals.sql)), so a committed
+case file is still only `agent_drafted` or `expert_written`.
 
 **Blank 4 — may an approved client case be committed at all.** The week-3 drafting packet names it as a
 decision owed: "whether an approved client case's expected answer points may be committed **at all**
@@ -211,6 +218,9 @@ The `EvalCase` schema and ADR-0010 landed in T-312's first PR. Still open for a 
 
 ## What this file does not decide
 
-Scoring, thresholds, failure classes and the `pnpm eval:ci` / `eval:nightly` commands (later T-312 PRs);
-the review UI and its permission (T-303); which documents load into staging (`evals/LOADING.md`); the rules in
-[`docs/contracts/README.md`](README.md).
+Scoring, thresholds and failure classes (T-312's
+[`score.ts`](../../src/platform/evals/score.ts), [`thresholds.ts`](../../src/platform/evals/thresholds.ts)
+and [`failure-classes.ts`](../../src/platform/evals/failure-classes.ts); threshold values come from plan
+§14.1 and none is set here), and the `pnpm eval:ci` / `eval:nightly` commands
+([`package.json`](../../package.json)); the review UI (T-303); which documents load into staging
+(`evals/LOADING.md`); the rules in [`docs/contracts/README.md`](README.md).

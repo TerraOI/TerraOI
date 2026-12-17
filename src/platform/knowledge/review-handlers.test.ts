@@ -223,7 +223,6 @@ describe("review handlers", () => {
       request("/api/knowledge/review/reclass", {
         collectionId: COLLECTION,
         newDataClass: "internal",
-        organisationId: "22222222-2222-4222-8222-222222222222",
       }),
       d,
     );
@@ -231,6 +230,20 @@ describe("review handlers", () => {
     expect(await res.json()).toEqual({ auditId: AUDIT_ID });
     expect(seenOrg).toBe(ORG);
     expect(seenClass).toBe("internal");
+
+    // Strict like the other three bodies: an organisation named in the body is refused, not stripped.
+    seenOrg = undefined;
+    const namesOrg = await handleReclassCollection(
+      request("/api/knowledge/review/reclass", {
+        collectionId: COLLECTION,
+        newDataClass: "internal",
+        organisationId: "22222222-2222-4222-8222-222222222222",
+      }),
+      d,
+    );
+    expect(namesOrg.status).toBe(400);
+    expect((await namesOrg.json()).error.code).toBe("invalid_request");
+    expect(seenOrg).toBeUndefined();
 
     const badOrigin = await handleReclassCollection(
       request(
@@ -402,6 +415,35 @@ describe.each(ROUTES)("review $name refusals", ({ handler, path, body }) => {
     expect(calls()).toBe(0);
   });
 
+  it("refuses a multibyte body over 8 KiB in bytes (but not in UTF-16 units) as 413 without a declared length", async () => {
+    const { deps: d, calls } = countingDeps();
+    // "é" is one UTF-16 unit but two UTF-8 bytes: the limit is in bytes, not string length.
+    const oversized = JSON.stringify({ ...body, pad: "é".repeat(4_200) });
+    expect(oversized.length).toBeLessThanOrEqual(8_192);
+    expect(new TextEncoder().encode(oversized).byteLength).toBeGreaterThan(8_192);
+    const res = await handler(
+      rawRequest(path, oversized, {
+        "content-type": "application/json",
+        origin: ORIGIN,
+      }),
+      d,
+    );
+    expect(res.status).toBe(413);
+    expect((await res.json()).error.code).toBe("payload_too_large");
+    expect(calls()).toBe(0);
+  });
+
+  it("refuses a body that names an organisation (or any extra key) as 400 invalid_request and never calls the client", async () => {
+    const { deps: d, calls } = countingDeps();
+    const res = await handler(
+      request(path, { ...body, organisationId: "22222222-2222-4222-8222-222222222222" }),
+      d,
+    );
+    expect(res.status).toBe(400);
+    expect((await res.json()).error.code).toBe("invalid_request");
+    expect(calls()).toBe(0);
+  });
+
   it("accepts a body of exactly 8 KiB, declared and actual, so the limit is not tighter", async () => {
     const { deps: d, calls } = countingDeps();
     const json = JSON.stringify(body);
@@ -434,6 +476,46 @@ describe.each(ROUTES)("review $name refusals", ({ handler, path, body }) => {
       expect(calls()).toBe(0);
     },
   );
+});
+
+/** The two routes whose bodies carry free text, so a multibyte body can still parse. */
+const REASON_ROUTES = ROUTES.filter(
+  (route) => route.name === "decision" || route.name === "revoke",
+);
+
+describe.each(REASON_ROUTES)("review $name body limit counts UTF-8 bytes", ({ handler, path, body }) => {
+  /** A JSON body with a multibyte reason, padded with JSON whitespace to exactly `bytes` UTF-8 bytes. */
+  function multibyteBody(bytes: number): string {
+    const json = JSON.stringify({ ...body, reason: "é".repeat(500) });
+    const size = new TextEncoder().encode(json).byteLength;
+    return json + " ".repeat(bytes - size);
+  }
+
+  it("accepts a multibyte body of exactly 8 KiB in bytes", async () => {
+    const { deps: d, calls } = countingDeps();
+    const atLimit = multibyteBody(8_192);
+    expect(new TextEncoder().encode(atLimit).byteLength).toBe(8_192);
+    expect(atLimit.length).toBeLessThan(8_192);
+    const res = await handler(
+      rawRequest(path, atLimit, { "content-type": "application/json", origin: ORIGIN }),
+      d,
+    );
+    expect(res.status).toBe(200);
+    expect(calls()).toBe(1);
+  });
+
+  it("refuses the same multibyte body one byte over 8 KiB as 413 and never calls the client", async () => {
+    const { deps: d, calls } = countingDeps();
+    const overLimit = multibyteBody(8_193);
+    expect(new TextEncoder().encode(overLimit).byteLength).toBe(8_193);
+    const res = await handler(
+      rawRequest(path, overLimit, { "content-type": "application/json", origin: ORIGIN }),
+      d,
+    );
+    expect(res.status).toBe(413);
+    expect((await res.json()).error.code).toBe("payload_too_large");
+    expect(calls()).toBe(0);
+  });
 });
 
 /** Bodies readJsonBody would refuse (415, 413, 413, 400) if it ran before the gate. */
@@ -517,4 +599,117 @@ describe.each(ROUTES)("review $name gate order", ({ handler, path, body }) => {
       );
     },
   );
+});
+
+/**
+ * A request whose body arrives in `chunk`-byte pieces with no length the handler can trust, and
+ * whose source records how many bytes were pulled and whether the reader cancelled it (#373 N1).
+ */
+function streamedRequest(
+  path: string,
+  text: string,
+  headers: Record<string, string>,
+  chunk = 1_024,
+): { request: Request; pulled: () => number; cancelled: () => boolean } {
+  const bytes = new TextEncoder().encode(text);
+  let offset = 0;
+  let cancelled = false;
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (offset >= bytes.byteLength) {
+        controller.close();
+        return;
+      }
+      controller.enqueue(bytes.slice(offset, offset + chunk));
+      offset += chunk;
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  const request = new Request(`https://company1.terraoi.test${path}`, {
+    method: "POST",
+    headers,
+    body,
+    duplex: "half",
+  } as RequestInit);
+  return {
+    request,
+    pulled: () => Math.min(offset, bytes.byteLength),
+    cancelled: () => cancelled,
+  };
+}
+
+describe.each(ROUTES)("review $name body cap while streaming", ({ handler, path, body }) => {
+  const oversized = JSON.stringify(body) + " ".repeat(64 * 1_024);
+
+  it.each([
+    ["no Content-Length", {}],
+    ["a false, small Content-Length", { "content-length": "16" }],
+  ])(
+    "refuses a chunked body over 8 KiB with %s as 413 and cancels the stream without reading it all",
+    async (_label, length) => {
+      const { deps: d, calls } = countingDeps();
+      const streamed = streamedRequest(path, oversized, {
+        "content-type": "application/json",
+        origin: ORIGIN,
+        ...length,
+      });
+      const res = await handler(streamed.request, d);
+      expect(res.status).toBe(413);
+      expect((await res.json()).error.code).toBe("payload_too_large");
+      expect(calls()).toBe(0);
+      expect(streamed.cancelled()).toBe(true);
+      expect(streamed.pulled()).toBeLessThanOrEqual(8_192 + 2 * 1_024);
+    },
+  );
+
+  it("accepts a chunked body of exactly 8 KiB with no Content-Length", async () => {
+    const { deps: d, calls } = countingDeps();
+    const json = JSON.stringify(body);
+    const atLimit = json + " ".repeat(8_192 - json.length);
+    const streamed = streamedRequest(path, atLimit, {
+      "content-type": "application/json",
+      origin: ORIGIN,
+    });
+    const res = await handler(streamed.request, d);
+    expect(res.status).toBe(200);
+    expect(calls()).toBe(1);
+    expect(streamed.cancelled()).toBe(false);
+  });
+});
+
+/**
+ * A request whose body stream sends `failAfter` bytes in 1 KiB pieces and then errors, as when a
+ * client aborts mid-upload or the connection resets (#400 N1).
+ */
+function failingRequest(path: string, failAfter: number): Request {
+  const chunk = new TextEncoder().encode(" ".repeat(1_024));
+  let sent = 0;
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (sent >= failAfter) {
+        controller.error(new Error("connection reset"));
+        return;
+      }
+      controller.enqueue(chunk);
+      sent += chunk.byteLength;
+    },
+  });
+  return new Request(`https://company1.terraoi.test${path}`, {
+    method: "POST",
+    headers: { "content-type": "application/json", origin: ORIGIN },
+    body,
+    duplex: "half",
+  } as RequestInit);
+}
+
+describe.each(ROUTES)("review $name body stream error", ({ handler, path }) => {
+  it("answers a body stream that fails mid-read with 400 invalid_request and no RPC", async () => {
+    const { deps: d, calls } = countingDeps();
+    const res = await handler(failingRequest(path, 2 * 1_024), d);
+    expect(res.status).toBe(400);
+    expect((await res.json()).error.code).toBe("invalid_request");
+    expect(calls()).toBe(0);
+  });
 });

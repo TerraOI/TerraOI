@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import { chatPostgrestBase } from "@/platform/chat/postgrest-base";
+import { isPrivilegedKey } from "@/platform/tenancy/publishable-key";
 
 import type { BrandSource } from "./tenant-brand";
 import type { BrandSourceReader } from "./load-tenant-brand";
@@ -37,6 +38,9 @@ export interface BrandSourceEnv {
 
 const RPC_LOAD_BRAND = "/rpc/load_public_brand";
 const RPC_LOAD_ASSET = "/rpc/load_public_brand_asset";
+// Every tenant page waits on this read, so a stalled upstream is bounded like the other outbound
+// calls (`tenant-rpc.ts`); the abort is a throw, which `loadTenantBrand` reports as `source_error`.
+const DEFAULT_TIMEOUT_MS = 10_000;
 
 /**
  * The row exactly as `load_public_brand` returns it: snake_case, because that is the SQL projection,
@@ -91,6 +95,12 @@ function rpcBindings(env: BrandSourceEnv): { baseUrl: string; anonKey: string } 
     // letting a page render a half-brand.
     throw new BrandSourceFailure("SUPABASE_URL and SUPABASE_ANON_KEY bindings are required");
   }
+  if (isPrivilegedKey(anonKey)) {
+    // A privileged key is treated as a missing binding, before any request (#385 ruling, FAQ-0027):
+    // this read sends the binding as the bearer too, where such a key would bypass RLS. The message
+    // names the binding, never its value.
+    throw new BrandSourceFailure("SUPABASE_ANON_KEY binding is not a publishable key");
+  }
   return { baseUrl, anonKey };
 }
 
@@ -107,6 +117,7 @@ async function callRpc<T>(
     // allowed to see, and a service-role key here would be a §4.2 privileged path with no ADR.
     headers: { apikey: anonKey, authorization: `Bearer ${anonKey}`, "content-type": "application/json", accept: "application/json" },
     body: JSON.stringify(body),
+    signal: AbortSignal.timeout(DEFAULT_TIMEOUT_MS),
   });
   if (!response.ok) throw new BrandSourceFailure(`brand read refused with status ${response.status}`);
   let payload: unknown;

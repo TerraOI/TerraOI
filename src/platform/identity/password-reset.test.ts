@@ -6,6 +6,7 @@ import { handlePasswordResetRequest, type PasswordResetPorts } from "./password-
 import { issueCsrfToken } from "./csrf";
 import { signToken, verifyToken } from "./signed-token";
 import { SESSION_COOKIE_BASE } from "./session";
+import { createSessionStore, createUserSessionRevoker, type SessionSql } from "./session-db";
 import { createTokenCipher, type SessionStore, type StoredSession } from "./session-store";
 
 /**
@@ -345,6 +346,27 @@ describe("completing a password reset through the callback", () => {
     expect(sessionCookieOf(response)).toContain("__Host-toi_session=");
     const setCookies = response.headers.getSetCookie().join("\n");
     expect(setCookies).toContain("__Host-toi_set_password=");
+  });
+
+  it("with the SESSION_DB-wired port, revoke_user_sessions_v1 runs before insert_session_v1 (#182, #183)", async () => {
+    // The adapter's own two callers over one recording connection, so the order is the database's.
+    const sent: string[] = [];
+    const sql = (async (strings: TemplateStringsArray) => {
+      const text = strings.join("?").replace(/\s+/g, " ").trim();
+      sent.push(text);
+      return text.includes("revoke_user_sessions_v1") ? [{ ran: true }] : [];
+    }) as SessionSql;
+    sql.end = async () => undefined;
+    const { response } = await complete({
+      flow: "recovery",
+      configure: (s) => {
+        s.store = createSessionStore({ openSql: () => sql }) as CallbackHarness["store"];
+        s.revokeUserSessions = createUserSessionRevoker({ openSql: () => sql }) ?? undefined;
+      },
+    });
+    expect(sent.map((text) => /toi_identity\.(\w+)/.exec(text)?.[1])).toEqual(["revoke_user_sessions_v1", "insert_session_v1"]);
+    expect(outcomeOf(response)).toBeNull();
+    expect(locationOf(response).pathname).toBe("/account/set-password");
   });
 
   it("an ordinary sign-in does not revoke anything: only a marked recovery does", async () => {

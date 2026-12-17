@@ -13,6 +13,8 @@ const ORG = "11111111-1111-4111-8111-111111111111";
 const OTHER_ORG = "22222222-2222-4222-8222-222222222222";
 const TOKEN =
   "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJleHAiOjE4MDAwMDM2MDB9.c2ln";
+// Synthetic publishable key for tests only (#366 ruling, FAQ-0027): not JWT-shaped, not a real key.
+const PUBLISHABLE_KEY = "synthetic-publishable-key-not-a-real-key";
 
 const CTX = createTenantContext({
   organisationId: ORG,
@@ -41,11 +43,12 @@ const BASE_PAYLOAD: DraftEvalCaseFromFeedbackPayload = {
 };
 
 function transport(answer: () => Response) {
-  const sent: { url: string; body: string }[] = [];
+  const sent: { url: string; body: string; apikey: string | undefined }[] = [];
   const fetchImpl: FetchImpl = async (input, init) => {
     sent.push({
       url: input,
       body: typeof init?.body === "string" ? init.body : "",
+      apikey: (init?.headers as Record<string, string> | undefined)?.apikey,
     });
     return answer();
   };
@@ -64,12 +67,15 @@ describe("draftEvalCaseFromFeedback", () => {
 
     const outcome = await draftEvalCaseFromFeedback(CTX, TOKEN, BASE_PAYLOAD, {
       postgrestBaseUrl: "http://127.0.0.1:1",
+      publishableKey: PUBLISHABLE_KEY,
       fetchImpl,
     });
 
     expect(outcome).toEqual({ ok: true, caseId: CASE_ID });
     expect(sent).toHaveLength(1);
     expect(sent[0]?.url).toMatch(/\/rpc\/draft_eval_case_from_feedback_v1$/);
+    // FAQ-0027 (#366): the configured publishable key travels as `apikey` (#384).
+    expect(sent[0]?.apikey).toBe(PUBLISHABLE_KEY);
     const body = JSON.parse(sent[0]?.body ?? "{}") as Record<string, unknown>;
     expect(body.p_organisation_id).toBe(ORG);
     expect(body.p_organisation_id).not.toBe(OTHER_ORG);
@@ -102,7 +108,7 @@ describe("draftEvalCaseFromFeedback", () => {
         caseType: "must_refuse",
         payload: { note: "synthetic" },
       },
-      { postgrestBaseUrl: "http://127.0.0.1:1", fetchImpl },
+      { postgrestBaseUrl: "http://127.0.0.1:1", publishableKey: PUBLISHABLE_KEY, fetchImpl },
     );
 
     expect(outcome.ok).toBe(true);
@@ -125,6 +131,7 @@ describe("draftEvalCaseFromFeedback", () => {
 
     const outcome = await draftEvalCaseFromFeedback(CTX, TOKEN, BASE_PAYLOAD, {
       postgrestBaseUrl: "http://127.0.0.1:1",
+      publishableKey: PUBLISHABLE_KEY,
       fetchImpl,
     });
 
@@ -146,6 +153,7 @@ describe("draftEvalCaseFromFeedback", () => {
 
     const outcome = await draftEvalCaseFromFeedback(CTX, TOKEN, BASE_PAYLOAD, {
       postgrestBaseUrl: "http://127.0.0.1:1",
+      publishableKey: PUBLISHABLE_KEY,
       fetchImpl,
     });
 
@@ -166,6 +174,7 @@ describe("draftEvalCaseFromFeedback", () => {
 
     const outcome = await draftEvalCaseFromFeedback(CTX, TOKEN, BASE_PAYLOAD, {
       postgrestBaseUrl: "http://127.0.0.1:1",
+      publishableKey: PUBLISHABLE_KEY,
       fetchImpl,
     });
 

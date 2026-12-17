@@ -127,6 +127,19 @@ const HEADER_CONTROL_CHARS = /[\u0000-\u001F\u007F]/;
 // address (`Company1 <attacker@other.example>`), and `"\;:@` are the delimiters RFC 5322 reads.
 const DISPLAY_NAME_UNSAFE = /[<>"\\@;:]/;
 
+/**
+ * The one sender display name rule, shared with `email-branding.ts` so a brand whose sender name this
+ * transport would refuse falls back to the platform brand instead of sending nothing at all.
+ */
+export function senderDisplayNameIsSendable(displayName: string): boolean {
+  return (
+    displayName.trim().length > 0 &&
+    displayName.length <= EMAIL_LIMITS.displayName &&
+    !HEADER_CONTROL_CHARS.test(displayName) &&
+    !DISPLAY_NAME_UNSAFE.test(displayName)
+  );
+}
+
 /** The body is content: line breaks are allowed, everything else in the C0 range is not. */
 function normalizeBody(raw: string): string {
   return raw.replace(/\r\n?/g, "\n");
@@ -156,16 +169,16 @@ const HTML_URL_ATTR = /\b(?:href|src|srcset|action|background|formaction)\s*=\s*
 const CSS_URL = /url\(\s*(?:"([^"]*)"|'([^']*)'|([^)'"\s]+))\s*\)/gi;
 const TEXT_SCHEME = /https?:[\\/]*/gi;
 
+/** A reference past U+10FFFF would make `String.fromCodePoint` throw; that and a lone surrogate decode to nothing. */
+function characterOf(code: number): string {
+  if (!Number.isFinite(code) || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) return "";
+  return String.fromCodePoint(code);
+}
+
 function decodeHtmlEntities(value: string): string {
   return value
-    .replace(/&#x([0-9a-fA-F]+);/gi, (_, hex: string) => {
-      const code = Number.parseInt(hex, 16);
-      return Number.isFinite(code) ? String.fromCodePoint(code) : "";
-    })
-    .replace(/&#([0-9]+);/g, (_, dec: string) => {
-      const code = Number(dec);
-      return Number.isFinite(code) ? String.fromCodePoint(code) : "";
-    })
+    .replace(/&#x([0-9a-fA-F]+);/gi, (_, hex: string) => characterOf(Number.parseInt(hex, 16)))
+    .replace(/&#([0-9]+);/g, (_, dec: string) => characterOf(Number(dec)))
     .replace(/&amp;/gi, "&")
     .replace(/&lt;/gi, "<")
     .replace(/&gt;/gi, ">")
@@ -250,6 +263,16 @@ function linksAreOnTenantHost(text: string, html: string | undefined, tenantHost
 }
 
 /**
+ * The one rule for tenant brand text a template places in the subject or the body, shared with
+ * `email-branding.ts` like `senderDisplayNameIsSendable`: a value this port would refuse once rendered
+ * (a control character in the subject line, a link that is not on the tenant host) falls back to the
+ * platform brand instead of sending nothing at all.
+ */
+export function brandTextIsSendable(value: string, tenantHost: string): boolean {
+  return !HEADER_CONTROL_CHARS.test(value) && linksAreOnTenantHost(value, undefined, tenantHost);
+}
+
+/**
  * The tenant-host link builder (plan §4.1 step 6): the only way a caller should assemble a link that
  * goes out in an email. It returns null rather than a URL for a host that is not a tenant origin, so
  * there is no global site URL to fall back to and no path-smuggling of a host into the second argument.
@@ -312,14 +335,7 @@ export async function sendEmail(message: EmailMessage, transport: EmailTransport
   if (tenantHost === null) return reject("link_host");
 
   const displayName = parsed.data.senderDisplayName;
-  if (
-    displayName.trim().length === 0 ||
-    displayName.length > EMAIL_LIMITS.displayName ||
-    HEADER_CONTROL_CHARS.test(displayName) ||
-    DISPLAY_NAME_UNSAFE.test(displayName)
-  ) {
-    return reject("sender");
-  }
+  if (!senderDisplayNameIsSendable(displayName)) return reject("sender");
 
   // Recipients are single-line header fields, so any CR or LF is refused before it is canonicalized:
   // trimming would quietly delete a trailing CRLF and leave the second header line behind.

@@ -139,6 +139,38 @@ isOneToOne: false
       referencedColumns: ["id"]
     }
                   ]
+                },"chat_feedback": {
+                  Row: {
+                    "correction_text": string | null,"created_at": string,"data_class": string,"id": string,"kind": string,"organisation_id": string,"run_id": string,"updated_at": string,"user_id": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "correction_text"?: string | null,"created_at"?: string,"data_class": string,"id"?: string,"kind": string,"organisation_id": string,"run_id": string,"updated_at"?: string,"user_id": string
+                  }
+                  Update: {
+                    "correction_text"?: string | null,"created_at"?: string,"data_class"?: string,"id"?: string,"kind"?: string,"organisation_id"?: string,"run_id"?: string,"updated_at"?: string,"user_id"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "chat_feedback_organisation_fk"
+      columns: ["organisation_id"]
+isOneToOne: false
+      referencedRelation: "organisations"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "chat_feedback_run_fk"
+      columns: ["run_id","organisation_id"]
+isOneToOne: false
+      referencedRelation: "agent_runs"
+      referencedColumns: ["id","organisation_id"]
+    },{
+      foreignKeyName: "chat_feedback_user_id_fkey"
+      columns: ["user_id"]
+isOneToOne: false
+      referencedRelation: "profiles"
+      referencedColumns: ["id"]
+    }
+                  ]
                 },"chunk_embeddings": {
                   Row: {
                     "chunk_id": string,"created_at": string,"embedding": string,"id": string,"index_generation": number,"index_id": string,"organisation_id": string
@@ -1467,6 +1499,11 @@ isOneToOne: false
 "form_values_reject_reason":
 { Args: { "p_json_schema": Json,"p_values": Json }; Returns: string
                            },
+"get_form_submission_values_v1":
+{ Args: { "p_organisation_id": string,"p_submission_id": string }; Returns: {
+              "id": string,"template_id": string,"template_version": string,"values_json": Json
+            }[]
+                           },
 "get_form_template_v1":
 { Args: { "p_organisation_id": string,"p_template_id": string }; Returns: {
               "data_class": string,"default_collection_id": string,"description": string,"id": string,"json_schema": Json,"name": string,"organisation_id": string,"project_id": string,"published_at": string,"scope": string,"service_key": string,"status": string,"ui_hints": Json,"version": string
@@ -1489,6 +1526,11 @@ isOneToOne: false
 "is_project_member":
 { Args: { "p_project_id": string }; Returns: boolean
                            },
+"knowledge_submission_audiences_v1":
+{ Args: { "p_agent_run_id"?: string,"p_cited_source_version_ids"?: (string)[],"p_organisation_id": string }; Returns: {
+              "allowed": boolean,"collection_id": string,"collection_name": string,"project_id": string,"refused_reason": string
+            }[]
+                           },
 "list_authorized_experts_v1":
 { Args: { "p_organisation_id": string }; Returns: {
               "expert_key": string,"expert_version": string,"service_key": string,"status": string
@@ -1499,9 +1541,19 @@ isOneToOne: false
               "approved_at": string,"approved_by": string,"case_key": string,"case_type": string,"created_by": string,"data_class": string,"expert_key": string,"id": string,"origin": string,"question": string,"status": string
             }[]
                            },
+"list_form_drafts_v1":
+{ Args: { "p_organisation_id": string,"p_template_id": string }; Returns: {
+              "created_at": string,"id": string,"supersedes_submission_id": string,"template_id": string,"template_version": string,"updated_at": string,"values_json": Json
+            }[]
+                           },
 "list_form_templates_v1":
 { Args: { "p_organisation_id": string }; Returns: {
               "data_class": string,"default_collection_id": string,"description": string,"id": string,"json_schema": Json,"name": string,"organisation_id": string,"project_id": string,"published_at": string,"scope": string,"service_key": string,"status": string,"ui_hints": Json,"version": string
+            }[]
+                           },
+"list_invitations_v1":
+{ Args: { "p_organisation_id": string }; Returns: {
+              "created_at": string,"email": string,"expires_at": string,"id": string,"role_id": string,"status": string
             }[]
                            },
 "load_public_brand":
@@ -1523,11 +1575,17 @@ isOneToOne: false
 "put_tenant_brand_v1":
 { Args: { "p_assets": Json,"p_brand": Json,"p_organisation_id": string }; Returns: number
                            },
+"rate_answer_v1":
+{ Args: { "p_correction_text"?: string,"p_kind": string,"p_organisation_id": string,"p_run_id": string }; Returns: string
+                           },
 "record_eval_run_v1":
 { Args: { "p_organisation_id": string,"p_results": Json,"p_run": Json }; Returns: string
                            },
 "record_upload_outcome_v1":
 { Args: { "p_organisation_id": string,"p_reason_code": string,"p_state": string,"p_upload_session_id": string }; Returns: undefined
+                           },
+"redeem_invitation_v1":
+{ Args: { "p_organisation_id": string }; Returns: string
                            },
 "register_source_version_v1":
 { Args: { "p_content_hash": string,"p_media_type": string,"p_organisation_id": string,"p_size_bytes": number,"p_upload_session_id": string }; Returns: {

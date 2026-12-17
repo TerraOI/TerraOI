@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import type { TenantContext } from "@/contracts/tenant-context";
+import { readCappedBody } from "@/platform/identity/http-response";
 import type {
   TenantFailureReason,
   TenantResolution,
@@ -17,8 +18,9 @@ import {
  * HTTP handlers for T-213 review/publish/revoke/reclass (F13/F14/#21, plan §7.2 steps 7–9, FAQ-0005).
  *
  * Tenant and actor come only from `resolveContext` + the signed-in access token. Request bodies
- * never carry an organisation id. Routes stay thin; adapters may leave deps unbound (503) until
- * #37 wires identity into Workers — the same seam as uploads.
+ * never carry an organisation id. Routes stay thin; `reviewDepsForRequest` opens the caller's
+ * session and leaves deps unbound (503) only when deployment bindings are missing — the same seam
+ * as uploads and submissions.
  */
 
 const UUID = z.uuid();
@@ -35,7 +37,7 @@ const RevokeBody = z.strictObject({
   reason: Reason.optional(),
 });
 /** Handler accepts the four data-class strings; the RPC client refuses `restricted` with the SQL message. */
-const ReclassBody = z.object({
+const ReclassBody = z.strictObject({
   collectionId: UUID,
   newDataClass: z.enum(["public", "internal", "client_confidential", "restricted"]),
 });
@@ -146,12 +148,17 @@ async function readJsonBody(
   if (!isJson(request.headers.get("content-type"))) {
     return { ok: false, response: reply(415, "unsupported_media_type") };
   }
-  const declared = Number(request.headers.get("content-length"));
-  if (Number.isFinite(declared) && declared > MAX_REQUEST_BODY_BYTES) {
-    return { ok: false, response: reply(413, "payload_too_large") };
+  // Counts bytes as they stream and cancels past the cap, so a chunked or falsely declared body is
+  // never buffered in full (#373 N1); a declared oversize is refused before any read.
+  // A body stream that errors mid-read (client abort, connection reset) is a bad request, not a
+  // thrown 500 with no envelope (#400 N1).
+  let text: string | null;
+  try {
+    text = await readCappedBody(request, MAX_REQUEST_BODY_BYTES);
+  } catch {
+    return { ok: false, response: reply(400, "invalid_request") };
   }
-  const text = await request.text();
-  if (text.length > MAX_REQUEST_BODY_BYTES)
+  if (text === null)
     return { ok: false, response: reply(413, "payload_too_large") };
   try {
     return { ok: true, value: JSON.parse(text) };

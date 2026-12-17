@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
-import { createSessionStore, type SessionSql } from "./session-db";
+import { createSessionStore, createUserSessionRevoker, type SessionSql } from "./session-db";
 import type { StoredSession } from "./session-store";
 
 const KEY = "Qh7X3m1pL0aZ8sW2kD5vN9tY4bC6rE0uI1oP3qS7wX2";
@@ -115,5 +115,128 @@ describe("createSessionStore — #75 Hyperdrive carrier", () => {
     await expect(store.find({ sessionKey: "short", host: HOST, now: NOW })).rejects.toThrow(/session key/);
     await expect(store.revoke("not-a-key", NOW)).rejects.toThrow(/session key/);
     expect(opened).toBe(0);
+  });
+
+  // Follow-up to #357 N3: a failure to close the client must not replace the operation's result.
+  describe("a failure to close the client", () => {
+    function closeFails(sql: SessionSql): void {
+      sql.end = async () => {
+        throw new Error("socket closed");
+      };
+    }
+
+    it("does not turn a committed insert_session_v1 into a failure", async () => {
+      const { sql, calls } = recordingSql(async () => []);
+      closeFails(sql);
+      const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      try {
+        const store = createSessionStore({ openSql: () => sql })!;
+        await expect(store.insert({ sessionKey: KEY, session: session() })).resolves.toBeUndefined();
+        expect(calls).toHaveLength(1);
+        expect(errors).toHaveBeenCalledTimes(1);
+        // The close error's text is not logged (it can carry connection detail).
+        expect(JSON.stringify(errors.mock.calls)).not.toContain("socket closed");
+      } finally {
+        errors.mockRestore();
+      }
+    });
+
+    it("still returns the authenticate_session_v1 read", async () => {
+      const row = session();
+      const { sql } = recordingSql(async () => [
+        {
+          user_id: row.userId,
+          session_created_at: new Date(row.issuedAt * 1000),
+          session_expires_at: new Date(row.expiresAt * 1000),
+          key_version: row.keyVersion,
+          access_token_ciphertext: row.accessCiphertext,
+          refresh_token_ciphertext: row.refreshCiphertext,
+          token_expires_at: new Date(row.tokenExpiresAt * 1000),
+        },
+      ]);
+      closeFails(sql);
+      const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      try {
+        const store = createSessionStore({ openSql: () => sql })!;
+        expect(await store.find({ sessionKey: KEY, host: HOST, now: NOW })).toEqual({ ...row, revokedAt: null });
+      } finally {
+        errors.mockRestore();
+      }
+    });
+
+    it("does not replace the operation's own error", async () => {
+      const { sql } = recordingSql(async () => {
+        throw new Error("insert_session_v1: duplicate session key");
+      });
+      closeFails(sql);
+      const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      try {
+        const store = createSessionStore({ openSql: () => sql })!;
+        await expect(store.insert({ sessionKey: KEY, session: session() })).rejects.toThrow(
+          "insert_session_v1: duplicate session key",
+        );
+        expect(JSON.stringify(errors.mock.calls)).not.toContain("socket closed");
+      } finally {
+        errors.mockRestore();
+      }
+    });
+  });
+});
+
+// T-201 (#182, #183, #184): the reset revocation over the same carrier. Organisation-wide: the host
+// selects the organisation inside `revoke_user_sessions_v1`, and `true` means the revocation ran.
+describe("createUserSessionRevoker — revoke_user_sessions_v1 over SESSION_DB", () => {
+  it("returns null when SESSION_DB is not bound (the port stays absent, not stubbed)", () => {
+    expect(createUserSessionRevoker({})).toBeNull();
+    expect(createUserSessionRevoker({ binding: null })).toBeNull();
+  });
+
+  it("sends exactly one call with the user, the routed host and the Worker clock as parameters", async () => {
+    const { sql, calls } = recordingSql(async () => [{ ran: true }]);
+    const revoke = createUserSessionRevoker({ openSql: () => sql })!;
+    expect(await revoke({ userId: USER, host: HOST, now: NOW })).toBe(true);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.sql).toBe("select toi_identity.revoke_user_sessions_v1($1, $2, $3) as ran");
+    expect(calls[0]?.values).toEqual([USER, HOST, new Date(NOW * 1000)]);
+  });
+
+  it("passes false through as false (#183: only the database says whether it ran)", async () => {
+    const { sql } = recordingSql(async () => [{ ran: false }]);
+    const revoke = createUserSessionRevoker({ openSql: () => sql })!;
+    expect(await revoke({ userId: USER, host: HOST, now: NOW })).toBe(false);
+  });
+
+  it("throws on anything that is not a boolean, rather than guessing a meaning", async () => {
+    for (const rows of [[], [{ ran: null }], [{ ran: "true" }], [{ ran: 1 }], [{}]]) {
+      const { sql } = recordingSql(async () => rows as Record<string, unknown>[]);
+      const revoke = createUserSessionRevoker({ openSql: () => sql })!;
+      await expect(revoke({ userId: USER, host: HOST, now: NOW })).rejects.toThrow(/revoke_user_sessions_v1/);
+    }
+  });
+
+  it("refuses a user id that is not a uuid, and an unsafe clock, before dialling the database", async () => {
+    let opened = 0;
+    const revoke = createUserSessionRevoker({
+      openSql: () => {
+        opened += 1;
+        throw new Error("should not open");
+      },
+    })!;
+    await expect(revoke({ userId: "owner1", host: HOST, now: NOW })).rejects.toThrow(/uuid/);
+    await expect(revoke({ userId: USER, host: HOST, now: Number.NaN })).rejects.toThrow(/safe integers/);
+    expect(opened).toBe(0);
+  });
+
+  it("propagates a database error and still closes the client", async () => {
+    let closed = 0;
+    const { sql } = recordingSql(async () => {
+      throw new Error("P0002: host does not resolve to an active organisation");
+    });
+    sql.end = async () => {
+      closed += 1;
+    };
+    const revoke = createUserSessionRevoker({ openSql: () => sql })!;
+    await expect(revoke({ userId: USER, host: HOST, now: NOW })).rejects.toThrow(/P0002/);
+    expect(closed).toBe(1);
   });
 });

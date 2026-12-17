@@ -126,7 +126,14 @@ export function createRecordProviderHealthExecFromSql(
     try {
       return await run(sql);
     } finally {
-      await sql.end({ timeout: 5 });
+      // A close failure must not replace the result: record_provider_health_v1 may already have
+      // committed, and a close error must not stand in for the write's own error either.
+      // The error text is not logged (it can carry connection detail).
+      try {
+        await sql.end({ timeout: 5 });
+      } catch {
+        console.error("provider health client close failed", { step: "end" });
+      }
     }
   }
 

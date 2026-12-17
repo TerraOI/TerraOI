@@ -19,6 +19,7 @@ import { pageRoutedHost } from "@/platform/tenancy/page-host";
 export const dynamic = "force-dynamic";
 
 const MAGIC_LINK_PATH = "/auth/magic-link";
+const PASSWORD_PATH = "/auth/password";
 
 /** Bindings are absent under plain `next dev` and on staging before the T-004 human steps. */
 function identityEnv(): Partial<IdentityEnv> {
@@ -74,7 +75,10 @@ async function brandForHost(host: string | null) {
     host: host ?? "",
     readSource: brandSourceReader(brandEnv()),
   });
-  return toSignInBrand(resolved.brand);
+  // The routing fact (#65 category 2) is the host the brand was resolved for, passed beside the
+  // projection rather than inside it (ADR-0004 §3). No stamped host means no island, never a guess.
+  const routedHost = resolved.brand.host.length > 0 ? resolved.brand.host : undefined;
+  return { brand: toSignInBrand(resolved.brand), host: routedHost };
 }
 
 /** Host used for branding: the proxy stamp, or the development override under `next dev`. */
@@ -93,17 +97,17 @@ export async function renderLoginSurface(input: {
     case "tenant_not_live":
       return <UnknownAddressPage />;
     case "no_access": {
-      const brand = await brandForHost(host);
-      return <NoAccessPage brand={brand} />;
+      const { brand, host: routedHost } = await brandForHost(host);
+      return <NoAccessPage brand={brand} host={routedHost} />;
     }
     case "signed_in":
       return redirect("/");
     case "sign_in": {
-      const brand = await brandForHost(host);
+      const { brand, host: routedHost } = await brandForHost(host);
       // No session reached the gate, so `?outcome=not_a_member` here is untrusted query input and is
       // not promoted to NoAccessPage. A real non-member arrives as `kind: "no_access"` above, from
       // the session plus the membership read.
-      if (view.outcome === "link_sent") return <CheckEmailPage brand={brand} />;
+      if (view.outcome === "link_sent") return <CheckEmailPage brand={brand} host={routedHost} />;
       const status = statusFromOutcome(view.outcome, view.csrfToken);
       // The one switch for every posting surface. The gate withholds the token when sign-in cannot
       // work here (no signing secret, no session store or token cipher to complete it, or a backend
@@ -113,9 +117,13 @@ export async function renderLoginSurface(input: {
       return (
         <SignInPage
           brand={brand}
-          enabledMethods={["magic_link"]}
+          host={routedHost}
+          // Fixed list: tenant-brand.ts carries no per-tenant method configuration yet. Microsoft and
+          // reset stay off until /auth/entra and /auth/password-reset stop answering `unavailable`.
+          enabledMethods={["magic_link", "password"]}
           status={status}
           magicLinkAction={canPost ? MAGIC_LINK_PATH : undefined}
+          passwordAction={canPost ? PASSWORD_PATH : undefined}
           csrfToken={canPost ? view.csrfToken ?? undefined : undefined}
         />
       );

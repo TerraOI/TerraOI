@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   createIndexJobApi,
   createJobApi,
   createPublishJobApi,
   dispatchOutboxEvents,
+  lookupObjectRefByTokenHash,
   type JobSql,
 } from "./job-db";
 
@@ -67,7 +68,7 @@ describe("createJobApi — JOB_DB Hyperdrive adapter (T-211 PR-3a)", () => {
         o_index_generation: 1,
         o_data_class: "internal",
         o_lease_token: "lease-token-1",
-        o_fence: 3,
+        o_fence: "3",
         o_attempt: 2,
       },
     ]);
@@ -87,6 +88,75 @@ describe("createJobApi — JOB_DB Hyperdrive adapter (T-211 PR-3a)", () => {
     });
   });
 
+  // `o_fence` is SQL `bigint`, and the `postgres` driver hands int8 back as a string.
+  describe("o_fence as the driver returns it (int8)", () => {
+    const LEASE_ROW = {
+      o_found: true,
+      o_job_id: JOB,
+      o_organisation_id: ORG,
+      o_source_version_id: VERSION,
+      o_stage: "extract",
+      o_executor: "local_box",
+      o_parser_generation: "v1",
+      o_index_generation: 1,
+      o_data_class: "internal",
+      o_lease_token: "lease-token-1",
+      o_attempt: 2,
+    };
+    // The lease and renew every job API shares; each port takes the same arguments.
+    type LeaseRenew = Pick<NonNullable<ReturnType<typeof createJobApi>>, "lease" | "renew">;
+    type Factory = (deps: { openSql: () => JobSql }) => LeaseRenew | null;
+    const FACTORIES: [string, Factory][] = [
+      ["createJobApi", createJobApi],
+      ["createIndexJobApi", createIndexJobApi],
+      ["createPublishJobApi", createPublishJobApi],
+    ];
+    const ACCEPTED: [string, unknown, number][] = [
+      ["an all-digit string", "4", 4],
+      ["a number", 4, 4],
+      ["zero as a string", "0", 0],
+    ];
+    const REFUSED: [string, unknown][] = [
+      ["a non-numeric string", "4x"],
+      ["an empty string", ""],
+      ["a negative string", "-4"],
+      ["a negative number", -4],
+      ["a fractional number", 4.5],
+      ["a string past the safe integer range", "9007199254740993"],
+      ["null", null],
+    ];
+
+    function apiReturning(factory: Factory, fence: unknown): LeaseRenew {
+      const { sql } = recordingSql(async (call) =>
+        call.sql.includes("renew_parse_lease_v1")
+          ? [{ o_outcome: "renewed", o_expires_at: new Date("2026-11-21T12:00:00.000Z"), o_fence: fence }]
+          : [{ ...LEASE_ROW, o_fence: fence }],
+      );
+      return factory({ openSql: () => sql })!;
+    }
+
+    describe.each(FACTORIES)("%s", (_name, factory) => {
+      it.each(ACCEPTED)("lease and renew accept %s", async (_label, fence, expected) => {
+        const api = apiReturning(factory, fence);
+        await expect(api.lease({ credential: TOKEN, stage: "extract", leaseSeconds: 300 })).resolves.toMatchObject({
+          jobId: JOB,
+          fence: expected,
+        });
+        await expect(
+          api.renew({ credential: TOKEN, jobId: JOB, leaseToken: "t", fence: 3, leaseSeconds: 300 }),
+        ).resolves.toEqual({ outcome: "renewed", expiresAt: "2026-11-21T12:00:00.000Z", fence: expected });
+      });
+
+      it.each(REFUSED)("lease and renew refuse %s", async (_label, fence) => {
+        const api = apiReturning(factory, fence);
+        await expect(api.lease({ credential: TOKEN, stage: "extract", leaseSeconds: 300 })).resolves.toBeNull();
+        await expect(
+          api.renew({ credential: TOKEN, jobId: JOB, leaseToken: "t", fence: 3, leaseSeconds: 300 }),
+        ).resolves.toEqual({ outcome: "refused" });
+      });
+    });
+  });
+
   it("returns null when lease reports o_found=false (no existence oracle)", async () => {
     const { sql } = recordingSql(async () => [{ o_found: false }]);
     const api = createJobApi({ openSql: () => sql })!;
@@ -96,7 +166,7 @@ describe("createJobApi — JOB_DB Hyperdrive adapter (T-211 PR-3a)", () => {
   it("maps renew / abort / retarget closed outcomes", async () => {
     const { sql, calls } = recordingSql(async (call) => {
       if (call.sql.includes("renew_parse_lease_v1")) {
-        return [{ o_outcome: "renewed", o_expires_at: new Date("2026-11-21T12:00:00.000Z"), o_fence: 4 }];
+        return [{ o_outcome: "renewed", o_expires_at: new Date("2026-11-21T12:00:00.000Z"), o_fence: "4" }];
       }
       if (call.sql.includes("abort_parse_job_v1")) {
         return [{ o_outcome: "refused", o_status: null }];
@@ -138,9 +208,10 @@ describe("createJobApi — JOB_DB Hyperdrive adapter (T-211 PR-3a)", () => {
         confidence: 0.8,
       }),
     ).resolves.toEqual({ outcome: "completed", artifactCount: 1 });
-    // complete_parse_job_v1 types p_artifacts and p_notes as jsonb (20261120212000:454-455). A JS
-    // array would be sent as a Postgres array and fail function resolution, so both go as JSON
-    // text with an explicit cast, independent of driver type inference.
+    // complete_parse_job_v1 types p_artifacts and p_notes as jsonb (20261120212000:454-455). Both
+    // go as JSON text cast through `text`: with a bare `::jsonb` the driver sees a jsonb parameter
+    // and JSON-encodes the already-encoded string, so SQL receives a jsonb string scalar and the
+    // function raises 22023. `::text::jsonb` keeps the parameter text, whatever the driver infers.
     const artifactsArg = calls[0]?.values[7];
     const notesArg = calls[0]?.values[8];
     expect(typeof artifactsArg).toBe("string");
@@ -149,8 +220,8 @@ describe("createJobApi — JOB_DB Hyperdrive adapter (T-211 PR-3a)", () => {
       { artifact_index: 0, body_text: "hello", locator: { page: 1 }, confidence: 0.9 },
     ]);
     expect(JSON.parse(notesArg as string)).toEqual(["n1"]);
-    expect(calls[0]?.sql).toContain("$8::jsonb");
-    expect(calls[0]?.sql).toContain("$9::jsonb");
+    expect(calls[0]?.sql).toContain("$8::text::jsonb");
+    expect(calls[0]?.sql).toContain("$9::text::jsonb");
   });
 
   it("maps SQL 42501 to refused without leaking postgres detail", async () => {
@@ -339,5 +410,290 @@ describe("createJobApi — JOB_DB Hyperdrive adapter (T-211 PR-3a)", () => {
         indexGeneration: 1,
       }),
     ).resolves.toEqual({ outcome: "refused" });
+  });
+});
+
+// Follow-up to #357 N3 (#371, #372): a failure to close the client must not replace the result.
+// lease, complete, abort and dispatch may already have committed, and a reported failure invites
+// a duplicate retry.
+describe("job-db — a failure to close the client", () => {
+  const CLOSE_ERROR = "socket closed postgres://inner-host:5432/prod";
+
+  function closeFails(sql: JobSql): void {
+    sql.end = async () => {
+      throw new Error(CLOSE_ERROR);
+    };
+  }
+
+  function spyErrors() {
+    return vi.spyOn(console, "error").mockImplementation(() => undefined);
+  }
+
+  function expectQuietClose(errors: ReturnType<typeof spyErrors>, label: string, times = 1): void {
+    expect(errors).toHaveBeenCalledTimes(times);
+    for (const args of errors.mock.calls) expect(args).toEqual([label, { step: "end" }]);
+    // The close error's text is not logged (it can carry connection detail).
+    expect(JSON.stringify(errors.mock.calls)).not.toMatch(/socket closed|inner-host/);
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("createJobApi lease still returns the leased job", async () => {
+    const { sql } = recordingSql(async () => [
+      {
+        o_found: true,
+        o_job_id: JOB,
+        o_organisation_id: ORG,
+        o_source_version_id: VERSION,
+        o_stage: "extract",
+        o_executor: "local_box",
+        o_parser_generation: "v1",
+        o_index_generation: 1,
+        o_data_class: "internal",
+        o_lease_token: "lease-token-1",
+        o_fence: "3",
+        o_attempt: 2,
+      },
+    ]);
+    closeFails(sql);
+    const errors = spyErrors();
+    const api = createJobApi({ openSql: () => sql })!;
+    await expect(api.lease({ credential: TOKEN, stage: "extract", leaseSeconds: 300 })).resolves.toMatchObject({
+      jobId: JOB,
+      leaseToken: "lease-token-1",
+      fence: 3,
+    });
+    expectQuietClose(errors, "job api client close failed");
+  });
+
+  it("createJobApi complete and abort still return their committed outcomes", async () => {
+    const { sql } = recordingSql(async (call) =>
+      call.sql.includes("abort_parse_job_v1")
+        ? [{ o_outcome: "aborted" }]
+        : [{ o_outcome: "completed", o_artifact_count: 1, o_event_id: EVENT }],
+    );
+    closeFails(sql);
+    const errors = spyErrors();
+    const api = createJobApi({ openSql: () => sql })!;
+    await expect(
+      api.complete({
+        credential: TOKEN,
+        jobId: JOB,
+        leaseToken: "t",
+        fence: 3,
+        sourceVersionId: VERSION,
+        stage: "extract",
+        indexGeneration: 1,
+        artifacts: [{ artifactIndex: 0, bodyText: "hello" }],
+        notes: [],
+        confidence: null,
+      }),
+    ).resolves.toEqual({ outcome: "completed", artifactCount: 1 });
+    await expect(
+      api.abort({ credential: TOKEN, jobId: JOB, leaseToken: "t", fence: 3, reason: "object_missing" }),
+    ).resolves.toEqual({ outcome: "aborted" });
+    expectQuietClose(errors, "job api client close failed", 2);
+  });
+
+  it("dispatchOutboxEvents still returns the dispatched counts", async () => {
+    const { sql } = recordingSql(async () => [{ o_processed: 3, o_enqueued: 2, o_skipped: 1 }]);
+    closeFails(sql);
+    const errors = spyErrors();
+    await expect(dispatchOutboxEvents({ openSql: () => sql }, { credential: TOKEN })).resolves.toEqual({
+      processed: 3,
+      enqueued: 2,
+      skipped: 1,
+    });
+    expectQuietClose(errors, "outbox dispatch client close failed");
+  });
+
+  it("createIndexJobApi writeChunks still returns the completed write", async () => {
+    const { sql } = recordingSql(async () => [
+      { o_outcome: "completed", o_chunk_count: 1, o_vector_count: 1, o_event_id: EVENT },
+    ]);
+    closeFails(sql);
+    const errors = spyErrors();
+    const api = createIndexJobApi({ openSql: () => sql })!;
+    await expect(
+      api.writeChunks({
+        credential: TOKEN,
+        jobId: JOB,
+        leaseToken: "lease",
+        fence: 2,
+        sourceVersionId: VERSION,
+        indexGeneration: 1,
+        embeddingIndexId: "55555555-5555-4555-8555-555555555555",
+        chunks: [
+          {
+            chunkIndex: 0,
+            bodyText: "synthetic chunk",
+            chunkId: "66666666-6666-4666-8666-666666666666",
+            embedding: [0.1, 0.2],
+          },
+        ],
+      }),
+    ).resolves.toEqual({ outcome: "completed", chunkCount: 1, vectorCount: 1, eventId: EVENT });
+    expectQuietClose(errors, "index job api client close failed");
+  });
+
+  it("createPublishJobApi publishVersion still returns the publish", async () => {
+    const { sql } = recordingSql(async () => [
+      {
+        o_outcome: "published",
+        o_source_id: "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+        o_source_version_id: VERSION,
+        o_previous_version_id: null,
+        o_published_at: new Date("2026-11-24T12:00:00.000Z"),
+        o_event_id: EVENT,
+      },
+    ]);
+    closeFails(sql);
+    const errors = spyErrors();
+    const api = createPublishJobApi({ openSql: () => sql })!;
+    await expect(
+      api.publishVersion({
+        credential: TOKEN,
+        jobId: JOB,
+        leaseToken: "lease",
+        fence: 2,
+        sourceVersionId: VERSION,
+        indexGeneration: 1,
+      }),
+    ).resolves.toMatchObject({ outcome: "published", sourceVersionId: VERSION, eventId: EVENT });
+    expectQuietClose(errors, "publish job api client close failed");
+  });
+
+  it("lookupObjectRefByTokenHash still returns found: true", async () => {
+    const { sql } = recordingSql(async () => [
+      { o_found: true, o_object_ref: "org/key.pdf", o_data_class: "internal", o_executor: "local_box" },
+    ]);
+    closeFails(sql);
+    const errors = spyErrors();
+    await expect(
+      lookupObjectRefByTokenHash({ openSql: () => sql }, { tokenHash: DIGEST, jobId: JOB, leaseToken: "t", fence: 1 }),
+    ).resolves.toEqual({ found: true, objectRef: "org/key.pdf", dataClass: "internal", executor: "local_box" });
+    expectQuietClose(errors, "object ref lookup client close failed");
+  });
+
+  // #402 N1: renew and retarget, and the index and publish lease/abort, on each of the three
+  // withSql copies (createJobApi, createIndexJobApi, createPublishJobApi).
+  describe("lease, renew, abort and retarget on each job API", () => {
+    const LEASE_ROW = {
+      o_found: true,
+      o_job_id: JOB,
+      o_organisation_id: ORG,
+      o_source_version_id: VERSION,
+      o_stage: "extract",
+      o_executor: "local_box",
+      o_parser_generation: "v1",
+      o_index_generation: 1,
+      o_data_class: "internal",
+      o_lease_token: "lease-token-1",
+      o_fence: "3",
+      o_attempt: 2,
+    };
+
+    function committedSql(): JobSql {
+      const { sql } = recordingSql(async (call) => {
+        if (call.sql.includes("lease_parse_job_v1")) return [LEASE_ROW];
+        if (call.sql.includes("renew_parse_lease_v1")) {
+          return [{ o_outcome: "renewed", o_expires_at: new Date("2026-11-21T12:00:00.000Z"), o_fence: "4" }];
+        }
+        if (call.sql.includes("abort_parse_job_v1")) return [{ o_outcome: "aborted" }];
+        if (call.sql.includes("retarget_extract_job_v1")) return [{ o_outcome: "retargeted" }];
+        return [];
+      });
+      closeFails(sql);
+      return sql;
+    }
+
+    // The lease, renew and abort every job API shares; each port takes the same arguments.
+    type LeaseRenewAbort = Pick<NonNullable<ReturnType<typeof createJobApi>>, "lease" | "renew" | "abort">;
+    type Factory = (deps: { openSql: () => JobSql }) => LeaseRenewAbort | null;
+
+    const FACTORIES: [string, Factory, string][] = [
+      ["createJobApi", createJobApi, "job api"],
+      ["createIndexJobApi", createIndexJobApi, "index job api"],
+      ["createPublishJobApi", createPublishJobApi, "publish job api"],
+    ];
+    const METHODS: [string, (api: LeaseRenewAbort) => Promise<unknown>, Record<string, unknown>][] = [
+      [
+        "lease",
+        (api) => api.lease({ credential: TOKEN, stage: "extract", leaseSeconds: 300 }),
+        { jobId: JOB, leaseToken: "lease-token-1", fence: 3 },
+      ],
+      [
+        "renew",
+        (api) => api.renew({ credential: TOKEN, jobId: JOB, leaseToken: "t", fence: 3, leaseSeconds: 300 }),
+        { outcome: "renewed", expiresAt: "2026-11-21T12:00:00.000Z", fence: 4 },
+      ],
+      [
+        "abort",
+        (api) => api.abort({ credential: TOKEN, jobId: JOB, leaseToken: "t", fence: 3, reason: "object_missing" }),
+        { outcome: "aborted" },
+      ],
+    ];
+
+    const cases: {
+      name: string;
+      label: string;
+      call: (sql: JobSql) => Promise<unknown>;
+      expected: Record<string, unknown>;
+    }[] = [
+      ...FACTORIES.flatMap(([factoryName, factory, label]) =>
+        METHODS.map(([method, run, expected]) => ({
+          name: `${factoryName} ${method}`,
+          label,
+          call: (sql: JobSql) => run(factory({ openSql: () => sql })!),
+          expected,
+        })),
+      ),
+      {
+        name: "createJobApi retarget",
+        label: "job api",
+        call: (sql) =>
+          createJobApi({ openSql: () => sql })!.retarget({
+            credential: TOKEN,
+            jobId: JOB,
+            leaseToken: "t",
+            fence: 3,
+            reason: "no_text_layer",
+          }),
+        expected: { outcome: "retargeted" },
+      },
+    ];
+
+    it.each(cases)("$name still returns its committed outcome", async ({ label, call, expected }) => {
+      const errors = spyErrors();
+      await expect(call(committedSql())).resolves.toMatchObject(expected);
+      expectQuietClose(errors, `${label} client close failed`);
+    });
+  });
+
+  it("does not replace the query's own error", async () => {
+    const { sql } = recordingSql(async () => {
+      throw new Error("lease_parse_job_v1: connection reset");
+    });
+    closeFails(sql);
+    const errors = spyErrors();
+    const api = createJobApi({ openSql: () => sql })!;
+    await expect(api.lease({ credential: TOKEN, stage: "extract", leaseSeconds: 300 })).rejects.toThrow(
+      "lease_parse_job_v1: connection reset",
+    );
+    expectQuietClose(errors, "job api client close failed");
+  });
+
+  it("lookupObjectRefByTokenHash still returns found: false when the query and the close both fail", async () => {
+    const { sql } = recordingSql(async () => {
+      throw new Error("object_ref_for_lease_v1: connection reset");
+    });
+    closeFails(sql);
+    const errors = spyErrors();
+    await expect(
+      lookupObjectRefByTokenHash({ openSql: () => sql }, { tokenHash: DIGEST, jobId: JOB, leaseToken: "t", fence: 1 }),
+    ).resolves.toEqual({ found: false });
+    expectQuietClose(errors, "object ref lookup client close failed");
   });
 });

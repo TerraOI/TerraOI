@@ -56,8 +56,9 @@ export function contextFor(overrides: Partial<TenantContext> = {}): TenantContex
     membershipId: "6a000000-0000-4000-8000-000000000001",
     membershipStatus: "active",
     roles: ["member"],
-    // The seeded service registry is not built yet, so a production read gives an empty list and the
-    // chat surface refuses. A test that wants an allowed expert says which service it may use.
+    // Production chat gets an empty list because chat's stores do not bind `currentAccess` yet
+    // (T-117 PR-3a), so the chat surface refuses. A test that wants an allowed expert says which
+    // service it may use.
     permittedServiceKeys: ["uav-compliance"],
     permittedProjectIds: [PROJECT_SITE_A],
     policyRevision: 1,
@@ -131,7 +132,8 @@ export function composeCandidate(quoted: string, chunkId: string, sourceVersionI
     claims: [
       {
         id: "claim-1",
-        text: "A second pass is required whenever the battery margin falls below the reserve threshold.",
+        // A `source_fact` is its quote (T-115, #457 ruling), so the claim text is the cited text.
+        text: quoted,
         type: "source_fact",
         evidence: [{ kind: "chunk", sourceVersionId, chunkId, quotedText: quoted }],
         authority: "company_procedure",

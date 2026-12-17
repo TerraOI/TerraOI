@@ -1,4 +1,4 @@
-import { reviewDeps, reviewUnavailableResponse } from "@/platform/knowledge/review-adapters";
+import { reviewDepsForRequest, reviewUnavailableResponse } from "@/platform/knowledge/review-adapters";
 import { handleRevokeSource } from "@/platform/knowledge/review-handlers";
 
 // Lane 2 HTTP surface (FAQ-0005, #11): `POST /api/knowledge/review/revoke` stops retrieval via
@@ -7,8 +7,8 @@ import { handleRevokeSource } from "@/platform/knowledge/review-handlers";
 
 export const dynamic = "force-dynamic";
 
-export function POST(request: Request): Promise<Response> {
-  const deps = reviewDeps();
-  if (deps === null) return Promise.resolve(reviewUnavailableResponse());
+export async function POST(request: Request): Promise<Response> {
+  const deps = await reviewDepsForRequest(request);
+  if (deps === null) return reviewUnavailableResponse();
   return handleRevokeSource(request, deps);
 }

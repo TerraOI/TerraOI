@@ -12,6 +12,7 @@ import { CreateCollectionForm } from "./create-collection-form";
 import { CreateProjectForm } from "./create-project-form";
 import { InviteMemberForm } from "./invite-member-form";
 import { MembershipRoleForm } from "./membership-role-form";
+import { RenameCollectionForm } from "./rename-collection-form";
 
 afterEach(() => {
   cleanup();
@@ -102,6 +103,33 @@ describe("CreateCollectionForm (T-202 PR-2c)", () => {
     });
     expect(JSON.stringify(body)).not.toMatch(/organisation|organization/i);
     expect((await screen.findByRole("status")).textContent).toContain("Collection created.");
+  });
+});
+
+describe("RenameCollectionForm (T-202, #41)", () => {
+  it("posts collection id and name only, with no class, project or organisation", async () => {
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      calls.push({ url, init });
+      return Response.json({ ok: true }, { status: 200 });
+    });
+
+    render(<RenameCollectionForm csrfToken="csrf-token-5" />);
+    fireEvent.change(screen.getByLabelText("Collection id"), {
+      target: { value: "cccccccc-cccc-4ccc-8ccc-cccccccccccc" },
+    });
+    fireEvent.change(screen.getByLabelText("New name"), { target: { value: "UAV field ops" } });
+    fireEvent.click(screen.getByRole("button", { name: "Rename collection" }));
+
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0]?.url).toBe("/admin/collections/rename");
+    const body = JSON.parse(String(calls[0]?.init?.body)) as Record<string, unknown>;
+    expect(body).toEqual({
+      csrfToken: "csrf-token-5",
+      collectionId: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+      name: "UAV field ops",
+    });
+    expect((await screen.findByRole("status")).textContent).toContain("Collection renamed.");
   });
 });
 
@@ -218,5 +246,61 @@ describe("MembershipRoleForm (T-202 PR-2e)", () => {
     expect((await screen.findByRole("alert")).textContent).toContain(
       "This workspace must keep at least one active admin.",
     );
+  });
+});
+
+// Audit 2026-12-11: the Service select offered `uav`, which is not a service key in the catalog
+// (`uav-compliance`, `gpr`), so a collection created with the default was never retrieved.
+describe("CreateCollectionForm service keys (audit 2026-12-11)", () => {
+  function stubCreate() {
+    const bodies: Array<Record<string, unknown>> = [];
+    vi.stubGlobal("fetch", async (_url: string, init?: RequestInit) => {
+      bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+      return Response.json({ ok: true, collectionId: "cccccccc-cccc-4ccc-8ccc-cccccccccccc" }, { status: 201 });
+    });
+    return bodies;
+  }
+
+  function optionValues() {
+    return [...(screen.getByLabelText("Service") as HTMLSelectElement).options].map((option) => option.value);
+  }
+
+  it("offers only the supplied service keys and posts the first one by default", async () => {
+    const bodies = stubCreate();
+    const services = ["uav-compliance", "gpr"];
+    render(<CreateCollectionForm csrfToken="csrf-token-2" services={services} />);
+    expect(optionValues()).toEqual(services);
+
+    fireEvent.change(screen.getByLabelText("Key"), { target: { value: "uav-ops" } });
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "UAV ops" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create collection" }));
+
+    await waitFor(() => expect(bodies).toHaveLength(1));
+    expect(bodies[0]?.service).toBe("uav-compliance");
+    expect(services).toContain(bodies[0]?.service);
+  });
+
+  it("without a supplied list, offers the catalog's service keys, never the bare `uav`", async () => {
+    const bodies = stubCreate();
+    render(<CreateCollectionForm csrfToken="csrf-token-2" />);
+    expect(optionValues()).toEqual(["uav-compliance", "gpr"]);
+
+    fireEvent.change(screen.getByLabelText("Key"), { target: { value: "uav-ops" } });
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "UAV ops" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create collection" }));
+
+    await waitFor(() => expect(bodies).toHaveLength(1));
+    expect(bodies[0]?.service).toBe("uav-compliance");
+  });
+
+  it("with an empty list, says so and cannot be submitted", () => {
+    const bodies = stubCreate();
+    render(<CreateCollectionForm csrfToken="csrf-token-2" services={[]} />);
+    expect((screen.getByLabelText("Service") as HTMLSelectElement).disabled).toBe(true);
+    expect(screen.getByText("No services are available to this workspace.")).toBeTruthy();
+    const submit = screen.getByRole("button", { name: "Create collection" }) as HTMLButtonElement;
+    expect(submit.disabled).toBe(true);
+    fireEvent.submit(submit.closest("form") as HTMLFormElement);
+    expect(bodies).toHaveLength(0);
   });
 });

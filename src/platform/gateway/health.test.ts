@@ -1,5 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { inspect } from "node:util";
 
+import { describe, expect, it, vi } from "vitest";
+
+import { createLocalBoxAdapter, type FetchImpl } from "./adapters";
 import { callModelGateway } from "./call";
 import type { ProviderKey } from "@/contracts/keys";
 
@@ -185,6 +188,103 @@ describe("F37 scheduled health (plan §17.1: offline within one check interval)"
   });
 });
 
+describe("F37 health log carries no secret (packet T-314 failure box: no secret appears in a health log)", () => {
+  /**
+   * Console arguments as the console would print them. `inspect` at full depth renders an Error's
+   * message, stack and cause even when it is nested in an object or array (`{ providerKey, error }`),
+   * which JSON.stringify drops as `{}`.
+   */
+  function consoleText(args: readonly unknown[]): string {
+    return args
+      .map((arg) => (typeof arg === "string" ? arg : inspect(arg, { depth: Infinity })))
+      .join(" ");
+  }
+
+  it("a probe error or 401 carrying a token never reaches the result, the sink or the console", async () => {
+    // Assembled at runtime so the source never holds a token-shaped literal (secrets CI), mirroring
+    // health-config-db.test.ts.
+    const token = ["SYNTH", "SECRET", "TOKEN", "health", "probe"].join("-");
+    const methods = ["log", "info", "warn", "error", "debug"] as const;
+    const spies = methods.map((method) =>
+      vi.spyOn(console, method).mockImplementation(() => undefined),
+    );
+    try {
+      // local_box-style probe: the real adapter, whose Access secret is the token, and a tunnel that
+      // fails authentication with the token echoed back in the 401 body and header.
+      const localBoxRequests: RequestInit[] = [];
+      const unauthorized: FetchImpl = async (_url, init) => {
+        localBoxRequests.push(init ?? {});
+        return Response.json(
+          { error: `invalid Access token: Bearer ${token}` },
+          { status: 401, headers: { "www-authenticate": `Bearer ${token}` } },
+        );
+      };
+      const localBox = createLocalBoxAdapter({
+        endpoint: { providerKey: "local_box", model: "open-weights-alpha" },
+        baseUrl: "https://box-tunnel.example.internal",
+        secrets: () => ({ tokenId: "synthetic-id", tokenSecret: token }),
+        fetchImpl: unauthorized,
+      });
+      const thrown = new Error(`401 Unauthorized: Bearer ${token}`, {
+        cause: new Error(`Authorization: Bearer ${token}`),
+      });
+
+      const book = new CircuitBook({
+        openAfterFailures: 3,
+        cooldownMs: 60_000,
+        checkIntervalMs: INTERVAL,
+      });
+      const sink = new InMemoryHealthObservationSink();
+      const results = await runScheduledHealthChecks({
+        providerKeys: ["local_box", "workers_ai"],
+        probes: new Map<ProviderKey, HealthProbe>([
+          ["local_box" as const, localBox],
+          [
+            "workers_ai" as const,
+            {
+              health: async (): Promise<boolean> => {
+                throw thrown;
+              },
+            },
+          ],
+        ]),
+        book,
+        nowMs: T0,
+        sink,
+      });
+
+      // The probe really ran with the token, so its absence below is not an artefact of no call.
+      expect(localBoxRequests).toHaveLength(1);
+      expect(new Headers(localBoxRequests[0]?.headers).get("cf-access-secret")).toBe(token);
+
+      // A health endpoint that fails authentication reads as offline, as does a probe that throws.
+      expect(results.get("local_box")).toBe(false);
+      expect(results.get("workers_ai")).toBe(false);
+      expect(sink.observations.map((o) => [o.providerKey, o.status])).toEqual([
+        ["local_box", "down"],
+        ["workers_ai", "down"],
+      ]);
+
+      expect(JSON.stringify([...results])).not.toContain(token);
+      for (const observation of sink.observations) {
+        expect(JSON.stringify(observation)).not.toContain(token);
+      }
+      for (const providerKey of ["local_box", "workers_ai"] as const) {
+        expect(
+          JSON.stringify(readHealthSnapshot(book, providerKey, T0 + 1)),
+        ).not.toContain(token);
+      }
+      for (const spy of spies) {
+        for (const call of spy.mock.calls) {
+          expect(consoleText(call)).not.toContain(token);
+        }
+      }
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
+  });
+});
+
 describe("F37 circuit open/close (plan §12.4 (b))", () => {
   it("opens after repeated passive failures and closes only after cooldown and a successful health check", async () => {
     const book = new CircuitBook({
@@ -213,6 +313,113 @@ describe("F37 circuit open/close (plan §12.4 (b))", () => {
       nowMs: T0 + 1 + 10_003,
     });
     expect(book.availability("workers_ai", T0 + 1 + 10_004)).toBe("available");
+  });
+
+  it("a failing scheduled pass after the cooldown keeps a passively opened circuit open, and says so", async () => {
+    const COOLDOWN = 60_000;
+    const book = new CircuitBook({
+      openAfterFailures: 3,
+      cooldownMs: COOLDOWN,
+      checkIntervalMs: INTERVAL,
+    });
+    const sink = new InMemoryHealthObservationSink();
+    const probe = fakeProbe("local_box", { healthy: false });
+
+    book.recordFailure("local_box", T0);
+    book.recordFailure("local_box", T0);
+    book.recordFailure("local_box", T0);
+    expect(book.snapshot("local_box").state).toBe("open");
+
+    // The pass lands exactly when the cooldown has elapsed; the provider is still down.
+    await runScheduledHealthChecks({
+      providerKeys: ["local_box"],
+      probes: registryOf(probe),
+      book,
+      nowMs: T0 + COOLDOWN,
+      sink,
+    });
+    expect(probe.healthChecks).toBe(1);
+    expect(sink.observations).toHaveLength(1);
+    expect(sink.observations[0]).toMatchObject({
+      providerKey: "local_box",
+      status: "down",
+      circuitOpen: true,
+      observedBy: "scheduled",
+    });
+
+    // The next user call must skip the dead provider, not be sent to it as a "probe".
+    expect(book.availability("local_box", T0 + COOLDOWN + 1)).not.toBe(
+      "available",
+    );
+    const snap = readHealthSnapshot(book, "local_box", T0 + COOLDOWN + 1);
+    expect(snap.circuitOpen).toBe(true);
+    expect(snap.status).toBe("down");
+    const decision = selectModelRoute(
+      {
+        task: "compose",
+        dataClass: "public",
+        chain: ["local_box", "workers_ai"],
+        nowMs: T0 + COOLDOWN + 2,
+      },
+      {
+        config: testConfiguration({
+          openAfterFailures: 3,
+          cooldownMs: COOLDOWN,
+          checkIntervalMs: INTERVAL,
+        }),
+        health: book,
+        adapters: registryOf(
+          fakeAdapter("local_box", [failed("connection")]),
+          fakeAdapter("workers_ai", [answered("ok", "hosted-beta")]),
+        ),
+      },
+    );
+    expect(decision.eligible.map((e) => e.providerKey)).toEqual(["workers_ai"]);
+  });
+
+  it("a later successful scheduled probe makes that provider available again", async () => {
+    const COOLDOWN = 60_000;
+    const book = new CircuitBook({
+      openAfterFailures: 3,
+      cooldownMs: COOLDOWN,
+      checkIntervalMs: INTERVAL,
+    });
+    const sink = new InMemoryHealthObservationSink();
+    const probe = fakeProbe("local_box", { healthy: false });
+
+    book.recordFailure("local_box", T0);
+    book.recordFailure("local_box", T0);
+    book.recordFailure("local_box", T0);
+    await runScheduledHealthChecks({
+      providerKeys: ["local_box"],
+      probes: registryOf(probe),
+      book,
+      nowMs: T0 + COOLDOWN,
+      sink,
+    });
+    expect(book.availability("local_box", T0 + COOLDOWN + 1)).not.toBe(
+      "available",
+    );
+
+    probe.healthy = true;
+    await runScheduledHealthChecks({
+      providerKeys: ["local_box"],
+      probes: registryOf(probe),
+      book,
+      nowMs: T0 + COOLDOWN + INTERVAL,
+      sink,
+    });
+    expect(book.availability("local_box", T0 + COOLDOWN + INTERVAL + 1)).toBe(
+      "available",
+    );
+    expect(sink.observations.map((o) => [o.status, o.circuitOpen])).toEqual([
+      ["down", true],
+      ["healthy", false],
+    ]);
+    expect(
+      readHealthSnapshot(book, "local_box", T0 + COOLDOWN + INTERVAL + 1)
+        .circuitOpen,
+    ).toBe(false);
   });
 
   it("an open circuit skips that provider for every tenant; no tenant setting re-opens it", () => {

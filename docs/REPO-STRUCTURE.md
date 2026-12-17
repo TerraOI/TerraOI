@@ -14,9 +14,9 @@ The single description of **where things go** in TerraOI. `scripts/check-structu
 | `localbox/` | Local-box OCR pull worker and setup notes; never secrets | Lane 2 |
 | `evals/` | Approved evaluation fixtures per expert | Lane 2 |
 | `brand/` | TerraOI Brand Kit, a design source ([brand/README.md](../brand/README.md)) | Supervisor |
-| `public/` | Static files served as-is by Next.js | Lane 1 |
+| `public/` | Static files served as-is by Next.js | Shared |
 | `scripts/` | Repository policy checks and dev tooling ([scripts/README.md](../scripts/README.md)) | Shared |
-| `docs/` | Plan, coordination, tasks, decisions, status ([docs/README.md](README.md)) | Supervisor |
+| `docs/` | Plan, coordination, tasks, decisions, status, operator runbooks under `runbooks/` ([#74](https://github.com/TerraOI/TerraOI/issues/74)), and `BACKLOG.md`, the register of unowned or blocked work ([docs/README.md](README.md)) | Supervisor |
 | `.github/` | CI/CD workflows, CODEOWNERS, PR/issue templates, labels | Supervisor |
 | `.claude/` | Supervisor's Claude Code commands | Supervisor |
 | Root config | `package.json`, `pnpm-lock.yaml`, `tsconfig.json`, `eslint.config.mjs`, `vitest.config.ts`, `next.config.ts`, `open-next.config.ts`, `wrangler.jsonc`, `.nvmrc`, `.gitignore`, `.gitattributes` (LF everywhere) | Shared |
@@ -27,15 +27,16 @@ Nothing else belongs at the top level. A new top-level entry needs a PR that upd
 
 ```text
 src/
+  README.md            # what is where in src/, and who owns it
   proxy.ts             # Next 16's proxy (ADR-0006): stamps the routed host for pages; see below
   app/                 # routes, pages, API handlers only; thin; call platform modules
-  components/          # React UI components (tenant-shell, chat, citations, knowledge, approvals)
+  components/          # React UI components (admin, auth, brand, chat, evals, forms, knowledge, site, tenant-shell)
   contracts/           # Zod schemas + generated database.types.ts; protected
   platform/<module>/   # one folder per platform module (list below); business logic lives here
   modules/<service>/   # service add-ons (uav, gpr) when their operational work starts
 ```
 
-`proxy.ts` and its two colocated tests are the only files allowed directly under `src/` (`SRC_ROOT_FILES` in `scripts/structure.mjs`, shared path). They sit there because Next requires the proxy entry at the `src/` root, and the repo's rule is that a test lives next to the file it covers. Nothing else may sit at that level: `middleware.ts` is rejected by the structure check, so a second entry point that touches the routed host cannot appear under a stale name. Route handlers keep reading `request.url`; only pages read the header the proxy sets ([ADR-0006](decisions/0006-page-host-via-proxy-header.md)).
+`src/README.md`, `proxy.ts` and its two colocated tests are the only files allowed directly under `src/` (`SRC_ROOT_FILES` in `scripts/structure.mjs`, a protected path). They sit there because Next requires the proxy entry at the `src/` root, and the repo's rule is that a test lives next to the file it covers. Nothing else may sit at that level: `middleware.ts` is rejected by the structure check, so a second entry point that touches the routed host cannot appear under a stale name. Route handlers keep reading `request.url`; only pages read the header the proxy sets ([ADR-0006](decisions/0006-page-host-via-proxy-header.md)).
 
 `src/app/` is Lane 1, except `src/app/api/jobs/` (local-box job API) and `src/app/api/knowledge/` (review, publish, revoke), which are Lane 2 and protected ([FAQ-0005](FAQ.md)). `scripts/lanes.mjs` resolves ownership by the **longest matching prefix**, so a narrower folder can belong to the other lane. Adding another such folder needs a supervisor PR that changes `lanes.mjs`, its tests, CODEOWNERS and this paragraph together.
 
@@ -53,12 +54,12 @@ Allowed platform modules (plan §3.3): `tenancy`, `identity`, `policy`, `brandin
 | pgTAP test | `supabase/tests/database/NNN_topic.test.sql` | `010_tenancy.test.sql` |
 | Unit test | next to the code: `name.test.ts` | `host.test.ts` |
 | Branch | `t-NNN-short-name` (task) or `chore/…`, `fix/…`, `docs/…` | `t-101-host-resolver` |
-| TypeScript files | `kebab-case.ts`; React components `PascalCase.tsx` | `host-resolver.ts`, `EvidencePanel.tsx` |
+| TypeScript files | `kebab-case.ts`; React components `kebab-case.tsx` as well | `tenant-context.ts`, `tenant-shell.tsx` |
 
 ## Hygiene rules
 
 - No OS/editor junk, logs, `.env*` (except `.env.example`), `.dev.vars*` or `node_modules` in git.
 - Generated files are committed only where listed (`database.types.ts`, the brand kit's `02-system` outputs) and are never hand-edited.
-- Every top-level folder that people browse has a `README.md` saying what is in it and who owns it.
+- Every top-level folder that people browse has a `README.md` saying what is in it and who owns it. `REQUIRED_FILES` in `scripts/structure.mjs` lists them, so the structure check fails if one goes missing.
 - Documents move, they don't get copied: when a doc is superseded, move the old one to an `archive/` folder and fix links to the new one.
 - Dead code, unused dependencies and stale packets are removed in the weekly housekeeping review, not left "for later".

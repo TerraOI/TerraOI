@@ -13,9 +13,10 @@ import { ClearanceMatrix, PlatformProvider, narrowClearance } from "@/contracts/
  * `clearance` is the platform baseline the tenant's own policy is *narrowed against* — see
  * `effectiveClearance` below and `narrowClearance` in the frozen contract.
  *
- * The `model_providers` table does not exist yet (no migration carries it), so the configuration
- * is injected into the gateway rather than read from a store; that keeps the port testable and
- * does not change any contract.
+ * The `model_providers` table exists (`20261113074600_provider_configuration.sql`, #143), but the
+ * gateway does not read it yet: the configuration is injected rather than read from a store until
+ * the CONFIG_DB configuration repository and `load_gateway_configuration_v1` land (T-116 PR-4a and
+ * PR-5a; T-117 D-1, FAQ-0020). Injection keeps the port testable and does not change any contract.
  */
 
 /**

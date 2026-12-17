@@ -10,6 +10,8 @@ const ORG = "11111111-1111-4111-8111-111111111111";
 const OTHER_ORG = "22222222-2222-4222-8222-222222222222";
 const TOKEN =
   "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJleHAiOjE4MDAwMDM2MDB9.c2ln";
+// Synthetic publishable key for tests only (#366 ruling, FAQ-0027): not JWT-shaped, not a real key.
+const PUBLISHABLE_KEY = "synthetic-publishable-key-not-a-real-key";
 const CASE_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 
 const CTX = createTenantContext({
@@ -26,11 +28,12 @@ const CTX = createTenantContext({
 });
 
 function transport(answer: () => Response) {
-  const sent: { url: string; body: string }[] = [];
+  const sent: { url: string; body: string; apikey: string | undefined }[] = [];
   const fetchImpl: FetchImpl = async (input, init) => {
     sent.push({
       url: input,
       body: typeof init?.body === "string" ? init.body : "",
+      apikey: (init?.headers as Record<string, string> | undefined)?.apikey,
     });
     return answer();
   };
@@ -45,12 +48,14 @@ describe("reviewEvalCase", () => {
       CTX,
       TOKEN,
       { caseId: CASE_ID, decision: "approve", edits: {} },
-      { postgrestBaseUrl: "http://127.0.0.1:1", fetchImpl },
+      { postgrestBaseUrl: "http://127.0.0.1:1", publishableKey: PUBLISHABLE_KEY, fetchImpl },
     );
 
     expect(outcome).toEqual({ ok: true });
     expect(sent).toHaveLength(1);
     expect(sent[0]?.url).toMatch(/\/rpc\/review_eval_case_v1$/);
+    // FAQ-0027 (#366): the configured publishable key travels as `apikey` (#384).
+    expect(sent[0]?.apikey).toBe(PUBLISHABLE_KEY);
   });
 
   it("succeeds when PostgREST returns JSON null for a void RPC", async () => {
@@ -66,7 +71,7 @@ describe("reviewEvalCase", () => {
       CTX,
       TOKEN,
       { caseId: CASE_ID, decision: "reject" },
-      { postgrestBaseUrl: "http://127.0.0.1:1", fetchImpl },
+      { postgrestBaseUrl: "http://127.0.0.1:1", publishableKey: PUBLISHABLE_KEY, fetchImpl },
     );
 
     expect(outcome).toEqual({ ok: true });
@@ -79,13 +84,13 @@ describe("reviewEvalCase", () => {
       CTX,
       TOKEN,
       { caseId: CASE_ID, decision: "edit", edits: { question: "restated" } },
-      { postgrestBaseUrl: "http://127.0.0.1:1", fetchImpl },
+      { postgrestBaseUrl: "http://127.0.0.1:1", publishableKey: PUBLISHABLE_KEY, fetchImpl },
     );
     await reviewEvalCase(
       CTX,
       TOKEN,
       { caseId: CASE_ID, decision: "approve", edits: null },
-      { postgrestBaseUrl: "http://127.0.0.1:1", fetchImpl },
+      { postgrestBaseUrl: "http://127.0.0.1:1", publishableKey: PUBLISHABLE_KEY, fetchImpl },
     );
 
     expect(sent).toHaveLength(2);
@@ -121,7 +126,7 @@ describe("reviewEvalCase", () => {
       CTX,
       TOKEN,
       { caseId: CASE_ID, decision: "approve" },
-      { postgrestBaseUrl: "http://127.0.0.1:1", fetchImpl },
+      { postgrestBaseUrl: "http://127.0.0.1:1", publishableKey: PUBLISHABLE_KEY, fetchImpl },
     );
 
     expect(outcome.ok).toBe(false);
@@ -144,7 +149,7 @@ describe("reviewEvalCase", () => {
       CTX,
       TOKEN,
       { caseId: CASE_ID, decision: "approve" },
-      { postgrestBaseUrl: "http://127.0.0.1:1", fetchImpl },
+      { postgrestBaseUrl: "http://127.0.0.1:1", publishableKey: PUBLISHABLE_KEY, fetchImpl },
     );
 
     expect(outcome.ok).toBe(false);

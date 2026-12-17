@@ -15,6 +15,8 @@ export type InquiryEnv = {
 };
 
 const SITEVERIFY_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
+// A stalled siteverify must not hold the form open: the abort throws → the handler's generic 503.
+const DEFAULT_TIMEOUT_MS = 10_000;
 
 function toHex(buffer: ArrayBuffer): string {
   return [...new Uint8Array(buffer)].map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -33,7 +35,7 @@ export function buildInquiryDeps(env: Partial<InquiryEnv>): InquiryDeps {
       form.set("secret", env.TURNSTILE_SECRET);
       form.set("response", token);
       if (ip) form.set("remoteip", ip);
-      const res = await fetch(SITEVERIFY_URL, { method: "POST", body: form });
+      const res = await fetch(SITEVERIFY_URL, { method: "POST", body: form, signal: AbortSignal.timeout(DEFAULT_TIMEOUT_MS) });
       if (!res.ok) return false;
       const outcome = (await res.json()) as { success?: unknown };
       return outcome.success === true;
@@ -68,7 +70,14 @@ export function buildInquiryDeps(env: Partial<InquiryEnv>): InquiryDeps {
           ${inquiry.name}, ${inquiry.email}, ${inquiry.company}, ${inquiry.role},
           ${inquiry.services}::text[], ${inquiry.message}, ${ipHash})`;
       } finally {
-        await sql.end({ timeout: 5 });
+        // A close failure must not replace the result: submit_pilot_inquiry_v1 may already have
+        // committed, and a reported failure invites a duplicate resubmit. The error text is not
+        // logged (it can carry connection detail).
+        try {
+          await sql.end({ timeout: 5 });
+        } catch {
+          console.error("pilot inquiry client close failed", { step: "end" });
+        }
       }
     },
   };

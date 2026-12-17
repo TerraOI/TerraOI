@@ -1,0 +1,8 @@
+.root { display: grid; gap: 0.5rem; margin-top: 0.5rem; }
+.row { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.button { padding: 0.25rem 0.75rem; border: 1px solid currentColor; border-radius: 0.25rem; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.button[aria-pressed="true"] { font-weight: 600; text-decoration: underline; }
+.button:disabled { opacity: 0.5; cursor: not-allowed; }
+.correction { display: grid; gap: 0.25rem; }
+.textarea { width: 100%; min-height: 5rem; font: inherit; }
+.note { margin: 0; font-size: 0.875rem; }

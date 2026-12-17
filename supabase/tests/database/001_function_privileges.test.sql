@@ -200,6 +200,11 @@ select is_empty($$
            ('public.exact_lookup_v1(uuid, text[], uuid, uuid[], text, integer)'::regprocedure),
            ('public.save_form_draft_v1(uuid, uuid, text, jsonb, uuid)'::regprocedure),
            ('public.submit_form_v1(uuid, uuid)'::regprocedure),
+           -- T-301 #220 N1/N2 (`20261204110000_forms_draft_read.sql`): the caller's own drafts and a
+           -- readable submitted row's values. SECURITY INVOKER under the form_submissions RLS,
+           -- `p_organisation_id` first, scope set inside (FAQ-0011); 080 tests 130-154.
+           ('public.list_form_drafts_v1(uuid, uuid)'::regprocedure),
+           ('public.get_form_submission_values_v1(uuid, uuid)'::regprocedure),
            -- T-202 PR-1 (`20261120215000_tenant_admin_rpc.sql`): the five tenant-admin write RPCs,
            -- each revoked from all four request roles inside the file that creates it and granted back
            -- to `authenticated` only. All five take `p_organisation_id` first and set the scope
@@ -222,6 +227,14 @@ select is_empty($$
            ('public.chat_list_conversations_v1(uuid, integer)'::regprocedure),
            ('public.chat_get_run_v1(uuid, uuid)'::regprocedure),
            ('public.invite_member_v1(uuid, text, uuid)'::regprocedure),
+           -- T-201 (`20261209210000_identity_methods.sql`, #179 B5, #186): the invite claim. Keys on
+           -- `auth.uid()` and the caller's verified `auth.users` email; does not scope, because the
+           -- caller is not yet a member (the WHERE on the locked invitation binds the tenant).
+           ('public.redeem_invitation_v1(uuid)'::regprocedure),
+           -- T-202 (`20261209222000_list_invitations.sql`, #179 ruling / FAQ-0011): the scoped read of
+           -- pending invitations for the admin page. SECURITY INVOKER under tenant_invitations_admin_read,
+           -- `p_organisation_id` first, scope set inside; 013 tests 201-220.
+           ('public.list_invitations_v1(uuid)'::regprocedure),
            -- T-213 PR-1 (`20261124130000_review_publish.sql`): review / publish / revoke.
            ('public.review_decision_v1(uuid, uuid, text, text)'::regprocedure),
            ('public.publish_knowledge_version_v1(uuid, uuid)'::regprocedure),
@@ -239,12 +252,19 @@ select is_empty($$
            ('public.submit_employee_knowledge_v1(uuid, uuid, text, text, text, uuid[], uuid, timestamptz)'::regprocedure),
            ('public.review_knowledge_submission_v1(uuid, uuid, text, text)'::regprocedure),
            ('public.withdraw_knowledge_submission_v1(uuid, uuid)'::regprocedure),
+           -- T-302 (`20261203216000_submission_audience_containment.sql`): FAQ-0018 audience read for
+           -- the save form. SECURITY INVOKER, `p_organisation_id` first, scope set inside.
+           -- `20261203219000_submission_derived_citations.sql` (FAQ-0025) replaced it with this
+           -- signature, which takes the run id the submit derives citations from.
+           ('public.knowledge_submission_audiences_v1(uuid, uuid[], uuid)'::regprocedure),
            -- T-213 PR-3 (`20261126130000_review_reclass.sql`): atomic data-class raise (#21).
            ('public.review_reclass_v1(uuid, uuid, text)'::regprocedure),
            -- T-312 PR-5 (`20261126140000_eval_run_writers.sql`): append-only F35 run writer.
            ('public.record_eval_run_v1(uuid, jsonb, jsonb)'::regprocedure),
            -- T-312 PR-9 (`20261126170000_draft_eval_case_from_feedback.sql`): #102 pilot loop.
            ('public.draft_eval_case_from_feedback_v1(uuid, jsonb)'::regprocedure),
+           -- T-302 PR-1 (`20261203224000_chat_feedback.sql`): rate one's own delivered answer.
+           ('public.rate_answer_v1(uuid, uuid, text, text)'::regprocedure),
            -- T-311 PR-4 (#221 N1): scoped Auto/routing expert list. SECURITY DEFINER so
            -- expert_definitions.status is readable without granting the table (#143 B8).
            -- Returns only key/version/service/status — no model_chains or collection_bindings.

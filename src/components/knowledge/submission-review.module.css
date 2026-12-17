@@ -1,0 +1,6 @@
+.root { display: grid; gap: 0.75rem; }
+.list { margin: 0; padding-left: 1.25rem; }
+.fieldset { display: grid; gap: 0.25rem; border: 1px solid currentColor; border-radius: 0.25rem; padding: 0.5rem; }
+.button { padding: 0.25rem 0.75rem; border: 1px solid currentColor; border-radius: 0.25rem; background: transparent; color: inherit; font: inherit; cursor: pointer; justify-self: start; }
+.button:disabled { opacity: 0.5; cursor: not-allowed; }
+.note { margin: 0; font-size: 0.875rem; }

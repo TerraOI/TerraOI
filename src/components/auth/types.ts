@@ -13,22 +13,32 @@ export type SignInBrand = {
 
 export type SignInMethod = "microsoft" | "magic_link" | "password";
 
-export type SignInStatus = "idle" | "link_sent" | "invalid_credentials" | "rate_limited" | "unavailable";
+export type SignInStatus =
+  | "idle"
+  | "link_sent"
+  | "invalid_credentials"
+  | "rate_limited"
+  | "unavailable"
+  | "link_invalid";
 
 export type SignInFormAction = (form: FormData) => void | Promise<void>;
 
 export type SignInPageProps = {
   brand: SignInBrand;
+  /** The address the user is on, shown as the routing island (#65); kept out of `SignInBrand`. */
+  host?: string;
   enabledMethods: readonly SignInMethod[]; // rendered in this order
   status: SignInStatus;
   /**
    * Magic-link submit target. A string posts to a route handler (preferred for T-102: the handler
    * alone has the edge-delivered `request.url`). A function is a React 19 server action (dev
-   * preview / T-201 experiments).
+   * preview / T-201 experiments). A string must be a same-origin path ("/auth/..."); anything
+   * else, or a string without `csrfToken`, renders no form (#44).
    */
   magicLinkAction?: SignInFormAction | string;
-  /** CSRF token closed over by the page; rendered as a hidden field when the action is a URL. */
+  /** CSRF token closed over by the page; a hidden field in both email forms. Required for a string action. */
   csrfToken?: string;
-  passwordAction?: SignInFormAction; // from T-201
+  /** Password submit target from T-201; same string rules as `magicLinkAction`. */
+  passwordAction?: SignInFormAction | string;
   microsoftHref?: string; // from T-201
 };

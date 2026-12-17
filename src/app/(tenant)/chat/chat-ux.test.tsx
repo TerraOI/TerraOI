@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
-import { answeredFixture, RUN_ID } from "@/platform/chat/chat-fixtures";
+import { answeredFixture, refusedAnswer, RUN_ID } from "@/platform/chat/chat-fixtures";
+import type { Answer } from "@/contracts/answer";
 import type { ChatFrame } from "@/platform/chat/envelope";
 import type { ConversationHistory as History, StoredConversation } from "@/platform/chat/store";
 import { createFrameChannel, sseResponse } from "@/platform/chat/stream";
@@ -208,5 +209,173 @@ describe("progress wording (T-203)", () => {
   it("tier_changed shows chain-position wording only", async () => {
     const text = await progressText({ type: "tier_changed", fromTier: 1, toTier: 2, reason: "provider_unavailable" });
     expect(text).toBe("Trying another route for this question…");
+  });
+});
+
+describe("answer meta (T-203, #324 N1)", () => {
+  /** The meta line under a delivered answer's summary, after the given progress events (if any). */
+  async function answerMeta(progress: Array<Record<string, unknown>>) {
+    const channel = createFrameChannel();
+    vi.stubGlobal("fetch", async () => sseResponse(channel).response);
+    const view = render(<ChatPanel experts={EXPERTS} />);
+    fireEvent.change(view.container.querySelector("textarea") as HTMLTextAreaElement, { target: { value: "q?" } });
+    fireEvent.click(view.container.querySelector('button[type="submit"]') as HTMLButtonElement);
+    const base = { runId: RUN_ID, conversationId: CONVERSATION, emittedAt: "2026-11-25T09:00:00.000Z" };
+    for (const event of progress) channel.push({ kind: "progress", event: { ...base, ...event } } as ChatFrame);
+    const answer = answeredFixture(RUN_ID);
+    channel.push({ kind: "answer", answer, persisted: true });
+    channel.close();
+    const summary = await screen.findByText(answer.summary);
+    // The progress list is gone once the answer is shown, so only the answer meta can carry the label.
+    expect(view.container.querySelector('ul[aria-label="Progress"]')).toBeNull();
+    return summary.nextElementSibling?.textContent ?? "";
+  }
+
+  it("labels an answer from a lexical_only run as reduced search quality", async () => {
+    const meta = await answerMeta([{ type: "searching", retrievalMode: "lexical_only" }]);
+    expect(meta).toContain("Answered from your documents");
+    expect(meta).toContain("reduced search quality (keyword search only)");
+  });
+
+  it("does not label an answer from a hybrid run", async () => {
+    const meta = await answerMeta([{ type: "searching", retrievalMode: "hybrid" }]);
+    expect(meta).toContain("Answered from your documents");
+    expect(meta).not.toMatch(/reduced search quality|keyword search only/);
+  });
+
+  it("does not label an answer when no searching event arrived", async () => {
+    const meta = await answerMeta([]);
+    expect(meta).toContain("Answered from your documents");
+    expect(meta).not.toMatch(/reduced search quality|keyword search only/);
+  });
+});
+
+describe("rating controls under a delivered answer (T-302, plan §7.4)", () => {
+  const RATE = { name: "Rate this answer" } as const;
+
+  /** Streams one answer through the panel, as a live turn does, and waits for its summary. */
+  async function deliver(answer: Answer) {
+    const channel = createFrameChannel();
+    vi.stubGlobal("fetch", async () => sseResponse(channel).response);
+    const view = render(<ChatPanel experts={EXPERTS} />);
+    fireEvent.change(view.container.querySelector("textarea") as HTMLTextAreaElement, { target: { value: "q?" } });
+    fireEvent.click(view.container.querySelector('button[type="submit"]') as HTMLButtonElement);
+    channel.push({ kind: "answer", answer, persisted: true });
+    channel.close();
+    await screen.findByText(answer.summary);
+    return view;
+  }
+
+  it("shows Useful, Incorrect and Suggest correction on an answered answer, and no Save as knowledge", async () => {
+    await deliver(answeredFixture(RUN_ID));
+    const group = screen.getByRole("group", RATE);
+    for (const label of ["Useful", "Incorrect", "Suggest correction"]) {
+      expect(within(group).getByRole("button", { name: label })).toBeTruthy();
+    }
+    // #307 / D-53: the save control waits for its audience picker.
+    expect(screen.queryByRole("button", { name: /save as knowledge/i })).toBeNull();
+  });
+
+  it("shows the controls on a partial answer", async () => {
+    await deliver({ ...answeredFixture(RUN_ID), status: "partial" });
+    expect(screen.getByRole("group", RATE)).toBeTruthy();
+  });
+
+  it("shows the controls on an answer resumed from history, unrated", () => {
+    const answer = answeredFixture(RUN_ID);
+    render(<ChatPanel experts={EXPERTS} initial={{ conversationId: CONVERSATION, expertKey: "gpr-field-officer", turns: [{ role: "assistant", answer, progress: [] }] }} />);
+    expect(screen.getByRole("group", RATE)).toBeTruthy();
+    for (const label of ["Useful", "Incorrect", "Suggest correction"]) {
+      expect(screen.getByRole("button", { name: label }).getAttribute("aria-pressed")).toBe("false");
+    }
+  });
+
+  it("posts the rating to /chat/feedback with that answer's run id and leaves the answer unchanged", async () => {
+    const answer = answeredFixture(RUN_ID);
+    const posts: Array<{ url: string; body: Record<string, unknown> }> = [];
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      posts.push({ url, body: JSON.parse(String(init?.body)) as Record<string, unknown> });
+      return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "content-type": "application/json" } });
+    });
+    const view = render(<ChatPanel experts={EXPERTS} initial={{ conversationId: CONVERSATION, expertKey: "gpr-field-officer", turns: [{ role: "assistant", answer, progress: [] }] }} />);
+    const block = view.container.querySelector('[data-status="answered"]') as HTMLElement;
+    const summaryBefore = screen.getByText(answer.summary).outerHTML;
+    const evidenceBefore = screen.getByRole("region", { name: "Evidence" }).outerHTML;
+
+    fireEvent.click(screen.getByRole("button", { name: "Useful" }));
+    await screen.findByText("Thanks, your feedback was saved.");
+
+    expect(posts).toEqual([{ url: "/chat/feedback", body: { runId: RUN_ID, kind: "useful" } }]);
+    expect(screen.getByRole("button", { name: "Useful" }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByText(answer.summary).outerHTML).toBe(summaryBefore);
+    expect(screen.getByRole("region", { name: "Evidence" }).outerHTML).toBe(evidenceBefore);
+    expect(block.dataset.status).toBe("answered");
+    // The run id travels in the request body only; it never reaches the DOM.
+    expect(document.body.textContent).not.toContain(RUN_ID);
+  });
+
+  it("shows no controls on a withheld turn", () => {
+    render(<ChatPanel experts={EXPERTS} initial={{ conversationId: CONVERSATION, expertKey: "gpr-field-officer", turns: transcriptTurns(storedHistory(true)) }} />);
+    expect(screen.getByRole("note")).toBeTruthy();
+    expect(screen.queryByRole("group", RATE)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Useful" })).toBeNull();
+  });
+
+  it("shows no controls on an unavailable turn", () => {
+    render(<ChatPanel experts={EXPERTS} initial={{ conversationId: CONVERSATION, expertKey: "gpr-field-officer", turns: [{ role: "assistant", answer: null, progress: [], notice: "unavailable" }] }} />);
+    expect(screen.getByRole("note").textContent).toContain("not available");
+    expect(screen.queryByRole("group", RATE)).toBeNull();
+  });
+
+  it("shows no controls while a run is still in flight", async () => {
+    const channel = createFrameChannel();
+    vi.stubGlobal("fetch", async () => sseResponse(channel).response);
+    const view = render(<ChatPanel experts={EXPERTS} />);
+    fireEvent.change(view.container.querySelector("textarea") as HTMLTextAreaElement, { target: { value: "q?" } });
+    fireEvent.click(view.container.querySelector('button[type="submit"]') as HTMLButtonElement);
+    const base = { runId: RUN_ID, conversationId: CONVERSATION, emittedAt: "2026-11-25T09:00:00.000Z" };
+    channel.push({ kind: "progress", event: { ...base, type: "verifying" } } as ChatFrame);
+    await waitFor(() => expect(view.container.querySelectorAll('ul[aria-label="Progress"] li')).toHaveLength(1));
+    expect(screen.queryByRole("group", RATE)).toBeNull();
+    channel.close();
+  });
+
+  it("shows no controls on a refusal or an unavailable answer (nothing was answered to rate)", async () => {
+    await deliver(refusedAnswer(RUN_ID, "The documents you may read do not cover this."));
+    expect(screen.queryByRole("group", RATE)).toBeNull();
+    cleanup();
+    await deliver({ ...refusedAnswer(RUN_ID, "This expert is not available just now."), status: "unavailable", refusalKey: "unavailable" });
+    expect(screen.queryByRole("group", RATE)).toBeNull();
+  });
+});
+
+describe("a failed ask leaves nothing half-shown (audit 2026-12-11)", () => {
+  const GENERIC = "The assistant could not answer just now.";
+
+  function askWith(response: () => Response) {
+    vi.stubGlobal("fetch", async () => response());
+    const view = render(<ChatPanel experts={EXPERTS} />);
+    const box = view.container.querySelector("textarea") as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: "Was grid four surveyed twice?" } });
+    fireEvent.click(view.container.querySelector('button[type="submit"]') as HTMLButtonElement);
+    return { view, box };
+  }
+
+  it("a failed response with a stream content type removes the pending turn and shows the generic error", async () => {
+    const { view } = askWith(() => new Response("", { status: 500, headers: { "content-type": "text/event-stream" } }));
+    expect((await screen.findByRole("status")).textContent).toBe(GENERIC);
+    expect(view.container.querySelector('ul[aria-label="Progress"]')).toBeNull();
+    const items = view.container.querySelectorAll("ol > li");
+    expect(items).toHaveLength(1);
+    expect(items[0]?.textContent).toContain("Was grid four surveyed twice?");
+  });
+
+  it("a stream that cannot be read removes the pending turn and shows the generic error", async () => {
+    const { view } = askWith(() => new Response(null, { status: 200, headers: { "content-type": "text/event-stream" } }));
+    expect((await screen.findByRole("status")).textContent).toBe(GENERIC);
+    expect(view.container.querySelector('ul[aria-label="Progress"]')).toBeNull();
+    const items = view.container.querySelectorAll("ol > li");
+    expect(items).toHaveLength(1);
+    expect(items[0]?.textContent).toContain("Was grid four surveyed twice?");
   });
 });

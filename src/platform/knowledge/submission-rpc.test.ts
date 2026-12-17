@@ -11,6 +11,8 @@ const USER = "00000000-0000-4000-8000-0000000000a1";
 const COLLECTION = "51000000-0000-4000-8000-000000000001";
 const SUBMISSION = "cccccccc-cccc-4ccc-8ccc-ccccccccccc1";
 const TOKEN = "eyJhbGciOiJFUzI1NiJ9.eyJzdWIiOiJ1In0.sig";
+// Synthetic publishable key (#366 ruling, FAQ-0027): not a real key and not JWT-shaped.
+const PUBLISHABLE_KEY = "synthetic-publishable-key-not-a-real-key";
 
 function context(organisationId: string): TenantContext {
   return createTenantContext({
@@ -44,6 +46,7 @@ describe("createSubmissionRpcClient", () => {
     const t = recordingFetch(200, SUBMISSION);
     const client = createSubmissionRpcClient({
       postgrestBaseUrl: "https://postgrest.test",
+      publishableKey: PUBLISHABLE_KEY,
       fetchImpl: t.fetchImpl,
     });
     const outcome = await client.submit({
@@ -64,6 +67,7 @@ describe("createSubmissionRpcClient", () => {
     const t2 = recordingFetch(200, SUBMISSION);
     await createSubmissionRpcClient({
       postgrestBaseUrl: "https://postgrest.test",
+      publishableKey: PUBLISHABLE_KEY,
       fetchImpl: t2.fetchImpl,
     }).submit({
       context: context(ORG_B),
@@ -80,6 +84,7 @@ describe("createSubmissionRpcClient", () => {
     const ok = recordingFetch(200, SUBMISSION);
     const client = createSubmissionRpcClient({
       postgrestBaseUrl: "https://postgrest.test",
+      publishableKey: PUBLISHABLE_KEY,
       fetchImpl: ok.fetchImpl,
     });
     expect(
@@ -104,6 +109,7 @@ describe("createSubmissionRpcClient", () => {
     const tenancy = recordingFetch(401, { code: "42501", message: "author cannot review their own submission" });
     const refused = await createSubmissionRpcClient({
       postgrestBaseUrl: "https://postgrest.test",
+      publishableKey: PUBLISHABLE_KEY,
       fetchImpl: tenancy.fetchImpl,
     }).review({
       context: context(ORG_A),

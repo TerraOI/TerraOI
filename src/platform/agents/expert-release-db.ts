@@ -233,7 +233,14 @@ export function createExpertReleaseReaderFromSql(deps: ConfigDbDeps): LoadExpert
     try {
       return await run(sql);
     } finally {
-      await sql.end({ timeout: 5 });
+      // A close failure must not replace the result: a release that was read and committed would
+      // otherwise surface as a false refusal. The error text is not logged (it can carry
+      // connection detail).
+      try {
+        await sql.end({ timeout: 5 });
+      } catch {
+        console.error("expert release client close failed", { step: "end" });
+      }
     }
   }
 

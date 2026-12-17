@@ -19,9 +19,9 @@ import { withTenantRpc, type TenantRpcConfig } from "./tenant-rpc";
  * database's own words.
  *
  * What it does not prove: a read against the real tenant database on staging, and not the hosted
- * Supabase Data API either — this listener is PostgREST-shaped and the helper sends one credential,
- * so the `apikey` question a hosted gateway may raise stays with the supervisor (see the module docs).
- * That evidence is owed (T-102's sign-in is the T-004 §20.8 human step), and no acceptance box naming
+ * Supabase Data API either — this listener is PostgREST-shaped and has no gateway. It proves the
+ * configured publishable key goes out as `apikey` (#366 ruling, FAQ-0027), not that a hosted gateway
+ * admits it; that is the staging check #366 proposes. That evidence is owed (T-102's sign-in is the T-004 §20.8 human step), and no acceptance box naming
  * staging is ticked.
  */
 
@@ -55,7 +55,10 @@ function fakeJwt(sub: string, role: string): string {
   )}`;
 }
 
-/** The signed-in user's access token: the only credential this helper may send (ADR-0003 §7). */
+/**
+ * The signed-in user's access token: the only identity this helper may send (ADR-0003 §7). Beside it
+ * goes the publishable key below, which admits the request at a gateway and identifies nobody.
+ */
 const USER_TOKEN = fakeJwt(USER_1, "authenticated");
 const USER_TOKEN_2 = fakeJwt(USER_2, "authenticated");
 
@@ -64,9 +67,24 @@ const USER_TOKEN_2 = fakeJwt(USER_2, "authenticated");
 // a privileged key to this module is reported on the socket instead of caught in review by eye.
 const SERVICE_ROLE_CANARY = fakeJwt("service-role-canary", "service_role");
 const ANON_KEY_CANARY = "synthetic-anon-key-canary-not-a-real-key";
+/**
+ * The publishable key the helper is configured with (#366 ruling): synthetic, not JWT-shaped, and
+ * free of every word the wire pin below bans, so it can be told apart from the canaries above, which
+ * stay negative — neither is ever handed to the helper.
+ */
+const PUBLISHABLE_KEY = "synthetic-publishable-key-not-a-real-key";
 
-/** A deployment's binding bag. Only the base URL may be handed to the helper. */
-const bindings = { postgrestUrl: "", serviceRoleCanary: SERVICE_ROLE_CANARY, anonKeyCanary: ANON_KEY_CANARY };
+/**
+ * A deployment's binding bag. Only the base URL and the publishable key may be handed to the helper;
+ * the two canaries are planted beside them so a wiring that reaches for the wrong one shows up on
+ * the socket.
+ */
+const bindings = {
+  postgrestUrl: "",
+  publishableKey: PUBLISHABLE_KEY,
+  serviceRoleCanary: SERVICE_ROLE_CANARY,
+  anonKeyCanary: ANON_KEY_CANARY,
+};
 
 const DB_TEXT = "not an active member of this organization (detail: pooler postgres://inner-host:5432/prod)";
 
@@ -147,7 +165,7 @@ function wireText(call: Captured): string {
 
 function config(): TenantRpcConfig {
   // Deliberately no `fetchImpl`: the helper's own `fetch` dials the socket, which is the point of §6a.
-  return { postgrestBaseUrl: bindings.postgrestUrl };
+  return { postgrestBaseUrl: bindings.postgrestUrl, publishableKey: bindings.publishableKey };
 }
 
 describe("loopback: what crossed the socket is the user's own credential", () => {
@@ -166,8 +184,16 @@ describe("loopback: what crossed the socket is the user's own credential", () =>
     const body = JSON.parse(call.body) as Record<string, unknown>;
     expect(body).toEqual({ p_limit: 5, p_organisation_id: ORG_A });
 
-    // No second credential of any kind reached the listener.
-    expect(call.headerText.toLowerCase()).not.toMatch(/apikey|cookie|service|admin|supabase|anon/);
+    // The gateway key is the configured publishable key, sent once (#366 ruling, FAQ-0027)...
+    expect(headerValues(call, "apikey")).toEqual([PUBLISHABLE_KEY]);
+    // ...and, that one header aside, no other credential of any kind reached the listener.
+    const otherHeaders: string[] = [];
+    for (let i = 0; i + 1 < call.rawHeaders.length; i += 2) {
+      if ((call.rawHeaders[i] as string).toLowerCase() !== "apikey") {
+        otherHeaders.push(call.rawHeaders[i] as string, call.rawHeaders[i + 1] as string);
+      }
+    }
+    expect(otherHeaders.join("\n").toLowerCase()).not.toMatch(/apikey|cookie|service|admin|supabase|anon/);
   });
 
   it("a planted privileged-key canary never appears in any header or body", async () => {
@@ -177,7 +203,9 @@ describe("loopback: what crossed the socket is the user's own credential", () =>
     const everyWireByte = captured.map(wireText).join("\n");
     expect(everyWireByte).not.toContain(bindings.serviceRoleCanary);
     expect(everyWireByte).not.toContain(bindings.anonKeyCanary);
-    expect(everyWireByte).not.toContain("service_role");
+    expect(everyWireByte).not.toMatch(/service[_-]?role|sb_secret_/i);
+    // The one key that does cross is the configured publishable key, on every call.
+    expect(captured.map((call) => headerValues(call, "apikey"))).toEqual([[PUBLISHABLE_KEY], [PUBLISHABLE_KEY]]);
     // The only JWT-shaped values on the wire are the two callers' own access tokens.
     const jwtShaped = everyWireByte.match(/eyJ[A-Za-z0-9_-]{4,}\.eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}/g) ?? [];
     expect(new Set(jwtShaped)).toEqual(new Set([USER_TOKEN, USER_TOKEN_2]));
@@ -250,6 +278,7 @@ describe("loopback: what crossed the socket is the user's own credential", () =>
     await new Promise<void>((resolve) => closed.close(() => resolve()));
     const unreachable = await withTenantRpc(CTX_A, "list_sources_v1", {}, USER_TOKEN, {
       postgrestBaseUrl: `http://127.0.0.1:${deadPort}`,
+      publishableKey: PUBLISHABLE_KEY,
     });
     expect(unreachable).toMatchObject({ ok: false, kind: "backend_failure", reason: "transport" });
     expect(JSON.stringify(unreachable)).not.toMatch(/ECONNREFUSED|127\.0\.0\.1/);

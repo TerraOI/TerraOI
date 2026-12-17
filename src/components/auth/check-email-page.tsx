@@ -4,9 +4,9 @@ import styles from "./sign-in.module.css";
 import type { SignInBrand } from "./types";
 
 /** Shown after a magic-link request. Identical whether or not the address has an account. */
-export function CheckEmailPage({ brand }: { brand: SignInBrand }) {
+export function CheckEmailPage({ brand, host }: { brand: SignInBrand; host?: string }) {
   return (
-    <AuthShell brand={brand}>
+    <AuthShell brand={brand} host={host}>
       <h1 className={styles.heading}>Check your email</h1>
       <p className={styles.body}>{STATUS_COPY.link_sent}</p>
     </AuthShell>

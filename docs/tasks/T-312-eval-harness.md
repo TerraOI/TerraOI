@@ -1,6 +1,6 @@
 # T-312 Eval harness (F34–F36): CI subset on PRs, full set nightly on staging
 
-Lane: 2 · Week: 3 · Protected: yes (`supabase/migrations/`, `.github/` is not this packet's) · Depends on: T-111 (merged), T-113 (the chunker and embedding gate merged as #80; publish is not on `main`; the pin is decided by the #6 engineering decision), T-114 (open as draft #160 and #162), T-104 (open as #178), T-311 (same week: an expert version to run; not started) · Status: in progress (wyu610, handed over from wyuinline by the owner on 2026-12-03; open: #313; earlier work by wyuinline) — **PR-1** [#222](https://github.com/TerraOI/TerraOI/pull/222); **PR-2** [#240](https://github.com/TerraOI/TerraOI/pull/240); **PR-3–4** [#241](https://github.com/TerraOI/TerraOI/pull/241)/[#242](https://github.com/TerraOI/TerraOI/pull/242); **PR-5** [#243](https://github.com/TerraOI/TerraOI/pull/243) `record_eval_run_v1`; **PR-10** F35 gateway asker + persist; **PR-11** [#277](https://github.com/TerraOI/TerraOI/pull/277) `list_eval_cases_v1` client; **PR-12** [#286](https://github.com/TerraOI/TerraOI/pull/286) `export_approved_eval_cases_v1` client; **PR-13** (this branch) `create_eval_case_draft_v1` + `review_eval_case_v1` clients
+Lane: 2 · Week: 3 · Protected: yes (`supabase/migrations/`; `.github/workflows/eval-nightly.yml`, which this packet owns and which is on `main`) · Depends on: T-111 (merged), T-113 (the chunker and embedding gate merged as #80; publish is not on `main`; the pin is decided by the #6 engineering decision), T-114 (merged as #160 and #162), T-104 (merged as #178), T-311 (same week: an expert version to run; in progress, wyu610) · Status: in progress (wyu610, handed over from wyuinline by the owner on 2026-12-03; open: [#406](https://github.com/TerraOI/TerraOI/pull/406); #313, #354, #362, #377 and #392 merged; staging evidence owed (T-004 §20.8); earlier work by wyuinline) — **PR-1** [#222](https://github.com/TerraOI/TerraOI/pull/222); **PR-2** [#240](https://github.com/TerraOI/TerraOI/pull/240); **PR-3–4** [#241](https://github.com/TerraOI/TerraOI/pull/241)/[#242](https://github.com/TerraOI/TerraOI/pull/242); **PR-5** [#243](https://github.com/TerraOI/TerraOI/pull/243) `record_eval_run_v1`; **PR-10** F35 gateway asker + persist; **PR-11** [#277](https://github.com/TerraOI/TerraOI/pull/277) `list_eval_cases_v1` client; **PR-12** [#286](https://github.com/TerraOI/TerraOI/pull/286) `export_approved_eval_cases_v1` client; **PR-13** [#287](https://github.com/TerraOI/TerraOI/pull/287) `create_eval_case_draft_v1` + `review_eval_case_v1` clients
 Plan refs: §14.1 (workflow + pilot-entry thresholds), §14 (measure table), §6.1 (Evaluation group), §15.2 (M1-PILOT gate), §16 (Retrieval/Model chain rows), §20.3; F34, F35, F36 (TOI-ADR-17)
 
 ## Supervisor rulings to apply (2026-11-09)
@@ -10,6 +10,17 @@ These supersede anything below that disagrees.
 - **Nightly workflow** ([#74](https://github.com/TerraOI/TerraOI/issues/74)): this packet **owns** `.github/workflows/eval-nightly.yml` (protected, supervisor-reviewed): `repo-hygiene.yml` schedule pattern, staging only, never on a PR, reports `unavailable` when a key or staging is missing.
 - **Pilot feedback** ([#102](https://github.com/TerraOI/TerraOI/issues/102)): `draft_eval_case_from_feedback_v1` creates `origin = 'pilot'` drafted rows; `eval_cases` gains `data_class` (highest of run evidence and conversation) and `derived_from_run_id`/`derived_from_message_id`; export refuses any `origin = 'pilot'` row (tested); pilot cases count toward the running set and the exit report, not the pilot-entry threshold.
 - **Format defects** ([#137](https://github.com/TerraOI/TerraOI/issues/137)), in the first PR with **ADR-0010**: `expectedEvidence` is `[]` while `drafted` and ≥ 1 in the approved export when `citationRequired`; M1 evidence for document QA is `chunk` only (no widening of §3); a new `expectedRefusalKey` (`no_evidence`, `insufficient_support`, `out_of_scope`, `unavailable`), required exactly when `expectedAnswerStatus` is `refused` or `unavailable` and paired with it, scored as its own dimension against `Answer.refusalKey`. The validator tests each rule. Mechanical draft fixes in the same PR: `SITE-02`/`SITE-09` → `SYNTH-SITE-02`/`SYNTH-SITE-09`; `SYNTH-UAV-MAN-A17` added to `UAV-E013`'s `expectedFixtures`. At review (not by editing drafts): `UAV-E013`, `UAV-E022`, `GPR-E012` restated as `source_fact` or rejected; `UAV-E046`, `GPR-E046` rejected; unresolved-project cases take the highest candidate class (§6.2).
+
+## Supervisor rulings to apply (2026-12-08)
+[#474 ruling](https://github.com/TerraOI/TerraOI/issues/474#issuecomment-7521300858). These supersede anything below that disagrees.
+- **The nightly never reports "passed" without a measurement.** It now runs 18 Vitest files that `pnpm verify` already runs on every PR, and its summary says "passed". Until a live run happens:
+  - `scripts/eval-nightly.mjs` gates on three things and names each one missing: the five staging secrets, a wired live asker, and at least one approved case per expert (`loadApprovedEvalCases`).
+  - While any is missing it prints `unavailable: <each missing item>`, the summary step turns that into a `::warning::`, and the job exits 0 (#74's rule stands).
+  - The Vitest stand-in stops running in the nightly.
+  - Once live, the summary says `measured` with the §14.1 table from `evaluatePublishGate`, or `failed` on a harness error or a `provider_outage`/`corpus_generation_drift` run. A short threshold does not fail the job. "passed" is not in the vocabulary.
+  - This depends on nothing and can land now.
+- **This packet wires the live asker.** One PR, stacked after [T-116](./T-116-provider-configuration.md) PR-5b, builds the staging `GatewayDeps` and calls `runExpertEvalAndPersist` once per expert. It also waits on #333, #396 and the leads' approvals (§20.8). The comment at `scripts/eval-nightly.mjs:53` names this packet, not T-315 or T-403.
+- **Owns** gains `scripts/eval-nightly.mjs` and `scripts/eval-nightly.test.mjs`, which PR-7a added (#74) but no packet listed.
 
 ## Goal
 An expert version is only as good as its approved case set. This packet lands the harness: F34 drafts
@@ -28,6 +39,7 @@ selectable for rollback. A fast subset runs on PRs; the full set runs nightly on
   merged migrations are never edited
 - `supabase/tests/database/090_eval_cases_and_runs.test.sql`; the `pnpm eval:ci` / `pnpm eval:nightly`
   script entries in `package.json` (shared root config — coordinate the change in the daily sync)
+- `scripts/eval-nightly.mjs` and `scripts/eval-nightly.test.mjs` (#74; listed by the [#474 ruling](https://github.com/TerraOI/TerraOI/issues/474#issuecomment-7521300858))
 
 ## Must not edit
 `.github/` other than `.github/workflows/eval-nightly.yml`, which this packet owns since [#74](https://github.com/TerraOI/TerraOI/issues/74) (protected: supervisor review); `src/contracts/` beyond `eval-case.ts` ([#84](https://github.com/TerraOI/TerraOI/issues/84)); merged migrations;
@@ -67,6 +79,12 @@ not *published*, until this packet's F36 gate can pass.
       the wrong way; a corpus generation that changed mid-run discards the run; F36 refuses publication when any
       threshold or the approved count is short and the previous expert version stays selectable; a case whose
       expected source was revoked (T-213) re-queues for review instead of silently scoring zero
+- [ ] negative (#474): `scripts/eval-nightly.test.mjs` — with the staging secrets set but no live asker, or with
+      no approved case for one expert, the nightly reports `unavailable` naming each missing item and exits 0;
+      the stand-in Vitest command is not run; the summary step never writes "passed". No existing assertion is
+      loosened
+- [ ] positive (#474): once the live asker is wired, the nightly calls `runExpertEvalAndPersist` for each expert
+      and its summary reports `measured` with the §14.1 table, or `failed` on a harness or infrastructure error
 
 ## Done evidence
 `pnpm eval:ci` subset output in the PR; `pnpm verify`; `pnpm db:test` (CI `database` job — no Docker on
@@ -76,4 +94,4 @@ threshold table from §14.1 pasted with the case counts still short, exactly as 
 ## Out of scope
 The reviewer UI (T-303), the corpus load and the first drafted cases (T-315), tuning prompts/chunking
 until the thresholds pass (T-403), dashboards and alert thresholds (T-405), reranking experiments, and
-the scheduled workflow file itself (`.github/`, supervisor PR — see Must not edit).
+`.github/` beyond `.github/workflows/eval-nightly.yml` (see Must not edit). This packet owns that workflow file since #74; it is on `main` (protected: supervisor review).

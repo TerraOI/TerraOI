@@ -15,6 +15,8 @@ import {
 const ORG = "0f9fd6dd-0f0a-4b02-9b45-2fda5e6d1e01";
 const ID = (n: number) => `6a6a1a5d-4a5d-4e33-9b0e-7c2f1a5d8e0${n}`;
 const POSTGREST_BASE = "https://synthetic.supabase.co/rest/v1";
+// Synthetic publishable key (#366 ruling, FAQ-0027): not JWT-shaped, not a real key of any project.
+const PUBLISHABLE_KEY = "synthetic-publishable-key-not-a-real-key";
 
 function call(overrides: Partial<ExactLookupCall> = {}): ExactLookupCall {
   return {
@@ -79,15 +81,27 @@ function reasonOf(result: ExactLookupResult): string | undefined {
 
 describe("exact_lookup_v1 client (T-216 PR-2)", () => {
   it("is unwired without a PostgREST base", async () => {
-    expect(reasonOf(await createExactLookupClient({}).lookup(call()))).toBe(
+    expect(reasonOf(await createExactLookupClient({ publishableKey: PUBLISHABLE_KEY }).lookup(call()))).toBe(
       "unwired",
     );
+  });
+
+  it("is unwired with no request when the publishable key is missing (#366 ruling, FAQ-0027)", async () => {
+    const { fetchImpl, bodies } = transport(200, []);
+    const client = createExactLookupClient({
+      postgrestBaseUrl: POSTGREST_BASE,
+      publishableKey: undefined,
+      fetchImpl,
+    });
+    expect(reasonOf(await client.lookup(call()))).toBe("unwired");
+    expect(bodies).toHaveLength(0);
   });
 
   it("refuses bad arguments before the socket opens", async () => {
     const { fetchImpl, bodies } = transport(200, []);
     const client = createExactLookupClient({
       postgrestBaseUrl: POSTGREST_BASE,
+      publishableKey: PUBLISHABLE_KEY,
       fetchImpl,
     });
     const cases: [Partial<ExactLookupCall>, string][] = [
@@ -112,6 +126,7 @@ describe("exact_lookup_v1 client (T-216 PR-2)", () => {
     ]);
     const result = await createExactLookupClient({
       postgrestBaseUrl: POSTGREST_BASE,
+      publishableKey: PUBLISHABLE_KEY,
       fetchImpl,
     }).lookup(call());
     expect(result.ok).toBe(true);
@@ -139,6 +154,7 @@ describe("exact_lookup_v1 client (T-216 PR-2)", () => {
     expect(
       await createExactLookupClient({
         postgrestBaseUrl: POSTGREST_BASE,
+        publishableKey: PUBLISHABLE_KEY,
         fetchImpl,
       }).lookup(call()),
     ).toEqual({
@@ -157,6 +173,7 @@ describe("exact_lookup_v1 client (T-216 PR-2)", () => {
       const { fetchImpl } = transport(200, [row(bad)]);
       const result = await createExactLookupClient({
         postgrestBaseUrl: POSTGREST_BASE,
+        publishableKey: PUBLISHABLE_KEY,
         fetchImpl,
       }).lookup(call());
       expect(reasonOf(result)).toBe("response_shape");
@@ -176,6 +193,7 @@ describe("exact_lookup_v1 client (T-216 PR-2)", () => {
       });
       const result = await createExactLookupClient({
         postgrestBaseUrl: POSTGREST_BASE,
+        publishableKey: PUBLISHABLE_KEY,
         fetchImpl,
       }).lookup(call());
       expect(result.ok).toBe(false);

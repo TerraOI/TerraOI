@@ -1,11 +1,24 @@
 import Link from "next/link";
 
 import type { FormTemplate } from "@/contracts/form-template";
+import type { FormDraft } from "@/platform/forms/forms-rpc";
 import { dataClassLabel } from "@/platform/forms/template-schema";
 
 import styles from "./forms.module.css";
 
-export function FormTemplateList({ templates }: { templates: readonly FormTemplate[] }) {
+/** `2026-12-04T09:30:00.000Z` → `2026-12-04 09:30 UTC`: stable on the server and in tests. */
+function savedAtLabel(iso: string): string {
+  return `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`;
+}
+
+export function FormTemplateList({
+  templates,
+  drafts = [],
+}: {
+  templates: readonly FormTemplate[];
+  /** The caller's own drafts (#220 N1), each offered on its template's card. */
+  drafts?: readonly FormDraft[];
+}) {
   return (
     <section className={styles.container} aria-labelledby="forms-heading">
       <header className={styles.header}>
@@ -36,6 +49,13 @@ export function FormTemplateList({ templates }: { templates: readonly FormTempla
                   Open form
                 </Link>
               </div>
+              {drafts
+                .filter((draft) => draft.templateId === template.id)
+                .map((draft) => (
+                  <Link key={draft.id} className={styles.secondaryButton} href={`/forms/${template.id}?draft=${draft.id}`}>
+                    Resume draft saved {savedAtLabel(draft.updatedAt)}
+                  </Link>
+                ))}
             </li>
           ))}
         </ul>

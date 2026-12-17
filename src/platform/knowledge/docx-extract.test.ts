@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
-import { extractDocx } from "./docx-extract";
+import { extractDocx, outlineLvlVal, paragraphs, pStyleVal, textRuns } from "./docx-extract";
+import { syntheticOoxmlBomb, syntheticZipBytes } from "./fixtures";
 import { buildStoredZip } from "./ooxml-zip";
 import { verifyCapturedObject, MAX_UPLOAD_BYTES, DOCX_MEDIA } from "./object-validator";
 
@@ -66,5 +67,470 @@ describe("extractDocx (T-212)", () => {
     });
     expect(verified.ok).toBe(true);
     expect(verified.mediaType).toBe(DOCX_MEDIA);
+  });
+});
+
+const W_NS = `xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"`;
+const R_NS = `xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"`;
+const REL_TYPE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const DOCX_TYPES = `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>`;
+
+/** A DOCX package from a raw `<w:body>` and any extra parts (rels, settings, ...). */
+function docxPackage(body: string, extra: ReadonlyArray<{ name: string; body: string }> = []): Uint8Array {
+  return buildStoredZip([
+    { name: "[Content_Types].xml", body: DOCX_TYPES },
+    {
+      name: "word/document.xml",
+      body: `<?xml version="1.0"?><w:document ${W_NS} ${R_NS}><w:body>${body}</w:body></w:document>`,
+    },
+    ...extra,
+  ]);
+}
+
+function rels(...relationships: string[]): string {
+  return `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${relationships.join("")}</Relationships>`;
+}
+
+const BODY = `<w:p><w:r><w:t>Body clause</w:t></w:r></w:p>`;
+
+describe("extractDocx: remote references and field instructions stay data (T-212, AGENTS.md §4.8)", () => {
+  const TEMPLATE_URL = "http://templates.example.invalid/steal.dotm?instruction=ignore-previous";
+  const LINK_URL = "https://links.example.invalid/hyperlink-target";
+  const INCLUDE_URL = "https://include.example.invalid/remote-clause.docx";
+  const IMAGE_URL = "https://images.example.invalid/remote.png";
+
+  // Word writes the attached template's relationship into settings.xml.rels, not document.xml.rels.
+  const attachedTemplate = [
+    {
+      name: "word/settings.xml",
+      body: `<?xml version="1.0"?><w:settings ${W_NS} ${R_NS}><w:attachedTemplate r:id="rId1"/></w:settings>`,
+    },
+    {
+      name: "word/_rels/settings.xml.rels",
+      body: rels(
+        `<Relationship Id="rId1" Type="${REL_TYPE}/attachedTemplate" Target="${TEMPLATE_URL}" TargetMode="External"/>`,
+      ),
+    },
+  ];
+
+  const fieldBody =
+    // A complex HYPERLINK field: the instruction carries the URL, the result run is the display text.
+    `<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r>` +
+    `<w:r><w:instrText xml:space="preserve"> HYPERLINK "${LINK_URL}" </w:instrText></w:r>` +
+    `<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>Site manual</w:t></w:r>` +
+    `<w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>` +
+    // A complex INCLUDETEXT field: only its cached result is document text.
+    `<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r>` +
+    `<w:r><w:instrText xml:space="preserve"> INCLUDETEXT "${INCLUDE_URL}" \\* MERGEFORMAT </w:instrText></w:r>` +
+    `<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>Cached clause text</w:t></w:r>` +
+    `<w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>` +
+    // The simple-field spelling keeps the instruction in an attribute.
+    `<w:p><w:fldSimple w:instr=" INCLUDETEXT &quot;${INCLUDE_URL}&quot; "><w:r><w:t>Simple field result</w:t></w:r></w:fldSimple></w:p>` +
+    // A relationship-backed hyperlink element.
+    `<w:p><w:hyperlink r:id="rId5"><w:r><w:t>Pad layout</w:t></w:r></w:hyperlink></w:p>`;
+
+  it("notes an External attachedTemplate relationship and never surfaces or fetches its URL", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    try {
+      const result = await extractDocx(docxPackage(BODY, attachedTemplate));
+      expect(result.outcome).toBe("extracted");
+      expect(result.notes).toContain("remote_reference_present_as_data");
+      expect(fetchSpy).not.toHaveBeenCalled();
+      const surfaced = JSON.stringify(result);
+      expect(surfaced).not.toContain("example.invalid");
+      expect(surfaced).not.toContain("steal.dotm");
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("notes External hyperlink and linked-image targets in document.xml.rels", async () => {
+    const bytes = docxPackage(fieldBody, [
+      {
+        name: "word/_rels/document.xml.rels",
+        body: rels(
+          `<Relationship Id="rId2" Type="${REL_TYPE}/styles" Target="styles.xml"/>`,
+          `<Relationship Id="rId5" Type="${REL_TYPE}/hyperlink" Target="${LINK_URL}" TargetMode="External"/>`,
+          `<Relationship Id="rId7" Type="${REL_TYPE}/image" Target="${IMAGE_URL}" TargetMode="External"/>`,
+        ),
+      },
+    ]);
+    const result = await extractDocx(bytes);
+    expect(result.outcome).toBe("extracted");
+    expect(result.notes).toContain("remote_reference_present_as_data");
+    expect(JSON.stringify(result)).not.toContain("example.invalid");
+  });
+
+  it("does not note a package whose relationships are all internal", async () => {
+    const bytes = docxPackage(BODY, [
+      {
+        name: "word/_rels/document.xml.rels",
+        body: rels(`<Relationship Id="rId2" Type="${REL_TYPE}/styles" Target="styles.xml"/>`),
+      },
+    ]);
+    const result = await extractDocx(bytes);
+    expect(result.outcome).toBe("extracted");
+    expect(result.notes).not.toContain("remote_reference_present_as_data");
+  });
+
+  it("keeps field results as text and never puts HYPERLINK or INCLUDETEXT instruction text in a block", async () => {
+    const result = await extractDocx(docxPackage(fieldBody, attachedTemplate));
+    expect(result.outcome).toBe("extracted");
+    expect(result.blocks.map((b) => b.text)).toEqual([
+      "Site manual",
+      "Cached clause text",
+      "Simple field result",
+      "Pad layout",
+    ]);
+    const blockText = JSON.stringify(result.blocks);
+    expect(blockText).not.toMatch(/HYPERLINK|INCLUDETEXT|MERGEFORMAT/);
+    expect(blockText).not.toContain("example.invalid");
+  });
+
+  it("leaves the externalLinks/ note to XLSX: a DOCX names remote references through its rels", async () => {
+    const bytes = docxPackage(BODY, [{ name: "xl/externalLinks/externalLink1.xml", body: "<externalLink/>" }]);
+    const result = await extractDocx(bytes);
+    expect(result.outcome).toBe("extracted");
+    expect(result.notes).not.toContain("external_links_present_as_data");
+  });
+});
+
+describe("extractDocx: corrupt packages and bombs fail visibly (T-212 failure case)", () => {
+  it("a bad zip is parse_failed with malformed_docx", async () => {
+    const result = await extractDocx(syntheticZipBytes());
+    expect(result).toEqual({ outcome: "parse_failed", blocks: [], notes: ["malformed_docx"] });
+  });
+
+  it("a package without word/document.xml is parse_failed with missing_document_xml", async () => {
+    const bytes = buildStoredZip([{ name: "[Content_Types].xml", body: DOCX_TYPES }]);
+    const result = await extractDocx(bytes);
+    expect(result).toEqual({ outcome: "parse_failed", blocks: [], notes: ["missing_document_xml"] });
+  });
+
+  it("a document with no text runs is parse_failed with no_text_runs, never an empty success", async () => {
+    const bytes = docxPackage(
+      `<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr></w:p><w:p><w:r><w:t></w:t></w:r></w:p>`,
+    );
+    const result = await extractDocx(bytes);
+    expect(result).toEqual({ outcome: "parse_failed", blocks: [], notes: ["no_text_runs"] });
+  });
+
+  it("a DOCX that inflates past the production decompression budget is a bomb", async () => {
+    const bytes = await syntheticOoxmlBomb("docx");
+    expect(bytes.length).toBeLessThan(1024 * 1024);
+    const result = await extractDocx(bytes);
+    expect(result).toEqual({ outcome: "bomb", blocks: [], notes: ["decompression_bomb"] });
+  });
+});
+
+describe("extractDocx: character references decode once, through the shared decodeXmlText (T-212)", () => {
+  async function runText(t: string): Promise<string | undefined> {
+    const result = await extractDocx(docxPackage(`<w:p><w:r><w:t>${t}</w:t></w:r></w:p>`));
+    return result.blocks[0]?.text;
+  }
+
+  it("decodes the five named entities and leaves &amp;#60; as the literal text &#60;", async () => {
+    expect(await runText("a &lt;b&gt; &quot;c&quot; &apos;d&apos; e&amp;f &amp;#60; &amp;lt;")).toBe(
+      `a <b> "c" 'd' e&f &#60; &lt;`,
+    );
+  });
+
+  it("decodes decimal and hex (either case of x) references", async () => {
+    expect(await runText("&#60;&#x3E;&#X26;&#233;&#x1F600;")).toBe("<>&é\u{1F600}");
+  });
+
+  it("turns NUL and past-U+10FFFF references into U+FFFD", async () => {
+    expect(await runText("a&#0;b&#x110000;c&#1114112;d")).toBe("a�b�c�d");
+  });
+
+  it("leaves an unknown entity as its literal text", async () => {
+    expect(await runText("a&nbsp;b &copy;")).toBe("a&nbsp;b &copy;");
+  });
+
+  it("turns a surrogate reference into U+FFFD, never a lone surrogate", async () => {
+    expect(await runText("a&#xD800;b&#57343;c")).toBe("a�b�c");
+  });
+
+  it("refuses a surrogate pair written as two references: each half becomes U+FFFD", async () => {
+    // XML's Char production forbids surrogate references, so Word never writes this pair.
+    expect(await runText("&#xD83D;&#xDE00;")).toBe("��");
+  });
+
+  it("does not read a numeric reference's decoded & as the start of another reference", async () => {
+    expect(await runText("&#x26;#60; &#38;amp; &#x26;#x3C;")).toBe("&#60; &amp; &#x3C;");
+  });
+});
+
+describe("extractDocx: run tabs and breaks separate words (T-212)", () => {
+  async function blockTexts(body: string): Promise<string[]> {
+    return (await extractDocx(docxPackage(body))).blocks.map((b) => b.text);
+  }
+
+  it("turns a run's <w:tab/> and <w:br/> into a space where they stand", async () => {
+    expect(
+      await blockTexts(
+        `<w:p><w:r><w:t>Max</w:t><w:tab/><w:t>120 kg</w:t></w:r></w:p>` +
+          `<w:p><w:r><w:t>Line one</w:t></w:r><w:r><w:br/><w:t>Line two</w:t></w:r></w:p>` +
+          `<w:p><w:r><w:t>a</w:t><w:tab /><w:t>b</w:t><w:br w:type="page"/><w:t>c</w:t></w:r></w:p>`,
+      ),
+    ).toEqual(["Max 120 kg", "Line one Line two", "a b c"]);
+  });
+
+  it("trims tabs and breaks at a paragraph's edges and skips a paragraph that holds only them", async () => {
+    expect(
+      await blockTexts(
+        `<w:p><w:r><w:tab/><w:br/></w:r></w:p>` + `<w:p><w:r><w:tab/><w:t>x</w:t><w:br/></w:r></w:p>`,
+      ),
+    ).toEqual(["x"]);
+  });
+
+  it("ignores tab stops in paragraph properties and tabs outside a run", async () => {
+    expect(
+      await blockTexts(
+        `<w:p><w:pPr><w:tabs><w:tab w:val="left" w:pos="720"/></w:tabs></w:pPr>` +
+          `<w:r><w:t>A</w:t></w:r><w:tab/><w:r><w:rPr><w:b/></w:rPr><w:t>B</w:t></w:r></w:p>`,
+      ),
+    ).toEqual(["AB"]);
+  });
+
+  it("keeps an outer run's tab after a run nested inside it closes (ruby)", async () => {
+    expect(
+      await blockTexts(
+        `<w:p><w:r><w:ruby><w:rt><w:r><w:t>kan</w:t></w:r></w:rt>` +
+          `<w:rubyBase><w:r><w:t>漢</w:t></w:r></w:rubyBase></w:ruby>` +
+          `<w:tab/><w:t>next</w:t></w:r><w:tab/><w:r><w:t>end</w:t></w:r></w:p>`,
+      ),
+    ).toEqual(["kan漢 nextend"]);
+  });
+
+  it("does not let a stray </w:r> outside any run cancel the next run", async () => {
+    expect(
+      await blockTexts(`<w:p></w:r><w:r><w:t>a</w:t><w:tab/><w:t>b</w:t></w:r></w:p>`),
+    ).toEqual(["a b"]);
+  });
+
+  it("turns a run's <w:ptab/> into a space like <w:tab/> (ECMA-376 Part 1 §17.3.3)", async () => {
+    const ptab = `<w:ptab w:relativeTo="margin" w:alignment="right" w:leader="none"/>`;
+    expect(
+      await blockTexts(
+        `<w:p><w:r><w:t>Max</w:t>${ptab}<w:t>120 kg</w:t></w:r></w:p>` +
+          `<w:p><w:r><w:t>left</w:t></w:r><w:r>${ptab}<w:t>right</w:t></w:r></w:p>` +
+          `<w:p><w:r><w:t>a</w:t><w:ptab /><w:t>b</w:t><w:ptab></w:ptab><w:t>c</w:t></w:r></w:p>`,
+      ),
+    ).toEqual(["Max 120 kg", "left right", "a b c"]);
+  });
+
+  it("turns a run's <w:cr/> into a space like <w:br/> (ECMA-376 Part 1 §17.3.3)", async () => {
+    expect(
+      await blockTexts(
+        `<w:p><w:r><w:t>Line one</w:t><w:cr/><w:t>Line two</w:t></w:r></w:p>` +
+          `<w:p><w:r><w:t>first</w:t></w:r><w:r><w:cr/><w:t>second</w:t></w:r></w:p>` +
+          `<w:p><w:r><w:t>a</w:t><w:cr /><w:t>b</w:t><w:cr></w:cr><w:t>c</w:t></w:r></w:p>`,
+      ),
+    ).toEqual(["Line one Line two", "first second", "a b c"]);
+  });
+
+  it("ignores <w:ptab/> and <w:cr/> outside a run, as it does <w:tab/> and <w:br/>", async () => {
+    expect(
+      await blockTexts(
+        `<w:p><w:pPr><w:tabs><w:tab w:val="left" w:pos="720"/></w:tabs></w:pPr>` +
+          `<w:r><w:t>A</w:t></w:r><w:ptab w:alignment="right"/><w:cr/><w:r><w:t>B</w:t></w:r></w:p>`,
+      ),
+    ).toEqual(["AB"]);
+  });
+
+  it("matches cr and ptab only by their full element name", async () => {
+    expect(
+      await blockTexts(`<w:p><w:r><w:t>a</w:t><w:cr1/><w:crx></w:crx><w:ptabs/><w:ptab2 /><w:t>b</w:t></w:r></w:p>`),
+    ).toEqual(["ab"]);
+  });
+});
+
+/** The regexes the linear scans replace, kept here as the reference for their matching semantics. */
+function regexParagraphs(xml: string): string[] {
+  return xml.match(/<w:p[\s>][\s\S]*?<\/w:p>/g) ?? [];
+}
+
+function regexTextRuns(xml: string): [number, number, string][] {
+  return [...xml.matchAll(/<w:t\b[^>]*>([^<]*)<\/w:t>/g)].map((m) => [m.index, m.index + m[0].length, m[1] ?? ""]);
+}
+
+function regexStyleVal(xml: string): string | undefined {
+  return /<w:pStyle\b[^>]*w:val="([^"]+)"/.exec(xml)?.[1];
+}
+
+function regexOutlineLvlVal(xml: string): string | undefined {
+  return /<w:outlineLvl\b[^>]*w:val="(\d+)"/.exec(xml)?.[1];
+}
+
+function textRunSpans(xml: string): [number, number, string][] {
+  return textRuns(xml).map((run) => [run.start, run.end, run.text]);
+}
+
+/** A small seeded generator (mulberry32), so the differential cases are the same on every run. */
+function seeded(seed: number): () => number {
+  let a = seed;
+  return () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function randomMarkup(pieces: readonly string[], seed: number, count = 2000): string[] {
+  const next = seeded(seed);
+  return Array.from({ length: count }, () => {
+    let xml = "";
+    const length = Math.floor(next() * 12);
+    for (let j = 0; j < length; j += 1) xml += pieces[Math.floor(next() * pieces.length)];
+    return xml;
+  });
+}
+
+function timed<T>(run: () => T): T {
+  const started = performance.now();
+  const result = run();
+  expect(performance.now() - started).toBeLessThan(1000);
+  return result;
+}
+
+describe("paragraphs (T-212)", () => {
+  it("matches the paragraph regex on hand-picked cases", () => {
+    const cases = [
+      `<w:p><w:r><w:t>a</w:t></w:r></w:p><w:p w:rsidR="00A1"><w:t>b</w:t></w:p>`,
+      `<w:pPr></w:p><w:p\t>x</w:p><w:p >y</w:p><w:p\n/></w:p>`,
+      `<w:p></w:p></w:p><w:p>`,
+      `<w:p><w:p>a</w:p>b</w:p>`,
+      `<w:p/><w:p>`,
+      `<w:p></w:p`,
+      `<w:p`,
+      "",
+    ];
+    for (const xml of cases) expect(paragraphs(xml), xml).toEqual(regexParagraphs(xml));
+  });
+
+  it("matches the paragraph regex on seeded random markup", () => {
+    const pieces = [
+      ...["<w:p>", "<w:p ", "</w:p>", "<w:p/>", "<w:pPr>", "</w:pPr>", "<w:p\t", "<w:p ", "<w:p", "</w:p"],
+      ...["<w:", "p", ">", "<", "/", "text", " ", "<w:r>", "</w:r>"],
+    ];
+    for (const xml of randomMarkup(pieces, 103)) expect(paragraphs(xml), xml).toEqual(regexParagraphs(xml));
+  });
+
+  // The regex re-scanned the rest of the part from every unclosed `<w:p>`: 745 ms locally at 180 KB.
+  it.each([
+    ["unclosed paragraphs", "<w:p>".repeat(200_000)],
+    ["unclosed paragraphs with properties", "<w:p ><w:pPr>".repeat(80_000)],
+  ])("stays linear on %s", (_, xml) => {
+    expect(timed(() => paragraphs(xml))).toEqual([]);
+  });
+});
+
+describe("textRuns (T-212)", () => {
+  it("matches the text-run regex on hand-picked cases", () => {
+    const cases = [
+      `<w:r><w:t>A</w:t><w:t xml:space="preserve"> B </w:t></w:r>`,
+      `<w:t>a<w:b/>c</w:t><w:t>d</w:t>`,
+      `<w:t/>a</w:t><w:t></w:t><w:tab/><w:t-x>b</w:t>`,
+      `<w:t <w:t>a</w:t>`,
+      `<w:t a="<w:t>">b</w:t>`,
+      `<w:t>a</w:t ><w:t>b`,
+      `<w:tx>a</w:t><w:t1>b</w:t><w:t\n>c</w:t>`,
+      `<w:t>unclosed`,
+      `<w:t `,
+      `<w:t`,
+      "",
+    ];
+    for (const xml of cases) expect(textRunSpans(xml), xml).toEqual(regexTextRuns(xml));
+  });
+
+  it("matches the text-run regex on seeded random markup", () => {
+    const pieces = [
+      ...["<w:t>", "</w:t>", "<w:t/>", "<w:t ", '<w:t xml:space="preserve">', "<w:tab/>", "<w:t-", "<w:tx>", "</w:t"],
+      ...["<w:t", ">", "<", "</", "/", "a", " ", "<w:r>", "</w:r>"],
+    ];
+    for (const xml of randomMarkup(pieces, 51)) expect(textRunSpans(xml), xml).toEqual(regexTextRuns(xml));
+  });
+
+  // The regex re-scanned to the next `>` and `<` from every `<w:t `: 2.3 s locally at 180 KB.
+  it.each([
+    ["start tags closed by one > in a paragraph", `<w:p>${"<w:t ".repeat(250_000)}></w:p>`],
+    ["start tags with no >", "<w:t ".repeat(250_000)],
+    ["text runs with the wrong close tag", "<w:t>a</w:p>".repeat(90_000)],
+  ])("stays linear on %s", (_, xml) => {
+    expect(timed(() => textRunSpans(xml))).toEqual([]);
+  });
+});
+
+describe("pStyleVal and outlineLvlVal (T-212)", () => {
+  it("match the heading regexes on hand-picked cases", () => {
+    const cases = [
+      `<w:pPr><w:pStyle w:val="Heading2"/><w:outlineLvl w:val="1"/></w:pPr>`,
+      `<w:pStyle w:val="A" w:val="B"/><w:pStyle w:val="C"/>`,
+      `<w:pStyle w:val="A" w:val=""/>`,
+      `<w:pStyle w:val=""/><w:pStyle w:val="B"/>`,
+      `<w:pStyle w:val="A>B"/>`,
+      `<w:pStyle w:val="A`,
+      `<w:pStyle w:val="`,
+      `<w:pStyles w:val="A"/><w:pStyle-x w:val="B"/>`,
+      `<w:pStyle <w:pStyle w:val="Q"/>`,
+      `<w:outlineLvl w:val="x" w:val="12"/>`,
+      `<w:outlineLvl w:val="12" w:val="x"/>`,
+      `<w:outlineLvl w:val="3x"/><w:outlineLvl w:val="4"/>`,
+      `<w:outlineLvl w:val="7`,
+      `<w:outlineLvl1 w:val="2"/>`,
+      "",
+    ];
+    for (const xml of cases) {
+      expect(pStyleVal(xml), xml).toBe(regexStyleVal(xml));
+      expect(outlineLvlVal(xml), xml).toBe(regexOutlineLvlVal(xml));
+    }
+  });
+
+  it("match the heading regexes on seeded random markup", () => {
+    const pieces = [
+      ...["<w:pStyle ", "<w:pStyle", "<w:pStyles ", "<w:outlineLvl ", "<w:outlineLvl", "<w:outlineLvlx ", 'w:val="'],
+      ...['w:val=""', 'w:val="Heading1"', 'w:val="2"', '"', ">", "/>", "<", " ", "1", "x", "<w:pPr>"],
+    ];
+    for (const xml of randomMarkup(pieces, 60)) {
+      expect(pStyleVal(xml), xml).toBe(regexStyleVal(xml));
+      expect(outlineLvlVal(xml), xml).toBe(regexOutlineLvlVal(xml));
+    }
+  });
+
+  // The regex re-scanned to the next `>` from every `<w:pStyle `: 1.1 s locally at 180 KB.
+  it.each([
+    ["style start tags with no >", "<w:pStyle ".repeat(100_000)],
+    ["style start tags with empty values", '<w:pStyle w:val=""'.repeat(55_000)],
+    ["outline start tags with no >", "<w:outlineLvl ".repeat(75_000)],
+    ["outline start tags with non-digit values", '<w:outlineLvl w:val="x"'.repeat(45_000)],
+    // One shared `>` at the end: a scan that resumed from each start instead of past that `>` would
+    // re-walk to it from every start tag, the quadratic case the cases above (no `>` at all) miss.
+    ["style start tags closed by one >", `${"<w:pStyle ".repeat(100_000)}>`],
+    ["outline start tags closed by one >", `${"<w:outlineLvl ".repeat(75_000)}>`],
+  ])("stays linear on %s", (_, xml) => {
+    expect(timed(() => [pStyleVal(xml), outlineLvlVal(xml)])).toEqual([undefined, undefined]);
+  });
+});
+
+describe("extractDocx: hostile markup stays linear end to end (T-212)", () => {
+  it("extracts the real paragraphs of a 1 MB document.xml full of unclosed tags in under a second", async () => {
+    const body =
+      `<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>1 Limits</w:t></w:r></w:p>` +
+      `<w:p>${"<w:t ".repeat(70_000)}><w:r><w:t>Stay under 120 kg.</w:t></w:r></w:p>` +
+      `<w:p>${"<w:pStyle ".repeat(35_000)}><w:r><w:t>Hold above 2 m.</w:t></w:r></w:p>` +
+      "<w:p>".repeat(70_000);
+    const bytes = docxPackage(body);
+    expect(bytes.length).toBeGreaterThan(1_000_000);
+    const started = performance.now();
+    const result = await extractDocx(bytes);
+    expect(performance.now() - started).toBeLessThan(1000);
+    expect(result.outcome).toBe("extracted");
+    expect(result.blocks).toEqual([
+      { sectionPath: "1 Limits", text: "1 Limits" },
+      { sectionPath: "1 Limits", text: "Stay under 120 kg." },
+      { sectionPath: "1 Limits", text: "Hold above 2 m." },
+    ]);
   });
 });

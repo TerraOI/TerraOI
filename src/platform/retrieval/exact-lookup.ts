@@ -24,6 +24,11 @@ export const MAX_EXACT_REFUSAL_DETAIL = 300;
 export interface ExactLookupDeps {
   postgrestBaseUrl?: string;
   dataApiBaseUrl?: string;
+  /**
+   * The project's publishable key, sent as `apikey` (#366 ruling, FAQ-0027). Never a secret or
+   * privileged key; an empty or missing one is refused by `withTenantRpc` with no request.
+   */
+  publishableKey: string | undefined;
   fetchImpl?: FetchImpl;
 }
 
@@ -261,6 +266,7 @@ export function createExactLookupClient(deps: ExactLookupDeps): ExactLookupClien
 
       const outcome = await withTenantRpc(call.context, "exact_lookup_v1", checked.args, call.accessToken, {
         postgrestBaseUrl,
+        publishableKey: deps.publishableKey,
         fetchImpl,
       });
       if (!outcome.ok) return mapTenantRpcFailure(outcome);

@@ -7,8 +7,10 @@ import type { FormTemplate } from "@/contracts/form-template";
 import {
   dataClassLabel,
   parseFormSubmissionEntries,
+  toRawFormInputs,
   validateFormValues,
   type FormFieldSpec,
+  type FormValues,
 } from "@/platform/forms/template-schema";
 
 import styles from "./forms.module.css";
@@ -33,22 +35,24 @@ export function FormRenderer({
   fields,
   csrfToken,
   supersedesSubmissionId,
+  initialValues,
+  draftSubmissionId: reopenedDraftId,
 }: {
   template: FormTemplate;
   fields: readonly FormFieldSpec[];
   csrfToken: string;
   supersedesSubmissionId?: string;
+  /** Prefill from a reopened draft or the submission being corrected (#220 N1, N2). */
+  initialValues?: FormValues;
+  /** A reopened draft (#220 N1): submitting unchanged values captures this draft. */
+  draftSubmissionId?: string;
 }) {
-  const [rawValues, setRawValues] = useState<Record<string, string | boolean>>(() => {
-    const initial: Record<string, string | boolean> = {};
-    for (const field of fields) {
-      initial[field.name] = field.kind === "boolean" ? false : "";
-    }
-    return initial;
-  });
+  const [rawValues, setRawValues] = useState<Record<string, string | boolean>>(() =>
+    toRawFormInputs(fields, initialValues),
+  );
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [draftSubmissionId, setDraftSubmissionId] = useState<string | null>(null);
+  const [draftSubmissionId, setDraftSubmissionId] = useState<string | null>(reopenedDraftId ?? null);
   const [submittedId, setSubmittedId] = useState<string | null>(null);
   const [pending, setPending] = useState<"draft" | "submit" | null>(null);
 

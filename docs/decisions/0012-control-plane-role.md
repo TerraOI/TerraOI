@@ -54,7 +54,7 @@ A leaked control-plane credential can:
 - entitle tenants to services and approved expert versions (`toi_control.entitle_tenant_service_v1`, T-311 / #193 E3)
 
 It **cannot** read documents, chats, memberships or any tenant row, and it **cannot** grant a
-membership (F05; suite 59). Both halves belong in this record so a later change that adds a table
+membership (F05; suite 100 tests 58, 65 and 79g). Both halves belong in this record so a later change that adds a table
 grant or a membership seed is a deliberate ADR amendment, not a quiet script edit.
 
 ### 4. Credential handling
@@ -75,8 +75,8 @@ path means "which login", not a verified human identity.
 - T-304's migration and pgTAP suite 50 / 52 are the living grant list; changing it updates this ADR
   in the same PR.
 - T-311's migration (`20261120218000_experts_and_prompts.sql`) grants `toi_control.entitle_tenant_service_v1`
-  to `toi_control_plane` and adds it to suite 50 and this ADR (#193 E3); a follow-up T-304 slice
-  will call it from `scripts/provision-tenant.mjs` without writing T-311's tables directly.
+  to `toi_control_plane` and adds it to suite 50 and this ADR (#193 E3). The follow-up T-304 slice
+  (#355) calls it from `scripts/provision-tenant.mjs` without writing T-311's tables directly.
 
 ## Alternatives considered
 

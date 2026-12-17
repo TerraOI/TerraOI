@@ -1,11 +1,11 @@
-import type { ObjectReadResult, ObjectStore } from "./object-store";
+import type { ObjectReadResult, ObjectRemoveResult, ObjectStore } from "./object-store";
 
 /**
  * Supabase Storage `ObjectStore` (#38): private bucket, caller's access token only — no service-role.
  *
  * The object key is the server-issued `object_ref` from `begin_upload_session_v1`
- * (`knowledge/<org>/uploads/<uuid>/object`). Storage RLS (migration) gates insert/select on that
- * path against an open session owned by the caller.
+ * (`knowledge/<org>/uploads/<uuid>/object`). Storage RLS (migrations) gates insert/select/delete on
+ * that path against an open session owned by the caller; delete is for refused captures (#40 item 5).
  */
 
 export const KNOWLEDGE_STORAGE_BUCKET = "knowledge";
@@ -60,7 +60,47 @@ export function createSupabaseObjectStore(config: SupabaseObjectStoreConfig): Ob
       }
       return { status: "ok", bytes: buffer };
     },
+
+    async remove(objectRef: string): Promise<ObjectRemoveResult> {
+      // Same header policy as readBounded: the caller's Bearer only (#366 status), so the bucket's
+      // delete policy decides, never a privileged key.
+      const response = await fetchImpl(
+        `${storageBase(config.supabaseUrl)}/object/${encodeURIComponent(KNOWLEDGE_STORAGE_BUCKET)}/${objectRef
+          .split("/")
+          .map(encodeURIComponent)
+          .join("/")}`,
+        {
+          method: "DELETE",
+          headers: { authorization: `Bearer ${config.accessToken}` },
+        },
+      );
+      if (response.status === 404 || response.status === 400) return { status: "missing" };
+      // The message names neither the key nor the token; callers log it as-is.
+      if (!response.ok) throw new Error("storage_delete_failed");
+      return { status: "removed" };
+    },
   };
+}
+
+/**
+ * Storage answers a sign call with a path relative to `/storage/v1`
+ * (`/object/upload/sign/<bucket>/<key>?token=…`), not to the project root. Join it onto the storage
+ * base unless it already carries that prefix (some clients echo `/storage/v1/object/...`). An
+ * absolute URL is kept only on the project's own origin: any other origin would send the upload
+ * token, and the uploaded bytes, somewhere this deployment did not configure. Same rule as the
+ * download signer in `workers/object-signing.ts`.
+ */
+function absoluteSignedUrl(supabaseUrl: string, signed: string): string | null {
+  const projectBase = supabaseUrl.replace(/\/+$/, "");
+  if (/^https?:\/\//i.test(signed)) {
+    try {
+      return new URL(signed).origin === new URL(projectBase).origin ? signed : null;
+    } catch {
+      return null;
+    }
+  }
+  if (signed.startsWith("/storage/v1/")) return `${projectBase}${signed}`;
+  return `${storageBase(supabaseUrl)}${signed.startsWith("/") ? "" : "/"}${signed}`;
 }
 
 /**
@@ -91,10 +131,8 @@ export async function createSignedUploadUrl(input: {
   if (!response.ok) return null;
   const body = (await response.json()) as { url?: unknown; token?: unknown };
   if (typeof body.url !== "string" || body.url.length === 0) return null;
-  const absolute =
-    body.url.startsWith("http://") || body.url.startsWith("https://")
-      ? body.url
-      : `${input.supabaseUrl.replace(/\/+$/, "")}${body.url.startsWith("/") ? "" : "/"}${body.url}`;
+  const absolute = absoluteSignedUrl(input.supabaseUrl, body.url);
+  if (absolute === null) return null;
   return {
     uploadUrl: absolute,
     token: typeof body.token === "string" ? body.token : "",

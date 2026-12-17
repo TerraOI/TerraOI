@@ -32,19 +32,88 @@ describe("createSupabaseObjectStore (#38)", () => {
   });
 });
 
+describe("createSupabaseObjectStore.remove (#40 item 5)", () => {
+  type Call = [string, RequestInit];
+  function stub(status: number) {
+    return vi.fn<typeof fetch>(async () => new Response("{}", { status }));
+  }
+
+  it("sends DELETE to the knowledge bucket path, each segment encoded, with only the caller's Bearer", async () => {
+    const fetchImpl = stub(200);
+    const store = createSupabaseObjectStore({ supabaseUrl: `${URL}/`, accessToken: TOKEN, fetchImpl });
+    await expect(store.remove("knowledge/org 1/uploads/id#2/object")).resolves.toEqual({ status: "removed" });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchImpl.mock.calls[0] as unknown as Call;
+    expect(url).toBe(`${URL}/storage/v1/object/${KNOWLEDGE_STORAGE_BUCKET}/knowledge/org%201/uploads/id%232/object`);
+    expect(init.method).toBe("DELETE");
+    const headers = new Headers(init.headers);
+    expect(headers.get("authorization")).toBe(`Bearer ${TOKEN}`);
+    // Same header policy as readBounded (#366 status): the Bearer only, no apikey, no service role.
+    expect([...headers.keys()]).toEqual(["authorization"]);
+    expect(init.body).toBeUndefined();
+  });
+
+  it("maps 404 and 400 to missing", async () => {
+    for (const status of [404, 400]) {
+      const store = createSupabaseObjectStore({ supabaseUrl: URL, accessToken: TOKEN, fetchImpl: stub(status) });
+      await expect(store.remove("knowledge/org/uploads/id/object"), String(status)).resolves.toEqual({ status: "missing" });
+    }
+  });
+
+  it("throws storage_delete_failed on any other status, naming neither the key nor the token", async () => {
+    for (const status of [401, 403, 500, 503]) {
+      const store = createSupabaseObjectStore({ supabaseUrl: URL, accessToken: TOKEN, fetchImpl: stub(status) });
+      const error = await store.remove("knowledge/org/uploads/secret-id/object").then(
+        () => null,
+        (e: unknown) => e as Error,
+      );
+      expect(error?.message, String(status)).toBe("storage_delete_failed");
+      expect(String(error?.message)).not.toContain("secret-id");
+      expect(String(error?.message)).not.toContain(TOKEN);
+    }
+  });
+});
+
 describe("createSignedUploadUrl (#38)", () => {
-  it("builds an absolute upload URL from a relative Storage response", async () => {
-    const fetchImpl = vi.fn(
-      async () =>
-        new Response(JSON.stringify({ url: "/storage/v1/object/upload/sign/knowledge/path?token=t" }), { status: 200 }),
-    );
-    const signed = await createSignedUploadUrl({
-      supabaseUrl: URL,
+  function signWith(url: string, supabaseUrl: string = URL) {
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ url }), { status: 200 }));
+    return createSignedUploadUrl({
+      supabaseUrl,
       accessToken: TOKEN,
       objectRef: "knowledge/org/uploads/id/object",
       fetchImpl,
     });
+  }
+
+  // Real Storage answers with a path relative to `/storage/v1`, not to the project root.
+  it("joins Storage's relative path onto the storage base", async () => {
+    const signed = await signWith("/object/upload/sign/knowledge/path?token=t");
     expect(signed?.uploadUrl).toBe(`${URL}/storage/v1/object/upload/sign/knowledge/path?token=t`);
+  });
+
+  it("joins a relative path without a leading slash, and ignores a trailing slash on the project URL", async () => {
+    const signed = await signWith("object/upload/sign/knowledge/path?token=t", `${URL}/`);
+    expect(signed?.uploadUrl).toBe(`${URL}/storage/v1/object/upload/sign/knowledge/path?token=t`);
+  });
+
+  it("does not prefix a path that already carries /storage/v1/", async () => {
+    const signed = await signWith("/storage/v1/object/upload/sign/knowledge/path?token=t");
+    expect(signed?.uploadUrl).toBe(`${URL}/storage/v1/object/upload/sign/knowledge/path?token=t`);
+  });
+
+  it("keeps an absolute URL on the project's own origin", async () => {
+    const absolute = `${URL}/storage/v1/object/upload/sign/knowledge/path?token=t`;
+    await expect(signWith(absolute)).resolves.toMatchObject({ uploadUrl: absolute });
+  });
+
+  it("refuses an absolute URL on another origin", async () => {
+    await expect(
+      signWith("https://elsewhere.example.test/storage/v1/object/upload/sign/knowledge/path?token=t"),
+    ).resolves.toBeNull();
+    // Same host on plain http is another origin too.
+    await expect(
+      signWith("http://example.supabase.test/storage/v1/object/upload/sign/knowledge/path?token=t"),
+    ).resolves.toBeNull();
   });
 
   it("returns null when Storage refuses", async () => {

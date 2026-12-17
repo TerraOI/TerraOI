@@ -174,6 +174,33 @@ begin
 end;
 $fn$;
 
+-- T-202 list_invitations_v1 (201-220): the rows the caller gets back, as a jsonb array text, or
+-- 'error:<sqlstate>'. A missing function is 'error:42883', so a red run names itself.
+create function pg_temp.try_list_invitations(p_organisation_id uuid)
+returns text language plpgsql security invoker as $fn$
+declare v_out jsonb;
+begin
+  begin
+    select coalesce(jsonb_agg(to_jsonb(l)), '[]'::jsonb) into v_out
+      from public.list_invitations_v1(p_organisation_id) l;
+    return v_out::text;
+  exception when others then
+    return 'error:' || sqlstate::text;
+  end;
+end;
+$fn$;
+
+-- The captured list as jsonb, read back by the owner; null when the call errored, so a refused or
+-- missing RPC fails the assertion that reads it instead of aborting the file on a bad cast. plpgsql,
+-- not sql, because `t_out` is created below the helpers and a sql body is checked at creation.
+create function pg_temp.list_of(p_case_name text) returns jsonb
+language plpgsql stable security invoker as $fn$
+begin
+  return (select case when o.result like 'error:%' then null else o.result::jsonb end
+            from t_out o where o.case_name = p_case_name);
+end;
+$fn$;
+
 -- Catalog readers, so a missing function or a changed signature says which object it looked for.
 create function pg_temp.priv_of(p_role text, p_signature text) returns text
 language plpgsql security invoker as $fn$
@@ -340,10 +367,11 @@ insert into public.organisation_memberships (organisation_id, user_id, status)
   values ('11111111-1111-4111-8111-111111111111', '00000000-0000-4000-8000-0000000000b1', 'invited')
 on conflict (organisation_id, user_id) do nothing;
 
--- 176 numbered assertions below; pgTAP fails if plan and finish() disagree.
+-- 202 assertions below; their labels run to 220 and are not a count (some numbers are skipped, a few
+-- repeat). pgTAP fails if plan and finish() disagree.
 -- PR-1b grows this slot (COORDINATION §6b): invite_member_v1 + tenant_invitations bump watch; #229
--- adds the last-admin guard (186-194).
-select plan(176);
+-- adds the last-admin guard (186-194); #339 and its review follow-up add projects (195-200).
+select plan(202);
 
 -- ================================================================ privileges, shape, no activate
 -- PostgreSQL hands EXECUTE on a new function in `public` to PUBLIC, and a migration cannot close that
@@ -1161,7 +1189,7 @@ select is_empty($$
     from (values ('organisation_memberships'), ('membership_roles'), ('role_permissions'),
                  ('project_memberships'), ('organisations'), ('tenant_services'),
                  ('tenant_experts'), ('tenant_invitations'), ('knowledge_sources'),
-                 ('source_versions'), ('source_acl_bindings')) as want(tbl)
+                 ('source_versions'), ('source_acl_bindings'), ('projects')) as want(tbl)
    where not exists (
      select 1
        from pg_trigger t
@@ -1174,8 +1202,9 @@ select is_empty($$
 $$, '145 every watched table carries a trigger backed by public.bump_policy_revision(): the five #98 '
   || 'names (organisation_memberships, membership_roles, role_permissions, project_memberships, '
   || 'organisations), #221''s tenant_services and tenant_experts, PR-1b''s tenant_invitations, and '
-  || 'T-213''s knowledge_sources and source_versions (update only), and T-214''s source_acl_bindings. This '
-  || 'list is the authoritative set; test 148 counts over the same set');
+  || 'T-213''s knowledge_sources and source_versions (update only), T-214''s source_acl_bindings, and '
+  || 'projects (owner ruling 2026-12-03 on #98, added by #339). This list is the authoritative set; test 148 '
+  || 'counts over the same set');
 
 select is_empty($$
   select tr.tgname || ' on ' || c.relname
@@ -1220,13 +1249,13 @@ select is((select count(*)::int from pg_trigger tr
               and c.relname in ('organisation_memberships', 'membership_roles', 'role_permissions',
                                 'project_memberships', 'organisations', 'tenant_services',
                                 'tenant_experts', 'tenant_invitations', 'source_acl_bindings',
-                                'knowledge_sources', 'source_versions')
+                                'knowledge_sources', 'source_versions', 'projects')
               and not tr.tgisinternal),
-          3 * 9 + 2,
-  '148 the eleven tables test 145 names: nine x (insert, update, delete) = 27 (T-214 adds '
-  || 'source_acl_bindings), plus T-213''s update-only bumps on knowledge_sources and source_versions '
-  || '(publish/revoke, #98) = 29. The count is derived from that set, so a dropped event fails by '
-  || 'number rather than by a reviewer noticing an absent row');
+          3 * 10 + 2,
+  '148 the twelve tables test 145 names: ten x (insert, update, delete) = 30 (T-214 adds '
+  || 'source_acl_bindings, #339 adds projects), plus T-213''s update-only bumps on knowledge_sources and '
+  || 'source_versions (publish/revoke, #98) = 32. The count is derived from that set, so a dropped event '
+  || 'fails by number rather than by a reviewer noticing an absent row');
 
 select is((select coalesce(obj_description('public.organisations'::regclass), '')),
   'Tenant root. Status is authoritative for every access decision. policy_revision is a monotonic stamp bumped on every access change; it is recorded for audit and used as a cache key. Access is always re-derived.',
@@ -1258,12 +1287,18 @@ select is_empty($$
      and tr.tgname = 'projects_touch_updated' and not tr.tgisinternal
 $$, '152 the merged defect this migration undoes is a trigger, so the trigger is the fact: '
   || 'projects_touch_updated is no longer attached to public.projects');
-select is((select count(*)::int from pg_trigger tr
-             join pg_class c on c.oid = tr.tgrelid
-             join pg_namespace n on n.oid = c.relnamespace
-            where n.nspname = 'public' and c.relname = 'projects' and not tr.tgisinternal), 0::int,
-  '153 …and public.projects now carries no user trigger at all, so the pin is not only the name of the one that '
-  || 'was dropped: a project row is written by create_project_v1 and answered by nothing that fires on it');
+-- Since 20261203217000 (owner ruling 2026-12-03, #339) projects also carries the three #98
+-- policy_revision triggers, so this pin names the exact set: anything else, including a returning
+-- projects_touch_updated, still fails it.
+select set_eq($$
+  select tr.tgname::text from pg_trigger tr
+    join pg_class c on c.oid = tr.tgrelid
+    join pg_namespace n on n.oid = c.relnamespace
+   where n.nspname = 'public' and c.relname = 'projects' and not tr.tgisinternal
+$$, $$ values ('projects_bump_policy_rev_insert'), ('projects_bump_policy_rev_update'),
+              ('projects_bump_policy_rev_delete') $$,
+  '153 …and public.projects carries only the three #98 policy_revision triggers, so the pin is not only '
+  || 'the name of the one that was dropped: nothing else fires on a project row');
 select is(pg_temp.try_owner_sql(
   'update public.projects set name = ''Site A survey (renamed by 013)'' where id = '
   || '''41000000-0000-4000-8000-000000000001'''), 'ok',
@@ -1547,6 +1582,167 @@ reset role;
 
 select is((select result from t_out where case_name = 'suspend_does_not_count'), '23514',
   '194 a suspended admin does not count: …a1 is still the only **active** members.admin holder and cannot leave');
+
+-- ---------------------------------------------------------------- 195-200 policy_revision on projects
+-- Owner ruling 2026-12-03 (#98, from the #335 review): archiving a project or changing its visibility
+-- changes who can read and which project ids current_access_v1 returns, so it must move the revision.
+-- 199 and 200 (#339 review N1) pin the visibility change and the delete by behaviour: 153 and 198 only
+-- name and count the three triggers, so a delete trigger re-pointed at AFTER TRUNCATE kept all of them
+-- green (one re-pointed at AFTER UPDATE already failed 195, which then moved the revision by two).
+do $proj$
+declare
+  v_org constant uuid := '11111111-1111-4111-8111-111111111111';
+  v_before bigint;
+begin
+  v_before := pg_temp.rev_of(v_org);
+  update public.projects set status = 'archived' where id = '41000000-0000-4000-8000-000000000001';
+  insert into t_out values ('proj_archive_delta', (pg_temp.rev_of(v_org) - v_before)::text);
+
+  v_before := pg_temp.rev_of(v_org);
+  update public.projects set status = 'archived' where id = '41000000-0000-4000-8000-000000000001';
+  insert into t_out values ('proj_noop_delta', (pg_temp.rev_of(v_org) - v_before)::text);
+
+  v_before := pg_temp.rev_of(v_org);
+  insert into public.projects (organisation_id, key, name)
+    values (v_org, 'rev-test', 'Revision test project');
+  insert into t_out values ('proj_insert_delta', (pg_temp.rev_of(v_org) - v_before)::text);
+
+  -- Seeded as 'project' (supabase/seed.sql); 'organisation' is the other value the
+  -- 20261105060000_tenancy_core.sql CHECK admits.
+  v_before := pg_temp.rev_of(v_org);
+  update public.projects set visibility = 'organisation' where id = '41000000-0000-4000-8000-000000000001';
+  insert into t_out values ('proj_visibility_delta', (pg_temp.rev_of(v_org) - v_before)::text);
+
+  -- The project the insert above created: nothing references it, so the delete runs and removes one row.
+  v_before := pg_temp.rev_of(v_org);
+  delete from public.projects where organisation_id = v_org and key = 'rev-test';
+  insert into t_out values ('proj_delete_delta', (pg_temp.rev_of(v_org) - v_before)::text);
+end;
+$proj$;
+
+select is((select result::bigint from t_out where case_name = 'proj_archive_delta'), 1::bigint,
+  '195 archiving a project moves policy_revision by one (#98, owner ruling 2026-12-03)');
+select is((select result::bigint from t_out where case_name = 'proj_noop_delta'), 0::bigint,
+  '196 an identical project update is a no-op for policy_revision');
+select is((select result::bigint from t_out where case_name = 'proj_insert_delta'), 1::bigint,
+  '197 creating a project moves policy_revision by one');
+select ok(
+  (select count(*)
+     from pg_trigger t
+     join pg_class c on c.oid = t.tgrelid
+     join pg_proc p on p.oid = t.tgfoid
+     join pg_namespace n on n.oid = c.relnamespace
+    where n.nspname = 'public'
+      and c.relname = 'projects'
+      and p.proname = 'bump_policy_revision'
+      and not t.tgisinternal) = 3,
+  '198 public.projects carries insert/update/delete policy_revision triggers (#98; schema-qualified, '
+  || '#339 review N2, so a projects table in another schema cannot make up the count)');
+select is((select result::bigint from t_out where case_name = 'proj_visibility_delta'), 1::bigint,
+  '199 changing a project''s visibility moves policy_revision by one (#98, owner ruling 2026-12-03 names '
+  || 'visibility next to archiving)');
+select is((select result::bigint from t_out where case_name = 'proj_delete_delta'), 1::bigint,
+  '200 deleting a project moves policy_revision by one, so projects_bump_policy_rev_delete is pinned by '
+  || 'what it does and not only by its name (#339 review N1: a delete trigger re-pointed at AFTER TRUNCATE '
+  || 'passed 153 and 198)');
+
+-- ================================================================ 201-220 list_invitations_v1
+-- #179 ruling (2026-11-18) / FAQ-0011: the UI reads invitations only through a scoped RPC, because a
+-- PostgREST select on tenant_invitations has no `current_organisation_id()`. Migration
+-- 20261209222000_list_invitations.sql. State here: …a1 is company1's only active admin, …a2 and …a3
+-- are suspended (193, seed), …a4 is an active company1 member without members.admin (184), and
+-- company1 holds pending invitations from 164-171 plus company2's owner-written row (183).
+select is(pg_temp.priv_of('authenticated', 'public.list_invitations_v1(uuid)'), 'true',
+  '201 list_invitations_v1 is granted to authenticated (FAQ-0010)');
+select is(pg_temp.priv_of('anon', 'public.list_invitations_v1(uuid)'), 'false',
+  '202 anon cannot execute list_invitations_v1');
+select is(pg_temp.priv_of('service_role', 'public.list_invitations_v1(uuid)'), 'false',
+  '203 service_role cannot execute list_invitations_v1');
+select is(pg_temp.args_of('public.list_invitations_v1(uuid)'), 'p_organisation_id uuid',
+  '204 list_invitations_v1 takes the tenant and nothing else (FAQ-0011)');
+select is(pg_temp.definer_of('public.list_invitations_v1(uuid)'),
+  'definer=false config=search_path=public,pg_temp',
+  '205 list_invitations_v1 is SECURITY INVOKER (prosecdef = false), so tenant_invitations_admin_read '
+  || 'is the ceiling, with a pinned search_path');
+select is(pg_temp.vol_of('public.list_invitations_v1(uuid)'), 'v',
+  '206 list_invitations_v1 is volatile (sets tenant scope)');
+
+-- Owner-written fixtures, rolled back with this file: a pending row whose 7 days have run out (the
+-- status still says pending: nothing flips it to expired in M1) and a revoked row.
+insert into public.tenant_invitations (organisation_id, email, role_id, status, invited_by, expires_at)
+values ('11111111-1111-4111-8111-111111111111', 'lapsed@company1.test',
+        '31000000-0000-4000-8000-000000000001', 'pending', '00000000-0000-4000-8000-0000000000a1',
+        now() - interval '1 day'),
+       ('11111111-1111-4111-8111-111111111111', 'revoked@company1.test',
+        '31000000-0000-4000-8000-000000000001', 'revoked', '00000000-0000-4000-8000-0000000000a1',
+        now() + interval '7 days');
+
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+insert into t_out values ('list_invite',
+  pg_temp.try_invite('11111111-1111-4111-8111-111111111111',
+                     '  Listed@Company1.TEST',
+                     '31000000-0000-4000-8000-000000000001'));
+insert into t_out values ('list_a1', pg_temp.try_list_invitations('11111111-1111-4111-8111-111111111111'));
+insert into t_out values ('list_reinvite',
+  pg_temp.try_invite('11111111-1111-4111-8111-111111111111',
+                     'listed@company1.test',
+                     '31000000-0000-4000-8000-000000000001'));
+insert into t_out values ('list_a1_again', pg_temp.try_list_invitations('11111111-1111-4111-8111-111111111111'));
+insert into t_out values ('list_a1_company2', pg_temp.try_list_invitations('22222222-2222-4222-8222-222222222222'));
+reset role;
+
+select is((select result from t_out where case_name = 'list_invite'), 'invited',
+  '207 fixture: the company1 admin invites an address with stray case and whitespace');
+select is((select count(*)::int from jsonb_array_elements(pg_temp.list_of('list_a1')) e
+            where e->>'email' = 'listed@company1.test'), 1::int,
+  '208 list_invitations_v1 returns exactly one row for it, under the normalized email');
+select is((select e->>'status' || '|' || (e->>'role_id')
+             from jsonb_array_elements(pg_temp.list_of('list_a1')) e
+            where e->>'email' = 'listed@company1.test'),
+  'pending|31000000-0000-4000-8000-000000000001',
+  '209 …and that row is pending with the role it was invited to');
+select is((select count(*)::int from public.organisation_memberships m
+             join public.profiles p on p.id = m.user_id
+            where p.email = 'listed@company1.test'), 0::int,
+  '210 …and no membership row exists for the address (an invitation is not a membership, #179)');
+select is(jsonb_array_length(pg_temp.list_of('list_a1')),
+  (select count(*)::int from public.tenant_invitations
+    where organisation_id = '11111111-1111-4111-8111-111111111111' and status = 'pending'),
+  '211 the admin sees every company1 pending invitation, no more and no fewer');
+select is((select count(*)::int from jsonb_array_elements(pg_temp.list_of('list_a1')) e
+            where e->>'email' = 'pending@company2.test'), 0::int,
+  '212 …and none of company2''s');
+select is((select count(*)::int from jsonb_array_elements(pg_temp.list_of('list_a1')) e
+            where e->>'email' = 'lapsed@company1.test'
+              and (e->>'expires_at')::timestamptz < now()), 1::int,
+  '213 a pending row past its expires_at is still listed, with expires_at, so the page can mark it');
+select is((select count(*)::int from jsonb_array_elements(pg_temp.list_of('list_a1')) e
+            where e->>'email' = 'revoked@company1.test'), 0::int,
+  '214 a revoked invitation is not listed (pending only)');
+select is((select string_agg(k, ',' order by k)
+             from jsonb_object_keys(pg_temp.list_of('list_a1')->0) k),
+  'created_at,email,expires_at,id,role_id,status',
+  '215 the row shape is exactly id, email, role_id, status, expires_at, created_at (no invited_by, '
+  || 'no organisation id)');
+select is((select result from t_out where case_name = 'list_reinvite'), 'invited',
+  '216 fixture: a duplicate invite of the same address answers invited');
+select is((select count(*)::int from jsonb_array_elements(pg_temp.list_of('list_a1_again')) e
+            where e->>'email' = 'listed@company1.test'), 1::int,
+  '217 …and the list still shows one row for it');
+select is((select result from t_out where case_name = 'list_a1_company2'), 'error:28000',
+  '218 the company1 admin naming company2 is refused 28000 and sees no company2 row');
+
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a4';
+insert into t_out values ('list_a4', pg_temp.try_list_invitations('11111111-1111-4111-8111-111111111111'));
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a3';
+insert into t_out values ('list_a3', pg_temp.try_list_invitations('11111111-1111-4111-8111-111111111111'));
+reset role;
+select is((select result from t_out where case_name = 'list_a4'), 'error:42501',
+  '219 an active member without members.admin is refused 42501, not handed an empty list');
+select is((select result from t_out where case_name = 'list_a3'), 'error:28000',
+  '220 the suspended member …a3 is refused 28000');
 
 select * from finish();
 rollback;

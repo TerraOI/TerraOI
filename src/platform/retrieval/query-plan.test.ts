@@ -247,4 +247,104 @@ describe("planCorpusQuery (T-216 PR-2: exact before hybrid)", () => {
     expect(result.exactSkipped).toBe(true);
     expect(result.exactSkipReason).toBe("identifier_too_long");
   });
+
+  it("a hybrid option with an explicit undefined scope key never erases the top-level scope narrowing", async () => {
+    const COLLECTION = "2c2f1a5d-4a5d-4e33-9b0e-7c2f1a5d8e01";
+    const hybridSearch = vi.fn<SearchCorpusClient["search"]>(
+      async () => HYBRID_OK,
+    );
+    await planCorpusQuery(
+      {
+        context: context(),
+        accessToken: "synth-token",
+        originalQuery: "rotor clearance",
+        serviceKeys: ["uav"],
+        collectionIds: [COLLECTION],
+        projectId: PROJECT,
+        limit: 5,
+        hybrid: {
+          serviceKeys: undefined,
+          collectionIds: undefined,
+          projectId: undefined,
+          limit: undefined,
+          effectiveOn: "2026-11-01",
+        },
+      },
+      {
+        exact: exactClient(async () => ({
+          ok: true,
+          hits: [],
+          dataClass: null,
+        })),
+        hybrid: hybridClient(hybridSearch),
+      },
+    );
+
+    expect(hybridSearch).toHaveBeenCalledOnce();
+    const call = hybridSearch.mock.calls[0]?.[0];
+    expect(call?.collectionIds).toEqual([COLLECTION]);
+    expect(call?.serviceKeys).toEqual(["uav"]);
+    expect(call?.projectId).toBe(PROJECT);
+    expect(call?.limit).toBe(5);
+    // Non-scope hybrid options are still forwarded.
+    expect(call?.effectiveOn).toBe("2026-11-01");
+  });
+
+  it("top-level scope wins over a conflicting hybrid scope, and a hybrid-only scope is still forwarded", async () => {
+    const TOP = "2c2f1a5d-4a5d-4e33-9b0e-7c2f1a5d8e01";
+    const OTHER = "7b7b1a5d-4a5d-4e33-9b0e-7c2f1a5d8e06";
+    const hybridSearch = vi.fn<SearchCorpusClient["search"]>(
+      async () => HYBRID_OK,
+    );
+    const deps = {
+      exact: exactClient(async () => ({
+        ok: true as const,
+        hits: [],
+        dataClass: null,
+      })),
+      hybrid: hybridClient(hybridSearch),
+    };
+
+    await planCorpusQuery(
+      {
+        context: context(),
+        accessToken: "synth-token",
+        originalQuery: "rotor clearance",
+        collectionIds: [TOP],
+        hybrid: { collectionIds: [OTHER] },
+      },
+      deps,
+    );
+    expect(hybridSearch.mock.calls[0]?.[0].collectionIds).toEqual([TOP]);
+
+    // No top-level scope: an absent top-level key must not erase the hybrid narrowing either.
+    await planCorpusQuery(
+      {
+        context: context(),
+        accessToken: "synth-token",
+        originalQuery: "rotor clearance",
+        hybrid: { collectionIds: [OTHER] },
+      },
+      deps,
+    );
+    expect(hybridSearch.mock.calls[1]?.[0].collectionIds).toEqual([OTHER]);
+  });
+
+  it.each([
+    ["an empty top-level serviceKeys (tenant-wide) does not erase a hybrid narrowing", { serviceKeys: [] }, { serviceKeys: ["gpr"] }, "serviceKeys", ["gpr"]],
+    ["a stated top-level serviceKeys wins over hybrid's", { serviceKeys: ["uav"] }, { serviceKeys: ["gpr"] }, "serviceKeys", ["uav"]],
+    ["an empty serviceKeys with no hybrid narrowing stays tenant-wide", { serviceKeys: [] }, {}, "serviceKeys", []],
+    ["an empty top-level collectionIds (matches nothing) is not widened by hybrid's", { collectionIds: [] }, { collectionIds: ["7b7b1a5d-4a5d-4e33-9b0e-7c2f1a5d8e06"] }, "collectionIds", []],
+    ["a stated top-level projectId wins over hybrid's", { projectId: PROJECT }, { projectId: "7b7b1a5d-4a5d-4e33-9b0e-7c2f1a5d8e06" }, "projectId", PROJECT],
+  ] as const)("%s", async (_name, top, hybrid, key, expected) => {
+    const hybridSearch = vi.fn<SearchCorpusClient["search"]>(async () => HYBRID_OK);
+    await planCorpusQuery(
+      { context: context(), accessToken: "synth-token", originalQuery: "rotor clearance", ...top, hybrid },
+      {
+        exact: exactClient(async () => ({ ok: true, hits: [], dataClass: null })),
+        hybrid: hybridClient(hybridSearch),
+      },
+    );
+    expect(hybridSearch.mock.calls[0]?.[0][key]).toEqual(expected);
+  });
 });

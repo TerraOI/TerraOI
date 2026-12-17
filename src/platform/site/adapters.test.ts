@@ -2,7 +2,29 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildInquiryDeps } from "./adapters";
 import { handlePilotInquiry } from "./handle-pilot-inquiry";
 
-afterEach(() => vi.restoreAllMocks());
+// submit() opens `postgres(...)` directly; the fake stands in for one short-lived client.
+const fakePg = vi.hoisted(() => ({
+  query: async (): Promise<unknown[]> => [],
+  end: async (): Promise<void> => undefined,
+  queries: [] as string[],
+}));
+vi.mock("postgres", () => ({
+  default: () =>
+    Object.assign(
+      async (strings: TemplateStringsArray) => {
+        fakePg.queries.push(strings.join("$"));
+        return fakePg.query();
+      },
+      { end: () => fakePg.end() },
+    ),
+}));
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  fakePg.query = async () => [];
+  fakePg.end = async () => undefined;
+  fakePg.queries = [];
+});
 
 const inquiry = {
   name: "Dana",
@@ -61,6 +83,38 @@ describe("buildInquiryDeps", () => {
     expect(await deps.verifyTurnstile("tok", null)).toBe(false);
   });
 
+  it("a stalled siteverify is bounded by a timeout and ends as the generic 503", async () => {
+    const timeout = vi
+      .spyOn(AbortSignal, "timeout")
+      .mockImplementation(() => AbortSignal.abort(new DOMException("synthetic timeout", "TimeoutError")));
+    // Never answers: it settles only when the signal it was handed aborts.
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(
+      (_input, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          const signal = init?.signal;
+          if (signal === null || signal === undefined) return;
+          if (signal.aborted) reject(signal.reason);
+          else signal.addEventListener("abort", () => reject(signal.reason));
+        }),
+    );
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const deps = buildInquiryDeps({ TURNSTILE_SECRET: "sekret" });
+
+    await expect(deps.verifyTurnstile("tok", "203.0.113.7")).rejects.toMatchObject({ name: "TimeoutError" });
+    expect(timeout).toHaveBeenCalledWith(10_000);
+    expect(fetchSpy.mock.calls[0]?.[1]?.signal).toBeInstanceOf(AbortSignal);
+
+    const res = await handlePilotInquiry(
+      new Request("https://terraoi.app/api/pilot-inquiry", {
+        method: "POST",
+        headers: { origin: "https://terraoi.app", "content-type": "application/json", "cf-connecting-ip": "203.0.113.7" },
+        body: JSON.stringify({ ...inquiry, role: undefined, message: undefined, privacyAcknowledged: true, turnstileToken: "t" }),
+      }),
+      { ...deps, allowRequest: async () => true, hashIp: async () => "a".repeat(64), submit: async () => undefined },
+    );
+    expect(res.status).toBe(503);
+  });
+
   it("missing secrets fail closed", async () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch");
     expect(await buildInquiryDeps({}).verifyTurnstile("tok", "203.0.113.7")).toBe(false);
@@ -92,5 +146,38 @@ describe("buildInquiryDeps", () => {
   // terraoi.app. The tenancy requestHost refuses an explicit port.
   it("requestHost refuses an explicit port", () => {
     expect(buildInquiryDeps({}).requestHost(new Request("https://terraoi.app:8443/api/pilot-inquiry"))).toBeNull();
+  });
+
+  // Follow-up to #357 N3: once submit_pilot_inquiry_v1 has committed, a failure to close the client
+  // must not report the inquiry as failed (the visitor would resubmit and create a duplicate).
+  describe("submit when closing the client fails", () => {
+    const binding = { INQUIRY_DB: { connectionString: "synthetic-inquiry-db" } };
+
+    it("resolves after submit_pilot_inquiry_v1 committed", async () => {
+      fakePg.end = async () => {
+        throw new Error("socket closed");
+      };
+      const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      await expect(buildInquiryDeps(binding).submit(inquiry, "a".repeat(64))).resolves.toBeUndefined();
+      expect(fakePg.queries).toHaveLength(1);
+      expect(fakePg.queries[0]).toContain("intake.submit_pilot_inquiry_v1");
+      expect(errors).toHaveBeenCalledTimes(1);
+      // The close error's text is not logged (it can carry connection detail).
+      expect(JSON.stringify(errors.mock.calls)).not.toContain("socket closed");
+    });
+
+    it("keeps the insert's own error rather than the close error", async () => {
+      fakePg.query = async () => {
+        throw new Error("submit_pilot_inquiry_v1: invalid email");
+      };
+      fakePg.end = async () => {
+        throw new Error("socket closed");
+      };
+      const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      await expect(buildInquiryDeps(binding).submit(inquiry, "a".repeat(64))).rejects.toThrow(
+        "submit_pilot_inquiry_v1: invalid email",
+      );
+      expect(JSON.stringify(errors.mock.calls)).not.toContain("socket closed");
+    });
   });
 });

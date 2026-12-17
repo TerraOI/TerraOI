@@ -25,7 +25,7 @@ import { createSubmissionRpcClient } from "./submission-rpc";
 
 export type SubmissionEnv = Pick<
   IdentityEnv,
-  "SUPABASE_URL" | "IDENTITY_SESSION_KEY" | "SESSION_TOKEN_KEY" | "SESSION_TOKEN_KEY_PREVIOUS" | "SESSION_DB"
+  "SUPABASE_URL" | "IDENTITY_SESSION_KEY" | "SESSION_TOKEN_KEY" | "SESSION_TOKEN_KEY_PREVIOUS" | "SESSION_DB" | "SUPABASE_ANON_KEY"
 >;
 
 /** Narrow identity surface used by the request wire (and injectable in unit tests). */
@@ -48,8 +48,9 @@ const DEV_HOST_OPTIONS: HostAdapterOptions = {
     : {}),
 };
 
-function postgrestConfig(supabaseUrl: string): TenantRpcConfig {
-  return { postgrestBaseUrl: `${supabaseUrl.replace(/\/+$/, "")}/rest/v1` };
+function postgrestConfig(supabaseUrl: string, publishableKey: string | undefined): TenantRpcConfig {
+  // #366 ruling, FAQ-0027: the binding goes through as it is; `withTenantRpc` refuses an unbound key.
+  return { postgrestBaseUrl: `${supabaseUrl.replace(/\/+$/, "")}/rest/v1`, publishableKey };
 }
 
 function tenancyStoreForToken(ports: SubmissionIdentityPorts, accessToken: string | null): TenancyStore {
@@ -98,7 +99,7 @@ export async function submissionDepsForRequest(
   const cipher = ports.tokenCipher();
   if (sessionStore === null || cipher === null) return null;
 
-  const client = createSubmissionRpcClient(postgrestConfig(supabaseUrl));
+  const client = createSubmissionRpcClient(postgrestConfig(supabaseUrl, env.SUPABASE_ANON_KEY));
 
   const host = requestHost({ url: request.url }, hostOptions);
   if (host === null) {

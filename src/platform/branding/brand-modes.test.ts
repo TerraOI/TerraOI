@@ -24,8 +24,8 @@ import { parseTenantBrand, type BrandSource, type LoadedBrand } from "./tenant-b
  *   and email", and the negative box "`customer` mode still shows the real `company1.terraoi.app`
  *   host and keeps required legal disclosures".
  *
- * Nothing here renders a component: the surfaces are described, and the surfaces themselves are
- * wired in slice 2, once #173 (shell/login), #139 (email) and T-131 (signin components) land.
+ * Nothing here renders a component: the surfaces are described here, and the rendered login, shell
+ * and chat empty/error surfaces are scanned by `scanCustomerModePage` in their own component tests.
  */
 
 function source(overrides: Partial<BrandSource> = {}): BrandSource {

@@ -27,8 +27,12 @@ import { isUsableTokenPair, type SessionStore, type TokenCipher } from "./sessio
  *   3. for a recovery, the user's other sessions on this host go first — a reset that did not revoke
  *      is not reported as one;
  *   4. the caller's own membership, read as `current_membership_v1` with their token (no user argument
- *      to get wrong, ADR-0003 §3b); an `invited` row may be claimed, and the claim is not taken on
- *      trust — access follows the row as it is now;
+ *      to get wrong, ADR-0003 §3b). No row — the #179 model, where an invitee holds a
+ *      `tenant_invitations` row and no membership — or a legacy `invited` row is offered to
+ *      `redeem_invitation_v1`, which keys on `auth.uid()` and the provider-verified address in
+ *      `auth.users`, so it gets the user's own token and no address. A suspended or removed row is
+ *      never offered. The claim is not taken on trust — access follows the row as it is now, and a
+ *      claim that throws is a failure like any other read here;
  *   5. one host-only session, then — for a recovery — the set-password surface (plan §4.2: a reset
  *      that never sets a new password is only a second magic link); otherwise the workspace or the
  *      no-access surface.
@@ -72,20 +76,24 @@ export interface SignInCompletionPorts {
   /** Null means the token pair cannot be sealed, so there is no session to issue. */
   tokenCipher(): TokenCipher | null;
   findMembership(organisationId: string, accessToken: string): Promise<MembershipRecord | null>;
-  redeemInvitation(input: { organisationId: string; userId: string; email: string }): Promise<"redeemed" | "not_found" | "email_mismatch">;
   /**
-   * The revocation a completed password reset owes: every *other* session this user holds on this
-   * host. Host-scoped like every other session rule — a company1 reset cannot reach a company2 row.
-   * Absent means the SQL half has not landed, which refuses a reset rather than completing one without
-   * it (PR-2 `t-201b-invite-reset-sql` writes `revoke_user_sessions_v1`).
+   * `redeem_invitation_v1` as the signed-in user (T-201, #179 B5, #186 note): the database reads the
+   * caller from the token and the verified address from `auth.users`, so neither is an argument here.
+   */
+  redeemInvitation(input: { organisationId: string; accessToken: string }): Promise<"redeemed" | "not_found" | "email_mismatch">;
+  /**
+   * The revocation a completed password reset owes: every live session this user holds on **every
+   * host of the routed host's organisation** ([#182](https://github.com/TerraOI/TerraOI/issues/182),
+   * ADR-0003 §4). The host selects the organisation inside `toi_identity.revoke_user_sessions_v1`, so
+   * no organisation id is passed and the same user's sessions in another organisation are untouched;
+   * an unknown or inactive host is refused (a throw here). It runs before the new session is issued,
+   * so the new row is never among those revoked. Absent means `SESSION_DB` is unbound, which refuses
+   * a reset rather than completing one without it.
    *
-   * `true` means **the revocation ran**, not "it revoked at least one row": a user with no other live
-   * session has nothing to revoke and their reset must still complete. PR-2's RPC and its pgTAP
-   * assertion have to keep that meaning, because a completion that read "zero rows" as a failure would
-   * lock the first-ever reset out. Whether a credential change should also revoke sessions on this
-   * organization's *other* hosts is open in #182: this host-scoped signature is fine while that
-   * issue is open, but PR-2 (#186) must widen `revoke_user_sessions_v1` if #182 rules for all hosts
-   * of the organisation (N7 on #181).
+   * `true` means **the revocation ran**, not "it revoked at least one row"
+   * ([#183](https://github.com/TerraOI/TerraOI/issues/183)): a user with no other live session has
+   * nothing to revoke and their reset must still complete. A completion that read "zero rows" as a
+   * failure would lock the first-ever reset out.
    */
   revokeUserSessions?(input: { userId: string; host: string; now: number }): Promise<boolean>;
 }
@@ -161,11 +169,10 @@ export async function completeSignIn(input: {
 
   try {
     let membership = await ports.findMembership(input.organisationId, identity.accessToken);
-    if (membership !== null && membership.status === "invited") {
+    if (membership === null || membership.status === "invited") {
       const claim = await ports.redeemInvitation({
         organisationId: input.organisationId,
-        userId: identity.userId,
-        email,
+        accessToken: identity.accessToken,
       });
       // "redeemed" is not taken on trust: access follows the row as it is now.
       if (claim === "redeemed") {
