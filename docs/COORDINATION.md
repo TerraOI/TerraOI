@@ -155,6 +155,7 @@ One file per packet under `supabase/tests/database/`. Claim a new number in the 
 | 100 | `100_lifecycle_switches` | T-304 |
 | 105 | `105_provider_health` | T-314 |
 | 110 | `110_red_team_bait` | T-402 |
+| 111 | `111_ops_metrics` | T-405 |
 
 Two pgTAP traps that each cost [#149](https://github.com/TerraOI/TerraOI/pull/149) a full CI round, written down so they stop being tribal knowledge:
 
