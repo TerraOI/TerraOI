@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import type { Claim, EvidenceRef } from "@/contracts/answer";
+import { maxDataClass } from "@/contracts/data-class";
 import type { CapabilityTier } from "@/contracts/provider-route";
 import type { ProviderKey } from "@/contracts/keys";
 import type { TenantContext } from "@/contracts/tenant-context";
@@ -203,13 +204,26 @@ export function createSemanticVerifier(
       const chain = meta.verifyChain.filter((providerKey) => eligible.has(providerKey));
       if (chain.length === 0) return failClosed("no_eligible_verifier", []);
 
+      // The payload's class is never below that of a span it carries (§6.2): a route built for a
+      // lower class than its cited evidence cannot clear a provider for that evidence.
+      const classByChunk = new Map(input.evidence.map((row) => [row.chunkId, row.dataClass]));
+      const dataClass = maxDataClass([
+        input.route.dataClass,
+        ...pass2Claims.flatMap((claim) =>
+          claim.spans.flatMap((span) => {
+            const cls = classByChunk.get(span.chunkId);
+            return cls === undefined ? [] : [cls];
+          }),
+        ),
+      ]);
+
       const result = await callModelGateway<Pass2Output>(
         {
           context: meta.context,
           runId: meta.runId,
           conversationId: meta.conversationId,
           task: "verify",
-          dataClass: input.route.dataClass,
+          dataClass,
           messages: buildPass2Messages(pass2Claims, summary),
           maxOutputUnits: meta.maxOutputUnits,
           callTimeoutMs: meta.callTimeoutMs,

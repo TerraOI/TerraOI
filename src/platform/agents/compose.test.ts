@@ -720,6 +720,36 @@ describe("verification selection (plan §12.1 rules (d)/(e), issue #9)", () => {
     );
   });
 
+  it("the verifier receives the run's own tenant policy and the route built at the run's data class (#532)", async () => {
+    const payload = candidate([
+      claimOf("c1", "requirement", "Calibration is required before every survey.", [
+        ref("chk-0001", VERSION_A, "Calibrate the antenna"),
+      ]),
+    ]);
+    const seen: Parameters<SemanticVerifierPort["verify"]>[0][] = [];
+    const semanticVerifier: SemanticVerifierPort = {
+      async verify(request) {
+        seen.push(request);
+        return verification([{ claimId: "c1", status: "supported" }]);
+      },
+    };
+    const h = depsOf(
+      {
+        local_box: [answered(payload, "open-weights-alpha")],
+        claude: [answered(payload, "hosted-gamma")],
+      },
+      { semanticVerifier },
+    );
+    const { audit } = await composeAnswer(
+      input({ tenantPolicy: { internal: ["local_box", "claude"] } }),
+      h.deps,
+    );
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.tenantPolicy).toEqual({ internal: ["local_box", "claude"] });
+    expect(seen[0]?.route).toBe(audit.verifierRoute);
+    expect(seen[0]?.route.dataClass).toBe(audit.dataClass);
+  });
+
   it("a verdict of unsupported drops that claim and re-checks coherence (§12.1)", async () => {
     const payload = candidate([
       claimOf("c1", "requirement", "Grounding is mandatory.", [

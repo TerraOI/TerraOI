@@ -390,7 +390,7 @@ describe("the wired verifier verifies under the run's data class and tenant poli
     expect(answer.status).toBe("refused");
   });
 
-  it("a provider the tenant excluded gets no verify call: the run's policy decides, not the wiring", async () => {
+  it("a provider the tenant excluded gets no verify call: the route built from the run's policy cuts the wired chain", async () => {
     const h = gatewayOf(
       {
         local_box: [answered(PAYLOAD, "open-weights-alpha")],

@@ -599,6 +599,33 @@ describe("pass 2 calls only what the run's verifier route made eligible (#532)",
     expect(result.verdicts[0]?.status).toBe("unsupported");
   });
 
+  it("a route below a cited span's data class cannot carry that span to a provider not cleared for it", async () => {
+    // The route says internal, but the cited chunk is client_confidential. Claude fails, so only the
+    // span's own class can stop the gateway falling through to Workers AI (cleared to internal only).
+    const h = harness(
+      {
+        claude: [failed("connection"), failed("connection")],
+        workers_ai: [answered(SUPPORTED, "hosted-beta-v")],
+      },
+      TWO_VERIFIERS,
+    );
+    const port = createSemanticVerifier(h.deps, {
+      ...META_BASE,
+      minVerifierTier: "medium",
+      verifyChain: ["claude", "workers_ai"],
+    });
+    const result = await port.verify({
+      claims: [chunkClaim("c1", "Calibration is required.", "Calibrate the antenna")],
+      evidence: [{ ...EVIDENCE[0]!, dataClass: "client_confidential" }],
+      route: routeOver("internal", ["claude", "workers_ai"]),
+      tenantPolicy: undefined,
+      composedWith: META_BASE.composedWith,
+    });
+    expect(h.adapters.get("workers_ai")!.calls).toHaveLength(0);
+    expect(result.verdicts[0]?.status).toBe("unsupported");
+    expect(result.verifiedBy).toBeNull();
+  });
+
   it("the tenant policy on the call is enforced by the gateway, not one fixed at wiring", async () => {
     const h = harness(
       {
