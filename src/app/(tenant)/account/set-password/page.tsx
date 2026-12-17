@@ -5,7 +5,7 @@ import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { buildIdentityPorts, type IdentityEnv } from "@/platform/identity/adapters";
 import { LOGIN_PATH } from "@/platform/identity/http-response";
 import { buildSetPasswordView, SET_PASSWORD_PATH } from "@/platform/identity/set-password";
-import { ROUTED_HOST_HEADER } from "@/platform/tenancy/page-host";
+import { pageRoutedHost } from "@/platform/tenancy/page-host";
 
 export const dynamic = "force-dynamic";
 
@@ -24,21 +24,31 @@ function identityEnv(): Partial<IdentityEnv> {
   }
 }
 
+/**
+ * Same bare-host guard as `resolvePageTenantContext` / login `loginPageRequest`. Kept local because
+ * `src/platform/tenancy/` does not export it: a folded or otherwise malformed stamp would throw
+ * inside `new Request` and the page would 500 instead of failing closed.
+ */
+const BARE_HOST = /^[A-Za-z0-9.-]+(?::\d{1,5})?$/;
+
 export default async function SetPasswordPage({
   searchParams,
 }: {
   searchParams: Promise<{ outcome?: string }>;
 }) {
   const headerList = await headers();
-  const routedHost = headerList.get(ROUTED_HOST_HEADER);
-  const cookie = headerList.get("cookie") ?? "";
+  const routedHost = pageRoutedHost(headerList);
+  const cookie = headerList.get("cookie");
   const params = await searchParams;
 
-  // Rebuild a Request the platform module can read: host from the proxy stamp (ADR-0006), cookie for
-  // the recovery session. Route handlers keep using request.url; pages never invent a tenant.
-  const url = routedHost !== null ? `https://${routedHost}${SET_PASSWORD_PATH}` : "invalid:";
+  // Rebuild a Request the platform module can read: host from the proxy stamp, read only through
+  // `pageRoutedHost` (ADR-0006 rule 2), cookie for the recovery session. A missing or malformed stamp
+  // becomes `invalid:`, which the view refuses. Route handlers keep using request.url; pages never
+  // invent a tenant.
+  const url =
+    routedHost === null || !BARE_HOST.test(routedHost) ? "invalid:" : `https://${routedHost}${SET_PASSWORD_PATH}`;
   const view = await buildSetPasswordView({
-    request: new Request(url, { headers: { cookie } }),
+    request: new Request(url, cookie === null ? undefined : { headers: { cookie } }),
     ports: buildIdentityPorts(identityEnv()),
     outcome: params.outcome,
   });
@@ -57,7 +67,7 @@ export default async function SetPasswordPage({
         : null;
 
   return (
-    <main>
+    <section>
       <h1>Choose a new password</h1>
       <p>Your other sessions on this workspace were signed out. Set a new password to continue.</p>
       {message !== null ? <p role="status">{message}</p> : null}
@@ -73,6 +83,6 @@ export default async function SetPasswordPage({
         </label>
         <button type="submit">Save password</button>
       </form>
-    </main>
+    </section>
   );
 }
