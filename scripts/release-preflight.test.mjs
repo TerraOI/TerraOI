@@ -77,6 +77,20 @@ describe("checkReleaseConfig: staging may not reference production resources", (
     expect(rules(r)).toContain("staging-uses-production-worker-name");
   });
 
+  it("takes the production Worker name from env.production when the top level is a -dev Worker (#466)", () => {
+    // #466 renamed both configs' top level to a `-dev` Worker so a bare deploy cannot reach production.
+    // The production name then lives only in env.production, and the staging check must still see it.
+    const c = config({ staging: { name: "terraoi-web" } });
+    c.name = "terraoi-web-dev";
+    c.services = services("terraoi-web-dev", "terraoi-extraction-dev");
+    const r = checkReleaseConfig(c, "staging");
+    expect(r.findings).toContainEqual({
+      rule: "staging-uses-production-worker-name",
+      env: "staging",
+      detail: "terraoi-web is the production Worker name",
+    });
+  });
+
   it("refuses a production route pattern under staging, including the wildcard", () => {
     const cases = [
       "terraoi.app/*",

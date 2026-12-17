@@ -1,4 +1,5 @@
 import postgres from "postgres";
+import { z } from "zod";
 
 import type { SessionStore, SessionTokenReplacement, StoredSession } from "./session-store";
 import { SESSION_KEY_SHAPE } from "./session-store";
@@ -6,8 +7,9 @@ import { SESSION_KEY_SHAPE } from "./session-store";
 /**
  * Hyperdrive-backed `SessionStore` (#75 option 1, ADR-0003 amendment).
  *
- * Connects as a login user that is `IN ROLE toi_session_worker`. Calls only the five
- * `toi_identity.*_session_v1` functions — never `SELECT` on `toi_identity.sessions`. A leaked
+ * Connects as a login user that is `IN ROLE toi_session_worker`. Calls only the six `toi_identity`
+ * functions that role may execute (the five `*_session_v1` and `revoke_user_sessions_v1`, #184) —
+ * never `SELECT` on `toi_identity.sessions`. A leaked
  * `SESSION_DB` credential can authenticate, insert, revoke and rotate sessions, but cannot read
  * tenant data and cannot recover token plaintext (ciphertext stays sealed under `SESSION_TOKEN_KEY`).
  *
@@ -60,18 +62,15 @@ function openFromBinding(binding: SessionDbBinding): SessionSql {
   return postgres(binding.connectionString, { prepare: false, max: 1 }) as unknown as SessionSql;
 }
 
-/**
- * Builds the store. Returns `null` when the binding is missing — the honest "unavailable" state —
- * rather than a throwing stub. Callers already treat `sessionStore() === null` as "cannot sign in".
- */
-export function createSessionStore(deps: SessionDbDeps): SessionStore | null {
-  const open: (() => SessionSql) | null =
-    deps.openSql ??
-    (deps.binding ? () => openFromBinding(deps.binding as SessionDbBinding) : null);
-  if (open === null) return null;
-  const openSql = open;
+function resolveOpener(deps: SessionDbDeps): (() => SessionSql) | null {
+  if (deps.openSql) return deps.openSql;
+  const binding = deps.binding;
+  return binding ? () => openFromBinding(binding) : null;
+}
 
-  async function withSql<T>(run: (sql: SessionSql) => Promise<T>): Promise<T> {
+/** One short-lived client per operation, closed whatever the operation's outcome. */
+function sqlRunner(openSql: () => SessionSql) {
+  return async function withSql<T>(run: (sql: SessionSql) => Promise<T>): Promise<T> {
     const sql = openSql();
     try {
       return await run(sql);
@@ -85,7 +84,17 @@ export function createSessionStore(deps: SessionDbDeps): SessionStore | null {
         console.error("session store client close failed", { step: "end" });
       }
     }
-  }
+  };
+}
+
+/**
+ * Builds the store. Returns `null` when the binding is missing — the honest "unavailable" state —
+ * rather than a throwing stub. Callers already treat `sessionStore() === null` as "cannot sign in".
+ */
+export function createSessionStore(deps: SessionDbDeps): SessionStore | null {
+  const openSql = resolveOpener(deps);
+  if (openSql === null) return null;
+  const withSql = sqlRunner(openSql);
 
   return {
     async insert(input: { sessionKey: string; session: StoredSession }): Promise<void> {
@@ -171,5 +180,34 @@ export function createSessionStore(deps: SessionDbDeps): SessionStore | null {
       );
       return rows[0]?.rotated === true;
     },
+  };
+}
+
+/** The reset revocation port's shape (`SignInCompletionPorts.revokeUserSessions`, unchanged by #182). */
+export type UserSessionRevoker = (input: { userId: string; host: string; now: number }) => Promise<boolean>;
+
+/**
+ * T-201 (#182, #183, #184): `toi_identity.revoke_user_sessions_v1` over the same `SESSION_DB` carrier.
+ * A completed password reset revokes every live session of the user on **every host of the routed
+ * host's organisation**; the database resolves host → organisation, so no organisation id is sent.
+ * `true` means the revocation ran, including when it revoked nothing (#183). A refused host or any
+ * other database error throws, which `completeSignIn` already answers as `unavailable`.
+ *
+ * Returns `null` without a binding, like `createSessionStore`: the port is then absent, never a stub.
+ */
+export function createUserSessionRevoker(deps: SessionDbDeps): UserSessionRevoker | null {
+  const openSql = resolveOpener(deps);
+  if (openSql === null) return null;
+  const withSql = sqlRunner(openSql);
+
+  return async ({ userId, host, now }) => {
+    if (!z.uuid().safeParse(userId).success) throw new Error("user id must be a uuid");
+    const at = toTimestamptz(now);
+    const rows = await withSql(async (sql) =>
+      sql<{ ran: unknown }>`select toi_identity.revoke_user_sessions_v1(${userId}, ${host}, ${at}) as ran`,
+    );
+    const ran = rows[0]?.ran;
+    if (typeof ran !== "boolean") throw new Error("revoke_user_sessions_v1 returned no boolean");
+    return ran;
   };
 }
