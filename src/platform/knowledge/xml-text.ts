@@ -41,8 +41,14 @@ export const START_TAG = /^<[^>]*>/;
  * run on to the next cell's `</c>`, swallowing that cell. Linear: that regex re-scanned the rest of
  * the part from every unclosed open tag, so 400 KB of bare `<row>` took seconds. Here the first `>`
  * and each prefix's close tags are found once, in one forward pass each, and reused.
+ * An element that never closes is skipped, as the regex skipped it; `onUnclosed` is then called, once
+ * per scan, so the caller can say that text was lost.
  */
-function* elementSpans(xml: string, name: string): Generator<[number, number], undefined> {
+function* elementSpans(
+  xml: string,
+  name: string,
+  onUnclosed?: () => void,
+): Generator<[number, number], undefined> {
   const open = new RegExp(`<${PREFIX}${name}${NAME_END}`, "g");
   const close = new RegExp(`<\\/${PREFIX}${name}>`, "g");
   // Close tags the forward pass has passed, per prefix, in order; `next` skips those already behind.
@@ -69,11 +75,19 @@ function* elementSpans(xml: string, name: string): Generator<[number, number], u
     closesDone = true;
     return -1;
   };
+  let unclosed = false;
+  const skipUnclosed = () => {
+    if (!unclosed) onUnclosed?.();
+    unclosed = true;
+  };
   let tagEnd = -1;
   for (let m = open.exec(xml); m !== null; m = open.exec(xml)) {
     const nameEnd = m.index + m[0].length;
     if (tagEnd < nameEnd) tagEnd = xml.indexOf(">", nameEnd);
-    if (tagEnd < 0) return;
+    if (tagEnd < 0) {
+      skipUnclosed();
+      return;
+    }
     if (tagEnd > nameEnd && xml[tagEnd - 1] === "/") {
       yield [m.index, tagEnd + 1];
       open.lastIndex = tagEnd + 1;
@@ -82,6 +96,7 @@ function* elementSpans(xml: string, name: string): Generator<[number, number], u
     const prefix = m[1] ?? "";
     const at = nextClose(prefix, tagEnd + 1);
     if (at < 0) {
+      skipUnclosed();
       open.lastIndex = m.index + 1;
       continue;
     }
@@ -91,9 +106,9 @@ function* elementSpans(xml: string, name: string): Generator<[number, number], u
   }
 }
 
-/** Whole `name` elements of `xml` (any prefix), in order. */
-export function* elements(xml: string, name: string): Generator<string, undefined> {
-  for (const [start, end] of elementSpans(xml, name)) yield xml.slice(start, end);
+/** Whole `name` elements of `xml` (any prefix), in order. `onUnclosed`: see `elementSpans`. */
+export function* elements(xml: string, name: string, onUnclosed?: () => void): Generator<string, undefined> {
+  for (const [start, end] of elementSpans(xml, name, onUnclosed)) yield xml.slice(start, end);
 }
 
 /** `xml` with every whole `name` element removed. */
