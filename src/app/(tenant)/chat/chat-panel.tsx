@@ -246,14 +246,15 @@ export function ChatPanel({ experts, notice, initial }: ChatPanelProps) {
  * be a leak. Only the platform-derived span is shown, never a chunk, record or run id.
  *
  * An `answered` or `partial` answer also carries T-302's rating controls (plan §7.4). They post the
- * run id to `/chat/feedback` and never touch the answer shown here. A refusal or an `unavailable`
- * answer has nothing answered to rate, and a withheld, unavailable or in-flight turn never reaches
- * this block. A resumed turn starts unrated: no read of the stored rating exists yet. "Save as
- * knowledge" stays absent until its audience picker exists (#307, D-53).
+ * run id to `/chat/feedback` and never touch the answer shown here. A `refused` answer offers only
+ * Incorrect and Suggest correction, so a wrongful refusal can be reported (#446, FAQ-0030). An
+ * `unavailable` answer is an outage and is not rated, and a withheld, unavailable or in-flight turn
+ * never reaches this block. A resumed turn starts unrated: no read of the stored rating exists yet.
+ * "Save as knowledge" stays absent until its audience picker exists (#307, D-53).
  */
 function AnswerBlock({ answer, reducedSearch: reduced }: { answer: Answer; reducedSearch: boolean }) {
   const limitations = answer.claims.flatMap((claim) => claim.limitations);
-  const rateable = answer.status === "answered" || answer.status === "partial";
+  const rateable = answer.status !== "unavailable";
   return (
     <div className={styles.answer} data-status={answer.status}>
       <p className={styles.summary}>{answer.summary}</p>
@@ -314,7 +315,7 @@ function AnswerBlock({ answer, reducedSearch: reduced }: { answer: Answer; reduc
           </ul>
         </details>
       )}
-      {rateable && <AnswerFeedback runId={answer.runId} />}
+      {rateable && <AnswerFeedback runId={answer.runId} refused={answer.status === "refused"} />}
     </div>
   );
 }
