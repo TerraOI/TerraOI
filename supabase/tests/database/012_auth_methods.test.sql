@@ -40,8 +40,13 @@
 -- removed member is never resurrected; anon is refused 42501 and a missing auth.uid() 28000. Its
 -- grant to `authenticated` is on 001's allow-list (FAQ-0010).
 --
--- Still not named here: the password-reset bookkeeping and the per-tenant Entra issuer policy. Neither
--- is in the merged schema; their assertions join this file with the migration that creates them.
+-- 43–57 are the reset revocation, `toi_identity.revoke_user_sessions_v1`
+-- (`20261217200000_reset_session_revocation.sql`): organisation-wide across company1's two hosts and
+-- nothing in company2 (#182), true even for zero rows (#183), refused hosts raise rather than answer,
+-- and only `toi_session_worker` may execute it (#184).
+--
+-- Still not named here: the per-tenant Entra issuer policy (#185). It is not in the merged schema; its
+-- assertions join this file with the migration that creates it.
 --
 -- pgTAP cannot run on a builder machine (FAQ-0009): CI's `database` job is the venue for every number
 -- below, and the plan count here is a claim CI checks, not local evidence. Fixtures are synthetic and
@@ -51,7 +56,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(42);
+select plan(57);
 
 -- ---------------------------------------------------------------- fixtures, in this transaction only
 -- `removed` is a status the merged check constraint allows and no seeded row holds, so it is created
@@ -575,6 +580,128 @@ select is((select result from t_claim where case_name = 'h_no_uid'), '28000',
   '41 an authenticated request with no auth.uid() is refused with 28000');
 select is((select result from t_claim where case_name = 'h_no_org'), '22023',
   '42 a null organization id is refused with 22023');
+
+-- ----------------------------------- 43–57: the reset revocation, revoke_user_sessions_v1 (#182–#184)
+-- `multi@example.test` (…0a4) is an active member of both tenants, so one user holds live sessions on
+-- company1's two hosts (seed.sql:49-50, one organisation) and on company2's. The call names company1's
+-- tenant host; #182 says every company1 host goes and company2's row stays. Times are fixed so each
+-- revoked_at can be compared exactly; p_now is 12:30.
+insert into public.organisations (id, slug, display_name, status, locale, timezone)
+values ('33333333-3333-4333-8333-333333333333', 't201-suspended', 'T201 Suspended', 'suspended', 'en', 'UTC');
+insert into public.tenant_domains (organisation_id, host, kind, status) values
+  ('33333333-3333-4333-8333-333333333333', 't201-suspended.terraoi.app', 'tenant', 'active'),
+  ('11111111-1111-4111-8111-111111111111', 't201-retired.terraoi.app', 'tenant', 'suspended');
+
+insert into toi_identity.sessions
+  (session_key, user_id, host, created_at, expires_at, revoked_at, key_version,
+   access_token_ciphertext, refresh_token_ciphertext, token_expires_at)
+values
+  ('t201rvc1' || repeat('A', 35), '00000000-0000-4000-8000-0000000000a4', 'company1.terraoi.app',
+   timestamptz '2026-11-14 11:00:00+00', timestamptz '2026-11-14 19:00:00+00', null, 'v1',
+   'v1.AAAAAAAAAAAAAAAA.GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG',
+   'v1.CCCCCCCCCCCCCCCC.HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH', timestamptz '2026-11-14 12:00:00+00'),
+  ('t201rvst' || repeat('A', 35), '00000000-0000-4000-8000-0000000000a4', 'company1-staging.terraoi.app',
+   timestamptz '2026-11-14 11:00:00+00', timestamptz '2026-11-14 19:00:00+00', null, 'v1',
+   'v1.AAAAAAAAAAAAAAAA.IIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIII',
+   'v1.CCCCCCCCCCCCCCCC.JJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJ', timestamptz '2026-11-14 12:00:00+00'),
+  -- issued after p_now (clock skew between two Worker requests): revoked at its own creation instant
+  ('t201rvlt' || repeat('A', 35), '00000000-0000-4000-8000-0000000000a4', 'company1.terraoi.app',
+   timestamptz '2026-11-14 12:45:00+00', timestamptz '2026-11-14 20:45:00+00', null, 'v1',
+   'v1.AAAAAAAAAAAAAAAA.KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK',
+   'v1.CCCCCCCCCCCCCCCC.LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL', timestamptz '2026-11-14 13:45:00+00'),
+  -- already signed out at 11:30: its revocation time is history and is not rewritten
+  ('t201rvol' || repeat('A', 35), '00000000-0000-4000-8000-0000000000a4', 'company1.terraoi.app',
+   timestamptz '2026-11-14 11:00:00+00', timestamptz '2026-11-14 19:00:00+00', timestamptz '2026-11-14 11:30:00+00', 'v1',
+   'v1.AAAAAAAAAAAAAAAA.MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM',
+   'v1.CCCCCCCCCCCCCCCC.NNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNN', timestamptz '2026-11-14 12:00:00+00'),
+  ('t201rvc2' || repeat('A', 35), '00000000-0000-4000-8000-0000000000a4', 'company2.terraoi.app',
+   timestamptz '2026-11-14 11:00:00+00', timestamptz '2026-11-14 19:00:00+00', null, 'v1',
+   'v1.AAAAAAAAAAAAAAAA.OOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOO',
+   'v1.CCCCCCCCCCCCCCCC.PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP', timestamptz '2026-11-14 12:00:00+00'),
+  -- another user on the same host: a reset is one user's
+  ('t201rvow' || repeat('A', 35), '00000000-0000-4000-8000-0000000000a1', 'company1.terraoi.app',
+   timestamptz '2026-11-14 11:00:00+00', timestamptz '2026-11-14 19:00:00+00', null, 'v1',
+   'v1.AAAAAAAAAAAAAAAA.QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ',
+   'v1.CCCCCCCCCCCCCCCC.RRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRR', timestamptz '2026-11-14 12:00:00+00');
+
+create function pg_temp.revoked_at(p_key_prefix text) returns text
+language sql security invoker set search_path = pg_temp as $fn$
+  select coalesce(to_char(s.revoked_at at time zone 'UTC', 'HH24:MI'), 'live')
+    from toi_identity.sessions s where s.session_key = p_key_prefix || repeat('A', 35);
+$fn$;
+
+select is(
+  toi_identity.revoke_user_sessions_v1('00000000-0000-4000-8000-0000000000a4', 'company1.terraoi.app',
+                                       timestamptz '2026-11-14 12:30:00+00'),
+  true,
+  '43 a reset on company1.terraoi.app answers true: the revocation ran (#183)');
+select is(pg_temp.revoked_at('t201rvc1') || ' ' || pg_temp.revoked_at('t201rvst'), '12:30 12:30',
+  '44 both company1 hosts lose the user''s live session, the sibling staging host included (#182)');
+select is(pg_temp.revoked_at('t201rvlt'), '12:45',
+  '45 a row created after p_now is revoked at its own created_at, so revoked_at >= created_at holds');
+select is(pg_temp.revoked_at('t201rvol'), '11:30',
+  '46 a session already signed out keeps its original revocation time');
+select is(pg_temp.revoked_at('t201rvc2'), 'live',
+  '47 the same user''s session in company2 is untouched: a company1 reset stays in company1 (#182)');
+select is(pg_temp.revoked_at('t201rvow'), 'live',
+  '48 another user''s session on the same host is untouched');
+select is(
+  toi_identity.revoke_user_sessions_v1('00000000-0000-4000-8000-0000000000a2', 'company1.terraoi.app',
+                                       timestamptz '2026-11-14 12:30:00+00'),
+  true,
+  '49 a user with no live session still gets true: zero rows revoked is a revocation that ran (#183)');
+
+select throws_ok(
+  $$ select toi_identity.revoke_user_sessions_v1('00000000-0000-4000-8000-0000000000a4', 'nowhere.terraoi.app', timestamptz '2026-11-14 12:30:00+00') $$,
+  'P0002', 'host does not resolve to an active organisation',
+  '50 an unknown host raises; it is never read as "nothing to revoke" (#182)');
+select throws_ok(
+  $$ select toi_identity.revoke_user_sessions_v1('00000000-0000-4000-8000-0000000000a4', 't201-suspended.terraoi.app', timestamptz '2026-11-14 12:30:00+00') $$,
+  'P0002', 'host does not resolve to an active organisation',
+  '51 an active host of a suspended organisation raises');
+select throws_ok(
+  $$ select toi_identity.revoke_user_sessions_v1('00000000-0000-4000-8000-0000000000a4', 't201-retired.terraoi.app', timestamptz '2026-11-14 12:30:00+00') $$,
+  'P0002', 'host does not resolve to an active organisation',
+  '52 an inactive host of an active organisation raises, as resolve_tenant_host returns no row for it');
+select throws_ok(
+  $$ select toi_identity.revoke_user_sessions_v1('00000000-0000-4000-8000-0000000000a4', 'Company1.terraoi.app:443', timestamptz '2026-11-14 12:30:00+00') $$,
+  '22023', 'host must be a normalized bare hostname',
+  '53 a host that is not a normalized bare hostname raises 22023, the resolve_tenant_host guard');
+select throws_ok(
+  $$ select toi_identity.revoke_user_sessions_v1(null, 'company1.terraoi.app', timestamptz '2026-11-14 12:30:00+00') $$,
+  '22023', 'user id and time are required',
+  '54 a null user id raises 22023');
+
+select ok(
+  not has_function_privilege('anon', 'toi_identity.revoke_user_sessions_v1(uuid, text, timestamptz)', 'execute')
+  and not has_function_privilege('authenticated', 'toi_identity.revoke_user_sessions_v1(uuid, text, timestamptz)', 'execute')
+  and not has_function_privilege('service_role', 'toi_identity.revoke_user_sessions_v1(uuid, text, timestamptz)', 'execute'),
+  '55 anon, authenticated and service_role cannot execute revoke_user_sessions_v1 (#184)');
+select ok(has_function_privilege('toi_session_worker', 'toi_identity.revoke_user_sessions_v1(uuid, text, timestamptz)', 'execute'),
+  '56 toi_session_worker can execute revoke_user_sessions_v1 (#184)');
+
+-- Runtime, as the worker: it holds no privilege on public, so this proves the definer resolves the
+-- host itself. Captured under the role (016 pattern) and asserted after reset.
+create function pg_temp.try_revoke_as_worker() returns text
+language plpgsql security invoker as $fn$
+begin
+  begin
+    return toi_identity.revoke_user_sessions_v1('00000000-0000-4000-8000-0000000000a4',
+      'company2.terraoi.app', timestamptz '2026-11-14 12:30:00+00')::text;
+  exception when others then
+    return sqlstate::text;
+  end;
+end;
+$fn$;
+
+grant toi_session_worker to postgres;
+set local role toi_session_worker;
+create temporary table t_worker_revoke (result text not null);
+insert into t_worker_revoke select pg_temp.try_revoke_as_worker();
+reset role;
+
+select is((select result from t_worker_revoke) || ' ' || pg_temp.revoked_at('t201rvc2'), 'true 12:30',
+  '57 (final) toi_session_worker runs it at runtime: a company2 reset revokes the company2 session');
 
 select * from finish();
 rollback;
