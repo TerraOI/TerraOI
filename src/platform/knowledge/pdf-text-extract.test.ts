@@ -259,6 +259,17 @@ describe("extractPdfTextLayer", () => {
     expect(result.notes).toEqual(["unsupported_filter_unparsed", "no_text_layer"]);
   });
 
+  it.each([
+    ["a /Filter name inside an array value", "<< /Length {length} /K [/Filter /FlateDecode] >>"],
+    ["a /Filter name that is a value", "<< /Type /Filter /FlateDecode /Length {length} >>"],
+  ])("%s, a strict /Filter no reader's parse finds, routes, never the inflated bytes published", async (_label, dict) => {
+    // pdftotext shows nothing of either: to poppler the dictionary has no filter, so the zlib bytes
+    // are the content stream as stored.
+    const result = await extractPdfTextLayer(await syntheticPdfWithContentStream(dict, await deflateZlib(ascii(STORED))));
+    expect(result).toMatchObject({ outcome: "no_text_layer", pages: [], text: "" });
+    expect(result.notes).toEqual(["unsupported_filter_unparsed", "no_text_layer"]);
+  });
+
   it("a repeated /Filter that agrees with the strict chain is still read", async () => {
     const once = await deflateZlib(ascii(STORED));
     const result = await extractPdfTextLayer(await syntheticPdfWithContentStream("<< /Length {length} /Filter /FlateDecode /Filter /FlateDecode >>", once));

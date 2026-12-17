@@ -456,14 +456,14 @@ describe("verifyCapturedObject meters the readings a real reader takes of a stre
     ["a file specification string", "<< /Length {length} /F (synthetic-external.bin) >>"],
     ["a file specification dictionary", "<< /Length {length} /F << /Type /Filespec /F (synthetic-external.bin) >> >>"],
     ["an external-file filter (/FFilter)", "<< /Length {length} /F (synthetic-external.bin) /FFilter /FlateDecode >>"],
-  ])("a /F that is %s names no filter of the stored bytes: no note, and nothing inflated", async (_label, dict) => {
-    // §7.3.8.2 (Table 5): such a /F says the data lives in an external file, so no reader decodes the
-    // stored bytes, and every reading of the dictionary takes them as stored: zlib bytes there are
-    // data, not a stream any reader inflates.
+  ])("a /F that is %s names no filter of the stored bytes: no note, but zlib bytes there are still metered", async (_label, dict) => {
+    // §7.3.8.2 (Table 5): such a /F says the data lives in an external file, so no reading of this
+    // dictionary decodes the stored bytes. Capture still inflates zlib bytes at any data start, since
+    // which dictionary a reader pairs with them is not decided here (`StreamMeter`'s known false positive).
     const result = await verify(await syntheticPdfWithContentStream(dict, await flate(100)), BOMB_LIMIT);
     expect(result).toMatchObject({ ok: true, outcome: "verified" });
     expect(result.notes.filter((n) => n.startsWith("unsupported_filter_"))).toEqual([]);
-    expect(await verify(await syntheticPdfWithContentStream(dict, await flate(2_000_000)), BOMB_LIMIT)).toMatchObject({ ok: true, outcome: "verified" });
+    expect(await verify(await syntheticPdfWithContentStream(dict, await flate(2_000_000)), BOMB_LIMIT)).toMatchObject({ ok: false, reason: "decompression_bomb" });
   });
 
   it("a reading whose bytes have no zlib header was a guess: noted, not malformed_pdf", async () => {
@@ -521,11 +521,14 @@ describe("verifyCapturedObject meters the readings a real reader takes of a stre
     }
   });
 
-  it("an ASCII85 layer that expands past the budget by itself is refused", async () => {
-    // `z` is four zero bytes from one character: 300,000 of them decode to 1.2 MB.
+  it("an ASCII85 layer is decoded only as far as the zlib header a reader checks first", async () => {
+    // `z` is four zero bytes from one character: 300,000 of them decode to 1.2 MB, but a reader's
+    // FlateDecode reads its two header bytes, finds none, and decodes no further; nor does capture.
     const bytes = await syntheticPdfWithContentStream("<< /Length {length} /Filter [/A85 /Fl] >>", ascii(`${"z".repeat(300_000)}~>`));
-    expect(await verify(bytes, BOMB_LIMIT)).toMatchObject({ ok: false, reason: "decompression_bomb" });
-    expect(await verify(bytes)).toMatchObject({ ok: true, outcome: "verified" });
+    expect(await verify(bytes, BOMB_LIMIT)).toMatchObject({ ok: true, outcome: "verified" });
+    // Behind a zlib header, every byte the layer decodes is charged.
+    const headed = await syntheticPdfWithContentStream("<< /Length {length} /Filter [/A85 /Fl] >>", ascii(`Gana6${"z".repeat(300_000)}~>`));
+    expect(await verify(headed, BOMB_LIMIT)).toMatchObject({ ok: false, reason: "decompression_bomb" });
   });
 
   it("stays linear on 2,000 streams that each carry many /F and /Filter keys", async () => {
@@ -1115,8 +1118,6 @@ describe("verifyCapturedObject's metering backstop", () => {
       ["/AHx /A85 /Fl", async (size: number) => asciiHexEncode(unmarked(await zlib(size), "a85"))],
       ["/AHx /A85 /Fl", async (size: number) => unmarked(unmarked(await zlib(size), "a85"), "hex")],
       ["/AHx /A85 /AHx /Fl", async (size: number) => asciiHexEncode(unmarked(asciiHexEncode(await zlib(size)), "a85"))],
-      // ASCII85 of `z`s, four zero bytes each: charged as it is decoded, though no zlib stream follows.
-      ["/AHx /A85 /Fl", async (size: number) => asciiHexEncode(ascii("z".repeat(size < 1_000 ? 100 : 60_000)))],
     ] as const) {
       const dict = `<< /Length {length} /Filter [${chain}] >>`;
       expect(await verify(await withObjects(object(90, dict, await build(2_000_000))), LIMIT), chain).toMatchObject({ ok: false, reason: "decompression_bomb" });
@@ -1124,19 +1125,54 @@ describe("verifyCapturedObject's metering backstop", () => {
     }
   });
 
-  it("does not meter a text layer over a bomb that no name it reads says is there (the documented residual)", async () => {
-    // `StreamMeter`'s residual: the stored bytes are ASCIIHex, not a zlib header, and the names that
-    // say so sit behind a reference or nowhere. The extractor routes each of these streams (it never
-    // decodes them); only a third-party reader on the box could inflate them, and its parsers are
-    // isolated (plan §7). Pinned so that a change here is a decision, not an accident.
+  it("meters a chain a reader fetches through references, one level for the value and one for each element", async () => {
+    // pdftotext decodes each of these bombs: `/Filter 93 0 R` fetches the array, and each reference in
+    // an array fetches a name.
     const hex = asciiHexEncode(await zlib(2_000_000));
     for (const [dict, extra] of [
       ["<< /Length {length} /Filter 93 0 R >>", "93 0 obj\n[/AHx /Fl]\nendobj\n"],
-      ["<< /Length {length} /Filter [/AHx 90 0 R] >>", "90 0 obj\n/FlateDecode\nendobj\n"],
-      ["<< /Length {length} >>", ""],
+      ["<< /Length {length} /Filter [/AHx 94 0 R] >>", "94 0 obj\n/FlateDecode\nendobj\n"],
+      ["<< /Length {length} /F [95 0 R /Fl] >>", "95 0 obj %c\n/AHx\nendobj\n"],
+      ["<< /Length {length} /Filter 93 0 R >>", "93 0 obj\n[95 0 R 94 0 R]\nendobj\n94 0 obj /Fl endobj\n95 0 obj /ASCIIHexDecode endobj\n"],
     ] as const) {
-      expect(await verify(await withObjects(object(90, dict, hex), ascii(extra)), LIMIT), dict).toMatchObject({ ok: true, outcome: "verified" });
+      expect(await verify(await withObjects(object(90, dict, hex), ascii(extra)), LIMIT), dict).toMatchObject({ ok: false, reason: "decompression_bomb" });
     }
+  });
+
+  it("does not meter a text layer over a bomb that no name says is there (the documented residual)", async () => {
+    // `StreamMeter`'s residual: the stored bytes are ASCIIHex, not a zlib header, and no array in the
+    // file names a text layer before a FlateDecode. The extractor routes such a stream (it never
+    // decodes it); only a third-party reader on the box could, and its parsers are isolated (plan §7).
+    // Pinned so that a change here is a decision, not an accident.
+    const hex = asciiHexEncode(await zlib(2_000_000));
+    expect(await verify(await withObjects(object(90, "<< /Length {length} >>", hex)), LIMIT)).toMatchObject({ ok: true, outcome: "verified" });
+  });
+
+  it.each([
+    ["a comment", "%stream"],
+    ["a string", "(stream)"],
+    ["a keyword", "stream"],
+  ])("meters a chain whose key and data sit in different objects, %s between them", async (_label, between) => {
+    // A dictionary left open before an `endobj`, and an unfiltered-looking object after it: a reader
+    // may pair the key with the later data (pdftotext decodes each bomb), however the objects scan.
+    for (const [filter, encode] of [
+      ["/Filter /FlateDecode", async (size: number) => zlib(size)],
+      ["/Filter [/AHx /Fl]", async (size: number) => asciiHexEncode(await zlib(size))],
+      ["/Filter [/A85 /Fl]", async (size: number) => ascii85Encode(await zlib(size))],
+    ] as const) {
+      const data = await encode(2_000_000);
+      const text = concatBytes([ascii(`90 0 obj\n<< ${filter} /Length ${data.length}\nendobj\n${between}\n91 0 obj\n<< /Type /XObject >>\nstream\n`), data, ascii("\nendstream\nendobj\n")]);
+      expect(await verify(await withObjects(text), LIMIT), filter).toMatchObject({ ok: false, reason: "decompression_bomb" });
+    }
+  });
+
+  it("refuses more candidate chains than it tries", async () => {
+    // Seventeen distinct chains of a FlateDecode and more, spelled as arrays anywhere.
+    const layers = ["/AHx", "/A85", "/RL", "/Fl"];
+    const arrays = Array.from({ length: 17 }, (_, i) => `[${layers[i % 4]} ${layers[Math.floor(i / 4) % 4]} ${i >= 16 ? "/RL /RL " : ""}/Fl]`).join(" ");
+    const bytes = await withObjects(ascii(`90 0 obj\n<< /K ${arrays} >>\nendobj\n`));
+    expect(await verify(bytes)).toMatchObject({ ok: false, outcome: "quarantined", reason: "scan_truncated" });
+    expect(await verify(await withObjects(ascii(`90 0 obj\n<< /K ${arrays.slice(0, arrays.lastIndexOf("["))} >>\nendobj\n`)))).toMatchObject({ ok: true });
   });
 
   it("charges what a zlib stream put out before it went bad, across streams", async () => {
@@ -1173,21 +1209,15 @@ describe("verifyCapturedObject's metering backstop", () => {
     }
   });
 
-  it("verifies a large uncompressed solid image whose first two bytes happen to form a zlib header", async () => {
-    // #18950A: 0x18 0x95 is CM 8 with a valid checksum, and the pixels after it inflate past 64 MB. No
-    // reading of the image's dictionary names a filter and no other key sits before it, so its data
-    // is stored to every reader, not a stream any of them inflates.
+  it("refuses a large uncompressed solid image whose first two bytes happen to form a zlib header (the known false positive)", async () => {
+    // #18950A: 0x18 0x95 is CM 8 with a valid checksum, and the pixels after it inflate past 64 MB.
+    // Every reading of the image's own dictionary stores them, but a reader that pairs this data with
+    // another object's filter would inflate it, and capture decides on the bytes alone (`StreamMeter`).
+    // Pinned so that a change here is a decision, not an accident.
     const pixels = new Uint8Array(800 * 600 * 3);
     for (let i = 0; i < pixels.length; i += 3) pixels.set([0x18, 0x95, 0x0a], i);
     const dict = "<< /Type /XObject /Subtype /Image /Width 800 /Height 600 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length {length} >>";
-    expect(await verify(await withObjects(object(90, dict, pixels)))).toMatchObject({ ok: true, outcome: "verified" });
-    // The same bytes behind a key that names a filter, in the image's dictionary or just before it, are inflated.
-    for (const [label, other, image] of [
-      ["/F in the dictionary", "", dict.replace("/Length", "/F /Fl /Length")],
-      ["a /Filter key just before", "91 0 obj\n<< /Filter /FlateDecode >>\nendobj\n", dict],
-    ] as const) {
-      expect(await verify(await withObjects(ascii(other), object(90, image, pixels))), label).toMatchObject({ ok: false, reason: "decompression_bomb" });
-    }
+    expect(await verify(await withObjects(object(90, dict, pixels)))).toMatchObject({ ok: false, reason: "decompression_bomb" });
   });
 
   it.each([
@@ -1229,6 +1259,27 @@ describe("verifyCapturedObject's metering backstop", () => {
     const bomb = rl(await zlib(2_000_000));
     const text = concatBytes([ascii("90 0 obj\n<< /Filter [/RL /Fl] /Length "), ascii(String(bomb.length)), ascii(" >>\nstream  \n"), bomb, ascii("\nendstream\nendobj\n")]);
     expect(await verify(await withObjects(text), LIMIT)).toMatchObject({ ok: false, reason: "decompression_bomb" });
+  });
+
+  it.each([
+    ["/F and a comment", "/F%"],
+    ["an escaped /F and a comment", "/#46%"],
+    ["/F, an array and a comment", "/F [/AHx %"],
+    ["/Filter and a comment", "/Filter%"],
+    ["arrays of references in comments", "[8 0 R %[9 0 R\n"],
+  ])("stays under the time limit on 20 MB of %s, one line", async (_label, unit) => {
+    // Each key or bracket is followed by a comment that runs to the end of the file: crossed once.
+    const { result, ms } = await timed(ascii(`%PDF-1.7\n${unit.repeat(Math.floor(20_000_000 / unit.length))}\n%%EOF\n`));
+    expect(ms).toBeLessThan(750);
+    expect(result).toMatchObject({ ok: true, outcome: "verified" });
+  });
+
+  it("stays under the time limit on 20 MB of name objects and arrays that reference them", async () => {
+    for (const unit of ["1 0 obj /AHx endobj ", "[1 0 R 2 0 R /Fl] ", "[/AHx /Fl]\nstream\n78\n"]) {
+      const { result, ms } = await timed(ascii(`%PDF-1.7\n${unit.repeat(Math.floor(20_000_000 / unit.length))}%%EOF\n`));
+      expect(ms, unit).toBeLessThan(750);
+      expect([null, "scan_truncated"], unit).toContain(result.reason);
+    }
   });
 
   it("stays under the time limit on 4,000 small streams the backstop inflates", async () => {

@@ -2,10 +2,9 @@ import { constants, deflateSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import { ascii, ascii85Encode, concatBytes, deflateZlib, longCodeDeflateBlock, tinyDynamicDeflateBlocks } from "./fixtures";
 import {
+  candidateChains,
   decodeTextLayer,
   detectPdfFeatures,
-  filterKeys,
-  meteredChain,
   readStream,
   type LayerReader,
   type TextLayer,
@@ -297,6 +296,14 @@ describe("decodeTextLayer", () => {
     expect(decodeTextLayer(ascii("\x01ab\x80cd"), 0, "RunLengthDecode", "poppler", 100)).toMatchObject({ consumed: 4 });
   });
 
+  it("leaves a part pair or group at the end of a cut input for the bytes after it, unless final", () => {
+    const bytes = (text: string, layer: TextLayer, final: boolean) => Array.from(decodeTextLayer(ascii(text), 0, layer, "poppler", 100, final).data);
+    expect(bytes("41424", "ASCIIHexDecode", true)).toEqual([0x41, 0x42, 0x40]);
+    expect(bytes("41424", "ASCIIHexDecode", false)).toEqual([0x41, 0x42]);
+    expect(bytes("87cURD]", "ASCII85Decode", true)).toHaveLength(5);
+    expect(bytes("87cURD]", "ASCII85Decode", false)).toHaveLength(4);
+  });
+
   it("decodes junk each reader's way and says so, so a stray byte cannot hide what either inflates", () => {
     // ASCIIHex: poppler takes a byte that is neither a hex digit nor whitespace as a 0 digit (NUL
     // too: it is not C whitespace); pdf.js skips it.
@@ -562,49 +569,59 @@ describe("streamDataStarts", () => {
   });
 });
 
-describe("filterKeys and meteredChain", () => {
-  const keys = (text: string): [number, string[]][] => {
-    const found: [number, string[]][] = [];
-    filterKeys(ascii(text), (at, names) => found.push([at, names]) > 0);
-    return found;
-  };
+describe("candidateChains", () => {
+  const chains = (text: string) => candidateChains(ascii(text))?.map((chain) => chain.join(" "));
 
-  it("reads every /Filter and /F key wherever it sits, escapes decoded, values a reader takes", () => {
-    expect(keys("<< /Filter /FlateDecode >>")).toEqual([[3, ["FlateDecode"]]]);
-    expect(keys("<< /Foo >> /F#69lter [/A#48x /Fl] (/F [/AHx /Fl]) >>")).toEqual([
-      [11, ["AHx", "Fl"]],
-      [35, ["AHx", "Fl"]],
+  it("reads every array anywhere with a FlateDecode and more, escapes decoded, metered filters only", () => {
+    expect(chains("<< /Filter [/AHx /Fl] >>")).toEqual(["ASCIIHexDecode FlateDecode"]);
+    // In a string or a comment too, under any key or none; one lone FlateDecode is no chain.
+    expect(chains("(/K [/A#385 /F#6c]) % [/FlateDecode /FlateDecode]\n [/Fl] /Filter /Fl")).toEqual([
+      "ASCII85Decode FlateDecode",
+      "FlateDecode FlateDecode",
     ]);
-    expect(keys("/Filter /Fl /Filter [/A85 6 0 R /Fl] /F (file) /F 4 /Fl /Fo /Filters /F")).toEqual([
-      [0, ["Fl"]],
-      [12, ["A85", UNREADABLE_FILTER, "Fl"]],
+    // `/Crypt`, image codecs and unknown names pass bytes through; LZW and no FlateDecode: nothing.
+    expect(chains("[/Crypt /RL /DCTDecode /Fl] [/LZW /Fl] [/AHx /A85] [/AHx /Fl] [/ASCIIHexDecode /FlateDecode]")).toEqual([
+      "RunLengthDecode FlateDecode",
+      "ASCIIHexDecode FlateDecode",
     ]);
-    expect(keys(`/F [${"/RL ".repeat(9)}]`)).toEqual([[0, [...Array<string>(8).fill("RL"), "more_filters"]]]);
-    expect(keys("/F [/AHx %c\n /Fl]")).toEqual([[0, ["AHx", "Fl"]]]);
+    expect(chains("[/AHx %c\n /Fl]")).toEqual(["ASCIIHexDecode FlateDecode"]);
   });
 
-  it("stays linear on 20 MB of keys and names", () => {
-    for (const unit of ["/F/x", "/F [/AHx /Fl] ", "/F [/F [/F ", `/F [/${"#41".repeat(500)} `]) {
+  it("reads each reference in an array as any `N G obj /Name` object numbered N, or as no filter without one", () => {
+    expect(chains("8 0 obj /AHx endobj [8 0 R /Fl]")).toEqual(["ASCIIHexDecode FlateDecode"]);
+    expect(chains("8 0obj %c\n/A85 endobj 9 0 obj /Fl endobj [8 0 R 9 0R]")).toEqual(["ASCII85Decode FlateDecode"]);
+    // Two objects 8: either may be the one a reader's xref points at.
+    expect(chains("8 0 obj /AHx endobj 8 1 obj /RL endobj [8 0 R 8 %c\n 0 R /Fl]")?.sort()).toEqual(
+      ["ASCIIHexDecode ASCIIHexDecode FlateDecode", "ASCIIHexDecode RunLengthDecode FlateDecode", "RunLengthDecode ASCIIHexDecode FlateDecode", "RunLengthDecode RunLengthDecode FlateDecode"].sort(),
+    );
+    // A name a reader passes bytes through may be what it fetches too.
+    expect(chains("8 0 obj /AHx endobj 8 1 obj /Crypt endobj [8 0 R /RL /Fl]")?.sort()).toEqual(
+      ["ASCIIHexDecode RunLengthDecode FlateDecode", "RunLengthDecode FlateDecode"].sort(),
+    );
+    // A header that does not read back as `N G` may be any object.
+    expect(chains("x 0 obj /AHx endobj [3 0 R /Fl]")).toEqual(["ASCIIHexDecode FlateDecode"]);
+    expect(chains("[3 0 R 4 0 R /Fl] 7 0 obj << /Type /Page >> endobj")).toEqual([]);
+  });
+
+  it("refuses more than it reads: chains, elements, readings of references", () => {
+    const layers = ["/AHx", "/A85", "/RL", "/Fl"];
+    const sixteen = Array.from({ length: 16 }, (_, i) => `[${layers[i % 4]} ${layers[i >> 2]} /Fl]`).join(" ");
+    expect(chains(sixteen)).toHaveLength(16);
+    expect(chains(`${sixteen} [/RL /RL /RL /Fl]`)).toBeUndefined();
+    expect(chains(`[${"/AHx ".repeat(7)}/Fl]`)).toHaveLength(1);
+    expect(chains(`[${"/AHx ".repeat(8)}/Fl]`)).toBeUndefined();
+    expect(chains(`[${"/Kid ".repeat(500)}] [${"9 0 R ".repeat(500)}]`)).toEqual([]);
+    expect(chains(`1 0 obj /AHx endobj 1 0 obj /RL endobj ${"[1 0 R 1 0 R /Fl] ".repeat(1000)}`)).toHaveLength(4);
+    expect(chains(`1 0 obj /AHx endobj 1 0 obj /RL endobj ${"[1 0 R 1 0 R /Fl] ".repeat(2000)}`)).toBeUndefined();
+  });
+
+  it("stays linear on 20 MB of arrays, names, references and comments", () => {
+    for (const unit of ["[/AHx /Fl] ", "[/F [/F [/F ", "[/AHx %", "[%", `[/${"#41".repeat(500)} `, "[1 0 R 2 0 R ", "1 0 obj /Kid ", "[/a %[/a\n/a "]) {
       const bytes = ascii(unit.repeat(Math.floor(20_000_000 / unit.length)));
-      let count = 0;
       const started = performance.now();
-      filterKeys(bytes, () => (count += 1) > 0);
+      candidateChains(bytes);
       expect(performance.now() - started, unit).toBeLessThan(750);
-      expect(count, unit).toBeGreaterThan(0);
     }
-  });
-
-  it("meters a chain with a FlateDecode in it, past the names it does not meter", () => {
-    expect(meteredChain(["AHx", "Fl"])).toEqual(["ASCIIHexDecode", "FlateDecode"]);
-    expect(meteredChain(["A85", "RunLengthDecode", "Fl", "RL"])).toEqual(["ASCII85Decode", "RunLengthDecode", "FlateDecode", "RunLengthDecode"]);
-    // `/Crypt` (a reader passes an unencrypted file through it), a name pdf.js does not know, a
-    // reference, LZW: skipped, so what follows is metered.
-    expect(meteredChain(["Crypt", "AHx", "Fl"])).toEqual(["ASCIIHexDecode", "FlateDecode"]);
-    expect(meteredChain(["Foo", "AHx", UNREADABLE_FILTER, "Fl"])).toEqual(["ASCIIHexDecode", "FlateDecode"]);
-    expect(meteredChain(["FlateDecode", "FlateDecode", "DCTDecode", "AHx"])).toEqual(["FlateDecode", "FlateDecode", "ASCIIHexDecode"]);
-    expect(meteredChain(["LZWDecode", "Fl"])).toEqual(["FlateDecode"]);
-    expect(meteredChain(["AHx", "A85"])).toEqual([]);
-    expect(meteredChain([...Array<string>(8).fill("AHx"), "more_filters"])).toBeNull();
   });
 });
 

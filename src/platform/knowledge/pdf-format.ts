@@ -286,7 +286,8 @@ function readFilterValue(text: string, at: number): string[] {
  * Nor with a chain a real reader may not take. poppler and pdf.js read `#xx` escapes (§7.3.5), §8.9.7's
  * abbreviations, `/F` as the filter, the last of two `/Filter` keys, keys past an early `>>` and
  * references (`readerFilterValues`): any `/Filter` or `/F` value at the dictionary's own level that
- * spells another chain, or a dictionary a reader-style parse does not close, makes it `[UNREADABLE_FILTER]`.
+ * spells another chain, a strict chain with no such value, or a dictionary a reader-style parse does
+ * not close, makes it `[UNREADABLE_FILTER]`.
  */
 export function parseFilterChain(dict: string): string[] {
   const bytes = new Uint8Array(dict.length);
@@ -300,7 +301,9 @@ function filterChains(dict: string, values: string[][] | null): { filters: strin
   if (strict === null) return { filters: [UNREADABLE_FILTER], strict: [UNREADABLE_FILTER] };
   const expected = strict.map(decodeNameText).join("/");
   const agrees = (names: readonly string[]) => strict.length > 0 && names.filter((name) => name !== MORE_FILTERS).join("/") === expected;
-  return { filters: values !== null && values.every(agrees) ? strict : [UNREADABLE_FILTER], strict };
+  // A strict chain no reading finds (`/K [/Filter /Fl]`, `/Type /Filter /Fl`) is no agreement either.
+  const read = values !== null && (strict.length === 0 || values.length > 0) && values.every(agrees);
+  return { filters: read ? strict : [UNREADABLE_FILTER], strict };
 }
 
 /** The strict scan behind `parseFilterChain`: null when the dictionary does not balance. */
@@ -368,17 +371,25 @@ function decodeName(bytes: Uint8Array, at: number, max: number): { name: string;
   return { name, next: i };
 }
 
-/** `N G R` (§7.3.10) from `at`: the index past the `R`, or -1. */
-function referenceEnd(bytes: Uint8Array, at: number): number {
+/**
+ * `N G R` (§7.3.10) from `at` as poppler's and pdf.js's lexers cut it (a sign, comments, no space
+ * before the `R`): N, and the index past the `R`; null when none is there. `skip` crosses space and comments.
+ */
+function referenceAt(bytes: Uint8Array, at: number, skip = (i: number) => skipSpaceAndCommentBytes(bytes, i, bytes.length)): { number: number; end: number } | null {
   let i = at;
+  let number = 0;
   for (let part = 0; part < 2; part += 1) {
+    if (bytes[i] === 0x2b || bytes[i] === 0x2d) i += 1; // `+`, `-`
     const digits = i;
-    while (isDigit(bytes[i])) i += 1;
-    if (i === digits || PDF_SPACE[bytes[i] as number] !== 1) return -1;
-    while (PDF_SPACE[bytes[i] as number] === 1) i += 1;
+    for (; isDigit(bytes[i]); i += 1) if (part === 0) number = Math.min(number * 10 + (bytes[i] as number) - 0x30, 2 ** 31);
+    const next = i === digits ? i : skip(i);
+    if (next === i && (i === digits || part === 0)) return null;
+    i = next;
   }
-  return bytes[i] === 0x52 && (i + 1 >= bytes.length || NAME_END[bytes[i + 1] as number] === 1) ? i + 1 : -1;
+  return bytes[i] === 0x52 && (i + 1 >= bytes.length || NAME_END[bytes[i + 1] as number] === 1) ? { number, end: i + 1 } : null;
 }
+
+const referenceEnd = (bytes: Uint8Array, at: number): number => referenceAt(bytes, at)?.end ?? -1;
 
 /**
  * The filter names a value at `at` spells to a reader, escapes decoded: a reference is
@@ -914,7 +925,9 @@ export type LayerReader = "poppler" | "pdfjs";
 
 /**
  * Decodes one text layer from `at` as `reader` does, to its end-of-data marker or the input's end,
- * stopping past `limit` bytes out; `consumed` is the input read. `diverged` says the readers differ
+ * stopping past `limit` bytes out; `consumed` is the input read. Not `final` (`input` is only the
+ * start of a layer's output), a part digit pair or group at its end is left for the bytes after it,
+ * so what comes out is the start of what the whole would. `diverged` says the readers differ
  * here: an ASCIIHex non-digit is a 0 to poppler and skipped by pdf.js; ASCII85 NUL and form feed are
  * whitespace to poppler, digits to pdf.js (any other byte but `~` is a digit; groups wrap at 2^32).
  */
@@ -924,6 +937,7 @@ export function decodeTextLayer(
   layer: TextLayer,
   reader: LayerReader,
   limit: number,
+  final = true,
 ): { data: Uint8Array; consumed: number; diverged: boolean } {
   let out = new Uint8Array(Math.min(Math.max(limit, 0), 1 << 16) + 132);
   let n = 0;
@@ -958,7 +972,7 @@ export function decodeTextLayer(
       out[n++] = (high << 4) | digit;
       high = -1;
     }
-    if (high >= 0 && n <= limit) {
+    if (high >= 0 && n <= limit && final) {
       grow(1);
       out[n++] = high << 4;
     }
@@ -993,7 +1007,7 @@ export function decodeTextLayer(
       group = 0;
       count = 0;
     }
-    if (count > 1 && n <= limit) {
+    if (count > 1 && n <= limit && final) {
       for (let k = count; k < 5; k += 1) group = (group * 85 + 84) >>> 0;
       grow(4);
       for (let k = 0; k < count - 1; k += 1) out[n++] = (group >>> (24 - 8 * k)) & 0xff;
@@ -1027,27 +1041,152 @@ const METERED_FILTERS = new Map<string, MeteredFilter>([
   [FLATE_FILTER, FLATE_FILTER],
 ]);
 
+/** Bounds on `candidateChains`: past any, capture refuses the file (`scan_truncated`), never passes it half-read. */
+export const MAX_CANDIDATE_CHAINS = 16;
+const MAX_NAME_OBJECTS = 4096;
+const MAX_CHAIN_READINGS = 4096;
+
 /**
- * The filters capture meters of decoded names, in order. Others are skipped, the safe side (`/Crypt`
- * and names pdf.js does not know pass bytes through). [] with no FlateDecode; null past `MAX_FILTER_NAMES`.
+ * `skipSpaceAndCommentBytes` for a scan of a whole file: a `%` inside the run it last crossed ends
+ * where that run did (its comment ends at the same line end), so comments full of brackets are
+ * crossed once, not once per bracket. `work` is the bytes it looked at.
  */
-export function meteredChain(names: readonly string[]): MeteredFilter[] | null {
-  if (names.includes(MORE_FILTERS)) return null;
-  const chain = names.flatMap((name) => METERED_FILTERS.get(name) ?? []);
-  return chain.includes(FLATE_FILTER) ? chain : [];
+function fileSkipper(bytes: Uint8Array): { skip: (at: number) => number; work: () => number } {
+  let from = -1;
+  let to = -1;
+  let work = 0;
+  const skip = (at: number): number => {
+    let i = at;
+    for (;;) {
+      while (i < bytes.length && PDF_SPACE[bytes[i] as number] === 1) i += 1;
+      if (i >= bytes.length || bytes[i] !== 0x25) break;
+      if (i >= from && i < to) {
+        work += i - at;
+        return to;
+      }
+      while (i < bytes.length && bytes[i] !== 0x0a && bytes[i] !== 0x0d) i += 1;
+    }
+    work += i - at;
+    if (i > to) [from, to] = [at, i];
+    return i;
+  };
+  return { skip, work: () => work };
+}
+
+/** N of the `N G obj` header ending before `obj` at `at`, read back over spaces and digits; -1 when it does not read so. */
+function headerNumber(bytes: Uint8Array, at: number): number {
+  let p = at - 1;
+  for (let part = 0; part < 2; part += 1) {
+    const space = p;
+    while (p >= 0 && PDF_SPACE[bytes[p] as number] === 1) p -= 1;
+    const end = p;
+    while (p >= 0 && isDigit(bytes[p])) p -= 1;
+    if (p === end || end - p > 9 || (part === 1 && space === end)) return -1;
+    if (part === 1 && (p < 0 || NAME_END[bytes[p] as number] === 1)) return Number(sliceLatin1(bytes, p + 1, end + 1));
+  }
+  return -1;
+}
+
+/** Metered filters as digits 1 to 4 of a base-5 chain code (0: a name pdf.js passes bytes through), first filter most significant. */
+const FILTER_CODES: readonly MeteredFilter[] = ["ASCIIHexDecode", "ASCII85Decode", "RunLengthDecode", FLATE_FILTER];
+const FLATE_CODE = 4;
+const filterCode = (name: string): number => FILTER_CODES.indexOf(METERED_FILTERS.get(name) as MeteredFilter) + 1;
+/** Each code as a one-reading element, shared: arrays of names are many. */
+const ONE_READING: readonly (readonly number[])[] = [0, 1, 2, 3, 4].map((code) => [code]);
+
+/**
+ * What a reference to object N may fetch, as `filterCode`s, from the `N G obj /Name` objects anywhere
+ * (one whose header does not read back as `N G` may be any N; with no name, no filter is applied).
+ * Null past `MAX_NAME_OBJECTS` metered names.
+ */
+function nameObjects(bytes: Uint8Array): ((number: number) => readonly number[]) | null {
+  const { skip } = fileSkipper(bytes);
+  const metered = new Map<number, number[]>();
+  const passing = new Set<number>(); // names pdf.js passes bytes through, past `MAX_NAME_OBJECTS` any N
+  let count = 0;
+  for (let k = indexOfAscii(bytes, "obj"); k >= 0; k = indexOfAscii(bytes, "obj", k + 3)) {
+    // `obj` as a token, or after its generation's digits (`0obj` lexes as `0 obj`).
+    if ((k > 0 && NAME_END[bytes[k - 1] as number] !== 1 && !isDigit(bytes[k - 1])) || (k + 3 < bytes.length && NAME_END[bytes[k + 3] as number] !== 1)) continue;
+    const at = skip(k + 3);
+    if (bytes[at] !== 0x2f) continue;
+    const code = filterCode(decodeName(bytes, at + 1, MAX_FILTER_NAME_CHARS).name);
+    const number = headerNumber(bytes, k);
+    if (code === 0) passing.add(passing.size < MAX_NAME_OBJECTS ? number : -1);
+    else if ((count += 1) > MAX_NAME_OBJECTS) return null;
+    else metered.set(number, [...new Set([...(metered.get(number) ?? []), code])]);
+  }
+  const none = [0];
+  if (metered.size === 0) return () => none;
+  return (number) => {
+    const codes = new Set([...(metered.get(number) ?? []), ...(metered.get(-1) ?? [])]);
+    if (codes.size === 0 || passing.has(number) || passing.has(-1)) codes.add(0);
+    return [...codes];
+  };
 }
 
 /**
- * Calls `visit` with every `/Filter` and `/F` key in `bytes`, escaped or not and wherever it sits, and
- * the names its value spells (`looseFilterNames`), until `visit` returns false. Linear.
+ * Every chain capture meters beyond a lone FlateDecode (`StreamMeter`), from the file's bytes alone,
+ * so no reading of which dictionary goes with which data decides it. A chain of more than one filter
+ * is an array, and a reader reads that array from the bytes (a `/Filter` or `/F` value, or the object
+ * a reference there names), so every array anywhere is read, in a string or comment too: its names
+ * (§8.9.7's abbreviations, escapes decoded) and its references, each as any `N G obj /Name` object
+ * numbered N is (no name: no filter), the readers' one level of fetching an element. Kept: the readings
+ * with a FlateDecode and more, metered filters only (`/Crypt`, image codecs and unknown names pass bytes
+ * through to pdf.js), deduped. Null, which refuses the file, past `MAX_CANDIDATE_CHAINS`, an array with a
+ * FlateDecode and more than `MAX_FILTER_NAMES` elements, `MAX_CHAIN_READINGS` readings of references, or
+ * when the scan's work passes a few times the file. Linear.
  */
-export function filterKeys(bytes: Uint8Array, visit: (at: number, names: string[]) => boolean): void {
-  for (let i = bytes.indexOf(0x2f); i >= 0; i = bytes.indexOf(0x2f, i + 1)) {
-    if (bytes[i + 1] !== 0x46 && bytes[i + 1] !== 0x23) continue; // `F`, or an escape
-    const { name, next } = decodeName(bytes, i + 1, 7);
-    const names = name === "Filter" || name === "F" ? looseFilterNames(bytes, next) : null;
-    if (names && !visit(i, names)) return;
+export function candidateChains(bytes: Uint8Array): MeteredFilter[][] | null {
+  const fetch = nameObjects(bytes);
+  if (!fetch) return null;
+  const { skip, work } = fileSkipper(bytes);
+  const chains = new Map<number, MeteredFilter[] | null>(); // null: a reading that is no chain to meter
+  let kept = 0;
+  let readings = 0;
+  let elements = 0;
+  // Each element's readings (`filterCode`s), and how many readings the array has.
+  const array: (readonly number[])[] = [];
+  for (let open = bytes.indexOf(0x5b); open >= 0; open = bytes.indexOf(0x5b, open + 1)) {
+    const first = skip(open + 1);
+    if (bytes[first] !== 0x2f && !isDigit(bytes[first]) && bytes[first] !== 0x2b && bytes[first] !== 0x2d) continue; // no name or reference
+    array.length = 0;
+    let product = 1;
+    let flate = false;
+    for (let i = first; ; i = skip(i)) {
+      let element: readonly number[];
+      if (bytes[i] === 0x2f) {
+        // Only a name starting `A`, `R`, `F` or an escape can be a metered filter.
+        const initial = bytes[i + 1];
+        const named = initial === 0x41 || initial === 0x52 || initial === 0x46 || initial === 0x23;
+        const { name, next } = named ? decodeName(bytes, i + 1, MAX_FILTER_NAME_CHARS) : { name: "", next: i + 1 };
+        element = ONE_READING[filterCode(name)] as readonly number[];
+        for (i = next; i < bytes.length && NAME_END[bytes[i] as number] !== 1; ) i += 1; // the rest of a long name
+      } else {
+        const reference = referenceAt(bytes, i, skip);
+        if (!reference) break;
+        element = fetch(reference.number);
+        i = reference.end;
+      }
+      array.push(element);
+      product *= element.length;
+      flate ||= element.includes(FLATE_CODE);
+    }
+    elements += array.length;
+    if (work() + elements > 4 * bytes.length + 65_536) return null;
+    if (!flate) continue;
+    if (array.length > MAX_FILTER_NAMES || (readings += product - 1) > MAX_CHAIN_READINGS) return null;
+    let codes = [0];
+    for (const element of array) codes = codes.flatMap((code) => element.map((filter) => (filter ? code * 5 + filter : code)));
+    for (const code of codes) {
+      if (chains.has(code)) continue;
+      const chain: MeteredFilter[] = [];
+      for (let rest = code; rest > 0; rest = Math.floor(rest / 5)) chain.unshift(FILTER_CODES[(rest % 5) - 1] as MeteredFilter);
+      const metered = chain.length > 1 && chain.includes(FLATE_FILTER);
+      chains.set(code, metered ? chain : null);
+      if (metered && (kept += 1) > MAX_CANDIDATE_CHAINS) return null;
+    }
   }
+  return [...chains.values()].filter((chain) => chain !== null);
 }
 
 /**
@@ -1065,7 +1204,7 @@ export function streamDataStarts(bytes: Uint8Array): number[] {
 }
 
 /** Where a reader starts the data of a `stream` keyword token at `at`, or -1 when no such token is there. */
-export function streamDataStart(bytes: Uint8Array, at: number): number {
+function streamDataStart(bytes: Uint8Array, at: number): number {
   let line = at + "stream".length;
   if (!startsWithAscii(bytes, at, "stream") || (at > 0 && NAME_END[bytes[at - 1] as number] !== 1) || (line < bytes.length && NAME_END[bytes[line] as number] !== 1)) return -1;
   while (line < bytes.length && bytes[line] !== 0x0a && bytes[line] !== 0x0d) line += 1;
