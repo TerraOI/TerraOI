@@ -1,8 +1,7 @@
 import { z } from "zod";
 
 import type { Claim, EvidenceRef } from "@/contracts/answer";
-import type { DataClass } from "@/contracts/data-class";
-import type { CapabilityTier, ClearanceMatrix } from "@/contracts/provider-route";
+import type { CapabilityTier } from "@/contracts/provider-route";
 import type { ProviderKey } from "@/contracts/keys";
 import type { TenantContext } from "@/contracts/tenant-context";
 import type {
@@ -137,8 +136,7 @@ export interface CreateSemanticVerifierInput {
   context: TenantContext;
   runId: string;
   conversationId?: string;
-  dataClass: DataClass;
-  tenantPolicy?: Partial<ClearanceMatrix>;
+  // No `dataClass` or `tenantPolicy` here (#532): both are the run's, and arrive on each verify().
   /** Expert verify chain; M1 starts at Claude until F35 proves a box verifier (#9). */
   verifyChain: readonly ProviderKey[];
   minVerifierTier: CapabilityTier;
@@ -184,19 +182,41 @@ export function createSemanticVerifier(
           ? undefined
           : { text: input.summary, spans: unionOfSpans(pass2Claims) };
 
+      const failClosed = (reason: string, attempts: SemanticVerification["attempts"]): SemanticVerification => ({
+        verdicts: built.map(
+          (claim): SemanticVerdict =>
+            spanless.has(claim.claimId)
+              ? spanlessVerdict(claim.claimId)
+              : { claimId: claim.claimId, status: "unsupported", reason },
+        ),
+        ...(summary === undefined ? {} : { summaryVerdict: { status: "unsupported", reason } }),
+        verifiedBy: null,
+        attempts,
+      });
+
+      // #532: the run decides what evidence may go where. The data class is the route's own (compose
+      // built the route from the run's class) and the tenant policy comes with the call; nothing
+      // fixed at wiring can loosen either. As a second guard the chain is cut to the providers the
+      // route made eligible: one absent from `route.eligible` is never called, and if none is left
+      // every claim fails closed rather than falling back to the wired chain.
+      const eligible = new Set(input.route.eligible.map((entry) => entry.providerKey));
+      const chain = meta.verifyChain.filter((providerKey) => eligible.has(providerKey));
+      if (chain.length === 0) return failClosed("no_eligible_verifier", []);
+
       const result = await callModelGateway<Pass2Output>(
         {
           context: meta.context,
           runId: meta.runId,
           conversationId: meta.conversationId,
           task: "verify",
-          dataClass: meta.dataClass,
+          dataClass: input.route.dataClass,
           messages: buildPass2Messages(pass2Claims, summary),
           maxOutputUnits: meta.maxOutputUnits,
           callTimeoutMs: meta.callTimeoutMs,
           stageDeadlineMs: meta.stageDeadlineMs,
-          tenantPolicy: meta.tenantPolicy,
-          chain: meta.verifyChain,
+          tenantPolicy: input.tenantPolicy,
+          // A sub-chain keeps platform order, so the gateway accepts it; positions count within it.
+          chain,
           minTier: meta.minVerifierTier,
           // The live composer from the call wins over the one fixed at construction: a retry's
           // verifier must exclude the model that just composed (§12.4 (e)).
@@ -210,21 +230,7 @@ export function createSemanticVerifier(
 
       // Every attempt goes back to the caller, failed ones included: an off-schema reply is an
       // `invalid_output` attempt the gateway already advanced past (§12.4), and the run audit keeps it.
-      if (!result.ok || result.parsed === undefined) {
-        return {
-          verdicts: built.map(
-            (claim): SemanticVerdict =>
-              spanless.has(claim.claimId)
-                ? spanlessVerdict(claim.claimId)
-                : { claimId: claim.claimId, status: "unsupported", reason: "verifier_unavailable" },
-          ),
-          ...(summary === undefined
-            ? {}
-            : { summaryVerdict: { status: "unsupported", reason: "verifier_unavailable" } }),
-          verifiedBy: null,
-          attempts: result.attempts,
-        };
-      }
+      if (!result.ok || result.parsed === undefined) return failClosed("verifier_unavailable", result.attempts);
 
       const byId = new Map(result.parsed.verdicts.map((v) => [v.claimId, v]));
       const verdicts = built.map((claim): SemanticVerdict => {
