@@ -2,11 +2,12 @@ import type { TenantContext } from "@/contracts/tenant-context";
 import { SAFE_FAILURE_MESSAGE, type TenantFailureReason } from "@/platform/tenancy/resolve-tenant-context";
 
 import type { ChatRunDeps, ChatRunOutcome } from "./run-chat";
-import { runChat } from "./run-chat";
+import { prepareChat, streamChat } from "./run-chat";
 import { readChatEnvelope, type EnvelopeRejection } from "./envelope";
 import { createFrameChannel, sseResponse } from "./stream";
 import { resolveExpertAccess } from "./experts";
 import type { ExpertCatalog, RefusalNotice } from "./deps";
+import { STORE_MESSAGE, type StoreFailure } from "./store";
 
 /**
  * `POST /api/chat` — the handler, kept free of framework imports so the whole HTTP surface is unit
@@ -25,12 +26,14 @@ import type { ExpertCatalog, RefusalNotice } from "./deps";
  * 3. **Tenant and member come from the request's routed host and the verified session only**
  *    (AGENTS.md §4.1, ADR-0006 rule 3): `session()` resolves both, and a handler reads the host from
  *    `request.url`, never from the page-only `x-toi-routed-host` header.
- * 4. **Expert access is checked before the stream opens**, so an unpermitted expert gets a status
- *    code rather than a 200 that ends with nothing in it. `runChat` checks it again, because it is the
- *    place the run is actually made — that duplicate is deliberate, not an accident of layering.
+ * 4. **Expert access and every store step before the first frame run before the stream opens**, so
+ *    an unpermitted expert, or a conversation, question, run or resume step the store refuses, gets a
+ *    status code rather than a 200 that ends with nothing in it (#459). `prepareChat` checks the expert
+ *    again, because it is the place the run is actually made — that duplicate is deliberate, not an
+ *    accident of layering. A store refusal maps through `STORE_STATUS` with `STORE_MESSAGE`'s sentence.
  * 5. **Status codes stop mattering once bytes flow.** After the SSE response is returned, everything
- *    is reported in frames and the run's outcome for logs; a mid-run failure ends the stream, it does
- *    not rewrite the status.
+ *    is reported in frames and the run's outcome for logs; a store failure after the first frame ends
+ *    in a claim-free `unavailable` template frame, it does not rewrite the status.
  *
  * Error bodies carry a closed reason key and one safe sentence — no tenant id, no table, no SQLSTATE,
  * no provider, no stack (`SAFE_FAILURE_MESSAGE`, `STORE_MESSAGE`, plan §8.2).
@@ -75,6 +78,14 @@ const SESSION_STATUS: Partial<Record<TenantFailureReason, number>> = {
   preview_alias: 404,
   ip_literal: 404,
   backend_failure: 503,
+};
+
+/** Status by store failure before the first frame: the same mapping the tenancy refusals use. */
+const STORE_STATUS: Record<StoreFailure, number> = {
+  refused: 403,
+  membership: 401,
+  backend: 503,
+  not_configured: 503,
 };
 
 function json(status: number, body: Record<string, string>): Response {
@@ -213,14 +224,26 @@ export async function chatRequest(request: Request, deps: ChatHttpDeps): Promise
     return refused(json(403, { error: notice.key, message: notice.message }), notice.key);
   }
 
-  const channel = createFrameChannel();
-  const runDeps: ChatRunDeps = {
+  // Every store step before the first frame, before any bytes are committed to a stream (#459).
+  const input = { context, request: envelope.request };
+  const baseDeps = {
     ...deps.runDeps(context, accessToken),
     grants: (ctx: TenantContext) => deps.catalog.grants(ctx),
-    emit: (frame) => channel.push(frame),
   };
+  const preparation = await prepareChat(input, baseDeps);
+  if (!preparation.ok) {
+    if ("notice" in preparation) {
+      const { notice } = preparation;
+      return refused(json(403, { error: notice.key, message: notice.message }), notice.key);
+    }
+    const { failure } = preparation.outcome;
+    return refusedWith(json(STORE_STATUS[failure], { error: failure, message: STORE_MESSAGE[failure] }), preparation.outcome);
+  }
 
-  const outcome = runChat({ context, request: envelope.request }, runDeps).finally(() => {
+  const channel = createFrameChannel();
+  const runDeps: ChatRunDeps = { ...baseDeps, emit: (frame) => channel.push(frame) };
+
+  const outcome = streamChat(input, preparation.prepared, runDeps).finally(() => {
     // The channel closes whatever happened, so a fault inside the run cannot leave the employee's
     // browser waiting on a stream that will never carry an answer.
     channel.close();
@@ -234,13 +257,10 @@ export async function chatRequest(request: Request, deps: ChatHttpDeps): Promise
 }
 
 function refused(response: Response, reason: string): ChatHandled {
-  return {
-    response,
-    outcome: Promise.resolve<ChatRunOutcome | ChatRefusalOutcome>({
-      kind: "refused_request",
-      status: response.status,
-      reason,
-    }),
-    refusedFrames: () => 0,
-  };
+  return refusedWith(response, { kind: "refused_request", status: response.status, reason });
+}
+
+/** A status-code refusal whose outcome for logs is the given one (a store failure keeps its stage). */
+function refusedWith(response: Response, outcome: ChatRunOutcome | ChatRefusalOutcome): ChatHandled {
+  return { response, outcome: Promise.resolve(outcome), refusedFrames: () => 0 };
 }

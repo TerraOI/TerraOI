@@ -1579,6 +1579,9 @@ isOneToOne: false
 "record_upload_outcome_v1":
 { Args: { "p_organisation_id": string,"p_reason_code": string,"p_state": string,"p_upload_session_id": string }; Returns: undefined
                            },
+"redeem_invitation_v1":
+{ Args: { "p_organisation_id": string }; Returns: string
+                           },
 "register_source_version_v1":
 { Args: { "p_content_hash": string,"p_media_type": string,"p_organisation_id": string,"p_size_bytes": number,"p_upload_session_id": string }; Returns: {
               "o_already_uploaded": boolean,"o_source_id": string,"o_source_version_id": string,"o_state": string

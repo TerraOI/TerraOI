@@ -37,21 +37,25 @@ const EVIDENCE: RunEvidence[] = [
 ];
 
 function claim(overrides: Partial<UnboundClaim> & { id: string }): UnboundClaim {
+  const evidence: readonly UnboundEvidenceRef[] = overrides.evidence ?? [
+    {
+      kind: "chunk",
+      sourceVersionId: VERSION_A,
+      chunkId: "chk-0001",
+      quotedText: "Calibrate ",
+    },
+  ];
+  // #457: a `source_fact` is its quote, so by default the fixture's text is its first quote. A test
+  // that is about the text/quote rule passes `text` itself.
+  const firstQuote = evidence.find((ref) => ref.kind === "chunk");
   return {
-    text: "Calibration comes first.",
+    text: firstQuote?.kind === "chunk" ? firstQuote.quotedText : "Calibrate",
     type: "source_fact",
-    evidence: [
-      {
-        kind: "chunk",
-        sourceVersionId: VERSION_A,
-        chunkId: "chk-0001",
-        quotedText: "Calibrate ",
-      },
-    ],
     authority: "vendor-manual",
     verificationStatus: "unverified",
     limitations: [],
     ...overrides,
+    evidence,
   };
 }
 
@@ -213,7 +217,7 @@ describe("pass 1 deterministic binding (plan §12.1)", () => {
     ).toThrow();
   });
 
-  it("an inference may stand without evidence, but a source_fact may not (§12.1)", () => {
+  it("neither an inference nor a source_fact stands without evidence (§12.1, #458)", () => {
     const result = bindClaimsToEvidence(
       [
         claim({ id: "c9", type: "inference", evidence: [], limitations: ["Inferred from the procedure order."] }),
@@ -221,10 +225,91 @@ describe("pass 1 deterministic binding (plan §12.1)", () => {
       ],
       EVIDENCE,
     );
-    // The contract itself refuses the second claim; pass 1 never sees it as a candidate.
-    expect(result.bound.map((entry) => entry.id)).toEqual(["c9"]);
-    expect(result.rejected.map((entry) => entry.claimId)).toEqual(["c10"]);
+    // #458 ruling: an inference that cites nothing is dropped at pass 1, as pass 2 already drops it
+    // (`no_cited_span`), even though the frozen contract still parses one that states a limitation.
+    expect(result.bound).toEqual([]);
+    expect(result.rejected.map((entry) => entry.claimId)).toEqual(["c9", "c10"]);
     expect(result.rejected[0]?.reasons).toEqual(["no_evidence_bound"]);
+    expect(result.rejected[1]?.reasons).toEqual(["no_evidence_bound"]);
+  });
+
+  it("a source_fact whose text is not its quote fails binding (#457, plan §12.1)", () => {
+    const result = bindClaimsToEvidence(
+      [
+        claim({
+          id: "c20",
+          text: "Calibration comes first, so skip the pre-flight check.",
+          evidence: [{ kind: "chunk", sourceVersionId: VERSION_A, chunkId: "chk-0001", quotedText: "Calibrate the antenna" }],
+        }),
+      ],
+      EVIDENCE,
+    );
+    expect(result.bound).toEqual([]);
+    expect(result.rejected[0]).toMatchObject({ claimId: "c20", reasons: ["source_fact_not_quote"] });
+    expect(result.rejected[0]?.claim.verificationStatus).toBe("binding_failed");
+  });
+
+  it("a source_fact binds when its text differs from the quote only in whitespace", () => {
+    const result = bindClaimsToEvidence(
+      [
+        claim({
+          id: "c21",
+          text: "  Calibrate the\n\tantenna ",
+          evidence: [{ kind: "chunk", sourceVersionId: VERSION_A, chunkId: "chk-0001", quotedText: "Calibrate the antenna" }],
+        }),
+      ],
+      EVIDENCE,
+    );
+    expect(result.rejected).toEqual([]);
+    expect(result.bound.map((entry) => entry.id)).toEqual(["c21"]);
+  });
+
+  it("whitespace is the only normalization: case and punctuation still count", () => {
+    const result = bindClaimsToEvidence(
+      [
+        claim({
+          id: "c22",
+          text: "calibrate the antenna.",
+          evidence: [{ kind: "chunk", sourceVersionId: VERSION_A, chunkId: "chk-0001", quotedText: "Calibrate the antenna" }],
+        }),
+      ],
+      EVIDENCE,
+    );
+    expect(result.rejected[0]?.reasons).toEqual(["source_fact_not_quote"]);
+  });
+
+  it("with two quotes, a source_fact that equals either one binds", () => {
+    const refs: UnboundEvidenceRef[] = [
+      { kind: "chunk", sourceVersionId: VERSION_A, chunkId: "chk-0001", quotedText: "Calibrate the antenna" },
+      { kind: "chunk", sourceVersionId: VERSION_B, chunkId: "chk-0002", quotedText: "must record the operator" },
+    ];
+    const result = bindClaimsToEvidence(
+      [
+        claim({ id: "c23", text: "Calibrate the antenna", evidence: refs }),
+        claim({ id: "c24", text: "must record the operator", evidence: refs }),
+        claim({ id: "c25", text: "Calibrate the antenna and record the operator", evidence: refs }),
+      ],
+      EVIDENCE,
+    );
+    expect(result.bound.map((entry) => entry.id)).toEqual(["c23", "c24"]);
+    expect(result.rejected.map((entry) => [entry.claimId, entry.reasons])).toEqual([
+      ["c25", ["source_fact_not_quote"]],
+    ]);
+  });
+
+  it("only a source_fact is held to its quote: a requirement or an evidenced inference binds as before", () => {
+    const evidence: UnboundEvidenceRef[] = [
+      { kind: "chunk", sourceVersionId: VERSION_A, chunkId: "chk-0001", quotedText: "Calibrate the antenna" },
+    ];
+    const result = bindClaimsToEvidence(
+      [
+        claim({ id: "c26", type: "requirement", text: "Calibration is required first.", evidence }),
+        claim({ id: "c27", type: "inference", text: "So calibration precedes the pass.", evidence }),
+      ],
+      EVIDENCE,
+    );
+    expect(result.rejected).toEqual([]);
+    expect(result.bound.map((entry) => entry.id)).toEqual(["c26", "c27"]);
   });
 
   it("record and form-field evidence is not bound in M1: there are no read tools yet (plan §10.1)", () => {

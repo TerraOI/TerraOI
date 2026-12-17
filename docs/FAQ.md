@@ -38,6 +38,10 @@ Source: PR #1 · Date: 2026-11-04 · Applies to: Lane 1
 
 ## Repository and assets
 
+### FAQ-0032: A red-team finding can only be proved in T-402's loopback test. May the fix PR edit that file?
+**Answer:** Only the tests a supervisor ruling names, under [FAQ-0007](#faq-0007-i-need-a-small-change-in-another-packets-merged-files-what-do-i-do): the fix PR tightens those named tests (adding the held-out assertions, retitling, no loosening), adds a unit assertion in its own suite, and touches nothing else in T-402's files. A finding that SQL can show still goes into its own suite with a copy in `110_red_team_bait.test.sql` (T-402 S7). **Why:** S7 named only `110`, but #457 and #458 live in TypeScript compose and #459 in how the chat route answers a store refusal, so their proof has to cross a socket (COORDINATION §6a), and the #459 fix turns a pinned assertion in `forged-history.loopback.test.ts` red.
+Source: #457, #458, #459 · Date: 2026-12-06 · Applies to: T-402 and the packets that fix its findings (T-104, T-115, T-215)
+
 ### FAQ-0030: Which answers can an employee rate?
 **Answer:** `answered`, `partial` and `refused` runs. `rate_answer_v1` refuses `running` and `unavailable` runs. Under a refused answer the UI offers only **Incorrect** and **Suggest correction**: there is nothing useful to praise and nothing to save as knowledge. An Incorrect or Suggest correction rating drafts its eval case as `answerable`, whatever the run status; the lead can change the case type in review. **Why:** plan §7.4 gives "each answer" rating actions, and §14 step 5 turns those ratings into draft eval cases, so a wrongful refusal is the over-refusal signal the pilot needs. An `unavailable` run is an outage, not the expert's answer (§14 step 2).
 Source: #446 · Date: 2026-12-05 · Applies to: Lane 1 T-302, Lane 2 T-302b
