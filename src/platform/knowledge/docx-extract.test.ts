@@ -658,3 +658,171 @@ describe("extractDocx: section paths are bounded (T-212)", () => {
     expect(result.notes).toEqual([]);
   });
 });
+
+const run = (text: string) => `<w:r><w:t xml:space="preserve">${text}</w:t></w:r>`;
+const para = (text: string) => `<w:p>${run(text)}</w:p>`;
+const boxContent = (inner: string) => `<w:txbxContent>${inner}</w:txbxContent>`;
+const drawingBox = (inner: string) =>
+  `<w:drawing><wp:anchor><a:graphic><wps:txbx>${boxContent(inner)}</wps:txbx></a:graphic></wp:anchor></w:drawing>`;
+const vmlBox = (inner: string) =>
+  `<w:pict><v:shape><v:textbox inset="0,0,0,0">${boxContent(inner)}</v:textbox></v:shape></w:pict>`;
+const alternate = (choice: string, fallback: string) =>
+  `<mc:AlternateContent><mc:Choice Requires="wps">${choice}</mc:Choice><mc:Fallback>${fallback}</mc:Fallback></mc:AlternateContent>`;
+/** A text box as Word writes it: DrawingML, and the same content again as a VML fallback. */
+const wordBox = (inner: string, fallback = inner) =>
+  `<w:r><w:rPr><w:noProof/></w:rPr>${alternate(drawingBox(inner), vmlBox(fallback))}</w:r>`;
+
+/** The blocks as `sectionPath | text` lines (text alone under no heading), and the notes. */
+function readBody(body: string): { lines: string[]; notes: string[] } {
+  const read = withinTime(() => documentBlocks(body));
+  if (!read.ok) return { lines: [], notes: [read.note] };
+  return {
+    lines: read.blocks.map((b) => (b.sectionPath === "" ? b.text : `${b.sectionPath} | ${b.text}`)),
+    notes: read.notes,
+  };
+}
+
+describe("extractDocx: text boxes (T-212)", () => {
+  it("keeps the paragraph text after a text box, and the box's text once, after its paragraph", async () => {
+    const body =
+      `<w:p>${run("Check the mast. ")}${wordBox(para("Crew only"))}${run("Maximum wind speed is 10 m/s.")}</w:p>` +
+      para("Next clause.");
+    const result = await extractDocx(docxPackage(body));
+    expect(result.outcome).toBe("extracted");
+    expect(result.blocks.map((b) => b.text)).toEqual([
+      "Check the mast. Maximum wind speed is 10 m/s.",
+      "Crew only",
+      "Next clause.",
+    ]);
+    expect(result.notes).toEqual([]);
+  });
+
+  it("does not split a sentence, or lose a tab, where a box is anchored", () => {
+    const body = `<w:p>${run("Keep below 120")}${wordBox(para("Note"))}<w:r><w:tab/><w:t>kg.</w:t></w:r></w:p>`;
+    expect(readBody(body)).toEqual({ lines: ["Keep below 120 kg.", "Note"], notes: [] });
+  });
+
+  it("reads a legacy VML box that has no AlternateContent", () => {
+    const body = `<w:p>${run("a ")}<w:r>${vmlBox(para("box"))}</w:r>${run("b")}</w:p>`;
+    expect(readBody(body)).toEqual({ lines: ["a b", "box"], notes: [] });
+  });
+
+  it("keeps several boxes of several paragraphs in document order", () => {
+    const table = `<w:tbl><w:tr><w:tc>${para("cell")}</w:tc></w:tr></w:tbl>`;
+    const body =
+      `<w:p>${wordBox(para("1a") + '<w:p w:rsidR="00A1"/>' + para("1b"))}${run("host")}${wordBox(table + para("2"))}</w:p>` +
+      `<w:p>${wordBox(para("3"))}</w:p>` +
+      para("end");
+    expect(readBody(body)).toEqual({ lines: ["host", "1a", "1b", "cell", "2", "3", "end"], notes: [] });
+  });
+
+  it("reads a box nested in a box once, with the text after it at each level", () => {
+    const inner = `<w:p>${run("mid ")}${wordBox(para("deep"))}${run("after deep")}</w:p>`;
+    const body = `<w:p>${run("top ")}${wordBox(inner)}${run("after mid")}</w:p>`;
+    expect(readBody(body)).toEqual({ lines: ["top after mid", "mid after deep", "deep"], notes: [] });
+  });
+
+  it("uses the fallback's text when the choice holds none", () => {
+    const body = `<w:p>${run("a ")}<w:r>${alternate("<w:drawing/>", vmlBox(para("only here")))}</w:r>${run("b")}</w:p>`;
+    expect(readBody(body)).toEqual({ lines: ["a b", "only here"], notes: [] });
+  });
+
+  it("reads inline AlternateContent text once, and one that wraps whole paragraphs", () => {
+    const body =
+      `<w:p>${run("a ")}${alternate(run("new"), run("new"))}${run(" b")}</w:p>` +
+      alternate(para("block"), para("block")) +
+      para("end");
+    expect(readBody(body)).toEqual({ lines: ["a new b", "block", "end"], notes: [] });
+  });
+
+  it.each([
+    ["longer", "Limit 12 kg", "Limit 12 kg, 8 kg in wind"],
+    ["reordered", "Limit 12 kg", "Limit 21 kg"],
+  ])("notes a fallback whose text is %s than the choice it drops it for", (_, choice, fallback) => {
+    const body = `<w:p>${run("a")}${wordBox(para(choice), para(fallback))}</w:p>`;
+    expect(readBody(body)).toEqual({ lines: ["a", choice], notes: ["alternate_content_text_differs"] });
+  });
+
+  it("does not note a fallback that differs only in markup, run splits and whitespace", () => {
+    const body = `<w:p>${wordBox(para("Crew only"), `<w:p>${run("Crew")}${run(" on")}${run("ly ")}</w:p>`)}${run("a")}</w:p>`;
+    expect(readBody(body)).toEqual({ lines: ["a", "Crew only"], notes: [] });
+  });
+});
+
+describe("extractDocx: headings and text boxes (T-212)", () => {
+  it("does not take a box paragraph's style as its host paragraph's", () => {
+    const body = `<w:p>${wordBox(styled("Heading1", "Box title"))}${run("Body text")}</w:p>${para("More")}`;
+    expect(readBody(body).lines).toEqual(["Body text", "Box title | Box title", "More"]);
+  });
+
+  it("files a box under its section, and keeps a heading inside the box to that box", () => {
+    const box = styled("Heading1", "Sidebar") + para("in box");
+    const body = styled("Heading1", "1 Limits") + `<w:p>${run("host")}${wordBox(box)}</w:p>` + para("after");
+    expect(readBody(body).lines).toEqual([
+      "1 Limits | 1 Limits",
+      "1 Limits | host",
+      "Sidebar | Sidebar",
+      "Sidebar | in box",
+      "1 Limits | after",
+    ]);
+  });
+});
+
+describe("extractDocx: text it cannot place leaves a note (T-212)", () => {
+  it("notes text after a paragraph nested directly in a paragraph, which OOXML does not allow", () => {
+    const body = `<w:p>${run("a")}<w:p>${run("b")}</w:p>${run("lost")}</w:p>`;
+    expect(readBody(body)).toEqual({ lines: ["ab"], notes: ["text_outside_paragraph_dropped"] });
+  });
+
+  it("notes the text of a last paragraph that never closes", () => {
+    expect(readBody(`${para("a")}<w:p>${run("lost")}`)).toEqual({
+      lines: ["a"],
+      notes: ["text_outside_paragraph_dropped"],
+    });
+  });
+
+  it.each([
+    ["a box that never closes", `<w:p>${run("a ")}<w:txbxContent>${para("box")}</w:p>${para("end")}`],
+    ["a box closed twice", `<w:p>${run("a ")}${boxContent(para("box"))}</w:txbxContent></w:p>${para("end")}`],
+    ["a fallback that never closes", `<w:p>${run("a ")}<mc:AlternateContent><mc:Fallback>${para("box")}</w:p>${para("end")}`],
+    ["a choice outside AlternateContent", `<w:p><mc:Choice>${run("a box")}</mc:Choice></w:p>${para("end")}`],
+  ])("notes %s, and still reads the text", (_, body) => {
+    const { lines, notes } = readBody(body);
+    expect(lines).toEqual(["a box", "end"]);
+    expect(notes).toEqual(["unbalanced_text_box_markup"]);
+  });
+
+  it("leaves no note on blank runs outside a paragraph", () => {
+    expect(readBody(`${run(" ")}${para("a")}${run("")}`)).toEqual({ lines: ["a"], notes: [] });
+  });
+});
+
+describe("extractDocx: hostile text-box nesting stays linear (T-212)", () => {
+  const DEPTH = 30_000;
+  const nest = (open: string, close: string) => open.repeat(DEPTH) + close.repeat(DEPTH);
+
+  it("reads every level of 30,000 nested text boxes", () => {
+    const { lines, notes } = timed(() => readBody(nest(`<w:p>${run("x")}<w:txbxContent>`, `</w:txbxContent>${run("y")}</w:p>`)));
+    expect(lines).toHaveLength(DEPTH);
+    expect(new Set(lines)).toEqual(new Set(["xy"]));
+    expect(notes).toEqual([]);
+  });
+
+  it("reads 30,000 nested AlternateContent elements once", () => {
+    const open = `<mc:AlternateContent><mc:Choice>${run("x")}`;
+    const close = `</mc:Choice><mc:Fallback>${run("x")}</mc:Fallback></mc:AlternateContent>`;
+    const { lines, notes } = timed(() => readBody(`<w:p>${nest(open, close)}${run("end")}</w:p>`));
+    expect(lines).toEqual([`${"x".repeat(DEPTH)}end`]);
+    expect(notes).toEqual(["alternate_content_text_differs"]);
+  });
+
+  it.each([
+    ["unclosed boxes", "<w:txbxContent>".repeat(100_000), "unbalanced_text_box_markup"],
+    ["unclosed alternates", "<mc:AlternateContent><mc:Choice>".repeat(50_000), "unbalanced_text_box_markup"],
+    ["start tags with no >", "<w:txbxContent ".repeat(100_000), undefined],
+  ])("scans %s once", (_, hostile, note) => {
+    const { lines, notes } = timed(() => readBody(para("a") + hostile));
+    expect(lines).toEqual(["a"]);
+    expect(notes).toEqual(note === undefined ? [] : [note]);
+  });
+});
