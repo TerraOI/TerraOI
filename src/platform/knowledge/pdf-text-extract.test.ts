@@ -4,11 +4,51 @@ import { ascii, buildSyntheticPdf, concatBytes, deflateZlib, type PdfPageSpec } 
 import * as pdfFormat from "./pdf-format";
 import { DEFAULT_EXTRACTION_LIMITS, extractPdfTextLayer } from "./pdf-text-extract";
 
+// What `workOf` counts. With `readsPerByte` set, the inflated data handed to the extractor counts every
+// byte read of it, and reading past that many times its size throws: a super-linear scan fails at
+// once instead of running for seconds.
+const meter = vi.hoisted(() => ({ readsPerByte: 0, inflated: 0, reads: 0, strings: 0 }));
+
 // Every inflate the extractor makes goes through the real one; the decompression-budget tests read
 // the calls to check what a document inflated in total.
 vi.mock("./pdf-format", async (importOriginal) => {
   const actual = await importOriginal<typeof pdfFormat>();
-  return { ...actual, inflateStream: vi.fn(actual.inflateStream) };
+  const count = (reads: number): void => {
+    meter.reads += reads;
+    const allowed = meter.readsPerByte * meter.inflated;
+    if (meter.reads > allowed) throw new Error(`more than ${allowed} reads of ${meter.inflated} inflated bytes`);
+  };
+  const counted = (data: Uint8Array): Uint8Array =>
+    new Proxy(data, {
+      get(target, key) {
+        if (typeof key === "string" && key.charCodeAt(0) <= 0x39) {
+          count(1);
+          return target[Number(key)];
+        }
+        const value: unknown = Reflect.get(target, key, target);
+        if (typeof value !== "function") return value;
+        return (...args: unknown[]): unknown => {
+          const out: unknown = value.apply(target, args);
+          // A view reads nothing; any other method may read all it returns, or all there is.
+          if (key !== "subarray") count(out instanceof Uint8Array ? out.length : target.length);
+          return out instanceof Uint8Array ? counted(out) : out;
+        };
+      },
+    });
+  return {
+    ...actual,
+    inflateStream: vi.fn(async (...args: Parameters<typeof actual.inflateStream>) => {
+      const result = await actual.inflateStream(...args);
+      if (meter.readsPerByte === 0 || !result.ok) return result;
+      meter.inflated += result.data.length;
+      return { ...result, data: counted(result.data) };
+    }),
+    sliceLatin1: (...args: Parameters<typeof actual.sliceLatin1>) => {
+      const text = actual.sliceLatin1(...args);
+      meter.strings += text.length;
+      return text;
+    },
+  };
 });
 
 // T-112 extraction (plan §7.2 step 3, F12/F32): a digital PDF's text layer, with page locators.
@@ -19,10 +59,32 @@ vi.mock("./pdf-format", async (importOriginal) => {
 // About 50x the ~13 ms the 1 MB hostile-name case takes on a laptop: a regression to a
 // super-linear scan blows through it, CI jitter does not.
 const TIMING_LIMIT_MS = 750;
-// The two object-stream bomb cases below do bounded but real work (inflating up to the budget's
-// share): about 330 ms and 110 ms alone on a laptop, enough that 750 ms failed under a loaded full
-// run. Without the share guard they take about 9 s and 29 s, so 3 s still catches that regression.
-const HEAVY_TIMING_LIMIT_MS = 3000;
+
+/**
+ * Extracts `bytes` and reports the work it took, for the cases whose elapsed time is mostly inflates:
+ * each hands its chunks between threads, so on a loaded machine the clock measures the load. Counted
+ * work is the same on every machine.
+ */
+const workOf = async (bytes: Uint8Array, limits: Partial<typeof DEFAULT_EXTRACTION_LIMITS> = {}, readsPerByte = 0) => {
+  const inflate = vi.mocked(pdfFormat.inflateStream);
+  inflate.mockClear();
+  Object.assign(meter, { readsPerByte, inflated: 0, reads: 0, strings: 0 });
+  try {
+    const result = await extractPdfTextLayer(bytes, limits);
+    const { strings } = meter;
+    let inflated = 0;
+    for (const [index, [, allowed]] of inflate.mock.calls.entries()) {
+      const outcome = await (inflate.mock.results[index]?.value as ReturnType<typeof pdfFormat.inflateStream>);
+      // A failed inflate may have decoded all it was allowed before it failed.
+      inflated += outcome.ok ? outcome.data.byteLength : allowed;
+    }
+    return { result, inflated, strings, reads: meter.reads, inflates: inflate.mock.calls.length, streams: inflate.mock.calls.map(([stream]) => stream) };
+  } finally {
+    meter.readsPerByte = 0;
+  }
+};
+/** Reads allowed per inflated byte: the cases below take 4 to 7; a scan repeated for every object or pair takes hundreds. */
+const LINEAR_READS = 10;
 
 const latin1 = (bytes: Uint8Array): string => Array.from(bytes, (b) => String.fromCharCode(b)).join("");
 const fromLatin1 = (text: string): Uint8Array => Uint8Array.from(text, (ch) => ch.charCodeAt(0));
@@ -501,15 +563,12 @@ describe("extractPdfTextLayer", () => {
       expectRouted(await extractPdfTextLayer(await documentWith(FIXTURE_FONT, stream)), "composite_font_unverified");
     });
 
-    it("stays fast on 1 MB of tiny object streams: past the cap, the font is unverified", async () => {
+    it("inflates 256 of 1,000 tiny object streams: past the cap, the font is unverified", async () => {
       // Distinct numbers: copies of one number would be superseded revisions of a single stream.
       const one = latin1(await objectStream("x", "FlateDecode", { number: 10_000 }));
-      const count = Math.ceil(1_000_000 / one.length);
-      const flood = fromLatin1(Array.from({ length: count }, (_, i) => one.replace("10000 0 obj", `${10_000 + i} 0 obj`)).join(""));
-      const bytes = await documentWith(FIXTURE_FONT, flood);
-      const started = performance.now();
-      const result = await extractPdfTextLayer(bytes);
-      expect(performance.now() - started).toBeLessThan(TIMING_LIMIT_MS);
+      const flood = fromLatin1(Array.from({ length: 1_000 }, (_, i) => one.replace("10000 0 obj", `${10_000 + i} 0 obj`)).join(""));
+      const { result, inflates } = await workOf(await documentWith(FIXTURE_FONT, flood));
+      expect(inflates).toBe(256);
       expectRouted(result, "composite_font_unverified");
     });
 
@@ -1259,13 +1318,21 @@ describe("extractPdfTextLayer", () => {
       });
 
       describe("stays linear on hostile object streams", () => {
-        const timed = async (
-          bytes: Uint8Array,
-          limitMs = TIMING_LIMIT_MS,
-        ): Promise<Awaited<ReturnType<typeof extractPdfTextLayer>>> => {
+        const timed = async (bytes: Uint8Array): Promise<Awaited<ReturnType<typeof extractPdfTextLayer>>> => {
           const started = performance.now();
           const result = await extractPdfTextLayer(bytes);
-          expect(performance.now() - started).toBeLessThan(limitMs);
+          expect(performance.now() - started).toBeLessThan(TIMING_LIMIT_MS);
+          return result;
+        };
+
+        // `maxStrings`: only the few objects the document reads are turned into strings (about 5,000
+        // characters of dictionary windows here); a string for every slice searched is ten times that.
+        const linear = async (bytes: Uint8Array, expectedInflates: number, maxStrings = 10_000): Promise<Awaited<ReturnType<typeof extractPdfTextLayer>>> => {
+          const { result, inflates, reads, inflated, strings } = await workOf(bytes, {}, LINEAR_READS);
+          expect(inflates).toBe(expectedInflates);
+          // The meter saw the scans: each stream is read at least once.
+          expect(reads).toBeGreaterThan(inflated);
+          expect(strings).toBeLessThan(maxStrings);
           return result;
         };
 
@@ -1278,30 +1345,29 @@ describe("extractPdfTextLayer", () => {
           expectRoutedAs(await timed(await packed(TREE, [], { count: 1e15 })), ["page_object_missing"]);
         });
 
-        it("a huge /N over a header of 75,000 well-formed pairs, just under 1 MiB", async () => {
+        it("a huge /N over a header of 2,000 well-formed pairs", async () => {
           // Offsets increase and stay inside the padding, so the parse reads every pair before the count fails.
-          const more = Array.from({ length: 75_000 }, (_, i) => `${20_000 + i} ${1_000 + i * 9}`).join(" ");
+          const more = Array.from({ length: 2_000 }, (_, i) => `${20_000 + i} ${1_000 + i * 9}`).join(" ");
           const header = (head: string): string => `${head}${more} `;
-          const bytes = await packed(TREE, [], { count: 4_000_000_000, header, padding: 1_000_000 });
-          const first = Number(/\/First (\d+) /.exec(latin1(bytes))?.[1]);
-          expect(first).toBeGreaterThan(900_000);
-          expect(first).toBeLessThanOrEqual(1024 * 1024);
-          expectRoutedAs(await timed(bytes), ["page_object_missing"]);
+          const bytes = await packed(TREE, [], { count: 4_000_000_000, header, padding: 20_000 });
+          expectRoutedAs(await linear(bytes, 1), ["page_object_missing"]);
         });
 
-        it("19,000 slices, every one read by the catalog search and the document-order fallback", async () => {
+        it("1,000 slices, every one read by the catalog search and the document-order fallback", async () => {
           // No trailer /Root, a compressed catalog first (found last by the search from the end) whose
           // /Pages is not in the file: both searches run over every body.
-          const bodies = Array.from({ length: 19_000 }, (_, i): [number, string] => [10_000 + i, `<< /Type /Annot /Pad (${"x".repeat(40)}) >>`]);
+          const bodies = Array.from({ length: 1_000 }, (_, i): [number, string] => [10_000 + i, `<< /Type /Annot /Pad (${"x".repeat(40)}) >>`]);
           const bytes = await packed([1, ...TREE], [[" /Root 1 0 R", ""], ["/Pages 2 0 R", "/Pages 99 0 R"]], { extra: bodies });
-          const result = await timed(bytes);
+          const result = await linear(bytes, 1);
           // The fallback finds the three pages in header order.
           expect(result.notes).toEqual(["page_tree_fallback"]);
           expect(result.pages.map((page) => page.text)).toEqual(THREE_TEXTS);
         });
 
         // A failed inflate may decode a whole share before it fails; without using the share up,
-        // 256 of them decoded 256 shares (about 4 GiB, seconds).
+        // 256 of them decoded 256 shares (about 4 GiB at the default budget). Here the budget is 1 MiB
+        // and the share 256 KiB, so the input is small and the calls are the same.
+        const small = { maxDecompressedBytes: 1024 * 1024 };
         const flood = async (data: Uint8Array, dict: string, eol = "\n"): Promise<Uint8Array> => {
           const stored = latin1(data);
           const one = (n: number): string => `${n} 0 obj\n<< /Type /ObjStm /N 1 /First 4 /Filter /FlateDecode${dict} >>\nstream\n${stored}${eol}endstream\nendobj\n`;
@@ -1309,35 +1375,41 @@ describe("extractPdfTextLayer", () => {
         };
 
         it("256 object streams that each inflate past the share (zip bombs)", async () => {
-          const bomb = await deflateZlib(new Uint8Array(17 * 1024 * 1024));
-          const bytes = await flood(bomb, ` /Length ${bomb.length}`);
-          expect(bytes.length).toBeLessThan(5_000_000);
-          expect((await timed(bytes, HEAVY_TIMING_LIMIT_MS)).notes).toEqual(["undecoded_glyph_codes", "composite_font_unverified", "no_text_layer"]);
+          const bomb = await deflateZlib(new Uint8Array(272 * 1024));
+          const { result, inflates, inflated } = await workOf(await flood(bomb, ` /Length ${bomb.length}`), small);
+          expect(result.notes).toEqual(["undecoded_glyph_codes", "composite_font_unverified", "no_text_layer"]);
+          // One past the share; after the pages, two that fit what is left and one that does not.
+          expect(inflates).toBe(4);
+          expect(inflated).toBeLessThanOrEqual(small.maxDecompressedBytes);
         });
 
         it("256 truncated object streams, each tried twice for the CR before endstream", async () => {
-          const whole = await deflateZlib(new Uint8Array(15 * 1024 * 1024));
-          const bytes = await flood(whole.subarray(0, whole.length - 6), "", "\r\n");
-          expect((await timed(bytes, HEAVY_TIMING_LIMIT_MS)).notes).toEqual(["undecoded_glyph_codes", "composite_font_unverified", "no_text_layer"]);
+          const whole = await deflateZlib(new Uint8Array(240 * 1024));
+          const { result, inflates, streams } = await workOf(await flood(whole.subarray(0, whole.length - 6), "", "\r\n"), small);
+          expect(result.notes).toEqual(["undecoded_glyph_codes", "composite_font_unverified", "no_text_layer"]);
+          // The first stream, in both its readings, and no other.
+          expect(inflates).toBe(1);
+          expect(streams[0]?.dataWithCr).toBeDefined();
         });
 
-        it("14 MiB of compressed pages padded with /, a catalog first whose /Pages is missing", async () => {
+        it("600 compressed pages padded with /, a catalog first whose /Pages is missing", async () => {
           // The catalog search, the document-order fallback and the feature scan each read every slice.
-          const pad = "/".repeat(700);
-          const pages = Array.from({ length: 19_000 }, (_, i): [number, string] => [10_000 + i, `<< /Type /Page /Contents 8 0 R /Pad (${pad}) >>`]);
+          const pad = "/".repeat(200);
+          const pages = Array.from({ length: 600 }, (_, i): [number, string] => [10_000 + i, `<< /Type /Page /Contents 8 0 R /Pad (${pad}) >>`]);
           const bytes = await packed([1], [[" /Root 1 0 R", ""], ["/Pages 2 0 R", "/Pages 99 0 R"]], { extra: pages });
           // Pages read from object streams: past `maxPages` the document routes, as it did before
-          // they were read.
-          expectRoutedAs(await timed(bytes), ["page_tree_fallback", "page_budget_exceeded"]);
+          // they were read. The fallback stops there: 201 page dictionaries of about 250 characters,
+          // each read as its window and whole (100,000 characters), not all 600.
+          expectRoutedAs(await linear(bytes, 1, 120_000), ["page_tree_fallback", "page_budget_exceeded"]);
         });
 
-        it("256 object streams of 70 objects each, the tree in the last", async () => {
+        it("64 object streams of 20 objects each, the tree in the last", async () => {
           const streams = await Promise.all(
-            Array.from({ length: 255 }, (_, s) =>
-              objectStream(1000 + s, Array.from({ length: 70 }, (_, i): [number, string] => [2000 + s * 70 + i, "<< /Type /Font >>"])),
+            Array.from({ length: 63 }, (_, s) =>
+              objectStream(1000 + s, Array.from({ length: 20 }, (_, i): [number, string] => [2000 + s * 20 + i, "<< /Type /Font >>"])),
             ),
           );
-          expectThree(await timed(await packed(TREE, [], { before: streams.join("") })));
+          expectThree(await linear(await packed(TREE, [], { before: streams.join("") }), 64));
         });
       });
     });
@@ -1386,20 +1458,27 @@ describe("extractPdfTextLayer", () => {
       expect(result.notes).toEqual([]);
     });
 
+    const digitsHeader = async (size: number, first: number): Promise<Uint8Array> => {
+      const data = latin1(await deflateZlib(ascii("1234567 ".repeat(size / 8))));
+      const dict = `<< /Type /ObjStm /N 1 /First ${first} /Length ${data.length} /Filter /FlateDecode >>`;
+      return edited({ pages: THREE }, [], `60 0 obj\n${dict}\nstream\n${data}\nendstream\nendobj\n`);
+    };
     it.each([
-      // Read as a string and split by a regex, this header took seconds and gigabytes.
+      // Read as a string and split by a regex, a 16 MB header took seconds and gigabytes.
       ["past 1 MiB routes without reading it", 999_999_999, "no_text_layer"],
       ["of exactly 1 MiB is read, and names nothing", 1024 * 1024, "extracted"],
-    ])("an object-stream header of 16 MB of digits: a /First %s", async (_label, first, outcome) => {
-      const header = ascii("1234567 ".repeat(2 * 1024 * 1024));
-      const data = latin1(await deflateZlib(header));
-      const dict = `<< /Type /ObjStm /N 1 /First ${first} /Length ${data.length} /Filter /FlateDecode >>`;
-      const flood = `60 0 obj\n${dict}\nstream\n${data}\nendstream\nendobj\n`;
-      const bytes = await edited({ pages: THREE }, [], flood);
-      const started = performance.now();
-      const result = await extractPdfTextLayer(bytes);
-      expect(performance.now() - started).toBeLessThan(TIMING_LIMIT_MS);
+    ])("an object-stream header of 1.25 MiB of digits: a /First %s", async (_label, first, outcome) => {
+      const { result, inflates, strings } = await workOf(await digitsHeader(1.25 * 1024 * 1024, first));
+      expect(inflates).toBe(1);
+      // About 4,000 characters of dictionary windows; the header as a string is a million more.
+      expect(strings).toBeLessThan(20_000);
       expect(result.outcome).toBe(outcome);
+    });
+
+    it("reads an object-stream header of digits that does not parse in one pass", async () => {
+      const { result, reads, inflated } = await workOf(await digitsHeader(64 * 1024, 64 * 1024), {}, LINEAR_READS);
+      expect(reads).toBeGreaterThan(inflated);
+      expect(result.outcome).toBe("extracted");
     });
 
     const nested = (depth: number): string =>
