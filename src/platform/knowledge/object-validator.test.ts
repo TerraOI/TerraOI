@@ -3,6 +3,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { buildSyntheticPdf, sha256Hex, syntheticExecutableBytes, syntheticPngBytes, syntheticZipBytes, ascii, concatBytes, deflateZlib } from "./fixtures";
 import {
   MAX_DECOMPRESSED_BYTES,
+  MAX_FTYP_BYTES,
   MAX_STREAMS_INSPECTED,
   MAX_UPLOAD_BYTES,
   sniffSignature,
@@ -49,6 +50,99 @@ describe("sniffSignature", () => {
     const guess = sniffSignature(new Uint8Array());
     expect(guess.family).toBe("unknown");
     expect(guess.mediaType).toBeNull();
+  });
+});
+
+/** An ISO BMFF file: a `ftyp` box (ISO/IEC 14496-12 §4.3) and then an empty `mdat`. */
+function bmff(major: string, compatible: string[], options: { minor?: string; boxBytes?: number } = {}): Uint8Array {
+  const payload = ascii(`ftyp${major}${options.minor ?? "\0\0\0\0"}${compatible.join("")}`);
+  return concatBytes([uint32(options.boxBytes ?? payload.length + 4), payload, uint32(8), ascii("mdat")]);
+}
+
+function uint32(value: number): Uint8Array {
+  return new Uint8Array([value >>> 24, value >>> 16, value >>> 8, value]);
+}
+
+const HEIC = { mediaType: "image/heic", family: "image" };
+const UNKNOWN = { mediaType: null, family: "unknown" };
+
+// `ftyp` opens every ISO base media file: HEIC, but also MP4, MOV and AVIF. Only a HEVC still-image
+// brand makes it `image/heic` (IANA registration of image/heic; ISO/IEC 23008-12 Annex B).
+describe("sniffSignature: ISO base media files (T-212)", () => {
+  it.each([
+    ["heic", ["mif1", "heic"]],
+    ["heix", ["mif1", "heix"]],
+    ["heim", ["mif1", "heim"]],
+    ["heis", ["mif1", "heis"]],
+    ["heic", []], // the major brand alone declares it
+    ["mif1", ["mif1", "heic"]],
+    ["mif1", ["mif1", "MiHE", "miaf", "MiHB", "heic"]],
+    ["msf1", ["msf1", "hevc", "mif1", "heic"]], // a sequence that also conforms as a still
+  ])("major %s with compatible %j is HEIC", (major, compatible) => {
+    expect(sniffSignature(bmff(major, compatible))).toEqual(HEIC);
+  });
+
+  it.each([
+    ["mp42", ["mp41", "mp42", "isom"]],
+    ["isom", ["isom", "iso2", "avc1", "mp41"]],
+    ["isom", ["isom", "hvc1"]], // HEVC video is not a HEIC still
+    ["qt  ", ["qt  "]],
+    ["M4V ", ["M4V ", "mp42"]],
+    ["avif", ["avif", "mif1", "miaf"]],
+    ["mif1", ["mif1", "avif", "miaf"]],
+    ["mif1", ["mif1", "miaf"]], // HEIF that names no codec brand
+    ["hevc", ["msf1", "hevc"]], // image sequence only
+  ])("major %s with compatible %j is not HEIC", (major, compatible) => {
+    expect(sniffSignature(bmff(major, compatible))).toEqual(UNKNOWN);
+  });
+
+  it("reads brands only from brand positions", () => {
+    expect(sniffSignature(bmff("mp42", ["mp41"], { minor: "heic" })), "minor_version").toEqual(UNKNOWN);
+    expect(sniffSignature(bmff("mp42", ["xxhe", "icxx"])), "across two brands").toEqual(UNKNOWN);
+  });
+
+  it("stops at the end of the box", () => {
+    // The declared box holds `mp41`; the `heic` bytes after it belong to whatever follows.
+    expect(sniffSignature(bmff("mp42", ["mp41", "heic"], { boxBytes: 20 }))).toEqual(UNKNOWN);
+  });
+
+  it.each([
+    ["0, 'to the end of the file'", 0],
+    ["1, a 64-bit length", 1],
+    ["shorter than the box header", 4],
+    ["too short for a major brand and minor version", 12],
+    ["not a whole number of brands", 23],
+    ["past the end of the file", 4096],
+    ["the largest 32-bit value", 0xffffffff],
+  ])("a box length that is %s is not HEIC", (_label, boxBytes) => {
+    expect(sniffSignature(bmff("heic", ["mif1", "heic"], { boxBytes }))).toEqual(UNKNOWN);
+  });
+
+  it("a file cut anywhere inside the box is not HEIC", () => {
+    const whole = bmff("heic", ["mif1", "heic"]);
+    for (let length = 0; length < 24; length += 1) {
+      expect(sniffSignature(whole.subarray(0, length)), `${length} bytes`).toEqual(UNKNOWN);
+    }
+    expect(sniffSignature(whole.subarray(0, 24))).toEqual(HEIC);
+  });
+
+  it("refuses a brand list longer than its fixed bound instead of scanning it", () => {
+    const compatible = (count: number) => [...Array<string>(count - 1).fill("mif1"), "heic"];
+    expect(sniffSignature(bmff("mif1", compatible((MAX_FTYP_BYTES - 16) / 4)))).toEqual(HEIC);
+    expect(sniffSignature(bmff("mif1", compatible((MAX_FTYP_BYTES - 16) / 4 + 1)))).toEqual(UNKNOWN);
+  });
+
+  it("capture quarantines an MP4 as unsupported and accepts a HEIC", async () => {
+    const verify = async (bytes: Uint8Array) =>
+      verifyCapturedObject({
+        read: { status: "ok", bytes },
+        maxBytes: MAX_UPLOAD_BYTES,
+        expectedSha256: await sha256Hex(bytes),
+      });
+    expect(await verify(bmff("mp42", ["mp41", "isom"]))).toMatchObject({
+      ok: false, outcome: "quarantined", reason: "unsupported_type", mediaType: null,
+    });
+    expect(await verify(bmff("mif1", ["mif1", "heic"]))).toMatchObject({ ok: true, mediaType: "image/heic" });
   });
 });
 
