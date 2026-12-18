@@ -560,6 +560,46 @@ describe("extractXlsx: every worksheet, named from workbook.xml (T-212)", () => 
     expect(result.notes).toEqual(expect.arrayContaining(["sheet_name_truncated", "sheet_name_missing"]));
   });
 
+  it.each([
+    ["a real name wins over an earlier position fallback", ["&#9;", "Sheet1"], ["Sheet1 (2)", "Sheet1"]],
+    [
+      "names that are equal once cut to 31 characters",
+      [`${"L".repeat(31)}-one`, `${"L".repeat(31)}-two`, "L".repeat(31)],
+      [`${"L".repeat(27)} (2)`, `${"L".repeat(27)} (3)`, "L".repeat(31)],
+    ],
+    ["a suffix that is itself a real name", ["Data", "Data", "Data (2)"], ["Data", "Data (3)", "Data (2)"]],
+    ["names Excel treats as equal", ["Data", "DATA"], ["Data", "DATA (2)"]],
+  ])("gives every sheet its own name: %s", async (_, names, expected) => {
+    const result = await extractXlsx(
+      workbookZip(
+        names.map((name, i) => ({ name, target: `worksheets/sheet${i + 1}.xml` })),
+        Object.fromEntries(
+          names.map((_name, i) => [
+            `xl/worksheets/sheet${i + 1}.xml`,
+            worksheetXml(`<row r="1"><c r="A1"><v>${i}</v></c></row>`),
+          ]),
+        ),
+      ),
+    );
+    expect(result.cells.map((c) => [c.sheet, c.value])).toEqual(expected.map((name, i) => [name, String(i)]));
+    expect(result.notes).toContain("sheet_name_deduplicated");
+  });
+
+  it("gives fallback sheets with one number their own names", async () => {
+    const result = await extractXlsx(
+      buildStoredZip([
+        { name: "[Content_Types].xml", body: "<Types/>" },
+        { name: "xl/worksheets/sheet1.xml", body: worksheetXml(`<row r="1"><c r="A1"><v>1</v></c></row>`) },
+        { name: "xl/worksheets/sheet01.xml", body: worksheetXml(`<row r="1"><c r="A1"><v>2</v></c></row>`) },
+      ]),
+    );
+    expect(result.cells.map((c) => [c.sheet, c.value])).toEqual([
+      ["Sheet1", "1"],
+      ["Sheet1 (2)", "2"],
+    ]);
+    expect(result.notes).toContain("sheet_name_deduplicated");
+  });
+
   it("falls back to every worksheet part, with a note, when workbook.xml is absent", async () => {
     const result = await extractXlsx(
       buildStoredZip([
@@ -638,6 +678,27 @@ describe("extractXlsx: XML text decoding and rich-text runs (T-212)", () => {
       ),
     );
     expect(result.cells.map((c) => c.value)).toEqual(["120 kg"]);
+  });
+
+  it("reads CDATA text in shared and inline strings, undecoded", async () => {
+    const result = await extractXlsx(
+      sharedSheetZip(
+        "<si><t><![CDATA[R&D <5 kg]]></t></si>",
+        `<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="inlineStr"><is><t>a &amp; <![CDATA[&lt;]]></t></is></c></row>`,
+      ),
+    );
+    expect(result.cells.map((c) => c.value)).toEqual(["R&D <5 kg", "a & &lt;"]);
+  });
+
+  it("leaves a note when a CDATA section never ends", async () => {
+    const result = await extractXlsx(
+      sharedSheetZip(
+        "<si><t><![CDATA[lost</t></si>",
+        `<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1"><v>1</v></c></row>`,
+      ),
+    );
+    expect(result.cells.map((c) => c.value)).toEqual(["1"]);
+    expect(result.notes).toContain("unclosed_element");
   });
 
   it("excludes phonetic (rPh) runs from shared and inline strings", async () => {
@@ -981,6 +1042,19 @@ describe("extractXlsx: resource limits on sheets and scan work (T-212)", () => {
     const { result, scanned } = await countScannedChars(() => extractXlsx(bytes));
     expect(result.cells.map((c) => c.value)).toEqual(["1"]);
     expect(result.notes).toContain("unclosed_element");
+    expect(scanned).toBeLessThan(10 * bytes.length);
+  });
+
+  it.each([
+    ["CDATA sections that never end", "<t><![CDATA[".repeat(40_000)],
+    ["a run of CDATA sections holding open tags", `<t>${"<![CDATA[<t>]]>".repeat(30_000)}`],
+    ["open tags that share one > before a run of CDATA sections", `${"<t ".repeat(40_000)}>${"<![CDATA[x]]>".repeat(30_000)}`],
+    ["open tags before one long text", `${"<t ".repeat(60_000)}>${"&amp;".repeat(50_000)}<b/>`],
+  ])("does work linear in the size of 400 KB or more of %s", async (_, runs) => {
+    const bytes = sharedSheetZip(`<si>${runs}</si>`, `<row r="1"><c r="A1"><v>1</v></c><c r="B1" t="s"><v>0</v></c></row>`);
+    expect(bytes.length).toBeGreaterThan(400_000);
+    const { result, scanned } = await countScannedChars(() => extractXlsx(bytes));
+    expect(result.cells.map((c) => c.value)).toEqual(["1"]);
     expect(scanned).toBeLessThan(10 * bytes.length);
   });
 
