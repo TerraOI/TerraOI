@@ -355,6 +355,91 @@ describe("rating controls under a delivered answer (T-302, plan §7.4)", () => {
   });
 });
 
+describe("announcements for assistive technology (WCAG 2.1 SC 4.1.3)", () => {
+  // Exactly one polite region, so a missing one fails here by name rather than as a TypeError below.
+  function liveRegion(container: HTMLElement): HTMLElement {
+    const regions = container.querySelectorAll<HTMLElement>('[aria-live="polite"]');
+    expect(regions).toHaveLength(1);
+    return regions[0] as HTMLElement;
+  }
+  const base = { runId: RUN_ID, conversationId: CONVERSATION, emittedAt: "2026-11-25T09:00:00.000Z" };
+
+  function ask(view: { container: HTMLElement }, text: string) {
+    fireEvent.change(view.container.querySelector("textarea") as HTMLTextAreaElement, { target: { value: text } });
+    fireEvent.click(view.container.querySelector('button[type="submit"]') as HTMLButtonElement);
+  }
+
+  it("has one polite live region, outside the turns, that is empty until something happens", () => {
+    const answer = answeredFixture(RUN_ID);
+    const view = render(<ChatPanel experts={EXPERTS} initial={{ conversationId: CONVERSATION, expertKey: "gpr-field-officer", turns: [{ role: "assistant", answer, progress: [] }] }} />);
+    const region = liveRegion(view.container);
+    // Present before any update, so the update is what gets announced; a stored answer is not news.
+    expect(region.textContent).toBe("");
+    expect(region.getAttribute("aria-atomic")).toBe("true");
+    expect(region.closest("ol")).toBeNull();
+    // The error keeps the only `status` role: this region must not be a second one.
+    expect(region.getAttribute("role")).toBeNull();
+  });
+
+  it("announces the latest progress step, then that the answer arrived, and never the answer's or the question's text", async () => {
+    const channel = createFrameChannel();
+    vi.stubGlobal("fetch", async () => sseResponse(channel).response);
+    const view = render(<ChatPanel experts={EXPERTS} />);
+    const region = liveRegion(view.container);
+    ask(view, "Was grid four surveyed twice?");
+
+    channel.push({ kind: "progress", event: { ...base, type: "searching" } } as ChatFrame);
+    await waitFor(() => expect(region.textContent).toBe("Progress: Searching the documents you are allowed to read…"));
+    channel.push({ kind: "progress", event: { ...base, type: "verifying" } } as ChatFrame);
+    await waitFor(() => expect(region.textContent).toBe("Progress: Checking the answer against its sources…"));
+
+    const answer = answeredFixture(RUN_ID);
+    channel.push({ kind: "answer", answer, persisted: true });
+    channel.close();
+    await screen.findByText(answer.summary);
+    expect(region.textContent).toBe("The answer has arrived.");
+    expect(region.textContent).not.toContain(answer.summary);
+    expect(region.textContent).not.toContain("grid four");
+  });
+
+  it("says what kind of reply arrived, in fixed words", async () => {
+    const replies: Array<[Answer, string]> = [
+      [{ ...answeredFixture(RUN_ID), status: "partial" }, "A partial answer has arrived."],
+      [refusedAnswer(RUN_ID, "The documents you may read do not cover this."), "A reply has arrived, without an answer."],
+      [
+        { ...refusedAnswer(RUN_ID, "This expert is not available just now."), status: "unavailable", refusalKey: "unavailable" },
+        "A reply has arrived: the assistant is not available just now.",
+      ],
+    ];
+    for (const [answer, words] of replies) {
+      const channel = createFrameChannel();
+      vi.stubGlobal("fetch", async () => sseResponse(channel).response);
+      const view = render(<ChatPanel experts={EXPERTS} />);
+      ask(view, "q?");
+      channel.push({ kind: "answer", answer, persisted: true });
+      channel.close();
+      await screen.findByText(answer.summary);
+      expect(liveRegion(view.container).textContent).toBe(words);
+      cleanup();
+    }
+  });
+
+  it("leaves an error to the existing status message, and clears the progress it had announced", async () => {
+    const channel = createFrameChannel();
+    vi.stubGlobal("fetch", async () => sseResponse(channel).response);
+    const view = render(<ChatPanel experts={EXPERTS} />);
+    const region = liveRegion(view.container);
+    ask(view, "q?");
+    channel.push({ kind: "progress", event: { ...base, type: "verifying" } } as ChatFrame);
+    await waitFor(() => expect(region.textContent).toContain("Checking the answer"));
+    channel.close();
+
+    expect((await screen.findByRole("status")).textContent).toContain("The connection stopped.");
+    expect(screen.getAllByRole("status")).toHaveLength(1);
+    expect(region.textContent).toBe("");
+  });
+});
+
 describe("a failed ask leaves nothing half-shown (audit 2026-12-11)", () => {
   const GENERIC = "The assistant could not answer just now.";
 
