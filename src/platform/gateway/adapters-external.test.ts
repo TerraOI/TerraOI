@@ -184,6 +184,86 @@ describe("createOpenRouterAdapter", () => {
   });
 });
 
+describe("finish_reason of the OpenAI-compatible providers (issue #87)", () => {
+  const adapters = {
+    deepseek: () => createDeepSeekAdapter({ endpoint: DEEPSEEK_ENDPOINT, baseUrl: base, apiKey: () => "sk-synth" }),
+    openrouter: () => createOpenRouterAdapter({ endpoint: OPENROUTER_ENDPOINT, baseUrl: base, apiKey: () => "sk-synth" }),
+  };
+  const replyWith = (finishReason: unknown, completionTokens = 4) => {
+    responder = () => ({
+      status: 200,
+      body: {
+        choices: [{ index: 0, message: { role: "assistant", content: "public answer" }, finish_reason: finishReason }],
+        usage: { prompt_tokens: 12, completion_tokens: completionTokens },
+      },
+    });
+  };
+  // The values each provider documents, then one it does not, null and an absent field.
+  const cases: Array<[keyof typeof adapters, unknown, string]> = [
+    ["deepseek", "stop", "stop"],
+    ["deepseek", "length", "length"],
+    ["deepseek", "content_filter", "unknown"],
+    ["deepseek", "tool_calls", "unknown"],
+    ["deepseek", "insufficient_system_resource", "unknown"],
+    ["deepseek", "aborted", "unknown"],
+    ["deepseek", "a_value_added_later", "unknown"],
+    ["deepseek", null, "unknown"],
+    ["deepseek", undefined, "unknown"],
+    ["openrouter", "stop", "stop"],
+    ["openrouter", "length", "length"],
+    ["openrouter", "content_filter", "unknown"],
+    ["openrouter", "tool_calls", "unknown"],
+    ["openrouter", "error", "unknown"],
+    ["openrouter", null, "unknown"],
+    ["openrouter", undefined, "unknown"],
+  ];
+
+  it.each(cases)("%s: %s is reported as %s", async (provider, reported, finishReason) => {
+    replyWith(reported);
+    const model = provider === "deepseek" ? "hosted-delta" : "hosted-epsilon";
+    const outcome = await adapters[provider]().complete(requestFor({ model }));
+    expect(outcome).toMatchObject({ ok: true, text: "public answer", finishReason });
+  });
+
+  const compose = () =>
+    callModelGateway(
+      {
+        context: syntheticContext(),
+        runId: RUN_ID,
+        task: "compose",
+        dataClass: "public",
+        messages: [{ role: "user", text: "What is the public limit?" }],
+        maxOutputUnits: 200,
+        callTimeoutMs: 5_000,
+        stageDeadlineMs: 10_000,
+        chain: ["deepseek"],
+      },
+      {
+        config: testConfiguration(),
+        adapters: registryOf(adapters.deepseek()),
+        health: new CircuitBook(testConfiguration().circuit),
+        meter: recordingMeter(),
+      },
+    );
+
+  it("an answer with no finish reason that used the whole output cap is not delivered", async () => {
+    replyWith(undefined, 200);
+    const result = await compose();
+    expect(result).toMatchObject({ ok: false, reason: "all_attempts_failed" });
+    expect(result.attempts).toMatchObject([{ outcome: "context_overflow", truncationReported: false }]);
+  });
+
+  it("an answer with no finish reason under the cap is still used", async () => {
+    replyWith(undefined);
+    expect(await compose()).toMatchObject({ ok: true, text: "public answer" });
+  });
+
+  it("an answer the provider reports as complete is used even at the cap", async () => {
+    replyWith("stop", 200);
+    expect(await compose()).toMatchObject({ ok: true, text: "public answer" });
+  });
+});
+
 describe("gateway: public compose through DeepSeek / OpenRouter (F19 reserve + audit)", () => {
   it("answers a public payload at DeepSeek's chain position and settles the reservation", async () => {
     process.env[DEEPSEEK_ENV] = "sk-synth-deepseek";
