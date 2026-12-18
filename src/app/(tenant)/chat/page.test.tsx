@@ -191,6 +191,61 @@ describe("what the panel shows before an answer exists", () => {
     expect((view.container.querySelector("textarea") as HTMLTextAreaElement).value).toBe("");
   });
 
+  it("a dropped connection in a new conversation says where a reload will show it", async () => {
+    const stream = streamingResponse();
+    feed = stream.feed;
+    stubFetch(() => stream.response);
+    const view = render(<ChatPanel experts={EXPERTS} />);
+    askFor(view.container, QUESTION);
+    await waitFor(() => expect(fetchCalls).toHaveLength(1));
+    feed?.close();
+
+    // `/chat` carries no conversation id, so a reload opens an empty panel: the stored conversation is
+    // in the list beside it, newest first.
+    expect((await screen.findByRole("status")).textContent).toBe(
+      'The connection stopped. The answer is still being kept — reload this page to see it: open the newest entry under "Your conversations".',
+    );
+  });
+
+  it("a dropped connection in a conversation opened from history is shown again by a reload", async () => {
+    const stream = streamingResponse();
+    feed = stream.feed;
+    stubFetch(() => stream.response);
+    const initial = { conversationId: "4a000000-0000-4000-8000-000000000001", expertKey: "gpr-field-officer", turns: [] };
+    const view = render(<ChatPanel experts={EXPERTS} initial={initial} />);
+    askFor(view.container, QUESTION);
+    await waitFor(() => expect(fetchCalls).toHaveLength(1));
+    feed?.close();
+
+    expect((await screen.findByRole("status")).textContent).toBe(
+      "The connection stopped. The answer is still being kept — reload this page to see it.",
+    );
+  });
+
+  it("a request that got no response at all does not claim anything was kept", async () => {
+    stubFetch(() => Promise.reject(new TypeError("synthetic network failure")));
+    const view = render(<ChatPanel experts={EXPERTS} />);
+    askFor(view.container, QUESTION);
+
+    // No response means the browser cannot know whether the question arrived.
+    const message = (await screen.findByRole("status")).textContent ?? "";
+    expect(message).not.toMatch(/still being kept/);
+    expect(message).toBe(
+      'The connection stopped before the assistant confirmed your question. Reload this page and open the newest entry under "Your conversations": if your question is not there, ask it again.',
+    );
+  });
+
+  it("the same failure in a conversation opened from history points at the reloaded page itself", async () => {
+    stubFetch(() => Promise.reject(new TypeError("synthetic network failure")));
+    const initial = { conversationId: "4a000000-0000-4000-8000-000000000001", expertKey: "gpr-field-officer", turns: [] };
+    const view = render(<ChatPanel experts={EXPERTS} initial={initial} />);
+    askFor(view.container, QUESTION);
+
+    expect((await screen.findByRole("status")).textContent).toBe(
+      "The connection stopped before the assistant confirmed your question. Reload this page: if your question is not shown, ask it again.",
+    );
+  });
+
   it("a dropped connection points at the stored run instead of showing a partial answer", async () => {
     const stream = streamingResponse();
     feed = stream.feed;

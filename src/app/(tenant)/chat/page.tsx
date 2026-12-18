@@ -4,9 +4,8 @@ import { chatEnv, DEV_HOST_OPTIONS, readChatPageState } from "@/platform/chat/ad
 import { chatHistoryStore, readChatHistory } from "@/platform/chat/conversation-list";
 import { transcriptTurns } from "@/platform/chat/transcript";
 
-import { ChatPanel } from "./chat-panel";
+import { ChatWorkspace } from "./chat-workspace";
 import styles from "./chat.module.css";
-import { ConversationHistory } from "./history";
 
 // The tenant chat surface (plan §9.1, F17, F22). `/chat` is inside the `(tenant)` route group, so the
 // host decides whose workspace this is and a signed-out or non-member visitor never sees another
@@ -77,17 +76,7 @@ export default async function ChatPage({
         Ask about the documents your workspace has made available to you. Answers arrive only after
         they have been checked against those documents.
       </p>
-      <div className={styles.layout}>
-        <ConversationHistory conversations={history.conversations} activeId={initial?.conversationId ?? null} />
-        <div>
-          {history.notice !== null && (
-            <p className={styles.notice} role="status">
-              {history.notice}
-            </p>
-          )}
-          <ChatPanel key={initial?.conversationId ?? "new"} experts={experts} initial={initial} />
-        </div>
-      </div>
+      <ChatWorkspace conversations={history.conversations} experts={experts} notice={history.notice} initial={initial} />
     </section>
   );
 }
