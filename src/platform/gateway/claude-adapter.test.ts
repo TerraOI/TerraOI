@@ -454,6 +454,24 @@ describe("claude adapter failure taxonomy and metering (plan §12.4, §12.3)", (
     expect(outcome).toMatchObject({ ok: true, finishReason: "length", text: "{\"claims\":" });
   });
 
+  it.each([
+    // Anthropic's documented values: the two complete endings, the two cut-off ones, then the rest.
+    ["end_turn", "stop"],
+    ["stop_sequence", "stop"],
+    ["max_tokens", "length"],
+    ["model_context_window_exceeded", "length"],
+    ["tool_use", "unknown"],
+    ["pause_turn", "unknown"],
+    ["refusal", "unknown"],
+    ["a_value_added_later", "unknown"],
+    [null, "unknown"],
+    [undefined, "unknown"],
+  ])("stop_reason %s is reported as %s (issue #87)", async (stopReason, finishReason) => {
+    const h = fakeAdapterFor([json({ ...ANSWER_BODY, stop_reason: stopReason })]);
+    const outcome = await h.adapter.complete(requestFor({ attemptId: "attempt-finish" }));
+    expect(outcome).toMatchObject({ ok: true, text: "supported", finishReason });
+  });
+
   it("joins the text blocks and meters the provider's units", async () => {
     const h = fakeAdapterFor([
       json({
