@@ -161,6 +161,31 @@ describe("buildIdentityPorts — Supabase magic link (PKCE, anon key only)", () 
     }
   });
 
+  // #44: a provider that is down or throttling says nothing about the link or the password, so it is a
+  // thrown fault (the handlers answer `unavailable`), never "invalid".
+  it("a provider fault (5xx, 429) throws from both exchanges instead of blaming the credential", async () => {
+    for (const status of [429, 500, 502, 503, 504]) {
+      const { fetchImpl } = recorder({ ok: false, status, json: async () => ({ msg: "provider detail" }) });
+      const ports = buildIdentityPorts(env, { fetchImpl });
+      for (const exchange of [
+        ports.exchangeLoginCode({ code: "c", state: "s", host: "company1.terraoi.app", codeVerifier: VERIFIER }),
+        ports.exchangePasswordCredentials({ email: "a@b.test", password: "synthetic-password", host: "company1.terraoi.app" }),
+      ]) {
+        await expect(exchange, String(status)).rejects.toThrow(new RegExp(`refused with status ${status}$`));
+      }
+    }
+  });
+
+  it("a refused password stays the one credential answer", async () => {
+    for (const status of [400, 401, 422]) {
+      const { fetchImpl } = recorder({ ok: false, status, json: async () => ({ error: "invalid_grant" }) });
+      const ports = buildIdentityPorts(env, { fetchImpl });
+      await expect(
+        ports.exchangePasswordCredentials({ email: "a@b.test", password: "synthetic-password", host: "company1.terraoi.app" }),
+      ).resolves.toEqual({ ok: false, reason: "invalid_or_expired" });
+    }
+  });
+
   it("fails closed when the Auth bindings are missing", async () => {
     for (const partial of [{ ...env, SUPABASE_URL: undefined }, { ...env, SUPABASE_ANON_KEY: undefined }, {}]) {
       const { fetchImpl, calls } = recorder({ ok: true, status: 200, json: async () => ({}) });
@@ -403,14 +428,27 @@ describe("buildIdentityPorts — the session store seam (#75) and the SESSION_TO
     expect(await alone.open(legacy)).toBeNull();
   });
 
-  it("revokeUserSessions is present iff SESSION_DB is bound; allowedEntraIssuers stays absent (#182-#185)", () => {
+  it("revokeUserSessions is present iff SESSION_DB is bound (#182-#184)", () => {
     // Absent, not a throwing stub: `POST /auth/password-reset` checks for the port before it sends mail.
     expect(buildIdentityPorts(env).revokeUserSessions).toBeUndefined();
     expect(buildIdentityPorts({}).revokeUserSessions).toBeUndefined();
     // Binding only builds the caller; nothing connects until a reset completes.
     const wired = buildIdentityPorts({ ...env, SESSION_DB: { connectionString: "postgres://worker@hyperdrive.invalid/db" } });
     expect(typeof wired.revokeUserSessions).toBe("function");
-    expect(wired.allowedEntraIssuers).toBeUndefined();
+  });
+
+  it("allowedEntraIssuers is present iff the Supabase bindings are, and asks about the host as the user (#185)", async () => {
+    // Absent, not a throwing stub: `POST /auth/entra` checks for the port before it hands off to Microsoft.
+    expect(buildIdentityPorts({}).allowedEntraIssuers).toBeUndefined();
+    expect(buildIdentityPorts({ ...env, SUPABASE_ANON_KEY: undefined }).allowedEntraIssuers).toBeUndefined();
+
+    const { calls, fetchImpl } = recorder({ ok: true, status: 200, json: async () => [] });
+    const ports = buildIdentityPorts(env, { fetchImpl });
+    await expect(ports.allowedEntraIssuers?.({ host: "company1.terraoi.app", accessToken: "user-access-token" })).resolves.toEqual([]);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.url).toBe(`${BASE}/rest/v1/rpc/entra_allowed_issuers_v1`);
+    expect(calls[0]?.init.headers.authorization).toBe("Bearer user-access-token");
+    expect(JSON.parse(calls[0]?.init.body as string)).toEqual({ p_host: "company1.terraoi.app" });
   });
 
   it("a short or blank SESSION_TOKEN_KEY binding is refused, not used", () => {

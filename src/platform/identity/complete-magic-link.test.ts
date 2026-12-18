@@ -228,7 +228,7 @@ describe("completeMagicLink (GET /auth/callback)", () => {
       state: loginState.nonce,
     });
     expect(response.status).toBe(303);
-    expect(locationOf(response).searchParams.get("outcome")).toBe("unavailable");
+    expect(locationOf(response).searchParams.get("outcome")).toBe("link_invalid");
     expect(locationOf(response).host).toBe(HOST_B);
     expect(h.exchanges).toHaveLength(0);
     expect(h.memberships).toHaveLength(0);
@@ -239,7 +239,7 @@ describe("completeMagicLink (GET /auth/callback)", () => {
     const loginState = await createLoginState({ host: HOST_A, secret: SECRET, now: NOW, secureTransport: true });
     for (const cookieHeader of [null, "theme=dark"]) {
       const { response, h } = await callback({ cookieHeader, state: loginState.nonce });
-      expect(locationOf(response).searchParams.get("outcome")).toBe("unavailable");
+      expect(locationOf(response).searchParams.get("outcome")).toBe("link_invalid");
       expect(h.exchanges).toHaveLength(0);
       expect(sessionCookie(response)).toBe("");
     }
@@ -252,7 +252,7 @@ describe("completeMagicLink (GET /auth/callback)", () => {
       cookieHeader: `${mine.cookie.name}=${mine.cookie.value}`,
       state: theirs.nonce,
     });
-    expect(locationOf(response).searchParams.get("outcome")).toBe("unavailable");
+    expect(locationOf(response).searchParams.get("outcome")).toBe("link_invalid");
     expect(h.exchanges).toHaveLength(0);
   });
 
@@ -266,7 +266,7 @@ describe("completeMagicLink (GET /auth/callback)", () => {
       }),
       ports: h.ports,
     });
-    expect(locationOf(response).searchParams.get("outcome")).toBe("unavailable");
+    expect(locationOf(response).searchParams.get("outcome")).toBe("link_invalid");
     expect(h.exchanges).toHaveLength(0);
   });
 
@@ -274,7 +274,7 @@ describe("completeMagicLink (GET /auth/callback)", () => {
   it("an invalid, expired or already-used code grants nothing", async () => {
     const { response, h } = await callback({ configure: (state) => { state.identity = { ok: false, reason: "invalid_or_expired" }; } });
     expect(response.status).toBe(303);
-    expect(locationOf(response).searchParams.get("outcome")).toBe("unavailable");
+    expect(locationOf(response).searchParams.get("outcome")).toBe("link_invalid");
     expect(locationOf(response).pathname).toBe("/login");
     expect(sessionCookie(response)).toBe("");
     expect(h.memberships).toHaveLength(0);
@@ -283,14 +283,65 @@ describe("completeMagicLink (GET /auth/callback)", () => {
 
   it("refuses a callback with no code, or with no state parameter", async () => {
     const noCode = await callback({ code: null });
-    expect(locationOf(noCode.response).searchParams.get("outcome")).toBe("unavailable");
+    expect(locationOf(noCode.response).searchParams.get("outcome")).toBe("link_invalid");
     expect(noCode.h.exchanges).toHaveLength(0);
     expect(sessionCookie(noCode.response)).toBe("");
 
     const noState = await callback({ state: null });
-    expect(locationOf(noState.response).searchParams.get("outcome")).toBe("unavailable");
+    expect(locationOf(noState.response).searchParams.get("outcome")).toBe("link_invalid");
     expect(noState.h.exchanges).toHaveLength(0);
     expect(sessionCookie(noState.response)).toBe("");
+  });
+
+  // #44 ruling: one message for an invalid, expired or already-used link, so the page never says which.
+  it("an expired, used, refused or foreign link all answer with the same location", async () => {
+    const loginState = await createLoginState({ host: HOST_A, secret: SECRET, now: NOW - 601, secureTransport: true });
+    const answers = [
+      await callback({ configure: (state) => { state.identity = { ok: false, reason: "invalid_or_expired" }; } }),
+      await callback({ cookieHeader: `${loginState.cookie.name}=${loginState.cookie.value}`, state: loginState.nonce }),
+      await callback({ cookieHeader: null, state: loginState.nonce }),
+      // What the provider sends for a spent link: no code, and its own words in the query.
+      await callback({ code: null, query: { error: "access_denied", error_code: "otp_expired", error_description: "Email link is invalid or has expired" } }),
+    ];
+    expect(new Set(answers.map(({ response }) => response.headers.get("location")))).toEqual(
+      new Set([`https://${HOST_A}/login?outcome=link_invalid`]),
+    );
+    for (const { response, h } of answers) {
+      expect(sessionCookie(response)).toBe("");
+      expect(h.memberships).toHaveLength(0);
+    }
+  });
+
+  it("a fault the provider reports on the callback stays unavailable: the link was not the problem", async () => {
+    for (const error of ["server_error", "temporarily_unavailable"]) {
+      const { response, h } = await callback({ code: null, query: { error } });
+      expect(locationOf(response).searchParams.get("outcome"), error).toBe("unavailable");
+      expect(h.exchanges).toHaveLength(0);
+      expect(sessionCookie(response)).toBe("");
+    }
+  });
+
+  // Nobody signing in with Microsoft followed a link, so no failure of that attempt may mention one.
+  it("a failed Entra attempt is unavailable, never link_invalid", async () => {
+    const entraState = (now: number) =>
+      createLoginState({ host: HOST_A, secret: SECRET, now, secureTransport: true, provider: "entra" });
+    const live = await entraState(NOW);
+    const old = await entraState(NOW - 601);
+    const cookieOf = (state: typeof live) => `${state.cookie.name}=${state.cookie.value}`;
+    const answers = {
+      "refused code": await callback({
+        cookieHeader: cookieOf(live),
+        state: live.nonce,
+        configure: (state) => { state.identity = { ok: false, reason: "invalid_or_expired" }; },
+      }),
+      cancelled: await callback({ cookieHeader: cookieOf(live), state: live.nonce, code: null, query: { error: "access_denied" } }),
+      "expired state": await callback({ cookieHeader: cookieOf(old), state: old.nonce }),
+      "another tab's state": await callback({ cookieHeader: cookieOf(live), state: old.nonce }),
+    };
+    for (const [name, { response }] of Object.entries(answers)) {
+      expect(locationOf(response).searchParams.get("outcome"), name).toBe("unavailable");
+      expect(sessionCookie(response), name).toBe("");
+    }
   });
 
   it("refuses an identity whose email the provider did not verify", async () => {

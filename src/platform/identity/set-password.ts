@@ -218,8 +218,10 @@ export async function handleSetPassword(input: {
     }
     return loginRedirect(host, "not_a_member", clearGrant);
   } catch {
+    // The password is already saved, so the set-password form would wrongly ask for it again. Login
+    // says only that the service is unavailable, and reads membership itself before routing anyone in.
     console.error("set-password failed", { host, step: "membership" });
-    return redirectSameHost(host, `${SET_PASSWORD_PATH}?outcome=unavailable`, []);
+    return loginRedirect(host, "unavailable", clearGrant);
   }
 }
 

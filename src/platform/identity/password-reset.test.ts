@@ -397,7 +397,7 @@ describe("completing a password reset through the callback", () => {
 
   it("a reset link opened on the wrong host yields no session", async () => {
     const { response, h } = await complete({ host: HOST_B, stateHost: HOST_A, flow: "recovery" });
-    expect(outcomeOf(response)).toBe("unavailable");
+    expect(outcomeOf(response)).toBe("link_invalid");
     expect(locationOf(response).host).toBe(HOST_B);
     expect(h.exchanges).toHaveLength(0);
     expect(h.store.revocations).toHaveLength(0);
@@ -415,7 +415,7 @@ describe("completing a password reset through the callback", () => {
       }),
       ports: h.ports,
     });
-    expect(outcomeOf(response)).toBe("unavailable");
+    expect(outcomeOf(response)).toBe("link_invalid");
     expect(h.exchanges).toHaveLength(0);
     expect(h.store.rows.size).toBe(0);
     expect(h.store.revocations).toHaveLength(0);
@@ -438,7 +438,7 @@ describe("completing a password reset through the callback", () => {
       ports: { ...fresh.ports, now: () => NOW + 1201 },
     });
     for (const response of [refused.response, expired]) {
-      expect(outcomeOf(response)).toBe("unavailable");
+      expect(outcomeOf(response)).toBe("link_invalid");
       expect(sessionCookieOf(response)).toBe("");
     }
     expect(refused.response.headers.get("location")).toBe(expired.headers.get("location"));
@@ -464,7 +464,7 @@ describe("completing a password reset through the callback", () => {
         }),
         ports: h.ports,
       });
-      expect(outcomeOf(response)).toBe("unavailable");
+      expect(outcomeOf(response)).toBe("link_invalid");
       expect(h.exchanges).toHaveLength(0);
       expect(h.store.rows.size).toBe(0);
       expect(h.store.revocations).toHaveLength(0);
