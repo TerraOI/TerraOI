@@ -5,6 +5,10 @@ import { ascii, concatBytes, deflateZlib, misreadStoredZlib, oneBitCodeZlib, one
 import { MAX_DECOMPRESSED_BYTES, MAX_UPLOAD_BYTES, verifyCapturedObject } from "./object-validator";
 import * as pdfFormat from "./pdf-format";
 
+// The 19 MB RunLength walk below does bounded real work (its comment gives the times): it takes
+// this limit; the cheap case keeps 750 ms.
+const HEAVY_TIMING_LIMIT_MS = 3000;
+
 // Every text layer the metering decodes and every inflate it runs go through the real decoders;
 // these tests read the calls to check what they held, which a Worker's 128 MB must fit.
 const decoded = vi.hoisted(() => ({
@@ -138,7 +142,7 @@ describe("verifyCapturedObject's metering backstop, what it holds", () => {
     expect(await verify(file)).toMatchObject({ ok: false, reason: "scan_truncated" });
     expect(decoded.stricts).toEqual([expect.objectContaining({ end: "work" })]);
     expect((decoded.work as pdfFormat.WorkCounter).spent).toBeLessThan((decoded.work as pdfFormat.WorkCounter).limit + 64 * 1024);
-  });
+  }, 20_000);
 
   it("charges each try of a candidate chain and each text-layer decode a call's weight, so many tries that read nothing reach the cap", async () => {
     // 16 arrays of eight filters, and 4,095 data starts whose `\0~>` both readers decode (ASCII85's
@@ -156,7 +160,7 @@ describe("verifyCapturedObject's metering backstop, what it holds", () => {
     expect(decoded.calls.length).toBeGreaterThan(800_000);
     expect(work.spent).toBeGreaterThanOrEqual(100 * decoded.calls.length);
     expect(work.spent).toBeGreaterThan(0.9 * work.limit);
-  });
+  }, 20_000);
 
   it("counts a small file's work exactly: the scan, a strict start, data starts, tries and inflates", async () => {
     // Pinned: a weight changed here (`TRY_WORK`, `START_WORK`, `INFLATE_CALL_WORK`, `LAYER_CALL_WORK`,
@@ -362,9 +366,12 @@ describe("verifyCapturedObject's metering backstop, what it holds", () => {
     expect(walked.reduce((sum, call) => sum + call.consumed, 0)).toBe(143_639_932);
   });
 
-  it("walks 19 MB of 2-byte RunLength runs behind eight [/RL /Fl ...] arrays in well under 750 ms", async () => {
-    // A `fill` a run cost 6 to 7 ns a unit of work there, about 925 ms in all (base: 57 ms); written byte
-    // by byte, 1.4 to 1.9 ns, about 250 to 370 ms: two to three times under the limit. Best of two.
+  it("walks 19 MB of 2-byte RunLength runs behind eight [/RL /Fl ...] arrays under the time limit", async () => {
+    // A `fill` a run cost 6 to 7 ns a unit of work there, about 830 to 925 ms in all (base: 57 ms);
+    // written byte by byte, 1.4 to 1.9 ns, about 255 to 265 ms alone, best of two, and 340 in a loaded
+    // full run, where 750 ms is too close to tell the two apart: the heavy limit. The `fill`, and a
+    // buffer grown 64 KiB at a time (1.7 to 1.8 s), are caught by decodeTextLayer's call counts in
+    // pdf-format.test.ts ("writes RunLength's literals and short runs byte by byte").
     const bytes = runLengthChains(19_000_000);
     const times: number[] = [];
     for (let run = 0; run < 2; run += 1) {
@@ -372,7 +379,7 @@ describe("verifyCapturedObject's metering backstop, what it holds", () => {
       expect(await verify(bytes)).toMatchObject({ ok: true, outcome: "verified" });
       times.push(performance.now() - started);
     }
-    expect(Math.min(...times)).toBeLessThan(750);
+    expect(Math.min(...times)).toBeLessThan(HEAVY_TIMING_LIMIT_MS);
     expect((decoded.work as pdfFormat.WorkCounter).spent).toBeGreaterThan(7 * 18_900_000);
   }, 20_000);
 

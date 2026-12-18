@@ -38,6 +38,15 @@ import { extractPdfTextLayer } from "./pdf-text-extract";
 // recomputed digest are the facts. A failure never produces a source row, and never an empty
 // "successful" source either.
 
+// The capture cases on 19 to 20 MB hostile files do bounded real work: up to about 500 ms alone on
+// an M-series laptop and up to 1.2 s in a loaded full run, so 750 ms failed there. Every case on an
+// input that size takes this limit, however fast it runs alone; the cases on small inputs keep 750
+// ms. Each says its time alone and with its guard removed. A guard whose removal makes a case
+// super-linear, or slows it past this limit, is still caught here; one whose removal costs only a
+// constant factor a slow runner could hide is caught by a work, heap or call-count pin instead,
+// named in the case.
+const HEAVY_TIMING_LIMIT_MS = 3000;
+
 async function expectRefusal(input: Parameters<typeof verifyCapturedObject>[0]): Promise<{
   reason: UploadFailureReason;
   outcome: CaptureOutcome;
@@ -547,7 +556,8 @@ describe("verifyCapturedObject meters the readings a real reader takes of a stre
     const bytes = ascii(`%PDF-1.7\n${objects}trailer\n<< /Root 1 0 R >>\n%%EOF\n`);
     const started = performance.now();
     const result = await verify(bytes);
-    expect(performance.now() - started).toBeLessThan(750);
+    // Heavy: 75 to 85 ms alone. No guard removal tried slowed it by a third.
+    expect(performance.now() - started).toBeLessThan(HEAVY_TIMING_LIMIT_MS);
     expect(result).toMatchObject({ ok: true, outcome: "verified" });
   });
 
@@ -558,7 +568,9 @@ describe("verifyCapturedObject meters the readings a real reader takes of a stre
     const bytes = ascii(`%PDF-1.7\n1 0 obj\n${dict}\nstream\nBT E\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n`);
     const started = performance.now();
     const result = await verify(bytes);
-    expect(performance.now() - started).toBeLessThan(750);
+    // Heavy: 75 to 90 ms alone; the dictionary's text read a byte at a time (`+=`): 360 ms, caught by
+    // the 19 MB heap pin in pdf-format.test.ts.
+    expect(performance.now() - started).toBeLessThan(HEAVY_TIMING_LIMIT_MS);
     expect(result).toMatchObject({ ok: true, outcome: "verified" });
   });
 });
@@ -845,9 +857,11 @@ describe("verifyCapturedObject meters what a reader inflates", () => {
       const pdf = await build(dict, new Uint8Array(19_000_000).fill(byte));
       const started = performance.now();
       await verify(pdf);
-      expect(performance.now() - started, dict).toBeLessThan(750);
+      // Heavy: 50 to 100 ms a dictionary alone; a layer's buffer grown 64 KiB at a time: 330 ms, caught
+      // by decodeTextLayer's call counts (pdf-format.test.ts).
+      expect(performance.now() - started, dict).toBeLessThan(HEAVY_TIMING_LIMIT_MS);
     }
-  });
+  }, 20_000);
 });
 
 // Capture's metering backstop: at every place a reader could start a stream's data (the line after a
@@ -997,7 +1011,9 @@ describe("verifyCapturedObject's metering backstop", () => {
     const bytes = ascii(`%PDF-1.7\n${unit.repeat(Math.floor(20_000_000 / unit.length))}%%EOF\n`);
     const started = performance.now();
     const result = await verify(bytes);
-    expect(performance.now() - started).toBeLessThan(750);
+    // Heavy: 95 to 110 ms alone, 575 in a loaded run; with no cap on inflates 290 ms, caught by the
+    // result of "caps the inflates".
+    expect(performance.now() - started).toBeLessThan(HEAVY_TIMING_LIMIT_MS);
     expect(result).toMatchObject({ ok: false, outcome: "quarantined", reason: "scan_truncated" });
     expect(Math.floor(20_000_000 / unit.length)).toBeGreaterThan(MAX_STREAMS_INSPECTED);
   });
@@ -1012,7 +1028,10 @@ describe("verifyCapturedObject's metering backstop", () => {
     const bytes = ascii(`%PDF-1.7\n${unit.repeat(Math.floor(20_000_000 / unit.length))}%%EOF\n`);
     const started = performance.now();
     const result = await verify(bytes);
-    expect(performance.now() - started).toBeLessThan(750);
+    // Heavy: 80 to 175 ms alone, 765 in a loaded run. Keywords on one line read again for each one:
+    // past 45 s (and streamDataStarts' own result check); every other guard removed: at most 450 ms,
+    // caught by its own pin.
+    expect(performance.now() - started).toBeLessThan(HEAVY_TIMING_LIMIT_MS);
     // Verified, or refused as unbounded work: never a bomb, which there is none of.
     expect(result.reason === null || result.reason === "scan_truncated", String(result.reason)).toBe(true);
   });
@@ -1044,11 +1063,13 @@ describe("verifyCapturedObject's metering backstop", () => {
       ["inflated, twice under /F", "<< /Length {length} /F [/Fl /Fl] >>", outer],
     ] as const) {
       const { result, ms } = await timed(await withObjects(object(90, dict, body)));
-      expect(ms, label).toBeLessThan(750);
+      // Heavy: 105 to 265 ms alone, 605 in a full run; with no work cap 7.5 s (and the bounds pins).
+      // Fixed tables rebuilt a block: 950 ms here, past 45 s on pdf-format.test.ts' empty blocks.
+      expect(ms, label).toBeLessThan(HEAVY_TIMING_LIMIT_MS);
       // No bomb (they put nothing out), but work no reader-sized document needs: refused, not passed.
       expect(result, label).toMatchObject({ ok: false, outcome: "quarantined", reason: "scan_truncated" });
     }
-  });
+  }, 20_000);
 
   it.each([
     ["at a strict FlateDecode start led by a stored block", "<< /Length {length} /Filter /FlateDecode >>"],
@@ -1067,7 +1088,9 @@ describe("verifyCapturedObject's metering backstop", () => {
     const pdf = await withObjects(object(90, dict, body));
     expect(pdf.length).toBeLessThanOrEqual(MAX_UPLOAD_BYTES);
     const { result, ms } = await timed(pdf);
-    expect(ms, label).toBeLessThan(750);
+    // Heavy: 250 to 280 ms alone, 620 in a full run; with no work cap 790 to 850 ms, caught by the
+    // bounds pins.
+    expect(ms, label).toBeLessThan(HEAVY_TIMING_LIMIT_MS);
     // Nothing out, but work no reader-sized document needs: refused, not passed.
     expect(result, label).toMatchObject({ ok: false, outcome: "quarantined", reason: "scan_truncated" });
   });
@@ -1076,7 +1099,8 @@ describe("verifyCapturedObject's metering backstop", () => {
     // Each code is one lookup in a table of 2^15 entries: about 10 MB out, charged like any stream.
     const block = concatBytes([Uint8Array.of(0x78, 0x01), longCodeDeflateBlock(19_000_000)]);
     const { result, ms } = await timed(await withObjects(object(90, "<< /Length {length} /F /Fl >>", block)));
-    expect(ms).toBeLessThan(750);
+    // Heavy: 110 ms alone, 295 in a full run. No guard removal tried slowed it past 190 ms.
+    expect(ms).toBeLessThan(HEAVY_TIMING_LIMIT_MS);
     expect(result).toMatchObject({ ok: true, outcome: "verified" });
     expect((await timed(await withObjects(object(90, "<< /Length {length} /F /Fl >>", block)), LIMIT)).result).toMatchObject({ reason: "decompression_bomb" });
   });
@@ -1086,13 +1110,16 @@ describe("verifyCapturedObject's metering backstop", () => {
     const body = concatBytes([Uint8Array.of(0x78, 0x01), repeated(tinyDynamicDeflateBlocks(2), 40_000)]);
     const streams = Array.from({ length: 120 }, (_, i) => object(90 + i, "<< /Length {length} /F /Fl >>", body));
     const { result, ms } = await timed(await withObjects(...streams));
-    expect(ms).toBeLessThan(750);
+    // Heavy: 160 ms alone; with no work cap 535 ms, caught by the bounds pins; fixed tables rebuilt a
+    // block: 680 ms, past 45 s on pdf-format.test.ts' empty blocks.
+    expect(ms).toBeLessThan(HEAVY_TIMING_LIMIT_MS);
     expect(result).toMatchObject({ ok: false, outcome: "quarantined", reason: "scan_truncated" });
   });
 
   it("reads a file that is nothing but stream keywords once, under the time limit", async () => {
     const { result, ms } = await timed(ascii(`%PDF-1.7\n${"stream\n".repeat(2_850_000)}%%EOF\n`));
-    expect(ms).toBeLessThan(750);
+    // Heavy: 145 to 165 ms alone, 460 in a full run. No guard removal tried slowed it past 320 ms.
+    expect(ms).toBeLessThan(HEAVY_TIMING_LIMIT_MS);
     expect(result).toMatchObject({ ok: true, outcome: "verified" });
   });
 
@@ -1234,7 +1261,7 @@ describe("verifyCapturedObject's metering backstop", () => {
     const { result, ms } = await timed(await withObjects(object(90, "<< /Length {length} /Filter [/AHx /AHx /AHx /Fl] >>", ascii(text))), { maxDecompressedBytes: 1_000_000 });
     expect(ms).toBeLessThan(750);
     expect(result).toMatchObject({ ok: false, outcome: "quarantined", reason: "scan_truncated" });
-  });
+  }, 20_000);
 
   it("caps the tries of candidate chains at data starts, so they are refused under the time limit", async () => {
     // Sixteen chains at 4,200 data starts are 67,200 tries, past 16 times MAX_STREAMS_INSPECTED; each
@@ -1339,7 +1366,10 @@ describe("verifyCapturedObject's metering backstop", () => {
       const tail = ascii("\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n");
       const body = repeated(Uint8Array.from(pair), MAX_UPLOAD_BYTES - head.length - tail.length);
       const { result, ms } = await timed(concatBytes([head, body, tail]));
-      expect(ms, chain).toBeLessThan(750);
+      // Heavy: 90 to 115 ms alone; a layer's buffer grown 64 KiB at a time: 560 to 930 ms, caught by
+      // decodeTextLayer's call counts; a prefix past the work left by "decodes no prefix the work left
+      // cannot pay for" (bounds).
+      expect(ms, chain).toBeLessThan(HEAVY_TIMING_LIMIT_MS);
       expect(result.ok || result.reason === "scan_truncated", `${chain}: ${result.reason}`).toBe(true);
     }
   });
@@ -1408,12 +1438,14 @@ describe("verifyCapturedObject's metering backstop", () => {
     const strict = ascii(`%PDF-1.7\n1 0 obj\n<< /Length ${z.length} /Filter /FlateDecode >>\nstream\n`);
     const tail = ascii("trailer\n<< /Root 1 0 R >>\n%%EOF\n");
     const alone = await timed(concatBytes([strict, z, ascii("\nendstream\nendobj\n"), tail]));
-    expect(alone.ms).toBeLessThan(750);
+    // Heavy: 230 to 450 ms alone, 600 in a loaded run; zlib's inflate here charged nothing fails the
+    // filled result below and "counts zlib's inflate at a strict start as work" (bounds).
+    expect(alone.ms).toBeLessThan(HEAVY_TIMING_LIMIT_MS);
     expect(alone.result).toMatchObject({ ok: true, outcome: "verified" });
     const head = concatBytes([strict, z, ascii("\nendstream\nendobj\n2 0 obj\n<< /Filter [/AHx /AHx /AHx /Fl] >>\nstream\n")]);
     const end = ascii("\nendstream\nendobj\n");
     const filled = await timed(concatBytes([head, repeated(ascii("20"), MAX_UPLOAD_BYTES - head.length - end.length - tail.length), end, tail]));
-    expect(filled.ms).toBeLessThan(750);
+    expect(filled.ms).toBeLessThan(HEAVY_TIMING_LIMIT_MS);
     // What poppler's inflate puts out is work: with it, the filler's text layers pass the work cap.
     expect(filled.result).toMatchObject({ ok: false, reason: "scan_truncated" });
   });
@@ -1436,7 +1468,9 @@ describe("verifyCapturedObject's metering backstop", () => {
         ascii("trailer\n<< /Root 1 0 R >>\n%%EOF\n"),
       ]);
       const { result, ms } = await timed(bytes);
-      expect(ms, label).toBeLessThan(750);
+      // Heavy: 160 to 255 ms alone; with no work cap 1.3 s, and a try charged nothing, both caught by
+      // the bounds pins.
+      expect(ms, label).toBeLessThan(HEAVY_TIMING_LIMIT_MS);
       expect(result.reason === null || result.reason === "scan_truncated", `${label}: ${String(result.reason)}`).toBe(true);
     }
   });
@@ -1467,7 +1501,9 @@ describe("verifyCapturedObject's metering backstop", () => {
     const bytes = concatBytes(parts);
     expect(bytes.length, label).toBeLessThanOrEqual(MAX_UPLOAD_BYTES);
     const { result, ms } = await timed(bytes);
-    expect(ms, label).toBeLessThan(750);
+    // Heavy: 250 to 310 ms alone; with no work cap 1.4 to 1.8 s, and zlib's inflate here charged
+    // nothing, both caught by the bounds pins.
+    expect(ms, label).toBeLessThan(HEAVY_TIMING_LIMIT_MS);
     expect(result.reason === null || result.reason === "scan_truncated", `${label}: ${String(result.reason)}`).toBe(true);
   });
 
@@ -1482,7 +1518,9 @@ describe("verifyCapturedObject's metering backstop", () => {
     const head = ascii("%PDF-1.7\n");
     const tail = ascii("\n%%EOF\n");
     const { result, ms } = await timed(concatBytes([head, repeated(ascii(unit), MAX_UPLOAD_BYTES - head.length - tail.length), tail]));
-    expect(ms).toBeLessThan(750);
+    // Heavy: 120 to 355 ms alone, 480 in a loaded run; walks charged nothing: 610 to 700 ms, caught by
+    // "charges the candidate scan against the cap" (bounds).
+    expect(ms).toBeLessThan(HEAVY_TIMING_LIMIT_MS);
     expect(result.reason === null || result.reason === "scan_truncated", String(result.reason)).toBe(true);
   });
 
@@ -1547,7 +1585,9 @@ describe("verifyCapturedObject's metering backstop", () => {
     const bytes = ascii(`%PDF-1.7\n${Array.from({ length: 4_000 }, (_, k) => make(k + 2)).join("")}trailer\n<< /Root 1 0 R >>\n%%EOF\n`);
     expect(bytes.length).toBeGreaterThan(18_000_000);
     const { result, ms } = await timed(bytes);
-    expect(ms).toBeLessThan(750);
+    // Heavy: 230 to 375 ms alone, 440 in a loaded run; with no bound on elements read past the file:
+    // 380 to 610 ms, caught by "refuses more than it reads" (pdf-format.test.ts).
+    expect(ms).toBeLessThan(HEAVY_TIMING_LIMIT_MS);
     expect(result.reason).toBe(reason);
   });
 
@@ -1563,8 +1603,12 @@ describe("verifyCapturedObject's metering backstop", () => {
   ])("stays under the time limit on %s, under seven [/A85 /Fl ...] chains walking the file", async (_label, open, unit, close) => {
     // Seven chains walk the file from a data start at its top (`Ganj9` is ASCII85 for a zlib stream's
     // first four bytes, with no end-of-data marker): they spend the cap, and the dictionary's parse
-    // is charged before it runs, under the same cap. About 400 to 570 ms in a fresh process, best of
-    // three (base: 90 to 130): the limit is 1.3 to 1.9 times that.
+    // is charged before it runs, under the same cap. About 300 to 475 ms here alone, best of two, and
+    // 605 in a loaded run (base: 90 to 130): the heavy limit. The parse charged nothing (about 1,060
+    // ms) is caught by "charges a stream dictionary's reader parse" (bounds); a layer's buffer grown
+    // 64 KiB at a time (1.6 s) by decodeTextLayer's call counts; the dictionary's text read a byte at
+    // a time (970 ms) by the 19 MB heap pin (pdf-format.test.ts); with no work cap (870 ms), by the
+    // bounds pins.
     const tails = ["", "/A85", "/RL", "/Fl", "/A85 /A85", "/RL /RL", "/A85 /RL"];
     const top = ascii(`%PDF-1.4\n%${tails.map((tail) => `[/A85 /Fl ${tail}]`).join(" ")}\nstream\nGanj9\n1 0 obj\n${open}`);
     const end = ascii(`${close}\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n`);
@@ -1578,7 +1622,7 @@ describe("verifyCapturedObject's metering backstop", () => {
       expect([null, "scan_truncated"]).toContain(result.reason);
       times.push(ms);
     }
-    expect(Math.min(...times)).toBeLessThan(750);
+    expect(Math.min(...times)).toBeLessThan(HEAVY_TIMING_LIMIT_MS);
   }, 20_000);
 
   it("starts a RunLength chain at the line after its keyword, past bytes on the keyword's own line", async () => {
@@ -1604,14 +1648,18 @@ describe("verifyCapturedObject's metering backstop", () => {
   ])("stays under the time limit on 20 MB of %s, one line", async (_label, unit) => {
     // Each key or bracket is followed by a comment that runs to the end of the file: crossed once.
     const { result, ms } = await timed(ascii(`%PDF-1.7\n${unit.repeat(Math.floor(20_000_000 / unit.length))}\n%%EOF\n`));
-    expect(ms).toBeLessThan(750);
+    // Heavy: 50 to 275 ms alone, 415 in a loaded run; with no bound on elements read past the file: up
+    // to 470 ms, caught by "refuses more than it reads"; with no crossed-comment memo: by the result.
+    expect(ms).toBeLessThan(HEAVY_TIMING_LIMIT_MS);
     expect(result).toMatchObject({ ok: true, outcome: "verified" });
   });
 
   it("stays under the time limit on 20 MB of name objects and arrays that reference them", async () => {
     for (const unit of ["1 0 obj /AHx endobj ", "[1 0 R 2 0 R /Fl] ", "[/AHx /Fl]\nstream\n78\n"]) {
       const { result, ms } = await timed(ascii(`%PDF-1.7\n${unit.repeat(Math.floor(20_000_000 / unit.length))}%%EOF\n`));
-      expect(ms, unit).toBeLessThan(750);
+      // Heavy: 35 to 280 ms alone, 450 in a loaded run; with no cap on tries 525 ms, caught by the
+      // result of "caps the tries of candidate chains".
+      expect(ms, unit).toBeLessThan(HEAVY_TIMING_LIMIT_MS);
       expect([null, "scan_truncated"], unit).toContain(result.reason);
     }
   });

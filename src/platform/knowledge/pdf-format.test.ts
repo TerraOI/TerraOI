@@ -1,6 +1,6 @@
 import v8 from "node:v8";
 import { constants, deflateRawSync, deflateSync, inflateSync } from "node:zlib";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   ascii,
   ascii85Encode,
@@ -38,6 +38,14 @@ import {
   UNREADABLE_FILTER,
   zlibDataStart,
 } from "./pdf-format";
+
+// The cases on 16 to 20 MB inputs do bounded real work: up to about 370 ms alone on an M-series
+// laptop and up to 1.2 s in a loaded full run, so 750 ms failed there. Every case on an input that
+// size takes this limit, however fast it runs alone; the cases on small inputs keep 750 ms. Each
+// says its time alone and with its guard removed: a super-linear regression (past 45 s) is still
+// caught here; a constant-factor one (at most 1.1 s) by a work, heap or call-count pin, named in
+// the case.
+const HEAVY_TIMING_LIMIT_MS = 3000;
 
 // The `/Filter` parser pinned at its own level (T-112e): dictionary strings, not documents. ISO
 // 32000-1 §7.4 (Table 6) spells the entry as a name *or* an array, and the array order is the
@@ -252,7 +260,8 @@ describe("parseFilterChain routes a filter a reader reads and the strict chain d
     const dict = `<< /Length 4 ${unit.repeat(Math.floor(19_000_000 / unit.length))}>>`;
     const started = performance.now();
     expect(parseFilterChain(dict)).toEqual([]);
-    expect(performance.now() - started).toBeLessThan(750);
+    // Heavy: 110 to 120 ms alone, 325 in a loaded run. No guard removal tried slowed it past 1.5 times.
+    expect(performance.now() - started).toBeLessThan(HEAVY_TIMING_LIMIT_MS);
   });
 
   it.each([
@@ -417,7 +426,9 @@ describe("decodeTextLayer", () => {
       if (decoded.data.length > 64 * 1024 * 1024) break;
       data = decoded.data;
     }
-    expect(performance.now() - started).toBeLessThan(750);
+    // Heavy: 195 to 200 ms alone, 550 in a loaded run; the buffer grown 64 KiB at a time: 740 ms to
+    // 1.1 s, caught by the call counts below.
+    expect(performance.now() - started).toBeLessThan(HEAVY_TIMING_LIMIT_MS);
   });
 
   it("stays linear on 19 MB of one-byte RunLength runs, and on ASCII85 over NULs", () => {
@@ -427,7 +438,42 @@ describe("decodeTextLayer", () => {
     const started = performance.now();
     expect(decodeTextLayer(runs, 0, "RunLengthDecode", "poppler", 64 * 1024 * 1024).data).toHaveLength(9_500_000);
     expect(decodeTextLayer(nuls, 0, "ASCII85Decode", "pdfjs", 64 * 1024 * 1024).consumed).toBe(19_000_000);
-    expect(performance.now() - started).toBeLessThan(750);
+    // Heavy: 105 to 110 ms alone, 340 in a loaded run; a `fill` or `set` a run: 335 to 370 ms, the
+    // buffer grown 64 KiB at a time: 340 to 470, both caught by the call counts below.
+    expect(performance.now() - started).toBeLessThan(HEAVY_TIMING_LIMIT_MS);
+  });
+
+  it("writes RunLength's literals and short runs byte by byte, a long run with one fill", () => {
+    // A `set` of a subarray a literal and a `fill` a run cost two to three times the loop over short
+    // runs (the 19 MB walk in object-validator.bounds.test.ts: about 830 to 925 ms against 255 to
+    // 265), and a buffer grown 64 KiB at a time, not four times (1.7 to 1.8 s there, 16 `set`s here),
+    // which no wall-clock limit a slow runner passes can tell apart: counted here instead. The
+    // buffer's growth is the only `set` (four times a step).
+    const typed = Object.getPrototypeOf(Uint8Array.prototype) as Uint8Array; // %TypedArray%.prototype
+    const fill = vi.spyOn(typed, "fill");
+    const set = vi.spyOn(typed, "set");
+    try {
+      const shortRuns = new Uint8Array(1_000_000);
+      for (let k = 0; k < shortRuns.length; k += 2) shortRuns[k] = 0xff; // `FF 00`: a 2-byte run
+      const literals = new Uint8Array(1_000_000);
+      for (let k = 1; k < literals.length; k += 2) literals[k] = 0x20; // `00 20`: a one-byte literal
+      for (const [data, reader] of [
+        [shortRuns, "poppler"],
+        [literals, "pdfjs"],
+      ] as const) {
+        fill.mockClear();
+        set.mockClear();
+        expect(decodeTextLayer(data, 0, "RunLengthDecode", reader, 64 * 1024 * 1024).data).toHaveLength(data === shortRuns ? 1_000_000 : 500_000);
+        expect(fill).not.toHaveBeenCalled();
+        expect(set.mock.calls.length).toBeLessThan(12);
+      }
+      fill.mockClear();
+      expect(Array.from(decodeTextLayer(Uint8Array.of(0x81, 0x5a, 0x80), 0, "RunLengthDecode", "poppler", 1024).data)).toEqual(Array(128).fill(0x5a));
+      expect(fill).toHaveBeenCalledTimes(1);
+    } finally {
+      fill.mockRestore();
+      set.mockRestore();
+    }
   });
 
   it("reads no more than maxRead bytes and holds no more than limit and 132, so a caller bounds both before the call", () => {
@@ -713,7 +759,7 @@ describe("zlibDataStart and inflateLenient", () => {
     const parted = inflateLenient(misread, 2, 1_000_000, Number.POSITIVE_INFINITY, zlibOutput);
     expect(parted.diverged).toBe(true);
     expect(Buffer.from(parted.data).equals(Buffer.from(inflateLenient(misread, 2, 1_000_000).data))).toBe(true);
-  });
+  }, 20_000);
 
   it("stays linear on 20 MB of empty blocks, and reports the work they cost", () => {
     // A fixed-Huffman block that is only its end code: ten bits in (0, 1, 0, then seven 0s), nothing
@@ -724,7 +770,8 @@ describe("zlibDataStart and inflateLenient", () => {
     bytes[1] = 0x9c;
     const started = performance.now();
     const inflated = inflateLenient(bytes, 2, 1_000_000);
-    expect(performance.now() - started).toBeLessThan(750);
+    // Heavy: 105 to 110 ms alone, 540 in a loaded run; the fixed tables rebuilt a block: past 45 s.
+    expect(performance.now() - started).toBeLessThan(HEAVY_TIMING_LIMIT_MS);
     expect(inflated.data).toHaveLength(0);
     expect(inflated.work).toBeGreaterThan(20_000_000);
   });
@@ -980,7 +1027,9 @@ describe("streamDataStarts", () => {
       const bytes = ascii(unit.repeat(Math.floor(20_000_000 / unit.length)));
       const started = performance.now();
       const found = streamDataStarts(bytes);
-      expect(performance.now() - started, unit).toBeLessThan(750);
+      // Heavy: up to 70 ms a unit alone, 360 in a full run; without the skip of keywords on a line
+      // already read: past 45 s (and the result check above).
+      expect(performance.now() - started, unit).toBeLessThan(HEAVY_TIMING_LIMIT_MS);
       expect(found, unit).toHaveLength(unit === "stream\n" || unit === "/A85 stream\n" ? Math.floor(20_000_000 / unit.length) : unit === "stream " ? 1 : 0);
     }
   });
@@ -1111,9 +1160,10 @@ describe("candidateChains", () => {
       const bytes = ascii(unit.repeat(Math.floor(20_000_000 / unit.length)));
       const started = performance.now();
       candidateChains(bytes);
-      expect(performance.now() - started, unit).toBeLessThan(750);
+      // Heavy: up to 370 ms a unit alone, 1.1 s in a full run; with no crossed-comment memo: past 45 s.
+      expect(performance.now() - started, unit).toBeLessThan(HEAVY_TIMING_LIMIT_MS);
     }
-  });
+  }, 20_000);
 
   it.each([
     ["names", (k: number) => `${"[%".repeat(k)}\n`, `/${"A".repeat(31)}`],
@@ -1129,13 +1179,15 @@ describe("candidateChains", () => {
       const bytes = ascii(`${top}${unit.repeat(Math.floor((20_000_000 - top.length) / unit.length))}`);
       const started = performance.now();
       expect(candidateChains(bytes), `${k}`).toBeNull();
-      expect(performance.now() - started, `${k}`).toBeLessThan(750);
+      // Heavy: up to 330 ms alone, 1.2 s in a loaded run; with no bound on the elements read past the
+      // file: past 45 s.
+      expect(performance.now() - started, `${k}`).toBeLessThan(HEAVY_TIMING_LIMIT_MS);
     }
     const name = ascii(`${"[%".repeat(2_000)}\n/${"A".repeat(20_000_000)}`);
     const started = performance.now();
     expect(candidateChains(name)).toBeNull();
-    expect(performance.now() - started).toBeLessThan(750);
-  });
+    expect(performance.now() - started).toBeLessThan(HEAVY_TIMING_LIMIT_MS);
+  }, 20_000);
 });
 
 describe("readStream", () => {
@@ -1180,7 +1232,9 @@ describe("readStream", () => {
       const object = span(bytes);
       const started = performance.now();
       expect(readStream(bytes.subarray(0, object.bodyEnd), object)).not.toBeNull();
-      expect(performance.now() - started, unit).toBeLessThan(750);
+      // Heavy: 65 to 95 ms a unit alone; the dictionary's text read a byte at a time (`+=`): 535 ms,
+      // caught by the 19 MB heap pin in parseFilterChain's cases.
+      expect(performance.now() - started, unit).toBeLessThan(HEAVY_TIMING_LIMIT_MS);
     }
   });
 
