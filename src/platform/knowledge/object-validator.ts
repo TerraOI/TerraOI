@@ -32,6 +32,8 @@ import {
 export const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
 /** Plan §7.2 step 2: a real PDF inflates; a bomb explodes. The budget is finite either way. */
 export const MAX_DECOMPRESSED_BYTES = 64 * 1024 * 1024;
+/** Longest `ftyp` box read while typing a file: 252 compatible brands; real files list a handful. */
+export const MAX_FTYP_BYTES = 1024;
 /** Structural scan cap, so a pathological object count cannot pin a Worker. */
 export const MAX_STREAMS_INSPECTED = 4096;
 
@@ -68,6 +70,27 @@ export interface SignatureGuess {
 export const DOCX_MEDIA = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 export const XLSX_MEDIA = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
+/** The HEVC still-image brands; IANA allows `image/heic` only for a file that lists one of them. */
+const HEIC_BRANDS = ["heic", "heix", "heim", "heis"];
+
+/**
+ * Whether the leading `ftyp` box (ISO/IEC 14496-12 §4.3) names a HEIC still-image brand. MP4, MOV and
+ * AVIF open with the same box, so `ftyp` alone says nothing. Layout: length(4) `ftyp`(4)
+ * major_brand(4) minor_version(4) compatible_brands(4 each, to the end of the box). `mif1` is
+ * structural and names no codec, so a `mif1` file counts only through its compatible brands. A length
+ * that leaves the file, exceeds the bound or splits a brand is refused, never clamped.
+ */
+function declaresHeicStill(bytes: Uint8Array): boolean {
+  if (bytes.length < 16 || indexOfAscii(bytes.subarray(0, 8), "ftyp", 4) !== 4) return false;
+  const boxBytes = new DataView(bytes.buffer, bytes.byteOffset, 4).getUint32(0);
+  if (boxBytes < 16 || boxBytes > MAX_FTYP_BYTES || boxBytes > bytes.length || boxBytes % 4 !== 0) return false;
+  for (let at = 8; at < boxBytes; at += 4) {
+    if (at === 12) continue; // minor_version is a number, not a brand
+    if (HEIC_BRANDS.includes(String.fromCharCode(...bytes.subarray(at, at + 4)))) return true;
+  }
+  return false;
+}
+
 /** Types an object by its bytes. A file name is never an input here (plan §7.2 step 2). */
 export function sniffSignature(bytes: Uint8Array): SignatureGuess {
   if (bytes.length === 0) return { mediaType: null, family: "unknown" };
@@ -88,7 +111,7 @@ export function sniffSignature(bytes: Uint8Array): SignatureGuess {
   ) {
     return { mediaType: "image/tiff", family: "image" };
   }
-  if (indexOfAscii(bytes, "ftyp", 4) === 4) return { mediaType: "image/heic", family: "image" };
+  if (declaresHeicStill(bytes)) return { mediaType: "image/heic", family: "image" };
   return { mediaType: null, family: "unknown" };
 }
 
