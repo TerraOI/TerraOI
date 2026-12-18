@@ -35,7 +35,7 @@ Never edit the other lane's files to unblock yourself, even "just one line".
 | File(s) | Rule |
 |---|---|
 | `src/contracts/` | Changed only through an ADR PR (§2). One contract change per PR. |
-| `supabase/migrations/` | **One migration per PR.** Name it `YYYYMMDDHHMMSS_short_name.sql` (UTC). Rebase on `main` immediately before merge; if `main` gained a newer migration, **rename yours to a fresh timestamp**. CI (`migrations` job) rejects out-of-order timestamps and any edit to a merged migration. |
+| `supabase/migrations/` | **One migration per PR.** Name it `YYYYMMDDHHMMSS_short_name.sql` (UTC). Rebase on `main` immediately before merge; if `main` gained a newer migration, **rename yours to a fresh timestamp**. CI (`migrations` job) rejects out-of-order timestamps, a timestamp that is not a real UTC date and time or is more than 7 days after the commit, and any edit to a merged migration. That check compares with `main` as it was when the PR last ran, so **whoever merges re-runs it against current `main` first** (`git fetch && BASE_REF=origin/main node scripts/check-migrations.mjs` on the PR head) and merges migration PRs one at a time; CI `migration-order` then re-checks every push to `main` (#538). |
 | `package.json`, `pnpm-lock.yaml` | The later PR rebases. Resolve lockfile conflicts by taking `main`'s lockfile and re-running `pnpm install`; never hand-edit the lockfile. |
 | `src/contracts/database.types.ts` | Regenerate with `pnpm db:types` after rebasing; never merge conflicting hunks by hand. |
 | `docs/tasks/T-xxx.md` | Only the claimant edits a packet's status; packet content changes go through the supervisor. |
@@ -103,6 +103,8 @@ Every question states **what you will assume until answered** and whether that i
 **5. Answers become knowledge.** Reusable answers go into [FAQ.md](FAQ.md) (or an ADR for decisions) through the supervisor's `/terraoi-inbox`, so the next agent finds them instead of asking again.
 
 ### 6a. Done evidence that needs staging ([#92](https://github.com/TerraOI/TerraOI/issues/92), [#94](https://github.com/TerraOI/TerraOI/issues/94))
+
+Staging deploys a commit on `main` only after CI (`verify`, `database`, `migration-order`) has passed on that commit ([#561](https://github.com/TerraOI/TerraOI/issues/561)). A commit whose CI failed or is still running is never on staging, so staging evidence names the commit it ran on.
 
 Staging evidence is **deferred, never waived**:
 - A PR may merge on unit, pgTAP and loopback evidence.
