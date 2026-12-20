@@ -3,7 +3,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(48);
+select plan(53);
 
 -- ---------------------------------------------------------------- helpers
 create function pg_temp.try_scope(p_organisation_id uuid) returns text
@@ -387,6 +387,41 @@ select cmp_ok((select a.rev - b.rev from rev_snap a, rev_snap b
 select cmp_ok((select a.rev - b.rev from rev_snap a, rev_snap b
                 where a.label = 'revoke_after' and b.label = 'revoke_before'), '>', 0::bigint,
   '48 revoke_source_v1 (28) moves policy_revision (#98)');
+
+-- ---------------------------------------------------------------- 49-53 low OCR confidence waits for a reviewer (#445 ruling 2(b), FAQ-0029)
+-- Two internal notes in the auto_publish collection a5, alike except for one artifact note.
+select pg_temp.mk('61000000-0000-4000-8000-0000000000b7', '71000000-0000-4000-8000-0000000000b7', '51000000-0000-4000-8000-0000000000a5', 'note', '00000000-0000-4000-8000-0000000000a2', 'internal', 1, true);
+select pg_temp.mk('61000000-0000-4000-8000-0000000000b8', '71000000-0000-4000-8000-0000000000b8', '51000000-0000-4000-8000-0000000000a5', 'note', '00000000-0000-4000-8000-0000000000a2', 'internal', 1, true);
+insert into public.extraction_artifacts (
+  organisation_id, source_version_id, stage, parser_generation, index_generation, artifact_index,
+  locator, body_text, confidence, notes, producer, data_class, fence
+) values
+  ('11111111-1111-4111-8111-111111111111', '71000000-0000-4000-8000-0000000000b7', 'extract', 'v1', 1, 0, '{"page": 1}', 'Synthetic legible page.', 0.930, '[]', 'local_box', 'internal', 1),
+  ('11111111-1111-4111-8111-111111111111', '71000000-0000-4000-8000-0000000000b7', 'extract', 'v1', 1, 1, '{"page": 2}', 'Synthetic smudged page.', 0.410, '["skewed_scan", "ocr_low_confidence"]', 'local_box', 'internal', 1),
+  ('11111111-1111-4111-8111-111111111111', '71000000-0000-4000-8000-0000000000b8', 'extract', 'v1', 1, 0, '{"page": 1}', 'Synthetic legible page.', 0.930, '["skewed_scan"]', 'local_box', 'internal', 1);
+
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+select is(pg_temp.try_publish('11111111-1111-4111-8111-111111111111', '71000000-0000-4000-8000-0000000000b7'), '22023',
+  '49 auto_publish does not cover a version with an ocr_low_confidence artifact: it needs an approve decision');
+reset role;
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+select is(pg_temp.try_publish('11111111-1111-4111-8111-111111111111', '71000000-0000-4000-8000-0000000000b8'), 'ok',
+  '50 the same version without the low-confidence note still auto-publishes');
+reset role;
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a4';
+select is(pg_temp.try_review('11111111-1111-4111-8111-111111111111', '71000000-0000-4000-8000-0000000000b7', 'approve', null), 'ok',
+  '51 a reviewer approves the held version');
+reset role;
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a4';
+select is(pg_temp.try_publish('11111111-1111-4111-8111-111111111111', '71000000-0000-4000-8000-0000000000b7'), 'ok',
+  '52 …and publishes it');
+reset role;
+select is((select state from public.source_versions where id = '71000000-0000-4000-8000-0000000000b7'), 'published',
+  '53 the reviewed low-confidence version is published');
 
 select * from finish();
 rollback;

@@ -4,7 +4,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(18);
+select plan(28);
 
 create function pg_temp.syn_hash(p_seed text) returns text
 language sql immutable as $fn$
@@ -180,6 +180,133 @@ select is(pg_temp.try_publish('71000000-0000-4000-8000-000000004905', 'forged-le
   '17 a wrong lease token on the park path is refused');
 select is(pg_temp.try_publish('71000000-0000-4000-8000-000000004905'), '42501',
   '18 a quarantined version is never parked for review');
+
+-- ---------------------------------------------------------------- 19-28 low OCR confidence is never auto-published (#445 ruling 2(b), FAQ-0029)
+-- s6, s7, s8 are notes in the auto_publish collection, so the collection policy alone would publish each.
+-- s6: one page of two carries `ocr_low_confidence`, written by the real path (cloud lease, retarget, box complete).
+-- s7: its artifact carries another note only. s8: the flag is on the v1 artifact set; the v2 set its jobs name is clean.
+insert into job_api.worker_credentials (label, token_hash, executor, organisations, revoked_at) values
+  ('syn-toi013-box-c1', pg_temp.syn_hash('box-c1'), 'local_box', array['11111111-1111-4111-8111-111111111111']::uuid[], null);
+insert into public.knowledge_sources (id, organisation_id, collection_id, kind, external_id, owner_user_id) values
+  ('61000000-0000-4000-8000-000000004906', '11111111-1111-4111-8111-111111111111', '51000000-0000-4000-8000-000000000001', 'note', null, '00000000-0000-4000-8000-0000000000a2'),
+  ('61000000-0000-4000-8000-000000004907', '11111111-1111-4111-8111-111111111111', '51000000-0000-4000-8000-000000000001', 'note', null, '00000000-0000-4000-8000-0000000000a2'),
+  ('61000000-0000-4000-8000-000000004908', '11111111-1111-4111-8111-111111111111', '51000000-0000-4000-8000-000000000001', 'note', null, '00000000-0000-4000-8000-0000000000a2');
+insert into public.source_versions (id, organisation_id, source_id, collection_id, version_number, uploaded_by, data_class,
+                                    content_hash, object_ref, state, parser_generation, body_text)
+select ('71000000-0000-4000-8000-00000000490' || n)::uuid, '11111111-1111-4111-8111-111111111111'::uuid, ('61000000-0000-4000-8000-00000000490' || n)::uuid,
+       '51000000-0000-4000-8000-000000000001'::uuid, 1, '00000000-0000-4000-8000-0000000000a2'::uuid, 'internal', pg_temp.syn_hash('v' || n),
+       'knowledge/11111111-1111-4111-8111-111111111111/61000000-0000-4000-8000-00000000490' || n || '/v1.pdf', 'indexing', 'v1', null
+  from generate_series(6, 8) n;
+insert into public.knowledge_chunks (id, organisation_id, source_version_id, chunk_index, locator, body_text, data_class, token_count)
+select ('81000000-0000-4000-8000-00000000490' || n)::uuid, '11111111-1111-4111-8111-111111111111'::uuid, ('71000000-0000-4000-8000-00000000490' || n)::uuid,
+       0, '{"page":1}'::jsonb, 'Synthetic TOI-013 scanned note chunk ' || n || '.', 'internal', 6
+  from generate_series(6, 8) n;
+insert into public.ingestion_jobs (id, organisation_id, source_version_id, stage, executor, status, data_class,
+                                   parser_generation, index_generation, attempt, lease_fence, created_at)
+select ('95000000-0000-4000-8000-0000000049' || n || '1')::uuid, '11111111-1111-4111-8111-111111111111'::uuid,
+       ('71000000-0000-4000-8000-00000000490' || n)::uuid, 'index', 'cloud_worker', 'succeeded', 'internal',
+       case n when 8 then 'v2' else 'v1' end, 1, 1, 1, now() - interval '1 hour'
+  from generate_series(6, 8) n
+union all
+select ('95000000-0000-4000-8000-0000000049' || n || '2')::uuid, '11111111-1111-4111-8111-111111111111'::uuid,
+       ('71000000-0000-4000-8000-00000000490' || n)::uuid, 'publish', 'cloud_worker', 'queued', 'internal',
+       case n when 8 then 'v2' else 'v1' end, 1, 1, 0, now() - interval '30 minutes'
+  from generate_series(6, 8) n
+union all
+select '95000000-0000-4000-8000-000000004963'::uuid, '11111111-1111-4111-8111-111111111111'::uuid,
+       '71000000-0000-4000-8000-000000004906'::uuid, 'extract', 'cloud_worker', 'queued', 'internal', 'v1', 1, 1, 0, now() - interval '30 days';
+insert into public.extraction_artifacts (organisation_id, source_version_id, stage, parser_generation, index_generation, artifact_index,
+                                         locator, body_text, confidence, notes, producer, data_class, fence) values
+  ('11111111-1111-4111-8111-111111111111', '71000000-0000-4000-8000-000000004907', 'extract', 'v1', 1, 0,
+   '{"page":1}', 'Synthetic legible page.', 0.900, '["skewed_scan"]', 'local_box', 'internal', 1),
+  ('11111111-1111-4111-8111-111111111111', '71000000-0000-4000-8000-000000004908', 'extract', 'v1', 1, 0,
+   '{"page":1}', 'Synthetic smudged page.', 0.300, '["ocr_low_confidence"]', 'local_box', 'internal', 1),
+  ('11111111-1111-4111-8111-111111111111', '71000000-0000-4000-8000-000000004908', 'extract', 'v2', 1, 0,
+   '{"page":1}', 'Synthetic page, read again.', 0.900, '[]', 'local_box', 'internal', 1);
+
+create function pg_temp.scan_extract(p_version uuid, p_artifacts jsonb) returns text language plpgsql as $fn$
+declare
+  v_lease record;
+  v_step record;
+begin
+  select * into v_lease from job_api.lease_parse_job_v1(pg_temp.syn_hash('cloud-c1'), 'extract', 300);
+  if v_lease.o_source_version_id is distinct from p_version then
+    return 'the cloud worker leased another job';
+  end if;
+  select * into v_step from job_api.retarget_extract_job_v1(pg_temp.syn_hash('cloud-c1'),
+    v_lease.o_job_id, v_lease.o_lease_token, v_lease.o_fence, 'no_text_layer');
+  if v_step.o_outcome is distinct from 'retargeted' then
+    return 'the retarget was refused';
+  end if;
+  select * into v_lease from job_api.lease_parse_job_v1(pg_temp.syn_hash('box-c1'), 'extract', 300);
+  if v_lease.o_source_version_id is distinct from p_version then
+    return 'the box leased another job';
+  end if;
+  select * into v_step from job_api.complete_parse_job_v1(pg_temp.syn_hash('box-c1'),
+    v_lease.o_job_id, v_lease.o_lease_token, v_lease.o_fence, p_version, 'extract', v_lease.o_index_generation,
+    p_artifacts, '[]'::jsonb, null);
+  return v_step.o_outcome || '/' || v_step.o_artifact_count;
+end;
+$fn$;
+
+select is(pg_temp.scan_extract('71000000-0000-4000-8000-000000004906', '[
+    {"artifact_index": 0, "body_text": "Synthetic legible page.", "locator": {"page": 1}, "confidence": 0.93},
+    {"artifact_index": 1, "body_text": "Synthetic smudged page.", "locator": {"page": 2}, "confidence": 0.41,
+     "notes": ["skewed_scan", "ocr_low_confidence"]}]'::jsonb), 'completed/2',
+  '19 a scan retargeted to the box completes with one low-confidence page of two');
+select is((select string_agg(artifact_index || ':' || producer || ':' || notes::text, ' ' order by artifact_index)
+             from public.extraction_artifacts where source_version_id = '71000000-0000-4000-8000-000000004906'),
+  '0:local_box:[] 1:local_box:["skewed_scan", "ocr_low_confidence"]',
+  '20 …and the note is stored as one element of that page''s notes array, beside the engine''s own');
+
+insert into t_lease select o_job_id, o_source_version_id, o_lease_token, o_fence
+  from job_api.lease_parse_job_v1(pg_temp.syn_hash('cloud-c1'), 'publish', 300);
+insert into t_lease select o_job_id, o_source_version_id, o_lease_token, o_fence
+  from job_api.lease_parse_job_v1(pg_temp.syn_hash('cloud-c1'), 'publish', 300);
+insert into t_lease select o_job_id, o_source_version_id, o_lease_token, o_fence
+  from job_api.lease_parse_job_v1(pg_temp.syn_hash('cloud-c1'), 'publish', 300);
+
+select pg_temp.publish('low_confidence', '71000000-0000-4000-8000-000000004906');
+select is((select outcome from t_pub where case_name = 'low_confidence'), 'awaiting_review',
+  '21 a note with one low-confidence page is not published by the worker, although its collection auto-publishes');
+select is((select v.state || '/' || coalesce(s.current_version_id::text, 'none') || '/' || j.status
+             from public.source_versions v
+             join public.knowledge_sources s on s.id = v.source_id
+             join public.ingestion_jobs j on j.source_version_id = v.id and j.stage = 'publish'
+            where v.id = '71000000-0000-4000-8000-000000004906'),
+  'awaiting_review/none/succeeded', '22 …it waits for a reviewer, no pointer moved, and the publish job is finished');
+select pg_temp.publish('other_note', '71000000-0000-4000-8000-000000004907');
+select is((select outcome from t_pub where case_name = 'other_note'), 'published',
+  '23 the same kind of version without the low-confidence note still auto-publishes');
+select pg_temp.publish('older_set', '71000000-0000-4000-8000-000000004908');
+select is((select outcome from t_pub where case_name = 'older_set'), 'awaiting_review',
+  '24 any flagged artifact of the version holds it, also one from an earlier artifact set');
+
+-- A human reviewer can still publish a held version, on either path.
+select set_config('app.organisation_id', '', true);
+select set_config('role', 'authenticated', true);
+select set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-0000000000a1', true);
+select lives_ok($q$ select public.review_decision_v1('11111111-1111-4111-8111-111111111111', '71000000-0000-4000-8000-000000004906', 'approve', null) $q$,
+  '25 a reviewer approves the held low-confidence version');
+select set_config('app.organisation_id', '', true);
+select lives_ok($q$ select public.publish_knowledge_version_v1('11111111-1111-4111-8111-111111111111', '71000000-0000-4000-8000-000000004906') $q$,
+  '26 …and publishes it on the employee path');
+reset role;
+select is((select v.state || '/' || (s.current_version_id = v.id)::text
+             from public.source_versions v join public.knowledge_sources s on s.id = v.source_id
+            where v.id = '71000000-0000-4000-8000-000000004906'),
+  'published/true', '27 …which makes it the published pointer');
+
+insert into public.knowledge_review_decisions (organisation_id, source_version_id, decision, reviewer_user_id)
+values ('11111111-1111-4111-8111-111111111111', '71000000-0000-4000-8000-000000004908', 'approve', '00000000-0000-4000-8000-0000000000a4');
+update public.ingestion_jobs set status = 'queued', lease_token = null, lease_expires_at = null, completed_at = null
+ where id = '95000000-0000-4000-8000-000000004982';
+delete from t_lease where version_id = '71000000-0000-4000-8000-000000004908';
+insert into t_lease select o_job_id, o_source_version_id, o_lease_token, o_fence
+  from job_api.lease_parse_job_v1(pg_temp.syn_hash('cloud-c1'), 'publish', 300);
+select pg_temp.publish('older_set_approved', '71000000-0000-4000-8000-000000004908');
+select is((select outcome from t_pub where case_name = 'older_set_approved'), 'published',
+  '28 once approved, the worker path publishes a low-confidence version too');
 
 select * from finish();
 rollback;
