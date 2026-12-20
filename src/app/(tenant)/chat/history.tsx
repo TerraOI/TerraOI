@@ -11,9 +11,12 @@ import styles from "./chat.module.css";
 export function ConversationHistory({
   conversations,
   activeId,
+  onNewConversation,
 }: {
   conversations: readonly StoredConversation[];
   activeId: string | null;
+  /** Called when "New conversation" is followed in this page, before the navigation it starts. */
+  onNewConversation?: () => void;
 }) {
   return (
     <nav className={styles.history} aria-label="Your conversations">
@@ -24,7 +27,12 @@ export function ConversationHistory({
         ) : (
           <ul className={styles.historyList}>
             <li>
-              <Link className={styles.historyLink} href="/chat" aria-current={activeId === null ? "page" : undefined}>
+              <Link
+                className={styles.historyLink}
+                href="/chat"
+                aria-current={activeId === null ? "page" : undefined}
+                onNavigate={onNewConversation}
+              >
                 New conversation
               </Link>
             </li>
