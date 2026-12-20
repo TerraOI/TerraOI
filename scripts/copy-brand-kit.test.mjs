@@ -8,6 +8,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+import { brandAssetUrl } from "../src/platform/branding/brand-source.ts";
+import { platformBrand } from "../src/platform/branding/kit-brand.ts";
 import { BRAND_KIT_SUBDIRS, copyBrandKit } from "./copy-brand-kit.mjs";
 
 let root;
@@ -122,6 +124,20 @@ describe("copyBrandKit", () => {
     expect(result.version).toBe(version);
     expect(existsSync(path.join(publicRoot, "brand", `v${version}`, "svg", "terraoi-logo-color.svg"))).toBe(true);
     expect(existsSync(path.join(publicRoot, "brand", `v${version}`, "favicon", "favicon.ico"))).toBe(true);
+  });
+
+  it("produces every file the platform brand's logo and favicon URLs name (#118)", () => {
+    const { files, version } = copyBrandKit({
+      kitRoot: path.resolve(import.meta.dirname, "..", "brand", "terraoi-brand-kit"),
+      publicRoot,
+    });
+    const brand = platformBrand();
+    for (const url of [brandAssetUrl(brand.logoPath), brandAssetUrl(brand.faviconPath)]) {
+      // The URL is the path under public/, which is what the static-asset server resolves.
+      expect(url).toMatch(/^\/brand\/v/);
+      expect(files).toContain(url.replace(`/brand/v${version}/`, ""));
+      expect(existsSync(path.join(publicRoot, url))).toBe(true);
+    }
   });
 });
 

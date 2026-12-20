@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
+import { platformBrand } from "./kit-brand";
 import { loadTenantBrand } from "./load-tenant-brand";
 import { brandAssetUrl, brandSourceReader, BrandSourceFailure, readBrandAsset } from "./brand-source";
 
@@ -278,6 +279,23 @@ describe("brandAssetUrl", () => {
     expect(brandAssetUrl("logo.svg")).toBeNull();
     expect(brandAssetUrl("../1/logo.svg")).toBeNull();
     expect(brandAssetUrl("https://company2.terraoi.app/brand-assets/1/logo.svg")).toBeNull();
+  });
+
+  it("serves the platform brand's own artwork from the kit copy, and no other kit path", () => {
+    const { logoPath, faviconPath } = platformBrand();
+    expect(brandAssetUrl(logoPath)).toBe(`/brand/${logoPath}`);
+    expect(brandAssetUrl(faviconPath)).toBe(`/brand/${faviconPath}`);
+    expect(brandAssetUrl("v0.0.0/svg/terraoi-logo-color.svg")).toBeNull();
+    expect(brandAssetUrl(logoPath?.replace("color", "black") ?? null)).toBeNull();
+  });
+
+  it.each(["powered", "customer"])("refuses a %s tenant row that names the platform's artwork", async (mode) => {
+    // White-label: a row may only name that tenant's own `<configVersion>/<name>` asset.
+    const row = { ...ROW, mode, show_powered_by: mode === "powered" };
+    for (const overrides of [{ logo_path: platformBrand().logoPath }, { favicon_path: platformBrand().faviconPath, favicon_bytes: 512 }]) {
+      const { impl } = fetchReturning([{ ...row, ...overrides }]);
+      await expect(brandSourceReader(env, { fetchImpl: impl })("company1.terraoi.app")).rejects.toThrow(BrandSourceFailure);
+    }
   });
 });
 

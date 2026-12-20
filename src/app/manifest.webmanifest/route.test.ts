@@ -114,12 +114,12 @@ describe("webManifestFor: the manifest one validated brand produces", () => {
     expect(webManifestFor(unversioned)).not.toHaveProperty("icons");
   });
 
-  it("gives the platform brand its own name and no icons until the FAQ-0008 kit copy exists", () => {
+  it("gives the platform brand its own name and its icon from the FAQ-0008 kit copy", () => {
     const brand = platformBrand();
     const manifest = webManifestFor(brand);
     expect(manifest.name).toBe(brand.displayName);
     expect(manifest.theme_color).toBe(brand.primary);
-    expect(manifest).not.toHaveProperty("icons");
+    expect(manifest.icons).toEqual([{ src: `/brand/${brand.faviconPath}`, type: "image/svg+xml", sizes: "any" }]);
   });
 });
 

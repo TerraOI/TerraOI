@@ -80,14 +80,23 @@ export const BRAND_TOKEN_VERSION = kitTokens.version;
 export const BRAND_SURFACE_COLOR = kitTokens.semantic.surface;
 
 /**
- * Maps one kit mode entry onto the source shape. The kit's `logo` and `favicon` paths are **not**
- * carried yet: the platform artwork already ships as JSX
- * ([src/components/site/logo-wordmark.tsx](../../components/site/logo-wordmark.tsx), "the kit's
- * terraoi-logo-color.svg as JSX, geometry unchanged"). #118 / FAQ-0008 ruled that kit files are
- * served from a build-time copy under `public/brand/v<kit version>/` (`scripts/copy-brand-kit.mjs`);
- * pointing `logoPath`/`faviconPath` at it is a follow-up. The kit's own SVG sizes and
- * script-freeness are still measured, in `kit-brand.test.ts`, so the size budget is not
- * platform-exempt.
+ * Where `scripts/copy-brand-kit.mjs` puts the kit's served artwork: `01-identity/<folder>/<name>`
+ * becomes `public/brand/v<kit version>/<folder>/<name>` (#118, FAQ-0008).
+ */
+const KIT_ARTWORK = /^01-identity\/((?:svg|png|favicon)\/[A-Za-z0-9][A-Za-z0-9._-]*\.(?:svg|png|ico))$/;
+
+/** A kit artwork path as the brand stores it: `v<kit version>/<folder>/<name>`, never a URL. */
+function kitAssetPath(kitPath: string): string {
+  const copied = KIT_ARTWORK.exec(kitPath)?.[1];
+  // Fail closed like the parses above: a path the copy does not produce would be a broken image.
+  if (copied === undefined) throw new Error("brand kit artwork for the platform brand is outside the folders that are served");
+  return `v${BRAND_KIT_VERSION}/${copied}`;
+}
+
+/**
+ * Maps one kit mode entry onto the source shape. The kit's `logo` and `favicon` are **not** carried:
+ * the `powered` and `customer` entries name example artwork that is never served, and only
+ * `platformBrand()` may point at TerraOI's own (#118).
  */
 export function kitBrandSourceForMode(mode: BrandMode): BrandSource {
   const entry = kitConfig.modes[mode];
@@ -128,8 +137,24 @@ export function platformBrand(): LoadedBrand {
     // Reasons only: never the offending values, and never a stack that quotes the kit's contents.
     throw new Error(`brand kit does not satisfy the brand contract: ${parsed.reasons.join(", ")}`);
   }
-  cachedPlatformBrand = parsed.brand;
+  // Added after the parse because the validator needs each asset's measured size and the Worker has no
+  // filesystem to measure it. `kit-brand.test.ts` measures both files against the same asset rules.
+  const artwork = kitConfig.modes[kitConfig.defaultMode];
+  cachedPlatformBrand = Object.freeze({
+    ...parsed.brand,
+    logoPath: kitAssetPath(artwork.logo),
+    faviconPath: kitAssetPath(artwork.favicon),
+  });
   return cachedPlatformBrand;
+}
+
+/**
+ * The URL of the platform brand's own logo or favicon, or null for any other path. An exact match, so
+ * no brand can reach another file in the kit copy by naming it.
+ */
+export function kitAssetUrl(path: string | null): string | null {
+  const { logoPath, faviconPath } = platformBrand();
+  return path !== null && (path === logoPath || path === faviconPath) ? `/brand/${path}` : null;
 }
 
 /** A platform brand stamped with the host it is being served on, for host-keyed caching. */
