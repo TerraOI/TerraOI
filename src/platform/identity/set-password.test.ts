@@ -9,7 +9,7 @@ import {
   SET_PASSWORD_PATH,
   type SetPasswordPorts,
 } from "./set-password";
-import { issueSetPasswordGrant } from "./set-password-grant";
+import { issueSetPasswordGrant, SET_PASSWORD_GRANT_COOKIE_BASE } from "./set-password-grant";
 import { createTokenCipher, type SessionStore, type StoredSession } from "./session-store";
 
 /**
@@ -278,6 +278,37 @@ describe("handleSetPassword (POST /auth/set-password)", () => {
     const { response, h } = await post({ configure: (s) => { s.membershipStatus = null; } });
     expect(outcomeOf(response)).toBe("not_a_member");
     expect(h.updates).toHaveLength(1);
+  });
+
+  it("a membership read that fails after a successful update never says the password was not set", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const { response, h } = await post({
+        configure: (s) => {
+          s.ports = {
+            ...s.ports,
+            findMembership: async () => {
+              throw new Error("membership read failed");
+            },
+          };
+        },
+      });
+      expect(h.updates).toHaveLength(1);
+      // The password is saved: not the set-password form again, and not the workspace without a
+      // membership answer. Login says only that the service is unavailable, and its own gate reads
+      // membership before it routes anyone in.
+      expect(response.status).toBe(303);
+      expect(locationOf(response).pathname).toBe("/login");
+      expect(outcomeOf(response)).toBe("unavailable");
+      // The grant has done its job, so it is cleared exactly as on the other post-update answers.
+      const cookies = response.headers.getSetCookie();
+      expect(cookies).toHaveLength(1);
+      expect(cookies[0]).toContain(SET_PASSWORD_GRANT_COOKIE_BASE);
+      expect(cookies[0]).toMatch(/Max-Age=0/i);
+      expect(errors.mock.calls).toEqual([["set-password failed", { host: HOST_A, step: "membership" }]]);
+    } finally {
+      errors.mockRestore();
+    }
   });
 
   it("a too-short or mismatched password never reaches the provider", async () => {

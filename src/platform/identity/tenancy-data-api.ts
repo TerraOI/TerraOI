@@ -40,13 +40,23 @@ import { TENANT_ARGUMENT } from "@/platform/tenancy/tenant-rpc";
 
 export type TenancyFetch = (
   url: string,
-  init: { method: string; headers: Record<string, string>; body?: string },
+  init: { method: string; headers: Record<string, string>; body?: string; signal?: AbortSignal },
 ) => Promise<{ ok: boolean; status: number; text: () => Promise<string> }>;
+
+/**
+ * How long one sign-in call to Supabase may take, body included: the same 10 s bound `withTenantRpc`
+ * puts on every tenant RPC (`DEFAULT_TIMEOUT_MS` in `src/platform/tenancy/tenant-rpc.ts`, which that
+ * module does not export). A stalled backend then ends as the backend failure it is, instead of holding
+ * the sign-in request open.
+ */
+export const SIGNIN_CALL_TIMEOUT_MS = 10_000;
 
 export type TenancyDataApiOptions = {
   supabaseUrl: string;
   anonKey: string;
   fetchImpl?: TenancyFetch;
+  /** Overrides `SIGNIN_CALL_TIMEOUT_MS`; only tests shorten it. */
+  timeoutMs?: number;
 };
 
 export type TenancyDataApi = {
@@ -150,6 +160,7 @@ export function createTenancyDataApi(options: TenancyDataApiOptions): TenancyDat
   // A privileged key is never a legal value for the binding (#385 ruling, FAQ-0027): every read
   // refuses it as `not_configured` before any request, exactly as for an unbound base.
   const privilegedKey = isPrivilegedKey(options.anonKey);
+  const timeoutMs = options.timeoutMs ?? SIGNIN_CALL_TIMEOUT_MS;
 
   /** One POST to one named RPC. The tenant argument is assembled here and nowhere else. */
   async function dialRpc(
@@ -175,10 +186,12 @@ export function createTenancyDataApi(options: TenancyDataApiOptions): TenancyDat
         // The body is exactly what the call site assembled: TENANT_ARGUMENT, the SQL function's own
         // parameter name (FAQ-0011 rule 1), or `p_host` for the two reads keyed on the routed host.
         body: JSON.stringify(args),
+        // One bound over the headers and the body: a read that stalls is a backend failure.
+        signal: AbortSignal.timeout(timeoutMs),
       });
       text = await response.text();
     } catch {
-      // A transport fact, never a fact about the database, and never its text.
+      // A transport fact (a timeout included), never a fact about the database, and never its text.
       throw new TenancyReadError("backend_failure");
     }
 
