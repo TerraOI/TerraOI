@@ -18,10 +18,10 @@ import type { IdentityExchange } from "./signin-completion";
  *     identity proves *who*, membership decides *whether* (F02);
  *   * a tenant allow-listed to one Entra tenant ID refuses an account from any other issuer.
  *
- * The fourth needs data the merged schema does not have: a per-tenant list of permitted Entra tenant
- * IDs. So the read is a port that answers "unresolved" until PR-2's `identity_methods` migration, and
- * unresolved **refuses**. That is not a placeholder standing in for a decision — a tenant with no
- * recorded Entra policy genuinely has no permitted issuer, which is the same answer as an empty list.
+ * The fourth reads `public.tenant_entra_issuers` through `entra_allowed_issuers_v1(p_host)` (#185,
+ * ADR-0003 §3b). The read is keyed on the **routed host**, and the database resolves the tenant from it:
+ * no organisation id is passed, so none can be chosen. A tenant with no rows permits no issuer, and a
+ * policy that cannot be read is "unresolved"; both **refuse**.
  *
  * The `tid` claim (the issuing Entra tenant) is read defensively from the identity payload because
  * which field of it Supabase surfaces for `azure` is a provider detail this repo has not yet seen on
@@ -61,16 +61,19 @@ export function decideEntraLink(input: {
 
 export interface EntraPolicyPorts {
   /**
-   * The organization's permitted Entra tenant ids: `[]` for a tenant that has configured none, and
-   * `null` when the policy is not readable at all (the state until PR-2). No implementation is itself
-   * treated as unresolved.
+   * The permitted Entra tenant ids of the tenant behind `host`, read as the identity just verified
+   * (`accessToken`: only `authenticated` may execute the read). `host` is the routed host from
+   * `request.url`, never an organisation id (#185). `[]` means none are configured, and the database
+   * answers the same for a host it does not know. `null`, a throw, or no implementation (the Supabase
+   * bindings are missing) all mean the policy is unresolved, which refuses.
    */
-  allowedEntraIssuers?(organisationId: string): Promise<readonly string[] | null>;
+  allowedEntraIssuers?(input: { host: string; accessToken: string }): Promise<readonly string[] | null>;
 }
 
 export async function checkEntraIdentity(input: {
-  identity: Pick<Extract<IdentityExchange, { ok: true }>, "emailVerified" | "issuerTenantId">;
-  organisationId: string;
+  identity: Pick<Extract<IdentityExchange, { ok: true }>, "emailVerified" | "issuerTenantId" | "accessToken">;
+  /** The routed host, from `request.url`. */
+  host: string;
   ports: EntraPolicyPorts;
 }): Promise<{ ok: true } | { ok: false; reason: EntraRefusal }> {
   if (typeof input.ports.allowedEntraIssuers !== "function") {
@@ -78,7 +81,7 @@ export async function checkEntraIdentity(input: {
   }
   let allowed: readonly string[] | null;
   try {
-    allowed = await input.ports.allowedEntraIssuers(input.organisationId);
+    allowed = await input.ports.allowedEntraIssuers({ host: input.host, accessToken: input.identity.accessToken });
   } catch {
     // A policy read that fails is not a policy that permits nothing and not a policy that permits
     // everything: it permits nothing we can check, so the identity is refused.
@@ -132,8 +135,8 @@ export async function handleEntraSignInRequest(input: EntraSignInStartInput): Pr
 
   // Before the browser is handed to the IdP: if this deployment cannot read the tenant's issuer policy
   // at all, the attempt would end at a refusal after a full round trip through Microsoft and an email
-  // the user was led to expect. Refusing here says so at the point where the answer is still useful
-  // (PR-2 `t-201b-invite-reset-sql` lands the SQL; until then this endpoint is deliberately inert).
+  // the user was led to expect. Refusing here says so at the point where the answer is still useful.
+  // Only the missing port can be seen this early: the read itself needs the user's token.
   if (typeof ports.allowedEntraIssuers !== "function") {
     console.error("entra sign-in refused", { host, step: "entra_policy", reason: "unwired" });
     return loginRedirect(host, "unavailable", []);

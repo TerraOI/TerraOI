@@ -1,7 +1,7 @@
 import type { HostAdapterOptions } from "@/platform/tenancy/host";
 
 import { cookieName, isDevelopmentRuntime, isHttpsUrl, parseCookieHeader, type CookieSpec } from "./cookie";
-import { checkEntraIdentity, isEntraIdentity } from "./entra-linking";
+import { checkEntraIdentity, isEntraIdentity, type EntraPolicyPorts } from "./entra-linking";
 import { loginRedirect } from "./http-response";
 import { consumeLoginState, LOGIN_STATE_COOKIE_BASE, verifyLoginState } from "./login-state";
 import { completeSignIn, type IdentityExchange, type SignInCompletionPorts } from "./signin-completion";
@@ -27,7 +27,7 @@ import { hasUsableSecret, verifyToken } from "./signed-token";
 
 export type { IdentityExchange };
 
-export interface MagicLinkCallbackPorts extends SignInCompletionPorts, HostLookupPorts {
+export interface MagicLinkCallbackPorts extends SignInCompletionPorts, HostLookupPorts, EntraPolicyPorts {
   /** The HMAC key behind the login state and CSRF tokens; unusable or absent means nobody is signed in. */
   signingSecret(): string | null;
   /**
@@ -46,12 +46,6 @@ export interface MagicLinkCallbackPorts extends SignInCompletionPorts, HostLooku
      */
     codeVerifier: string;
   }): Promise<IdentityExchange>;
-  /**
-   * The tenant's permitted Entra tenant ids, read from the organization the **host** resolved (never
-   * from the request). Optional because the SQL behind it is T-201 PR-2's migration: no implementation
-   * means no permitted issuer, which refuses an Entra sign-in (see `entra-linking.ts`).
-   */
-  allowedEntraIssuers?(organisationId: string): Promise<readonly string[] | null>;
 }
 
 export interface MagicLinkCallbackInput {
@@ -155,7 +149,7 @@ export async function completeMagicLink(input: MagicLinkCallbackInput): Promise<
   if (entraAttempt || isEntraIdentity(identity.provider)) {
     const gate = await checkEntraIdentity({
       identity,
-      organisationId: organisation.organisationId,
+      host,
       ports,
     });
     if (!gate.ok) {

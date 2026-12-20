@@ -417,14 +417,15 @@ export function buildIdentityPorts(env: Partial<IdentityEnv>, options: { fetchIm
 
     supabaseBaseUrl: () => (baseUrl.length > 0 ? baseUrl : null),
 
-    // ---- the one port whose SQL has not landed is **absent**, not stubbed (T-201, #185) -------------
-    // `allowedEntraIssuers` is deliberately not implemented here. A port that exists and throws would
-    // let the *front* half of its endpoint do real work first: `POST /auth/entra` would hand the
-    // browser to Microsoft for a sign-in certain to end at a refusal. Absence is the honest shape of
-    // "the SQL is not there", and the handler checks it **before** it dials a provider
-    // (`entra-linking.ts`), so the endpoint is inert until the issuer read and its pgTAP and `001`
-    // allow-list entry land. Nothing here falls back to "unrestricted". `revokeUserSessions` follows
-    // the same rule: it is present above only when `SESSION_DB` is bound, so `POST
-    // /auth/password-reset` and the recovery completion still answer unavailable without it.
+    // T-201 (#185): the issuer policy, keyed on the routed host and read as the user. Without the
+    // Supabase bindings it is **absent**, not stubbed: `POST /auth/entra` checks for the port before it
+    // hands a browser to Microsoft, and a port that exists and throws would let that hand-off happen for
+    // a sign-in certain to be refused. `revokeUserSessions` above follows the same rule.
+    ...(tenancy === null
+      ? {}
+      : {
+          allowedEntraIssuers: async ({ host, accessToken }: { host: string; accessToken: string }) =>
+            tenancy.allowedEntraIssuers(host, accessToken),
+        }),
   };
 }

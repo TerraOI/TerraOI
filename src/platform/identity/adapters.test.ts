@@ -428,14 +428,27 @@ describe("buildIdentityPorts — the session store seam (#75) and the SESSION_TO
     expect(await alone.open(legacy)).toBeNull();
   });
 
-  it("revokeUserSessions is present iff SESSION_DB is bound; allowedEntraIssuers stays absent (#182-#185)", () => {
+  it("revokeUserSessions is present iff SESSION_DB is bound (#182-#184)", () => {
     // Absent, not a throwing stub: `POST /auth/password-reset` checks for the port before it sends mail.
     expect(buildIdentityPorts(env).revokeUserSessions).toBeUndefined();
     expect(buildIdentityPorts({}).revokeUserSessions).toBeUndefined();
     // Binding only builds the caller; nothing connects until a reset completes.
     const wired = buildIdentityPorts({ ...env, SESSION_DB: { connectionString: "postgres://worker@hyperdrive.invalid/db" } });
     expect(typeof wired.revokeUserSessions).toBe("function");
-    expect(wired.allowedEntraIssuers).toBeUndefined();
+  });
+
+  it("allowedEntraIssuers is present iff the Supabase bindings are, and asks about the host as the user (#185)", async () => {
+    // Absent, not a throwing stub: `POST /auth/entra` checks for the port before it hands off to Microsoft.
+    expect(buildIdentityPorts({}).allowedEntraIssuers).toBeUndefined();
+    expect(buildIdentityPorts({ ...env, SUPABASE_ANON_KEY: undefined }).allowedEntraIssuers).toBeUndefined();
+
+    const { calls, fetchImpl } = recorder({ ok: true, status: 200, json: async () => [] });
+    const ports = buildIdentityPorts(env, { fetchImpl });
+    await expect(ports.allowedEntraIssuers?.({ host: "company1.terraoi.app", accessToken: "user-access-token" })).resolves.toEqual([]);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.url).toBe(`${BASE}/rest/v1/rpc/entra_allowed_issuers_v1`);
+    expect(calls[0]?.init.headers.authorization).toBe("Bearer user-access-token");
+    expect(JSON.parse(calls[0]?.init.body as string)).toEqual({ p_host: "company1.terraoi.app" });
   });
 
   it("a short or blank SESSION_TOKEN_KEY binding is refused, not used", () => {
