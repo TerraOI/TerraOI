@@ -457,3 +457,51 @@ describe("buildIdentityPorts — the session store seam (#75) and the SESSION_TO
     }
   });
 });
+
+// #529 (ADR-0003 §5): the refresh grant. Same anon-key-only rule as every other Auth call here.
+describe("buildIdentityPorts — token refresh (#529)", () => {
+  const NOW = 1_800_000_000;
+
+  it("posts the stored refresh token to the refresh grant with the publishable key only", async () => {
+    const answer = { access_token: fakeJwt("access-2"), refresh_token: fakeJwt("refresh-2"), expires_in: 3600, token_type: "bearer" };
+    const { calls, fetchImpl } = recorder({ ok: true, status: 200, json: async () => answer });
+    const poisoned = { ...env, SUPABASE_SERVICE_ROLE_KEY: SERVICE_ROLE_POISON } as Partial<IdentityEnv> & Record<string, unknown>;
+    const ports = buildIdentityPorts(poisoned as Partial<IdentityEnv>, { fetchImpl });
+
+    const refreshed = await ports.tokenRefresher().refresh({ refreshToken: fakeJwt("refresh-1"), now: NOW });
+
+    expect(calls).toHaveLength(1);
+    const call = calls[0] as Call;
+    expect(call.url).toBe(`${BASE}/auth/v1/token?grant_type=refresh_token`);
+    expect(call.init.method).toBe("POST");
+    expect(JSON.parse(call.init.body)).toEqual({ refresh_token: fakeJwt("refresh-1") });
+    expect(call.init.headers.apikey).toBe(ANON);
+    expect(call.init.headers.authorization).toBe(`Bearer ${ANON}`);
+    expect(JSON.stringify(calls)).not.toContain(SERVICE_ROLE_POISON);
+    expect(refreshed).toEqual({ accessToken: answer.access_token, refreshToken: answer.refresh_token, expiresAt: NOW + 3600 });
+  });
+
+  it.each([
+    ["a refused grant", { ok: false, status: 400, json: async () => ({ error: "invalid_grant" }) }],
+    ["a body that is not JSON", { ok: true, status: 200, json: async () => Promise.reject(new SyntaxError("x")) }],
+    ["no access token", { ok: true, status: 200, json: async () => ({ refresh_token: "r", expires_in: 3600 }) }],
+    ["no refresh token", { ok: true, status: 200, json: async () => ({ access_token: "a", expires_in: 3600 }) }],
+    ["a non-positive lifetime", { ok: true, status: 200, json: async () => ({ access_token: "a", refresh_token: "r", expires_in: 0 }) }],
+    ["a fractional lifetime", { ok: true, status: 200, json: async () => ({ access_token: "a", refresh_token: "r", expires_in: 1.5 }) }],
+  ])("answers null for %s", async (_label, response) => {
+    const { fetchImpl } = recorder(response);
+    const ports = buildIdentityPorts(env, { fetchImpl });
+    expect(await ports.tokenRefresher().refresh({ refreshToken: "synthetic-refresh", now: NOW })).toBeNull();
+  });
+
+  it.each([
+    ["no Supabase URL", { ...env, SUPABASE_URL: undefined }],
+    ["no publishable key", { ...env, SUPABASE_ANON_KEY: undefined }],
+    ["a service-role key in the publishable binding", { ...env, SUPABASE_ANON_KEY: "sb_secret_synthetic000000000000" }],
+  ])("refuses before any request with %s", async (_label, partial) => {
+    const { calls, fetchImpl } = recorder({ ok: true, status: 200, json: async () => ({}) });
+    const ports = buildIdentityPorts(partial as Partial<IdentityEnv>, { fetchImpl });
+    await expect(ports.tokenRefresher().refresh({ refreshToken: "synthetic-refresh", now: NOW })).rejects.toThrow();
+    expect(calls).toHaveLength(0);
+  });
+});

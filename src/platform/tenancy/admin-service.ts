@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { TenantContext } from "@/contracts/tenant-context";
 import { issueCsrfToken, verifyCsrfToken } from "@/platform/identity/csrf";
 import { readCappedBody } from "@/platform/identity/http-response";
-import { readSessionTokens } from "@/platform/identity/session";
+import { readLiveSessionTokens, type TokenRefreshProvider } from "@/platform/identity/session";
 import type { SessionStore, TokenCipher } from "@/platform/identity/session-store";
 import { hasUsableSecret } from "@/platform/identity/signed-token";
 import { parseHost, requestHost, type HostAdapterOptions } from "@/platform/tenancy/host";
@@ -30,6 +30,8 @@ export interface AdminPorts {
   signingSecret(): string | null;
   sessionStore(): SessionStore | null;
   tokenCipher(): TokenCipher | null;
+  /** #529: refreshes the pair inside the ADR-0003 §5 skew. */
+  tokenRefresher(): TokenRefreshProvider;
   findHost(host: string): Promise<HostRecord | null>;
   findMembership(organisationId: string, accessToken: string): Promise<MembershipRecord | null>;
   policyRevision(organisationId: string, accessToken: string): Promise<number>;
@@ -105,12 +107,13 @@ async function resolveAuthenticatedContext(input: {
     return { ok: false, kind: "unavailable", message: SAFE_FAILURE_MESSAGE.backend_failure };
   }
 
-  const tokens = await readSessionTokens({
+  const tokens = await readLiveSessionTokens({
     cookieHeader: input.request.headers.get("cookie"),
     host: parsed.host,
     now: ports.now(),
     store: sessionStore,
     cipher: tokenCipher,
+    provider: ports.tokenRefresher(),
   });
 
   const userId = tokens.ok ? tokens.userId : null;

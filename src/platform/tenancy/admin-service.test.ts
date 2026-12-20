@@ -17,6 +17,7 @@ function ports(
     signingSecret: () => "a".repeat(32),
     sessionStore: () => null,
     tokenCipher: () => null,
+    tokenRefresher: () => ({ refresh: async () => null }),
     findHost: async () => null,
     findMembership: async () => null,
     policyRevision: async () => 1,

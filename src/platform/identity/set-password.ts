@@ -6,7 +6,7 @@ import { issueCsrfToken, verifyCsrfToken } from "./csrf";
 import { loginRedirect, redirectSameHost, readCappedBody, statusOnly } from "./http-response";
 import { MAX_PASSWORD_CHARS } from "./password-signin";
 import { MAX_BODY_BYTES } from "./request-magic-link";
-import { readSessionTokens } from "./session";
+import { readLiveSessionTokens, type TokenRefreshProvider } from "./session";
 import {
   clearSetPasswordGrant,
   verifySetPasswordGrant,
@@ -41,6 +41,8 @@ export interface SetPasswordPorts {
   signingSecret(): string | null;
   sessionStore(): SessionStore | null;
   tokenCipher(): TokenCipher | null;
+  /** #529: refreshes the pair inside the ADR-0003 §5 skew. */
+  tokenRefresher(): TokenRefreshProvider;
   findHost(host: string): Promise<HostRecord | null>;
   findMembership(organisationId: string, accessToken: string): Promise<MembershipRecord | null>;
   /**
@@ -85,12 +87,13 @@ export async function buildSetPasswordView(input: {
     return { kind: "redirect", response: loginRedirect(host, "unavailable", []) };
   }
 
-  const tokens = await readSessionTokens({
+  const tokens = await readLiveSessionTokens({
     cookieHeader: input.request.headers.get("cookie"),
     host,
     now: ports.now(),
     store: sessionStore,
     cipher: tokenCipher,
+    provider: ports.tokenRefresher(),
   });
   if (!tokens.ok) {
     return { kind: "redirect", response: loginRedirect(host, "unavailable", []) };
@@ -159,12 +162,13 @@ export async function handleSetPassword(input: {
   }
 
   const cookieHeader = input.request.headers.get("cookie");
-  const tokens = await readSessionTokens({
+  const tokens = await readLiveSessionTokens({
     cookieHeader,
     host,
     now: ports.now(),
     store: sessionStore,
     cipher: tokenCipher,
+    provider: ports.tokenRefresher(),
   });
   if (!tokens.ok) return loginRedirect(host, "unavailable", []);
 

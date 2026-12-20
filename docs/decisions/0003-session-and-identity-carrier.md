@@ -155,6 +155,12 @@ means "the revocation ran", including when zero rows were revoked
   (`rotate_session_tokens_v1` updates only a row that is still live and returns whether it did). The session
   id, the row key and the cookie never change, so a live browser is not signed out by a rotation.
 - A rotation that loses a race with a sign-out is reported as revoked and is not written back.
+- Every server path that carries the user's identity reads the pair through `readLiveSessionTokens`
+  ([#529](https://github.com/TerraOI/TerraOI/issues/529)). When a refresh is refused or fails, it reads the
+  row again and serves that pair only if its access token has not expired. This covers a provider blip
+  inside the skew, and two requests racing on one refresh token: the refused one picks up the other's
+  write-back. If the re-read comes before that write lands, that one request answers `refresh_failed`.
+  An expired access token is never handed out, and every session guard runs again on the re-read.
 - The session's own lifetime is fixed at issue: refreshing tokens does **not** extend `expires_at`. 8 hours is
   the theft window; a longer stay means a new sign-in, not a sliding cookie.
 - Retention: expired rows and rows revoked more than the grace interval ago are deleted by
