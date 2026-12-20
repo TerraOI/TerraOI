@@ -224,6 +224,14 @@ function issuerTenantIdOf(user: { app_metadata?: unknown; identities?: unknown }
   return null;
 }
 
+/**
+ * A provider that is down (5xx) or throttling this Worker (429) has said nothing about the code or the
+ * password, so it is a fault the handlers answer `unavailable` to, never a bad link or credential (#44).
+ */
+function refuseProviderFault(status: number, what: string): void {
+  if (status >= 500 || status === 429) throw new Error(`auth ${what} refused with status ${status}`);
+}
+
 export function buildIdentityPorts(env: Partial<IdentityEnv>, options: { fetchImpl?: FetchImpl } = {}): IdentityPorts {
   const fetchImpl: FetchImpl = options.fetchImpl ?? ((fetch as unknown) as FetchImpl);
   const baseUrl = typeof env.SUPABASE_URL === "string" ? env.SUPABASE_URL.replace(/\/+$/, "") : "";
@@ -333,6 +341,7 @@ export function buildIdentityPorts(env: Partial<IdentityEnv>, options: { fetchIm
         headers,
         body: JSON.stringify({ auth_code: code, code_verifier: codeVerifier }),
       });
+      refuseProviderFault(response.status, "code exchange");
       if (!response.ok) return { ok: false, reason: "invalid_or_expired" };
       let payload: unknown;
       try {
@@ -354,7 +363,8 @@ export function buildIdentityPorts(env: Partial<IdentityEnv>, options: { fetchIm
       });
       // GoTrue answers a wrong password and an unknown address the same way (400 "Invalid login
       // credentials"), which is exactly the indistinguishability the handler wants; anything else that
-      // is not a well-formed session is the same closed reason too.
+      // is not a well-formed session is the same closed reason too, except a fault of the provider's own.
+      refuseProviderFault(response.status, "password grant");
       if (!response.ok) return { ok: false, reason: "invalid_or_expired" };
       let payload: unknown;
       try {

@@ -9,14 +9,16 @@
  * `not_a_member` is set on the callback redirect when a session was issued but membership is not
  * active; the login gate then returns `kind: "no_access"` from the session plus membership read, and
  * that is what renders T-131's `NoAccessPage`. A bare `?outcome=not_a_member` without a session is
- * never promoted to that surface. The others map onto T-131's `SignInStatus`. A link-invalid outcome
- * needs a copy value that does not exist in `components/auth/copy.ts` yet, so the flow reports
- * `unavailable` until #44 settles who adds it — which is why a query `unavailable` keeps the form.
+ * never promoted to that surface. The others map onto T-131's `SignInStatus`.
  */
 export const SIGNIN_OUTCOMES = [
   "link_sent",
   "rate_limited",
+  // A service fault, and any failed Microsoft attempt. Never a bad link.
   "unavailable",
+  // #44: the one answer for an invalid, expired or already-used emailed link. It never says which, nor
+  // whether an address exists.
+  "link_invalid",
   "not_a_member",
   // T-201: a failed password credential check. One value covers "no such address" and "wrong
   // password" because the provider's own answer does not distinguish them either, and it maps to the

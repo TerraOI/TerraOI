@@ -11,6 +11,10 @@ describe("safeOutcome", () => {
     }
   });
 
+  it("carries the #44 bad-link outcome", () => {
+    expect(safeOutcome("link_invalid")).toBe("link_invalid");
+  });
+
   it("drops anything else, including near misses", () => {
     for (const raw of [
       "",
