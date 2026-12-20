@@ -8,8 +8,10 @@ import {
   adversarialClassesPresent,
   assertSourceAndLocator,
   findClientIdentifyingHits,
+  findClientNameHits,
   listExpertCaseFiles,
   loadAndParseCase,
+  loadClientDenylist,
 } from "../case-validation";
 
 /**
@@ -19,6 +21,13 @@ import {
 
 const EXPERT = "gpr-expert";
 const EXPERT_DIR = join(dirname(fileURLToPath(import.meta.url)));
+
+// FAQ-0023: the client-name check here is local opt-in. It runs when EVAL_CLIENT_DENYLIST is set and
+// is skipped otherwise, with this warning; the trusted client-names workflow owns fail-closed. The
+// warning goes straight to stderr because vitest's default reporter hides console output from
+// passing tests (silent: "passed-only").
+const denylist = loadClientDenylist(process.env);
+if (denylist.kind === "skip") process.stderr.write(`warning: ${denylist.warning}\n`);
 
 describe(`evals/${EXPERT} cases (T-315)`, () => {
   const paths = listExpertCaseFiles(EXPERT_DIR);
@@ -43,6 +52,13 @@ describe(`evals/${EXPERT} cases (T-315)`, () => {
       const hits = findClientIdentifyingHits(JSON.stringify(caseFile));
       expect(hits, path).toEqual([]);
     }
+  });
+
+  it.skipIf(denylist.kind !== "ok")("no case names a client on the deny list (local opt-in, FAQ-0023)", () => {
+    const patterns = denylist.kind === "ok" ? denylist.patterns : [];
+    // Hits carry the path only; the matched name is never printed.
+    const hits = cases.flatMap(({ path, caseFile }) => findClientNameHits(JSON.stringify(caseFile), patterns, path));
+    expect(hits).toEqual([]);
   });
 
   it("the six §14.1 step-2 adversarial classes are present before domain approval", () => {
