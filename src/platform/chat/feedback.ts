@@ -18,6 +18,8 @@ import { createChatStore, type ChatStore } from "./store";
  *   `draft_eval_case_from_feedback_v1` (#102). The question, expert and data class are read back from
  *   the caller's own stored run and conversation, never from the input, and the class is the highest of
  *   the question's and the run's (§6.2). A draft that cannot be made never undoes the rating.
+ *   Every draft is filed as `answerable`, whatever the run status; the lead can change it in review
+ *   (#446, FAQ-0030).
  * - Correction text is data: stored and shown to reviewers, never interpreted (AGENTS.md §4.8).
  */
 
@@ -140,6 +142,8 @@ export async function rateAnswer(
       rating: body.kind,
       derivedFromRunId: body.runId,
       derivedFromMessageId: source.messageId,
+      // Always sent: the SQL default is `must_refuse`, which would mislabel every pilot draft (#446).
+      caseType: "answerable",
       ...(body.kind === "suggest_correction" ? { payload: { correction: body.correctionText } } : {}),
     },
     rpcConfig,
