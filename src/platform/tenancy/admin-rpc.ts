@@ -45,6 +45,17 @@ const LAST_ADMIN_RPCS: ReadonlySet<string> = new Set(["revoke_membership_role_v1
 /** RPCs whose `22023` means a refused argument rather than an inactive member target. */
 const ARGUMENT_22023_RPCS: ReadonlySet<string> = new Set(["update_collection_v1"]);
 
+/**
+ * `23505` copy for the RPCs whose unique keys all start with `organisation_id`, so the sentence can
+ * only be about this workspace. Every other RPC keeps the generic `constraint` copy: those take an
+ * address, a person or a role, and "already in use" there could confirm that one exists (#13(2)).
+ */
+const ALREADY_IN_USE_MESSAGE: ReadonlyMap<string, string> = new Map([
+  ["create_project_v1", "That key is already in use in this workspace."],
+  ["create_collection_v1", "That key or name is already in use in this workspace."],
+  ["update_collection_v1", "That name is already in use in this workspace."],
+]);
+
 export interface AdminRpcDeps {
   postgrestBaseUrl?: string;
   /**
@@ -115,7 +126,11 @@ function mapBackendFailure(
     // client has already validated the arguments, so the target is what is left.
     return { ok: false, kind: "target_inactive", message: SAFE_ADMIN_RPC_MESSAGE.target_inactive };
   }
-  if (sqlstate === "23503" || sqlstate === "23505") {
+  if (sqlstate === "23505") {
+    const message = ALREADY_IN_USE_MESSAGE.get(rpc) ?? SAFE_ADMIN_RPC_MESSAGE.constraint;
+    return { ok: false, kind: "constraint", message };
+  }
+  if (sqlstate === "23503") {
     return { ok: false, kind: "constraint", message: SAFE_ADMIN_RPC_MESSAGE.constraint };
   }
   switch (reason) {
