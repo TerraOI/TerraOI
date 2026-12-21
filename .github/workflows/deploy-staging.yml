@@ -124,6 +124,11 @@ jobs:
       - name: Release preflight (staging env)
         if: steps.gate.outputs.ready == 'true'
         run: node scripts/check-release-preflight.mjs --env staging
+      # Each run checks one Worker, so the extraction Worker, which holds the storage service-role
+      # key, gets its own run before anything changes.
+      - name: Release preflight (extraction Worker, staging env)
+        if: steps.gate.outputs.ready == 'true'
+        run: node scripts/check-release-preflight.mjs --env staging --config workers/wrangler.jsonc
       - name: Apply migrations to staging (compatible changes first, plan §17.2)
         if: steps.gate.outputs.ready == 'true'
         env:

@@ -118,3 +118,61 @@ describe("every scripted or documented wrangler deploy names its environment", (
     for (const line of commandLines(path)) expect(line, `${path}: ${line.trim()}`).toMatch(/--env[ =](staging|production)\b/);
   });
 });
+
+// #467: the release preflight checks one Worker per run (the config it is given), so a workflow that
+// deploys both Workers needs both runs, each before the first deploy line it covers.
+const DEPLOY = /\bwrangler\s+(?:versions\s+)?deploy\b/;
+const PREFLIGHT = /\bcheck-release-preflight\.mjs\b/;
+const optionOf = (line, name) => new RegExp(`--${name}[ =](\\S+)`).exec(line)?.[1];
+const targetOf = (line) => ({
+  config: (optionOf(line, "config") ?? "wrangler.jsonc").replace(/^\.\//, ""),
+  env: optionOf(line, "env"),
+});
+
+/** Deploy lines of a workflow with no earlier preflight line for the same config and env. */
+function deploysWithoutPreflight(text) {
+  const checked = new Set();
+  const missing = [];
+  for (const raw of text.split("\n")) {
+    const line = raw.trim();
+    if (line.startsWith("#")) continue;
+    const { config, env } = targetOf(line);
+    if (PREFLIGHT.test(line)) checked.add(`${config} ${env}`);
+    else if (DEPLOY.test(line) && !checked.has(`${config} ${env}`)) missing.push(line);
+  }
+  return missing;
+}
+
+describe("every workflow deploy is preceded by the release preflight for the same Worker and env", () => {
+  const workflows = readdirSync(repo(".github/workflows")).filter((f) => f.endsWith(".yml")).map((f) => `.github/workflows/${f}`);
+  const preflight = (args) => `        run: node scripts/check-release-preflight.mjs ${args}`;
+  const deploy = (args) => `        run: pnpm exec wrangler deploy ${args}`;
+
+  it("accepts a deploy of each Worker after its own preflight", () => {
+    const text = [
+      preflight("--env staging"),
+      preflight("--env staging --config workers/wrangler.jsonc"),
+      deploy("--config workers/wrangler.jsonc --env staging"),
+      deploy("--env staging"),
+    ].join("\n");
+    expect(deploysWithoutPreflight(text)).toEqual([]);
+  });
+
+  it("reports a deploy whose preflight covers the other Worker, the other env, or comes too late", () => {
+    const workers = deploy("--config workers/wrangler.jsonc --env staging").trim();
+    expect(deploysWithoutPreflight([preflight("--env staging"), workers].join("\n"))).toEqual([workers]);
+    expect(deploysWithoutPreflight([preflight("--env production --config workers/wrangler.jsonc"), workers].join("\n"))).toEqual([workers]);
+    expect(deploysWithoutPreflight([workers, preflight("--env staging --config workers/wrangler.jsonc")].join("\n"))).toEqual([workers]);
+    // A commented-out preflight is not a run.
+    expect(deploysWithoutPreflight([`        # ${preflight("--env staging --config workers/wrangler.jsonc").trim()}`, workers].join("\n"))).toEqual([workers]);
+  });
+
+  it("finds deploys of both Workers in the workflows (not a vacuous pass)", () => {
+    const deploys = workflows.flatMap((w) => read(w).split("\n").filter((l) => !l.trim().startsWith("#") && DEPLOY.test(l)));
+    expect(deploys.map((l) => targetOf(l).config).sort()).toEqual(expect.arrayContaining(["workers/wrangler.jsonc", "wrangler.jsonc"]));
+  });
+
+  it.each(workflows)("%s runs the preflight before each deploy", (path) => {
+    expect(deploysWithoutPreflight(read(path)), path).toEqual([]);
+  });
+});

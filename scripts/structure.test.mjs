@@ -31,6 +31,30 @@ describe("checkStructure", () => {
     expect(checkStructure([...ok, "src/middleware.ts"], read)[0]).toMatch(/directly under src/);
     expect(checkStructure([...ok, "src/notes.ts"], read)[0]).toMatch(/directly under src/);
   });
+  it("rejects a new folder under src/", () => {
+    expect(checkStructure([...ok, "src/lib/helper.ts"], read)).toEqual([
+      "src/lib/helper.ts: 'lib' is not an allowed folder under src/ (app, components, contracts, platform, modules; see docs/REPO-STRUCTURE.md)",
+    ]);
+    expect(checkStructure([...ok, "src/utils/deep/tenant.ts"], read)[0]).toMatch(/'utils' is not an allowed folder under src\//);
+    expect(checkStructure([...ok, "src/.cache/x.ts"], read)[0]).toMatch(/'\.cache' is not an allowed folder under src\//);
+    // Every folder REPO-STRUCTURE.md names, including modules/ before it has a file.
+    const named = ["src/app/page.tsx", "src/components/chat/panel.tsx", "src/contracts/tenancy.ts", "src/platform/chat/store.ts", "src/modules/uav/index.ts"];
+    expect(checkStructure([...ok, ...named], read)).toEqual([]);
+  });
+  it("rejects a loose file under src/platform/", () => {
+    expect(checkStructure([...ok, "src/platform/loose-file.ts"], read)).toEqual([
+      "src/platform/loose-file.ts: a file may not sit directly under src/platform/; it belongs in a module folder (see docs/REPO-STRUCTURE.md)",
+    ]);
+    expect(checkStructure([...ok, "src/platform/README.md"], read)[0]).toMatch(/directly under src\/platform\//);
+    expect(checkStructure([...ok, "src/platform/chat/store.ts"], read)).toEqual([]);
+  });
+  it("rejects a migration in a sub-folder", () => {
+    expect(checkStructure([...ok, "supabase/migrations/archive/20261110090000_tenancy_core.sql"], read)).toEqual([
+      "supabase/migrations/archive/20261110090000_tenancy_core.sql: a migration must sit directly in supabase/migrations/, not in a sub-folder",
+    ]);
+    expect(checkStructure([...ok, "supabase/migrations/a/b/20261110090000_x.SQL"], read)[0]).toMatch(/not in a sub-folder/);
+    expect(checkStructure([...ok, "supabase/migrations/20261110090000_tenancy_core.sql", "supabase/migrations/.gitkeep"], read)).toEqual([]);
+  });
   it("requires a status line in task packets", () =>
     expect(checkStructure(ok, () => "no status")[0]).toMatch(/Status/));
   it("skips archived plans", () =>

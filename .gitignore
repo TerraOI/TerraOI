@@ -19,24 +19,34 @@ $RECYCLE.BIN/
 *.key
 credentials.json
 secrets.*
+# Source and docs named `secrets` are not secrets files; without these git would skip them silently.
+!secrets.ts
+!secrets.tsx
+!secrets.mjs
+!secrets.md
+!secrets.*.ts
+!secrets.*.tsx
+!secrets.*.mjs
 
 # --- Logs & caches ---
 *.log
-logs/
+/logs/
 .cache/
 node_modules/
 
 # --- Build output (trim the sections you do not use) ---
-dist/
-build/
-out/
+# Anchored to the repository root: an unanchored `build/` or `logs/` also matches a route or module
+# folder of that name, and git would then skip its source files without a word.
+/dist/
+/build/
+/out/
 __pycache__/
 *.pyc
 .venv/
 venv/
 *.user
-bin/
-obj/
+/bin/
+/obj/
 
 # --- TerraOI app ---
 .next/
