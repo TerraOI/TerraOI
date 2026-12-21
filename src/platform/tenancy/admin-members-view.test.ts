@@ -70,6 +70,7 @@ async function viewWith(
     signingSecret: () => "synthetic-signing-secret-0123456789abcdef",
     sessionStore: () => store,
     tokenCipher: () => CIPHER,
+    tokenRefresher: () => ({ refresh: async () => null }),
     findHost: async (host) =>
       host === HOST ? { organisationId: ORG, organisationStatus: "active" } : null,
     findMembership: async () =>
