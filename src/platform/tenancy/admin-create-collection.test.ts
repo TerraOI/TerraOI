@@ -76,6 +76,7 @@ async function harness(
     signingSecret: () => SECRET,
     sessionStore: () => store,
     tokenCipher: () => CIPHER,
+    tokenRefresher: () => ({ refresh: async () => null }),
     findHost: async (host) =>
       host === HOST
         ? { organisationId: ORG, organisationStatus: "active" }

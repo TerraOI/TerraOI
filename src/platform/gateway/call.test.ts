@@ -25,6 +25,7 @@ import {
   RUN_ID,
   syntheticContext,
   testConfiguration,
+  allProvidersOn,
 } from "./gateway-fixtures";
 import { CircuitBook } from "./circuit";
 import {
@@ -113,6 +114,7 @@ function harness(
       adapters: registryOf(...adapters),
       health: book,
       meter,
+      providerSwitches: allProvidersOn(),
       freeAllowances: options.freeAllowances,
       runAudit: options.runAudit,
       onProgress: (event) => events.push(event),

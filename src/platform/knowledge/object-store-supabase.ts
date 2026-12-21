@@ -10,15 +10,51 @@ import type { ObjectReadResult, ObjectRemoveResult, ObjectStore } from "./object
 
 export const KNOWLEDGE_STORAGE_BUCKET = "knowledge";
 
+/** Sign and delete carry no object bytes; same bound as `tenant-rpc.ts`. */
+const DEFAULT_TIMEOUT_MS = 10_000;
+/** A read moves up to the upload size limit; same bound as the worker's read (`workers/ocr-pull.ts`). */
+const READ_TIMEOUT_MS = 60_000;
+
 export interface SupabaseObjectStoreConfig {
   /** Supabase project URL (same as PostgREST origin). */
   supabaseUrl: string;
   accessToken: string;
   fetchImpl?: typeof fetch;
+  /** Overrides the bound of every call; tests use it. It covers the whole call, body included. */
+  timeoutMs?: number;
 }
 
 function storageBase(url: string): string {
   return `${url.replace(/\/+$/, "")}/storage/v1`;
+}
+
+/**
+ * Read a body into memory, but never more than one chunk past `maxBytes`. A reset or the timeout
+ * signal rejects the read, and the caller answers it as a Storage outage, which can be retried.
+ */
+async function readStreamBounded(response: Response, maxBytes: number): Promise<ObjectReadResult> {
+  if (response.body === null) return { status: "ok", bytes: new Uint8Array(0) };
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const next = await reader.read();
+    if (next.done) break;
+    size += next.value.byteLength;
+    if (size > maxBytes) {
+      void reader.cancel().catch(() => undefined);
+      // What had arrived when the read stopped: at least this many bytes.
+      return { status: "oversize", sizeBytes: size };
+    }
+    chunks.push(next.value);
+  }
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return { status: "ok", bytes };
 }
 
 export function createSupabaseObjectStore(config: SupabaseObjectStoreConfig): ObjectStore {
@@ -39,6 +75,7 @@ export function createSupabaseObjectStore(config: SupabaseObjectStoreConfig): Ob
             // when the runtime honours Range; Storage may still return the whole object.
             range: `bytes=0-${maxBytes}`,
           },
+          signal: AbortSignal.timeout(config.timeoutMs ?? READ_TIMEOUT_MS),
         },
       );
 
@@ -51,14 +88,11 @@ export function createSupabaseObjectStore(config: SupabaseObjectStoreConfig): Ob
           ? Number.parseInt(contentLengthHeader, 10)
           : null;
       if (contentLength !== null && Number.isFinite(contentLength) && contentLength > maxBytes) {
+        void response.body?.cancel().catch(() => undefined);
         return { status: "oversize", sizeBytes: contentLength };
       }
 
-      const buffer = new Uint8Array(await response.arrayBuffer());
-      if (buffer.byteLength > maxBytes) {
-        return { status: "oversize", sizeBytes: buffer.byteLength };
-      }
-      return { status: "ok", bytes: buffer };
+      return readStreamBounded(response, maxBytes);
     },
 
     async remove(objectRef: string): Promise<ObjectRemoveResult> {
@@ -72,6 +106,7 @@ export function createSupabaseObjectStore(config: SupabaseObjectStoreConfig): Ob
         {
           method: "DELETE",
           headers: { authorization: `Bearer ${config.accessToken}` },
+          signal: AbortSignal.timeout(config.timeoutMs ?? DEFAULT_TIMEOUT_MS),
         },
       );
       if (response.status === 404 || response.status === 400) return { status: "missing" };
@@ -112,6 +147,7 @@ export async function createSignedUploadUrl(input: {
   accessToken: string;
   objectRef: string;
   fetchImpl?: typeof fetch;
+  timeoutMs?: number;
 }): Promise<{ uploadUrl: string; token: string } | null> {
   const fetchImpl = input.fetchImpl ?? globalThis.fetch;
   const response = await fetchImpl(
@@ -126,6 +162,7 @@ export async function createSignedUploadUrl(input: {
         "content-type": "application/json",
       },
       body: JSON.stringify({}),
+      signal: AbortSignal.timeout(input.timeoutMs ?? DEFAULT_TIMEOUT_MS),
     },
   );
   if (!response.ok) return null;

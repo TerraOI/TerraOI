@@ -1,7 +1,7 @@
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 
 import { buildIdentityPorts, type IdentityEnv } from "@/platform/identity/adapters";
-import { readSession, readSessionTokens } from "@/platform/identity/session";
+import { readLiveSessionTokens, readSession } from "@/platform/identity/session";
 import type { HostAdapterOptions } from "@/platform/tenancy/host";
 import { requestHost } from "@/platform/tenancy/host";
 import {
@@ -35,7 +35,7 @@ export type UploadEnv = Pick<
 /** Narrow identity surface used by the request wire (and injectable in unit tests). */
 export type UploadIdentityPorts = Pick<
   ReturnType<typeof buildIdentityPorts>,
-  "sessionStore" | "tokenCipher" | "now" | "findHost" | "findMembership" | "policyRevision"
+  "sessionStore" | "tokenCipher" | "tokenRefresher" | "now" | "findHost" | "findMembership" | "policyRevision"
 >;
 
 export function uploadEnv(): Partial<UploadEnv> {
@@ -114,7 +114,7 @@ export async function uploadDepsForRequest(
     return depsForResolution({ ok: false, reason: "no_session" });
   }
 
-  const tokens = await readSessionTokens({ cookieHeader, host, now, store: sessionStore, cipher });
+  const tokens = await readLiveSessionTokens({ cookieHeader, host, now, store: sessionStore, cipher, provider: ports.tokenRefresher() });
   if (!tokens.ok) {
     return depsForResolution({ ok: false, reason: "no_session" });
   }

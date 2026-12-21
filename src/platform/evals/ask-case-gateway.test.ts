@@ -10,6 +10,7 @@ import {
   RUN_ID,
   syntheticContext,
   testConfiguration,
+  allProvidersOn,
 } from "@/platform/gateway/gateway-fixtures";
 import { CircuitBook } from "@/platform/gateway/circuit";
 
@@ -167,6 +168,7 @@ describe("createEvalGatewayAsker", () => {
         adapters: registryOf(adapter),
         health: book,
         meter,
+        providerSwitches: allProvidersOn(),
       },
       composeChain: FULL_COMPOSE_CHAIN,
     });
@@ -200,6 +202,7 @@ describe("createEvalGatewayAsker", () => {
         adapters: registryOf(adapter),
         health: new CircuitBook({ openAfterFailures: 2, cooldownMs: 30_000 }),
         meter,
+        providerSwitches: allProvidersOn(),
       },
       composeChain: FULL_COMPOSE_CHAIN,
     });
@@ -228,6 +231,7 @@ describe("createEvalGatewayAsker", () => {
         adapters: registryOf(local, claude),
         health: new CircuitBook({ openAfterFailures: 2, cooldownMs: 30_000 }),
         meter: recordingMeter(),
+        providerSwitches: allProvidersOn(),
       },
       composeChain: ["local_box", "claude"],
     });
@@ -250,6 +254,7 @@ describe("createEvalGatewayAsker", () => {
         adapters: registryOf(local, deepseek),
         health: book,
         meter: recordingMeter(),
+        providerSwitches: allProvidersOn(),
       },
       composeChain: ["local_box", "deepseek"],
       tenantPolicy: {

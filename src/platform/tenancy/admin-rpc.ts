@@ -24,6 +24,17 @@ const COLLECTION_KEY = z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/);
 const COLLECTION_NAME = z.string().trim().min(1).max(200);
 const DATA_CLASS = z.enum(["public", "internal", "client_confidential"]);
 const COLLECTION_SERVICE = z.string().trim().min(1).max(64);
+/** `list_invitations_v1` returns pending rows only; any other status means the shape moved. */
+const INVITATION_ROWS = z.array(
+  z.object({
+    id: UUID,
+    email: z.string().min(1),
+    role_id: UUID,
+    status: z.literal("pending"),
+    expires_at: z.iso.datetime({ offset: true }),
+    created_at: z.iso.datetime({ offset: true }),
+  }),
+);
 
 /**
  * `23514` is a plain check_violation. Only the revoke RPC raises it to mean "this would remove the
@@ -33,6 +44,17 @@ const LAST_ADMIN_RPCS: ReadonlySet<string> = new Set(["revoke_membership_role_v1
 
 /** RPCs whose `22023` means a refused argument rather than an inactive member target. */
 const ARGUMENT_22023_RPCS: ReadonlySet<string> = new Set(["update_collection_v1"]);
+
+/**
+ * `23505` copy for the RPCs whose unique keys all start with `organisation_id`, so the sentence can
+ * only be about this workspace. Every other RPC keeps the generic `constraint` copy: those take an
+ * address, a person or a role, and "already in use" there could confirm that one exists (#13(2)).
+ */
+const ALREADY_IN_USE_MESSAGE: ReadonlyMap<string, string> = new Map([
+  ["create_project_v1", "That key is already in use in this workspace."],
+  ["create_collection_v1", "That key or name is already in use in this workspace."],
+  ["update_collection_v1", "That name is already in use in this workspace."],
+]);
 
 export interface AdminRpcDeps {
   postgrestBaseUrl?: string;
@@ -62,6 +84,17 @@ export interface AdminRpcFailure {
 
 export type AdminVoidOutcome = { ok: true } | AdminRpcFailure;
 export type AdminCreateOutcome = { ok: true; id: string } | AdminRpcFailure;
+
+/** A pending invitation. `expiresAt` may already have passed: nothing moves the row's status (M1). */
+export interface PendingInvitation {
+  id: string;
+  email: string;
+  roleId: string;
+  /** ISO 8601, UTC. */
+  expiresAt: string;
+  createdAt: string;
+}
+export type ListInvitationsOutcome = { ok: true; invitations: PendingInvitation[] } | AdminRpcFailure;
 
 /** Fixed employee-safe messages: no SQLSTATE, table, host or tenant name. */
 export const SAFE_ADMIN_RPC_MESSAGE: Record<AdminRpcFailureKind, string> = {
@@ -93,7 +126,11 @@ function mapBackendFailure(
     // client has already validated the arguments, so the target is what is left.
     return { ok: false, kind: "target_inactive", message: SAFE_ADMIN_RPC_MESSAGE.target_inactive };
   }
-  if (sqlstate === "23503" || sqlstate === "23505") {
+  if (sqlstate === "23505") {
+    const message = ALREADY_IN_USE_MESSAGE.get(rpc) ?? SAFE_ADMIN_RPC_MESSAGE.constraint;
+    return { ok: false, kind: "constraint", message };
+  }
+  if (sqlstate === "23503") {
     return { ok: false, kind: "constraint", message: SAFE_ADMIN_RPC_MESSAGE.constraint };
   }
   switch (reason) {
@@ -189,10 +226,16 @@ export interface InviteMemberInput {
   roleId: string;
 }
 
+export interface ListInvitationsInput {
+  context: TenantContext;
+  accessToken: string;
+}
+
 export interface AdminRpcClient {
   grantMembershipRole(input: MemberRoleInput): Promise<AdminVoidOutcome>;
   revokeMembershipRole(input: MemberRoleInput): Promise<AdminVoidOutcome>;
   inviteMember(input: InviteMemberInput): Promise<AdminVoidOutcome>;
+  listInvitations(input: ListInvitationsInput): Promise<ListInvitationsOutcome>;
   createProject(input: CreateProjectInput): Promise<AdminCreateOutcome>;
   addProjectMember(input: ProjectMemberInput): Promise<AdminVoidOutcome>;
   removeProjectMember(input: ProjectMemberInput): Promise<AdminVoidOutcome>;
@@ -254,6 +297,32 @@ export function createAdminRpcClient(deps: AdminRpcDeps): AdminRpcClient {
         { p_email: email, p_role_id: input.roleId },
         input.accessToken,
       );
+    },
+
+    async listInvitations(input) {
+      const outcome = await withTenantRpc(
+        input.context,
+        "list_invitations_v1",
+        {},
+        input.accessToken,
+        config,
+      );
+      if (!outcome.ok) return mapTenantRpcFailure("list_invitations_v1", outcome);
+      // An unexpected body is a failure, never an empty list: "none" and "unknown" differ.
+      const rows = INVITATION_ROWS.safeParse(outcome.data);
+      if (!rows.success) {
+        return { ok: false, kind: "backend_failure", message: SAFE_ADMIN_RPC_MESSAGE.backend_failure };
+      }
+      return {
+        ok: true,
+        invitations: rows.data.map((row) => ({
+          id: row.id,
+          email: row.email,
+          roleId: row.role_id,
+          expiresAt: new Date(row.expires_at).toISOString(),
+          createdAt: new Date(row.created_at).toISOString(),
+        })),
+      };
     },
 
     async createProject(input) {

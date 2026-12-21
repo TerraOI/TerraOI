@@ -723,6 +723,38 @@ function blankCells(row: number, count: number): string {
   return Array.from({ length: count }, (_, i) => `<c r="A${row}" s="${i + 1}"/>`).join("");
 }
 
+/**
+ * Characters walked by `RegExp.exec` and `String.indexOf` while `run` is pending: a count of work, so
+ * a re-scan from every open tag fails on any machine. It cannot see backtracking inside one `exec`;
+ * the timed cases in xml-text.test.ts cover that.
+ */
+async function countScannedChars<T>(run: () => Promise<T>): Promise<{ result: T; scanned: number }> {
+  let scanned = 0;
+  const { exec } = RegExp.prototype;
+  const { indexOf } = String.prototype;
+  const execSpy = vi.spyOn(RegExp.prototype, "exec").mockImplementation(function (this: RegExp, text: string) {
+    const from = this.global ? this.lastIndex : 0;
+    const match = exec.call(this, text);
+    scanned += (match ? match.index + match[0].length : text.length) - from;
+    return match;
+  });
+  const indexOfSpy = vi.spyOn(String.prototype, "indexOf").mockImplementation(function (
+    this: string,
+    search: string,
+    from = 0,
+  ) {
+    const at = indexOf.call(this, search, from);
+    scanned += (at < 0 ? this.length : at + search.length) - from;
+    return at;
+  });
+  try {
+    return { result: await run(), scanned };
+  } finally {
+    execSpy.mockRestore();
+    indexOfSpy.mockRestore();
+  }
+}
+
 describe("extractXlsx: resource limits on sheets and scan work (T-212)", () => {
   it("parses a worksheet part at most once when several sheets point at it, with a note", async () => {
     const result = await extractXlsx(
@@ -878,6 +910,78 @@ describe("extractXlsx: resource limits on sheets and scan work (T-212)", () => {
       ["Next", "2"],
     ]);
     expect(result.notes).toContain("scan_cap_reached");
+  });
+
+  it("counts shared strings against the scan budget and never emits a cell whose string lies past the cut", async () => {
+    const bytes = sharedSheetZip(
+      [0, 1, 2, 3, 4].map((n) => `<si><t>s${n}</t></si>`).join(""),
+      `<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>4</v></c><c r="C1"><v>7</v></c></row>`,
+    );
+    // 9 steps in all: the row, three cells and five strings.
+    const cut = await extractXlsx(bytes, { maxScannedCells: 7 });
+    expect(cut.cells.map((c) => [`${c.column}${c.row}`, c.value])).toEqual([["A1", "s0"]]);
+    expect(cut.notes).toEqual(["workbook_sheet_list_missing", "scan_cap_reached"]);
+
+    const whole = await extractXlsx(bytes, { maxScannedCells: 9 });
+    expect(whole.cells.map((c) => c.value)).toEqual(["s0", "s4", "7"]);
+    expect(whole.notes).toEqual(["workbook_sheet_list_missing"]);
+  });
+
+  it("does not spend the scan budget on shared strings no cell needs", async () => {
+    const result = await extractXlsx(
+      sharedSheetZip(
+        Array.from({ length: 1000 }, (_, n) => `<si><t>s${n}</t></si>`).join(""),
+        `<row r="1"><c r="A1" t="s"><v>1</v></c><c r="B1" t="s"><v>0</v></c></row>`,
+      ),
+      { maxScannedCells: 5 },
+    );
+    expect(result.cells.map((c) => c.value)).toEqual(["s1", "s0"]);
+    expect(result.notes).toEqual(["workbook_sheet_list_missing"]);
+  });
+
+  it.each([
+    ["an index past the end of the table", "2"],
+    ["a negative index", "-1"],
+    ["a fractional index", "0.5"],
+    ["an empty index, which is not string 0", ""],
+  ])("skips a cell with %s and leaves a note", async (_, index) => {
+    const result = await extractXlsx(
+      sharedSheetZip(
+        "<si><t>zero</t></si><si><t>one</t></si>",
+        `<row r="1"><c r="A1" t="s"><v>${index}</v></c><c r="B1" t="s"><v>1</v></c></row>`,
+      ),
+    );
+    expect(result.cells.map((c) => [c.column, c.value])).toEqual([["B", "one"]]);
+    expect(result.notes).toEqual(["workbook_sheet_list_missing", "shared_string_missing"]);
+  });
+
+  it.each([
+    ["row", "", `<row r="1"><c r="A1"><v>1</v></c></row><row r="2"><c r="A2"><v>2</v></c>`, []],
+    ["cell", "", `<row r="1"><c r="A1"><v>1</v></c><c r="B1"><v>2</v></row>`, []],
+    ["inline string", "", `<row r="1"><c r="A1"><v>1</v></c><c r="B1" t="inlineStr"><is><t>2</t></c></row>`, []],
+    [
+      "shared string",
+      "<si><t>lost</t>",
+      `<row r="1"><c r="A1"><v>1</v></c><c r="B1" t="s"><v>0</v></c></row>`,
+      ["shared_string_missing"],
+    ],
+  ])("leaves a note when an unclosed %s loses text", async (_, shared, sheetData, also) => {
+    const result = await extractXlsx(sharedSheetZip(shared, sheetData));
+    expect(result.cells.map((c) => c.value)).toEqual(["1"]);
+    expect(result.notes).toEqual(["workbook_sheet_list_missing", "unclosed_element", ...also]);
+  });
+
+  it.each([
+    ["rows", "", "<row>".repeat(100_000)],
+    ["cells", "", `<row>${"<c>".repeat(150_000)}</row>`],
+    ["shared strings", "<si>".repeat(120_000), `<row><c r="B1" t="s"><v>0</v></c></row>`],
+  ])("does work linear in the size of 400 KB or more of unclosed %s", async (_, shared, sheetData) => {
+    const bytes = sharedSheetZip(shared, `<row r="1"><c r="A1"><v>1</v></c></row>${sheetData}`);
+    expect(bytes.length).toBeGreaterThan(400_000);
+    const { result, scanned } = await countScannedChars(() => extractXlsx(bytes));
+    expect(result.cells.map((c) => c.value)).toEqual(["1"]);
+    expect(result.notes).toContain("unclosed_element");
+    expect(scanned).toBeLessThan(10 * bytes.length);
   });
 
   // One `<si>` or `<is>` is one scan step however long it is, so the budget cannot bound the work

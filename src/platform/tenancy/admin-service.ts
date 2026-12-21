@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { TenantContext } from "@/contracts/tenant-context";
 import { issueCsrfToken, verifyCsrfToken } from "@/platform/identity/csrf";
 import { readCappedBody } from "@/platform/identity/http-response";
-import { readSessionTokens } from "@/platform/identity/session";
+import { readLiveSessionTokens, type TokenRefreshProvider } from "@/platform/identity/session";
 import type { SessionStore, TokenCipher } from "@/platform/identity/session-store";
 import { hasUsableSecret } from "@/platform/identity/signed-token";
 import { parseHost, requestHost, type HostAdapterOptions } from "@/platform/tenancy/host";
@@ -15,7 +15,7 @@ import {
   type TenantFailureReason,
 } from "@/platform/tenancy/resolve-tenant-context";
 
-import type { AdminRpcClient, AdminRpcFailureKind } from "./admin-rpc";
+import type { AdminRpcClient, AdminRpcFailureKind, PendingInvitation } from "./admin-rpc";
 
 /**
  * Request boundary for `/admin/projects`, `/admin/collections` and their create routes
@@ -30,6 +30,8 @@ export interface AdminPorts {
   signingSecret(): string | null;
   sessionStore(): SessionStore | null;
   tokenCipher(): TokenCipher | null;
+  /** #529: refreshes the pair inside the ADR-0003 §5 skew. */
+  tokenRefresher(): TokenRefreshProvider;
   findHost(host: string): Promise<HostRecord | null>;
   findMembership(organisationId: string, accessToken: string): Promise<MembershipRecord | null>;
   policyRevision(organisationId: string, accessToken: string): Promise<number>;
@@ -44,6 +46,20 @@ export type AdminFormView =
   | { kind: "unavailable"; message: string };
 
 export type AdminProjectsView = AdminFormView;
+
+export const INVITATIONS_UNAVAILABLE_MESSAGE = "Invitations could not be loaded. Please try again.";
+
+export type AdminInvitation = PendingInvitation & { expired: boolean };
+
+/** A read that failed is its own state, so the page can never show it as "no invitations". */
+export type AdminInvitationsView =
+  | { kind: "listed"; items: AdminInvitation[] }
+  | { kind: "no_access"; message: string }
+  | { kind: "unavailable"; message: string };
+
+export type AdminMembersView =
+  | Exclude<AdminFormView, { kind: "ready" }>
+  | (Extract<AdminFormView, { kind: "ready" }> & { invitations: AdminInvitationsView });
 
 type AuthenticatedAdminContext =
   | { ok: true; host: string; context: TenantContext; accessToken: string }
@@ -91,12 +107,13 @@ async function resolveAuthenticatedContext(input: {
     return { ok: false, kind: "unavailable", message: SAFE_FAILURE_MESSAGE.backend_failure };
   }
 
-  const tokens = await readSessionTokens({
+  const tokens = await readLiveSessionTokens({
     cookieHeader: input.request.headers.get("cookie"),
     host: parsed.host,
     now: ports.now(),
     store: sessionStore,
     cipher: tokenCipher,
+    provider: ports.tokenRefresher(),
   });
 
   const userId = tokens.ok ? tokens.userId : null;
@@ -137,17 +154,26 @@ async function buildAdminFormView(input: {
   ports: AdminPorts;
 }): Promise<AdminFormView> {
   const auth = await resolveAuthenticatedContext(input);
-  if (!auth.ok) {
-    if (auth.kind === "redirect") return { kind: "redirect", location: "/login" };
-    return { kind: auth.kind, message: auth.message };
-  }
+  return auth.ok ? authenticatedFormView(input.ports, auth) : refusedFormView(auth);
+}
 
-  const secret = input.ports.signingSecret();
+function refusedFormView(
+  auth: Extract<AuthenticatedAdminContext, { ok: false }>,
+): Exclude<AdminFormView, { kind: "ready" }> {
+  if (auth.kind === "redirect") return { kind: "redirect", location: "/login" };
+  return { kind: auth.kind, message: auth.message };
+}
+
+async function authenticatedFormView(
+  ports: AdminPorts,
+  auth: Extract<AuthenticatedAdminContext, { ok: true }>,
+): Promise<AdminFormView> {
+  const secret = ports.signingSecret();
   if (!hasUsableSecret(secret)) {
     return { kind: "unavailable", message: SAFE_FAILURE_MESSAGE.backend_failure };
   }
 
-  const csrfToken = await issueCsrfToken({ host: auth.host, secret, now: input.ports.now() });
+  const csrfToken = await issueCsrfToken({ host: auth.host, secret, now: ports.now() });
   return { kind: "ready", host: auth.host, csrfToken };
 }
 
@@ -171,8 +197,36 @@ export async function buildAdminMembersView(input: {
   request: Request;
   hostOptions?: HostAdapterOptions;
   ports: AdminPorts;
-}): Promise<AdminFormView> {
-  return buildAdminFormView(input);
+}): Promise<AdminMembersView> {
+  const auth = await resolveAuthenticatedContext(input);
+  if (!auth.ok) return refusedFormView(auth);
+  const view = await authenticatedFormView(input.ports, auth);
+  if (view.kind !== "ready") return view;
+  return { ...view, invitations: await loadInvitations(input.ports, auth) };
+}
+
+/**
+ * Pending invitations through `list_invitations_v1` as the signed-in user (#179 ruling). The database
+ * decides who may read them. `expired` uses the redeem rule: valid only while `expires_at > now()`.
+ */
+async function loadInvitations(
+  ports: AdminPorts,
+  auth: Extract<AuthenticatedAdminContext, { ok: true }>,
+): Promise<AdminInvitationsView> {
+  const listed = await ports.adminRpc.listInvitations({
+    context: auth.context,
+    accessToken: auth.accessToken,
+  });
+  if (!listed.ok) {
+    return listed.kind === "tenancy"
+      ? { kind: "no_access", message: listed.message }
+      : { kind: "unavailable", message: INVITATIONS_UNAVAILABLE_MESSAGE };
+  }
+  const nowMs = ports.now() * 1000;
+  return {
+    kind: "listed",
+    items: listed.invitations.map((row) => ({ ...row, expired: Date.parse(row.expiresAt) <= nowMs })),
+  };
 }
 
 const CreateProjectBodySchema = z.strictObject({

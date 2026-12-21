@@ -31,5 +31,6 @@ You are assisting the TerraOI supervisor in reviewing pull request #$ARGUMENTS. 
 - **Blocking findings** first (must fix before merge), each with file:line, why it matters (cite the plan § or AGENTS.md rule) and a concrete fix.
 - **Non-blocking suggestions**, kept short.
 - A recommendation: Approve / Request changes / Escalate (escalate when it changes a contract, a security boundary or the plan).
+- If the PR adds a migration: before any merge the supervisor approves, fetch and re-run `BASE_REF=origin/main node scripts/check-migrations.mjs` on the PR head against **current** `main`, and merge migration PRs one at a time (#538). A green `migrations` check from an older run does not count.
 - Also check coordination (docs/COORDINATION.md): the packet was claimed by this PR's author; every `Depends on` task is merged; no other open PR claims the same packet; `needs-contract` issues this PR depends on are resolved.
 - If the supervisor asks, draft the GitHub review in the protocol format (COORDINATION.md §5): first line `[Supervisor] Round N`, then **Blocking** items numbered `B1…` (file:line, rule, fix) and **Non-blocking** items numbered `N1…`. Post it only after an explicit "post it", using `gh pr review <n> --request-changes` (or `--comment` / `--approve` as the supervisor says) with that body.

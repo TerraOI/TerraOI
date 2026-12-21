@@ -168,3 +168,88 @@ describe("submission handlers", () => {
     expect(json.error.message).toBe(SAFE_SUBMISSION_RPC_MESSAGE.audience_refused);
   });
 });
+
+/** The submission body cap in bytes (`MAX_REQUEST_BODY_BYTES` in submission-handlers.ts). */
+const SUBMISSION_BODY_CAP = 220_000;
+
+/**
+ * A body that arrives in 16 KiB pieces with no Content-Length, recording how much was pulled and
+ * whether the reader cancelled it; `failAfter` makes the stream error after that many bytes.
+ */
+function streamedRequest(
+  path: string,
+  text: string,
+  failAfter?: number,
+): { request: Request; pulled: () => number; cancelled: () => boolean } {
+  const bytes = new TextEncoder().encode(text);
+  const chunk = 16 * 1_024;
+  let offset = 0;
+  let cancelled = false;
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (failAfter !== undefined && offset >= failAfter) {
+        controller.error(new Error("connection reset"));
+        return;
+      }
+      if (offset >= bytes.byteLength) {
+        controller.close();
+        return;
+      }
+      controller.enqueue(bytes.slice(offset, offset + chunk));
+      offset += chunk;
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  const request = new Request(`https://company1.terraoi.test${path}`, {
+    method: "POST",
+    headers: { "content-type": "application/json", origin: ORIGIN },
+    body,
+    duplex: "half",
+  } as RequestInit);
+  return { request, pulled: () => Math.min(offset, bytes.byteLength), cancelled: () => cancelled };
+}
+
+describe("submission request bodies are capped while streaming (audit)", () => {
+  const oversized = JSON.stringify({ decision: "approve" }) + " ".repeat(1_024 * 1_024);
+
+  function countingDeps(): { d: SubmissionDeps; calls: () => number } {
+    let calls = 0;
+    const count = async () => {
+      calls += 1;
+      return { ok: true as const, id: SUBMISSION };
+    };
+    return { d: deps({ client: { submit: count, review: count } }), calls: () => calls };
+  }
+
+  it("refuses a create body over the cap with no Content-Length as 413 and stops reading it", async () => {
+    const { d, calls } = countingDeps();
+    const streamed = streamedRequest("/api/knowledge/submissions", oversized);
+    const res = await handleCreateSubmission(streamed.request, d);
+    expect(res.status).toBe(413);
+    expect((await res.json()).error.code).toBe("payload_too_large");
+    expect(streamed.cancelled()).toBe(true);
+    expect(streamed.pulled()).toBeLessThanOrEqual(SUBMISSION_BODY_CAP + 2 * 16 * 1_024);
+    expect(calls()).toBe(0);
+  });
+
+  it("refuses a review body over the cap with no Content-Length as 413 and stops reading it", async () => {
+    const { d, calls } = countingDeps();
+    const streamed = streamedRequest(`/api/knowledge/submissions/${SUBMISSION}/review`, oversized);
+    const res = await handleReviewSubmission(streamed.request, d, SUBMISSION);
+    expect(res.status).toBe(413);
+    expect((await res.json()).error.code).toBe("payload_too_large");
+    expect(streamed.cancelled()).toBe(true);
+    expect(calls()).toBe(0);
+  });
+
+  it("answers a body stream that fails mid-read with 400 invalid_request and no RPC", async () => {
+    const { d, calls } = countingDeps();
+    const streamed = streamedRequest("/api/knowledge/submissions", " ".repeat(64 * 1_024), 32 * 1_024);
+    const res = await handleCreateSubmission(streamed.request, d);
+    expect(res.status).toBe(400);
+    expect((await res.json()).error.code).toBe("invalid_request");
+    expect(calls()).toBe(0);
+  });
+});

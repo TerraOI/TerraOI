@@ -79,7 +79,7 @@ not *published*, until this packet's F36 gate can pass.
       the wrong way; a corpus generation that changed mid-run discards the run; F36 refuses publication when any
       threshold or the approved count is short and the previous expert version stays selectable; a case whose
       expected source was revoked (T-213) re-queues for review instead of silently scoring zero
-- [ ] negative (#474): `scripts/eval-nightly.test.mjs` — with the staging secrets set but no live asker, or with
+- [x] negative (#474): `scripts/eval-nightly.test.mjs` — with the staging secrets set but no live asker, or with
       no approved case for one expert, the nightly reports `unavailable` naming each missing item and exits 0;
       the stand-in Vitest command is not run; the summary step never writes "passed". No existing assertion is
       loosened
