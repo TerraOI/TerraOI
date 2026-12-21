@@ -1,4 +1,4 @@
-import { inflateBounded } from "./pdf-format";
+import { inflateBounded, meterInflate } from "./pdf-format";
 
 /**
  * Minimal ZIP reader for OOXML packages (DOCX/XLSX). Supports stored (0) and deflate (8) entries
@@ -33,6 +33,8 @@ function findEocd(bytes: Uint8Array): number {
   return -1;
 }
 
+type ZipFailure = { ok: false; reason: "malformed" | "bomb" };
+
 /**
  * List and inflate every central-directory entry. Caps total decompressed volume with `budgetBytes`
  * so a ZIP bomb cannot explode past the capture meter.
@@ -40,13 +42,30 @@ function findEocd(bytes: Uint8Array): number {
 export async function readZipEntries(
   bytes: Uint8Array,
   budgetBytes: number,
-): Promise<{ ok: true; entries: ZipEntry[] } | { ok: false; reason: "malformed" | "bomb" }> {
+): Promise<{ ok: true; entries: ZipEntry[] } | ZipFailure> {
+  const read = await scanZipEntries(bytes, budgetBytes, () => true);
+  return read.ok ? { ok: true, entries: read.entries } : read;
+}
+
+/**
+ * `readZipEntries` that keeps the bytes of the entries `keep` names only (capture's media-type
+ * sniff, which reads names and `[Content_Types].xml`). Every entry is still read and inflated and
+ * counted against the same shared budget, in the same order, so every refusal (`bomb`,
+ * `malformed`) is exactly `readZipEntries`'; an entry not kept is metered and dropped chunk by
+ * chunk. `names` lists every entry read, in order, as `readZipEntries` would return them.
+ */
+export async function scanZipEntries(
+  bytes: Uint8Array,
+  budgetBytes: number,
+  keep: (name: string) => boolean,
+): Promise<{ ok: true; names: string[]; entries: ZipEntry[] } | ZipFailure> {
   const eocd = findEocd(bytes);
   if (eocd < 0) return { ok: false, reason: "malformed" };
   const entryCount = u16(bytes, eocd + 10);
   let cenOffset = u32(bytes, eocd + 16);
   let budget = budgetBytes;
   const entries: ZipEntry[] = [];
+  const names: string[] = [];
 
   for (let i = 0; i < entryCount; i++) {
     if (cenOffset + 46 > bytes.length || u32(bytes, cenOffset) !== CEN_SIG) {
@@ -75,11 +94,17 @@ export async function readZipEntries(
     if (dataEnd > bytes.length) return { ok: false, reason: "malformed" };
     const compressed = bytes.subarray(dataStart, dataEnd);
 
-    let data: Uint8Array;
+    const kept = keep(name);
+    let data: Uint8Array | null = null;
     if (method === 0) {
       if (uncompSize > budget) return { ok: false, reason: "bomb" };
-      data = compressed.slice();
-      budget -= data.byteLength;
+      if (kept) data = compressed.slice();
+      budget -= compressed.byteLength;
+    } else if (method === 8 && !kept) {
+      // Same cap and same outcomes as the kept path below; the output is counted, never held.
+      const metered = await meterInflate(compressed, Math.min(budget, Math.max(uncompSize, 1)), "deflate-raw");
+      if (!metered.ok) return { ok: false, reason: metered.reason === "budget" ? "bomb" : "malformed" };
+      budget -= metered.size;
     } else if (method === 8) {
       // ZIP method 8 is raw DEFLATE (no zlib header). The cap is the smaller of what is left of the
       // shared budget and what the entry declares, so a lying size header is refused, not trusted.
@@ -94,9 +119,10 @@ export async function readZipEntries(
       continue;
     }
     if (budget < 0) return { ok: false, reason: "bomb" };
-    entries.push({ name, data });
+    names.push(name);
+    if (data) entries.push({ name, data });
   }
-  return { ok: true, entries };
+  return { ok: true, names, entries };
 }
 
 export function entryText(entries: readonly ZipEntry[], name: string): string | null {
