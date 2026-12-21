@@ -48,7 +48,8 @@ async function acceptedSamples(): Promise<Uint8Array[]> {
     new Uint8Array([0xff, 0xd8, 0xff, 0xe0]),
     new Uint8Array([0x49, 0x49, 0x2a, 0x00]),
     new Uint8Array([0x4d, 0x4d, 0x00, 0x2a]),
-    concatBytes([new Uint8Array([0, 0, 0, 24]), ascii("ftypheic")]),
+    // A whole 16-byte `ftyp` box: #582 refuses a box longer than the file, or a file under 16 bytes.
+    concatBytes([new Uint8Array([0, 0, 0, 16]), ascii("ftypheic"), new Uint8Array(4)]),
   ];
 }
 
