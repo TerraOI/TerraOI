@@ -1,5 +1,5 @@
 import type { ObjectReadResult } from "./object-store";
-import { entryText, readZipEntries } from "./ooxml-zip";
+import { entryText, scanZipEntries } from "./ooxml-zip";
 import {
   candidateChains,
   decodeTextLayer,
@@ -134,6 +134,8 @@ async function defaultSha256(bytes: Uint8Array): Promise<string> {
   return out;
 }
 
+const CONTENT_TYPES_PART = "[Content_Types].xml";
+
 async function resolveOoxmlMediaType(
   bytes: Uint8Array,
   budgetBytes: number,
@@ -141,7 +143,9 @@ async function resolveOoxmlMediaType(
   | { ok: true; mediaType: string; notes: string[] }
   | { ok: false; reason: "bomb" | "unsupported"; notes: string[] }
 > {
-  const unzipped = await readZipEntries(bytes, budgetBytes);
+  // Every entry is inflated and metered against the budget (the bomb refusal), but only
+  // [Content_Types].xml is kept: the sniff needs entry names and that one part, not the package.
+  const unzipped = await scanZipEntries(bytes, budgetBytes, (name) => name === CONTENT_TYPES_PART);
   if (!unzipped.ok) {
     return {
       ok: false,
@@ -150,14 +154,14 @@ async function resolveOoxmlMediaType(
     };
   }
   const notes: string[] = [];
-  if (unzipped.entries.some((e) => /vbaProject|macros/i.test(e.name))) {
+  if (unzipped.names.some((name) => /vbaProject|macros/i.test(name))) {
     notes.push("macro_package_present_as_data");
   }
-  const typesXml = entryText(unzipped.entries, "[Content_Types].xml") ?? "";
-  if (/wordprocessingml\.document\.main\+xml/i.test(typesXml) || unzipped.entries.some((e) => e.name === "word/document.xml")) {
+  const typesXml = entryText(unzipped.entries, CONTENT_TYPES_PART) ?? "";
+  if (/wordprocessingml\.document\.main\+xml/i.test(typesXml) || unzipped.names.includes("word/document.xml")) {
     return { ok: true, mediaType: DOCX_MEDIA, notes };
   }
-  if (/spreadsheetml\.sheet\.main\+xml/i.test(typesXml) || unzipped.entries.some((e) => e.name.startsWith("xl/"))) {
+  if (/spreadsheetml\.sheet\.main\+xml/i.test(typesXml) || unzipped.names.some((name) => name.startsWith("xl/"))) {
     return { ok: true, mediaType: XLSX_MEDIA, notes };
   }
   return { ok: false, reason: "unsupported", notes: [...notes, "zip_not_ooxml"] };
