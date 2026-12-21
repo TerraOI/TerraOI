@@ -1073,13 +1073,68 @@ export type InflateResult = { ok: true; data: Uint8Array } | { ok: false; reason
  * expands past the budget is stopped *while it is being read* and reported as `budget` — that is
  * the ZIP-bomb case, and the payload is never buffered whole. `corrupt` means the bytes are not a
  * zlib stream at all, which is a damaged document rather than an attack.
+ *
+ * Memory (128 MB isolates): the output is never held twice. One output chunk is returned as is.
+ * With `expectedSize` (a ZIP entry's declared size, which is also its cap) one buffer of that size,
+ * never more than the budget, is allocated up front and each chunk is copied in as it arrives, so
+ * the peak is the output plus one chunk; output short of the hint is returned as an exact copy, so
+ * the hint's buffer is not kept behind a view. The hint changes no outcome: the budget alone decides
+ * `budget`, and output past the hint still inflates within it (the buffer grows).
  */
 export async function inflateBounded(
   data: Uint8Array,
   budgetBytes: number,
   /** `deflate` is the zlib-wrapped stream PDFs use; ZIP entries (method 8) are `deflate-raw`. */
   format: "deflate" | "deflate-raw" = "deflate",
+  expectedSize?: number,
 ): Promise<InflateResult> {
+  if (budgetBytes <= 0) return { ok: false, reason: "budget" };
+  const hint = expectedSize !== undefined && expectedSize > 0 ? Math.min(Math.floor(expectedSize), budgetBytes) : 0;
+  let out: Uint8Array | null = null;
+  let first: Uint8Array | null = null;
+  let chunks: Uint8Array[] | null = null;
+  const result = await meterInflate(data, budgetBytes, format, (chunk, offset) => {
+    if (hint > 0) {
+      if (!out) out = new Uint8Array(hint);
+      if (offset + chunk.byteLength > out.byteLength) {
+        // Past the hint and still within the budget: grow, never past the budget.
+        const grown = new Uint8Array(Math.min(budgetBytes, Math.max(out.byteLength * 2, offset + chunk.byteLength)));
+        grown.set(out.subarray(0, offset));
+        out = grown;
+      }
+      out.set(chunk, offset);
+    } else if (!first) {
+      first = chunk;
+    } else {
+      (chunks ??= [first]).push(chunk);
+    }
+  });
+  if (!result.ok) return result;
+  const size = result.size;
+  const buffered = out as Uint8Array | null;
+  if (buffered) return { ok: true, data: size === buffered.byteLength ? buffered : buffered.slice(0, size) };
+  const list = chunks as Uint8Array[] | null;
+  if (!list) return { ok: true, data: (first as Uint8Array | null) ?? new Uint8Array(0) };
+  const joined = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of list) {
+    joined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return { ok: true, data: joined };
+}
+
+/**
+ * `inflateBounded`'s reading without keeping the output: every chunk is counted against the same
+ * budget, with the same outcomes, and handed to `onChunk` (if given) at its offset, then dropped.
+ * Capture's OOXML sniff meters the entries it does not read this way.
+ */
+export async function meterInflate(
+  data: Uint8Array,
+  budgetBytes: number,
+  format: "deflate" | "deflate-raw" = "deflate",
+  onChunk?: (chunk: Uint8Array, offset: number) => void,
+): Promise<{ ok: true; size: number } | { ok: false; reason: "budget" | "corrupt" }> {
   if (budgetBytes <= 0) return { ok: false, reason: "budget" };
   try {
     const stream = new DecompressionStream(format);
@@ -1091,27 +1146,19 @@ export async function inflateBounded(
     void writer.write(data as Uint8Array<ArrayBuffer>).catch(() => undefined);
     void writer.close().catch(() => undefined);
     const reader = stream.readable.getReader();
-    const chunks: Uint8Array[] = [];
     let total = 0;
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
+      const offset = total;
       total += value.byteLength;
       if (total > budgetBytes) {
         await reader.cancel().catch(() => undefined);
         return { ok: false, reason: "budget" };
       }
-      chunks.push(value);
+      onChunk?.(value, offset);
     }
-    let size = 0;
-    for (const chunk of chunks) size += chunk.byteLength;
-    const out = new Uint8Array(size);
-    let offset = 0;
-    for (const chunk of chunks) {
-      out.set(chunk, offset);
-      offset += chunk.byteLength;
-    }
-    return { ok: true, data: out };
+    return { ok: true, size: total };
   } catch {
     return { ok: false, reason: "corrupt" };
   }
