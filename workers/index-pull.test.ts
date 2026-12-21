@@ -425,6 +425,29 @@ describe("workers/index-pull.ts — index-stage consumer (T-113)", () => {
     expect(outcome).toEqual({ action: "aborted", reason: "object_missing" });
   });
 
+  it("ends a chunk write the database cannot store as quality_failed instead of retrying (audit 2026-12-21)", async () => {
+    const jobApi = new FakeIndexJobApi();
+    const events: IndexWorkerEvent[] = [];
+    jobApi.writeChunks = async () => {
+      jobApi.calls.push("writeChunks");
+      return { outcome: "rejected" };
+    };
+    const outcome = await runIndexWorkerIteration(
+      createIndexWorkerDeps({
+        jobApi,
+        credential: () => WORKER_TOKEN,
+        chunker: chunkerReturning([ONE_CHUNK]),
+        embed: embedReturning({ outcome: "lexical_only" }),
+        log: (event) => events.push(event),
+      }),
+    );
+    expect(outcome).toEqual({ action: "aborted", reason: "quality_failed" });
+    expect(jobApi.calls.filter((call) => call === "abort")).toEqual(["abort"]);
+    expect(jobApi.jobs[0]!.lastError).toBe("quality_failed");
+    expect(events).toContainEqual({ kind: "content_rejected", jobId: JOB_ID, call: "writeChunks" });
+    assertNoLeaks(events);
+  });
+
   it("treats already_completed as a no-op success (at-least-once)", async () => {
     const jobApi = new FakeIndexJobApi();
     const first = await runIndexWorkerIteration(

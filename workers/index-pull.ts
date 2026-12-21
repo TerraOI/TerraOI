@@ -51,7 +51,9 @@ export interface ChunkWriteRow {
 export type WriteChunksOutcome =
   | { outcome: "completed"; chunkCount: number; vectorCount: number; eventId: string | null }
   | { outcome: "already_completed"; chunkCount: number; vectorCount: number }
-  | { outcome: "refused" };
+  | { outcome: "refused" }
+  /** The database refused the chunk set itself; ends as `quality_failed` (audit 2026-12-21). */
+  | { outcome: "rejected" };
 
 /**
  * Job-API surface the index loop needs. `lease` is always `stage: "index"` — extract stays on
@@ -117,6 +119,7 @@ export type IndexWorkerEvent =
   | { kind: "artifacts_refused"; jobId: string }
   | { kind: "chunk_set_empty"; jobId: string }
   | { kind: "mutation_refused"; jobId: string; call: "writeChunks" | "abort" }
+  | { kind: "content_rejected"; jobId: string; call: "writeChunks" }
   | { kind: "completed"; jobId: string; chunks: number; vectors: number }
   | { kind: "already_completed"; jobId: string; chunks: number; vectors: number }
   | { kind: "aborted"; jobId: string; reason: AbortReason };
@@ -358,6 +361,12 @@ export async function runIndexWorkerIteration(
       chunkCount: written.chunkCount,
       vectorCount: written.vectorCount,
     };
+  }
+
+  if (written.outcome === "rejected") {
+    // Same set, same refusal on every attempt: end it instead of letting the reclaim retry it.
+    deps.log({ kind: "content_rejected", jobId: holder.jobId, call: "writeChunks" });
+    return abortWith("quality_failed");
   }
 
   return refuseOrLose("writeChunks", "source_revoked");
