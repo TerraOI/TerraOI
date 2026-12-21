@@ -19,6 +19,7 @@ import {
   registryOf,
   syntheticContext,
   testConfiguration,
+  allProvidersOn,
 } from "./gateway-fixtures";
 import {
   InMemoryHealthObservationSink,
@@ -98,6 +99,7 @@ describe("F37 scheduled health (plan §17.1: offline within one check interval)"
         adapters: registryOf(adapter),
         health: book,
         meter: recordingMeter(),
+        providerSwitches: allProvidersOn(),
         clock: () => T0 + INTERVAL + 2,
       },
     );

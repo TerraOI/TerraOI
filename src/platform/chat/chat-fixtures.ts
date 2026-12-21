@@ -14,6 +14,7 @@ import {
   recordingMeter,
   registryOf,
   testConfiguration,
+  allProvidersOn,
 } from "@/platform/gateway/gateway-fixtures";
 
 import type { ChatFrame } from "./envelope";
@@ -298,6 +299,7 @@ export function gatewayBundle(
       adapters: registryOf(...Array.from(adapters.values())),
       health,
       meter: meter as unknown as MeterPort,
+      providerSwitches: allProvidersOn(),
     },
     adapterCalls: () => Object.values(scripts).reduce((total, adapter) => total + (adapter?.calls.length ?? 0), 0),
     meter,

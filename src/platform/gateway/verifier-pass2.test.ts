@@ -19,6 +19,7 @@ import {
   syntheticContext,
   testConfiguration,
   type FixtureOptions,
+  allProvidersOn,
 } from "./gateway-fixtures";
 import {
   buildPass2Claims,
@@ -77,6 +78,7 @@ function harness(
       adapters: registryOf(...list),
       health: new CircuitBook(testConfiguration(fixture).circuit),
       meter: recordingMeter(),
+      providerSwitches: allProvidersOn(),
       clock: () => 1_700_000_000_000,
     },
   };

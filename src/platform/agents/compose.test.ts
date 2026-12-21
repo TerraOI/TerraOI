@@ -19,6 +19,7 @@ import {
   syntheticContext,
   testConfiguration,
   type FakeAdapter,
+  allProvidersOn,
 } from "@/platform/gateway/gateway-fixtures";
 import { CircuitBook } from "@/platform/gateway/circuit";
 import type { AdapterCallOutcome } from "@/platform/gateway/adapters";
@@ -211,6 +212,7 @@ function depsOf(
       adapters: registryOf(...adapters),
       health: book,
       meter,
+      providerSwitches: allProvidersOn(),
       // A fixed clock: circuit state is recorded in the book at T0, and a real `Date.now()` would
       // be years past the cooldown and hide an open circuit.
       clock: () => T0,
