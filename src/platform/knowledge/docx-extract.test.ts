@@ -254,6 +254,24 @@ describe("extractDocx: character references decode once, through the shared deco
     expect(await runText("a&#0;b&#x110000;c&#1114112;d")).toBe("a�b�c�d");
   });
 
+  it("turns a literal NUL character in a run into U+FFFD, so jsonb accepts the artifact (audit)", async () => {
+    // Illegal XML, but a hostile or broken package can carry the raw byte; Postgres jsonb rejects
+    // \u0000 (SQLSTATE 22P05), which would fail the job on every retry.
+    expect(await runText("a\u0000b")).toBe("a\uFFFDb");
+  });
+
+  it("keeps a literal NUL out of a heading's section path (audit)", async () => {
+    const result = await extractDocx(
+      docxPackage(
+        `<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Head\u0000ing</w:t></w:r></w:p>` +
+          `<w:p><w:r><w:t>Body.</w:t></w:r></w:p>`,
+      ),
+    );
+    const paths = result.blocks.map((block) => block.sectionPath).join("|");
+    expect(paths).toContain("Head\uFFFDing");
+    expect(paths).not.toContain("\u0000");
+  });
+
   it("leaves an unknown entity as its literal text", async () => {
     expect(await runText("a&nbsp;b &copy;")).toBe("a&nbsp;b &copy;");
   });

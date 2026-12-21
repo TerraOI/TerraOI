@@ -8,6 +8,7 @@ import type { ObjectStore } from "./object-store";
 import {
   handleCompleteUpload,
   handleCreateUpload,
+  MAX_REQUEST_BODY_BYTES,
   type RegisterResult,
   type UploadDeps,
   type UploadSession,
@@ -906,5 +907,83 @@ describe("POST /api/knowledge/uploads/:id/complete", () => {
     expect(await errorCode(response)).toBe("invalid_hash");
     expect(fake.versions).toHaveLength(0);
     expect(fake.outbox).toHaveLength(0);
+  });
+});
+
+/**
+ * A body that arrives in 1 KiB pieces with no Content-Length, recording how much was pulled and
+ * whether the reader cancelled it; `failAfter` makes the stream error after that many bytes, as a
+ * client abort or connection reset does. Same shape as the review handlers' tests (#373 N1, #400 N1).
+ */
+function streamedUpload(
+  path: string,
+  text: string,
+  failAfter?: number,
+): { request: Request; pulled: () => number; cancelled: () => boolean } {
+  const bytes = new TextEncoder().encode(text);
+  const chunk = 1_024;
+  let offset = 0;
+  let cancelled = false;
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (failAfter !== undefined && offset >= failAfter) {
+        controller.error(new Error("connection reset"));
+        return;
+      }
+      if (offset >= bytes.byteLength) {
+        controller.close();
+        return;
+      }
+      controller.enqueue(bytes.slice(offset, offset + chunk));
+      offset += chunk;
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  const request = new Request(`https://company1.terraoi.app${path}`, {
+    method: "POST",
+    headers: { "content-type": "application/json", origin: "https://company1.terraoi.app" },
+    body,
+    duplex: "half",
+  } as RequestInit);
+  return { request, pulled: () => Math.min(offset, bytes.byteLength), cancelled: () => cancelled };
+}
+
+describe("upload request bodies are capped while streaming (audit)", () => {
+  const oversized = JSON.stringify({ collectionId: TENANT_WIDE_C1 }) + " ".repeat(64 * 1_024);
+
+  it("refuses a create body over the cap with no Content-Length as 413 and stops reading it", async () => {
+    const fake = makeFakeStore();
+    const deps = makeDeps({ fake, objects: new Map() }) as UploadDeps;
+    const streamed = streamedUpload("/api/knowledge/uploads", oversized);
+    const response = await handleCreateUpload(streamed.request, deps);
+    expect(response.status).toBe(413);
+    expect(await errorCode(response)).toBe("payload_too_large");
+    expect(streamed.cancelled()).toBe(true);
+    expect(streamed.pulled()).toBeLessThanOrEqual(MAX_REQUEST_BODY_BYTES + 2 * 1_024);
+    expect(fake.sessions.size).toBe(0);
+  });
+
+  it("refuses a complete body over the cap with no Content-Length as 413 and stops reading it", async () => {
+    const fake = makeFakeStore();
+    const deps = makeDeps({ fake, objects: new Map() }) as UploadDeps;
+    const { uploadId } = await begin(deps);
+    const streamed = streamedUpload(`/api/knowledge/uploads/${uploadId}/complete`, oversized);
+    const response = await handleCompleteUpload(streamed.request, deps);
+    expect(response.status).toBe(413);
+    expect(await errorCode(response)).toBe("payload_too_large");
+    expect(streamed.cancelled()).toBe(true);
+    expect(streamed.pulled()).toBeLessThanOrEqual(MAX_REQUEST_BODY_BYTES + 2 * 1_024);
+  });
+
+  it("answers a body stream that fails mid-read with 400 invalid_request", async () => {
+    const fake = makeFakeStore();
+    const deps = makeDeps({ fake, objects: new Map() }) as UploadDeps;
+    const streamed = streamedUpload("/api/knowledge/uploads", " ".repeat(4 * 1_024), 2 * 1_024);
+    const response = await handleCreateUpload(streamed.request, deps);
+    expect(response.status).toBe(400);
+    expect(await errorCode(response)).toBe("invalid_request");
+    expect(fake.sessions.size).toBe(0);
   });
 });

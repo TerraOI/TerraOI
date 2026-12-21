@@ -44,7 +44,7 @@ export interface MappedArtifact {
 export function mapDocxBlocksToArtifacts(blocks: readonly DocxBlock[], notes: readonly string[] = []): MappedArtifact[] {
   return blocks.map((block, i) => ({
     artifact_index: i,
-    locator: block.sectionPath.length > 0 ? { section: block.sectionPath } : {},
+    locator: block.sectionPath.length > 0 ? { section: withoutNul(block.sectionPath) } : {},
     body_text: cutCodeUnits(block.text, MAX_BODY_TEXT_CHARS),
     confidence: null,
     notes: [...notes],
@@ -52,10 +52,22 @@ export function mapDocxBlocksToArtifacts(blocks: readonly DocxBlock[], notes: re
 }
 
 /**
- * Cuts to at most `max` UTF-16 code units without leaving half of a surrogate pair at the end: a lone
- * surrogate is not valid UTF-8, so Postgres would reject the artifact's jsonb.
+ * U+0000 as U+FFFD, one for one so lengths and caps are unchanged. Postgres jsonb rejects \u0000
+ * (SQLSTATE 22P05), so one NUL from any extractor would fail the parse-job completion on every
+ * retry. The PDF and DOCX extractors already map it; this is the defence in depth for every
+ * `body_text` and locator string the mapper emits.
  */
-function cutCodeUnits(text: string, max: number): string {
+function withoutNul(text: string): string {
+  return text.includes("\u0000") ? text.replaceAll("\u0000", "\uFFFD") : text;
+}
+
+/**
+ * Cuts to at most `max` UTF-16 code units without leaving half of a surrogate pair at the end: a lone
+ * surrogate is not valid UTF-8, so Postgres would reject the artifact's jsonb. NUL becomes U+FFFD
+ * (`withoutNul`), so every `body_text` passes through this one choke point free of it.
+ */
+function cutCodeUnits(raw: string, max: number): string {
+  const text = withoutNul(raw);
   if (text.length <= max) return text;
   const cut = text.slice(0, max);
   const last = cut.charCodeAt(cut.length - 1);
@@ -95,7 +107,7 @@ export function mapXlsxCellsToArtifacts(cells: readonly XlsxCell[], notes: reado
     const table = `${cell.sheet}!${cell.column}${cell.row}${headerBit}`;
     return {
       artifact_index: i,
-      locator: { table },
+      locator: { table: withoutNul(table) },
       body_text: cutCodeUnits(cell.value, MAX_BODY_TEXT_CHARS),
       confidence: null,
       notes: truncated ? [...notes, "header_truncated"] : [...notes],

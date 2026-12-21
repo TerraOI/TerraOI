@@ -91,7 +91,41 @@ export const DEFAULT_MAX_CHUNK_CHARS = 1200;
 /** `knowledge_chunks.body_text` CHECK: char_length between 1 and 100000. */
 const SCHEMA_BODY_TEXT_MAX_CHARS = 100_000;
 
-const HEADING = /^(#{1,6})[ \t]+(.+?)[ \t]*#*[ \t]*$/;
+/** Characters regex `.` does not match: a line holding one was never a heading. */
+const LINE_TERMINATOR = /[\n\r\u2028\u2029]/;
+
+function isBlankChar(code: number): boolean {
+  return code === 0x20 || code === 0x09;
+}
+
+/**
+ * Parse an ATX heading line with exactly the result of the former pattern
+ * `/^(#{1,6})[ \t]+(.+?)[ \t]*#*[ \t]*$/` (title then trimmed), but in linear time. That pattern
+ * backtracked cubically on long runs of spaces or `#` in untrusted extracted text, where a line can
+ * be 100,000 characters (audit: ReDoS). Rules: 1-6 `#`, at least one space or tab, then the title
+ * with trailing blanks, a closing run of `#` and blanks stripped — but the title keeps at least one
+ * character, as `(.+?)` did.
+ */
+export function parseAtxHeading(line: string): { level: number; title: string } | null {
+  if (LINE_TERMINATOR.test(line)) return null;
+  let level = 0;
+  while (level < line.length && line.charCodeAt(level) === 0x23) level += 1;
+  if (level < 1 || level > 6) return null;
+  let start = level;
+  while (start < line.length && isBlankChar(line.charCodeAt(start))) start += 1;
+  const blanks = start - level;
+  if (blanks === 0) return null;
+  if (start === line.length) {
+    // Only blanks after the hashes: the old pattern needed one for the separator and one for the
+    // (non-empty) title, which then trimmed to "".
+    return blanks >= 2 ? { level, title: "" } : null;
+  }
+  let end = line.length;
+  while (end > start && isBlankChar(line.charCodeAt(end - 1))) end -= 1;
+  while (end > start && line.charCodeAt(end - 1) === 0x23) end -= 1;
+  while (end > start && isBlankChar(line.charCodeAt(end - 1))) end -= 1;
+  return { level, title: line.slice(start, Math.max(end, start + 1)).trim() };
+}
 const TABLE_ROW = /^\s*\|.*\|/;
 
 type BlockKind = "heading" | "paragraph" | "table";
@@ -140,13 +174,13 @@ function blocksOfPage(source: string, loc: Locator): Block[] {
       flushParagraph();
       continue;
     }
-    const heading = HEADING.exec(line);
+    const heading = parseAtxHeading(line);
     if (heading) {
       flushParagraph();
       blocks.push({
         kind: "heading",
-        level: (heading[1] as string).length,
-        title: (heading[2] as string).trim(),
+        level: heading.level,
+        title: heading.title,
         lines: [line],
         loc,
       });
