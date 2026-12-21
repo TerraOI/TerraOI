@@ -119,3 +119,29 @@ describe("artifact mapper (#135)", () => {
     expect(artifacts[0]?.locator.page).toBe(3);
   });
 });
+
+describe("artifact mapper keeps U+0000 out of every artifact (audit: jsonb rejects \\u0000)", () => {
+  it("replaces NUL with U+FFFD in DOCX body text and section locators, one for one", () => {
+    const [artifact] = mapDocxBlocksToArtifacts([{ sectionPath: "Se\u0000ction", text: "a\u0000b" }]);
+    expect(artifact?.body_text).toBe("a\uFFFDb");
+    expect(artifact?.locator.section).toBe("Se\uFFFDction");
+  });
+
+  it("replaces NUL with U+FFFD in XLSX cell values and table locators", () => {
+    const [artifact] = mapXlsxCellsToArtifacts([
+      { sheet: "S\u0000", row: 1, column: "A", header: null, value: "x\u0000y" },
+    ]);
+    expect(artifact?.body_text).toBe("x\uFFFDy");
+    expect(artifact?.locator.table).not.toContain("\u0000");
+  });
+
+  it("replaces NUL with U+FFFD in PDF page text", () => {
+    const [artifact] = mapPdfPagesToArtifacts([{ pageNumber: 1, text: "p\u0000q" }]);
+    expect(artifact?.body_text).toBe("p\uFFFDq");
+  });
+
+  it("still cuts at the cap after replacing, without changing length", () => {
+    const [artifact] = mapPdfPagesToArtifacts([{ pageNumber: 1, text: "\u0000".repeat(MAX_BODY_TEXT_CHARS + 5) }]);
+    expect(artifact?.body_text).toBe("\uFFFD".repeat(MAX_BODY_TEXT_CHARS));
+  });
+});

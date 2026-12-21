@@ -199,7 +199,10 @@ function paragraphText(pXml: string): string {
   raw += runWhitespace(pXml, from, pXml.length, runDepth);
   // One left-to-right pass decodes each reference once, so `&amp;#60;` and `&#x26;#60;` both
   // stay the literal text `&#60;`. Tabs and breaks then collapse to a single space, as all whitespace.
-  return decodeXmlText(raw).replace(/\s+/g, " ").trim();
+  // A raw NUL (illegal XML, but a broken or hostile package can hold the byte) becomes U+FFFD, as
+  // `&#0;` does in `decodeXmlText` and 0x00 does in the PDF path: Postgres jsonb rejects \u0000
+  // (SQLSTATE 22P05), and one NUL would fail the parse job on every retry.
+  return decodeXmlText(raw).replace(/\s+/g, " ").trim().replaceAll("\u0000", "\uFFFD");
 }
 
 /**
