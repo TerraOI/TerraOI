@@ -11,11 +11,12 @@ import * as zip from "./ooxml-zip";
 
 vi.mock("./ooxml-zip", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./ooxml-zip")>();
-  return { ...actual, readZipEntries: vi.fn(actual.readZipEntries) };
+  return { ...actual, readZipEntries: vi.fn(actual.readZipEntries), scanZipEntries: vi.fn(actual.scanZipEntries) };
 });
 
 afterEach(() => {
   vi.mocked(zip.readZipEntries).mockClear();
+  vi.mocked(zip.scanZipEntries).mockClear();
 });
 
 const LOC_SIG = 0x04034b50;
@@ -135,6 +136,11 @@ describe("scanZipEntries", () => {
       return z;
     })()],
     ["a truncated package", buildZip([{ name: "word/document.xml", data: quarter }]).subarray(0, 40)],
+    // An unkept stored entry is charged too: each fits the budget alone, only together do they pass it.
+    ["stored entries it does not keep that together pass the budget", buildZip([{ name: "a.bin", data: new Uint8Array((3 * BUDGET) / 4), method: 0 }, { name: "b.bin", data: new Uint8Array(BUDGET / 2), method: 0 }])],
+    // An unkept deflate entry is capped at its declared size, not the whole budget: output that fits
+    // the budget but not the header is refused, as readZipEntries refuses it.
+    ["a lying small declared size whose output still fits the budget", buildZip([{ name: "[Content_Types].xml", data: TYPES_DOCX }, { name: "word/document.xml", data: new Uint8Array(1000).fill(0x43), declaredSize: 10 }])],
   ])("refuses %s exactly as readZipEntries does", async (_label, bytes) => {
     const read = await zip.readZipEntries(bytes, BUDGET);
     expect(read.ok).toBe(false);
@@ -162,6 +168,11 @@ describe("capture's OOXML sniff", () => {
     const result = await capture(docx);
     expect(result).toMatchObject({ ok: true, mediaType: DOCX_MEDIA, notes: ["macro_package_present_as_data"] });
     expect(zip.readZipEntries).not.toHaveBeenCalled();
+    // What the sniff held on to: [Content_Types].xml alone, not the half-budget document part.
+    const scans = vi.mocked(zip.scanZipEntries).mock.results;
+    expect(scans).toHaveLength(1);
+    const scanned = await scans[0]!.value;
+    expect(scanned.ok && scanned.entries.map((e: zip.ZipEntry) => e.name)).toEqual(["[Content_Types].xml"]);
   });
 
   it("still names a package by its parts when [Content_Types].xml says nothing", async () => {
