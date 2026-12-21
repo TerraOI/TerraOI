@@ -34,4 +34,14 @@ describe("brokenLinks", () => {
     expect(brokenLinks(FILE, text, existsOnly("src/app/(tenant)/chat/page.tsx"))).toEqual([]);
     expect(brokenLinks(FILE, text, () => false)).toEqual([`${FILE} -> ../src/app/(tenant)/chat/page.tsx`]);
   });
+
+  it("still reads a target with an unbalanced or nested parenthesis, so a missing one is reported", () => {
+    // The check must never pass a link it cannot read: these fall back to the target cut at its first `)`.
+    const text = "[a](./missing(.md) [c](./a((b)).md) [ok](./ok.md)";
+    expect(brokenLinks(FILE, text, () => false)).toEqual([
+      `${FILE} -> ./missing(.md`,
+      `${FILE} -> ./a((b`,
+      `${FILE} -> ./ok.md`,
+    ]);
+  });
 });

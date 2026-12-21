@@ -3,7 +3,9 @@ import { dirname, resolve } from "node:path";
 
 // A target is a run of non-space characters with at most one level of balanced parentheses inside, so
 // a Next route group such as `src/app/(tenant)/x.tsx` is read whole rather than cut at its first `)`.
-const LINK_RE = /\]\(((?:[^()\s]|\([^()\s]*\))+)\)/g;
+// Any other target (an unbalanced or nested `(`) falls back to the old reading, cut at its first `)`,
+// so the check still sees it: a link it cannot read must be reported, never skipped.
+const LINK_RE = /\]\(((?:[^()\s]|\([^()\s]*\))+)\)|\]\(([^)\s]+)\)/g;
 
 /**
  * The broken relative links in one Markdown file, as `<file> -> <target>` lines. `exists` is given an
@@ -14,7 +16,8 @@ const LINK_RE = /\]\(((?:[^()\s]|\([^()\s]*\))+)\)/g;
 export function brokenLinks(file, text, exists) {
   const missing = [];
   const body = text.replace(/```[\s\S]*?```/g, "");
-  for (const [, raw] of body.matchAll(LINK_RE)) {
+  for (const [, balanced, fallback] of body.matchAll(LINK_RE)) {
+    const raw = balanced ?? fallback;
     if (/^(https?:|mailto:|#)/.test(raw)) continue;
     let target;
     try {

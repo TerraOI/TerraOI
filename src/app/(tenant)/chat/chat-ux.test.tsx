@@ -516,4 +516,16 @@ describe("a failed ask keeps the typed question (audit 2026-12-21)", () => {
     expect((await screen.findByRole("status")).textContent).toContain("The connection stopped.");
     expect(box.value).toBe("");
   });
+
+  it("does not restore the text when the opened stream then fails: the server has stored it", async () => {
+    // Reaches the catch with the stream confirmed, which the clean close above never does.
+    const failing = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.error(new TypeError("connection reset"));
+      },
+    });
+    const box = askWith(async () => new Response(failing, { status: 200, headers: { "content-type": "text/event-stream" } }));
+    expect((await screen.findByRole("status")).textContent).toContain("The answer is still being kept");
+    expect(box.value).toBe("");
+  });
 });
