@@ -32,4 +32,15 @@ describe("WorkspaceFinder", () => {
     expect(input.getAttribute("aria-invalid")).toBe("true");
     expect(screen.getByText("Enter just the first part of your address, like company1.")).toBeTruthy();
   });
+
+  it("puts the hint in a live region, present before the hint appears (WCAG 4.1.3)", () => {
+    render(<WorkspaceFinder navigate={vi.fn()} />);
+    // The region exists empty first, so assistive technology announces the text when it is added.
+    const region = screen.getByRole("alert");
+    expect(region.textContent).toBe("");
+    submit("https://company1.terraoi.app");
+    expect(screen.getByRole("alert").textContent).toBe("Enter just the first part of your address, like company1.");
+    const describedBy = screen.getByLabelText("Go to your workspace").getAttribute("aria-describedby")!;
+    expect(document.getElementById(describedBy)?.textContent).toBe("Enter just the first part of your address, like company1.");
+  });
 });

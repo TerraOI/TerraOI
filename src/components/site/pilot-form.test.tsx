@@ -109,6 +109,16 @@ describe("PilotForm", () => {
     expect(reset).toHaveBeenCalled();
   });
 
+  it("announces field-only errors in the alert region (WCAG 3.3.1, 4.1.3)", async () => {
+    respond(400, { fieldErrors: { email: "Enter a valid work email." } });
+    render(<PilotForm siteKey="site-key" />);
+    loadWidget();
+    fill();
+    await act(async () => fireEvent.click(send()));
+    // A screen reader hears nothing from the inline errors alone; the live region says to look for them.
+    expect(screen.getByRole("alert").textContent).toBe("Check the highlighted fields.");
+  });
+
   it("shows a form-level alert when a 400 names a field with no visible input", async () => {
     respond(400, { fieldErrors: { turnstileToken: "Verification failed. Try again." } });
     render(<PilotForm siteKey="site-key" />);
