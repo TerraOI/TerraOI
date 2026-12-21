@@ -1,7 +1,7 @@
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 
 import { buildIdentityPorts, type IdentityEnv, type IdentityPorts } from "@/platform/identity/adapters";
-import { readSession, readSessionTokens } from "@/platform/identity/session";
+import { readLiveSessionTokens, readSession } from "@/platform/identity/session";
 import type { HostAdapterOptions } from "@/platform/tenancy/host";
 import { requestHost } from "@/platform/tenancy/host";
 import { pageRoutedHost, resolvePageTenantContext } from "@/platform/tenancy/page-host";
@@ -81,7 +81,7 @@ export const DEV_HOST_OPTIONS: HostAdapterOptions = {
 /** The identity ports the session read uses, and no others. */
 export type ChatSessionPorts = Pick<
   IdentityPorts,
-  "sessionStore" | "tokenCipher" | "now" | "findHost" | "findMembership" | "policyRevision"
+  "sessionStore" | "tokenCipher" | "tokenRefresher" | "now" | "findHost" | "findMembership" | "policyRevision"
 >;
 
 /**
@@ -112,7 +112,7 @@ export function buildSessionReader(
     const cipher = ports.tokenCipher();
     let accessToken: string | null = null;
     if (cipher !== null) {
-      const tokens = await readSessionTokens({ cookieHeader, host, now, store: sessionStore, cipher });
+      const tokens = await readLiveSessionTokens({ cookieHeader, host, now, store: sessionStore, cipher, provider: ports.tokenRefresher() });
       if (tokens.ok) accessToken = tokens.tokens.accessToken;
     }
 
@@ -169,7 +169,7 @@ export async function readChatPageState(
       userId = session.userId;
       const cipher = ports.tokenCipher();
       if (cipher !== null) {
-        const tokens = await readSessionTokens({ cookieHeader, host, now: ports.now(), store: sessionStore, cipher });
+        const tokens = await readLiveSessionTokens({ cookieHeader, host, now: ports.now(), store: sessionStore, cipher, provider: ports.tokenRefresher() });
         if (tokens.ok) accessToken = tokens.tokens.accessToken;
       }
     }

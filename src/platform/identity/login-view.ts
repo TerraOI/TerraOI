@@ -8,7 +8,7 @@ import {
 
 import { issueCsrfToken } from "./csrf";
 import { safeOutcome, type SigninOutcome } from "./outcomes";
-import { readSession, readSessionTokens } from "./session";
+import { readLiveSessionTokens, readSession, type TokenRefreshProvider } from "./session";
 import type { SessionStore, TokenCipher } from "./session-store";
 import { hasUsableSecret } from "./signed-token";
 
@@ -35,6 +35,8 @@ export interface LoginViewPorts {
   sessionStore(): SessionStore | null;
   /** Cipher for reading the sealed token pair so membership RLS can use the user's JWT. */
   tokenCipher(): TokenCipher | null;
+  /** #529: refreshes the pair inside the ADR-0003 §5 skew, so a session outlives its first token. */
+  tokenRefresher(): TokenRefreshProvider;
   findHost(host: string): Promise<HostRecord | null>;
   findMembership(organisationId: string, accessToken: string): Promise<MembershipRecord | null>;
   policyRevision(organisationId: string, accessToken: string): Promise<number>;
@@ -83,12 +85,13 @@ export async function buildLoginView(input: BuildLoginViewInput): Promise<LoginV
     if (session.ok) {
       userId = session.userId;
       if (tokenCipher !== null) {
-        const tokens = await readSessionTokens({
+        const tokens = await readLiveSessionTokens({
           cookieHeader,
           host,
           now: ports.now(),
           store: sessionStore,
           cipher: tokenCipher,
+          provider: ports.tokenRefresher(),
         });
         if (tokens.ok) accessToken = tokens.tokens.accessToken;
       }

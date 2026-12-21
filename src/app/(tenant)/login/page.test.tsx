@@ -300,6 +300,7 @@ describe("LoginPage → real buildLoginView composition", () => {
       // A wired sign-in carrier by default; the unwired carrier is its own case below.
       sessionStore: () => memoryStore(),
       tokenCipher: () => createTokenCipher(CIPHER),
+      tokenRefresher: () => ({ refresh: async () => null }),
       findHost: async (host) =>
         host === "company1.terraoi.app" ? { organisationId: C1, organisationStatus: "active" } : null,
       findMembership: async () => null,

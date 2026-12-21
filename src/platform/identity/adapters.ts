@@ -11,10 +11,11 @@ import type { PasswordSignInPorts } from "./password-signin";
 import type { MagicLinkRequestPorts } from "./request-magic-link";
 import type { SetPasswordPorts } from "./set-password";
 import type { SignOutPorts } from "./sign-out";
+import type { TokenRefreshProvider } from "./session";
 import { createSessionStore, createUserSessionRevoker } from "./session-db";
 import type { SessionStore } from "./session-store";
 import { createTokenCipher } from "./session-store";
-import type { TokenCipher } from "./session-store";
+import type { SupabaseTokens, TokenCipher } from "./session-store";
 import type { IdentityExchange } from "./signin-completion";
 import { createTenancyDataApi, SIGNIN_CALL_TIMEOUT_MS } from "./tenancy-data-api";
 import { bytesToBase64Url, hasUsableSecret, hmacBytes, sha256Base64Url } from "./signed-token";
@@ -92,6 +93,8 @@ const SUPABASE_TOKEN_PATH = "/auth/v1/token?grant_type=pkce";
  * dependency would be adding a second credential authority to argue with (AGENTS.md §6).
  */
 const SUPABASE_PASSWORD_PATH = "/auth/v1/token?grant_type=password";
+/** ADR-0003 §5 (#529): the stored refresh token buys a new pair; GoTrue rotates the refresh token on use. */
+const SUPABASE_REFRESH_PATH = "/auth/v1/token?grant_type=refresh_token";
 const SUPABASE_RECOVER_PATH = "/auth/v1/recover";
 /** GoTrue user update — the set-password half of recovery (plan §4.2). Bearer is the session access token. */
 const SUPABASE_USER_PATH = "/auth/v1/user";
@@ -358,6 +361,34 @@ export function buildIdentityPorts(
       });
       if (!response.ok) throw new Error(`auth signup refused with status ${response.status}`);
     },
+
+    // #529: the refresh grant behind `readLiveSessionTokens`. Missing or privileged bindings throw
+    // before any request (authHeaders), a refusal or malformed answer is null, and the caller turns
+    // both into `refresh_failed` without ever reading the error text.
+    tokenRefresher: (): TokenRefreshProvider => ({
+      async refresh({ refreshToken, now }): Promise<SupabaseTokens | null> {
+        const headers = authHeaders();
+        const response = await fetchImpl(`${baseUrl}${SUPABASE_REFRESH_PATH}`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ refresh_token: refreshToken }),
+        });
+        if (!response.ok) return null;
+        let payload: unknown;
+        try {
+          payload = await response.json();
+        } catch {
+          return null;
+        }
+        const body = (payload ?? {}) as { access_token?: unknown; refresh_token?: unknown; expires_in?: unknown };
+        if (typeof body.access_token !== "string" || body.access_token.length === 0) return null;
+        if (typeof body.refresh_token !== "string" || body.refresh_token.length === 0) return null;
+        if (typeof body.expires_in !== "number" || !Number.isSafeInteger(body.expires_in) || body.expires_in <= 0) {
+          return null;
+        }
+        return { accessToken: body.access_token, refreshToken: body.refresh_token, expiresAt: now + body.expires_in };
+      },
+    }),
 
     async exchangeLoginCode({ code, codeVerifier }): Promise<IdentityExchange> {
       const headers = authHeaders();

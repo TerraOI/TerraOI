@@ -132,6 +132,7 @@ describe("SetPasswordPage → real buildSetPasswordView composition", () => {
         },
       }),
       tokenCipher: () => null,
+      tokenRefresher: () => ({ refresh: async () => null }),
       findHost: async (host) =>
         host === "company1.terraoi.app" ? { organisationId: C1, organisationStatus: "active" } : null,
       findMembership: async () => null,

@@ -250,6 +250,7 @@ beforeAll(async () => {
   const ports: ChatSessionPorts = {
     sessionStore: () => store,
     tokenCipher: () => createTokenCipher(CIPHER),
+    tokenRefresher: () => ({ refresh: async () => null }),
     now: () => NOW,
     findHost: async () => ({ organisationId: ORG_COMPANY1, organisationStatus: "active" }),
     findMembership: async () => ({

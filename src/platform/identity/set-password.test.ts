@@ -110,6 +110,7 @@ async function harness(overrides: Partial<Harness> = {}): Promise<Harness> {
     signingSecret: () => SECRET,
     sessionStore: () => state.store,
     tokenCipher: () => cipher,
+    tokenRefresher: () => ({ refresh: async () => null }),
     findHost: async (host) => (host === HOST_A ? { organisationId: C1, organisationStatus: "active" } : null),
     findMembership: async () =>
       state.membershipStatus === null
