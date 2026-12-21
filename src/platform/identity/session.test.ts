@@ -232,17 +232,24 @@ describe("issueSession — an opaque id, and every claim on the server side (#37
   it("refuses a session cookie without Secure outside a development runtime", async () => {
     for (const env of ["production", "test"]) {
       vi.stubEnv("NODE_ENV", env);
+      const store = fakeStore();
+      const sealing = cipher();
+      const seal = vi.spyOn(sealing, "seal");
       await expect(
         issueSession({
           userId: USER,
           host: HOST,
           now: NOW,
           secureTransport: false,
-          store: fakeStore(),
-          cipher: cipher(),
+          store,
+          cipher: sealing,
           tokens: tokens(),
         }),
       ).rejects.toThrow(/development|secure/i);
+      // The refusal comes before any write: a live row whose cookie was never sent is an orphan.
+      expect(store.calls.insert).toBe(0);
+      expect(store.rows.size).toBe(0);
+      expect(seal).not.toHaveBeenCalled();
     }
   });
 

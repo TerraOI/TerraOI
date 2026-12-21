@@ -4,9 +4,11 @@ import type { AddressInfo, Socket } from "node:net";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { buildIdentityPorts, type IdentityEnv } from "./adapters";
+import { cookieName } from "./cookie";
 import { issueCsrfToken } from "./csrf";
 import { handlePasswordSignIn } from "./password-signin";
-import { createTokenCipher, type SessionStore } from "./session-store";
+import { SESSION_COOKIE_BASE, issueSession, readLiveSessionTokens } from "./session";
+import { createTokenCipher, type SessionStore, type StoredSession } from "./session-store";
 import { isTenancyReadError } from "./tenancy-data-api";
 
 /**
@@ -23,6 +25,7 @@ const SIGNING_KEY = "synthetic-loopback-signing-key-not-a-real-key-0000";
 const ANON_KEY = "synthetic-anon-key-not-a-real-key";
 const TOKEN_KEY = "synthetic-loopback-token-key-not-a-real-key-0000";
 const ACCESS_TOKEN = "synthetic-access-token";
+const REFRESH_TOKEN = "synthetic-refresh-token";
 const TIMEOUT_MS = 150;
 
 type Stall = "before_headers" | "mid_body";
@@ -129,6 +132,82 @@ describe.each(["before_headers", "mid_body"] as const)("a Supabase that stalls %
   it.each(tenancyReads)("%s gives up on its bound as a backend failure, never a tenancy refusal", async (_name, call) => {
     const error = await failureOf(call());
     expect(isTenancyReadError(error) && error.kind).toBe("backend_failure");
+  });
+});
+
+type Settled = { settled: "resolved"; value: unknown } | { settled: "rejected"; error: unknown } | { settled: "pending" };
+
+/** What a call did inside `withinMs`. `pending` is a call still holding its request open. */
+async function settledWithin(call: Promise<unknown>, withinMs: number): Promise<Settled> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const pending = new Promise<Settled>((resolve) => {
+    timer = setTimeout(() => resolve({ settled: "pending" }), withinMs);
+  });
+  const done = call.then(
+    (value): Settled => ({ settled: "resolved", value }),
+    (error: unknown): Settled => ({ settled: "rejected", error }),
+  );
+  try {
+    return await Promise.race([done, pending]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// The refresh grant is not on the sign-in path: it sits on every signed-in request, behind
+// `readLiveSessionTokens`. Its two failure shapes differ from the exchanges' (a cut-off body is the
+// same null as a malformed one), so it has its own cases; both shapes end as `refresh_failed`.
+describe("a token refresh against a stalled Supabase", () => {
+  const SETTLE_MS = TIMEOUT_MS * 10;
+  const refresh = () => ports().tokenRefresher().refresh({ refreshToken: REFRESH_TOKEN, now: Math.floor(Date.now() / 1000) });
+
+  it("gives up on its bound with a fault when the headers never arrive", async () => {
+    stall = "before_headers";
+    const outcome = await settledWithin(refresh(), SETTLE_MS);
+    expect(outcome.settled).toBe("rejected");
+    const error = (outcome as { error: Error }).error;
+    expect(error.name).toBe("TimeoutError");
+    expect(String(error.message)).not.toContain(REFRESH_TOKEN);
+  });
+
+  it("gives up on its bound with null when the body stalls mid-way", async () => {
+    stall = "mid_body";
+    expect(await settledWithin(refresh(), SETTLE_MS)).toEqual({ settled: "resolved", value: null });
+  });
+
+  it.each(["before_headers", "mid_body"] as const)("a signed-in request whose refresh stalls %s answers refresh_failed", async (mode) => {
+    stall = mode;
+    const now = Math.floor(Date.now() / 1000);
+    const cipher = createTokenCipher({ currentVersion: "v1", keys: { v1: TOKEN_KEY } });
+    const rows = new Map<string, StoredSession>();
+    const store: SessionStore = {
+      insert: async ({ sessionKey, session }) => void rows.set(sessionKey, session),
+      find: async ({ sessionKey }) => rows.get(sessionKey) ?? null,
+      revoke: async () => {},
+      replaceTokens: async () => false,
+    };
+    // The access token is already past its own expiry, so the stored pair cannot be served instead.
+    const session = await issueSession({
+      userId: OWNER1,
+      host: HOST,
+      now: now - 3600,
+      secureTransport: true,
+      store,
+      cipher,
+      tokens: { accessToken: ACCESS_TOKEN, refreshToken: REFRESH_TOKEN, expiresAt: now - 1 },
+    });
+    const outcome = await settledWithin(
+      readLiveSessionTokens({
+        cookieHeader: `${cookieName(SESSION_COOKIE_BASE, true)}=${session.sessionId}`,
+        host: HOST,
+        now,
+        store,
+        cipher,
+        provider: ports().tokenRefresher(),
+      }),
+      SETTLE_MS,
+    );
+    expect(outcome).toEqual({ settled: "resolved", value: { ok: false, reason: "refresh_failed" } });
   });
 });
 
