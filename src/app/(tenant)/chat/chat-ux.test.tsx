@@ -470,3 +470,62 @@ describe("a failed ask leaves nothing half-shown (audit 2026-12-11)", () => {
     expect(items[0]?.textContent).toContain("Was grid four surveyed twice?");
   });
 });
+
+describe("a failed ask keeps the typed question (audit 2026-12-21)", () => {
+  const TEXT = "Was grid four surveyed twice?";
+
+  function askWith(fetcher: () => Promise<Response>) {
+    vi.stubGlobal("fetch", fetcher);
+    const view = render(<ChatPanel experts={EXPERTS} />);
+    const box = view.container.querySelector("textarea") as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: TEXT } });
+    fireEvent.click(view.container.querySelector('button[type="submit"]') as HTMLButtonElement);
+    return box;
+  }
+
+  it("restores the text after a JSON error response", async () => {
+    const box = askWith(async () => Response.json({ message: "Too many questions just now." }, { status: 429 }));
+    expect((await screen.findByRole("status")).textContent).toBe("Too many questions just now.");
+    await waitFor(() => expect(box.value).toBe(TEXT));
+  });
+
+  it("restores the text after a non-ok stream response", async () => {
+    const box = askWith(async () => new Response("", { status: 500, headers: { "content-type": "text/event-stream" } }));
+    await screen.findByRole("status");
+    await waitFor(() => expect(box.value).toBe(TEXT));
+  });
+
+  it("restores the text after a stream that cannot be read", async () => {
+    const box = askWith(async () => new Response(null, { status: 200, headers: { "content-type": "text/event-stream" } }));
+    await screen.findByRole("status");
+    await waitFor(() => expect(box.value).toBe(TEXT));
+  });
+
+  it("restores the text when the request itself fails", async () => {
+    const box = askWith(async () => {
+      throw new TypeError("network down");
+    });
+    await screen.findByRole("status");
+    await waitFor(() => expect(box.value).toBe(TEXT));
+  });
+
+  it("does not restore the text once the stream had opened: the server has stored it", async () => {
+    const channel = createFrameChannel();
+    const box = askWith(async () => sseResponse(channel).response);
+    channel.close();
+    expect((await screen.findByRole("status")).textContent).toContain("The connection stopped.");
+    expect(box.value).toBe("");
+  });
+
+  it("does not restore the text when the opened stream then fails: the server has stored it", async () => {
+    // Reaches the catch with the stream confirmed, which the clean close above never does.
+    const failing = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.error(new TypeError("connection reset"));
+      },
+    });
+    const box = askWith(async () => new Response(failing, { status: 200, headers: { "content-type": "text/event-stream" } }));
+    expect((await screen.findByRole("status")).textContent).toContain("The answer is still being kept");
+    expect(box.value).toBe("");
+  });
+});

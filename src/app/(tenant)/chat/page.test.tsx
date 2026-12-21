@@ -186,9 +186,10 @@ describe("what the panel shows before an answer exists", () => {
     askFor(view.container, QUESTION);
 
     await waitFor(() => expect(screen.getByText("That question is outside what this expert covers.")).toBeTruthy());
-    // The placeholder turns were rolled back: an empty question box and no invented assistant row.
+    // The placeholder turns were rolled back: no invented assistant row. The server stored nothing, so
+    // the question is handed back to the box rather than lost (audit 2026-12-21).
     expect(view.container.querySelectorAll("ol.turns li, li")).toHaveLength(0);
-    expect((view.container.querySelector("textarea") as HTMLTextAreaElement).value).toBe("");
+    await waitFor(() => expect((view.container.querySelector("textarea") as HTMLTextAreaElement).value).toBe(QUESTION));
   });
 
   it("a dropped connection in a new conversation says where a reload will show it", async () => {

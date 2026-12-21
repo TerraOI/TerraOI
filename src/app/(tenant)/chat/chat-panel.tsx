@@ -110,7 +110,8 @@ export function ChatPanel({ experts, notice, initial }: ChatPanelProps) {
   const conversationId = useRef<string>(initial?.conversationId ?? newId());
 
   const ask = useCallback(async () => {
-    const text = question.trim();
+    const typed = question;
+    const text = typed.trim();
     if (text.length === 0 || busy) return;
     setBusy(true);
     setError(null);
@@ -125,6 +126,11 @@ export function ChatPanel({ experts, notice, initial }: ChatPanelProps) {
     const idempotencyKey = newId();
     const clientMessageId = newId();
     setQuestion("");
+    // Until the stream opens the panel cannot tell whether the question was kept (the server stores
+    // it before starting the run, so a later 503 may leave it saved), so every failure before that
+    // hands the employee's words back rather than making them retype up to 32,000 characters. The
+    // box is disabled while busy, so nothing newer can be overwritten.
+    const giveBack = () => setQuestion(typed);
 
     try {
       const response = await fetch("/api/chat", {
@@ -145,12 +151,14 @@ export function ChatPanel({ experts, notice, initial }: ChatPanelProps) {
         // provider (plan §8.2), so the panel adds none of its own.
         setError(payload?.message ?? "The assistant could not answer just now.");
         setTurns((current) => current.slice(0, -2));
+        giveBack();
         return;
       }
       if (!response.ok) {
         setError("The assistant could not answer just now.");
         // No stream will fill the pending assistant turn: drop it, or it stays as an empty progress list.
         setTurns((current) => current.slice(0, -1));
+        giveBack();
         return;
       }
 
@@ -158,6 +166,7 @@ export function ChatPanel({ experts, notice, initial }: ChatPanelProps) {
       if (!read.ok) {
         setError("The assistant could not answer just now.");
         setTurns((current) => current.slice(0, -1));
+        giveBack();
         return;
       }
       confirmed = true;
@@ -198,6 +207,7 @@ export function ChatPanel({ experts, notice, initial }: ChatPanelProps) {
       // is told where to look instead of being shown a partial answer. Before that, nothing is known.
       setError(connectionLostMessage(confirmed, initial !== undefined));
       setAnnouncement("");
+      if (!confirmed) giveBack();
     } finally {
       setBusy(false);
     }

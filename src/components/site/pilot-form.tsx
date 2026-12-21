@@ -27,6 +27,10 @@ type Phase = "idle" | "sending" | "sent";
 // Fields with an inline error slot; any other key in fieldErrors falls back to one form alert.
 const VISIBLE_FIELDS = new Set(["name", "email", "company", "role", "services", "message", "privacyAcknowledged"]);
 
+// Said in the alert region when every error has an inline slot: the inline messages are not live, so
+// without this a screen reader hears nothing after a failed send (WCAG 3.3.1, 4.1.3).
+const CHECK_FIELDS = "Check the highlighted fields.";
+
 const SERVICES = [
   { value: "uav", label: "UAV" },
   { value: "gpr", label: "GPR" },
@@ -154,7 +158,7 @@ export function PilotForm({ siteKey }: { siteKey: string }) {
       const errors = res.status === 400 ? body.fieldErrors : undefined;
       setFieldErrors(errors ?? {});
       const hidden = errors && Object.keys(errors).some((k) => !VISIBLE_FIELDS.has(k));
-      setAlert(errors && !hidden ? null : messageFor(res.status, body));
+      setAlert(errors && !hidden ? CHECK_FIELDS : messageFor(res.status, body));
       resetWidget(); // a Turnstile token is single-use
       setPhase("idle");
     } catch {
