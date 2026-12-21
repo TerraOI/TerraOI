@@ -114,9 +114,10 @@ function databaseReply(rpc: string, args: Record<string, unknown>): { status: nu
           dataClass: run.answer?.dataClass ?? "internal",
           policyRevision: STARTING_REVISION,
           expertKey: EXPERT_KEY,
-          expertVersions: run.answer?.expertVersions ?? [],
-          corpusGenerations: run.answer?.corpusGenerations ?? [],
-          asOf: "2026-12-17 09:00:00+00",
+          // Null until the run completes, as the columns are: `chat_start_run_v1` does not set them.
+          expertVersions: run.answer?.expertVersions ?? null,
+          corpusGenerations: run.answer?.corpusGenerations ?? null,
+          asOf: run.answer === null ? null : "2026-12-17 09:00:00+00",
           withheld: false,
           answer: run.answer,
           startedAt: "2026-12-17 09:00:00+00",

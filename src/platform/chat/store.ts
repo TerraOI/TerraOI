@@ -61,6 +61,22 @@ export type StoreResult<T> = { ok: true; value: T } | { ok: false; kind: StoreFa
  */
 const RowTimestamp = z.string().min(1).max(64);
 
+/**
+ * `agent_runs.expert_versions`, `corpus_generations` and `as_of` are nullable with no default, and
+ * the read RPCs return the columns as they are: all three are null until the run completes, and
+ * `corpus_generations` stays null after it when the answer named none (`array_agg` over nothing).
+ * A null list is read as the empty list it stands for, so callers see one shape; a null `asOf`
+ * stays null, because a run that has not completed has no as-of time to report.
+ */
+const RunExpertVersions = z
+  .array(z.string())
+  .nullable()
+  .transform((versions) => versions ?? []);
+const RunCorpusGenerations = z
+  .array(z.number().int())
+  .nullable()
+  .transform((generations) => generations ?? []);
+
 /** The nested run object `chat_load_conversation_v1` attaches to an assistant message. */
 const RunSummaryShape = z.strictObject({
   id: z.uuid(),
@@ -68,9 +84,9 @@ const RunSummaryShape = z.strictObject({
   answerStatus: z.string().nullable(),
   dataClass: DataClass,
   policyRevision: z.number().int().nonnegative(),
-  expertVersions: z.array(z.string()),
-  corpusGenerations: z.array(z.number().int()),
-  asOf: RowTimestamp,
+  expertVersions: RunExpertVersions,
+  corpusGenerations: RunCorpusGenerations,
+  asOf: RowTimestamp.nullable(),
   /** Round-1 B2: true when cited sources are no longer readable — `answer` is then null. */
   withheld: z.boolean().optional().default(false),
   answer: Answer.nullable(),
@@ -86,9 +102,9 @@ const RunShape = z.strictObject({
   dataClass: DataClass,
   policyRevision: z.number().int().nonnegative(),
   expertKey: z.string().min(1).max(64),
-  expertVersions: z.array(z.string()),
-  corpusGenerations: z.array(z.number().int()),
-  asOf: RowTimestamp,
+  expertVersions: RunExpertVersions,
+  corpusGenerations: RunCorpusGenerations,
+  asOf: RowTimestamp.nullable(),
   /** Round-1 B2: true when cited sources are no longer readable — `answer` is then null. */
   withheld: z.boolean().optional().default(false),
   answer: Answer.nullable(),

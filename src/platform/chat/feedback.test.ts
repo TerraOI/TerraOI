@@ -143,6 +143,15 @@ describe("rateAnswer: the rating", () => {
     }
   });
 
+  it("a correction containing U+0000 is invalid input, not an outage, and is never sent", async () => {
+    // Postgres `text` cannot hold NUL, so the database would refuse it on every retry.
+    for (const correctionText of ["The manual\u0000 covers this.", "\u0000", "Trailing NUL\u0000"]) {
+      const { t, outcome } = run({ runId: RUN_ID, kind: "suggest_correction", correctionText });
+      expect(await outcome).toEqual({ ok: false, reason: "invalid", employeeMessage: FEEDBACK_MESSAGE.invalid });
+      expect(t.calls).toHaveLength(0);
+    }
+  });
+
   it("a database refusal is a refusal, a validation error is invalid, anything else is unavailable", async () => {
     const cases: Array<[number, string, string]> = [
       [400, "42501", "refused"],

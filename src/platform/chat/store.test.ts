@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { withTenantRpc } from "@/platform/tenancy/tenant-rpc";
 
-import { answeredFixture, contextFor, ORG_COMPANY1, ORG_COMPANY2, RUN_ID, USER_ACCESS_TOKEN } from "./chat-fixtures";
+import { answeredFixture, contextFor, ORG_COMPANY1, ORG_COMPANY2, refusedAnswer, RUN_ID, USER_ACCESS_TOKEN } from "./chat-fixtures";
 import { CHAT_RPCS, createChatStore, type StoreFailure } from "./store";
 
 /**
@@ -203,6 +203,135 @@ describe("one call, one RPC, one tenant argument", () => {
     expect(run.ok && run.value.answer?.status).toBe("answered");
     expect(history.ok && history.value.conversation.id).toBe(uuid);
     expect(list.ok && list.value.conversations).toHaveLength(1);
+  });
+});
+
+describe("a read parses the row the database actually stores", () => {
+  const uuid = "4a000000-0000-4000-8000-000000000001";
+
+  it("a run that has only been started reads back: its version, generation and as-of columns are still null", async () => {
+    // `chat_start_run_v1` inserts without `expert_versions`, `corpus_generations` or `as_of`, the
+    // columns have no default, and `chat_get_run_v1` returns them raw. This is the body every new
+    // turn's resume read receives.
+    const { store } = storeFor([
+      {
+        status: 200,
+        body: JSON.stringify({
+          id: RUN_ID,
+          conversationId: uuid,
+          status: "running",
+          answerStatus: null,
+          dataClass: "internal",
+          policyRevision: 1,
+          expertKey: "gpr-field-officer",
+          expertVersions: null,
+          corpusGenerations: null,
+          asOf: null,
+          withheld: false,
+          answer: null,
+          startedAt: "2026-11-13 09:00:00+00",
+          completedAt: null,
+        }),
+      },
+    ]);
+    const run = await store.getRun(context, { runId: RUN_ID });
+    expect(run.ok).toBe(true);
+    if (!run.ok) return;
+    expect(run.value.status).toBe("running");
+    expect(run.value.expertVersions).toEqual([]);
+    expect(run.value.corpusGenerations).toEqual([]);
+    expect(run.value.asOf).toBeNull();
+    expect(run.value.answer).toBeNull();
+  });
+
+  it("a history holding a refusal that cited no corpus generation still loads", async () => {
+    // `chat_complete_run_v1` stores `array_agg` over the answer's generations, which is NULL for an
+    // empty list, so a refused run reads back with a null column rather than `[]`.
+    const refused = refusedAnswer(RUN_ID, "Nothing in the documents you are allowed to read answers this.");
+    const { store } = storeFor([
+      {
+        status: 200,
+        body: JSON.stringify({
+          conversation: {
+            id: uuid,
+            expertKey: "gpr-field-officer",
+            projectId: null,
+            status: "open",
+            createdAt: "2026-11-13 09:00:00+00",
+            lastActivityAt: "2026-11-13 09:00:01+00",
+          },
+          messages: [
+            {
+              id: "4a010000-0000-4000-8000-000000000001",
+              seq: 0,
+              role: "user",
+              bodyText: "Which grid was surveyed twice?",
+              dataClass: "internal",
+              createdAt: "2026-11-13 09:00:00+00",
+              runId: null,
+              run: null,
+            },
+            {
+              id: "4a020000-0000-4000-8000-000000000001",
+              seq: 1,
+              role: "assistant",
+              bodyText: refused.summary,
+              dataClass: "internal",
+              createdAt: "2026-11-13 09:00:01+00",
+              runId: RUN_ID,
+              run: {
+                id: RUN_ID,
+                status: "refused",
+                answerStatus: "refused",
+                dataClass: "internal",
+                policyRevision: 1,
+                expertVersions: refused.expertVersions,
+                corpusGenerations: null,
+                asOf: "2026-11-13 09:00:00+00",
+                withheld: false,
+                answer: refused,
+              },
+            },
+          ],
+        }),
+      },
+    ]);
+    const history = await store.loadConversation(context, { conversationId: uuid });
+    expect(history.ok).toBe(true);
+    if (!history.ok) return;
+    expect(history.value.messages).toHaveLength(2);
+    expect(history.value.messages[1]?.run?.status).toBe("refused");
+    expect(history.value.messages[1]?.run?.corpusGenerations).toEqual([]);
+  });
+
+  it("a completed refusal with no corpus generation reads back by run id too", async () => {
+    const refused = refusedAnswer(RUN_ID, "Nothing in the documents you are allowed to read answers this.");
+    const { store } = storeFor([
+      {
+        status: 200,
+        body: JSON.stringify({
+          id: RUN_ID,
+          conversationId: uuid,
+          status: "refused",
+          answerStatus: "refused",
+          dataClass: "internal",
+          policyRevision: 1,
+          expertKey: "gpr-field-officer",
+          expertVersions: refused.expertVersions,
+          corpusGenerations: null,
+          asOf: "2026-11-13 09:00:00+00",
+          withheld: false,
+          answer: refused,
+          startedAt: "2026-11-13 09:00:00+00",
+          completedAt: "2026-11-13 09:00:01+00",
+        }),
+      },
+    ]);
+    const run = await store.getRun(context, { runId: RUN_ID });
+    expect(run.ok).toBe(true);
+    if (!run.ok) return;
+    expect(run.value.corpusGenerations).toEqual([]);
+    expect(run.value.answer?.status).toBe("refused");
   });
 });
 

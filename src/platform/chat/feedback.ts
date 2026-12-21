@@ -33,7 +33,13 @@ export const FeedbackRequest = z.discriminatedUnion("kind", [
   z.strictObject({
     runId: z.uuid(),
     kind: z.literal("suggest_correction"),
-    correctionText: z.string().trim().min(1).max(MAX_CORRECTION_CHARS),
+    // Postgres `text` cannot hold U+0000: refused here as invalid, or the write fails on every retry.
+    correctionText: z
+      .string()
+      .trim()
+      .min(1)
+      .max(MAX_CORRECTION_CHARS)
+      .refine((text) => !text.includes("\u0000")),
   }),
 ]);
 export type FeedbackRequest = z.infer<typeof FeedbackRequest>;
