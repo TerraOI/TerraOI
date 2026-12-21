@@ -22,6 +22,7 @@
 /scripts/check-migrations.mjs  @wyu610
 /scripts/check-provisional.mjs @wyu610
 /scripts/check-structure.mjs   @wyu610
+/scripts/encoding.mjs          @wyu610
 /scripts/structure.mjs         @wyu610
 /scripts/lanes.mjs             @wyu610
 /scripts/migrations.mjs        @wyu610
