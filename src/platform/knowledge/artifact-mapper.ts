@@ -19,7 +19,8 @@ export const MAX_LOCATOR_HEADER_CHARS = 256;
 
 /**
  * `body_text` cap, the artifact's `char_length(body_text) between 1 and 100000` CHECK. Cut in UTF-16
- * code units, never more code points than the CHECK counts, and never through a surrogate pair.
+ * code units, never more code points than the CHECK counts, and never through a surrogate pair. A cut
+ * body carries the `body_text_truncated` note.
  */
 export const MAX_BODY_TEXT_CHARS = 100000;
 
@@ -45,9 +46,8 @@ export function mapDocxBlocksToArtifacts(blocks: readonly DocxBlock[], notes: re
   return blocks.map((block, i) => ({
     artifact_index: i,
     locator: block.sectionPath.length > 0 ? { section: withoutNul(block.sectionPath) } : {},
-    body_text: cutCodeUnits(block.text, MAX_BODY_TEXT_CHARS),
+    ...body(block.text, notes),
     confidence: null,
-    notes: [...notes],
   }));
 }
 
@@ -72,6 +72,22 @@ function cutCodeUnits(raw: string, max: number): string {
   const cut = text.slice(0, max);
   const last = cut.charCodeAt(cut.length - 1);
   return last >= 0xd800 && last <= 0xdbff ? cut.slice(0, -1) : cut;
+}
+
+/** Note on an artifact whose body was cut at `MAX_BODY_TEXT_CHARS`, so the cut is never silent. */
+const BODY_TEXT_TRUNCATED_NOTE = "body_text_truncated";
+
+/**
+ * `body_text` capped at `MAX_BODY_TEXT_CHARS`, with its notes: the document notes, plus
+ * `body_text_truncated` when the cap cut the text. Length is unchanged by `withoutNul`, so the raw
+ * length decides whether anything was cut.
+ */
+function body(raw: string, notes: readonly string[]): Pick<MappedArtifact, "body_text" | "notes"> {
+  const cut = raw.length > MAX_BODY_TEXT_CHARS;
+  return {
+    body_text: cutCodeUnits(raw, MAX_BODY_TEXT_CHARS),
+    notes: cut ? [...notes, BODY_TEXT_TRUNCATED_NOTE] : [...notes],
+  };
 }
 
 interface LocatorHeader {
@@ -108,9 +124,8 @@ export function mapXlsxCellsToArtifacts(cells: readonly XlsxCell[], notes: reado
     return {
       artifact_index: i,
       locator: { table: withoutNul(table) },
-      body_text: cutCodeUnits(cell.value, MAX_BODY_TEXT_CHARS),
+      ...body(cell.value, truncated ? [...notes, "header_truncated"] : notes),
       confidence: null,
-      notes: truncated ? [...notes, "header_truncated"] : [...notes],
     };
   });
 }
@@ -124,8 +139,7 @@ export function mapPdfPagesToArtifacts(
     .map((p, i) => ({
       artifact_index: i,
       locator: { page: p.pageNumber },
-      body_text: cutCodeUnits(p.text, MAX_BODY_TEXT_CHARS),
+      ...body(p.text, notes),
       confidence: null,
-      notes: [...notes],
     }));
 }
