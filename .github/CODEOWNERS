@@ -18,6 +18,7 @@
 # The CI gate scripts and the rule modules they run (housekeeping 2026-W49 H6). Literal paths only: scripts/provenance.mjs
 # rejects globs. provenance.mjs and check-pr-provenance.mjs are protected by its GUARD_FLOOR.
 /scripts/check-docs.mjs        @wyu610
+/scripts/doc-links.mjs         @wyu610
 /scripts/check-lanes.mjs       @wyu610
 /scripts/check-migrations.mjs  @wyu610
 /scripts/check-provisional.mjs @wyu610

@@ -126,7 +126,8 @@ export function ChatPanel({ experts, notice, initial }: ChatPanelProps) {
     const idempotencyKey = newId();
     const clientMessageId = newId();
     setQuestion("");
-    // Until the stream opens the server has not stored the question, so every failure before that
+    // Until the stream opens the panel cannot tell whether the question was kept (the server stores
+    // it before starting the run, so a later 503 may leave it saved), so every failure before that
     // hands the employee's words back rather than making them retype up to 32,000 characters. The
     // box is disabled while busy, so nothing newer can be overwritten.
     const giveBack = () => setQuestion(typed);
