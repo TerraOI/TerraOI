@@ -114,6 +114,40 @@ describe("artifact mapper (#135)", () => {
     expect(artifact?.body_text).toBe(`${"x".repeat(MAX_BODY_TEXT_CHARS - 2)}\u{1F600}`);
   });
 
+  it("notes body_text_truncated on every mapper's artifact when it cuts the body", () => {
+    // A silent cut would let a reviewer trust an artifact that lost text past the DB CHECK cap.
+    const long = "y".repeat(MAX_BODY_TEXT_CHARS + 1);
+    const notes = [
+      mapDocxBlocksToArtifacts([{ sectionPath: "1", text: long }], ["doc_note"])[0]?.notes,
+      mapXlsxCellsToArtifacts([{ sheet: "S", row: 2, column: "A", header: null, value: long }], ["doc_note"])[0]?.notes,
+      mapPdfPagesToArtifacts([{ pageNumber: 1, text: long }], ["doc_note"])[0]?.notes,
+    ];
+    expect(notes).toEqual([
+      ["doc_note", "body_text_truncated"],
+      ["doc_note", "body_text_truncated"],
+      ["doc_note", "body_text_truncated"],
+    ]);
+  });
+
+  it("does not note a body that fits the cap exactly", () => {
+    const exact = "y".repeat(MAX_BODY_TEXT_CHARS);
+    expect(mapPdfPagesToArtifacts([{ pageNumber: 1, text: exact }])[0]?.notes).toEqual([]);
+    expect(mapDocxBlocksToArtifacts([{ sectionPath: "1", text: exact }])[0]?.notes).toEqual([]);
+  });
+
+  it("notes both cuts when an XLSX cell loses header and body text", () => {
+    const [artifact] = mapXlsxCellsToArtifacts([
+      {
+        sheet: "S",
+        row: 2,
+        column: "A",
+        header: "H".repeat(MAX_LOCATOR_HEADER_CHARS + 1),
+        value: "v".repeat(MAX_BODY_TEXT_CHARS + 1),
+      },
+    ]);
+    expect(artifact?.notes).toEqual(["header_truncated", "body_text_truncated"]);
+  });
+
   it("maps PDF pages to page locators", () => {
     const artifacts = mapPdfPagesToArtifacts([{ pageNumber: 3, text: "Synthetic note." }]);
     expect(artifacts[0]?.locator.page).toBe(3);
