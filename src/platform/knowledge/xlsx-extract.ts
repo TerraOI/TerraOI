@@ -62,9 +62,9 @@ const FORMULA = new RegExp(`<${PREFIX}f${NAME_END}`);
 const CACHED_VALUE = new RegExp(`<${PREFIX}v>([^<]*)<\\/\\1v>`);
 
 /** A shared or inline string item: every `<t>` run (any prefix), decoded and joined, phonetic runs excluded. */
-function stringItemText(xml: string, onUnclosed: () => void): string {
+function stringItemText(xml: string, onUnclosed: () => void, onCdataCap: () => void): string {
   // Phonetic guide text (`<rPh>`, e.g. furigana) is a reading aid, not the cell's value.
-  return Array.from(elementTexts(withoutElements(xml, "rPh"), "t", onUnclosed)).join("");
+  return Array.from(elementTexts(withoutElements(xml, "rPh"), "t", onUnclosed, onCdataCap)).join("");
 }
 
 /** The text of the shared string a cell's `<v>` points at; `undefined` when it was not found. */
@@ -78,6 +78,7 @@ type SharedStrings = (raw: string) => string | undefined;
 function readSharedStrings(xml: string, scan: ScanBudget, notes: string[]): SharedStrings {
   // A self-closing `<si/>` is an empty item: it must still take an index, or every later index shifts.
   const onUnclosed = () => notes.push("unclosed_element");
+  const onCdataCap = () => notes.push("cdata_cap_reached");
   const items = elements(xml, "si", onUnclosed);
   const texts: string[] = [];
   return (raw) => {
@@ -86,7 +87,7 @@ function readSharedStrings(xml: string, scan: ScanBudget, notes: string[]): Shar
     while (texts.length <= index) {
       const item = items.next();
       if (item.done || --scan.left < 0) return undefined;
-      texts.push(stringItemText(item.value, onUnclosed));
+      texts.push(stringItemText(item.value, onUnclosed, onCdataCap));
     }
     return texts[index];
   };
@@ -323,6 +324,7 @@ function readSheetCells(
 ): "cell_cap_reached" | "scan_cap_reached" | null {
   const headers = new Map<string, string>();
   const onUnclosed = () => notes.push("unclosed_element");
+  const onCdataCap = () => notes.push("cdata_cap_reached");
   for (const rowXml of elements(sheetXml, "row", onUnclosed)) {
     if (--scan.left < 0) return "scan_cap_reached";
     for (const cXml of elements(rowXml, "c", onUnclosed)) {
@@ -368,7 +370,7 @@ function readSheetCells(
         }
       } else {
         const isXml = elements(cXml, "is", onUnclosed).next().value;
-        if (isXml !== undefined) value = stringItemText(isXml, onUnclosed);
+        if (isXml !== undefined) value = stringItemText(isXml, onUnclosed, onCdataCap);
       }
 
       if (value.length === 0) continue;

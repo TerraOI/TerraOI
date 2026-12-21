@@ -126,6 +126,14 @@ const CDATA_OPEN = "<![CDATA[";
 const CDATA_CLOSE = "]]>";
 
 /**
+ * CDATA sections read in one text element. Each is held as a run until the element's close tag
+ * matches, so without a cap a `<t>` of `<![CDATA[]]>` costs memory far past its size (60 MiB of it,
+ * about 119 KB deflated, held ~824 MB of heap). Spreadsheet writers emit one section, or a few when
+ * the text holds `]]>`.
+ */
+export const MAX_CDATA_SECTIONS = 128;
+
+/**
  * Text of every `name` element (any prefix) that holds text and no markup, in order, matched as the
  * regex `<P name(?=[\s/>])[^>]*>([^<]*)<\/P name>` would match them. References are decoded; the text
  * of a CDATA section, which that regex could not read, is taken literally. Linear: the regex re-scanned
@@ -133,8 +141,15 @@ const CDATA_CLOSE = "]]>";
  * next `<` only move forward, so each is found once and reused, and the content after one `>` is
  * walked once, however many start tags share that `>`.
  * The rest of `xml` is inside a CDATA section that never ends: the scan stops and calls `onUnclosed`.
+ * A text element with more than `MAX_CDATA_SECTIONS` CDATA sections: the scan stops and calls
+ * `onCdataCap`, so the held runs stay bounded whatever the input.
  */
-export function* elementTexts(xml: string, name: string, onUnclosed?: () => void): Generator<string, undefined> {
+export function* elementTexts(
+  xml: string,
+  name: string,
+  onUnclosed?: () => void,
+  onCdataCap?: () => void,
+): Generator<string, undefined> {
   const open = new RegExp(`<${PREFIX}${name}${NAME_END}`, "g");
   let tagEnd = -1;
   let textEnd = -1;
@@ -155,11 +170,16 @@ export function* elementTexts(xml: string, name: string, onUnclosed?: () => void
       runs = [];
       walkedFrom = tagEnd;
       let from = tagEnd + 1;
+      let sections = 0;
       for (;;) {
         if (textEnd < from) textEnd = xml.indexOf("<", from);
         if (textEnd < 0) return;
         runs.push({ from, to: textEnd, literal: false });
         if (!xml.startsWith(CDATA_OPEN, textEnd)) break;
+        if (++sections > MAX_CDATA_SECTIONS) {
+          onCdataCap?.();
+          return;
+        }
         const literalFrom = textEnd + CDATA_OPEN.length;
         const literalTo = xml.indexOf(CDATA_CLOSE, literalFrom);
         if (literalTo < 0) {

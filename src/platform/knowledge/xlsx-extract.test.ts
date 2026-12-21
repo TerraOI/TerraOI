@@ -701,6 +701,17 @@ describe("extractXlsx: XML text decoding and rich-text runs (T-212)", () => {
     expect(result.notes).toContain("unclosed_element");
   });
 
+  it("leaves a note when a string holds more CDATA sections than the cap", async () => {
+    const result = await extractXlsx(
+      sharedSheetZip(
+        `<si><t>${"<![CDATA[]]>".repeat(200_000)}</t></si>`,
+        `<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1"><v>1</v></c></row>`,
+      ),
+    );
+    expect(result.cells.map((c) => c.value)).toEqual(["1"]);
+    expect(result.notes).toContain("cdata_cap_reached");
+  });
+
   it("excludes phonetic (rPh) runs from shared and inline strings", async () => {
     const result = await extractXlsx(
       sharedSheetZip(
