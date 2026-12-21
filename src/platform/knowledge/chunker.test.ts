@@ -62,6 +62,38 @@ describe("chunking keeps the structure that makes a chunk quotable (plan §7.2 s
       expect(chunk.text).toContain("result");
     }
   });
+
+  it("does not repeat a table header longer than the packing target: every row once, no copy per row", async () => {
+    // Repeated, this 20,000-character header over 5,000 short rows made 100 MB of chunks from 69 KB.
+    const header = `| ${"h".repeat(20_000)} |`;
+    const rows = Array.from({ length: 5_000 }, (_unused, i) => `| r${i} |`);
+    const table = [header, ...rows].join("\n");
+    const chunks = await chunked(table);
+    expect(chunks.reduce((total, chunk) => total + chunk.text.length, 0)).toBeLessThanOrEqual(2 * table.length);
+    expect(chunks.flatMap((chunk) => chunk.text.split("\n"))).toEqual([header, ...rows]);
+  });
+
+  it("does not repeat a header and separator that together pass half the packing target", async () => {
+    const header = `| ${"h".repeat(50)} |`;
+    const separator = `| ${"-".repeat(50)} |`;
+    const rows = Array.from({ length: 200 }, (_unused, i) => `| r${i} |`);
+    // 54 characters and a newline each: 110, against half of 200.
+    const chunks = await chunked([header, separator, ...rows].join("\n"), { maxChars: 200 });
+    expect(chunks.length).toBeGreaterThan(1);
+    expect(chunks.flatMap((chunk) => chunk.text.split("\n"))).toEqual([header, separator, ...rows]);
+  });
+
+  it("still repeats a header of exactly half the packing target, and the chunks stay under three times the text", async () => {
+    const header = `| ${"h".repeat(95)} |`;
+    const rows = Array.from({ length: 500 }, (_unused, i) => `| r${i} |`);
+    const table = [header, ...rows].join("\n");
+    // 99 characters and a newline: 100, half of 200.
+    const chunks = await chunked(table, { maxChars: 200 });
+    expect(chunks.length).toBeGreaterThan(1);
+    for (const chunk of chunks) expect(chunk.text.startsWith(`${header}\n`)).toBe(true);
+    expect(chunks.reduce((total, chunk) => total + chunk.text.length, 0)).toBeLessThanOrEqual(3 * table.length);
+    expect(chunks.flatMap((chunk) => chunk.text.split("\n").slice(1))).toEqual(rows);
+  });
 });
 
 describe("chunk identity is a function of (source version, parser generation, position, content)", () => {

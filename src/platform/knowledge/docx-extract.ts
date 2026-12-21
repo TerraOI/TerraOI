@@ -166,6 +166,8 @@ export function outlineLvlVal(pXml: string): string | undefined {
  * Whitespace Word writes as elements, not text, in the markup between two text runs: a `<w:tab/>`,
  * `<w:ptab/>` (absolute position tab), `<w:br/>` or `<w:cr/>` (carriage return) that is a child of a
  * run (`<w:r>`), ECMA-376 Part 1 §17.3.3. A `<w:tab>` tab stop in `<w:pPr><w:tabs>` is not.
+ * A run's `<w:noBreakHyphen/>` is a character written the same way: dropped, `10-20 m` read
+ * `1020 m`. It is a plain hyphen here. (`<w:softHyphen/>` shows nothing, and stays nothing.)
  * Runs nest (a ruby's runs sit inside an outer run), so run depth is counted, never below 0.
  * Linear: each tag's `>` is searched for once and the scan resumes after it.
  */
@@ -183,6 +185,7 @@ function runWhitespace(xml: string, from: number, to: number, run: { depth: numb
     else if (isTag("<w:r")) run.depth += xml.charAt(tagEnd - 1) !== "/" ? 1 : 0;
     else if (run.depth > 0 && (isTag("<w:tab") || isTag("<w:ptab"))) out += "\t";
     else if (run.depth > 0 && (isTag("<w:br") || isTag("<w:cr"))) out += "\n";
+    else if (run.depth > 0 && isTag("<w:noBreakHyphen")) out += "-";
     at = tagEnd + 1;
   }
 }

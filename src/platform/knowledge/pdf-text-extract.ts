@@ -309,12 +309,13 @@ function dictBytes({ bytes, span, compressed }: ObjectBody): Uint8Array {
 }
 
 /**
- * A catalog's whole dictionary, not `dictOf`'s window: writers put a long inline `/AcroForm`,
- * `/PageLabels` or `/OCProperties` before `/Pages`. A compressed object is its own slice of the
- * object stream (entries are disjoint); a top-level one ends at its dictionary's `>>`, so a stream's
- * bytes are never read for it. Read for the one catalog picked, so linear.
+ * An object's whole dictionary, not `dictOf`'s window: writers put a long inline `/AcroForm`,
+ * `/PageLabels` or `/OCProperties` before a catalog's `/Pages`, and long inheritable `/Resources`
+ * before a `/Pages` node's `/Kids`. A compressed object is its own slice of the object stream
+ * (entries are disjoint); a top-level one ends at its dictionary's `>>`, so a stream's bytes are
+ * never read for it. Read for the one catalog picked and once for each page-tree node, so linear.
  */
-function catalogDict(body: ObjectBody): string {
+function fullDict(body: ObjectBody): string {
   if (body.compressed) return wholeDict(body);
   const close = dictionaryEnd(body.bytes, body.span.bodyStart, body.span.bodyEnd);
   return close < 0 ? dictOf(body) : sliceLatin1(body.bytes, body.span.bodyStart, close);
@@ -334,6 +335,29 @@ function lastRootReference(tail: string): number | undefined {
 function dictOf(body: ObjectBody): string {
   const window = dictBytes(body);
   return sliceLatin1(window, 0, window.length);
+}
+
+/** §7.2.2 white space, as `PDF_WHITESPACE`, for one character of a latin1 string (or none). */
+const isWhiteSpace = (ch: string | undefined): boolean =>
+  ch === " " || ch === "\t" || ch === "\r" || ch === "\n" || ch === "\f" || ch === "\x00";
+
+/**
+ * A `/Pages` node's kids in order (§7.7.3.2), read from its whole dictionary: `dictOf`'s window hid
+ * a `/Kids` written after long inheritable `/Resources` (§7.7.3.4), and the node's pages were left
+ * out with no note. Null when a `/Kids` is there but gave no reference and is not an empty array
+ * (unclosed, or not an array): how many pages the node holds is then unknown, which routes.
+ */
+function pageTreeKids(body: ObjectBody): number[] | null {
+  const dict = fullDict(body);
+  const kids = referenceNumbers(dict, "/Kids");
+  let at = dict.indexOf("/Kids");
+  if (kids.length > 0 || at < 0) return kids;
+  at += "/Kids".length;
+  while (isWhiteSpace(dict[at])) at += 1;
+  if (dict[at] !== "[") return null;
+  at += 1;
+  while (isWhiteSpace(dict[at])) at += 1;
+  return dict[at] === "]" ? kids : null;
 }
 
 function wholeDict({ bytes, span }: ObjectBody): string {
@@ -386,7 +410,8 @@ function readLiteral(content: string, at: number): { value: string; next: number
           octal += digit;
           j += 1;
         }
-        out += String.fromCharCode(Number.parseInt(octal, 8));
+        // Three digits reach 0o777; §7.3.4.2 ignores the overflow, so the value is one byte.
+        out += String.fromCharCode(Number.parseInt(octal, 8) & 0xff);
         i = j;
         continue;
       }
@@ -425,16 +450,66 @@ function readHex(content: string, at: number): { value: string; next: number } {
 const isDelimiter = (ch: string): boolean => " \t\r\n\f()<>[]{}/%".includes(ch);
 
 /**
+ * Where an inline image's data ends (§8.9.7): the index just past the first `EI` after `from` that
+ * follows white space and is followed by white space, a delimiter or the end of the content; -1 when
+ * there is none. The data is raw bytes, so any other `EI` in it is two of them, not the operator.
+ * One forward search: each `EI` is found once.
+ */
+function inlineImageEnd(content: string, from: number): number {
+  for (let at = content.indexOf("EI", from + 1); at >= 0; at = content.indexOf("EI", at + 1)) {
+    const after = content[at + 2];
+    if (isWhiteSpace(content[at - 1]) && (after === undefined || isWhiteSpace(after) || isDelimiter(after))) return at + 2;
+  }
+  return -1;
+}
+
+/**
+ * A page's shown text as it is stored: no space or tab before a newline, no empty line, trimmed.
+ * Exactly what `.replace(/[ \t]+\n/g, "\n").replace(/\n{2,}/g, "\n").trim()` gave, in one pass: that
+ * first pattern retried a run of spaces from every space of it when no newline followed, so one
+ * shown string of a million spaces (a few hundred bytes deflated) cost minutes. Here each newline is
+ * searched for once and the blanks before it are stepped over once.
+ */
+export function tidyShownText(text: string): string {
+  const kept: string[] = [];
+  let from = 0;
+  for (let newline = text.indexOf("\n"); newline >= 0; newline = text.indexOf("\n", from)) {
+    let end = newline;
+    while (end > from && (text.charCodeAt(end - 1) === 0x20 || text.charCodeAt(end - 1) === 0x09)) end -= 1;
+    // A line of only blanks leaves a second newline, which collapsed into the one before it. (At
+    // the very start it was kept, and trimmed.)
+    if (end > from) kept.push(text.slice(from, end), "\n");
+    from = newline + 1;
+  }
+  // The last line has no newline after it, so its blanks were not the pattern's: the trim takes them.
+  kept.push(text.slice(from));
+  return kept.join("").trim();
+}
+
+interface ShownText {
+  text: string;
+  /** An inline image never ended, so the rest of the content after its `BI` was not read. */
+  imageUnclosed: boolean;
+}
+
+/**
  * Text-showing operators only: `Tj`, `TJ`, `'`, `"` yield strings; `Td`, `TD`, `T*`, `Tm` and `ET`
  * move the line, so they become newlines. Numbers (kerning, matrices) and graphics operators are
  * structure, not content, and are dropped. That is a deliberate, documented subset: it keeps page
  * locators honest without a font engine, and it cannot be steered by anything in the file.
+ *
+ * An inline image (`BI` keys and values `ID` data `EI`, §8.9.7) is skipped whole. Its data is raw
+ * pixel bytes: read as content, a `(` among them opened a string that took the rest of the page.
+ * Its keys and values are tokenised as usual (an indexed colour space's lookup is a string) and
+ * nothing among them is shown.
  */
-function contentText(content: string, maxChars: number): string {
+function contentText(content: string, maxChars: number): ShownText {
   const parts: string[] = [];
   let line: string[] = [];
   let operands: string[] = [];
   let i = 0;
+  // Between a `BI` and the `EI` that ends its image.
+  let inImage = false;
 
   const endLine = (): void => {
     if (line.length === 0) return;
@@ -445,7 +520,7 @@ function contentText(content: string, maxChars: number): string {
 
   while (i < content.length) {
     const ch = content[i] as string;
-    if (ch === " " || ch === "\t" || ch === "\r" || ch === "\n" || ch === "\f" || ch === "\x00") {
+    if (isWhiteSpace(ch)) {
       i += 1;
     } else if (ch === "%") {
       while (i < content.length && content[i] !== "\n" && content[i] !== "\r") i += 1;
@@ -474,7 +549,18 @@ function contentText(content: string, maxChars: number): string {
         operator += content[i];
         i += 1;
       }
-      if (operator === "Tj" || operator === "TJ") {
+      if (inImage) {
+        if (operator === "ID") {
+          const end = inlineImageEnd(content, i);
+          if (end < 0) break;
+          i = end;
+          inImage = false;
+        }
+        operands = [];
+      } else if (operator === "BI") {
+        inImage = true;
+        operands = [];
+      } else if (operator === "Tj" || operator === "TJ") {
         if (operands.length > 0) line.push(operands.join(""));
         operands = [];
       } else if (operator === "'" || operator === '"') {
@@ -494,8 +580,8 @@ function contentText(content: string, maxChars: number): string {
     }
   }
   endLine();
-  const joined = parts.join("").replace(/[ \t]+\n/g, "\n").replace(/\n{2,}/g, "\n").trim();
-  return joined.length > maxChars ? joined.slice(0, maxChars) : joined;
+  const joined = tidyShownText(parts.join(""));
+  return { text: joined.length > maxChars ? joined.slice(0, maxChars) : joined, imageUnclosed: inImage };
 }
 
 /** A sample smaller than this proves nothing: `(\001)` or a LaTeX minus `(\0001)` is one glyph. */
@@ -793,7 +879,7 @@ async function objectStreamNote(
  * last one: an update appends its own after the old. What that `/Root` names is the current catalog:
  * an object with no `/Type` it names is read even when a compressed object elsewhere says `/Type
  * /Catalog` (that one is not picked, so nothing routes). `/Pages` is read from the catalog's whole
- * dictionary (`catalogDict`). It returns numbers only, so it keeps no object stream's bytes reachable
+ * dictionary (`fullDict`). It returns numbers only, so it keeps no object stream's bytes reachable
  * past the walk.
  */
 function findCatalog(
@@ -823,7 +909,7 @@ function findCatalog(
   if (catalogNumbers.size > 1 || (catalog && rootRef !== undefined && catalog.span.objectNumber !== rootRef)) return null;
   return {
     catalog: catalog?.span.objectNumber,
-    pageTreeRoot: catalog ? referenceNumbers(catalogDict(catalog), "/Pages")[0] : rootRef,
+    pageTreeRoot: catalog ? referenceNumbers(fullDict(catalog), "/Pages")[0] : rootRef,
   };
 }
 
@@ -910,8 +996,11 @@ export async function extractPdfTextLayer(
     visited.add(objectNumber);
     const body = bodyOf(objectNumber);
     const dict = body ? dictOf(body) : "";
-    if (TYPE_PAGES.test(dict)) {
-      for (const kid of referenceNumbers(dict, "/Kids")) walk(kid, depth + 1);
+    if (body && TYPE_PAGES.test(dict)) {
+      const kids = pageTreeKids(body);
+      // Kids that could not be read are pages that cannot be counted: routed, as an unreadable kid is.
+      if (kids === null) pageMissing = true;
+      for (const kid of kids ?? []) walk(kid, depth + 1);
     } else if (body && TYPE_PAGE.test(dict)) {
       if (body.compressed) readCompressedPage = true;
       pageContentRefs.push(pageContents(wholeDict(body)));
@@ -1070,7 +1159,11 @@ export async function extractPdfTextLayer(
     }
 
     const available = Math.max(0, charBudget - (index === 0 ? 0 : 2));
-    const full = contentText(content, Number.MAX_SAFE_INTEGER);
+    const shown = contentText(content, Number.MAX_SAFE_INTEGER);
+    // The rest of the page is behind an image that never ends: content this parser cannot see, as a
+    // stream it could not find is, so the document routes the same way.
+    if (shown.imageUnclosed) contentMissing = true;
+    const full = shown.text;
     const pageGlyphs = countGlyphCodes(full);
     if (looksLikeGlyphCodes(pageGlyphs)) return wholeDocumentToLocalBox(featureNotesList, ...routedSoFar(), "undecoded_glyph_codes");
     documentGlyphs.shown += pageGlyphs.shown;
