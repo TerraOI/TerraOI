@@ -82,6 +82,30 @@ function isPgCode(err: unknown, code: string): boolean {
   return typeof err === "object" && err !== null && "code" in err && (err as { code: unknown }).code === code;
 }
 
+/**
+ * SQLSTATEs that, raised by `complete_parse_job_v1` or `write_chunks_v1`, mean the database refused
+ * the **payload** — and the same payload is refused on every attempt (audit 2026-12-21):
+ *
+ * - `22P05` untranslatable character: a NUL (`\u0000`) in text the jsonb input cannot store;
+ * - `22P02` invalid text representation: jsonb input it cannot parse (a lone UTF-16 surrogate);
+ * - `22003` numeric value out of range: an index or count past its column's type;
+ * - `22023` invalid parameter value: every `22023` these two RPCs raise is a set-shape check
+ *   (`20261120212000_ocr_job_leases.sql`, `20261120217000_chunk_publish.sql`);
+ * - `23514` check violation: a column CHECK (`body_text` length) or the write's own class /
+ *   generation / reuse guards (`20261120217000_chunk_publish.sql`).
+ *
+ * Deliberately absent: serialization and deadlock (`40001`, `40P01`), cancellation (`57014`),
+ * connection (`08*`), resources (`53*`), state (`55000`) and anything unnamed — those can succeed
+ * on a later attempt, so they still throw and the reclaim retries them.
+ */
+const PAYLOAD_FAULT_CODES: ReadonlySet<string> = new Set(["22P05", "22P02", "22003", "22023", "23514"]);
+
+function isPayloadFault(err: unknown): boolean {
+  if (typeof err !== "object" || err === null || !("code" in err)) return false;
+  const code = (err as { code: unknown }).code;
+  return typeof code === "string" && PAYLOAD_FAULT_CODES.has(code);
+}
+
 function artifactsToSql(artifacts: readonly ArtifactInput[]): unknown {
   return artifacts.map((artifact) => {
     const row: Record<string, unknown> = {
@@ -311,6 +335,7 @@ export function createJobApi(deps: JobDbDeps): JobApiPort | null {
         return { outcome: "refused" };
       } catch (err) {
         if (isPgCode(err, "42501")) return { outcome: "refused" };
+        if (isPayloadFault(err)) return { outcome: "rejected" };
         throw err;
       }
     },
@@ -550,6 +575,7 @@ export function createIndexJobApi(deps: JobDbDeps): IndexJobApiPort | null {
         return { outcome: "refused" };
       } catch (err) {
         if (isPgCode(err, "42501")) return { outcome: "refused" };
+        if (isPayloadFault(err)) return { outcome: "rejected" };
         throw err;
       }
     },

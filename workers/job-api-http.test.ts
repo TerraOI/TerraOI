@@ -281,6 +281,34 @@ describe("job-api-http — box-facing /api/jobs surface (T-211 PR-3a)", () => {
     expect(await bodyOf(abort)).toEqual({ outcome: "refused" });
   });
 
+  it("a completion the database rejected as content is the 400 the box already knows, never a new wire outcome (audit 2026-12-21)", async () => {
+    // The box's client accepts only completed / already_completed / refused. `refused` would make it
+    // abort with source_revoked (a false reason), and a 503 reads as an outage; 400 is the existing
+    // answer for an argument the RPC refused (22023), which is what this is.
+    const response = await handleJobComplete(
+      post(
+        "/api/jobs/complete",
+        {
+          jobId: JOB,
+          leaseToken: "t",
+          fence: 1,
+          sourceVersionId: VERSION,
+          stage: "extract",
+          indexGeneration: 1,
+          artifacts: [{ artifactIndex: 0, bodyText: "hi" }],
+          notes: [],
+          confidence: null,
+        },
+        `Bearer ${TOKEN}`,
+      ),
+      fakeApi({ complete: async () => ({ outcome: "rejected" }) }),
+    );
+    expect(response.status).toBe(400);
+    const text = await response.text();
+    expect(JSON.parse(text)).toEqual({ error: { code: "malformed" } });
+    expect(text).not.toContain("rejected");
+  });
+
   it("malformed JSON body is 400 without echoing upstream detail", async () => {
     const response = await handleJobLease(
       new Request("https://company1.terraoi.app/api/jobs/lease", {
