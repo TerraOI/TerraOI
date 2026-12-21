@@ -3,6 +3,7 @@ import type { TenantContext } from "@/contracts/tenant-context";
 import {
   MAX_IDENTIFIER_CHARS,
   type ExactHit,
+  type ExactLookupCall,
   type ExactLookupClient,
   type ExactLookupResult,
 } from "./exact-lookup";
@@ -37,7 +38,10 @@ export interface QueryPlanInput {
   collectionIds?: readonly string[];
   projectId?: string;
   limit?: number;
-  /** Forwarded to hybrid only when exact misses. */
+  /**
+   * Forwarded to hybrid only when exact misses. Its scope keys (`serviceKeys`, `collectionIds`,
+   * `projectId`, `limit`) also bound the exact lane wherever the top-level key does not.
+   */
   hybrid?: Omit<SearchCorpusCall, "context" | "accessToken" | "queryText">;
 }
 
@@ -131,12 +135,34 @@ function shouldFallThrough(
   }
 }
 
+type QueryScope = Pick<ExactLookupCall, "serviceKeys" | "collectionIds" | "projectId" | "limit">;
+
+/**
+ * The one scope both lanes search under. An exact hit ends the plan before hybrid runs, so a
+ * narrowing the exact lane did not apply would be dropped without a trace.
+ *
+ * The top-level scope always wins: a `hybrid` carrying an explicit `collectionIds: undefined` must
+ * not erase the caller's narrowing and widen the search. A scope key given only on `hybrid` still
+ * applies, so an absent top-level key erases nothing either. An empty `serviceKeys` means the
+ * tenant-wide corpus (§8.2), so it is no narrowing and yields to one on `hybrid`. An empty
+ * `collectionIds` matches nothing, so it is a narrowing and stands.
+ */
+function resolveScope(input: QueryPlanInput): QueryScope {
+  return {
+    serviceKeys: input.serviceKeys?.length ? input.serviceKeys : (input.hybrid?.serviceKeys ?? input.serviceKeys),
+    collectionIds: input.collectionIds ?? input.hybrid?.collectionIds,
+    projectId: input.projectId ?? input.hybrid?.projectId,
+    limit: input.limit ?? input.hybrid?.limit,
+  };
+}
+
 export async function planCorpusQuery(
   input: QueryPlanInput,
   deps: QueryPlanDeps,
 ): Promise<QueryPlanResult> {
   const originalQuery = input.originalQuery;
   const searchedQuery = input.searchedQuery ?? originalQuery;
+  const scope = resolveScope(input);
 
   // An ordinary question longer than an identifier can be is not an identifier: skip the exact lane
   // (no RPC call) and search hybrid, instead of failing a question hybrid would accept (2000 chars).
@@ -144,6 +170,7 @@ export async function planCorpusQuery(
     return runHybrid(
       input,
       deps,
+      scope,
       originalQuery,
       searchedQuery,
       "identifier_too_long",
@@ -154,10 +181,7 @@ export async function planCorpusQuery(
     context: input.context,
     accessToken: input.accessToken,
     identifier: searchedQuery,
-    serviceKeys: input.serviceKeys,
-    collectionIds: input.collectionIds,
-    projectId: input.projectId,
-    limit: input.limit,
+    ...scope,
   });
 
   if (exact.ok && exact.hits.length > 0) {
@@ -185,6 +209,7 @@ export async function planCorpusQuery(
   return runHybrid(
     input,
     deps,
+    scope,
     originalQuery,
     searchedQuery,
     exact.ok ? undefined : exact.refusal.reason,
@@ -194,26 +219,19 @@ export async function planCorpusQuery(
 async function runHybrid(
   input: QueryPlanInput,
   deps: QueryPlanDeps,
+  scope: QueryScope,
   originalQuery: string,
   searchedQuery: string,
   exactSkipReason: string | undefined,
 ): Promise<QueryPlanResult> {
   const exactSkipped = exactSkipReason !== undefined;
-  // `hybrid` is spread first so the top-level scope always wins: a `hybrid` carrying an explicit
-  // `collectionIds: undefined` must not erase the caller's narrowing and widen the search. A scope
-  // key given only on `hybrid` is still forwarded, so an absent top-level key erases nothing either.
-  // An empty `serviceKeys` means the tenant-wide corpus (§8.2), so it is no narrowing and yields to one on
-  // `hybrid`. An empty `collectionIds` matches nothing, so it is a narrowing and stands.
-  const serviceKeys = input.serviceKeys?.length ? input.serviceKeys : (input.hybrid?.serviceKeys ?? input.serviceKeys);
+  // `hybrid` is spread first and the resolved scope last, so a raw scope key on `hybrid` never stands.
   const hybrid = await deps.hybrid.search({
     ...input.hybrid,
     context: input.context,
     accessToken: input.accessToken,
     queryText: searchedQuery,
-    serviceKeys,
-    collectionIds: input.collectionIds ?? input.hybrid?.collectionIds,
-    projectId: input.projectId ?? input.hybrid?.projectId,
-    limit: input.limit ?? input.hybrid?.limit,
+    ...scope,
   });
 
   return {

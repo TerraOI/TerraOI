@@ -257,7 +257,7 @@ describe("F37 health log carries no secret (packet T-314 failure box: no secret 
 
       // The probe really ran with the token, so its absence below is not an artefact of no call.
       expect(localBoxRequests).toHaveLength(1);
-      expect(new Headers(localBoxRequests[0]?.headers).get("cf-access-secret")).toBe(token);
+      expect(new Headers(localBoxRequests[0]?.headers).get("CF-Access-Client-Secret")).toBe(token);
 
       // A health endpoint that fails authentication reads as offline, as does a probe that throws.
       expect(results.get("local_box")).toBe(false);

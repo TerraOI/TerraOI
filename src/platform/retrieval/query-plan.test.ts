@@ -348,3 +348,91 @@ describe("planCorpusQuery (T-216 PR-2: exact before hybrid)", () => {
     expect(hybridSearch.mock.calls[0]?.[0][key]).toEqual(expected);
   });
 });
+
+describe("planCorpusQuery: the exact lane searches under the same scope as hybrid", () => {
+  const COLLECTION = "2c2f1a5d-4a5d-4e33-9b0e-7c2f1a5d8e01";
+  const OTHER = "7b7b1a5d-4a5d-4e33-9b0e-7c2f1a5d8e06";
+  const MISS: ExactLookupResult = { ok: true, hits: [], dataClass: null };
+
+  it("a scope given only on hybrid narrows the exact lookup, which would otherwise answer unscoped", async () => {
+    // An exact hit ends the plan, so hybrid never gets the chance to apply the narrowing itself.
+    const lookup = vi.fn<ExactLookupClient["lookup"]>(async () => ({
+      ok: true,
+      hits: [HIT],
+      dataClass: "internal",
+    }));
+    const hybridSearch = vi.fn<SearchCorpusClient["search"]>(async () => HYBRID_OK);
+    const result = await planCorpusQuery(
+      {
+        context: context(),
+        accessToken: "synth-token",
+        originalQuery: "4.2.1",
+        hybrid: { serviceKeys: ["gpr"], collectionIds: [COLLECTION], projectId: PROJECT, limit: 5 },
+      },
+      { exact: { lookup }, hybrid: hybridClient(hybridSearch) },
+    );
+
+    expect(result.ok && result.lane).toBe("exact");
+    expect(hybridSearch).not.toHaveBeenCalled();
+    expect(lookup).toHaveBeenCalledOnce();
+    const call = lookup.mock.calls[0]?.[0];
+    expect(call?.collectionIds).toEqual([COLLECTION]);
+    expect(call?.projectId).toBe(PROJECT);
+    expect(call?.serviceKeys).toEqual(["gpr"]);
+    expect(call?.limit).toBe(5);
+  });
+
+  it.each([
+    ["a scope given only on hybrid", {}, { serviceKeys: ["gpr"], collectionIds: [OTHER], projectId: PROJECT, limit: 5 }],
+    ["a top-level scope beside a conflicting hybrid one", { serviceKeys: ["uav"], collectionIds: [COLLECTION], projectId: PROJECT, limit: 3 }, { serviceKeys: ["gpr"], collectionIds: [OTHER], projectId: OTHER, limit: 9 }],
+    ["an empty top-level serviceKeys beside a hybrid narrowing", { serviceKeys: [] }, { serviceKeys: ["gpr"] }],
+    ["an empty top-level collectionIds beside a hybrid one", { collectionIds: [] }, { collectionIds: [OTHER] }],
+    ["no scope at all", {}, {}],
+  ] as const)("on an exact miss both lanes receive one resolved scope: %s", async (_name, top, hybrid) => {
+    const lookup = vi.fn<ExactLookupClient["lookup"]>(async () => MISS);
+    const hybridSearch = vi.fn<SearchCorpusClient["search"]>(async () => HYBRID_OK);
+    await planCorpusQuery(
+      { context: context(), accessToken: "synth-token", originalQuery: "rotor clearance", ...top, hybrid },
+      { exact: { lookup }, hybrid: hybridClient(hybridSearch) },
+    );
+    const exactCall = lookup.mock.calls[0]?.[0];
+    const hybridCall = hybridSearch.mock.calls[0]?.[0];
+    expect(exactCall).toBeDefined();
+    expect(hybridCall).toBeDefined();
+    for (const key of ["serviceKeys", "collectionIds", "projectId", "limit"] as const) {
+      expect(exactCall?.[key]).toEqual(hybridCall?.[key]);
+    }
+  });
+
+  it("top-level scope wins on the exact lane too, with the same empty-list rules as hybrid", async () => {
+    const lookup = vi.fn<ExactLookupClient["lookup"]>(async () => MISS);
+    const deps = { exact: { lookup }, hybrid: hybridClient(vi.fn(async () => HYBRID_OK)) };
+    const base = { context: context(), accessToken: "synth-token", originalQuery: "rotor clearance" };
+
+    await planCorpusQuery(
+      {
+        ...base,
+        serviceKeys: ["uav"],
+        collectionIds: [COLLECTION],
+        projectId: PROJECT,
+        limit: 3,
+        hybrid: { serviceKeys: ["gpr"], collectionIds: [OTHER], projectId: OTHER, limit: 9 },
+      },
+      deps,
+    );
+    expect(lookup.mock.calls[0]?.[0]).toMatchObject({
+      serviceKeys: ["uav"],
+      collectionIds: [COLLECTION],
+      projectId: PROJECT,
+      limit: 3,
+    });
+
+    // Empty serviceKeys is tenant-wide, so it yields; empty collectionIds matches nothing, so it stands.
+    await planCorpusQuery(
+      { ...base, serviceKeys: [], collectionIds: [], hybrid: { serviceKeys: ["gpr"], collectionIds: [OTHER] } },
+      deps,
+    );
+    expect(lookup.mock.calls[1]?.[0].serviceKeys).toEqual(["gpr"]);
+    expect(lookup.mock.calls[1]?.[0].collectionIds).toEqual([]);
+  });
+});
