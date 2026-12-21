@@ -827,11 +827,15 @@ export async function runBoxPullLoop(
   const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
   const sleep =
     options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  // With no cap the loop runs for as long as the box is up, and an outcome kept per poll would grow
+  // without bound, so only the latest is kept. A capped run is short and returns every one.
+  const keepsHistory = Number.isFinite(maxIterations);
   const outcomes: IterationOutcome[] = [];
 
   for (let taken = 0; taken < maxIterations; taken += 1) {
     if (options.stop?.() === true) break;
     const outcome = await runBoxPullIteration(deps);
+    if (!keepsHistory) outcomes.length = 0;
     outcomes.push(outcome);
     if (
       outcome.action === "credential_refused" ||

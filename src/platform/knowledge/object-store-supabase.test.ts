@@ -30,6 +30,33 @@ describe("createSupabaseObjectStore (#38)", () => {
     const store = createSupabaseObjectStore({ supabaseUrl: URL, accessToken: TOKEN, fetchImpl });
     await expect(store.readBounded("knowledge/org/uploads/id/object", 10)).resolves.toEqual({ status: "ok", bytes });
   });
+
+  // The read always asks for a range from byte 0, and no byte 0 exists in an object of no bytes: a
+  // server that honours Range answers 416. That is an empty object, not a Storage outage, and capture
+  // has to see it as one to refuse the upload as `empty_object` rather than ask for a retry forever.
+  it("reads a zero-byte object as ok and empty when Storage answers the range with 416", async () => {
+    const fetchImpl = vi.fn<typeof fetch>(
+      async () => new Response(null, { status: 416, headers: { "content-range": "bytes */0" } }),
+    );
+    const store = createSupabaseObjectStore({ supabaseUrl: URL, accessToken: TOKEN, fetchImpl });
+    await expect(store.readBounded("knowledge/org/uploads/id/object", 100)).resolves.toEqual({
+      status: "ok",
+      bytes: new Uint8Array(0),
+    });
+    // The premise of that reading: the range starts at the first byte.
+    const init = fetchImpl.mock.calls[0]?.[1];
+    expect(new Headers(init?.headers).get("range")).toBe("bytes=0-100");
+  });
+
+  it("still throws storage_read_failed on a status that says nothing about the object", async () => {
+    for (const status of [401, 403, 500, 503]) {
+      const fetchImpl = vi.fn(async () => new Response(null, { status }));
+      const store = createSupabaseObjectStore({ supabaseUrl: URL, accessToken: TOKEN, fetchImpl });
+      await expect(store.readBounded("knowledge/org/uploads/id/object", 100), String(status)).rejects.toThrow(
+        "storage_read_failed",
+      );
+    }
+  });
 });
 
 describe("createSupabaseObjectStore.remove (#40 item 5)", () => {

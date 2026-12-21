@@ -413,3 +413,188 @@ describe("runScheduledTick isolates each pull", () => {
     expect(JSON.stringify(result) + JSON.stringify(log.mock.calls)).not.toMatch(/inner-host|postgres:\/\//);
   });
 });
+
+// The cron is the only caller of the three loops, so the tick's log is the only place their events
+// can surface: a job that was leased and then aborted, or a stage that cannot run, has to leave a
+// line. An empty queue is the normal answer once per stage per minute and leaves none.
+describe("the pulls report through the tick's log", () => {
+  const ENV = { JOB_DB: { connectionString: "postgres://x" }, TOI_WORKER_TOKEN: "tok" };
+  const JOB_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const VERSION_ID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  const SECRET_TEXT = "object ref failed postgres://inner-host:5432/prod";
+  const renewed = async () => ({ outcome: "renewed" as const, expiresAt: "2026-12-03T12:00:00.000Z", fence: 1 });
+  const aborted = async () => ({ outcome: "aborted" as const });
+  const unexpected = async () => {
+    throw new Error("not expected in this test");
+  };
+
+  function leased(stage: LeaseRow["stage"]): LeaseRow {
+    return {
+      jobId: JOB_ID,
+      organisationId: "11111111-1111-4111-8111-111111111111",
+      sourceVersionId: VERSION_ID,
+      stage,
+      executor: "cloud_worker",
+      parserGeneration: "v1",
+      indexGeneration: 1,
+      dataClass: "internal",
+      leaseToken: "synthetic-lease-token-01",
+      fence: 1,
+      attempt: 1,
+    };
+  }
+
+  /** Leases one job, then answers an empty queue. */
+  function extractApi(overrides: Partial<JobApiPort> = {}): JobApiPort {
+    return {
+      lease: vi.fn<JobApiPort["lease"]>().mockResolvedValueOnce(leased("extract")).mockResolvedValue(null),
+      renew: vi.fn(renewed),
+      objectRefForLease: vi.fn(async () => ({ found: false as const })),
+      complete: vi.fn(unexpected),
+      abort: vi.fn(aborted),
+      retarget: vi.fn(unexpected),
+      ...overrides,
+    };
+  }
+
+  function eventsOf(log: ReturnType<typeof vi.fn>): unknown[] {
+    return log.mock.calls.map(([event]) => event as unknown);
+  }
+
+  it("extract: a leased job that is aborted leaves its events, and the empty queue after it leaves none", async () => {
+    vi.mocked(createJobApi).mockReturnValueOnce(extractApi());
+    const log = vi.fn();
+
+    const result = await runScheduledCloudPull(ENV, { extractor: idleExtractor, log });
+
+    expect(result).toEqual([{ action: "aborted", reason: "object_missing" }, { action: "no_work" }]);
+    expect(eventsOf(log)).toEqual([
+      { kind: "leased", jobId: JOB_ID, attempt: 1, executor: "cloud_worker", dataClass: "internal" },
+      { kind: "object_ref_refused", jobId: JOB_ID },
+      { kind: "aborted", jobId: JOB_ID, reason: "object_missing" },
+    ]);
+  });
+
+  it("index: a leased job that is aborted leaves its events", async () => {
+    const indexApi: IndexJobApiPort = {
+      lease: vi.fn<IndexJobApiPort["lease"]>().mockResolvedValueOnce(leased("index")).mockResolvedValue(null),
+      renew: vi.fn(renewed),
+      abort: vi.fn(aborted),
+      artifactsForLease: vi.fn(async () => ({ found: false as const })),
+      writeChunks: vi.fn(unexpected),
+    };
+    vi.mocked(createIndexJobApi).mockReturnValueOnce(indexApi);
+    const log = vi.fn();
+
+    const result = await runScheduledIndexPull(ENV, { indexEmbed: idleEmbed, log });
+
+    expect(result).toEqual([{ action: "aborted", reason: "object_missing" }, { action: "no_work" }]);
+    expect(eventsOf(log)).toEqual([
+      { kind: "leased", jobId: JOB_ID, attempt: 1, dataClass: "internal" },
+      { kind: "artifacts_refused", jobId: JOB_ID },
+      { kind: "aborted", jobId: JOB_ID, reason: "object_missing" },
+    ]);
+  });
+
+  it("publish: a version held for review leaves its events", async () => {
+    const publishApi: PublishJobApiPort = {
+      lease: vi.fn<PublishJobApiPort["lease"]>().mockResolvedValueOnce(leased("publish")).mockResolvedValue(null),
+      renew: vi.fn(renewed),
+      abort: vi.fn(unexpected),
+      publishVersion: vi.fn(async () => ({
+        outcome: "awaiting_review" as const,
+        sourceId: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+        sourceVersionId: VERSION_ID,
+      })),
+    };
+    const log = vi.fn();
+
+    const result = await runScheduledPublishPull(ENV, { publishJobApi: publishApi, log });
+
+    expect(result).toEqual([{ action: "held_for_review", sourceVersionId: VERSION_ID }, { action: "no_work" }]);
+    expect(eventsOf(log)).toEqual([
+      { kind: "leased", jobId: JOB_ID, attempt: 1, dataClass: "internal" },
+      { kind: "held_for_review", jobId: JOB_ID, sourceVersionId: VERSION_ID },
+    ]);
+  });
+
+  it("a tick logs the loop's events between its own markers, in order", async () => {
+    vi.mocked(createJobApi).mockReturnValueOnce(extractApi());
+    const log = vi.fn();
+
+    await runScheduledTick(ENV, {
+      extractor: idleExtractor,
+      indexEmbed: null,
+      publishJobApi: null,
+      dispatchOutbox: async () => ({ processed: 1, enqueued: 1, skipped: 0 }),
+      log,
+    });
+
+    expect(eventsOf(log)).toEqual([
+      { kind: "outbox_dispatch", result: { processed: 1, enqueued: 1, skipped: 0 } },
+      { kind: "leased", jobId: JOB_ID, attempt: 1, executor: "cloud_worker", dataClass: "internal" },
+      { kind: "object_ref_refused", jobId: JOB_ID },
+      { kind: "aborted", jobId: JOB_ID, reason: "object_missing" },
+      { kind: "scheduled_skip", reason: "index_embed_unwired" },
+      { kind: "scheduled_skip", reason: "publish_unwired" },
+    ]);
+  });
+
+  it("a pull that throws mid-job leaves the lease event and then the fixed failure marker, never the error", async () => {
+    vi.mocked(createJobApi).mockReturnValueOnce(
+      extractApi({
+        objectRefForLease: vi.fn(async () => {
+          throw new Error(SECRET_TEXT);
+        }),
+      }),
+    );
+    const log = vi.fn();
+
+    const result = await runScheduledTick(ENV, {
+      extractor: idleExtractor,
+      indexEmbed: null,
+      publishJobApi: null,
+      dispatchOutbox: async () => ({ processed: 0, enqueued: 0, skipped: 0 }),
+      log,
+    });
+
+    expect(result.pull).toEqual({ skipped: "extract_pull_failed" });
+    expect(eventsOf(log).slice(1, 3)).toEqual([
+      { kind: "leased", jobId: JOB_ID, attempt: 1, executor: "cloud_worker", dataClass: "internal" },
+      { kind: "scheduled_skip", reason: "extract_pull_failed" },
+    ]);
+    expect(JSON.stringify(log.mock.calls)).not.toMatch(/inner-host|postgres:\/\//);
+  });
+
+  it("a tick with all three queues empty logs the outbox line and nothing per stage", async () => {
+    const idle = async () => null;
+    vi.mocked(createJobApi).mockReturnValueOnce(extractApi({ lease: vi.fn(idle) }));
+    vi.mocked(createIndexJobApi).mockReturnValueOnce({
+      lease: vi.fn(idle),
+      renew: vi.fn(unexpected),
+      abort: vi.fn(unexpected),
+      artifactsForLease: vi.fn(unexpected),
+      writeChunks: vi.fn(unexpected),
+    });
+    const publishApi: PublishJobApiPort = {
+      lease: vi.fn(idle),
+      renew: vi.fn(unexpected),
+      abort: vi.fn(unexpected),
+      publishVersion: vi.fn(unexpected),
+    };
+    const log = vi.fn();
+
+    const result = await runScheduledTick(ENV, {
+      extractor: idleExtractor,
+      indexEmbed: idleEmbed,
+      publishJobApi: publishApi,
+      dispatchOutbox: async () => ({ processed: 0, enqueued: 0, skipped: 0 }),
+      log,
+    });
+
+    expect(result.pull).toEqual([{ action: "no_work" }]);
+    expect(result.indexPull).toEqual([{ action: "no_work" }]);
+    expect(result.publishPull).toEqual([{ action: "no_work" }]);
+    expect(eventsOf(log)).toEqual([{ kind: "outbox_dispatch", result: { processed: 0, enqueued: 0, skipped: 0 } }]);
+  });
+});
