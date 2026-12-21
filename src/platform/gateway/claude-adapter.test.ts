@@ -17,6 +17,7 @@ import {
   registryOf,
   syntheticContext,
   testConfiguration,
+  allProvidersOn,
 } from "./gateway-fixtures";
 
 /**
@@ -269,6 +270,7 @@ describe("claude adapter over a loopback listener (COORDINATION §6a)", () => {
         adapters: registryOf(claude),
         health: new CircuitBook({ openAfterFailures: 2, cooldownMs: 30_000 }),
         meter,
+        providerSwitches: allProvidersOn(),
       },
     );
     expect(result).toMatchObject({ ok: false, status: "unavailable", reason: "no_eligible_provider" });
@@ -309,6 +311,7 @@ describe("claude adapter over a loopback listener (COORDINATION §6a)", () => {
         adapters: registryOf(claude),
         health: new CircuitBook({ openAfterFailures: 2, cooldownMs: 30_000 }),
         meter,
+        providerSwitches: allProvidersOn(),
       },
     );
     expect(result).toMatchObject({ ok: false, status: "unavailable", reason: "all_attempts_failed" });
@@ -356,6 +359,7 @@ describe("claude adapter over a loopback listener (COORDINATION §6a)", () => {
       adapters: registryOf(claude),
       health: new CircuitBook({ openAfterFailures: 2, cooldownMs: 30_000 }),
       meter,
+      providerSwitches: allProvidersOn(),
     });
     if (!result.ok) throw new Error(`expected the routed call to answer, got ${result.reason}`);
     // The reviewed endpoint records `verifierModel: hosted-gamma` for claude; that, not

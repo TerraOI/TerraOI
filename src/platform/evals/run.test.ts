@@ -15,6 +15,7 @@ import {
   RUN_ID,
   syntheticContext,
   testConfiguration,
+  allProvidersOn,
 } from "@/platform/gateway/gateway-fixtures";
 import { CircuitBook } from "@/platform/gateway/circuit";
 
@@ -309,6 +310,7 @@ describe("runExpertEval gatewayWire", () => {
           adapters: registryOf(adapter),
           health: book,
           meter,
+          providerSwitches: allProvidersOn(),
         },
         composeChain: ["local_box"],
       },

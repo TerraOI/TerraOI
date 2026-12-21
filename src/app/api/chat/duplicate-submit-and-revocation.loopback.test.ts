@@ -24,7 +24,7 @@ import { CHAT_RPCS } from "@/platform/chat/store";
 import type { ProviderAdapter } from "@/platform/gateway/adapters";
 import type { MeterPort } from "@/platform/gateway/call";
 import { CircuitBook } from "@/platform/gateway/circuit";
-import { M1_ENDPOINTS, recordingMeter, registryOf, testConfiguration } from "@/platform/gateway/gateway-fixtures";
+import { allProvidersOn, M1_ENDPOINTS, recordingMeter, registryOf, testConfiguration } from "@/platform/gateway/gateway-fixtures";
 import { issueSession } from "@/platform/identity/session";
 import { createTokenCipher, type SessionStore, type StoredSession } from "@/platform/identity/session-store";
 
@@ -266,7 +266,7 @@ beforeAll(async () => {
   const production = buildChatHttpDeps(env, { hostOptions: {} });
   const config = testConfiguration({ endpoints: M1_ENDPOINTS });
   const adapters = registryOf(loopbackAdapter(() => providerBase));
-  const bundle: GatewayBundle = { config, adapters, health: new CircuitBook(config.circuit), meter: meter as unknown as MeterPort };
+  const bundle: GatewayBundle = { config, adapters, health: new CircuitBook(config.circuit), meter: meter as unknown as MeterPort, providerSwitches: allProvidersOn() };
   deps = {
     ...production,
     session: buildSessionReader(env, {}, ports),

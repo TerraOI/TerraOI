@@ -17,6 +17,7 @@ import {
   registryOf,
   syntheticContext,
   testConfiguration,
+  allProvidersOn,
 } from "./gateway-fixtures";
 
 /**
@@ -243,6 +244,7 @@ describe("finish_reason of the OpenAI-compatible providers (issue #87)", () => {
         adapters: registryOf(adapters.deepseek()),
         health: new CircuitBook(testConfiguration().circuit),
         meter: recordingMeter(),
+        providerSwitches: allProvidersOn(),
       },
     );
 
@@ -292,6 +294,7 @@ describe("gateway: public compose through DeepSeek / OpenRouter (F19 reserve + a
         adapters: registryOf(deepseek),
         health: new CircuitBook(testConfiguration().circuit),
         meter,
+        providerSwitches: allProvidersOn(),
       },
     );
     expect(result.ok).toBe(true);
@@ -340,6 +343,7 @@ describe("gateway: public compose through DeepSeek / OpenRouter (F19 reserve + a
         adapters: registryOf(openrouter),
         health: new CircuitBook(testConfiguration().circuit),
         meter,
+        providerSwitches: allProvidersOn(),
       },
     );
     expect(result.ok).toBe(true);
@@ -387,6 +391,7 @@ describe("clearance: non-public payloads never reach DeepSeek or OpenRouter", ()
         adapters: registryOf(deepseek, openrouter),
         health: new CircuitBook(testConfiguration().circuit),
         meter: recordingMeter(),
+        providerSwitches: allProvidersOn(),
       },
     );
     expect(result.ok).toBe(false);
@@ -427,6 +432,7 @@ describe("clearance: non-public payloads never reach DeepSeek or OpenRouter", ()
         adapters: registryOf(deepseek, openrouter),
         health: new CircuitBook(testConfiguration().circuit),
         meter: recordingMeter(),
+        providerSwitches: allProvidersOn(),
       },
     );
     expect(result).toMatchObject({ ok: false, status: "unavailable", reason: "no_eligible_provider" });

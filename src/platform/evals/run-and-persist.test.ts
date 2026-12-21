@@ -11,6 +11,7 @@ import {
   RUN_ID,
   syntheticContext,
   testConfiguration,
+  allProvidersOn,
 } from "@/platform/gateway/gateway-fixtures";
 import { CircuitBook } from "@/platform/gateway/circuit";
 import type { FetchImpl } from "@/platform/tenancy/tenant-rpc";
@@ -86,6 +87,7 @@ describe("runExpertEvalAndPersist", () => {
         adapters: registryOf(adapter),
         health: book,
         meter,
+        providerSwitches: allProvidersOn(),
       },
       recordDeps: { postgrestBaseUrl: "http://127.0.0.1:1", publishableKey: PUBLISHABLE_KEY, fetchImpl },
     });
@@ -136,6 +138,7 @@ describe("runExpertEvalAndPersist", () => {
         adapters: registryOf(adapter),
         health: book,
         meter: recordingMeter(),
+        providerSwitches: allProvidersOn(),
       },
       recordDeps: { postgrestBaseUrl: "http://127.0.0.1:1", publishableKey: PUBLISHABLE_KEY, fetchImpl },
     });
@@ -187,6 +190,7 @@ describe("runExpertEvalAndPersist", () => {
         adapters: registryOf(adapter),
         health: book,
         meter: recordingMeter(),
+        providerSwitches: allProvidersOn(),
       },
       recordDeps: { postgrestBaseUrl: "http://127.0.0.1:1", publishableKey: PUBLISHABLE_KEY, fetchImpl },
     });
@@ -252,6 +256,7 @@ describe("runExpertEvalAndPersist", () => {
         adapters: registryOf(adapter),
         health: book,
         meter: recordingMeter(),
+        providerSwitches: allProvidersOn(),
       },
       recordDeps: { postgrestBaseUrl: "http://127.0.0.1:1", publishableKey: PUBLISHABLE_KEY, fetchImpl },
     });
@@ -298,6 +303,7 @@ describe("runExpertEvalAndPersist", () => {
         adapters: registryOf(adapter),
         health: book,
         meter: recordingMeter(),
+        providerSwitches: allProvidersOn(),
       },
       recordDeps: { postgrestBaseUrl: "http://127.0.0.1:1", publishableKey: PUBLISHABLE_KEY, fetchImpl },
     });

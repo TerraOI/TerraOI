@@ -12,6 +12,7 @@ import {
   RUN_ID,
   syntheticContext,
   testConfiguration,
+  allProvidersOn,
 } from "@/platform/gateway/gateway-fixtures";
 import { CircuitBook } from "@/platform/gateway/circuit";
 import type { AdapterCallOutcome } from "@/platform/gateway/adapters";
@@ -45,6 +46,7 @@ function harness(
       adapters: registryOf(...adapters),
       health: book,
       meter,
+      providerSwitches: allProvidersOn(),
       clock: () => T0,
     },
   };
