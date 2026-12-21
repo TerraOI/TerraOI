@@ -26,6 +26,25 @@ function fakeDecompression(chunks: Uint8Array[], options: { reuse?: boolean } = 
   };
 }
 
+/** Runs `run` with `Uint8Array` swapped for a subclass that records the largest length allocated. */
+async function largestAllocation<T>(run: () => Promise<T>): Promise<{ result: T; bytes: number }> {
+  let bytes = 0;
+  class Tracked extends Uint8Array {
+    // Every constructor form (a length, an array, a buffer view) goes through; only lengths count.
+    constructor(...args: unknown[]) {
+      super(...(args as [ArrayBuffer, number, number]));
+      if (typeof args[0] === "number") bytes = Math.max(bytes, args[0]);
+    }
+  }
+  vi.stubGlobal("Uint8Array", Tracked);
+  try {
+    const result = await run();
+    return { result, bytes };
+  } finally {
+    vi.stubGlobal("Uint8Array", Object.getPrototypeOf(Tracked) as typeof Uint8Array);
+  }
+}
+
 afterEach(() => {
   vi.unstubAllGlobals();
 });
@@ -60,6 +79,33 @@ describe("inflateBounded memory", () => {
     expect([...result.data]).toEqual([5, 5, 5, 6, 6]);
     // Kept data owns only its bytes: the 100-byte hint buffer is not retained behind a view.
     expect(result.data.buffer.byteLength).toBe(5);
+  });
+
+  it("does not allocate a declared size the output has not earned (a ZIP entry that lies big)", async () => {
+    // A ZIP entry can declare 4 GiB and inflate to one byte; the hint is then the whole budget.
+    // Repeated over many entries, an up-front hint buffer would be 64 MiB allocated per byte charged.
+    vi.stubGlobal("DecompressionStream", fakeDecompression([new Uint8Array([9])], { reuse: true }));
+    const budget = 64 * 1024 * 1024;
+    const largest = await largestAllocation(() => inflateBounded(new Uint8Array(1), budget, "deflate-raw", budget));
+    expect(largest.result.ok).toBe(true);
+    if (!largest.result.ok) throw new Error("unreachable");
+    expect([...largest.result.data]).toEqual([9]);
+    expect(largest.bytes).toBeLessThan(1024 * 1024);
+  });
+
+  it("allocates the hint once the output has earned it, and returns the output whole", async () => {
+    const piece = 512 * 1024;
+    const chunks = [1, 2, 3].map((v) => new Uint8Array(piece).fill(v));
+    vi.stubGlobal("DecompressionStream", fakeDecompression(chunks, { reuse: true }));
+    const hint = 4 * 1024 * 1024;
+    const largest = await largestAllocation(() => inflateBounded(new Uint8Array(1), hint, "deflate-raw", hint));
+    expect(largest.result.ok).toBe(true);
+    if (!largest.result.ok) throw new Error("unreachable");
+    expect(largest.result.data.byteLength).toBe(3 * piece);
+    expect([largest.result.data[0], largest.result.data[piece], largest.result.data[2 * piece]]).toEqual([1, 2, 3]);
+    expect(largest.result.data.buffer.byteLength).toBe(3 * piece);
+    // Past the threshold the hint's one buffer is used, not a doubling chain.
+    expect(largest.bytes).toBe(hint);
   });
 
   it("with a size hint the output overruns but the budget allows, still returns all of it", async () => {

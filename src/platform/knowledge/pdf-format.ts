@@ -1068,6 +1068,9 @@ export async function inflateStream(stream: PdfStreamData, budgetBytes: number):
 
 export type InflateResult = { ok: true; data: Uint8Array } | { ok: false; reason: "budget" | "corrupt" };
 
+/** Output an inflate must produce before a size hint's buffer is allocated (see `inflateBounded`). */
+const HINT_EARNED_BYTES = 1024 * 1024;
+
 /**
  * zlib inflate with a hard output cap (plan §7.2 step 2: decompression limits). A stream that
  * expands past the budget is stopped *while it is being read* and reported as `budget` — that is
@@ -1076,10 +1079,11 @@ export type InflateResult = { ok: true; data: Uint8Array } | { ok: false; reason
  *
  * Memory (128 MB isolates): the output is never held twice. One output chunk is returned as is.
  * With `expectedSize` (a ZIP entry's declared size, which is also its cap) one buffer of that size,
- * never more than the budget, is allocated up front and each chunk is copied in as it arrives, so
- * the peak is the output plus one chunk; output short of the hint is returned as an exact copy, so
- * the hint's buffer is not kept behind a view. The hint changes no outcome: the budget alone decides
- * `budget`, and output past the hint still inflates within it (the buffer grows).
+ * never more than the budget, is allocated once the output reaches `HINT_EARNED_BYTES` (or the
+ * hint, if smaller), and each chunk is copied in as it arrives, so the peak is the output plus at
+ * most `HINT_EARNED_BYTES`; output short of the hint is returned as an exact copy, so the hint's
+ * buffer is not kept behind a view. The hint changes no outcome: the budget alone decides `budget`,
+ * and output past the hint still inflates within it (the buffer grows).
  */
 export async function inflateBounded(
   data: Uint8Array,
@@ -1090,12 +1094,30 @@ export async function inflateBounded(
 ): Promise<InflateResult> {
   if (budgetBytes <= 0) return { ok: false, reason: "budget" };
   const hint = expectedSize !== undefined && expectedSize > 0 ? Math.min(Math.floor(expectedSize), budgetBytes) : 0;
+  // The hint is a header's claim, not output: its buffer is allocated only once the output has
+  // reached `earned`, so every hint-sized allocation is backed by at least that much charged budget
+  // (an entry that declares 4 GiB and inflates to one byte costs one byte, however often repeated).
+  // Until then chunks are copied out (a producer may reuse its buffer), costing at most `earned`.
+  const earned = Math.min(hint, HINT_EARNED_BYTES);
+  let staged: Uint8Array[] | null = null;
   let out: Uint8Array | null = null;
   let first: Uint8Array | null = null;
   let chunks: Uint8Array[] | null = null;
   const result = await meterInflate(data, budgetBytes, format, (chunk, offset) => {
     if (hint > 0) {
-      if (!out) out = new Uint8Array(hint);
+      if (!out && offset + chunk.byteLength < earned) {
+        (staged ??= []).push(chunk.slice());
+        return;
+      }
+      if (!out) {
+        out = new Uint8Array(Math.max(hint, Math.min(budgetBytes, offset + chunk.byteLength)));
+        let at = 0;
+        for (const piece of staged ?? []) {
+          out.set(piece, at);
+          at += piece.byteLength;
+        }
+        staged = null;
+      }
       if (offset + chunk.byteLength > out.byteLength) {
         // Past the hint and still within the budget: grow, never past the budget.
         const grown = new Uint8Array(Math.min(budgetBytes, Math.max(out.byteLength * 2, offset + chunk.byteLength)));
@@ -1113,7 +1135,9 @@ export async function inflateBounded(
   const size = result.size;
   const buffered = out as Uint8Array | null;
   if (buffered) return { ok: true, data: size === buffered.byteLength ? buffered : buffered.slice(0, size) };
-  const list = chunks as Uint8Array[] | null;
+  const pieces = staged as Uint8Array[] | null;
+  if (pieces && pieces.length === 1) return { ok: true, data: pieces[0]! };
+  const list = pieces ?? (chunks as Uint8Array[] | null);
   if (!list) return { ok: true, data: (first as Uint8Array | null) ?? new Uint8Array(0) };
   const joined = new Uint8Array(size);
   let offset = 0;
