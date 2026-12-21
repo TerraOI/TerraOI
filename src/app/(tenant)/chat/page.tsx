@@ -1,7 +1,9 @@
 import { headers } from "next/headers";
+import { redirect } from "next/navigation";
 
 import { chatEnv, DEV_HOST_OPTIONS, readChatPageState } from "@/platform/chat/adapters";
 import { chatHistoryStore, readChatHistory } from "@/platform/chat/conversation-list";
+import { LOGIN_PATH } from "@/platform/identity/http-response";
 import { transcriptTurns } from "@/platform/chat/transcript";
 
 import { ChatWorkspace } from "./chat-workspace";
@@ -32,6 +34,10 @@ export default async function ChatPage({
   const requested = typeof params.c === "string" ? params.c : null;
 
   if (state.kind === "blocked") {
+    // `/` on a live tenant lands here, so a visitor without a session goes on to sign in, as `/forms`
+    // and `/admin` send them (#530). `/login` never redirects without a session, so this cannot loop.
+    if (state.reason === "no_session") redirect(LOGIN_PATH);
+
     // One safe sentence, chosen by the merged tenancy resolver: it names no tenant, no host and no
     // role, so this page cannot be used to probe which workspaces exist (SAFE_FAILURE_MESSAGE, §8.2).
     return (

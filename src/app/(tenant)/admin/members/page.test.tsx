@@ -12,6 +12,8 @@ vi.mock("next/navigation", () => ({
   redirect: (location: string) => {
     throw new Error(`NEXT_REDIRECT:${location}`);
   },
+  // The invite form on this page refreshes the route after a successful invite.
+  useRouter: () => ({ refresh: () => undefined }),
 }));
 vi.mock("next/link", () => ({
   default: ({ href, children }: { href: string; children: React.ReactNode }) => (

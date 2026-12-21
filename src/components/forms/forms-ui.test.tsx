@@ -232,6 +232,117 @@ describe("FormRenderer", () => {
     });
   });
 
+  describe("a draft id that arrives after the values changed", () => {
+    const json = (body: unknown, status: number) =>
+      new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+    const SUBMITTED = { ok: true, state: "submitted", submissionId: SUPERSEDED_ID };
+    const FILLED = { airframe_check: "Tether checked", battery_pct: 92, weather_notes: "Wind 4 m/s" };
+
+    /** The first request is held open, so the test decides what happens before its response lands. */
+    function renderWithHeldRequest() {
+      let release!: (response: Response) => void;
+      const fetchMock = vi
+        .fn()
+        .mockReturnValueOnce(new Promise<Response>((resolve) => (release = resolve)))
+        .mockResolvedValueOnce(json(SUBMITTED, 200));
+      vi.stubGlobal("fetch", fetchMock);
+      render(
+        <FormRenderer
+          template={uavTemplate}
+          fields={extractFormFields(uavTemplate)}
+          csrfToken="csrf-123"
+          initialValues={FILLED}
+        />,
+      );
+      return { fetchMock, release: (response: Response) => release(response) };
+    }
+
+    const sentBody = (fetchMock: ReturnType<typeof vi.fn>, call: number) =>
+      JSON.parse(String(fetchMock.mock.calls[call]?.[1]?.body)) as Record<string, unknown>;
+    const idle = (name: string) =>
+      waitFor(() => expect((screen.getByRole("button", { name }) as HTMLButtonElement).disabled).toBe(false));
+
+    it("an edit made while a draft save is in flight is submitted, not the draft saved before it", async () => {
+      const { fetchMock, release } = renderWithHeldRequest();
+
+      fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
+      await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+      fireEvent.change(screen.getByLabelText(/battery pct/i), { target: { value: "64" } });
+      release(json({ ok: true, state: "draft", submissionId: SUBMISSION_ID }, 201));
+      await idle("Save draft");
+      // The saved draft holds 92; the screen says 64, so nothing claims the screen is saved.
+      const banner = screen.queryByRole("status");
+
+      fireEvent.click(screen.getByRole("button", { name: "Submit form" }));
+      await waitFor(() => expect(screen.getByText(/Form submitted/i)).toBeTruthy());
+
+      const body = sentBody(fetchMock, 1);
+      expect(body).not.toHaveProperty("submissionId");
+      expect(body).toMatchObject({ action: "submit", values: { ...FILLED, battery_pct: 64 } });
+      expect(banner).toBeNull();
+    });
+
+    it("a failed submit that left a draft behind is retried against that draft", async () => {
+      const { fetchMock, release } = renderWithHeldRequest();
+
+      fireEvent.click(screen.getByRole("button", { name: "Submit form" }));
+      await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+      release(json({ ok: false, code: "unavailable", message: "Try again.", draftSubmissionId: SUBMISSION_ID }, 503));
+      await idle("Submit form");
+
+      fireEvent.click(screen.getByRole("button", { name: "Submit form" }));
+      await waitFor(() => expect(screen.getByText(/Form submitted/i)).toBeTruthy());
+      expect(sentBody(fetchMock, 1)).toMatchObject({ action: "submit", submissionId: SUBMISSION_ID });
+    });
+
+    it("an edit made while that submit was in flight is submitted, not the draft it left behind", async () => {
+      const { fetchMock, release } = renderWithHeldRequest();
+
+      fireEvent.click(screen.getByRole("button", { name: "Submit form" }));
+      await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+      fireEvent.change(screen.getByLabelText(/battery pct/i), { target: { value: "64" } });
+      release(json({ ok: false, code: "unavailable", message: "Try again.", draftSubmissionId: SUBMISSION_ID }, 503));
+      await idle("Submit form");
+
+      fireEvent.click(screen.getByRole("button", { name: "Submit form" }));
+      await waitFor(() => expect(screen.getByText(/Form submitted/i)).toBeTruthy());
+      const body = sentBody(fetchMock, 1);
+      expect(body).not.toHaveProperty("submissionId");
+      expect(body).toMatchObject({ action: "submit", values: { ...FILLED, battery_pct: 64 } });
+    });
+  });
+
+  it("moves focus to the confirmation that replaces the form, so it is read out (WCAG 4.1.3)", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValueOnce(
+        new Response(JSON.stringify({ ok: true, state: "submitted", submissionId: SUBMISSION_ID }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+      ),
+    );
+    render(
+      <FormRenderer
+        template={uavTemplate}
+        fields={extractFormFields(uavTemplate)}
+        csrfToken="csrf-123"
+        initialValues={{ airframe_check: "Tether checked", battery_pct: 92, weather_notes: "Wind 4 m/s" }}
+      />,
+    );
+    // Nothing takes focus while the form is on screen.
+    expect(document.activeElement).toBe(document.body);
+    const submit = screen.getByRole("button", { name: "Submit form" });
+    submit.focus();
+    fireEvent.click(submit);
+
+    const confirmation = await screen.findByRole("status");
+    expect(confirmation.textContent).toContain("Form submitted");
+    await waitFor(() => expect(document.activeElement).toBe(confirmation));
+    // Focusable by script only: it is not a stop in the tab order.
+    expect(confirmation.getAttribute("tabindex")).toBe("-1");
+  });
+
   it("prefills a linked correction with the submitted values and saves it as a new linked draft (#220 N2)", async () => {
     const fetchMock = vi.fn().mockResolvedValueOnce(
       new Response(JSON.stringify({ ok: true, state: "draft", submissionId: SUBMISSION_ID }), {

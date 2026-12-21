@@ -207,7 +207,12 @@ export function ChatPanel({ experts, notice, initial }: ChatPanelProps) {
       // is told where to look instead of being shown a partial answer. Before that, nothing is known.
       setError(connectionLostMessage(confirmed, initial !== undefined));
       setAnnouncement("");
-      if (!confirmed) giveBack();
+      if (!confirmed) {
+        // No stream ever opened to fill the pending assistant turn, so it goes, as on the non-ok
+        // stream path. The question stays on screen: whether the server kept it is not known.
+        setTurns((current) => current.slice(0, -1));
+        giveBack();
+      }
     } finally {
       setBusy(false);
     }
