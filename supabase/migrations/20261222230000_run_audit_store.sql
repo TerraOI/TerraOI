@@ -421,9 +421,9 @@ begin
     return;
   end if;
 
-  -- An answer is delivered only once `chat_complete_run_v1` has stored it, so the stored run has to
-  -- agree before the audit may say so.
-  if p_outcome = 'delivered' and v_run.completed_at is null then
+  -- An answer is delivered only once `chat_complete_run_v1` has stored it. That function sets the
+  -- answer and its status together; `completed_at` alone proves only that the run was closed.
+  if p_outcome = 'delivered' and (v_run.answer_status is null or v_run.answer_json is null) then
     return query select 'run_not_completed'::text, null::timestamptz;
     return;
   end if;
