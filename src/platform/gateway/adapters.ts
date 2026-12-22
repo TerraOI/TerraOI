@@ -3,6 +3,7 @@ import type { ProviderKey } from "@/contracts/keys";
 import type { TaskClass } from "@/contracts/provider-route";
 
 import type { ProviderEndpoint } from "./config";
+import type { EmbeddingAdapter } from "./embed";
 
 /**
  * The M1 provider adapters (plan §12.4 rows 1–2 "Local box contract", plus the `verify` provider of
@@ -355,6 +356,80 @@ export function createWorkersAiAdapter(options: WorkersAiAdapterOptions): Provid
         finishReason: "unknown",
         ...(usage === undefined ? {} : { usage }),
       };
+    },
+  };
+}
+
+export interface WorkersAiEmbeddingAdapterOptions {
+  accountId: string;
+  /** Read per call, as in `createWorkersAiAdapter`; absent means "do not send anything". */
+  apiToken: () => string | undefined;
+  /** The one model this deployment embeds with; the gateway compares it with the index's pin. */
+  route: EmbeddingAdapter["route"];
+  fetchImpl?: FetchImpl;
+}
+
+/** `count` finite, non-zero vectors of exactly `dimensions` values, or undefined. */
+function vectorsOf(reported: unknown, count: number, dimensions: number): number[][] | undefined {
+  if (!Array.isArray(reported) || reported.length !== count) return undefined;
+  const usable = reported.every(
+    (vector) =>
+      Array.isArray(vector) &&
+      vector.length === dimensions &&
+      vector.every((value) => typeof value === "number" && Number.isFinite(value)) &&
+      vector.some((value) => value !== 0),
+  );
+  return usable ? (reported as number[][]) : undefined;
+}
+
+/**
+ * Workers AI text embeddings: `{ text: [...] }` in, `result.data` out, one vector per text. The
+ * documented reply does not name the model, so the pin is held by the model in the URL and by the
+ * vector length. The documented path keeps the model's slashes literal, so only its segments are
+ * encoded. Not yet proven against a recorded staging reply (#396).
+ */
+export function createWorkersAiEmbeddingAdapter(options: WorkersAiEmbeddingAdapterOptions): EmbeddingAdapter {
+  const fetchImpl = options.fetchImpl ?? globalThis.fetch;
+  const { route } = options;
+  const model = route.model.split("/").map((part) => encodeURIComponent(part).replace(/^%40/, "@")).join("/");
+  const url = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(options.accountId)}/ai/run/${model}`;
+
+  return {
+    route,
+    async embed({ texts, timeoutMs }) {
+      const token = options.apiToken();
+      if (token === undefined || token.length === 0) return { ok: false, kind: "provider_denied" };
+      const response = await post(
+        url,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+          body: JSON.stringify({ text: texts }),
+        },
+        timeoutMs,
+        fetchImpl,
+      );
+      if ("failure" in response) return { ok: false, kind: response.failure.kind };
+
+      if (!response.ok) {
+        const { kind } = classifyStatus(response.status, await readOutcomeText(response));
+        const refusedKey = response.status === 401 || response.status === 403;
+        return { ok: false, kind: kind === "provider_denied" && !refusedKey ? "request_rejected" : kind };
+      }
+      let body: string;
+      try {
+        body = await response.text();
+      } catch (error) {
+        // The timeout covers the body too: a slow reply may be this document's, a cut socket is not.
+        return { ok: false, kind: classifyThrown(error).kind };
+      }
+      if (body.length === 0) return { ok: false, kind: "empty_reply" };
+      const envelope = asRecord(parseJson(body));
+      const vectors =
+        envelope?.["success"] === true
+          ? vectorsOf(asRecord(envelope["result"])?.["data"], texts.length, route.dimensions)
+          : undefined;
+      return vectors === undefined ? { ok: false, kind: "invalid_output" } : { ok: true, vectors };
     },
   };
 }
