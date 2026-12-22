@@ -15,7 +15,7 @@ T-302b merged the RPCs that submit, review and withdraw a knowledge submission. 
 
 ## Decision
 
-1. **Add `list_knowledge_submissions_v1(p_organisation_id, p_scope)`** in `20261223060000_list_knowledge_submissions.sql`, with a strict client in `src/platform/knowledge/submission-list.ts`. It is `SECURITY INVOKER`, so the merged row policies stay the ceiling and the function only narrows them. No table, policy or merged function changes.
+1. **Add `list_knowledge_submissions_v1(p_organisation_id, p_scope)`** in `20261223072000_list_knowledge_submissions.sql`, with a strict client in `src/platform/knowledge/submission-list.ts`. It is `SECURITY INVOKER`, so the merged row policies stay the ceiling and the function only narrows them. No table, policy or merged function changes.
 
    | Scope | Rows | Order |
    |---|---|---|
