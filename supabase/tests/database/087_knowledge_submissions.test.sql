@@ -3,7 +3,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(106);
+select plan(108);
 
 -- ---------------------------------------------------------------- helpers
 create function pg_temp.try_submit(
@@ -915,11 +915,22 @@ select is((select count(*) filter (where not allowed and refused_reason = 'audie
 reset role;
 
 -- ---------------------------------------------------------------- 102-104 nothing new is revealed
+-- The run rule and a null class both raise 22023, so 102 reads the message to tell which one refused.
+create function pg_temp.audiences_error(p_organisation_id uuid, p_run uuid) returns text
+language plpgsql security invoker as $fn$
+begin
+  perform count(*) from public.knowledge_submission_audiences_v1(p_organisation_id, '{}'::uuid[], p_run);
+  return 'no error';
+exception when others then
+  return sqlstate || ' ' || sqlerrm;
+end;
+$fn$;
 set local role authenticated;
 set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000b1';
-select is(pg_temp.try_audiences('22222222-2222-4222-8222-222222222222', '{}'::uuid[],
-  (select id from fx_runs where name = 'cls_internal')), '22023',
-  '102 a company1 run named under company2 scope is refused before any class is read');
+select is(pg_temp.audiences_error('22222222-2222-4222-8222-222222222222',
+  (select id from fx_runs where name = 'cls_internal')),
+  '22023 the named run is not an answered run of this caller (FAQ-0025)',
+  '102 a company1 run named under company2 scope is refused by the run rule, before the class step');
 select is((select count(*) filter (where a.collection_id = '52000000-0000-4000-8000-000000000001' and not a.allowed)::text
                   || '/' || count(*) filter (where a.collection_id in (select collection_id from cls_targets))::text
              from public.knowledge_submission_audiences_v1('22222222-2222-4222-8222-222222222222', '{}'::uuid[],
@@ -936,7 +947,7 @@ select is((select count(*) filter (where a.collection_id = '51000000-0000-4000-8
   '1/0', '104 a non-member of Site A is refused the public library for an internal run and is not shown Site A''s collection');
 reset role;
 
--- ---------------------------------------------------------------- 105-106 the shared helper
+-- ---------------------------------------------------------------- 105-108 the shared helper
 select is(has_function_privilege('anon', 'public.submission_data_class(text,uuid,uuid[])', 'execute'), false,
   '105 anon cannot execute submission_data_class');
 create temp table cls_helper (who text primary key, run_class text);
@@ -955,6 +966,32 @@ reset role;
 select is((select string_agg(who || '=' || coalesce(run_class, 'null'), ' ' order by who) from cls_helper),
   'other=null owner=internal',
   '106 called directly, the helper gives a run''s class to its owner and null to a co-worker');
+
+-- a2 is a company1 member outside Site A. The context class is valid, so a null can only come from the
+-- named version or run; the last label in each list is the control a2 can see.
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a2';
+select is((select string_agg(v.label || '=' || coalesce(public.submission_data_class('public', null, array[v.id]), 'null'),
+                             ' ' order by v.label)
+             from public.set_tenant_scope('11111111-1111-4111-8111-111111111111')
+            cross join (values
+              ('company2', '72000000-0000-4000-8000-000000000001'::uuid),
+              ('missing', 'd3020000-0000-4000-8000-0000000001ff'::uuid),
+              ('site-a', '71000000-0000-4000-8000-000000000002'::uuid),
+              ('visible', '71000000-0000-4000-8000-000000000001'::uuid)) as v(label, id)),
+  'company2=null missing=null site-a=null visible=public',
+  '107 another tenant''s version, another project''s and one that does not exist all give null, so they cannot be told apart');
+select is((select string_agg(r.label || '=' || coalesce(public.submission_data_class('public', r.id, '{}'::uuid[]), 'null'),
+                             ' ' order by r.label)
+             from public.set_tenant_scope('11111111-1111-4111-8111-111111111111')
+            cross join (values
+              ('colleague', (select id from fx_runs where name = 'cls_internal')),
+              ('company2', (select id from fx_runs where name = 'cls_b1')),
+              ('missing', 'd3020000-0000-4000-8000-0000000001ff'::uuid),
+              ('own', (select id from fx_runs where name = 'cls_a2'))) as r(label, id)),
+  'colleague=null company2=null missing=null own=internal',
+  '108 a colleague''s run, another tenant''s and one that does not exist all give null too');
+reset role;
 
 select * from finish();
 rollback;
