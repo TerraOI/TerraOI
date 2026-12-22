@@ -14,7 +14,7 @@ import {
   type ChatSessionPorts,
 } from "./adapters";
 import { CONVERSATION_ID, ORG_COMPANY1, ORG_COMPANY2, RUN_ID, USER_A2, USER_ACCESS_TOKEN, contextFor } from "./chat-fixtures";
-import { NOT_WIRED_CATALOG, NOT_WIRED_SEARCH } from "./deps";
+import { NOT_WIRED_CATALOG } from "./deps";
 import { handleChatPost } from "./http";
 import { CHAT_RPCS } from "./store";
 
@@ -47,9 +47,9 @@ describe("chatPostgrestBase — chat RPCs go to PostgREST, not the project root 
  * driven by the real `fetch`, so "nothing dialled" means nothing arrived on a socket.
  *
  * Only one listener is needed: on `main` the database (Auth's project URL, and PostgREST under it)
- * is the one base URL the root reads from its bindings. Model and search calls have no base URL to
- * point anywhere — the gateway bundle is `null` and search is `NOT_WIRED_SEARCH` — which the
- * `runDeps` assertions below pin directly.
+ * is the one base URL the root reads from its bindings, and corpus search dials the same one
+ * (`search.test.ts`). Model calls have no base URL to point anywhere — the gateway bundle is `null` —
+ * which the `runDeps` assertions below pin directly.
  *
  * Every value here is synthetic (AGENTS.md §4.6-4.7): the "keys" are shape-only strings.
  */
@@ -140,10 +140,17 @@ describe("buildChatHttpDeps — the production root fails closed with nothing bo
     expect(buildChatHttpDeps({}, { waitUntil }).waitUntil).toBe(waitUntil);
   });
 
-  it("runDeps wires no search and no gateway, and a null token gives a store that dials nothing", async () => {
+  it("runDeps wires no gateway, and a null token gives a store and a search that dial nothing", async () => {
     const context = contextFor();
     const run = buildChatHttpDeps(loopbackEnv()).runDeps(context, null);
-    expect(run.search).toBe(NOT_WIRED_SEARCH);
+    const search = await run.search.search({
+      context,
+      question: "Was grid four surveyed twice?",
+      serviceKey: "uav-compliance",
+      projectId: null,
+      collectionIds: ["2c000000-0000-4000-8000-000000000001"],
+    });
+    expect(search).toMatchObject({ packs: [], diagnostics: "backend_failure" });
     expect(run.gateway).toBeNull();
 
     const result = await run.store.getRun(context, { runId: RUN_ID });

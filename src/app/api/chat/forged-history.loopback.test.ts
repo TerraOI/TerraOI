@@ -473,13 +473,13 @@ describe("chatRequest with the production run deps, over two sockets", () => {
       expect(frame.event).toBe("progress");
       expect(PROGRESS_TYPES).toContain(frame.data.type);
     }
-    // NOT_WIRED_SEARCH gives no packs and the gateway is null: the answer is the expert's own
-    // published no_evidence sentence, with no claims (§9.3).
+    // The expert has no collection bindings yet, so the search is refused before it is dialled: the
+    // answer is the expert's own published unavailable sentence, with no claims (§9.3, ADR-0009).
     expect(last?.data).toMatchObject({
-      status: "refused",
-      refusalKey: "no_evidence",
+      status: "unavailable",
+      refusalKey: "unavailable",
       claims: [],
-      summary: findExpert(EXPERT_KEY)?.refusalTemplates.no_evidence,
+      summary: findExpert(EXPERT_KEY)?.refusalTemplates.unavailable,
     });
   });
 

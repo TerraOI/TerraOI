@@ -12,8 +12,8 @@ import type { EvidencePackEntry } from "@/platform/agents/compose";
  *
  * T-104 is the walking skeleton at the end of the loop, so it needs three things other packets own:
  * a persistence store (this packet's SQL, `store.ts`), an expert registry (T-113's `expert_versions`
- * and T-102c's `expert_grants`), and a corpus search (T-114's `search_corpus_v1`). Two of those three
- * do not exist yet on `main`, so this module states the port and ships a **closed** default for each:
+ * and T-102c's `expert_grants`), and a corpus search (T-114's `search_corpus_v1`, wired by
+ * `search.ts`). This module states the ports and ships a **closed** default for one not wired yet:
  * an un-wired seam refuses, and refuses without dialling anything. That is the plan's rule for a
  * degraded search lane made visible rather than hidden (§8.1: reduced search quality is stated, not
  * hidden), and the alternative — inventing a search or an expert table in the wrong lane — is the
@@ -29,7 +29,7 @@ export type RetrievalDiagnostics =
   | "historical_gap"
   | "index_unavailable"
   | "backend_failure"
-  /** This deployment has no corpus search yet (T-114 unmerged): nothing was dialled. */
+  /** A binding, the service or the release's collections are missing: nothing was dialled. */
   | "not_wired";
 
 export interface RetrievalOutcome {
@@ -48,6 +48,8 @@ export interface CorpusSearch {
     question: string;
     serviceKey: ServiceKey;
     projectId: string | null;
+    /** The resolved release's collection bindings (D-13). Empty is refused, never "every collection". */
+    collectionIds: readonly string[];
   }): Promise<RetrievalOutcome>;
 }
 
@@ -101,12 +103,6 @@ export interface RefusalNotice {
   /** Employee-visible text, from the expert's own refusal template where one exists. */
   message: string;
 }
-
-export const NOT_WIRED_SEARCH: CorpusSearch = {
-  async search() {
-    return { packs: [], corpusGenerations: [], mode: "lexical_only", diagnostics: "not_wired" };
-  },
-};
 
 export const NOT_WIRED_CATALOG: ExpertCatalog = {
   async grants() {

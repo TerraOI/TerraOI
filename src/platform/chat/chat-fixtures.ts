@@ -264,7 +264,7 @@ export function searchReturning(outcome: Partial<RetrievalOutcome> = {}): Corpus
         packs: [],
         corpusGenerations: [],
         mode: "lexical_only",
-        diagnostics: "not_wired",
+        diagnostics: "no_accessible_evidence",
         ...outcome,
       };
     },

@@ -12,6 +12,7 @@ import type {
   RefusalNotice,
   GatewayBundle,
   PreDeliveryRecheck,
+  RetrievalDiagnostics,
   RetrievalOutcome,
 } from "./deps";
 import { QUESTION_DATA_CLASS } from "./deps";
@@ -140,6 +141,9 @@ async function withholdReason(
   if (!state.tenantOn) return "tenant_off";
   return null;
 }
+
+/** The search did not run to an end, so it says nothing about the corpus (ADR-0009 rule 2). */
+const SEARCH_FAILED: readonly RetrievalDiagnostics[] = ["backend_failure", "index_unavailable", "not_wired"];
 
 export type ChatInput = { context: TenantContext; request: ChatRequest };
 
@@ -293,15 +297,16 @@ export async function streamChat(input: ChatInput, prepared: PreparedChat, deps:
   deps.emit(progress("routing", context, run, conversationId, iso(now), { expertKey: expert.key, confidence: 1 }));
   deps.emit(progress("searching", context, run, conversationId, iso(now)));
 
-  // 6. Retrieval through T-114's seam. An un-wired seam returns no packs (deps.ts), which lands in
-  //    the same `refused` outcome as a corpus that genuinely cannot answer — a degraded lane is
-  //    labelled, never quietly taken (§8.1).
+  // 6. Retrieval through T-114's seam, narrowed to the expert's service and collections (D-13). A
+  //    search that did not run ends `unavailable`, never as a corpus that cannot answer (ADR-0009).
   const retrieval: RetrievalOutcome = await deps.search.search({
     context,
     question: request.message.text,
     serviceKey,
     projectId,
+    collectionIds: expert.collectionBindings,
   });
+  const searchFailed = SEARCH_FAILED.includes(retrieval.diagnostics);
   const packs: readonly EvidencePackEntry[] = retrieval.packs;
   // The lexical-only lane is labelled whether or not it found evidence: an answer composed from it
   // is of reduced search quality, and the protocol states that rather than hiding it.
@@ -312,7 +317,7 @@ export async function streamChat(input: ChatInput, prepared: PreparedChat, deps:
   let answer: AnswerValue;
   let audit: ComposeAudit | null = null;
 
-  if (packs.length === 0) {
+  if (!searchFailed && packs.length === 0) {
     // No evidence: no model is dialled at all. `composeAnswer` makes exactly this choice
     // (compose.ts:247-258) and uses the expert's own `no_evidence` template; the text is therefore
     // the expert's in both cases, and this branch exists so an unwired gateway is never needed to
@@ -328,8 +333,8 @@ export async function streamChat(input: ChatInput, prepared: PreparedChat, deps:
       retrieval.corpusGenerations,
       iso(now),
     );
-  } else if (deps.gateway === null) {
-    // Evidence exists but no gateway is bound. Calling a provider from here is forbidden outright
+  } else if (searchFailed || deps.gateway === null) {
+    // The search failed, or evidence exists but no gateway is bound. Calling a provider from here is forbidden outright
     // (AGENTS.md §4.3), so the honest answer is that the assistant is unavailable — with the
     // retrieval facts kept in the run row.
     answer = templateAnswer(
