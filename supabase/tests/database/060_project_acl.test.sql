@@ -3,12 +3,13 @@
 -- Fixtures: merged seed (Site A project 410…001, site source 610…002 / chunk 81…0004, user …a1 on Site A,
 -- …a2 company1 not on Site A, …a3 suspended in company1, …b1 company2). 43-48 cover search, every purpose
 -- and the history read after a project membership is removed. 49-58 cover the vector lane and saved answers
--- after a project is archived and after a source is unbound (T-214 failure box). Citation-open and staging evidence are
+-- after a project is archived and after a source is unbound (T-214 failure box). 59-62 pin citation and
+-- history to the one shared decision, public.source_is_readable (T-214 box 3). Citation-open and staging evidence are
 -- deferred (T-104 / T-203).
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(58);
+select plan(62);
 
 -- ---------------------------------------------------------------- helpers
 create function pg_temp.try_scope(p_organisation_id uuid) returns text
@@ -572,6 +573,75 @@ select is(pg_temp.embedding_pair_count(), 2,
   '57 though the unbound chunk''s embedding still exists');
 select is((select result from t_out where case_name = 'pins_unbound_runs'), 'false|answer true|no-answer',
   '58 and only the saved answer that cites the unbound source is withheld (F17, F24)');
+
+-- ---------------------------------------------------------------- 59-62 cite and history share one function
+-- 45 and 47 show the two paths agree on one case, which two separate copies of the rule would also do.
+-- Here the shared decision itself is replaced, inside this transaction only (the rollback restores it):
+-- each path has to follow it, both when it refuses a source the caller may read and when it allows one the
+-- caller may not. A path with its own copy of the rule keeps its old answer and fails. State on entry is
+-- 58's: …a1 may read the Site A source and may not read the unbound one.
+insert into public.messages (organisation_id, conversation_id, role, body_text, data_class, run_id) values
+  ('11111111-1111-4111-8111-111111111111', '06000000-0000-4000-8000-000000000001', 'assistant',
+   'Synthetic summary for 060.', 'public', '06000000-0000-4000-8000-000000000002'),
+  ('11111111-1111-4111-8111-111111111111', '06000000-0000-4000-8000-000000000001', 'assistant',
+   'Synthetic summary for 060, bound source.', 'public', '06000000-0000-4000-8000-000000000003');
+
+-- Per source, Site A first: cite, then the resume read, then the history panel's read of the same run.
+create function pg_temp.try_history_flag(p_run_id uuid) returns text
+language plpgsql security invoker set search_path = public, pg_temp as $fn$
+declare v_run jsonb;
+begin
+  select m -> 'run' into v_run
+    from jsonb_array_elements(public.chat_load_conversation_v1('11111111-1111-4111-8111-111111111111',
+           '06000000-0000-4000-8000-000000000001') -> 'messages') as m
+   where m ->> 'runId' = p_run_id::text;
+  return coalesce(v_run ->> 'withheld', 'null') || '|'
+    || case when coalesce(v_run -> 'answer', 'null'::jsonb) = 'null'::jsonb then 'no-answer' else 'answer' end;
+exception when others then
+  return sqlstate::text;
+end;
+$fn$;
+create function pg_temp.try_shared_paths() returns text
+language sql security invoker set search_path = public, pg_temp as $fn$
+  select string_agg(pg_temp.try_authorize('11111111-1111-4111-8111-111111111111', s.source_id, 'cite') || ' '
+           || pg_temp.try_run_withheld('11111111-1111-4111-8111-111111111111', s.run_id) || ' '
+           || pg_temp.try_history_flag(s.run_id), ' / ' order by s.n)
+    from (values
+      (1, '61000000-0000-4000-8000-000000000002'::uuid, '06000000-0000-4000-8000-000000000002'::uuid),
+      (2, '61000000-0000-4000-8000-000000000001'::uuid, '06000000-0000-4000-8000-000000000003'::uuid)
+    ) as s (n, source_id, run_id);
+$fn$;
+
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+insert into t_out values ('shared_real', pg_temp.try_shared_paths());
+reset role;
+
+create or replace function public.source_is_readable(p_source_id uuid)
+returns boolean language sql stable security definer set search_path = public, pg_temp as $$ select false $$;
+set local role authenticated;
+insert into t_out values ('shared_refuses', pg_temp.try_shared_paths());
+reset role;
+
+create or replace function public.source_is_readable(p_source_id uuid)
+returns boolean language sql stable security definer set search_path = public, pg_temp as $$ select true $$;
+set local role authenticated;
+insert into t_out values ('shared_allows', pg_temp.try_shared_paths());
+reset role;
+
+select is((select result from t_out where case_name = 'shared_real'),
+  'true false|answer false|answer / false true|no-answer true|no-answer',
+  '59 control: cite, the resume read and the history read agree on a readable and an unreadable source');
+select is((select split_part(result, ' / ', 1) from t_out where case_name = 'shared_refuses'),
+  'false true|no-answer true|no-answer',
+  '60 when source_is_readable refuses the readable source, all three withhold it');
+select is((select split_part(result, ' / ', 2) from t_out where case_name = 'shared_allows'),
+  'true false|answer false|answer',
+  '61 when it allows the unreadable source, all three return it, so none keeps a second copy of the rule');
+select is((select split_part(result, ' / ', 2) from t_out where case_name = 'shared_refuses')
+  || ' / ' || (select split_part(result, ' / ', 1) from t_out where case_name = 'shared_allows'),
+  'false true|no-answer true|no-answer / true false|answer false|answer',
+  '62 and the two unchanged cases stay as they were');
 
 select * from finish();
 rollback;

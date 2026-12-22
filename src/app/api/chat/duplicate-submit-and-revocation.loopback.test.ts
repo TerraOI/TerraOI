@@ -258,11 +258,12 @@ beforeAll(async () => {
       membershipId: "6a000000-0000-4000-8000-000000000001",
       status: "active",
       roles: ["member"],
-      permittedServiceKeys: [SERVICE_KEY],
+      permittedServiceKeys: [],
       permittedProjectIds: [],
     }),
-    // The revision the request is admitted under: whatever the tenant's is when the turn starts.
     policyRevision: async () => db.policyRevision,
+    // The revision the request is admitted under: whatever the tenant's is when the turn starts.
+    currentAccess: async () => ({ permittedServiceKeys: [SERVICE_KEY], permittedProjectIds: [], policyRevision: db.policyRevision }),
   };
   const env: Partial<ChatEnv> = { SUPABASE_URL: databaseBase, SUPABASE_ANON_KEY: "synthetic-publishable-key-not-a-real-key" };
   const production = buildChatHttpDeps(env, { hostOptions: {} });
@@ -272,7 +273,7 @@ beforeAll(async () => {
   deps = {
     ...production,
     session: buildSessionReader(env, {}, ports),
-    catalog: catalogWith({ expertKey: EXPERT_KEY, serviceKey: SERVICE_KEY }),
+    catalogFor: () => catalogWith({ expertKey: EXPERT_KEY, serviceKey: SERVICE_KEY }),
     // The store and the re-check stay production's; only the search and the gateway are swapped in.
     runDeps: (context, accessToken) => ({ ...production.runDeps(context, accessToken), search, gateway: bundle }),
   };
