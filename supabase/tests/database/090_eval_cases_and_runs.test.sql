@@ -3,7 +3,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(66);
+select plan(70);
 
 -- ---------------------------------------------------------------- fixture helpers
 -- Prefer `set local` (same pattern as 010/013) so auth.uid() and role stick for the transaction.
@@ -835,6 +835,90 @@ update public.organisation_memberships
    set status = 'active'
  where organisation_id = '11111111-1111-4111-8111-111111111111'
    and user_id = '00000000-0000-4000-8000-0000000000a2';
+
+-- ---------------------------------------------------------------- 67–70 the case question is the run's own (#642)
+-- Interleaved history in a1's conversation (seq order): Q0 (above), A1, Q2, A5, A7, A6.
+-- Run R5 was asked Q0 but answered after Q2 was sent, so "the nearest earlier user message" is Q2.
+-- R7 was asked Q2. R6 records no question at all.
+-- R5, R7 and R6 and their messages use ids whose first 8 hex digits differ from R1's and A1's: the
+-- case key is PILOT-<run prefix>-<message prefix>, and a repeated key reads as a duplicate draft.
+insert into public.messages (id, organisation_id, conversation_id, role, body_text, data_class)
+values ('b2000000-0000-4000-8000-0000000000b2', '11111111-1111-4111-8111-111111111111', 'cccccccc-cccc-4ccc-8ccc-ccccccccccc1', 'user',
+        'Synthetic second question, sent while the first run was still running.', 'internal');
+insert into public.agent_runs (id, organisation_id, conversation_id, requested_by, user_message_id,
+                               idempotency_key, expert_key, status, data_class, policy_revision, completed_at)
+values ('a5000000-0000-4000-8000-0000000000a5', '11111111-1111-4111-8111-111111111111', 'cccccccc-cccc-4ccc-8ccc-ccccccccccc1', '00000000-0000-4000-8000-0000000000a1',
+        'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb0', 'idem-fb-5', 'uav-expert', 'answered', 'internal', 1, now()),
+       ('a7000000-0000-4000-8000-0000000000a7', '11111111-1111-4111-8111-111111111111', 'cccccccc-cccc-4ccc-8ccc-ccccccccccc1', '00000000-0000-4000-8000-0000000000a1',
+        'b2000000-0000-4000-8000-0000000000b2', 'idem-fb-7', 'uav-expert', 'answered', 'internal', 1, now()),
+       ('a6000000-0000-4000-8000-0000000000a6', '11111111-1111-4111-8111-111111111111', 'cccccccc-cccc-4ccc-8ccc-ccccccccccc1', '00000000-0000-4000-8000-0000000000a1',
+        null, 'idem-fb-6', 'uav-expert', 'answered', 'internal', 1, now());
+insert into public.messages (id, organisation_id, conversation_id, role, body_text, data_class, run_id)
+values ('b5000000-0000-4000-8000-0000000000b5', '11111111-1111-4111-8111-111111111111', 'cccccccc-cccc-4ccc-8ccc-ccccccccccc1', 'assistant',
+        'Synthetic late answer to the first question.', 'internal', 'a5000000-0000-4000-8000-0000000000a5'),
+       ('b7000000-0000-4000-8000-0000000000b7', '11111111-1111-4111-8111-111111111111', 'cccccccc-cccc-4ccc-8ccc-ccccccccccc1', 'assistant',
+        'Synthetic answer to the second question.', 'internal', 'a7000000-0000-4000-8000-0000000000a7'),
+       ('b6000000-0000-4000-8000-0000000000b6', '11111111-1111-4111-8111-111111111111', 'cccccccc-cccc-4ccc-8ccc-ccccccccccc1', 'assistant',
+        'Synthetic answer of a run with no recorded question.', 'internal', 'a6000000-0000-4000-8000-0000000000a6');
+
+select pg_temp.set_jwt('00000000-0000-4000-8000-0000000000a1');
+create temporary table t_fb_late on commit drop as
+    select public.draft_eval_case_from_feedback_v1(
+      '11111111-1111-4111-8111-111111111111',
+      jsonb_build_object(
+        'expert_key', 'uav-expert',
+        'question', 'Synthetic second question, sent while the first run was still running.',
+        'data_class', 'internal',
+        'rating', 'incorrect',
+        'derived_from_run_id', 'a5000000-0000-4000-8000-0000000000a5',
+        'derived_from_message_id', 'b5000000-0000-4000-8000-0000000000b5'
+      )
+    ) as case_id;
+select is(
+  (select question from public.eval_cases where id = (select case_id from t_fb_late)),
+  'Synthetic pilot question.',
+  '67 the case question is the rated run''s own question, not the nearest earlier one nor the body''s (#642)'
+);
+select is(
+  (select question from public.eval_cases where id = (select case_id from t_fb)),
+  'Synthetic pilot question.',
+  '68 a question text in the body is ignored'
+);
+-- Drafted into a table first: in a `where` clause the volatile function would run once per row.
+create temporary table t_fb_no_question on commit drop as
+    select public.draft_eval_case_from_feedback_v1(
+      '11111111-1111-4111-8111-111111111111',
+      jsonb_build_object(
+        'expert_key', 'uav-expert',
+        'data_class', 'internal',
+        'rating', 'incorrect',
+        'derived_from_run_id', 'a7000000-0000-4000-8000-0000000000a7',
+        'derived_from_message_id', 'b7000000-0000-4000-8000-0000000000b7'
+      )
+    ) as case_id;
+select is(
+  (select question from public.eval_cases where id = (select case_id from t_fb_no_question)),
+  'Synthetic second question, sent while the first run was still running.',
+  '69 a body with no question drafts the run''s own'
+);
+select is(
+  pg_temp.try_sql($$
+    select public.draft_eval_case_from_feedback_v1(
+      '11111111-1111-4111-8111-111111111111',
+      jsonb_build_object(
+        'expert_key', 'uav-expert',
+        'question', 'A question the run never recorded.',
+        'data_class', 'internal',
+        'rating', 'incorrect',
+        'derived_from_run_id', 'a6000000-0000-4000-8000-0000000000a6',
+        'derived_from_message_id', 'b6000000-0000-4000-8000-0000000000b6'
+      )
+    )
+  $$),
+  '22023',
+  '70 a run with no recorded question drafts nothing, whatever the body says'
+);
+reset role;
 
 select * from finish();
 rollback;

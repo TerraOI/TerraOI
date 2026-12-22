@@ -15,9 +15,10 @@ import { createChatStore, type ChatStore } from "./store";
  *   `withTenantRpc`: the tenant comes from `TenantContext` only, and the database refuses a run that is
  *   not the caller's own, another tenant's, a forged id or a suspended member (pgTAP 085).
  * - An Incorrect or Suggest-correction rating then drafts a `pilot` eval case through T-312's
- *   `draft_eval_case_from_feedback_v1` (#102). The question, expert and data class are read back from
- *   the caller's own stored run and conversation, never from the input, and the class is the highest of
- *   the question's and the run's (§6.2). A draft that cannot be made never undoes the rating.
+ *   `draft_eval_case_from_feedback_v1` (#102). The expert and data class are read back from the
+ *   caller's own stored run and conversation, never from the input, and the class is the highest of
+ *   the question's and the run's (§6.2). The case question is the database's: it reads the run's own
+ *   question through `agent_runs.user_message_id` and ignores the text sent here (#642). A draft that cannot be made never undoes the rating.
  *   Every draft is filed as `answerable`, whatever the run status; the lead can change it in review
  *   (#446, FAQ-0030).
  * - Correction text is data: stored and shown to reviewers, never interpreted (AGENTS.md §4.8).
@@ -68,7 +69,12 @@ function failed(reason: "invalid" | "refused" | "unavailable"): RateAnswerOutcom
   return { ok: false, reason, employeeMessage: FEEDBACK_MESSAGE[reason] };
 }
 
-/** The question and data class behind a run, read from the caller's own stored conversation. */
+/**
+ * The expert and data class behind a run, read from the caller's own stored conversation. The
+ * `question` is the nearest earlier user message, sent only because the draft body names one: the
+ * database replaces it with the run's own question (#642), which differs when a second question was
+ * sent while this run was still running.
+ */
 async function draftSource(
   store: Pick<ChatStore, "getRun" | "loadConversation">,
   context: TenantContext,
