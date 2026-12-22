@@ -8,7 +8,7 @@ Plan refs: §8.1 steps 4–5, §8.2, §12.4 (per-task chains), §16 (retrieval r
 - **History turns carry their class.** `AuthorizedHistoryTurn` gains a required `dataClass`, the stored message's class.
 - **The call uses the highest class.** `condenseQuery` calls the gateway with `maxDataClass` of the follow-up's class and every history turn's class.
 - **Every result returns the class of `searchedQuery`:** that maximum when `condensed`; the maximum of the follow-up and the previous user turn when that turn is the fallback; the follow-up's class when it is searched alone (including `unauthorized_history`).
-- **Accepted:** after a `client_confidential` or `restricted` answer, only the local box is cleared by default. If no cleared provider is available, the existing fallback query is used.
+- **Accepted:** after a `client_confidential` answer, only the local box is cleared by default (Workers AI is a tenant decision); after a `restricted` one, only the local box, with no tenant choice. If no cleared provider is available, the existing fallback query is used.
 - **Tests first:** a `restricted` assistant turn sends zero requests to a provider cleared only for `internal`; with no cleared provider the result is `skipped` / `unavailable` with the fallback query; each result reports the class above.
 
 ## Supervisor rulings to apply (2026-11-09)

@@ -4,10 +4,10 @@ Lane: 1 · Week: 2 · Protected: no · Depends on: T-103, T-104, T-114, T-115 ·
 Plan refs: §9.1, §9.3, §4.4, §6.2, §8.2, §16 (chat and white-label rows); F17, F23, F24, F29 (picker half)
 
 ## Supervisor rulings to apply (2026-12-22)
-[#679 ruling](https://github.com/TerraOI/TerraOI/issues/679#issuecomment-7965055529), reader half. These supersede anything below that disagrees. Ready to build; must be on `main` before launch, and **merges before** [T-104](./T-104-chat-skeleton.md)'s migration. This packet may edit `src/platform/chat/store.ts`, `transcript.ts` and their tests for it.
+[#679 ruling](https://github.com/TerraOI/TerraOI/issues/679#issuecomment-7965055529), reader half. These supersede anything below that disagrees. In review as [#742](https://github.com/TerraOI/TerraOI/pull/742); must be on `main` before launch, and **merges before** [T-104](./T-104-chat-skeleton.md)'s migration ([#722](https://github.com/TerraOI/TerraOI/pull/722)). This packet may edit `src/platform/chat/store.ts`, `transcript.ts` and their tests for it.
 - **`store.ts` accepts `userMessageId`** on the history's run object, optional and nullable.
 - **`transcriptTurns` places each answer after its own question.** Questions keep their `seq` order, and so do several answers to one question.
-- **Every question with no answer gets the `unavailable` notice**, not only the last one.
+- **Every question with no answer gets the `unavailable` notice**, not only the last one. Accepted: a question still being answered in another tab shows it until a reload.
 - **Fallback:** if any answer has no `userMessageId`, or names a question that is not in the history, the whole history keeps today's order and last-question notice. No answer is ever dropped.
 - **Tests first:** stored order Q1, Q2, A2, A1 renders as Q1, A1, Q2, A2; an unanswered question between answered ones gets the notice; a history without the key renders as today; an answer with a null or unknown question id is still shown; a withheld answer stays under its own question as a notice.
 
