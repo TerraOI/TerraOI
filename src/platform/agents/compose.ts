@@ -534,7 +534,8 @@ export async function composeAnswer(
         dataClass,
         messages,
         maxOutputUnits: input.expert.limits.maxOutputTokens,
-        callTimeoutMs: input.expert.limits.stageDeadlineMs,
+        // Below the stage deadline, so a hung provider leaves time for the next one (issue #635).
+        callTimeoutMs: Math.max(1, Math.floor(input.expert.limits.stageDeadlineMs / 2)),
         stageDeadlineMs: input.expert.limits.stageDeadlineMs,
         tenantPolicy: input.tenantPolicy,
         chain: composeChain,

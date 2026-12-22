@@ -385,6 +385,47 @@ describe("compose on the gateway (plan §12.4, §12.1)", () => {
   });
 });
 
+describe("a hung provider leaves time for the next one (issue #635)", () => {
+  const good = candidate([
+    claimOf("c1", "source_fact", "Calibrate the antenna", [
+      ref("chk-0001", VERSION_A, "Calibrate the antenna"),
+    ]),
+  ]);
+
+  it("asks each provider with a timeout below the stage deadline", async () => {
+    const h = depsOf({ local_box: [answered(good, "open-weights-alpha")] });
+    await composeAnswer(input(), h.deps);
+    const timeoutMs = adapterFor(h, "local_box").calls[0]?.timeoutMs;
+    expect(timeoutMs).toBeGreaterThan(0);
+    expect(timeoutMs).toBeLessThan(EXPERT.limits.stageDeadlineMs);
+  });
+
+  it("a first provider that uses its whole call timeout is followed by the second, which answers", async () => {
+    let now = T0;
+    const h = depsOf({ local_box: [], workers_ai: [answered(good, "hosted-beta")] });
+    adapterFor(h, "local_box").complete = async (request) => {
+      now += request.timeoutMs;
+      return failed("timeout", true);
+    };
+    const { answer, audit } = await composeAnswer(input(), {
+      ...h.deps,
+      clock: () => now,
+    });
+    expect(adapterFor(h, "workers_ai").calls).toHaveLength(1);
+    expect(audit.answeredBy).toMatchObject({ providerKey: "workers_ai" });
+    expect(answer.status).toBe("answered");
+  });
+
+  it("a one-millisecond stage still passes a positive timeout", async () => {
+    const h = depsOf({ local_box: [answered(good, "open-weights-alpha")] });
+    await composeAnswer(
+      input({ expert: { ...EXPERT, limits: { ...EXPERT.limits, stageDeadlineMs: 1 } } }),
+      h.deps,
+    );
+    expect(adapterFor(h, "local_box").calls[0]?.timeoutMs).toBe(1);
+  });
+});
+
 describe("the prompt states the reply's shape", () => {
   type Shape = {
     claims: [{ evidence: [Record<string, unknown>] } & Record<string, unknown>];
