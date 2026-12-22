@@ -14,7 +14,7 @@ import {
   type ChatSessionPorts,
 } from "./adapters";
 import { CONVERSATION_ID, ORG_COMPANY1, ORG_COMPANY2, RUN_ID, USER_A2, USER_ACCESS_TOKEN, contextFor } from "./chat-fixtures";
-import { NOT_WIRED_CATALOG, NOT_WIRED_SEARCH } from "./deps";
+import { NOT_WIRED_SEARCH } from "./deps";
 import { handleChatPost } from "./http";
 import { CHAT_RPCS } from "./store";
 
@@ -131,9 +131,10 @@ function chatPost(payload: unknown, headers: Record<string, string> = {}): Reque
 }
 
 describe("buildChatHttpDeps — the production root fails closed with nothing bound", () => {
-  it("builds from an empty env, with the catalog unwired and no waitUntil unless one is passed", () => {
+  it("builds from an empty env, with a catalog that refuses to answer and no waitUntil unless one is passed", async () => {
     const deps = buildChatHttpDeps({});
-    expect(deps.catalog).toBe(NOT_WIRED_CATALOG);
+    await expect(deps.catalogFor(contextFor(), USER_ACCESS_TOKEN).grants(contextFor())).rejects.toMatchObject({ kind: "not_configured" });
+    expect(seen).toHaveLength(0);
     expect("waitUntil" in deps).toBe(false);
 
     const waitUntil = (): void => undefined;
@@ -205,7 +206,7 @@ describe("chatHttpDepsForRequest — outside a Cloudflare context", () => {
   it("falls back to an empty env: no waitUntil, and a session read refuses with no_session", async () => {
     const deps = chatHttpDepsForRequest();
     expect("waitUntil" in deps).toBe(false);
-    expect(deps.catalog).toBe(NOT_WIRED_CATALOG);
+    await expect(deps.catalogFor(contextFor(), USER_ACCESS_TOKEN).grants(contextFor())).rejects.toMatchObject({ kind: "not_configured" });
     await expect(deps.session(chatPost(wellFormedBody()))).resolves.toEqual({ ok: false, reason: "no_session" });
   });
 });
@@ -293,6 +294,7 @@ describe("buildSessionReader — the host comes from request.url only", () => {
           : null;
       },
       policyRevision: async () => 3,
+      currentAccess: async () => ({ permittedServiceKeys: ["uav-compliance"], permittedProjectIds: [], policyRevision: 4 }),
     };
     const cookie = `${session.cookie.name}=${session.cookie.value}`;
     return { store, ports, cookie, hostsLookedUp, tokensUsed };
@@ -313,6 +315,9 @@ describe("buildSessionReader — the host comes from request.url only", () => {
     expect(result.context.host).toBe("company1.terraoi.app");
     expect(result.context.organisationId).toBe(ORG_COMPANY1);
     expect(result.accessToken).toBe(USER_ACCESS_TOKEN);
+    // FAQ-0022: the lists and the revision come from the one access read, not from the membership.
+    expect(result.context.permittedServiceKeys).toEqual(["uav-compliance"]);
+    expect(result.context.policyRevision).toBe(4);
     expect(hostsLookedUp).toEqual(["company1.terraoi.app"]);
     expect(store.hostsAsked.every((host) => host === "company1.terraoi.app")).toBe(true);
     expect(tokensUsed).toEqual([USER_ACCESS_TOKEN]);
@@ -390,7 +395,9 @@ describe("buildSessionReader — a near-expiry session reads tenancy with the ro
           body: JSON.stringify([{ membership_id: MEMBERSHIP, organisation_id: ORG_COMPANY1, status: "active" }]),
         };
       }
-      if (path.endsWith("/rpc/current_policy_revision_v1")) return { status: 200, body: "3" };
+      if (path.endsWith("/rpc/current_access_v1")) {
+        return { status: 200, body: JSON.stringify([{ service_keys: [], project_ids: [], policy_revision: 3 }]) };
+      }
       return undefined;
     };
 
@@ -403,6 +410,7 @@ describe("buildSessionReader — a near-expiry session reads tenancy with the ro
       findHost: async () => ({ organisationId: ORG_COMPANY1, organisationStatus: "active" }),
       findMembership: real.findMembership,
       policyRevision: real.policyRevision,
+      currentAccess: real.currentAccess,
     };
 
     const read = buildSessionReader({}, {}, ports);
