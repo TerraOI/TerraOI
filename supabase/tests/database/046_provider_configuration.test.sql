@@ -10,7 +10,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(112);
+select plan(113);
 
 -- Helpers report an error as its SQLSTATE instead of aborting the test transaction (010/040 idiom).
 create function pg_temp.try_insert_provider(
@@ -351,7 +351,7 @@ set local role authenticated;
 select is(pg_temp.try_health('workers_ai', 'healthy', 100), '42501', 'authenticated cannot write provider_health even through a helper: the revoke is real');
 reset role;
 
--- ── 9. PR-4a: the server-path reads (T-117 D-1, D-8; 20261222220000_gateway_config_reads.sql) ─
+-- ── 9. PR-4a: the server-path reads (T-117 D-1, D-8; 20261223021000_gateway_config_reads.sql) ─
 -- Every probe runs its setup in a subtransaction that is always rolled back (075's idiom), so probes
 -- cannot leak into each other; the last assertion of this section checks that.
 -- SET ROLE only works for roles the session is a member of (105's idiom).
@@ -574,6 +574,12 @@ select is(pg_temp.as_gateway(
     'select * from gateway_config.load_gateway_configuration_v1()'),
   'ERR:55000:gateway configuration: task without a recorded chain: verify',
   'failure: a task with no chain row raises');
+select is(pg_temp.as_gateway(
+    $s$ delete from public.provider_routes where task_class = 'verify' and provider_key <> 'claude';
+        update public.model_providers set enabled = provider_key <> 'claude', clearance_revision = 10 $s$,
+    'select * from gateway_config.load_gateway_configuration_v1()'),
+  'ERR:55000:gateway configuration: task without a recorded chain: verify',
+  'failure: a task whose only chain rows belong to disabled providers raises (#706 N1)');
 select is(pg_temp.as_gateway(
     $s$ set constraints public.model_providers_one_revision deferred;
         update public.model_providers set clearance_revision = 10 where provider_key = 'claude' $s$,
