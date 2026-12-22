@@ -1,3 +1,4 @@
+import v8 from "node:v8";
 import { describe, expect, it } from "vitest";
 
 import { ascii, buildSyntheticPdf, deflateZlib } from "./fixtures";
@@ -284,6 +285,37 @@ describe("strings and operators are read in runs, with the characters they alway
   });
 });
 
+describe("one string that is the whole of a page's content is held as flat text", () => {
+  /** The most heap in use at any collection during `run`, or at its end, over what was live before it. */
+  const peakHeapGrowth = async (run: () => Promise<void>): Promise<number> => {
+    v8.queryObjects(class {}, { format: "count" }); // a full collection first: no garbage in the baseline
+    const before = v8.getHeapStatistics().used_heap_size;
+    const profiler = new v8.GCProfiler();
+    profiler.start();
+    await run();
+    const atEnd = v8.getHeapStatistics().used_heap_size;
+    const collections = profiler.stop().statistics;
+    return Math.max(atEnd, ...collections.map((gc) => gc.beforeGC.heapStatistics.usedHeapSize)) - before;
+  };
+  const CHARS = 8 * 1024 * 1024;
+
+  // Not a clock and not a heap that runs out: what is held. Built with a `+=` a character, or with
+  // `replaceAll` over the NULs, each string kept a node for every character until it was read.
+  it.each([
+    ["a literal string", `(${"synthetic text. ".repeat(CHARS / 16)})`, "extracted"],
+    ["a literal string of NULs", `(${"\0".repeat(CHARS)})`, "no_text_layer"],
+    ["a hex string", `<${"73796E7468657469632074657874206F".repeat(CHARS / 16)}>`, "extracted"],
+  ])("%s of 8 MB", async (_label, string, outcome) => {
+    const bytes = await buildSyntheticPdf({ pages: [{ content: `BT ${string} Tj ET`, compressed: true }] });
+    let result: Extraction | undefined;
+    const growth = await peakHeapGrowth(async () => {
+      result = await extractPdfTextLayer(bytes);
+    });
+    expect(result?.outcome).toBe(outcome);
+    expect(growth).toBeLessThan(200 * 1024 * 1024);
+  }, 30_000);
+});
+
 describe("a page content stream with a /Predictor routes (ISO 32000-1 §7.4.4.4)", () => {
   const TEXT = "Ordinary page text.";
   const document = async (parms: string, objects = "", dict = "/Filter /FlateDecode"): Promise<Uint8Array> => {
@@ -319,6 +351,15 @@ describe("a page content stream with a /Predictor routes (ISO 32000-1 §7.4.4.4)
   ])("%s: still extracted", async (_label, parms, objects) => {
     const result = await extractPdfTextLayer(await document(parms, objects));
     expect(result).toMatchObject({ outcome: "extracted", text: TEXT, notes: [] });
+  });
+
+  it("parameters an object stream redefines route: the revision read may be stale (§7.5.6)", async () => {
+    // Read at top level they name no predictor; the revision does, and the page would come out garbled.
+    const header = "8 0 ";
+    const data = latin1(await deflateZlib(ascii(`${header}<< /Predictor 12 /Columns 4 >>`)));
+    const revision = `60 0 obj\n<< /Type /ObjStm /N 1 /First ${header.length} /Length ${data.length} /Filter /FlateDecode >>\nstream\n${data}\nendstream\nendobj\n`;
+    const objects = `8 0 obj\n<< /Columns 4 >>\nendobj\n${revision}`;
+    expectRouted(await extractPdfTextLayer(await document("/DecodeParms 8 0 R", objects)), "page_object_missing");
   });
 
   it("reads parameters named many times once", async () => {
