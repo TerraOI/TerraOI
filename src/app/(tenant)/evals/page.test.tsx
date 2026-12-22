@@ -71,6 +71,7 @@ describe("/evals", () => {
     ["current", "Source is current"],
     ["superseded", "Source replaced by a newer version"],
     ["revoked", "Source revoked"],
+    ["evidence_outdated", "Attached evidence does not hold now"],
   ])("shows source state %s in plain words, on the list and on the case", async (source_state, label) => {
     fetchMock.mockResolvedValue(reply([listRow({ source_state })]));
     render(await EvalCasesPage());
@@ -246,14 +247,16 @@ describe("/evals/[caseId]", () => {
   });
 
   it.each([
-    ["revoked", /was revoked, so it cannot be approved/],
-    ["superseded", /was replaced by a newer version, so it cannot be approved/],
-  ])("shows an approved case whose source is %s as returned, with the approval as history", async (source_state, why) => {
+    ["revoked", /was revoked, so it cannot be approved/, /because the source of the case has changed since/],
+    ["superseded", /was replaced by a newer version, so it cannot be approved/, /because the source of the case has changed since/],
+    ["evidence_outdated", /evidence attached to this case does not hold now, so it cannot be approved/, /because the evidence attached to the case does not hold now/],
+  ])("shows an approved case whose source state is %s as returned, with the approval as history", async (source_state, why, lapsed) => {
     fetchMock.mockResolvedValue(reply([detailRow({ ...EARLIER_APPROVAL, source_state })]));
     render(await casePage());
     expect(screen.getByText(why)).toBeTruthy();
     expect(document.body.textContent).toContain("Approved by another reviewer");
     expect(document.body.textContent).toContain("no longer counts");
+    expect(document.body.textContent).toMatch(lapsed);
     expect(document.body.textContent).not.toContain("already has a decision");
     expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
     expect(screen.getByRole("button", { name: "Reject" })).toBeTruthy();

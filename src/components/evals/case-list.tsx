@@ -35,7 +35,7 @@ export function CaseList({ cases, userId }: { cases: ReadonlyArray<EvalCaseQueue
         </h1>
         <p className={styles.subtitle}>
           Open a case to read it and decide. Rejected cases stay under Not approved. A case whose source was revoked or
-          replaced returns there too: it cannot be approved, only rejected.
+          replaced, or whose evidence does not hold now, returns there too: here it cannot be approved, only rejected.
         </p>
       </header>
       {groups.map((group) =>
