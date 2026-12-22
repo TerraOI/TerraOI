@@ -100,7 +100,7 @@ describe("gateway configuration parsing (fail closed)", () => {
  */
 describe("gateway_config reads (T-116 PR-4a row shape)", () => {
   const migration = readFileSync(
-    join(process.cwd(), "supabase/migrations/20261222220000_gateway_config_reads.sql"),
+    join(process.cwd(), "supabase/migrations/20261223021000_gateway_config_reads.sql"),
     "utf8",
   );
   const pgTap = readFileSync(
