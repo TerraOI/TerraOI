@@ -413,6 +413,7 @@ export function createWorkersAiEmbeddingAdapter(options: WorkersAiEmbeddingAdapt
 
       if (!response.ok) {
         const { kind } = classifyStatus(response.status, await readOutcomeText(response));
+        if (response.status === 404) return { ok: false, kind: "route_not_found" };
         const refusedKey = response.status === 401 || response.status === 403;
         return { ok: false, kind: kind === "provider_denied" && !refusedKey ? "request_rejected" : kind };
       }

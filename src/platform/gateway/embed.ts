@@ -39,9 +39,16 @@ export type EmbeddingAdapterOutcome =
  * under `provider_denied` with 401 and 403. The chained gateway advances for either; here they differ,
  * because a refused key stops every document and a refused request may be one document's.
  *
+ * `route_not_found`: a 404. The URL names only our account and the pinned model, so no document can
+ * cause it.
+ *
  * `empty_reply`: a complete 200 with no body. Worth another try, and not an outage if it repeats.
  */
-export type EmbeddingFailureKind = ProviderFailureKind | "request_rejected" | "empty_reply";
+export type EmbeddingFailureKind =
+  | ProviderFailureKind
+  | "request_rejected"
+  | "route_not_found"
+  | "empty_reply";
 
 export interface PinnedEmbedDeps {
   adapters: ReadonlyMap<ProviderKey, EmbeddingAdapter>;
@@ -72,6 +79,7 @@ export const EMBED_FAILURE_SCOPE: Readonly<Record<EmbedUnavailableReason, EmbedF
   rate_limited: "route",
   server_error: "route",
   provider_denied: "route",
+  route_not_found: "route",
   no_adapter: "index",
   index_route_mismatch: "index",
   index_not_active: "index",

@@ -537,6 +537,7 @@ describe("workers/index-pull.ts — index-stage consumer (T-113)", () => {
     ["rate_limited", true],
     ["server_error", true],
     ["provider_denied", true],
+    ["route_not_found", true],
     ["request_rejected", false],
     ["invalid_output", false],
     ["timeout", false],

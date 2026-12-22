@@ -55,7 +55,7 @@ replayed or stale message cannot process another tenant's object or resurrect a 
 - An `index` job whose pinned embedding route is unavailable goes back to `queued` with
   `last_error = 'embedding_route_unavailable'`. It is held for five minutes through its lease pair and
   does not use up an attempt, so an outage never fails or cancels it (#552). An outage is: the provider
-  switched off or its switch unreadable, a connection failure, 429, 5xx, 401/403, or an index row that
+  switched off or its switch unreadable, a connection failure, 429, 5xx, 401/403/404, or an index row that
   does not match. Any other embedding failure may be the document's own: the job is held the same way
   with `last_error = 'embedding_failed'`, uses up the attempt, and ends as `retries_exhausted`.
   Jobs are leased in the order they became available: creation time, or the end of the hold for a

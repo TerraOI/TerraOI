@@ -355,10 +355,10 @@ describe("embedPinned — failures", () => {
     [401, "provider_denied"],
     [403, "provider_denied"],
     [400, "request_rejected"],
-    [404, "request_rejected"],
+    [404, "route_not_found"],
     [413, "request_rejected"],
     [422, "request_rejected"],
-  ])("tells a refused key from a refused request: %i is %s", async (status, reason) => {
+  ])("tells a refused key or a missing route from a refused request: %i is %s", async (status, reason) => {
     const h = harness({ reply: () => new Response("", { status }) });
     expect(await embedPinned({ index: INDEX, chunks: [chunk(1)] }, h.deps)).toEqual({
       outcome: "route_unavailable",
@@ -378,6 +378,7 @@ describe("embedPinned — failures", () => {
       "provider_denied",
       "provider_switch_unreadable",
       "rate_limited",
+      "route_not_found",
       "server_error",
       "switched_off",
     ]);

@@ -27,6 +27,18 @@ The switches themselves are [T-304](../tasks/T-304-kill-switch-provisioning.md) 
 
 Every flip, a suspend or resume included, is recorded with its actor and reason in `toi_control.lifecycle_switch_flips` (tests 24-25, 27e, 40); that flip history is T-304's, not the T-313 audit trail. The §15.2 gate item "kill switches verified" is a *drill*, owned by T-304 — rehearsing around it is this packet's job, performing it is not.
 
+## The embedding provider is failing and new documents are not being indexed
+
+Index jobs (T-113) tell two cases apart ([knowledge-and-jobs.md](../contracts/knowledge-and-jobs.md), [#552](https://github.com/TerraOI/TerraOI/issues/552)):
+
+- **`last_error = 'embedding_route_unavailable'`:** a recognized outage. The jobs wait and lose nothing. Fix the cause (key, account id, rate limit); no switch is needed.
+- **`last_error = 'embedding_failed'`:** each try uses an attempt, and after five the job is `failed` with `retries_exhausted`. One such document is that document's problem. **Many at once, with `embed_unavailable` events giving `timeout`, `request_rejected` or `empty_reply`, is an outage the Worker cannot recognize.** The first documents fail for good after about 20 minutes, so act on this one quickly.
+
+1. `AGENT`: count the jobs by `last_error`, and read the reasons in the extraction Worker's `embed_unavailable` log events.
+2. `OWNER`: switch the provider off, as a login `IN ROLE toi_control_plane`: `select toi_control.set_lifecycle_switch_v1('provider', null, 'workers_ai', 'off', '<reason>', '<who>');`. From the next pull no index job is leased, so no more attempts are used. **This switch also stops every other gateway call to Workers AI, chat included.**
+3. `OWNER`: when the provider works again, make the same call with `'on'`. Waiting jobs continue by themselves.
+4. `AGENT`: list the documents that had already failed, from `ingestion_failed_not_replayed` and `job_api.reconciler_findings`. **Nothing on `main` can put a failed job back in the queue**; replay is T-405's and deferred ([#99](https://github.com/TerraOI/TerraOI/issues/99)). Record them in the register as owed. Do not edit `ingestion_jobs` by hand.
+
 ## What to record, in one table in the week's register
 
 | Field | Why |
