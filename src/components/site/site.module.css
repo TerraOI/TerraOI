@@ -235,6 +235,10 @@
   color: #a3301f;
 }
 
+.finderHint:empty {
+  display: none;
+}
+
 /* Observe / Plan / Act */
 .steps {
   display: grid;

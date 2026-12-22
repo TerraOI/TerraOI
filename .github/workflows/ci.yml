@@ -8,9 +8,12 @@ on:
 permissions:
   contents: read
 
+# #561: a newer push to a PR cancels its older run, but every commit on main gets its own group and a
+# verdict. Staging deploys only a commit whose CI run here concluded success (deploy-staging.yml), so a
+# cancelled or pending run on main would leave that commit undeployable.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.event_name == 'pull_request' && format('ci-{0}', github.ref) || format('ci-main-{0}', github.sha) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   verify:
@@ -19,6 +22,10 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
+        with:
+          # Nothing below uses git credentials, and pnpm install runs lifecycle scripts: do not
+          # leave the token in .git/config for them.
+          persist-credentials: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
       - uses: actions/setup-node@v7
         with:
@@ -34,12 +41,40 @@ jobs:
       - name: Workers build (OpenNext)
         run: pnpm cf:build
 
+  # #538: a PR's `migrations` check compares it with main as it was when the PR last ran. This job
+  # re-checks what each push to main added against main before the push, so an out-of-order merge
+  # turns main red before the staging deploy (which waits for this run) pushes the schema.
+  migration-order:
+    name: migration-order
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          # Nothing below uses git credentials (the migration check only reads local history): do
+          # not leave the token in .git/config.
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+      - name: Migrations this push added sort after everything main already had
+        env:
+          BASE_REF: ${{ github.event.before }}
+          MIGRATION_SCOPE: push
+        run: node scripts/check-migrations.mjs
+
   database:
     name: database
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
+        with:
+          # Nothing below uses git credentials, and pnpm install runs lifecycle scripts: do not
+          # leave the token in .git/config for them.
+          persist-credentials: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
       - uses: actions/setup-node@v7
         with:

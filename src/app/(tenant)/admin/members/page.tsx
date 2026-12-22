@@ -1,6 +1,7 @@
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 
+import { InvitationList } from "@/components/admin/invitation-list";
 import { InviteMemberForm } from "@/components/admin/invite-member-form";
 import { MembershipRoleForm } from "@/components/admin/membership-role-form";
 import { buildAdminPorts } from "@/platform/tenancy/admin-adapters";
@@ -26,6 +27,7 @@ export default async function AdminMembersPage() {
       return (
         <>
           <InviteMemberForm csrfToken={view.csrfToken} />
+          <InvitationList invitations={view.invitations} />
           <MembershipRoleForm csrfToken={view.csrfToken} />
         </>
       );

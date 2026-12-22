@@ -9,7 +9,7 @@ import type { ProviderKey } from "@/contracts/keys";
 import type { AdapterCallRequest, ProviderAdapter } from "@/platform/gateway/adapters";
 import type { MeterPort } from "@/platform/gateway/call";
 import { CircuitBook } from "@/platform/gateway/circuit";
-import { M1_ENDPOINTS, recordingMeter, registryOf, testConfiguration } from "@/platform/gateway/gateway-fixtures";
+import { M1_ENDPOINTS, recordingMeter, registryOf, testConfiguration, allProvidersOn } from "@/platform/gateway/gateway-fixtures";
 import {
   CHUNK_FOUR,
   CHUNK_ONE,
@@ -207,6 +207,7 @@ function loopbackGateway(): GatewayBundle {
     adapters: registryOf(...PROVIDERS.map(loopbackAdapter)),
     health: new CircuitBook(config.circuit),
     meter: recordingMeter() as unknown as MeterPort,
+    providerSwitches: allProvidersOn(),
   };
 }
 

@@ -69,9 +69,36 @@ jobs:
           SHAS: ${{ github.event_name == 'workflow_dispatch' && github.sha || '' }}
         run: node scripts/check-pr-provenance.mjs
 
+  # #561: staging takes only a commit whose CI run concluded success (verify, database and, on a
+  # push, migration-order), so a commit that fails CI never pushes its schema. It waits on this push's
+  # own CI run rather than starting from a workflow_run event, which carries no before/after range
+  # for the provenance job. CI on main is never cancelled (ci.yml), so the run always reaches a verdict.
+  ci-green:
+    name: ci-green
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      actions: read
+    steps:
+      - name: CI passed for this commit
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          for _ in $(seq 160); do
+            verdict=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&head_sha=$GITHUB_SHA&event=push&per_page=20" --jq '[.workflow_runs[] | select(.head_repository.full_name == env.GITHUB_REPOSITORY)][0] | "\(.status) \(.conclusion)"') || verdict=unknown
+            case "$verdict" in
+              "completed success") exit 0 ;;
+              completed*) echo "::error::CI did not pass for $GITHUB_SHA ($verdict); staging keeps the previous deploy."; exit 1 ;;
+            esac
+            sleep 15
+          done
+          echo "::error::No CI verdict for $GITHUB_SHA after 40 minutes; re-run CI, then this workflow."
+          exit 1
+
   deploy:
     name: deploy-staging
-    needs: provenance
+    needs: [provenance, ci-green]
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment: staging

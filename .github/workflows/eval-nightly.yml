@@ -1,11 +1,10 @@
 name: Eval nightly
 
-# T-312 / #74: the full F35 eval set, nightly, against staging. repo-hygiene.yml schedule
-# pattern: schedule and workflow_dispatch only, never on a PR (PRs run the `pnpm eval:ci`
-# subset). The staging secrets are set, so scripts/eval-nightly.mjs runs the local Vitest F35
-# suite (the M1 stand-in; it does not call staging until T-315/T-403) and its exit code is the
-# job's. Only if a staging secret is removed does it report `unavailable` and exit 0, so an
-# unprovisioned environment is never a red X.
+# T-312 / #74 / #474: measure the §14.1 thresholds nightly, against staging. repo-hygiene.yml
+# schedule pattern: schedule and workflow_dispatch only, never on a PR (PRs run the eval tests in
+# `pnpm verify`). scripts/eval-nightly.mjs needs the staging secrets, a live asker (not wired yet,
+# T-312) and an approved case per expert. While any is missing it reports `unavailable`, naming each,
+# and exits 0: a warning, never a red X. A live run reports `measured` or `failed`.
 on:
   schedule:
     - cron: "23 5 * * *" # daily 05:23 UTC
@@ -62,18 +61,15 @@ jobs:
           EVAL_OUTCOME: ${{ steps.eval.outcome }}
         run: |
           log=eval-nightly.log
-          if [ -f "$log" ] && line=$(grep -m1 '^unavailable:' "$log"); then
-            echo "::notice::$line"
+          if [ "$EVAL_OUTCOME" = failure ]; then
+            result=$(grep -m1 '^failed:' "$log" || echo "failed: the eval step printed no result")
+          elif [ -f "$log" ] && line=$(grep -m1 '^unavailable:' "$log"); then
+            echo "::warning::$line"
             result="$line"
-          elif [ "$EVAL_OUTCOME" = success ]; then
-            result="passed"
-          elif [ "$EVAL_OUTCOME" = failure ]; then
-            result="failed"
+          elif [ -f "$log" ] && line=$(grep -m1 '^measured:' "$log"); then
+            # With the §14.1 threshold table.
+            result=$(echo "$line"; echo; grep '^|' "$log")
           else
-            result="did not run ($EVAL_OUTCOME)"
+            result="no result (eval step: $EVAL_OUTCOME)"
           fi
           echo "Nightly eval: $result" >> "$GITHUB_STEP_SUMMARY"
-          if [ -f "$log" ]; then
-            # Vitest's totals, colour codes stripped, as list items.
-            sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -E '^ *(Test Files|Tests) ' | sed 's/^ */- /' >> "$GITHUB_STEP_SUMMARY"
-          fi

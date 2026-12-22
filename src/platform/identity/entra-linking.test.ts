@@ -24,9 +24,8 @@ import { createTokenCipher, type SessionStore, type StoredSession } from "./sess
  *   * a verified Microsoft account with no membership row gets only the no-access surface;
  *   * a tenant allow-listed to one Entra tenant ID refuses an account from anywhere else.
  *
- * The allow-list itself is not in the merged schema, so the read is a port that answers "unresolved"
- * until PR-2's migration lands, and unresolved means **refuse**: a tenant with no recorded Entra
- * policy has no permitted Entra issuer, which is the same answer as an empty allow-list.
+ * The allow-list is `entra_allowed_issuers_v1(p_host)`, keyed on the routed host (#185). Its SQL is
+ * pinned by pgTAP slot 012; here it is a port, and a read that fails or answers null means **refuse**.
  */
 
 const SECRET = "synthetic-test-secret-not-a-real-key-0000000000";
@@ -120,6 +119,8 @@ interface Harness {
   exchanges: Array<{ code: string; host: string }>;
   memberships: string[];
   redeemed: Array<{ organisationId: string; accessToken: string }>;
+  /** Every argument the issuer read was given, whole: an organisation id appearing here is a failure. */
+  policyReads: unknown[];
   identity: EntraExchange | { ok: false; reason: "invalid_or_expired" };
   membershipFor: (organisationId: string, userId: string) => Membership | null;
   issuers: readonly string[] | null | undefined;
@@ -134,6 +135,7 @@ function harness(overrides: Partial<Harness> = {}): Harness {
     exchanges: [],
     memberships: [],
     redeemed: [],
+    policyReads: [],
     identity: entraIdentity(),
     // The #179 model: before the claim the invitee holds a `tenant_invitations` row and no membership.
     membershipFor: (organisationId, userId) =>
@@ -177,10 +179,11 @@ function harness(overrides: Partial<Harness> = {}): Harness {
       state.promoted = true;
       return "redeemed";
     },
-    allowedEntraIssuers: async (organisationId) => {
+    allowedEntraIssuers: async (input) => {
+      state.policyReads.push(input);
       if (state.issuersBoom) throw new Error("policy read unavailable");
-      if (state.issuers === undefined) throw new Error("entra issuer policy not landed (T-201 PR-2)");
-      return organisationId === C1 ? state.issuers : [];
+      if (state.issuers === undefined) throw new Error("entra issuer policy unreadable");
+      return input.host === HOST_A ? state.issuers : [];
     },
   };
   return state;
@@ -267,7 +270,7 @@ describe("checkEntraIdentity: the policy against its read", () => {
   it("refuses when the read itself fails, instead of treating an outage as no restriction", async () => {
     const outcome = await checkEntraIdentity({
       identity: entraIdentity(),
-      organisationId: C1,
+      host: HOST_A,
       ports: { allowedEntraIssuers: async () => { throw new Error("policy read down"); } },
     });
     // Pinned to the reason, not just to "refused": an implementation that reported a failed policy read
@@ -276,8 +279,8 @@ describe("checkEntraIdentity: the policy against its read", () => {
     expect(outcome).toEqual({ ok: false, reason: "policy_unresolved" });
   });
 
-  it("refuses when the port has no implementation at all (the state until PR-2's migration)", async () => {
-    expect(await checkEntraIdentity({ identity: entraIdentity(), organisationId: C1, ports: {} })).toEqual({
+  it("refuses when the port has no implementation at all (no Supabase binding)", async () => {
+    expect(await checkEntraIdentity({ identity: entraIdentity(), host: HOST_A, ports: {} })).toEqual({
       ok: false,
       reason: "policy_unresolved",
     });
@@ -351,6 +354,21 @@ describe("the Entra leg of GET /auth/callback", () => {
     expect(h.exchanges).toHaveLength(1);
   });
 
+  // #185: the read is keyed on the routed host. The caller names no organisation, so there is none to
+  // get wrong, and the read runs as the identity because only `authenticated` may execute it.
+  it("asks the issuer policy about the routed host, as the identity, and never names an organisation", async () => {
+    const { h } = await callback({ attempt: "entra" });
+    expect(h.policyReads).toEqual([{ host: HOST_A, accessToken: entraIdentity().accessToken }]);
+  });
+
+  it("company1's allowed issuer opens nothing on company2's host", async () => {
+    const { response, h } = await callback({ host: HOST_B, attempt: "entra" });
+    expect(h.policyReads).toEqual([{ host: HOST_B, accessToken: entraIdentity().accessToken }]);
+    expect(outcomeOf(response)).toBe("unavailable");
+    expect(h.memberships).toHaveLength(0);
+    expect(h.store.rows.size).toBe(0);
+  });
+
   it("a tenant with no Entra policy configured refuses, and so does an unreadable policy", async () => {
     for (const configure of [
       (s: Harness) => {
@@ -371,10 +389,10 @@ describe("the Entra leg of GET /auth/callback", () => {
     }
   });
 
-  it("until the policy read is landed the Entra path grants nothing: unresolved is refuse", async () => {
+  it("a policy read that throws grants nothing: unresolved is refuse", async () => {
     const { response, h } = await callback({
       configure: (s) => {
-        s.issuers = undefined; // the port throws "not landed", as the real adapter does until PR-2
+        s.issuers = undefined; // the port throws, as the real adapter does on any failed read
       },
     });
     expect(outcomeOf(response)).toBe("unavailable");
@@ -449,7 +467,7 @@ describe("the Entra leg of GET /auth/callback", () => {
   });
 
   it("an Entra callback for company1 replayed on company2's host never reaches the provider", async () => {
-    const loginState = await createLoginState({ host: HOST_A, secret: SECRET, now: NOW, secureTransport: true });
+    const loginState = await createLoginState({ host: HOST_A, secret: SECRET, now: NOW, secureTransport: true, provider: "entra" });
     const h = harness();
     const response = await completeMagicLink({
       request: new Request(`https://${HOST_B}/auth/callback?code=synthetic-code&state=${loginState.nonce}`, {
@@ -479,7 +497,7 @@ describe("handleEntraSignInRequest (POST /auth/entra)", () => {
       allowRequest: async () => true,
       supabaseBaseUrl: () => BASE,
       // Present here so the *guard* and *redirect-building* tests exercise a wired deployment; the
-      // unwired state — the one the production adapter is in until PR-2 — has its own test below.
+      // unwired state (no Supabase binding) has its own test below.
       allowedEntraIssuers: async () => [TENANT_ALLOWED],
       ...overrides,
     };
@@ -543,8 +561,8 @@ describe("handleEntraSignInRequest (POST /auth/entra)", () => {
     expect(location.searchParams.get("code_challenge")).toBe(await sha256Base64Url(pkce as string));
   });
 
-  it("with the issuer policy not landed there is no hand-off to Microsoft and no half-set state", async () => {
-    // The state the production adapter is actually in until PR-2 lands `identity_methods`: the policy
+  it("with no issuer policy read there is no hand-off to Microsoft and no half-set state", async () => {
+    // A deployment with no Supabase binding has no port at all: the policy
     // cannot be read, so the attempt would end at a refusal *after* a round trip through the IdP.
     // Refusing here is what keeps that trip from being taken on the user's behalf.
     const { response } = await start({ ports: startPorts({ allowedEntraIssuers: undefined }) });

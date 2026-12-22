@@ -1,12 +1,12 @@
 import type { HostAdapterOptions } from "@/platform/tenancy/host";
 
-import { isDevelopmentRuntime, isHttpsUrl, type CookieSpec } from "./cookie";
-import { checkEntraIdentity, isEntraIdentity } from "./entra-linking";
+import { cookieName, isDevelopmentRuntime, isHttpsUrl, parseCookieHeader, type CookieSpec } from "./cookie";
+import { checkEntraIdentity, isEntraIdentity, type EntraPolicyPorts } from "./entra-linking";
 import { loginRedirect } from "./http-response";
-import { consumeLoginState, verifyLoginState } from "./login-state";
+import { consumeLoginState, LOGIN_STATE_COOKIE_BASE, verifyLoginState } from "./login-state";
 import { completeSignIn, type IdentityExchange, type SignInCompletionPorts } from "./signin-completion";
 import { resolveActiveTenantHost, type HostLookupPorts } from "./signin-request";
-import { hasUsableSecret } from "./signed-token";
+import { hasUsableSecret, verifyToken } from "./signed-token";
 
 /**
  * `GET /auth/callback` — the provider hands the browser a URL, and a URL is not a credential.
@@ -27,12 +27,13 @@ import { hasUsableSecret } from "./signed-token";
 
 export type { IdentityExchange };
 
-export interface MagicLinkCallbackPorts extends SignInCompletionPorts, HostLookupPorts {
+export interface MagicLinkCallbackPorts extends SignInCompletionPorts, HostLookupPorts, EntraPolicyPorts {
   /** The HMAC key behind the login state and CSRF tokens; unusable or absent means nobody is signed in. */
   signingSecret(): string | null;
   /**
    * The provider half (Supabase PKCE code exchange in the real adapter). `invalid_or_expired` covers
-   * an expired link and a code that has already been used; the reason detail stays here.
+   * an expired link and a code that has already been used; the reason detail stays here. A provider
+   * fault (unreachable, 5xx, throttled) is a throw, never `invalid_or_expired`.
    */
   exchangeLoginCode(input: {
     code: string;
@@ -45,18 +46,29 @@ export interface MagicLinkCallbackPorts extends SignInCompletionPorts, HostLooku
      */
     codeVerifier: string;
   }): Promise<IdentityExchange>;
-  /**
-   * The tenant's permitted Entra tenant ids, read from the organization the **host** resolved (never
-   * from the request). Optional because the SQL behind it is T-201 PR-2's migration: no implementation
-   * means no permitted issuer, which refuses an Entra sign-in (see `entra-linking.ts`).
-   */
-  allowedEntraIssuers?(organisationId: string): Promise<readonly string[] | null>;
 }
 
 export interface MagicLinkCallbackInput {
   request: Request;
   hostOptions?: HostAdapterOptions;
   ports: MagicLinkCallbackPorts;
+}
+
+/** OAuth error codes with which the provider reports its own failure on the callback (RFC 6749 §4.1.2.1). */
+const PROVIDER_FAULTS: readonly (string | null)[] = ["server_error", "temporarily_unavailable"];
+
+/**
+ * Whether this browser's latest attempt on this host went to Microsoft, read from the signed login
+ * state even when that state is expired or does not match. It only chooses which safe message a
+ * refusal shows (#44: nobody who used Microsoft followed a link); it never lets anything through.
+ */
+async function lastAttemptWasEntra(cookieHeader: string | null, secret: string): Promise<boolean> {
+  const cookies = parseCookieHeader(cookieHeader);
+  const value =
+    cookies[cookieName(LOGIN_STATE_COOKIE_BASE, true)] ??
+    (isDevelopmentRuntime() ? cookies[cookieName(LOGIN_STATE_COOKIE_BASE, false)] : undefined);
+  if (value === undefined) return false;
+  return (await verifyToken(value, secret))?.provider === "entra";
 }
 
 export async function completeMagicLink(input: MagicLinkCallbackInput): Promise<Response> {
@@ -91,15 +103,21 @@ export async function completeMagicLink(input: MagicLinkCallbackInput): Promise<
     return loginRedirect(host, "unavailable", consumedState);
   }
 
+  // #44: an invalid, expired or already-used link is one outcome. `unavailable` is for service faults
+  // and for a Microsoft attempt, which had no link to be wrong about.
+  const cookieHeader = input.request.headers.get("cookie");
+  const refusal = (await lastAttemptWasEntra(cookieHeader, secret)) ? "unavailable" : "link_invalid";
+
   const stateCheck = await verifyLoginState({
-    cookieHeader: input.request.headers.get("cookie"),
+    cookieHeader,
     presentedState: state,
     host,
     secret,
     now: ports.now(),
   });
   if (!stateCheck.ok || code === null || code.length === 0 || state === null) {
-    return loginRedirect(host, "unavailable", consumedState);
+    const providerFault = !code && PROVIDER_FAULTS.includes(url.searchParams.get("error"));
+    return loginRedirect(host, providerFault ? "unavailable" : refusal, consumedState);
   }
 
   let identity: IdentityExchange;
@@ -114,7 +132,7 @@ export async function completeMagicLink(input: MagicLinkCallbackInput): Promise<
     console.error("magic-link callback failed", { host, step: "exchangeLoginCode" });
     return loginRedirect(host, "unavailable", consumedState);
   }
-  if (!identity.ok) return loginRedirect(host, "unavailable", consumedState);
+  if (!identity.ok) return loginRedirect(host, refusal, consumedState);
 
   // An Entra identity carries an issuer the tenant may or may not have allowed, and a link it asserts
   // to a profile that has to be a verified one. Checked before the membership read, so a refused
@@ -131,7 +149,7 @@ export async function completeMagicLink(input: MagicLinkCallbackInput): Promise<
   if (entraAttempt || isEntraIdentity(identity.provider)) {
     const gate = await checkEntraIdentity({
       identity,
-      organisationId: organisation.organisationId,
+      host,
       ports,
     });
     if (!gate.ok) {

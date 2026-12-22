@@ -17,6 +17,7 @@ import {
   registryOf,
   syntheticContext,
   testConfiguration,
+  allProvidersOn,
 } from "./gateway-fixtures";
 
 /**
@@ -269,6 +270,7 @@ describe("claude adapter over a loopback listener (COORDINATION §6a)", () => {
         adapters: registryOf(claude),
         health: new CircuitBook({ openAfterFailures: 2, cooldownMs: 30_000 }),
         meter,
+        providerSwitches: allProvidersOn(),
       },
     );
     expect(result).toMatchObject({ ok: false, status: "unavailable", reason: "no_eligible_provider" });
@@ -309,6 +311,7 @@ describe("claude adapter over a loopback listener (COORDINATION §6a)", () => {
         adapters: registryOf(claude),
         health: new CircuitBook({ openAfterFailures: 2, cooldownMs: 30_000 }),
         meter,
+        providerSwitches: allProvidersOn(),
       },
     );
     expect(result).toMatchObject({ ok: false, status: "unavailable", reason: "all_attempts_failed" });
@@ -356,6 +359,7 @@ describe("claude adapter over a loopback listener (COORDINATION §6a)", () => {
       adapters: registryOf(claude),
       health: new CircuitBook({ openAfterFailures: 2, cooldownMs: 30_000 }),
       meter,
+      providerSwitches: allProvidersOn(),
     });
     if (!result.ok) throw new Error(`expected the routed call to answer, got ${result.reason}`);
     // The reviewed endpoint records `verifierModel: hosted-gamma` for claude; that, not
@@ -452,6 +456,24 @@ describe("claude adapter failure taxonomy and metering (plan §12.4, §12.3)", (
     ]);
     const outcome = await h.adapter.complete(requestFor({ attemptId: "attempt-truncated" }));
     expect(outcome).toMatchObject({ ok: true, finishReason: "length", text: "{\"claims\":" });
+  });
+
+  it.each([
+    // Anthropic's documented values: the two complete endings, the two cut-off ones, then the rest.
+    ["end_turn", "stop"],
+    ["stop_sequence", "stop"],
+    ["max_tokens", "length"],
+    ["model_context_window_exceeded", "length"],
+    ["tool_use", "unknown"],
+    ["pause_turn", "unknown"],
+    ["refusal", "unknown"],
+    ["a_value_added_later", "unknown"],
+    [null, "unknown"],
+    [undefined, "unknown"],
+  ])("stop_reason %s is reported as %s (issue #87)", async (stopReason, finishReason) => {
+    const h = fakeAdapterFor([json({ ...ANSWER_BODY, stop_reason: stopReason })]);
+    const outcome = await h.adapter.complete(requestFor({ attemptId: "attempt-finish" }));
+    expect(outcome).toMatchObject({ ok: true, text: "supported", finishReason });
   });
 
   it("joins the text blocks and meters the provider's units", async () => {

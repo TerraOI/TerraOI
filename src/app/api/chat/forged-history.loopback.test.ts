@@ -331,6 +331,7 @@ async function sessionHarness(): Promise<{ ports: ChatSessionPorts; cookie: stri
   const ports: ChatSessionPorts = {
     sessionStore: () => store,
     tokenCipher: () => createTokenCipher(CIPHER),
+    tokenRefresher: () => ({ refresh: async () => null }),
     now: () => NOW,
     findHost: async (host) => {
       hostsLookedUp.push(host);

@@ -12,6 +12,7 @@ import {
   RUN_ID,
   syntheticContext,
   testConfiguration,
+  allProvidersOn,
 } from "@/platform/gateway/gateway-fixtures";
 
 import {
@@ -96,6 +97,7 @@ async function promptsOf(): Promise<{ system: string; user: string }> {
     adapters: registryOf(adapter),
     health: new CircuitBook({ openAfterFailures: 2, cooldownMs: 30_000 }),
     meter: recordingMeter(),
+    providerSwitches: allProvidersOn(),
     clock: () => 1_730_000_000_000,
   };
   await composeAnswer(input(), deps);

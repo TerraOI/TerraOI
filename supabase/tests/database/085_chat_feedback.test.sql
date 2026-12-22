@@ -3,7 +3,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(40);
+select plan(47);
 
 create or replace function pg_temp.as_user(p_sub uuid) returns void
 language plpgsql as $$
@@ -263,6 +263,52 @@ select is((select correction_text from public.chat_feedback
             where run_id = '85b00000-0000-4000-8000-000000000001'
               and user_id = '00000000-0000-4000-8000-0000000000a2'),
   'Use the synthetic 085 survey.', '40 the stored correction is trimmed of tabs and newlines, as of spaces');
+
+-- ---------------------------------------------------------------- 41-47 which run statuses can be rated (#446, FAQ-0030)
+-- answered, partial and refused can be rated; unavailable is an outage, not an answer (test 12 keeps
+-- `running`). Every run below is a2's own in company1 and every call has a valid shape, so only the
+-- run's status can decide. 46-47 use a status the column does not allow today: rate_answer_v1 lists
+-- what it accepts, so a status added later is refused until someone lists it.
+insert into public.agent_runs (id, organisation_id, conversation_id, requested_by, idempotency_key, expert_key,
+                               status, data_class, policy_revision, completed_at) values
+  ('85b00000-0000-4000-8000-000000000006', '11111111-1111-4111-8111-111111111111', '85a00000-0000-4000-8000-000000000001',
+   '00000000-0000-4000-8000-0000000000a2', 'idem-85-6', 'uav-doc-expert', 'unavailable', 'internal', 1, now()),
+  ('85b00000-0000-4000-8000-000000000007', '11111111-1111-4111-8111-111111111111', '85a00000-0000-4000-8000-000000000001',
+   '00000000-0000-4000-8000-0000000000a2', 'idem-85-7', 'uav-doc-expert', 'refused', 'internal', 1, now()),
+  ('85b00000-0000-4000-8000-000000000008', '11111111-1111-4111-8111-111111111111', '85a00000-0000-4000-8000-000000000001',
+   '00000000-0000-4000-8000-0000000000a2', 'idem-85-8', 'uav-doc-expert', 'answered', 'internal', 1, now()),
+  ('85b00000-0000-4000-8000-000000000009', '11111111-1111-4111-8111-111111111111', '85a00000-0000-4000-8000-000000000001',
+   '00000000-0000-4000-8000-0000000000a2', 'idem-85-9', 'uav-doc-expert', 'partial', 'internal', 1, now());
+-- Inside this file's transaction only: the rollback at the end restores the constraint.
+alter table public.agent_runs drop constraint agent_runs_status_check;
+insert into public.agent_runs (id, organisation_id, conversation_id, requested_by, idempotency_key, expert_key,
+                               status, data_class, policy_revision, completed_at) values
+  ('85b00000-0000-4000-8000-00000000000a', '11111111-1111-4111-8111-111111111111', '85a00000-0000-4000-8000-000000000001',
+   '00000000-0000-4000-8000-0000000000a2', 'idem-85-10', 'uav-doc-expert', 'status_added_later', 'internal', 1, now());
+
+select pg_temp.as_user('00000000-0000-4000-8000-0000000000a2');
+select is(pg_temp.try_sql($q$ select public.rate_answer_v1('11111111-1111-4111-8111-111111111111',
+            '85b00000-0000-4000-8000-000000000006', 'incorrect', null) $q$), '22023',
+  '41 an unavailable run is an outage and cannot be rated');
+select is(pg_temp.try_sql($q$ select public.rate_answer_v1('11111111-1111-4111-8111-111111111111',
+            '85b00000-0000-4000-8000-000000000006', 'suggest_correction', 'Synthetic 085 correction.') $q$), '22023',
+  '42 nor can an unavailable run take a suggested correction');
+select is(pg_temp.try_sql($q$ select public.rate_answer_v1('11111111-1111-4111-8111-111111111111',
+            '85b00000-0000-4000-8000-000000000007', 'incorrect', null) $q$), 'ok',
+  '43 a refused run can be rated: the over-refusal signal');
+select is(pg_temp.try_sql($q$ select public.rate_answer_v1('11111111-1111-4111-8111-111111111111',
+            '85b00000-0000-4000-8000-000000000008', 'incorrect', null) $q$), 'ok',
+  '44 an answered run can be rated');
+select is(pg_temp.try_sql($q$ select public.rate_answer_v1('11111111-1111-4111-8111-111111111111',
+            '85b00000-0000-4000-8000-000000000009', 'incorrect', null) $q$), 'ok',
+  '45 a partial run can be rated');
+select is(pg_temp.try_sql($q$ select public.rate_answer_v1('11111111-1111-4111-8111-111111111111',
+            '85b00000-0000-4000-8000-00000000000a', 'incorrect', null) $q$), '22023',
+  '46 a run status added later is refused by default');
+reset role;
+select is((select string_agg(right(run_id::text, 2), ',' order by run_id) from public.chat_feedback
+            where run_id between '85b00000-0000-4000-8000-000000000006' and '85b00000-0000-4000-8000-00000000000a'),
+  '07,08,09', '47 only the refused, answered and partial runs hold a rating row');
 
 select * from finish();
 rollback;

@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import Script from "next/script";
-import { useCallback, useId, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { INQUIRY_COPY } from "@/platform/site/inquiry-copy";
 import styles from "./site.module.css";
 
@@ -26,6 +26,10 @@ type Phase = "idle" | "sending" | "sent";
 
 // Fields with an inline error slot; any other key in fieldErrors falls back to one form alert.
 const VISIBLE_FIELDS = new Set(["name", "email", "company", "role", "services", "message", "privacyAcknowledged"]);
+
+// Said in the alert region when every error has an inline slot: the inline messages are not live, so
+// without this a screen reader hears nothing after a failed send (WCAG 3.3.1, 4.1.3).
+const CHECK_FIELDS = "Check the highlighted fields.";
 
 const SERVICES = [
   { value: "uav", label: "UAV" },
@@ -55,6 +59,19 @@ export function PilotForm({ siteKey }: { siteKey: string }) {
   const inFlight = useRef(false);
   const retries = useRef(0);
   const retrying = useRef(false);
+  const formEl = useRef<HTMLFormElement>(null);
+  // Set only when a send comes back with field errors, so focus never moves on render or while typing.
+  const focusFirstInvalid = useRef(false);
+
+  // After a failed send, move focus to the first invalid field in DOM order (WCAG 3.3.1). A fieldset
+  // cannot take focus, so its first control does.
+  useEffect(() => {
+    if (!focusFirstInvalid.current) return;
+    focusFirstInvalid.current = false;
+    const invalid = formEl.current?.querySelector<HTMLElement>('[aria-invalid="true"]');
+    const target = invalid instanceof HTMLFieldSetElement ? invalid.querySelector<HTMLElement>("input") : invalid;
+    target?.focus();
+  }, [fieldErrors]);
 
   const failWidget = useCallback(() => {
     setWidgetFailed(true);
@@ -152,9 +169,10 @@ export function PilotForm({ siteKey }: { siteKey: string }) {
       const body = (await res.json().catch(() => ({}))) as { error?: unknown; fieldErrors?: FieldErrors };
       // Field errors show next to their inputs; anything else gets one fixed alert.
       const errors = res.status === 400 ? body.fieldErrors : undefined;
+      focusFirstInvalid.current = Boolean(errors && Object.keys(errors).length > 0);
       setFieldErrors(errors ?? {});
       const hidden = errors && Object.keys(errors).some((k) => !VISIBLE_FIELDS.has(k));
-      setAlert(errors && !hidden ? null : messageFor(res.status, body));
+      setAlert(errors && !hidden ? CHECK_FIELDS : messageFor(res.status, body));
       resetWidget(); // a Turnstile token is single-use
       setPhase("idle");
     } catch {
@@ -190,7 +208,7 @@ export function PilotForm({ siteKey }: { siteKey: string }) {
     ) : null;
 
   return (
-    <form className={styles.pilotForm} onSubmit={onSubmit} noValidate>
+    <form ref={formEl} className={styles.pilotForm} onSubmit={onSubmit} noValidate>
       <Script
         src={TURNSTILE_SRC}
         strategy="afterInteractive"

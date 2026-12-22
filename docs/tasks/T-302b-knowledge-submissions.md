@@ -5,7 +5,7 @@ Plan refs: §6.1 (line 329), §6.2, §7.4, §9 route table, §11 F15; FAQ-0005; 
 
 ## Supervisor rulings to apply (2026-12-05)
 Follow-up work after this packet's merged PRs:
-- **Which runs can be rated** ([#446 ruling](https://github.com/TerraOI/TerraOI/issues/446), [FAQ-0030](../FAQ.md)): one forward migration, timestamped after every migration on `main` and in the open queue, in which `rate_answer_v1` accepts `answered`, `partial` and `refused` runs and refuses `running` and `unavailable` (today it refuses only `running`, `20261203224000_chat_feedback.sql:83`). pgTAP in `085`: `unavailable` refused, `refused` accepted.
+- **Which runs can be rated** ([#446 ruling](https://github.com/TerraOI/TerraOI/issues/446), [FAQ-0030](../FAQ.md)): one forward migration, timestamped after every migration on `main` and in the open queue, in which `rate_answer_v1` accepts `answered`, `partial` and `refused` runs and refuses `running` and `unavailable`. Built in `20261217220000_rate_refused_runs.sql`, as a list of accepted statuses, so a status added later is refused. pgTAP in `085` tests 41-47: `unavailable` refused, `refused` accepted.
 - **Whitespace-only text** ([#443](https://github.com/TerraOI/TerraOI/issues/443)): the same migration may trim all whitespace, not only spaces, in the not-empty checks of `submit_employee_knowledge_v1` and `rate_answer_v1`, with `085` cases for tab-only and newline-only input.
 
 ## Goal
