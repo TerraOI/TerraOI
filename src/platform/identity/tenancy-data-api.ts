@@ -28,7 +28,8 @@ import { TENANT_ARGUMENT } from "@/platform/tenancy/tenant-rpc";
  *
  * `entra_allowed_issuers_v1` (T-201, #185, ADR-0003 §3b) is the one user-token read keyed on the routed
  * host. It runs before any membership exists, so it cannot scope, and the database resolves the tenant
- * from the host itself.
+ * from the host itself. `entra_sign_in_available_v1` (#557, same section) is its yes/no companion for the
+ * login page: asked before sign-in with the publishable key, like the host read.
  *
  * None of these reads carries a user id. The database takes it from `auth.uid()`, so this module cannot be
  * asked for someone else's membership — the direct table read it replaces did take a `user_id`
@@ -80,6 +81,11 @@ export type TenancyDataApi = {
    * none; anything that is not a list of strings is a backend failure, never "none".
    */
   allowedEntraIssuers(host: string, accessToken: string): Promise<string[]>;
+  /**
+   * T-201 (#557): whether the tenant behind the routed `host` permits any Entra issuer. An unknown host
+   * and a tenant with none both answer `false`; anything that is not a boolean is a backend failure.
+   */
+  entraSignInAvailable(host: string): Promise<boolean>;
 };
 
 const RedeemInvitationAnswer = z.enum(["redeemed", "not_found", "email_mismatch"]);
@@ -184,7 +190,7 @@ export function createTenancyDataApi(options: TenancyDataApiOptions): TenancyDat
           "content-type": "application/json",
         },
         // The body is exactly what the call site assembled: TENANT_ARGUMENT, the SQL function's own
-        // parameter name (FAQ-0011 rule 1), or `p_host` for the two reads keyed on the routed host.
+        // parameter name (FAQ-0011 rule 1), or `p_host` for the reads keyed on the routed host.
         body: JSON.stringify(args),
         // One bound over the headers and the body: a read that stalls is a backend failure.
         signal: AbortSignal.timeout(timeoutMs),
@@ -281,6 +287,13 @@ export function createTenancyDataApi(options: TenancyDataApiOptions): TenancyDat
       // The function always answers an array, so anything else is a policy this module cannot read. An
       // empty list here would log "issuer not allowed" for what is really an outage.
       const parsed = z.array(z.string()).safeParse(parseJson(text.trim().length === 0 ? "null" : text));
+      if (!parsed.success) throw new TenancyReadError("backend_failure");
+      return parsed.data;
+    },
+
+    async entraSignInAvailable(host: string): Promise<boolean> {
+      const text = await dialRpc("entra_sign_in_available_v1", { p_host: host }, options.anonKey);
+      const parsed = z.boolean().safeParse(parseJson(text));
       if (!parsed.success) throw new TenancyReadError("backend_failure");
       return parsed.data;
     },

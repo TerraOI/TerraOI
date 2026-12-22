@@ -11,7 +11,7 @@ Plan refs: §4.2, §4.4; F02, F05 (invite part)
 
 [#684 ruling](https://github.com/TerraOI/TerraOI/issues/684#issuecomment-7964990001). Ready to build, as its own PR; merges before [T-117](./T-117-chat-composition.md) PR-6a.
 - **Chat starts with at least 10 minutes left on its access token.** `readLiveSessionTokens` accepts an optional margin and passes it to `rotateSessionTokens` as `skewSeconds`. The default stays 60 s.
-- **Only the chat request path passes 600 s**, from one named constant, in `buildSessionReader`. This packet may make that one-line change in [T-104](./T-104-chat-skeleton.md)'s `src/platform/chat/adapters.ts`.
+- **`buildSessionReader` passes 600 s**, from one named constant, so chat requests and answer ratings both get the margin ([correction](https://github.com/TerraOI/TerraOI/issues/684#issuecomment-7965187030)). Every other caller keeps 60 s. This packet may make that one-line change in [T-104](./T-104-chat-skeleton.md)'s `src/platform/chat/adapters.ts`.
 - **The #529 fallback stays:** if the refresh fails, the stored token is served while it has not expired.
 - **ADR-0003 §5** records the chat margin in the same PR. A release that raises the stage deadline or adds model stages must revisit it.
 - **Tests first:** a chat request with 5 minutes left refreshes, and the run uses the new token; one with more than 10 minutes left makes no refresh call; a caller that passes no margin does not refresh at 5 minutes; a failed refresh at 5 minutes serves the stored token, and an expired token is never served.

@@ -195,3 +195,25 @@ describe("readChatEnvelope: ids", () => {
     expect(ChatEnvelope.safeParse(envelope()).success).toBe(true);
   });
 });
+
+describe("readChatEnvelope: attachments are refused until something reads them", () => {
+  // No chat code reads an attachment, so answering such a question would claim an unread file was
+  // read (T-203 failure box, plan §9.1).
+  const ID = "att-do-not-echo-0001";
+
+  for (const count of [1, 10]) {
+    it(`refuses ${count} attachment id(s), and echoes none of them`, () => {
+      const attachmentIds = Array.from({ length: count }, (_, i) => `${ID}-${i}`);
+      const read = readChatEnvelope(envelope({ attachmentIds }));
+      expect(read).toEqual({ ok: false, reason: "invalid_question" });
+      expect(JSON.stringify(read)).not.toContain(ID);
+    });
+  }
+
+  it("keeps an absent or empty attachmentIds working", () => {
+    for (const overrides of [{}, { attachmentIds: [] }]) {
+      const read = readChatEnvelope(envelope(overrides));
+      expect(read.ok && read.request.attachmentIds).toEqual([]);
+    }
+  });
+});

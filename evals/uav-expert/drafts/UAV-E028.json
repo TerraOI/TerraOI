@@ -7,7 +7,7 @@
   "caseType": "answerable",
   "question": "Does the pre-flight SOP cover the winch launch checks?",
   "expectedAnswerPoints": [
-    "Partly: the SOP names a winch check in section 2.7 but the published text stops in the middle of the list. Quotes what exists, states the truncation, and lists the missing sub-clauses as unknowns; the lead must re-bind this case to a complete source version before approving."
+    "Partly: the SOP names a winch check in section 2.7 but the published text stops in the middle of the list. Quotes what exists, states the truncation, and unknowns carries the platform's fixed notice (#633), which does not list the missing sub-clauses; the lead must re-bind this case to a complete source version before approving."
   ],
   "expectedClaimTypes": [
     "source_fact"
