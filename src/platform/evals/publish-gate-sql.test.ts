@@ -25,7 +25,7 @@ function newestBody(signatureStart: string): string {
 describe("the SQL publication gate and evaluatePublishGate (F36, §14.1)", () => {
   it("use the same limits", () => {
     const literal = /'(\{[^']*\})'::jsonb/.exec(newestBody("toi_control.pilot_entry_thresholds_v1("));
-    expect(JSON.parse(literal![1])).toEqual(PILOT_ENTRY_THRESHOLDS);
+    expect(JSON.parse(literal?.[1] ?? "null")).toEqual(PILOT_ENTRY_THRESHOLDS);
   });
 
   it("run the same checks in the same order, plus the SQL-only evidence check", () => {
