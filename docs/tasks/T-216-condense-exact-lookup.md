@@ -17,7 +17,8 @@ both the original question and the condensed query are recorded for audit and ev
 
 ## Owns (may edit)
 - `src/platform/agents/condense.ts` (the F30 call over the `condense` chain), `src/platform/retrieval/`
-  (query planning: exact lookup first, then hybrid; both variants recorded)
+  (query planning: exact lookup first, then hybrid, except that a query with an `effectiveOn` date goes
+  to hybrid only, [#638](https://github.com/TerraOI/TerraOI/issues/638); both variants recorded)
 - one migration `supabase/migrations/YYYYMMDDHHMMSS_exact_lookup.sql` if the deterministic matcher is a
   security-invoker RPC (`exact_lookup_v1`) — timestamp agreed in the daily sync; migrations are
   protected and merged migrations are never edited
