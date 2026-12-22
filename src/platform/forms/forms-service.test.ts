@@ -102,6 +102,21 @@ async function setupFixture(overrides: Partial<FormsPorts> = {}) {
   };
 }
 
+/** One of the caller's drafts as `list_form_drafts_v1` returns it, id SUBMISSION_ID on UAV v1. */
+function storedDraft(
+  values: Record<string, unknown>,
+  overrides: Partial<{ templateVersion: string; supersedesSubmissionId: string | null }> = {},
+) {
+  return {
+    id: SUBMISSION_ID,
+    templateId: UAV_TEMPLATE_ID,
+    templateVersion: overrides.templateVersion ?? "v1",
+    values,
+    supersedesSubmissionId: overrides.supersedesSubmissionId ?? null,
+    updatedAt: "2026-12-22T00:00:00.000Z",
+  };
+}
+
 describe("forms views (GET /forms, GET /forms/:id)", () => {
   it("lists authorized tenant templates via scoped read RPC and hides foreign templates", async () => {
     const { ports, cookieHeader, listTemplates, getTemplate } = await setupFixture();
@@ -460,7 +475,12 @@ describe("handleFormAction (POST /forms/submit)", () => {
   });
 
   it("saves a draft and submits a form using TenantContext and the user's access token", async () => {
-    const { ports, cookieHeader, csrfToken, saveDraft, submitDraft } = await setupFixture();
+    const { ports, cookieHeader, csrfToken, saveDraft, submitDraft, listDrafts } = await setupFixture();
+    // #640: the stored draft the second request names, with the values that request posts.
+    listDrafts.mockResolvedValue({
+      ok: true,
+      drafts: [storedDraft({ airframe_check: "Tether checked", battery_pct: 91, weather_notes: "Calm" })],
+    });
 
     const draftRes = await handleFormAction({
       request: new Request("https://company1.terraoi.app/forms/submit", {
@@ -522,6 +542,104 @@ describe("handleFormAction (POST /forms/submit)", () => {
         context: expect.objectContaining({ organisationId: COMPANY1_ORG }),
       }),
     );
+  });
+
+  describe("#640: submitting a named draft submits what was posted", () => {
+    const POSTED = { airframe_check: "Tether checked", battery_pct: 91, weather_notes: "Calm" };
+    const CORRECTED_ID = "aa000000-0000-4000-8000-0000000000c1";
+
+    async function submitNamed(
+      fixture: Awaited<ReturnType<typeof setupFixture>>,
+      extra: Record<string, unknown> = {},
+    ): Promise<Response> {
+      return handleFormAction({
+        request: new Request("https://company1.terraoi.app/forms/submit", {
+          method: "POST",
+          headers: { origin: "https://company1.terraoi.app", "content-type": "application/json", cookie: fixture.cookieHeader },
+          body: JSON.stringify({
+            action: "submit",
+            csrfToken: fixture.csrfToken,
+            templateId: UAV_TEMPLATE_ID,
+            templateVersion: "v1",
+            submissionId: SUBMISSION_ID,
+            values: POSTED,
+            ...extra,
+          }),
+        }),
+        ports: fixture.ports,
+      });
+    }
+
+    it("posted values equal to the stored draft submit that draft and nothing else", async () => {
+      const fixture = await setupFixture();
+      fixture.listDrafts.mockResolvedValue({ ok: true, drafts: [storedDraft({ ...POSTED })] });
+      const res = await submitNamed(fixture);
+      expect(res.status).toBe(200);
+      expect(fixture.listDrafts).toHaveBeenCalledWith(expect.objectContaining({ templateId: UAV_TEMPLATE_ID }));
+      expect(fixture.submitDraft).toHaveBeenCalledTimes(1);
+      expect(fixture.submitDraft).toHaveBeenCalledWith(expect.objectContaining({ submissionId: SUBMISSION_ID }));
+      expect(fixture.saveAndSubmit).not.toHaveBeenCalled();
+    });
+
+    it("posted values that differ from the stored draft are saved and submitted; the stale draft is not", async () => {
+      const fixture = await setupFixture();
+      fixture.listDrafts.mockResolvedValue({ ok: true, drafts: [storedDraft({ ...POSTED, battery_pct: 40 })] });
+      const res = await submitNamed(fixture);
+      expect(res.status).toBe(200);
+      expect(fixture.submitDraft).not.toHaveBeenCalled();
+      expect(fixture.saveAndSubmit).toHaveBeenCalledTimes(1);
+      expect(fixture.saveAndSubmit).toHaveBeenCalledWith(
+        expect.objectContaining({ templateVersion: "v1", values: POSTED, template: expect.objectContaining({ id: UAV_TEMPLATE_ID }) }),
+      );
+    });
+
+    it("a field the draft lacks counts as a difference, not as equal", async () => {
+      const fixture = await setupFixture();
+      const partial: Record<string, unknown> = { ...POSTED };
+      delete partial["weather_notes"];
+      fixture.listDrafts.mockResolvedValue({ ok: true, drafts: [storedDraft(partial)] });
+      await submitNamed(fixture);
+      expect(fixture.submitDraft).not.toHaveBeenCalled();
+      expect(fixture.saveAndSubmit).toHaveBeenCalledWith(expect.objectContaining({ values: POSTED }));
+    });
+
+    it("an id that is not the caller's draft of this template and version is never submitted under it", async () => {
+      // listDrafts is asked for this template only, so a draft of another template is not in the
+      // answer; a draft of an older version of this one is filtered out here.
+      for (const drafts of [[], [storedDraft({ ...POSTED }, { templateVersion: "v0" })]]) {
+        const fixture = await setupFixture();
+        fixture.listDrafts.mockResolvedValue({ ok: true, drafts });
+        const res = await submitNamed(fixture);
+        expect(res.status).toBe(200);
+        expect(fixture.submitDraft).not.toHaveBeenCalled();
+        expect(fixture.saveAndSubmit).toHaveBeenCalledWith(expect.objectContaining({ values: POSTED }));
+        const json = (await res.json()) as Record<string, unknown>;
+        expect(json).toMatchObject({ templateId: UAV_TEMPLATE_ID, templateVersion: "v1" });
+      }
+    });
+
+    it("a correction draft matches only when the posted correction link is the draft's", async () => {
+      const same = await setupFixture();
+      same.listDrafts.mockResolvedValue({ ok: true, drafts: [storedDraft({ ...POSTED }, { supersedesSubmissionId: CORRECTED_ID })] });
+      await submitNamed(same, { supersedesSubmissionId: CORRECTED_ID });
+      expect(same.submitDraft).toHaveBeenCalledTimes(1);
+      expect(same.saveAndSubmit).not.toHaveBeenCalled();
+
+      const dropped = await setupFixture();
+      dropped.listDrafts.mockResolvedValue({ ok: true, drafts: [storedDraft({ ...POSTED }, { supersedesSubmissionId: CORRECTED_ID })] });
+      await submitNamed(dropped);
+      expect(dropped.submitDraft).not.toHaveBeenCalled();
+      expect(dropped.saveAndSubmit).toHaveBeenCalledWith(expect.not.objectContaining({ supersedesSubmissionId: expect.anything() }));
+    });
+
+    it("a draft list that cannot be read refuses rather than guessing", async () => {
+      const fixture = await setupFixture();
+      fixture.listDrafts.mockResolvedValue({ ok: false, kind: "backend_failure", message: "The service is temporarily unavailable. Please try again." });
+      const res = await submitNamed(fixture);
+      expect(res.status).toBe(503);
+      expect(fixture.submitDraft).not.toHaveBeenCalled();
+      expect(fixture.saveAndSubmit).not.toHaveBeenCalled();
+    });
   });
 
   it("refuses a retired or mismatched template version with 409 naming the version validated", async () => {
