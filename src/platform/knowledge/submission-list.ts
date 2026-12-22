@@ -104,7 +104,13 @@ export async function listKnowledgeSubmissions(
       ? { postgrestBaseUrl: deps.postgrestBaseUrl, publishableKey: deps.publishableKey }
       : { postgrestBaseUrl: deps.postgrestBaseUrl, publishableKey: deps.publishableKey, fetchImpl: deps.fetchImpl },
   );
-  if (!outcome.ok) return mapTenantRpcFailure(outcome);
+  if (!outcome.ok) {
+    // The shared mapping words a refused request as a failed change; nothing changes in a read.
+    if (outcome.kind === "backend_failure") {
+      return { ok: false, kind: "backend_failure", message: SAFE_SUBMISSION_RPC_MESSAGE.backend_failure };
+    }
+    return mapTenantRpcFailure(outcome);
+  }
 
   const parsed = Rows.safeParse(outcome.data);
   if (!parsed.success || !parsed.data.every((r) => fitsScope(r, scope.data, input.context.userId))) {

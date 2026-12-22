@@ -157,6 +157,27 @@ describe("listKnowledgeSubmissions", () => {
       const { outcome } = await list("review", 403, { code, message: "not an active member of this organization" });
       expect(outcome).toEqual({ ok: false, kind: "tenancy", message: SAFE_SUBMISSION_RPC_MESSAGE.tenancy });
     }
-    expect((await list("review", 500, { code: "XX000", message: "internal detail" })).outcome).toEqual(BACKEND);
+  });
+
+  // The shared mapping words these as a failed change ("It may already have been made"), which is
+  // wrong for a read. PGRST202 is what PostgREST answers when the function is not deployed yet.
+  it.each([
+    ["404 PGRST202", 404, "PGRST202"],
+    ["400 22023", 400, "22023"],
+    ["401 PGRST301", 401, "PGRST301"],
+    ["500 P0002", 500, "P0002"],
+    ["500 XX000", 500, "XX000"],
+  ])("answers %s as an outage, never as a failed change", async (_name, status, code) => {
+    for (const scope of ["own", "review"] as const) {
+      expect((await list(scope, status, { code, message: "internal detail" })).outcome).toEqual(BACKEND);
+    }
+  });
+
+  it("keeps a missing binding apart from an outage, with the same safe text", async () => {
+    const outcome = await listKnowledgeSubmissions(
+      { context: context(ORG_A), accessToken: TOKEN, scope: "own" },
+      { publishableKey: PUBLISHABLE_KEY },
+    );
+    expect(outcome).toEqual({ ...BACKEND, kind: "not_configured" });
   });
 });

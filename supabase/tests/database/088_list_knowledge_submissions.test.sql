@@ -4,7 +4,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(37);
+select plan(41);
 
 -- The list as suffixes in returned order, or the sqlstate of a refusal. '' means zero rows.
 create function pg_temp.listed(p_organisation_id uuid, p_scope text) returns text
@@ -229,7 +229,7 @@ select is(pg_temp.listed('11111111-1111-4111-8111-111111111111', 'own'), '28000'
   '32 a request with no user is refused');
 reset role;
 
--- ---------------------------------------------------------------- 33-37 size limits and ties
+-- ---------------------------------------------------------------- 33-41 size limits and ties
 -- Three proposals of the largest size the table takes: 200000 characters of 4 bytes, 800000 bytes
 -- each. Two fit in 2 MiB, three do not.
 insert into public.knowledge_submissions (
@@ -245,6 +245,13 @@ select is(pg_temp.listed('22222222-2222-4222-8222-222222222222', 'review'), '201
 select is((select bool_and(l.has_more)
              from public.list_knowledge_submissions_v1('22222222-2222-4222-8222-222222222222', 'review') as l),
   true, '34 and says so on every row');
+-- The author's own list is newest first, so its cut must drop the oldest proposal (201).
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a4';
+select is(pg_temp.listed('22222222-2222-4222-8222-222222222222', 'own'), '102,203,202',
+  '35 own: the text cut keeps the newest rows and drops the oldest');
+select is((select bool_and(l.has_more)
+             from public.list_knowledge_submissions_v1('22222222-2222-4222-8222-222222222222', 'own') as l),
+  true, '36 own: and says so on every row');
 reset role;
 
 -- 100 small rows at one instant, older than 102: with it, 101 rows are eligible.
@@ -258,18 +265,27 @@ select ('d3070000-0000-4000-8000-000000000' || n)::uuid, '22222222-2222-4222-822
        'Synthetic 307 row ' || n || '.', 'public', '2025-01-01T00:00:00Z'
   from generate_series(300, 399) as g(n);
 set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000b1';
 select is(pg_temp.listed('22222222-2222-4222-8222-222222222222', 'review'),
   (select string_agg(n::text, ',' order by n) from generate_series(300, 399) as g(n)),
-  '35 at most 100 rows; rows of the same instant come in id order');
+  '37 at most 100 rows; rows of the same instant come in id order');
 select is((select bool_and(l.has_more)
              from public.list_knowledge_submissions_v1('22222222-2222-4222-8222-222222222222', 'review') as l),
-  true, '36 the 101st row is reported as has_more');
+  true, '38 the 101st row is reported as has_more');
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a4';
+select is(pg_temp.listed('22222222-2222-4222-8222-222222222222', 'own'),
+  '102,' || (select string_agg(n::text, ',' order by n) from generate_series(300, 398) as g(n)),
+  '39 own: the row cut keeps the newest row (102) and drops the last one (399)');
+select is((select bool_and(l.has_more)
+             from public.list_knowledge_submissions_v1('22222222-2222-4222-8222-222222222222', 'own') as l),
+  true, '40 own: the 101st row is reported as has_more');
 reset role;
 delete from public.knowledge_submissions where id = 'd3070000-0000-4000-8000-000000000399';
 set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000b1';
 select is((select count(*)::text || ' ' || bool_or(l.has_more)::text
              from public.list_knowledge_submissions_v1('22222222-2222-4222-8222-222222222222', 'review') as l),
-  '100 false', '37 exactly 100 rows is a complete list');
+  '100 false', '41 exactly 100 rows is a complete list');
 reset role;
 
 select * from finish();
