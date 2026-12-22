@@ -7,6 +7,7 @@ import type { ChunkToEmbed } from "@/platform/retrieval/embeddings";
 import { createWorkersAiEmbeddingAdapter, type FetchImpl } from "./adapters";
 import {
   createProductionPinnedEmbedder,
+  EMBED_FAILURE_SCOPE,
   embedPinned,
   MAX_BATCH_CHARACTERS,
   MAX_BATCH_TEXTS,
@@ -199,7 +200,62 @@ describe("embedPinned — the provider kill switch (#297 D-14)", () => {
   });
 });
 
+describe("embedPinned — the switch is read again for each batch", () => {
+  const THREE_BATCHES = Array.from({ length: MAX_BATCH_TEXTS * 2 + 1 }, (_, i) => chunk(i));
+
+  it.each<[string, string, ProviderSwitchReader["states"]]>([
+    ["off", "switched_off", allProvidersOn({ workers_ai: "off" }).states],
+    ["unreadable", "provider_switch_unreadable", async () => Promise.reject(new Error("down"))],
+  ])("sends no further batch once it is %s, and returns no vectors", async (_name, reason, later) => {
+    const states = vi.fn(later).mockImplementationOnce(allProvidersOn().states);
+    const h = harness({ switches: { states } });
+    expect(await embedPinned({ index: INDEX, chunks: THREE_BATCHES }, h.deps)).toEqual({
+      outcome: "route_unavailable",
+      reason,
+    });
+    expect(h.sent).toHaveLength(1);
+  });
+});
+
 describe("embedPinned — batches", () => {
+  /** A provider whose context holds `limit` characters over the whole request. */
+  const contextOf = (limit: number) => (request: Sent) =>
+    request.body.text.join("").length > limit
+      ? Response.json({ success: false, errors: [{ message: "input is too long" }] }, { status: 400 })
+      : Response.json({ success: true, result: { data: request.body.text.map(vectorFor) } });
+
+  it("splits a batch that is too long together, and keeps every pairing", async () => {
+    const chunks = [1, 2, 3, 4, 5].map((n) => chunk(n, "internal", String(n).repeat(10)));
+    const h = harness({ reply: contextOf(20) });
+    expect(await embedPinned({ index: INDEX, chunks }, h.deps)).toEqual({
+      outcome: "embedded",
+      vectors: new Map(chunks.map((c) => [c.chunkId, vectorFor(c.text)])),
+      lexicalOnly: [],
+    });
+    expect(h.sent.map((s) => s.body.text.length)).toEqual([5, 3, 2, 1, 2]);
+    expect(h.sleeps).toEqual([]);
+  });
+
+  it("refuses the document only when one text alone is too long", async () => {
+    const chunks = [chunk(1, "internal", "a"), chunk(2, "internal", "b".repeat(30)), chunk(3, "internal", "c")];
+    const h = harness({ reply: contextOf(20) });
+    expect(await embedPinned({ index: INDEX, chunks }, h.deps)).toEqual({
+      outcome: "refused",
+      reason: "input_too_long",
+    });
+    expect(h.sent.map((s) => s.body.text.length)).toEqual([3, 2, 1, 1]);
+  });
+
+  it("stops splitting at a single text, whatever the provider keeps answering", async () => {
+    const h = harness({ reply: contextOf(-1) });
+    const chunks = Array.from({ length: MAX_BATCH_TEXTS }, (_, i) => chunk(i));
+    expect(await embedPinned({ index: INDEX, chunks }, h.deps)).toEqual({
+      outcome: "refused",
+      reason: "input_too_long",
+    });
+    expect(h.sent.map((s) => s.body.text.length)).toEqual([50, 25, 13, 7, 4, 2, 1]);
+  });
+
   it("splits by count and keeps every pairing", async () => {
     const h = harness();
     const chunks = Array.from({ length: MAX_BATCH_TEXTS + 3 }, (_, i) => chunk(i));
@@ -282,6 +338,40 @@ describe("embedPinned — failures", () => {
     expect(h.sent).toHaveLength(1);
   });
 
+  it.each([
+    [401, "provider_denied"],
+    [403, "provider_denied"],
+    [400, "request_rejected"],
+    [404, "request_rejected"],
+    [413, "request_rejected"],
+    [422, "request_rejected"],
+  ])("tells a refused key from a refused request: %i is %s", async (status, reason) => {
+    const h = harness({ reply: () => new Response("", { status }) });
+    expect(await embedPinned({ index: INDEX, chunks: [chunk(1)] }, h.deps)).toEqual({
+      outcome: "route_unavailable",
+      reason,
+    });
+    expect(h.sent).toHaveLength(1);
+  });
+
+  it("names only a real outage as the route's failure", () => {
+    const of = (scope: string) =>
+      Object.entries(EMBED_FAILURE_SCOPE)
+        .filter(([, value]) => value === scope)
+        .map(([reason]) => reason)
+        .sort();
+    expect(of("route")).toEqual([
+      "connection",
+      "provider_denied",
+      "provider_switch_unreadable",
+      "rate_limited",
+      "server_error",
+      "switched_off",
+    ]);
+    expect(of("index")).toEqual(["index_not_active", "index_route_mismatch", "no_adapter"]);
+    expect(of("document")).toEqual(expect.arrayContaining(["invalid_output", "request_rejected", "timeout"]));
+  });
+
   const good = vectorFor("synthetic text 1");
   it.each<[string, unknown]>([
     ["not JSON", "<html>"],
@@ -335,6 +425,49 @@ describe("embedPinned — one deadline for the whole document", () => {
     expect(result).toEqual({ outcome: "route_unavailable", reason: "provider_switch_unreadable" });
     expect(h.sent).toEqual([]);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  const TWO_BATCHES = Array.from({ length: MAX_BATCH_TEXTS + 1 }, (_, i) => chunk(i));
+
+  it("a document too slow for the deadline is a timeout, not an unreadable switch", async () => {
+    const h = harness({
+      reply: (request) => {
+        vi.setSystemTime(Date.now() + 2_000);
+        return Response.json({ success: true, result: { data: request.body.text.map(vectorFor) } });
+      },
+    });
+    const result = await embedPinned({ index: INDEX, chunks: TWO_BATCHES, deadlineMs: 1_000 }, h.deps);
+    expect(result).toEqual({ outcome: "route_unavailable", reason: "timeout" });
+    expect(h.sent).toHaveLength(1);
+  });
+
+  it.each([
+    [1_000, "timeout"],
+    [60_000, "provider_switch_unreadable"],
+  ])("a later switch read that never settles, with a deadline of %i ms, is %s", async (deadlineMs, reason) => {
+    const states = vi
+      .fn<ProviderSwitchReader["states"]>(() => new Promise(() => undefined))
+      .mockImplementationOnce(allProvidersOn().states);
+    const h = harness({ switches: { states } });
+    let result: unknown;
+    void embedPinned({ index: INDEX, chunks: TWO_BATCHES, deadlineMs }, h.deps).then((r) => {
+      result = r;
+    });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(result).toEqual({ outcome: "route_unavailable", reason });
+    expect(h.sent).toHaveLength(1);
+  });
+
+  it("splitting shares the document's deadline", async () => {
+    const h = harness({
+      reply: () => {
+        vi.setSystemTime(Date.now() + 600);
+        return Response.json({ success: false, errors: [{ message: "input is too long" }] }, { status: 400 });
+      },
+    });
+    const result = await embedPinned({ index: INDEX, chunks: TWO_BATCHES, deadlineMs: 1_000 }, h.deps);
+    expect(result).toEqual({ outcome: "route_unavailable", reason: "timeout" });
+    expect(h.sent).toHaveLength(2);
   });
 
   it("starts no batch and no retry after the deadline", async () => {

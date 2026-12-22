@@ -412,7 +412,11 @@ export function createWorkersAiEmbeddingAdapter(options: WorkersAiEmbeddingAdapt
       if ("failure" in response) return { ok: false, kind: response.failure.kind };
 
       const body = await readOutcomeText(response);
-      if (!response.ok) return { ok: false, kind: classifyStatus(response.status, body).kind };
+      if (!response.ok) {
+        const { kind } = classifyStatus(response.status, body);
+        const refusedKey = response.status === 401 || response.status === 403;
+        return { ok: false, kind: kind === "provider_denied" && !refusedKey ? "request_rejected" : kind };
+      }
       // An empty body is a reply that broke off, not a wrong one: worth another try.
       if (body.length === 0) return { ok: false, kind: "connection" };
       const envelope = asRecord(parseJson(body));
