@@ -434,7 +434,7 @@ describe("announcements for assistive technology (WCAG 2.1 SC 4.1.3)", () => {
     await waitFor(() => expect(region.textContent).toContain("Checking the answer"));
     channel.close();
 
-    expect((await screen.findByRole("status")).textContent).toContain("The connection stopped.");
+    await waitFor(() => expect(screen.getByRole("status").textContent).toContain("The connection stopped."));
     expect(screen.getAllByRole("status")).toHaveLength(1);
     expect(region.textContent).toBe("");
   });
@@ -446,39 +446,39 @@ describe("a failed ask leaves nothing half-shown (audit 2026-12-11)", () => {
   function askWith(response: () => Response) {
     vi.stubGlobal("fetch", async () => response());
     const view = render(<ChatPanel experts={EXPERTS} />);
+    // #659 item 3: the error region is on the page, empty, before anything goes wrong.
+    expect(screen.getByRole("status").textContent).toBe("");
     const box = view.container.querySelector("textarea") as HTMLTextAreaElement;
     fireEvent.change(box, { target: { value: "Was grid four surveyed twice?" } });
     fireEvent.click(view.container.querySelector('button[type="submit"]') as HTMLButtonElement);
     return { view, box };
   }
 
-  it("a failed response with a stream content type removes the pending turn and shows the generic error", async () => {
-    const { view } = askWith(() => new Response("", { status: 500, headers: { "content-type": "text/event-stream" } }));
-    expect((await screen.findByRole("status")).textContent).toBe(GENERIC);
+  // #659 item 4: every failure before the stream opens removes both turns and hands the text back,
+  // as the JSON-error path does, so asking again does not list the question twice.
+  it("a failed response with a stream content type removes both turns and shows the generic error", async () => {
+    const { view, box } = askWith(() => new Response("", { status: 500, headers: { "content-type": "text/event-stream" } }));
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe(GENERIC));
     expect(view.container.querySelector('ul[aria-label="Progress"]')).toBeNull();
-    const items = view.container.querySelectorAll("ol > li");
-    expect(items).toHaveLength(1);
-    expect(items[0]?.textContent).toContain("Was grid four surveyed twice?");
+    expect(view.container.querySelectorAll("ol > li")).toHaveLength(0);
+    await waitFor(() => expect(box.value).toBe("Was grid four surveyed twice?"));
   });
 
-  it("a stream that cannot be read removes the pending turn and shows the generic error", async () => {
-    const { view } = askWith(() => new Response(null, { status: 200, headers: { "content-type": "text/event-stream" } }));
-    expect((await screen.findByRole("status")).textContent).toBe(GENERIC);
+  it("a stream that cannot be read removes both turns and shows the generic error", async () => {
+    const { view, box } = askWith(() => new Response(null, { status: 200, headers: { "content-type": "text/event-stream" } }));
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe(GENERIC));
     expect(view.container.querySelector('ul[aria-label="Progress"]')).toBeNull();
-    const items = view.container.querySelectorAll("ol > li");
-    expect(items).toHaveLength(1);
-    expect(items[0]?.textContent).toContain("Was grid four surveyed twice?");
+    expect(view.container.querySelectorAll("ol > li")).toHaveLength(0);
+    await waitFor(() => expect(box.value).toBe("Was grid four surveyed twice?"));
   });
 
-  it("a request that got no response removes the pending turn and hands the question back", async () => {
+  it("a request that got no response removes both turns and hands the question back", async () => {
     const { view, box } = askWith(() => {
       throw new TypeError("network down");
     });
-    expect((await screen.findByRole("status")).textContent).toContain("before the assistant confirmed your question");
+    await waitFor(() => expect(screen.getByRole("status").textContent).toContain("before the assistant confirmed your question"));
     expect(view.container.querySelector('ul[aria-label="Progress"]')).toBeNull();
-    const items = view.container.querySelectorAll("ol > li");
-    expect(items).toHaveLength(1);
-    expect(items[0]?.textContent).toContain("Was grid four surveyed twice?");
+    expect(view.container.querySelectorAll("ol > li")).toHaveLength(0);
     await waitFor(() => expect(box.value).toBe("Was grid four surveyed twice?"));
   });
 
@@ -489,7 +489,7 @@ describe("a failed ask leaves nothing half-shown (audit 2026-12-11)", () => {
       },
     });
     const { view } = askWith(() => new Response(failing, { status: 200, headers: { "content-type": "text/event-stream" } }));
-    expect((await screen.findByRole("status")).textContent).toContain("The answer is still being kept");
+    await waitFor(() => expect(screen.getByRole("status").textContent).toContain("The answer is still being kept"));
     const items = view.container.querySelectorAll("ol > li");
     expect(items).toHaveLength(2);
     expect(items[0]?.textContent).toContain("Was grid four surveyed twice?");
@@ -510,19 +510,19 @@ describe("a failed ask keeps the typed question (audit 2026-12-21)", () => {
 
   it("restores the text after a JSON error response", async () => {
     const box = askWith(async () => Response.json({ message: "Too many questions just now." }, { status: 429 }));
-    expect((await screen.findByRole("status")).textContent).toBe("Too many questions just now.");
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Too many questions just now."));
     await waitFor(() => expect(box.value).toBe(TEXT));
   });
 
   it("restores the text after a non-ok stream response", async () => {
     const box = askWith(async () => new Response("", { status: 500, headers: { "content-type": "text/event-stream" } }));
-    await screen.findByRole("status");
+    await waitFor(() => expect(screen.getByRole("status").textContent).not.toBe(""));
     await waitFor(() => expect(box.value).toBe(TEXT));
   });
 
   it("restores the text after a stream that cannot be read", async () => {
     const box = askWith(async () => new Response(null, { status: 200, headers: { "content-type": "text/event-stream" } }));
-    await screen.findByRole("status");
+    await waitFor(() => expect(screen.getByRole("status").textContent).not.toBe(""));
     await waitFor(() => expect(box.value).toBe(TEXT));
   });
 
@@ -530,7 +530,7 @@ describe("a failed ask keeps the typed question (audit 2026-12-21)", () => {
     const box = askWith(async () => {
       throw new TypeError("network down");
     });
-    await screen.findByRole("status");
+    await waitFor(() => expect(screen.getByRole("status").textContent).not.toBe(""));
     await waitFor(() => expect(box.value).toBe(TEXT));
   });
 
@@ -538,7 +538,7 @@ describe("a failed ask keeps the typed question (audit 2026-12-21)", () => {
     const channel = createFrameChannel();
     const box = askWith(async () => sseResponse(channel).response);
     channel.close();
-    expect((await screen.findByRole("status")).textContent).toContain("The connection stopped.");
+    await waitFor(() => expect(screen.getByRole("status").textContent).toContain("The connection stopped."));
     expect(box.value).toBe("");
   });
 
@@ -550,7 +550,7 @@ describe("a failed ask keeps the typed question (audit 2026-12-21)", () => {
       },
     });
     const box = askWith(async () => new Response(failing, { status: 200, headers: { "content-type": "text/event-stream" } }));
-    expect((await screen.findByRole("status")).textContent).toContain("The answer is still being kept");
+    await waitFor(() => expect(screen.getByRole("status").textContent).toContain("The answer is still being kept"));
     expect(box.value).toBe("");
   });
 });

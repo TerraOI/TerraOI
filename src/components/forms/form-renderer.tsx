@@ -14,6 +14,7 @@ import {
 } from "@/platform/forms/template-schema";
 
 import styles from "./forms.module.css";
+import { LiveStatus } from "@/components/a11y/live-status";
 
 interface ActionResponse {
   ok: boolean;
@@ -203,11 +204,13 @@ export function FormRenderer({
         </p>
       ) : null}
 
-      {draftSubmissionId !== null ? (
-        <p className={styles.statusBanner} role="status">
-          Draft saved (ID <code>{draftSubmissionId}</code>). It is private to you until you submit.
-        </p>
-      ) : null}
+      <LiveStatus>
+        {draftSubmissionId !== null ? (
+          <p className={styles.statusBanner}>
+            Draft saved (ID <code>{draftSubmissionId}</code>). It is private to you until you submit.
+          </p>
+        ) : null}
+      </LiveStatus>
 
       {errorMessage !== null ? (
         <p className={styles.errorBanner} role="alert">

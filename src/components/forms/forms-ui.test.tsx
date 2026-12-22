@@ -93,6 +93,7 @@ describe("FormRenderer", () => {
     fireEvent.change(screen.getByLabelText(/battery pct/i), { target: { value: "92" } });
     fireEvent.change(screen.getByLabelText(/weather notes/i), { target: { value: "Wind 4 m/s" } });
 
+    expect(screen.getByRole("status").textContent).toBe(""); // #659: mounted before its text
     fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
 
     await waitFor(() => {
@@ -271,7 +272,8 @@ describe("FormRenderer", () => {
       release(json({ ok: true, state: "draft", submissionId: SUBMISSION_ID }, 201));
       await idle("Save draft");
       // The saved draft holds 92; the screen says 64, so nothing claims the screen is saved.
-      const banner = screen.queryByRole("status");
+      // #659: the region stays mounted; what must not appear is a "Draft saved" banner in it.
+      const banner = screen.getByRole("status").textContent;
 
       fireEvent.click(screen.getByRole("button", { name: "Submit form" }));
       await waitFor(() => expect(screen.getByText(/Form submitted/i)).toBeTruthy());
@@ -279,7 +281,7 @@ describe("FormRenderer", () => {
       const body = sentBody(fetchMock, 1);
       expect(body).not.toHaveProperty("submissionId");
       expect(body).toMatchObject({ action: "submit", values: { ...FILLED, battery_pct: 64 } });
-      expect(banner).toBeNull();
+      expect(banner).toBe("");
     });
 
     it("a failed submit that left a draft behind is retried against that draft", async () => {
@@ -336,8 +338,12 @@ describe("FormRenderer", () => {
     submit.focus();
     fireEvent.click(submit);
 
-    const confirmation = await screen.findByRole("status");
-    expect(confirmation.textContent).toContain("Form submitted");
+    // #659: the draft region is mounted too, so the confirmation is found by its text.
+    const confirmation = await waitFor(() => {
+      const found = screen.getAllByRole("status").find((el) => el.textContent?.includes("Form submitted"));
+      expect(found).toBeDefined();
+      return found as HTMLElement;
+    });
     await waitFor(() => expect(document.activeElement).toBe(confirmation));
     // Focusable by script only: it is not a stop in the tab order.
     expect(confirmation.getAttribute("tabindex")).toBe("-1");

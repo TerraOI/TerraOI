@@ -203,9 +203,9 @@ describe("what the panel shows before an answer exists", () => {
 
     // `/chat` carries no conversation id, so a reload opens an empty panel: the stored conversation is
     // in the list beside it, newest first.
-    expect((await screen.findByRole("status")).textContent).toBe(
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe(
       'The connection stopped. The answer is still being kept — reload this page to see it: open the newest entry under "Your conversations".',
-    );
+    ));
   });
 
   it("a dropped connection in a conversation opened from history is shown again by a reload", async () => {
@@ -218,9 +218,9 @@ describe("what the panel shows before an answer exists", () => {
     await waitFor(() => expect(fetchCalls).toHaveLength(1));
     feed?.close();
 
-    expect((await screen.findByRole("status")).textContent).toBe(
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe(
       "The connection stopped. The answer is still being kept — reload this page to see it.",
-    );
+    ));
   });
 
   it("a request that got no response at all does not claim anything was kept", async () => {
@@ -242,9 +242,9 @@ describe("what the panel shows before an answer exists", () => {
     const view = render(<ChatPanel experts={EXPERTS} initial={initial} />);
     askFor(view.container, QUESTION);
 
-    expect((await screen.findByRole("status")).textContent).toBe(
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe(
       "The connection stopped before the assistant confirmed your question. Reload this page: if your question is not shown, ask it again.",
-    );
+    ));
   });
 
   it("a dropped connection points at the stored run instead of showing a partial answer", async () => {

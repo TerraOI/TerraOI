@@ -135,6 +135,7 @@ describe("SubmissionReview (T-302)", () => {
     setup({ onSubmit });
     fireEvent.click(screen.getByLabelText("Site A team"));
     fireEvent.click(confirmBox());
+    expect(screen.getByRole("status").textContent).toBe(""); // #659: mounted before its text
     fireEvent.click(submitButton());
     await waitFor(() => expect(screen.getByRole("status").textContent).toMatch(/Submitting/));
     expect(submitButton().disabled).toBe(true);

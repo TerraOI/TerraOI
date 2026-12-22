@@ -141,7 +141,8 @@ describe("FormDetailPage, moving between a form's query strings", () => {
 
     rerender(await pageFor({}, {}));
     expect(airframe()).toBe("");
-    expect(screen.queryByRole("status")).toBeNull();
+    // #659: the draft region stays mounted; no banner means it says nothing.
+    expect(screen.getByRole("status").textContent).toBe("");
   });
 
   it.each([

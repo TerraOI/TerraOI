@@ -9,6 +9,7 @@ import { readChatStream } from "@/platform/chat/stream";
 import type { Turn } from "@/platform/chat/transcript";
 
 import styles from "./chat.module.css";
+import { LiveStatus } from "@/components/a11y/live-status";
 
 /**
  * The client half of F21 (plan §9.1): a question box, typed progress, and an answer that arrives whole.
@@ -156,8 +157,9 @@ export function ChatPanel({ experts, notice, initial }: ChatPanelProps) {
       }
       if (!response.ok) {
         setError("The assistant could not answer just now.");
-        // No stream will fill the pending assistant turn: drop it, or it stays as an empty progress list.
-        setTurns((current) => current.slice(0, -1));
+        // #659 item 4: no stream will fill the pending turn, and the question is handed back to the
+        // box, so both turns go, as on the JSON path above; asking again does not list it twice.
+        setTurns((current) => current.slice(0, -2));
         giveBack();
         return;
       }
@@ -165,7 +167,7 @@ export function ChatPanel({ experts, notice, initial }: ChatPanelProps) {
       const read = readChatStream(response);
       if (!read.ok) {
         setError("The assistant could not answer just now.");
-        setTurns((current) => current.slice(0, -1));
+        setTurns((current) => current.slice(0, -2));
         giveBack();
         return;
       }
@@ -208,9 +210,10 @@ export function ChatPanel({ experts, notice, initial }: ChatPanelProps) {
       setError(connectionLostMessage(confirmed, initial !== undefined));
       setAnnouncement("");
       if (!confirmed) {
-        // No stream ever opened to fill the pending assistant turn, so it goes, as on the non-ok
-        // stream path. The question stays on screen: whether the server kept it is not known.
-        setTurns((current) => current.slice(0, -1));
+        // No stream ever opened, so both turns go and the words go back to the box, as on every
+        // other failure before the stream (#659 item 4). Whether the server kept the question is not
+        // known; the conversation's stored history shows it on reload if it did.
+        setTurns((current) => current.slice(0, -2));
         giveBack();
       }
     } finally {
@@ -254,11 +257,9 @@ export function ChatPanel({ experts, notice, initial }: ChatPanelProps) {
           {busy ? "Working…" : "Ask"}
         </button>
         {notice !== undefined && <p className={styles.notice}>{notice}</p>}
-        {error !== null && (
-          <p className={styles.error} role="status">
-            {error}
-          </p>
-        )}
+        {/* #659: mounted before any error. Errors are kept out of the polite announcer below, so a
+            region inserted with its text could leave a failed ask unannounced. */}
+        <LiveStatus>{error !== null ? <p className={styles.error}>{error}</p> : null}</LiveStatus>
       </form>
 
       <p className={styles.announcer} aria-live="polite" aria-atomic="true">

@@ -4,6 +4,7 @@ import { useState, type FormEvent } from "react";
 import Link from "next/link";
 
 import styles from "./admin.module.css";
+import { LiveStatus } from "@/components/a11y/live-status";
 
 export type CreateProjectFormProps = {
   csrfToken: string;
@@ -133,11 +134,11 @@ export function CreateProjectForm({ csrfToken }: CreateProjectFormProps) {
             {state.message}
           </p>
         ) : null}
-        {state.kind === "success" ? (
-          <p className={`${styles.status} ${styles.statusOk}`} role="status">
-            Project created.
-          </p>
-        ) : null}
+        <LiveStatus>
+          {state.kind === "success" ? (
+            <p className={`${styles.status} ${styles.statusOk}`}>Project created.</p>
+          ) : null}
+        </LiveStatus>
 
         <div className={styles.actions}>
           <button className={styles.primaryButton} type="submit" disabled={state.kind === "submitting"}>

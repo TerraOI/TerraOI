@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 
 import styles from "./admin.module.css";
+import { LiveStatus } from "@/components/a11y/live-status";
 
 export type InviteMemberFormProps = {
   csrfToken: string;
@@ -117,11 +118,11 @@ export function InviteMemberForm({ csrfToken }: InviteMemberFormProps) {
             {state.message}
           </p>
         ) : null}
-        {state.kind === "success" ? (
-          <p className={`${styles.status} ${styles.statusOk}`} role="status">
-            Invitation recorded.
-          </p>
-        ) : null}
+        <LiveStatus>
+          {state.kind === "success" ? (
+            <p className={`${styles.status} ${styles.statusOk}`}>Invitation recorded.</p>
+          ) : null}
+        </LiveStatus>
 
         <div className={styles.actions}>
           <button className={styles.primaryButton} type="submit" disabled={state.kind === "submitting"}>

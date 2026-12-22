@@ -3,6 +3,7 @@
 import { useState, type FormEvent } from "react";
 
 import styles from "./admin.module.css";
+import { LiveStatus } from "@/components/a11y/live-status";
 
 export type RenameCollectionFormProps = {
   csrfToken: string;
@@ -103,11 +104,11 @@ export function RenameCollectionForm({ csrfToken }: RenameCollectionFormProps) {
             {state.message}
           </p>
         ) : null}
-        {state.kind === "success" ? (
-          <p className={`${styles.status} ${styles.statusOk}`} role="status">
-            Collection renamed.
-          </p>
-        ) : null}
+        <LiveStatus>
+          {state.kind === "success" ? (
+            <p className={`${styles.status} ${styles.statusOk}`}>Collection renamed.</p>
+          ) : null}
+        </LiveStatus>
 
         <div className={styles.actions}>
           <button className={styles.primaryButton} type="submit" disabled={state.kind === "submitting"}>
