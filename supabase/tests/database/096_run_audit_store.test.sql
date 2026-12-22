@@ -4,7 +4,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(76);
+select plan(78);
 
 -- ---------------------------------------------------------------- 1-14 shape and privileges
 select has_schema('run_audit', '1 run_audit schema exists');
@@ -272,10 +272,13 @@ $$;
 select is((select data_class from public.run_audit_commits where run_id = '96b00000-0000-4000-8000-000000000003'),
   'client_confidential', '59 the audit never carries a lower class than the run it describes (plan §6.2)');
 
--- ---------------------------------------------------------------- 60-67 outcomes
+-- ---------------------------------------------------------------- 60-69 outcomes
 select is(pg_temp.outcome('96b00000-0000-4000-8000-000000000001', 'delivered'),
   'run_not_completed', '60 delivered is refused while the stored run has no answer');
-update public.agent_runs set status = 'answered', completed_at = now()
+-- What chat_complete_run_v1 writes: the status, the stored answer and the completion time together.
+update public.agent_runs
+   set status = 'answered', answer_status = 'answered', completed_at = now(),
+       answer_json = '{"summary":"Synthetic answer.","claims":[],"unknowns":[]}'
  where id = '96b00000-0000-4000-8000-000000000001';
 select is(pg_temp.outcome('96b00000-0000-4000-8000-000000000001', 'delivered'),
   'recorded', '61 and recorded once the completion attempt succeeded');
@@ -293,24 +296,38 @@ select is((select string_agg(right(run_id::text, 1) || ':' || outcome, ' ' order
              from public.run_audit_outcomes),
   '1:delivered 2:withheld', '67 one record per run, as recorded');
 
--- ---------------------------------------------------------------- 68-76 append-only, even for the owner
+-- A run can be closed without an answer (a sweep of stale runs): completed_at alone is not proof.
+do $$
+begin
+  perform pg_temp.commit_run('96b00000-0000-4000-8000-000000000004', p_status => 'unavailable',
+                             p_marker => 'provider_unavailable');
+end;
+$$;
+update public.agent_runs set status = 'unavailable', completed_at = now()
+ where id = '96b00000-0000-4000-8000-000000000004';
+select is(pg_temp.outcome('96b00000-0000-4000-8000-000000000004', 'delivered'),
+  'run_not_completed', '68 delivered is refused for a run closed with no stored answer');
+select is(pg_temp.outcome('96b00000-0000-4000-8000-000000000004', 'withheld'),
+  'recorded', '69 and withheld is recorded for it');
+
+-- ---------------------------------------------------------------- 70-78 append-only, even for the owner
 select throws_ok('update public.run_audit_attempts set outcome = ''answered''', '23514', null,
-  '68 attempts cannot be updated');
-select throws_ok('delete from public.run_audit_attempts', '23514', null, '69 or deleted');
+  '70 attempts cannot be updated');
+select throws_ok('delete from public.run_audit_attempts', '23514', null, '71 or deleted');
 select throws_ok('update public.run_audit_commits set answer_status = ''refused''', '23514', null,
-  '70 commits cannot be updated');
-select throws_ok('delete from public.run_audit_commits where attempt_count = 0', '23514', null, '71 or deleted');
+  '72 commits cannot be updated');
+select throws_ok('delete from public.run_audit_commits where attempt_count = 0', '23514', null, '73 or deleted');
 select throws_ok('update public.run_audit_outcomes set outcome = ''delivered''', '23514', null,
-  '72 outcomes cannot be updated');
-select throws_ok('delete from public.run_audit_outcomes', '23514', null, '73 or deleted');
-select throws_ok('truncate public.run_audit_attempts', '23514', null, '74 truncate is refused too');
+  '74 outcomes cannot be updated');
+select throws_ok('delete from public.run_audit_outcomes', '23514', null, '75 or deleted');
+select throws_ok('truncate public.run_audit_attempts', '23514', null, '76 truncate is refused too');
 select throws_ok(
   'delete from public.agent_runs where id = ''96b00000-0000-4000-8000-000000000003''', '23503', null,
-  '75 an audited run cannot be deleted from under its audit');
+  '77 an audited run cannot be deleted from under its audit');
 select is((select count(*)::integer from public.run_audit_attempts)
           + (select count(*)::integer from public.run_audit_commits)
           + (select count(*)::integer from public.run_audit_outcomes),
-  8, '76 every row is still there: 3 attempts, 3 commits, 2 outcomes');
+  10, '78 every row is still there: 3 attempts, 4 commits, 3 outcomes');
 
 select * from finish();
 rollback;
