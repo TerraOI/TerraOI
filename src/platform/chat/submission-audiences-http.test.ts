@@ -70,7 +70,7 @@ describe("POST /knowledge/submissions/audiences", () => {
           id: COMPANY,
           label: "Handbook (everyone in this workspace)",
           allowed: false,
-          refusedReason: "wider than the sources this answer cites",
+          refusedReason: "not allowed by this answer's sources or data class",
         },
       ],
     });

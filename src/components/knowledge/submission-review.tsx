@@ -192,7 +192,7 @@ export function SubmissionReview({
               }}
             />{" "}
             {option.label}
-            {isAllowed(option) ? "" : ` (${option.refusedReason ?? "not allowed for these sources"})`}
+            {isAllowed(option) ? "" : ` (${option.refusedReason ?? "not allowed for this answer"})`}
           </label>
         ))}
         <label>

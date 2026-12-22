@@ -21,7 +21,7 @@ const allowed = {
   ok: true,
   audiences: [
     { id: SITE, label: "Site A notes", allowed: true },
-    { id: COMPANY, label: "Handbook", allowed: false, refusedReason: "wider than the sources this answer cites" },
+    { id: COMPANY, label: "Handbook", allowed: false, refusedReason: "not allowed by this answer's sources or data class" },
   ],
 };
 const lost = () => Response.json({ ok: false, error: "refused", message: "SQLSTATE 42501" }, { status: 403 });
@@ -158,7 +158,7 @@ describe("opening the form", () => {
     expect(text().value).toContain(answer.summary);
     expect(text().value).toContain(answer.claims[0]?.text);
     expect(screen.getByLabelText("Site A notes").matches(":disabled")).toBe(false);
-    expect(screen.getByLabelText(/Handbook \(wider than/).matches(":disabled")).toBe(true);
+    expect(screen.getByLabelText(/Handbook \(not allowed by this answer's sources or data class\)/).matches(":disabled")).toBe(true);
     expect(document.body.innerHTML).not.toMatch(new RegExp(`${RUN_ID}|${SITE}|${SOURCE_VERSION_CONFIDENTIAL}`));
   });
 

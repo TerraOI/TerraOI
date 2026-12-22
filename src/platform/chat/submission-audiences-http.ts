@@ -49,7 +49,7 @@ function choice(row: SubmissionAudience): AudienceChoice {
     refusedReason:
       row.refusedReason === "sources_span_projects"
         ? "the sources belong to different projects"
-        : "wider than the sources this answer cites",
+        : "not allowed by this answer's sources or data class",
   };
 }
 

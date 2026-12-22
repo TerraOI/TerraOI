@@ -35,7 +35,8 @@ export const SAVE_MESSAGE = {
   audiencesUnavailable: "The audiences for this answer could not be loaded. Please try again.",
   sourcesLost:
     "This answer cannot be saved: you may no longer be able to read every source it cites, or your access has changed.",
-  audienceRefused: "This was not saved: the cited sources do not allow that audience any more. Choose another one.",
+  audienceRefused:
+    "This was not saved: that audience is not allowed for this answer now. Its sources or data class may rule it out. Choose another one.",
   notAccepted:
     "This was not saved: that audience did not accept it. Its collection may not be cleared for this answer's data class. Choose another one.",
   invalid: "This was not saved. Check the text, or shorten it, and try again.",
