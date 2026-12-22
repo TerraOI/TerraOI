@@ -77,6 +77,13 @@ export const DEV_HOST_OPTIONS: HostAdapterOptions = {
     : {}),
 };
 
+/**
+ * #684 (ADR-0003 §5): a chat run reads one token and still uses it to re-check and save after the model
+ * work, so it starts with more than this left on it. Answer ratings share the reader and the margin.
+ * Revisit it when the stage deadline rises or model stages are added.
+ */
+const CHAT_TOKEN_MARGIN_SECONDS = 600;
+
 /** The identity ports the session read uses, and no others. */
 export type ChatSessionPorts = Pick<
   IdentityPorts,
@@ -111,7 +118,15 @@ export function buildSessionReader(
     const cipher = ports.tokenCipher();
     let accessToken: string | null = null;
     if (cipher !== null) {
-      const tokens = await readLiveSessionTokens({ cookieHeader, host, now, store: sessionStore, cipher, provider: ports.tokenRefresher() });
+      const tokens = await readLiveSessionTokens({
+        cookieHeader,
+        host,
+        now,
+        store: sessionStore,
+        cipher,
+        provider: ports.tokenRefresher(),
+        skewSeconds: CHAT_TOKEN_MARGIN_SECONDS,
+      });
       if (tokens.ok) accessToken = tokens.tokens.accessToken;
     }
 

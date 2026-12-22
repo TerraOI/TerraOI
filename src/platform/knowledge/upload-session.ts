@@ -248,6 +248,12 @@ function reply(status: number, code: string, extra?: Record<string, unknown>): R
   });
 }
 
+function registerRefusal(reason: RegisterRefusalReason): Response {
+  // `duplicate_unreadable` deliberately answers `not_publishable`: a copy someone may not read is
+  // never signalled as existing (#13(2)).
+  return reply(REGISTER_STATUS[reason], reason === "duplicate_unreadable" ? "not_publishable" : reason);
+}
+
 function contextFailure(reason: TenantFailureReason): Response {
   const code =
     reason === "no_session"
@@ -450,11 +456,28 @@ export async function handleCompleteUpload(request: Request, deps: UploadDeps): 
   if (session === null) return reply(404, "session_not_found");
 
   if (session.state === "completed" && session.sourceVersionId !== null) {
-    // Replay: the same answer as the first time, with no write of any kind.
+    // Replay. The session row proves who captured, not who may still see it, so the write path is
+    // asked again: its completed branch re-checks readability and writes nothing (#96, #644). It
+    // returns before the size check; 0 is a size it can never capture, should that ever change.
+    let replayed: RegisterResult;
+    try {
+      replayed = await deps.store.registerVersion({
+        uploadId,
+        organisationId,
+        userId,
+        contentHash: parsed.data.sha256,
+        sizeBytes: 0,
+        mediaType: "application/pdf",
+      });
+    } catch (error) {
+      logFailure("replayVersion", error);
+      return reply(503, "storage_unavailable");
+    }
+    if (replayed.status === "refused") return registerRefusal(replayed.reason);
     return reply(200, "received", {
-      sourceId: session.sourceId,
-      sourceVersionId: session.sourceVersionId,
-      state: "received",
+      sourceId: replayed.sourceId,
+      sourceVersionId: replayed.sourceVersionId,
+      state: replayed.state,
       alreadyUploaded: true,
     });
   }
@@ -522,12 +545,7 @@ export async function handleCompleteUpload(request: Request, deps: UploadDeps): 
     return reply(503, "storage_unavailable");
   }
 
-  if (registered.status === "refused") {
-    // `duplicate_unreadable` deliberately answers `not_publishable`: a copy someone may not read is
-    // never signalled as existing (#13(2)).
-    const code = registered.reason === "duplicate_unreadable" ? "not_publishable" : registered.reason;
-    return reply(REGISTER_STATUS[registered.reason], code);
-  }
+  if (registered.status === "refused") return registerRefusal(registered.reason);
   return reply(200, "received", {
     sourceId: registered.sourceId,
     sourceVersionId: registered.sourceVersionId,
