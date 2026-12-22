@@ -43,24 +43,51 @@ from the collection. Locator output must be expressible as
 added is listed with its reason in the PR (AGENTS.md §6) and runs only in the bounded worker.
 
 ## Acceptance tests (write first)
-- [ ] positive: `src/platform/knowledge/xlsx-extract.test.ts` — a row keeps sheet, row and column
-      locators plus header context, so "Sheet2!B7 under header *Payload capacity*" is citable
+Evidence added 2026-12-22. `NNN` is `supabase/tests/database/NNN_*.test.sql`, then the pgTAP test number
+and its line. pgTAP runs only in CI's `database` job, green on main `4bf6b55c` ([run
+51153270463](https://github.com/TerraOI/TerraOI/actions/runs/51153270463)). An open box names what is
+still unproven.
+
+- [x] positive: `src/platform/knowledge/xlsx-extract.test.ts` — a row keeps sheet, row and column
+      locators plus header context, so "Sheet2!B7 under header *Payload capacity*" is citable —
+      `xlsx-extract.test.ts:360` (this exact case, through the artifact locator), `:30`, `:392` (no
+      header carried across sheets)
 - [ ] positive: `src/platform/knowledge/docx-extract.test.ts` — headings and numbered clauses keep their
-      section path, and units survive as text instead of being retyped by a model
+      section path, and units survive as text instead of being retyped by a model — not ticked:
+      `docx-extract.ts` does not read `w:numPr`, Word's automatic numbering, so an automatically numbered
+      heading loses its number and an automatically numbered clause with no heading style has no section
+      path ([#762](https://github.com/TerraOI/TerraOI/issues/762)). Proven for numbers typed as text: `docx-extract.test.ts:43` (numbered heading, "2 m" kept),
+      `:610` (body text under its clause), `:624`, `:629`, `:642` (clause styles by outline level)
 - [ ] negative: formulas are read as cached values and never evaluated; macros, external links, remote
       references and instruction text inside a file are stored as data, never executed or obeyed
-      (AGENTS.md §4.8)
+      (AGENTS.md §4.8) — not ticked: no test puts a macro in an XLSX. Proven: cached values
+      `xlsx-extract.test.ts:45`, external link `:52`; DOCX macro and instruction text
+      `docx-extract.test.ts:51`, remote references `:143`, `:158`; PDF actions
+      `pdf-text-extract.test.ts:1795`
 - [ ] negative: routing — a scanned PDF, a PNG/JPEG/TIFF/HEIC image and a PDF whose text layer fails the
       quality check get `executor: local_box`; a digital PDF, DOCX or XLSX gets `cloud_worker`; an
-      unsupported type is rejected with a clear message, never half-ingested
-- [ ] negative: a `source_version` id from another tenant is refused by the composite FK, and a
+      unsupported type is rejected with a clear message, never half-ingested — not ticked: no test
+      asserts the message shown for an unsupported type. Proven: every listed route
+      `extract-routing.test.ts:7`, `:13`, quality check `text-layer-quality.test.ts:6`, `:11`,
+      `workers/cloud-extractor.test.ts:148`, `:242`; unsupported is quarantined
+      `object-validator.test.ts:164`, `:236`
+- [x] negative: a `source_version` id from another tenant is refused by the composite FK, and a
       `client_confidential` version is never handed to a cloud or third-party OCR route its data class
-      does not clear (plan §12.4)
+      does not clear (plan §12.4) — composite FK 045: 96 (`:773`), 020: 59 (`:656`); clearance 045:
+      113-115 (`:878`-`:889`), 134-135 (`:1065`, `:1071`, no unnamed executor clears anything). Under
+      #152 our own cloud worker is cleared for `client_confidential`
 - [ ] failure: a corrupt DOCX (bad zip), an encrypted PDF, an XLSX with formula errors or no cells, a
       decompression bomb and an over-page-count file each end in `quarantined`/`failed` with a safe
-      reason code and visible parse warnings
-- [ ] duplicate and out-of-order stage events for the same
-      `(org, source, version, stage, parserGeneration)` produce exactly one artifact set
+      reason code and visible parse warnings — not ticked: an over-page PDF goes to the local box, not
+      to `failed` (`workers/cloud-extractor.test.ts:249`), which is for the supervisor to rule on
+      ([#763](https://github.com/TerraOI/TerraOI/issues/763)).
+      Proven: corrupt DOCX `docx-extract.test.ts:210`, bomb `:229`, encrypted PDF
+      `object-validator.test.ts:256`, XLSX errors and no cells `xlsx-extract.test.ts:90`, `:283`
+- [x] duplicate and out-of-order stage events for the same
+      `(org, source, version, stage, parserGeneration)` produce exactly one artifact set — 045:
+      duplicate 66-68 (`:599`-`:606`), unique artifact key 100 (`:788`), late completion after a newer
+      lease 77 (`:668`), replayed event 162-163 (`:1352`, `:1357`); 020: 79 (`:743`, one job per stage
+      key)
 
 ## Done evidence
 `pnpm verify`, plus `pnpm db:test` if SQL landed; staging: upload a synthetic DOCX and XLSX for company1

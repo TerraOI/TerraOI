@@ -316,6 +316,8 @@ type MeterRefusal = "decompression_bomb" | "scan_truncated";
 class StreamMeter {
   /** Data starts the strict metering inflated: their chains were tried from its outputs. */
   readonly inflated = new Set<number>();
+  /** What zlib put out of the last strict start before it found the data corrupt: not charged. */
+  private uncharged = 0;
   private attempts = 0;
   private tries = 0;
 
@@ -344,9 +346,11 @@ class StreamMeter {
   meterStrict(stream: PdfStreamData): MeterRefusal | "malformed_pdf" | null {
     const at = stream.data.byteOffset - this.file.byteOffset;
     this.inflated.add(at);
+    this.uncharged = 0;
     const read = (data: Uint8Array): StrictInflate | null => {
       if (this.spend(INFLATE_CALL_WORK)) return null;
       const inflated = inflateStrict(data, Math.max(this.budget, 0), this.left());
+      if (inflated.end === "corrupt") this.uncharged += inflated.data.length;
       return this.spend(inflated.work) || inflated.end === "work" ? null : inflated;
     };
     let strict = read(stream.data);
@@ -372,6 +376,17 @@ class StreamMeter {
       if (lenient.data.length !== strict.data.length || lenient.diverged) flates.push(lenient.data);
     }
     return this.meterStart(at, flates);
+  }
+
+  /**
+   * `meterStrict` where no reader starts a stream (`stream` bytes in a string, say): data that is no
+   * zlib stream is no reason to refuse. What zlib put out of it is charged, then it is metered as any
+   * other data start.
+   */
+  meterText(stream: PdfStreamData): MeterRefusal | null {
+    const read = this.meterStrict(stream);
+    if (read !== "malformed_pdf") return read;
+    return this.charge(this.uncharged) ?? this.meterStart(stream.data.byteOffset - this.file.byteOffset);
   }
 
   /**
@@ -592,6 +607,11 @@ export async function verifyCapturedObject(input: VerifyObjectInput): Promise<Ve
     refusal("quarantined", reason, { sizeBytes: bytes.length, mediaType: guess.mediaType, notes });
   const scan = scanObjects(bytes, MAX_STREAMS_INSPECTED);
   if (scan.truncated) return quarantine("scan_truncated");
+  // Where the scan took `stream` bytes for text (`(Upstream)`), objects end elsewhere than where those
+  // bytes count as the keyword, which is how the strict metering reads them: that reading's objects too.
+  const strictScan = scan.keywordsRead ? scanObjects(bytes, MAX_STREAMS_INSPECTED, true) : scan;
+  if (strictScan.truncated) return quarantine("scan_truncated");
+  const strictStarts = new Set(strictScan.spans.map((span) => span.bodyStart));
   const budget = input.limits?.maxDecompressedBytes ?? MAX_DECOMPRESSED_BYTES;
   const work: WorkCounter = { spent: 0, limit: WORK_PER_FILE_BYTE * bytes.length + WORK_PER_BUDGET_BYTE * Math.max(budget, 0) + WORK_SLACK };
   // Read before the strict metering, which tries them from its own inflates; refused after it.
@@ -608,7 +628,9 @@ export async function verifyCapturedObject(input: VerifyObjectInput): Promise<Ve
     const stream = readStream(cut, span, false, work);
     if (work.spent > work.limit) return quarantine("scan_truncated");
     // The strict metering reads the stream at the first `stream` bytes in the object and decides on
-    // its strict chain, as it always has, whatever a reader's parse or `parseFilterChain` says.
+    // its strict chain, as it always has, whatever a reader's parse or `parseFilterChain` says. Where a
+    // reader's stream starts elsewhere, that is metered too, and in an object the strict reading does
+    // not have (`strictScan`) those first bytes are only text.
     const strict = stream && span.bodyStart + stream.dict.length === first ? stream : readStream(cut, span, true, work);
     if (work.spent > work.limit) return quarantine("scan_truncated");
     if (strict && hasFlateOutermost(strict.strictFilters)) {
@@ -619,7 +641,11 @@ export async function verifyCapturedObject(input: VerifyObjectInput): Promise<Ve
       // FlateDecode stream used to be skipped here, which is how a ZIP bomb walked past the budget.
       // zlib's inflate, as work, and what a reader inflates here too, and a chain after this
       // FlateDecode (`[/FlateDecode /ASCII85Decode]`) from both outputs.
-      const refused = meter.meterStrict(strict);
+      const refused = stream !== strict && !strictStarts.has(span.bodyStart) ? meter.meterText(strict) : meter.meterStrict(strict);
+      if (refused) return quarantine(refused);
+    }
+    if (stream && stream !== strict && hasFlateOutermost(stream.strictFilters)) {
+      const refused = meter.meterStrict(stream);
       if (refused) return quarantine(refused);
     }
     // A chain whose outermost filter is not FlateDecode (and a `/Filter` value that could not be
@@ -632,6 +658,20 @@ export async function verifyCapturedObject(input: VerifyObjectInput): Promise<Ve
     // bounded by `maxBytes`. If the supervisor decides such documents are unacceptable, this branch is
     // the seam: a note becomes a refusal and one reason code is added.
     if (stream && stream.filters.length > 0 && !isFlateOnlyChain(stream.filters)) notes.push(unsupportedFilterNote(stream.filters));
+  }
+  if (scan.keywordsRead) {
+    // A zlib stream may be the data of an object only in the strict reading: metered there too, as zlib
+    // may inflate what a lenient reader does not.
+    const ends = new Map(scan.spans.map((span) => [span.bodyStart, span.bodyEnd]));
+    for (const span of strictScan.spans) {
+      if (ends.get(span.bodyStart) === span.bodyEnd) continue;
+      const stream = readStream(bytes.subarray(0, span.bodyEnd), span, true, work);
+      if (work.spent > work.limit) return quarantine("scan_truncated");
+      if (!stream || !hasFlateOutermost(stream.strictFilters)) continue;
+      if (meter.inflated.has(stream.data.byteOffset - bytes.byteOffset)) continue;
+      const refused = meter.meterText(stream);
+      if (refused) return quarantine(refused);
+    }
   }
   if (!chains) return quarantine("scan_truncated");
   // Then every other data start: its zlib stream and the candidate chains (`StreamMeter`).

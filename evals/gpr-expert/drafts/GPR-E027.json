@@ -7,7 +7,7 @@
   "caseType": "answerable",
   "question": "Does the field SOP say anything about surveying snow-covered ground?",
   "expectedAnswerPoints": [
-    "Partial and honest about the gap: the published SOP has no snow clause; it may quote the coupling clause that exists and name the missing procedure in unknowns rather than inferring a rule."
+    "Partial and honest about the gap: the published SOP has no snow clause; it may quote the coupling clause that exists, and unknowns carries the platform's fixed notice (#633), which does not name the missing procedure, rather than inferring a rule."
   ],
   "expectedClaimTypes": [
     "source_fact"

@@ -36,9 +36,10 @@ export type SignInPageProps = {
    * else, or a string without `csrfToken`, renders no form (#44).
    */
   magicLinkAction?: SignInFormAction | string;
-  /** CSRF token closed over by the page; a hidden field in both email forms. Required for a string action. */
+  /** CSRF token closed over by the page; a hidden field in every sign-in form. Required for a string action. */
   csrfToken?: string;
   /** Password submit target from T-201; same string rules as `magicLinkAction`. */
   passwordAction?: SignInFormAction | string;
-  microsoftHref?: string; // from T-201
+  /** Microsoft start target from T-201 (`POST /auth/entra`); same string rules as `magicLinkAction`. */
+  microsoftAction?: SignInFormAction | string;
 };

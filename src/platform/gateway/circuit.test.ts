@@ -13,36 +13,36 @@ const T0 = 1_730_000_000_000;
 describe("circuit state (plan §12.4 (b))", () => {
   it("opens only after repeated failures, not on the first one", () => {
     const book = new CircuitBook({ openAfterFailures: 2, cooldownMs: 30_000 });
-    book.recordFailure("local_box", T0);
+    book.recordFailure("local_box", T0, "server_error");
     expect(book.availability("local_box", T0 + 1)).toBe("available");
-    book.recordFailure("local_box", T0 + 1);
+    book.recordFailure("local_box", T0 + 1, "server_error");
     expect(book.availability("local_box", T0 + 2)).toBe("circuit_open");
   });
 
   it("a success before the threshold resets the failure count", () => {
     const book = new CircuitBook({ openAfterFailures: 2, cooldownMs: 30_000 });
-    book.recordFailure("local_box", T0);
+    book.recordFailure("local_box", T0, "server_error");
     book.recordSuccess("local_box", T0 + 1);
-    book.recordFailure("local_box", T0 + 2);
+    book.recordFailure("local_box", T0 + 2, "server_error");
     expect(book.availability("local_box", T0 + 3)).toBe("available");
   });
 
   it("a timeout counts as a failure: nothing came back, so nothing proves the route is alive", () => {
     const book = new CircuitBook({ openAfterFailures: 1, cooldownMs: 30_000 });
-    book.recordFailure("workers_ai", T0);
+    book.recordFailure("workers_ai", T0, "timeout");
     expect(book.availability("workers_ai", T0)).toBe("circuit_open");
   });
 
   it("an open circuit stays open through the cooldown and becomes usable after it", () => {
     const book = new CircuitBook({ openAfterFailures: 1, cooldownMs: 10_000 });
-    book.recordFailure("local_box", T0);
+    book.recordFailure("local_box", T0, "server_error");
     expect(book.availability("local_box", T0 + 9_000)).toBe("circuit_open");
     expect(book.availability("local_box", T0 + 10_000)).toBe("available");
   });
 
   it("closes after a successful health check even while the cooldown is running", () => {
     const book = new CircuitBook({ openAfterFailures: 1, cooldownMs: 60_000 });
-    book.recordFailure("local_box", T0);
+    book.recordFailure("local_box", T0, "server_error");
     expect(book.availability("local_box", T0 + 1)).toBe("circuit_open");
     book.noteHealthCheck("local_box", true, T0 + 2);
     expect(book.availability("local_box", T0 + 3)).toBe("available");
@@ -50,7 +50,7 @@ describe("circuit state (plan §12.4 (b))", () => {
 
   it("a failed health check keeps the circuit open and restarts the cooldown window", () => {
     const book = new CircuitBook({ openAfterFailures: 1, cooldownMs: 10_000 });
-    book.recordFailure("local_box", T0);
+    book.recordFailure("local_box", T0, "server_error");
     book.noteHealthCheck("local_box", false, T0 + 9_000);
     expect(book.availability("local_box", T0 + 15_000)).toBe("circuit_open");
     expect(book.availability("local_box", T0 + 18_999)).toBe("circuit_open");
@@ -59,15 +59,15 @@ describe("circuit state (plan §12.4 (b))", () => {
 
   it("the cooldown probe re-opens the circuit when the next attempt fails again", () => {
     const book = new CircuitBook({ openAfterFailures: 1, cooldownMs: 10_000 });
-    book.recordFailure("local_box", T0);
+    book.recordFailure("local_box", T0, "server_error");
     expect(book.availability("local_box", T0 + 10_000)).toBe("available");
-    book.recordFailure("local_box", T0 + 10_001);
+    book.recordFailure("local_box", T0 + 10_001, "server_error");
     expect(book.availability("local_box", T0 + 15_000)).toBe("circuit_open");
   });
 
   it("a failed scheduled probe on an open circuit restarts the cooldown instead of half-opening", () => {
     const book = new CircuitBook({ openAfterFailures: 1, cooldownMs: 10_000 });
-    book.recordFailure("local_box", T0);
+    book.recordFailure("local_box", T0, "server_error");
     // The scheduled pass lands exactly when the cooldown elapses and the provider is still down.
     book.noteScheduledProbe("local_box", false, T0 + 10_000);
     expect(book.availability("local_box", T0 + 10_000)).toBe("circuit_open");
@@ -80,7 +80,7 @@ describe("circuit state (plan §12.4 (b))", () => {
 
   it("one provider's circuit never affects another provider's chain entry", () => {
     const book = new CircuitBook({ openAfterFailures: 1, cooldownMs: 30_000 });
-    book.recordFailure("local_box", T0);
+    book.recordFailure("local_box", T0, "server_error");
     expect(book.availability("local_box", T0 + 1)).toBe("circuit_open");
     expect(book.availability("workers_ai", T0 + 1)).toBe("available");
   });
@@ -97,7 +97,7 @@ describe("circuit state (plan §12.4 (b))", () => {
     const book = new CircuitBook({ openAfterFailures: 1, cooldownMs: 60_000 });
     const down = fakeProbe("local_box", { healthy: false });
     const up = fakeProbe("local_box", { healthy: true });
-    book.recordFailure("local_box", T0);
+    book.recordFailure("local_box", T0, "server_error");
 
     expect(await checkProviderHealth("local_box", { probes: registryOf(down), book, nowMs: T0 + 1 })).toBe(false);
     expect(book.availability("local_box", T0 + 2)).toBe("circuit_open");
@@ -112,5 +112,54 @@ describe("circuit state (plan §12.4 (b))", () => {
     const healthy = await checkProviderHealth("claude", { probes: registryOf<FakeProbe>(), book, nowMs: T0 });
     expect(healthy).toBe(false);
     expect(book.snapshot("claude").state).toBe("open");
+  });
+});
+
+/**
+ * Issue #606: the book is keyed by provider and shared by every tenant in the isolate, so a failure
+ * one payload caused must not count toward taking that provider away from everyone else.
+ */
+describe("only provider faults move the circuit (issue #606)", () => {
+  const POLICY = { openAfterFailures: 3, cooldownMs: 10_000 };
+
+  it.each(["context_overflow", "invalid_output", "possibly_truncated", "invalid_request"] as const)(
+    "three %s failures leave the circuit available",
+    (kind) => {
+      const book = new CircuitBook(POLICY);
+      for (let i = 0; i < 3; i += 1) book.recordFailure("local_box", T0 + i, kind);
+      expect(book.availability("local_box", T0 + 3)).toBe("available");
+      expect(book.snapshot("local_box").consecutiveFailures).toBe(0);
+    },
+  );
+
+  it("a payload failure between two provider failures neither resets nor advances the count", () => {
+    const book = new CircuitBook(POLICY);
+    book.recordFailure("local_box", T0, "server_error");
+    book.recordFailure("local_box", T0 + 1, "server_error");
+    book.recordFailure("local_box", T0 + 2, "invalid_output");
+    expect(book.snapshot("local_box").consecutiveFailures).toBe(2);
+    expect(book.availability("local_box", T0 + 3)).toBe("available");
+    book.recordFailure("local_box", T0 + 4, "server_error");
+    expect(book.availability("local_box", T0 + 5)).toBe("circuit_open");
+  });
+
+  it.each(["connection", "timeout", "rate_limited", "server_error", "provider_denied"] as const)(
+    "three %s failures still open the circuit",
+    (kind) => {
+      const book = new CircuitBook(POLICY);
+      for (let i = 0; i < 3; i += 1) book.recordFailure("local_box", T0 + i, kind);
+      expect(book.availability("local_box", T0 + 3)).toBe("circuit_open");
+    },
+  );
+
+  it("a payload failure on the cooldown probe does not re-open the circuit", () => {
+    const book = new CircuitBook(POLICY);
+    for (let i = 0; i < 3; i += 1) book.recordFailure("local_box", T0, "server_error");
+    expect(book.availability("local_box", T0 + 10_000)).toBe("available");
+    book.recordFailure("local_box", T0 + 10_001, "context_overflow");
+    expect(book.availability("local_box", T0 + 10_002)).toBe("available");
+    // The probe is still unproven: the next provider fault re-opens at once.
+    book.recordFailure("local_box", T0 + 10_003, "server_error");
+    expect(book.availability("local_box", T0 + 10_004)).toBe("circuit_open");
   });
 });
