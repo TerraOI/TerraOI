@@ -1,6 +1,6 @@
 # T-204 Brand contract in all three modes: login, shell, chat, errors, email
 
-Lane: 1 · Week: 2 · Protected: no · Depends on: T-002, T-102, T-103 (only the validator half merged as #119 and the `src/contracts/tenant-brand.ts` contract PR, per [#188](https://github.com/TerraOI/TerraOI/issues/188); the brand rows #150 and the shell #173 are not needed) · Status: in progress (wyu610, handed over from wyuinline by the owner on 2026-12-03; open: the [#454](https://github.com/TerraOI/TerraOI/issues/454) phone-width captures, `/dev/chat` and [docs/evidence/T-204/](../evidence/T-204/README.md); #310, #319, #353, #374, #404 and #405 merged; staging evidence owed (T-004 §20.8); earlier: wyuinline — claimed 2026-11-15 as [PR #187](https://github.com/TerraOI/TerraOI/pull/187), branch `t-204-brand-modes`; slice 1 is mode→surface + `brand-fact` islands — **no acceptance box is ticked** until slice 2; ADR-0004 landed via #216 so #65 markers move to `src/contracts/tenant-brand.ts`)
+Lane: 1 · Week: 2 · Protected: no · Depends on: T-002, T-102, T-103 (only the validator half merged as #119 and the `src/contracts/tenant-brand.ts` contract PR, per [#188](https://github.com/TerraOI/TerraOI/issues/188); the brand rows #150 and the shell #173 are not needed) · Status: in progress (wyu610, handed over from wyuinline by the owner on 2026-12-03; open: the [#454](https://github.com/TerraOI/TerraOI/issues/454) phone-width captures, `/dev/chat` and [docs/evidence/T-204/](../evidence/T-204/README.md); #310, #319, #353, #374, #404 and #405 merged; staging evidence owed (T-004 §20.8); earlier: wyuinline — claimed 2026-11-15 as [PR #187](https://github.com/TerraOI/TerraOI/pull/187), branch `t-204-brand-modes`; slice 1 is mode→surface + `brand-fact` islands; three acceptance boxes are ticked, and the open ones name what is missing; ADR-0004 landed via #216 so #65 markers move to `src/contracts/tenant-brand.ts`)
 Plan refs: §5.1, §4.4 (public brand cache), §16 (white-label row), §20.5 (M1 subset); F04
 
 ## Supervisor rulings to apply (2026-11-09)
@@ -46,7 +46,7 @@ still unproven.
 - [x] positive: `src/platform/branding/brand-modes.test.ts` — each mode renders its surface set:
       `terraoi` on platform hosts, `powered` with attribution, `customer` without provider attribution
       in product content, across login, shell, chat empty/error and email — `brand-modes.test.ts:66`,
-      `:72`, `:78`, `:93`; login `src/components/auth/brand-modes.test.tsx:40`, `:45`, `:59`; shell
+      `:72`, `:78`, `:93`; platform hosts `load-tenant-brand.test.ts:45`; login `src/components/auth/brand-modes.test.tsx:40`, `:45`, `:59`; shell
       `tenant-shell.test.tsx:87`; chat `chat-brand-mode.test.tsx:31`, `:41`; email
       `email-templates.test.ts:86`, `:132`
 - [ ] positive: `src/platform/notifications/email-branding.test.ts` — invite, reset and knowledge
@@ -74,7 +74,8 @@ still unproven.
 - [x] cache: the public brand cache is hostname-keyed and bounded, holds **no** membership data, and a
       configuration-version change invalidates it within the documented TTL — `brand-cache.test.ts:23`
       (bounded), `:57`, `:67`, `:76` (host-keyed), `:85` (no membership data); a change is served once
-      the TTL ends `load-tenant-brand.test.ts:191`
+      the TTL ends `load-tenant-brand.test.ts:191`. Proven for the module: no production caller passes
+      `cache: true` yet
 
 ## Done evidence
 `pnpm verify`; staging: Company1 shows its names, colors and logo in `customer` mode, the same tenant

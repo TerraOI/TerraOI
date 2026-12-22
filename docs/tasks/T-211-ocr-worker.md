@@ -95,9 +95,10 @@ still unproven.
       (`:668`), duplicate 66-68 (`:599`-`:606`); `workers/ocr-pull.test.ts:567`, `:587`, `:611`
 - [ ] failure: the source is revoked mid-job → the next worker call aborts, the queued artifact is
       deleted and no chunk is written; box offline → the version waits in `extracting` as "queued for
-      OCR" and is **never** re-routed to a third-party OCR service — not ticked: merged behaviour hides
-      the artifact of a revoked source and does not delete it, which is for the supervisor to rule on;
-      the "queued for OCR" wait is checked only by `docs/runbooks/box-offline-drill.md`, on staging.
+      OCR" and is **never** re-routed to a third-party OCR service — not ticked: no
+      test covers the offline "queued for OCR" wait, which is checked only by
+      `docs/runbooks/box-offline-drill.md`, on staging. The artifact of a revoked source is hidden, not
+      deleted, as ADR-0005 §10c settles.
       Proven: abort with no artifact `workers/ocr-pull.test.ts:633`; 045: 145-149 (`:1195`-`:1210`)
 - [ ] negative (#66, #134): `retarget_extract_job_v1` refuses another tenant's job, a job leased by another
       credential or with a stale fence, a non-`extract` stage and any target other than `local_box` —

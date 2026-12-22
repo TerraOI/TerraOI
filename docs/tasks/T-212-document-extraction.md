@@ -52,10 +52,12 @@ still unproven.
       locators plus header context, so "Sheet2!B7 under header *Payload capacity*" is citable —
       `xlsx-extract.test.ts:360` (this exact case, through the artifact locator), `:30`, `:392` (no
       header carried across sheets)
-- [x] positive: `src/platform/knowledge/docx-extract.test.ts` — headings and numbered clauses keep their
-      section path, and units survive as text instead of being retyped by a model —
-      `docx-extract.test.ts:43` (numbered heading, "2 m" kept), `:610` (body text under its clause),
-      `:624`, `:629`, `:642` (clause styles by outline level)
+- [ ] positive: `src/platform/knowledge/docx-extract.test.ts` — headings and numbered clauses keep their
+      section path, and units survive as text instead of being retyped by a model — not ticked:
+      `docx-extract.ts` does not read `w:numPr`, Word's automatic numbering, so an automatically numbered
+      heading loses its number and an automatically numbered clause with no heading style has no section
+      path. Proven for numbers typed as text: `docx-extract.test.ts:43` (numbered heading, "2 m" kept),
+      `:610` (body text under its clause), `:624`, `:629`, `:642` (clause styles by outline level)
 - [ ] negative: formulas are read as cached values and never evaluated; macros, external links, remote
       references and instruction text inside a file are stored as data, never executed or obeyed
       (AGENTS.md §4.8) — not ticked: no test puts a macro in an XLSX. Proven: cached values
