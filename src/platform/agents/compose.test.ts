@@ -678,7 +678,7 @@ describe("pass 1 rejects citations that do not exist in this run (plan §12.1)",
 
   it("a restricted payload with the box offline is unavailable with zero cloud calls", async () => {
     const book = new CircuitBook({ openAfterFailures: 1, cooldownMs: 60_000 });
-    book.recordFailure("local_box", T0);
+    book.recordFailure("local_box", T0, "server_error");
     const restricted = chunk(
       "chk-0004",
       VERSION_A,
