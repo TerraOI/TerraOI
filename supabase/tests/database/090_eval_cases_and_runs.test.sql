@@ -884,8 +884,9 @@ select is(
   'Synthetic pilot question.',
   '68 a question text in the body is ignored'
 );
-select is(
-  (select question from public.eval_cases where id = public.draft_eval_case_from_feedback_v1(
+-- Drafted into a table first: in a `where` clause the volatile function would run once per row.
+create temporary table t_fb_no_question on commit drop as
+    select public.draft_eval_case_from_feedback_v1(
       '11111111-1111-4111-8111-111111111111',
       jsonb_build_object(
         'expert_key', 'uav-expert',
@@ -893,7 +894,10 @@ select is(
         'rating', 'incorrect',
         'derived_from_run_id', 'a7000000-0000-4000-8000-0000000000a7',
         'derived_from_message_id', 'b7000000-0000-4000-8000-0000000000b7'
-      ))),
+      )
+    ) as case_id;
+select is(
+  (select question from public.eval_cases where id = (select case_id from t_fb_no_question)),
   'Synthetic second question, sent while the first run was still running.',
   '69 a body with no question drafts the run''s own'
 );
