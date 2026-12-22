@@ -330,7 +330,7 @@ $fn$;
 --   runs          4b000000-…-001 a2's answer · …002 a4's client_confidential answer ·
 --                 4b000000-…-003 a2's withheld attempt · …004 a2's refused run
 --   #679          conversation 4a000000-…-010 (a2), overlapping runs 4b000000-…-011 and …012
-select plan(81);
+select plan(90);
 
 -- ================================================================ 1-8 the shape of the surface
 -- 1-4 a red run here says "the migration did not land", which is a different diagnosis from "the
@@ -1196,6 +1196,95 @@ select is((
    where m.value ->> 'role' = 'assistant'
 ), 'true|(none)|true',
   '81 a withheld answer in the history names its own question and still carries no answer (F24, #679)');
+
+-- ================================================================ 82-90 #562: runs left `running`
+-- 20261223020000_stale_chat_run_sweep.sql. pg_cron closes a run still `running` after 1 hour.
+reset role;
+select ok(
+  exists (select 1 from cron.job
+           where jobname = 'close-stale-chat-runs'
+             and schedule = '41 * * * *'
+             and command = 'select chat_maintenance.close_stale_chat_runs()'
+             and active),
+  '82 the pg_cron job exists, runs hourly and calls the sweep');
+
+select is_empty($$
+  select r
+    from unnest(array['anon', 'authenticated', 'service_role']) as r
+   where has_function_privilege(r, 'chat_maintenance.close_stale_chat_runs()', 'execute')
+      or has_schema_privilege(r, 'chat_maintenance', 'usage') $$,
+  '83 no request role, and so not PUBLIC either, can execute the sweep or use its schema');
+
+select is((
+  select p.prosecdef::text || '|' || pg_get_userbyid(p.proowner) || '|' || array_to_string(p.proconfig, ';')
+    from pg_proc p
+   where p.oid = 'chat_maintenance.close_stale_chat_runs()'::regprocedure
+), 'true|postgres|search_path=pg_catalog, pg_temp',
+  '84 the sweep is SECURITY DEFINER with a pinned search_path (000 checks only public)');
+
+-- 101 and 102 are stale, in two tenants; 103 is one minute short of the limit; 104 is old but finished.
+-- Written as the owner, because chat_start_run_v1 always stamps started_at with now().
+insert into public.agent_runs (id, organisation_id, conversation_id, requested_by, idempotency_key,
+                               expert_key, status, data_class, policy_revision, answer_json,
+                               answer_status, started_at, completed_at) values
+  ('4b000000-0000-4000-8000-000000000101', '11111111-1111-4111-8111-111111111111',
+   '4a000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-0000000000a2', 'idem-sweep-101',
+   'uav-doc-expert', 'running', 'internal', 1, null, null, now() - interval '61 minutes', null),
+  ('4b000000-0000-4000-8000-000000000102', '22222222-2222-4222-8222-222222222222',
+   '4a000000-0000-4000-8000-000000000005', '00000000-0000-4000-8000-0000000000a4', 'idem-sweep-102',
+   'gpr-doc-expert', 'running', 'internal', 1, null, null, now() - interval '3 hours', null),
+  ('4b000000-0000-4000-8000-000000000103', '11111111-1111-4111-8111-111111111111',
+   '4a000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-0000000000a2', 'idem-sweep-103',
+   'uav-doc-expert', 'running', 'internal', 1, null, null, now() - interval '59 minutes', null),
+  ('4b000000-0000-4000-8000-000000000104', '11111111-1111-4111-8111-111111111111',
+   '4a000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-0000000000a2', 'idem-sweep-104',
+   'uav-doc-expert', 'refused', 'internal', 1, '{"summary":"Synthetic refusal."}'::jsonb, 'refused',
+   now() - interval '3 hours', now() - interval '179 minutes');
+create temp table t_sweep_runs as
+  select r.id, to_jsonb(r) as before from public.agent_runs r
+   where r.id not in ('4b000000-0000-4000-8000-000000000101', '4b000000-0000-4000-8000-000000000102');
+create temp table t_sweep_messages as select count(*) as before from public.messages;
+
+select is(chat_maintenance.close_stale_chat_runs(), 2,
+  '85 the sweep closes exactly the two runs older than 1 hour, across tenants');
+
+select is((
+  select string_agg(r.status || '|' || coalesce(r.answer_status, '(none)') || '|'
+                    || (r.answer_json is null)::text || '|' || (r.completed_at = now())::text,
+                    ', ' order by r.id)
+    from public.agent_runs r
+   where r.id in ('4b000000-0000-4000-8000-000000000101', '4b000000-0000-4000-8000-000000000102')
+), 'unavailable|(none)|true|true, unavailable|(none)|true|true',
+  '86 a swept run is `unavailable`, completed now, with no answer and no answer_status invented');
+
+select is((select count(*) from public.messages), (select before from t_sweep_messages),
+  '87 the sweep writes no message');
+
+select is_empty($$
+  select b.id from t_sweep_runs b
+    left join public.agent_runs r on r.id = b.id
+   where to_jsonb(r) is distinct from b.before $$,
+  '88 every other run is unchanged, the 59-minute-old running one and the old finished one included');
+
+-- 89-90 the same answer from the same caller: refused on the swept run, accepted on the run the sweep
+-- left alone, so the refusal comes from the sweep and not from the answer or the caller.
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a2';
+select pg_temp.try_clear_scope();
+
+select is(pg_temp.complete_run('11111111-1111-4111-8111-111111111111',
+                               '4b000000-0000-4000-8000-000000000101',
+                               pg_temp.answer_json('internal', '[]'::jsonb, 'refused')),
+  'error:42501',
+  '89 a completion that arrives after the sweep is refused, as any second completion is');
+
+select is(
+  (select case when pg_temp.is_error(r) then r else 'accepted' end
+     from (select pg_temp.complete_run('11111111-1111-4111-8111-111111111111',
+                                       '4b000000-0000-4000-8000-000000000103',
+                                       pg_temp.answer_json('internal', '[]'::jsonb, 'refused')) as r) s),
+  'accepted',
+  '90 and the younger run can still be completed after a sweep has run');
 
 select * from finish();
 rollback;

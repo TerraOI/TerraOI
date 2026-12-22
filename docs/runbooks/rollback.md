@@ -1,6 +1,6 @@
 # Rollback (plan §17.2 step 5, §16 Operations row)
 
-**Status: the tool exists and is unit-tested; no rollback has ever been executed anywhere.** [#177](https://github.com/TerraOI/TerraOI/issues/177) is closed and `deploy-staging.yml` runs, but the staging web Worker has not deployed yet ([run 47530822838](https://github.com/TerraOI/TerraOI/actions/runs/47530822838): the extraction Worker deployed, the web Worker failed on the `terraoi.app` zone, a T-004 DNS step), so there is no deploy A / deploy B pair to roll back between. Production is not reachable from a builder machine by design (plan §20.8). What is proved today is the *decision logic*, in `scripts/workers-rollback.test.mjs`; what is owed is the run.
+**Status: the tool exists and is unit-tested; no rollback has ever been executed anywhere.** `deploy-staging.yml` last deployed the staging web Worker in [run 45855095944](https://github.com/TerraOI/TerraOI/actions/runs/45855095944) (2026-11-26). Every deploy since 2026-12-03 has failed at that step on the `terraoi.app` zone ([#396](https://github.com/TerraOI/TerraOI/issues/396), a T-004 DNS step; for example [run 51152204092](https://github.com/TerraOI/TerraOI/actions/runs/51152204092), where the extraction Worker did deploy), so a new deploy A / deploy B pair cannot be made for the web Worker. Production is not reachable from a builder machine by design (plan §20.8). What is proved today is the *decision logic*, in `scripts/workers-rollback.test.mjs`; what is owed is the run.
 
 **The listing parser has not met a real listing.** The test fixture is hand-written to the wrangler 4.157 `deployments list --json` shape, not captured from an account. Until one real listing is recorded in the register, treat a parse refusal on first use as a fixture gap to fix, not as an empty account.
 
@@ -26,14 +26,14 @@ node scripts/workers-rollback.mjs --env staging --list
 node scripts/workers-rollback.mjs --worker extraction --env staging --list
 ```
 
-Prints the retained versions newest-first: version id, deployment timestamp, traffic percentage (from `wrangler deployments list --json`, wrangler 4.157). The helper resolves `node_modules/.bin/wrangler` so a bare PATH is not required; `pnpm exec wrangler …` is equivalent for hand runs. The default depth is three, which is the retention T-404 proposes; it becomes a real setting when the `workers/` deployment exists. `--depth N` overrides it for the rehearsal.
+Prints the retained versions newest-first: version id, deployment timestamp, traffic percentage (from `wrangler deployments list --json`, wrangler 4.157). The helper runs `node_modules/wrangler/bin/wrangler.js` with Node, without a shell ([#574](https://github.com/TerraOI/TerraOI/pull/574)), so a bare PATH is not required; `pnpm exec wrangler …` is equivalent for hand runs. The default depth is three, which is the retention T-404 proposes; it is a default in the script, not a configured retention setting. `--depth N` overrides it for the rehearsal.
 
-The helper refuses, before touching an account:
+The helper refuses, before any rollback command runs:
 
 - an environment the config does not declare (`stageing` is a typo, not an empty environment);
 - a version id that is not on the listing — including `latest` and `current`, which is exactly the "last deploy" thinking the rule is against;
 - the version that is **already serving**, because that deploy would be read as a fix;
-- **production**, unless the caller passes `--allow-production` — and that flag is the owner's to type, not an agent's (§20.8).
+- a rollback (`--to`, dry run included) of **production**, unless the caller passes `--allow-production` (`--list` is not refused) — and that flag is the owner's to type, not an agent's (§20.8).
 
 ## Step 2 — dry-run, then execute · `AGENT` on staging, `OWNER` on production
 
@@ -80,7 +80,7 @@ In the week's `docs/status/YYYY-Www.md`: which Worker(s) were rolled back and in
 
 | Item | Why not | Human step that unblocks it |
 |---|---|---|
-| Deploy A, deploy B, roll back to B→A on staging | the staging web Worker has not deployed yet (zone not found, run 47530822838) | T-004: the `terraoi.app` zone and staging DNS records, then two green `deploy-staging` runs |
-| The same pair for the extraction Worker, then both in order | the same | the same, plus the extraction Worker's `JOB_DB` binding and secrets (T-004) |
+| Deploy A, deploy B, roll back to B→A on staging | the web Worker cannot be deployed (zone not found, run 51152204092) | T-004: the `terraoi.app` zone and staging DNS records, then two green `deploy-staging` runs |
+| The same pair for the extraction Worker, then both in order | it does deploy, but no rollback of it has been run, and both in order waits on the web Worker | the same, plus the extraction Worker's `JOB_DB` binding and secrets (T-004) |
 | Index-generation switch and revert | `publish_version_v1` only moves forward, and no operation on `main` switches or reverts the active `embedding_indexes` generation (step 4) | a revert operation, decided by T-113's owner and the supervisor, then the staging run |
 | A production rollback | production does not exist, and the tool refuses it without an owner flag | T-004's production provisioning + the owner's `--allow-production` |
