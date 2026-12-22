@@ -133,6 +133,74 @@ describe("createPostgresUploadStore.beginSession — SQLSTATE refusals", () => {
   });
 });
 
+// The RPC finds an earlier session by organisation, user and idempotency key only, so `o_reused` says
+// nothing about the destination: the store has to read which collection that session was issued for.
+describe("createPostgresUploadStore.beginSession — a reused session", () => {
+  const OTHER_COLLECTION = "77777777-7777-4777-8777-77777777abcd";
+  const OBJECT_REF = `knowledge/${ORG_A}/uploads/${UPLOAD}/object`;
+  const BEGIN_REUSED = {
+    o_session_id: UPLOAD,
+    o_object_ref: OBJECT_REF,
+    o_max_size_bytes: 1024,
+    o_expires_at: "2026-12-11T12:30:00+00:00",
+    o_state: "awaiting_upload",
+    o_reused: true,
+  };
+  const found = (collectionId: string) => ({
+    o_session_id: UPLOAD,
+    o_organisation_id: ORG_A,
+    o_collection_id: collectionId,
+    o_created_by: USER_1,
+    o_idempotency_key: BEGIN.idempotencyKey,
+    o_object_ref: OBJECT_REF,
+    o_max_size_bytes: 1024,
+    o_state: "awaiting_upload",
+    o_reason_code: null,
+    o_expires_at: "2026-12-11T12:30:00+00:00",
+    o_created_at: "2026-12-11T12:00:00+00:00",
+    o_source_id: null,
+    o_source_version_id: null,
+  });
+
+  /** First answer is the begin row, second is whatever the session read returns. */
+  function reusedStore(read: () => Response) {
+    const answers = [() => jsonResponse(200, [BEGIN_REUSED]), read];
+    return storeAnswering(() => (answers.shift() as () => Response)());
+  }
+
+  it("returns the stored session when the destination is the same", async () => {
+    const { store, sent } = reusedStore(() => jsonResponse(200, [found(COLLECTION)]));
+    await expect(store.beginSession(BEGIN)).resolves.toMatchObject({
+      status: "ok",
+      session: { id: UPLOAD, collectionId: COLLECTION, createdAt: "2026-12-11T12:00:00+00:00" },
+    });
+    expect(sent).toEqual([`${BASE}/rpc/begin_upload_session_v1`, `${BASE}/rpc/find_upload_session_v1`]);
+  });
+
+  it("refuses a changed destination and does not name the first one", async () => {
+    const { store } = reusedStore(() => jsonResponse(200, [found(OTHER_COLLECTION)]));
+    await expect(store.beginSession(BEGIN)).resolves.toEqual({ status: "idempotency_key_reused" });
+  });
+
+  it("compares ids, not letter case", async () => {
+    const { store } = reusedStore(() => jsonResponse(200, [found(OTHER_COLLECTION)]));
+    await expect(
+      store.beginSession({ ...BEGIN, collectionId: OTHER_COLLECTION.toUpperCase() }),
+    ).resolves.toMatchObject({ status: "ok", session: { collectionId: OTHER_COLLECTION } });
+  });
+
+  it.each([
+    ["finds nothing", () => jsonResponse(200, [])],
+    ["is refused", () => raised(403, "28000")],
+    ["fails", () => new Response("bad gateway", { status: 502 })],
+    ["has another shape", () => jsonResponse(200, [{ o_session_id: UPLOAD }])],
+  ])("throws rather than succeeds when the session read %s", async (_label, read) => {
+    const { store, sent } = reusedStore(read);
+    await expect(store.beginSession(BEGIN)).rejects.toThrow("find_upload_session_v1");
+    expect(sent).toHaveLength(2);
+  });
+});
+
 describe("createPostgresUploadStore.registerVersion — SQLSTATE refusals", () => {
   it("returns the registered version on success", async () => {
     const { store, sent } = storeAnswering(() =>
