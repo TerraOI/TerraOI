@@ -7,7 +7,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(57);
+select plan(66);
 
 -- ---------------------------------------------------------------- helpers
 create function pg_temp.as_user(p_sub uuid) returns void language plpgsql as $$
@@ -107,6 +107,28 @@ insert into public.knowledge_chunks (id, organisation_id, source_version_id, chu
   ('81000000-0000-4000-8000-000000000922', '11111111-1111-4111-8111-111111111111',
    '71000000-0000-4000-8000-000000000922', 0, '{"page": 1}',
    'Synthetic note of the second project: check the antenna cable.', 'internal');
+-- 924: a tenant-wide source bound to both of a1's projects, whose chunk is above its version's class, with a
+-- space-like character and a combining accent. 925: a version of it still in review.
+insert into public.knowledge_sources (id, organisation_id, collection_id, kind, external_id, owner_user_id) values
+  ('61000000-0000-4000-8000-000000000924', '11111111-1111-4111-8111-111111111111',
+   '51000000-0000-4000-8000-000000000001', 'upload', 'synthetic-092-924', '00000000-0000-4000-8000-0000000000a1');
+insert into public.source_acl_bindings (organisation_id, source_id, project_id) values
+  ('11111111-1111-4111-8111-111111111111', '61000000-0000-4000-8000-000000000924', '41000000-0000-4000-8000-000000000002'),
+  ('11111111-1111-4111-8111-111111111111', '61000000-0000-4000-8000-000000000924', '41000000-0000-4000-8000-000000000001');
+insert into public.source_versions (id, organisation_id, source_id, collection_id, version_number, uploaded_by,
+                                    data_class, content_hash, object_ref, state, parser_generation, published_at) values
+  ('71000000-0000-4000-8000-000000000924', '11111111-1111-4111-8111-111111111111',
+   '61000000-0000-4000-8000-000000000924', '51000000-0000-4000-8000-000000000001', 1,
+   '00000000-0000-4000-8000-0000000000a1', 'public', repeat('9240', 16), 'knowledge/synthetic-092/924', 'published', 'v1', now()),
+  ('71000000-0000-4000-8000-000000000925', '11111111-1111-4111-8111-111111111111',
+   '61000000-0000-4000-8000-000000000924', '51000000-0000-4000-8000-000000000001', 2,
+   '00000000-0000-4000-8000-0000000000a1', 'public', repeat('9250', 16), 'knowledge/synthetic-092/925', 'awaiting_review', 'v1', null);
+insert into public.knowledge_chunks (id, organisation_id, source_version_id, chunk_index, locator, body_text, data_class) values
+  ('81000000-0000-4000-8000-000000000924', '11111111-1111-4111-8111-111111111111',
+   '71000000-0000-4000-8000-000000000924', 0, '{"page": 1}',
+   'Synthetic cafe' || chr(769) || ' note' || chr(160) || chr(8203) || ' end.', 'internal'),
+  ('81000000-0000-4000-8000-000000000925', '11111111-1111-4111-8111-111111111111',
+   '71000000-0000-4000-8000-000000000925', 0, '{"page": 1}', 'Synthetic note in review.', 'public');
 
 insert into public.eval_cases (id, organisation_id, case_key, expert_key, origin, case_type, question,
                                data_class, payload, created_by, drafted_by, drafted_on)
@@ -144,7 +166,15 @@ select pg_temp.k(v.n), '11111111-1111-4111-8111-111111111111', 'T092-' || v.n, '
     ('14', 'agent_drafted', 'answerable', 'public', 'a4', '{"citationRequired": true}'),
     ('15', 'agent_drafted', 'answerable', 'public', 'a4',
      '{"citationRequired": true, "expectedSource": "sourceVersionId:71000000-0000-4000-8000-000000000001"}'),
-    ('16', 'agent_drafted', 'answerable', 'public', 'a4', '{"citationRequired": true}')
+    ('16', 'agent_drafted', 'answerable', 'public', 'a4', '{"citationRequired": true}'),
+    -- 17 holds unchecked evidence with text where ids and numbers belong, and a class above its column.
+    ('17', 'expert_written', 'answerable', 'public', 'a4',
+     '{"citationRequired": true, "dataClass": "internal", "projectScope": "Synthetic drafter text",
+       "expectedEvidence": [{"kind": "chunk", "sourceVersionId": "71000000-0000-4000-8000-000000000001",
+         "chunkId": "Synthetic drafter text", "quotedText": "Synthetic drafter text",
+         "span": {"startChar": "Synthetic drafter text", "endChar": 5}}]}'),
+    ('18', 'agent_drafted', 'answerable', 'public', 'a4', '{"citationRequired": true}'),
+    ('19', 'agent_drafted', 'answerable', 'public', 'a4', '{"citationRequired": true}')
   ) as v(n, origin, case_type, data_class, author, payload);
 insert into public.eval_reviews (organisation_id, case_id, reviewer_id, decision)
 values ('11111111-1111-4111-8111-111111111111', pg_temp.k('08'), '00000000-0000-4000-8000-0000000000a2', 'edit');
@@ -191,8 +221,9 @@ select is(
   (select r.edits from public.eval_reviews r
     where r.case_id = pg_temp.k('01') and r.decision = 'approve'
       and r.reviewer_id = '00000000-0000-4000-8000-0000000000a2'),
-  jsonb_build_object('evidence', pg_temp.loc('001', '001', 78, 108), 'replacedEvidence', '[]'::jsonb),
-  '8 one review row records the locator, again without the quote');
+  jsonb_build_object('evidence', pg_temp.loc('001', '001', 78, 108), 'replacedEvidence', '[]'::jsonb,
+                     'replacedSourceVersionIds', '[]'::jsonb, 'replacedDataClass', 'public', 'replacedProjectScope', null),
+  '8 one review row records the locator, again without the quote, nor the draft''s own scope label');
 select pg_temp.as_user('00000000-0000-4000-8000-0000000000a1');
 select is(pg_temp.bind(pg_temp.k('01'), pg_temp.ev('001', '002', 'a record of the check')),
   '22023: this case is not open for approval',
@@ -384,14 +415,28 @@ select is(
   (select r.edits from public.eval_reviews r
     where r.case_id = pg_temp.k('01') and r.reviewer_id = '00000000-0000-4000-8000-0000000000a1'),
   jsonb_build_object('evidence', pg_temp.loc('923', '923', 40, 70),
-                     'replacedEvidence', pg_temp.loc('001', '001', 78, 108)),
-  '44 its review records the locator it replaced');
+                     'replacedEvidence', pg_temp.loc('001', '001', 78, 108),
+                     'replacedSourceVersionIds', '["71000000-0000-4000-8000-000000000001"]'::jsonb,
+                     'replacedDataClass', 'public', 'replacedProjectScope', null),
+  '44 its review records the locator and the version it replaced');
 select pg_temp.as_user('00000000-0000-4000-8000-0000000000a2');
 select is(
   pg_temp.review(pg_temp.k('15'), 'approve') || ' | '
   || pg_temp.bind(pg_temp.k('15'), pg_temp.ev('923', '923', 'compass calibration is current')),
   '23514: the source of this case is no longer current | ok',
   '45 a draft that names the replaced version is bound to the current one; the old path keeps its own refusal');
+reset role;
+select is(
+  (select r.edits - 'evidence' from public.eval_reviews r where r.case_id = pg_temp.k('15')),
+  jsonb_build_object('replacedEvidence', '[]'::jsonb,
+                     'replacedSourceVersionIds', '["71000000-0000-4000-8000-000000000001"]'::jsonb,
+                     'replacedDataClass', 'public', 'replacedProjectScope', null),
+  '58 and its review says which version the draft named, though it held no evidence');
+-- 10 is approved and stale. An edit from before its approval does not close it; one made after does.
+insert into public.eval_reviews (organisation_id, case_id, reviewer_id, decision, created_at)
+values ('11111111-1111-4111-8111-111111111111', pg_temp.k('10'), '00000000-0000-4000-8000-0000000000a1', 'edit',
+        now() - interval '1 hour');
+select ok(public.eval_case_open_for_evidence(pg_temp.k('10')), '59 a stale case with an edit before its approval is open');
 select pg_temp.as_user('00000000-0000-4000-8000-0000000000a1');
 select is(
   pg_temp.review(pg_temp.k('10'), 'edit') || ' | '
@@ -399,6 +444,13 @@ select is(
                                    || pg_temp.ev('002', '004', 'surveyed twice')),
   'ok | 22023: this case is not open for approval',
   '46 a stale case with a later edit decision is not open until #674 is ruled');
+reset role;
+select ok(
+  (select max(r.created_at) filter (where r.decision = 'edit') > max(r.created_at) filter (where r.decision = 'approve')
+          and max(r.created_at) filter (where r.decision = 'approve') > now()
+     from public.eval_reviews r where r.case_id = pg_temp.k('10')),
+  '60 both decisions are timed when they were made, not when their transaction began, so one that waited for the '
+  || 'case lock still sorts after the one it waited for');
 
 -- ---------------------------------------------------------------- 47-49 a class raised after approval
 reset role;
@@ -458,6 +510,39 @@ select is(pg_temp.review(pg_temp.k('14'), 'reject') || ' | '
           || pg_temp.bind(pg_temp.k('14'), pg_temp.ev('923', '923', 'compass calibration is current')),
   'ok | 22023: this case is not open for approval',
   '57 rejecting it is the way out, and a rejected case stays closed');
+
+
+-- ---------------------------------------------------------------- 61-66 classes, bound projects, blanks and drafter text
+select is(pg_temp.bind(pg_temp.k('18'), pg_temp.ev('925', '925', 'Synthetic note in review')),
+  '42501: not permitted to cite this source', '61 a version still in review cannot be cited');
+select is(pg_temp.bind(pg_temp.k('18'), pg_temp.ev('924', '924', chr(160) || chr(8203))),
+  '22023: a quote must be 1 to 4000 characters and not blank', '62 nor can a quote of Unicode blanks, though the passage holds it');
+select is(
+  pg_temp.bind(pg_temp.k('18'), pg_temp.ev('924', '924', 'Synthetic cafe')) || ' | '
+  || pg_temp.bind(pg_temp.k('19'), pg_temp.ev('924', '924', 'Synthetic cafe') || pg_temp.ev('922', '922', 'check the antenna cable')),
+  'ok | ok', '63 a source bound to two projects can be cited alone, or with a source of either');
+reset role;
+select is(
+  (select string_agg(concat_ws('/', c.data_class, c.payload ->> 'projectScope', c.payload -> 'expectedEvidence' -> 0 -> 'span' ->> 'endChar'),
+                     ' | ' order by c.id)
+     from public.eval_cases c where c.id in (pg_temp.k('18'), pg_temp.k('19'))),
+  'internal/41000000-0000-4000-8000-000000000001/14 | internal/41000000-0000-4000-8000-000000000002/14',
+  '64 the class is the chunk''s when that is higher; the scope is the project they share, or the lowest id; and a '
+  || 'quote before a combining accent ends before it');
+select pg_temp.as_user('00000000-0000-4000-8000-0000000000a1');
+select is(pg_temp.bind(pg_temp.k('17'), pg_temp.ev('923', '923', 'compass calibration is current')), 'ok',
+  '65 a draft that holds unchecked evidence is approved with checked evidence from the same source');
+reset role;
+select is(
+  (select c.data_class || ' ' || (r.edits - 'evidence')::text
+     from public.eval_cases c join public.eval_reviews r on r.case_id = c.id where c.id = pg_temp.k('17')),
+  'internal ' || jsonb_build_object(
+    'replacedEvidence', jsonb_build_array(jsonb_build_object(
+      'kind', 'chunk', 'sourceVersionId', '71000000-0000-4000-8000-000000000001', 'chunkId', null,
+      'span', jsonb_build_object('startChar', null, 'endChar', 5))),
+    'replacedSourceVersionIds', '["71000000-0000-4000-8000-000000000001"]'::jsonb,
+    'replacedDataClass', 'public', 'replacedProjectScope', null)::text,
+  '66 it keeps the higher class its content stated, and none of the drafter''s text reaches the review row');
 
 select * from finish();
 rollback;

@@ -157,8 +157,9 @@ Committed case files are fixtures, and fixtures use synthetic or explicitly appr
    never becomes a fixture, and the draft file is deleted or left in `drafts/` undecided; either way it is
    never scored.
 3. **Approve.** The reviewer identity and time are recorded server-side from `TenantContext`, never from
-   the request body (AGENTS.md §4.1). The case is then written to `evals/<expert-key>/<case_id>.json` with
-   `status: "approved"`, `approvedBy`, `approvedAt`, and non-empty `expectedEvidence` per §3.
+   the request body (AGENTS.md §4.1). A case file at `evals/<expert-key>/<case_id>.json` carries
+   `status: "approved"`, `approvedBy`, `approvedAt`, and non-empty `expectedEvidence` per §3. Only a case bound
+   to synthetic documents may be committed as one (Blank 4); nothing writes these files yet.
    A case that requires a citation is approved with its evidence, in one call (§3). The database refuses it
    any other way, and `eval_cases` cannot hold such a case as approved without evidence. Pilot cases are
    exempt; they are never exported.
@@ -219,10 +220,9 @@ database: export omits `origin = 'pilot'`
 ([`20261125100000_evals.sql:386`](../../supabase/migrations/20261125100000_evals.sql)), so a committed
 case file is still only `agent_drafted` or `expert_written`.
 
-**Blank 4 — may an approved client case be committed at all.** The week-3 drafting packet names it as a
-decision owed: "whether an approved client case's expected answer points may be committed **at all**
-(§4.7 + §6.2)". Until it is answered, an approved case's wording stays under the same no-client-text rule
-as a draft, and this file does not widen it.
+**Blank 4 — may an approved client case be committed at all.** Resolved 2026-12-22 by the owner, in
+[ADR-0018](../decisions/0018-eval-case-evidence-binding.md) (ruling 2): no. A case bound to a real company
+document is not committed to this repository, even without a quote. It stays in the database.
 
 **Blank 5 — `restricted` in a draft.** Resolved by [#137](https://github.com/TerraOI/TerraOI/issues/137):
 `UAV-E046` and `GPR-E046` are **rejected at review**, not converted. Capture refusal for `restricted` is

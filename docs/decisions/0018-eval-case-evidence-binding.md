@@ -80,7 +80,7 @@ The search is narrowed to the expert's service on the server. That is a convenie
 | 8 | All entries come from at most one project. A tenant-wide source limited by `source_acl_bindings` (T-214) counts as the bound projects the reviewer is in | `22023` |
 | 9 | If the case is above `internal`, at least one bound source has the case's class or higher | `22023` |
 
-The shape of `p_evidence` is checked before the case is looked up, so it reveals nothing. Before check 5 it locks the source rows, then the version rows, `for share` and in id order. Publish and revoke lock the source first too. A revocation at the same moment therefore either finishes first and the approval is refused, or waits and then makes the case stale.
+The shape of `p_evidence` is checked before the case is looked up, so it reveals nothing. Before check 5 it locks the collection rows, then the source rows, then the version rows, `for share` and in id order. Publish and revoke lock the source first, and `review_reclass_v1` locks the collection first, so neither can deadlock with it. A revocation or a raised class at the same moment therefore either finishes first and is seen, or waits and then makes the case stale. It locks nothing the reviewer may not read, so a wait reveals nothing.
 
 Check 7 stops a case written from a Site A document from being bound to a public manual and so shown to everyone. Check 9 closes, for this path, the gap ADR-0016 lists about a confidential case that names only a public source.
 
@@ -92,7 +92,7 @@ Check 7 stops a case written from a Site A document from being bound to a public
 - `projectScope`: the one project all entries share (the lowest id if several do), or `null` when every entry is tenant-wide.
 - Version ids inside `expectedSource` markers: moved to the bound version of the same source.
 - `status`, `approved_by` and `approved_at`, from the session and the clock.
-- One `eval_reviews` row. Its `edits` records the new locators and the ones they replaced. No quote is stored anywhere.
+- One `eval_reviews` row. Its `edits` records the new locators, and what the approval replaced: the old locators, the version ids the case no longer names, its class, and its scope when that was a project id. Text a drafter wrote is not copied there. No quote from the approval is stored anywhere. The row is timed when the decision is made, under the case lock, so that a later edit always sorts later.
 
 **This amends ADR-0008 rule 4** ("SQL returns text, never offsets") for this one function. PostgreSQL counts characters and JavaScript counts UTF-16 units, so the length is the character count plus one for each character above U+FFFF. pgTAP pins it with an emoji before the quote and one inside it. The matching comment on `EvidenceSpan` in `answer.ts` says "SQL never computes one"; slice 1 corrects that sentence and changes no schema.
 
@@ -105,7 +105,7 @@ Check 7 stops a case written from a Site A document from being bound to a public
 
 Pilot cases still approve through it, without evidence. Reject is unchanged. A case whose source is not current still gets `23514` first (#732).
 
-A table constraint backs this up on every path, present and future: a non-pilot row cannot be `approved` without evidence when `citationRequired` is present and is anything but `false`, the same test as above.
+A table constraint backs this up on every path, present and future: a non-pilot row cannot be `approved` without evidence when `citationRequired` is present and is anything but `false`, the same test as above. It also checks the rows already there, so the migration fails if a database holds such an approved row. Count them before a deploy, and reject any that exist.
 
 **One gap stays open.** A payload that does not say whether a citation is required is still approvable by a direct call, because pgTAP `090` test 15 and `091` test 31 approve such cases. The page refuses them, and the export mapper will refuse to write them.
 
@@ -157,7 +157,7 @@ Three (`UAV-E013`, `UAV-E022`, `GPR-E012`) must be restated or rejected (ADR-001
 | `approved_by`, `approved_at` | Same meaning. Both move forward when a stale case is approved again |
 | `eval_results.score`, `failure_class` | Never written. A score is still a status match only ([#548](https://github.com/TerraOI/TerraOI/issues/548)) |
 
-**A case can change after approval in one way only:** a new approval of a stale case. Its evidence, class, scope, approver and time then change together. The gate already ignores a result older than `approved_at`, so earlier runs stop proving that case and a new run is needed. That is the right outcome.
+**A case can change after approval in one way only:** a new approval of a case whose approval no longer counts, because its sources are not current or its approver may no longer review. Its evidence, class, scope, approver and time then change together. The gate already ignores a result older than `approved_at`, so earlier runs stop proving that case and a new run is needed. That is the right outcome.
 
 **One gap is for #709 to close.** Between a revocation and the next approval, the row is still `approved`, so the gate still counts it and its old result. The gate runs without a signed-in user and cannot use `eval_case_source_state`. It can use `eval_case_sources_current`. Counting a stale case as unproven would be the strict choice.
 
