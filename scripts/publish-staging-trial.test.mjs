@@ -30,6 +30,7 @@ function fakeDb({ status = "registered", promptStatus = "published", hosts = ["c
   const db = {
     state: { status, promptStatus, publishedAt: status === "published" ? new Date("2026-12-01T00:00:00Z") : null },
     writes: [],
+    reads: [],
     modes: [],
     end: vi.fn(async () => {}),
   };
@@ -43,6 +44,7 @@ function fakeDb({ status = "registered", promptStatus = "published", hosts = ["c
         if (error) throw error;
         if (/^select host from public\.tenant_domains/.test(text)) return hosts.map((host) => ({ host }));
         if (/^select/.test(text)) {
+          db.reads.push(text);
           if (params[0] !== "uav-expert" || params[1] !== "1.0.0") return [];
           return [{ status: work.status, published_at: work.publishedAt, prompt_id: "uav-expert-system", prompt_version: "1.0.0", prompt_status: work.promptStatus }];
         }
@@ -102,6 +104,16 @@ describe("refusals before any connection", () => {
     "another project, pooled": { env: { ...ENV, OWNER_DB_URL: pooled(OTHER) } },
     "a host that names no project": { env: { ...ENV, OWNER_DB_URL: dsn("postgres", "db.example.test:5432") } },
     "a pooler user that names no project": { env: { ...ENV, OWNER_DB_URL: dsn("postgres", "aws-0-eu-west-2.pooler.supabase.com:6543") } },
+    "a correct pooler user on an unknown host": { env: { ...ENV, OWNER_DB_URL: dsn(`postgres.${STAGING}`, "db.example.test:6543") } },
+    "a correct pooler user on a lookalike host": { env: { ...ENV, OWNER_DB_URL: dsn(`postgres.${STAGING}`, "x.pooler.supabase.com.example.test:6543") } },
+    "a pooler user with an extra part": { env: { ...ENV, OWNER_DB_URL: dsn(`postgres.${OTHER}.${STAGING}`, "aws-0-eu-west-2.pooler.supabase.com:6543") } },
+    "another protocol": { env: { ...ENV, OWNER_DB_URL: direct(STAGING).replace(SCHEME, "https") } },
+    "a DSN with no database": { env: { ...ENV, OWNER_DB_URL: dsn("postgres", `db.${STAGING}.supabase.co`, "/") } },
+    "port 0, which the driver would replace": { env: { ...ENV, OWNER_DB_URL: dsn("postgres", `db.${STAGING}.supabase.co:0`) } },
+    "a reason holding the password as the DSN encodes it": {
+      argv: withValue("--reason", "test p%40ssword"),
+      env: { ...ENV, OWNER_DB_URL: dsn("postgres", `db.${STAGING}.supabase.co`, "/postgres", "p%40ssword") },
+    },
     "a lookalike host": { env: { ...ENV, OWNER_DB_URL: dsn("postgres", `db.${STAGING}.supabase.co.example.test`) } },
     "the staging ref only in the password": { env: { ...ENV, OWNER_DB_URL: dsn("postgres", `db.${OTHER}.supabase.co`, "/postgres", STAGING) } },
     "two hosts": { env: { ...ENV, OWNER_DB_URL: dsn("postgres", `db.${STAGING}.supabase.co,db.${OTHER}.supabase.co`) } },
@@ -139,7 +151,7 @@ describe("identifyStaging", () => {
   it("accepts the direct and the pooler form, and returns the parsed target that is dialled", () => {
     expect(identifyStaging(ENV)).toEqual({
       ok: true,
-      ref: STAGING,
+      secrets: [STAGING, PASSWORD, PASSWORD],
       target: { host: `db.${STAGING}.supabase.co`, port: 5432, username: "postgres", password: PASSWORD, database: "postgres" },
     });
     const viaPooler = identifyStaging({ ...ENV, OWNER_DB_URL: pooled(STAGING) });
@@ -160,28 +172,45 @@ describe("parseArgs", () => {
 });
 
 describe("the second identity check, read from the database before any write", () => {
-  it("refuses a database that holds no env.staging host", async () => {
-    for (const hosts of [[], ["company1.terraoi.app"]]) {
-      const { code, printed, db } = await invoke({ argv: [...ARGV, "--apply"], db: fakeDb({ hosts }) });
-      expect(code).toBe(1);
-      expect(printed).toMatch(/env\.staging/);
-      expect(db.writes).toEqual([]);
-    }
+  const STAGING_HOST = "company1-staging.terraoi.app";
+
+  // No readConfig here: these run against the real wrangler.jsonc, whose env.production.routes is empty.
+  for (const [name, hosts] of [
+    ["no tenant host", []],
+    ["only an unrouted host", ["company1.terraoi.app"]],
+    ["production hosts and one stray staging host", ["company1.terraoi.app", "company2.terraoi.app", STAGING_HOST]],
+    ["one unrouted host among staging hosts", [STAGING_HOST, "company2-staging.terraoi.app", "acme.terraoi.app"]],
+  ]) {
+    it(`refuses a database with ${name}, and does not print the hosts`, async () => {
+      for (const argv of [ARGV, [...ARGV, "--apply"]]) {
+        const { code, printed, db } = await invoke({ argv, db: fakeDb({ hosts }) });
+        expect(code).toBe(1);
+        expect(printed).toMatch(/env\.staging/);
+        for (const host of hosts) expect(printed).not.toContain(host);
+        expect(db.writes).toEqual([]);
+        expect(db.state.status).toBe("registered");
+      }
+    });
+  }
+
+  it("accepts a database whose every host the real wrangler.jsonc routes under env.staging", async () => {
+    const { code } = await invoke({ argv: [...ARGV, "--apply"], db: fakeDb({ hosts: [STAGING_HOST, "company2-staging.terraoi.app"] }) });
+    expect(code).toBe(0);
   });
 
-  it("refuses a database that also holds a production host, exact or by wildcard", async () => {
-    for (const pattern of ["acme.terraoi.app/*", "*.terraoi.app/*"]) {
-      const { code, printed, db } = await invoke({
-        argv: [...ARGV, "--apply"],
-        db: fakeDb({ hosts: ["company1-staging.terraoi.app", "acme.terraoi.app"] }),
-        readConfig: () => ({
-          env: { staging: { routes: [{ pattern: "company1-staging.terraoi.app/*" }] }, production: { routes: [{ pattern }] } },
-        }),
-      });
-      expect(code).toBe(1);
-      expect(printed).toMatch(/production/);
-      expect(db.writes).toEqual([]);
-    }
+  const config = (production) => () => ({
+    env: { staging: { routes: [{ pattern: `${STAGING_HOST}/*` }] }, production: { routes: [{ pattern: production }] } },
+  });
+
+  it("refuses a host routed under both environments", async () => {
+    const { code, db } = await invoke({ argv: [...ARGV, "--apply"], readConfig: config(`${STAGING_HOST}/*`) });
+    expect(code).toBe(1);
+    expect(db.writes).toEqual([]);
+  });
+
+  it("still accepts staging when production routes a wildcard over the zone", async () => {
+    const { code } = await invoke({ argv: [...ARGV, "--apply"], readConfig: config("*.terraoi.app/*") });
+    expect(code).toBe(0);
   });
 });
 
@@ -190,6 +219,7 @@ describe("dry run", () => {
     const { code, printed, db } = await invoke({ db: fakeDb() });
     expect(code).toBe(0);
     expect(db.modes).toEqual(["read only"]);
+    expect(db.reads[0]).not.toMatch(/for update/);
     expect(db.writes).toEqual([]);
     expect(db.state.status).toBe("registered");
     expect(printed).toMatch(/dry run/i);
@@ -215,7 +245,8 @@ describe("apply", () => {
     expect(code).toBe(0);
     expect(db.modes).toEqual(["read write"]);
     expect(db.writes).toHaveLength(1);
-    expect(db.writes[0].text).toMatch(/^update public\.expert_definitions set status = 'published' where /);
+    expect(db.writes[0].text).toMatch(/^update public\.expert_definitions set status = 'published' where expert_key = \$1 and version = \$2 and status = 'registered' /);
+    expect(db.reads[0]).toMatch(/ for update$/);
     expect(db.writes[0].params).toEqual(["uav-expert", "1.0.0"]);
     expect(db.state.status).toBe("published");
     expect(db.end).toHaveBeenCalledTimes(1);
@@ -280,16 +311,25 @@ describe("apply", () => {
     expect(printed).not.toContain("| Observed |");
   });
 
-  it("does not claim a rollback when the connection drops, since COMMIT may have landed", async () => {
-    // EPIPE has the five-capital shape of a SQLSTATE and is not one.
-    for (const code of ["EPIPE", "CONNECTION_CLOSED"]) {
+  it("never claims a rollback for an error at COMMIT, and gives the record to use if it landed", async () => {
+    // EPIPE has the five-capital shape of a SQLSTATE and is not one. The rest are answers to COMMIT.
+    for (const code of ["EPIPE", "CONNECTION_CLOSED", "08P01", "57P01", "XX000", "40003"]) {
       const failCommit = Object.assign(new Error(`lost db.${STAGING}.supabase.co`), { code });
       const result = await invoke({ argv, db: fakeDb({ failCommit }) });
       expect(result.code).toBe(1);
       expect(result.printed).toMatch(/outcome is unknown/);
-      expect(result.printed).not.toMatch(/rolled back/);
-      expect(result.printed).not.toContain("| Observed |");
+      expect(result.printed).not.toMatch(/rolled back|[Nn]othing was changed/);
+      expect(result.printed).toMatch(/only if .*already published since 2026-12-22/);
+      expect(result.printed).toContain("| Observed |");
     }
+  });
+
+  it("says nothing was changed when the connection drops before COMMIT is sent", async () => {
+    const fail = (text) => text.startsWith("update") && Object.assign(new Error(PASSWORD), { code: "CONNECTION_CLOSED" });
+    const { code, printed } = await invoke({ argv, db: fakeDb({ fail }) });
+    expect(code).toBe(1);
+    expect(printed).toMatch(/nothing was changed/i);
+    expect(printed).not.toContain("| Observed |");
   });
 
   it("keeps the result when the client does not close cleanly", async () => {
