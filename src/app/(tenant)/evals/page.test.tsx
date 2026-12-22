@@ -5,7 +5,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { contextFor } from "@/platform/chat/chat-fixtures";
 import { verifyCsrfToken } from "@/platform/identity/csrf";
 
-import { AUTHOR, CASE_ID, EVIDENCE, ORG, REVIEWER, VERSION_ID, detailRow, listRow } from "./review-fixtures";
+import { AUTHOR, CASE_ID, EARLIER_APPROVAL, EVIDENCE, ORG, REVIEWER, VERSION_ID, detailRow, listRow } from "./review-fixtures";
 
 const SECRET = "synthetic-signing-secret-0123456789abcdef";
 const readChatPageState = vi.fn();
@@ -64,6 +64,21 @@ describe("/evals", () => {
     expect(row?.textContent).toContain("Pilot <b>question</b>");
     expect(row?.textContent).toContain("Pilot feedback");
     expect(row?.textContent).toContain("Client confidential");
+  });
+
+  it.each([
+    ["none", "No source version named"],
+    ["current", "Source is current"],
+    ["superseded", "Source replaced by a newer version"],
+    ["revoked", "Source revoked"],
+  ])("shows source state %s in plain words, on the list and on the case", async (source_state, label) => {
+    fetchMock.mockResolvedValue(reply([listRow({ source_state })]));
+    render(await EvalCasesPage());
+    expect(screen.getByText(label).closest("li")?.textContent).toContain("UAV-E012");
+    cleanup();
+    fetchMock.mockResolvedValue(reply([detailRow({ source_state })]));
+    render(await casePage());
+    expect(screen.getByText(label)).toBeTruthy();
   });
 
   it("marks the member's own drafts, which another reviewer must decide", async () => {
@@ -228,6 +243,20 @@ describe("/evals/[caseId]", () => {
     fetchMock.mockResolvedValue(reply([detailRow({ payload: { ...detailRow().payload, [key]: value } })]));
     render(await casePage());
     expect(screen.getByText(label).nextElementSibling?.textContent).toBe(value.replaceAll("_", " "));
+  });
+
+  it.each([
+    ["revoked", /was revoked, so it cannot be approved/],
+    ["superseded", /was replaced by a newer version, so it cannot be approved/],
+  ])("shows an approved case whose source is %s as returned, with the approval as history", async (source_state, why) => {
+    fetchMock.mockResolvedValue(reply([detailRow({ ...EARLIER_APPROVAL, source_state })]));
+    render(await casePage());
+    expect(screen.getByText(why)).toBeTruthy();
+    expect(document.body.textContent).toContain("Approved by another reviewer");
+    expect(document.body.textContent).toContain("no longer counts");
+    expect(document.body.textContent).not.toContain("already has a decision");
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Reject" })).toBeTruthy();
   });
 
   it("shows the latest review and offers no second decision", async () => {

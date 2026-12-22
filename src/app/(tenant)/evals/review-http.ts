@@ -146,6 +146,9 @@ export async function handleDecisionPost(request: Request, deps: DecisionHttpDep
     deps.rpc,
   );
   if (outcome.ok) return json(200, { ok: true });
+  if (outcome.reason === "source_not_current") {
+    return fail(422, outcome.reason, `${outcome.employeeMessage} Nothing was saved.`);
+  }
   return outcome.reason === "tenancy"
     ? fail(403, "not_permitted", REFUSED_MESSAGE)
     : fail(503, "unavailable", UNAVAILABLE_MESSAGE);

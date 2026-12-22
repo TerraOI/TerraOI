@@ -23,6 +23,8 @@ export type CaseReviewCase = {
   expectedAnswerPoints: ReadonlyArray<string>;
   /** The expected source version. The review read gives only its id (#306), so the page shows that. */
   sourceVersion: string;
+  /** Whether that source is still current, in words. */
+  sourceState?: string;
   locator: string;
   /** Bound evidence, one line each: the version, the place in it and the quote stay together. */
   evidence?: ReadonlyArray<{ locator: string; quote?: string }>;
@@ -34,7 +36,7 @@ export type CaseReviewCase = {
   /** Any other stored content the reviewer is approving. */
   details?: ReadonlyArray<CaseReviewDetail>;
   /** Null when the case was never reviewed. `reviewedAt` is an ISO time in UTC. */
-  latestReview?: { summary: string; reviewedAt: string; reason?: string } | null;
+  latestReview?: { summary: string; reviewedAt: string; reason?: string; note?: string } | null;
   /** Why this case cannot be decided; it replaces the controls. */
   decisionBlocked?: string;
   /** Why this case cannot be approved, only rejected; it replaces the Approve button. */
@@ -172,6 +174,12 @@ function CaseCard({
         )}
         <dt className={styles.hint}>Expected source version</dt>
         <dd>{item.sourceVersion}</dd>
+        {item.sourceState === undefined ? null : (
+          <>
+            <dt className={styles.hint}>Source state</dt>
+            <dd>{item.sourceState}</dd>
+          </>
+        )}
         <dt className={styles.hint}>Locator</dt>
         <dd>{item.locator}</dd>
         {(item.evidence ?? []).length === 0 ? null : (
@@ -210,6 +218,7 @@ function CaseCard({
                   {item.latestReview.reviewedAt.slice(0, 16).replace("T", " ")} UTC
                 </time>
                 {item.latestReview.reason === undefined ? null : <p>Reason: {item.latestReview.reason}</p>}
+                {item.latestReview.note === undefined ? null : <p>{item.latestReview.note}</p>}
               </dd>
             )}
           </>
