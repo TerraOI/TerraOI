@@ -25,7 +25,8 @@ import { createProviderSwitchReader, type ProviderSwitchReader } from "./provide
  * permission to write the version lexical-only.
  *
  * Every provider request, retries and split batches included, is reserved in the tenant's budget before
- * it is sent and closed after it (plan §12.3; #703). No reservation, no request.
+ * it is sent and closed after it (plan §12.3; #703). No reservation, no request. All batches are
+ * reserved before the first is sent, so a document that does not fit the budget costs nothing.
  */
 
 export interface EmbeddingAdapter {
@@ -175,19 +176,20 @@ async function readSwitch(
 }
 
 /**
- * Conservative units for a batch. The gateway's estimate for Latin text (four characters a unit, plus a
- * tenth), but one unit for each character outside ASCII, which that rule would count far too low.
+ * Units for a batch, on the high side because no usage is reported to correct it: four letters or
+ * spaces a unit, as in the gateway's estimate, but one unit for each digit, symbol or character outside
+ * ASCII, which that rule would count too low. Plus a tenth.
  */
 function estimateUnits(texts: readonly string[]): number {
-  let ascii = 0;
+  let letters = 0;
   let other = 0;
   for (const text of texts) {
     for (const character of text) {
-      if (character.charCodeAt(0) < 128) ascii += 1;
+      if (/[A-Za-z\s]/.test(character)) letters += 1;
       else other += 1;
     }
   }
-  return Math.max(1, Math.ceil((ascii / 4 + other) * 1.1));
+  return Math.max(1, Math.ceil((letters / 4 + other) * 1.1));
 }
 
 /** `work`, or a rejection once `timeoutMs` has passed. A later result of `work` is ignored. */
@@ -203,7 +205,9 @@ async function within<T>(work: Promise<T>, timeoutMs: number): Promise<T> {
   }
 }
 
-type Reservation = { close(outcome: "settled" | "released" | "ambiguous"): Promise<void> };
+type Outcome = "settled" | "released" | "ambiguous";
+/** False when the ledger did not confirm. The row then stays booked in full. */
+type Reservation = { close(outcome: Outcome): Promise<boolean> };
 
 /** Reserves one request, or says why it may not be sent. */
 async function reserveRequest(
@@ -212,40 +216,57 @@ async function reserveRequest(
   timeoutMs: number,
 ): Promise<Reservation | "budget_refused" | "budget_unavailable"> {
   const { job, attemptId } = request;
+  const reconcile = (reservationId: string, outcome: Outcome) =>
+    // The provider reports no usage here, so a settled request keeps its whole reservation.
+    ledger.reconcile({ organisationId: job.organisationId, attemptId, reservationId, outcome, usedUnits: null });
+
+  let expired = false;
+  const asked = ledger.reserve({
+    organisationId: job.organisationId,
+    runId: job.jobId,
+    attemptId,
+    userId: null,
+    task: "ingest",
+    providerKey: request.providerKey,
+    maxInputUnits: estimateUnits(request.texts),
+    maxOutputUnits: 0,
+  });
+  // Best effort for an answer that comes too late: nothing was sent for it. If the Worker ends first,
+  // the ledger settles the row as stale (#605).
+  asked.then((id) => (expired ? reconcile(id, "released") : undefined)).catch(() => undefined);
+
   let reservationId: string;
   try {
-    // A reservation that commits after the timeout stays booked; the ledger settles it as stale (#605).
-    reservationId = await within(
-      ledger.reserve({
-        organisationId: job.organisationId,
-        runId: job.jobId,
-        attemptId,
-        userId: null,
-        task: "ingest",
-        providerKey: request.providerKey,
-        maxInputUnits: estimateUnits(request.texts),
-        maxOutputUnits: 0,
-      }),
-      timeoutMs,
-    );
+    reservationId = await within(asked, timeoutMs);
   } catch (error) {
+    expired = true;
     return isBudgetRefusal(error) ? "budget_refused" : "budget_unavailable";
   }
   return {
     async close(outcome) {
       try {
-        // The provider reports no usage here, so a settled request keeps its whole reservation.
-        await within(
-          ledger.reconcile({ organisationId: job.organisationId, attemptId, reservationId, outcome, usedUnits: null }),
-          LEDGER_TIMEOUT_MS,
-        );
+        await within(reconcile(reservationId, outcome), LEDGER_TIMEOUT_MS);
+        return true;
       } catch {
         // Still booked in full, so the spend is not lost. The error text can carry connection detail.
         console.error("embedding reservation left open", { step: "reconcile", outcome });
+        return false;
       }
     },
   };
 }
+
+/** Releases what was reserved and not sent. Stops at a ledger that fails or is slow: the job's lease is running. */
+async function releaseUnsent(batches: readonly PendingBatch[]): Promise<void> {
+  const stopAt = Date.now() + LEDGER_TIMEOUT_MS;
+  for (const { reservation } of batches) {
+    if (reservation === undefined) continue;
+    if (Date.now() >= stopAt || !(await reservation.close("released"))) return;
+  }
+}
+
+/** A batch waiting to be sent. `reservation` is set once its first request is booked. */
+type PendingBatch = { chunks: ChunkToEmbed[]; reservation?: Reservation };
 
 export async function embedPinned(
   input: { job: EmbedJob; index: EmbeddingIndex; chunks: readonly ChunkToEmbed[]; deadlineMs?: number },
@@ -270,6 +291,7 @@ export async function embedPinned(
 
   const adapter = deps.adapters.get(index.providerKey);
   if (adapter === undefined) return unavailable("no_adapter");
+  const send = adapter.embed.bind(adapter);
   const plan = planEmbeddings({ index, route: adapter.route, chunks });
   for (const decision of plan) {
     if (decision.kind !== "refused") continue;
@@ -278,60 +300,96 @@ export async function embedPinned(
     }
   }
 
-  const vectors = new Map<string, readonly number[]>();
-  const pending = toBatches(chunks.filter((_, position) => plan[position]?.kind === "embed"));
-  let sent = false;
-  let requests = 0;
-  for (let batch = pending.shift(); batch !== undefined; batch = pending.shift()) {
-    // Read for every batch, so switching off stops a long document part-way (#297 D-14).
-    const switchMs = deadlineAt - Date.now();
-    const state = await readSwitch(deps.providerSwitches, index.providerKey, Math.min(SWITCH_TIMEOUT_MS, switchMs));
-    if (state === null) {
-      // Out of time after earlier batches is a slow document, not a fault of the switch.
-      return unavailable(sent && Date.now() >= deadlineAt ? "timeout" : "provider_switch_unreadable");
-    }
-    if (state === "off") return unavailable("switched_off");
+  const pending: PendingBatch[] = toBatches(chunks.filter((_, position) => plan[position]?.kind === "embed")).map(
+    (batch) => ({ chunks: batch }),
+  );
+  try {
+    return await sendAll();
+  } finally {
+    await releaseUnsent(pending);
+  }
 
-    const texts = batch.map((chunk) => chunk.text);
-    for (let attempt = 1; ; attempt += 1) {
-      const reserveMs = deadlineAt - Date.now();
-      if (reserveMs <= 0) return unavailable("timeout");
+  async function sendAll(): Promise<PinnedEmbedResult> {
+    const vectors = new Map<string, readonly number[]>();
+    let requests = 0;
+    let sent = false;
+    const reserve = (batch: readonly ChunkToEmbed[]) => {
       requests += 1;
-      const reservation = await reserveRequest(
+      return reserveRequest(
         deps.ledger,
         {
           job,
           providerKey: index.providerKey,
-          texts,
+          texts: batch.map((chunk) => chunk.text),
           attemptId: `ingest:${job.jobId}:${job.fence}:${requests}`,
         },
-        Math.min(LEDGER_TIMEOUT_MS, reserveMs),
+        Math.min(LEDGER_TIMEOUT_MS, deadlineAt - Date.now()),
       );
-      if (typeof reservation === "string") return unavailable(reservation);
-      const remainingMs = deadlineAt - Date.now();
-      if (remainingMs <= 0) {
-        await reservation.close("released");
-        return unavailable("timeout");
+    };
+
+    for (let next = pending[0]; next !== undefined; next = pending[0]) {
+      // Read for every batch, so switching off stops a long document part-way (#297 D-14).
+      const switchMs = deadlineAt - Date.now();
+      const state = await readSwitch(deps.providerSwitches, index.providerKey, Math.min(SWITCH_TIMEOUT_MS, switchMs));
+      if (state === null) {
+        // Out of time after earlier batches is a slow document, not a fault of the switch.
+        return unavailable(sent && Date.now() >= deadlineAt ? "timeout" : "provider_switch_unreadable");
       }
-      sent = true;
-      const reply = await adapter.embed({ texts, timeoutMs: Math.min(REQUEST_TIMEOUT_MS, remainingMs) });
-      await reservation.close(reply.ok ? "settled" : reply.possiblyBilled ? "ambiguous" : "released");
-      if (reply.ok) {
-        batch.forEach((chunk, position) => vectors.set(chunk.chunkId, reply.vectors[position] as readonly number[]));
-        break;
+      if (state === "off") return unavailable("switched_off");
+
+      if (requests === 0) {
+        for (const waiting of pending) {
+          const reservation = await reserve(waiting.chunks);
+          if (typeof reservation === "string") return unavailable(reservation);
+          waiting.reservation = reservation;
+        }
+        // Nothing was sent, so the time went to the ledger and not to this document.
+        if (Date.now() >= deadlineAt) return unavailable("budget_unavailable");
       }
-      if (reply.kind === "context_overflow") {
-        if (batch.length === 1) return { outcome: "refused", reason: "input_too_long" };
-        // Too long together says nothing about each text alone. Halving ends at single texts.
-        const half = Math.ceil(batch.length / 2);
-        pending.unshift(batch.slice(0, half), batch.slice(half));
-        break;
+
+      const batch = next.chunks;
+      const texts = batch.map((chunk) => chunk.text);
+      let failure: EmbeddingFailureKind | undefined;
+      for (let attempt = 1; ; attempt += 1) {
+        if (Date.now() >= deadlineAt) return unavailable("timeout");
+        if (next.reservation === undefined) {
+          const reservation = await reserve(batch);
+          if (typeof reservation === "string") {
+            if (sent && Date.now() >= deadlineAt) return unavailable("timeout");
+            // No budget for a retry ends the retries: the failure decides whether an attempt is used,
+            // so a request already paid for is not repeated without limit.
+            return unavailable(reservation === "budget_refused" && failure !== undefined ? failure : reservation);
+          }
+          next.reservation = reservation;
+        }
+        const remainingMs = deadlineAt - Date.now();
+        if (remainingMs <= 0) return unavailable("timeout");
+        const { reservation } = next;
+        next.reservation = undefined;
+        sent = true;
+        const reply = await send({ texts, timeoutMs: Math.min(REQUEST_TIMEOUT_MS, remainingMs) }).catch(
+          (): EmbeddingAdapterOutcome => ({ ok: false, kind: "connection", possiblyBilled: true }),
+        );
+        await reservation.close(reply.ok ? "settled" : reply.possiblyBilled ? "ambiguous" : "released");
+        if (reply.ok) {
+          batch.forEach((chunk, position) => vectors.set(chunk.chunkId, reply.vectors[position] as readonly number[]));
+          pending.shift();
+          break;
+        }
+        if (reply.kind === "context_overflow") {
+          if (batch.length === 1) return { outcome: "refused", reason: "input_too_long" };
+          // Too long together says nothing about each text alone. Halving ends at single texts.
+          const half = Math.ceil(batch.length / 2);
+          pending.splice(0, 1, { chunks: batch.slice(0, half) }, { chunks: batch.slice(half) });
+          break;
+        }
+        if (!RETRYABLE.has(reply.kind) || attempt >= MAX_BATCH_TRIES) return unavailable(reply.kind);
+        failure = reply.kind;
+        await sleep(RETRY_DELAYS_MS[attempt - 1] ?? 0);
       }
-      if (!RETRYABLE.has(reply.kind) || attempt >= MAX_BATCH_TRIES) return unavailable(reply.kind);
-      await sleep(RETRY_DELAYS_MS[attempt - 1] ?? 0);
     }
+    return { outcome: "embedded", vectors, lexicalOnly };
   }
-  return { outcome: "embedded", vectors, lexicalOnly };
 }
 
 /** The M1 pin (ADR-0007). Another model is a new index row, a re-embed and a change here (TOI-ADR-13). */

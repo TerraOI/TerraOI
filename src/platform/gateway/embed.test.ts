@@ -594,7 +594,7 @@ describe("embedPinned — every request is reserved and closed (plan §12.3; #70
       userId: null,
       task: "ingest",
       providerKey: "workers_ai",
-      maxInputUnits: Math.ceil(("synthetic text 1".length / 4) * 1.1),
+      maxInputUnits: 6, // 15 letters and spaces at four a unit, one digit at one, plus a tenth
       maxOutputUnits: 0,
     });
     expect(m.closed[0]).toEqual({
@@ -606,10 +606,15 @@ describe("embedPinned — every request is reserved and closed (plan §12.3; #70
     });
   });
 
-  it("counts text outside ASCII as one unit a character, so it is not under-reserved", async () => {
+  it.each([
+    ["text outside ASCII", "地".repeat(100), 110],
+    ["numbers and symbols", "12.5;".repeat(20), 110],
+    ["one letter", "a", 1],
+    ["nothing", "", 1],
+  ])("reserves enough for %s", async (_name, text, least) => {
     const m = recordingLedger();
-    await embedPinned({ job: JOB, index: INDEX, chunks: [chunk(1, "internal", "地".repeat(100))] }, harness({ ledger: m.ledger }).deps);
-    expect(m.reserved[0]?.maxInputUnits).toBeGreaterThanOrEqual(110);
+    await embedPinned({ job: JOB, index: INDEX, chunks: [chunk(1, "internal", text)] }, harness({ ledger: m.ledger }).deps);
+    expect(m.reserved[0]?.maxInputUnits).toBeGreaterThanOrEqual(least);
   });
 
   it("gives every batch, retry and split its own reservation, and closes each one", async () => {
@@ -635,6 +640,7 @@ describe("embedPinned — every request is reserved and closed (plan §12.3; #70
     ["a refused key", () => new Response("", { status: 401 }), "released"],
     ["a rejected request", () => new Response("", { status: 422 }), "released"],
     ["a rate limit", () => new Response("", { status: 429 }), "released"],
+    ["no connection", () => Promise.reject(new TypeError("synthetic")), "released"],
     ["a server error", () => new Response("", { status: 500 }), "ambiguous"],
     ["an empty 200", () => new Response(""), "ambiguous"],
     ["an unusable 200", () => new Response("<html>"), "ambiguous"],
@@ -665,17 +671,117 @@ describe("embedPinned — every request is reserved and closed (plan §12.3; #70
     expect(m.closed).toHaveLength(0);
   });
 
-  it("a ceiling met part-way returns no vectors and sends nothing more", async () => {
+  const LONG = Array.from({ length: 2 * MAX_BATCH_TEXTS + 1 }, (_, i) => chunk(i));
+
+  it("reserves the whole document before sending any of it", async () => {
+    const m = recordingLedger();
+    const h = harness({
+      ledger: m.ledger,
+      reply: (request) => {
+        m.order.push("send");
+        return Response.json({ success: true, result: { data: request.body.text.map(vectorFor) } });
+      },
+    });
+    expect(await embedPinned({ job: JOB, index: INDEX, chunks: LONG }, h.deps)).toMatchObject({ outcome: "embedded" });
+    expect(m.order).toEqual(["reserve", "reserve", "reserve", "send", "settled", "send", "settled", "send", "settled"]);
+  });
+
+  it("a document that does not fit the budget costs nothing", async () => {
+    const m = recordingLedger();
+    const reserve = m.ledger.reserve;
+    m.ledger.reserve = async (args) => {
+      if (m.reserved.length === 2) throw sqlError("P0001");
+      return reserve(args);
+    };
+    const h = harness({ ledger: m.ledger });
+    expect(await embedPinned({ job: JOB, index: INDEX, chunks: LONG }, h.deps)).toEqual({ outcome: "route_unavailable", reason: "budget_refused" });
+    expect(h.sent).toHaveLength(0);
+    expect(m.closed.map((c) => [c.reservationId, c.outcome])).toEqual([["reservation-1", "released"], ["reservation-2", "released"]]);
+  });
+
+  it("releases the batches it did not send when one fails", async () => {
+    const m = recordingLedger();
+    const h = harness({ ledger: m.ledger, reply: () => new Response("", { status: 422 }) });
+    expect(await embedPinned({ job: JOB, index: INDEX, chunks: LONG }, h.deps)).toMatchObject({ reason: "request_rejected" });
+    expect(h.sent).toHaveLength(1);
+    expect(m.closed.map((c) => c.outcome)).toEqual(["released", "released", "released"]);
+    expect(new Set(m.closed.map((c) => c.reservationId)).size).toBe(3);
+  });
+
+  it("a retry the budget refuses ends with the failure that caused it, so paid work is not repeated without limit", async () => {
     const m = recordingLedger();
     const reserve = m.ledger.reserve;
     m.ledger.reserve = async (args) => {
       if (m.reserved.length === 1) throw sqlError("P0001");
       return reserve(args);
     };
-    const h = harness({ ledger: m.ledger });
-    const chunks = Array.from({ length: MAX_BATCH_TEXTS + 1 }, (_, i) => chunk(i));
-    expect(await embedPinned({ job: JOB, index: INDEX, chunks }, h.deps)).toEqual({ outcome: "route_unavailable", reason: "budget_refused" });
+    const h = harness({ ledger: m.ledger, reply: () => new Response("") });
+    expect(await embedPinned({ job: JOB, index: INDEX, chunks: [chunk(1)] }, h.deps)).toEqual({ outcome: "route_unavailable", reason: "empty_reply" });
     expect(h.sent).toHaveLength(1);
+  });
+
+  describe("time", () => {
+    beforeEach(() => void vi.useFakeTimers());
+    afterEach(() => void vi.useRealTimers());
+    const after = <T,>(ms: number, value: T) => new Promise<T>((resolve) => setTimeout(() => resolve(value), ms));
+
+    it("a document that runs out of time while a retry is reserved is a timeout, not a ledger outage", async () => {
+      const m = recordingLedger();
+      const reserve = m.ledger.reserve;
+      m.ledger.reserve = async (args) => (m.reserved.length === 0 ? reserve(args) : reserve(args).then((id) => after(400, id)));
+      const h = harness({ ledger: m.ledger, reply: () => after(850, new Response("", { status: 503 })) });
+      const result = embedPinned({ job: JOB, index: INDEX, chunks: [chunk(1)], deadlineMs: 1_000 }, h.deps);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(await result).toEqual({ outcome: "route_unavailable", reason: "timeout" });
+      expect(h.sent).toHaveLength(1);
+      expect(m.closed.map((c) => c.outcome)).toEqual(["ambiguous", "released"]);
+    });
+
+    it("a reservation that arrives after we stopped waiting is released", async () => {
+      const m = recordingLedger({ reserve: () => after(10_500, "late-reservation") });
+      const h = harness({ ledger: m.ledger });
+      const result = embedPinned({ job: JOB, index: INDEX, chunks: [chunk(1)] }, h.deps);
+      await vi.advanceTimersByTimeAsync(11_000);
+      expect(await result).toMatchObject({ reason: "budget_unavailable" });
+      expect(m.closed).toMatchObject([{ reservationId: "late-reservation", outcome: "released" }]);
+    });
+
+    it("a ledger too slow for the document's time sends nothing", async () => {
+      const m = recordingLedger();
+      const reserve = m.ledger.reserve;
+      m.ledger.reserve = (args) => reserve(args).then((id) => after(400, id));
+      const h = harness({ ledger: m.ledger });
+      const result = embedPinned({ job: JOB, index: INDEX, chunks: LONG, deadlineMs: 1_000 }, h.deps);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(await result).toEqual({ outcome: "route_unavailable", reason: "budget_unavailable" });
+      expect(h.sent).toHaveLength(0);
+      expect(m.closed.map((c) => c.outcome)).toEqual(["released", "released", "released"]);
+    });
+
+    it("a reservation is waited for no longer than the document has left", async () => {
+      const h = harness({ ledger: recordingLedger({ reserve: () => new Promise<string>(() => {}) }).ledger });
+      let result: unknown;
+      void embedPinned({ job: JOB, index: INDEX, chunks: [chunk(1)], deadlineMs: 1_000 }, h.deps).then((r) => {
+        result = r;
+      });
+      await vi.advanceTimersByTimeAsync(1_100);
+      expect(result).toEqual({ outcome: "route_unavailable", reason: "budget_unavailable" });
+    });
+
+    it("a ledger that hangs while closing cannot hold the document past its lease", async () => {
+      const error = vi.spyOn(console, "error").mockImplementation(() => {});
+      const m = recordingLedger({ reconcile: () => new Promise<void>(() => {}) });
+      const h = harness({ ledger: m.ledger, reply: () => new Response("", { status: 422 }) });
+      const started = Date.now();
+      let took = -1;
+      void embedPinned({ job: JOB, index: INDEX, chunks: LONG }, h.deps).then(() => {
+        took = Date.now() - started;
+      });
+      await vi.advanceTimersByTimeAsync(60_000);
+      error.mockRestore();
+      expect(took).toBeGreaterThan(0);
+      expect(took).toBeLessThanOrEqual(20_000);
+    });
   });
 
   it("a ledger that never answers is unavailable, not waited for", async () => {
