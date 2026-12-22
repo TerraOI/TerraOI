@@ -37,7 +37,7 @@ Replace `<staging-*>` UUIDs when the owner provisions company1-staging. Keys bel
 ### 3a. Synthetic documents (what staging loads first)
 
 The owner approved these on 2026-12-22. They are invented documents that make the citation-required
-drafts bindable on staging.
+drafts bindable on staging, plus `SYNTH-UAV-NOTE-2026-0007-SYNTH`, which clarification drafts need.
 
 **Approvals based on them do not count toward the pilot-entry numbers** (plan §14.1). They test the
 platform. The pilot-entry numbers need cases bound to approved company documents (§3b).
@@ -58,9 +58,15 @@ platform. The pilot-entry numbers need cases bound to approved company documents
 - **After editing a source**, run `pnpm vitest run evals/<expert>/documents.test.ts -u` and commit the
   manifest. The same test runs every file through the real capture check, extractor and chunker, and fails
   when a locator in a draft no longer resolves.
-- **No document** exists for a fixture that is a form submission (`*-FORM-01`), that another tenant or
-  `synth-site-09` owns, or that a draft expects to be revoked. `gaps` in each `documents.test.ts` lists
-  every locator that cannot resolve, and why.
+- **Fixtures with no document** are listed with a reason under `noDocument` in each `documents.test.ts`:
+  form submissions, another tenant's documents, the other expert's documents, and the `synth-site-09` and
+  revoked documents, which are not written. Until those last two groups are loaded, the cases that refuse
+  them refuse for lack of data. They prove neither project isolation nor revocation.
+- **Locators that do not resolve** are listed under `gaps` in the same file. One is `UAV-E029`, which
+  expects a scanned page with a recorded low OCR confidence. Its page is digital text marked
+  `[illegible]`, and extraction records no confidence for it, so the case cannot be approved as written.
+- `UAV-E042` and `GPR-E042` say that a document points to another tenant's file, but not where. No
+  document holds that sentence.
 - Loading them is a later task. Until then nothing uploads these files.
 
 ### 3b. Approved company documents
