@@ -89,6 +89,17 @@ Names the owner creates, in this order, each cross-referenced to a [T-004](../ta
 
 Then re-run both production preflights: neither may report a finding. Filling `routes` in `wrangler.jsonc` is the last config edit, never the first.
 
+**Create and push the release tag last** · `OWNER`. Step 5 checks out and builds the tag, so it must point at a commit on `main` that already holds every config edit above, with CI green on it. If that commit is newer than the one confirmed in step 1, repeat step 1 for it.
+
+```bash
+git fetch origin
+git merge-base --is-ancestor <TARGET_COMMIT> origin/main && echo "on main"   # stop if this prints nothing
+git tag -a v<SEMVER> <TARGET_COMMIT> -m "<RELEASE_SUMMARY>"
+git push origin v<SEMVER>
+```
+
+Never move or reuse a tag that has been pushed: a rollback names it. If the commit is wrong, make a new version.
+
 ## Step 5 — deploy schema, then the two Workers, then cut over · `AGENT` prepares, `OWNER` runs and decides the cutover
 
 The production commands, in order. Each is an `OWNER` line (§20.8), and each stops the release if it fails. The preflight is the gate, once per Worker: nothing is deployed until both report no findings. The web bundle is built **before** the schema changes, so a build that fails leaves production untouched.
@@ -96,7 +107,7 @@ The production commands, in order. Each is an `OWNER` line (§20.8), and each st
 Run all of it in a fresh checkout of the release tag, never in a working folder. `wrangler.jsonc` deploys `.open-next/worker.js`, which is git-ignored and which `wrangler deploy` does not build. In a working folder it can be a leftover from another commit, and that old app would ship under the new release's name. `pnpm cf:build` also copies the values of any `.env*` file it finds into the bundle, and a fresh checkout has none. Build on Linux or macOS with the Node version in `.nvmrc`, as CI does: on Windows without symlink rights `pnpm cf:build` stops with `EPERM`.
 
 ```bash
-# 1. a fresh checkout of the release tag. Both lines must print the target commit recorded in step 1.
+# 1. a fresh checkout of the release tag. Both lines must print the commit tagged in step 4.
 git fetch origin --tags
 git worktree add --detach <RELEASE_DIR> v<SEMVER>     # <RELEASE_DIR>: a new path outside this repository
 cd <RELEASE_DIR>
