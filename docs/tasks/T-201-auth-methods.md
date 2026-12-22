@@ -36,23 +36,38 @@ edited); additive `supabase/seed.sql` fixtures only in the same PR as a new migr
 [docs/contracts/tenancy-and-context.md](../../docs/contracts/tenancy-and-context.md).
 
 ## Acceptance tests (write first)
-- [ ] positive: `src/platform/identity/password-signin.test.ts` — seeded `owner1@company1.test` signs
+Evidence added 2026-12-22. `NNN` is `supabase/tests/database/NNN_*.test.sql`, then the pgTAP test number
+and its line. pgTAP runs only in CI's `database` job, green on main `4bf6b55c` ([run
+51153270463](https://github.com/TerraOI/TerraOI/actions/runs/51153270463)). An open box names what is
+still unproven.
+
+- [x] positive: `src/platform/identity/password-signin.test.ts` — seeded `owner1@company1.test` signs
       in with a password on `company1.terraoi.app` and gets a session whose cookie is host-only,
-      `Secure`, `HttpOnly`, `SameSite=Lax`
+      `Secure`, `HttpOnly`, `SameSite=Lax` — `password-signin.test.ts:228` (exact cookie attributes, no
+      `Domain`) and `:242`
 - [ ] positive: `src/platform/identity/entra-linking.test.ts` — Entra sign-in with a
       **provider-verified** email matching a pending invitation links to the existing profile: one
-      profile row, one membership, no duplicate identity
-- [ ] negative: same file — an unverified provider email is never auto-linked; a Microsoft account
+      profile row, one membership, no duplicate identity — not ticked: no test redeems an invitation for
+      an identity that already has a `profiles` row, so "links to the existing profile" is unproven.
+      Proven for a first sign-in: `entra-linking.test.ts:291`; 012: 21-23 (`:451`-`:460`)
+- [x] negative: same file — an unverified provider email is never auto-linked; a Microsoft account
       with no membership row sees only the no-access page; a tenant allow-listed to one Entra tenant
-      ID refuses an outside account
-- [ ] negative: `supabase/tests/database/012_auth_methods.test.sql` — a `suspended` or `removed`
+      ID refuses an outside account — `entra-linking.test.ts:312`, `:325`, `:342`
+- [x] negative: `supabase/tests/database/012_auth_methods.test.sql` — a `suspended` or `removed`
       membership cannot scope to the tenant (`28000`) even with a valid session and the right
-      organization id; a link or invite replayed against company2 creates nothing
-- [ ] negative: an invite bound to `field2@company1.test` cannot be claimed by another address, and a
-      reset link opened on the wrong host yields no session
+      organization id; a link or invite replayed against company2 creates nothing — 012: 3 (`:196`,
+      suspended) and 7 (`:217`, removed), each with a live session (1 `:178`, 6 `:206`); replay on
+      company2 11-15 (`:263`-`:290`), 35-36 (`:535`, `:542`); `entra-linking.test.ts:469`
+- [x] negative: an invite bound to `field2@company1.test` cannot be claimed by another address, and a
+      reset link opened on the wrong host yields no session — 012: 28-29 (`:489`, `:492`);
+      `password-reset.test.ts:398` (wrong host)
 - [ ] failure: `src/platform/identity/password-reset.test.ts` — reset revokes other sessions; an
       expired, already-used or rate-limited request returns one indistinguishable safe error (no
-      address enumeration); an Entra outage gives a generic failure and no partial session
+      address enumeration); an Entra outage gives a generic failure and no partial session — not ticked:
+      a rate-limited request answers `rate_limited`, not the same error as an expired or used link
+      ([#764](https://github.com/TerraOI/TerraOI/issues/764))
+      (`password-reset.test.ts:184`, `:424`). Proven: other sessions revoked `:329`, no address
+      enumeration `:168`, Entra outage `entra-linking.test.ts:402`
 
 ## Done evidence
 `pnpm verify`; `pnpm db:test` when the migration lands; staging: sign in as the seeded owner by
