@@ -22,5 +22,5 @@ export default async function EvalCasesPage() {
   if (state.accessToken === null) return <CaseNotice message={SAFE_FAILURE_MESSAGE.backend_failure} />;
 
   const listed = await listEvalCasesForReview(state.context, state.accessToken, null, evalRpcDeps(env));
-  return listed.ok ? <CaseList cases={listed.cases} /> : <CaseNotice message={listed.employeeMessage} />;
+  return listed.ok ? <CaseList cases={listed.cases} userId={state.context.userId} /> : <CaseNotice message={listed.employeeMessage} />;
 }

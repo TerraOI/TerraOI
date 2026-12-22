@@ -15,7 +15,7 @@ import { ORIGIN_LABEL } from "./labels";
 
 export type CaseReviewDetail = { label: string; values: ReadonlyArray<string> };
 
-/** One drafted case as the reviewer sees it. No organisation id, expert key or reviewer identity. */
+/** One drafted case as the reviewer sees it. No organisation id or reviewer identity. */
 export type CaseReviewCase = {
   /** Opaque handle echoed back to `onDecide`; never rendered. */
   id: string;
@@ -24,6 +24,8 @@ export type CaseReviewCase = {
   /** The expected source version. The review read gives only its id (#306), so the page shows that. */
   sourceVersion: string;
   locator: string;
+  /** Bound evidence, one line each: the version, the place in it and the quote stay together. */
+  evidence?: ReadonlyArray<{ locator: string; quote?: string }>;
   caseType: CaseType;
   /** Shown on every case; pilot drafts carry the highest class of their inputs (#102). */
   dataClass: DataClass;
@@ -35,6 +37,8 @@ export type CaseReviewCase = {
   latestReview?: { summary: string; reviewedAt: string; reason?: string } | null;
   /** Why this case cannot be decided; it replaces the controls. */
   decisionBlocked?: string;
+  /** Why this case cannot be approved, only rejected; it replaces the Approve button. */
+  approvalBlocked?: string;
 };
 
 /** Reviewer and time are recorded server-side from the session; the UI never sends them. */
@@ -170,6 +174,21 @@ function CaseCard({
         <dd>{item.sourceVersion}</dd>
         <dt className={styles.hint}>Locator</dt>
         <dd>{item.locator}</dd>
+        {(item.evidence ?? []).length === 0 ? null : (
+          <>
+            <dt className={styles.hint}>Evidence</dt>
+            <dd>
+              <ul>
+                {item.evidence?.map((entry, index) => (
+                  <li key={index}>
+                    {entry.locator}
+                    {entry.quote === undefined ? null : <blockquote>{entry.quote}</blockquote>}
+                  </li>
+                ))}
+              </ul>
+            </dd>
+          </>
+        )}
         {(item.details ?? []).map((detail) => (
           <Fragment key={detail.label}>
             <dt className={styles.hint}>{detail.label}</dt>
@@ -178,7 +197,8 @@ function CaseCard({
             ))}
           </Fragment>
         ))}
-        {item.latestReview === undefined ? null : (
+        {/* The review on this page is out of date once a decision is saved. */}
+        {item.latestReview === undefined || state.kind === "done" ? null : (
           <>
             <dt className={styles.hint}>Latest review</dt>
             {item.latestReview === null ? (
@@ -198,6 +218,10 @@ function CaseCard({
 
       {item.decisionBlocked === undefined ? null : <p className={styles.status}>{item.decisionBlocked}</p>}
 
+      {item.approvalBlocked === undefined || item.decisionBlocked !== undefined || state.kind === "done" ? null : (
+        <p className={styles.status}>{item.approvalBlocked}</p>
+      )}
+
       {state.kind === "done" || item.decisionBlocked !== undefined ? null : (
         <div className={styles.field}>
           <label className={styles.label} htmlFor={reasonId}>
@@ -216,8 +240,8 @@ function CaseCard({
             disabled={locked}
           />
           <p id={hintId} className={styles.hint}>
-            Required to reject; not needed to approve. Editing is not available yet: to ask for a change, reject the
-            case and say what should change.
+            Required to reject; not needed to approve. A rejection is final on this page. Editing is not available yet,
+            so a corrected case has to be drafted as a new one.
           </p>
         </div>
       )}
@@ -243,14 +267,16 @@ function CaseCard({
 
       {item.decisionBlocked === undefined ? (
         <div className={styles.actions}>
-          <button
-            className={styles.primaryButton}
-            type="button"
-            disabled={locked}
-            onClick={() => void decide({ caseId: item.id, decision: "approve" })}
-          >
-            Approve
-          </button>
+          {item.approvalBlocked === undefined ? (
+            <button
+              className={styles.primaryButton}
+              type="button"
+              disabled={locked}
+              onClick={() => void decide({ caseId: item.id, decision: "approve" })}
+            >
+              Approve
+            </button>
+          ) : null}
           <button className={styles.primaryButton} type="button" disabled={locked} onClick={reject}>
             Reject
           </button>

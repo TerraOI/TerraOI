@@ -10,6 +10,7 @@ These supersede anything below that disagrees.
 
 ## Page slice: what it does not close
 - **Edit stays unticked.** `review_eval_case_v1` records an edit and changes nothing ([#674](https://github.com/TerraOI/TerraOI/issues/674)), so the page offers no edit, says so, and the handler refuses one.
+- **Evidence is not bound at approval.** The [format contract](../contracts/eval-case-format.md) (§3) binds `expectedEvidence` when the lead approves, and an approved case that requires a citation is invalid without it. Nothing can attach evidence yet ([#674](https://github.com/TerraOI/TerraOI/issues/674)), so the page and the handler refuse to approve such a case. A case that does not say whether it requires a citation counts as requiring one. This covers ordinary F34 answerable drafts and today's pilot drafts, so the staging evidence below waits on that ruling.
 - **Second decision.** The handler refuses a decision on any case that already has one. Two decisions sent at the same moment can still both be recorded, and the later one wins: only SQL can close that (#674).
 - **Revoked source.** ADR-0016 makes a withheld case look absent, so the page gives it the same answer as an unknown id.
 - **No nav entry yet.** Nothing in the app reads whether a member holds `evals.review`; the page is reached at `/evals`. How the shell learns it is part of [#658](https://github.com/TerraOI/TerraOI/issues/658).

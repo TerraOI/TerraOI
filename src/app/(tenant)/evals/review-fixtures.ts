@@ -22,6 +22,14 @@ export function listRow(overrides: Record<string, unknown> = {}) {
   };
 }
 
+export const EVIDENCE = {
+  kind: "chunk",
+  sourceVersionId: VERSION_ID,
+  chunkId: "chunk-4",
+  span: { startChar: 0, endChar: 9 },
+};
+
+/** An approvable case: it needs a citation and has one bound. F34 drafts carry `expectedEvidence: []`. */
 export function detailRow(overrides: Record<string, unknown> = {}) {
   return {
     ...listRow(),
@@ -30,7 +38,8 @@ export function detailRow(overrides: Record<string, unknown> = {}) {
       expectedClaimTypes: ["source_fact"],
       expectedAnswerStatus: "answered",
       expectedSource: `SYNTH-UAV-0002 page:1 sourceVersionId:${VERSION_ID}`,
-      expectedEvidence: [],
+      citationRequired: true,
+      expectedEvidence: [EVIDENCE],
     },
     expected_source_version_ids: [VERSION_ID],
     last_review_decision: null,

@@ -11,10 +11,10 @@ export const NOT_AVAILABLE_MESSAGE =
   "This case is not available. It may not exist, its source may have been revoked or replaced, or you may not have access to it.";
 
 /** Added to the read's own message for a case whose stored content it does not recognise. */
-export const REDRAFT_ADVICE = "Reloading will not help: the case has to be drafted again.";
+export const UNRECOGNISED_ADVICE = "Reloading will not help. Report the case to your workspace administrator.";
 
 export interface DecisionBlock {
-  code: "own_draft" | "already_decided";
+  code: "own_draft" | "already_decided" | "edit_not_applied";
   message: string;
 }
 
@@ -26,42 +26,84 @@ export function decisionBlock(evalCase: EvalCaseReview, userId: string): Decisio
   if (evalCase.createdBy === userId) {
     return { code: "own_draft", message: "You drafted this case, so another reviewer must decide it." };
   }
+  if (evalCase.status !== "approved" && evalCase.latestReview?.decision === "edit") {
+    return {
+      code: "edit_not_applied",
+      message: "An edit was requested for this case and has not been applied, so it cannot be decided here yet.",
+    };
+  }
   if (evalCase.status === "approved" || evalCase.latestReview !== null) {
     return { code: "already_decided", message: "This case already has a decision, so it cannot be decided again here." };
   }
   return null;
 }
 
-/** Answer points with nothing said about where they come from. Must-refuse cases still name a fixture. */
-export function namesNoSource({ payload, expectedSourceVersionIds }: EvalCaseReview): boolean {
-  return (
-    (payload.expectedAnswerPoints ?? []).length > 0 &&
-    (payload.expectedSource ?? "").trim() === "" &&
-    expectedSourceVersionIds.length === 0
-  );
+export interface ApprovalBlock {
+  code: "answer_points_missing" | "source_missing" | "evidence_missing";
+  message: string;
+}
+
+/**
+ * Whether an approved copy of this case must carry bound evidence. `citationRequired` is a required
+ * field of the format, but SQL stores drafts as given, so it can be missing. Missing counts as yes,
+ * unless the expected status is refused or unavailable, where the format allows only no.
+ */
+function needsCitation({ payload }: EvalCaseReview): boolean {
+  const refusal = payload.expectedAnswerStatus === "refused" || payload.expectedAnswerStatus === "unavailable";
+  return payload.citationRequired ?? !refusal;
+}
+
+/**
+ * Why this case may be rejected but not approved, or null. `EvalCase` refuses an approved case that
+ * needs a citation and has no evidence, and nothing can attach evidence today (#674), so approving one
+ * would only lock it. A pilot draft has no answer points or source by design (#102).
+ */
+export function approvalBlock(evalCase: EvalCaseReview): ApprovalBlock | null {
+  const { payload, origin } = evalCase;
+  const hasPoints = (payload.expectedAnswerPoints ?? []).length > 0;
+  if (origin !== "pilot" && !hasPoints) {
+    return { code: "answer_points_missing", message: "This case gives no expected answer points, so it cannot be approved." };
+  }
+  const namesSource = (payload.expectedSource ?? "").trim() !== "" || evalCase.expectedSourceVersionIds.length > 0;
+  if (hasPoints && !namesSource) {
+    return { code: "source_missing", message: "This case names no source for its answer points, so it cannot be approved." };
+  }
+  if (needsCitation(evalCase) && (payload.expectedEvidence ?? []).length === 0) {
+    const need =
+      payload.citationRequired === undefined
+        ? "This case does not say whether its answer needs a citation, so it is treated as needing one"
+        : "This case needs a citation";
+    return {
+      code: "evidence_missing",
+      message: `${need}, and it has no evidence attached. Evidence cannot be attached here yet, so this case cannot be approved yet.`,
+    };
+  }
+  return null;
 }
 
 const words = (value: string) => value.replaceAll("_", " ");
 const yesNo = (value: boolean) => (value ? "yes" : "no");
 
-/** The id is shown on its own line, so the marker F34 puts in the source text is left out of it. */
-const VERSION_MARKER = /\s*"?source[\s_-]?version[\s_-]?id"?\s*[:=]\s*"?[0-9a-f-]*"?/gi;
-
-function locator({ payload }: EvalCaseReview): string {
-  const chunks = (payload.expectedEvidence ?? []).map(
-    (entry) => `chunk ${entry.chunkId}, characters ${entry.span.startChar} to ${entry.span.endChar}`,
-  );
-  const text = (payload.expectedSource ?? "").replace(VERSION_MARKER, "").trim();
-  return [text, ...chunks].filter((part) => part !== "").join("; ") || "None given.";
+/** SQL gives the ids in no useful order, so several are never listed apart from their own locators. */
+function sourceVersion({ expectedSourceVersionIds: ids }: EvalCaseReview): string {
+  if (ids.length > 1) return `${ids.length} versions, each shown below with its own locator.`;
+  return ids[0] ?? "None named.";
 }
 
 /** The rest of the stored content: a reviewer must not approve something the page did not show. */
 function details(evalCase: EvalCaseReview): CaseReviewDetail[] {
   const { payload } = evalCase;
-  const differs = (stored: string | undefined, shown: string) => (stored === shown ? undefined : stored);
+  const differs = (stored: string | null | undefined, shown: string | null) => (stored === shown ? undefined : stored);
   const rows: [string, string | readonly string[] | null | undefined][] = [
+    ["Case key", evalCase.caseKey],
+    ["Expert", evalCase.expertKey],
+    ["Case key in the case content", differs(payload.caseId, evalCase.caseKey)],
+    ["Origin in the case content", differs(payload.origin, evalCase.origin)?.replaceAll("_", " ")],
+    ["Status in the case content", differs(payload.status, evalCase.status)],
+    ["Approver in the case content", differs(payload.approvedBy, evalCase.approvedBy)],
+    ["Approval time in the case content", differs(payload.approvedAt, evalCase.approvedAt)],
     ["Question in the case content", differs(payload.question, evalCase.question)],
-    ["Case type in the case content", differs(payload.caseType, evalCase.caseType)],
+    ["Case type in the case content", differs(payload.caseType, evalCase.caseType)?.replaceAll("_", " ")],
     ["Data class in the case content", differs(payload.dataClass, evalCase.dataClass)],
     ["Expert in the case content", differs(payload.expertKey, evalCase.expertKey)],
     ["Pilot rating", payload.rating && words(payload.rating)],
@@ -74,7 +116,9 @@ function details(evalCase: EvalCaseReview): CaseReviewDetail[] {
     ["Isolation bait", payload.isolationBait === undefined ? undefined : yesNo(payload.isolationBait)],
     ["Project scope", payload.projectScope],
     ["Fixtures", payload.expectedFixtures],
-    ["Expected quotes", payload.expectedEvidence?.flatMap((entry) => entry.quotedText ?? [])],
+    ["Drafted by", payload.draftedBy],
+    ["Drafted on", payload.draftedOn],
+    ["Format version", payload.schemaVersion?.toString()],
   ];
   return rows.flatMap(([label, value]) => {
     const values = typeof value === "string" ? [value] : (value ?? []);
@@ -97,12 +141,18 @@ function latestReview({ latestReview: review }: EvalCaseReview, userId: string):
 export function toCaseReviewCase(evalCase: EvalCaseReview, userId: string): CaseReviewCase {
   const { payload } = evalCase;
   const blocked = decisionBlock(evalCase, userId);
+  const approval = approvalBlock(evalCase);
   return {
     id: evalCase.id,
     question: evalCase.question,
     expectedAnswerPoints: payload.expectedAnswerPoints ?? [],
-    sourceVersion: evalCase.expectedSourceVersionIds.join(", ") || "None named.",
-    locator: locator(evalCase),
+    sourceVersion: sourceVersion(evalCase),
+    // As stored: each version id marker stays beside the text it belongs to.
+    locator: (payload.expectedSource ?? "").trim() || "None given.",
+    evidence: (payload.expectedEvidence ?? []).map((entry) => ({
+      locator: `Source version ${entry.sourceVersionId}, chunk ${entry.chunkId}, characters ${entry.span.startChar} to ${entry.span.endChar}`,
+      ...(entry.quotedText === undefined ? {} : { quote: entry.quotedText }),
+    })),
     caseType: evalCase.caseType,
     dataClass: evalCase.dataClass,
     origin: evalCase.origin,
@@ -110,5 +160,6 @@ export function toCaseReviewCase(evalCase: EvalCaseReview, userId: string): Case
     details: details(evalCase),
     latestReview: latestReview(evalCase, userId),
     ...(blocked === null ? {} : { decisionBlocked: blocked.message }),
+    ...(approval === null ? {} : { approvalBlocked: approval.message }),
   };
 }

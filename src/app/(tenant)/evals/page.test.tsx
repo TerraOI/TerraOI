@@ -5,7 +5,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { contextFor } from "@/platform/chat/chat-fixtures";
 import { verifyCsrfToken } from "@/platform/identity/csrf";
 
-import { AUTHOR, CASE_ID, ORG, REVIEWER, VERSION_ID, detailRow, listRow } from "./review-fixtures";
+import { AUTHOR, CASE_ID, EVIDENCE, ORG, REVIEWER, VERSION_ID, detailRow, listRow } from "./review-fixtures";
 
 const SECRET = "synthetic-signing-secret-0123456789abcdef";
 const readChatPageState = vi.fn();
@@ -66,6 +66,15 @@ describe("/evals", () => {
     expect(row?.textContent).toContain("Client confidential");
   });
 
+  it("marks the member's own drafts, which another reviewer must decide", async () => {
+    const own = listRow({ id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", case_key: "UAV-E013", created_by: REVIEWER });
+    fetchMock.mockResolvedValue(reply([listRow(), own]));
+    render(await EvalCasesPage());
+    const marked = screen.getAllByText("Drafted by you").map((badge) => badge.closest("li")?.textContent);
+    expect(marked).toHaveLength(1);
+    expect(marked[0]).toContain("UAV-E013");
+  });
+
   it("does not claim the queue is empty when the member may simply lack the permission", async () => {
     fetchMock.mockResolvedValue(reply([]));
     render(await EvalCasesPage());
@@ -102,10 +111,13 @@ describe("/evals/[caseId]", () => {
     expect(text).toContain("Agent drafted");
     expect(text).toContain("Client confidential");
     expect(text).toContain("Not reviewed yet");
-    expect(text).not.toContain("sourceVersionId");
+    // The detail page names the case the way the list and the export do.
+    expect(text).toContain("UAV-E012");
+    expect(text).toContain("uav-expert");
 
     fireEvent.click(screen.getByRole("button", { name: "Approve" }));
     await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Approved."));
+    expect(document.body.textContent).not.toContain("Not reviewed yet");
     const [url, init] = fetchMock.mock.calls[1] as [string, RequestInit];
     expect(url).toBe("/evals/decide");
     const { csrfToken, ...sent } = JSON.parse(String(init.body)) as Record<string, string>;
@@ -136,25 +148,74 @@ describe("/evals/[caseId]", () => {
     render(await casePage());
     const notice = screen.getByRole("status").textContent;
     expect(notice).toContain("not in the expected format");
-    expect(notice).toContain("drafted again");
+    // A pilot draft is unique to its rated answer, so "draft it again" would be wrong advice for it.
+    expect(notice).toContain("administrator");
+    expect(notice).not.toContain("drafted again");
     expect(document.body.textContent).not.toMatch(/temporarily unavailable|not available|synthetic-stored-text/i);
     expect(screen.queryByRole("button")).toBeNull();
   });
 
   it("shows bound evidence with its quote as plain text", async () => {
-    const evidence = { kind: "chunk", sourceVersionId: VERSION_ID, chunkId: "chunk-4", span: { startChar: 0, endChar: 9 } };
-    const quoted = { ...evidence, quotedText: "<i>Synthetic</i> quote" };
-    fetchMock.mockResolvedValue(reply([detailRow({ payload: { expectedEvidence: [quoted, evidence] } })]));
+    const quoted = { ...EVIDENCE, quotedText: "<i>Synthetic</i> quote" };
+    fetchMock.mockResolvedValue(reply([detailRow({ payload: { expectedEvidence: [quoted, EVIDENCE] } })]));
     const { container } = render(await casePage());
     expect(screen.getByText("<i>Synthetic</i> quote")).toBeTruthy();
     expect(container.querySelector("i")).toBeNull();
     expect(container.textContent).toContain("chunk chunk-4, characters 0 to 9");
   });
 
-  it("shows a stored case type or class that disagrees with the case's own column", async () => {
-    fetchMock.mockResolvedValue(reply([detailRow({ payload: { ...detailRow().payload, dataClass: "internal" } })]));
+  it("keeps each source version with its own locator when the id list is in another order", async () => {
+    const first = "bbbbbbbb-0000-4000-8000-000000000001";
+    const second = "aaaaaaaa-0000-4000-8000-000000000002";
+    const expectedSource = `Flight manual p.4 sourceVersionId:${first}; Site survey p.9 sourceVersionId:${second}`;
+    const expectedEvidence = [
+      { ...EVIDENCE, sourceVersionId: first, chunkId: "manual-chunk", quotedText: "Manual quote" },
+      { ...EVIDENCE, sourceVersionId: second, chunkId: "survey-chunk", quotedText: "Survey quote" },
+    ];
+    const row = { payload: { ...detailRow().payload, expectedSource, expectedEvidence }, expected_source_version_ids: [second, first] };
+    fetchMock.mockResolvedValue(reply([detailRow(row)]));
     render(await casePage());
-    expect(screen.getByText("Data class in the case content")).toBeTruthy();
+    expect(screen.getByText(expectedSource)).toBeTruthy();
+    const line = (quote: string) => screen.getByText(quote).closest("li")?.textContent ?? "";
+    expect(line("Manual quote")).toContain(`${first}, chunk manual-chunk`);
+    expect(line("Manual quote")).not.toContain(second);
+    expect(line("Survey quote")).toContain(`${second}, chunk survey-chunk`);
+    expect(document.body.textContent).not.toContain(`${second}, ${first}`);
+  });
+
+  it("explains before the reviewer tries that a case without evidence cannot be approved yet (#674)", async () => {
+    fetchMock.mockResolvedValue(reply([detailRow({ payload: { ...detailRow().payload, expectedEvidence: [] } })]));
+    render(await casePage());
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Reject" })).toBeTruthy();
+    const notice = screen.getByText(/cannot be approved yet/).textContent;
+    expect(notice).toMatch(/evidence cannot be attached here yet/i);
+    expect(notice).not.toMatch(/reject/i);
+  });
+
+  it("says that a rejection is final and that a corrected case is a new one", async () => {
+    fetchMock.mockResolvedValue(reply([detailRow()]));
+    render(await casePage());
+    const reason = screen.getByLabelText("Reason for rejecting");
+    const hint = document.getElementById(reason.getAttribute("aria-describedby") ?? "")?.textContent;
+    expect(hint).toMatch(/rejection is final/i);
+    expect(hint).toMatch(/drafted as a new one/i);
+  });
+
+  it.each([
+    ["question", "Another question", "Question in the case content"],
+    ["caseType", "must_refuse", "Case type in the case content"],
+    ["dataClass", "internal", "Data class in the case content"],
+    ["expertKey", "gpr-expert", "Expert in the case content"],
+    ["caseId", "UAV-E999", "Case key in the case content"],
+    ["origin", "expert_written", "Origin in the case content"],
+    ["status", "approved", "Status in the case content"],
+    ["draftedBy", "synthetic drafter", "Drafted by"],
+    ["draftedOn", "2026-12-01", "Drafted on"],
+  ])("shows a stored %s that the case's own columns do not show", async (key, value, label) => {
+    fetchMock.mockResolvedValue(reply([detailRow({ payload: { ...detailRow().payload, [key]: value } })]));
+    render(await casePage());
+    expect(screen.getByText(label).nextElementSibling?.textContent).toBe(value.replaceAll("_", " "));
   });
 
   it("shows the latest review and offers no second decision", async () => {
@@ -179,6 +240,7 @@ describe("/evals/[caseId]", () => {
       fetchMock.mockResolvedValue(reply([]));
       render(await casePage(id));
       answers.push(document.body.textContent ?? "");
+      expect(fetchMock).toHaveBeenCalledTimes(1); // a malformed id is never sent
       expect(screen.queryByRole("button")).toBeNull();
       cleanup();
     }

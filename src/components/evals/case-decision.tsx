@@ -5,7 +5,8 @@ import Link from "next/link";
 import styles from "../admin/admin.module.css";
 import { CaseReview, type CaseReviewCase, type CaseReviewDecision, type CaseReviewOutcome } from "./case-review";
 
-const UNCONFIRMED = "The decision could not be confirmed. Reload this page to see whether it was saved.";
+const UNCONFIRMED = 
+  "The decision could not be confirmed. If you typed a reason, copy it first. Then reload this page to see whether it was saved.";
 
 /** One case with its decision posted to `/evals/decide`. The server names the reviewer and the time. */
 export function CaseDecision({ item, csrfToken }: { item: CaseReviewCase; csrfToken: string }) {

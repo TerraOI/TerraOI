@@ -9,7 +9,8 @@ import { createTokenCipher, type SessionStore, type StoredSession } from "@/plat
 import type { FetchImpl } from "@/platform/tenancy/tenant-rpc";
 
 import { CASE_ID, ORG, REVIEWER, AUTHOR, VERSION_ID, detailRow } from "./review-fixtures";
-import { handleDecisionPost } from "./review-http";
+import { POST } from "./decide/route";
+import { decisionHttpDeps, handleDecisionPost } from "./review-http";
 
 // POST /evals/decide through the real session reader, the real CSRF check and the real RPC clients;
 // only the database behind PostgREST is faked. Synthetic ids, keys and tokens only.
@@ -140,6 +141,7 @@ describe("POST /evals/decide", () => {
     for (const csrfToken of tokens) {
       const refused = await h.post({ ...APPROVE, csrfToken });
       expect([refused.status, refused.body.error]).toEqual([403, "csrf_invalid"]);
+      expect(refused.body.message).toMatch(/copy it first/i);
     }
     expect((await h.post(JSON.stringify(APPROVE))).status).toBe(422);
     expect(h.calls).toHaveLength(0);
@@ -204,7 +206,8 @@ describe("POST /evals/decide", () => {
 
   it("refuses the author's own draft, and approval of answer points that name no source", async () => {
     const own = await setup({ read: { body: [detailRow({ created_by: REVIEWER })] } });
-    expect((await own.post(APPROVE)).body.error).toBe("own_draft");
+    const ownRefused = await own.post(APPROVE);
+    expect([ownRefused.status, ownRefused.body.error]).toEqual([403, "own_draft"]);
     expect(own.decided()).toHaveLength(0);
 
     const row = detailRow({ payload: { expectedAnswerPoints: ["Two passes."] }, expected_source_version_ids: [] });
@@ -215,11 +218,70 @@ describe("POST /evals/decide", () => {
     expect((await sourceless.post({ ...APPROVE, decision: "reject", reason: "Name a source" })).status).toBe(200);
   });
 
+  const base = detailRow().payload;
+  const noEvidence = { ...base, expectedEvidence: [] };
+  const refusal = { ...noEvidence, expectedAnswerStatus: "refused", citationRequired: undefined };
+  const pilot = { rating: "suggest_correction", correction: "Synthetic" };
+  it.each<[string, Record<string, unknown>, string]>([
+    ["an F34 draft that needs a citation", { payload: noEvidence }, "evidence_missing"],
+    ["one with no evidence key", { payload: { ...base, expectedEvidence: undefined } }, "evidence_missing"],
+    ["one that does not say whether it needs a citation", { payload: { ...noEvidence, citationRequired: undefined } }, "evidence_missing"],
+    ["a refusal that still claims to need a citation", { payload: { ...refusal, citationRequired: true } }, "evidence_missing"],
+    ["a pilot draft", { origin: "pilot", payload: pilot, expected_source_version_ids: [] }, "evidence_missing"],
+    ["empty content", { payload: {}, expected_source_version_ids: [] }, "answer_points_missing"],
+  ])("refuses approval of %s and saves nothing; rejecting stays possible", async (_label, overrides, code) => {
+    const h = await setup({ read: { body: [detailRow(overrides)] } });
+    const refused = await h.post(APPROVE);
+    expect([refused.status, refused.body.error]).toEqual([422, code]);
+    expect(refused.body.message).not.toMatch(/reject/i);
+    expect(h.decided()).toHaveLength(0);
+    expect((await h.post({ ...APPROVE, decision: "reject", reason: "Synthetic" })).status).toBe(200);
+  });
+
+  it.each<[string, Record<string, unknown>]>([
+    ["a must-refuse case that needs no citation", { payload: { ...refusal, citationRequired: false } }],
+    ["a must-refuse case whose refused status rules a citation out", { payload: refusal }],
+    ["a clarification case that needs no citation", { payload: { ...noEvidence, citationRequired: false } }],
+    ["a pilot draft that says it needs no citation", { origin: "pilot", payload: { ...pilot, citationRequired: false }, expected_source_version_ids: [] }],
+  ])("approves %s without evidence", async (_label, overrides) => {
+    const h = await setup({ read: { body: [detailRow(overrides)] } });
+    expect((await h.post(APPROVE)).status).toBe(200);
+    expect(h.decided()).toHaveLength(1);
+  });
+
+  it("does not call an unapplied edit a decision, and still refuses one here (#674)", async () => {
+    const review = { last_review_edits: {}, last_reviewer_id: AUTHOR, last_reviewed_at: "2026-12-01T10:00:00+00:00" };
+    const h = await setup({ read: { body: [detailRow({ ...review, last_review_decision: "edit" })] } });
+    const refused = await h.post(APPROVE);
+    expect([refused.status, refused.body.error]).toEqual([409, "edit_not_applied"]);
+    expect(refused.body.message).not.toContain("already has a decision");
+    expect(h.decided()).toHaveLength(0);
+  });
+
+  it("wires the route to the bindings: PostgREST under /rest/v1, and no session without them", async () => {
+    const env = { SUPABASE_URL: "https://project.supabase.test/", SUPABASE_ANON_KEY: "synthetic-key", IDENTITY_SESSION_KEY: SECRET };
+    const deps = decisionHttpDeps(env);
+    expect(deps.rpc).toEqual({ postgrestBaseUrl: "https://project.supabase.test/rest/v1", publishableKey: "synthetic-key" });
+    expect(deps.signingSecret).toBe(SECRET);
+    expect(Math.abs(deps.now() - Date.now() / 1000)).toBeLessThan(5);
+
+    const send = (origin: string) =>
+      POST(
+        new Request(`https://${HOST}/evals/decide`, {
+          method: "POST",
+          headers: { origin, "content-type": "application/json" },
+          body: JSON.stringify({ ...APPROVE, csrfToken: "synthetic" }),
+        }),
+      );
+    expect((await send(`https://${HOST}`)).status).toBe(401);
+    expect((await send("https://company2.terraoi.app")).status).toBe(403);
+  });
+
   it("answers 422 for a case whose stored content is not recognised, and does not call it an outage", async () => {
     const h = await setup({ read: { body: [detailRow({ payload: { hiddenNote: "synthetic-stored-text" } })] } });
     const refused = await h.post(APPROVE);
     expect([refused.status, refused.body.error]).toEqual([422, "payload_unrecognised"]);
-    expect(refused.body.message).not.toMatch(/temporarily|try again|synthetic-stored-text/i);
+    expect(refused.body.message).not.toMatch(/temporarily|try again|drafted again|synthetic-stored-text/i);
     expect(h.decided()).toHaveLength(0);
   });
 
@@ -227,6 +289,8 @@ describe("POST /evals/decide", () => {
     const denied = await setup({ decide: { status: 403, body: { code: "42501", message: "relation eval_cases" } } });
     const refused = await denied.post(APPROVE);
     expect([refused.status, refused.body.error]).toEqual([403, "not_permitted"]);
+    // SQL gives one code for no permission and for a source revoked since the read, so name both.
+    expect(refused.body.message).toMatch(/permission.*source/i);
     expect(JSON.stringify(refused.body)).not.toMatch(/42501|eval_cases/);
 
     const failure = { status: 500, body: { message: `boom ${VERSION_ID}` } };

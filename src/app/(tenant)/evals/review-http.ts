@@ -10,7 +10,7 @@ import { readCappedBody } from "@/platform/identity/http-response";
 import { hasUsableSecret } from "@/platform/identity/signed-token";
 import { SAFE_FAILURE_MESSAGE } from "@/platform/tenancy/resolve-tenant-context";
 
-import { decisionBlock, namesNoSource, NOT_AVAILABLE_MESSAGE, REDRAFT_ADVICE } from "./review-view";
+import { approvalBlock, decisionBlock, NOT_AVAILABLE_MESSAGE, UNRECOGNISED_ADVICE } from "./review-view";
 
 /**
  * `POST /evals/decide` (T-303). Order: exact Origin, JSON content type, bounded body, strict body
@@ -37,7 +37,11 @@ const DecisionBody = z.discriminatedUnion("decision", [
 const EditBody = z.looseObject({ decision: z.literal("edit") });
 
 const UNAVAILABLE_MESSAGE =
-  "The service is temporarily unavailable. Reload this page to see whether the decision was saved before you try again.";
+  "The service is temporarily unavailable. If you typed a reason, copy it first. Then reload this page to see whether the decision was saved before you try again.";
+
+/** SQL answers a missing permission and a source withdrawn since the read with one code. */
+const REFUSED_MESSAGE =
+  "The decision was refused and nothing was saved. You may not have permission to decide this case, or its source may no longer be available to you.";
 
 export interface DecisionHttpDeps {
   session(request: Request): Promise<ChatSessionRead>;
@@ -117,12 +121,12 @@ export async function handleDecisionPost(request: Request, deps: DecisionHttpDep
   if (accessToken === null || !hasUsableSecret(secret)) return fail(503, "unavailable", UNAVAILABLE_MESSAGE);
 
   const csrf = await verifyCsrfToken({ token: csrfToken, host: context.host, secret, now: deps.now() });
-  if (!csrf.ok) return fail(403, "csrf_invalid", "This page has expired. Reload it and try again.");
+  if (!csrf.ok) return fail(403, "csrf_invalid", "This page has expired. If you typed a reason, copy it first. Then reload the page and try again.");
 
   const read = await getEvalCaseReview(context, accessToken, caseId, deps.rpc);
   if (!read.ok) {
     if (read.reason === "payload_unrecognised") {
-      return fail(422, read.reason, `${read.employeeMessage} ${REDRAFT_ADVICE} Nothing was saved.`);
+      return fail(422, read.reason, `${read.employeeMessage} ${UNRECOGNISED_ADVICE} Nothing was saved.`);
     }
     return read.reason === "tenancy"
       ? fail(403, "not_permitted", read.employeeMessage)
@@ -132,9 +136,8 @@ export async function handleDecisionPost(request: Request, deps: DecisionHttpDep
 
   const blocked = decisionBlock(read.case, context.userId);
   if (blocked !== null) return fail(blocked.code === "own_draft" ? 403 : 409, blocked.code, blocked.message);
-  if (decision === "approve" && namesNoSource(read.case)) {
-    return fail(422, "source_missing", "This case names no source for its answer points, so it cannot be approved.");
-  }
+  const unapprovable = decision === "approve" ? approvalBlock(read.case) : null;
+  if (unapprovable !== null) return fail(422, unapprovable.code, `${unapprovable.message} Nothing was saved.`);
 
   const outcome = await reviewEvalCase(
     context,
@@ -144,6 +147,6 @@ export async function handleDecisionPost(request: Request, deps: DecisionHttpDep
   );
   if (outcome.ok) return json(200, { ok: true });
   return outcome.reason === "tenancy"
-    ? fail(403, "not_permitted", "You do not have permission to decide this case. Nothing was saved.")
+    ? fail(403, "not_permitted", REFUSED_MESSAGE)
     : fail(503, "unavailable", UNAVAILABLE_MESSAGE);
 }

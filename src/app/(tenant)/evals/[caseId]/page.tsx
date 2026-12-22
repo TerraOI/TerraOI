@@ -10,7 +10,7 @@ import { hasUsableSecret } from "@/platform/identity/signed-token";
 import { SAFE_FAILURE_MESSAGE } from "@/platform/tenancy/resolve-tenant-context";
 
 import { evalRpcDeps, issueDecisionToken } from "../review-http";
-import { NOT_AVAILABLE_MESSAGE, REDRAFT_ADVICE, toCaseReviewCase } from "../review-view";
+import { NOT_AVAILABLE_MESSAGE, toCaseReviewCase, UNRECOGNISED_ADVICE } from "../review-view";
 
 export const dynamic = "force-dynamic";
 
@@ -31,7 +31,7 @@ export default async function EvalCasePage({ params }: { params: Promise<{ caseI
 
   const read = await getEvalCaseReview(context, accessToken, caseId, evalRpcDeps(env));
   if (!read.ok) {
-    const advice = read.reason === "payload_unrecognised" ? ` ${REDRAFT_ADVICE}` : "";
+    const advice = read.reason === "payload_unrecognised" ? ` ${UNRECOGNISED_ADVICE}` : "";
     return <CaseNotice message={`${read.employeeMessage}${advice}`} />;
   }
   if (read.case === null) return <CaseNotice message={NOT_AVAILABLE_MESSAGE} />;

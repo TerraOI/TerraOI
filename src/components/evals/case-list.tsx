@@ -19,7 +19,7 @@ export function CaseNotice({ message }: { message: string }) {
 }
 
 /** Every case the review read returned, drafts first. It returns none without the permission too. */
-export function CaseList({ cases }: { cases: ReadonlyArray<EvalCaseQueueItem> }) {
+export function CaseList({ cases, userId }: { cases: ReadonlyArray<EvalCaseQueueItem>; userId: string }) {
   if (cases.length === 0) {
     return <CaseNotice message="No cases to show. Either none are waiting, or you do not have permission to review them." />;
   }
@@ -50,6 +50,7 @@ export function CaseList({ cases }: { cases: ReadonlyArray<EvalCaseQueueItem> })
                     <span className={styles.badge}>{item.caseType.replaceAll("_", " ")}</span>
                     <span className={styles.badge}>{ORIGIN_LABEL[item.origin]}</span>
                     <span className={styles.badge}>{dataClassLabel(item.dataClass)}</span>
+                    {item.createdBy === userId ? <span className={styles.badge}>Drafted by you</span> : null}
                   </div>
                 </li>
               ))}
