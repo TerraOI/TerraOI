@@ -30,6 +30,11 @@ describe("the root .gitignore", () => {
     "workers/bin/run.ts",
     "workers/obj/store.ts",
     ".env.example",
+    // A module or page named exactly `secrets` is source (owner ruling on #623, 2026-12-22).
+    "src/platform/gateway/secrets.ts",
+    "src/components/admin/secrets.tsx",
+    "scripts/secrets.mjs",
+    "docs/runbooks/secrets.md",
   ])("does not ignore the source path %s", (path) => {
     expect(ignoredBy(path)).toBeNull();
   });
@@ -46,12 +51,11 @@ describe("the root .gitignore", () => {
     "secrets.env",
     "secrets.ini",
     "workers/secrets.local",
-    // Every `secrets.*` stays ignored, source extensions included: a local secrets module is
-    // named just like this, and no file in the tree needs the name (#623 review B1).
-    "src/platform/gateway/secrets.ts",
+    // A dotted name is how a local secrets file is named, so it stays ignored (same ruling).
+    "secrets.local.ts",
     "src/platform/gateway/secrets.local.ts",
+    "src/components/admin/secrets.local.tsx",
     "workers/secrets.prod.mjs",
-    "docs/runbooks/secrets.md",
     "localbox/credentials.json",
     "workers/signing.key",
     "workers/signing.pem",

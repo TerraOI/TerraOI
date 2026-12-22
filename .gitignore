@@ -19,6 +19,12 @@ $RECYCLE.BIN/
 *.key
 credentials.json
 secrets.*
+# A source or docs file named exactly `secrets` is not a secrets file; without these git would skip it
+# silently. Dotted names such as `secrets.local.ts` stay ignored (owner ruling on #623).
+!secrets.ts
+!secrets.tsx
+!secrets.mjs
+!secrets.md
 
 # --- Logs & caches ---
 *.log
