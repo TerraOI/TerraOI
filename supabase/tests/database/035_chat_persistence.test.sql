@@ -329,7 +329,8 @@ $fn$;
 --                 4a000000-…-003 a2/company1, the withheld-citation attempt · …004 a2/company1 refused
 --   runs          4b000000-…-001 a2's answer · …002 a4's client_confidential answer ·
 --                 4b000000-…-003 a2's withheld attempt · …004 a2's refused run
-select plan(79);
+--   #679          conversation 4a000000-…-010 (a2), overlapping runs 4b000000-…-011 and …012
+select plan(81);
 
 -- ================================================================ 1-8 the shape of the surface
 -- 1-4 a red run here says "the migration did not land", which is a different diagnosis from "the
@@ -1130,6 +1131,71 @@ select is(pg_temp.ensure_conversation('11111111-1111-4111-8111-111111111111',
   'error:42501|error:42501',
   '79 chat_ensure_conversation_v1 with another user''s conversation id, or another tenant''s id under '
   || 'the caller''s own scope, is 42501: neither adopted nor re-pointed (#459)');
+
+-- ================================================================ 80-81 #679: each run names its question
+-- Two questions overlap in one conversation and the second answer lands first, so the history reads
+-- Q1, Q2, A2, A1 by seq. Still a2. One insert per call, because the order of the calls is the case;
+-- a refusal is recorded as its 'error:<sqlstate>' and then shows up in 80.
+create temp table t_overlap (step text primary key, result text);
+insert into t_overlap values ('conversation', pg_temp.ensure_conversation(
+  '11111111-1111-4111-8111-111111111111', '4a000000-0000-4000-8000-000000000010', 'uav-doc-expert', null));
+insert into t_overlap values ('Q1', pg_temp.append_message(
+  '11111111-1111-4111-8111-111111111111', '4a000000-0000-4000-8000-000000000010',
+  'client-msg-0011', 'Synthetic first question.', 'internal'));
+insert into t_overlap values ('A1', pg_temp.start_run(
+  '11111111-1111-4111-8111-111111111111', '4b000000-0000-4000-8000-000000000011',
+  '4a000000-0000-4000-8000-000000000010', 'idem-0011', 'uav-doc-expert',
+  (select id from public.messages where conversation_id = '4a000000-0000-4000-8000-000000000010'
+                                    and client_message_id = 'client-msg-0011'), 'internal'));
+insert into t_overlap values ('Q2', pg_temp.append_message(
+  '11111111-1111-4111-8111-111111111111', '4a000000-0000-4000-8000-000000000010',
+  'client-msg-0012', 'Synthetic second question.', 'internal'));
+insert into t_overlap values ('A2', pg_temp.start_run(
+  '11111111-1111-4111-8111-111111111111', '4b000000-0000-4000-8000-000000000012',
+  '4a000000-0000-4000-8000-000000000010', 'idem-0012', 'uav-doc-expert',
+  (select id from public.messages where conversation_id = '4a000000-0000-4000-8000-000000000010'
+                                    and client_message_id = 'client-msg-0012'), 'internal'));
+insert into t_overlap values ('A2 completed', pg_temp.complete_run(
+  '11111111-1111-4111-8111-111111111111', '4b000000-0000-4000-8000-000000000012',
+  pg_temp.answer_json('internal', '[]'::jsonb, 'refused')));
+insert into t_overlap values ('A1 completed', pg_temp.complete_run(
+  '11111111-1111-4111-8111-111111111111', '4b000000-0000-4000-8000-000000000011',
+  pg_temp.answer_json('internal', '[]'::jsonb, 'refused')));
+
+select is((
+  select string_agg(
+           case when m.value ->> 'role' = 'user' then coalesce(q.step, '(unknown question)')
+                else coalesce(a.step, '(unknown run)') || ' for ' || coalesce(aq.step, '(no question)')
+           end, ', ' order by m.ord)
+    from jsonb_array_elements(pg_temp.load_conversation(
+           '11111111-1111-4111-8111-111111111111',
+           '4a000000-0000-4000-8000-000000000010')::jsonb -> 'messages') with ordinality as m(value, ord)
+    left join t_overlap q on q.result = m.value ->> 'id'
+    left join t_overlap a on a.result = m.value -> 'run' ->> 'id'
+    left join t_overlap aq on aq.result = m.value -> 'run' ->> 'userMessageId'
+), 'Q1, Q2, A2 for Q2, A1 for Q1',
+  '80 with two overlapping runs, each returned run carries the id of the question that started it '
+  || '(userMessageId, #679), and the messages keep their seq order');
+
+-- 81 the same field on a withheld answer. a4 lost Site A before 77, so run …002 is withheld: the
+-- history still says which question it belongs to, and still returns no answer.
+reset role;
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a4';
+select pg_temp.try_clear_scope();
+
+select is((
+  select string_agg(
+           (m.value -> 'run' ->> 'withheld') || '|' ||
+           coalesce(m.value -> 'run' ->> 'answer', '(none)') || '|' ||
+           coalesce((m.value -> 'run' ->> 'userMessageId' = h.payload -> 'messages' -> 0 ->> 'id')::text,
+                    '(no question)'), ',')
+    from (select pg_temp.load_conversation('11111111-1111-4111-8111-111111111111',
+                                           '4a000000-0000-4000-8000-000000000002')::jsonb as payload) h
+    cross join lateral jsonb_array_elements(h.payload -> 'messages') as m(value)
+   where m.value ->> 'role' = 'assistant'
+), 'true|(none)|true',
+  '81 a withheld answer in the history names its own question and still carries no answer (F24, #679)');
 
 select * from finish();
 rollback;
