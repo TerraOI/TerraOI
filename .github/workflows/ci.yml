@@ -42,6 +42,8 @@ jobs:
         run: pnpm cf:build
       # The staging deploy pushes the schema before it bundles this Worker, so a bundling error must
       # fail here first. --dry-run bundles and stops: no login, no secret, no upload.
+      - name: Release preflight (extraction Worker, staging env)
+        run: node scripts/check-release-preflight.mjs --env staging --config workers/wrangler.jsonc
       - name: Extraction Worker bundle (dry run)
         run: pnpm exec wrangler deploy --dry-run --config workers/wrangler.jsonc --env staging
 
