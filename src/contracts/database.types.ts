@@ -1450,6 +1450,9 @@ isOneToOne: false
             "add_project_member_v1":
 { Args: { "p_organisation_id": string,"p_project_id": string,"p_user_id": string }; Returns: undefined
                            },
+"approve_eval_case_with_evidence_v1":
+{ Args: { "p_case_id": string,"p_evidence": Json,"p_organisation_id": string }; Returns: undefined
+                           },
 "authorize_source_access_v1":
 { Args: { "p_organisation_id": string,"p_purpose": string,"p_source_id": string }; Returns: boolean
                            },
@@ -1551,11 +1554,17 @@ isOneToOne: false
 "entra_sign_in_available_v1":
 { Args: { "p_host": string }; Returns: boolean
                            },
+"eval_case_open_for_evidence":
+{ Args: { "p_case_id": string }; Returns: boolean
+                           },
 "eval_case_source_refs":
 { Args: { "p_payload": Json }; Returns: (string)[]
                            },
 "eval_case_source_state":
 { Args: { "p_case_id": string }; Returns: string
+                           },
+"eval_case_sources_current":
+{ Args: { "p_case_id": string }; Returns: boolean
                            },
 "exact_lookup_v1":
 { Args: { "p_collection_ids": (string)[],"p_identifier": string,"p_limit": number,"p_organisation_id": string,"p_project_id": string,"p_service_keys": (string)[] }; Returns: {
@@ -1768,6 +1777,9 @@ isOneToOne: false
                            },
 "user_may_review_knowledge":
 { Args: { "p_organisation_id": string }; Returns: boolean
+                           },
+"utf16_length":
+{ Args: { "p_text": string }; Returns: number
                            },
 "withdraw_knowledge_submission_v1":
 { Args: { "p_organisation_id": string,"p_submission_id": string }; Returns: string
