@@ -1488,11 +1488,11 @@ isOneToOne: false
 "entra_allowed_issuers_v1":
 { Args: { "p_host": string }; Returns: (string)[]
                            },
-"eval_case_is_readable":
-{ Args: { "p_case_id": string }; Returns: boolean
-                           },
 "eval_case_source_refs":
 { Args: { "p_payload": Json }; Returns: (string)[]
+                           },
+"eval_case_source_state":
+{ Args: { "p_case_id": string }; Returns: string
                            },
 "exact_lookup_v1":
 { Args: { "p_collection_ids": (string)[],"p_identifier": string,"p_limit": number,"p_organisation_id": string,"p_project_id": string,"p_service_keys": (string)[] }; Returns: {
@@ -1535,7 +1535,7 @@ isOneToOne: false
                            },
 "get_eval_case_review_v1":
 { Args: { "p_case_id": string,"p_organisation_id": string }; Returns: {
-              "approved_at": string,"approved_by": string,"case_key": string,"case_type": string,"created_by": string,"data_class": string,"expected_source_version_ids": (string)[],"expert_key": string,"id": string,"last_review_decision": string,"last_review_edits": Json,"last_reviewed_at": string,"last_reviewer_id": string,"origin": string,"payload": Json,"question": string,"status": string
+              "approved_at": string,"approved_by": string,"case_key": string,"case_type": string,"created_by": string,"data_class": string,"expected_source_version_ids": (string)[],"expert_key": string,"id": string,"last_review_decision": string,"last_review_edits": Json,"last_reviewed_at": string,"last_reviewer_id": string,"origin": string,"payload": Json,"question": string,"source_state": string,"status": string
             }[]
                            },
 "get_form_submission_values_v1":
@@ -1577,7 +1577,7 @@ isOneToOne: false
                            },
 "list_eval_cases_v1":
 { Args: { "p_organisation_id": string,"p_status": string }; Returns: {
-              "approved_at": string,"approved_by": string,"case_key": string,"case_type": string,"created_by": string,"data_class": string,"expert_key": string,"id": string,"origin": string,"question": string,"status": string
+              "approved_at": string,"approved_by": string,"case_key": string,"case_type": string,"created_by": string,"data_class": string,"expert_key": string,"id": string,"origin": string,"question": string,"source_state": string,"status": string
             }[]
                            },
 "list_form_drafts_v1":
