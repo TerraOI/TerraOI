@@ -1669,7 +1669,7 @@ $workerglobal$, '180 no foreign-data wrapper, foreign server, language, database
 -- in 20261126200000_publish_stage_lease.sql), dispatch_outbox_v1 (20261126160000_outbox_dispatch.sql),
 -- artifacts_for_lease_v1 (20261126190000_index_stage_lease.sql), embedding_indexes_for_lease_v1 and
 -- release_index_job_v1
--- (20261222200000_embedding_index_for_lease.sql). The helpers max_attempts,
+-- (20261223090000_embedding_index_for_lease.sql). The helpers max_attempts,
 -- max_lease_seconds, abort_reasons, retarget_reasons and executor_clears_class are revoked from
 -- PUBLIC and granted to nobody; publish_version_core_v1 and publish_version_complete are revoked from
 -- toi_job_api by name (20261126200000_publish_stage_lease.sql). has_function_privilege counts PUBLIC,
