@@ -9,6 +9,13 @@ Plan refs: §4.2, §4.4; F02, F05 (invite part)
 - **ADR-0003 §5** calls this scheduling a manual owner step. The same PR corrects that line.
 - **Test first (pgTAP):** the `cron.job` row exists and calls the prune function, as `030` does for pilot inquiries.
 
+[#684 ruling](https://github.com/TerraOI/TerraOI/issues/684#issuecomment-7964990001). Ready to build, as its own PR; merges before [T-117](./T-117-chat-composition.md) PR-6a.
+- **Chat starts with at least 10 minutes left on its access token.** `readLiveSessionTokens` accepts an optional margin and passes it to `rotateSessionTokens` as `skewSeconds`. The default stays 60 s.
+- **Only the chat request path passes 600 s**, from one named constant, in `buildSessionReader`. This packet may make that one-line change in [T-104](./T-104-chat-skeleton.md)'s `src/platform/chat/adapters.ts`.
+- **The #529 fallback stays:** if the refresh fails, the stored token is served while it has not expired.
+- **ADR-0003 §5** records the chat margin in the same PR. A release that raises the stage deadline or adds model stages must revisit it.
+- **Tests first:** a chat request with 5 minutes left refreshes, and the run uses the new token; one with more than 10 minutes left makes no refresh call; a caller that passes no margin does not refresh at 5 minutes; a failed refresh at 5 minutes serves the stored token, and an expired token is never served.
+
 ## Supervisor rulings to apply (2026-11-09)
 These supersede anything below that disagrees.
 - **Staging evidence is owed, not waived** ([#94](https://github.com/TerraOI/TerraOI/issues/94), COORDINATION.md §6a): status reads "code complete; staging evidence owed" until T-105 ([#64](https://github.com/TerraOI/TerraOI/issues/64)) and `SESSION_DB` ([#75](https://github.com/TerraOI/TerraOI/issues/75)) land and the run is recorded. Until then `unresolvedSessionStore()` answering "unavailable" is correct behaviour.

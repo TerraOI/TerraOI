@@ -23,6 +23,8 @@ These supersede anything below that disagrees. From the T-402 finding [#459](htt
 - **`docs/contracts/chat-persistence.md`** assigns this sweep to T-214. The same PR corrects that line.
 - **Tests first (pgTAP):** the `cron.job` row exists and no request role can execute the sweep; a run over 1 hour old is closed with no answer and no message; a younger run and a completed run are unchanged; a completion after the sweep is refused; a swept run does not change the latency metric (`111`).
 
+[#684 ruling](https://github.com/TerraOI/TerraOI/issues/684#issuecomment-7964990001): [T-102](./T-102-magic-link-signin.md) builds the 10-minute token margin for chat, including its one-line change in this packet's `src/platform/chat/adapters.ts` (`buildSessionReader`).
+
 ## Goal
 An employee picks an expert, asks a question on the tenant origin, sees typed progress events, and
 receives only a **verified, audited** answer with citations — the walking-skeleton end of the loop,
