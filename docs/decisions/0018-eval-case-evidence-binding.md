@@ -179,6 +179,8 @@ Nothing here builds it, and #709 should keep refusing until a run records what i
 
 **Ruled 2026-12-22, all three as recommended:** (1) store only the locator, never the quote; (2) no case bound to a real company document is committed to this repository; (3) write the 25 synthetic documents, and do not count approvals based on them toward the pilot-entry numbers. The ADR-0008 amendment in section 2 is accepted with them. The questions are kept below as they were asked.
 
+**Also ruled 2026-12-22, on two points the build raised:** a case whose approver left or lost `evals.review` may be approved again by another eligible reviewer; and a tenant-wide source limited by `source_acl_bindings` counts as belonging to its bound projects, for the one-project rule and for the stored `projectScope`.
+
 1. **Keep only the locator, not the quote (option C)?** The accepted contract says the case "must record the quote it expects". Recommended: yes. If no, option D is needed, and the quote must be hidden once the source is revoked.
 2. **May a case bound to a real company document be committed to this public repository, even with no quote in it?** This is Blank 4 of the contract. Recommended: no. Commit only cases bound to synthetic documents, and let the nightly read the others from the database, which is a later slice. Nothing writes case files today.
 3. **Shall we write the 25 synthetic documents for staging?** Recommended: yes. They make the 58 drafts bindable and safe to commit. Approvals on them test the platform. Whether they count toward the pilot-entry numbers for real company documents is part of this question; recommended: no.
