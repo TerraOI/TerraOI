@@ -1,6 +1,6 @@
 -- T-312 for T-303 (#306, ADR-0016): an eval case is read, listed, exported and reviewed only by someone
 -- who may read the source it names. A case whose source was revoked or superseded stays with the people
--- who had access to it, marked, and cannot be approved or exported. Migration: 20261223071000_eval_case_source_readability.sql.
+-- who had access to it, marked, and cannot be approved or exported. Migration: 20261223073000_eval_case_source_readability.sql.
 -- Seed: 71…001 is company1's public, tenant-wide version; 71…002 is Site A's client_confidential one.
 -- a1 is in Site A with evals.review admin; a2 is a reviewer outside Site A; a3 is suspended; a4 is in
 -- Site A without evals.review; b1 is company2's reviewer. All text is synthetic (AGENTS.md §4.7).
