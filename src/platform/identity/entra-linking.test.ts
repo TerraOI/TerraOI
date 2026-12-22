@@ -503,7 +503,7 @@ describe("handleEntraSignInRequest (POST /auth/entra)", () => {
     };
   }
 
-  async function start(input: { host?: string; csrf?: string | null; extra?: Record<string, string>; origin?: string | null; ports?: EntraStartPorts } = {}) {
+  async function start(input: { host?: string; query?: string; csrf?: string | null; extra?: Record<string, string>; origin?: string | null; ports?: EntraStartPorts } = {}) {
     const host = input.host ?? HOST_A;
     const csrf = input.csrf === null ? undefined : (input.csrf ?? (await issueCsrfToken({ host, secret: SECRET, now: NOW })));
     const params = new URLSearchParams(input.extra ?? {});
@@ -512,7 +512,7 @@ describe("handleEntraSignInRequest (POST /auth/entra)", () => {
     if (input.origin !== null) headers.set("origin", input.origin ?? `https://${host}`);
     headers.set("content-type", "application/x-www-form-urlencoded");
     const response = await handleEntraSignInRequest({
-      request: new Request(`https://${host}/auth/entra`, { method: "POST", headers, body: params.toString() }),
+      request: new Request(`https://${host}/auth/entra${input.query ?? ""}`, { method: "POST", headers, body: params.toString() }),
       ports: input.ports ?? startPorts(),
     });
     return { response };
@@ -584,6 +584,25 @@ describe("handleEntraSignInRequest (POST /auth/entra)", () => {
     expect(location.searchParams.get("tenant")).toBeNull();
     expect(`${location.origin}${location.pathname}`).toBe(`${BASE}/auth/v1/authorize`);
     expect(cookiesOf(response).join("\n")).not.toContain("evil.example");
+  });
+
+  it("asks the provider for the email scope and nothing broader", async () => {
+    const { response } = await start();
+    const location = new URL(response.headers.get("location") as string);
+    // Exact, and exactly once: a wider scope would ask people to consent to more than sign-in needs.
+    expect(location.searchParams.getAll("scopes")).toEqual(["email"]);
+    expect(location.searchParams.has("scope")).toBe(false);
+  });
+
+  it("takes no scope from the request, in the form body or the query string", async () => {
+    const { response } = await start({
+      query: "?scopes=offline_access&scope=Mail.Read",
+      extra: { scopes: "email,offline_access,User.Read.All", scope: "Mail.Read" },
+    });
+    const location = new URL(response.headers.get("location") as string);
+    expect(`${location.origin}${location.pathname}`).toBe(`${BASE}/auth/v1/authorize`);
+    expect(location.searchParams.getAll("scopes")).toEqual(["email"]);
+    expect(location.searchParams.has("scope")).toBe(false);
   });
 
   it("without a configured project URL there is no redirect and no half-set state", async () => {
