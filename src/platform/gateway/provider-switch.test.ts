@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import type { ProviderKey } from "@/contracts/keys";
@@ -220,6 +220,98 @@ describe("callModelGateway reads the switch on every call (#297 D-14)", () => {
     expect(result).toMatchObject({ ok: false, status: "unavailable", reason: "provider_switch_unreadable", attempts: [] });
     for (const key of FULL_COMPOSE_CHAIN) expect(h.callsTo(key)).toBe(0);
     expect(h.meter.reserveCalls).toEqual([]);
+  });
+
+  describe("the stage deadline bounds the switch read", () => {
+    const REFUSED = { ok: false, status: "unavailable", reason: "provider_switch_unreadable", attempts: [], skipped: [] };
+    type States = Awaited<ReturnType<ProviderSwitchReader["states"]>>;
+
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"], now: T0 });
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    /** Starts a call without awaiting it, so a call that hangs fails an assertion, not the runner. */
+    function start(h: ReturnType<typeof harness>) {
+      const seen: { result?: Awaited<ReturnType<typeof callModelGateway>> } = {};
+      void callModelGateway(input(), h.deps).then((result) => {
+        seen.result = result;
+      });
+      return seen;
+    }
+
+    function expectNothingSpent(h: ReturnType<typeof harness>) {
+      for (const key of FULL_COMPOSE_CHAIN) expect(h.callsTo(key)).toBe(0);
+      expect(h.meter.reserveCalls).toEqual([]);
+    }
+
+    it("a read that never settles refuses the call at the deadline, with nothing reserved or sent", async () => {
+      const h = harness({ states: () => new Promise(() => undefined) });
+      const seen = start(h);
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(seen.result).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(seen.result).toMatchObject(REFUSED);
+      expectNothingSpent(h);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("measures the time left on the injected clock", async () => {
+      const h = harness({ states: () => new Promise(() => undefined) });
+      const readings = [T0, T0 + 29_000];
+      h.deps.clock = () => readings.shift() ?? T0 + 30_000;
+      const seen = start(h);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(seen.result).toMatchObject(REFUSED);
+    });
+
+    it("a read that rejects after the deadline is not an unhandled rejection", async () => {
+      const unhandled: unknown[] = [];
+      const note = (reason: unknown) => unhandled.push(reason);
+      process.on("unhandledRejection", note);
+      try {
+        let rejectRead: (reason: Error) => void = () => undefined;
+        const h = harness({
+          states: () =>
+            new Promise((_resolve, reject) => {
+              rejectRead = reject;
+            }),
+        });
+        const seen = start(h);
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect(seen.result).toMatchObject(REFUSED);
+        rejectRead(new Error("CONFIG_DB closed late"));
+        // Node reports an unhandled rejection after the microtasks drain, so wait a real turn.
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(unhandled).toEqual([]);
+        expectNothingSpent(h);
+      } finally {
+        process.off("unhandledRejection", note);
+      }
+    });
+
+    it("a slow read inside the deadline still answers and leaves no timer", async () => {
+      const h = harness({
+        states: (keys) =>
+          new Promise<States>((resolve) => {
+            setTimeout(() => resolve(new Map(keys.map((key) => [key, "on" as const]))), 20_000);
+          }),
+      });
+      const seen = start(h);
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(seen.result).toMatchObject({ ok: true, providerKey: "local_box" });
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("a read that fails in time leaves no timer", async () => {
+      const h = harness({ states: () => Promise.reject(new Error("CONFIG_DB unreachable")) });
+      const seen = start(h);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(seen.result).toMatchObject(REFUSED);
+      expect(vi.getTimerCount()).toBe(0);
+    });
   });
 
   it("every provider switched off is no_eligible_provider, with each skip recorded", async () => {

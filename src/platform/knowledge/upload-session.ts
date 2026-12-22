@@ -76,6 +76,8 @@ export type BeginSessionResult =
   | { status: "collection_not_found" }
   | { status: "not_publishable" }
   | { status: "quota_exceeded" }
+  /** The key already opened a session for a different collection; which one is never returned. */
+  | { status: "idempotency_key_reused" }
   | { status: "no_tenant_scope" };
 
 export type RegisterRefusalReason =
@@ -179,6 +181,7 @@ export const SAFE_UPLOAD_MESSAGES: Record<string, string> = {
   session_expired: "This upload has expired. Start it again.",
   session_closed: "This upload is already closed. Start it again.",
   not_publishable: "You may not publish into that collection.",
+  idempotency_key_reused: "This upload was already started for a different destination. Start a new upload.",
   quota_exceeded: "Too many uploads are open right now. Finish or wait for one.",
   object_missing: "The uploaded object has not arrived yet. Try again.",
   storage_unavailable: "Uploads are unavailable right now. Please try again.",
@@ -308,6 +311,31 @@ function logFailure(step: string, error: unknown): void {
   });
 }
 
+/**
+ * The refusal for a session that can no longer take bytes, or null when it can. Shared by both routes
+ * so they give one answer; each deals with `completed` first, because a finished capture stays
+ * finished past its expiry.
+ */
+function closedSession(session: UploadSession): Response | null {
+  if (Date.parse(session.expiresAt) <= Date.now()) return reply(410, "session_expired");
+  switch (session.state) {
+    case "expired":
+      return reply(410, "session_expired");
+    case "quarantined":
+    case "failed":
+      return reply(409, "session_closed");
+    case "awaiting_upload":
+    case "completed":
+      return null;
+    default: {
+      // A new state is a compile error here, and is refused at run time rather than signed.
+      const _exhaustive: never = session.state;
+      void _exhaustive;
+      return reply(503, "storage_unavailable");
+    }
+  }
+}
+
 export async function handleCreateUpload(request: Request, deps: UploadDeps): Promise<Response> {
   const resolution = await deps.resolveContext(request);
   if (!resolution.ok) return contextFailure(resolution.reason);
@@ -338,8 +366,13 @@ export async function handleCreateUpload(request: Request, deps: UploadDeps): Pr
 
   switch (started.status) {
     case "ok": {
+      // A retry can hand back a session that is already closed, and storage signs only open ones.
+      // A completed one is returned without a URL: the client calls complete and gets the replay.
+      const completed = started.session.state === "completed";
+      const closed = completed ? null : closedSession(started.session);
+      if (closed !== null) return closed;
       let uploadUrl: string | undefined;
-      if (deps.signUpload !== undefined) {
+      if (!completed && deps.signUpload !== undefined) {
         try {
           const signed = await deps.signUpload(started.session.objectRef);
           if (signed === null) return reply(503, "storage_unavailable");
@@ -364,6 +397,8 @@ export async function handleCreateUpload(request: Request, deps: UploadDeps): Pr
       return reply(404, "not_found");
     case "not_publishable":
       return reply(403, "not_publishable");
+    case "idempotency_key_reused":
+      return reply(409, "idempotency_key_reused");
     case "quota_exceeded":
       return reply(429, "quota_exceeded");
     case "no_tenant_scope":
@@ -423,10 +458,8 @@ export async function handleCompleteUpload(request: Request, deps: UploadDeps): 
       alreadyUploaded: true,
     });
   }
-  if (session.state === "expired" || Date.parse(session.expiresAt) <= Date.now()) {
-    return reply(410, "session_expired");
-  }
-  if (session.state === "quarantined" || session.state === "failed") return reply(409, "session_closed");
+  const closed = closedSession(session);
+  if (closed !== null) return closed;
   if (deps.objects === null) return reply(503, "storage_unavailable");
 
   const bound = Math.min(session.maxBytes, limits.maxBytes);

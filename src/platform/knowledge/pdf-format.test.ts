@@ -1295,6 +1295,46 @@ describe("detectPdfFeatures", () => {
     expect(detect("/")).toEqual([]);
     expect(detect("")).toEqual([]);
   });
+
+  // ISO 32000-1 §7.3.5: `#xx` in a name is the byte xx, so `/Encr#79pt` is `/Encrypt` (#653).
+  const TOKENS: [string, string][] = [
+    ["/Encrypt", "encrypted"],
+    ["/JavaScript", "active_content"],
+    ["/OpenAction", "active_content"],
+    ["/AA ", "active_content"],
+    ["/Launch", "active_content"],
+    ["/XFA", "active_content"],
+    ["/EmbeddedFile", "embedded_files"],
+    ["/Filespec", "embedded_files"],
+  ];
+  const escapeAt = (token: string, at: number, hex: (code: number) => string): string =>
+    `${token.slice(0, at)}#${hex(token.charCodeAt(at))}${token.slice(at + 1)}`;
+  const upper = (code: number) => code.toString(16).toUpperCase().padStart(2, "0");
+  const lower = (code: number) => code.toString(16).padStart(2, "0");
+
+  it.each(TOKENS)("finds %s with any one name byte escaped, the byte after the slash included", (token, feature) => {
+    const nameEnd = token.trimEnd().length;
+    for (let at = 1; at < nameEnd; at += 1) {
+      for (const hex of [upper, lower]) {
+        const spelled = escapeAt(token, at, hex);
+        expect({ spelled, found: detect(`<< ${spelled} 5 0 R >>`) }).toEqual({ spelled, found: [feature] });
+      }
+    }
+  });
+
+  it("finds a token with every name byte escaped, and still matches as a substring", () => {
+    expect(detect("/#45#6E#63#72#79#70#74")).toEqual(["encrypted"]);
+    expect(detect("/Embedded#46iles")).toEqual(["embedded_files"]);
+  });
+
+  it("misses an escape that decodes to another byte, a broken escape, and an escaped trailing space", () => {
+    expect(detect("/Encr#78pt")).toEqual([]);
+    expect(detect("/Encr#7")).toEqual([]);
+    expect(detect("/Encr#7gpt")).toEqual([]);
+    expect(detect("/#")).toEqual([]);
+    // `/AA ` needs the space that ends the name; `#20` is a space inside the name, a different name.
+    expect(detect("/AA#20")).toEqual([]);
+  });
 });
 
 describe("readReferenceArray", () => {

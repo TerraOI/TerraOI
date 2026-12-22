@@ -33,7 +33,9 @@ const CTX = createTenantContext({
 
 const CASE_A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const APPROVER = "00000000-0000-4000-8000-0000000000a2";
-const APPROVED_AT = "2026-11-21T12:00:00.000Z";
+const APPROVED_AT = "2026-11-21T12:00:00.123Z";
+/** The same instant as PostgREST sends a timestamptz: microseconds and an offset, never `Z`. */
+const APPROVED_AT_PG = "2026-11-21T12:00:00.123456+00:00";
 const CHUNK_SOURCE = "11111111-1111-4111-8111-111111111101";
 const CHUNK_ID = "chunk-synth-uav-e001";
 
@@ -86,7 +88,7 @@ function sampleRow(overrides: Record<string, unknown> = {}) {
     question: "What do we have to check on UAV-A17 before a training flight?",
     data_class: "internal",
     approved_by: APPROVER,
-    approved_at: APPROVED_AT,
+    approved_at: APPROVED_AT_PG,
     payload: { ...PAYLOAD_BODY },
     ...overrides,
   };
@@ -232,6 +234,47 @@ describe("exportApprovedEvalCases", () => {
     if (outcome.ok) return;
     expect(outcome.reason).toBe("backend_failure");
   });
+});
+
+describe("approved_at as PostgREST sends it", () => {
+  async function exportRow(overrides: Record<string, unknown>) {
+    const { fetchImpl } = transport(
+      () =>
+        new Response(JSON.stringify([sampleRow(overrides)]), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+    );
+    return exportApprovedEvalCases(CTX, TOKEN, {
+      postgrestBaseUrl: "http://127.0.0.1:1",
+      publishableKey: PUBLISHABLE_KEY,
+      fetchImpl,
+    });
+  }
+
+  it.each([
+    [APPROVED_AT_PG, APPROVED_AT],
+    ["2026-11-21T12:00:00+00:00", "2026-11-21T12:00:00.000Z"],
+    ["2026-11-21T14:00:00+02:00", "2026-11-21T12:00:00.000Z"],
+  ])("exports %s as JSON the EvalCase contract accepts", async (approvedAt, expected) => {
+    const outcome = await exportRow({ approved_at: approvedAt });
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    const json = JSON.stringify(exportedCaseToEvalCaseJson(outcome.cases[0]!));
+    expect(EvalCase.parse(JSON.parse(json)).approvedAt).toBe(expected);
+  });
+
+  it.each(["not-a-time", "infinity", "2026-02-30T12:00:00+00:00", "2026-11-21T12:00:00", "2026"])(
+    "fails closed when approved_at is %s",
+    async (approvedAt) => {
+      const outcome = await exportRow({ approved_at: approvedAt });
+      expect(outcome).toEqual({
+        ok: false,
+        reason: "backend_failure",
+        employeeMessage: SAFE_TENANT_RPC_MESSAGE.backend_failure,
+      });
+    },
+  );
 });
 
 describe("exportedCaseToEvalCaseJson", () => {

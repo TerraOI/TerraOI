@@ -9,9 +9,11 @@ import {
   handleCompleteUpload,
   handleCreateUpload,
   MAX_REQUEST_BODY_BYTES,
+  type BeginSessionResult,
   type RegisterResult,
   type UploadDeps,
   type UploadSession,
+  type UploadSessionState,
   type UploadStore,
 } from "./upload-session";
 
@@ -105,7 +107,7 @@ function makeFakeStore(options: FakeOptions = {}) {
   const ident = { user: OWNER1 };
 
   const store: UploadStore = {
-    async beginSession(cmd) {
+    async beginSession(cmd): Promise<BeginSessionResult> {
       if (!members.has(key(cmd.organisationId, ident.user))) return { status: "no_tenant_scope" };
       const collection = collections.get(cmd.collectionId);
       // Another tenant's collection id and an unknown one look identical: no existence signal.
@@ -118,6 +120,7 @@ function makeFakeStore(options: FakeOptions = {}) {
       const existing = [...sessions.values()].find(
         (s) => s.organisationId === cmd.organisationId && s.createdBy === ident.user && s.idempotencyKey === cmd.idempotencyKey,
       );
+      if (existing && existing.collectionId !== cmd.collectionId) return { status: "idempotency_key_reused" };
       if (existing) return { status: "ok", session: existing };
       const id = crypto.randomUUID();
       const session: UploadSession = {
@@ -437,6 +440,96 @@ describe("POST /api/knowledge/uploads (session)", () => {
     );
     expect(malformed.status).toBe(400);
     expect(fake.sessions.size).toBe(0);
+  });
+});
+
+describe("POST /api/knowledge/uploads — a retry that reuses a session", () => {
+  /** Begins once, lets the test change the stored session, then retries with the same key. */
+  async function retryAfter(change: (session: UploadSession) => void, body: Record<string, unknown> = {}) {
+    const fake = makeFakeStore();
+    const signed: string[] = [];
+    const deps: UploadDeps = {
+      ...makeDeps({ fake, objects: new Map() }),
+      signUpload: async (ref) => {
+        signed.push(ref);
+        return "https://storage.example/signed";
+      },
+    };
+    const idempotencyKey = crypto.randomUUID();
+    const first = await begin(deps, { idempotencyKey });
+    expect(first.response.status).toBe(201);
+    signed.length = 0;
+    change(fake.sessions.get(first.uploadId) as UploadSession);
+    const second = await begin(deps, { idempotencyKey, ...body });
+    return { first, second, signed };
+  }
+
+  it("answers 409 for a changed destination, signs nothing and names neither the session nor its collection", async () => {
+    const { first, second, signed } = await retryAfter(() => undefined, { collectionId: PROJECT_C1 });
+    expect(second.response.status).toBe(409);
+    expect(codeOf(second.payload)).toBe("idempotency_key_reused");
+    expect(signed).toEqual([]);
+    const text = JSON.stringify(second.payload);
+    expect(text).not.toContain(TENANT_WIDE_C1);
+    expect(text).not.toContain(first.uploadId);
+    expect(text).not.toContain("could not be completed");
+  });
+
+  const PAST = new Date(Date.now() - 1000).toISOString();
+  const FUTURE = new Date(Date.now() + 600_000).toISOString();
+  // Keyed by the state type, so a new state fails the typecheck here until its answer is decided.
+  const ANSWERS: Record<UploadSessionState, { open: [number, string]; past: [number, string] }> = {
+    awaiting_upload: { open: [201, ""], past: [410, "session_expired"] },
+    completed: { open: [201, ""], past: [201, ""] },
+    quarantined: { open: [409, "session_closed"], past: [410, "session_expired"] },
+    failed: { open: [409, "session_closed"], past: [410, "session_expired"] },
+    expired: { open: [410, "session_expired"], past: [410, "session_expired"] },
+  };
+  const CASES = (Object.keys(ANSWERS) as UploadSessionState[]).flatMap((state) => [
+    { state, when: "before its expiry", expiresAt: FUTURE, answer: ANSWERS[state].open },
+    { state, when: "past its expiry", expiresAt: PAST, answer: ANSWERS[state].past },
+  ]);
+
+  it.each(CASES)("$state $when answers $answer", async ({ state, expiresAt, answer }) => {
+    const { first, second, signed } = await retryAfter((session) => {
+      session.state = state;
+      session.expiresAt = expiresAt;
+      if (state === "completed") session.sourceVersionId = crypto.randomUUID();
+    });
+    expect([second.response.status, codeOf(second.payload)]).toEqual(answer);
+    const signs = state === "awaiting_upload" && answer[0] === 201;
+    expect(signed).toEqual(signs ? [first.objectRef] : []);
+    expect("uploadUrl" in second.payload).toBe(signs);
+    if (answer[0] === 201) {
+      expect(second.uploadId).toBe(first.uploadId);
+      expect(second.payload["state"]).toBe(state);
+    }
+  });
+
+  it("a state this build does not know is refused, never signed", async () => {
+    const { second, signed } = await retryAfter((session) => {
+      session.state = "paused" as UploadSessionState;
+    });
+    expect(second.response.status).toBe(503);
+    expect(signed).toEqual([]);
+  });
+
+  it("a completed retry can go on to complete and gets the replay", async () => {
+    const bytes = await buildSyntheticPdf({});
+    const fake = makeFakeStore();
+    const objects = new Map<string, Uint8Array>();
+    const deps: UploadDeps = { ...makeDeps({ fake, objects }), signUpload: async () => null };
+    const unsigned = { ...deps, signUpload: undefined };
+    const idempotencyKey = crypto.randomUUID();
+    const first = await begin(unsigned, { idempotencyKey });
+    objects.set(first.objectRef, bytes);
+    expect((await finish(deps, first.uploadId, bytes)).status).toBe(200);
+    const retry = await begin(deps, { idempotencyKey });
+    expect(retry.response.status).toBe(201);
+    const replay = await finish(deps, retry.uploadId, bytes);
+    expect(replay.status).toBe(200);
+    expect((await bodyOf(replay))["alreadyUploaded"]).toBe(true);
+    expect(fake.versions).toHaveLength(1);
   });
 });
 

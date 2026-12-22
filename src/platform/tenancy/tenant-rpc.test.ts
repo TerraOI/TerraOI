@@ -327,6 +327,22 @@ describe("failures: tenancy is a refusal, everything else is backend_failure, an
     expect(JSON.stringify(outcome)).not.toContain("query argument is required");
   });
 
+  // PostgREST answers P0002 ("no such row", raised by an RPC) with HTTP 500, so without its code a
+  // caller cannot tell a missing target from an outage.
+  it("P0002 travels as the sqlstate of a backend_failure, and only the code does", async () => {
+    const t = transport(() => jsonResponse(500, { code: "P0002", message: DB_MESSAGE, details: DB_MESSAGE, hint: DB_MESSAGE }));
+    const outcome = await withTenantRpc(CTX_A, "review_something_v1", {}, TOKEN_1, configFor(t.fetchImpl));
+    expect(outcome).toEqual({ ok: false, kind: "backend_failure", reason: "server_error", sqlstate: "P0002" });
+  });
+
+  it("no other lettered code travels", async () => {
+    for (const code of ["P0001", "P0003", "P0004", "p0002", "P00020", "XX000", "PGRST301"]) {
+      const t = transport(() => jsonResponse(500, { code, message: DB_MESSAGE }));
+      const outcome = await withTenantRpc(CTX_A, "review_something_v1", {}, TOKEN_1, configFor(t.fetchImpl));
+      expect(outcome).toEqual({ ok: false, kind: "backend_failure", reason: "server_error" });
+    }
+  });
+
   it("a 500 becomes backend_failure with the response text held back", async () => {
     const t = transport(() => new Response(`Internal Server Error: ${DB_MESSAGE}`, { status: 500 }));
     const outcome = await withTenantRpc(CTX_A, "search_corpus_v1", { p_query: "x" }, TOKEN_1, configFor(t.fetchImpl));
