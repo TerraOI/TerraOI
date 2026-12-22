@@ -230,6 +230,44 @@ describe("chain walking in cost order (plan §12.4, F38)", () => {
   });
 });
 
+describe("a reply that repeats a key in one object is invalid_output (issue #634)", () => {
+  async function run(reply: string) {
+    const h = harness({
+      local_box: [answered(reply, "open-weights-alpha")],
+      workers_ai: [answered(JSON.stringify({ answer: "ok" }), "hosted-beta")],
+    });
+    const result = await callModelGateway(
+      baseInput({ chain: ["local_box", "workers_ai"] }),
+      h.deps,
+    );
+    if (!result.ok) throw new Error(`expected an answer, got ${result.reason}`);
+    return result;
+  }
+
+  it.each([
+    ["at the top level", '{"answer":"no","answer":"yes"}'],
+    ["inside an array element", '{"answer":"x","items":[{"a":1,"a":2}]}'],
+    ["written with an escape", '{"answer":"x","a":1,"\\u0061":2}'],
+    ["inside a code fence", '```json\n{"answer":"no","answer":"yes"}\n```'],
+  ])("a key repeated %s advances to the next provider", async (_where, reply) => {
+    const result = await run(reply);
+    expect(result.providerKey).toBe("workers_ai");
+    expect(result.parsed).toEqual({ answer: "ok" });
+    expect(result.attempts[0]).toMatchObject({
+      providerKey: "local_box",
+      outcome: "invalid_output",
+    });
+  });
+
+  it("the same key in two sibling objects is accepted", async () => {
+    const result = await run(
+      '{"answer":"first","x":{"a":1},"y":{"a":1},"items":[{"a":1},{"a":2}]}',
+    );
+    expect(result.providerKey).toBe("local_box");
+    expect(result.parsed).toEqual({ answer: "first" });
+  });
+});
+
 describe("clearance is never relaxed to find a provider (AGENTS.md §4.3)", () => {
   it("a client_confidential payload produces zero calls to DeepSeek, OpenRouter and Workers AI", async () => {
     const h = harness({

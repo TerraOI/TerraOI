@@ -29,6 +29,7 @@ import type {
 } from "./adapters";
 import type { GatewayConfiguration } from "./config";
 import type { HealthWriter } from "./circuit";
+import { hasRepeatedKey } from "./json-keys";
 import type { ProviderSwitchReader, ProviderSwitchState } from "./provider-switch";
 import {
   selectModelRoute,
@@ -271,12 +272,17 @@ const FAILURE_TO_PROGRESS_REASON: Record<
   possibly_truncated: "output_rejected",
 };
 
-/** JSON the model was asked to produce, tolerating a code fence around it. */
+/**
+ * JSON the model was asked to produce, tolerating a code fence around it. A reply that repeats a key
+ * is no reply: `JSON.parse` alone would pick one of two contradicting values (issue #634).
+ */
 function extractStructured(text: string): unknown {
   const trimmed = text.trim();
   const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(trimmed);
   try {
-    return JSON.parse(fenced?.[1] ?? trimmed);
+    const body = fenced?.[1] ?? trimmed;
+    const value: unknown = JSON.parse(body);
+    return hasRepeatedKey(body) ? undefined : value;
   } catch {
     return undefined;
   }
