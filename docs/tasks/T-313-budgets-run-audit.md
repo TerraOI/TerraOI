@@ -1,6 +1,6 @@
 # T-313 Budgets and rate limits (F19) and the run audit (F22)
 
-Lane: 2 · Week: 3 · Protected: yes (`supabase/migrations/`, `src/platform/gateway/` reservation seam) · Depends on: T-115 (a–d merged as #31/#53/#56/#58; b carries the F19 metering), T-104 (merged as #178; its migration `20261120216000_chat_persistence.sql` creates `agent_runs`), T-215 (in progress, wyuinline), T-111 (merged) · Status: in progress (wyu610, handed over from wyuinline by the owner on 2026-12-03; open: none; #317, #357 and #364 merged; staging evidence owed (T-004 §20.8); earlier work by wyuinline) — **PR-1–8** #255–#263; **PR-9** [#264](https://github.com/TerraOI/TerraOI/pull/264) `createMeterPortFromBudgetDb`; **PR-10** [#278](https://github.com/TerraOI/TerraOI/pull/278) `BUDGET_DB` → `MeterPort` seam; F22 SQL over `agent_runs` is not started (#178 merged); OWNER Hyperdrive still owed
+Lane: 2 · Week: 3 · Protected: yes (`supabase/migrations/`, `src/platform/gateway/` reservation seam) · Depends on: T-115 (a–d merged as #31/#53/#56/#58; b carries the F19 metering), T-104 (merged as #178; its migration `20261120216000_chat_persistence.sql` creates `agent_runs`), T-215 (in progress, wyuinline), T-111 (merged) · Status: in progress (wyu610, handed over from wyuinline by the owner on 2026-12-03; open: none; #317, #357 and #364 merged; staging evidence owed (T-004 §20.8); earlier work by wyuinline) — **PR-1–8** #255–#263; **PR-9** [#264](https://github.com/TerraOI/TerraOI/pull/264) `createMeterPortFromBudgetDb`; **PR-10** [#278](https://github.com/TerraOI/TerraOI/pull/278) `BUDGET_DB` → `MeterPort` seam; the durable F22 `RunAuditStore` is not started and is ready (ruled 2026-12-22); OWNER Hyperdrive still owed
 Decided (rulings below): [#45](https://github.com/TerraOI/TerraOI/issues/45), [#68](https://github.com/TerraOI/TerraOI/issues/68) (the stage idempotency key the contract names does not exist), [#46](https://github.com/TerraOI/TerraOI/issues/46) (no `verify` adapter, so verify spend is unreachable today)
 Plan refs: §12.3 (budget authority and M1 scope), §17.1 (audit, chain observability), §16 (Budget/provider row), §14 ("no admitted budget reservations exceeding the ceiling"), §9.4, §15.0, §18.3; F19, F22 (callers F20 = F31 + F38)
 
@@ -8,6 +8,16 @@ Plan refs: §12.3 (budget authority and M1 scope), §17.1 (audit, chain observab
 These supersede anything below that disagrees.
 - **F40 is in the plan** ([#70](https://github.com/TerraOI/TerraOI/issues/70)): §11 now has the F40 row; the note below about the missing label no longer applies.
 - **Revisions** ([#98](https://github.com/TerraOI/TerraOI/issues/98)): stamp the run with the `policy_revision` it started under and the one it was delivered under.
+
+## Supervisor rulings to apply (2026-12-22)
+[#297 ruling](https://github.com/TerraOI/TerraOI/issues/297#issuecomment-7963903218) (T-117 D-9). These supersede anything below that disagrees.
+- **This packet owns the durable SQL `RunAuditStore`**, and it can start now. T-117 PR-5b and PR-7 wait for it. It is a new migration; writes go through a server role, never the employee's token.
+- **Idempotent on `attemptId`**, like the in-memory store. Failed and ambiguous attempts are recorded before the commit.
+- **Commit once per run.** Chat commits after verification and before `chat_complete_run_v1`, through a commit-only helper in `src/platform/audit/` that this packet provides.
+- **Outcome record.** An append-only `delivered` or `withheld` record follows the completion attempt. Without it the audit could say `answered` when the employee saw `unavailable`.
+- **Zero-attempt runs** are committed with a refusal marker, so `commitRunResult` no longer refuses an empty attempt list that carries one.
+- **F40:** `composeSkipped` and `verifierRoute` are stored with the run audit.
+- **Before launch:** [#605](https://github.com/TerraOI/TerraOI/issues/605) (replayed runs, abandoned reservations) must be ruled and fixed.
 
 ## Goal
 Spend becomes enforced and auditable instead of estimated. Before **every** billable phase — compose, each
