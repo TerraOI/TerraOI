@@ -493,6 +493,9 @@ describe("buildSessionReader — a chat request starts with more than 10 minutes
           body: JSON.stringify([{ membership_id: MEMBERSHIP, organisation_id: ORG_COMPANY1, status: "active" }]),
         };
       }
+      if (path.endsWith("/rpc/current_access_v1")) {
+        return { status: 200, body: JSON.stringify([{ service_keys: [], project_ids: [], policy_revision: 3 }]) };
+      }
       if (path.endsWith("/rpc/current_policy_revision_v1")) return { status: 200, body: "3" };
       return undefined;
     };
@@ -506,6 +509,7 @@ describe("buildSessionReader — a chat request starts with more than 10 minutes
       findHost: async () => ({ organisationId: ORG_COMPANY1, organisationStatus: "active" }),
       findMembership: real.findMembership,
       policyRevision: real.policyRevision,
+      currentAccess: real.currentAccess,
     });
     const result = await read(
       new Request("https://company1.terraoi.app/api/chat", {
