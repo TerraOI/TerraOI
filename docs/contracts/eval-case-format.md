@@ -94,7 +94,10 @@ a field of a case file. It describes what a run produced, and belongs to F35's p
 ## 3. The locator rule
 
 `expectedSource` is a **review aid**: page, section and sheet-cell strings exist so a lead can find the
-passage. They are never a citation and F35 must not score against them.
+passage. They are never a citation and F35 must not score against them. The review reads do take source
+version ids from it: every UUID in `expectedSource` counts as one, and a `sourceVersionId:` label (in any
+spelling) followed by anything else, such as "none", withholds the case from everyone. Leave the label out
+when there is no id ([ADR-0016](../decisions/0016-eval-case-source-readability.md)).
 
 An **approved** case is bound to what the platform can prove. Each entry of `expectedEvidence` must be
 expressible as the `chunk` member of `EvidenceRef`
@@ -153,7 +156,8 @@ Committed case files are fixtures, and fixtures use synthetic or explicitly appr
    the request body (AGENTS.md §4.1). The case is then written to `evals/<expert-key>/<case_id>.json` with
    `status: "approved"`, `approvedBy`, `approvedAt`, and non-empty `expectedEvidence` per §3.
 4. **Run.** F35 scores the approved set in deterministic order, bound to a corpus generation. A case whose
-   source has since been revoked re-queues for review instead of scoring zero.
+   source has since been revoked re-queues for review instead of scoring zero: it reads as `drafted` again, to
+   reviewers in that source's audience only, and cannot be approved or exported (ADR-0016).
 
 ## 6. Blanks: decisions this layout does not make
 

@@ -29,8 +29,13 @@ export interface ReviewEvalCaseInput {
   edits?: Readonly<Record<string, unknown>> | null;
 }
 
+/** SQL refused the approval because the case's source was revoked or superseded (ADR-0016). */
+export const SOURCE_NOT_CURRENT_MESSAGE =
+  "This case cannot be approved because its source was revoked or replaced by a newer version.";
+
 export type ReviewEvalCaseOutcome =
   | { ok: true }
+  | { ok: false; reason: "source_not_current"; employeeMessage: string }
   | { ok: false; reason: TenantRpcFailure["kind"]; employeeMessage: string };
 
 /**
@@ -60,6 +65,15 @@ export async function reviewEvalCase(
     },
   );
 
+  // review_eval_case_v1 raises 23514 for this refusal, and only when approving.
+  if (
+    !outcome.ok &&
+    input.decision === "approve" &&
+    outcome.kind === "backend_failure" &&
+    outcome.sqlstate === "23514"
+  ) {
+    return { ok: false, reason: "source_not_current", employeeMessage: SOURCE_NOT_CURRENT_MESSAGE };
+  }
   if (!outcome.ok) {
     return {
       ok: false,

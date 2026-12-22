@@ -44,6 +44,7 @@ const LIST_ROW = {
   approved_by: null,
   approved_at: null,
   created_by: AUTHOR,
+  source_state: "current",
 };
 
 const DETAIL_ROW = {
@@ -60,6 +61,14 @@ const DETAIL_ROW = {
   last_review_edits: { reason: "Synthetic: name the section." },
   last_reviewer_id: REVIEWER,
   last_reviewed_at: "2026-12-01T10:00:00.123456+00:00",
+};
+
+/** A complete entry: adding one key to it is the only fault. */
+const EVIDENCE = {
+  kind: "chunk",
+  sourceVersionId: VERSION_ID,
+  chunkId: "81000000-0000-4000-8000-000000000004",
+  span: { startChar: 0, endChar: 9 },
 };
 
 const NEVER_REVIEWED = {
@@ -111,6 +120,7 @@ describe("getEvalCaseReview", () => {
         approvedBy: null,
         approvedAt: null,
         createdBy: AUTHOR,
+        sourceState: "current",
         payload: DETAIL_ROW.payload,
         expectedSourceVersionIds: [VERSION_ID],
         latestReview: {
@@ -126,6 +136,12 @@ describe("getEvalCaseReview", () => {
     expect(sent[0]?.apikey).toBe(PUBLISHABLE_KEY);
     // The tenant comes from the context; nothing else is sent.
     expect(sent[0]?.body).toEqual({ p_organisation_id: ORG, p_case_id: CASE_ID });
+  });
+
+  it.each(["none", "revoked", "superseded"])("says when the case's source is %s", async (state) => {
+    const { deps } = transport([{ ...DETAIL_ROW, source_state: state }]);
+    const outcome = await getEvalCaseReview(CTX, TOKEN, CASE_ID, deps);
+    expect(outcome.ok && outcome.case?.sourceState).toBe(state);
   });
 
   it("reads a case nobody has reviewed as latestReview: null", async () => {
@@ -170,6 +186,8 @@ describe("getEvalCaseReview", () => {
     ["a missing payload", [{ ...DETAIL_ROW, payload: undefined }]],
     ["an unknown case type", [{ ...DETAIL_ROW, case_type: "trivia" }]],
     ["an unknown data class", [{ ...DETAIL_ROW, data_class: "secret" }]],
+    ["an unknown source state", [{ ...DETAIL_ROW, source_state: "archived" }]],
+    ["a missing source state", [{ ...DETAIL_ROW, source_state: undefined }]],
     ["a half-present review", [{ ...DETAIL_ROW, last_reviewer_id: null }]],
   ])("fails closed on %s", async (_name, body) => {
     const { deps } = transport(body);
@@ -177,13 +195,7 @@ describe("getEvalCaseReview", () => {
   });
 
   it("accepts bound evidence with the quote the format contract requires (§3), and without it", async () => {
-    const entry = {
-      kind: "chunk",
-      sourceVersionId: VERSION_ID,
-      chunkId: "81000000-0000-4000-8000-000000000004",
-      span: { startChar: 0, endChar: 9 },
-    };
-    const payload = { expectedEvidence: [{ ...entry, quotedText: "Synthetic" }, entry] };
+    const payload = { expectedEvidence: [{ ...EVIDENCE, quotedText: "Synthetic" }, EVIDENCE] };
     const { deps } = transport([{ ...DETAIL_ROW, payload }]);
     const outcome = await getEvalCaseReview(CTX, TOKEN, CASE_ID, deps);
     expect(outcome.ok && outcome.case?.payload).toEqual(payload);
@@ -192,7 +204,7 @@ describe("getEvalCaseReview", () => {
   it.each<[string, Record<string, unknown>]>([
     ["an unknown key the reviewer would not be shown", { hiddenNote: "synthetic-stored-text" }],
     ["answer points that are not a list", { expectedAnswerPoints: "synthetic-stored-text" }],
-    ["an unknown key inside an evidence entry", { expectedEvidence: [{ kind: "chunk", note: "synthetic-stored-text" }] }],
+    ["an unknown key inside an evidence entry", { expectedEvidence: [{ ...EVIDENCE, note: "synthetic-stored-text" }] }],
   ])("reports a stored payload with %s as payload_unrecognised, not an outage", async (_name, payload) => {
     const { deps } = transport([{ ...DETAIL_ROW, payload }]);
     const outcome = await getEvalCaseReview(CTX, TOKEN, CASE_ID, deps);
@@ -236,6 +248,7 @@ describe("listEvalCasesForReview", () => {
           approvedBy: null,
           approvedAt: null,
           createdBy: AUTHOR,
+          sourceState: "current",
         },
       ],
     });
