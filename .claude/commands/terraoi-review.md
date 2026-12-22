@@ -18,12 +18,12 @@ You are assisting the TerraOI supervisor in reviewing pull request #$ARGUMENTS. 
 1. **Scope.** Changes match the packet's "Owns" list; one lane plus shared paths, or a `cross-lane` label with a reason; no unrelated refactors; size about 400 lines or fewer, excluding migrations and generated types.
 2. **Tests first and real.** Every acceptance item in the packet has a test. Name the key guard (RLS policy, membership check, clearance filter, verifier rule) and state which test would fail if it were removed. If none would, FAIL. Database behavior is tested against real Postgres/RLS, not mocks.
 3. **Contracts.** Types come from `src/contracts/`; no duplicate ad-hoc schemas; any contract change has an ADR in `docs/decisions/`.
-4. **Tenancy.** The organization comes only from `TenantContext`. Search the diff for org/tenant ids read from body, query, headers, cookies, model output or client state. Every service-role/admin client use is justified and has an ADR.
+4. **Tenancy.** The organization comes only from `TenantContext`. Data access goes through scoped RPCs. Search the diff for org/tenant ids read from body, query, headers, cookies, model output or client state. Every service-role/admin client use is justified and has an ADR.
 5. **RLS.** Every new table has RLS enabled, policies, and negative tests for another tenant, another project and a deactivated member. Every SECURITY DEFINER function pins `search_path`.
 6. **Data policy.** Model calls only via `src/platform/gateway/`; data class propagated to derived rows; no change that relaxes clearance.
 7. **Secrets and client bundle.** No secrets, `.env*`, keys or real client data; no privileged keys importable from client components (`'use client'` files).
 8. **Failure behavior.** Safe error codes; no leakage of hidden records or provider names to employees; idempotency where retries are possible; no unverified answer text streamed.
-9. **Evidence.** CI checks green; the PR pastes real `pnpm verify` (and `pnpm db:test`) output; staging evidence if the packet requires it.
+9. **Evidence.** CI checks green; the PR pastes real `pnpm verify` (and `pnpm db:test`) output; staging evidence if the packet requires it; a `docs/status/` entry for gate-relevant work.
 
 ## Report
 
