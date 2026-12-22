@@ -236,7 +236,7 @@ let deps: ChatHttpDeps;
 function depsFor(pack: ReturnType<typeof packFor>): ChatHttpDeps {
   return {
     session: async () => ({ ok: true, context: contextFor(), accessToken: USER_ACCESS_TOKEN }),
-    catalog: catalogWith(GRANT),
+    catalogFor: () => catalogWith(GRANT),
     runDeps: () => ({
       store: new RecordingStore(),
       search: searchReturning({ packs: pack, corpusGenerations: [1], mode: "hybrid", diagnostics: "ok" }),
