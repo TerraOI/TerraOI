@@ -292,7 +292,15 @@ export function createSubmissionRpcClient(deps: SubmissionRpcDeps): SubmissionRp
         input.accessToken,
         config,
       );
-      if (!outcome.ok) return mapTenantRpcFailure(outcome);
+      if (!outcome.ok) {
+        // A 4xx with no SQLSTATE comes from PostgREST or the gateway (an expired token, a missing
+        // function, a rate limit). It says nothing about the run or its sources, so it is a failure to
+        // retry, not a refusal.
+        if (outcome.kind === "backend_failure" && outcome.reason === "rejected" && outcome.sqlstate === undefined) {
+          return { ok: false, kind: "backend_failure", message: SAFE_SUBMISSION_RPC_MESSAGE.backend_failure };
+        }
+        return mapTenantRpcFailure(outcome);
+      }
       return parseAudienceRows(outcome.data);
     },
 
