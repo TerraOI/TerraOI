@@ -75,6 +75,18 @@
       "sha256": "ba7cbb5a055e9d598f3a6ee51cfe4a78c50ee40b918f420790398a2c396a37be"
     },
     {
+      "id": "SYNTH-UAV-NOTE-2026-0007-SYNTH",
+      "title": "Site note for SITE-SYNTH-07",
+      "version": "1.0",
+      "dataClass": "client_confidential",
+      "project": "synth-site-07",
+      "fileName": "SYNTH-UAV-NOTE-2026-0007-SYNTH.pdf",
+      "mediaType": "application/pdf",
+      "parts": 1,
+      "sizeBytes": 1484,
+      "sha256": "2ac56ac99ee594aaab93b06b6c8dfed7ee387bd6e1353bdc372a280c0465b8db"
+    },
+    {
       "id": "SYNTH-UAV-PAYLOAD-XLS-07",
       "title": "Payload load sheet",
       "version": "1.3",
@@ -95,8 +107,8 @@
       "fileName": "SYNTH-UAV-REF-RULES-01.pdf",
       "mediaType": "application/pdf",
       "parts": 12,
-      "sizeBytes": 7620,
-      "sha256": "fb76925f2cbd94ad5d7d5b5fc8c50daa2229885fbdf2065674a7e715bfa31384"
+      "sizeBytes": 7638,
+      "sha256": "1c7f5f2424740e042ec9a3bba9173a2dd2ab027abf5dc162f62a0e8b48aa06ce"
     },
     {
       "id": "SYNTH-UAV-SITEBRIEF-02",
@@ -131,8 +143,8 @@
       "fileName": "SYNTH-UAV-TRN-TPL-02.xlsx",
       "mediaType": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
       "parts": 1,
-      "sizeBytes": 2988,
-      "sha256": "3750e0f1fa6da8a3da917b0d4d56f9fa7f2d2a2e257a5bfdae30ff18e9702f28"
+      "sizeBytes": 3013,
+      "sha256": "c4cfc8de1df60867b6010bae20bc05e2fbf3f53b3d9a1d021b12b883494cb669"
     },
     {
       "id": "SYNTH-UAV-WX-MINIMA-NOTE-03",

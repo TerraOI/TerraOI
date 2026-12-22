@@ -13,6 +13,6 @@ This excerpt imitates a public rules reference for test purposes. Its rules are 
 <!-- page 12 -->
 ## 2.3 Night flights
 
-In this fictional rule set, a flight between sunset and sunrise needs a green flashing light on the aircraft and a lit landing area.
+In this fictional rule set, a flight between sunset and sunrise needs two striped pennants on the aircraft and a chalk circle around the landing area.
 
 The excerpt says nothing about how an operator should organise or staff such a flight.
