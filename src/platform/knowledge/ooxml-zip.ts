@@ -36,6 +36,14 @@ function findEocd(bytes: Uint8Array): number {
 type ZipFailure = { ok: false; reason: "malformed" | "bomb" };
 
 /**
+ * Most entries a package may declare. A real DOCX or XLSX has tens to a few hundred parts; a large
+ * one with many images or sheets (`MAX_SHEETS` is 256) stays in the low thousands. The byte budget
+ * cannot end a flood of entries that each inflate to nothing, so the count is refused up front, as
+ * a `bomb`, before any directory record is read (#653).
+ */
+export const MAX_ZIP_ENTRIES = 5_000;
+
+/**
  * List and inflate every central-directory entry. Caps total decompressed volume with `budgetBytes`
  * so a ZIP bomb cannot explode past the capture meter.
  */
@@ -62,8 +70,13 @@ export async function scanZipEntries(
   const eocd = findEocd(bytes);
   if (eocd < 0) return { ok: false, reason: "malformed" };
   const entryCount = u16(bytes, eocd + 10);
+  if (entryCount > MAX_ZIP_ENTRIES) return { ok: false, reason: "bomb" };
   let cenOffset = u32(bytes, eocd + 16);
   let budget = budgetBytes;
+  // Compressed bytes handed to a reader, summed over entries. Entries that do not overlap cannot
+  // sum past the file, so more means records sharing data: refused before the bytes are read again.
+  // The byte budget counts output only, and a large stream can inflate to nothing (#653).
+  let compressedRead = 0;
   const entries: ZipEntry[] = [];
   const names: string[] = [];
 
@@ -93,6 +106,8 @@ export async function scanZipEntries(
     const dataEnd = dataStart + compSize;
     if (dataEnd > bytes.length) return { ok: false, reason: "malformed" };
     const compressed = bytes.subarray(dataStart, dataEnd);
+    compressedRead += compSize;
+    if (compressedRead > bytes.length) return { ok: false, reason: "bomb" };
 
     const kept = keep(name);
     let data: Uint8Array | null = null;

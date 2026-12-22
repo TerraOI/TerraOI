@@ -264,6 +264,20 @@ describe("verifyCapturedObject", () => {
     expect(outcome).toBe("quarantined");
   });
 
+  it("an encrypted PDF whose /Encrypt is spelled with a #xx escape is still quarantined (#653)", async () => {
+    const plain = await buildSyntheticPdf({ encrypted: true, pages: [{ lines: ["Sealed synthetic text."] }] });
+    const latin1 = Array.from(plain, (b) => String.fromCharCode(b)).join("");
+    expect(latin1).toContain("/Encrypt");
+    const bytes = Uint8Array.from(latin1.replaceAll("/Encrypt", "/Encr#79pt"), (ch) => ch.charCodeAt(0));
+    const { reason, outcome } = await expectRefusal({
+      read: { status: "ok", bytes },
+      maxBytes: MAX_UPLOAD_BYTES,
+      expectedSha256: await sha256Hex(bytes),
+    });
+    expect(reason).toBe("encrypted_pdf");
+    expect(outcome).toBe("quarantined");
+  });
+
   it("a stream that expands past the decompression budget is quarantined (plan §7.2 step 2)", async () => {
     const bytes = await buildSyntheticPdf({
       pages: [{ lines: ["Synthetic ordinary page."] }, { compressed: true, lines: ["Synthetic exploding page."] }],

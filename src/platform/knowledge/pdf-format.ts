@@ -2410,10 +2410,42 @@ for (const [feature, tokens] of Object.entries(FEATURE_TOKENS) as [PdfFeature, r
   }
 }
 
+const NAME_ESCAPE = 0x23;
+
+/** The byte a `#xx` escape at `at` stands for (ISO 32000-1 §7.3.5), or -1 when there is none there. */
+function escapedByte(bytes: Uint8Array, at: number): number {
+  if (bytes[at] !== NAME_ESCAPE) return -1;
+  const hi = hexDigit(bytes[at + 1]);
+  const lo = hi >= 0 ? hexDigit(bytes[at + 2]) : -1;
+  return lo >= 0 ? hi * 16 + lo : -1;
+}
+
+/**
+ * Whether `token` starts at `at`, each byte of its name spelled plainly or as a `#xx` escape
+ * (`/Encr#79pt` is `/Encrypt`). A whitespace byte in a token (the space that ends `/AA `) must be
+ * plain: `#20` is a space inside the name, so `/AA#20` is another name. Work is at most three bytes
+ * per token byte.
+ */
+function startsWithName(bytes: Uint8Array, at: number, token: string): boolean {
+  let j = at;
+  for (let k = 0; k < token.length; k += 1) {
+    const code = token.charCodeAt(k);
+    if (bytes[j] === code) {
+      j += 1;
+    } else if (k > 0 && PDF_SPACE[code] !== 1 && escapedByte(bytes, j) === code) {
+      j += 3;
+    } else {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
  * Which dangerous PDF facilities this file mentions. Detection is a byte scan, because a PDF is
  * untrusted input: the answer decides what is *reported*, never what is *run* (AGENTS.md §4.8).
- * A feature is found when any of its tokens occurs anywhere in `bytes`, as a substring.
+ * A feature is found when any of its tokens occurs anywhere in `bytes`, as a substring, its name
+ * bytes spelled plainly or with `#xx` escapes (#653), as `hasNameToken` reads names.
  */
 export function detectPdfFeatures(bytes: Uint8Array): Set<PdfFeature> {
   const found = new Set<PdfFeature>();
@@ -2422,10 +2454,13 @@ export function detectPdfFeatures(bytes: Uint8Array): Set<PdfFeature> {
   for (let i = 0; found.size < featureCount; i += 1) {
     while (i < last && bytes[i] !== TOKEN_START) i += 1;
     if (i >= last) break;
-    const candidates = FEATURE_PREFIXES[(TOKEN_START << 8) | (bytes[i + 1] as number)] as number;
+    // The table is keyed on the name's first byte, which an escape right after the slash spells.
+    const escaped = escapedByte(bytes, i + 1);
+    const second = escaped >= 0 ? escaped : (bytes[i + 1] as number);
+    const candidates = FEATURE_PREFIXES[(TOKEN_START << 8) | second] as number;
     if (candidates === 0) continue;
     for (const [feature, token] of FEATURE_CANDIDATES[candidates] as [PdfFeature, string][]) {
-      if (!found.has(feature) && startsWithAscii(bytes, i, token)) found.add(feature);
+      if (!found.has(feature) && startsWithName(bytes, i, token)) found.add(feature);
     }
   }
   return found;
