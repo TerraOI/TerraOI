@@ -10,6 +10,7 @@ import type { ProviderKey } from "@/contracts/keys";
 import { parseGatewayConfiguration, type GatewayConfiguration, type ProviderEndpoint } from "./config";
 import type { HealthProbe } from "./circuit";
 import type { AdapterCallOutcome, AdapterCallRequest, ProviderAdapter } from "./adapters";
+import type { ProviderSwitchReader, ProviderSwitchState } from "./provider-switch";
 
 /**
  * Synthetic fixtures for the gateway tests (AGENTS.md §4.7: synthetic data only, no secrets).
@@ -256,4 +257,15 @@ export function recordingMeter(): RecordingMeter {
     },
   };
   return meter;
+}
+
+/**
+ * #297 D-14: a provider switch reader for tests. Every provider is `on` unless `overrides` says
+ * otherwise; it answers for exactly the providers asked, like the CONFIG_DB reader.
+ */
+export function allProvidersOn(overrides: Partial<Record<string, ProviderSwitchState>> = {}): ProviderSwitchReader {
+  return {
+    states: async (providerKeys) =>
+      new Map(providerKeys.map((key) => [key, overrides[key] ?? "on"] as [ProviderKey, ProviderSwitchState])),
+  };
 }

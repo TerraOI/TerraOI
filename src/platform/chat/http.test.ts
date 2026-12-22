@@ -239,6 +239,15 @@ describe("a posted identity is refused before anything happens", () => {
     expect((await h.ask(atCap)).status).toBe(200);
   });
 
+  it("400s a question containing U+0000 as invalid input, and writes nothing for it", async () => {
+    const h = httpHarness();
+    const result = await h.ask(body({ messages: [{ role: "user", parts: [{ type: "text", text: "Which grid\u0000 was surveyed twice?" }] }] }));
+    expect(result.status).toBe(400);
+    expect(result.json.error).toBe("invalid_question");
+    expect(result.runDepsCalls()).toBe(0);
+    expect(h.store.calls).toEqual([]);
+  });
+
   it("400s a body with no question in it", async () => {
     const h = httpHarness();
     const result = await h.ask(body({ messages: [{ role: "assistant", parts: [{ type: "text", text: "talking for the user" }] }] }));
@@ -408,3 +417,93 @@ describe("the stream itself", () => {
 function recordsOf(text: string): string[] {
   return text.split("\n\n").filter((block) => block.length > 0);
 }
+
+const CHUNK = 1024;
+
+/**
+ * A request whose body arrives in `CHUNK`-byte pieces with no length the handler can trust, and
+ * whose source records how many bytes were pulled and whether the reader cancelled it. The same
+ * shape `feedback-http.test.ts` uses for the feedback route.
+ */
+function streamed(
+  text: string,
+  headers: Record<string, string> = {},
+  options: { failAfter?: number } = {},
+): { request: Request; pulled: () => number; cancelled: () => boolean } {
+  const bytes = new TextEncoder().encode(text);
+  let offset = 0;
+  let cancelled = false;
+  const stream = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (options.failAfter !== undefined && offset >= options.failAfter) {
+        controller.error(new Error("connection reset"));
+        return;
+      }
+      if (offset >= bytes.byteLength) {
+        controller.close();
+        return;
+      }
+      controller.enqueue(bytes.slice(offset, offset + CHUNK));
+      offset += CHUNK;
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  const request = new Request("https://company1.terraoi.app/api/chat", {
+    method: "POST",
+    headers: { origin: "https://company1.terraoi.app", "content-type": "application/json", ...headers },
+    body: stream,
+    duplex: "half",
+  } as RequestInit);
+  return { request, pulled: () => Math.min(offset, bytes.byteLength), cancelled: () => cancelled };
+}
+
+describe("POST /api/chat reads its body up to the cap and no further", () => {
+  const envelope = JSON.stringify(body());
+
+  for (const [label, headers] of [
+    ["no Content-Length", {}],
+    ["a Content-Length that understates it", { "content-length": "16" }],
+  ] as const) {
+    it(`a streamed body over the cap with ${label} is 413, and the stream is cancelled, not read in full`, async () => {
+      const h = httpHarness();
+      const sent = streamed(envelope + " ".repeat(MAX_CHAT_BODY_BYTES + 64 * CHUNK), headers);
+      const handled = await chatRequest(sent.request, h.deps);
+      expect(handled.response.status).toBe(413);
+      expect(await handled.response.json()).toEqual({
+        error: "invalid_envelope",
+        message: "That request was not understood.",
+      });
+      expect(await handled.outcome).toEqual({ kind: "refused_request", status: 413, reason: "oversized_body" });
+      expect(h.sessionCalls()).toBe(0);
+      expect(h.runDepsCalls()).toBe(0);
+      expect(sent.cancelled()).toBe(true);
+      expect(sent.pulled()).toBeLessThanOrEqual(MAX_CHAT_BODY_BYTES + 2 * CHUNK);
+    });
+  }
+
+  it("a streamed body of exactly the cap with no Content-Length is accepted", async () => {
+    const h = httpHarness();
+    const sent = streamed(envelope + " ".repeat(MAX_CHAT_BODY_BYTES - envelope.length));
+    const handled = await chatRequest(sent.request, h.deps);
+    expect(handled.response.status).toBe(200);
+    await handled.response.text();
+    await handled.outcome;
+    expect(h.runDepsCalls()).toBe(1);
+    expect(sent.cancelled()).toBe(false);
+  });
+
+  it("a body stream that fails mid-read is 400, with no session lookup", async () => {
+    const h = httpHarness();
+    const sent = streamed(envelope + " ".repeat(4 * CHUNK), {}, { failAfter: 2 * CHUNK });
+    const handled = await chatRequest(sent.request, h.deps);
+    expect(handled.response.status).toBe(400);
+    expect(await handled.response.json()).toEqual({
+      error: "invalid_envelope",
+      message: "That request was not understood.",
+    });
+    expect(h.sessionCalls()).toBe(0);
+    expect(h.runDepsCalls()).toBe(0);
+  });
+});

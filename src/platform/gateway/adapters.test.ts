@@ -61,8 +61,11 @@ describe("local_box adapter (plan §12.4 Local box contract)", () => {
     const [request] = capture.requests;
     expect(request?.url).toBe("https://box-tunnel.example.internal/v1/chat/completions");
     const headers = new Headers(request?.init.headers);
-    expect(headers.get("cf-access-key-id")).toBe("synthetic-id");
-    expect(headers.get("cf-access-secret")).toBe("synthetic-secret");
+    // The two header names Cloudflare Access reads a service token from; it reads no others.
+    expect(headers.get("CF-Access-Client-Id")).toBe("synthetic-id");
+    expect(headers.get("CF-Access-Client-Secret")).toBe("synthetic-secret");
+    expect(headers.has("cf-access-key-id")).toBe(false);
+    expect(headers.has("cf-access-secret")).toBe(false);
     const body = JSON.parse(String(request?.init.body)) as Record<string, unknown>;
     expect(body.model).toBe("open-weights-alpha");
     expect(body.max_tokens).toBe(400);
@@ -199,12 +202,90 @@ describe("local_box adapter (plan §12.4 Local box contract)", () => {
     expect(JSON.stringify(outcome)).not.toMatch(/tunnel|fetch failed/);
   });
 
+  it.each([
+    ["stop", "stop"],
+    ["length", "length"],
+    ["tool_calls", "unknown"],
+    ["content_filter", "unknown"],
+    ["a_value_added_later", "unknown"],
+    [null, "unknown"],
+    [undefined, "unknown"],
+  ])("finish_reason %s is reported as %s (issue #87)", async (reported, finishReason) => {
+    const capture = capturingFetch([
+      () => Response.json({ choices: [{ message: { content: "Hold the trigger." }, finish_reason: reported }] }),
+    ]);
+    const outcome = await localBox(capture.fetch).complete({
+      attemptId: "attempt-finish",
+      model: "open-weights-alpha",
+      task: "compose",
+      dataClass: "internal",
+      messages: [{ role: "user", text: "Q?" }],
+      maxOutputUnits: 400,
+      timeoutMs: 5_000,
+    });
+    expect(outcome).toMatchObject({ ok: true, text: "Hold the trigger.", finishReason });
+  });
+
   it("health is the box's own endpoint, and a non-2xx answer means unhealthy", async () => {
     const capture = capturingFetch([() => Response.json({ ok: true }), () => new Response(null, { status: 503 })]);
     const adapter = localBox(capture.fetch);
     expect(await adapter.health?.()).toBe(true);
     expect(await adapter.health?.()).toBe(false);
     expect(capture.requests[0]?.url).toBe("https://box-tunnel.example.internal/health");
+  });
+
+  it("the health probe carries the same Access service token headers as a completion", async () => {
+    const capture = capturingFetch([() => Response.json({ ok: true })]);
+    await localBox(capture.fetch).health?.();
+    const headers = new Headers(capture.requests[0]?.init.headers);
+    expect(headers.get("CF-Access-Client-Id")).toBe("synthetic-id");
+    expect(headers.get("CF-Access-Client-Secret")).toBe("synthetic-secret");
+    expect(headers.has("cf-access-key-id")).toBe(false);
+    expect(headers.has("cf-access-secret")).toBe(false);
+  });
+
+  // Raw JSON, so a value `Response.json` could not carry (1e999 parses to Infinity) is still sent.
+  const completionWithUsage = (usage: string) => () =>
+    new Response(
+      `{"choices":[{"message":{"content":"Hold the trigger."},"finish_reason":"stop"}],"usage":${usage}}`,
+      { status: 200, headers: { "content-type": "application/json" } },
+    );
+  const COMPLETION_REQUEST: AdapterCallRequest = {
+    attemptId: "attempt-usage",
+    model: "open-weights-alpha",
+    task: "compose",
+    dataClass: "internal",
+    messages: [{ role: "user", text: "Q?" }],
+    maxOutputUnits: 400,
+    timeoutMs: 5_000,
+  };
+
+  it.each([
+    ["a negative count", '{"prompt_tokens":-30,"completion_tokens":7}'],
+    ["a fractional count", '{"prompt_tokens":12.5,"completion_tokens":7}'],
+    ["an infinite count", '{"prompt_tokens":1e999,"completion_tokens":7}'],
+    ["a count past the safe integer range", '{"prompt_tokens":9007199254740993,"completion_tokens":7}'],
+    ["one good count beside a bad one", '{"prompt_tokens":30,"completion_tokens":-1}'],
+    ["a numeric string", '{"prompt_tokens":"30","completion_tokens":7}'],
+  ])("usage with %s is reported as no usage, and the answer is kept", async (_label, usage) => {
+    const capture = capturingFetch([completionWithUsage(usage)]);
+    const outcome = await localBox(capture.fetch).complete(COMPLETION_REQUEST);
+    // No `usage` key at all: the gateway then settles the attempt at its reserved maximum (§12.3).
+    expect(outcome).toEqual({
+      ok: true,
+      text: "Hold the trigger.",
+      model: "open-weights-alpha",
+      finishReason: "stop",
+    });
+  });
+
+  it.each([
+    ["an ordinary pair", '{"prompt_tokens":30,"completion_tokens":7}', { inputUnits: 30, outputUnits: 7 }],
+    ["zero output units", '{"prompt_tokens":30,"completion_tokens":0}', { inputUnits: 30, outputUnits: 0 }],
+  ])("usage with %s is passed through", async (_label, usage, expected) => {
+    const capture = capturingFetch([completionWithUsage(usage)]);
+    const outcome = await localBox(capture.fetch).complete(COMPLETION_REQUEST);
+    expect(outcome).toMatchObject({ ok: true, usage: expected });
   });
 });
 

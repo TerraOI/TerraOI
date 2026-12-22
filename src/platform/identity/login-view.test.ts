@@ -51,6 +51,7 @@ function ports(overrides: Partial<LoginViewPorts> = {}): LoginViewPorts {
     signingSecret: () => SECRET,
     sessionStore: () => memoryStore(),
     tokenCipher: () => createTokenCipher(CIPHER),
+    tokenRefresher: () => ({ refresh: async () => null }),
     findHost: async (host) =>
       host === "company1.terraoi.app" || host === "company2.terraoi.app"
         ? { organisationId: host === "company1.terraoi.app" ? C1 : C2, organisationStatus: "active" }

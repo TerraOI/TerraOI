@@ -8,13 +8,21 @@
 // packet limits execution to `--env staging`, plan §20.8 keeps production writes from a development
 // machine, and CI has no Cloudflare credentials for a production Worker anyway. `exec` is injected for
 // exactly that reason — the tests run with a fake, so a real deploy cannot happen by accident in a test.
-import { describe, expect, it } from "vitest";
+import { execFileSync, spawnSync } from "node:child_process";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
   assertEnvironmentAllowed,
   assertVersionId,
+  execWrangler,
+  formatCommand,
   listVersions,
   parseDeploymentsList,
   recentVersions,
+  resolveWranglerBin,
   rollbackCommand,
   rollbackVersion,
   servingVersionId,
@@ -226,5 +234,95 @@ describe("dry-run is the default, and the default is what the packet rehearses",
   it("carries no credential material in the arguments it builds (AGENTS §4.6)", () => {
     const command = rollbackCommand({ env: "staging", versionId: "a1000000-0000-4000-8000-000000000001" });
     expect(command.join(" ")).not.toMatch(/token|secret|password|:\/\//i);
+  });
+});
+
+// A real child process, but never the real wrangler: the script is copied into a temp "repository" whose
+// node_modules holds a fake `wrangler` package that only records its argv. Windows is where this broke
+// (`shell: true` joined the arguments into one unquoted cmd.exe line); the same cases run on POSIX.
+describe("what reaches the child process, and what the operator pastes", { timeout: 60_000 }, () => {
+  const VERSION = "a2000000-0000-4000-8000-000000000002";
+  const ROLLBACK = ["rollback", VERSION, "--env", "staging", "--message", "TerraOI runbook rollback (named version id)", "--yes"];
+  const LISTING = ["deployments", "list", "--env", "staging", "--json"];
+  let root;
+  let script;
+  let fakeBin;
+  let callsFile;
+
+  beforeAll(() => {
+    // The space and the apostrophe are deliberate: a checkout path may hold either.
+    root = realpathSync.native(mkdtempSync(join(tmpdir(), "terraoi o'rollback ")));
+    script = join(root, "scripts", "workers-rollback.mjs");
+    fakeBin = join(root, "node_modules", "wrangler", "bin", "wrangler.js");
+    callsFile = join(root, "calls.jsonl");
+    const shims = join(root, "node_modules", ".bin");
+    for (const dir of [dirname(script), dirname(fakeBin), shims]) mkdirSync(dir, { recursive: true });
+    copyFileSync(fileURLToPath(new URL("./workers-rollback.mjs", import.meta.url)), script);
+    writeFileSync(
+      fakeBin,
+      `const args = process.argv.slice(2);
+require("node:fs").appendFileSync(${JSON.stringify(callsFile)}, JSON.stringify(args) + "\\n");
+console.log(args[0] === "deployments" ? ${JSON.stringify(LIST)} : "fake rollback done");
+`,
+    );
+    // The .bin shims a package manager installs, so a return to them is tested against the fake too.
+    writeFileSync(join(shims, "wrangler.CMD"), `@"${process.execPath}" "%~dp0\\..\\wrangler\\bin\\wrangler.js" %*\r\n`);
+    writeFileSync(join(shims, "wrangler"), `#!/bin/sh\nexec "${process.execPath}" "${fakeBin}" "$@"\n`);
+    chmodSync(join(shims, "wrangler"), 0o755);
+  });
+  beforeEach(() => rmSync(callsFile, { force: true }));
+  afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+  const calls = () => (existsSync(callsFile) ? readFileSync(callsFile, "utf8").trim().split("\n").map((line) => JSON.parse(line)) : []);
+  // PATH is emptied so that nothing but the fake can be found, whatever the script does.
+  const cli = (...args) => spawnSync(process.execPath, [script, ...args], { cwd: root, encoding: "utf8", env: { ...process.env, PATH: "" } });
+
+  it("--execute hands the version id and the whole message over as single arguments", () => {
+    const run = cli("--env", "staging", "--to", VERSION, "--execute");
+    expect(calls()).toEqual([LISTING, ROLLBACK]);
+    expect(run.status).toBe(0);
+    expect(run.stdout).toContain("fake rollback done");
+  });
+
+  it("prints a dry-run command that a shell runs back into the same arguments", () => {
+    const run = cli("--env", "staging", "--to", VERSION);
+    expect(run.status).toBe(0);
+    expect(calls()).toEqual([LISTING]);
+    const line = /^dry-run, nothing executed: (.+)$/m.exec(run.stdout)?.[1] ?? "";
+    expect(line).toMatch(/^node /);
+    expect(line).toContain(fakeBin); // never run a line that is not aimed at the fake
+
+    rmSync(callsFile);
+    const [shell, ...args] =
+      process.platform === "win32"
+        ? ["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(line, "utf16le").toString("base64")]
+        : ["bash", "-c", line];
+    execFileSync(shell, args, { cwd: root, stdio: "pipe" });
+    expect(calls()).toEqual([ROLLBACK]);
+  });
+
+  it("still refuses production without --allow-production, before any child process", () => {
+    const run = cli("--env", "production", "--to", VERSION, "--execute");
+    expect(run.status).toBe(1);
+    expect(run.stderr).toMatch(/owner-only/);
+    expect(calls()).toEqual([]);
+  });
+
+  it("passes shell metacharacters in a message through untouched", () => {
+    const wranglerBin = resolveWranglerBin(dirname(script));
+    expect(wranglerBin).toBe(fakeBin);
+    const messages = ['say "hi" & echo pwned', "100% %PATH% ^caret^", "it's $HOME `id` $(id) | x > y; z", "ends in a backslash \\", ""];
+    for (const message of messages) {
+      execWrangler(...rollbackCommand({ env: "staging", versionId: VERSION, message, wranglerBin }));
+    }
+    expect(calls()).toEqual(messages.map((message) => ROLLBACK.with(5, message)));
+  });
+
+  it("quotes only what both shells read the same way, and says so when there is no such form", () => {
+    expect(formatCommand(["wrangler", "--env", "staging", "a b & 100% ^ $HOME"])).toBe("wrangler --env staging 'a b & 100% ^ $HOME'");
+    expect(formatCommand(["wrangler", "it's late"])).toBe(`wrangler "it's late"`);
+    for (const unshared of ['say "hi"', "it's $HOME", "two\nlines", "curly \u2019 quote", "ends in \\", ""]) {
+      expect(formatCommand(["wrangler", unshared]), unshared).toBe(`(not pasteable, argument list) ${JSON.stringify(["wrangler", unshared])}`);
+    }
   });
 });

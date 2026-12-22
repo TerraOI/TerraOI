@@ -340,12 +340,103 @@ describe("rating controls under a delivered answer (T-302, plan §7.4)", () => {
     channel.close();
   });
 
-  it("shows no controls on a refusal or an unavailable answer (nothing was answered to rate)", async () => {
+  // #446 ruling, change 2 (FAQ-0030): a wrongful refusal is worth reporting; an outage is not rated.
+  it("shows only Incorrect and Suggest correction on a refusal, and no controls on an unavailable answer", async () => {
     await deliver(refusedAnswer(RUN_ID, "The documents you may read do not cover this."));
-    expect(screen.queryByRole("group", RATE)).toBeNull();
+    const labels = within(screen.getByRole("group", RATE)).getAllByRole("button").map((control) => control.textContent);
+    expect(labels).toEqual(["Incorrect", "Suggest correction"]);
+    expect(screen.queryByRole("button", { name: /useful|save as knowledge/i })).toBeNull();
+    cleanup();
+    await deliver({ ...answeredFixture(RUN_ID), status: "partial" });
+    expect(screen.getByRole("button", { name: "Useful" })).toBeTruthy();
     cleanup();
     await deliver({ ...refusedAnswer(RUN_ID, "This expert is not available just now."), status: "unavailable", refusalKey: "unavailable" });
     expect(screen.queryByRole("group", RATE)).toBeNull();
+  });
+});
+
+describe("announcements for assistive technology (WCAG 2.1 SC 4.1.3)", () => {
+  // Exactly one polite region, so a missing one fails here by name rather than as a TypeError below.
+  function liveRegion(container: HTMLElement): HTMLElement {
+    const regions = container.querySelectorAll<HTMLElement>('[aria-live="polite"]');
+    expect(regions).toHaveLength(1);
+    return regions[0] as HTMLElement;
+  }
+  const base = { runId: RUN_ID, conversationId: CONVERSATION, emittedAt: "2026-11-25T09:00:00.000Z" };
+
+  function ask(view: { container: HTMLElement }, text: string) {
+    fireEvent.change(view.container.querySelector("textarea") as HTMLTextAreaElement, { target: { value: text } });
+    fireEvent.click(view.container.querySelector('button[type="submit"]') as HTMLButtonElement);
+  }
+
+  it("has one polite live region, outside the turns, that is empty until something happens", () => {
+    const answer = answeredFixture(RUN_ID);
+    const view = render(<ChatPanel experts={EXPERTS} initial={{ conversationId: CONVERSATION, expertKey: "gpr-field-officer", turns: [{ role: "assistant", answer, progress: [] }] }} />);
+    const region = liveRegion(view.container);
+    // Present before any update, so the update is what gets announced; a stored answer is not news.
+    expect(region.textContent).toBe("");
+    expect(region.getAttribute("aria-atomic")).toBe("true");
+    expect(region.closest("ol")).toBeNull();
+    // The error keeps the only `status` role: this region must not be a second one.
+    expect(region.getAttribute("role")).toBeNull();
+  });
+
+  it("announces the latest progress step, then that the answer arrived, and never the answer's or the question's text", async () => {
+    const channel = createFrameChannel();
+    vi.stubGlobal("fetch", async () => sseResponse(channel).response);
+    const view = render(<ChatPanel experts={EXPERTS} />);
+    const region = liveRegion(view.container);
+    ask(view, "Was grid four surveyed twice?");
+
+    channel.push({ kind: "progress", event: { ...base, type: "searching" } } as ChatFrame);
+    await waitFor(() => expect(region.textContent).toBe("Progress: Searching the documents you are allowed to read…"));
+    channel.push({ kind: "progress", event: { ...base, type: "verifying" } } as ChatFrame);
+    await waitFor(() => expect(region.textContent).toBe("Progress: Checking the answer against its sources…"));
+
+    const answer = answeredFixture(RUN_ID);
+    channel.push({ kind: "answer", answer, persisted: true });
+    channel.close();
+    await screen.findByText(answer.summary);
+    expect(region.textContent).toBe("The answer has arrived.");
+    expect(region.textContent).not.toContain(answer.summary);
+    expect(region.textContent).not.toContain("grid four");
+  });
+
+  it("says what kind of reply arrived, in fixed words", async () => {
+    const replies: Array<[Answer, string]> = [
+      [{ ...answeredFixture(RUN_ID), status: "partial" }, "A partial answer has arrived."],
+      [refusedAnswer(RUN_ID, "The documents you may read do not cover this."), "A reply has arrived, without an answer."],
+      [
+        { ...refusedAnswer(RUN_ID, "This expert is not available just now."), status: "unavailable", refusalKey: "unavailable" },
+        "A reply has arrived: the assistant is not available just now.",
+      ],
+    ];
+    for (const [answer, words] of replies) {
+      const channel = createFrameChannel();
+      vi.stubGlobal("fetch", async () => sseResponse(channel).response);
+      const view = render(<ChatPanel experts={EXPERTS} />);
+      ask(view, "q?");
+      channel.push({ kind: "answer", answer, persisted: true });
+      channel.close();
+      await screen.findByText(answer.summary);
+      expect(liveRegion(view.container).textContent).toBe(words);
+      cleanup();
+    }
+  });
+
+  it("leaves an error to the existing status message, and clears the progress it had announced", async () => {
+    const channel = createFrameChannel();
+    vi.stubGlobal("fetch", async () => sseResponse(channel).response);
+    const view = render(<ChatPanel experts={EXPERTS} />);
+    const region = liveRegion(view.container);
+    ask(view, "q?");
+    channel.push({ kind: "progress", event: { ...base, type: "verifying" } } as ChatFrame);
+    await waitFor(() => expect(region.textContent).toContain("Checking the answer"));
+    channel.close();
+
+    await waitFor(() => expect(screen.getByRole("status").textContent).toContain("The connection stopped."));
+    expect(screen.getAllByRole("status")).toHaveLength(1);
+    expect(region.textContent).toBe("");
   });
 });
 
@@ -355,27 +446,111 @@ describe("a failed ask leaves nothing half-shown (audit 2026-12-11)", () => {
   function askWith(response: () => Response) {
     vi.stubGlobal("fetch", async () => response());
     const view = render(<ChatPanel experts={EXPERTS} />);
+    // #659 item 3: the error region is on the page, empty, before anything goes wrong.
+    expect(screen.getByRole("status").textContent).toBe("");
     const box = view.container.querySelector("textarea") as HTMLTextAreaElement;
     fireEvent.change(box, { target: { value: "Was grid four surveyed twice?" } });
     fireEvent.click(view.container.querySelector('button[type="submit"]') as HTMLButtonElement);
     return { view, box };
   }
 
-  it("a failed response with a stream content type removes the pending turn and shows the generic error", async () => {
-    const { view } = askWith(() => new Response("", { status: 500, headers: { "content-type": "text/event-stream" } }));
-    expect((await screen.findByRole("status")).textContent).toBe(GENERIC);
+  // #659 item 4: every failure before the stream opens removes both turns and hands the text back,
+  // as the JSON-error path does, so asking again does not list the question twice.
+  it("a failed response with a stream content type removes both turns and shows the generic error", async () => {
+    const { view, box } = askWith(() => new Response("", { status: 500, headers: { "content-type": "text/event-stream" } }));
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe(GENERIC));
     expect(view.container.querySelector('ul[aria-label="Progress"]')).toBeNull();
-    const items = view.container.querySelectorAll("ol > li");
-    expect(items).toHaveLength(1);
-    expect(items[0]?.textContent).toContain("Was grid four surveyed twice?");
+    expect(view.container.querySelectorAll("ol > li")).toHaveLength(0);
+    await waitFor(() => expect(box.value).toBe("Was grid four surveyed twice?"));
   });
 
-  it("a stream that cannot be read removes the pending turn and shows the generic error", async () => {
-    const { view } = askWith(() => new Response(null, { status: 200, headers: { "content-type": "text/event-stream" } }));
-    expect((await screen.findByRole("status")).textContent).toBe(GENERIC);
+  it("a stream that cannot be read removes both turns and shows the generic error", async () => {
+    const { view, box } = askWith(() => new Response(null, { status: 200, headers: { "content-type": "text/event-stream" } }));
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe(GENERIC));
     expect(view.container.querySelector('ul[aria-label="Progress"]')).toBeNull();
+    expect(view.container.querySelectorAll("ol > li")).toHaveLength(0);
+    await waitFor(() => expect(box.value).toBe("Was grid four surveyed twice?"));
+  });
+
+  it("a request that got no response removes both turns and hands the question back", async () => {
+    const { view, box } = askWith(() => {
+      throw new TypeError("network down");
+    });
+    await waitFor(() => expect(screen.getByRole("status").textContent).toContain("before the assistant confirmed your question"));
+    expect(view.container.querySelector('ul[aria-label="Progress"]')).toBeNull();
+    expect(view.container.querySelectorAll("ol > li")).toHaveLength(0);
+    await waitFor(() => expect(box.value).toBe("Was grid four surveyed twice?"));
+  });
+
+  it("a stream that opened and then failed keeps its turn: the server has stored the run", async () => {
+    const failing = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.error(new TypeError("connection reset"));
+      },
+    });
+    const { view } = askWith(() => new Response(failing, { status: 200, headers: { "content-type": "text/event-stream" } }));
+    await waitFor(() => expect(screen.getByRole("status").textContent).toContain("The answer is still being kept"));
     const items = view.container.querySelectorAll("ol > li");
-    expect(items).toHaveLength(1);
+    expect(items).toHaveLength(2);
     expect(items[0]?.textContent).toContain("Was grid four surveyed twice?");
+  });
+});
+
+describe("a failed ask keeps the typed question (audit 2026-12-21)", () => {
+  const TEXT = "Was grid four surveyed twice?";
+
+  function askWith(fetcher: () => Promise<Response>) {
+    vi.stubGlobal("fetch", fetcher);
+    const view = render(<ChatPanel experts={EXPERTS} />);
+    const box = view.container.querySelector("textarea") as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: TEXT } });
+    fireEvent.click(view.container.querySelector('button[type="submit"]') as HTMLButtonElement);
+    return box;
+  }
+
+  it("restores the text after a JSON error response", async () => {
+    const box = askWith(async () => Response.json({ message: "Too many questions just now." }, { status: 429 }));
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Too many questions just now."));
+    await waitFor(() => expect(box.value).toBe(TEXT));
+  });
+
+  it("restores the text after a non-ok stream response", async () => {
+    const box = askWith(async () => new Response("", { status: 500, headers: { "content-type": "text/event-stream" } }));
+    await waitFor(() => expect(screen.getByRole("status").textContent).not.toBe(""));
+    await waitFor(() => expect(box.value).toBe(TEXT));
+  });
+
+  it("restores the text after a stream that cannot be read", async () => {
+    const box = askWith(async () => new Response(null, { status: 200, headers: { "content-type": "text/event-stream" } }));
+    await waitFor(() => expect(screen.getByRole("status").textContent).not.toBe(""));
+    await waitFor(() => expect(box.value).toBe(TEXT));
+  });
+
+  it("restores the text when the request itself fails", async () => {
+    const box = askWith(async () => {
+      throw new TypeError("network down");
+    });
+    await waitFor(() => expect(screen.getByRole("status").textContent).not.toBe(""));
+    await waitFor(() => expect(box.value).toBe(TEXT));
+  });
+
+  it("does not restore the text once the stream had opened: the server has stored it", async () => {
+    const channel = createFrameChannel();
+    const box = askWith(async () => sseResponse(channel).response);
+    channel.close();
+    await waitFor(() => expect(screen.getByRole("status").textContent).toContain("The connection stopped."));
+    expect(box.value).toBe("");
+  });
+
+  it("does not restore the text when the opened stream then fails: the server has stored it", async () => {
+    // Reaches the catch with the stream confirmed, which the clean close above never does.
+    const failing = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.error(new TypeError("connection reset"));
+      },
+    });
+    const box = askWith(async () => new Response(failing, { status: 200, headers: { "content-type": "text/event-stream" } }));
+    await waitFor(() => expect(screen.getByRole("status").textContent).toContain("The answer is still being kept"));
+    expect(box.value).toBe("");
   });
 });

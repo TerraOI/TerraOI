@@ -75,7 +75,7 @@ function provider() {
   const sent: string[] = [];
   const fetchImpl: FetchImpl = async (url, init) => {
     sent.push(`${url} ${init.body}`);
-    if (url.endsWith("/auth/v1/signup")) return { ok: true, status: 200, json: async () => ({}) };
+    if (new URL(url).pathname === "/auth/v1/otp") return { ok: true, status: 200, json: async () => ({}) };
     return {
       ok: true,
       status: 200,

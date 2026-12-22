@@ -80,6 +80,22 @@ describe("displayNumber: dates (T-212)", () => {
     expect(show("0.0006944444444444445", 46).value).toBe("0:01:00");
   });
 
+  it("renders [mm]:ss and [ss] as h:mm:ss too, so minutes or seconds are never read as hours", () => {
+    // Excel shows 2160:00 and 129600; the duration is the same, and h:mm:ss needs no format to read.
+    expect(show("1.5", 164, { 164: "[mm]:ss" })).toEqual({ value: "36:00:00", notes: [] });
+    expect(show("1.5", 164, { 164: "[ss]" })).toEqual({ value: "36:00:00", notes: [] });
+  });
+
+  it("renders a 1900 date-time serial under 1 as its time of day, with a note that it has no date", () => {
+    // Excel shows "1900-01-00 18:00", a day that does not exist.
+    expect(show("0.75", 22)).toEqual({ value: "18:00:00", notes: ["excel_1900_day_zero"] });
+    expect(show("0", 22)).toEqual({ value: "00:00:00", notes: ["excel_1900_day_zero"] });
+    expect(show("0.999999999", 22)).toEqual({ value: "1900-01-01T00:00:00", notes: [] });
+    expect(show("0.75", 22, {}, true)).toEqual({ value: "1904-01-01T18:00:00", notes: [] });
+    // A date-only format has nothing left to show, so it stays raw.
+    expect(show("0.75", 14)).toEqual({ value: "0.75", notes: ["date_serial_out_of_range"] });
+  });
+
   it("rounds to the nearest second and carries into the next day", () => {
     expect(show("45291.99999999", 22).value).toBe("2024-01-01T00:00:00");
   });
@@ -128,6 +144,15 @@ describe("displayNumber: percent and general (T-212)", () => {
     expect(show("0.07", 10).value).toBe("7%");
     expect(show("1", 9).value).toBe("100%");
     expect(show("-0.035", 166, { 166: "0.0%" }).value).toBe("-3.5%");
+  });
+
+  it("writes very large and very small percents in plain digits, never with an exponent", () => {
+    expect(show("1e19", 9).value).toBe(`1${"0".repeat(21)}%`);
+    expect(show("-1.25e20", 9).value).toBe(`-125${"0".repeat(20)}%`);
+    expect(show("1e-9", 9).value).toBe("0.0000001%");
+    expect(show("1e307", 9).value).toBe(`1${"0".repeat(309)}%`);
+    expect(show("0", 9).value).toBe("0%");
+    expect(show("0.333333333333333", 9).value).toBe("33.3333333333333%");
   });
 
   it("keeps a general or plain number format raw, with no note", () => {

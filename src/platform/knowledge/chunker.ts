@@ -17,7 +17,8 @@ import { type DataClass, maxDataClass } from "@/contracts/data-class";
  * 2. **Structure survives the split.** A heading trail is attached to every chunk of its section,
  *    and a markdown table's header row is repeated into every continuation chunk, because a chunk
  *    that quotes `| L12 | 1.4 m | rebar |` without its header is not quotable evidence (§7.2 step 4,
- *    F12 locators, and the verbatim span check plan §9.3 step 1 relies on).
+ *    F12 locators, and the verbatim span check plan §9.3 step 1 relies on). A header over half the
+ *    packing target is the exception (`splitBlock`): a copy per chunk would multiply the text.
  * 3. **Every chunk carries the highest class among its inputs** (plan §6.2, AGENTS.md §4.4). A chunk
  *    that quietly dropped to `internal` would be embeddable in an index it was never cleared for, so
  *    the raise happens here, before any downstream gate sees the row.
@@ -91,7 +92,41 @@ export const DEFAULT_MAX_CHUNK_CHARS = 1200;
 /** `knowledge_chunks.body_text` CHECK: char_length between 1 and 100000. */
 const SCHEMA_BODY_TEXT_MAX_CHARS = 100_000;
 
-const HEADING = /^(#{1,6})[ \t]+(.+?)[ \t]*#*[ \t]*$/;
+/** Characters regex `.` does not match: a line holding one was never a heading. */
+const LINE_TERMINATOR = /[\n\r\u2028\u2029]/;
+
+function isBlankChar(code: number): boolean {
+  return code === 0x20 || code === 0x09;
+}
+
+/**
+ * Parse an ATX heading line with exactly the result of the former pattern
+ * `/^(#{1,6})[ \t]+(.+?)[ \t]*#*[ \t]*$/` (title then trimmed), but in linear time. That pattern
+ * backtracked cubically on long runs of spaces or `#` in untrusted extracted text, where a line can
+ * be 100,000 characters (audit: ReDoS). Rules: 1-6 `#`, at least one space or tab, then the title
+ * with trailing blanks, a closing run of `#` and blanks stripped — but the title keeps at least one
+ * character, as `(.+?)` did.
+ */
+export function parseAtxHeading(line: string): { level: number; title: string } | null {
+  if (LINE_TERMINATOR.test(line)) return null;
+  let level = 0;
+  while (level < line.length && line.charCodeAt(level) === 0x23) level += 1;
+  if (level < 1 || level > 6) return null;
+  let start = level;
+  while (start < line.length && isBlankChar(line.charCodeAt(start))) start += 1;
+  const blanks = start - level;
+  if (blanks === 0) return null;
+  if (start === line.length) {
+    // Only blanks after the hashes: the old pattern needed one for the separator and one for the
+    // (non-empty) title, which then trimmed to "".
+    return blanks >= 2 ? { level, title: "" } : null;
+  }
+  let end = line.length;
+  while (end > start && isBlankChar(line.charCodeAt(end - 1))) end -= 1;
+  while (end > start && line.charCodeAt(end - 1) === 0x23) end -= 1;
+  while (end > start && isBlankChar(line.charCodeAt(end - 1))) end -= 1;
+  return { level, title: line.slice(start, Math.max(end, start + 1)).trim() };
+}
 const TABLE_ROW = /^\s*\|.*\|/;
 
 type BlockKind = "heading" | "paragraph" | "table";
@@ -140,13 +175,13 @@ function blocksOfPage(source: string, loc: Locator): Block[] {
       flushParagraph();
       continue;
     }
-    const heading = HEADING.exec(line);
+    const heading = parseAtxHeading(line);
     if (heading) {
       flushParagraph();
       blocks.push({
         kind: "heading",
-        level: (heading[1] as string).length,
-        title: (heading[2] as string).trim(),
+        level: heading.level,
+        title: heading.title,
         lines: [line],
         loc,
       });
@@ -173,8 +208,9 @@ function blocksOfPage(source: string, loc: Locator): Block[] {
 
 /**
  * Break an over-long block into pieces. A table repeats its header row (and the `---` separator,
- * which is what marks the header as a header) into every continuation piece; everything else packs
- * whole lines, because cutting mid-line would quote a fragment of the document (§9.3 verbatim span).
+ * which is what marks the header as a header) into every continuation piece, unless the header is
+ * itself over half the target; everything else packs whole lines, because cutting mid-line would
+ * quote a fragment of the document (§9.3 verbatim span).
  */
 function splitBlock(block: Block, maxChars: number): string[][] {
   if (block.lines.reduce((size, line) => size + line.length + 1, 0) <= maxChars) {
@@ -190,18 +226,25 @@ function splitBlock(block: Block, maxChars: number): string[][] {
     // Nothing quotable is left if we split a single run-on line, so the cap is soft here.
     return [block.lines];
   }
-  const header: string[] =
+  let header: string[] =
     block.kind === "table"
       ? block.lines.slice(0, isTableSeparator(block.lines[1] ?? "") ? 2 : 1)
       : [];
+  let headerSize = header.reduce((total, line) => total + line.length + 1, 0);
+  // Up to half the target, a header leaves its rows at least the room it takes, so the pieces hold
+  // under three times the block. A longer one is not repeated: each short row would cost a copy.
+  if (headerSize > maxChars / 2) {
+    header = [];
+    headerSize = 0;
+  }
   const pieces: string[][] = [];
   let piece: string[] = [...header];
-  let size = header.reduce((total, line) => total + line.length + 1, 0);
+  let size = headerSize;
   for (const line of block.lines.slice(header.length)) {
     if (piece.length > header.length && size + line.length + 1 > maxChars) {
       pieces.push(piece);
       piece = [...header];
-      size = header.reduce((total, l) => total + l.length + 1, 0);
+      size = headerSize;
     }
     piece.push(line);
     size += line.length + 1;

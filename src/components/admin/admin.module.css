@@ -132,3 +132,39 @@
   opacity: 0.55;
   cursor: not-allowed;
 }
+
+.invitations {
+  max-width: 560px;
+  margin: 28px 0;
+}
+
+.sectionTitle {
+  margin: 0 0 10px;
+  font-size: 1.125rem;
+  font-weight: 600;
+  color: var(--graphite, #17252b);
+}
+
+.invitationList {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.invitation {
+  padding: 12px 14px;
+  border: 1px solid var(--border, #dce3e6);
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+}
+
+.invitationHeader {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  justify-content: space-between;
+  margin-bottom: 4px;
+  font-size: 0.875rem;
+}

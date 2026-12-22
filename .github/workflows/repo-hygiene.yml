@@ -32,6 +32,10 @@ jobs:
           report=$(mktemp)
           section() { echo -e "\n### $1\n" >> "$report"; }
           found=0
+          # A listing that fails (API error, rate limit) is not an empty one: the section says so, the
+          # report is still posted, and the last step fails the job.
+          failed=0
+          could_not_list() { echo "Could not list (gh failed)." >> "$report"; found=1; failed=1; }
 
           section "Structure (docs/REPO-STRUCTURE.md)"
           if out=$(node scripts/check-structure.mjs 2>&1); then echo "OK: $out" >> "$report"; else echo "$out" >> "$report"; found=1; fi
@@ -43,28 +47,46 @@ jobs:
           five_days_ago=$(date -u -d '5 days ago' +%Y-%m-%dT%H:%M:%SZ)
 
           section "Open PRs with no update for 7+ days"
-          stale=$(gh pr list --state open --limit 500 --json number,title,updatedAt,isDraft \
-            --jq ".[] | select(.isDraft == false and .updatedAt < \"$week_ago\") | \"- #\(.number) \(.title) (updated \(.updatedAt[:10]))\"")
-          if [ -n "$stale" ]; then echo "$stale" >> "$report"; found=1; else echo "None." >> "$report"; fi
+          if stale=$(gh pr list --state open --limit 500 --json number,title,updatedAt,isDraft \
+            --jq ".[] | select(.isDraft == false and .updatedAt < \"$week_ago\") | \"- #\(.number) \(.title) (updated \(.updatedAt[:10]))\""); then
+            if [ -n "$stale" ]; then echo "$stale" >> "$report"; found=1; else echo "None." >> "$report"; fi
+          else
+            could_not_list
+          fi
 
           section "Draft PRs (task claims) idle for 5+ days"
-          idle=$(gh pr list --state open --limit 500 --draft --json number,title,updatedAt \
-            --jq ".[] | select(.updatedAt < \"$five_days_ago\") | \"- #\(.number) \(.title) (updated \(.updatedAt[:10]))\"")
-          if [ -n "$idle" ]; then echo "$idle" >> "$report"; found=1; else echo "None." >> "$report"; fi
+          if idle=$(gh pr list --state open --limit 500 --draft --json number,title,updatedAt \
+            --jq ".[] | select(.updatedAt < \"$five_days_ago\") | \"- #\(.number) \(.title) (updated \(.updatedAt[:10]))\""); then
+            if [ -n "$idle" ]; then echo "$idle" >> "$report"; found=1; else echo "None." >> "$report"; fi
+          else
+            could_not_list
+          fi
 
           section "Waiting on someone (question / blocked / needs-supervisor / needs-contract)"
+          wait_listed=1
           for l in question blocked needs-supervisor needs-contract; do
-            gh issue list --state open --limit 500 --label "$l" --json number,title --jq ".[] | \"- #\(.number) [$l] \(.title)\"" >> "$report.wait"
-            gh pr list --state open --limit 500 --label "$l" --json number,title --jq ".[] | \"- PR #\(.number) [$l] \(.title)\"" >> "$report.wait"
+            gh issue list --state open --limit 500 --label "$l" --json number,title --jq ".[] | \"- #\(.number) [$l] \(.title)\"" >> "$report.wait" || wait_listed=0
+            gh pr list --state open --limit 500 --label "$l" --json number,title --jq ".[] | \"- PR #\(.number) [$l] \(.title)\"" >> "$report.wait" || wait_listed=0
           done
-          if [ -s "$report.wait" ]; then sort -u "$report.wait" >> "$report"; found=1; else echo "None." >> "$report"; fi
+          # What the listings that did answer returned is still shown, above the line that says one
+          # failed (after a blank line, so Markdown does not fold it into the last list item).
+          if [ -s "$report.wait" ]; then sort -u "$report.wait" >> "$report"; found=1; fi
+          if [ "$wait_listed" = 0 ]; then
+            if [ -s "$report.wait" ]; then echo >> "$report"; fi
+            could_not_list
+          elif [ ! -s "$report.wait" ]; then
+            echo "None." >> "$report"
+          fi
 
           section "Open policy violations"
-          pv=$(gh issue list --state open --limit 500 --label policy-violation --json number,title --jq '.[] | "- #\(.number) \(.title)"')
-          if [ -n "$pv" ]; then echo "$pv" >> "$report"; found=1; else echo "None." >> "$report"; fi
+          if pv=$(gh issue list --state open --limit 500 --label policy-violation --json number,title --jq '.[] | "- #\(.number) \(.title)"'); then
+            if [ -n "$pv" ]; then echo "$pv" >> "$report"; found=1; else echo "None." >> "$report"; fi
+          else
+            could_not_list
+          fi
 
           cat "$report"
-          { echo "found=$found"; echo "report<<EOF"; cat "$report"; echo "EOF"; } >> "$GITHUB_OUTPUT"
+          { echo "found=$found"; echo "failed=$failed"; echo "report<<EOF"; cat "$report"; echo "EOF"; } >> "$GITHUB_OUTPUT"
       - name: Post to the rolling housekeeping issue
         if: steps.collect.outputs.found == '1'
         env:
@@ -83,3 +105,9 @@ jobs:
           else
             gh issue create --title "Repo housekeeping" --label housekeeping --body "$body"
           fi
+      # After the post, so the report that names the unread section still reaches the issue.
+      - name: Fail when a listing could not be read
+        if: steps.collect.outputs.failed == '1'
+        run: |
+          echo "::error::A gh listing failed; the report says 'Could not list (gh failed).' where a section is missing."
+          exit 1

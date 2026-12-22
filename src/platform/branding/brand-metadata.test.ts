@@ -80,5 +80,6 @@ describe("brandMetadata", () => {
     expect(metadata.applicationName).toBe(platform.displayName);
     expect(metadata.description).toBe(platform.descriptor);
     expect(metadata.manifest).toBe("/manifest.webmanifest");
+    expect(metadata.icons).toEqual({ icon: `/brand/${platform.faviconPath}` });
   });
 });

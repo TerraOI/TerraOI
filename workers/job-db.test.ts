@@ -246,6 +246,53 @@ describe("createJobApi — JOB_DB Hyperdrive adapter (T-211 PR-3a)", () => {
     expect(JSON.stringify(outcome)).not.toMatch(/postgres:\/\/|inner-host/i);
   });
 
+  // Audit 2026-12-21: a payload complete_parse_job_v1 cannot store fails the same way on every
+  // attempt, so it is a named content rejection (the loop aborts quality_failed), not a throw that the
+  // lease reclaim retries until the attempt cap.
+  describe("complete: deterministic data faults versus transient errors", () => {
+    const completeArgs = {
+      credential: TOKEN,
+      jobId: JOB,
+      leaseToken: "t",
+      fence: 3,
+      sourceVersionId: VERSION,
+      stage: "extract" as const,
+      indexGeneration: 1,
+      artifacts: [{ artifactIndex: 0, bodyText: "x" }],
+      notes: [],
+      confidence: null,
+    };
+
+    it.each([
+      ["22P05", "NUL in jsonb text (untranslatable character)"],
+      ["22P02", "malformed jsonb (a lone surrogate)"],
+      ["22003", "artifact_index out of integer range"],
+      ["22023", "the RPC refused the artifact set"],
+      ["23514", "the artifact home's CHECK (body_text length)"],
+    ])("maps %s (%s) to rejected without leaking postgres detail", async (code) => {
+      const err = Object.assign(new Error("bad row postgres://inner-host:5432/prod DETAIL: body_text"), { code });
+      const { sql } = recordingSql(async () => {
+        throw err;
+      });
+      const api = createJobApi({ openSql: () => sql })!;
+      const outcome = await api.complete(completeArgs);
+      expect(outcome).toEqual({ outcome: "rejected" });
+      expect(JSON.stringify(outcome)).not.toMatch(/postgres:\/\/|inner-host|DETAIL|body_text/i);
+    });
+
+    it.each(["40001", "40P01", "57014", "08006", "53300", "55000", "XX000"])(
+      "still throws %s: it can succeed on a later attempt",
+      async (code) => {
+        const err = Object.assign(new Error("transient"), { code });
+        const { sql } = recordingSql(async () => {
+          throw err;
+        });
+        const api = createJobApi({ openSql: () => sql })!;
+        await expect(api.complete(completeArgs)).rejects.toBe(err);
+      },
+    );
+  });
+
   it("objectRefForLease maps found/false rows", async () => {
     const found = recordingSql(async () => [
       { o_found: true, o_object_ref: "org/key.pdf", o_data_class: "internal", o_executor: "local_box" },
@@ -312,6 +359,56 @@ describe("createJobApi — JOB_DB Hyperdrive adapter (T-211 PR-3a)", () => {
     expect(calls[0]?.values).not.toContain(TOKEN);
     expect(JSON.stringify(calls[0]?.values)).toContain("chunk_index");
     expect(JSON.stringify(calls[0]?.values)).toContain("body_text");
+  });
+
+  describe("writeChunks: deterministic data faults versus transient errors (audit 2026-12-21)", () => {
+    const writeArgs = {
+      credential: TOKEN,
+      jobId: JOB,
+      leaseToken: "lease",
+      fence: 2,
+      sourceVersionId: VERSION,
+      indexGeneration: 1,
+      embeddingIndexId: null,
+      chunks: [{ chunkIndex: 0, bodyText: "synthetic chunk" }],
+    };
+
+    it.each([
+      ["22P05", "NUL in chunk text"],
+      ["22P02", "malformed jsonb"],
+      ["22003", "a number out of range"],
+      ["22023", "the RPC refused the chunk set"],
+      ["23514", "a chunk CHECK or the RPC's class / generation guard"],
+    ])("maps %s (%s) to rejected without leaking postgres detail", async (code) => {
+      const err = Object.assign(new Error("bad row postgres://inner-host:5432/prod DETAIL: body_text"), { code });
+      const { sql } = recordingSql(async () => {
+        throw err;
+      });
+      const api = createIndexJobApi({ openSql: () => sql })!;
+      const outcome = await api.writeChunks(writeArgs);
+      expect(outcome).toEqual({ outcome: "rejected" });
+      expect(JSON.stringify(outcome)).not.toMatch(/postgres:\/\/|inner-host|DETAIL|body_text/i);
+    });
+
+    it("still maps 42501 to refused", async () => {
+      const { sql } = recordingSql(async () => {
+        throw Object.assign(new Error("denied"), { code: "42501" });
+      });
+      const api = createIndexJobApi({ openSql: () => sql })!;
+      await expect(api.writeChunks(writeArgs)).resolves.toEqual({ outcome: "refused" });
+    });
+
+    it.each(["40001", "40P01", "57014", "08006", "53300", "55000", "XX000"])(
+      "still throws %s: it can succeed on a later attempt",
+      async (code) => {
+        const err = Object.assign(new Error("transient"), { code });
+        const { sql } = recordingSql(async () => {
+          throw err;
+        });
+        const api = createIndexJobApi({ openSql: () => sql })!;
+        await expect(api.writeChunks(writeArgs)).rejects.toBe(err);
+      },
+    );
   });
 
   it("createIndexJobApi artifactsForLease maps found rows", async () => {

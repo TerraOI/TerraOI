@@ -26,6 +26,10 @@ import { TENANT_ARGUMENT } from "@/platform/tenancy/tenant-rpc";
  * memberships and the policy revision from one statement. It runs only after the membership read
  * answered `active`.
  *
+ * `entra_allowed_issuers_v1` (T-201, #185, ADR-0003 §3b) is the one user-token read keyed on the routed
+ * host. It runs before any membership exists, so it cannot scope, and the database resolves the tenant
+ * from the host itself.
+ *
  * None of these reads carries a user id. The database takes it from `auth.uid()`, so this module cannot be
  * asked for someone else's membership — the direct table read it replaces did take a `user_id`
  * filter from the caller.
@@ -36,13 +40,23 @@ import { TENANT_ARGUMENT } from "@/platform/tenancy/tenant-rpc";
 
 export type TenancyFetch = (
   url: string,
-  init: { method: string; headers: Record<string, string>; body?: string },
+  init: { method: string; headers: Record<string, string>; body?: string; signal?: AbortSignal },
 ) => Promise<{ ok: boolean; status: number; text: () => Promise<string> }>;
+
+/**
+ * How long one sign-in call to Supabase may take, body included: the same 10 s bound `withTenantRpc`
+ * puts on every tenant RPC (`DEFAULT_TIMEOUT_MS` in `src/platform/tenancy/tenant-rpc.ts`, which that
+ * module does not export). A stalled backend then ends as the backend failure it is, instead of holding
+ * the sign-in request open.
+ */
+export const SIGNIN_CALL_TIMEOUT_MS = 10_000;
 
 export type TenancyDataApiOptions = {
   supabaseUrl: string;
   anonKey: string;
   fetchImpl?: TenancyFetch;
+  /** Overrides `SIGNIN_CALL_TIMEOUT_MS`; only tests shorten it. */
+  timeoutMs?: number;
 };
 
 export type TenancyDataApi = {
@@ -61,6 +75,11 @@ export type TenancyDataApi = {
    * travels. Anything outside the closed answer set is a backend failure.
    */
   redeemInvitation(organisationId: string, accessToken: string): Promise<RedeemInvitationAnswer>;
+  /**
+   * T-201 (#185): the Entra tenant ids permitted for the tenant behind the routed `host`. `[]` means
+   * none; anything that is not a list of strings is a backend failure, never "none".
+   */
+  allowedEntraIssuers(host: string, accessToken: string): Promise<string[]>;
 };
 
 const RedeemInvitationAnswer = z.enum(["redeemed", "not_found", "email_mismatch"]);
@@ -141,6 +160,7 @@ export function createTenancyDataApi(options: TenancyDataApiOptions): TenancyDat
   // A privileged key is never a legal value for the binding (#385 ruling, FAQ-0027): every read
   // refuses it as `not_configured` before any request, exactly as for an unbound base.
   const privilegedKey = isPrivilegedKey(options.anonKey);
+  const timeoutMs = options.timeoutMs ?? SIGNIN_CALL_TIMEOUT_MS;
 
   /** One POST to one named RPC. The tenant argument is assembled here and nowhere else. */
   async function dialRpc(
@@ -163,13 +183,15 @@ export function createTenancyDataApi(options: TenancyDataApiOptions): TenancyDat
           accept: "application/json",
           "content-type": "application/json",
         },
-        // The body is exactly what the call site assembled; every identity call site builds it with
-        // TENANT_ARGUMENT, the SQL function's own parameter name (FAQ-0011 rule 1).
+        // The body is exactly what the call site assembled: TENANT_ARGUMENT, the SQL function's own
+        // parameter name (FAQ-0011 rule 1), or `p_host` for the two reads keyed on the routed host.
         body: JSON.stringify(args),
+        // One bound over the headers and the body: a read that stalls is a backend failure.
+        signal: AbortSignal.timeout(timeoutMs),
       });
       text = await response.text();
     } catch {
-      // A transport fact, never a fact about the database, and never its text.
+      // A transport fact (a timeout included), never a fact about the database, and never its text.
       throw new TenancyReadError("backend_failure");
     }
 
@@ -250,6 +272,15 @@ export function createTenancyDataApi(options: TenancyDataApiOptions): TenancyDat
       // A scalar `text` RPC answers with the bare JSON string. An empty body, a list or an unknown word
       // is not "not_found": guessing would turn an outage into a refusal, or worse.
       const parsed = RedeemInvitationAnswer.safeParse(parseJson(text.trim().length === 0 ? "null" : text));
+      if (!parsed.success) throw new TenancyReadError("backend_failure");
+      return parsed.data;
+    },
+
+    async allowedEntraIssuers(host: string, accessToken: string): Promise<string[]> {
+      const text = await dialRpc("entra_allowed_issuers_v1", { p_host: host }, accessToken);
+      // The function always answers an array, so anything else is a policy this module cannot read. An
+      // empty list here would log "issuer not allowed" for what is really an outage.
+      const parsed = z.array(z.string()).safeParse(parseJson(text.trim().length === 0 ? "null" : text));
       if (!parsed.success) throw new TenancyReadError("backend_failure");
       return parsed.data;
     },

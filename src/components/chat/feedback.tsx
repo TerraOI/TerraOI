@@ -1,8 +1,9 @@
 "use client";
 
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 
 import styles from "./feedback.module.css";
+import { LiveStatus } from "@/components/a11y/live-status";
 
 /**
  * T-302 answer rating controls: Useful, Incorrect, Suggest correction (plan §7.4).
@@ -10,7 +11,8 @@ import styles from "./feedback.module.css";
  * The component only reports a rating for `runId` to the same-origin endpoint. It owns no answer text,
  * never receives it and never re-renders it, and the correction text travels in the request body only.
  * The tenant is not sent: the server takes it from the verified host and session (AGENTS.md §4.1).
- * "Save as knowledge" is deliberately absent until its audience picker exists (#307).
+ * "Save as knowledge" is deliberately absent until its audience picker exists (#307), and stays absent
+ * under a refusal, which has nothing to save (#446, FAQ-0030).
  */
 
 export type FeedbackKind = "useful" | "incorrect" | "suggest_correction";
@@ -26,6 +28,8 @@ export interface AnswerFeedbackProps {
   /** The rating already stored for this run, when the page knows it. */
   initialRating?: FeedbackKind | null;
   disabled?: boolean;
+  /** The answer is a refusal: there is nothing useful to praise, so "Useful" is not offered (#446). */
+  refused?: boolean;
 }
 
 type Status = "idle" | "pending" | "failed" | "saved";
@@ -41,12 +45,24 @@ export function AnswerFeedback({
   endpoint = FEEDBACK_ENDPOINT,
   initialRating = null,
   disabled = false,
+  refused = false,
 }: AnswerFeedbackProps) {
   const [current, setCurrent] = useState<FeedbackKind | null>(initialRating);
   const [status, setStatus] = useState<Status>("idle");
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState("");
   const fieldId = useId();
+  const toggle = useRef<HTMLButtonElement>(null);
+  // Set only when a correction was saved, so closing the editor by hand never moves focus.
+  const returnFocus = useRef(false);
+
+  // A saved correction unmounts the editor, and with it the button that had focus: hand focus back
+  // to the toggle that opened it. Done after the render, because the toggle is disabled while saving.
+  useEffect(() => {
+    if (!returnFocus.current) return;
+    returnFocus.current = false;
+    toggle.current?.focus();
+  }, [editing]);
 
   const pending = status === "pending";
   const locked = disabled || pending;
@@ -71,6 +87,7 @@ export function AnswerFeedback({
       setCurrent(kind);
       setStatus("saved");
       if (kind === "suggest_correction") {
+        returnFocus.current = true;
         setEditing(false);
         setText("");
       }
@@ -94,9 +111,10 @@ export function AnswerFeedback({
   return (
     <div className={styles.root} aria-label="Rate this answer" role="group">
       <div className={styles.row}>
-        {rateButton("useful")}
+        {refused ? null : rateButton("useful")}
         {rateButton("incorrect")}
         <button
+          ref={toggle}
           type="button"
           className={styles.button}
           aria-pressed={current === "suggest_correction"}
@@ -139,16 +157,10 @@ export function AnswerFeedback({
         </div>
       ) : null}
 
-      {pending ? (
-        <p role="status" className={styles.note}>
-          Saving your feedback...
-        </p>
-      ) : null}
-      {status === "saved" ? (
-        <p role="status" className={styles.note}>
-          Thanks, your feedback was saved.
-        </p>
-      ) : null}
+      <LiveStatus>
+        {pending ? <p className={styles.note}>Saving your feedback...</p> : null}
+        {!pending && status === "saved" ? <p className={styles.note}>Thanks, your feedback was saved.</p> : null}
+      </LiveStatus>
       {status === "failed" ? (
         <p role="alert" className={styles.note}>
           {FEEDBACK_FAILED_MESSAGE}

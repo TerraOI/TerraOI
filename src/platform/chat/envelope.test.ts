@@ -120,6 +120,24 @@ describe("readChatEnvelope: the transcript is not history (F17)", () => {
     expect(read).toEqual({ ok: false, reason: "no_user_message" });
   });
 
+  it("refuses a question containing U+0000, which the database cannot store", () => {
+    // Postgres `text` has no NUL, so the append would fail on every retry: this is invalid input.
+    for (const text of ["Which grid\u0000 was surveyed twice?", "\u0000", `${QUESTION}\u0000`]) {
+      const read = readChatEnvelope(envelope({ messages: [{ role: "user", parts: [{ type: "text", text }] }] }));
+      expect(read).toEqual({ ok: false, reason: "invalid_question" });
+    }
+    // Only the question that would be stored is judged: an older turn is dropped either way.
+    const read = readChatEnvelope(
+      envelope({
+        messages: [
+          { role: "user", parts: [{ type: "text", text: "An older\u0000 turn." }] },
+          { role: "user", parts: [{ type: "text", text: QUESTION }] },
+        ],
+      }),
+    );
+    expect(read.ok && read.request.message.text).toBe(QUESTION);
+  });
+
   it("refuses an empty or whitespace-only question", () => {
     for (const text of ["", "   ", "\n\n"]) {
       const read = readChatEnvelope(envelope({ messages: [{ role: "user", parts: [{ type: "text", text }] }] }));

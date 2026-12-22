@@ -96,6 +96,20 @@ describe("PilotForm", () => {
     expect(screen.queryByRole("button", { name: /send/i })).toBeNull();
   });
 
+  it("moves focus to the confirmation that replaces the form, so it is read out (WCAG 4.1.3)", async () => {
+    respond(201, { status: "received" });
+    render(<PilotForm siteKey="site-key" />);
+    loadWidget();
+    fill();
+    act(() => send().focus());
+    await act(async () => fireEvent.click(send()));
+    const confirmation = screen.getByRole("status");
+    expect(confirmation.textContent).toBe("Thanks. We'll reply by email.");
+    expect(document.activeElement).toBe(confirmation);
+    // Focusable by script only: it is not a stop in the tab order.
+    expect(confirmation.getAttribute("tabindex")).toBe("-1");
+  });
+
   it("shows field errors next to their inputs on 400", async () => {
     respond(400, { fieldErrors: { email: "Enter a valid work email." } });
     render(<PilotForm siteKey="site-key" />);
@@ -107,6 +121,70 @@ describe("PilotForm", () => {
     const describedBy = email.getAttribute("aria-describedby")!;
     expect(document.getElementById(describedBy)?.textContent).toBe("Enter a valid work email.");
     expect(reset).toHaveBeenCalled();
+  });
+
+  it("announces field-only errors in the alert region (WCAG 3.3.1, 4.1.3)", async () => {
+    respond(400, { fieldErrors: { email: "Enter a valid work email." } });
+    render(<PilotForm siteKey="site-key" />);
+    loadWidget();
+    fill();
+    await act(async () => fireEvent.click(send()));
+    // A screen reader hears nothing from the inline errors alone; the live region says to look for them.
+    expect(screen.getByRole("alert").textContent).toBe("Check the highlighted fields.");
+  });
+
+  it("moves focus to the first invalid field in DOM order after a failed send (WCAG 3.3.1)", async () => {
+    // Keys in reverse DOM order: focus follows the form, not the response.
+    respond(400, { fieldErrors: { company: "Enter your company.", email: "Enter a valid work email." } });
+    render(<PilotForm siteKey="site-key" />);
+    loadWidget();
+    fill();
+    await act(async () => fireEvent.click(send()));
+    expect(document.activeElement).toBe(screen.getByLabelText("Work email"));
+    expect(screen.getByRole("alert").textContent).toBe("Check the highlighted fields.");
+  });
+
+  it("focuses the first service checkbox when the services group is the first invalid field", async () => {
+    respond(400, { fieldErrors: { services: "Choose at least one service.", privacyAcknowledged: "Required." } });
+    render(<PilotForm siteKey="site-key" />);
+    loadWidget();
+    fill();
+    await act(async () => fireEvent.click(send()));
+    expect(document.activeElement).toBe(screen.getByLabelText("UAV"));
+  });
+
+  it("focuses the privacy acknowledgement when it is the only invalid field", async () => {
+    respond(400, { fieldErrors: { privacyAcknowledged: "Required." } });
+    render(<PilotForm siteKey="site-key" />);
+    loadWidget();
+    fill();
+    await act(async () => fireEvent.click(send()));
+    expect(document.activeElement).toBe(screen.getByLabelText(/I have read the privacy notice/));
+  });
+
+  it("does not steal focus on first render or while the user edits after a failed send", async () => {
+    respond(400, { fieldErrors: { email: "Enter a valid work email." } });
+    render(<PilotForm siteKey="site-key" />);
+    expect(document.activeElement).toBe(document.body);
+    loadWidget();
+    fill();
+    await act(async () => fireEvent.click(send()));
+    const name = screen.getByLabelText("Name");
+    act(() => name.focus());
+    fireEvent.change(name, { target: { value: "Dana R." } });
+    expect(document.activeElement).toBe(name);
+  });
+
+  it("leaves focus alone when a failed send has no field errors", async () => {
+    respond(429, {});
+    render(<PilotForm siteKey="site-key" />);
+    loadWidget();
+    fill();
+    // Anchor on an input: Send is disabled mid-send, which can drop its focus on its own.
+    const company = screen.getByLabelText("Company");
+    act(() => company.focus());
+    await act(async () => fireEvent.click(send()));
+    expect(document.activeElement).toBe(company);
   });
 
   it("shows a form-level alert when a 400 names a field with no visible input", async () => {

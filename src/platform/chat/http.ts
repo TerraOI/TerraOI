@@ -1,5 +1,6 @@
 import { ChatRequest } from "@/contracts/chat";
 import type { TenantContext } from "@/contracts/tenant-context";
+import { readCappedBody } from "@/platform/identity/http-response";
 import { SAFE_FAILURE_MESSAGE, type TenantFailureReason } from "@/platform/tenancy/resolve-tenant-context";
 
 import type { ChatRunDeps, ChatRunOutcome } from "./run-chat";
@@ -129,13 +130,6 @@ function sessionFailure(reason: TenantFailureReason): Response {
   return json(SESSION_STATUS[reason] ?? 400, { error: reason, message: SAFE_FAILURE_MESSAGE[reason] });
 }
 
-function declaredLength(request: Request): number | null {
-  const raw = request.headers.get("content-length");
-  if (raw === null) return null;
-  const parsed = Number.parseInt(raw, 10);
-  return Number.isFinite(parsed) ? parsed : null;
-}
-
 /** How a request ended without a run: the status the employee got, and why, for logs only. */
 export type ChatRefusalOutcome = { kind: "refused_request"; status: number; reason: string };
 
@@ -181,19 +175,16 @@ export async function chatRequest(request: Request, deps: ChatHttpDeps): Promise
     );
   }
 
-  const maxBodyBytes = deps.maxBodyBytes ?? MAX_CHAT_BODY_BYTES;
-  const declared = declaredLength(request);
-  if (declared !== null && declared > maxBodyBytes) {
-    return refused(json(413, { error: "invalid_envelope", message: CHAT_ENVELOPE_MESSAGE.invalid_envelope }), "oversized_body");
-  }
-
-  let raw: string;
+  // The same bounded read as the feedback route: a declared oversize is refused before the body is
+  // read; otherwise bytes are counted as they stream and the read is cancelled past the cap, so a
+  // body with no Content-Length, or one that understates it, is never buffered in full.
+  let raw: string | null;
   try {
-    raw = await request.text();
+    raw = await readCappedBody(request, deps.maxBodyBytes ?? MAX_CHAT_BODY_BYTES);
   } catch {
     return refused(json(400, { error: "invalid_envelope", message: CHAT_ENVELOPE_MESSAGE.invalid_envelope }), "unreadable_body");
   }
-  if (new TextEncoder().encode(raw).length > maxBodyBytes) {
+  if (raw === null) {
     return refused(json(413, { error: "invalid_envelope", message: CHAT_ENVELOPE_MESSAGE.invalid_envelope }), "oversized_body");
   }
 

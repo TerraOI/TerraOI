@@ -187,6 +187,10 @@ export async function issueSession(input: IssueSessionInput): Promise<IssuedSess
     throw new Error(`session ttl must be a positive number of seconds no greater than ${SESSION_TTL_SECONDS}`);
   }
 
+  // Named before anything is sealed or written: `cookieName` refuses the unprefixed form outside a
+  // development runtime, and a row inserted ahead of that refusal would be live with no cookie.
+  const sessionCookieName = cookieName(SESSION_COOKIE_BASE, input.secureTransport);
+
   const sessionId = randomToken(32);
   const sessionKey = await sessionStoreKey(sessionId);
   // Seal before the insert so a row can never be written with plaintext token material, even for the
@@ -215,7 +219,7 @@ export async function issueSession(input: IssueSessionInput): Promise<IssuedSess
     // development runtime, and `serializeSetCookie` refuses a `__Host-` name that is not
     // `Secure` + `Path=/`; neither rule is weakened by the change of carrier.
     cookie: {
-      name: cookieName(SESSION_COOKIE_BASE, input.secureTransport),
+      name: sessionCookieName,
       value: sessionId,
       maxAge: ttl,
       secure: input.secureTransport,
@@ -359,3 +363,35 @@ export async function rotateSessionTokens(input: {
 
 /** Long enough to avoid a provider call on every request, short enough to never use an expired token. */
 export const REFRESH_SKEW_SECONDS = 60;
+
+/**
+ * #529: the one read every server path uses to carry the user's identity into Postgres or Auth.
+ * It is `rotateSessionTokens` (ADR-0003 §5: refresh inside the skew, rotate in place, a revocation
+ * wins) plus one rule for a refresh that did not happen:
+ *
+ * the row is read again, and whatever pair it holds is served if that access token has not expired.
+ *
+ * That covers two cases with one read, and widens nothing: every session guard runs again (host,
+ * revoked, expired), and an expired access token is never handed out.
+ * - A provider blip inside the skew window: the stored token is still valid for a few seconds.
+ * - Two requests holding one refresh token. Supabase rotates on use; inside
+ *   `refresh_token_reuse_interval` both get a valid pair, and outside it the second is refused. The
+ *   refused one then picks up the first one's write-back from the row. If the re-read comes before
+ *   that write lands, that one request answers `refresh_failed`, and the next request is served.
+ */
+export async function readLiveSessionTokens(input: {
+  cookieHeader: string | null | undefined;
+  host: string;
+  now: number;
+  store: SessionStore;
+  cipher: TokenCipher;
+  provider: TokenRefreshProvider;
+}): Promise<SessionTokensRead> {
+  const rotated = await rotateSessionTokens(input);
+  if (rotated.ok || rotated.reason !== "refresh_failed") return rotated;
+
+  const current = await readSessionTokens(input);
+  if (!current.ok) return current;
+  if (current.tokens.expiresAt > input.now) return current;
+  return { ok: false, reason: "refresh_failed" };
+}

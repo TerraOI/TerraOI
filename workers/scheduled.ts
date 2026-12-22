@@ -15,6 +15,7 @@ import {
   type IndexChunkerPort,
   type IndexEmbedPort,
   type IndexIterationOutcome,
+  type IndexWorkerEvent,
 } from "./index-pull";
 import {
   createCloudWorkerDeps,
@@ -22,12 +23,14 @@ import {
   type CloudWorkerEnv,
   type ExtractorPort,
   type IterationOutcome,
+  type WorkerEvent,
 } from "./ocr-pull";
 import {
   createPublishWorkerDeps,
   runPublishWorkerPull,
   type PublishIterationOutcome,
   type PublishJobApiPort,
+  type PublishWorkerEvent,
 } from "./publish-pull";
 
 /**
@@ -41,12 +44,28 @@ import {
  * returns a port (OWNER wires real embed; chunker is the in-process T-113 chunker by default).
  * Publish pull runs whenever JOB_DB + token are bound; `job_api.publish_version_v1` applies T-213's
  * publication rule, so an unreviewed version is parked in `awaiting_review`, never published (TOI-013).
+ *
+ * The tick is the loops' only caller, so `deps.log` is the one place their events can surface: each
+ * pull is handed it, minus the empty-queue answer.
  */
 
 export type ScheduledEnv = CloudWorkerEnv & {
   JOB_DB?: JobDbBinding;
   TOI_WORKER_TOKEN?: string;
 };
+
+type LoopEvent = WorkerEvent | IndexWorkerEvent | PublishWorkerEvent;
+
+/**
+ * Everything a tick can report: its own two markers and the three loops' events. The loops' unions
+ * are closed vocabulary, counts and uuids, and every `reason` the tick itself gives is a literal from
+ * this file: a thrown error becomes a marker and is never quoted. So no event has a URL, an object
+ * key, a credential or document words, and a sink may write one as it stands (AGENTS §4.6).
+ */
+export type ScheduledEvent =
+  | { kind: "scheduled_skip"; reason: string }
+  | { kind: "outbox_dispatch"; result: DispatchOutboxResult }
+  | LoopEvent;
 
 export type ScheduledDeps = {
   extractor?: ExtractorPort | null;
@@ -58,10 +77,7 @@ export type ScheduledDeps = {
    */
   publishJobApi?: PublishJobApiPort | null;
   fetchImpl?: typeof fetch;
-  log?: (event:
-    | { kind: "scheduled_skip"; reason: string }
-    | { kind: "outbox_dispatch"; result: DispatchOutboxResult }
-  ) => void;
+  log?: (event: ScheduledEvent) => void;
   /** Override outbox dispatch in tests; default calls `dispatchOutboxEvents`. */
   dispatchOutbox?: (env: ScheduledEnv) => Promise<DispatchOutboxResult | null | { skipped: string }>;
 };
@@ -163,6 +179,16 @@ export async function runScheduledTick(
 }
 
 /**
+ * The log a pull loop is given: the tick's own, minus `no_work`. An empty queue is the normal answer
+ * once per stage per minute, and a line for each would bury the ones that say something is wrong.
+ */
+function loopLog(deps: ScheduledDeps): (event: LoopEvent) => void {
+  return (event) => {
+    if (event.kind !== "no_work") deps.log?.(event);
+  };
+}
+
+/**
  * Run one pull so that a throw becomes a fixed marker in the tick result, in the shape the outbox
  * dispatch uses. The error is dropped, not logged: its text can carry connection detail.
  */
@@ -202,6 +228,7 @@ export async function runScheduledCloudPull(
     env,
     jobApi,
     extractor,
+    log: loopLog(deps),
     ...(deps.fetchImpl === undefined ? {} : { fetchImpl: deps.fetchImpl }),
   });
   return runCloudWorkerPull(cloudDeps);
@@ -236,6 +263,7 @@ export async function runScheduledIndexPull(
     jobApi,
     chunker,
     embed,
+    log: loopLog(deps),
   });
   return runIndexWorkerPull(indexDeps);
 }
@@ -272,6 +300,7 @@ export async function runScheduledPublishPull(
   const publishDeps = createPublishWorkerDeps({
     env,
     jobApi,
+    log: loopLog(deps),
   });
   return runPublishWorkerPull(publishDeps);
 }

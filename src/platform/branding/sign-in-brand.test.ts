@@ -10,7 +10,7 @@ describe("toSignInBrand (ADR-0004 §3 projection)", () => {
     expect(toSignInBrand(brand)).toEqual({
       name: brand.displayName,
       tagline: brand.tagline,
-      logoUrl: brand.logoPath ?? "",
+      logoUrl: `/brand/${brand.logoPath}`,
       primary: brand.primary,
       onPrimary: brand.onPrimary,
       accent: brand.accent,

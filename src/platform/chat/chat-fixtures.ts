@@ -14,6 +14,7 @@ import {
   recordingMeter,
   registryOf,
   testConfiguration,
+  allProvidersOn,
 } from "@/platform/gateway/gateway-fixtures";
 
 import type { ChatFrame } from "./envelope";
@@ -208,9 +209,11 @@ export class RecordingStore implements ChatStore {
       dataClass: "internal",
       policyRevision: 1,
       expertKey: "gpr-field-officer",
+      // A run that has only been started: the store reads its null version and generation columns
+      // as empty lists, and it has no as-of time until it completes.
       expertVersions: [],
       corpusGenerations: [],
-      asOf: "2026-11-13 09:00:00+00",
+      asOf: null,
       withheld: false,
       answer: null,
       startedAt: "2026-11-13 09:00:00+00",
@@ -298,6 +301,7 @@ export function gatewayBundle(
       adapters: registryOf(...Array.from(adapters.values())),
       health,
       meter: meter as unknown as MeterPort,
+      providerSwitches: allProvidersOn(),
     },
     adapterCalls: () => Object.values(scripts).reduce((total, adapter) => total + (adapter?.calls.length ?? 0), 0),
     meter,

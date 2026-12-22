@@ -19,7 +19,7 @@ import {
   searchReturning,
 } from "./chat-fixtures";
 import type { ChatFrame } from "./envelope";
-import type { PreDeliveryState } from "./deps";
+import type { PreDeliveryState, RetrievalOutcome } from "./deps";
 import type { ChatRunDeps, ChatRunOutcome } from "./run-chat";
 import { prepareChat, runChat } from "./run-chat";
 
@@ -80,6 +80,8 @@ function harness(
     scripts?: Parameters<typeof gatewayBundle>[0];
     withGrant?: boolean;
     recheck?: ChatRunDeps["recheck"];
+    /** What the search seam reports about its own lane, when a test needs other than the default. */
+    retrieval?: Partial<Pick<RetrievalOutcome, "mode" | "diagnostics">>;
   } = {},
 ): Harness {
   const store = options.store ?? new RecordingStore();
@@ -89,6 +91,7 @@ function harness(
     corpusGenerations: hasPacks ? [1] : [],
     diagnostics: hasPacks ? "ok" : "not_wired",
     mode: hasPacks ? "hybrid" : "lexical_only",
+    ...options.retrieval,
   });
   const gateway = options.scripts === undefined ? null : gatewayBundle(options.scripts);
   const frames: ChatFrame[] = [];
@@ -188,6 +191,36 @@ describe("evidence exists but no gateway is bound", () => {
     expect(outcome.status).toBe("unavailable");
     expect(h.store.completed[0]?.status).toBe("unavailable");
     expect(h.adapterCalls()).toBe(0);
+  });
+});
+
+describe("an answer built on the degraded lane says so (§8.1)", () => {
+  const composing = () => ({ local_box: fakeAdapter("local_box", [answered(candidateJson(), "open-weights-alpha")]) });
+
+  function retrievalModes(frames: readonly ChatFrame[]): unknown[] {
+    return frames.flatMap((frame) =>
+      frame.kind === "progress" && frame.event.type === "searching" && frame.event.retrievalMode !== undefined
+        ? [frame.event.retrievalMode]
+        : [],
+    );
+  }
+
+  it("evidence found by lexical search alone is labelled before the answer is delivered", async () => {
+    const h = harness({ packs: evidencePack(), scripts: composing(), retrieval: { mode: "lexical_only" } });
+    const outcome = await h.run();
+
+    // The turn still answers: the label states reduced quality, it does not withhold anything.
+    expect(outcome).toMatchObject({ kind: "delivered", status: "answered", persisted: true });
+    expect(retrievalModes(h.frames)).toEqual(["lexical_only"]);
+    expect(h.frames.at(-1)?.kind).toBe("answer");
+  });
+
+  it("evidence found by the full hybrid lane carries no degraded label", async () => {
+    const h = harness({ packs: evidencePack(), scripts: composing(), retrieval: { mode: "hybrid", diagnostics: "ok" } });
+    const outcome = await h.run();
+
+    expect(outcome).toMatchObject({ kind: "delivered", status: "answered", persisted: true });
+    expect(retrievalModes(h.frames)).toEqual([]);
   });
 });
 

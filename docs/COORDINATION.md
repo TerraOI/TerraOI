@@ -35,7 +35,7 @@ Never edit the other lane's files to unblock yourself, even "just one line".
 | File(s) | Rule |
 |---|---|
 | `src/contracts/` | Changed only through an ADR PR (§2). One contract change per PR. |
-| `supabase/migrations/` | **One migration per PR.** Name it `YYYYMMDDHHMMSS_short_name.sql` (UTC). Rebase on `main` immediately before merge; if `main` gained a newer migration, **rename yours to a fresh timestamp**. CI (`migrations` job) rejects out-of-order timestamps and any edit to a merged migration. |
+| `supabase/migrations/` | **One migration per PR.** Name it `YYYYMMDDHHMMSS_short_name.sql` (UTC). Rebase on `main` immediately before merge; if `main` gained a newer migration, **rename yours to a fresh timestamp**. CI (`migrations` job) rejects out-of-order timestamps, a timestamp that is not a real UTC date and time or is more than 7 days after the commit, and any edit to a merged migration. That check compares with `main` as it was when the PR last ran, so **whoever merges re-runs it against current `main` first** (`git fetch && BASE_REF=origin/main node scripts/check-migrations.mjs` on the PR head) and merges migration PRs one at a time; CI `migration-order` then re-checks every push to `main` (#538). |
 | `package.json`, `pnpm-lock.yaml` | The later PR rebases. Resolve lockfile conflicts by taking `main`'s lockfile and re-running `pnpm install`; never hand-edit the lockfile. |
 | `src/contracts/database.types.ts` | Regenerate with `pnpm db:types` after rebasing; never merge conflicting hunks by hand. |
 | `docs/tasks/T-xxx.md` | Only the claimant edits a packet's status; packet content changes go through the supervisor. |
@@ -104,6 +104,8 @@ Every question states **what you will assume until answered** and whether that i
 
 ### 6a. Done evidence that needs staging ([#92](https://github.com/TerraOI/TerraOI/issues/92), [#94](https://github.com/TerraOI/TerraOI/issues/94))
 
+Staging deploys a commit on `main` only after CI (`verify`, `database`, `migration-order`) has passed on that commit ([#561](https://github.com/TerraOI/TerraOI/issues/561)). A commit whose CI failed or is still running is never on staging, so staging evidence names the commit it ran on.
+
 Staging evidence is **deferred, never waived**:
 - A PR may merge on unit, pgTAP and loopback evidence.
 - A packet whose staging step cannot run yet keeps `Status: in progress`, and its status line says **"code complete; staging evidence owed"** and names the issue or §20.8 human step that unblocks it. No acceptance box that names staging is ticked on unit evidence.
@@ -133,6 +135,7 @@ One file per packet under `supabase/tests/database/`. Claim a new number in the 
 | 035 | `035_chat_persistence` | T-104 |
 | 036 | `036_chunk_publish` | T-113 ([#136](https://github.com/TerraOI/TerraOI/issues/136)) |
 | 037 | `037_search_corpus` | T-114 ([#136](https://github.com/TerraOI/TerraOI/issues/136)) |
+| 038 | `038_cite_source_object` | T-214 ([#296](https://github.com/TerraOI/TerraOI/issues/296); reader access to cited objects: Storage policy and `cite_source_object_v1`, ADR-0014) |
 | 040 | `040_knowledge_uploads` | T-112 (merged) |
 | 041 | `041_knowledge_uploads_guard` | T-112c ([#96](https://github.com/TerraOI/TerraOI/issues/96)) |
 | 042 | `042_knowledge_storage` | T-112d ([#38](https://github.com/TerraOI/TerraOI/issues/38); Storage RLS and `find_upload_session_v1`) |
@@ -155,6 +158,7 @@ One file per packet under `supabase/tests/database/`. Claim a new number in the 
 | 100 | `100_lifecycle_switches` | T-304 |
 | 105 | `105_provider_health` | T-314 |
 | 110 | `110_red_team_bait` | T-402 |
+| 111 | `111_ops_metrics` | T-405 |
 
 Two pgTAP traps that each cost [#149](https://github.com/TerraOI/TerraOI/pull/149) a full CI round, written down so they stop being tribal knowledge:
 

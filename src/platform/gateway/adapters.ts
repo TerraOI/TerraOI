@@ -85,6 +85,35 @@ export type AdapterCallOutcome =
     }
   | { ok: false; kind: ProviderFailureKind; possiblyBilled: boolean; statusCode?: number };
 
+type FinishReason = Extract<AdapterCallOutcome, { ok: true }>["finishReason"];
+
+/**
+ * The OpenAI-compatible `finish_reason` (local box, DeepSeek, OpenRouter). Only a value that says the
+ * text is whole is `"stop"`: the interruptions these providers document (`content_filter`,
+ * `tool_calls`, `error`, `aborted`, …), a null, an absent field and a value added later are all
+ * `"unknown"`, so a cut-off answer is never recorded as complete (issue #87).
+ */
+function openAiFinishReason(reported: unknown): FinishReason {
+  return reported === "stop" || reported === "length" ? reported : "unknown";
+}
+
+/**
+ * Anthropic's `stop_reason`. `max_tokens` and `model_context_window_exceeded` are both documented as
+ * truncation; `tool_use`, `pause_turn`, `refusal` and anything unrecognised are `"unknown"`.
+ */
+function claudeFinishReason(reported: unknown): FinishReason {
+  switch (reported) {
+    case "end_turn":
+    case "stop_sequence":
+      return "stop";
+    case "max_tokens":
+    case "model_context_window_exceeded":
+      return "length";
+    default:
+      return "unknown";
+  }
+}
+
 export interface ProviderAdapter {
   readonly providerKey: ProviderKey;
   complete(request: AdapterCallRequest): Promise<AdapterCallOutcome>;
@@ -157,12 +186,21 @@ async function post(
   }
 }
 
+/**
+ * Provider-reported usage is untrusted. A count that is negative, fractional, non-finite or past the
+ * safe integer range is no count: settlement refuses it, and a good answer would be lost with it.
+ * Reporting no usage instead makes the gateway settle the attempt at its reserved maximum (§12.3).
+ */
+function isUnitCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
 function usageOf(reported: unknown): { inputUnits: number; outputUnits: number } | undefined {
   if (typeof reported !== "object" || reported === null) return undefined;
   const record = reported as Record<string, unknown>;
   const inputUnits = record["prompt_tokens"] ?? record["input_tokens"];
   const outputUnits = record["completion_tokens"] ?? record["output_tokens"];
-  if (typeof inputUnits !== "number" || typeof outputUnits !== "number") return undefined;
+  if (!isUnitCount(inputUnits) || !isUnitCount(outputUnits)) return undefined;
   return { inputUnits, outputUnits };
 }
 
@@ -187,8 +225,10 @@ export function createLocalBoxAdapter(options: LocalBoxAdapterOptions): Provider
     if (secrets === undefined) return undefined;
     return {
       "content-type": "application/json",
-      "cf-access-key-id": secrets.tokenId,
-      "cf-access-secret": secrets.tokenSecret,
+      // The only two headers Cloudflare Access reads a service token from. Under any other name the
+      // edge sees an unauthenticated request and refuses it before it reaches the box.
+      "CF-Access-Client-Id": secrets.tokenId,
+      "CF-Access-Client-Secret": secrets.tokenSecret,
     };
   };
 
@@ -232,7 +272,7 @@ export function createLocalBoxAdapter(options: LocalBoxAdapterOptions): Provider
         ok: true,
         text,
         model,
-        finishReason: choice?.["finish_reason"] === "length" ? "length" : "stop",
+        finishReason: openAiFinishReason(choice?.["finish_reason"]),
         ...(usage === undefined ? {} : { usage }),
       };
     },
@@ -463,17 +503,14 @@ export function createClaudeAdapter(options: ClaudeAdapterOptions): ProviderAdap
         .join("");
       if (text.length === 0) return { ok: false, kind: "invalid_output", possiblyBilled: true };
 
-      // `stop_reason: "max_tokens"` is the output cap: the text is a partial answer, and call.ts must
-      // not read it as complete (it treats `length` as a failed attempt and keeps the liability).
-      // An absent or unrecognised reason still reads as `stop` here — #87's `unknown` value belongs to
-      // the slice that widens the union and the attempt record, and this one does not touch either.
-      const stopReason = typeof completion?.["stop_reason"] === "string" ? (completion["stop_reason"] as string) : undefined;
       const usage = usageOf(completion?.["usage"]);
       return {
         ok: true,
         text,
         model,
-        finishReason: stopReason === "max_tokens" ? "length" : "stop",
+        // A truncated text is a partial answer: call.ts treats `length` as a failed attempt and keeps
+        // the liability.
+        finishReason: claudeFinishReason(completion?.["stop_reason"]),
         ...(usage === undefined ? {} : { usage }),
       };
     },
@@ -573,7 +610,7 @@ async function completeOpenAiCompatibleChat(options: {
     ok: true,
     text,
     model: options.model,
-    finishReason: choice?.["finish_reason"] === "length" ? "length" : "stop",
+    finishReason: openAiFinishReason(choice?.["finish_reason"]),
     ...(usage === undefined ? {} : { usage }),
   };
 }

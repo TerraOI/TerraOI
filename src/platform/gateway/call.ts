@@ -1,9 +1,10 @@
 import type { ProgressEvent, TierChangeReason } from "@/contracts/chat";
 import type { DataClass } from "@/contracts/data-class";
-import type {
-  CapabilityTier,
-  ClearanceMatrix,
-  TaskClass,
+import {
+  DEFAULT_TASK_CHAIN_ORDER,
+  type CapabilityTier,
+  type ClearanceMatrix,
+  type TaskClass,
 } from "@/contracts/provider-route";
 import type { ProviderKey } from "@/contracts/keys";
 import type { TenantContext } from "@/contracts/tenant-context";
@@ -28,6 +29,7 @@ import type {
 } from "./adapters";
 import type { GatewayConfiguration } from "./config";
 import type { HealthWriter } from "./circuit";
+import type { ProviderSwitchReader, ProviderSwitchState } from "./provider-switch";
 import {
   selectModelRoute,
   type HealthReader,
@@ -166,6 +168,12 @@ export interface GatewayDeps {
   health: HealthReader & HealthWriter;
   meter: MeterPort;
   /**
+   * #297 D-14 (plan §17.1): the provider kill switch, read on **every** call before routing. Required,
+   * so no composition can dial a provider without asking it; production passes
+   * `createProviderSwitchReader` over `CONFIG_DB`. A reader that throws refuses the call.
+   */
+  providerSwitches: ProviderSwitchReader;
+  /**
    * Optional F19 free-tier unit book (T-313). When set, a free provider whose conservative max
    * would exhaust the allowance is skipped and marked quota-exhausted so the next paid tier is
    * reserved before it is called — never discovered by a 429 (§12.3).
@@ -215,7 +223,12 @@ export type GatewayUnavailableReason =
    * request it was handed. Nothing was asked of any provider and nothing is billable; it is reported
    * apart from `all_attempts_failed` so a wiring bug never looks like an outage (§12.4).
    */
-  | "misconfigured_call";
+  | "misconfigured_call"
+  /**
+   * #297 D-14: the provider kill switches could not be read, so no provider may be called. Nothing
+   * was routed, reserved or sent; an unreadable switch is never treated as `on` (plan §17.1).
+   */
+  | "provider_switch_unreadable";
 
 export type GatewayCallResult<T> =
   | {
@@ -416,10 +429,26 @@ export async function callModelGateway<T>(
         }
       : { ...common, task: input.task };
 
+  // #297 D-14: read the switches for exactly this call's chain, now, so a flip lands on the next call.
+  let switches: ReadonlyMap<ProviderKey, ProviderSwitchState>;
+  try {
+    switches = await deps.providerSwitches.states(input.chain ?? [...DEFAULT_TASK_CHAIN_ORDER[input.task]]);
+  } catch {
+    return {
+      ok: false,
+      status: "unavailable",
+      reason: "provider_switch_unreadable",
+      attempts: [],
+      skipped: [],
+      matrixRevision: deps.config.matrixRevision,
+    };
+  }
+
   const decision = selectModelRoute(routeRequest, {
     config: deps.config,
     health: deps.health,
     adapters: deps.adapters,
+    switches,
   });
 
   const attempts: AttemptRecord[] = [];

@@ -3,6 +3,7 @@
 import { useState } from "react";
 
 import styles from "./submission-review.module.css";
+import { LiveStatus } from "@/components/a11y/live-status";
 
 /**
  * T-302 "Save as knowledge" review form (plan §7.4, F15).
@@ -145,16 +146,10 @@ export function SubmissionReview({
         Submit for review
       </button>
 
-      {pending ? (
-        <p role="status" className={styles.note}>
-          Submitting...
-        </p>
-      ) : null}
-      {status === "saved" ? (
-        <p role="status" className={styles.note}>
-          Submitted. A reviewer will look at it.
-        </p>
-      ) : null}
+      <LiveStatus>
+        {pending ? <p className={styles.note}>Submitting...</p> : null}
+        {!pending && status === "saved" ? <p className={styles.note}>Submitted. A reviewer will look at it.</p> : null}
+      </LiveStatus>
       {status === "failed" ? (
         <p role="alert" className={styles.note}>
           {SUBMISSION_FAILED_MESSAGE}

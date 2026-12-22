@@ -58,6 +58,13 @@ describe("parsePilotInquiry", () => {
     expect(parsePilotInquiry({ ...valid, ...patch }).ok).toBe(false);
   });
 
+  // Postgres text cannot hold U+0000, so accepting it here would end as a 503 on every retry.
+  it.each(["name", "company", "role", "message"])("rejects U+0000 in %s as an error on that field", (field) => {
+    const r = parsePilotInquiry({ ...valid, [field]: "Survey\u0000 lead" });
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(Object.keys(r.fieldErrors)).toEqual([field]);
+  });
+
   it("rejects non-object bodies", () => {
     for (const body of [null, "x", 1, []]) expect(parsePilotInquiry(body).ok).toBe(false);
   });

@@ -139,6 +139,23 @@ describe("validateFormValues", () => {
   });
 });
 
+describe("validateFormValues: text the database cannot store", () => {
+  it("refuses U+0000 in a string value as an error on that field, without echoing the value", () => {
+    // Postgres jsonb has no NUL, so the save would be refused on every retry.
+    const sentinel = "SECRET_UNTRUSTED_VALUE_992";
+    const outcome = validateFormValues(uavTemplate, "v1", {
+      airframe_check: "Props and tether verified",
+      battery_pct: 94.5,
+      weather_notes: `${sentinel}\u0000 clear visibility`,
+    });
+    expect(outcome.ok).toBe(false);
+    if (outcome.ok || outcome.code !== "validation") throw new Error("expected a validation refusal");
+    expect(Object.keys(outcome.fieldErrors)).toEqual(["weather_notes"]);
+    expect(outcome.message).toBe("Check the highlighted fields and try again.");
+    expect(JSON.stringify(outcome)).not.toContain(sentinel);
+  });
+});
+
 describe("parseFormSubmissionEntries", () => {
   it("coerces string inputs into declared scalar types and leaves bad numbers invalid for validation", () => {
     const parsed = parseFormSubmissionEntries(uavTemplate, {

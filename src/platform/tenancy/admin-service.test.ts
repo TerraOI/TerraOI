@@ -17,6 +17,7 @@ function ports(
     signingSecret: () => "a".repeat(32),
     sessionStore: () => null,
     tokenCipher: () => null,
+    tokenRefresher: () => ({ refresh: async () => null }),
     findHost: async () => null,
     findMembership: async () => null,
     policyRevision: async () => 1,
@@ -29,6 +30,7 @@ function ports(
       removeProjectMember: vi.fn(),
       createCollection: overrides.createCollection ?? vi.fn(),
       renameCollection: vi.fn(),
+      listInvitations: vi.fn(),
     },
   };
 }

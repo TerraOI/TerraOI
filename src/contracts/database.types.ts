@@ -1245,6 +1245,26 @@ isOneToOne: false
       referencedColumns: ["id"]
     }
                   ]
+                },"tenant_entra_issuers": {
+                  Row: {
+                    "created_at": string,"id": string,"issuer_tenant_id": string,"organisation_id": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "created_at"?: string,"id"?: string,"issuer_tenant_id": string,"organisation_id": string
+                  }
+                  Update: {
+                    "created_at"?: string,"id"?: string,"issuer_tenant_id"?: string,"organisation_id"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "tenant_entra_issuers_organisation_id_fkey"
+      columns: ["organisation_id"]
+isOneToOne: false
+      referencedRelation: "organisations"
+      referencedColumns: ["id"]
+    }
+                  ]
                 },"tenant_experts": {
                   Row: {
                     "collection_bindings": (string)[],"created_at": string,"enabled": boolean,"expert_key": string,"expert_version": string,"id": string,"organisation_id": string,"service_key": string,"updated_at": string,"vocabulary_override": NonNullable<Json>
@@ -1417,6 +1437,11 @@ isOneToOne: false
 "chunk_is_readable":
 { Args: { "p_chunk_id": string }; Returns: boolean
                            },
+"cite_source_object_v1":
+{ Args: { "p_chunk_id": string,"p_organisation_id": string }; Returns: {
+              "o_media_type": string,"o_object_ref": string,"o_source_version_id": string
+            }[]
+                           },
 "clear_tenant_scope":
 { Args: Record<PropertyKey, never>; Returns: undefined
                            },
@@ -1459,6 +1484,9 @@ isOneToOne: false
                            },
 "draft_eval_case_from_feedback_v1":
 { Args: { "p_body": Json,"p_organisation_id": string }; Returns: string
+                           },
+"entra_allowed_issuers_v1":
+{ Args: { "p_host": string }; Returns: (string)[]
                            },
 "exact_lookup_v1":
 { Args: { "p_collection_ids": (string)[],"p_identifier": string,"p_limit": number,"p_organisation_id": string,"p_project_id": string,"p_service_keys": (string)[] }; Returns: {
@@ -1630,6 +1658,8 @@ isOneToOne: false
 { Args: { "p_organisation_id": string }; Returns: string
                            },
 "source_audience_allows":
+{ Args: { "p_organisation_id": string,"p_source_id": string }; Returns: boolean
+                           } |
 { Args: { "p_source_id": string }; Returns: boolean
                            },
 "source_is_readable":
@@ -1658,6 +1688,9 @@ isOneToOne: false
                            },
 "user_may_publish_into":
 { Args: { "p_collection_id": string }; Returns: boolean
+                           },
+"user_may_read_knowledge_object":
+{ Args: { "p_object_name": string }; Returns: boolean
                            },
 "user_may_review_knowledge":
 { Args: { "p_organisation_id": string }; Returns: boolean

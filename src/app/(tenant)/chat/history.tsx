@@ -11,36 +11,42 @@ import styles from "./chat.module.css";
 export function ConversationHistory({
   conversations,
   activeId,
+  onNewConversation,
 }: {
   conversations: readonly StoredConversation[];
   activeId: string | null;
+  /** Called when "New conversation" is followed in this page, before the navigation it starts. */
+  onNewConversation?: () => void;
 }) {
   return (
     <nav className={styles.history} aria-label="Your conversations">
       <details open>
         <summary>Your conversations</summary>
-        {conversations.length === 0 ? (
-          <p className={styles.notice}>No conversations yet.</p>
-        ) : (
-          <ul className={styles.historyList}>
-            <li>
-              <Link className={styles.historyLink} href="/chat" aria-current={activeId === null ? "page" : undefined}>
-                New conversation
+        <ul className={styles.historyList}>
+          {/* #659: offered with or without history, so an empty list still has a way to start over. */}
+          <li>
+            <Link
+              className={styles.historyLink}
+              href="/chat"
+              aria-current={activeId === null ? "page" : undefined}
+              onNavigate={onNewConversation}
+            >
+              New conversation
+            </Link>
+          </li>
+          {conversations.map((conversation) => (
+            <li key={conversation.id}>
+              <Link
+                className={styles.historyLink}
+                href={`/chat?c=${conversation.id}`}
+                aria-current={conversation.id === activeId ? "page" : undefined}
+              >
+                {conversation.expertKey} · {conversation.lastActivityAt.slice(0, 16)}
               </Link>
             </li>
-            {conversations.map((conversation) => (
-              <li key={conversation.id}>
-                <Link
-                  className={styles.historyLink}
-                  href={`/chat?c=${conversation.id}`}
-                  aria-current={conversation.id === activeId ? "page" : undefined}
-                >
-                  {conversation.expertKey} · {conversation.lastActivityAt.slice(0, 16)}
-                </Link>
-              </li>
-            ))}
-          </ul>
-        )}
+          ))}
+        </ul>
+        {conversations.length === 0 ? <p className={styles.notice}>No conversations yet.</p> : null}
       </details>
     </nav>
   );

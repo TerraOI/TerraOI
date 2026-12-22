@@ -46,17 +46,47 @@ export class RollbackError extends Error {
   }
 }
 
-/** Resolve the repo's wrangler binary so PATH is not required (and `pnpm exec` is not assumed). */
+/**
+ * Resolve the repo's wrangler so PATH is not required (and `pnpm exec` is not assumed). This is the
+ * package's JS entry, not the `node_modules/.bin` shim: on Windows the shim is a .CMD file, which only
+ * runs through cmd.exe, and cmd.exe re-splits and re-interprets the arguments.
+ */
 export function resolveWranglerBin(fromDir = process.cwd()) {
   let dir = fromDir;
   for (;;) {
-    const candidate = join(dir, "node_modules", ".bin", process.platform === "win32" ? "wrangler.CMD" : "wrangler");
+    const candidate = join(dir, "node_modules", "wrangler", "bin", "wrangler.js");
     if (existsSync(candidate)) return candidate;
     const parent = dirname(dir);
     if (parent === dir) break;
     dir = parent;
   }
   return "wrangler";
+}
+
+const isNodeScript = (bin) => bin.endsWith(".js");
+
+/** Run wrangler without a shell on every platform, so each argument arrives exactly as it was built. */
+export function execWrangler(bin, ...args) {
+  const [file, argv] = isNodeScript(bin) ? [process.execPath, [bin, ...args]] : [bin, args];
+  return execFileSync(file, argv, { encoding: "utf8", shell: false });
+}
+
+/**
+ * One argument as bash and PowerShell both read it, or undefined when they share no form (bash and
+ * PowerShell escape an embedded quote differently, and PowerShell also treats curly quotes as quotes).
+ */
+function quoteForBothShells(arg) {
+  if (/^[\w./:=-]+$/.test(arg)) return arg;
+  if (arg === "" || /["\u2018-\u201f\r\n]|\\$/.test(arg)) return undefined;
+  if (!arg.includes("'")) return `'${arg}'`;
+  return /[$`!]|\\\\/.test(arg) ? undefined : `"${arg}"`;
+}
+
+/** The command as one line to paste into PowerShell or bash; never a line that would run differently. */
+export function formatCommand([bin, ...args]) {
+  const argv = isNodeScript(bin) ? ["node", bin, ...args] : [bin, ...args];
+  const quoted = argv.map(quoteForBothShells);
+  return quoted.includes(undefined) ? `(not pasteable, argument list) ${JSON.stringify(argv)}` : quoted.join(" ");
 }
 
 /** Which Worker a command targets: `web` (default) or `extraction`. Anything else is refused. */
@@ -258,7 +288,7 @@ function main() {
   }
 
   const wranglerBin = resolveWranglerBin(dirname(fileURLToPath(import.meta.url)));
-  const exec = (...args) => execFileSync(args[0], args.slice(1), { encoding: "utf8", shell: process.platform === "win32" && /\.CMD$/i.test(args[0]) });
+  const exec = execWrangler;
   const depth = Number(flag("depth") ?? DEFAULT_DEPTH);
   const worker = flag("worker") ?? "web";
   try {
@@ -278,7 +308,7 @@ function main() {
       allowProduction: argv.includes("--allow-production"),
       depth,
     });
-    console.log(`${result.dryRun ? "dry-run, nothing executed:" : "executed:"} ${result.command.join(" ")}`);
+    console.log(`${result.dryRun ? "dry-run, nothing executed:" : "executed:"} ${formatCommand(result.command)}`);
     console.log(`target ${result.target.versionId} (${result.target.createdOn}${result.target.percentage ? ` ${result.target.percentage}%` : ""})`);
     if (!result.dryRun) console.log(String(result.output ?? "").trim());
   } catch (problem) {
