@@ -19,7 +19,8 @@
   "vars": {
     // Names only; values are owner deploy settings (T-004 §20.8).
     "TOI_SUPABASE_URL": "",
-    "TOI_STORAGE_BUCKET": "knowledge"
+    "TOI_STORAGE_BUCKET": "knowledge",
+    "TOI_WORKERS_AI_ACCOUNT_ID": ""
   },
   "env": {
     // The app Worker's env.staging binds OBJECT_URL_MINT to `terraoi-extraction-staging`, so the

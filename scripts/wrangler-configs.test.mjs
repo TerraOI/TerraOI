@@ -70,9 +70,12 @@ describe("the two configs agree with each other", () => {
     expect(self?.service).toBe(parsed.web.name);
   });
 
-  it("the extraction Worker's env.production declares JOB_DB as binding + placeholder id, and the vars it reads", () => {
+  it("the extraction Worker's env.production declares JOB_DB and CONFIG_DB as binding + placeholder id, and the vars it reads", () => {
     const prod = parsed.extraction.env.production;
-    expect(prod.hyperdrive).toEqual([{ binding: "JOB_DB", id: expect.stringMatching(/^<[^<>]+>$/) }]);
+    expect(prod.hyperdrive).toEqual([
+      { binding: "JOB_DB", id: expect.stringMatching(/^<[^<>]+>$/) },
+      { binding: "CONFIG_DB", id: expect.stringMatching(/^<[^<>]+>$/) },
+    ]);
     // vars are not inherited by a named environment, so production repeats the names (values stay owner settings).
     expect(Object.keys(prod.vars ?? {}).sort()).toEqual(Object.keys(parsed.extraction.vars).sort());
   });
