@@ -62,6 +62,14 @@ export function PilotForm({ siteKey }: { siteKey: string }) {
   const formEl = useRef<HTMLFormElement>(null);
   // Set only when a send comes back with field errors, so focus never moves on render or while typing.
   const focusFirstInvalid = useRef(false);
+  const sentEl = useRef<HTMLParagraphElement>(null);
+
+  // The confirmation replaces the whole form, and with it the button that had focus. A status region
+  // mounted with its text already in it is not reliably announced (WCAG 4.1.3), so focus goes to it.
+  // `phase` starts idle and only a send makes it sent, so this never runs on first render.
+  useEffect(() => {
+    if (phase === "sent") sentEl.current?.focus();
+  }, [phase]);
 
   // After a failed send, move focus to the first invalid field in DOM order (WCAG 3.3.1). A fieldset
   // cannot take focus, so its first control does.
@@ -185,7 +193,7 @@ export function PilotForm({ siteKey }: { siteKey: string }) {
 
   if (phase === "sent") {
     return (
-      <p className={styles.formSuccess} role="status">
+      <p ref={sentEl} className={styles.formSuccess} role="status" tabIndex={-1}>
         {INQUIRY_COPY.received}
       </p>
     );

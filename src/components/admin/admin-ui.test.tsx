@@ -7,6 +7,8 @@ vi.mock("next/link", () => ({
     <a href={href}>{children}</a>
   ),
 }));
+const refresh = vi.fn();
+vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: () => refresh() }) }));
 
 import { CreateCollectionForm } from "./create-collection-form";
 import { CreateProjectForm } from "./create-project-form";
@@ -17,6 +19,7 @@ import { RenameCollectionForm } from "./rename-collection-form";
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  refresh.mockClear();
 });
 
 describe("CreateProjectForm (T-202 PR-2b)", () => {
@@ -189,6 +192,50 @@ describe("InviteMemberForm (T-202 PR-2f)", () => {
     expect((await screen.findByRole("alert")).textContent).toContain(
       "You do not have permission to perform this action in this workspace.",
     );
+  });
+
+  // The invitation list under this form is server-rendered: only a re-read of the page shows the new row.
+  describe("re-reading the page for the invitation list", () => {
+    function invite() {
+      render(<InviteMemberForm csrfToken="csrf-token-4" />);
+      fireEvent.change(screen.getByLabelText("Email"), { target: { value: "field.tech@company1.test" } });
+      fireEvent.change(screen.getByLabelText("Role id"), {
+        target: { value: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Send invitation" }));
+    }
+
+    it("refreshes once after a successful invite", async () => {
+      vi.stubGlobal("fetch", async () => Response.json({ ok: true }, { status: 200 }));
+      invite();
+      expect((await screen.findByRole("status")).textContent).toContain("Invitation recorded.");
+      expect(refresh).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not refresh after a refusal", async () => {
+      vi.stubGlobal("fetch", async () =>
+        Response.json({ ok: false, code: "tenancy", message: "Not permitted here." }, { status: 403 }),
+      );
+      invite();
+      expect((await screen.findByRole("alert")).textContent).toContain("Not permitted here.");
+      expect(refresh).not.toHaveBeenCalled();
+    });
+
+    it("does not refresh after a success status whose body does not confirm it", async () => {
+      vi.stubGlobal("fetch", async () => new Response("<html>", { status: 200 }));
+      invite();
+      expect((await screen.findByRole("alert")).textContent).toContain("The invitation could not be sent.");
+      expect(refresh).not.toHaveBeenCalled();
+    });
+
+    it("does not refresh after a network error", async () => {
+      vi.stubGlobal("fetch", async () => {
+        throw new TypeError("network down");
+      });
+      invite();
+      expect((await screen.findByRole("alert")).textContent).toContain("temporarily unavailable");
+      expect(refresh).not.toHaveBeenCalled();
+    });
   });
 });
 

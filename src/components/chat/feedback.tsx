@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 
 import styles from "./feedback.module.css";
 
@@ -51,6 +51,17 @@ export function AnswerFeedback({
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState("");
   const fieldId = useId();
+  const toggle = useRef<HTMLButtonElement>(null);
+  // Set only when a correction was saved, so closing the editor by hand never moves focus.
+  const returnFocus = useRef(false);
+
+  // A saved correction unmounts the editor, and with it the button that had focus: hand focus back
+  // to the toggle that opened it. Done after the render, because the toggle is disabled while saving.
+  useEffect(() => {
+    if (!returnFocus.current) return;
+    returnFocus.current = false;
+    toggle.current?.focus();
+  }, [editing]);
 
   const pending = status === "pending";
   const locked = disabled || pending;
@@ -75,6 +86,7 @@ export function AnswerFeedback({
       setCurrent(kind);
       setStatus("saved");
       if (kind === "suggest_correction") {
+        returnFocus.current = true;
         setEditing(false);
         setText("");
       }
@@ -101,6 +113,7 @@ export function AnswerFeedback({
         {refused ? null : rateButton("useful")}
         {rateButton("incorrect")}
         <button
+          ref={toggle}
           type="button"
           className={styles.button}
           aria-pressed={current === "suggest_correction"}

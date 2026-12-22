@@ -2,6 +2,7 @@
 
 import { useState, type FormEvent } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 
 import styles from "./admin.module.css";
 
@@ -23,6 +24,7 @@ export function InviteMemberForm({ csrfToken }: InviteMemberFormProps) {
   const [email, setEmail] = useState("");
   const [roleId, setRoleId] = useState("");
   const [state, setState] = useState<SubmitState>({ kind: "idle" });
+  const router = useRouter();
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -48,6 +50,9 @@ export function InviteMemberForm({ csrfToken }: InviteMemberFormProps) {
       setState({ kind: "success" });
       setEmail("");
       setRoleId("");
+      // The invitation list under this form is rendered by the server: re-read it, or it keeps
+      // saying what was true before this invitation.
+      router.refresh();
     } catch {
       setState({
         kind: "error",

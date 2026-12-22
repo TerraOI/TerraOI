@@ -96,6 +96,20 @@ describe("PilotForm", () => {
     expect(screen.queryByRole("button", { name: /send/i })).toBeNull();
   });
 
+  it("moves focus to the confirmation that replaces the form, so it is read out (WCAG 4.1.3)", async () => {
+    respond(201, { status: "received" });
+    render(<PilotForm siteKey="site-key" />);
+    loadWidget();
+    fill();
+    act(() => send().focus());
+    await act(async () => fireEvent.click(send()));
+    const confirmation = screen.getByRole("status");
+    expect(confirmation.textContent).toBe("Thanks. We'll reply by email.");
+    expect(document.activeElement).toBe(confirmation);
+    // Focusable by script only: it is not a stop in the tab order.
+    expect(confirmation.getAttribute("tabindex")).toBe("-1");
+  });
+
   it("shows field errors next to their inputs on 400", async () => {
     respond(400, { fieldErrors: { email: "Enter a valid work email." } });
     render(<PilotForm siteKey="site-key" />);

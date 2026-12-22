@@ -469,6 +469,31 @@ describe("a failed ask leaves nothing half-shown (audit 2026-12-11)", () => {
     expect(items).toHaveLength(1);
     expect(items[0]?.textContent).toContain("Was grid four surveyed twice?");
   });
+
+  it("a request that got no response removes the pending turn and hands the question back", async () => {
+    const { view, box } = askWith(() => {
+      throw new TypeError("network down");
+    });
+    expect((await screen.findByRole("status")).textContent).toContain("before the assistant confirmed your question");
+    expect(view.container.querySelector('ul[aria-label="Progress"]')).toBeNull();
+    const items = view.container.querySelectorAll("ol > li");
+    expect(items).toHaveLength(1);
+    expect(items[0]?.textContent).toContain("Was grid four surveyed twice?");
+    await waitFor(() => expect(box.value).toBe("Was grid four surveyed twice?"));
+  });
+
+  it("a stream that opened and then failed keeps its turn: the server has stored the run", async () => {
+    const failing = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.error(new TypeError("connection reset"));
+      },
+    });
+    const { view } = askWith(() => new Response(failing, { status: 200, headers: { "content-type": "text/event-stream" } }));
+    expect((await screen.findByRole("status")).textContent).toContain("The answer is still being kept");
+    const items = view.container.querySelectorAll("ol > li");
+    expect(items).toHaveLength(2);
+    expect(items[0]?.textContent).toContain("Was grid four surveyed twice?");
+  });
 });
 
 describe("a failed ask keeps the typed question (audit 2026-12-21)", () => {
