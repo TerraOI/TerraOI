@@ -1,3 +1,4 @@
+import v8 from "node:v8";
 import { describe, expect, it } from "vitest";
 
 import { ascii, buildSyntheticPdf, deflateZlib } from "./fixtures";
@@ -180,5 +181,256 @@ describe("a /Pages node longer than the 4,096-byte dictionary window (ISO 32000-
     const result = await extractPdfTextLayer(bytes);
     expect(result).toMatchObject({ outcome: "extracted", notes: [] });
     expect(texts(result)).toEqual([`1: ${ONE}`, `2: ${TWO}`, `3: ${THREE_TEXT}`]);
+  });
+});
+
+// Bytes that made a page stale, missing, cut or garbled while the document still
+// came out as `extracted` with no note.
+type Extraction = Awaited<ReturnType<typeof extractPdfTextLayer>>;
+const pageTexts = (result: Extraction): string[] => result.pages.map((p) => `${p.page}: ${p.text}`);
+const contentObject = (n: number, text: string, dict = ""): string => {
+  const content = `BT /F1 12 Tf 72 720 Td (${text}) Tj ET`;
+  return `${n} 0 obj\n<< /Length ${content.length}${dict} >>\nstream\n${content}\nendstream\nendobj\n`;
+};
+const pdfOf = (...objects: string[]): Uint8Array => fromLatin1(`%PDF-1.7\n${objects.join("")}trailer\n<< /Root 1 0 R >>\nstartxref\n0\n%%EOF\n`);
+const CATALOG = "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n";
+const TREE = "2 0 obj\n<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>\nendobj\n";
+const pageObject = (n: number, contents: string, before = ""): string => `${n} 0 obj\n<< /Type /Page /Parent 2 0 R ${before}/Contents ${contents} >>\nendobj\n`;
+const TWO_PAGES = [pageObject(3, "5 0 R"), pageObject(4, "6 0 R"), contentObject(5, "Page one."), contentObject(6, "Page two.")];
+const BOTH = ["1: Page one.", "2: Page two."];
+const expectRouted = (result: Extraction, ...notes: string[]): void => {
+  expect(result).toMatchObject({ outcome: "no_text_layer", pages: [], text: "" });
+  expect(result.notes).toEqual([...notes, "no_text_layer"]);
+};
+
+describe("the bytes `stream` inside a string are not the keyword (ISO 32000-1 §7.3.4, §7.3.8)", () => {
+  it("an incremental update after an annotation saying Upstream gauge is read, not the stale page", async () => {
+    // The annotation ran on to the next `endstream` in the file: the new page object went into it.
+    const bytes = pdfOf(
+      CATALOG,
+      TREE,
+      ...TWO_PAGES,
+      "9 0 obj\n<< /Type /Annot /Subtype /Text /Contents (Upstream gauge) >>\nendobj\n",
+      pageObject(3, "10 0 R", "/Annots [9 0 R] "),
+      contentObject(10, "Page one, NEW."),
+    );
+    const result = await extractPdfTextLayer(bytes);
+    expect(result).toMatchObject({ outcome: "extracted", notes: [] });
+    expect(pageTexts(result)).toEqual(["1: Page one, NEW.", "2: Page two."]);
+  });
+
+  it.each([
+    ["a link to .../upstream", "9 0 obj\n<< /Type /Annot /A << /S /URI /URI (https://example.test/upstream) >> >>\nendobj\n"],
+    ["a string object", "9 0 obj\n(Upstream hydrology report)\nendobj\n"],
+    ["an array of inline annotations", "9 0 obj\n[<< /Contents (Upstream gauge) >> /Upstream]\nendobj\n"],
+    ["a comment", "9 0 obj\n<< /A 1 >> % upstream\nendobj\n"],
+    ["a title with no endobj after it", "9 0 obj\n<< /Title (Upstream) >>\n"],
+  ])("%s before the page tree keeps both pages, in /Kids order", async (_label, object) => {
+    const kids = TREE.replace("[3 0 R 4 0 R]", "[4 0 R 3 0 R]");
+    const result = await extractPdfTextLayer(pdfOf(CATALOG, object, kids, ...TWO_PAGES));
+    expect(result).toMatchObject({ outcome: "extracted", notes: [] });
+    expect(pageTexts(result)).toEqual(["1: Page two.", "2: Page one."]);
+  });
+
+  it("an Info title Upstream hydrology report costs no page", async () => {
+    const info = "9 0 obj\n<< /Title (Upstream hydrology report) /Producer (synthetic) >>\nendobj\n";
+    const result = await extractPdfTextLayer(pdfOf(info, CATALOG, TREE, ...TWO_PAGES));
+    expect(result).toMatchObject({ outcome: "extracted", notes: [] });
+    expect(pageTexts(result)).toEqual(BOTH);
+  });
+
+  it("a page dictionary with an inline link to .../upstream is still read, and so is the page after it", async () => {
+    const annotations = "/Annots [<< /Subtype /Link /Rect [0 0 9 9] /A << /S /URI /URI (https://example.test/upstream) >> >>] ";
+    const result = await extractPdfTextLayer(pdfOf(CATALOG, TREE, pageObject(3, "5 0 R", annotations), ...TWO_PAGES.slice(1)));
+    expect(result).toMatchObject({ outcome: "extracted", notes: [] });
+    expect(pageTexts(result)).toEqual(BOTH);
+  });
+
+  it("a page cut at an endobj in a string before its /Contents routes, one that closes with no /Contents is blank", async () => {
+    // Cut there, the page said nothing of its /Contents: a blank page, with no note.
+    const cut = pdfOf(CATALOG, TREE, pageObject(3, "5 0 R", "/T (where endobj goes) "), ...TWO_PAGES.slice(1));
+    expectRouted(await extractPdfTextLayer(cut), "content_stream_missing");
+    for (const end of [">>", "/Foo >> >>"]) {
+      const blank = `3 0 obj\n<< /Type /Page /Parent 2 0 R /T (no more) ${end}\nendobj\n`;
+      const result = await extractPdfTextLayer(pdfOf(CATALOG, TREE, blank, ...TWO_PAGES.slice(1)));
+      expect(result, end).toMatchObject({ outcome: "extracted", notes: [] });
+      expect(pageTexts(result), end).toEqual(["1: ", "2: Page two."]);
+    }
+  });
+
+  it("a content stream whose dictionary holds stream in a string is read by its own /Length", async () => {
+    // The data holds both keywords too: only the /Length after the string places its end.
+    const text = "see endstream endobj 7 0 obj";
+    const content = contentObject(5, text).replace("<< ", "<< /T (stream) ");
+    const result = await extractPdfTextLayer(pdfOf(CATALOG, TREE, TWO_PAGES[0] ?? "", TWO_PAGES[1] ?? "", content, contentObject(6, "Page two.")));
+    expect(result).toMatchObject({ outcome: "extracted", notes: [] });
+    expect(pageTexts(result)).toEqual([`1: ${text}`, "2: Page two."]);
+  });
+});
+
+describe("strings and operators are read in runs, with the characters they always had", () => {
+  it("a literal of escapes, octal, continuations, nesting and NUL, and a hex string of odd digits and junk", async () => {
+    const literal = "(a\\(b\\)c\\\\d(e(f))\\q\\101\\60x\\1019\\\r\nG\\\nH\\\rI\\\r\x00)";
+    const result = await onePage(`BT ${literal} Tj T* <4 1 zz42\n4> Tj T* (cut\\) Tj`);
+    expect(result.outcome).toBe("extracted");
+    expect(result.pages[0]?.text).toBe("a(b)c\\d(e(f))qA0xA9GHI\uFFFD\nAB@");
+  });
+
+  it("strings longer than a chunk keep every character", async () => {
+    const long = Array.from({ length: 3_000 }, (_, i) => `n${i}\\051\\n`).join("");
+    const hex = Array.from({ length: 20_001 }, (_, i) => (0x41 + (i % 26)).toString(16)).join(" ");
+    const result = await onePage(`BT (${long}) Tj T* <${hex}> Tj T* ${"q".repeat(20_000)} (end) Tj ET`, true);
+    const lines = Array.from({ length: 3_000 }, (_, i) => `n${i})`);
+    expect(result.pages[0]?.text).toBe([...lines, Array.from({ length: 20_001 }, (_, i) => String.fromCharCode(0x41 + (i % 26))).join(""), "end"].join("\n"));
+  });
+});
+
+describe("one string that is the whole of a page's content is held as flat text", () => {
+  /** The most heap in use at any collection during `run`, or at its end, over what was live before it. */
+  const peakHeapGrowth = async (run: () => Promise<void>): Promise<number> => {
+    v8.queryObjects(class {}, { format: "count" }); // a full collection first: no garbage in the baseline
+    const before = v8.getHeapStatistics().used_heap_size;
+    const profiler = new v8.GCProfiler();
+    profiler.start();
+    await run();
+    const atEnd = v8.getHeapStatistics().used_heap_size;
+    const collections = profiler.stop().statistics;
+    return Math.max(atEnd, ...collections.map((gc) => gc.beforeGC.heapStatistics.usedHeapSize)) - before;
+  };
+  const CHARS = 8 * 1024 * 1024;
+
+  // Not a clock and not a heap that runs out: what is held. Built with a `+=` a character, or with
+  // `replaceAll` over the NULs, each string kept a node for every character until it was read.
+  it.each([
+    ["a literal string", `(${"synthetic text. ".repeat(CHARS / 16)})`, "extracted"],
+    ["a literal string of NULs", `(${"\0".repeat(CHARS)})`, "no_text_layer"],
+    ["a hex string", `<${"73796E7468657469632074657874206F".repeat(CHARS / 16)}>`, "extracted"],
+  ])("%s of 8 MB", async (_label, string, outcome) => {
+    const bytes = await buildSyntheticPdf({ pages: [{ content: `BT ${string} Tj ET`, compressed: true }] });
+    let result: Extraction | undefined;
+    const growth = await peakHeapGrowth(async () => {
+      result = await extractPdfTextLayer(bytes);
+    });
+    expect(result?.outcome).toBe(outcome);
+    expect(growth).toBeLessThan(200 * 1024 * 1024);
+  }, 30_000);
+});
+
+describe("a page content stream with a /Predictor routes (ISO 32000-1 §7.4.4.4)", () => {
+  const TEXT = "Ordinary page text.";
+  const document = async (parms: string, objects = "", dict = "/Filter /FlateDecode"): Promise<Uint8Array> => {
+    const data = latin1(await deflateZlib(ascii(`BT /F1 12 Tf 72 720 Td (${TEXT}) Tj ET`)));
+    return pdfOf(CATALOG, TREE.replace(" 4 0 R", ""), pageObject(3, "5 0 R"), `5 0 obj\n<< /Length ${data.length} ${dict} ${parms} >>\nstream\n${data}\nendstream\nendobj\n`, objects);
+  };
+
+  it.each([
+    ["PNG rows", "/DecodeParms << /Predictor 12 /Columns 4 >>", ""],
+    ["TIFF differences", "/DecodeParms << /Columns 4 /Predictor 2 >>", ""],
+    ["an array of parameters", "/DecodeParms [<< /Predictor 15 >>]", ""],
+    ["the abbreviated key", "/DP << /Predictor 12 >>", ""],
+    ["escaped names", "/Decode#50arms << /Predicto#72 12 >>", ""],
+    ["a comment before each value", "/DecodeParms %c\n << /Predictor %c\n 12 >>", ""],
+    ["an indirect dictionary", "/DecodeParms 8 0 R", "8 0 obj\n<< /Predictor 12 /Columns 4 >>\nendobj\n"],
+    ["an indirect dictionary in an array", "/DecodeParms [8 0 R]", "8 0 obj\n<< /Predictor 12 >>\nendobj\n"],
+    ["an indirect /Predictor", "/DecodeParms << /Predictor 8 0 R >>", "8 0 obj\n12\nendobj\n"],
+    ["parameters not in the file", "/DecodeParms 8 0 R", ""],
+    ["parameters that name themselves", "/DecodeParms 8 0 R", "8 0 obj\n[8 0 R]\nendobj\n"],
+    ["parameters that are no dictionary", "/DecodeParms (x)", ""],
+  ])("%s", async (_label, parms, objects) => {
+    expectRouted(await extractPdfTextLayer(await document(parms, objects)), "unsupported_filter_predictor");
+  });
+
+  it.each([
+    ["no parameters", "", ""],
+    ["/Predictor 1, no prediction", "/DecodeParms << /Predictor 1 /Columns 4 >>", ""],
+    ["parameters that name no predictor", "/DecodeParms [<< /Columns 72 >>]", ""],
+    ["null parameters", "/DecodeParms null", ""],
+    ["an array of null", "/DecodeParms [null]", ""],
+    ["an indirect dictionary without one", "/DecodeParms 8 0 R", "8 0 obj\n<< /Columns 4 >>\nendobj\n"],
+    ["a /Predictor in a string", "/T (/DecodeParms << /Predictor 12 >>)", ""],
+  ])("%s: still extracted", async (_label, parms, objects) => {
+    const result = await extractPdfTextLayer(await document(parms, objects));
+    expect(result).toMatchObject({ outcome: "extracted", text: TEXT, notes: [] });
+  });
+
+  it("parameters an object stream redefines route: the revision read may be stale (§7.5.6)", async () => {
+    // Read at top level they name no predictor; the revision does, and the page would come out garbled.
+    const header = "8 0 ";
+    const data = latin1(await deflateZlib(ascii(`${header}<< /Predictor 12 /Columns 4 >>`)));
+    const revision = `60 0 obj\n<< /Type /ObjStm /N 1 /First ${header.length} /Length ${data.length} /Filter /FlateDecode >>\nstream\n${data}\nendstream\nendobj\n`;
+    const objects = `8 0 obj\n<< /Columns 4 >>\nendobj\n${revision}`;
+    expectRouted(await extractPdfTextLayer(await document("/DecodeParms 8 0 R", objects)), "page_object_missing");
+  });
+
+  it("reads parameters named many times once", async () => {
+    // Read at each reference, these were 100,000 times 100 KB: the case did not finish.
+    const objects = `8 0 obj\n<< ${"/A 1 ".repeat(20_000)}>>\nendobj\n9 0 obj\n[${"8 0 R ".repeat(100_000)}]\nendobj\n`;
+    expect(await extractPdfTextLayer(await document("/DecodeParms 9 0 R", objects))).toMatchObject({ outcome: "extracted", text: TEXT });
+  });
+});
+
+describe("an uncompressed page whose /Length no endstream follows routes (ISO 32000-1 §7.3.8.1)", () => {
+  const CONTENT = "BT /F1 12 Tf 72 720 Td (First half) Tj T* (second half) Tj ET";
+  const document = (length: number, eol = "\n"): Uint8Array =>
+    pdfOf(CATALOG, TREE.replace(" 4 0 R", ""), pageObject(3, "5 0 R"), `5 0 obj\n<< /Length ${length} >>\nstream\n${CONTENT}${eol}endstream\nendobj\n`);
+
+  it.each([
+    ["cuts the page", 40],
+    ["empties it", 0],
+    ["runs into endstream", CONTENT.length + 4],
+  ])("a /Length that %s", async (_label, length) => {
+    expectRouted(await extractPdfTextLayer(document(length)), "content_stream_missing");
+  });
+
+  it.each([
+    ["LF", "\n"],
+    ["CR LF", "\r\n"],
+    ["CR", "\r"],
+    ["nothing", ""],
+    ["CR LF and spaces", "\r\n   "],
+    ["a NUL and LF", "\x00\n"],
+    ["100 spaces", " ".repeat(100)],
+  ])("a right /Length with %s before endstream: extracted", async (_label, eol) => {
+    const result = await extractPdfTextLayer(document(CONTENT.length, eol));
+    expect(result).toMatchObject({ outcome: "extracted", text: "First half\nsecond half", notes: [] });
+  });
+
+  it("a /Length that counts the EOL: extracted", async () => {
+    expect(await extractPdfTextLayer(document(CONTENT.length + 1))).toMatchObject({ outcome: "extracted", notes: [] });
+  });
+});
+
+describe("a comment is white space in /Contents and /Kids (ISO 32000-1 §7.2.3)", () => {
+  const kids = (value: string): string => `2 0 obj\n<< /Type /Pages /Kids ${value} /Count 2 >>\nendobj\n`;
+  const document = (tree: string, contents: string, objects = ""): Uint8Array => pdfOf(CATALOG, tree, pageObject(3, contents), ...TWO_PAGES.slice(1), objects);
+
+  it.each([
+    ["before a /Contents reference", TREE, "% the page\n 5 0 R", ""],
+    ["inside a /Contents reference", TREE, "5 %a\n0 %b\rR", ""],
+    ["before a /Contents array", TREE, "% [6 0 R]\n[5 0 R]", ""],
+    ["in a /Contents array, holding a ] and a reference", TREE, "[ % ] 6 0 R\n 5 0 R %]\n]", ""],
+    ["in an indirect /Contents array", TREE, "8 0 R", "8 0 obj\n%[\n[ % ] 6 0 R\n 5 0 R ]\nendobj\n"],
+    ["before a /Kids array", kids("% [4 0 R]\n[3 0 R 4 0 R]"), "5 0 R", ""],
+    ["in a /Kids array", kids("[3 0 R % ] 9 0 R\n 4 0 R]"), "5 0 R", ""],
+  ])("%s: both pages are read", async (_label, tree, contents, objects) => {
+    const result = await extractPdfTextLayer(document(tree, contents, objects));
+    expect(result).toMatchObject({ outcome: "extracted", notes: [] });
+    expect(pageTexts(result)).toEqual(BOTH);
+  });
+
+  it.each([
+    ["a /Contents that is a string", TREE, "(5 0 R)", "content_stream_missing"],
+    ["a /Contents array with an element that is no reference", TREE, "[5 0 R 6 0]", "content_stream_missing"],
+    ["a /Kids array with an inline page", kids("[<< /Type /Page /Contents 5 0 R >> 4 0 R]"), "5 0 R", "page_tree_fallback page_object_missing"],
+  ])("%s routes, never dropped without a note", async (_label, tree, contents, notes) => {
+    expectRouted(await extractPdfTextLayer(document(tree, contents)), ...notes.split(" "));
+  });
+
+  it("reads the page's own /Contents past an annotation's, and a null one is a blank page", async () => {
+    const annotated = pageObject(3, "[5 0 R]", "/Annots [<< /Contents (a [note] % no comment) /Dest [9 0 R /Fit] >>] ");
+    const both = await extractPdfTextLayer(pdfOf(CATALOG, TREE, annotated, ...TWO_PAGES.slice(1)));
+    expect(both).toMatchObject({ outcome: "extracted", notes: [] });
+    expect(pageTexts(both)).toEqual(BOTH);
+    expect(pageTexts(await extractPdfTextLayer(document(TREE, "null")))).toEqual(["1: ", "2: Page two."]);
   });
 });

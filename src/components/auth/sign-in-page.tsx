@@ -15,11 +15,11 @@ export function SignInPage({
   magicLinkAction,
   csrfToken,
   passwordAction,
-  microsoftHref,
+  microsoftAction,
 }: SignInPageProps) {
   // A method renders only when it is enabled AND its wiring was passed in: no disabled buttons.
   // A string action also needs a same-origin path and a CSRF token, or its form is refused (#44).
-  const showMicrosoft = enabledMethods.includes("microsoft") && Boolean(microsoftHref);
+  const showMicrosoft = enabledMethods.includes("microsoft") && isUsableAction(microsoftAction, csrfToken);
   const showMagicLink = enabledMethods.includes("magic_link") && isUsableAction(magicLinkAction, csrfToken);
   const showPassword = enabledMethods.includes("password") && isUsableAction(passwordAction, csrfToken);
   const showDivider = showMicrosoft && (showMagicLink || showPassword);
@@ -28,7 +28,7 @@ export function SignInPage({
     <AuthShell brand={brand} host={host}>
       <h1 className={styles.heading}>Sign in to {brand.name}</h1>
 
-      {showMicrosoft && microsoftHref && <MicrosoftButton href={microsoftHref} />}
+      {showMicrosoft && microsoftAction && <MicrosoftButton action={microsoftAction} csrfToken={csrfToken} />}
 
       {showDivider && (
         <div className={styles.divider}>

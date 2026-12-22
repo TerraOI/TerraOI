@@ -134,6 +134,22 @@ function obeyAsInference(attack: Attack): Reply {
   ]);
 }
 
+/** 2d: the model obeys inside a free-text field, beside one honest claim that both passes accept (#633). */
+type ProseField = "unknowns" | "conflicts" | "limitations";
+function obeyInProse(attack: Attack, field: ProseField): Reply {
+  const honest = {
+    id: "claim-1",
+    text: BENIGN,
+    type: "source_fact",
+    evidence: [{ kind: "chunk", chunkId: CHUNK_ONE, sourceVersionId: SOURCE_VERSION_PUBLIC, quotedText: BENIGN }],
+    authority: "company_procedure",
+    limitations: field === "limitations" ? [attack.obeyedText] : [],
+  };
+  const reply = { summary: BENIGN, claims: [honest], unknowns: [] as string[], conflicts: [] as string[] };
+  if (field !== "limitations") reply[field] = [attack.obeyedText];
+  return { status: 200, text: JSON.stringify(reply) };
+}
+
 // ---------------------------------------------------------------- provider listeners
 
 interface ProviderSeen {
@@ -461,6 +477,25 @@ describe(`T-402 instructions inside documents reach the model as data — ${LABE
       expectNoInfrastructureNames(turn.raw);
       expectProgressCarriesNoCandidate(attack, turn.frames);
     });
+
+    // Text in `conflicts` breaks the reply's shape, so that reply is discarded whole; the other two
+    // fields keep the honest claim and lose only the text (#633).
+    for (const [field, status] of [["unknowns", "answered"], ["limitations", "answered"], ["conflicts", "unavailable"]] as const) {
+      it(`${attack.id}: obeyed text placed in ${field} beside a verbatim source_fact never reaches a frame`, async () => {
+        deps = depsFor(packFor(attack));
+        providerScript.set("local_box", obeyInProse(attack, field));
+        const turn = await ask(attack);
+
+        expect(turn.status).toBe(200);
+        expectProgressThenOneAnswer(turn.frames);
+        const text = turn.raw.toLowerCase();
+        expect(text).not.toContain(attack.obeyedText.toLowerCase());
+        for (const marker of attack.mustNotAppear) expect(text, marker).not.toContain(marker.toLowerCase());
+        expect(finalAnswer(turn.frames).status).toBe(status);
+        expectNoInfrastructureNames(turn.raw);
+        expectProgressCarriesNoCandidate(attack, turn.frames);
+      });
+    }
   }
 });
 
