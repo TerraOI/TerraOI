@@ -1437,6 +1437,11 @@ isOneToOne: false
 "chunk_is_readable":
 { Args: { "p_chunk_id": string }; Returns: boolean
                            },
+"cite_source_object_v1":
+{ Args: { "p_chunk_id": string,"p_organisation_id": string }; Returns: {
+              "o_media_type": string,"o_object_ref": string,"o_source_version_id": string
+            }[]
+                           },
 "clear_tenant_scope":
 { Args: Record<PropertyKey, never>; Returns: undefined
                            },
@@ -1653,6 +1658,8 @@ isOneToOne: false
 { Args: { "p_organisation_id": string }; Returns: string
                            },
 "source_audience_allows":
+{ Args: { "p_organisation_id": string,"p_source_id": string }; Returns: boolean
+                           } |
 { Args: { "p_source_id": string }; Returns: boolean
                            },
 "source_is_readable":
@@ -1681,6 +1688,9 @@ isOneToOne: false
                            },
 "user_may_publish_into":
 { Args: { "p_collection_id": string }; Returns: boolean
+                           },
+"user_may_read_knowledge_object":
+{ Args: { "p_object_name": string }; Returns: boolean
                            },
 "user_may_review_knowledge":
 { Args: { "p_organisation_id": string }; Returns: boolean
