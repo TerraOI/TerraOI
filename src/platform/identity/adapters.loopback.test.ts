@@ -116,6 +116,7 @@ const tenancyReads: Array<[string, () => Promise<unknown>]> = [
       return read({ host: HOST, accessToken: ACCESS_TOKEN });
     },
   ],
+  ["entraSignInAvailable", () => ports().entraSignInAvailable(HOST)],
 ];
 
 describe.each(["before_headers", "mid_body"] as const)("a Supabase that stalls %s", (mode) => {

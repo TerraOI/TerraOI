@@ -31,7 +31,7 @@ function signIn(brand: SignInBrand, host?: string) {
       status="link_sent"
       magicLinkAction={() => {}}
       passwordAction={() => {}}
-      microsoftHref="/auth/microsoft"
+      microsoftAction={() => {}}
     />
   );
 }

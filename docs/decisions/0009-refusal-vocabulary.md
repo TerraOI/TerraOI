@@ -1,8 +1,8 @@
 # ADR-0009 A refusal names its sentence: four templates, and the key that records which one ran
 
-Status: **accepted** — this records the supervisor's decision on [#97](https://github.com/TerraOI/TerraOI/issues/97), restated on [#137](https://github.com/TerraOI/TerraOI/issues/137) (2026-11-09), with key↔status coherence ruled on [#151](https://github.com/TerraOI/TerraOI/pull/151) (2026-11-18) and `insufficient_support` unknowns closed on [#210](https://github.com/TerraOI/TerraOI/issues/210) (2026-11-20), and the withheld resume keyed `no_evidence` on [#178](https://github.com/TerraOI/TerraOI/pull/178) (2026-11-20). The implementation lands in the PR that carries this file: `src/contracts/expert-definition.ts`, `src/contracts/answer.ts`, `src/platform/agents/compose.ts` and their tests.
+Status: **accepted** — this records the supervisor's decision on [#97](https://github.com/TerraOI/TerraOI/issues/97), restated on [#137](https://github.com/TerraOI/TerraOI/issues/137) (2026-11-09), with key↔status coherence ruled on [#151](https://github.com/TerraOI/TerraOI/pull/151) (2026-11-18) and `insufficient_support` unknowns closed on [#210](https://github.com/TerraOI/TerraOI/issues/210) (2026-11-20), `answered` and `partial` results ruled on [#633](https://github.com/TerraOI/TerraOI/issues/633) (2026-12-22), and the withheld resume keyed `no_evidence` on [#178](https://github.com/TerraOI/TerraOI/pull/178) (2026-11-20). The implementation lands in the PR that carries this file: `src/contracts/expert-definition.ts`, `src/contracts/answer.ts`, `src/platform/agents/compose.ts` and their tests.
 Plan refs: §9.3 (nothing unverified reaches the employee), §12.1 (the answer contract, withheld `requirement` claims), §14.1 (eval scoring), F20/F22 (run audit)
-Deciders: supervisor (#97, #137, #151 B1, #210, #178 B11) · Lane 2 (implementation) · Date: 2026-11-10
+Deciders: supervisor (#97, #137, #151 B1, #210, #178 B11, #633) · Lane 2 (implementation) · Date: 2026-11-10
 
 ## Context
 
@@ -71,4 +71,19 @@ The key chooses the sentence, not the status. A pair outside this table can neve
 
 ## `insufficient_support` unknowns are platform-authored ([#210](https://github.com/TerraOI/TerraOI/issues/210))
 
-On an `insufficient_support` refusal, `Answer.unknowns` is a closed, platform-authored set — the same pattern as the `no_evidence` and `unavailable` branches — and `conflicts` is empty. Composer prose does not pass: on an all-dropped run that text is unverified and can describe the withheld claim (plan §9.3, AGENTS.md §4.5, #97). At least one unknown entry must be present so the employee sees why there is no answer. Unknowns on a `partial` answer are not covered by this ruling and may still carry composer-emitted strings.
+On an `insufficient_support` refusal, `Answer.unknowns` is a closed, platform-authored set — the same pattern as the `no_evidence` and `unavailable` branches — and `conflicts` is empty. Composer prose does not pass: on an all-dropped run that text is unverified and can describe the withheld claim (plan §9.3, AGENTS.md §4.5, #97). At least one unknown entry must be present so the employee sees why there is no answer. Unknowns on `answered` and `partial` results were left open here and are ruled in the next section.
+
+## Composer prose never reaches the user on any result ([#633](https://github.com/TerraOI/TerraOI/issues/633))
+
+Owner ruling, 2026-12-22 ([#633](https://github.com/TerraOI/TerraOI/issues/633#issuecomment-7964820088)). On `answered` and `partial` results, text the compose model writes in `unknowns`, `conflicts` and claim `limitations` never reaches the user, whether or not pass 2 ran. Compose replaces it before the answer is stored, so a resumed or reopened answer carries the platform's wording too.
+
+| field | what the composer supplies | what the answer carries |
+|---|---|---|
+| `unknowns` | strings, read only as "something is not covered" | one fixed sentence if it listed any, else `[]` |
+| `limitations` (each surviving claim) | strings, read only as "this claim has a limit" | one fixed sentence if it listed any, else `[]` |
+| `conflicts` | pairs of claim ids | one fixed sentence saying the sources "may" disagree, if both claims of any pair survive; else `[]` |
+
+- **Why not verify each entry:** a cited span cannot support an absence, so pass 2 cannot check an `unknowns` entry. The conflict wording says "may" because the composer reported the disagreement and nothing verified it.
+- **A reply that writes text in `conflicts`** breaks the compose schema. It is `invalid_output`, and the chain advances. A pair that names a dropped, withheld or unknown claim is ignored.
+- **Contract:** `src/contracts/answer.ts` does not change.
+- **Accepted cost:** the employee sees that something is not covered, but not what.

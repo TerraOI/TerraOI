@@ -219,6 +219,16 @@ describe("a posted identity is refused before anything happens", () => {
     expect(h.store.calls).toEqual([]);
   });
 
+  it("400s a question sent with an attachment, before any session, run or write", async () => {
+    const harness = httpHarness();
+    const result = await harness.ask(body({ attachmentIds: ["att-do-not-echo-0001"] }));
+    expect(result.status).toBe(400);
+    expect(result.json.error).toBe("invalid_question");
+    expect(result.text).not.toContain("att-do-not-echo");
+    expect(harness.sessionCalls()).toBe(0);
+    expect(result.runDepsCalls()).toBe(0);
+  });
+
   it("400s a body with no question in it", async () => {
     const h = httpHarness();
     const result = await h.ask(body({ messages: [{ role: "assistant", parts: [{ type: "text", text: "talking for the user" }] }] }));
