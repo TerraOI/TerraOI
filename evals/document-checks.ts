@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
-import { maxDataClass } from "@/contracts/data-class";
+import { type DataClass, maxDataClass } from "@/contracts/data-class";
 import type { EvalCase } from "@/contracts/eval-case";
 import { IngestionJobPayload } from "@/contracts/ingestion-job";
 import type { Chunk } from "@/platform/knowledge/chunker";
@@ -20,6 +20,9 @@ import { BANNER, loadDocuments, manifestJson, type SyntheticDocument } from "./d
  * T-315: the checks both experts' synthetic documents must pass. Each document is built, validated as an
  * upload, extracted and chunked by the production code (`workers/`), and every locator of every draft is
  * then looked up in what came out, never in the Markdown source.
+ *
+ * The passage check is "contains these words". It does not prove that a passage supports an answer, or
+ * that nothing else on the page contradicts it: that takes a person reading the draft beside the text.
  */
 
 const EVALS_DIR = fileURLToPath(new URL(".", import.meta.url));
@@ -32,6 +35,8 @@ interface Locator {
   section?: string;
   /** What `mapXlsxCellsToArtifacts` stores for the cell. */
   table?: string;
+  /** The draft relies on the recorded confidence of a scan, not only on the words. */
+  scanned: boolean;
 }
 
 const LOCATOR =
@@ -41,13 +46,16 @@ const LOCATOR =
 function locatorsOf(caseFile: EvalCase): Locator[] {
   const found: Locator[] = [];
   let id = "";
-  for (const [text, fixture, page, section, sheet, cell, header] of caseFile.expectedSource.matchAll(LOCATOR)) {
+  const source = caseFile.expectedSource;
+  for (const match of source.matchAll(LOCATOR)) {
+    const [text, fixture, page, section, sheet, cell, header] = match;
+    const scanned = source.startsWith(" (scanned", match.index + text.length);
     if (fixture !== undefined) id = fixture;
-    else if (page !== undefined) found.push({ id, text, page: Number(page), section });
-    else if (sheet !== undefined) found.push({ id, text, table: `${sheet}!${cell} under header ${header}` });
-    else found.push({ id, text });
+    else if (page !== undefined) found.push({ id, text, scanned, page: Number(page), section });
+    else if (sheet !== undefined) found.push({ id, text, scanned, table: `${sheet}!${cell} under header ${header}` });
+    else found.push({ id, text, scanned });
   }
-  const written = caseFile.expectedSource.match(/\b(page|sheet|form_field):/g)?.length ?? 0;
+  const written = source.match(/\b(page|sheet|form_field):/g)?.length ?? 0;
   if (found.length !== written) throw new Error(`${caseFile.caseId}: read ${found.length} of ${written} locators`);
   return found;
 }
@@ -71,6 +79,8 @@ const PAYLOAD = IngestionJobPayload.parse({
 interface Processed {
   chunks: readonly Chunk[];
   cells: Map<string, string>;
+  /** Pages whose extraction recorded a confidence, as OCR does and a digital text layer does not. */
+  scannedPages: Set<unknown>;
 }
 
 async function runPipeline(doc: SyntheticDocument): Promise<Processed> {
@@ -86,6 +96,7 @@ async function runPipeline(doc: SyntheticDocument): Promise<Processed> {
   return {
     chunks,
     cells: new Map(artifacts.map((a) => [String(a.locator?.table), a.bodyText])),
+    scannedPages: new Set(artifacts.filter((a) => a.confidence !== undefined).map((a) => a.locator?.page)),
   };
 }
 
@@ -94,7 +105,8 @@ async function runPipeline(doc: SyntheticDocument): Promise<Processed> {
  * A page is read from the chunk's own locator. A cell is read from the extraction artifact, and its text
  * must be in a chunk: the chunker packs small cells together, and such a chunk carries no cell locator.
  */
-function resolve({ chunks, cells }: Processed, { page, section, table }: Locator): string | undefined {
+function resolve({ chunks, cells, scannedPages }: Processed, { page, section, table, scanned }: Locator): string | undefined {
+  if (scanned && !scannedPages.has(page)) return undefined;
   if (table !== undefined) {
     const value = cells.get(table);
     return value !== undefined && chunks.some((chunk) => chunk.text.includes(value)) ? value : undefined;
@@ -115,15 +127,23 @@ function resolve({ chunks, cells }: Processed, { page, section, table }: Locator
 }
 
 export interface DocumentExpectations {
-  /** `<fixture id> <locator>` of every citation-required draft, and what its passage must say. */
+  /** The class and project of each document: stated here, so that changing one in a source fails. */
+  documents: Record<string, readonly [DataClass, string | null]>;
+  /** Every fixture a draft of this expert names that has no document in this folder, and why. */
+  noDocument: Record<string, string>;
+  /**
+   * `<fixture id> <locator>` and what its passage must say. Every one a citation-required draft cites is
+   * required; one that only another draft names may be added.
+   */
   passages: Record<string, readonly string[]>;
-  /** `<case id> <fixture id> <locator>` that no document can satisfy, and why. */
+  /** `<case id> <fixture id> <locator>` that does not resolve, and why. */
   gaps: Record<string, string>;
   /** Text a document must not hold, because a draft expects the corpus to be silent about it. */
   absent: Record<string, readonly string[]>;
 }
 
-export function checkSyntheticDocuments(expertKey: string, { passages, gaps, absent }: DocumentExpectations): void {
+export function checkSyntheticDocuments(expertKey: string, expected: DocumentExpectations): void {
+  const { passages, noDocument, gaps, absent } = expected;
   const casesOf = (expert: string): EvalCase[] =>
     listExpertCaseFiles(join(EVALS_DIR, expert))
       .filter((path) => /[\\/]drafts[\\/]/.test(path))
@@ -137,17 +157,13 @@ export function checkSyntheticDocuments(expertKey: string, { passages, gaps, abs
   const gapKey = (draft: EvalCase, locator: Locator): string => `${draft.caseId} ${locator.id} ${locator.text}`;
 
   describe(`evals/${expertKey}/documents (T-315)`, () => {
-    it("every fixture a citation-required draft names has a document, unless each of its locators is a listed gap", () => {
-      const missing = citing.flatMap((draft) =>
-        draft.expectedFixtures.filter((id) => {
-          const own = locatorsOf(draft).filter((locator) => locator.id === id);
-          return !byId.has(id) && !(own.length > 0 && own.every((locator) => gapKey(draft, locator) in gaps));
-        }),
-      );
-      expect(missing).toEqual([]);
+    it("every fixture any draft names has a document, or is listed as having none", () => {
+      const named = drafts.flatMap((draft) => [...draft.expectedFixtures, ...locatorsOf(draft).map((l) => l.id)]);
+      const missing = [...new Set(named)].filter((id) => !byId.has(id));
+      expect(missing.sort()).toEqual(Object.keys(noDocument).sort());
     });
 
-    it("every locator of every draft that points into these documents resolves, and a listed gap does not", async () => {
+    it("every locator into these documents, and every one that must be cited, resolves or is a listed gap", async () => {
       const unresolved: string[] = [];
       for (const draft of drafts) {
         for (const locator of locatorsOf(draft)) {
@@ -166,10 +182,13 @@ export function checkSyntheticDocuments(expertKey: string, { passages, gaps, abs
           if (!(gapKey(draft, locator) in gaps)) cited.set(`${locator.id} ${locator.text}`, locator);
         }
       }
-      expect(Object.keys(passages).sort()).toEqual([...cited.keys()].sort());
-      for (const [key, locator] of cited) {
-        const passage = resolve(await (processed.get(locator.id) as Promise<Processed>), locator);
-        for (const needed of passages[key] ?? []) expect(passage, key).toContain(needed);
+      expect([...cited.keys()].filter((key) => !(passages[key]?.length))).toEqual([]);
+      const all = new Map(drafts.flatMap(locatorsOf).map((locator) => [`${locator.id} ${locator.text}`, locator]));
+      for (const [key, needed] of Object.entries(passages)) {
+        const locator = all.get(key);
+        const result = locator && processed.get(locator.id);
+        const passage = result && resolve(await result, locator);
+        for (const phrase of needed) expect(passage, key).toContain(phrase);
       }
     });
 
@@ -180,7 +199,8 @@ export function checkSyntheticDocuments(expertKey: string, { passages, gaps, abs
       }
     });
 
-    it("each document's class and project are the ones its citing drafts state", () => {
+    it("each document has its stated class and project, and they fit the drafts that cite it", () => {
+      expect(Object.fromEntries(documents.map((doc) => [doc.id, [doc.dataClass, doc.project]]))).toEqual(expected.documents);
       for (const draft of citing) {
         const cited = draft.expectedFixtures.flatMap((id) => byId.get(id) ?? []);
         if (cited.length < draft.expectedFixtures.length) continue;
@@ -222,7 +242,10 @@ export function checkSyntheticDocuments(expertKey: string, { passages, gaps, abs
 
     // Refresh after editing a document: `pnpm vitest run evals/<expert>/documents.test.ts -u`.
     it("manifest.json matches the files these sources build", async () => {
-      await expect(manifestJson(documents)).toMatchFileSnapshot(join(folder, "manifest.json"));
+      // Checked first: outside CI, Vitest would write a missing snapshot and pass. Restore it from git.
+      const manifest = join(folder, "manifest.json");
+      expect(existsSync(manifest), `${manifest} is missing`).toBe(true);
+      await expect(manifestJson(documents)).toMatchFileSnapshot(manifest);
     });
   });
 }

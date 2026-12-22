@@ -16,6 +16,10 @@ measured on and the material the UAV and GPR leads spend weeks 3–4 approving.
   F35 ignores until an eligible reviewer approves; and `evals/LOADING.md`, the staging load runbook
   (file list, collection and project per corpus, expected stage timings, the box-offline path, counts
   against §14.1's thresholds)
+- `evals/<expert>/documents/`, `evals/document-build.ts` and `evals/document-checks.ts`: the synthetic
+  staging documents the citation-required drafts name, one PR per expert. The owner approved them on
+  2026-12-22. **Approvals based on them do not count toward the pilot-entry numbers.** The loader is a
+  later slice
 - `evals/**/*.test.ts` — validators: every case file parses, names a published source version and
   locator, carries one of §14.1's four case types, and holds no client-identifying text
 - no migration: capture is merged with T-112a (`040`), eval tables are `090` in
