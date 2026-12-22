@@ -436,3 +436,61 @@ describe("planCorpusQuery: the exact lane searches under the same scope as hybri
     expect(lookup.mock.calls[1]?.[0].collectionIds).toEqual([]);
   });
 });
+
+describe("planCorpusQuery: an as-of date skips the exact lane, which has no date bound (#638)", () => {
+  function deps() {
+    const lookup = vi.fn<ExactLookupClient["lookup"]>(async () => ({
+      ok: true,
+      hits: [HIT],
+      dataClass: "internal",
+    }));
+    const search = vi.fn<SearchCorpusClient["search"]>(async () => HYBRID_OK);
+    return { lookup, search, clients: { exact: { lookup }, hybrid: hybridClient(search) } };
+  }
+
+  const BASE = { context: context(), accessToken: "synth-token", originalQuery: "4.2.1" };
+
+  it("never calls exact even when it would hit, sends hybrid the date and records why", async () => {
+    const { lookup, search, clients } = deps();
+    const result = await planCorpusQuery(
+      { ...BASE, hybrid: { effectiveOn: "2026-10-01" } },
+      clients,
+    );
+
+    expect(lookup).not.toHaveBeenCalled();
+    expect(search).toHaveBeenCalledOnce();
+    expect(search.mock.calls[0]?.[0].effectiveOn).toBe("2026-10-01");
+    if (!result.ok || result.lane !== "hybrid")
+      throw new Error("expected hybrid lane");
+    expect(result.exactSkipped).toBe(true);
+    expect(result.exactSkipReason).toBe("effective_on");
+  });
+
+  it("records the date, not the length, for a dated query longer than an identifier", async () => {
+    const { lookup, search, clients } = deps();
+    const longQuestion = "rotor clearance ".repeat(20);
+    expect(longQuestion.length).toBeGreaterThan(200);
+    const result = await planCorpusQuery(
+      { ...BASE, originalQuery: longQuestion, hybrid: { effectiveOn: "2026-10-01" } },
+      clients,
+    );
+
+    expect(lookup).not.toHaveBeenCalled();
+    expect(search.mock.calls[0]?.[0].effectiveOn).toBe("2026-10-01");
+    if (!result.ok || result.lane !== "hybrid")
+      throw new Error("expected hybrid lane");
+    expect(result.exactSkipReason).toBe("effective_on");
+  });
+
+  it("without a date, an exact hit still answers alone when other hybrid options are given", async () => {
+    const { lookup, search, clients } = deps();
+    const result = await planCorpusQuery(
+      { ...BASE, hybrid: { limit: 5, effectiveOn: undefined } },
+      clients,
+    );
+
+    expect(result.ok && result.lane).toBe("exact");
+    expect(lookup).toHaveBeenCalledOnce();
+    expect(search).not.toHaveBeenCalled();
+  });
+});

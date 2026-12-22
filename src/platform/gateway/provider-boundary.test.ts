@@ -93,6 +93,7 @@ const FACTORY_NAMES = [
   "createClaudeAdapter",
   "createDeepSeekAdapter",
   "createOpenRouterAdapter",
+  "createWorkersAiEmbeddingAdapter",
 ];
 
 function oneLine(source: string): string {

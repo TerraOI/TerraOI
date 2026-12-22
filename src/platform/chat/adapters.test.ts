@@ -14,7 +14,7 @@ import {
   type ChatSessionPorts,
 } from "./adapters";
 import { CONVERSATION_ID, ORG_COMPANY1, ORG_COMPANY2, RUN_ID, USER_A2, USER_ACCESS_TOKEN, contextFor } from "./chat-fixtures";
-import { NOT_WIRED_CATALOG, NOT_WIRED_SEARCH } from "./deps";
+import { NOT_WIRED_SEARCH } from "./deps";
 import { handleChatPost } from "./http";
 import { CHAT_RPCS } from "./store";
 
@@ -131,9 +131,10 @@ function chatPost(payload: unknown, headers: Record<string, string> = {}): Reque
 }
 
 describe("buildChatHttpDeps — the production root fails closed with nothing bound", () => {
-  it("builds from an empty env, with the catalog unwired and no waitUntil unless one is passed", () => {
+  it("builds from an empty env, with a catalog that refuses to answer and no waitUntil unless one is passed", async () => {
     const deps = buildChatHttpDeps({});
-    expect(deps.catalog).toBe(NOT_WIRED_CATALOG);
+    await expect(deps.catalogFor(contextFor(), USER_ACCESS_TOKEN).grants(contextFor())).rejects.toMatchObject({ kind: "not_configured" });
+    expect(seen).toHaveLength(0);
     expect("waitUntil" in deps).toBe(false);
 
     const waitUntil = (): void => undefined;
@@ -205,7 +206,7 @@ describe("chatHttpDepsForRequest — outside a Cloudflare context", () => {
   it("falls back to an empty env: no waitUntil, and a session read refuses with no_session", async () => {
     const deps = chatHttpDepsForRequest();
     expect("waitUntil" in deps).toBe(false);
-    expect(deps.catalog).toBe(NOT_WIRED_CATALOG);
+    await expect(deps.catalogFor(contextFor(), USER_ACCESS_TOKEN).grants(contextFor())).rejects.toMatchObject({ kind: "not_configured" });
     await expect(deps.session(chatPost(wellFormedBody()))).resolves.toEqual({ ok: false, reason: "no_session" });
   });
 });
@@ -293,6 +294,7 @@ describe("buildSessionReader — the host comes from request.url only", () => {
           : null;
       },
       policyRevision: async () => 3,
+      currentAccess: async () => ({ permittedServiceKeys: ["uav-compliance"], permittedProjectIds: [], policyRevision: 4 }),
     };
     const cookie = `${session.cookie.name}=${session.cookie.value}`;
     return { store, ports, cookie, hostsLookedUp, tokensUsed };
@@ -313,6 +315,9 @@ describe("buildSessionReader — the host comes from request.url only", () => {
     expect(result.context.host).toBe("company1.terraoi.app");
     expect(result.context.organisationId).toBe(ORG_COMPANY1);
     expect(result.accessToken).toBe(USER_ACCESS_TOKEN);
+    // FAQ-0022: the lists and the revision come from the one access read, not from the membership.
+    expect(result.context.permittedServiceKeys).toEqual(["uav-compliance"]);
+    expect(result.context.policyRevision).toBe(4);
     expect(hostsLookedUp).toEqual(["company1.terraoi.app"]);
     expect(store.hostsAsked.every((host) => host === "company1.terraoi.app")).toBe(true);
     expect(tokensUsed).toEqual([USER_ACCESS_TOKEN]);
@@ -390,7 +395,9 @@ describe("buildSessionReader — a near-expiry session reads tenancy with the ro
           body: JSON.stringify([{ membership_id: MEMBERSHIP, organisation_id: ORG_COMPANY1, status: "active" }]),
         };
       }
-      if (path.endsWith("/rpc/current_policy_revision_v1")) return { status: 200, body: "3" };
+      if (path.endsWith("/rpc/current_access_v1")) {
+        return { status: 200, body: JSON.stringify([{ service_keys: [], project_ids: [], policy_revision: 3 }]) };
+      }
       return undefined;
     };
 
@@ -403,6 +410,7 @@ describe("buildSessionReader — a near-expiry session reads tenancy with the ro
       findHost: async () => ({ organisationId: ORG_COMPANY1, organisationStatus: "active" }),
       findMembership: real.findMembership,
       policyRevision: real.policyRevision,
+      currentAccess: real.currentAccess,
     };
 
     const read = buildSessionReader({}, {}, ports);
@@ -430,5 +438,116 @@ describe("buildSessionReader — a near-expiry session reads tenancy with the ro
     const row = rows.get(session.sessionKey) as StoredSession;
     expect(row.tokenExpiresAt).toBe(NOW + 3600 + 3600);
     expect(await createTokenCipher(CIPHER).open(row.refreshCiphertext)).toBe("synthetic-refresh-token-2");
+  });
+});
+
+// #684 (ADR-0003 §5): a chat run is long, so the chat request path refreshes a token with 10 minutes
+// or less left. Same loopback shape as #529 above: the refresh and the reads go over a real socket.
+describe("buildSessionReader — a chat request starts with more than 10 minutes on its token (#684)", () => {
+  const STORED_ACCESS = "synthetic-access-token-stored";
+  const ROTATED_ACCESS = "synthetic-access-token-rotated";
+  const REFRESH_PATH = "/auth/v1/token?grant_type=refresh_token";
+
+  async function readWith(secondsLeft: number, refreshStatus = 200) {
+    const rows = new Map<string, StoredSession>();
+    const store: SessionStore = {
+      async insert({ sessionKey, session }) {
+        rows.set(sessionKey, session);
+      },
+      async find({ sessionKey }) {
+        return rows.get(sessionKey) ?? null;
+      },
+      async revoke() {},
+      async replaceTokens(sessionKey, replacement) {
+        const row = rows.get(sessionKey);
+        if (!row || row.revokedAt !== null) return false;
+        rows.set(sessionKey, { ...row, ...replacement });
+        return true;
+      },
+    };
+    const session = await issueSession({
+      userId: USER_A2,
+      host: "company1.terraoi.app",
+      now: NOW,
+      secureTransport: true,
+      store,
+      cipher: createTokenCipher(CIPHER),
+      tokens: { accessToken: STORED_ACCESS, refreshToken: "synthetic-refresh-token-1", expiresAt: NOW + 3600 },
+    });
+
+    route = (path) => {
+      if (path === REFRESH_PATH) {
+        return {
+          status: refreshStatus,
+          body: JSON.stringify({
+            access_token: ROTATED_ACCESS,
+            refresh_token: "synthetic-refresh-token-2",
+            expires_in: 3600,
+            token_type: "bearer",
+          }),
+        };
+      }
+      if (path.endsWith("/rpc/current_membership_v1")) {
+        return {
+          status: 200,
+          body: JSON.stringify([{ membership_id: MEMBERSHIP, organisation_id: ORG_COMPANY1, status: "active" }]),
+        };
+      }
+      if (path.endsWith("/rpc/current_access_v1")) {
+        return { status: 200, body: JSON.stringify([{ service_keys: [], project_ids: [], policy_revision: 3 }]) };
+      }
+      if (path.endsWith("/rpc/current_policy_revision_v1")) return { status: 200, body: "3" };
+      return undefined;
+    };
+
+    const real = buildIdentityPorts(loopbackEnv());
+    const read = buildSessionReader({}, {}, {
+      sessionStore: () => store,
+      tokenCipher: () => createTokenCipher(CIPHER),
+      tokenRefresher: real.tokenRefresher,
+      now: () => NOW + 3600 - secondsLeft,
+      findHost: async () => ({ organisationId: ORG_COMPANY1, organisationStatus: "active" }),
+      findMembership: real.findMembership,
+      policyRevision: real.policyRevision,
+      currentAccess: real.currentAccess,
+    });
+    const result = await read(
+      new Request("https://company1.terraoi.app/api/chat", {
+        method: "POST",
+        headers: { cookie: `${session.cookie.name}=${session.cookie.value}` },
+      }),
+    );
+    return { result, refreshes: seen.filter((call) => call.path === REFRESH_PATH) };
+  }
+
+  it.each([300, 600])("with %i seconds left refreshes, and the run uses the new token", async (secondsLeft) => {
+    const { result, refreshes } = await readWith(secondsLeft);
+    expect(refreshes).toHaveLength(1);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.accessToken).toBe(ROTATED_ACCESS);
+
+    seen.length = 0;
+    await buildChatHttpDeps(loopbackEnv()).runDeps(result.context, result.accessToken).recheck(result.context);
+    expect(seen.map((call) => call.headers.authorization)).toEqual([`Bearer ${ROTATED_ACCESS}`]);
+  });
+
+  it("with more than 10 minutes left makes no refresh call", async () => {
+    const { result, refreshes } = await readWith(601);
+    expect(refreshes).toHaveLength(0);
+    expect(result).toMatchObject({ ok: true, accessToken: STORED_ACCESS });
+  });
+
+  it("with 5 minutes left and a failed refresh serves the stored token", async () => {
+    const { result, refreshes } = await readWith(300, 500);
+    expect(refreshes).toHaveLength(1);
+    expect(result).toMatchObject({ ok: true, accessToken: STORED_ACCESS });
+  });
+
+  it("never serves an expired token after a failed refresh", async () => {
+    const { result, refreshes } = await readWith(0, 500);
+    expect(refreshes).toHaveLength(1);
+    expect(result.ok).toBe(false);
+    expect(seen.filter((call) => call.headers.authorization === `Bearer ${STORED_ACCESS}`)).toEqual([]);
   });
 });

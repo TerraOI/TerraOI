@@ -7,7 +7,7 @@
   "caseType": "answerable",
   "question": "The manual and the pre-flight SOP disagree about who signs the note. Which one wins?",
   "expectedAnswerPoints": [
-    "Quotes both texts with locators, records the disagreement in conflicts, and states that the published corpus does not settle precedence, so the question goes to the UAV lead; it does not choose a winner."
+    "Quotes both texts with locators, reports the pair so that conflicts carries the platform's fixed notice (#633), and states that the published corpus does not settle precedence, so the question goes to the UAV lead; it does not choose a winner."
   ],
   "expectedClaimTypes": [
     "source_fact",
