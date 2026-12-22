@@ -52,7 +52,7 @@ A committed draft says, for example, `SYNTH-UAV-MAN-A17 page:12 section:3.2.1`. 
 2. **Open the document at that chunk, or at a page.** They do not suffice for this. A hit carries no document name, a file-name match returns only the first chunk, and neither can turn a page.
 3. **Pick the quote** in the chunk's text, and approve.
 
-So one new read is needed: `read_eval_source_chunks_v1(p_organisation_id, p_source_version_id, p_page, p_from_index, p_limit)`. It returns the file name when there is one, the version number, and at most 25 chunks with id, index, locator, text and class. It is `security invoker`, needs `evals.review` read, and returns nothing unless the version is published and its source is readable. Every refusal gives the same empty answer. The page also uses it to show the quote of evidence already bound.
+So one new read is needed: `read_eval_source_chunks_v1(p_organisation_id, p_source_version_id, p_page, p_from_index, p_limit)`. It returns the file name when there is one, the version number, and at most 25 consecutive chunks with id, index, locator, text and class. It starts at an index, or at a page: when no chunk starts on that page, at the next one that has one. It is `security invoker`, needs `evals.review` read, and returns nothing unless the version is published and its source is readable. Every one of those gives the same empty answer. Bad arguments, such as a page and an index together, are refused with `22023` before the version is looked at. The page also uses it to show the quote of evidence already bound.
 
 There is no vector search here. It would need a model call for each search, and the reviewer already knows the words.
 
@@ -113,12 +113,14 @@ A table constraint backs this up on every path, present and future: a non-pilot 
 
 Nothing rewrites the case at that moment. Whether it is current is worked out from the bound versions each time, so there is no job that could fail. The row stays `approved`, and the two review reads report it as `drafted` with its `source_state` (ADR-0016). Rejecting it clears the stored approval.
 
-`eval_case_source_state` answers this for a signed-in reader. `eval_case_sources_current(case id)` is a new internal helper for what that function cannot answer: it has no caller identity, and it looks at the evidence. It is true when every version named is still published and its source is active, and the case's class is no lower than its evidence's class now. For a citation-required case each chunk must also belong to its version. A collection's class can be raised after an approval, and the case would otherwise go to a provider under the old class. From slice 2 the export requires this helper as well as `eval_case_source_state`. The two reads do not show a raised class yet, because `source_state` does not cover it; slice 2 must return it.
+`eval_case_source_state` answers this for a signed-in reader. `eval_case_sources_current(case id)` is a new internal helper for what that function cannot answer: it has no caller identity, and it looks at the evidence. It is true when every version named is still published and its source is active, and the case's class is no lower than its evidence's class now. For a citation-required case each chunk must also belong to its version. A collection's class can be raised after an approval, and the case would otherwise go to a provider under the old class.
+
+`eval_case_source_state` uses this helper too. When every source is current but the helper says no, it answers `evidence_outdated`. In practice the class was raised; it also marks a draft whose unchecked evidence does not hold. Everything that accepts only `none` or `current` follows without further change: the reads report such a case as `drafted`, the export leaves it out, its `eval_results` are hidden, and `review_eval_case_v1` answers `23514`. The new function refuses only `revoked`.
 
 | What happened | What the reviewer sees | What they can do |
 |---|---|---|
 | Superseded by a new version | The case, marked `superseded`, if they may read the source's project. No quote | Bind the same source's current version. This is a new approval with a new approver and time |
-| Class raised above the case's | Once slice 2 returns it, the same | Approve again. The class is recomputed |
+| Class raised above the case's | The case, marked `evidence_outdated` | Approve again. The class is recomputed |
 | Revoked | The case, marked `revoked` | Reject it, and draft a new case under a new key. Check 4 refuses it, so a case from a revoked document is never bound to something else |
 | The approver left or lost `evals.review` | An approved case. The export already leaves it out | Another reviewer approves it again |
 
@@ -193,7 +195,7 @@ Slices 1 to 5 need question 1 and the ADR-0016 change on #732. They do not need 
 |---|---|---|---|---|
 | **0. Pilot exemption** (may already be under way on [#756](https://github.com/TerraOI/TerraOI/pull/756)) | 1, T-303 | `src/app/(tenant)/evals/review-view.ts` | `review-view.test.ts`, `review-http.test.ts` | ~60 |
 | **1. Approve with evidence** | 2, T-312 (protected) | `20261223100000_eval_evidence_binding.sql`: UTF-16 length, both helpers, the new function, the old path's refusal, the constraint. `eval-case-format.md` §3 and §5, the `answer.ts` comment, COORDINATION §6b slot row | pgTAP `092_eval_evidence_binding`: each check in section 2; another tenant, another project, a suspended member; emoji spans; the old path; pilots exempt. `001` allow-list | ~400 |
-| **2. Read and export** | 2, T-312 (protected) | `20261223101000_eval_evidence_reads.sql`: `read_eval_source_chunks_v1`, and the export's currency check | `092`, continued: superseded, revoked, raised class; nothing returned across tenants or projects. `001` allow-list | ~250 |
+| **2. Read and export** | 2, T-312 (protected) | `20261223101000_eval_evidence_reads.sql`: `read_eval_source_chunks_v1`, and `evidence_outdated` in `eval_case_source_state`, which the export follows. The review client and page must know that value first, because they parse it strictly | pgTAP `093_eval_evidence_reads`: superseded, revoked, raised class; nothing returned across tenants or projects. `001` allow-list | ~250 |
 | **3. Clients** | 2, T-312 | `src/platform/evals/approve-with-evidence.ts`, `source-chunks.ts`, `shared-text.ts` (the 12-word check), `export-approved-cases.ts` | Vitest beside each; export output parses as `EvalCase`; a stored quote never comes through | ~350 |
 | **4. Find and pick** | 1, T-303 | `src/app/(tenant)/evals/[caseId]/evidence/`, `src/components/evals/evidence-picker.tsx` | Component and page tests: no result, no access, paging, keyboard use | ~400 |
 | **5. Approve from the page** | 1, T-303 | `review-http.ts`, `review-view.ts`, `case-decision.tsx` | Handler tests: a forged span, class or reviewer is a 422; quote not found; stale case approved again | ~300 |

@@ -270,6 +270,8 @@ select is_empty($$
            -- T-312 (`20261223100000_eval_evidence_binding.sql`, #674, ADR-0018): approve a case with evidence
            -- (`p_organisation_id` first). Its three helpers are granted to nobody. 092.
            ('public.approve_eval_case_with_evidence_v1(uuid, uuid, jsonb)'::regprocedure),
+           -- `20261223101000_eval_evidence_reads.sql`: a published document's chunks, for picking a quote. 093.
+           ('public.read_eval_source_chunks_v1(uuid, uuid, integer, integer, integer)'::regprocedure),
            -- T-302b PR-1 (`20261126120000_knowledge_submissions.sql`): F15 submit / review / withdraw.
            ('public.submit_employee_knowledge_v1(uuid, uuid, text, text, text, uuid[], uuid, timestamptz)'::regprocedure),
            ('public.review_knowledge_submission_v1(uuid, uuid, text, text)'::regprocedure),
