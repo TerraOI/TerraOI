@@ -1,6 +1,6 @@
 # ADR-0018 Evidence is attached to an eval case at the moment of approval
 
-Status: **proposed** · Date: 2026-12-22 · Deciders: repository owner (three questions at the end); Lane 2 (T-312, proposal), Lane 1 (T-303, pages)
+Status: **proposed** · Date: 2026-12-22 · Deciders: repository owner (three questions at the end, all ruled 2026-12-22 as recommended; the status changes when the PR merges); Lane 2 (T-312, proposal), Lane 1 (T-303, pages)
 Plan refs: §6.1, §6.2, §8.2, §14.1 (steps 1 and 3), §16; F14, F21, F34, F35, F36; TOI-ADR-17
 Related: [#674](https://github.com/TerraOI/TerraOI/issues/674), [ADR-0008](0008-citation-span-unit-and-origin.md) (spans), [ADR-0010](0010-eval-case-format.md) (case format), [ADR-0016](0016-eval-case-source-readability.md) (who may read a case), [eval-case-format.md](../contracts/eval-case-format.md) §3 and §4
 
@@ -42,7 +42,7 @@ What the code does today:
 
 ## Decision
 
-Proposed: A, C and F.
+A, C and F.
 
 ### 1. Finding the right chunk
 
@@ -174,10 +174,12 @@ Nothing here builds it, and #709 should keep refusing until a run records what i
 - An approver who binds a confidential source raises the case's class and narrows who can see it. The page should say so before they confirm.
 - `record_eval_run_v1` still accepts an approved case by id without checking its sources, as ADR-0016 notes.
 
-## What the owner must decide
+## What the owner decided
+
+**Ruled 2026-12-22, all three as recommended:** (1) store only the locator, never the quote; (2) no case bound to a real company document is committed to this repository; (3) write the 25 synthetic documents, and do not count approvals based on them toward the pilot-entry numbers. The ADR-0008 amendment in section 2 is accepted with them. The questions are kept below as they were asked.
 
 1. **Keep only the locator, not the quote (option C)?** The accepted contract says the case "must record the quote it expects". Recommended: yes. If no, option D is needed, and the quote must be hidden once the source is revoked.
-2. **May a case bound to a real company document be committed to this public repository, even with no quote in it?** This is Blank 4 of the contract. Recommended: no. Commit only cases bound to synthetic documents, and let the nightly read the others from the database, which is a later slice. Until ruled, nothing is written.
+2. **May a case bound to a real company document be committed to this public repository, even with no quote in it?** This is Blank 4 of the contract. Recommended: no. Commit only cases bound to synthetic documents, and let the nightly read the others from the database, which is a later slice. Nothing writes case files today.
 3. **Shall we write the 25 synthetic documents for staging?** Recommended: yes. They make the 58 drafts bindable and safe to commit. Approvals on them test the platform. Whether they count toward the pilot-entry numbers for real company documents is part of this question; recommended: no.
 
 Accepting this ADR also accepts the ADR-0008 amendment in section 2.

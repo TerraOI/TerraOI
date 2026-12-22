@@ -4,4 +4,4 @@ Platform-level decisions TOI-ADR-01 to 18 are recorded in [plan §18.1](../plan/
 
 Ruled by the owner on 2026-12-22, proposed until its PR merges: [ADR-0016](0016-eval-case-source-readability.md) (who may read an eval case, [#306](https://github.com/TerraOI/TerraOI/issues/306)).
 
-Proposed, waiting for a supervisor ruling: [ADR-0018](0018-eval-case-evidence-binding.md) (attaching evidence to an eval case at approval, [#674](https://github.com/TerraOI/TerraOI/issues/674)).
+Ruled by the owner on 2026-12-22, proposed until its PR merges: [ADR-0018](0018-eval-case-evidence-binding.md) (attaching evidence to an eval case at approval, [#674](https://github.com/TerraOI/TerraOI/issues/674)).
