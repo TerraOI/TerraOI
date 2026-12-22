@@ -128,6 +128,8 @@ const DEFAULT_DEADLINE_MS = 120_000;
 const RETRY_DELAYS_MS = [500, 2_000];
 const SWITCH_TIMEOUT_MS = 10_000;
 const LEDGER_TIMEOUT_MS = 10_000;
+/** For giving back what was not sent. With the deadline and one last close, still inside the lease. */
+const RELEASE_ALL_MS = 60_000;
 
 const RETRYABLE: ReadonlySet<EmbeddingFailureKind> = new Set([
   "connection",
@@ -206,8 +208,8 @@ async function within<T>(work: Promise<T>, timeoutMs: number): Promise<T> {
 }
 
 type Outcome = "settled" | "released" | "ambiguous";
-/** False when the ledger did not confirm. The row then stays booked in full. */
-type Reservation = { close(outcome: Outcome): Promise<boolean> };
+/** Never throws: what the ledger does not confirm stays booked in full. */
+type Reservation = { close(outcome: Outcome): Promise<void> };
 
 /** Reserves one request, or says why it may not be sent. */
 async function reserveRequest(
@@ -246,27 +248,25 @@ async function reserveRequest(
     async close(outcome) {
       try {
         await within(reconcile(reservationId, outcome), LEDGER_TIMEOUT_MS);
-        return true;
       } catch {
         // Still booked in full, so the spend is not lost. The error text can carry connection detail.
         console.error("embedding reservation left open", { step: "reconcile", outcome });
-        return false;
       }
     },
   };
 }
 
-/** Releases what was reserved and not sent. Stops at a ledger that fails or is slow: the job's lease is running. */
+/** Releases what was reserved and not sent. What a failing ledger does not confirm, it settles as stale (#605). */
 async function releaseUnsent(batches: readonly PendingBatch[]): Promise<void> {
-  const stopAt = Date.now() + LEDGER_TIMEOUT_MS;
+  const stopAt = Date.now() + RELEASE_ALL_MS;
   for (const { reservation } of batches) {
-    if (reservation === undefined) continue;
-    if (Date.now() >= stopAt || !(await reservation.close("released"))) return;
+    if (Date.now() >= stopAt) return;
+    await reservation?.close("released");
   }
 }
 
-/** A batch waiting to be sent. `reservation` is set once its first request is booked. */
-type PendingBatch = { chunks: ChunkToEmbed[]; reservation?: Reservation };
+/** A batch waiting to be sent: its booked request, and the failure that made it be sent again. */
+type PendingBatch = { chunks: ChunkToEmbed[]; reservation?: Reservation; failure?: EmbeddingFailureKind };
 
 export async function embedPinned(
   input: { job: EmbedJob; index: EmbeddingIndex; chunks: readonly ChunkToEmbed[]; deadlineMs?: number },
@@ -345,20 +345,21 @@ export async function embedPinned(
         }
         // Nothing was sent, so the time went to the ledger and not to this document.
         if (Date.now() >= deadlineAt) return unavailable("budget_unavailable");
+        // That can take seconds, so the switch is read again before the first request.
+        continue;
       }
 
       const batch = next.chunks;
       const texts = batch.map((chunk) => chunk.text);
-      let failure: EmbeddingFailureKind | undefined;
       for (let attempt = 1; ; attempt += 1) {
         if (Date.now() >= deadlineAt) return unavailable("timeout");
         if (next.reservation === undefined) {
           const reservation = await reserve(batch);
           if (typeof reservation === "string") {
             if (sent && Date.now() >= deadlineAt) return unavailable("timeout");
-            // No budget for a retry ends the retries: the failure decides whether an attempt is used,
-            // so a request already paid for is not repeated without limit.
-            return unavailable(reservation === "budget_refused" && failure !== undefined ? failure : reservation);
+            // No budget for a retry or for half a batch ends the work here. The failure that led to it
+            // decides whether an attempt is used, so paid requests are not repeated without limit.
+            return unavailable(reservation === "budget_refused" ? (next.failure ?? reservation) : reservation);
           }
           next.reservation = reservation;
         }
@@ -380,11 +381,12 @@ export async function embedPinned(
           if (batch.length === 1) return { outcome: "refused", reason: "input_too_long" };
           // Too long together says nothing about each text alone. Halving ends at single texts.
           const half = Math.ceil(batch.length / 2);
-          pending.splice(0, 1, { chunks: batch.slice(0, half) }, { chunks: batch.slice(half) });
+          const failure = reply.kind;
+          pending.splice(0, 1, { chunks: batch.slice(0, half), failure }, { chunks: batch.slice(half), failure });
           break;
         }
         if (!RETRYABLE.has(reply.kind) || attempt >= MAX_BATCH_TRIES) return unavailable(reply.kind);
-        failure = reply.kind;
+        next.failure = reply.kind;
         await sleep(RETRY_DELAYS_MS[attempt - 1] ?? 0);
       }
     }

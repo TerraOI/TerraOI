@@ -242,7 +242,9 @@ describe("embedPinned — the switch is read again for each batch", () => {
     ["off", "switched_off", allProvidersOn({ workers_ai: "off" }).states],
     ["unreadable", "provider_switch_unreadable", async () => Promise.reject(new Error("down"))],
   ])("sends no further batch once it is %s, and returns no vectors", async (_name, reason, later) => {
-    const states = vi.fn(later).mockImplementationOnce(allProvidersOn().states);
+    // Read before the budget is reserved and again before the first request, then for each batch.
+    const on = allProvidersOn().states;
+    const states = vi.fn(later).mockImplementationOnce(on).mockImplementationOnce(on);
     const h = harness({ switches: { states } });
     expect(await embedPinned({ job: JOB, index: INDEX, chunks: THREE_BATCHES }, h.deps)).toEqual({
       outcome: "route_unavailable",
@@ -539,6 +541,7 @@ describe("embedPinned — one deadline for the whole document", () => {
   ])("a later switch read that never settles, with a deadline of %i ms, is %s", async (deadlineMs, reason) => {
     const states = vi
       .fn<ProviderSwitchReader["states"]>(() => new Promise(() => undefined))
+      .mockImplementationOnce(allProvidersOn().states)
       .mockImplementationOnce(allProvidersOn().states);
     const h = harness({ switches: { states } });
     let result: unknown;
@@ -720,6 +723,55 @@ describe("embedPinned — every request is reserved and closed (plan §12.3; #70
     expect(h.sent).toHaveLength(1);
   });
 
+  it("a half the budget refuses after a split is the document's failure, not a wait without limit", async () => {
+    const m = recordingLedger();
+    const reserve = m.ledger.reserve;
+    m.ledger.reserve = async (args) => {
+      if (m.reserved.length === 1) throw sqlError("P0001");
+      return reserve(args);
+    };
+    const h = harness({
+      ledger: m.ledger,
+      reply: () => Response.json({ success: false, errors: [{ message: "input is too long" }] }, { status: 400 }),
+    });
+    const result = await embedPinned({ job: JOB, index: INDEX, chunks: [chunk(1), chunk(2)] }, h.deps);
+    expect(result).toEqual({ outcome: "route_unavailable", reason: "context_overflow" });
+    expect(EMBED_FAILURE_SCOPE.context_overflow).toBe("document");
+  });
+
+  it("one failed release does not leave the others booked", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const m = recordingLedger();
+    const reconcile = m.ledger.reconcile;
+    let calls = 0;
+    m.ledger.reconcile = async (args) => {
+      calls += 1;
+      if (calls === 2) throw new Error("synthetic");
+      return reconcile(args);
+    };
+    const h = harness({ ledger: m.ledger, reply: () => new Response("", { status: 422 }) });
+    await embedPinned({ job: JOB, index: INDEX, chunks: LONG }, h.deps);
+    error.mockRestore();
+    expect(m.closed.map((c) => c.reservationId)).toEqual(["reservation-1", "reservation-3"]);
+  });
+
+  it("a switch turned off while the document is reserved stops the first request too", async () => {
+    let off = false;
+    const m = recordingLedger();
+    const reserve = m.ledger.reserve;
+    m.ledger.reserve = async (args) => {
+      off = true;
+      return reserve(args);
+    };
+    const switches: ProviderSwitchReader = {
+      states: (keys) => allProvidersOn(off ? { workers_ai: "off" } : {}).states(keys),
+    };
+    const h = harness({ ledger: m.ledger, switches });
+    expect(await embedPinned({ job: JOB, index: INDEX, chunks: [chunk(1)] }, h.deps)).toMatchObject({ reason: "switched_off" });
+    expect(h.sent).toHaveLength(0);
+    expect(m.closed.map((c) => c.outcome)).toEqual(["released"]);
+  });
+
   describe("time", () => {
     beforeEach(() => void vi.useFakeTimers());
     afterEach(() => void vi.useRealTimers());
@@ -777,10 +829,10 @@ describe("embedPinned — every request is reserved and closed (plan §12.3; #70
       void embedPinned({ job: JOB, index: INDEX, chunks: LONG }, h.deps).then(() => {
         took = Date.now() - started;
       });
-      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.advanceTimersByTimeAsync(200_000);
       error.mockRestore();
       expect(took).toBeGreaterThan(0);
-      expect(took).toBeLessThanOrEqual(20_000);
+      expect(took).toBeLessThanOrEqual(80_000);
     });
   });
 
