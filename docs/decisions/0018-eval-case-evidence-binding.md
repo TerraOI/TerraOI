@@ -12,13 +12,13 @@ Already ruled by the owner on 2026-12-22:
 
 - Evidence attachment is built next, under #674.
 - Pilot feedback drafts are exempt from the evidence rule. They are never exported.
-- A case whose source was revoked or superseded returns for review. Only people with access to that source's project see it. It cannot be approved or exported as it stands (recorded on [#732](https://github.com/TerraOI/TerraOI/pull/732); being built there).
+- A case whose source was revoked or superseded returns for review. Only people with access to that source's project see it. It cannot be approved or exported as it stands. Built on [#732](https://github.com/TerraOI/TerraOI/pull/732): `eval_case_source_state` answers `none`, `current`, `superseded` or `revoked`, or null when the case is withheld (ADR-0016).
 
 Not ruled, and not decided here: which fields a reviewer may edit, and what a conflicting second decision does. See [Where this touches #674](#where-this-touches-674).
 
 What the code does today:
 
-- `review_eval_case_v1` approves any readable case and never looks at evidence. Only the T-303 page and handler refuse.
+- `review_eval_case_v1` approves any readable case whose source is current (since #732) and never looks at evidence. Only the T-303 page and handler refuse.
 - `create_eval_case_draft_v1` stores `payload` as given. A drafter can put unchecked `expectedEvidence` in it.
 - `exportedCaseToEvalCaseJson` copies the payload, so a stored `quotedText` reaches the case file, where `EvalCase` rejects it.
 
@@ -31,8 +31,8 @@ What the code does today:
 
 **Where evidence is stored**
 
-- **C. In `eval_cases.payload.expectedEvidence`, as locators only, with no copy of the quote (recommended).** ADR-0016's predicate, the review read, the export and the nightly cross-check already read this field. A chunk's text never changes, so version, chunk and span always give the quote back.
-- **D. The same, plus `quotedText`, as contract §3 asks today.** This puts source text in a second table. It would stay readable there after a revocation, because a revoked case is now visible for review (F14). Every read and the export would have to remove it.
+- **C. In `eval_cases.payload.expectedEvidence`, as locators only, with no copy of the quote (recommended).** `eval_case_source_state`, the review read, the export and the nightly cross-check already read this field. A chunk's text never changes, so version, chunk and span always give the quote back.
+- **D. The same, plus `quotedText`, as contract §3 asks today.** This puts source text in a second table. It would stay readable there after a revocation, because a revoked case is still visible for review (F14). Every read and the export would have to remove it.
 - **E. A new `eval_case_evidence` table.** Foreign keys are cleaner. It adds a second home for the same fact, new RLS and a join in every reader. It can follow later without changing the call.
 
 **Who computes the span**
@@ -72,15 +72,15 @@ The search is narrowed to the expert's service on the server. That is a convenie
 |---|---|---|
 | 1 | Tenant scope, active member, `evals.review` write | `28000` / `42501`, as today |
 | 2 | The case is in this organisation and the reviewer may see it. The row is locked | `42501`, the unknown-case answer |
-| 3 | The reviewer did not draft it; it is not a pilot case; it does not expect a refusal | `42501` / `22023` |
-| 4 | The case is open for this decision ([below](#where-this-touches-674)) | `22023` |
+| 3 | The reviewer did not draft it (`42501`); it is not a pilot, must-refuse or out-of-scope case, and expects no refusal or outage (`22023`) | `42501` / `22023` |
+| 4 | The case is open for this decision ([below](#where-this-touches-674)), then: no source it names was revoked | `22023`, then `23514`, the code and message the old path uses |
 | 5 | For each entry: the chunk exists in this organisation and belongs to the version named; the version is `published`; its source passes `source_is_readable` for the approver | one `42501` and one message for every reason, so nothing can be probed |
-| 6 | The quote is 1 to 4,000 characters, not blank, and found exactly in the chunk's text | `22023`, only after check 5 passed |
+| 6 | The quote is 1 to 4,000 UTF-16 units, not blank, and found exactly in the chunk's text | `22023`, only after check 5 passed |
 | 7 | Every source the case already names, in a `sourceVersionId:` marker or in earlier evidence, is covered by an entry from the same source | `22023` |
-| 8 | All entries come from at most one project | `22023` |
+| 8 | All entries come from at most one project. A tenant-wide source limited by `source_acl_bindings` (T-214) counts as the bound projects the reviewer is in | `22023` |
 | 9 | If the case is above `internal`, at least one bound source has the case's class or higher | `22023` |
 
-Before check 5 it locks the source rows, then the version rows, `for share` and in id order. Publish and revoke lock the source first too. A revocation at the same moment therefore either finishes first and the approval is refused, or waits and then makes the case stale.
+The shape of `p_evidence` is checked before the case is looked up, so it reveals nothing. Before check 5 it locks the source rows, then the version rows, `for share` and in id order. Publish and revoke lock the source first too. A revocation at the same moment therefore either finishes first and the approval is refused, or waits and then makes the case stale.
 
 Check 7 stops a case written from a Site A document from being bound to a public manual and so shown to everyone. Check 9 closes, for this path, the gap ADR-0016 lists about a confidential case that names only a public source.
 
@@ -89,7 +89,7 @@ Check 7 stops a case written from a Site A document from being bound to a public
 - `expectedEvidence`: `kind`, `sourceVersionId`, `chunkId` and `span`, replacing whatever the draft held.
 - `span`: UTF-16 code units, first occurrence, as ADR-0008 defines them.
 - `data_class`, in the column and the payload: the highest of the case, its bound versions and its bound chunks. It never goes down.
-- `projectScope`: the bound project's id, or `null` when every entry is tenant-wide.
+- `projectScope`: the one project all entries share (the lowest id if several do), or `null` when every entry is tenant-wide.
 - Version ids inside `expectedSource` markers: moved to the bound version of the same source.
 - `status`, `approved_by` and `approved_at`, from the session and the clock.
 - One `eval_reviews` row. Its `edits` records the new locators and the ones they replaced. No quote is stored anywhere.
@@ -103,23 +103,24 @@ Check 7 stops a case written from a Site A document from being bound to a public
 - `citationRequired` is present and is anything but `false`, even if the draft already holds evidence, because nobody checked that evidence; or
 - the draft holds any `expectedEvidence`.
 
-Pilot cases still approve through it, without evidence. Reject is unchanged.
+Pilot cases still approve through it, without evidence. Reject is unchanged. A case whose source is not current still gets `23514` first (#732).
 
-A table constraint backs this up on every path, present and future: a non-pilot row cannot be `approved` with `citationRequired: true` and no evidence.
+A table constraint backs this up on every path, present and future: a non-pilot row cannot be `approved` without evidence when `citationRequired` is present and is anything but `false`, the same test as above.
 
 **One gap stays open.** A payload that does not say whether a citation is required is still approvable by a direct call, because pgTAP `090` test 15 and `091` test 31 approve such cases. The page refuses them, and the export mapper will refuse to write them.
 
 ### 4. A bound source that is later revoked or superseded
 
-Nothing rewrites the case at that moment. Whether it is current is worked out from the bound versions each time, so there is no job that could fail.
+Nothing rewrites the case at that moment. Whether it is current is worked out from the bound versions each time, so there is no job that could fail. The row stays `approved`, and the two review reads report it as `drafted` with its `source_state` (ADR-0016). Rejecting it clears the stored approval.
 
-`eval_case_sources_current(case id)` is a new internal helper with no caller identity in it. It is true when every version named is still published and its source is active. For a citation-required case it also needs each chunk to belong to its version, and the case's class to be no lower than its sources' class now. A collection's class can be raised after an approval, and the case would otherwise go to a provider under the old class. The export requires this helper as well as ADR-0016's predicate.
+`eval_case_source_state` answers this for a signed-in reader. `eval_case_sources_current(case id)` is a new internal helper for what that function cannot answer: it has no caller identity, and it looks at the evidence. It is true when every version named is still published and its source is active, and the case's class is no lower than its evidence's class now. For a citation-required case each chunk must also belong to its version. A collection's class can be raised after an approval, and the case would otherwise go to a provider under the old class. From slice 2 the export requires this helper as well as `eval_case_source_state`. The two reads do not show a raised class yet, because `source_state` does not cover it; slice 2 must return it.
 
 | What happened | What the reviewer sees | What they can do |
 |---|---|---|
-| Superseded by a new version | The case, marked as needing review, if they may read the source's project. No quote | Bind the same source's current version. This is a new approval with a new approver and time |
-| Class raised above the case's | The same | Approve again. The class is recomputed |
-| Revoked | The same | Reject it, and draft a new case under a new key. Check 7 cannot pass, so text from a revoked document is never bound to something else |
+| Superseded by a new version | The case, marked `superseded`, if they may read the source's project. No quote | Bind the same source's current version. This is a new approval with a new approver and time |
+| Class raised above the case's | Once slice 2 returns it, the same | Approve again. The class is recomputed |
+| Revoked | The case, marked `revoked` | Reject it, and draft a new case under a new key. Check 4 refuses it, so a case from a revoked document is never bound to something else |
+| The approver left or lost `evals.review` | An approved case. The export already leaves it out | Another reviewer approves it again |
 
 ### 5. Exports
 
@@ -143,7 +144,7 @@ Three (`UAV-E013`, `UAV-E022`, `GPR-E012`) must be restated or rejected (ADR-001
 ## Where this touches #674
 
 - **Edits.** The function changes no text a reviewer wrote or read: not the question, answer points, claim types or case type. What it writes is derived from the sources. When an edit ruling lands, an edit must clear the approval and the evidence with it, and approval should then name the revision the reviewer read.
-- **A second decision.** The function refuses a case that already has any decision, as the T-303 handler does now. The one exception is an approved case that is no longer current, which the contract already sends back to review. This sits in one small helper, `eval_case_open_for_evidence`, so the ruling can replace it alone. The case lock means two approvals sent together cannot both succeed here. It does not fix the old path.
+- **A second decision.** The function refuses a case that already has any decision, as the T-303 handler does now. The one exception is an approved case whose approval no longer counts: its sources are not current, or its approver may no longer review, which the export already treats as needing a new approval. An edit or reject made after that approval closes it again. So a rejected stale case cannot be bound; it is drafted again under a new key. A draft with no decision whose source was superseded is open, and is bound to the current version. This sits in one small helper, `eval_case_open_for_evidence`, so the ruling can replace it alone. The case lock means two approvals sent together cannot both succeed here. It does not fix the old path.
 
 ## Effect on the publication gate ([#709](https://github.com/TerraOI/TerraOI/pull/709))
 
@@ -156,7 +157,7 @@ Three (`UAV-E013`, `UAV-E022`, `GPR-E012`) must be restated or rejected (ADR-001
 
 **A case can change after approval in one way only:** a new approval of a stale case. Its evidence, class, scope, approver and time then change together. The gate already ignores a result older than `approved_at`, so earlier runs stop proving that case and a new run is needed. That is the right outcome.
 
-**One gap is for #709 to close.** Between a revocation and the next approval, the row is still `approved`, so the gate still counts it and its old result. The gate runs without a signed-in user and cannot use ADR-0016's predicate. It can use `eval_case_sources_current`. Counting a stale case as unproven would be the strict choice.
+**One gap is for #709 to close.** Between a revocation and the next approval, the row is still `approved`, so the gate still counts it and its old result. The gate runs without a signed-in user and cannot use `eval_case_source_state`. It can use `eval_case_sources_current`. Counting a stale case as unproven would be the strict choice.
 
 **Recall@10.** Bound evidence can supply the expected half: the chunk ids a correct answer to that case needs, which is what `recall.ts` takes as `expectedChunkIds`. It is not enough alone:
 

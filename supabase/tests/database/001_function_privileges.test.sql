@@ -262,6 +262,9 @@ select is_empty($$
            -- the querying role (it answers only about the caller's own access). 091.
            ('public.get_eval_case_review_v1(uuid, uuid)'::regprocedure),
            ('public.eval_case_source_state(uuid)'::regprocedure),
+           -- T-312 (`20261223090000_eval_evidence_binding.sql`, #674, ADR-0018): approve a case with evidence
+           -- (`p_organisation_id` first). Its three helpers are granted to nobody. 092.
+           ('public.approve_eval_case_with_evidence_v1(uuid, uuid, jsonb)'::regprocedure),
            -- T-302b PR-1 (`20261126120000_knowledge_submissions.sql`): F15 submit / review / withdraw.
            ('public.submit_employee_knowledge_v1(uuid, uuid, text, text, text, uuid[], uuid, timestamptz)'::regprocedure),
            ('public.review_knowledge_submission_v1(uuid, uuid, text, text)'::regprocedure),

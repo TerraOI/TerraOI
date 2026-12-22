@@ -114,11 +114,14 @@ expressible as the `chunk` member of `EvidenceRef`
 - Drafts carry `[]` here, because a draft names a synthetic fixture that does not exist in any tenant.
   Binding happens when the lead approves, in the review view, against the live corpus. An approved export
   with `citationRequired: true` must carry at least one entry (ADR-0010).
-- `quotedText` is **required** on `ChunkEvidence` ([ADR-0008](../decisions/0008-citation-span-unit-and-origin.md)):
-  pass 1 verifies a citation by locating that exact text, so an approved case that expects a citation
-  must record the quote it expects — a bare locator cannot be replayed. It stays **absent** from
-  committed case files for the provenance reason in §4, which is why a bound case is scored against
-  the live corpus rather than against stored text.
+- **The locator is stored, never the quote** ([ADR-0018](../decisions/0018-eval-case-evidence-binding.md),
+  ruled 2026-12-22). `quotedText` is required on an answer's `ChunkEvidence`, but a case does not carry
+  it, in the database or in a file. A chunk's text never changes, so version, chunk and span always give
+  the quote back.
+- **Evidence is attached only by approving with it.** The reviewer sends `sourceVersionId`, `chunkId` and
+  the exact quote, 1 to 10 of them, to `approve_eval_case_with_evidence_v1`. The database checks that they
+  may read each source and that the quote is in the chunk, then derives the span, `dataClass` and
+  `projectScope`. The evidence must cover every source the case names, and come from one project.
 - Approval can never attach a source version the reviewer may not read: drafting is already limited to
   collections the reviewing expert may see (plan §14.1 step 1), and the same read predicate gates the
   review view. A case whose expected source was revoked must go back to review, not score as a failure.
@@ -156,9 +159,20 @@ Committed case files are fixtures, and fixtures use synthetic or explicitly appr
 3. **Approve.** The reviewer identity and time are recorded server-side from `TenantContext`, never from
    the request body (AGENTS.md §4.1). The case is then written to `evals/<expert-key>/<case_id>.json` with
    `status: "approved"`, `approvedBy`, `approvedAt`, and non-empty `expectedEvidence` per §3.
+   A case that requires a citation is approved with its evidence, in one call (§3). The database refuses it
+   any other way, and `eval_cases` cannot hold such a case as approved without evidence. Pilot cases are
+   exempt; they are never exported.
 4. **Run.** F35 scores the approved set in deterministic order, bound to a corpus generation. A case whose
    source has since been revoked re-queues for review instead of scoring zero: it reads as `drafted` again, to
    reviewers in that source's audience only, and cannot be approved or exported (ADR-0016).
+5. **Return for review.** What a reviewer can do with a case whose approval no longer counts (ADR-0018):
+
+   | What happened | What they can do |
+   |---|---|
+   | The source has a newer version | Approve again, with evidence from the current version of the same source |
+   | The source's data class was raised above the case's | Approve again; the class is recomputed |
+   | The source was revoked | Reject it, and draft a new case under a new key |
+   | The approver left, or lost `evals.review` | Another reviewer approves it again |
 
 ## 6. Blanks: decisions this layout does not make
 

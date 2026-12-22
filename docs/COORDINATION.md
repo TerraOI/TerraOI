@@ -155,6 +155,7 @@ One file per packet under `supabase/tests/database/`. Claim a new number in the 
 | 087 | `087_knowledge_submissions` | T-302b |
 | 090 | `090_eval_cases_and_runs` | T-312 |
 | 091 | `091_eval_case_review_read` | T-312 ([#306](https://github.com/TerraOI/TerraOI/issues/306), for T-303; ADR-0016) |
+| 092 | `092_eval_evidence_binding` | T-312 ([#674](https://github.com/TerraOI/TerraOI/issues/674); ADR-0018) |
 | 095 | `095_budgets_and_run_audit` | T-313 |
 | 100 | `100_lifecycle_switches` | T-304 |
 | 105 | `105_provider_health` | T-314 |
