@@ -247,31 +247,38 @@ describe("a configuration change reaches a cached host within the TTL", () => {
 describe("brand.fallback", () => {
   const HOST = "company1.terraoi.app";
 
-  let log: ReturnType<typeof vi.spyOn>;
+  // Both levels go to one list, in order, with the level first.
+  const written: unknown[][] = [];
+  let sink: (level: string, args: unknown[]) => void;
   beforeEach(() => {
     request.memo.clear();
-    log = vi.spyOn(console, "error").mockImplementation(() => {});
+    written.length = 0;
+    sink = (level, args) => void written.push([level, ...args]);
+    for (const level of ["error", "warn"] as const) {
+      vi.spyOn(console, level).mockImplementation((...args: unknown[]) => sink(level, args));
+    }
   });
   afterEach(() => {
-    log.mockRestore();
+    vi.restoreAllMocks();
   });
 
-  const lines = () => log.mock.calls;
-  const line = (reason: string) => ["brand.fallback", { event: "brand.fallback", host: HOST, reason }];
+  const lines = () => written;
+  const line = (level: string, reason: string) => [level, "brand.fallback", { event: "brand.fallback", host: HOST, reason }];
 
   it.each([
-    ["no_brand_row", () => undefined],
-    ["invalid_brand", () => ({ displayName: "Secret Row Contents" })],
+    ["no_brand_row", "warn", () => undefined],
+    ["invalid_brand", "error", () => ({ displayName: "Secret Row Contents" })],
     [
       "source_error",
+      "error",
       () => {
         throw new Error("connect ECONNREFUSED postgres://inner:5432/brand");
       },
     ],
-  ])("logs exactly event, host and reason for %s", async (reason, readSource) => {
+  ])("logs exactly event, host and reason for %s, as %s", async (reason, level, readSource) => {
     await loadTenantBrand({ host: HOST, readSource });
     // toEqual on every argument: no row contents, error text or extra field can ride along.
-    expect(lines()).toEqual([line(reason)]);
+    expect(lines()).toEqual([line(level, reason)]);
   });
 
   it("is silent for platform and admin hosts and for a host parseHost refuses", async () => {
@@ -283,15 +290,17 @@ describe("brand.fallback", () => {
 
   it("writes one line when the same request loads the brand several times", async () => {
     for (let i = 0; i < 3; i += 1) await loadTenantBrand({ host: HOST, readSource: () => undefined });
-    expect(lines()).toEqual([line("no_brand_row")]);
+    expect(lines()).toEqual([line("warn", "no_brand_row")]);
   });
 
   it("never throws into rendering when the log sink throws", async () => {
-    log.mockImplementation(() => {
+    let attempts = 0;
+    sink = () => {
+      attempts += 1;
       throw new Error("sink down");
-    });
+    };
     const resolved = await loadTenantBrand({ host: HOST, readSource: () => undefined });
     expect(resolved.fallback?.reason).toBe("no_brand_row");
-    expect(log).toHaveBeenCalledTimes(1);
+    expect(attempts).toBe(1);
   });
 });

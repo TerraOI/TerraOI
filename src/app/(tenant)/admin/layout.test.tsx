@@ -47,7 +47,7 @@ async function renderAdmin() {
 
 beforeEach(() => {
   vi.stubGlobal("fetch", fetchMock);
-  vi.spyOn(console, "error").mockImplementation(() => {});
+  vi.spyOn(console, "warn").mockImplementation(() => {});
   request.headers = new Headers({ ...FOREIGN, "x-toi-routed-host": "company1.terraoi.app" });
 });
 afterEach(() => {
