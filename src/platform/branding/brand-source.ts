@@ -3,6 +3,7 @@ import { z } from "zod";
 import { chatPostgrestBase } from "@/platform/chat/postgrest-base";
 import { isPrivilegedKey } from "@/platform/tenancy/publishable-key";
 
+import { kitAssetUrl } from "./kit-brand";
 import type { BrandSource } from "./tenant-brand";
 import type { BrandSourceReader } from "./load-tenant-brand";
 import { BRAND_ASSET_EXTENSIONS, MAX_BRAND_ASSET_BYTES } from "./brand-rules";
@@ -264,11 +265,13 @@ export async function readBrandAsset(
 }
 
 /**
- * How a page turns the projection's `logoPath` into a URL. The path is already versioned, so this is
+ * How a page turns a brand's `logoPath` into a URL. The path is already versioned, so this is
  * prefix-only: nothing here chooses a version, and a page cannot ask for another tenant's asset by
- * editing a name (FAQ-0008).
+ * editing a name (FAQ-0008). The platform brand's own two paths resolve to the build-time kit copy;
+ * `assetOf` above refuses a tenant row that names one, so they never appear on a tenant's brand.
  */
 export function brandAssetUrl(versionedPath: string | null): string | null {
-  if (versionedPath === null || !VERSIONED_ASSET_PATH.test(versionedPath)) return null;
+  if (versionedPath === null) return null;
+  if (!VERSIONED_ASSET_PATH.test(versionedPath)) return kitAssetUrl(versionedPath);
   return `/brand-assets/${versionedPath}`;
 }

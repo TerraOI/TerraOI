@@ -45,8 +45,10 @@
 -- nothing in company2 (#182), true even for zero rows (#183), refused hosts raise rather than answer,
 -- and only `toi_session_worker` may execute it (#184).
 --
--- Still not named here: the per-tenant Entra issuer policy (#185). It is not in the merged schema; its
--- assertions join this file with the migration that creates it.
+-- 58–72 are the Entra issuer read, `entra_allowed_issuers_v1` (`20261217223000_entra_issuers.sql`,
+-- #185, ADR-0003 §3b): keyed on the routed host and on nothing else, the same empty answer for an
+-- unknown host, an inactive one, a suspended organisation and a tenant with no issuers, `authenticated`
+-- only, and a table no request role can reach.
 --
 -- pgTAP cannot run on a builder machine (FAQ-0009): CI's `database` job is the venue for every number
 -- below, and the plan count here is a claim CI checks, not local evidence. Fixtures are synthetic and
@@ -56,7 +58,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(57);
+select plan(72);
 
 -- ---------------------------------------------------------------- fixtures, in this transaction only
 -- `removed` is a status the merged check constraint allows and no seeded row holds, so it is created
@@ -702,6 +704,117 @@ reset role;
 
 select is((select result from t_worker_revoke) || ' ' || pg_temp.revoked_at('t201rvc2'), 'true 12:30',
   '57 (final) toi_session_worker runs it at runtime: a company2 reset revokes the company2 session');
+
+-- ----------------------------------- 58–72: the Entra issuer read, entra_allowed_issuers_v1 (#185)
+-- Company1 permits two issuers and company2 one. The suspended organisation from 43–57 has a row of its
+-- own, so its empty answer is a refusal and not a missing fixture; the new active organisation has none.
+insert into public.organisations (id, slug, display_name, status, locale, timezone)
+values ('44444444-4444-4444-8444-444444444444', 't201-no-issuers', 'T201 No Issuers', 'active', 'en', 'UTC');
+insert into public.tenant_domains (organisation_id, host, kind, status) values
+  ('44444444-4444-4444-8444-444444444444', 't201-no-issuers.terraoi.app', 'tenant', 'active');
+insert into public.tenant_entra_issuers (organisation_id, issuer_tenant_id) values
+  ('11111111-1111-4111-8111-111111111111', '7b2f0000-0000-4000-8000-0000000000ab'),
+  ('11111111-1111-4111-8111-111111111111', '6f1e0000-0000-4000-8000-0000000000aa'),
+  ('22222222-2222-4222-8222-222222222222', '8c3a0000-0000-4000-8000-0000000000bb'),
+  ('33333333-3333-4333-8333-333333333333', '9d4b0000-0000-4000-8000-0000000000cc');
+
+-- The read as its array text, or its SQLSTATE. Dynamic SQL, so EXECUTE is checked as the current role
+-- on every call (see try_redeem_uncached above).
+create function pg_temp.try_issuers(p_host text) returns text
+language plpgsql security invoker set search_path = pg_temp as $fn$
+declare
+  r text;
+begin
+  begin
+    execute 'select public.entra_allowed_issuers_v1($1)::text' into r using p_host;
+    return coalesce(r, 'null');
+  exception when others then
+    return sqlstate::text;
+  end;
+end;
+$fn$;
+
+create temp table t_issuers (case_name text primary key, result text);
+grant insert on t_issuers to authenticated, anon;
+
+-- …b1 is company2's owner; …e2 holds no membership anywhere (29), the caller this read exists for.
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000b1';
+insert into t_issuers values
+  ('c2_host', pg_temp.try_issuers('company2.terraoi.app')),
+  ('c1_org_id', pg_temp.try_issuers('11111111-1111-4111-8111-111111111111')),
+  ('c1_slug', pg_temp.try_issuers('company1'));
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000e2';
+insert into t_issuers values
+  ('c1_host', pg_temp.try_issuers('company1.terraoi.app')),
+  ('c1_staging', pg_temp.try_issuers('company1-staging.terraoi.app')),
+  ('no_issuers', pg_temp.try_issuers('t201-no-issuers.terraoi.app')),
+  ('unknown', pg_temp.try_issuers('nowhere.terraoi.app')),
+  ('suspended', pg_temp.try_issuers('t201-suspended.terraoi.app')),
+  ('retired', pg_temp.try_issuers('t201-retired.terraoi.app')),
+  ('malformed', pg_temp.try_issuers('Company1.terraoi.app:443')),
+  ('padded', pg_temp.try_issuers(' company1.terraoi.app')),
+  ('null_host', pg_temp.try_issuers(null));
+reset role;
+
+set local request.jwt.claim.sub = '';
+set local role anon;
+insert into t_issuers values ('anon', pg_temp.try_issuers('company1.terraoi.app'));
+reset role;
+
+select is((select result from t_issuers where case_name = 'c1_host'),
+  '{6f1e0000-0000-4000-8000-0000000000aa,7b2f0000-0000-4000-8000-0000000000ab}',
+  '58 company1''s host answers company1''s issuers, to a signed-in identity that holds no membership yet');
+select is((select result from t_issuers where case_name = 'c1_staging'),
+  (select result from t_issuers where case_name = 'c1_host'),
+  '59 company1''s other active host resolves to the same tenant and the same list');
+select is((select result from t_issuers where case_name = 'c2_host'), '{8c3a0000-0000-4000-8000-0000000000bb}',
+  '60 company2''s host answers company2''s issuer and none of company1''s (#185)');
+select is(
+  (select string_agg(result, ' ' order by case_name) from t_issuers where case_name in ('c1_org_id', 'c1_slug')),
+  '{} {}',
+  '61 naming company1 by its organisation id or its slug answers nothing: only a host is a key');
+select is(
+  (select string_agg(pg_get_function_identity_arguments(p.oid), ' | ') from pg_proc p
+     join pg_namespace n on n.oid = p.pronamespace
+    where n.nspname = 'public' and p.proname = 'entra_allowed_issuers_v1'),
+  'p_host text',
+  '62 there is one signature and its only argument is the host: no overload takes an organisation id');
+select is((select result from t_issuers where case_name = 'no_issuers'), '{}',
+  '63 an active tenant with no issuers answers an empty list');
+select is((select result from t_issuers where case_name = 'unknown'),
+  (select result from t_issuers where case_name = 'no_issuers'),
+  '64 an unknown host answers exactly what a tenant with no issuers answers (#185)');
+select is((select result from t_issuers where case_name = 'suspended'), '{}',
+  '65 a suspended organisation''s active host answers nothing, though it has an issuer row (#185)');
+select is((select result from t_issuers where case_name = 'retired'), '{}',
+  '66 an inactive host of company1 answers nothing, as resolve_tenant_host returns no row for it');
+select is(
+  (select string_agg(result, ' ' order by case_name) from t_issuers where case_name in ('malformed', 'padded', 'null_host')),
+  '22023 22023 22023',
+  '67 a host that is not a normalized bare hostname raises 22023, the resolve_tenant_host guard');
+select is((select result from t_issuers where case_name = 'anon'), '42501',
+  '68 anon cannot execute the read at runtime');
+select ok(
+  has_function_privilege('authenticated', 'public.entra_allowed_issuers_v1(text)', 'execute')
+  and not has_function_privilege('anon', 'public.entra_allowed_issuers_v1(text)', 'execute')
+  and not has_function_privilege('service_role', 'public.entra_allowed_issuers_v1(text)', 'execute'),
+  '69 authenticated alone holds EXECUTE: not anon, not service_role (FAQ-0010)');
+select ok(
+  (select c.relrowsecurity from pg_class c where c.oid = 'public.tenant_entra_issuers'::regclass)
+  and not exists (select 1 from pg_policies where schemaname = 'public' and tablename = 'tenant_entra_issuers'),
+  '70 tenant_entra_issuers has RLS on and no policy');
+select ok(
+  not exists (
+    select 1 from unnest(array['anon', 'authenticated', 'service_role']) as r(role_name)
+     where has_table_privilege(r.role_name::name, 'public.tenant_entra_issuers',
+                               'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')),
+  '71 and no request role holds any privilege on it, so the function is the only read and there is no write');
+select throws_ok(
+  $$ insert into public.tenant_entra_issuers (organisation_id, issuer_tenant_id)
+     values ('44444444-4444-4444-8444-444444444444', '6F1E0000-0000-4000-8000-0000000000AA') $$,
+  '23514', null,
+  '72 an upper-case issuer id cannot be stored: the gate compares exactly, so it would match nobody');
 
 select * from finish();
 rollback;

@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { readCappedBody } from "@/platform/identity/http-response";
 import { SAFE_FAILURE_MESSAGE, type TenantFailureReason } from "@/platform/tenancy/resolve-tenant-context";
 import type { TenantResolution } from "@/platform/tenancy/resolve-tenant-context";
 
@@ -273,10 +274,16 @@ function isJson(contentType: string | null): boolean {
 
 async function readJsonBody(request: Request): Promise<{ ok: true; value: unknown } | { ok: false; response: Response }> {
   if (!isJson(request.headers.get("content-type"))) return { ok: false, response: reply(415, "unsupported_media_type") };
-  const declared = Number(request.headers.get("content-length"));
-  if (Number.isFinite(declared) && declared > MAX_REQUEST_BODY_BYTES) return { ok: false, response: reply(413, "payload_too_large") };
-  const text = await request.text();
-  if (text.length > MAX_REQUEST_BODY_BYTES) return { ok: false, response: reply(413, "payload_too_large") };
+  // Counts bytes as they stream and cancels past the cap, so a chunked or falsely declared body is
+  // never buffered in full (as review-handlers.ts, #373 N1); a declared oversize is refused before
+  // any read. A body stream that errors mid-read is a bad request, not a thrown 500 (#400 N1).
+  let text: string | null;
+  try {
+    text = await readCappedBody(request, MAX_REQUEST_BODY_BYTES);
+  } catch {
+    return { ok: false, response: reply(400, "invalid_request") };
+  }
+  if (text === null) return { ok: false, response: reply(413, "payload_too_large") };
   try {
     return { ok: true, value: JSON.parse(text) };
   } catch {

@@ -26,6 +26,18 @@ export interface DocxExtractResult {
   notes: string[];
 }
 
+/**
+ * Heading text carried into a section path, in UTF-16 code units. Every block under a heading carries
+ * it, so an uncut heading would multiply; with nine levels at most, a path stays under 2,400. The same
+ * cap as a header in an XLSX locator (`MAX_LOCATOR_HEADER_CHARS`). The heading's own block is not cut.
+ */
+export const MAX_PATH_HEADING_CHARS = 256;
+/**
+ * Section-path text built for one document, each heading's path counted once. The 2,000 artifacts one
+ * set may store need less than half of it even when every block is a ninth-level heading.
+ */
+export const MAX_TOTAL_PATH_CHARS = 10_000_000;
+
 // `\s` and `\w` exactly as the replaced regexes read them (no `u` flag).
 const SPACE = /\s/;
 const WORD = /\w/;
@@ -39,7 +51,11 @@ const NAME_END = /[ \t\r\n/>]/;
  * no later paragraph can close either.
  */
 export function paragraphs(xml: string): string[] {
-  const found: string[] = [];
+  return paragraphSpans(xml).map(([start, end]) => xml.slice(start, end));
+}
+
+function paragraphSpans(xml: string): [number, number][] {
+  const found: [number, number][] = [];
   let from = 0;
   for (;;) {
     const start = xml.indexOf("<w:p", from);
@@ -51,7 +67,7 @@ export function paragraphs(xml: string): string[] {
     }
     const close = xml.indexOf("</w:p>", start + 5);
     if (close < 0) return found;
-    found.push(xml.slice(start, close + 6));
+    found.push([start, close + 6]);
     from = close + 6;
   }
 }
@@ -183,16 +199,221 @@ function paragraphText(pXml: string): string {
   raw += runWhitespace(pXml, from, pXml.length, runDepth);
   // One left-to-right pass decodes each reference once, so `&amp;#60;` and `&#x26;#60;` both
   // stay the literal text `&#60;`. Tabs and breaks then collapse to a single space, as all whitespace.
-  return decodeXmlText(raw).replace(/\s+/g, " ").trim();
+  // A raw NUL (illegal XML, but a broken or hostile package can hold the byte) becomes U+FFFD, as
+  // `&#0;` does in `decodeXmlText` and 0x00 does in the PDF path: Postgres jsonb rejects \u0000
+  // (SQLSTATE 22P05), and one NUL would fail the parse job on every retry.
+  return decodeXmlText(raw).replace(/\s+/g, " ").trim().replaceAll("\u0000", "\uFFFD");
 }
 
+/**
+ * A paragraph's heading level, 1 to 9, or null for body text. A `w:outlineLvl` wins over the style:
+ * 0 to 8 are levels 1 to 9, and 9 is body text (ECMA-376 Part 1 §17.3.1.20). Any other value is
+ * undefined there and ignored. `Heading0` and `Heading10` are not Word's heading styles.
+ */
 function headingLevel(pXml: string): number | null {
-  const style = pStyleVal(pXml) ?? "";
-  const outline = outlineLvlVal(pXml);
-  if (outline !== undefined) return Number(outline) + 1;
-  const m = /^Heading(\d+)$/i.exec(style) ?? /^heading\s*(\d+)$/i.exec(style);
-  if (m) return Number(m[1]);
-  return null;
+  const outline = Number(outlineLvlVal(pXml) ?? Number.NaN);
+  if (outline === 9) return null;
+  const level = outline < 9 ? outline + 1 : Number(/^heading\s*(\d+)$/i.exec(pStyleVal(pXml) ?? "")?.[1]);
+  return level >= 1 && level <= 9 ? level : null;
+}
+
+/** Heading text as a path carries it: cut to the cap, never through a surrogate pair. */
+function pathHeading(text: string): string {
+  if (text.length <= MAX_PATH_HEADING_CHARS) return text;
+  const last = text.charCodeAt(MAX_PATH_HEADING_CHARS - 1);
+  const end = last >= 0xd800 && last <= 0xdbff ? MAX_PATH_HEADING_CHARS - 1 : MAX_PATH_HEADING_CHARS;
+  return text.slice(0, end).trimEnd();
+}
+
+/** Non-space characters of some text runs, as a count and a rolling hash, so two texts join in O(1). */
+interface TextDigest {
+  chars: number;
+  hash: number;
+  /** HASH_BASE ** chars, modulo HASH_MODULUS. */
+  shift: number;
+}
+
+const NO_TEXT: TextDigest = { chars: 0, hash: 0, shift: 1 };
+// A prime below 2^26, so a product of two residues stays an exact integer.
+const HASH_MODULUS = 67_108_859;
+const HASH_BASE = 65_537;
+
+function joinDigests(a: TextDigest, b: TextDigest): TextDigest {
+  return {
+    chars: a.chars + b.chars,
+    hash: (a.hash * b.shift + b.hash) % HASH_MODULUS,
+    shift: (a.shift * b.shift) % HASH_MODULUS,
+  };
+}
+
+function digestText(xml: string): TextDigest {
+  let { chars, hash, shift } = NO_TEXT;
+  for (const run of textRuns(xml)) {
+    const text = run.text.replace(/\s+/g, "");
+    for (let i = 0; i < text.length; i += 1) {
+      hash = (hash * HASH_BASE + text.charCodeAt(i)) % HASH_MODULUS;
+      shift = (shift * HASH_BASE) % HASH_MODULUS;
+    }
+    chars += text.length;
+  }
+  return { chars, hash, shift };
+}
+
+interface Segment {
+  xml: string;
+  textBox: boolean;
+}
+
+/** An open element of the text-box scan, with the state to restore when it closes. */
+type Frame =
+  | { name: "w:txbxContent"; out: string[] }
+  | { name: "mc:AlternateContent"; kept: TextDigest | null; text: TextDigest | null }
+  | { name: "mc:Choice" | "mc:Fallback"; skip: boolean };
+
+/**
+ * `xml` with each text box lifted out of the paragraph it is anchored in, and each
+ * `mc:AlternateContent` read once. A box's `w:txbxContent` holds paragraphs of its own, so the first
+ * `</w:p>` after its host opens is not the host's: the host's later text was lost. Here the host keeps
+ * its whole text and the boxes follow it, in the order they open, each as a segment of its own.
+ *
+ * Word writes a box twice, as DrawingML in `mc:Choice` and as VML in `mc:Fallback`. The first branch
+ * that holds text is kept. `differs` says a dropped branch held other text than the kept one.
+ *
+ * Null when these elements do not nest, which well-formed XML rules out. Linear: one pass over the
+ * tags, every slice is copied once, and branch texts are compared by digest.
+ */
+function liftTextBoxes(xml: string): { segments: Segment[]; differs: boolean } | null {
+  const tag = /<(\/?)(w:p|w:txbxContent|mc:AlternateContent|mc:Choice|mc:Fallback)(?=[\s/>])/g;
+  const segments: Segment[] = [];
+  const open: Frame[] = [];
+  const main: string[] = [];
+  let boxes: string[][] = [];
+  let boxDepth = 0;
+  let differs = false;
+  let out = main;
+  // Inside a dropped branch. The text of the innermost open branch, or null outside any.
+  let skip = false;
+  let text: TextDigest | null = null;
+  let from = 0;
+  const take = (to: number) => {
+    const slice = xml.slice(from, to);
+    if (!skip) out.push(slice);
+    if (text !== null) text = joinDigests(text, digestText(slice));
+    from = to;
+  };
+  const flush = () => {
+    segments.push({ xml: main.join(""), textBox: false });
+    main.length = 0;
+    for (const box of boxes) segments.push({ xml: box.join(""), textBox: true });
+    boxes = [];
+  };
+
+  for (let m = tag.exec(xml); m !== null; m = tag.exec(xml)) {
+    const tagEnd = xml.indexOf(">", tag.lastIndex);
+    if (tagEnd < 0) break;
+    tag.lastIndex = tagEnd + 1;
+    const closing = m[1] === "/";
+    const name = m[2] as Frame["name"] | "w:p";
+    if (name === "w:p") {
+      if (closing && boxDepth === 0 && boxes.length > 0) {
+        take(tagEnd + 1);
+        flush();
+      }
+      continue;
+    }
+    if (!closing && xml.charAt(tagEnd - 1) === "/") continue;
+    take(m.index);
+    const top = open.at(-1);
+    if (!closing) {
+      if (name === "w:txbxContent") {
+        open.push({ name, out });
+        out = [];
+        if (!skip) boxes.push(out);
+        boxDepth += 1;
+        from = tagEnd + 1;
+      } else if (name === "mc:AlternateContent") {
+        open.push({ name, kept: null, text });
+        text = null;
+      } else {
+        if (top?.name !== "mc:AlternateContent") return null;
+        open.push({ name, skip });
+        skip ||= top.kept !== null;
+        text = NO_TEXT;
+      }
+      continue;
+    }
+    if (top?.name !== name) return null;
+    open.pop();
+    if (top.name === "w:txbxContent") {
+      out = top.out;
+      boxDepth -= 1;
+      from = tagEnd + 1;
+    } else if (top.name === "mc:AlternateContent") {
+      text = top.text === null ? null : joinDigests(top.text, top.kept ?? NO_TEXT);
+    } else {
+      const parent = open.at(-1);
+      const branch: TextDigest = text ?? NO_TEXT;
+      skip = top.skip;
+      text = null;
+      if (parent?.name !== "mc:AlternateContent" || branch.chars === 0) continue;
+      if (parent.kept === null) parent.kept = branch;
+      else if (!skip) differs ||= parent.kept.chars !== branch.chars || parent.kept.hash !== branch.hash;
+    }
+  }
+  if (open.length > 0) return null;
+  take(xml.length);
+  flush();
+  return { segments, differs };
+}
+
+function hasText(xml: string): boolean {
+  return textRuns(xml).some((run) => /\S/.test(run.text));
+}
+
+export type DocumentBlocks = { ok: true; blocks: DocxBlock[]; notes: string[] } | { ok: false; note: string };
+
+interface Section {
+  /** The open headings, outermost first, levels strictly rising: at most nine. */
+  open: { level: number; text: string }[];
+  path: string;
+}
+
+/** The blocks of `word/document.xml`. Synchronous, so a test can run it under a time limit. */
+export function documentBlocks(documentXml: string): DocumentBlocks {
+  const blocks: DocxBlock[] = [];
+  const notes = new Set<string>();
+  const lifted = liftTextBoxes(documentXml);
+  if (lifted === null) notes.add("unbalanced_text_box_markup");
+  if (lifted?.differs === true) notes.add("alternate_content_text_differs");
+
+  const body: Section = { open: [], path: "" };
+  let pathChars = 0;
+  for (const { xml, textBox } of lifted?.segments ?? [{ xml: documentXml, textBox: false }]) {
+    // A box sits in its host's section, but a heading inside it must not relabel the text after it.
+    const section: Section = textBox ? { open: [...body.open], path: body.path } : body;
+    let from = 0;
+    for (const [start, end] of paragraphSpans(xml)) {
+      if (hasText(xml.slice(from, start))) notes.add("text_outside_paragraph_dropped");
+      from = end;
+      const p = xml.slice(start, end);
+      const text = paragraphText(p);
+      if (text.length === 0) continue;
+      const level = headingLevel(p);
+      if (level !== null) {
+        // By level, not by depth: after a skipped level (1, 3, 3) the second 3 replaces the first.
+        while ((section.open.at(-1)?.level ?? 0) >= level) section.open.pop();
+        const heading = pathHeading(text);
+        if (heading.length < text.length) notes.add("section_path_truncated");
+        section.open.push({ level, text: heading });
+        section.path = section.open.map((h) => h.text).join(" / ");
+        pathChars += section.path.length;
+        if (pathChars > MAX_TOTAL_PATH_CHARS) return { ok: false, note: "section_path_budget_exceeded" };
+      }
+      blocks.push({ sectionPath: section.path, text });
+    }
+    if (hasText(xml.slice(from))) notes.add("text_outside_paragraph_dropped");
+  }
+  return { ok: true, blocks, notes: [...notes] };
 }
 
 export async function extractDocx(bytes: Uint8Array): Promise<DocxExtractResult> {
@@ -228,21 +449,10 @@ export async function extractDocx(bytes: Uint8Array): Promise<DocxExtractResult>
     return { outcome: "parse_failed", blocks: [], notes: [...notes, "missing_document_xml"] };
   }
 
-  const blocks: DocxBlock[] = [];
-  const path: string[] = [];
-  for (const p of paragraphs(documentXml)) {
-    const text = paragraphText(p);
-    if (text.length === 0) continue;
-    const level = headingLevel(p);
-    if (level !== null) {
-      while (path.length >= level) path.pop();
-      path.push(text);
-      blocks.push({ sectionPath: path.join(" / "), text });
-    } else {
-      blocks.push({ sectionPath: path.join(" / "), text });
-    }
-  }
-
+  const read = documentBlocks(documentXml);
+  if (!read.ok) return { outcome: "parse_failed", blocks: [], notes: [...notes, read.note] };
+  const { blocks } = read;
+  notes.push(...read.notes);
   if (blocks.length === 0) {
     return { outcome: "parse_failed", blocks: [], notes: [...notes, "no_text_runs"] };
   }

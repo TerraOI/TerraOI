@@ -83,6 +83,8 @@ export interface GatewayBundle {
   adapters: GatewayDeps["adapters"];
   health: HealthReader & HealthWriter;
   meter: MeterPort;
+  /** #297 D-14: the provider kill switch, read by the gateway on every call (plan §17.1). */
+  providerSwitches: GatewayDeps["providerSwitches"];
 }
 
 /** The closed set of refusal reasons the chat surface may render. No free-text reason travels. */

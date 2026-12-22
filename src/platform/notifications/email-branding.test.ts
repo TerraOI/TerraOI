@@ -1,12 +1,13 @@
 import { describe, expect, it } from "vitest";
 
 import type { BrandMode } from "@/contracts/tenant-brand";
-import { PLATFORM_BRAND_HOST, platformBrand } from "@/platform/branding/kit-brand";
+import { BRAND_KIT_VERSION, PLATFORM_BRAND_HOST, platformBrand } from "@/platform/branding/kit-brand";
 import { loadTenantBrand } from "@/platform/branding/load-tenant-brand";
 import { parseTenantBrand, type BrandSource, type LoadedBrand } from "@/platform/branding/tenant-brand";
 
 import { tenantEmailLink } from "./email";
 import { EMAIL_SURFACES, POWERED_BY_TEXT, emailBrandFields, type EmailSurface } from "./email-branding";
+import { renderEmail } from "./email-templates";
 
 /**
  * T-204 email slice: invite, reset, magic-link and knowledge emails carry the tenant's display name,
@@ -38,6 +39,11 @@ function source(overrides: Partial<BrandSource> = {}): BrandSource {
 }
 
 const TENANT_HOST = "company1.terraoi.app";
+
+/** The platform logo from the build-time kit copy (#118), absolute on the host the email is for. */
+function platformLogoOn(host: string): string {
+  return `https://${host}/brand/v${BRAND_KIT_VERSION}/svg/terraoi-logo-color.svg`;
+}
 
 function tenantBrand(mode: "powered" | "customer"): LoadedBrand {
   const parsed = parseTenantBrand(TENANT_HOST, source({ mode, showPoweredBy: mode === "powered" }));
@@ -83,7 +89,7 @@ describe("email brand fields, one row per mode per email surface", () => {
     }
 
     if (mode === "terraoi") {
-      expect(fields.logoUrl).toBeNull();
+      expect(fields.logoUrl).toBe(platformLogoOn(PLATFORM_BRAND_HOST));
     } else {
       // Absolute and on the tenant's own origin, so the link scan in email.ts accepts it.
       expect(fields.logoUrl).toBe(`https://${TENANT_HOST}/brand-assets/1/company1-logo.svg`);
@@ -126,8 +132,10 @@ describe("the loader's own fallback is a valid brand, on the tenant's origin", (
     expect(link?.startsWith(`${fields.origin}/`)).toBe(true);
     expect(fields.displayName).toBe(platform.displayName);
     expect(fields.senderDisplayName).toBe(platform.emailSenderName);
-    expect(fields.logoUrl).toBeNull();
+    expect(fields.logoUrl).toBe(platformLogoOn(TENANT_HOST));
     expect(fields.attributionText).toBe("");
+    // The rendered email carries that absolute URL, on the one origin its links may use.
+    expect(renderEmail(surface, fields).html).toContain(`<img src="${platformLogoOn(TENANT_HOST)}"`);
   });
 
   it("a tenant whose stored brand is invalid gets the same platform brand on its own origin", async () => {
@@ -190,11 +198,13 @@ describe("fail closed: an invalid brand yields the platform brand, whole, on the
       expect(fields.senderDisplayName).toBe(platform.emailSenderName);
       // The fallback stays on the host the email is sent for: never a global site URL (#64).
       expect(fields.origin).toBe(`https://${TENANT_HOST}`);
-      expect(fields.logoUrl).toBeNull();
+      expect(fields.logoUrl).toBe(platformLogoOn(TENANT_HOST));
       expect(fields.attributionText).toBe("");
       expect(fields.attributionHtml).toBe("");
-      // Nothing of the tenant's configuration rides along; the origin is a routing fact, not scanned.
-      const serialized = JSON.stringify({ ...fields, origin: undefined });
+      // Nothing of the tenant's configuration rides along; the origin is a routing fact, not scanned,
+      // and neither is that same origin at the front of the logo URL.
+      const logoPath = fields.logoUrl?.replace(`https://${TENANT_HOST}/`, "/");
+      const serialized = JSON.stringify({ ...fields, origin: undefined, logoUrl: logoPath });
       expect(serialized).not.toMatch(/company1/i);
       expect(serialized).not.toContain("#183B66");
     }
@@ -228,7 +238,7 @@ describe("fail closed: an invalid brand yields the platform brand, whole, on the
       expect(fields.displayName).toBe(platform.displayName);
       expect(fields.senderDisplayName).toBe(platform.emailSenderName);
       expect(fields.origin).toBe(`https://${host}`);
-      expect(fields.logoUrl).toBeNull();
+      expect(fields.logoUrl).toBe(platformLogoOn(host));
       expect(fields.attributionText).toBe("");
       expect(JSON.stringify(fields)).not.toMatch(/company1/i);
       expect(JSON.stringify(fields)).not.toContain("#183B66");

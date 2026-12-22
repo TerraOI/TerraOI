@@ -10,6 +10,7 @@ import {
 } from "@/contracts/provider-route";
 
 import { effectiveClearance, type GatewayConfiguration } from "./config";
+import type { ProviderSwitchState } from "./provider-switch";
 
 /**
  * F31 `selectModelRoute` — plan §12.4 "Chain walking (F31 + F38)" rules (a)–(e).
@@ -80,7 +81,9 @@ export type RouteSkipReason =
   | "below_tier"
   | "verifier_not_evaluated"
   | "composed_the_answer"
-  | "composer_unknown";
+  | "composer_unknown"
+  /** #297 D-14: the provider kill switch is off (plan §17.1), or its state was not in the map. */
+  | "switched_off";
 
 export interface RouteEntry {
   providerKey: ProviderKey;
@@ -108,10 +111,17 @@ export interface RouteDeps {
   config: GatewayConfiguration;
   health: HealthReader;
   adapters: AdapterRegistry;
+  /**
+   * #297 D-14: the provider kill switches for this call, read by `callModelGateway` before routing.
+   * When given, a provider that is not `on` in the map (off, or absent) is skipped as `switched_off`.
+   * Optional only for route *previews* (compose's next-tier and verifier look-aheads); the call that
+   * actually dials a provider always passes it, because `GatewayDeps.providerSwitches` is required.
+   */
+  switches?: ReadonlyMap<ProviderKey, ProviderSwitchState>;
 }
 
 export function selectModelRoute(request: RouteRequest, deps: RouteDeps): RouteDecision {
-  const { config, health, adapters } = deps;
+  const { config, health, adapters, switches } = deps;
   const skipped: { providerKey: ProviderKey; reason: RouteSkipReason }[] = [];
   const decision: RouteDecision = {
     eligible: [],
@@ -150,6 +160,11 @@ export function selectModelRoute(request: RouteRequest, deps: RouteDeps): RouteD
     const row = rows.get(providerKey);
     if (row === undefined) {
       skipped.push({ providerKey, reason: "unknown_provider" });
+      return;
+    }
+    // Before every other rule: a switched-off provider is out whatever else is true of it (§17.1).
+    if (switches !== undefined && switches.get(providerKey) !== "on") {
+      skipped.push({ providerKey, reason: "switched_off" });
       return;
     }
     if (!row.taskClasses.includes(request.task)) {

@@ -11,12 +11,13 @@ import type { PasswordSignInPorts } from "./password-signin";
 import type { MagicLinkRequestPorts } from "./request-magic-link";
 import type { SetPasswordPorts } from "./set-password";
 import type { SignOutPorts } from "./sign-out";
+import type { TokenRefreshProvider } from "./session";
 import { createSessionStore, createUserSessionRevoker } from "./session-db";
 import type { SessionStore } from "./session-store";
 import { createTokenCipher } from "./session-store";
-import type { TokenCipher } from "./session-store";
+import type { SupabaseTokens, TokenCipher } from "./session-store";
 import type { IdentityExchange } from "./signin-completion";
-import { createTenancyDataApi } from "./tenancy-data-api";
+import { createTenancyDataApi, SIGNIN_CALL_TIMEOUT_MS } from "./tenancy-data-api";
 import { bytesToBase64Url, hasUsableSecret, hmacBytes, sha256Base64Url } from "./signed-token";
 
 /**
@@ -75,7 +76,7 @@ export interface IdentityPorts
 /** Narrow on purpose: enough for the two Auth calls and easy to fake in a unit test. */
 export type FetchImpl = (
   url: string,
-  init: { method: string; headers: Record<string, string>; body: string },
+  init: { method: string; headers: Record<string, string>; body: string; signal?: AbortSignal },
 ) => Promise<{
   ok: boolean;
   status: number;
@@ -92,6 +93,8 @@ const SUPABASE_TOKEN_PATH = "/auth/v1/token?grant_type=pkce";
  * dependency would be adding a second credential authority to argue with (AGENTS.md §6).
  */
 const SUPABASE_PASSWORD_PATH = "/auth/v1/token?grant_type=password";
+/** ADR-0003 §5 (#529): the stored refresh token buys a new pair; GoTrue rotates the refresh token on use. */
+const SUPABASE_REFRESH_PATH = "/auth/v1/token?grant_type=refresh_token";
 const SUPABASE_RECOVER_PATH = "/auth/v1/recover";
 /** GoTrue user update — the set-password half of recovery (plan §4.2). Bearer is the session access token. */
 const SUPABASE_USER_PATH = "/auth/v1/user";
@@ -224,8 +227,38 @@ function issuerTenantIdOf(user: { app_metadata?: unknown; identities?: unknown }
   return null;
 }
 
-export function buildIdentityPorts(env: Partial<IdentityEnv>, options: { fetchImpl?: FetchImpl } = {}): IdentityPorts {
+/**
+ * A provider that is down (5xx) or throttling this Worker (429) has said nothing about the code or the
+ * password, so it is a fault the handlers answer `unavailable` to, never a bad link or credential (#44).
+ */
+function refuseProviderFault(status: number, what: string): void {
+  if (status >= 500 || status === 429) throw new Error(`auth ${what} refused with status ${status}`);
+}
+
+/**
+ * The session body of a completed exchange. A body that does not parse is a bad answer (`undefined`);
+ * a body the call's time bound cut off is a fault and is rethrown, because a stalled provider has said
+ * nothing about the code or the password either.
+ */
+async function readExchangeBody(response: { json: () => Promise<unknown> }): Promise<unknown> {
+  try {
+    return await response.json();
+  } catch (error) {
+    const name = error instanceof Error ? error.name : "";
+    if (name === "TimeoutError" || name === "AbortError") throw error;
+    return undefined;
+  }
+}
+
+export function buildIdentityPorts(
+  env: Partial<IdentityEnv>,
+  options: { fetchImpl?: FetchImpl; timeoutMs?: number } = {},
+): IdentityPorts {
   const fetchImpl: FetchImpl = options.fetchImpl ?? ((fetch as unknown) as FetchImpl);
+  // Every Auth call and tenancy read here carries this bound, body included, so a stalled Supabase
+  // ends as the fault it is instead of holding the sign-in request open (`SIGNIN_CALL_TIMEOUT_MS`).
+  const timeoutMs = options.timeoutMs ?? SIGNIN_CALL_TIMEOUT_MS;
+  const bounded = (): AbortSignal => AbortSignal.timeout(timeoutMs);
   const baseUrl = typeof env.SUPABASE_URL === "string" ? env.SUPABASE_URL.replace(/\/+$/, "") : "";
   const boundKey = typeof env.SUPABASE_ANON_KEY === "string" ? env.SUPABASE_ANON_KEY : "";
   // A privileged key is never a legal value for this binding (#385 ruling, FAQ-0027): it is treated
@@ -245,11 +278,13 @@ export function buildIdentityPorts(env: Partial<IdentityEnv>, options: { fetchIm
       ? createTenancyDataApi({
           supabaseUrl: baseUrl,
           anonKey,
+          timeoutMs,
           fetchImpl: async (url, init) => {
             const response = await fetchImpl(url, {
               method: init.method,
               headers: init.headers,
               body: init.body ?? "",
+              ...(init.signal === undefined ? {} : { signal: init.signal }),
             });
             return {
               ok: response.ok,
@@ -322,9 +357,38 @@ export function buildIdentityPorts(env: Partial<IdentityEnv>, options: { fetchIm
             create_user: "email_only",
           },
         }),
+        signal: bounded(),
       });
       if (!response.ok) throw new Error(`auth signup refused with status ${response.status}`);
     },
+
+    // #529: the refresh grant behind `readLiveSessionTokens`. Missing or privileged bindings throw
+    // before any request (authHeaders), a refusal or malformed answer is null, and the caller turns
+    // both into `refresh_failed` without ever reading the error text.
+    tokenRefresher: (): TokenRefreshProvider => ({
+      async refresh({ refreshToken, now }): Promise<SupabaseTokens | null> {
+        const headers = authHeaders();
+        const response = await fetchImpl(`${baseUrl}${SUPABASE_REFRESH_PATH}`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ refresh_token: refreshToken }),
+        });
+        if (!response.ok) return null;
+        let payload: unknown;
+        try {
+          payload = await response.json();
+        } catch {
+          return null;
+        }
+        const body = (payload ?? {}) as { access_token?: unknown; refresh_token?: unknown; expires_in?: unknown };
+        if (typeof body.access_token !== "string" || body.access_token.length === 0) return null;
+        if (typeof body.refresh_token !== "string" || body.refresh_token.length === 0) return null;
+        if (typeof body.expires_in !== "number" || !Number.isSafeInteger(body.expires_in) || body.expires_in <= 0) {
+          return null;
+        }
+        return { accessToken: body.access_token, refreshToken: body.refresh_token, expiresAt: now + body.expires_in };
+      },
+    }),
 
     async exchangeLoginCode({ code, codeVerifier }): Promise<IdentityExchange> {
       const headers = authHeaders();
@@ -332,14 +396,12 @@ export function buildIdentityPorts(env: Partial<IdentityEnv>, options: { fetchIm
         method: "POST",
         headers,
         body: JSON.stringify({ auth_code: code, code_verifier: codeVerifier }),
+        signal: bounded(),
       });
+      refuseProviderFault(response.status, "code exchange");
       if (!response.ok) return { ok: false, reason: "invalid_or_expired" };
-      let payload: unknown;
-      try {
-        payload = await response.json();
-      } catch {
-        return { ok: false, reason: "invalid_or_expired" };
-      }
+      const payload = await readExchangeBody(response);
+      if (payload === undefined) return { ok: false, reason: "invalid_or_expired" };
       return readAuthPayload(payload, Math.floor(Date.now() / 1000));
     },
 
@@ -351,17 +413,15 @@ export function buildIdentityPorts(env: Partial<IdentityEnv>, options: { fetchIm
         method: "POST",
         headers,
         body: JSON.stringify({ email, password }),
+        signal: bounded(),
       });
       // GoTrue answers a wrong password and an unknown address the same way (400 "Invalid login
       // credentials"), which is exactly the indistinguishability the handler wants; anything else that
-      // is not a well-formed session is the same closed reason too.
+      // is not a well-formed session is the same closed reason too, except a fault of the provider's own.
+      refuseProviderFault(response.status, "password grant");
       if (!response.ok) return { ok: false, reason: "invalid_or_expired" };
-      let payload: unknown;
-      try {
-        payload = await response.json();
-      } catch {
-        return { ok: false, reason: "invalid_or_expired" };
-      }
+      const payload = await readExchangeBody(response);
+      if (payload === undefined) return { ok: false, reason: "invalid_or_expired" };
       return readAuthPayload(payload, Math.floor(Date.now() / 1000));
     },
 
@@ -381,6 +441,7 @@ export function buildIdentityPorts(env: Partial<IdentityEnv>, options: { fetchIm
           code_challenge: challenge,
           code_challenge_method: "s256",
         }),
+        signal: bounded(),
       });
       if (!response.ok) throw new Error(`auth recover refused with status ${response.status}`);
     },
@@ -399,6 +460,7 @@ export function buildIdentityPorts(env: Partial<IdentityEnv>, options: { fetchIm
           "content-type": "application/json",
         },
         body: JSON.stringify({ password }),
+        signal: bounded(),
       });
       if (response.status === 400 || response.status === 422) return "rejected";
       if (!response.ok) throw new Error(`auth user update refused with status ${response.status}`);
@@ -407,14 +469,15 @@ export function buildIdentityPorts(env: Partial<IdentityEnv>, options: { fetchIm
 
     supabaseBaseUrl: () => (baseUrl.length > 0 ? baseUrl : null),
 
-    // ---- the one port whose SQL has not landed is **absent**, not stubbed (T-201, #185) -------------
-    // `allowedEntraIssuers` is deliberately not implemented here. A port that exists and throws would
-    // let the *front* half of its endpoint do real work first: `POST /auth/entra` would hand the
-    // browser to Microsoft for a sign-in certain to end at a refusal. Absence is the honest shape of
-    // "the SQL is not there", and the handler checks it **before** it dials a provider
-    // (`entra-linking.ts`), so the endpoint is inert until the issuer read and its pgTAP and `001`
-    // allow-list entry land. Nothing here falls back to "unrestricted". `revokeUserSessions` follows
-    // the same rule: it is present above only when `SESSION_DB` is bound, so `POST
-    // /auth/password-reset` and the recovery completion still answer unavailable without it.
+    // T-201 (#185): the issuer policy, keyed on the routed host and read as the user. Without the
+    // Supabase bindings it is **absent**, not stubbed: `POST /auth/entra` checks for the port before it
+    // hands a browser to Microsoft, and a port that exists and throws would let that hand-off happen for
+    // a sign-in certain to be refused. `revokeUserSessions` above follows the same rule.
+    ...(tenancy === null
+      ? {}
+      : {
+          allowedEntraIssuers: async ({ host, accessToken }: { host: string; accessToken: string }) =>
+            tenancy.allowedEntraIssuers(host, accessToken),
+        }),
   };
 }

@@ -2,7 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 
-import type { IdentityEnv } from "@/platform/identity/adapters";
+import { buildIdentityPorts, type IdentityEnv } from "@/platform/identity/adapters";
 import { issueSession } from "@/platform/identity/session";
 import { createTokenCipher, type SessionStore, type StoredSession } from "@/platform/identity/session-store";
 
@@ -68,8 +68,10 @@ interface Seen {
 let server: Server;
 let base = "";
 const seen: Seen[] = [];
-/** What the listener answers with; one value for every request. */
+/** What the listener answers with; one value for every request unless `route` answers first. */
 let reply = { status: 200, body: "null" };
+/** #529: a per-path answer, for the one test that needs Auth and PostgREST to answer differently. */
+let route: ((path: string) => { status: number; body: string } | undefined) | null = null;
 
 beforeAll(async () => {
   server = createServer((req: IncomingMessage, res: ServerResponse) => {
@@ -83,8 +85,9 @@ beforeAll(async () => {
         headers: req.headers,
         body: raw === "" ? null : (JSON.parse(raw) as Record<string, unknown>),
       });
-      res.writeHead(reply.status, { "content-type": "application/json" });
-      res.end(reply.body);
+      const answer = route?.(req.url ?? "") ?? reply;
+      res.writeHead(answer.status, { "content-type": "application/json" });
+      res.end(answer.body);
     });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -98,6 +101,7 @@ afterAll(async () => {
 beforeEach(() => {
   seen.length = 0;
   reply = { status: 200, body: "null" };
+  route = null;
 });
 
 /** Database bindings at the listener; the session bindings (`SESSION_DB`, `SESSION_TOKEN_KEY`) absent. */
@@ -274,6 +278,7 @@ describe("buildSessionReader — the host comes from request.url only", () => {
     const ports: ChatSessionPorts = {
       sessionStore: () => store,
       tokenCipher: () => createTokenCipher(CIPHER),
+      tokenRefresher: () => ({ refresh: async () => null }),
       now: () => NOW,
       findHost: async (host) => {
         hostsLookedUp.push(host);
@@ -330,5 +335,100 @@ describe("buildSessionReader — the host comes from request.url only", () => {
     const read = buildSessionReader({});
     const request = new Request("https://company1.terraoi.app/api/chat", { method: "POST", headers: { cookie } });
     await expect(read(request)).resolves.toEqual({ ok: false, reason: "no_session" });
+  });
+});
+
+// #529 (ADR-0003 §5), loopback: an hour into a session the stored access token is at its expiry. The
+// production ports refresh it over a real socket, and the membership read that follows carries the
+// rotated token, not the expired one. Only the session row store is in memory.
+describe("buildSessionReader — a near-expiry session reads tenancy with the rotated token (#529)", () => {
+  const EXPIRED_ACCESS = "synthetic-access-token-expiring";
+  const ROTATED_ACCESS = "synthetic-access-token-rotated";
+
+  it("refreshes over the wire, writes the pair back, and uses the new token for current_membership_v1", async () => {
+    const rows = new Map<string, StoredSession>();
+    const store: SessionStore = {
+      async insert({ sessionKey, session }) {
+        rows.set(sessionKey, session);
+      },
+      async find({ sessionKey }) {
+        return rows.get(sessionKey) ?? null;
+      },
+      async revoke() {},
+      async replaceTokens(sessionKey, replacement) {
+        const row = rows.get(sessionKey);
+        if (!row || row.revokedAt !== null) return false;
+        rows.set(sessionKey, { ...row, ...replacement });
+        return true;
+      },
+    };
+    const session = await issueSession({
+      userId: USER_A2,
+      host: "company1.terraoi.app",
+      now: NOW,
+      secureTransport: true,
+      store,
+      cipher: createTokenCipher(CIPHER),
+      tokens: { accessToken: EXPIRED_ACCESS, refreshToken: "synthetic-refresh-token-1", expiresAt: NOW + 3600 },
+    });
+
+    route = (path) => {
+      if (path === "/auth/v1/token?grant_type=refresh_token") {
+        return {
+          status: 200,
+          body: JSON.stringify({
+            access_token: ROTATED_ACCESS,
+            refresh_token: "synthetic-refresh-token-2",
+            expires_in: 3600,
+            token_type: "bearer",
+          }),
+        };
+      }
+      if (path.endsWith("/rpc/current_membership_v1")) {
+        return {
+          status: 200,
+          body: JSON.stringify([{ membership_id: MEMBERSHIP, organisation_id: ORG_COMPANY1, status: "active" }]),
+        };
+      }
+      if (path.endsWith("/rpc/current_policy_revision_v1")) return { status: 200, body: "3" };
+      return undefined;
+    };
+
+    const real = buildIdentityPorts(loopbackEnv());
+    const ports: ChatSessionPorts = {
+      sessionStore: () => store,
+      tokenCipher: () => createTokenCipher(CIPHER),
+      tokenRefresher: real.tokenRefresher,
+      now: () => NOW + 3600,
+      findHost: async () => ({ organisationId: ORG_COMPANY1, organisationStatus: "active" }),
+      findMembership: real.findMembership,
+      policyRevision: real.policyRevision,
+    };
+
+    const read = buildSessionReader({}, {}, ports);
+    const result = await read(
+      new Request("https://company1.terraoi.app/api/chat", {
+        method: "POST",
+        headers: { cookie: `${session.cookie.name}=${session.cookie.value}` },
+      }),
+    );
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.accessToken).toBe(ROTATED_ACCESS);
+
+    const refresh = seen.filter((call) => call.path === "/auth/v1/token?grant_type=refresh_token");
+    expect(refresh).toHaveLength(1);
+    expect(refresh[0]?.body).toEqual({ refresh_token: "synthetic-refresh-token-1" });
+    expect(refresh[0]?.headers.apikey).toBe(SYNTHETIC_ANON_KEY);
+
+    const membership = seen.filter((call) => call.path.endsWith("/rpc/current_membership_v1"));
+    expect(membership).toHaveLength(1);
+    expect(membership[0]?.headers.authorization).toBe(`Bearer ${ROTATED_ACCESS}`);
+    expect(JSON.stringify(seen.map((call) => call.headers.authorization))).not.toContain(EXPIRED_ACCESS);
+
+    const row = rows.get(session.sessionKey) as StoredSession;
+    expect(row.tokenExpiresAt).toBe(NOW + 3600 + 3600);
+    expect(await createTokenCipher(CIPHER).open(row.refreshCiphertext)).toBe("synthetic-refresh-token-2");
   });
 });

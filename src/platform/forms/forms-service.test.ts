@@ -71,6 +71,7 @@ async function setupFixture(overrides: Partial<FormsPorts> = {}) {
     signingSecret: () => SIGNING_SECRET,
     sessionStore: () => store,
     tokenCipher: () => cipher,
+    tokenRefresher: () => ({ refresh: async () => null }),
     findHost: async (host) =>
       host === "company1.terraoi.app"
         ? { organisationId: COMPANY1_ORG, organisationStatus: "active" }

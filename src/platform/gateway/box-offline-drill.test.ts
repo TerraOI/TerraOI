@@ -14,6 +14,7 @@ import {
   registryOf,
   syntheticContext,
   testConfiguration,
+  allProvidersOn,
 } from "./gateway-fixtures";
 import { InMemoryHealthObservationSink, isHealthCheckDue, runScheduledHealthChecks } from "./health";
 import { selectModelRoute } from "./route";
@@ -118,6 +119,7 @@ describe("box-offline drill (#74): client_confidential advances to Claude only",
       adapters: registryOf(...adapters),
       health: book,
       meter: recordingMeter(),
+      providerSwitches: allProvidersOn(),
     });
     if (!result.ok) throw new Error(`expected an answer, got ${result.reason}`);
     expect(result.providerKey).toBe("claude");
@@ -142,6 +144,7 @@ describe("box-offline drill (#74): restricted returns unavailable", () => {
       adapters: registryOf(...adapters),
       health: book,
       meter: recordingMeter(),
+      providerSwitches: allProvidersOn(),
     });
     expect(result.ok).toBe(false);
     if (result.ok) return;

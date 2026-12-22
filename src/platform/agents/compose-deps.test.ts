@@ -18,6 +18,7 @@ import {
   testConfiguration,
   type FakeAdapter,
   type FixtureOptions,
+  allProvidersOn,
 } from "@/platform/gateway/gateway-fixtures";
 import { CircuitBook } from "@/platform/gateway/circuit";
 import type { AdapterCallOutcome } from "@/platform/gateway/adapters";
@@ -135,6 +136,7 @@ function gatewayOf(
       adapters: registryOf(...adapters),
       health: new CircuitBook({ openAfterFailures: 2, cooldownMs: 30_000 }),
       meter: recordingMeter(),
+      providerSwitches: allProvidersOn(),
       clock: () => T0,
     },
   };

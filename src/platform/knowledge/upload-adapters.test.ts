@@ -144,6 +144,7 @@ function ports(store: SessionStore): UploadIdentityPorts {
   return {
     sessionStore: () => store,
     tokenCipher: () => cipher(),
+    tokenRefresher: () => ({ refresh: async () => null }),
     now: () => NOW,
     findHost: async (host) =>
       host === HOST ? { organisationId: ORG, organisationStatus: "active" as const } : null,
