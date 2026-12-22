@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { DataClass } from "@/contracts/data-class";
 import type { EmbeddingIndex } from "@/contracts/provider-route";
+import type { BudgetLedgerExec, ReconcileBudgetArgs, ReserveBudgetArgs } from "@/platform/budgets/meter";
 import type { ChunkToEmbed } from "@/platform/retrieval/embeddings";
 
 import { createWorkersAiEmbeddingAdapter, type FetchImpl } from "./adapters";
@@ -52,6 +53,35 @@ function vectorFor(text: string): number[] {
   return [text.length, text.charCodeAt(text.length - 1), 0.5, -0.25];
 }
 
+/** The leased job every call is charged to. */
+const JOB = {
+  organisationId: "11111111-1111-4111-8111-111111111111",
+  jobId: "33333333-3333-4333-8333-333333333333",
+  fence: 7,
+};
+
+/** A ledger that records what it was asked, in the order the requests were made. */
+function recordingLedger(overrides: Partial<BudgetLedgerExec> = {}, order: string[] = []) {
+  const reserved: ReserveBudgetArgs[] = [];
+  const closed: ReconcileBudgetArgs[] = [];
+  const ledger: BudgetLedgerExec = {
+    async reserve(args) {
+      reserved.push(args);
+      order.push("reserve");
+      return `reservation-${reserved.length}`;
+    },
+    async reconcile(args) {
+      closed.push(args);
+      order.push(args.outcome);
+    },
+    ...overrides,
+  };
+  return { ledger, reserved, closed, order };
+}
+
+/** What `postgres` throws for a SQLSTATE the ledger raises. */
+const sqlError = (code: string) => Object.assign(new Error("synthetic ledger error"), { code });
+
 type Sent = { url: string; headers: Headers; body: { text: string[] } };
 
 function harness(options: {
@@ -59,6 +89,7 @@ function harness(options: {
   switches?: ProviderSwitchReader;
   token?: string | undefined;
   route?: EmbeddingAdapter["route"];
+  ledger?: BudgetLedgerExec;
 } = {}) {
   const sent: Sent[] = [];
   const reply =
@@ -87,6 +118,7 @@ function harness(options: {
   const deps: PinnedEmbedDeps = {
     adapters: new Map([[adapter.route.providerKey, adapter]]),
     providerSwitches: options.switches ?? allProvidersOn(),
+    ledger: options.ledger ?? recordingLedger().ledger,
     sleep: async (ms) => {
       sleeps.push(ms);
     },
@@ -98,7 +130,7 @@ describe("embedPinned — the pinned route", () => {
   it("asks the pinned model for the chunk texts and pairs each vector with its own chunk", async () => {
     const h = harness();
     const chunks = [chunk(1), chunk(2, "public"), chunk(3, "client_confidential", "a longer synthetic text")];
-    const result = await embedPinned({ index: INDEX, chunks }, h.deps);
+    const result = await embedPinned({ job: JOB, index: INDEX, chunks }, h.deps);
 
     expect(result).toEqual({
       outcome: "embedded",
@@ -120,7 +152,7 @@ describe("embedPinned — the pinned route", () => {
     ["metric", { metric: "ip" as const }],
   ])("sends nothing when the deployed route's %s is not the pinned one", async (_name, change) => {
     const h = harness({ route: { ...ROUTE, ...change } });
-    expect(await embedPinned({ index: INDEX, chunks: [chunk(1)] }, h.deps)).toEqual({
+    expect(await embedPinned({ job: JOB, index: INDEX, chunks: [chunk(1)] }, h.deps)).toEqual({
       outcome: "route_unavailable",
       reason: "index_route_mismatch",
     });
@@ -129,14 +161,14 @@ describe("embedPinned — the pinned route", () => {
 
   it("never falls back to another provider's adapter", async () => {
     const h = harness();
-    const result = await embedPinned({ index: { ...INDEX, providerKey: "local_box" }, chunks: [chunk(1)] }, h.deps);
+    const result = await embedPinned({ job: JOB, index: { ...INDEX, providerKey: "local_box" }, chunks: [chunk(1)] }, h.deps);
     expect(result).toEqual({ outcome: "route_unavailable", reason: "no_adapter" });
     expect(h.sent).toEqual([]);
   });
 
   it.each(["building", "retired"] as const)("sends nothing for an index that is %s", async (status) => {
     const h = harness();
-    expect(await embedPinned({ index: { ...INDEX, status }, chunks: [chunk(1)] }, h.deps)).toEqual({
+    expect(await embedPinned({ job: JOB, index: { ...INDEX, status }, chunks: [chunk(1)] }, h.deps)).toEqual({
       outcome: "route_unavailable",
       reason: "index_not_active",
     });
@@ -149,7 +181,7 @@ describe("embedPinned — clearance comes before the call (ADR-0007)", () => {
     const h = harness();
     // Even an index row that wrongly lists `restricted` does not clear it.
     const index: EmbeddingIndex = { ...INDEX, clearedFor: [...INDEX.clearedFor, "restricted"] };
-    const result = await embedPinned({ index, chunks: [chunk(1), chunk(2, "restricted", "RESTRICTED-MARK")] }, h.deps);
+    const result = await embedPinned({ job: JOB, index, chunks: [chunk(1), chunk(2, "restricted", "RESTRICTED-MARK")] }, h.deps);
     expect(result).toEqual({ outcome: "refused", reason: "class_not_ingestible_in_m1" });
     expect(h.sent).toEqual([]);
   });
@@ -158,7 +190,7 @@ describe("embedPinned — clearance comes before the call (ADR-0007)", () => {
     const h = harness();
     const index: EmbeddingIndex = { ...INDEX, clearedFor: ["public"] };
     const result = await embedPinned(
-      { index, chunks: [chunk(1, "public"), chunk(2, "client_confidential", "CLIENT-MARK")] },
+      { job: JOB, index, chunks: [chunk(1, "public"), chunk(2, "client_confidential", "CLIENT-MARK")] },
       h.deps,
     );
     expect(result).toMatchObject({ outcome: "embedded", lexicalOnly: ["chunk-2"] });
@@ -171,7 +203,7 @@ describe("embedPinned — clearance comes before the call (ADR-0007)", () => {
     });
     const h = harness({ switches: { states } });
     const result = await embedPinned(
-      { index: { ...INDEX, providerKey: "local_box", clearedFor: ["public"] }, chunks: [chunk(1), chunk(2)] },
+      { job: JOB, index: { ...INDEX, providerKey: "local_box", clearedFor: ["public"] }, chunks: [chunk(1), chunk(2)] },
       h.deps,
     );
     expect(result).toEqual({ outcome: "lexical_only", lexicalOnly: ["chunk-1", "chunk-2"] });
@@ -183,7 +215,7 @@ describe("embedPinned — clearance comes before the call (ADR-0007)", () => {
 describe("embedPinned — the provider kill switch (#297 D-14)", () => {
   it("sends nothing while the provider is switched off", async () => {
     const h = harness({ switches: allProvidersOn({ workers_ai: "off" }) });
-    expect(await embedPinned({ index: INDEX, chunks: [chunk(1)] }, h.deps)).toEqual({
+    expect(await embedPinned({ job: JOB, index: INDEX, chunks: [chunk(1)] }, h.deps)).toEqual({
       outcome: "route_unavailable",
       reason: "switched_off",
     });
@@ -195,7 +227,7 @@ describe("embedPinned — the provider kill switch (#297 D-14)", () => {
     ["leaves the provider out", async () => new Map()],
   ])("sends nothing when the switch reader %s", async (_name, states) => {
     const h = harness({ switches: { states } });
-    expect(await embedPinned({ index: INDEX, chunks: [chunk(1)] }, h.deps)).toEqual({
+    expect(await embedPinned({ job: JOB, index: INDEX, chunks: [chunk(1)] }, h.deps)).toEqual({
       outcome: "route_unavailable",
       reason: "provider_switch_unreadable",
     });
@@ -212,7 +244,7 @@ describe("embedPinned — the switch is read again for each batch", () => {
   ])("sends no further batch once it is %s, and returns no vectors", async (_name, reason, later) => {
     const states = vi.fn(later).mockImplementationOnce(allProvidersOn().states);
     const h = harness({ switches: { states } });
-    expect(await embedPinned({ index: INDEX, chunks: THREE_BATCHES }, h.deps)).toEqual({
+    expect(await embedPinned({ job: JOB, index: INDEX, chunks: THREE_BATCHES }, h.deps)).toEqual({
       outcome: "route_unavailable",
       reason,
     });
@@ -230,7 +262,7 @@ describe("embedPinned — batches", () => {
   it("splits a batch that is too long together, and keeps every pairing", async () => {
     const chunks = [1, 2, 3, 4, 5].map((n) => chunk(n, "internal", String(n).repeat(10)));
     const h = harness({ reply: contextOf(20) });
-    expect(await embedPinned({ index: INDEX, chunks }, h.deps)).toEqual({
+    expect(await embedPinned({ job: JOB, index: INDEX, chunks }, h.deps)).toEqual({
       outcome: "embedded",
       vectors: new Map(chunks.map((c) => [c.chunkId, vectorFor(c.text)])),
       lexicalOnly: [],
@@ -242,7 +274,7 @@ describe("embedPinned — batches", () => {
   it("refuses the document only when one text alone is too long", async () => {
     const chunks = [chunk(1, "internal", "a"), chunk(2, "internal", "b".repeat(30)), chunk(3, "internal", "c")];
     const h = harness({ reply: contextOf(20) });
-    expect(await embedPinned({ index: INDEX, chunks }, h.deps)).toEqual({
+    expect(await embedPinned({ job: JOB, index: INDEX, chunks }, h.deps)).toEqual({
       outcome: "refused",
       reason: "input_too_long",
     });
@@ -252,7 +284,7 @@ describe("embedPinned — batches", () => {
   it("stops splitting at a single text, whatever the provider keeps answering", async () => {
     const h = harness({ reply: contextOf(-1) });
     const chunks = Array.from({ length: MAX_BATCH_TEXTS }, (_, i) => chunk(i));
-    expect(await embedPinned({ index: INDEX, chunks }, h.deps)).toEqual({
+    expect(await embedPinned({ job: JOB, index: INDEX, chunks }, h.deps)).toEqual({
       outcome: "refused",
       reason: "input_too_long",
     });
@@ -262,7 +294,7 @@ describe("embedPinned — batches", () => {
   it("splits by count and keeps every pairing", async () => {
     const h = harness();
     const chunks = Array.from({ length: MAX_BATCH_TEXTS + 3 }, (_, i) => chunk(i));
-    const result = await embedPinned({ index: INDEX, chunks }, h.deps);
+    const result = await embedPinned({ job: JOB, index: INDEX, chunks }, h.deps);
     expect(h.sent.map((s) => s.body.text.length)).toEqual([MAX_BATCH_TEXTS, 3]);
     expect(result).toMatchObject({ vectors: new Map(chunks.map((c) => [c.chunkId, vectorFor(c.text)])) });
   });
@@ -276,7 +308,7 @@ describe("embedPinned — batches", () => {
       chunk(3, "internal", "y"),
       chunk(4, "internal", "z".repeat(MAX_BATCH_CHARACTERS + 1)),
     ];
-    await embedPinned({ index: INDEX, chunks }, h.deps);
+    await embedPinned({ job: JOB, index: INDEX, chunks }, h.deps);
     expect(h.sent.map((s) => s.body.text.length)).toEqual([2, 1, 1]);
   });
 });
@@ -287,7 +319,7 @@ describe("embedPinned — failures", () => {
     [503, "server_error"],
   ])("retries a %i a bounded number of times, then reports the outage", async (status, reason) => {
     const h = harness({ reply: () => new Response("synthetic-internal-detail", { status }) });
-    const result = await embedPinned({ index: INDEX, chunks: [chunk(1)] }, h.deps);
+    const result = await embedPinned({ job: JOB, index: INDEX, chunks: [chunk(1)] }, h.deps);
     expect(result).toEqual({ outcome: "route_unavailable", reason });
     expect(h.sent).toHaveLength(MAX_BATCH_TRIES);
     expect(h.sleeps).toHaveLength(MAX_BATCH_TRIES - 1);
@@ -300,7 +332,7 @@ describe("embedPinned — failures", () => {
           ? new Response("", { status: 503 })
           : Response.json({ success: true, result: { data: request.body.text.map(vectorFor) } }),
     });
-    expect(await embedPinned({ index: INDEX, chunks: [chunk(1)] }, h.deps)).toMatchObject({ outcome: "embedded" });
+    expect(await embedPinned({ job: JOB, index: INDEX, chunks: [chunk(1)] }, h.deps)).toMatchObject({ outcome: "embedded" });
     expect(h.sent).toHaveLength(2);
   });
 
@@ -311,13 +343,13 @@ describe("embedPinned — failures", () => {
           ? new Response(new ReadableStream({ start: (controller) => controller.error(new Error("reset")) }))
           : Response.json({ success: true, result: { data: request.body.text.map(vectorFor) } }),
     });
-    expect(await embedPinned({ index: INDEX, chunks: [chunk(1)] }, h.deps)).toMatchObject({ outcome: "embedded" });
+    expect(await embedPinned({ job: JOB, index: INDEX, chunks: [chunk(1)] }, h.deps)).toMatchObject({ outcome: "embedded" });
     expect(h.sent).toHaveLength(2);
   });
 
   it("retries an empty 200, then calls it this document's failure, not an outage", async () => {
     const h = harness({ reply: () => new Response("") });
-    expect(await embedPinned({ index: INDEX, chunks: [chunk(1)] }, h.deps)).toEqual({
+    expect(await embedPinned({ job: JOB, index: INDEX, chunks: [chunk(1)] }, h.deps)).toEqual({
       outcome: "route_unavailable",
       reason: "empty_reply",
     });
@@ -333,7 +365,7 @@ describe("embedPinned — failures", () => {
           : new Response("", { status: 401 }),
     });
     const chunks = Array.from({ length: MAX_BATCH_TEXTS + 1 }, (_, i) => chunk(i));
-    expect(await embedPinned({ index: INDEX, chunks }, h.deps)).toEqual({
+    expect(await embedPinned({ job: JOB, index: INDEX, chunks }, h.deps)).toEqual({
       outcome: "route_unavailable",
       reason: "provider_denied",
     });
@@ -344,7 +376,7 @@ describe("embedPinned — failures", () => {
     const h = harness({
       reply: () => Response.json({ success: false, errors: [{ message: "input is too long" }] }, { status: 400 }),
     });
-    expect(await embedPinned({ index: INDEX, chunks: [chunk(1)] }, h.deps)).toEqual({
+    expect(await embedPinned({ job: JOB, index: INDEX, chunks: [chunk(1)] }, h.deps)).toEqual({
       outcome: "refused",
       reason: "input_too_long",
     });
@@ -360,7 +392,7 @@ describe("embedPinned — failures", () => {
     [422, "request_rejected"],
   ])("tells a refused key from a refused request: %i is %s", async (status, reason) => {
     const h = harness({ reply: () => new Response("", { status }) });
-    expect(await embedPinned({ index: INDEX, chunks: [chunk(1)] }, h.deps)).toEqual({
+    expect(await embedPinned({ job: JOB, index: INDEX, chunks: [chunk(1)] }, h.deps)).toEqual({
       outcome: "route_unavailable",
       reason,
     });
@@ -374,6 +406,7 @@ describe("embedPinned — failures", () => {
         .map(([reason]) => reason)
         .sort();
     expect(of("route")).toEqual([
+      "budget_unavailable",
       "connection",
       "provider_denied",
       "provider_switch_unreadable",
@@ -381,6 +414,7 @@ describe("embedPinned — failures", () => {
       "server_error",
       "switched_off",
     ]);
+    expect(of("tenant")).toEqual(["budget_refused"]);
     expect(of("index")).toEqual(["index_not_active", "index_route_mismatch", "no_adapter"]);
     expect(of("document")).toEqual(expect.arrayContaining(["invalid_output", "request_rejected", "timeout"]));
   });
@@ -397,14 +431,14 @@ describe("embedPinned — failures", () => {
     ["an all-zero vector, which has no direction", { success: true, result: { data: [[0, 0, 0, 0]] } }],
   ])("refuses a reply with %s", async (_name, body) => {
     const h = harness({ reply: () => new Response(typeof body === "string" ? body : JSON.stringify(body)) });
-    const result = await embedPinned({ index: INDEX, chunks: [chunk(1)] }, h.deps);
+    const result = await embedPinned({ job: JOB, index: INDEX, chunks: [chunk(1)] }, h.deps);
     expect(result).toMatchObject({ outcome: "route_unavailable" });
     expect(h.sent).toHaveLength(1);
   });
 
   it("sends nothing without a token", async () => {
     const h = harness({ token: undefined });
-    expect(await embedPinned({ index: INDEX, chunks: [chunk(1)] }, h.deps)).toEqual({
+    expect(await embedPinned({ job: JOB, index: INDEX, chunks: [chunk(1)] }, h.deps)).toEqual({
       outcome: "route_unavailable",
       reason: "provider_denied",
     });
@@ -413,7 +447,7 @@ describe("embedPinned — failures", () => {
 
   it("carries no token, text or provider wording in a failure", async () => {
     const h = harness({ reply: () => new Response(`leak ${TOKEN} synthetic text 1`, { status: 500 }) });
-    const result = await embedPinned({ index: INDEX, chunks: [chunk(1)] }, h.deps);
+    const result = await embedPinned({ job: JOB, index: INDEX, chunks: [chunk(1)] }, h.deps);
     expect(JSON.stringify(result)).not.toMatch(/leak|synthetic/);
   });
 });
@@ -443,7 +477,7 @@ describe("the embedding adapter — a reply that breaks off, over a real loopbac
       response.writeHead(200, { "content-type": "application/json" });
       response.write('{"success":');
     }, 300);
-    expect(outcome).toEqual({ ok: false, kind: "timeout" });
+    expect(outcome).toEqual({ ok: false, kind: "timeout", possiblyBilled: true });
   });
 
   it("a socket cut mid-body is a connection failure", async () => {
@@ -451,7 +485,7 @@ describe("the embedding adapter — a reply that breaks off, over a real loopbac
       response.writeHead(200, { "content-type": "application/json", "content-length": "500" });
       response.write('{"success":', () => response.socket?.destroy());
     }, 10_000);
-    expect(outcome).toEqual({ ok: false, kind: "connection" });
+    expect(outcome).toEqual({ ok: false, kind: "connection", possiblyBilled: true });
   });
 
   it("a 503 whose body is cut is still a server error", async () => {
@@ -459,7 +493,7 @@ describe("the embedding adapter — a reply that breaks off, over a real loopbac
       response.writeHead(503, { "content-length": "500" });
       response.write("x", () => response.socket?.destroy());
     }, 10_000);
-    expect(outcome).toEqual({ ok: false, kind: "server_error" });
+    expect(outcome).toEqual({ ok: false, kind: "server_error", possiblyBilled: true });
   });
 });
 
@@ -474,7 +508,7 @@ describe("embedPinned — one deadline for the whole document", () => {
   it("a switch read that never settles refuses at the deadline", async () => {
     const h = harness({ switches: { states: () => new Promise(() => undefined) } });
     let result: unknown;
-    void embedPinned({ index: INDEX, chunks: [chunk(1)], deadlineMs: 1_000 }, h.deps).then((r) => {
+    void embedPinned({ job: JOB, index: INDEX, chunks: [chunk(1)], deadlineMs: 1_000 }, h.deps).then((r) => {
       result = r;
     });
     await vi.advanceTimersByTimeAsync(999);
@@ -494,7 +528,7 @@ describe("embedPinned — one deadline for the whole document", () => {
         return Response.json({ success: true, result: { data: request.body.text.map(vectorFor) } });
       },
     });
-    const result = await embedPinned({ index: INDEX, chunks: TWO_BATCHES, deadlineMs: 1_000 }, h.deps);
+    const result = await embedPinned({ job: JOB, index: INDEX, chunks: TWO_BATCHES, deadlineMs: 1_000 }, h.deps);
     expect(result).toEqual({ outcome: "route_unavailable", reason: "timeout" });
     expect(h.sent).toHaveLength(1);
   });
@@ -508,7 +542,7 @@ describe("embedPinned — one deadline for the whole document", () => {
       .mockImplementationOnce(allProvidersOn().states);
     const h = harness({ switches: { states } });
     let result: unknown;
-    void embedPinned({ index: INDEX, chunks: TWO_BATCHES, deadlineMs }, h.deps).then((r) => {
+    void embedPinned({ job: JOB, index: INDEX, chunks: TWO_BATCHES, deadlineMs }, h.deps).then((r) => {
       result = r;
     });
     await vi.advanceTimersByTimeAsync(10_000);
@@ -523,7 +557,7 @@ describe("embedPinned — one deadline for the whole document", () => {
         return Response.json({ success: false, errors: [{ message: "input is too long" }] }, { status: 400 });
       },
     });
-    const result = await embedPinned({ index: INDEX, chunks: TWO_BATCHES, deadlineMs: 1_000 }, h.deps);
+    const result = await embedPinned({ job: JOB, index: INDEX, chunks: TWO_BATCHES, deadlineMs: 1_000 }, h.deps);
     expect(result).toEqual({ outcome: "route_unavailable", reason: "timeout" });
     expect(h.sent).toHaveLength(2);
   });
@@ -535,9 +569,148 @@ describe("embedPinned — one deadline for the whole document", () => {
         return new Response("", { status: 503 });
       },
     });
-    const result = await embedPinned({ index: INDEX, chunks: [chunk(1)], deadlineMs: 1_000 }, h.deps);
+    const result = await embedPinned({ job: JOB, index: INDEX, chunks: [chunk(1)], deadlineMs: 1_000 }, h.deps);
     expect(result).toEqual({ outcome: "route_unavailable", reason: "timeout" });
     expect(h.sent).toHaveLength(1);
+  });
+});
+
+describe("embedPinned — every request is reserved and closed (plan §12.3; #703)", () => {
+  it("reserves before it sends, and settles after the answer", async () => {
+    const m = recordingLedger();
+    const h = harness({
+      ledger: m.ledger,
+      reply: (request) => {
+        m.order.push("send");
+        return Response.json({ success: true, result: { data: request.body.text.map(vectorFor) } });
+      },
+    });
+    expect(await embedPinned({ job: JOB, index: INDEX, chunks: [chunk(1)] }, h.deps)).toMatchObject({ outcome: "embedded" });
+    expect(m.order).toEqual(["reserve", "send", "settled"]);
+    expect(m.reserved[0]).toEqual({
+      organisationId: JOB.organisationId,
+      runId: JOB.jobId,
+      attemptId: `ingest:${JOB.jobId}:7:1`,
+      userId: null,
+      task: "ingest",
+      providerKey: "workers_ai",
+      maxInputUnits: Math.ceil(("synthetic text 1".length / 4) * 1.1),
+      maxOutputUnits: 0,
+    });
+    expect(m.closed[0]).toEqual({
+      organisationId: JOB.organisationId,
+      attemptId: `ingest:${JOB.jobId}:7:1`,
+      reservationId: "reservation-1",
+      outcome: "settled",
+      usedUnits: null,
+    });
+  });
+
+  it("counts text outside ASCII as one unit a character, so it is not under-reserved", async () => {
+    const m = recordingLedger();
+    await embedPinned({ job: JOB, index: INDEX, chunks: [chunk(1, "internal", "地".repeat(100))] }, harness({ ledger: m.ledger }).deps);
+    expect(m.reserved[0]?.maxInputUnits).toBeGreaterThanOrEqual(110);
+  });
+
+  it("gives every batch, retry and split its own reservation, and closes each one", async () => {
+    const m = recordingLedger();
+    const h = harness({
+      ledger: m.ledger,
+      reply: (request, attempt) => {
+        if (attempt === 1) return new Response("", { status: 503 });
+        if (request.body.text.length > 1) {
+          return Response.json({ success: false, errors: [{ message: "input is too long" }] }, { status: 400 });
+        }
+        return Response.json({ success: true, result: { data: request.body.text.map(vectorFor) } });
+      },
+    });
+    expect(await embedPinned({ job: JOB, index: INDEX, chunks: [chunk(1), chunk(2)] }, h.deps)).toMatchObject({ outcome: "embedded" });
+    expect(h.sent).toHaveLength(4);
+    expect(m.reserved.map((r) => r.attemptId)).toEqual([1, 2, 3, 4].map((n) => `ingest:${JOB.jobId}:7:${n}`));
+    expect(m.closed.map((c) => c.outcome)).toEqual(["ambiguous", "released", "settled", "settled"]);
+    expect(m.closed.map((c) => c.reservationId)).toEqual([1, 2, 3, 4].map((n) => `reservation-${n}`));
+  });
+
+  it.each<[string, () => Response | Promise<Response>, "released" | "ambiguous"]>([
+    ["a refused key", () => new Response("", { status: 401 }), "released"],
+    ["a rejected request", () => new Response("", { status: 422 }), "released"],
+    ["a rate limit", () => new Response("", { status: 429 }), "released"],
+    ["a server error", () => new Response("", { status: 500 }), "ambiguous"],
+    ["an empty 200", () => new Response(""), "ambiguous"],
+    ["an unusable 200", () => new Response("<html>"), "ambiguous"],
+    ["a timeout", () => Promise.reject(new DOMException("synthetic", "TimeoutError")), "ambiguous"],
+  ])("%s closes its reservation", async (_name, reply, outcome) => {
+    const m = recordingLedger();
+    const h = harness({ ledger: m.ledger, reply });
+    expect(await embedPinned({ job: JOB, index: INDEX, chunks: [chunk(1)] }, h.deps)).toMatchObject({ outcome: "route_unavailable" });
+    expect(m.closed).toHaveLength(m.reserved.length);
+    expect(new Set(m.closed.map((c) => c.outcome))).toEqual(new Set([outcome]));
+  });
+
+  it.each([
+    ["P0001", "budget_refused"],
+    ["55000", "budget_refused"],
+    ["23505", "budget_unavailable"],
+    ["08006", "budget_unavailable"],
+    [undefined, "budget_unavailable"],
+  ])("a reservation refused with %s sends nothing and is %s", async (code, reason) => {
+    const m = recordingLedger({
+      reserve: async () => {
+        throw code === undefined ? new Error("synthetic") : sqlError(code);
+      },
+    });
+    const h = harness({ ledger: m.ledger });
+    expect(await embedPinned({ job: JOB, index: INDEX, chunks: [chunk(1)] }, h.deps)).toEqual({ outcome: "route_unavailable", reason });
+    expect(h.sent).toHaveLength(0);
+    expect(m.closed).toHaveLength(0);
+  });
+
+  it("a ceiling met part-way returns no vectors and sends nothing more", async () => {
+    const m = recordingLedger();
+    const reserve = m.ledger.reserve;
+    m.ledger.reserve = async (args) => {
+      if (m.reserved.length === 1) throw sqlError("P0001");
+      return reserve(args);
+    };
+    const h = harness({ ledger: m.ledger });
+    const chunks = Array.from({ length: MAX_BATCH_TEXTS + 1 }, (_, i) => chunk(i));
+    expect(await embedPinned({ job: JOB, index: INDEX, chunks }, h.deps)).toEqual({ outcome: "route_unavailable", reason: "budget_refused" });
+    expect(h.sent).toHaveLength(1);
+  });
+
+  it("a ledger that never answers is unavailable, not waited for", async () => {
+    vi.useFakeTimers();
+    try {
+      const m = recordingLedger({ reserve: () => new Promise<string>(() => {}) });
+      const h = harness({ ledger: m.ledger });
+      const result = embedPinned({ job: JOB, index: INDEX, chunks: [chunk(1)] }, h.deps);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(await result).toEqual({ outcome: "route_unavailable", reason: "budget_unavailable" });
+      expect(h.sent).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps a paid answer when closing fails: the ledger still holds the full reservation", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const m = recordingLedger({ reconcile: async () => Promise.reject(new Error("secret detail")) });
+      const h = harness({ ledger: m.ledger });
+      expect(await embedPinned({ job: JOB, index: INDEX, chunks: [chunk(1)] }, h.deps)).toMatchObject({ outcome: "embedded" });
+      expect(error).toHaveBeenCalledTimes(1);
+      expect(JSON.stringify(error.mock.calls)).not.toContain("secret detail");
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  it("reserves nothing for a document that is never sent", async () => {
+    const m = recordingLedger();
+    const off = harness({ ledger: m.ledger, switches: allProvidersOn({ workers_ai: "off" }) });
+    await embedPinned({ job: JOB, index: INDEX, chunks: [chunk(1)] }, off.deps);
+    await embedPinned({ job: JOB, index: INDEX, chunks: [chunk(1, "restricted")] }, harness({ ledger: m.ledger }).deps);
+    expect(m.reserved).toHaveLength(0);
   });
 });
 
@@ -546,14 +719,15 @@ describe("createProductionPinnedEmbedder", () => {
     CONFIG_DB: { connectionString: "postgres://synthetic" },
     TOI_WORKERS_AI_ACCOUNT_ID: "synthetic-account",
     TOI_WORKERS_AI_TOKEN: TOKEN,
+    BUDGET_DB: { connectionString: "postgres://synthetic" },
   };
   const PINNED: EmbeddingIndex = { ...INDEX, model: "@cf/baai/bge-m3", dimensions: 1024 };
 
-  it.each(["CONFIG_DB", "TOI_WORKERS_AI_ACCOUNT_ID", "TOI_WORKERS_AI_TOKEN"] as const)(
+  it.each(["CONFIG_DB", "BUDGET_DB", "TOI_WORKERS_AI_ACCOUNT_ID", "TOI_WORKERS_AI_TOKEN"] as const)(
     "is absent without %s, so index jobs stay queued",
     (name) => {
       expect(createProductionPinnedEmbedder({ ...ENV, [name]: undefined })).toBeNull();
-      if (name !== "CONFIG_DB") expect(createProductionPinnedEmbedder({ ...ENV, [name]: "" })).toBeNull();
+      if (!name.endsWith("_DB")) expect(createProductionPinnedEmbedder({ ...ENV, [name]: "" })).toBeNull();
     },
   );
 
@@ -561,12 +735,13 @@ describe("createProductionPinnedEmbedder", () => {
     const urls: string[] = [];
     const embedder = createProductionPinnedEmbedder(ENV, {
       providerSwitches: allProvidersOn(),
+      ledger: recordingLedger().ledger,
       fetchImpl: async (url) => {
         urls.push(url);
         return Response.json({ success: true, result: { data: [Array.from({ length: 1024 }, () => 0.5)] } });
       },
     });
-    expect(await embedder?.embed({ index: PINNED, chunks: [chunk(1)] })).toMatchObject({ outcome: "embedded" });
+    expect(await embedder?.embed({ job: JOB, index: PINNED, chunks: [chunk(1)] })).toMatchObject({ outcome: "embedded" });
     expect(urls[0]).toMatch(/\/ai\/run\/@cf\/baai\/bge-m3$/);
   });
 

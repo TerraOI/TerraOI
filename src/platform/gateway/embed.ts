@@ -1,5 +1,7 @@
 import type { ProviderKey } from "@/contracts/keys";
 import type { EmbeddingIndex } from "@/contracts/provider-route";
+import { createBudgetLedgerExecFromSql, type BudgetGatewayEnv } from "@/platform/budgets/ledger-sql";
+import { isBudgetRefusal, type BudgetLedgerExec } from "@/platform/budgets/meter";
 import {
   planEmbeddings,
   type ChunkToEmbed,
@@ -21,6 +23,9 @@ import { createProviderSwitchReader, type ProviderSwitchReader } from "./provide
  * All or nothing: a version with some cleared chunks missing a vector may not be written (§7.2 step 8),
  * so one failed batch gives `route_unavailable` and no vectors. The caller must not read that as
  * permission to write the version lexical-only.
+ *
+ * Every provider request, retries and split batches included, is reserved in the tenant's budget before
+ * it is sent and closed after it (plan §12.3; #703). No reservation, no request.
  */
 
 export interface EmbeddingAdapter {
@@ -32,7 +37,8 @@ export interface EmbeddingAdapter {
 
 export type EmbeddingAdapterOutcome =
   | { ok: true; vectors: readonly (readonly number[])[] }
-  | { ok: false; kind: EmbeddingFailureKind };
+  /** `possiblyBilled`: the provider may have done the work, so its reservation is kept (§12.3). */
+  | { ok: false; kind: EmbeddingFailureKind; possiblyBilled: boolean };
 
 /**
  * `request_rejected`: a 4xx about the request itself (400, 413, 422 …), which `classifyStatus` files
@@ -46,10 +52,25 @@ export type EmbeddingFailureKind = ProviderFailureKind | "request_rejected" | "e
 export interface PinnedEmbedDeps {
   adapters: ReadonlyMap<ProviderKey, EmbeddingAdapter>;
   providerSwitches: ProviderSwitchReader;
+  ledger: BudgetLedgerExec;
   sleep?: (ms: number) => Promise<void>;
 }
 
+/**
+ * The leased job a call is charged to. All three come from the leased row, never from a message (plan
+ * §13). The fence is part of every attempt id, because a job is leased again after a release.
+ */
+export interface EmbedJob {
+  organisationId: string;
+  jobId: string;
+  fence: number;
+}
+
 export type EmbedUnavailableReason =
+  /** The ledger said no for this organisation: a ceiling, the run cap, no account, or not active. */
+  | "budget_refused"
+  /** The ledger could not be asked, so nothing may be sent. */
+  | "budget_unavailable"
   | "no_adapter"
   | "index_route_mismatch"
   | "index_not_active"
@@ -60,10 +81,11 @@ export type EmbedUnavailableReason =
 /**
  * Whose failure it is, so the caller knows what may be retried without limit (#552):
  * - `route`: an outage. Every document meets it, and waiting is the answer.
+ * - `tenant`: one organisation may not spend now. Its jobs wait; the others' go on.
  * - `index`: one organisation's index row does not match this deployment.
  * - `document`: may repeat for this document alone, so its retries must be bounded.
  */
-export type EmbedFailureScope = "route" | "index" | "document";
+export type EmbedFailureScope = "route" | "tenant" | "index" | "document";
 
 export const EMBED_FAILURE_SCOPE: Readonly<Record<EmbedUnavailableReason, EmbedFailureScope>> = {
   switched_off: "route",
@@ -72,6 +94,8 @@ export const EMBED_FAILURE_SCOPE: Readonly<Record<EmbedUnavailableReason, EmbedF
   rate_limited: "route",
   server_error: "route",
   provider_denied: "route",
+  budget_unavailable: "route",
+  budget_refused: "tenant",
   no_adapter: "index",
   index_route_mismatch: "index",
   index_not_active: "index",
@@ -102,6 +126,7 @@ const REQUEST_TIMEOUT_MS = 30_000;
 const DEFAULT_DEADLINE_MS = 120_000;
 const RETRY_DELAYS_MS = [500, 2_000];
 const SWITCH_TIMEOUT_MS = 10_000;
+const LEDGER_TIMEOUT_MS = 10_000;
 
 const RETRYABLE: ReadonlySet<EmbeddingFailureKind> = new Set([
   "connection",
@@ -149,11 +174,84 @@ async function readSwitch(
   }
 }
 
+/**
+ * Conservative units for a batch. The gateway's estimate for Latin text (four characters a unit, plus a
+ * tenth), but one unit for each character outside ASCII, which that rule would count far too low.
+ */
+function estimateUnits(texts: readonly string[]): number {
+  let ascii = 0;
+  let other = 0;
+  for (const text of texts) {
+    for (const character of text) {
+      if (character.charCodeAt(0) < 128) ascii += 1;
+      else other += 1;
+    }
+  }
+  return Math.max(1, Math.ceil((ascii / 4 + other) * 1.1));
+}
+
+/** `work`, or a rejection once `timeoutMs` has passed. A later result of `work` is ignored. */
+async function within<T>(work: Promise<T>, timeoutMs: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error("timed out")), Math.max(0, timeoutMs));
+  });
+  try {
+    return await Promise.race([work, expired]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+type Reservation = { close(outcome: "settled" | "released" | "ambiguous"): Promise<void> };
+
+/** Reserves one request, or says why it may not be sent. */
+async function reserveRequest(
+  ledger: BudgetLedgerExec,
+  request: { job: EmbedJob; providerKey: ProviderKey; texts: readonly string[]; attemptId: string },
+  timeoutMs: number,
+): Promise<Reservation | "budget_refused" | "budget_unavailable"> {
+  const { job, attemptId } = request;
+  let reservationId: string;
+  try {
+    // A reservation that commits after the timeout stays booked; the ledger settles it as stale (#605).
+    reservationId = await within(
+      ledger.reserve({
+        organisationId: job.organisationId,
+        runId: job.jobId,
+        attemptId,
+        userId: null,
+        task: "ingest",
+        providerKey: request.providerKey,
+        maxInputUnits: estimateUnits(request.texts),
+        maxOutputUnits: 0,
+      }),
+      timeoutMs,
+    );
+  } catch (error) {
+    return isBudgetRefusal(error) ? "budget_refused" : "budget_unavailable";
+  }
+  return {
+    async close(outcome) {
+      try {
+        // The provider reports no usage here, so a settled request keeps its whole reservation.
+        await within(
+          ledger.reconcile({ organisationId: job.organisationId, attemptId, reservationId, outcome, usedUnits: null }),
+          LEDGER_TIMEOUT_MS,
+        );
+      } catch {
+        // Still booked in full, so the spend is not lost. The error text can carry connection detail.
+        console.error("embedding reservation left open", { step: "reconcile", outcome });
+      }
+    },
+  };
+}
+
 export async function embedPinned(
-  input: { index: EmbeddingIndex; chunks: readonly ChunkToEmbed[]; deadlineMs?: number },
+  input: { job: EmbedJob; index: EmbeddingIndex; chunks: readonly ChunkToEmbed[]; deadlineMs?: number },
   deps: PinnedEmbedDeps,
 ): Promise<PinnedEmbedResult> {
-  const { index, chunks } = input;
+  const { job, index, chunks } = input;
   const deadlineAt = Date.now() + (input.deadlineMs ?? DEFAULT_DEADLINE_MS);
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const unavailable = (reason: EmbedUnavailableReason): PinnedEmbedResult => ({
@@ -183,6 +281,7 @@ export async function embedPinned(
   const vectors = new Map<string, readonly number[]>();
   const pending = toBatches(chunks.filter((_, position) => plan[position]?.kind === "embed"));
   let sent = false;
+  let requests = 0;
   for (let batch = pending.shift(); batch !== undefined; batch = pending.shift()) {
     // Read for every batch, so switching off stops a long document part-way (#297 D-14).
     const switchMs = deadlineAt - Date.now();
@@ -195,10 +294,28 @@ export async function embedPinned(
 
     const texts = batch.map((chunk) => chunk.text);
     for (let attempt = 1; ; attempt += 1) {
+      const reserveMs = deadlineAt - Date.now();
+      if (reserveMs <= 0) return unavailable("timeout");
+      requests += 1;
+      const reservation = await reserveRequest(
+        deps.ledger,
+        {
+          job,
+          providerKey: index.providerKey,
+          texts,
+          attemptId: `ingest:${job.jobId}:${job.fence}:${requests}`,
+        },
+        Math.min(LEDGER_TIMEOUT_MS, reserveMs),
+      );
+      if (typeof reservation === "string") return unavailable(reservation);
       const remainingMs = deadlineAt - Date.now();
-      if (remainingMs <= 0) return unavailable("timeout");
+      if (remainingMs <= 0) {
+        await reservation.close("released");
+        return unavailable("timeout");
+      }
       sent = true;
       const reply = await adapter.embed({ texts, timeoutMs: Math.min(REQUEST_TIMEOUT_MS, remainingMs) });
+      await reservation.close(reply.ok ? "settled" : reply.possiblyBilled ? "ambiguous" : "released");
       if (reply.ok) {
         batch.forEach((chunk, position) => vectors.set(chunk.chunkId, reply.vectors[position] as readonly number[]));
         break;
@@ -226,14 +343,14 @@ const M1_EMBEDDING_ROUTE: EmbeddingRoute = {
 };
 
 /** Names only; the owner sets the values (T-004 §20.8). */
-export interface EmbeddingEnv {
+export interface EmbeddingEnv extends BudgetGatewayEnv {
   CONFIG_DB?: ConfigDbBinding | null | undefined;
   TOI_WORKERS_AI_ACCOUNT_ID?: string | undefined;
   TOI_WORKERS_AI_TOKEN?: string | undefined;
 }
 
 export interface PinnedEmbedder {
-  embed(input: { index: EmbeddingIndex; chunks: readonly ChunkToEmbed[] }): Promise<PinnedEmbedResult>;
+  embed(input: { job: EmbedJob; index: EmbeddingIndex; chunks: readonly ChunkToEmbed[] }): Promise<PinnedEmbedResult>;
   /**
    * Whether the kill switch lets the deployed provider run. For asking before a job is leased, so a
    * switched-off provider leaves the queue alone. `embed` still reads it again.
@@ -244,10 +361,12 @@ export interface PinnedEmbedder {
 /** Null when any binding is missing: the caller then leases nothing and the jobs wait. */
 export function createProductionPinnedEmbedder(
   env: EmbeddingEnv,
-  overrides: { providerSwitches?: ProviderSwitchReader; fetchImpl?: FetchImpl } = {},
+  overrides: { providerSwitches?: ProviderSwitchReader; ledger?: BudgetLedgerExec; fetchImpl?: FetchImpl } = {},
 ): PinnedEmbedder | null {
   const accountId = env.TOI_WORKERS_AI_ACCOUNT_ID;
-  if (!env.CONFIG_DB || !accountId || !env.TOI_WORKERS_AI_TOKEN) return null;
+  if (!env.CONFIG_DB || !env.BUDGET_DB || !accountId || !env.TOI_WORKERS_AI_TOKEN) return null;
+  const ledger = overrides.ledger ?? createBudgetLedgerExecFromSql({ binding: env.BUDGET_DB });
+  if (ledger === null) return null;
   const providerSwitches = overrides.providerSwitches ?? createProviderSwitchReader({ binding: env.CONFIG_DB });
   const adapter = createWorkersAiEmbeddingAdapter({
     accountId,
@@ -258,6 +377,7 @@ export function createProductionPinnedEmbedder(
   const deps: PinnedEmbedDeps = {
     adapters: new Map([[adapter.route.providerKey, adapter]]),
     providerSwitches,
+    ledger,
   };
   return {
     embed: (input) => embedPinned(input, deps),

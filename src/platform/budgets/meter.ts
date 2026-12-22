@@ -33,6 +33,15 @@ export type BudgetLedgerExec = {
   reconcile(args: ReconcileBudgetArgs): Promise<void>;
 };
 
+/**
+ * Whether `reserve` failed because the ledger answered no for this tenant: a ceiling, the run cap or no
+ * account (P0001), or a tenant that is not active (55000). Anything else is the ledger's own failure.
+ */
+export function isBudgetRefusal(error: unknown): boolean {
+  const code = typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
+  return code === "P0001" || code === "55000";
+}
+
 const GATEWAY_TASKS = new Set<TaskClass>(["route", "compose", "verify", "condense"]);
 
 function asBudgetTask(task: TaskClass): BudgetTask {
