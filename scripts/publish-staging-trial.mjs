@@ -1,0 +1,257 @@
+#!/usr/bin/env node
+// T-312 / T-117 D-5 (#297 ruling, 2026-12-22): the staging-only trial publication, an exception to F36.
+//
+// Chat serves only `published` releases, and F36 publishes none without a passing eval run and the
+// owner's approval. So that chat can be tested end to end before eval cases are approved, the owner,
+// and only the owner, may publish one named version on the STAGING project with this script. It is not
+// in a migration, no workflow calls it, and a trial is not evidence for F36 or M1-PILOT.
+//
+// How the target is identified. The repo holds no staging project ref on purpose (release-preflight.mjs
+// refuses one in config), so two independent facts must agree:
+//   1. before any connection: the ref in SUPABASE_STAGING_PROJECT_REF (the name deploy-staging.yml
+//      uses) must be the project the DSN addresses, by its Supabase host or its pooler user;
+//   2. in the transaction, before any write: the database must hold a tenant host that wrangler.jsonc
+//      routes under env.staging, and none that it routes under env.production. This catches a
+//      production ref pasted into the staging variable.
+// The DSN is parsed once, here, and the driver gets the parsed parts, so what was checked is what is
+// dialled. Neither the DSN nor the ref is ever printed.
+import { readFileSync } from "node:fs";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import postgres from "postgres";
+
+import { parseJsonc } from "./release-preflight.mjs";
+
+const USAGE = [
+  "usage: node scripts/publish-staging-trial.mjs --expert <key> --version <exact-version> --reason <text> [--apply]",
+  "",
+  "owner only, staging only (#297 D-5). Without --apply it is a dry run in a read-only transaction.",
+  "reads, and never prints:",
+  "  SUPABASE_STAGING_PROJECT_REF   the staging project's ref",
+  "  OWNER_DB_URL                   the staging project's owner DSN (direct or pooler), password included;",
+  "                                 the only query parameter accepted is sslmode=require",
+].join("\n");
+
+const FLAGS = { "--expert": "expertKey", "--version": "version", "--reason": "reason" };
+// The expert_definitions key and version CHECKs (20261120218000_experts_and_prompts.sql).
+const EXPERT_KEY = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const VERSION = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const REASON_MAX = 500;
+
+/** Messages never echo an argument: a DSN pasted in the wrong place must not reach the terminal log. */
+export function parseArgs(argv) {
+  const errors = [];
+  const request = { apply: false };
+  for (let i = 0; i < argv.length; i += 1) {
+    const flag = argv[i];
+    if (flag === "--apply") {
+      request.apply = true;
+    } else if (!Object.hasOwn(FLAGS, flag)) {
+      errors.push(`argument ${i + 1} is not a flag this script knows`);
+    } else if (FLAGS[flag] in request) {
+      errors.push(`${flag} given more than once`);
+    } else if (argv[i + 1] === undefined || argv[i + 1].startsWith("--")) {
+      errors.push(`${flag} needs a value`);
+    } else {
+      request[FLAGS[flag]] = argv[i + 1].trim();
+      i += 1;
+    }
+  }
+  if (!EXPERT_KEY.test(request.expertKey ?? "")) errors.push("--expert is required, as an exact expert key such as uav-expert");
+  if (!VERSION.test(request.version ?? "")) errors.push("--version is required, as one exact version such as 1.0.0");
+  const reason = request.reason ?? "";
+  if (reason === "") errors.push("--reason is required: it goes in the docs/status/ record");
+  else if (reason.length > REASON_MAX || /\p{Cc}/u.test(reason)) errors.push(`--reason must be one line of at most ${REASON_MAX} characters`);
+  return errors.length > 0 ? { ok: false, errors } : { ok: true, request };
+}
+
+/** Accepts the DSN only if it addresses exactly the project SUPABASE_STAGING_PROJECT_REF names. */
+export function identifyStaging(env) {
+  const refuse = (error) => ({ ok: false, error });
+  const ref = (env.SUPABASE_STAGING_PROJECT_REF ?? "").trim();
+  if (!/^[a-z]{20}$/.test(ref)) return refuse("SUPABASE_STAGING_PROJECT_REF must hold the staging project's ref (20 lowercase letters)");
+  const raw = (env.OWNER_DB_URL ?? "").trim();
+  if (raw === "") return refuse("OWNER_DB_URL is not set. It must hold the staging project's owner DSN");
+
+  let url;
+  let username;
+  let password;
+  let database;
+  try {
+    url = new URL(raw);
+    username = decodeURIComponent(url.username);
+    password = decodeURIComponent(url.password);
+    database = decodeURIComponent(url.pathname.slice(1));
+  } catch {
+    return refuse("OWNER_DB_URL is not a valid Postgres DSN");
+  }
+  if (!["postgres:", "postgresql:"].includes(url.protocol) || !username || !password || !database || url.hash) {
+    return refuse("OWNER_DB_URL must be a Postgres DSN with a user, a password and a database (percent-encode special characters)");
+  }
+  // Any other parameter could redirect the connection (host, user, options) after this check.
+  if (![...url.searchParams].every(([key, value]) => key === "sslmode" && value === "require")) {
+    return refuse("OWNER_DB_URL may carry no query parameter except sslmode=require");
+  }
+  const direct = url.hostname === `db.${ref}.supabase.co`;
+  const pooled = /^[a-z0-9-]+\.pooler\.supabase\.com$/.test(url.hostname) && /^[^.]+\.[a-z]{20}$/.test(username) && username.endsWith(`.${ref}`);
+  if (!direct && !pooled) return refuse("OWNER_DB_URL does not address the project SUPABASE_STAGING_PROJECT_REF names, so the target is not identified as staging");
+
+  return { ok: true, ref, target: { host: url.hostname, port: Number(url.port || 5432), username, password, database } };
+}
+
+const readWrangler = () => parseJsonc(readFileSync(fileURLToPath(new URL("../wrangler.jsonc", import.meta.url)), "utf8"));
+
+const routeHosts = (config, name) => (config?.env?.[name]?.routes ?? []).map((r) => (typeof r === "string" ? r : r.pattern).split("/")[0]);
+const routed = (patterns, host) => patterns.some((p) => (p.startsWith("*") ? host.endsWith(p.slice(1)) : p === host));
+
+/** A reason to stop that is safe to print. Thrown inside the transaction, so it also rolls it back. */
+class Refusal extends Error {}
+
+async function assertStagingDatabase(query, routes) {
+  const hosts = (await query("select host from public.tenant_domains")).map((r) => r.host);
+  if (!hosts.some((h) => routes.staging.includes(h))) {
+    throw new Refusal("this database holds no tenant host that wrangler.jsonc routes under env.staging, so it is not identified as staging. Provision a staging tenant first (scripts/provision-tenant.mjs)");
+  }
+  if (hosts.some((h) => !routes.staging.includes(h) && routed(routes.production, h))) {
+    throw new Refusal("this database holds a tenant host that wrangler.jsonc routes under env.production, so it is not identified as staging");
+  }
+}
+
+async function loadRelease(query, { expertKey, version, apply }) {
+  const [row] = await query(
+    "select ed.status, ed.published_at, ed.prompt_template_id as prompt_id, ed.prompt_template_version as prompt_version, pt.status as prompt_status " +
+      "from public.expert_definitions ed " +
+      "join public.prompt_templates pt on pt.id = ed.prompt_template_id and pt.version = ed.prompt_template_version " +
+      `where ed.expert_key = $1 and ed.version = $2${apply ? " for update" : ""}`,
+    [expertKey, version],
+  );
+  if (!row) throw new Refusal("no such expert version is registered in this database");
+  if (row.status === "published") {
+    throw new Refusal(`that version is already published (since ${isoDate(row.published_at)}, UTC). Nothing to do; if an earlier trial did it, check that docs/status/ records it`);
+  }
+  if (row.status !== "registered") throw new Refusal(`that version is ${row.status}, and only a registered version can be published`);
+  if (!["draft", "published"].includes(row.prompt_status)) throw new Refusal(`its prompt is ${row.prompt_status} and cannot be published`);
+  return row;
+}
+
+/**
+ * The only write. T-312's F36 function may add columns or guards to these tables: change this function
+ * to match, and never switch a guard off. A trigger that refuses is reported by its SQLSTATE.
+ */
+async function writePublication(query, { expertKey, version }, release) {
+  if (release.prompt_status === "draft") {
+    const prompts = await query(
+      "update public.prompt_templates set status = 'published' where id = $1 and version = $2 and status = 'draft' returning status",
+      [release.prompt_id, release.prompt_version],
+    );
+    if (prompts.length !== 1 || prompts[0].status !== "published") throw new Refusal("the prompt did not read back as published");
+  }
+  const experts = await query(
+    "update public.expert_definitions set status = 'published' where expert_key = $1 and version = $2 and status = 'registered' returning status, published_at",
+    [expertKey, version],
+  );
+  if (experts.length !== 1 || experts[0].status !== "published" || !experts[0].published_at) {
+    throw new Refusal("the expert version did not read back as published");
+  }
+  return experts[0].published_at;
+}
+
+const isoDate = (value) => new Date(value).toISOString().slice(0, 10);
+
+/** One row for the evidence register in docs/status/YYYY-Www.md. */
+export function trialRecord({ expertKey, version, reason, publishedAt }) {
+  const text = reason.replace(/[\\|]/g, "\\$&").replace(/\.$/, "");
+  return (
+    "| **STAGING TRIAL publication (#297 D-5); not F36 or M1-PILOT evidence** " +
+    `| \`${expertKey}\` version \`${version}\` published on the staging project on ${isoDate(publishedAt)} (UTC) | Observed ` +
+    `| Reason: ${text}. Published by the owner with \`scripts/publish-staging-trial.mjs\` before eval cases were approved, as an exception to F36. No eval run or approval stands behind it |`
+  );
+}
+
+/** `target` is identifyStaging's parsed DSN. Tests inject `driver`. */
+export function connectWithPostgres(target, driver = postgres) {
+  const sql = driver({ ...target, ssl: "require", max: 1, prepare: false, onnotice: () => {} });
+  return {
+    // The driver's own begin(): it holds one connection, and commits only if `fn` resolves.
+    transaction: (mode, fn) => sql.begin(mode, (tx) => fn((text, params = []) => tx.unsafe(text, params))),
+    end: () => sql.end({ timeout: 5 }),
+  };
+}
+
+// The digit keeps out Node socket codes with the same shape, such as EPIPE.
+const isSqlState = (code) => typeof code === "string" && /^(?=.*\d)[0-9A-Z]{5}$/.test(code);
+
+/** Driver text is dropped: it can carry the host, the user or row contents. */
+function describeFailure(error, apply) {
+  if (error instanceof Refusal) return `${error.message}. Nothing was changed.`;
+  if (isSqlState(error?.code)) return `the database refused (${error.code}); the transaction was rolled back and nothing was changed.`;
+  return apply
+    ? "the connection failed. If it dropped during the commit, the outcome is unknown: run the same command without --apply to see the version's status."
+    : "the staging database could not be read. Nothing was changed.";
+}
+
+export async function run({ argv, env, connect = connectWithPostgres, log = console.log, readConfig = readWrangler }) {
+  if (argv.length === 0 || argv.includes("--help")) {
+    log(USAGE);
+    return 0;
+  }
+  const refuse = (...errors) => {
+    for (const e of errors) log(`error: ${e}`);
+    return 2;
+  };
+
+  if (env.CI) return refuse("only the owner runs a trial publication, never CI");
+  const parsed = parseArgs(argv);
+  if (!parsed.ok) return refuse(...parsed.errors);
+  const { request } = parsed;
+  const staging = identifyStaging(env);
+  if (!staging.ok) return refuse(staging.error);
+  if ([staging.ref, staging.target.password].some((s) => request.reason.includes(s))) {
+    return refuse("--reason contains the project ref or the password, and it is printed for a public file");
+  }
+  let routes;
+  try {
+    const config = readConfig();
+    routes = { staging: routeHosts(config, "staging"), production: routeHosts(config, "production") };
+  } catch {
+    return refuse("wrangler.jsonc could not be read, so the staging hosts are unknown");
+  }
+  if (routes.staging.length === 0) return refuse("wrangler.jsonc routes no host under env.staging, so staging cannot be identified");
+
+  let client;
+  try {
+    client = connect(staging.target);
+    const { release, publishedAt } = await client.transaction(request.apply ? "read write" : "read only", async (query) => {
+      await assertStagingDatabase(query, routes);
+      const found = await loadRelease(query, request);
+      return { release: found, publishedAt: request.apply ? await writePublication(query, request, found) : null };
+    });
+
+    const name = `${request.expertKey}@${request.version}`;
+    const prompt = `${release.prompt_id}@${release.prompt_version}`;
+    if (!request.apply) {
+      log(`DRY RUN, nothing was changed. --apply would publish ${name} on staging, for every tenant entitled to it.`);
+      log(release.prompt_status === "draft" ? `It would also publish its prompt ${prompt}.` : `Its prompt ${prompt} is already published.`);
+      log("This is one-way: a published version cannot go back to registered, only be withdrawn for good.");
+      return 0;
+    }
+    log(`published ${name} on staging as a trial (prompt ${prompt}).`);
+    log("Paste this row into the evidence register of this week's docs/status/YYYY-Www.md:");
+    log("");
+    log(trialRecord({ ...request, publishedAt }));
+    return 0;
+  } catch (error) {
+    log(`error: ${describeFailure(error, request.apply)}`);
+    return 1;
+  } finally {
+    // A close failure must not replace the result, and its text can carry connection detail (#357 N3).
+    try {
+      await client?.end();
+    } catch {
+      log("warning: the database client did not close cleanly; the result above stands.");
+    }
+  }
+}
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  process.exitCode = await run({ argv: process.argv.slice(2), env: process.env });
+}
