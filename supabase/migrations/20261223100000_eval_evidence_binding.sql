@@ -97,7 +97,9 @@ revoke execute on function public.eval_case_sources_current(uuid)
  *   * a case with no decision yet is open
  *   * an approved case is open again only when its approval no longer counts: its sources are not current,
  *     or its approver is no longer an active member with evals.review write (the export's own rule: it
- *     stays out "until an eligible reviewer approves it again"). A later edit or reject closes it.
+ *     stays out "until an eligible reviewer approves it again"). A later edit or reject closes it. "Later"
+ *     compares review rows: both RPCs stamp them while they hold the case lock, so the order is the real one.
+ *     `approved_at` is the start of its transaction and could not tell an edit that waited for that lock.
  * Everything else is closed, a rejected case included.
  */
 create function public.eval_case_open_for_evidence(p_case_id uuid)
@@ -111,7 +113,12 @@ returns boolean language sql stable security definer set search_path = public, p
                   where r.case_id = c.id
                     and r.organisation_id = c.organisation_id
                     and r.decision <> 'approve'
-                    and r.created_at >= c.approved_at
+                    and r.created_at >= coalesce(
+                          (select max(a.created_at)
+                             from public.eval_reviews a
+                            where a.case_id = c.id
+                              and a.organisation_id = c.organisation_id
+                              and a.decision = 'approve'), c.approved_at)
                )
                and (
                  not public.eval_case_sources_current(c.id)
@@ -172,9 +179,11 @@ alter table public.eval_cases
  *   23514  a source this case names was revoked: reject the case and draft a new one
  *   22023  the evidence is not acceptable, or the case takes none or is not open; see the messages
  *
- * Locks: the case, then the sources, then the versions, in id order. Publishing and revoking lock the source
- * first too, so a revocation at the same moment either finishes first and this is refused, or waits and
- * then leaves the case not current.
+ * Locks: the case, then the collections, the sources and the versions, each in id order. Publishing and
+ * revoking lock the source first, and review_reclass_v1 locks the collection first and then its versions in
+ * no fixed order, so each of them meets this function at a row both take before any version. A revocation or
+ * a raised class at the same moment either finishes first and is seen here, or waits and then leaves the
+ * case not current. Nothing is locked that the reviewer may not read, so a wait reveals nothing either.
  */
 create function public.approve_eval_case_with_evidence_v1(
   p_organisation_id uuid,
@@ -184,6 +193,8 @@ create function public.approve_eval_case_with_evidence_v1(
 language plpgsql volatile security definer set search_path = public, pg_temp as $$
 declare
   c_uuid constant text := '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$';
+  -- Any character but white space, the Unicode spaces and the zero-width ones included.
+  c_not_blank constant text := '[^\s\u00A0\u1680\u2000-\u200D\u2028\u2029\u202F\u205F\u2060\u3000\uFEFF]';
   c_shape constant text := 'evidence must be 1 to 10 entries of sourceVersionId, chunkId and quotedText';
   v_org uuid;
   v_actor uuid;
@@ -193,6 +204,7 @@ declare
   v_version_ids uuid[] := '{}'::uuid[];
   v_chunk_ids uuid[] := '{}'::uuid[];
   v_source_ids uuid[] := '{}'::uuid[];
+  v_lock_ids uuid[];
   v_quotes text[] := '{}'::text[];
   v_bodies text[] := '{}'::text[];
   v_passage record;
@@ -243,14 +255,17 @@ begin
     v_quotes := v_quotes || (v_entry ->> 'quotedText');
   end loop;
 
-  -- The case: locked first, so the checks below read what the last decision left.
-  select * into v_case
-    from public.eval_cases c
-   where c.id = p_case_id
-     and c.organisation_id = v_org
-     for update;
-  if found then
-    v_source_state := public.eval_case_source_state(p_case_id);
+  -- The case: locked once this reviewer is known to see it, and its state read again under the lock, so the
+  -- checks below read what the last decision left.
+  if public.eval_case_source_state(p_case_id) is not null then
+    select * into v_case
+      from public.eval_cases c
+     where c.id = p_case_id
+       and c.organisation_id = v_org
+       for update;
+    if found then
+      v_source_state := public.eval_case_source_state(p_case_id);
+    end if;
   end if;
   if v_source_state is null then
     raise exception 'not permitted to review eval cases' using errcode = '42501';
@@ -270,18 +285,30 @@ begin
     raise exception 'the source of this case is no longer current' using errcode = '23514';
   end if;
 
+  v_lock_ids := array(
+    select distinct v.source_id
+      from public.source_versions v
+     where v.id = any (v_version_ids)
+       and v.organisation_id = v_org
+       and public.source_is_readable(v.source_id));
+  perform 1
+     from public.knowledge_collections k
+    where k.organisation_id = v_org
+      and k.id in (select s.collection_id from public.knowledge_sources s
+                    where s.id = any (v_lock_ids) and s.organisation_id = v_org)
+    order by k.id
+      for share;
   perform 1
      from public.knowledge_sources s
     where s.organisation_id = v_org
-      and s.id in (select v.source_id
-                     from public.source_versions v
-                    where v.id = any (v_version_ids) and v.organisation_id = v_org)
+      and s.id = any (v_lock_ids)
     order by s.id
       for share;
   perform 1
      from public.source_versions v
     where v.organisation_id = v_org
       and v.id = any (v_version_ids)
+      and v.source_id = any (v_lock_ids)
     order by v.id
       for share;
 
@@ -319,7 +346,7 @@ begin
   -- Each quote, found exactly, first occurrence, measured in UTF-16 units (ADR-0008 as amended).
   for i in 1 .. cardinality(v_quotes) loop
     if public.utf16_length(v_quotes[i]) not between 1 and 4000
-       or btrim(v_quotes[i], E' \t\n\r\f' || chr(11)) = '' then
+       or v_quotes[i] !~ c_not_blank then
       raise exception 'a quote must be 1 to 4000 characters and not blank' using errcode = '22023';
     end if;
     v_position := strpos(v_bodies[i], v_quotes[i]);
@@ -416,21 +443,37 @@ begin
     v_payload := v_payload || jsonb_build_object('expectedSource', v_expected_source::jsonb);
   end if;
 
-  -- The locators this replaces, rebuilt field by field: a draft can hold a quote or any other key.
+  -- The locators this replaces, rebuilt field by field: a draft can hold a quote, another key, or text where an
+  -- id or a number belongs, and none of that may reach the review row.
   select coalesce(jsonb_agg(jsonb_build_object(
            'kind', 'chunk',
            'sourceVersionId', o.entry -> 'sourceVersionId',
-           'chunkId', o.entry -> 'chunkId',
-           'span', jsonb_build_object('startChar', o.entry -> 'span' -> 'startChar',
-                                      'endChar', o.entry -> 'span' -> 'endChar')) order by o.n), '[]'::jsonb)
+           'chunkId', case when o.entry ->> 'chunkId' ~* c_uuid then o.entry -> 'chunkId' end,
+           'span', jsonb_build_object(
+             'startChar', case when jsonb_typeof(o.entry -> 'span' -> 'startChar') = 'number'
+                               then o.entry -> 'span' -> 'startChar' end,
+             'endChar', case when jsonb_typeof(o.entry -> 'span' -> 'endChar') = 'number'
+                             then o.entry -> 'span' -> 'endChar' end)) order by o.n), '[]'::jsonb)
     into v_replaced
     from jsonb_array_elements(
            case when jsonb_typeof(v_case.payload -> 'expectedEvidence') = 'array'
                 then v_case.payload -> 'expectedEvidence' else '[]'::jsonb end) with ordinality as o(entry, n);
 
-  insert into public.eval_reviews (organisation_id, case_id, reviewer_id, decision, edits)
+  -- What the approval overwrites on the case: the versions it named, in a marker or in evidence, that it no
+  -- longer names, its class and its scope. `expectedSource` and a draft's scope label are the drafter's text,
+  -- so only ids are kept.
+  insert into public.eval_reviews (organisation_id, case_id, reviewer_id, decision, edits, created_at)
   values (v_org, p_case_id, v_actor, 'approve',
-          jsonb_build_object('evidence', v_evidence, 'replacedEvidence', v_replaced));
+          jsonb_build_object(
+            'evidence', v_evidence,
+            'replacedEvidence', v_replaced,
+            'replacedSourceVersionIds', to_jsonb(array(
+              select r.ref from unnest(public.eval_case_source_refs(v_case.payload)) as r(ref)
+               where not (r.ref::uuid = any (v_version_ids)) order by r.ref)),
+            'replacedDataClass', v_case.data_class,
+            'replacedProjectScope', case when v_case.payload ->> 'projectScope' ~* c_uuid
+                                         then v_case.payload -> 'projectScope' end),
+          clock_timestamp());
 
   update public.eval_cases
      set status = 'approved',
@@ -450,8 +493,8 @@ revoke execute on function public.approve_eval_case_with_evidence_v1(uuid, uuid,
 grant execute on function public.approve_eval_case_with_evidence_v1(uuid, uuid, jsonb) to authenticated;
 
 -- ---------------------------------------------------------------- review_eval_case_v1
--- The body in eval_case_source_readability with one refusal added, after the source check so that a case whose source is
--- not current keeps its own code (23514).
+-- The body in eval_case_source_readability with two changes: one refusal, after the source check so that a case
+-- whose source is not current keeps its own code (23514), and the review row's time, taken under the lock.
 create or replace function public.review_eval_case_v1(
   p_organisation_id uuid,
   p_case_id uuid,
@@ -503,8 +546,8 @@ begin
     raise exception 'approve this case with evidence' using errcode = '22023';
   end if;
 
-  insert into public.eval_reviews (organisation_id, case_id, reviewer_id, decision, edits)
-  values (v_org, p_case_id, v_actor, p_decision, coalesce(p_edits, '{}'::jsonb));
+  insert into public.eval_reviews (organisation_id, case_id, reviewer_id, decision, edits, created_at)
+  values (v_org, p_case_id, v_actor, p_decision, coalesce(p_edits, '{}'::jsonb), clock_timestamp());
 
   if p_decision = 'approve' then
     update public.eval_cases
