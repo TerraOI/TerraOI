@@ -1,6 +1,6 @@
 # ADR-0003 The session and the identity carrier (#37, T-102)
 
-Status: **accepted** — the supervisor's decision, given in chat on 2026-11-13; B1 of the [#171 review](https://github.com/TerraOI/TerraOI/pull/171#issuecomment-6840937458) asked for this acceptance before that PR merged, and it reaches `main` through [#175](https://github.com/TerraOI/TerraOI/pull/175). Accepted as amended, **including §3b**: the own-row membership read sets no tenant scope, and that exception is now approved rather than proposed. · Date: 2026-11-06 · Amended: 2026-11-12 (#75); 2026-11-13 (§3b, the two pre-activation reads, from the #171 review); 2026-11-20 (§3a the sixth function, §3b the host-keyed Entra issuer read, §4 reset revocation: #182, #184, #185) · Deciders: supervisor ([#37](https://github.com/TerraOI/TerraOI/issues/37), comment `6693315053`, 2026-11-06T19:17:09Z; [#75](https://github.com/TerraOI/TerraOI/issues/75), 2026-11-08T23:16:53Z; acceptance given in chat, 2026-11-13); Lane 1 authored
+Status: **accepted** — the supervisor's decision, given in chat on 2026-11-13; B1 of the [#171 review](https://github.com/TerraOI/TerraOI/pull/171#issuecomment-6840937458) asked for this acceptance before that PR merged, and it reaches `main` through [#175](https://github.com/TerraOI/TerraOI/pull/175). Accepted as amended, **including §3b**: the own-row membership read sets no tenant scope, and that exception is now approved rather than proposed. · Date: 2026-11-06 · Amended: 2026-11-12 (#75); 2026-11-13 (§3b, the two pre-activation reads, from the #171 review); 2026-11-20 (§3a the sixth function, §3b the host-keyed Entra issuer read, §4 reset revocation: #182, #184, #185); 2026-12-22 (§3b, the yes/no read behind the Microsoft button: #557, decided 2026-12-18) · Deciders: supervisor ([#37](https://github.com/TerraOI/TerraOI/issues/37), comment `6693315053`, 2026-11-06T19:17:09Z; [#75](https://github.com/TerraOI/TerraOI/issues/75), 2026-11-08T23:16:53Z; acceptance given in chat, 2026-11-13); Lane 1 authored
 Plan refs: §4.1 (host resolution), §4.2 (authn, cookies, CSRF, cross-host replay), §4.3 (RLS and scoped access), §6.1 (identity/access), §20.8 (human steps); F02, F05; TOI-ADR-15
 Depends on: ADR-0001 (contracts), ADR-0002 (the unexposed-schema + least-privilege-login precedent)
 Amendment: [#75](https://github.com/TerraOI/TerraOI/issues/75) — **how the Worker reaches the session row** (answered: Hyperdrive + `toi_session_worker`; see §3a)
@@ -124,6 +124,17 @@ and active-organisation conditions as `resolve_tenant_host`, and resolves host �
 The Worker passes the host from `request.url`. The grant is `authenticated` only, and an unknown host
 is not distinguishable from a tenant with no issuers. What stays visible is what a visitor of that
 host could learn by starting a sign-in there.
+
+**A pre-sign-in companion ([#557](https://github.com/TerraOI/TerraOI/issues/557), decided 2026-12-18):
+whether Microsoft sign-in is offered on the routed host.** `entra_sign_in_available_v1(p_host text)`
+returns one boolean: whether the tenant behind the host has at least one allowed Entra issuer. The
+issuer list is the one source of truth for whether Microsoft sign-in can work, so it also decides
+whether the login page shows the button, and the button stays hidden until provisioning adds an issuer.
+The read has the guards of the issuer read above and is keyed on the host alone. An unknown host, an
+inactive one, a suspended organisation and a tenant with no issuers all answer `false`. It never
+returns an issuer id, and the issuer read stays closed to `anon`. The grant is `anon` only: the login
+page asks before sign-in with the publishable key, even when the browser holds a session, so
+`authenticated` has no caller.
 
 This is deliberately narrow. When the page path wires its `TenancyStore` for real, that store's
 `findMembership(organisationId, userId)` should lose its user argument too, and any new read that
