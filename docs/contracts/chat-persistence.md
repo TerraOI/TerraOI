@@ -77,9 +77,13 @@ later "was this answer produced under the policy we think?" question has an answ
 `chat_load_conversation_v1` returns a conversation and its whole history to its owner, and
 `chat_list_conversations_v1` returns the caller's own conversations newest-first. This is the server
 state the surface rebuilds from after a reload or a disconnect; the transcript a browser posts is never
-history (F17). Reading one's own history is not gated on the `chat.ask` permission area — withdrawing
-the right to ask must not hide what was already answered. There is no admin view of other employees'
-conversations: plan §13.1 is its own packet.
+history (F17). Each run in that history carries `userMessageId`, the id of the question it was started
+for (`agent_runs.user_message_id`, nullable), because `seq` is completion order and two overlapping
+questions can finish out of turn
+([`20261223070000_chat_history_question_id.sql`](../../supabase/migrations/20261223070000_chat_history_question_id.sql),
+[#679](https://github.com/TerraOI/TerraOI/issues/679); 035 80-81). Reading one's own history is not
+gated on the `chat.ask` permission area — withdrawing the right to ask must not hide what was already
+answered. There is no admin view of other employees' conversations: plan §13.1 is its own packet.
 
 ## Deliberately absent in T-104
 
