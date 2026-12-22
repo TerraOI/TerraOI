@@ -158,6 +158,14 @@ describe("evidence panel (T-203)", () => {
     expect(document.querySelectorAll("a")).toHaveLength(0);
     expect(document.body.innerHTML).not.toMatch(/storage\/v1|token=|knowledge\//);
   });
+
+  it("labels a reported conflict as possible, never as established (#633)", () => {
+    // The composer reports a conflict and nothing verifies it, so the label must not state it as fact.
+    const conflict = "Sources cited in this answer may disagree with each other.";
+    const answer = { ...answeredFixture(RUN_ID), conflicts: [conflict] };
+    render(<ChatPanel experts={EXPERTS} initial={{ conversationId: CONVERSATION, expertKey: "gpr-field-officer", turns: [{ role: "assistant", answer, progress: [] }] }} />);
+    expect(screen.getByText(/may disagree with each other/).textContent).toBe(`Possible conflict: ${conflict}`);
+  });
 });
 
 describe("history list", () => {
