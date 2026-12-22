@@ -90,6 +90,8 @@ const RunSummaryShape = z.strictObject({
   /** Round-1 B2: true when cited sources are no longer readable — `answer` is then null. */
   withheld: z.boolean().optional().default(false),
   answer: Answer.nullable(),
+  /** The question that started the run (#679). Optional: the reader ships before the SQL that sends it. */
+  userMessageId: z.uuid().nullable().optional(),
 });
 export type StoredRunSummary = z.infer<typeof RunSummaryShape>;
 
