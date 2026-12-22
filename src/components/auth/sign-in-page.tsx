@@ -1,3 +1,5 @@
+import Link from "next/link";
+
 import { AuthShell } from "./auth-shell";
 import { isUsableAction } from "./form-action";
 import { MagicLinkForm } from "./magic-link-form";
@@ -45,6 +47,10 @@ export function SignInPage({
       )}
 
       <StatusMessage status={status} />
+
+      <Link className={styles.legalLink} href="/legal" prefetch={false}>
+        Legal information
+      </Link>
     </AuthShell>
   );
 }

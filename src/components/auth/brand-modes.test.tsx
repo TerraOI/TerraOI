@@ -73,6 +73,15 @@ describe("brand modes", () => {
     });
   });
 
+  it.each([
+    ["terraoi", terraoiBrand],
+    ["powered", company1Powered],
+    ["customer", company1Customer],
+  ])("%s mode sign-in links to the legal page on the tenant's own origin", (_mode, brand) => {
+    render(signIn(brand, TENANT_HOST));
+    expect(screen.getByRole("link", { name: "Legal information" }).getAttribute("href")).toBe("/legal");
+  });
+
   it("logo has the brand name as alt text", () => {
     render(signIn(company1Powered));
     expect(screen.getByRole("img", { name: "Company1" }).getAttribute("src")).toBe(company1Powered.logoUrl);
