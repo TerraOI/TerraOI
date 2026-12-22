@@ -359,6 +359,26 @@ describe("extractDocx: run tabs and breaks separate words (T-212)", () => {
     ).toEqual(["Line one Line two", "first second", "a b c"]);
   });
 
+  it("turns a run's <w:noBreakHyphen/> into a hyphen (ECMA-376 Part 1 §17.3.3)", async () => {
+    // Dropped, a range read `1020 m` and a part number `GPR400`: a wrong value, quotable verbatim.
+    expect(
+      await blockTexts(
+        `<w:p><w:r><w:t xml:space="preserve">Clearance range 10</w:t><w:noBreakHyphen/><w:t>20 m</w:t></w:r></w:p>` +
+          `<w:p><w:r><w:t>GPR</w:t></w:r><w:r><w:noBreakHyphen w:rsidR="00A1"/><w:t>400</w:t></w:r></w:p>` +
+          `<w:p><w:r><w:t>a</w:t><w:noBreakHyphen /><w:t>b</w:t><w:noBreakHyphen></w:noBreakHyphen><w:t>c</w:t></w:r></w:p>`,
+      ),
+    ).toEqual(["Clearance range 10-20 m", "GPR-400", "a-b-c"]);
+  });
+
+  it("ignores <w:noBreakHyphen/> outside a run, and a longer tag name that starts with it", async () => {
+    expect(
+      await blockTexts(
+        `<w:p><w:r><w:t>A</w:t></w:r><w:noBreakHyphen/><w:r><w:t>B</w:t></w:r></w:p>` +
+          `<w:p><w:r><w:t>C</w:t><w:noBreakHyphenated/><w:t>D</w:t></w:r></w:p>`,
+      ),
+    ).toEqual(["AB", "CD"]);
+  });
+
   it("ignores <w:ptab/> and <w:cr/> outside a run, as it does <w:tab/> and <w:br/>", async () => {
     expect(
       await blockTexts(

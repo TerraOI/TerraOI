@@ -17,7 +17,8 @@ import { type DataClass, maxDataClass } from "@/contracts/data-class";
  * 2. **Structure survives the split.** A heading trail is attached to every chunk of its section,
  *    and a markdown table's header row is repeated into every continuation chunk, because a chunk
  *    that quotes `| L12 | 1.4 m | rebar |` without its header is not quotable evidence (§7.2 step 4,
- *    F12 locators, and the verbatim span check plan §9.3 step 1 relies on).
+ *    F12 locators, and the verbatim span check plan §9.3 step 1 relies on). A header over half the
+ *    packing target is the exception (`splitBlock`): a copy per chunk would multiply the text.
  * 3. **Every chunk carries the highest class among its inputs** (plan §6.2, AGENTS.md §4.4). A chunk
  *    that quietly dropped to `internal` would be embeddable in an index it was never cleared for, so
  *    the raise happens here, before any downstream gate sees the row.
@@ -207,8 +208,9 @@ function blocksOfPage(source: string, loc: Locator): Block[] {
 
 /**
  * Break an over-long block into pieces. A table repeats its header row (and the `---` separator,
- * which is what marks the header as a header) into every continuation piece; everything else packs
- * whole lines, because cutting mid-line would quote a fragment of the document (§9.3 verbatim span).
+ * which is what marks the header as a header) into every continuation piece, unless the header is
+ * itself over half the target; everything else packs whole lines, because cutting mid-line would
+ * quote a fragment of the document (§9.3 verbatim span).
  */
 function splitBlock(block: Block, maxChars: number): string[][] {
   if (block.lines.reduce((size, line) => size + line.length + 1, 0) <= maxChars) {
@@ -224,18 +226,25 @@ function splitBlock(block: Block, maxChars: number): string[][] {
     // Nothing quotable is left if we split a single run-on line, so the cap is soft here.
     return [block.lines];
   }
-  const header: string[] =
+  let header: string[] =
     block.kind === "table"
       ? block.lines.slice(0, isTableSeparator(block.lines[1] ?? "") ? 2 : 1)
       : [];
+  let headerSize = header.reduce((total, line) => total + line.length + 1, 0);
+  // Up to half the target, a header leaves its rows at least the room it takes, so the pieces hold
+  // under three times the block. A longer one is not repeated: each short row would cost a copy.
+  if (headerSize > maxChars / 2) {
+    header = [];
+    headerSize = 0;
+  }
   const pieces: string[][] = [];
   let piece: string[] = [...header];
-  let size = header.reduce((total, line) => total + line.length + 1, 0);
+  let size = headerSize;
   for (const line of block.lines.slice(header.length)) {
     if (piece.length > header.length && size + line.length + 1 > maxChars) {
       pieces.push(piece);
       piece = [...header];
-      size = header.reduce((total, l) => total + l.length + 1, 0);
+      size = headerSize;
     }
     piece.push(line);
     size += line.length + 1;
