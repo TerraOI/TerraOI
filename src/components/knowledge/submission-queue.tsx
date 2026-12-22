@@ -21,10 +21,13 @@ export type QueueLoad =
   | { ok: false; message: string };
 
 type Decision = "approve" | "reject";
-type Failure = "reason_missing" | "signed_out" | "invalid" | "unverified" | "outage" | "no_access" | "not_found" | "refused";
+type Failure = "reason_missing" | "reason_too_long" | "signed_out" | "invalid" | "unverified" | "outage" | "no_access" | "not_found" | "refused";
 
 /** After these the queue on screen may be out of date, so it is read again. */
 const STALE: readonly Failure[] = ["no_access", "not_found", "refused"];
+
+/** The limit of `ReviewKnowledgeSubmissionRequest`, which still decides; a test holds the two together. */
+const MAX_REASON = 2000;
 
 const FAILURE_BY_CODE: Record<string, Failure> = {
   unauthorized: "signed_out",
@@ -40,8 +43,9 @@ const FAILURE_BY_CODE: Record<string, Failure> = {
 
 const FAILURE_MESSAGE: Record<Failure, string> = {
   reason_missing: "Give a reason before rejecting this submission.",
+  reason_too_long: "Shorten the reason to at most 2,000 characters.",
   signed_out: "Your session has ended. Sign in again in another tab, then try again here.",
-  invalid: "The decision was not accepted. A reason can be at most 2,000 characters.",
+  invalid: "The decision was not accepted. Check the reason and try again.",
   unverified: "This request could not be verified. Copy your reason, reload the page and try again.",
   outage: "The decision could not be confirmed because the service is unavailable. Please try again.",
   no_access: "This decision was not applied. You do not have permission to decide this submission.",
@@ -56,7 +60,7 @@ const FAILURE_MESSAGE: Record<Failure, string> = {
 const APPROVE_REFUSED =
   "This submission could not be approved. It may already have been decided or withdrawn. If it stays in " +
   "this list, an identical note may already be in the collection, or the collection may not accept its " +
-  "data class; it can then only be rejected.";
+  "data class. You can then reject it, or its author can withdraw it.";
 
 const GONE =
   "This submission is no longer in your review queue. It may have been decided (by someone else, or by " +
@@ -95,6 +99,13 @@ export function SubmissionQueue({ load }: { load: QueueLoad }) {
   // State lags a second click in the same tick; the ref does not.
   const inFlight = useRef(new Set<string>());
 
+  // A read that fails or recovers replaces the cards, and the focus with them.
+  const wasOk = useRef(load.ok);
+  useEffect(() => {
+    if (wasOk.current !== load.ok && document.activeElement === document.body) heading.current?.focus();
+    wasOk.current = load.ok;
+  }, [load.ok]);
+
   const open = load.ok ? load.submissions.filter((item) => !decided.includes(item.id)) : [];
   const touched = new Set([...Object.keys(failures), ...Object.keys(reasons).filter((id) => reasons[id]?.trim())]);
   const gone = load.ok
@@ -110,8 +121,10 @@ export function SubmissionQueue({ load }: { load: QueueLoad }) {
     if (inFlight.current.has(id)) return;
     const reason = (reasons[id] ?? "").trim();
     setNotice("");
-    if (decision === "reject" && reason === "") {
-      setFailures((all) => ({ ...all, [id]: { failure: "reason_missing", decision } }));
+    const unsendable: Failure | null =
+      decision === "reject" && reason === "" ? "reason_missing" : reason.length > MAX_REASON ? "reason_too_long" : null;
+    if (unsendable !== null) {
+      setFailures((all) => ({ ...all, [id]: { failure: unsendable, decision } }));
       return;
     }
     inFlight.current.add(id);
@@ -149,14 +162,13 @@ export function SubmissionQueue({ load }: { load: QueueLoad }) {
         reason you give.
       </p>
       <LiveStatus>
-        {!load.ok ? (
+        {notice ? <p className={styles.message}>{notice}</p> : null}
+        {load.ok ? null : (
           <p className={styles.message}>
             {load.message}
             {touched.size > 0 ? " The reasons you typed are kept while this page stays open." : null}
           </p>
-        ) : notice ? (
-          <p className={styles.message}>{notice}</p>
-        ) : null}
+        )}
       </LiveStatus>
       {load.ok ? null : (
         <button type="button" className={formStyles.secondaryButton} onClick={() => router.refresh()}>
@@ -221,15 +233,16 @@ function QueueCard({
   const title = useRef<HTMLHeadingElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
   const isGone = item === null;
-  const badReason = failure?.failure === "reason_missing" || failure?.failure === "invalid";
+  const unsendable = failure?.failure === "reason_missing" || failure?.failure === "reason_too_long";
+  const badReason = unsendable || failure?.failure === "invalid";
 
   // The focused button or field went away with the item: keep the keyboard where it was.
   useEffect(() => {
     if (isGone && document.activeElement === document.body) title.current?.focus();
   }, [isGone]);
   useEffect(() => {
-    if (failure?.failure === "reason_missing") field.current?.focus();
-  }, [failure]);
+    if (unsendable) field.current?.focus();
+  }, [unsendable, failure]);
 
   return (
     <li className={formStyles.card}>
@@ -271,7 +284,7 @@ function QueueCard({
               onChange={(event) => onReason(event.target.value)}
             />
             <p id={`${id}-hint`} className={formStyles.helpText}>
-              Required to reject, optional to approve.
+              Required to reject, optional to approve. At most 2,000 characters.
             </p>
           </div>
           {failure === undefined ? null : (

@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 const readChatPageState = vi.fn();
+const refresh = vi.fn();
 const pageHeaders = new Headers({ "x-toi-routed-host": "company1.terraoi.app" });
 
 vi.mock("next/headers", () => ({ headers: async () => pageHeaders }));
@@ -10,7 +11,7 @@ vi.mock("next/navigation", () => ({
   redirect: (location: string) => {
     throw new Error(`NEXT_REDIRECT:${location}`);
   },
-  useRouter: () => ({ refresh: () => undefined }),
+  useRouter: () => ({ refresh: () => refresh() }),
 }));
 vi.mock("@/platform/chat/adapters", () => ({
   chatEnv: () => ({ SUPABASE_URL: "https://ref.example.test", SUPABASE_ANON_KEY: "sb_publishable_test" }),
@@ -62,6 +63,7 @@ afterEach(() => {
   cleanup();
   fetchMock.mockReset();
   readChatPageState.mockReset();
+  refresh.mockReset();
   vi.unstubAllGlobals();
 });
 
@@ -108,6 +110,46 @@ describe("knowledge submissions page", () => {
     readChatPageState.mockResolvedValue({ kind: "blocked", reason: "no_session", message: "Please sign in." });
     await expect(KnowledgeSubmissionsPage()).rejects.toThrow("NEXT_REDIRECT:/login");
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("keeps typed reasons and the last confirmation through an outage of the session read (B-I1)", async () => {
+    const queue = [
+      row("review"),
+      row("review", { id: "a0000000-0000-4000-8000-000000000003", collection_name: "Other", proposed_text: "other text" }),
+    ];
+    answer({ own: () => Response.json([row("own")]), review: () => Response.json(queue) });
+    const { rerender } = render(await KnowledgeSubmissionsPage());
+    fireEvent.change(screen.getAllByLabelText("Reason")[1]!, { target: { value: "long careful reason" } });
+    fetchMock.mockResolvedValueOnce(Response.json({ submissionId: queue[0]!.id }));
+    fireEvent.click(screen.getAllByRole("button", { name: "Approve" })[0]!);
+    await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
+
+    const ready = await readChatPageState();
+    const message = "The service is temporarily unavailable. Please try again.";
+    readChatPageState.mockResolvedValue({ kind: "blocked", reason: "backend_failure", message });
+    fetchMock.mockClear();
+    rerender(await KnowledgeSubmissionsPage());
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(body()).toContain(message);
+    expect(body()).toContain("Approved.");
+    for (const hidden of ["own text", "review text", "other text"]) expect(body()).not.toContain(hidden);
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(refresh).toHaveBeenCalledTimes(2);
+
+    readChatPageState.mockResolvedValue(ready);
+    answer({ own: () => Response.json([row("own")]), review: () => Response.json([queue[1]]) });
+    rerender(await KnowledgeSubmissionsPage());
+    expect(screen.getByLabelText<HTMLTextAreaElement>("Reason").value).toBe("long careful reason");
+  });
+
+  it("drops all submission content when a re-read finds the membership has ended", async () => {
+    answer({ own: () => Response.json([row("own")]), review: () => Response.json([row("review")]) });
+    const { rerender } = render(await KnowledgeSubmissionsPage());
+    readChatPageState.mockResolvedValue({ kind: "blocked", reason: "membership_not_active", message: "Ended." });
+    rerender(await KnowledgeSubmissionsPage());
+    expect(screen.getByRole("status").textContent).toBe("Ended.");
+    expect(body()).not.toMatch(/own text|review text/);
+    expect(screen.queryByRole("button")).toBeNull();
   });
 
   it("shows only the safe notice to a non-member", async () => {

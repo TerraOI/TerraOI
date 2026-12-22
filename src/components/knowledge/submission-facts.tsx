@@ -52,7 +52,7 @@ export function SubmissionFacts({ item }: { item: KnowledgeSubmissionItem }) {
             "None"
           ) : (
             <ul className={styles.ids}>
-              {item.citedSourceVersionIds.map((id) => (
+              {[...new Set(item.citedSourceVersionIds)].map((id) => (
                 <li key={id}>{id}</li>
               ))}
             </ul>

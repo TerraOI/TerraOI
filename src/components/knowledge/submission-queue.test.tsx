@@ -2,7 +2,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
+import { ReviewKnowledgeSubmissionRequest } from "@/contracts/knowledge-submission";
+import type { TenantContext } from "@/contracts/tenant-context";
+import { submissionUnavailableResponse } from "@/platform/knowledge/submission-adapters";
+import { handleReviewSubmission, type SubmissionDeps } from "@/platform/knowledge/submission-handlers";
 import type { KnowledgeSubmissionItem } from "@/platform/knowledge/submission-list";
+import type { SubmissionRpcFailureKind } from "@/platform/knowledge/submission-rpc";
+import type { TenantFailureReason } from "@/platform/tenancy/resolve-tenant-context";
 
 const refresh = vi.fn();
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: () => refresh() }) }));
@@ -64,6 +70,11 @@ describe("SubmissionQueue: what a reviewer sees", () => {
     }
     expect(card(/Library/).getByText("Whole workspace")).toBeTruthy();
     expect(card(/Library/).getByText("None")).toBeTruthy();
+  });
+
+  it("lists a source version cited twice once", () => {
+    render(<SubmissionQueue load={ready(item({ citedSourceVersionIds: [VERSION, VERSION] }))} />);
+    expect(screen.getAllByText(VERSION)).toHaveLength(1);
   });
 
   it("renders submitted markup and links as plain text", () => {
@@ -166,16 +177,50 @@ describe("SubmissionQueue: deciding", () => {
 });
 
 describe("SubmissionQueue: refusals and failures keep the typed reason", () => {
-  it.each([
-    [401, "unauthorized", /sign in/i, 0],
-    [400, "invalid_request", /2,000 characters/, 0],
-    [403, "origin_mismatch", /could not be verified/, 0],
-    [503, "backend_failure", /could not be confirmed/, 0],
-    [403, "tenancy", /permission/, 1],
-    [409, "constraint", /could not be found/, 1],
-    [409, "rejected", /identical note/, 1],
-  ])("%i %s", async (status, code, message, refreshes) => {
-    failWith(status, code);
+  // Each answer comes from the real route handler, so a renamed code fails here (review B-m3).
+  const context = { organisationId: "f0000000-0000-4000-8000-000000000001", userId: AUTHOR } as TenantContext;
+  const blocked = (reason: TenantFailureReason) => ({ resolveContext: async () => ({ ok: false as const, reason }) });
+  const rpc = (kind: Exclude<SubmissionRpcFailureKind, "audience_refused">) => ({
+    client: { review: async () => ({ ok: false, kind, message: "server text" }) } as unknown as SubmissionDeps["client"],
+  });
+  const review = (over: Partial<SubmissionDeps>, init: RequestInit = {}) =>
+    handleReviewSubmission(
+      new Request("https://company1.terraoi.app/api/knowledge/submissions/x/review", {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: "https://company1.terraoi.app" },
+        body: JSON.stringify({ decision: "approve" }),
+        ...init,
+      }),
+      {
+        resolveContext: async () => ({ ok: true, context }),
+        accessToken: async () => "token",
+        ...rpc("rejected"),
+        ...over,
+      },
+      A,
+    );
+  const json = { "content-type": "application/json" };
+  const origin = "https://company1.terraoi.app";
+
+  it.each<[string, number, () => Promise<Response>, RegExp, number]>([
+    ["unauthorized", 401, () => review(blocked("no_session")), /sign in/i, 0],
+    ["forbidden", 403, () => review(blocked("membership_not_active")), /permission/, 1],
+    ["internal_error", 503, () => review(blocked("backend_failure")), /could not be confirmed/, 0],
+    ["origin_mismatch", 403, () => review({}, { headers: json }), /could not be verified/, 0],
+    ["invalid_request", 400, () => review({}, { body: "{}" }), /not accepted/, 0],
+    ["payload_too_large", 413, () => review({}, { headers: { ...json, origin, "content-length": "999999" } }), /not accepted/, 0],
+    ["validation", 400, () => review(rpc("validation")), /not accepted/, 0],
+    ["tenancy", 403, () => review(rpc("tenancy")), /permission/, 1],
+    ["constraint", 409, () => review(rpc("constraint")), /could not be found/, 1],
+    ["rejected", 409, () => review(rpc("rejected")), /identical note/, 1],
+    ["backend_failure", 503, () => review(rpc("backend_failure")), /could not be confirmed/, 0],
+    ["not_configured", 503, () => review(rpc("not_configured")), /could not be confirmed/, 0],
+    ["submissions_unavailable", 503, async () => submissionUnavailableResponse(), /could not be confirmed/, 0],
+  ])("%s (%i)", async (code, status, respond, message, refreshes) => {
+    const response = await respond();
+    expect(response.status).toBe(status);
+    expect((await response.clone().json()).error.code).toBe(code);
+    fetchMock.mockResolvedValueOnce(response);
     render(<SubmissionQueue load={ready(item())} />);
     type("My careful reason");
     press("Approve");
@@ -183,6 +228,42 @@ describe("SubmissionQueue: refusals and failures keep the typed reason", () => {
     expect(reasonBox().value).toBe("My careful reason");
     expect(refresh).toHaveBeenCalledTimes(refreshes);
     expect(body()).not.toContain("server text");
+  });
+
+  it("states the contract's length limit and stops a longer reason before sending it", () => {
+    const accepts = (length: number) =>
+      ReviewKnowledgeSubmissionRequest.safeParse({ decision: "reject", reason: "x".repeat(length) }).success;
+    expect([accepts(2000), accepts(2001)]).toEqual([true, false]);
+    render(<SubmissionQueue load={ready(item())} />);
+    expect(card(/Site A/).getByText(/At most 2,000 characters/)).toBeTruthy();
+    type("x".repeat(2001));
+    press("Approve");
+    expect(card(/Site A/).getByRole("alert").textContent).toMatch(/2,000 characters/);
+    expect(document.activeElement).toBe(reasonBox());
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("keeps the confirmation beside the outage text when the re-read fails", async () => {
+    succeed();
+    const { rerender } = render(<SubmissionQueue load={ready(item(), second)} />);
+    press("Approve");
+    await waitFor(() => expect(refresh).toHaveBeenCalled());
+    rerender(<SubmissionQueue load={{ ok: false, message: "Unavailable." }} />);
+    expect(screen.getByRole("status").textContent).toMatch(/Approved\..*Unavailable\./);
+  });
+
+  it("keeps the keyboard in the queue when a failed read removes the cards, but not on first load", () => {
+    const failed: QueueLoad = { ok: false, message: "Unavailable." };
+    const first = render(<SubmissionQueue load={failed} />);
+    expect(document.activeElement).toBe(document.body);
+    first.unmount();
+    const { rerender } = render(<SubmissionQueue load={ready(item())} />);
+    reasonBox().focus();
+    rerender(<SubmissionQueue load={failed} />);
+    expect(document.activeElement).toBe(screen.getByRole("heading", { level: 2 }));
+    screen.getByRole("button", { name: "Try again" }).focus();
+    rerender(<SubmissionQueue load={ready(item())} />);
+    expect(document.activeElement).toBe(screen.getByRole("heading", { level: 2 }));
   });
 
   it("treats a dropped connection or an unreadable error body as an outage and allows a retry", async () => {
