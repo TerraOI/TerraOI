@@ -13,8 +13,15 @@ These supersede anything below that disagrees. From the T-402 finding [#459](htt
 - **Only the request that created the run executes it.** `prepareChat` generates the run id, and `chat_start_run_v1` returns the existing id for a known key, so a returned id that differs from the generated one is a replay. No SQL flag and no migration.
 - **A replay** gets the stored answer if there is one (the withheld path is unchanged). Otherwise it gets the claim-free `unavailable` template with `persisted: false`, and no "still working" frame.
 - **A rejected search** ends as `unavailable`, never `no_evidence` and never a stream with no answer frame.
-- **Accepted:** a run whose creator died is never restarted by its own key. Sweeping runs left `running` stays with [#562](https://github.com/TerraOI/TerraOI/issues/562).
+- **Accepted:** a run whose creator died is never restarted by its own key. The sweep below closes it.
 - **Tests first** (`run-chat.test.ts`): a replay of a `running` run makes zero search, model and reserve calls and never calls `completeRun`; a rejected search ends as `unavailable`.
+
+[#562 ruling](https://github.com/TerraOI/TerraOI/issues/562#issuecomment-7964889358), chat-runs half. Ready to build as its own PR; must be on `main` before launch, but does not block PR-6a. The sweep belongs to this packet, not T-214.
+- **`pg_cron` closes runs left `running`.** One new migration, which this packet may add, creates an owner-only sweep function (`security definer`, pinned `search_path`, execute revoked from every request role) and schedules it hourly. It sets rows `running` for more than **1 hour** to `status = 'unavailable'`, `completed_at = now()`.
+- **No answer is invented.** `answer_json` and `answer_status` stay null and no message is written; `unavailable` with a null `answer_status` marks a swept run. A late completion is refused, as any second completion is.
+- **Latency metric:** the same migration replaces `ops_metrics.interactive_latency_p95` so it leaves out swept runs.
+- **`docs/contracts/chat-persistence.md`** assigns this sweep to T-214. The same PR corrects that line.
+- **Tests first (pgTAP):** the `cron.job` row exists and no request role can execute the sweep; a run over 1 hour old is closed with no answer and no message; a younger run and a completed run are unchanged; a completion after the sweep is refused; a swept run does not change the latency metric (`111`).
 
 ## Goal
 An employee picks an expert, asks a question on the tenant origin, sees typed progress events, and
