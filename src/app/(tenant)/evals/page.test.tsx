@@ -131,6 +131,26 @@ describe("/evals/[caseId]", () => {
     expect(container.textContent).toContain("Pilot feedback");
   });
 
+  it("shows a case whose stored content is not recognised as its own state, not as an outage", async () => {
+    fetchMock.mockResolvedValue(reply([detailRow({ payload: { hiddenNote: "synthetic-stored-text" } })]));
+    render(await casePage());
+    const notice = screen.getByRole("status").textContent;
+    expect(notice).toContain("not in the expected format");
+    expect(notice).toContain("drafted again");
+    expect(document.body.textContent).not.toMatch(/temporarily unavailable|not available|synthetic-stored-text/i);
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("shows bound evidence with its quote as plain text", async () => {
+    const evidence = { kind: "chunk", sourceVersionId: VERSION_ID, chunkId: "chunk-4", span: { startChar: 0, endChar: 9 } };
+    const quoted = { ...evidence, quotedText: "<i>Synthetic</i> quote" };
+    fetchMock.mockResolvedValue(reply([detailRow({ payload: { expectedEvidence: [quoted, evidence] } })]));
+    const { container } = render(await casePage());
+    expect(screen.getByText("<i>Synthetic</i> quote")).toBeTruthy();
+    expect(container.querySelector("i")).toBeNull();
+    expect(container.textContent).toContain("chunk chunk-4, characters 0 to 9");
+  });
+
   it("shows a stored case type or class that disagrees with the case's own column", async () => {
     fetchMock.mockResolvedValue(reply([detailRow({ payload: { ...detailRow().payload, dataClass: "internal" } })]));
     render(await casePage());

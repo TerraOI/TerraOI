@@ -10,7 +10,7 @@ import { readCappedBody } from "@/platform/identity/http-response";
 import { hasUsableSecret } from "@/platform/identity/signed-token";
 import { SAFE_FAILURE_MESSAGE } from "@/platform/tenancy/resolve-tenant-context";
 
-import { decisionBlock, namesNoSource, NOT_AVAILABLE_MESSAGE } from "./review-view";
+import { decisionBlock, namesNoSource, NOT_AVAILABLE_MESSAGE, REDRAFT_ADVICE } from "./review-view";
 
 /**
  * `POST /evals/decide` (T-303). Order: exact Origin, JSON content type, bounded body, strict body
@@ -121,6 +121,9 @@ export async function handleDecisionPost(request: Request, deps: DecisionHttpDep
 
   const read = await getEvalCaseReview(context, accessToken, caseId, deps.rpc);
   if (!read.ok) {
+    if (read.reason === "payload_unrecognised") {
+      return fail(422, read.reason, `${read.employeeMessage} ${REDRAFT_ADVICE} Nothing was saved.`);
+    }
     return read.reason === "tenancy"
       ? fail(403, "not_permitted", read.employeeMessage)
       : fail(503, "unavailable", UNAVAILABLE_MESSAGE);

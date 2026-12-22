@@ -215,6 +215,14 @@ describe("POST /evals/decide", () => {
     expect((await sourceless.post({ ...APPROVE, decision: "reject", reason: "Name a source" })).status).toBe(200);
   });
 
+  it("answers 422 for a case whose stored content is not recognised, and does not call it an outage", async () => {
+    const h = await setup({ read: { body: [detailRow({ payload: { hiddenNote: "synthetic-stored-text" } })] } });
+    const refused = await h.post(APPROVE);
+    expect([refused.status, refused.body.error]).toEqual([422, "payload_unrecognised"]);
+    expect(refused.body.message).not.toMatch(/temporarily|try again|synthetic-stored-text/i);
+    expect(h.decided()).toHaveLength(0);
+  });
+
   it("tells no permission (403) from an outage (503), with no database detail", async () => {
     const denied = await setup({ decide: { status: 403, body: { code: "42501", message: "relation eval_cases" } } });
     const refused = await denied.post(APPROVE);

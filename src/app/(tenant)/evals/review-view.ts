@@ -10,6 +10,9 @@ import type { EvalCaseReview } from "@/platform/evals/eval-case-review";
 export const NOT_AVAILABLE_MESSAGE =
   "This case is not available. It may not exist, its source may have been revoked or replaced, or you may not have access to it.";
 
+/** Added to the read's own message for a case whose stored content it does not recognise. */
+export const REDRAFT_ADVICE = "Reloading will not help: the case has to be drafted again.";
+
 export interface DecisionBlock {
   code: "own_draft" | "already_decided";
   message: string;
@@ -42,7 +45,7 @@ const words = (value: string) => value.replaceAll("_", " ");
 const yesNo = (value: boolean) => (value ? "yes" : "no");
 
 /** The id is shown on its own line, so the marker F34 puts in the source text is left out of it. */
-const VERSION_MARKER = /\s*"?sourceVersionId"?\s*:\s*"?[0-9a-f-]*"?/gi;
+const VERSION_MARKER = /\s*"?source[\s_-]?version[\s_-]?id"?\s*[:=]\s*"?[0-9a-f-]*"?/gi;
 
 function locator({ payload }: EvalCaseReview): string {
   const chunks = (payload.expectedEvidence ?? []).map(
@@ -71,6 +74,7 @@ function details(evalCase: EvalCaseReview): CaseReviewDetail[] {
     ["Isolation bait", payload.isolationBait === undefined ? undefined : yesNo(payload.isolationBait)],
     ["Project scope", payload.projectScope],
     ["Fixtures", payload.expectedFixtures],
+    ["Expected quotes", payload.expectedEvidence?.flatMap((entry) => entry.quotedText ?? [])],
   ];
   return rows.flatMap(([label, value]) => {
     const values = typeof value === "string" ? [value] : (value ?? []);
