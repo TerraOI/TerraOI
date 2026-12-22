@@ -104,8 +104,13 @@ beforeAll(async () => {
           },
         });
       }
-      // Recovery (#201 / #181 B4): accept so the loopback can pin the exact recover query and body.
-      if (path.startsWith("/auth/v1/recover")) {
+      // Recovery (#201 / #181 B4) and magic link (#528): accept so the loopback can pin the exact
+      // query and body of each. A magic link posted to /auth/v1/signup is refused, as GoTrue refuses a
+      // signup with no password.
+      if (path.startsWith("/auth/v1/signup")) {
+        return send(res, 422, { code: 422, msg: "Signup requires a valid password" });
+      }
+      if (path.startsWith("/auth/v1/recover") || path.startsWith("/auth/v1/otp")) {
         return send(res, 200, {});
       }
       if (path.startsWith("/rest/v1/rpc/resolve_tenant_host")) {
@@ -373,5 +378,39 @@ describe("loopback: GoTrue recover wire (#201 / #181 B4)", () => {
     });
     expect(call.body).not.toContain("options");
     expect(call.body).not.toContain("email_redirect_to");
+  });
+});
+
+describe("loopback: GoTrue magic-link wire (#528)", () => {
+  const LINK_VERIFIER = "synthetic-verifier-BBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
+  const LINK_REDIRECT = `https://${HOST_COMPANY1}/auth/callback?state=synthetic-nonce`;
+
+  it("posts to /auth/v1/otp with redirect_to on the query and a flat body that may create the user", async () => {
+    captured.length = 0;
+    const store = memoryStore();
+    await ports(store).sendMagicLink({
+      email: "invitee@company1.test",
+      redirectTo: LINK_REDIRECT,
+      codeVerifier: LINK_VERIFIER,
+    });
+    expect(callsTo("/auth/v1/signup")).toHaveLength(0);
+    const sends = callsTo("/auth/v1/otp");
+    expect(sends).toHaveLength(1);
+    const call = sends[0] as Captured;
+    expect(call.method).toBe("POST");
+    // Exact query string: redirect_to is the only parameter, URL-encoded once.
+    expect(call.url).toBe(`/auth/v1/otp?redirect_to=${encodeURIComponent(LINK_REDIRECT)}`);
+    expect(new URL(call.url, origin).searchParams.get("redirect_to")).toBe(LINK_REDIRECT);
+    // Exact body (#528 ruling, option B): email, create_user true, top-level PKCE. Nested under
+    // `options`, GoTrue ignores the challenge and the redirect as well as the endpoint being wrong.
+    expect(JSON.parse(call.body)).toEqual({
+      email: "invitee@company1.test",
+      create_user: true,
+      code_challenge: await sha256Base64Url(LINK_VERIFIER),
+      code_challenge_method: "s256",
+    });
+    expect(call.body).not.toContain("options");
+    expect(call.body).not.toContain("email_redirect_to");
+    expect(call.body).not.toContain(LINK_VERIFIER);
   });
 });

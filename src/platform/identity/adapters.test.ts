@@ -59,14 +59,19 @@ describe("buildIdentityPorts — Supabase magic link (PKCE, anon key only)", () 
       codeVerifier: VERIFIER,
     });
     const call = calls[0] as Call;
-    expect(call.url).toBe(`${BASE}/auth/v1/signup`);
+    // #528: the passwordless endpoint, with the redirect on the query and PKCE at the top of the body.
+    const url = new URL(call.url);
+    expect(`${url.origin}${url.pathname}`).toBe(`${BASE}/auth/v1/otp`);
+    expect(url.searchParams.get("redirect_to")).toBe("https://company1.terraoi.app/auth/callback?state=abc");
     expect(call.init.method).toBe("POST");
-    const body = JSON.parse(call.init.body) as { email: string; options: Record<string, string> };
-    expect(body.email).toBe("owner1@company1.test");
-    expect(body.options.code_challenge).toBe(await sha256Url(VERIFIER));
-    expect(body.options.code_challenge).not.toBe(VERIFIER);
-    expect(body.options.code_challenge_method).toBe("s256");
-    expect(body.options.email_redirect_to).toBe("https://company1.terraoi.app/auth/callback?state=abc");
+    const body = JSON.parse(call.init.body) as Record<string, unknown>;
+    expect(body).toEqual({
+      email: "owner1@company1.test",
+      create_user: true,
+      code_challenge: await sha256Url(VERIFIER),
+      code_challenge_method: "s256",
+    });
+    expect(body.code_challenge).not.toBe(VERIFIER);
   });
 
   it("authenticates with the publishable key and never with a service-role key", async () => {

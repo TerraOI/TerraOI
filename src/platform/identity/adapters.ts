@@ -85,7 +85,13 @@ export type FetchImpl = (
   text?: () => Promise<string>;
 }>;
 
-const SUPABASE_SIGNUP_PATH = "/auth/v1/signup";
+/**
+ * GoTrue's passwordless endpoint (#528). `/auth/v1/signup` needs a password and refuses a magic link.
+ * `create_user: true` per the owner's #528 ruling: a first-time invitee has no `auth.users` row yet,
+ * and membership, not identity, is the gate (plan §4.2), so an address without access lands on the
+ * generic no-access page.
+ */
+const SUPABASE_OTP_PATH = "/auth/v1/otp";
 const SUPABASE_TOKEN_PATH = "/auth/v1/token?grant_type=pkce";
 /**
  * GoTrue's own credential endpoint. The password grant is the reason this repo needs no password
@@ -345,21 +351,23 @@ export function buildIdentityPorts(
     async sendMagicLink({ email, redirectTo, codeVerifier }) {
       const headers = authHeaders();
       const challenge = await sha256Base64Url(codeVerifier);
-      const response = await fetchImpl(`${baseUrl}${SUPABASE_SIGNUP_PATH}`, {
+      // Same wire as recovery (#201): redirect_to on the query, PKCE flat in the body. The supabase-js
+      // `options` object is a client shape; on the wire GoTrue ignores it, so the email would carry
+      // no challenge and the default redirect.
+      const otpUrl = new URL(`${baseUrl}${SUPABASE_OTP_PATH}`);
+      otpUrl.searchParams.set("redirect_to", redirectTo);
+      const response = await fetchImpl(otpUrl.toString(), {
         method: "POST",
         headers,
         body: JSON.stringify({
           email,
-          options: {
-            email_redirect_to: redirectTo,
-            code_challenge: challenge,
-            code_challenge_method: "s256",
-            create_user: "email_only",
-          },
+          create_user: true,
+          code_challenge: challenge,
+          code_challenge_method: "s256",
         }),
         signal: bounded(),
       });
-      if (!response.ok) throw new Error(`auth signup refused with status ${response.status}`);
+      if (!response.ok) throw new Error(`auth otp refused with status ${response.status}`);
     },
 
     // #529: the refresh grant behind `readLiveSessionTokens`. Missing or privileged bindings throw
