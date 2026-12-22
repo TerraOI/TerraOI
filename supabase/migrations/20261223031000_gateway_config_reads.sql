@@ -13,7 +13,7 @@
 --   22023  the organisation argument is null
 --   P0002  the organisation does not exist or is not active
 --
--- Timestamp: reserved for this PR; later than main's newest (20261223020000_stale_chat_run_sweep.sql)
+-- Timestamp: reserved for this PR; later than main's newest (20261223030000_entra_sign_in_available.sql)
 -- when main was merged in, per COORDINATION §3. First written as 20261222220000, never on main.
 -- pgTAP: `046_provider_configuration`. `001` test 33 already covers every function in
 -- `gateway_config`, so there is no allow-list row (FAQ-0010).

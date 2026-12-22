@@ -351,7 +351,7 @@ set local role authenticated;
 select is(pg_temp.try_health('workers_ai', 'healthy', 100), '42501', 'authenticated cannot write provider_health even through a helper: the revoke is real');
 reset role;
 
--- ── 9. PR-4a: the server-path reads (T-117 D-1, D-8; 20261223021000_gateway_config_reads.sql) ─
+-- ── 9. PR-4a: the server-path reads (T-117 D-1, D-8; 20261223031000_gateway_config_reads.sql) ─
 -- Every probe runs its setup in a subtransaction that is always rolled back (075's idiom), so probes
 -- cannot leak into each other; the last assertion of this section checks that.
 -- SET ROLE only works for roles the session is a member of (105's idiom).
