@@ -1,0 +1,394 @@
+# Staging bring-up (T-004)
+
+**Status: prepared 2026-12-22, never executed.** The whole procedure is `OWNER` work (plan §20.8): it needs account access, secrets or DNS, and agents must not run it. It puts every open [T-004](../tasks/T-004-infrastructure.md) item in dependency order. For production, use [production-release.md](production-release.md).
+
+Placeholders are `<LIKE_THIS>`. Real refs, ids, passwords, keys and connection strings never go in this file, a status row, an issue or an agent chat (AGENTS §4.6).
+
+## Rules for every step
+
+- Run commands from the repository root of an up-to-date `main`, in Bash or zsh, signed in to the right Cloudflare account (`pnpm exec wrangler whoami`).
+- **A secret is typed at a prompt, never on a command line.** `wrangler secret put` asks `Enter a secret value:` and hides it, or reads stdin. It strips trailing whitespace.
+- Every Worker command names `--env staging`. Without it, the command targets the `-dev` Worker. The extraction Worker also needs `--config workers/wrangler.jsonc`.
+- **Do not set Worker variables or bindings in the Cloudflare dashboard.** The file is the source of truth: the help text of `wrangler deploy` says that without `--keep-vars` it "will delete all vars before setting those found in the Wrangler configuration", and neither config sets `keep_vars`. Every push to `main` deploys, so a dashboard var lasts until the next merge. The same help says "secrets are never deleted by deployments". (Checked against the installed wrangler 4.157.0.)
+- Store each generated value in the password manager before you type it anywhere else.
+
+## Order at a glance
+
+| Step | What | Needs | State |
+|---|---|---|---|
+| [1](#step-1-restore-the-cloudflare-zone) | Cloudflare zone and first green deploy | – | **Start here** ([#396](https://github.com/TerraOI/TerraOI/issues/396)) |
+| [2](#step-2-supabase-project-settings) | Supabase API and redirect settings | – | Ready |
+| [3](#step-3-database-logins) | Database logins | – | Ready |
+| [4](#step-4-hyperdrive-configs-and-bindings) | Hyperdrive configs and bindings | 1, 3 | Ready |
+| [5](#step-5-app-worker-identity-values) | App Worker identity values | 1 | Ready |
+| [6](#step-6-sign-in-rate-limiter-blocked) | Sign-in rate limiter | ruling | **Blocked** ([#547](https://github.com/TerraOI/TerraOI/issues/547)) |
+| [7](#step-7-pilot-inquiry-form) | Pilot inquiry form | 4 | Ready |
+| [8](#step-8-synthetic-tenants) | Synthetic tenants | 3 | Ready; activation **blocked** ([#460](https://github.com/TerraOI/TerraOI/issues/460)) |
+| [9](#step-9-worker-credentials-and-the-storage-key) | Worker credentials and storage key | 4, 8 | Ready |
+| [10](#step-10-extraction-worker-supabase-url-blocked) | Extraction Worker Supabase URL | ruling | **Blocked** ([#656](https://github.com/TerraOI/TerraOI/issues/656)) |
+| [11](#step-11-microsoft-entra) | Microsoft Entra | 2 | Ready |
+| [12](#step-12-email) | Email | see step | Part ready, part **needs a ruling** |
+| [13](#step-13-local-box) | Local box | 4, 9 | Part ready |
+| [14](#step-14-claude-key) | Claude key | code | Account ready; secret name not fixed yet |
+| [15](#step-15-github-protections) | GitHub protections | – | Ready, independent |
+| [16](#step-16-record-the-evidence) | Record the evidence | all above | – |
+
+**Sign-in on staging needs steps 1–6 and an active tenant with a member (step 8).** Finishing the ready steps alone does not make it work.
+
+## Step 1: restore the Cloudflare zone
+
+**Why.** Every app deploy since 2026-12-03 fails with "Could not find zone for `terraoi.app`", so no merged app change reaches staging.
+
+**What is known** (2026-12-22, public checks). `terraoi.app` still uses Cloudflare nameservers. All three staging hosts resolve to Cloudflare and answer HTTP 523. So a zone exists somewhere and proxies those names, but no Worker route serves them. Wrangler searches for the zone **by name inside the account in `CLOUDFLARE_ACCOUNT_ID`**, using the deploy token. A zone in another account, or a token that cannot read it, gives this same error.
+
+**Where.** Cloudflare dashboard, then GitHub.
+
+1. In the account named by `CLOUDFLARE_ACCOUNT_ID`, open **Websites / Domains**. `terraoi.app` must be listed as **Active**. If it is missing, find the account that holds it. Move it, or change the account secret and token together.
+2. Open the API token used for deploys. It needs account **Workers Scripts: Edit**, and on `terraoi.app` **Zone: Read** and **Workers Routes: Edit** (#396).
+3. In **DNS → Records**, confirm one **proxied** `AAAA` record with content `100::` for each of `staging`, `company1-staging` and `company2-staging`. Any proxied record works; the Worker route answers before an origin is contacted. The routes themselves are already in `wrangler.jsonc` `env.staging`.
+4. If the token changed, replace the secret. Each command prompts for the value:
+
+   ```bash
+   gh secret set CLOUDFLARE_API_TOKEN --env staging
+   gh secret set CLOUDFLARE_ACCOUNT_ID --env staging   # only if the account changed
+   ```
+
+5. Deploy the current `main`:
+
+   ```bash
+   gh workflow run deploy-staging.yml --ref main
+   gh run list --workflow deploy-staging.yml --limit 1
+   ```
+
+**Check.** The run is green, and the landing page answers `200`:
+
+```bash
+curl -sS -o /dev/null -w '%{http_code}\n' https://staging.terraoi.app/
+```
+
+**Closes** T-004 "Cloudflare: proxied DNS", and #396.
+
+## Step 2: Supabase project settings
+
+**Why.** `supabase/config.toml` configures only the local stack. The hosted project has its own settings.
+
+**Where.** Supabase dashboard, project TerraOI-Staging.
+
+1. **API settings → exposed schemas:** only `public` and `graphql_public`. None of `intake`, `toi_identity`, `job_api`, `toi_control`, `budget_ledger`, `gateway_config` or `ops_metrics` may be listed (ADR-0002, ADR-0005 §9).
+2. **Authentication → URL configuration → redirect URLs:** add the two exact callbacks below. The code sends `redirect_to` as `https://<tenant host>/auth/callback`, and Supabase falls back to the Site URL when it is not allowed.
+   - `https://company1-staging.terraoi.app/auth/callback`
+   - `https://company2-staging.terraoi.app/auth/callback`
+
+**Check.** Reload both pages and read the saved values. The end-to-end check is the first delivered link (step 12).
+
+**Closes** T-004 "Supabase staging settings".
+
+## Step 3: database logins
+
+**Why.** Each server path connects as its own login, which can only do what one `NOLOGIN` role allows (#134). The migrations create the roles; the logins are yours.
+
+**Where.** `psql` on your machine, as `postgres`. It prompts for the project password. `<DB_HOST>` is the **direct connection** host in the Supabase **Connect** dialog. If your network cannot reach it, use the session-pooler details from the same dialog.
+
+```bash
+psql "host=<DB_HOST> port=5432 dbname=postgres user=postgres sslmode=require"
+```
+
+```sql
+create role session_worker_login  login in role toi_session_worker;
+create role job_api_login         login in role toi_job_api;
+create role gateway_config_login  login in role toi_gateway_config;
+create role budget_ledger_login   login in role toi_budget_ledger;
+create role inquiry_writer_login  login in role inquiry_writer;
+create role control_plane_login   login in role toi_control_plane;
+create role ops_metrics_login     login in role toi_ops_metrics;
+```
+
+Then set a separate generated password for each. `\password` prompts for it and sends only a hash, so the clear text reaches no history or log. Letters and digits only avoid percent-encoding in a connection string.
+
+```text
+\password session_worker_login
+```
+
+Repeat for the other six. Only `inquiry_writer_login` is a name the repository fixes (T-130); you may rename the others.
+
+**Check.** Seven rows, each login with exactly one role:
+
+```sql
+select m.rolname as login, string_agg(g.rolname, ', ') as member_of
+  from pg_auth_members a
+  join pg_roles m on m.oid = a.member
+  join pg_roles g on g.oid = a.roleid
+ where m.rolname like '%\_login' and m.rolcanlogin
+   and g.rolname in ('toi_session_worker','toi_job_api','toi_gateway_config','toi_budget_ledger',
+                     'inquiry_writer','toi_control_plane','toi_ops_metrics')
+ group by m.rolname order by 1;
+```
+
+If `create role` is refused for lack of privilege, stop and record the error. Do not grant broader rights.
+
+**Closes** T-004 "Control-plane login" (the password stays in the password manager and is rotated after each provisioning session) and the login half of "Ops metrics reader", whose binding waits for the dashboard choice. The other five close in step 4 or 7.
+
+## Step 4: Hyperdrive configs and bindings
+
+**Why.** The Workers reach Postgres only through these bindings, and each path fails closed without its own.
+
+**Where.** Cloudflare dashboard → **Hyperdrive → Create configuration**. Use the dashboard, not `wrangler hyperdrive create`: that command takes the password as an argument.
+
+1. Create five configs with the direct connection details from step 3 (port 5432, database `postgres`):
+
+   | Suggested name | Login | Binding | Worker |
+   |---|---|---|---|
+   | `staging-session-db` | `session_worker_login` | `SESSION_DB` | app |
+   | `staging-job-db` | `job_api_login` | `JOB_DB` | app **and** extraction |
+   | `staging-config-db` | `gateway_config_login` | `CONFIG_DB` | app |
+   | `staging-budget-db` | `budget_ledger_login` | `BUDGET_DB` | app |
+   | `staging-inquiry-db` | `inquiry_writer_login` | `INQUIRY_DB` | app |
+
+2. Turn query caching off on each one. Hyperdrive caches eligible reads for 60 seconds by default. Its docs exclude queries that use `STABLE` or `VOLATILE` functions, but do not say whether that covers our own functions. A cached session read could outlive a sign-out.
+
+   ```bash
+   pnpm exec wrangler hyperdrive list
+   pnpm exec wrangler hyperdrive update <HYPERDRIVE_ID> --caching-disabled
+   pnpm exec wrangler hyperdrive get <HYPERDRIVE_ID>
+   ```
+
+3. Bind them in a pull request. Both files are read by the release preflight, which accepts real staging ids. An id is not a credential, but **this repository is public**, so the ids will be too.
+
+   ```jsonc
+   // wrangler.jsonc → env.staging
+   "hyperdrive": [
+     { "binding": "SESSION_DB", "id": "<STAGING_SESSION_DB_HYPERDRIVE_ID>" },
+     { "binding": "JOB_DB", "id": "<STAGING_JOB_DB_HYPERDRIVE_ID>" },
+     { "binding": "CONFIG_DB", "id": "<STAGING_CONFIG_DB_HYPERDRIVE_ID>" },
+     { "binding": "BUDGET_DB", "id": "<STAGING_BUDGET_DB_HYPERDRIVE_ID>" },
+     { "binding": "INQUIRY_DB", "id": "<STAGING_INQUIRY_DB_HYPERDRIVE_ID>" }
+   ]
+   // workers/wrangler.jsonc → env.staging
+   "hyperdrive": [{ "binding": "JOB_DB", "id": "<STAGING_JOB_DB_HYPERDRIVE_ID>" }]
+   ```
+
+   ```bash
+   node scripts/check-release-preflight.mjs --env staging
+   node scripts/check-release-preflight.mjs --env staging --config workers/wrangler.jsonc
+   ```
+
+**Check.** After the merge, the deploy log lists each binding. This answers `401` when `JOB_DB` is bound and `503` when it is not:
+
+```bash
+curl -sS -o /dev/null -w '%{http_code}\n' -X POST https://company1-staging.terraoi.app/api/jobs/lease
+```
+
+If the deploy is refused for lack of permission on Hyperdrive, the deploy token needs that permission too (not verified). For the ledger, also run the smoke in [budget-ledger-hyperdrive.md](budget-ledger-hyperdrive.md).
+
+**Closes** T-004 "Budget ledger", "Job API database path" and "Gateway configuration database path".
+
+## Step 5: app Worker identity values
+
+**Why.** Every sign-in, tenant lookup and tenant page reads these. Before this runbook, no document told you to set `SUPABASE_URL` or `SUPABASE_ANON_KEY`.
+
+**Where.** Your terminal. Set all four as secrets. The two Supabase values are not confidential, but a secret survives a deploy, and the preflight refuses a project URL in the config (`project-ref-in-config`). `wrangler.jsonc` declares neither name, so nothing conflicts.
+
+| Name | What to enter |
+|---|---|
+| `SUPABASE_URL` | The project root, `https://<STAGING_PROJECT_REF>.supabase.co`, with no path |
+| `SUPABASE_ANON_KEY` | The **publishable** (anon) key from **Settings → API Keys**. The code treats a key starting `sb_secret_`, or a JWT whose role is not `anon`, as missing |
+| `IDENTITY_SESSION_KEY` | At least 32 characters, any encoding (used as text, not decoded). Generate 43 or more random characters |
+| `SESSION_TOKEN_KEY` | The same rule, but a **different** value. Keep it in the password manager: a rotation needs the old one |
+
+```bash
+pnpm exec wrangler secret put SUPABASE_URL --env staging
+pnpm exec wrangler secret put SUPABASE_ANON_KEY --env staging
+pnpm exec wrangler secret put IDENTITY_SESSION_KEY --env staging
+pnpm exec wrangler secret put SESSION_TOKEN_KEY --env staging
+```
+
+Leave `SESSION_TOKEN_KEY_PREVIOUS` and `POSTGREST_BASE_URL` unset.
+
+**Unverified:** the code sends the publishable key as `apikey` and also as `Authorization: Bearer`. Supabase says new-format `sb_publishable_…` keys do not belong in the second. If the check below fails with one, try the legacy `anon` key and record which worked.
+
+**Check.** The list shows four names and no values:
+
+```bash
+pnpm exec wrangler secret list --env staging
+curl -sS -o /dev/null -w '%{http_code}\n' https://company1-staging.terraoi.app/auth/callback
+```
+
+The second command answers `303` while the host lookup fails (value missing, wrong or refused), and `404` once it works but the tenant is not active yet. Once a tenant is active, it answers `303` again. Then run the gateway check in [#366](https://github.com/TerraOI/TerraOI/issues/366) when you have a signed-in user.
+
+**Closes** T-004 "Supabase connection for the app Worker". With `SESSION_DB` from step 4, it also closes "Session store".
+
+## Step 6: sign-in rate limiter (blocked)
+
+**Blocked on [#547](https://github.com/TerraOI/TerraOI/issues/547).** The code reads `IDENTITY_RATE_LIMITER` and refuses every sign-in request without it. No environment declares it, and the limit, the period and the key are not ruled. Do not add the binding before the ruling.
+
+Once ruled, a pull request adds it to `env.staging.ratelimits`. There is nothing to create first: a `namespace_id` is an integer you choose, unique in the account. `1001` and `1002` are taken.
+
+**Closes** T-004 "Sign-in rate limiter".
+
+## Step 7: pilot inquiry form
+
+**Why.** The form on `staging.terraoi.app` needs the Turnstile pair, the IP key and `INQUIRY_DB`. Its rate limiter is already declared.
+
+1. Cloudflare dashboard → **Turnstile → Add widget**, with hostname `staging.terraoi.app` (and `terraoi.app` for later).
+2. The **site key** is public and goes in `wrangler.jsonc` → `env.staging.vars.TURNSTILE_SITE_KEY`, by pull request (T-130). It is not a secret: the file declares that name as a var.
+3. Set the other two. For `INQUIRY_IP_HMAC_KEY`, enter 32 random bytes in any text encoding. The code checks only that it is not empty.
+
+   ```bash
+   pnpm exec wrangler secret put TURNSTILE_SECRET --env staging
+   pnpm exec wrangler secret put INQUIRY_IP_HMAC_KEY --env staging
+   ```
+
+4. Read and approve the text on `/privacy` (T-130 step 5).
+
+**Check.** Submit a synthetic inquiry. Then, as `postgres`, `select count(*) from intake.pilot_inquiries;` goes up by one.
+
+**Closes** T-004 "Pilot inquiry writer".
+
+## Step 8: synthetic tenants
+
+**Why.** Migrations reach staging, the seed never does, so the staging hosts have no tenant unless you made one. Worker credentials (step 9) need the tenants' ids.
+
+**Where.** Your terminal, as `control_plane_login`. First check what exists, as `postgres`: `select id, slug, status from public.organisations;`
+
+```bash
+printf 'Control-plane connection string: ' >&2; IFS= read -rs CONTROL_PLANE_DB; echo
+export CONTROL_PLANE_DB
+node scripts/provision-tenant.mjs --slug company1 --host company1-staging.terraoi.app \
+  --name "<SYNTHETIC_NAME>" --reason "<WHY>" --requested-by "<WHO>"
+node scripts/provision-tenant.mjs --slug company2 --host company2-staging.terraoi.app \
+  --name "<SYNTHETIC_NAME>" --reason "<WHY>" --requested-by "<WHO>"
+unset CONTROL_PLANE_DB
+```
+
+The string is `postgresql://control_plane_login:<PASSWORD>@<DB_HOST>:5432/postgres?sslmode=require`. The script does not force TLS, so keep the `sslmode`. Rotate the password afterwards with `\password`.
+
+**Check.** Each run exits 0 and reports status `provisioning`.
+
+**Blocked beyond this on [#460](https://github.com/TerraOI/TerraOI/issues/460):** nothing activates a new tenant or creates its first admin, and the app shows only the unknown-address page until then. Do not patch it with hand-written SQL.
+
+## Step 9: worker credentials and the storage key
+
+**Why.** The extraction Worker and the box each prove who they are to the job API with their own token (#134). Only the extraction Worker may hold the storage key (#146, ADR-0011).
+
+1. Issue one credential per executor. Without `OWNER_DB_URL`, the script writes nothing and prints the SQL and the token once. Run the SQL as `postgres`, and store the token in the password manager.
+
+   ```bash
+   node scripts/worker-credential.mjs issue --label staging-cloud-worker --executor cloud_worker --org <COMPANY1_ID>,<COMPANY2_ID>
+   node scripts/worker-credential.mjs issue --label staging-box-company1 --executor local_box --org <COMPANY1_ID>
+   ```
+
+2. Set the **cloud** token and the storage key on the extraction Worker, and nowhere else:
+
+   ```bash
+   pnpm exec wrangler secret put TOI_WORKER_TOKEN --config workers/wrangler.jsonc --env staging
+   pnpm exec wrangler secret put TOI_STORAGE_SERVICE_ROLE_KEY --config workers/wrangler.jsonc --env staging
+   ```
+
+   A token is 43 base64url characters. The storage key is the project's service-role key from **Settings → API Keys**. **Unverified:** the code sends it only as `Authorization: Bearer`, so use the legacy `service_role` JWT. Supabase says `sb_secret_…` keys do not belong in that header.
+
+**Check.** `secret list` shows both names. The cron runs every minute, and within two minutes its log has an `outbox_dispatch` line and no `job_db_unbound`, `worker_token_missing` or `dispatch_refused`. An `index_embed_unwired` line is expected today.
+
+```bash
+pnpm exec wrangler secret list --config workers/wrangler.jsonc --env staging
+pnpm exec wrangler tail --config workers/wrangler.jsonc --env staging
+```
+
+**Closes** T-004 "Worker credentials" and "Extraction Worker storage key".
+
+## Step 10: extraction Worker Supabase URL (blocked)
+
+**Blocked on [#656](https://github.com/TerraOI/TerraOI/issues/656).** `workers/wrangler.jsonc` declares `TOI_SUPABASE_URL` as an empty var, and the 2026-12-22 deploy log shows it bound as `""`. Until it has a value, no upload can be read. A dashboard value is lost at the next deploy, and the preflight refuses the URL in the file. Wait for the ruling.
+
+**Closes** T-004 "Extraction Worker Supabase URL".
+
+## Step 11: Microsoft Entra
+
+**Where.** Microsoft Entra admin center, then Supabase.
+
+1. **App registrations → New registration.** Platform **Web**. The redirect URI is Supabase's, not a tenant host: `https://<STAGING_PROJECT_REF>.supabase.co/auth/v1/callback`.
+2. Add the optional claim `xms_edov` in the manifest, as the [Supabase Azure guide](https://supabase.com/docs/guides/auth/social-login/auth-azure) shows. The code links only a verified address.
+3. Create a client secret. Copy its **Value** and note the expiry.
+4. Supabase → **Authentication → Providers → Azure**: enable it, and enter the application (client) id, the secret and, for a single organization, the tenant URL.
+
+**Check.** The provider shows as enabled. A real sign-in needs steps 6 and 8.
+
+**Closes** T-004 "Entra (Microsoft) app registration". No Worker holds this secret.
+
+## Step 12: email
+
+**Ready now:** choose the sending domain, verify it with the provider, and publish SPF, DKIM and DMARC records in the `terraoi.app` zone. The merged adapter is for Postmark. Keep its server token in the password manager. **Do not set a Worker secret yet:** no code reads one. The name `POSTMARK_SERVER_TOKEN` appears only in comments.
+
+**Needs a ruling:** [#64](https://github.com/TerraOI/TerraOI/issues/64) says the app sends every email and Supabase Auth sends none. The merged code asks Supabase Auth to send the sign-in link and the password reset (`/auth/v1/otp`, `/auth/v1/recover`). Supabase's built-in sender reaches only members of the project's team, two messages an hour, so anyone else needs custom SMTP in Supabase. Decide which holds before you configure it.
+
+**Check.** The domain shows as verified at the provider. One link to a team address is enough for the delivery check in [#528](https://github.com/TerraOI/TerraOI/issues/528), once steps 6 and 8 allow a sign-in request.
+
+**Part of** T-004 "Email transport"; the box stays open until a Worker reads the key.
+
+## Step 13: local box
+
+The box has two separate jobs (plan §13).
+
+- **OCR worker, outbound only.** Set `TOI_JOB_API_BASE_URL` to `https://company1-staging.terraoi.app`, `TOI_WORKER_TOKEN` to the **box** token from step 9, and `OCR_COMMAND` to the installed engine, all in the box's own secret store. See [localbox/README.md](../../localbox/README.md). Its run command needs `tsx`, which this repository does not install. Do not put Cloudflare Access in front of the staging host: the client sends no Access headers.
+- **Model server, inbound.** Create a Cloudflare Tunnel to it, and an Access application with a **service token** for staging. Record both in the password manager. No Worker secret yet: T-117 PR-5b fixes the names.
+
+**Check.** With `--once` and an empty queue, the worker prints a `no_work` line and exits 0; a missing token exits 1. A **wrong** token also looks like an empty queue, so the real proof is one leased job. For the tunnel, a request to its health path is refused without the service token.
+
+**Closes** T-004 "Local box".
+
+## Step 14: Claude key
+
+Create the Anthropic account with a spend limit, and a key for staging only. Keep it in the password manager. No code reads it from a Worker yet, and T-117 PR-5b fixes the secret's name ([D-7](../tasks/T-117-chat-composition.md)). Setting one now would be a guess.
+
+**Part of** T-004 "Claude verifier"; the box stays open until the secret is set.
+
+## Step 15: GitHub protections
+
+**First confirm the repository's visibility.** T-004 was written for a private repository, but on 2026-12-22 GitHub reports this one as **public**. If that is not intended, change it before anything else in this step.
+
+- **While public:** rulesets are available without GitHub Team. The API answers with an empty list, and `main` is unprotected. Create the `protect-main` ruleset as T-004 describes.
+- **If made private on the Free plan:** rulesets and environment protection need a paid plan.
+
+**Check.** The first command lists the ruleset; the second prints `true`.
+
+```bash
+gh api repos/TerraOI/TerraOI/rulesets --jq '.[].name'
+gh api repos/TerraOI/TerraOI/branches/main --jq .protected
+```
+
+**Closes** T-004 "Branch protection". "Check environment support" depends on the visibility answer: the `staging` environment already holds the five secrets and admits only `main`.
+
+## Step 16: record the evidence
+
+Add a row to the current `docs/status/YYYY-Www.md`: which names exist (never values or ids), the green `Deploy staging` run, and each check's result. Tick the T-004 boxes in the same pull request. The owed staging runs at the top of T-004 can then start.
+
+## Environment inventory
+
+Every name that non-test code in `src/`, `workers/` and `localbox/` reads. `scripts/env-inventory.test.mjs` fails when a name is missing here, or when a row names something no code reads. "App" is `terraoi-web-staging`, "extraction" is `terraoi-extraction-staging`, "box" is the OCR process.
+
+| Name | Where | Kind | Required | Read in | When unset |
+|---|---|---|---|---|---|
+| `SUPABASE_URL` | App | Secret (step 5) | Yes | [identity/adapters.ts](../../src/platform/identity/adapters.ts), [brand-source.ts](../../src/platform/branding/brand-source.ts), [postgrest-base.ts](../../src/platform/chat/postgrest-base.ts) | Host lookup throws: sign-in is `unavailable`, tenant pages fail, branding falls back to TerraOI's |
+| `SUPABASE_ANON_KEY` | App | Secret (step 5) | Yes | [identity/adapters.ts](../../src/platform/identity/adapters.ts), [brand-source.ts](../../src/platform/branding/brand-source.ts), [chat/adapters.ts](../../src/platform/chat/adapters.ts) | As above; tenant RPCs refuse as `not_configured`. A privileged key counts as unset |
+| `IDENTITY_SESSION_KEY` | App | Secret, ≥ 32 characters | Yes | [identity/adapters.ts](../../src/platform/identity/adapters.ts) | Sign-in is `unavailable`: no CSRF token or login state can be signed |
+| `SESSION_TOKEN_KEY` | App | Secret, ≥ 32 characters | Yes | [identity/adapters.ts](../../src/platform/identity/adapters.ts) | No token cipher: the login page shows `unavailable` and no form |
+| `SESSION_TOKEN_KEY_PREVIOUS` | App | Secret, ≥ 32 characters | No, rotation only | [identity/adapters.ts](../../src/platform/identity/adapters.ts) | Normal. During a rotation, sessions sealed with the old key cannot be read |
+| `SESSION_DB` | App | Hyperdrive | Yes | [identity/adapters.ts](../../src/platform/identity/adapters.ts) | No session store: nobody is signed in, and the login page shows `unavailable` |
+| `IDENTITY_RATE_LIMITER` | App | Rate limiter, **not declared** ([#547](https://github.com/TerraOI/TerraOI/issues/547)) | Yes | [identity/adapters.ts](../../src/platform/identity/adapters.ts) | The limiter call throws and every sign-in request is `unavailable` |
+| `POSTGREST_BASE_URL` | App | Var | No, leave unset | [admin-adapters.ts](../../src/platform/tenancy/admin-adapters.ts), [forms/adapters.ts](../../src/platform/forms/adapters.ts) | Admin and forms use `SUPABASE_URL` + `/rest/v1`. When set, it receives users' access tokens |
+| `JOB_DB` | App and extraction | Hyperdrive | Yes | [job-adapters.ts](../../workers/job-adapters.ts), [mint-object-url.ts](../../workers/mint-object-url.ts), [scheduled.ts](../../workers/scheduled.ts) | App: `/api/jobs/*` answers 503. Extraction: the cron skips with `job_db_unbound`, and no object URL is minted |
+| `OBJECT_URL_MINT` | App | Service binding, declared | Yes | [job-adapters.ts](../../workers/job-adapters.ts) | `/api/jobs/object-url` answers 503, so the box cannot fetch a document |
+| `CONFIG_DB` | App | Hyperdrive | Not yet: no route calls it | [gateway/bundle.ts](../../src/platform/gateway/bundle.ts) | Health observations are not stored. The provider-switch and expert-release readers, which take the same binding, refuse |
+| `BUDGET_DB` | App | Hyperdrive | Not yet: no route calls it | [ledger-sql.ts](../../src/platform/budgets/ledger-sql.ts) | No meter: every metered model call is refused |
+| `INQUIRY_DB` | App | Hyperdrive | For the pilot form | [site/adapters.ts](../../src/platform/site/adapters.ts) | The form answers a generic 503 |
+| `INQUIRY_RATE_LIMITER` | App | Rate limiter, declared | For the pilot form | [site/adapters.ts](../../src/platform/site/adapters.ts) | The form answers a generic 503 |
+| `INQUIRY_IP_HMAC_KEY` | App | Secret, not empty | For the pilot form | [site/adapters.ts](../../src/platform/site/adapters.ts) | The form answers a generic 503 |
+| `TURNSTILE_SECRET` | App | Secret | For the pilot form | [site/adapters.ts](../../src/platform/site/adapters.ts) | Every submission is refused with 400 "Verification failed" |
+| `TURNSTILE_SITE_KEY` | App | Var, declared empty | For the pilot form | [page.tsx](../../src/app/page.tsx) | The widget fails, so the form cannot be sent |
+| `TOI_WORKER_TOKEN` | Extraction and box, **different tokens** | Secret; box environment | Yes | [scheduled.ts](../../workers/scheduled.ts), [cli.ts](../../localbox/cli.ts), [localbox/ocr-pull.ts](../../localbox/ocr-pull.ts) | Extraction: outbox and publish skip with `worker_token_missing`. Box: exits 1 |
+| `TOI_STORAGE_SERVICE_ROLE_KEY` | Extraction **only** | Secret | Yes | [object-signing.ts](../../workers/object-signing.ts) | URL signing answers `not_configured`: no document can be read |
+| `TOI_SUPABASE_URL` | Extraction | Var, declared empty ([#656](https://github.com/TerraOI/TerraOI/issues/656)) | Yes | [object-signing.ts](../../workers/object-signing.ts) | As above; an empty string counts as unset |
+| `TOI_STORAGE_BUCKET` | Extraction | Var, declared `knowledge` | Yes | [object-signing.ts](../../workers/object-signing.ts) | As above |
+| `TOI_JOB_API_BASE_URL` | Box | Environment | Yes | [cli.ts](../../localbox/cli.ts), [localbox/ocr-pull.ts](../../localbox/ocr-pull.ts) | Exits 1 before any connection |
+| `OCR_COMMAND` | Box | Environment | For OCR | [box-extractor.ts](../../localbox/box-extractor.ts) | Each leased job is aborted as `unsupported_document` |
+
+Not in the table, on purpose: `NODE_ENV` and `TERRAOI_DEV_HOST` matter only to `next dev`; `ASSETS` and `WORKER_SELF_REFERENCE` are declared for the OpenNext adapter; `CONTROL_PLANE_DB` and `OWNER_DB_URL` are read only by owner scripts and are never bound to a Worker.
