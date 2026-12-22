@@ -38,8 +38,10 @@ export type EmbeddingAdapterOutcome =
  * `request_rejected`: a 4xx about the request itself (400, 413, 422 …), which `classifyStatus` files
  * under `provider_denied` with 401 and 403. The chained gateway advances for either; here they differ,
  * because a refused key stops every document and a refused request may be one document's.
+ *
+ * `empty_reply`: a complete 200 with no body. Worth another try, and not an outage if it repeats.
  */
-export type EmbeddingFailureKind = ProviderFailureKind | "request_rejected";
+export type EmbeddingFailureKind = ProviderFailureKind | "request_rejected" | "empty_reply";
 
 export interface PinnedEmbedDeps {
   adapters: ReadonlyMap<ProviderKey, EmbeddingAdapter>;
@@ -76,6 +78,7 @@ export const EMBED_FAILURE_SCOPE: Readonly<Record<EmbedUnavailableReason, EmbedF
   timeout: "document",
   request_rejected: "document",
   invalid_output: "document",
+  empty_reply: "document",
   context_overflow: "document",
   possibly_truncated: "document",
   invalid_request: "document",
@@ -105,6 +108,7 @@ const RETRYABLE: ReadonlySet<EmbeddingFailureKind> = new Set([
   "timeout",
   "rate_limited",
   "server_error",
+  "empty_reply",
 ]);
 
 function toBatches(chunks: readonly ChunkToEmbed[]): ChunkToEmbed[][] {
