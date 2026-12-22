@@ -153,6 +153,7 @@ One file per packet under `supabase/tests/database/`. Claim a new number in the 
 | 080 | `080_forms` | T-301 |
 | 085 | `085_chat_feedback` | T-302 |
 | 087 | `087_knowledge_submissions` | T-302b |
+| 088 | `088_list_knowledge_submissions` | T-302b ([#307](https://github.com/TerraOI/TerraOI/issues/307); own list and reviewer queue, ADR-0017) |
 | 090 | `090_eval_cases_and_runs` | T-312 |
 | 095 | `095_budgets_and_run_audit` | T-313 |
 | 100 | `100_lifecycle_switches` | T-304 |
