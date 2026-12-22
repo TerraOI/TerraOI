@@ -52,9 +52,9 @@ import { createTokenCipher, type SessionStore, type StoredSession } from "@/plat
  * stalled, the test moves the skew past the stage deadline and aborts the calls whose `timeoutMs` has
  * then run out, so nothing waits 30 s and a call the gateway gave no usable timeout never ends.
  *
- * **Not covered: failover after a timeout.** A provider that is not the last one is cut off at half the
- * stage, so the next can answer (#635; `compose.test.ts` and `call.test.ts` prove it). Here the clock
- * always passes the whole stage, and what is asserted is that no call starts after it.
+ * **Not covered: failover after a timeout.** Compose gives one call the whole stage deadline (#635),
+ * so a first provider that hangs leaves no time for a second. Nothing here asserts that as desired:
+ * the clock always passes the whole stage, and what is asserted is that no call starts after it.
  *
  * **Evidence label (plan §17.3):** Observed (local loopback, injected catalog/search/gateway/clock and
  * a scripted database; not production composition). Staging legs stay owed (#396, #297).
