@@ -345,10 +345,21 @@ Create the Anthropic account with a spend limit, and a key for staging only. Kee
 
 ## Step 15: GitHub protections
 
-**First confirm the repository's visibility.** T-004 was written for a private repository, but on 2026-12-22 GitHub reports this one as **public**. If that is not intended, change it before anything else in this step.
+**The owner decided on 2026-12-22** that this repository stays **public** until the build and the proof of concept are complete, and then becomes private.
 
-- **While public:** rulesets are available without GitHub Team. The API answers with an empty list, and `main` is unprotected. Create the `protect-main` ruleset as T-004 describes.
-- **If made private on the Free plan:** rulesets and environment protection need a paid plan.
+**Now, while it is public.** Rulesets work on the Free plan, none exists yet, and `main` is unprotected. Create the `protect-main` ruleset as T-004 describes. Everything pushed, and every issue, pull request and Actions log, is readable by anyone. AGENTS §4 rules 6 and 7 (no secrets, no real client documents) are therefore the only barrier.
+
+**Later, when it goes private.** Do these in order, because GitHub [ignores environment secrets and protection rules](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments) in a private repository on the Free plan. All five staging secrets are environment secrets, so `deploy-staging.yml` would skip the deploy without failing.
+
+1. Upgrade the organization to GitHub Team.
+2. As an admin: **Settings → Danger Zone → Change visibility → Make private**, through the last confirmation.
+3. Check it: signed out, `https://github.com/TerraOI/TerraOI` answers 404 (the settings page always does, so it proves nothing). The command below prints `private`.
+4. Confirm the `staging` environment still lists its five secrets, the ruleset is still active, and a `Deploy staging` run deploys and does not skip.
+5. Replace the Cloudflare and Supabase deploy credentials. Copies made while it was public stay out there.
+
+```bash
+gh api repos/TerraOI/TerraOI --jq .visibility
+```
 
 **Check.** The first command lists the ruleset; the second prints `true`.
 
@@ -357,7 +368,7 @@ gh api repos/TerraOI/TerraOI/rulesets --jq '.[].name'
 gh api repos/TerraOI/TerraOI/branches/main --jq .protected
 ```
 
-**Closes** T-004 "Branch protection". "Check environment support" depends on the visibility answer: the `staging` environment already holds the five secrets and admits only `main`.
+**Closes** T-004 "Branch protection" now, and "Make the repository private" later. "Check environment support" is answered while the repository is public (the `staging` environment holds the five secrets and admits only `main`) and is checked again at step 4 above.
 
 ## Step 16: record the evidence
 
