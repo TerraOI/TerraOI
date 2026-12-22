@@ -1,0 +1,355 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import type { Answer } from "@/contracts/answer";
+import { CreateKnowledgeSubmissionRequest } from "@/contracts/knowledge-submission";
+import { AnswerActions } from "@/components/chat/answer-actions";
+import { RUN_ID, SOURCE_VERSION_CONFIDENTIAL, answeredFixture, refusedAnswer } from "@/platform/chat/chat-fixtures";
+
+import { SAVE_MESSAGE } from "./save-knowledge";
+import { NO_AUDIENCE_MESSAGE } from "./submission-review";
+
+/** T-302 "Save as knowledge", driven through the control the chat answer renders. */
+
+const AUDIENCES_URL = "/knowledge/submissions/audiences";
+const SUBMIT_URL = "/api/knowledge/submissions";
+const SITE = "51000000-0000-4000-8000-000000000001";
+const COMPANY = "51000000-0000-4000-8000-000000000002";
+const allowed = {
+  ok: true,
+  audiences: [
+    { id: SITE, label: "Site A notes", allowed: true },
+    { id: COMPANY, label: "Handbook", allowed: false, refusedReason: "wider than the sources this answer cites" },
+  ],
+};
+const lost = () => Response.json({ ok: false, error: "refused", message: "SQLSTATE 42501" }, { status: 403 });
+const created = () => Response.json({ submissionId: "91000000-0000-4000-8000-000000000001" }, { status: 201 });
+const failure = (status: number, code: string) => Response.json({ error: { code, message: "pg: secret-detail" } }, { status });
+
+type Reply = () => Response | Promise<Response>;
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+/** Each endpoint answers from its own list, in order; the last reply repeats. */
+function stub(replies: { audiences?: Reply[]; submit?: Reply[] } = {}) {
+  const queues: Record<string, Reply[]> = {
+    [AUDIENCES_URL]: [...(replies.audiences ?? [() => Response.json(allowed)])],
+    [SUBMIT_URL]: [...(replies.submit ?? [created])],
+    "/chat/feedback": [() => Response.json({ ok: true })],
+  };
+  const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+  vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+    calls.push({ url, body: JSON.parse(String(init?.body)) as Record<string, unknown> });
+    const queue = queues[url] ?? [];
+    const next = queue.length > 1 ? queue.shift() : queue[0];
+    if (next === undefined) throw new Error(`unexpected ${url}`);
+    return next();
+  });
+  return { to: (url: string) => calls.filter((call) => call.url === url).map((call) => call.body) };
+}
+
+const answer = answeredFixture(RUN_ID);
+const toggle = () => screen.getByRole("button", { name: "Save as knowledge" }) as HTMLButtonElement;
+const text = () => screen.getByLabelText("Text to save") as HTMLTextAreaElement;
+const submitButton = () => screen.getByRole("button", { name: "Submit for review" }) as HTMLButtonElement;
+const alertText = async () => (await screen.findByRole("alert")).textContent;
+
+async function open(of: Answer = answer) {
+  render(<AnswerActions answer={of} />);
+  fireEvent.click(toggle());
+  await screen.findByLabelText("Text to save");
+}
+
+function chooseSite() {
+  fireEvent.click(screen.getByLabelText("Site A notes"));
+  fireEvent.click(screen.getByRole("checkbox"));
+}
+
+describe("which answers offer Save as knowledge (FAQ-0030)", () => {
+  it("offers it on answered and partial answers, and asks the server nothing until it is opened", () => {
+    const calls = stub();
+    for (const status of ["answered", "partial"] as const) {
+      render(<AnswerActions answer={{ ...answer, status }} />);
+      expect(toggle().getAttribute("aria-expanded")).toBe("false");
+      cleanup();
+    }
+    expect(calls.to(AUDIENCES_URL)).toHaveLength(0);
+  });
+
+  it("never offers it on a refused or unavailable answer", () => {
+    const refused = refusedAnswer(RUN_ID, "Not covered.");
+    for (const other of [refused, { ...refused, status: "unavailable", refusalKey: "unavailable" } as Answer]) {
+      render(<AnswerActions answer={other} />);
+      expect(screen.queryByRole("button", { name: /save as knowledge/i })).toBeNull();
+      cleanup();
+    }
+  });
+});
+
+describe("opening the form", () => {
+  it("sends only the run id, then shows the sources, the text and the server's audiences", async () => {
+    const calls = stub();
+    await open();
+    expect(calls.to(AUDIENCES_URL)).toEqual([{ runId: RUN_ID }]);
+    expect(screen.getByText(/grid four of the sample site was surveyed twice/)).toBeTruthy();
+    expect(text().value).toContain(answer.summary);
+    expect(text().value).toContain(answer.claims[0]?.text);
+    expect(screen.getByLabelText("Site A notes").matches(":disabled")).toBe(false);
+    expect(screen.getByLabelText(/Handbook \(wider than/).matches(":disabled")).toBe(true);
+    expect(document.body.innerHTML).not.toMatch(new RegExp(`${RUN_ID}|${SITE}|${SOURCE_VERSION_CONFIDENTIAL}`));
+  });
+
+  it("moves focus to the form's heading and announces the read in a region that was already there", async () => {
+    let release: (response: Response) => void = () => undefined;
+    stub({ audiences: [() => new Promise<Response>((resolve) => (release = resolve))] });
+    const { container } = render(<AnswerActions answer={answer} />);
+    const regions = [...container.querySelectorAll('[role="status"]')];
+    expect(regions.map((region) => region.textContent)).toEqual(["", ""]);
+    fireEvent.click(toggle());
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Save as knowledge" }));
+    expect(regions.some((region) => region.textContent === SAVE_MESSAGE.loading)).toBe(true);
+    release(Response.json(allowed));
+    await screen.findByLabelText("Text to save");
+    expect(regions.every((region) => region.textContent === "")).toBe(true);
+  });
+
+  it("gives each form its own field ids", async () => {
+    stub();
+    render(<><AnswerActions answer={answer} /><AnswerActions answer={answer} /></>);
+    for (const control of screen.getAllByRole("button", { name: "Save as knowledge" })) fireEvent.click(control);
+    const fields = await waitFor(() => {
+      const found = screen.getAllByLabelText("Text to save");
+      expect(found).toHaveLength(2);
+      return found;
+    });
+    expect(new Set(fields.map((field) => field.id)).size).toBe(2);
+  });
+
+  it("shows no way to submit when no audience is allowed, with the server's reason", async () => {
+    const reason = "The cited sources belong to different projects.";
+    const none = { ...allowed, audiences: allowed.audiences.map((option) => ({ ...option, allowed: false })) };
+    stub({ audiences: [() => Response.json({ ...none, refusal: reason })] });
+    await open();
+    expect(screen.getByText(reason)).toBeTruthy();
+    expect(submitButton().disabled).toBe(true);
+    cleanup();
+    stub({ audiences: [() => Response.json({ ok: true, audiences: [] })] });
+    await open();
+    expect(screen.getByText(NO_AUDIENCE_MESSAGE)).toBeTruthy();
+  });
+
+  it("says the sources can no longer be read when access was lost since the answer", async () => {
+    stub({ audiences: [lost] });
+    await open();
+    expect(screen.getByText(SAVE_MESSAGE.sourcesLost)).toBeTruthy();
+    expect(submitButton().disabled).toBe(true);
+    expect(document.body.textContent).not.toContain("42501");
+  });
+
+  it("offers a retry after an outage, and treats a malformed reply as one", async () => {
+    stub({ audiences: [() => failure(503, "x"), () => Response.json({ ok: true, audiences: [{ id: SITE }] }), () => Response.json(allowed)] });
+    render(<AnswerActions answer={answer} />);
+    fireEvent.click(toggle());
+    expect(await alertText()).toBe(SAVE_MESSAGE.audiencesUnavailable);
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(await alertText()).toBe(SAVE_MESSAGE.audiencesUnavailable);
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByLabelText("Text to save")).toBeTruthy();
+  });
+
+  it("will not save an answer that rests on evidence containment cannot check, or on a restricted class", async () => {
+    stub();
+    const record = { kind: "record", toolCallId: "t1", recordType: "flight", recordId: "r1", recordVersion: 1, observedAt: answer.asOf } as const;
+    const claim = answer.claims[0]!;
+    await open({ ...answer, claims: [{ ...claim, evidence: [...claim.evidence, record] }] });
+    expect(screen.getByText(SAVE_MESSAGE.uncheckedEvidence)).toBeTruthy();
+    expect(screen.getByLabelText(/Site A notes/).matches(":disabled")).toBe(true);
+    cleanup();
+    await open({ ...answer, dataClass: "restricted" });
+    expect(screen.getByText(SAVE_MESSAGE.restricted)).toBeTruthy();
+    expect(submitButton().disabled).toBe(true);
+  });
+});
+
+describe("submitting", () => {
+  it("posts the run, the text and the confirmed audience, with no citation list, then says so", async () => {
+    const calls = stub();
+    await open();
+    expect(submitButton().disabled).toBe(true);
+    fireEvent.click(screen.getByLabelText("Site A notes"));
+    expect(submitButton().disabled).toBe(true);
+    fireEvent.click(screen.getByRole("checkbox"));
+    const before = text().value;
+    fireEvent.click(submitButton());
+    const done = await screen.findByText(SAVE_MESSAGE.saved);
+    expect(done.closest('[role="status"]')).not.toBeNull();
+    expect(document.activeElement).toBe(done);
+    expect(calls.to(SUBMIT_URL)).toEqual([
+      { collectionId: SITE, kind: "answer", proposedText: before, contextDataClass: answer.dataClass, agentRunId: RUN_ID },
+    ]);
+    expect(CreateKnowledgeSubmissionRequest.safeParse(calls.to(SUBMIT_URL)[0]).success).toBe(true);
+    // Already submitted: the same text cannot be sent again from here.
+    expect(screen.queryByRole("button", { name: "Save as knowledge" })).toBeNull();
+  });
+
+  it("submits edited text as a correction", async () => {
+    const calls = stub();
+    await open();
+    fireEvent.change(text(), { target: { value: "The reserve is 30 percent." } });
+    chooseSite();
+    fireEvent.click(submitButton());
+    await screen.findByText(SAVE_MESSAGE.saved);
+    expect(calls.to(SUBMIT_URL)[0]).toMatchObject({ kind: "correction", proposedText: "The reserve is 30 percent." });
+  });
+
+  it("sends one request for a double submit, and cannot be closed while it is pending", async () => {
+    let release: (response: Response) => void = () => undefined;
+    const calls = stub({ submit: [() => new Promise<Response>((resolve) => (release = resolve))] });
+    await open();
+    chooseSite();
+    const form = screen.getByRole("form", { name: "Save as knowledge" });
+    // In one batch, so the second arrives before the pending state has rendered.
+    act(() => {
+      fireEvent.submit(form);
+      fireEvent.submit(form);
+    });
+    expect(toggle().disabled).toBe(true);
+    expect(within(form).getByRole("status").textContent).toContain("Submitting");
+    release(created());
+    await screen.findByText(SAVE_MESSAGE.saved);
+    expect(calls.to(SUBMIT_URL)).toHaveLength(1);
+  });
+
+  it("blocks empty and oversized text before any request", async () => {
+    const calls = stub();
+    await open();
+    chooseSite();
+    fireEvent.change(text(), { target: { value: " \n " } });
+    expect(submitButton().disabled).toBe(true);
+    fireEvent.change(text(), { target: { value: "x".repeat(200_001) } });
+    expect(submitButton().disabled).toBe(true);
+    expect(await alertText()).toContain("200000");
+    expect(calls.to(SUBMIT_URL)).toHaveLength(0);
+  });
+
+  it.each([
+    ["a validation error", () => failure(400, "invalid_request"), SAVE_MESSAGE.invalid],
+    ["a body over the size limit", () => failure(413, "payload_too_large"), SAVE_MESSAGE.invalid],
+    ["an expired session", () => failure(401, "unauthorized"), SAVE_MESSAGE.signedOut],
+    ["an outage", () => failure(503, "backend_failure"), SAVE_MESSAGE.unconfirmed],
+    ["a dropped connection", () => Promise.reject(new Error("offline secret-detail")), SAVE_MESSAGE.unconfirmed],
+    ["a success without an id", () => Response.json({}, { status: 201 }), SAVE_MESSAGE.unconfirmed],
+  ] as Array<[string, Reply, string]>)("keeps the employee's text after %s and can be retried", async (_name, reply, message) => {
+    const calls = stub({ submit: [reply, created] });
+    await open();
+    fireEvent.change(text(), { target: { value: "My careful wording." } });
+    chooseSite();
+    fireEvent.click(submitButton());
+    expect(await alertText()).toBe(message);
+    expect(document.activeElement).toBe(screen.getByRole("alert"));
+    expect(document.body.textContent).not.toContain("secret-detail");
+    expect(text().value).toBe("My careful wording.");
+    fireEvent.click(submitButton());
+    await screen.findByText(SAVE_MESSAGE.saved);
+    expect(calls.to(SUBMIT_URL)[1]).toMatchObject({ proposedText: "My careful wording." });
+  });
+
+  it("re-reads after a source was revoked: nothing is saved, nothing can be chosen, the text stays", async () => {
+    const calls = stub({ audiences: [() => Response.json(allowed), lost], submit: [() => failure(403, "tenancy")] });
+    await open();
+    fireEvent.change(text(), { target: { value: "My careful wording." } });
+    chooseSite();
+    fireEvent.click(submitButton());
+    expect(await alertText()).toBe(SAVE_MESSAGE.sourcesLost);
+    expect(calls.to(AUDIENCES_URL)).toHaveLength(2);
+    expect(screen.queryByLabelText("Site A notes")).toBeNull();
+    expect(submitButton().disabled).toBe(true);
+    expect(text().value).toBe("My careful wording.");
+  });
+
+  // Today the RPC helper drops DETAIL, so a containment refusal arrives as `rejected`; both are 409.
+  it.each(["audience_refused", "rejected"])("re-reads after %s and offers only what the server now allows", async (code) => {
+    const now = { ok: true, audiences: [{ ...allowed.audiences[0], allowed: false }, { id: COMPANY, label: "Handbook", allowed: true }] };
+    const calls = stub({ audiences: [() => Response.json(allowed), () => Response.json(now)], submit: [() => failure(409, code), created] });
+    await open();
+    chooseSite();
+    fireEvent.click(submitButton());
+    expect(await alertText()).toBe(SAVE_MESSAGE.audienceRefused);
+    expect(submitButton().disabled).toBe(true);
+    fireEvent.click(screen.getByLabelText("Handbook"));
+    expect((screen.getByRole("checkbox") as HTMLInputElement).checked).toBe(false);
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.click(submitButton());
+    await screen.findByText(SAVE_MESSAGE.saved);
+    expect(calls.to(SUBMIT_URL)[1]).toMatchObject({ collectionId: COMPANY });
+  });
+
+  it("asks for a new confirmation when the re-read changes what the chosen audience means", async () => {
+    const wider = { ok: true, audiences: [{ id: SITE, label: "Site A notes (everyone)", allowed: true }] };
+    stub({ audiences: [() => Response.json(allowed), () => Response.json(wider)], submit: [() => failure(409, "rejected")] });
+    await open();
+    chooseSite();
+    fireEvent.click(submitButton());
+    await alertText();
+    expect((screen.getByRole("checkbox") as HTMLInputElement).checked).toBe(false);
+    expect(submitButton().disabled).toBe(true);
+  });
+
+  it("explains a refusal of an audience the sources do allow (the collection's class, D-50)", async () => {
+    stub({ submit: [() => failure(409, "rejected")] });
+    await open();
+    chooseSite();
+    fireEvent.click(submitButton());
+    expect(await alertText()).toBe(SAVE_MESSAGE.notAccepted);
+  });
+});
+
+describe("a suggested correction", () => {
+  async function correct(value: string) {
+    fireEvent.click(screen.getByRole("button", { name: "Suggest correction" }));
+    fireEvent.change(screen.getByLabelText("Your correction"), { target: { value } });
+    fireEvent.click(screen.getByRole("button", { name: "Send correction" }));
+    await screen.findByText("Thanks, your feedback was saved.");
+  }
+
+  it("carries into the draft and leaves the answer object alone", async () => {
+    const calls = stub();
+    const frozen = JSON.stringify(answer);
+    render(<AnswerActions answer={answer} />);
+    await correct("The reserve is 30 percent.");
+    fireEvent.click(toggle());
+    await screen.findByLabelText("Text to save");
+    expect(text().value).toBe("The reserve is 30 percent.");
+    chooseSite();
+    fireEvent.click(submitButton());
+    await screen.findByText(SAVE_MESSAGE.saved);
+    expect(calls.to(SUBMIT_URL)[0]).toMatchObject({ kind: "correction", proposedText: "The reserve is 30 percent." });
+    expect(JSON.stringify(answer)).toBe(frozen);
+  });
+
+  it("is added after text the employee already edited, never over it", async () => {
+    stub();
+    await open();
+    fireEvent.change(text(), { target: { value: "My careful wording." } });
+    await correct("The reserve is 30 percent.");
+    expect(text().value).toBe("My careful wording.\n\nThe reserve is 30 percent.");
+  });
+
+  it("does not carry when the rating was not saved", async () => {
+    stub();
+    vi.stubGlobal("fetch", async (url: string) => (url === "/chat/feedback" ? failure(503, "x") : Response.json(allowed)));
+    render(<AnswerActions answer={answer} />);
+    fireEvent.click(screen.getByRole("button", { name: "Suggest correction" }));
+    fireEvent.change(screen.getByLabelText("Your correction"), { target: { value: "Lost?" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send correction" }));
+    await screen.findByRole("alert");
+    fireEvent.click(toggle());
+    await screen.findByLabelText("Text to save");
+    expect(text().value).toContain(answer.summary);
+  });
+});

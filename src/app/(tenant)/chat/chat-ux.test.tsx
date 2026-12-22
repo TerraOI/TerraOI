@@ -266,14 +266,15 @@ describe("rating controls under a delivered answer (T-302, plan §7.4)", () => {
     return view;
   }
 
-  it("shows Useful, Incorrect and Suggest correction on an answered answer, and no Save as knowledge", async () => {
+  it("shows Useful, Incorrect and Suggest correction on an answered answer, and Save as knowledge beside them", async () => {
     await deliver(answeredFixture(RUN_ID));
     const group = screen.getByRole("group", RATE);
     for (const label of ["Useful", "Incorrect", "Suggest correction"]) {
       expect(within(group).getByRole("button", { name: label })).toBeTruthy();
     }
-    // #307 / D-53: the save control waits for its audience picker.
-    expect(screen.queryByRole("button", { name: /save as knowledge/i })).toBeNull();
+    // Not a rating, so it is outside the rating group.
+    expect(within(group).queryByRole("button", { name: /save as knowledge/i })).toBeNull();
+    expect(screen.getByRole("button", { name: "Save as knowledge" })).toBeTruthy();
   });
 
   it("shows the controls on a partial answer", async () => {

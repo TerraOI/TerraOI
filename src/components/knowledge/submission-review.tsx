@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 
 import styles from "./submission-review.module.css";
 import { LiveStatus } from "@/components/a11y/live-status";
@@ -8,8 +8,9 @@ import { LiveStatus } from "@/components/a11y/live-status";
 /**
  * T-302 "Save as knowledge" review form (plan §7.4, F15).
  *
- * Props-driven: it shows the answer's cited sources (title and locator only, never internal ids),
- * asks the employee to pick and confirm an audience, then calls the injected `onSubmit`. It does no
+ * Props-driven: it shows the answer's cited sources (title and locator only, never internal ids) and
+ * the proposed text, which the caller holds so that a failure or a closed form never loses it. It asks
+ * the employee to pick and confirm an audience, then calls the injected `onSubmit`. It does no
  * fetch and carries no tenant: the caller supplies the options and the server decides (AGENTS.md §4.1).
  *
  * Which audiences are allowed is the server's decision, by containment (FAQ-0018): tenant-wide only if
@@ -22,6 +23,7 @@ import { LiveStatus } from "@/components/a11y/live-status";
  */
 
 export interface CitedSource {
+  /** What identifies the source to a reader: its title, or the cited passage where no title is known. */
   title: string;
   /** Page, section or similar position inside the source. */
   locator: string;
@@ -40,7 +42,11 @@ export interface SubmissionInput {
   audienceId: string;
 }
 
-export type SubmissionOutcome = { ok: true } | { ok: false };
+/** `message`: a safe, fixed sentence for this failure; the default one is shown without it. */
+export type SubmissionOutcome = { ok: true } | { ok: false; message?: string };
+
+/** `CreateKnowledgeSubmissionRequest.proposedText`'s limit. */
+export const PROPOSED_TEXT_MAX = 200_000;
 
 export const SUBMISSION_FAILED_MESSAGE = "This could not be saved as knowledge. Please try again.";
 export const NO_AUDIENCE_MESSAGE = "No audience can be chosen for this answer, so it cannot be saved.";
@@ -48,6 +54,8 @@ export const NO_AUDIENCE_MESSAGE = "No audience can be chosen for this answer, s
 export interface SubmissionReviewProps {
   sources: readonly CitedSource[];
   audiences: readonly AudienceOption[];
+  proposedText: string;
+  onProposedTextChange: (text: string) => void;
   onSubmit: (input: SubmissionInput) => Promise<SubmissionOutcome>;
   /** Safe, human-readable reason from the server when no audience can be justified (FAQ-0018). */
   refusal?: string;
@@ -56,34 +64,58 @@ export interface SubmissionReviewProps {
 
 type Status = "idle" | "pending" | "failed" | "saved";
 
+const confirmationOf = (option: AudienceOption) => `${option.id}\u0000${option.label}`;
+
 export function SubmissionReview({
   sources,
   audiences,
+  proposedText,
+  onProposedTextChange,
   onSubmit,
   refusal,
   disabled = false,
 }: SubmissionReviewProps) {
   const [audienceId, setAudienceId] = useState<string | null>(null);
-  const [confirmed, setConfirmed] = useState(false);
+  // What was confirmed, not just that something was: if a re-read gives the chosen audience another
+  // meaning, the confirmation no longer counts.
+  const [confirmedAudience, setConfirmedAudience] = useState<string | null>(null);
   const [status, setStatus] = useState<Status>("idle");
+  const [failure, setFailure] = useState(SUBMISSION_FAILED_MESSAGE);
+  const textId = useId();
+  const alert = useRef<HTMLParagraphElement>(null);
+  const inFlight = useRef(false);
+
+  // The submit button is disabled while pending and loses focus, so a failure takes it.
+  useEffect(() => {
+    if (status === "failed") alert.current?.focus();
+  }, [status]);
 
   // Fail closed: a server refusal, no cited sources, or an `allowed` that is not exactly `true` refuses.
   const refused = refusal !== undefined || sources.length === 0;
   const isAllowed = (option: AudienceOption) => !refused && option.allowed === true;
   const noneAllowed = !audiences.some(isAllowed);
   const chosen = audiences.find((option) => option.id === audienceId);
+  const confirmed = chosen !== undefined && confirmedAudience === confirmationOf(chosen);
+  const length = proposedText.trim().length;
+  const tooLong = length > PROPOSED_TEXT_MAX;
   const pending = status === "pending";
   const locked = disabled || pending || status === "saved";
-  const canSubmit = !locked && chosen !== undefined && isAllowed(chosen) && confirmed;
+  const canSubmit = !locked && chosen !== undefined && isAllowed(chosen) && confirmed && length > 0 && !tooLong;
 
   async function submit(): Promise<void> {
-    if (!canSubmit || chosen === undefined) return;
+    // The ref covers a second submit that arrives before the pending state has rendered.
+    if (!canSubmit || chosen === undefined || inFlight.current) return;
+    inFlight.current = true;
     setStatus("pending");
     try {
       const outcome = await onSubmit({ audienceId: chosen.id });
+      if (!outcome.ok) setFailure(outcome.message ?? SUBMISSION_FAILED_MESSAGE);
       setStatus(outcome.ok ? "saved" : "failed");
     } catch {
+      setFailure(SUBMISSION_FAILED_MESSAGE);
       setStatus("failed");
+    } finally {
+      inFlight.current = false;
     }
   }
 
@@ -111,6 +143,22 @@ export function SubmissionReview({
         )}
       </section>
 
+      <div className={styles.field}>
+        <label htmlFor={textId}>Text to save</label>
+        <textarea
+          id={textId}
+          className={styles.textarea}
+          value={proposedText}
+          readOnly={locked}
+          onChange={(event) => onProposedTextChange(event.target.value)}
+        />
+        {tooLong ? (
+          <p role="alert" className={styles.note}>
+            Keep the text to {PROPOSED_TEXT_MAX} characters or fewer.
+          </p>
+        ) : null}
+      </div>
+
       <fieldset className={styles.fieldset} disabled={locked}>
         <legend>Who should be able to read this?</legend>
         {sources.length > 0 && noneAllowed ? <p className={styles.note}>{refusal ?? NO_AUDIENCE_MESSAGE}</p> : null}
@@ -124,7 +172,7 @@ export function SubmissionReview({
               disabled={!isAllowed(option)}
               onChange={() => {
                 setAudienceId(option.id);
-                setConfirmed(false);
+                setConfirmedAudience(null);
               }}
             />{" "}
             {option.label}
@@ -136,7 +184,7 @@ export function SubmissionReview({
             type="checkbox"
             checked={confirmed}
             disabled={chosen === undefined}
-            onChange={(event) => setConfirmed(event.target.checked)}
+            onChange={(event) => setConfirmedAudience(event.target.checked && chosen ? confirmationOf(chosen) : null)}
           />{" "}
           I confirm this audience{chosen ? `: ${chosen.label}` : ""}
         </label>
@@ -151,8 +199,8 @@ export function SubmissionReview({
         {!pending && status === "saved" ? <p className={styles.note}>Submitted. A reviewer will look at it.</p> : null}
       </LiveStatus>
       {status === "failed" ? (
-        <p role="alert" className={styles.note}>
-          {SUBMISSION_FAILED_MESSAGE}
+        <p ref={alert} tabIndex={-1} role="alert" className={styles.note}>
+          {failure}
         </p>
       ) : null}
     </form>

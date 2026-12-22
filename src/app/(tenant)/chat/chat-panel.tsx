@@ -2,7 +2,7 @@
 
 import { useCallback, useMemo, useRef, useState } from "react";
 
-import { AnswerFeedback } from "@/components/chat/feedback";
+import { AnswerActions } from "@/components/chat/answer-actions";
 import type { Answer } from "@/contracts/answer";
 import type { ProgressEvent } from "@/contracts/chat";
 import { readChatStream } from "@/platform/chat/stream";
@@ -317,7 +317,7 @@ export function ChatPanel({ experts, notice, initial, onAnswerDelivered }: ChatP
  * Incorrect and Suggest correction, so a wrongful refusal can be reported (#446, FAQ-0030). An
  * `unavailable` answer is an outage and is not rated, and a withheld, unavailable or in-flight turn
  * never reaches this block. A resumed turn starts unrated: no read of the stored rating exists yet.
- * "Save as knowledge" stays absent until its audience picker exists (#307, D-53).
+ * An `answered` or `partial` answer also offers "Save as knowledge" (FAQ-0030).
  */
 function AnswerBlock({ answer, reducedSearch: reduced }: { answer: Answer; reducedSearch: boolean }) {
   const limitations = answer.claims.flatMap((claim) => claim.limitations);
@@ -382,7 +382,7 @@ function AnswerBlock({ answer, reducedSearch: reduced }: { answer: Answer; reduc
           </ul>
         </details>
       )}
-      {rateable && <AnswerFeedback runId={answer.runId} refused={answer.status === "refused"} />}
+      {rateable && <AnswerActions answer={answer} />}
     </div>
   );
 }

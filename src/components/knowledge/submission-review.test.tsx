@@ -30,7 +30,14 @@ const AUDIENCES: AudienceOption[] = [
 
 function setup(props: Partial<SubmissionReviewProps> = {}) {
   const onSubmit = vi.fn(async () => ({ ok: true as const }));
-  const view = render(<SubmissionReview sources={SOURCES} audiences={AUDIENCES} onSubmit={onSubmit} {...props} />);
+  const view = render(<SubmissionReview
+      sources={SOURCES}
+      audiences={AUDIENCES}
+      proposedText="Fly below 12 m/s."
+      onProposedTextChange={() => undefined}
+      onSubmit={onSubmit}
+      {...props}
+    />);
   return { onSubmit, container: view.container };
 }
 

@@ -1,0 +1,263 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+
+import { LiveStatus } from "@/components/a11y/live-status";
+import type { Answer } from "@/contracts/answer";
+import { isIngestibleInM1 } from "@/contracts/provider-route";
+
+import { SubmissionReview, type AudienceOption, type CitedSource, type SubmissionOutcome } from "./submission-review";
+import styles from "./submission-review.module.css";
+
+/**
+ * T-302 "Save as knowledge" (plan §7.4, F15): opens the save form under one answered or partial answer.
+ *
+ * Opening it asks the server which audiences this run allows, by run id only; a submit posts to
+ * T-302b's route. Neither carries a tenant or a citation list: the server derives the citations from
+ * the run (FAQ-0025) and decides the audience again on submit (FAQ-0018). A refused submit is followed
+ * by a fresh read, so the form shows what is allowed now, not what was allowed when it was opened.
+ *
+ * `contextDataClass` is required by ADR-0013's request. It is the class the server put on this answer,
+ * and only ever a floor: the server raises it to the run's and the cited sources' class (D-62), so a
+ * changed value cannot lower what is stored.
+ */
+
+export const AUDIENCES_ENDPOINT = "/knowledge/submissions/audiences";
+export const SUBMISSIONS_ENDPOINT = "/api/knowledge/submissions";
+
+/** Fixed sentences: a server's own error text is never shown. */
+export const SAVE_MESSAGE = {
+  loading: "Checking who may read this...",
+  saved: "Submitted. A reviewer will look at it.",
+  audiencesUnavailable: "The audiences for this answer could not be loaded. Please try again.",
+  sourcesLost:
+    "This answer cannot be saved: you may no longer be able to read every source it cites, or your access has changed.",
+  audienceRefused: "This was not saved: the cited sources do not allow that audience any more. Choose another one.",
+  notAccepted:
+    "This was not saved: that audience did not accept it. Its collection may not be cleared for this answer's data class. Choose another one.",
+  invalid: "This was not saved. Check the text, or shorten it, and try again.",
+  signedOut: "This was not saved because you are signed out. Copy your text, then sign in again.",
+  unconfirmed:
+    "The service did not confirm this, so it may not have been saved. Your text is still here. If you try again, a reviewer may see it twice.",
+  uncheckedEvidence:
+    "This answer also rests on records or form fields. Who may read those cannot be checked yet, so it cannot be saved.",
+  restricted: "This answer is in the restricted class, which cannot be saved as knowledge.",
+} as const;
+
+/** The proposed text: the summary, then each claim it does not already contain, with its limitations. */
+export function submissionDraft(answer: Answer): string {
+  const claims = answer.claims.flatMap((claim) => {
+    const limits = claim.limitations.map((limitation) => `Limitation: ${limitation}`);
+    return answer.summary.includes(claim.text) ? limits : [claim.text, ...limits];
+  });
+  return [answer.summary, ...claims].join("\n");
+}
+
+const QUOTE_MAX = 200;
+
+/** The cited passages as the evidence panel shows them; no source or chunk id reaches the page. */
+function citedSources(answer: Answer): CitedSource[] {
+  const found = new Map<string, CitedSource>();
+  for (const evidence of answer.claims.flatMap((claim) => claim.evidence)) {
+    if (evidence.kind !== "chunk") continue;
+    const letters = Array.from(evidence.quotedText);
+    const quote = letters.length > QUOTE_MAX ? `${letters.slice(0, QUOTE_MAX).join("")}…` : evidence.quotedText;
+    const locator = `characters ${evidence.span.startChar}–${evidence.span.endChar}`;
+    found.set(`${quote}\u0000${locator}`, { title: `“${quote}”`, locator });
+  }
+  return [...found.values()];
+}
+
+/** A reason this answer can never be saved, whatever the audience. Containment covers documents only. */
+function blocked(answer: Answer): string | undefined {
+  if (!isIngestibleInM1(answer.dataClass)) return SAVE_MESSAGE.restricted;
+  const unchecked = answer.claims.some((claim) => claim.evidence.some((evidence) => evidence.kind !== "chunk"));
+  return unchecked ? SAVE_MESSAGE.uncheckedEvidence : undefined;
+}
+
+type Audiences = { audiences: AudienceOption[]; refusal?: string };
+type AudienceRead = ({ ok: true } & Audiences) | { ok: false; reason: "lost" | "signed_out" | "unavailable" };
+
+function post(url: string, body: Record<string, unknown>): Promise<Response> {
+  return fetch(url, {
+    method: "POST",
+    headers: { "content-type": "application/json", accept: "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+
+function isOption(value: unknown): value is AudienceOption {
+  const option = value as Partial<AudienceOption> | null;
+  return typeof option?.id === "string" && typeof option.label === "string" && typeof option.allowed === "boolean";
+}
+
+async function readAudiences(runId: string): Promise<AudienceRead> {
+  try {
+    const response = await post(AUDIENCES_ENDPOINT, { runId });
+    const body = (await response.json().catch(() => null)) as
+      | { ok?: unknown; error?: unknown; audiences?: unknown; refusal?: unknown }
+      | null;
+    if (response.status === 401) return { ok: false, reason: "signed_out" };
+    if (body?.error === "refused") return { ok: false, reason: "lost" };
+    if (!response.ok || body?.ok !== true || !Array.isArray(body.audiences) || !body.audiences.every(isOption)) {
+      return { ok: false, reason: "unavailable" };
+    }
+    return { ok: true, audiences: body.audiences, ...(typeof body.refusal === "string" ? { refusal: body.refusal } : {}) };
+  } catch {
+    return { ok: false, reason: "unavailable" };
+  }
+}
+
+type Load = { kind: "loading" } | ({ kind: "ready" } & Audiences) | { kind: "failed"; message: string };
+
+export interface SaveKnowledgeProps {
+  answer: Answer;
+  /** The proposed text. The parent keeps it, so closing the form or a failure never loses it. */
+  draft: string;
+  onDraftChange: (text: string) => void;
+}
+
+export function SaveKnowledge({ answer, draft, onDraftChange }: SaveKnowledgeProps) {
+  const [open, setOpen] = useState(false);
+  const [load, setLoad] = useState<Load>({ kind: "loading" });
+  const [submitting, setSubmitting] = useState(false);
+  const [savedDraft, setSavedDraft] = useState<string | null>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const savedNote = useRef<HTMLParagraphElement>(null);
+  const latestRead = useRef(0);
+  // The same text is not offered twice; a new correction changes the draft and brings the button back.
+  const saved = savedDraft !== null && savedDraft === draft;
+
+  useEffect(() => {
+    if (open) heading.current?.focus();
+  }, [open]);
+
+  // Saving removes the form and the button that had focus, so focus goes to the outcome.
+  useEffect(() => {
+    if (savedDraft !== null) savedNote.current?.focus();
+  }, [savedDraft]);
+
+  async function read(): Promise<void> {
+    const mine = ++latestRead.current;
+    setLoad({ kind: "loading" });
+    const result = await readAudiences(answer.runId);
+    if (mine !== latestRead.current) return; // closed and opened again since
+    if (result.ok) setLoad({ kind: "ready", audiences: result.audiences, refusal: result.refusal });
+    else if (result.reason === "lost") setLoad({ kind: "ready", audiences: [], refusal: SAVE_MESSAGE.sourcesLost });
+    else setLoad({ kind: "failed", message: result.reason === "signed_out" ? SAVE_MESSAGE.signedOut : SAVE_MESSAGE.audiencesUnavailable });
+  }
+
+  /** What a refused submit means now: the read is repeated and the form shows its answer. */
+  async function explainRefusal(audienceId: string): Promise<string> {
+    const result = await readAudiences(answer.runId);
+    if (result.ok) {
+      setLoad({ kind: "ready", audiences: result.audiences, refusal: result.refusal });
+      const still = result.audiences.some((option) => option.id === audienceId && option.allowed);
+      return still ? SAVE_MESSAGE.notAccepted : SAVE_MESSAGE.audienceRefused;
+    }
+    if (result.reason === "lost") {
+      setLoad({ kind: "ready", audiences: [] });
+      return SAVE_MESSAGE.sourcesLost;
+    }
+    return result.reason === "signed_out" ? SAVE_MESSAGE.signedOut : SAVE_MESSAGE.audiencesUnavailable;
+  }
+
+  async function send(audienceId: string, text: string): Promise<SubmissionOutcome> {
+    let response: Response;
+    let body: { submissionId?: unknown } | null;
+    try {
+      response = await post(SUBMISSIONS_ENDPOINT, {
+        collectionId: audienceId,
+        // Text that is no longer the answer's own is the employee's correction of it.
+        kind: text === submissionDraft(answer).trim() ? "answer" : "correction",
+        proposedText: text,
+        contextDataClass: answer.dataClass,
+        agentRunId: answer.runId,
+      });
+      body = (await response.json().catch(() => null)) as { submissionId?: unknown } | null;
+    } catch {
+      return { ok: false, message: SAVE_MESSAGE.unconfirmed };
+    }
+    if (response.ok && typeof body?.submissionId === "string") return { ok: true };
+    if (response.status === 401) return { ok: false, message: SAVE_MESSAGE.signedOut };
+    if (response.status === 403 || response.status === 409) return { ok: false, message: await explainRefusal(audienceId) };
+    if (response.status >= 400 && response.status < 500) return { ok: false, message: SAVE_MESSAGE.invalid };
+    return { ok: false, message: SAVE_MESSAGE.unconfirmed };
+  }
+
+  async function submit(audienceId: string): Promise<SubmissionOutcome> {
+    setSubmitting(true);
+    const submitted = draft;
+    try {
+      const outcome = await send(audienceId, submitted.trim());
+      if (outcome.ok) {
+        setSavedDraft(submitted);
+        setOpen(false);
+      }
+      return outcome;
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  return (
+    <div className={styles.root}>
+      {saved ? null : (
+        <button
+          type="button"
+          className={styles.button}
+          aria-expanded={open}
+          disabled={submitting}
+          onClick={() => {
+            if (!open) void read();
+            setOpen(!open);
+          }}
+        >
+          Save as knowledge
+        </button>
+      )}
+      <LiveStatus>
+        {open && load.kind === "loading" ? <p className={styles.note}>{SAVE_MESSAGE.loading}</p> : null}
+        {saved ? (
+          <p ref={savedNote} tabIndex={-1} className={styles.note}>
+            {SAVE_MESSAGE.saved}
+          </p>
+        ) : null}
+      </LiveStatus>
+      {open ? (
+        <>
+          <h3 ref={heading} tabIndex={-1}>
+            Save as knowledge
+          </h3>
+          {load.kind === "failed" ? (
+            <>
+              <p role="alert" className={styles.note}>
+                {load.message}
+              </p>
+              <button
+                type="button"
+                className={styles.button}
+                onClick={() => {
+                  heading.current?.focus(); // this button goes away with the message
+                  void read();
+                }}
+              >
+                Try again
+              </button>
+            </>
+          ) : null}
+          {load.kind === "ready" ? (
+            <SubmissionReview
+              sources={citedSources(answer)}
+              audiences={load.audiences}
+              refusal={blocked(answer) ?? load.refusal}
+              proposedText={draft}
+              onProposedTextChange={onDraftChange}
+              onSubmit={({ audienceId }) => submit(audienceId)}
+            />
+          ) : null}
+        </>
+      ) : null}
+    </div>
+  );
+}
