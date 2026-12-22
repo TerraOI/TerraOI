@@ -44,8 +44,8 @@ added is listed with its reason in the PR (AGENTS.md §6) and runs only in the b
 
 ## Acceptance tests (write first)
 Evidence added 2026-12-22. `NNN` is `supabase/tests/database/NNN_*.test.sql`, then the pgTAP test number
-and its line. pgTAP runs only in CI's `database` job, green on main `9d965a7a` ([run
-51178107522](https://github.com/TerraOI/TerraOI/actions/runs/51178107522)). An open box names what is
+and its line. pgTAP runs only in CI's `database` job, green on main `9dc6fbca` ([run
+51184794397](https://github.com/TerraOI/TerraOI/actions/runs/51184794397)). An open box names what is
 still unproven.
 
 - [x] positive: `src/platform/knowledge/xlsx-extract.test.ts` — a row keeps sheet, row and column

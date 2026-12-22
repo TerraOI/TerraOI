@@ -69,8 +69,8 @@ Rulings that bind this packet (2026-11-08):
 
 ## Acceptance tests (write first)
 Evidence added 2026-12-22. `NNN` is `supabase/tests/database/NNN_*.test.sql`, then the pgTAP test number
-and its line. pgTAP runs only in CI's `database` job, green on main `9d965a7a` ([run
-51178107522](https://github.com/TerraOI/TerraOI/actions/runs/51178107522)). An open box names what is
+and its line. pgTAP runs only in CI's `database` job, green on main `9dc6fbca` ([run
+51184794397](https://github.com/TerraOI/TerraOI/actions/runs/51184794397)). An open box names what is
 still unproven.
 
 - [x] positive: `supabase/tests/database/045_ingestion_jobs.test.sql` — one job is leased at a time with
@@ -99,7 +99,8 @@ still unproven.
       test covers the offline "queued for OCR" wait, which is checked only by
       `docs/runbooks/box-offline-drill.md`, on staging. The artifact of a revoked source is hidden, not
       deleted, as ADR-0005 §10c settles.
-      Proven: a scan waiting for the box stays `extracting` 045: 184 (`:1752`); abort with no artifact `workers/ocr-pull.test.ts:633`; 045: 145-149 (`:1196`-`:1211`)
+      Also, no function moves a version to `extracting`: a real waiting scan stays in `received`, and 045: 184
+      (`:1752`) inserts its version as `extracting`. Proven: abort with no artifact `workers/ocr-pull.test.ts:633`; 045: 145-149 (`:1196`-`:1211`)
 - [x] negative (#66, #134): `retarget_extract_job_v1` refuses another tenant's job, a job leased by another
       credential or with a stale fence, a non-`extract` stage and any target other than `local_box` —
       045: a leased non-`extract` job 187 (`:1798`), other tenant
