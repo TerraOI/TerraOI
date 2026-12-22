@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { IngestionJobPayload } from "@/contracts/ingestion-job";
 import type { DataClass } from "@/contracts/data-class";
@@ -52,6 +52,7 @@ type FakeIndexJob = {
   fence: number;
   attempt: number;
   expiresAt: number;
+  createdAt: number;
   lastError: string | null;
   artifacts: ArtifactRow[];
 };
@@ -71,6 +72,7 @@ function queuedIndex(overrides: Partial<FakeIndexJob> = {}): FakeIndexJob {
     fence: 0,
     attempt: 0,
     expiresAt: 0,
+    createdAt: 0,
     lastError: null,
     artifacts: [
       {
@@ -104,11 +106,13 @@ class FakeIndexJobApi implements IndexJobApiPort {
     this.calls.push("lease");
     if (!(await this.credentialMatches(args.credential))) return null;
     if (args.stage !== "index" || args.leaseSeconds < 60 || args.leaseSeconds > 1800) return null;
-    const row = this.jobs.find(
+    // The SQL's order: a released job queues from the end of its hold, any other from its creation.
+    const availableAt = (job: FakeIndexJob) => (job.status === "held" ? job.expiresAt : job.createdAt);
+    const [row] = this.jobs.filter(
       (job) =>
         job.status === "queued" ||
         ((job.status === "leased" || job.status === "held") && job.expiresAt <= this.clock()),
-    );
+    ).sort((a, b) => availableAt(a) - availableAt(b));
     if (!row) return null;
     row.status = "leased";
     row.attempt += 1;
@@ -576,12 +580,30 @@ describe("workers/index-pull.ts — index-stage consumer (T-113)", () => {
     const POISON = "POISON";
     const TICKS = 60;
 
+    // The gateway waits between retries; only its timers are faked, and the queue has its own clock.
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+    async function skippingWaits(work: Promise<unknown>) {
+      let settled = false;
+      void work.finally(() => (settled = true)).catch(() => undefined);
+      while (!settled) {
+        await vi.advanceTimersByTimeAsync(500);
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      await work;
+    }
+
     /** One pull a minute, as the cron does, with `bad` failing documents queued before a healthy one. */
-    async function runTicks(bad: number, badReply: () => Response) {
+    async function runTicks(bad: number, badReply: () => Response, badGeneration = 1) {
       const jobs = Array.from({ length: bad + 1 }, (_, i) =>
         queuedIndex({
           jobId: `33333333-3333-4333-8333-3333333333${String(i).padStart(2, "0")}`,
           attempt: 1,
+          indexGeneration: i < bad ? badGeneration : 1,
           artifacts: [{ artifactIndex: 0, bodyText: i < bad ? POISON : "healthy synthetic text" }],
         }),
       );
@@ -635,7 +657,7 @@ describe("workers/index-pull.ts — index-stage consumer (T-113)", () => {
       });
       let healthyDoneAt: number | null = null;
       for (let tick = 1; tick <= TICKS; tick += 1) {
-        await runIndexWorkerPull(deps);
+        await skippingWaits(runIndexWorkerPull(deps));
         if (healthyDoneAt === null && jobs[bad]?.status === "succeeded") healthyDoneAt = tick;
         now += 60_000;
       }
@@ -660,6 +682,20 @@ describe("workers/index-pull.ts — index-stage consumer (T-113)", () => {
       expect(healthyDoneAt).toBe(2);
       expect(jobs.map((job) => job.status)).toEqual([...Array.from({ length: 6 }, () => "failed"), "succeeded"]);
       expect(badCalls).toHaveBeenCalledTimes(6 * MAX_ATTEMPTS);
+    });
+
+    it("a healthy job behind 6 documents that always get 503 is indexed", async () => {
+      const { jobs, healthyDoneAt } = await runTicks(6, () => new Response("", { status: 503 }));
+      expect(healthyDoneAt).toBe(7);
+      expect(jobs.slice(0, 6).map((job) => job.lastError)).toEqual(
+        Array.from({ length: 6 }, () => "embedding_route_unavailable"),
+      );
+    });
+
+    it("a healthy job behind 24 jobs at another index generation is indexed", async () => {
+      const { badCalls, healthyDoneAt } = await runTicks(24, unprocessable, 2);
+      expect(healthyDoneAt).toBe(7);
+      expect(badCalls).not.toHaveBeenCalled();
     });
 
     it("an outage as long as that fails nothing", async () => {

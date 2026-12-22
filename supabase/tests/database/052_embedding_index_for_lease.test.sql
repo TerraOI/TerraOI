@@ -6,7 +6,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(43);
+select plan(47);
 
 create function pg_temp.syn_hash(p_seed text) returns text
 language sql immutable as $fn$
@@ -248,6 +248,34 @@ select ok((select j.lease_token <> 'syn-embed-lease-5202b' and j.lease_expires_a
   '42 the old token is gone, the fence moves on and a hold is in place');
 select throws_ok($$ select pg_temp.release(pg_temp.syn_hash('c1'), '95000000-0000-4000-8000-000000005202',
   'syn-embed-lease-5202b', 1, null) $$, '22023', null, '43 a missing reason is refused');
+
+-- The queue is ordered by when a job became available, so released jobs cannot keep a fresh one waiting.
+-- The first job is the oldest row, released, and its hold ended a minute ago.
+update public.ingestion_jobs
+   set created_at = now() - interval '2 hours', lease_expires_at = now() - interval '1 minute'
+ where id = '95000000-0000-4000-8000-000000005202';
+insert into public.ingestion_jobs (
+  id, organisation_id, source_version_id, stage, executor, status, data_class,
+  parser_generation, index_generation, attempt, lease_fence, created_at
+) values
+  ('95000000-0000-4000-8000-000000005204', '11111111-1111-4111-8111-111111111111',
+   '71000000-0000-4000-8000-000000005202', 'index', 'cloud_worker', 'queued', 'internal',
+   'v1', 2, 1, 0, now() - interval '30 minutes'),
+  ('95000000-0000-4000-8000-000000005205', '11111111-1111-4111-8111-111111111111',
+   '71000000-0000-4000-8000-000000005202', 'index', 'cloud_worker', 'queued', 'internal',
+   'v1', 3, 1, 0, now() - interval '40 minutes'),
+  ('95000000-0000-4000-8000-000000005206', '11111111-1111-4111-8111-111111111111',
+   '71000000-0000-4000-8000-000000005202', 'index', 'cloud_worker', 'queued', 'internal',
+   'v1', 4, 1, 0, now());
+select is((select o_job_id from job_api.lease_parse_job_v1(pg_temp.syn_hash('c1'), 'index', 300)),
+  '95000000-0000-4000-8000-000000005205'::uuid, '44 jobs never released still go oldest first');
+select is((select o_job_id from job_api.lease_parse_job_v1(pg_temp.syn_hash('c1'), 'index', 300)),
+  '95000000-0000-4000-8000-000000005204'::uuid,
+  '45 a job created after a released one, but available before it, goes first');
+select is((select o_job_id from job_api.lease_parse_job_v1(pg_temp.syn_hash('c1'), 'index', 300)),
+  '95000000-0000-4000-8000-000000005202'::uuid, '46 then the released job, from the end of its hold');
+select is((select o_job_id from job_api.lease_parse_job_v1(pg_temp.syn_hash('c1'), 'index', 300)),
+  '95000000-0000-4000-8000-000000005206'::uuid, '47 and a job that arrived after that hold ended goes behind it');
 
 select * from finish();
 rollback;

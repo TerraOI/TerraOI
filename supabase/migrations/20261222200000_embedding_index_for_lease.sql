@@ -13,8 +13,11 @@
 -- be the document's own (`embedding_failed`) uses up its attempt instead, so it ends like any other job
 -- that has used `max_attempts` leases.
 --
--- Timestamp: after `main`'s newest, `20261222160000`. One migration in this PR; no table, policy or
--- existing function changes.
+-- `lease_parse_job_v1` is re-created with one line changed, its order, so that jobs released again and
+-- again cannot keep a healthy one waiting.
+--
+-- Timestamp: after `main`'s newest, `20261222160000`. One migration in this PR; no table or policy
+-- changes.
 
 begin;
 
@@ -107,8 +110,9 @@ comment on function job_api.embedding_indexes_for_lease_v1(text, uuid, text, big
   'Active embedding indexes of the leased index job''s organisation, with the version''s current effective data class (T-113, #552). Organisation and version come from the job row; anything but a live lease answers o_found = false with no existence signal. A live lease with no active index answers one row with null index columns.';
 
 -- The hold is the lease pair itself: `lease_parse_job_v1` skips a queued row whose pair has not run out,
--- so a released job waits its turn and cannot block the jobs behind it. Its token is random and returned
--- to nobody, and every holder call also needs status leased or running, so no one holds this job.
+-- so a released job is not leased during its hold; afterwards it queues from the end of the hold (below).
+-- Its token is random and returned to nobody, and every holder call also needs status leased or running,
+-- so no one holds this job.
 -- The last allowed attempt has to end here: the reclaim in `lease_parse_job_v1` fails leased rows only,
 -- and a queued row over the limit would never be leased again.
 create function job_api.release_index_job_v1(
@@ -171,5 +175,102 @@ grant execute on function job_api.release_index_job_v1(text, uuid, text, bigint,
 
 comment on function job_api.release_index_job_v1(text, uuid, text, bigint, text) is
   'Return a leased index job that could not be embedded to the queue (#552): held for five minutes through the lease pair, fence bumped, last_error set. embedding_route_unavailable gives the attempt back; embedding_failed uses it up, and past max_attempts the job ends as failed / retries_exhausted (o_outcome = failed). A zero-row match is o_outcome = refused.';
+
+-- `lease_parse_job_v1` from `20261126200000_publish_stage_lease.sql`, unchanged but for `order by`: when
+-- the job became available, not when it was created. A queued row carries a lease expiry only after a
+-- release, where it is the end of the hold; the reclaim above the select, retarget and every new row leave
+-- it null, so a stage in which nothing was released keeps its order. `id` settles ties. By creation time,
+-- a few old jobs released every five minutes were always first, and newer ones were never leased.
+create or replace function job_api.lease_parse_job_v1(
+  p_token_hash text,
+  p_stage text,
+  p_lease_seconds integer
+) returns table (
+  o_found boolean, o_job_id uuid, o_organisation_id uuid, o_source_version_id uuid,
+  o_stage text, o_executor text, o_parser_generation text, o_index_generation integer,
+  o_data_class text, o_lease_token text, o_fence bigint, o_attempt integer
+)
+language plpgsql security definer set search_path = job_api, public, pg_temp
+as $fn$
+declare
+  v_job public.ingestion_jobs;
+begin
+  if p_token_hash is null or p_token_hash !~ '^[0-9a-f]{64}$' then
+    raise exception 'worker credential digest is required' using errcode = '22023';
+  end if;
+  -- Extract stays open for both executors; index and publish are cloud_worker only
+  -- (ingestion_jobs CHECK already pins local_box to extract).
+  if p_stage is null or p_stage not in ('extract', 'index', 'publish') then
+    raise exception 'this job API leases extract, index, and publish only'
+      using errcode = '22023';
+  end if;
+  if p_lease_seconds is null or p_lease_seconds not between 60 and job_api.max_lease_seconds() then
+    raise exception 'lease seconds must be between 60 and %', job_api.max_lease_seconds()
+      using errcode = '22023';
+  end if;
+
+  -- Reclaim first (#99), scoped to the stage being leased.
+  update public.ingestion_jobs j
+     set status = case when j.attempt > job_api.max_attempts() then 'failed' else 'queued' end,
+         lease_token = null,
+         lease_expires_at = null,
+         lease_fence = j.lease_fence + 1,
+         last_error = case when j.attempt > job_api.max_attempts()
+                           then 'retries_exhausted' else j.last_error end
+   where j.stage = p_stage
+     and j.status in ('leased', 'running')
+     and j.lease_expires_at is not null
+     and j.lease_expires_at <= now()
+     and exists (select 1 from job_api.worker_credentials c
+                  where c.token_hash = p_token_hash and c.revoked_at is null
+                    and c.executor = j.executor
+                    and j.organisation_id = any (c.organisations));
+
+  select * into v_job from public.ingestion_jobs j
+   where j.stage = p_stage
+     and j.status in ('queued', 'leased', 'running')
+     and (j.lease_token is null or j.lease_expires_at <= now())
+     and j.attempt <= job_api.max_attempts()
+     and (p_stage = 'extract' or j.executor = 'cloud_worker')
+     and exists (select 1 from job_api.worker_credentials c
+                  where c.token_hash = p_token_hash and c.revoked_at is null
+                    and c.executor = j.executor
+                    and j.organisation_id = any (c.organisations))
+   order by coalesce(j.lease_expires_at, j.created_at), j.id
+   limit 1
+   for update skip locked;
+
+  if not found then
+    o_found := false;
+    return next;
+    return;
+  end if;
+
+  update public.ingestion_jobs
+     set status = 'leased',
+         lease_token = encode(extensions.gen_random_bytes(24), 'base64'),
+         lease_expires_at = now() + make_interval(secs => p_lease_seconds),
+         lease_fence = lease_fence + 1,
+         attempt = attempt + 1
+   where id = v_job.id
+   returning lease_token, lease_fence, attempt into o_lease_token, o_fence, o_attempt;
+
+  o_found := true;
+  o_job_id := v_job.id;
+  o_organisation_id := v_job.organisation_id;
+  o_source_version_id := v_job.source_version_id;
+  o_stage := v_job.stage;
+  o_executor := v_job.executor;
+  o_parser_generation := v_job.parser_generation;
+  o_index_generation := v_job.index_generation;
+  o_data_class := v_job.data_class;
+  return next;
+end;
+$fn$;
+
+revoke all on function job_api.lease_parse_job_v1(text, text, integer)
+  from public, anon, authenticated, service_role;
+grant execute on function job_api.lease_parse_job_v1(text, text, integer)
+  to toi_job_api;
 
 commit;
