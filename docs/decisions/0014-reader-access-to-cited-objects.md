@@ -1,6 +1,6 @@
 # ADR-0014 Reader access to cited objects
 
-Status: **proposed** · Date: 2026-12-17 · Deciders: supervisor ([#296](https://github.com/TerraOI/TerraOI/issues/296) ruling, 2026-12-05), Lane 2 (implementation)
+Status: **accepted** — the owner's decision, given in chat on 2026-12-22 and recorded on [#568](https://github.com/TerraOI/TerraOI/pull/568#issuecomment-7963399607), including the two risks in Consequences: a signed URL can outlive the access, and direct Storage reads are not bound to the request organisation · Date: 2026-12-17 · Deciders: supervisor ([#296](https://github.com/TerraOI/TerraOI/issues/296) ruling, 2026-12-05; acceptance 2026-12-22), Lane 2 (implementation)
 Plan refs: §3.1, §4.1, §4.4, §6.2, §11 (F24); F08, F14, F24; [FAQ-0031](../FAQ.md)
 Related: [ADR-0011](0011-object-bytes-for-the-extraction-workers.md) (object bytes for the extraction workers; unchanged by this record)
 
