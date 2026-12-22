@@ -262,7 +262,7 @@ select is_empty($$
            ('public.review_eval_case_v1(uuid, uuid, text, jsonb)'::regprocedure),
            ('public.list_eval_cases_v1(uuid, text)'::regprocedure),
            ('public.export_approved_eval_cases_v1(uuid)'::regprocedure),
-           -- T-312 for T-303 (`20261223050000_eval_case_source_readability.sql`, #306, ADR-0016): the scoped
+           -- T-312 for T-303 (`20261223071000_eval_case_source_readability.sql`, #306, ADR-0016): the scoped
            -- case detail read (`p_organisation_id` first), and the source predicate, which RLS executes as
            -- the querying role (it answers only about the caller's own access). 091.
            ('public.get_eval_case_review_v1(uuid, uuid)'::regprocedure),
