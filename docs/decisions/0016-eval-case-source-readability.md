@@ -1,6 +1,6 @@
 # ADR-0016 Who may read an eval case: the source decides
 
-Status: **proposed** · Date: 2026-12-22 · Deciders: supervisor (ruling owed on [#306](https://github.com/TerraOI/TerraOI/issues/306)); Lane 2 (T-312, proposal and implementation)
+Status: **proposed** · Date: 2026-12-22 · Deciders: repository owner (all six questions on [#306](https://github.com/TerraOI/TerraOI/issues/306) ruled 2026-12-22, see Rulings; the status changes when the PR merges); Lane 2 (T-312, proposal and implementation)
 Plan refs: §4.3, §6.2, §14.1 (steps 1 and 3), §16; F08, F14, F34, F35; TOI-ADR-17
 Related: [ADR-0010](0010-eval-case-format.md) (where a case names its source), [ADR-0014](0014-reader-access-to-cited-objects.md) (published versions only, one empty answer)
 
@@ -13,64 +13,67 @@ T-303 builds the review page on T-312's RPCs. #306 asks for two things `main` do
 
 A case names its source in two places: `expectedEvidence[].sourceVersionId` once approved, and a `sourceVersionId:<uuid>` marker inside `expectedSource` in an F34 draft. Some cases name none.
 
-## Options
+## Rulings
 
-**Reading the content**
+All six were made by the repository owner on 2026-12-22, in the controlling chat session.
 
-- **A. Add `payload` to the list.** One call, but every list carries every case's full text, and the return shape changes for current callers.
-- **B. A new `get_eval_case_review_v1` for one case (recommended).** The list keeps its shape. The page opens one case at a time.
+| # | Question | Ruling |
+|---|---|---|
+| Q1 | How the page reads the content | As built: a new `get_eval_case_review_v1` for one case |
+| Q2 | A case whose source was revoked or superseded | **Changed.** It goes back for review, visible only to a reviewer in that source's audience. It cannot be approved or exported while its source is not current |
+| Q3 | A case above `internal` that names no source | As built: withheld |
+| Q4 | Pilot drafts | As built: they follow the sources the rated answer cited |
+| Q5 | The export | As built: filtered by the exporter's own access |
+| Q6 | A confidential pilot draft whose answer cited no restricted source | **Changed.** Withheld. The owner approved changing what pgTAP `090` test 52 expects |
 
-**A case whose source was revoked or superseded**
-
-- **C. Withhold it, as retrieval does (recommended, built).** One rule everywhere, and what #306 asks for. Nobody can see the case until a new one names a current version.
-- **D. Show it to people in the source's project, marked invalid, and refuse only the approval.** Reviewers can see what needs rework, but text derived from a revoked document stays readable after the revocation (F14).
-
-C differs from two merged documents. T-312's acceptance ([lines 88-89](../tasks/T-312-eval-harness.md)) says a case whose expected source was revoked "re-queues for review". The format contract ([eval-case-format.md](../contracts/eval-case-format.md), lines 119-120 and 155-156) says it "must go back to review" and "re-queues for review". Under C it goes back to nobody: the row keeps its status and leaves every queue. If C stands, both documents must be amended. If they stand, C must be replaced by D or a variant of it. Re-queueing did not exist on `main` before this change either.
-
-**A confidential pilot draft whose answer does not establish an audience**
-
-Scenario: a Site A member gets an answer that cites a Site A `client_confidential` document. They ask a follow-up in the same conversation, it is refused and cites nothing, and they choose Suggest correction. The draft becomes `client_confidential`, because #102 takes the highest class in the conversation. Its rated answer has no evidence to check, so **every reviewer in the tenant can read the question and the correction**, including those outside Site A. The same happens when the follow-up cites only a public manual.
-
-- **G. Leave it, as #102 allows (built).** No worse than `main`, but it is a gap in point 4 below.
-- **H. Check the whole conversation.** Above `internal`, require every source cited in the conversation up to the rated message to be readable, honour `conversations.project_id`, and withhold the draft when nothing establishes the audience.
-- **I. Withhold only when the rated answer cited nothing.** Simpler, but it misses the public-manual variant.
-
-H and I both change what pgTAP `090` test 52 expects (a confidential pilot draft with no evidence, approved by a reviewer outside Site A), so they need a ruling that names that test.
-
-**A case above `internal` that names no source**
-
-- **E. Withhold it (built, the most restrictive reading).** Nothing says which project it belongs to.
-- **F. Show it to every `evals.review` holder, as today.** The author's data class is then the only warning.
+Q2 follows T-312's acceptance ([lines 88-89](../tasks/T-312-eval-harness.md)) and the [format contract](../contracts/eval-case-format.md) (§3 and §5), which say such a case "re-queues for review". Neither needs amending.
 
 ## Decision
 
-Proposed: B, C and E.
-
-1. **One predicate.** `eval_case_is_readable(case id)` is true only when every version the case names is published and passes `source_is_readable`, the T-214 rule retrieval uses. One unreadable, foreign or malformed reference withholds the case.
-2. **It applies on every path.** The RLS policies on `eval_cases`, `eval_reviews` and `eval_results` use it, and so do the list, the detail read, the review and the export. A filter in the RPCs alone would leave the direct table read open.
-3. **Cases with no expected source.** `public` and `internal` ones stay visible to every reviewer: must-refuse, clarification and missing-source cases belong here. Higher classes follow E.
-4. **Pilot drafts** name no expected source, but their question and correction come from an answer. A draft is withheld when that answer cited a source the reader may not open, by the rule that withholds the answer itself (`source_version_is_readable`). **This does not cover every pilot draft:** when the rated answer cited nothing, or only a public source, every reviewer can read the draft whatever its class (option G). Where it applies, it narrows the [#102](https://github.com/TerraOI/TerraOI/issues/102) ruling, which limits pilot rows to `evals.review` holders in the tenant.
-5. **A withheld case looks absent.** `review_eval_case_v1` answers it with the same `42501` and message as an unknown id, for approve, edit and reject. The detail read returns no row.
+1. **One function decides.** `eval_case_source_state(case id)` returns null when the case is withheld or does not exist. Otherwise it returns `none` (the case names no source), `current`, `superseded` or `revoked`. The caller must be in the audience of **every** source the case names, by `source_audience_allows`, the T-214 rule retrieval uses. One unreadable, foreign or malformed reference withholds the case. So does a version that was never published or is being deleted.
+2. **It applies on every path.** The RLS policies, the list, the detail read, the review and the export all use it. A filter in the RPCs alone would leave the direct table read open.
+3. **A revoked or superseded source sends the case back for review.** Both reads return `source_state`, so the page can say why.
+   - **An approved case is reported as `drafted`, with no approver**, and the list leaves it out of `approved`. The approval that no longer counts stays in `eval_reviews` and is the latest review in the detail read. It cannot come back by itself: neither a revoked nor a superseded version can be published again.
+   - **Approving it is refused** with `23514`, and the export omits it. Rejecting it is allowed, and clears the stored approval.
+   - **Nobody outside the audience can tell it from an unknown id.** They get no row, and the same `42501` and message for every decision.
+   - **What stays readable** is the case itself and its reviews. `eval_results` of such a case are hidden, because their evidence can quote the source.
+4. **Cases with no expected source.** `public` and `internal` ones are visible to every reviewer: must-refuse, clarification and missing-source cases belong here. Higher classes are withheld (Q3).
+5. **Pilot drafts** name no expected source, but their question and correction come from an answer.
+   - A draft is withheld when that answer cited a source the reader may not open, by the rule that withholds the answer itself (`source_version_is_readable`). That includes a revoked source: showing the draft would contradict the rule that hides the answer.
+   - Above `internal`, the answer must also have cited at least one source limited to a project, by its collection or by `source_acl_bindings`. Otherwise nothing says who may read an earlier confidential turn that the question or correction repeats. What the draft's own payload names does not count, because any member can write it.
+   - **Who can still read such a draft: only the member who drafted it**, if they hold `evals.review`. They already have the question and their correction in their own chat. They cannot approve it, so nobody can.
+   - This narrows the [#102](https://github.com/TerraOI/TerraOI/issues/102) ruling, which limits pilot rows to `evals.review` holders in the tenant.
+6. **A withheld case looks absent.** `review_eval_case_v1` answers it with the same `42501` and message as an unknown id, for approve, edit and reject. The detail read returns no row.
 
 ## Consequences
 
-- **Export and nightly.** Both run as a signed-in user, so they now cover only cases that user may read. An exporter outside Site A gets a shorter set, and the committed-case cross-check reports the missing ones as `no_approved_row`. A run whose cases are not all listed is not recorded (`case_uuid_unmapped`). Neither passes silently. The nightly's account must therefore belong to every project its cases cite.
-- **Republishing a document withholds its cases** until they name the new version. No path rebinds a case today, because `edit` changes nothing ([#674](https://github.com/TerraOI/TerraOI/issues/674)).
+- **The publication gate ([#709](https://github.com/TerraOI/TerraOI/pull/709)) still counts such a case.** It reads `eval_cases` directly, and this change leaves `status`, `approved_by`, `approved_at` and the payload of the stored row as they were.
+  - A run recorded while the source was current keeps counting the case towards the thresholds after the source is revoked or superseded.
+  - A later run has no result for it, so `evidence_complete` refuses until a reviewer rejects the case.
+  - Nothing can be published today: that gate refuses every release until two missing facts are recorded. Before it can pass, it needs its own check that every named source is current. `eval_case_source_state` cannot serve, because it answers for a signed-in user.
+- **`record_eval_run_v1` is unchanged.** It accepts an approved case by id without either check. A writer who already holds an id can therefore record a result for a case that is withheld or no longer current, and learn that it exists. The runner maps cases through the list, so it does not do this.
+- **Export and nightly.** Both run as a signed-in user, so they cover only cases that user may read. An exporter outside Site A gets a shorter set, and the committed-case cross-check reports the missing ones as `no_approved_row`. A run whose cases are not all listed as approved is not recorded (`case_uuid_unmapped`). Neither passes silently. The nightly's account must therefore belong to every project its cases cite.
+- **Republishing a document sends its cases back for review**, and they stay there until they name the new version. No path rebinds a case today, because `edit` changes nothing ([#674](https://github.com/TerraOI/TerraOI/issues/674)). A reviewer can only reject it.
+- **A stored quote survives a revocation.** A bound case may hold `quotedText` from its source, and the people in the source's audience can still read it in the case. No other source text is returned.
 - **Committed drafts.** 43 of the 114 files under `evals/*/drafts/` are above `internal` and name only `SYNTH-` fixtures: 17 answerable, 7 clarification, 14 must-refuse and 5 out-of-scope. Loaded as they are, nobody could review them. They need a real version id first. The two `restricted` ones were to be rejected at review anyway (ADR-0010).
-- **Eval results** of a withheld case are hidden. Results still carry no data class of their own; that is [#603](https://github.com/TerraOI/TerraOI/issues/603) and is not decided here.
-- **Known gaps, not closed here.** `record_eval_run_v1` accepts an approved case by id without this check, so a writer who already holds an id can learn that the case exists. `create_eval_case_draft_v1` reports a duplicate `case_key` even when the existing case is withheld; case keys are guessable (`UAV-E012`), so this is the easier probe. A `client_confidential` case that names only a tenant-wide public version is readable by every reviewer, because the class is not compared with the source; F34 copies the class from the source and cannot produce one, but a hand-made draft can. A reviewer's `edits` are not checked for sources, so Site A text typed into a review of a public case is returned to every reviewer as the latest review; settle that with #674. The F36 publish gate in [#709](https://github.com/TerraOI/TerraOI/pull/709) counts approvals without looking at the source.
+- **Eval results** still carry no data class of their own; that is [#603](https://github.com/TerraOI/TerraOI/issues/603) and is not decided here.
+- **Known gaps, not closed here.**
+  - `create_eval_case_draft_v1` reports a duplicate `case_key` even when the existing case is withheld. Case keys are guessable (`UAV-E012`), so this is an easy probe.
+  - A `client_confidential` case that names only a tenant-wide public version is readable by every reviewer, because the class is not compared with the source. F34 copies the class from the source and cannot produce one, but a hand-made draft can.
+  - A confidential pilot draft whose answer cited one project's source is readable by that project's reviewers, even if an earlier turn drew on another project.
+  - A reviewer's `edits` are not checked for sources, so Site A text typed into a review of a public case is returned to every reviewer as the latest review. Settle that with #674.
 - [#548](https://github.com/TerraOI/TerraOI/issues/548) (what the runner measures) is unaffected.
-
-## What the supervisor must decide
-
-1. Accept option B, the new detail read.
-2. Revoked and superseded sources: C (withhold) or D (show, refuse approval)? Whichever loses, amend it: T-312 lines 88-89 and eval-case-format.md lines 119-120 and 155-156 if C stands.
-3. Sourceless cases above `internal`: E (withhold) or F (show to every reviewer)?
-4. Pilot drafts: follow the rated answer's sources (point 4), or stay visible to every reviewer as #102 reads today? If they follow sources, choose G, H or I for confidential drafts whose answer establishes no audience.
-5. The export: filtered by the exporter's own access (built), or a separate server path that sees every approved case? The second needs its own ADR (AGENTS.md §4.2).
 
 ## Alternatives considered
 
+- **Add `payload` to the list** (Q1). Rejected: every list would carry every case's full text.
+- **Withhold a case once its source is revoked or superseded, as retrieval does** (Q2; the first version of this proposal). Rejected by the owner: the case would go back to nobody.
+- **Store the return to review on the row**, by a trigger on the source version (Q2). Not chosen: a fault in it would block a revocation, which must come first (plan §7.4). It would also have made the publication gate and `record_eval_run_v1` drop the case.
+- **Show a sourceless case above `internal` to every reviewer** (Q3). Rejected: the author's data class would be the only warning.
+- **Leave pilot drafts visible to every reviewer, as #102 reads** (Q4), or leave only the uncited confidential ones visible (Q6). Rejected: a follow-up that cites nothing would expose an earlier confidential turn to the whole tenant.
+- **Check every source cited in the conversation** (Q6). Not chosen: it is a wider rule than the leak needs. It would let some of these drafts be reviewed, and would close the two-project gap above.
+- **Withhold only when the rated answer cited nothing** (Q6). Rejected: it misses an answer that cited only a public manual.
+- **A separate server path that exports every approved case** (Q5). Rejected; it would need its own ADR (AGENTS.md §4.2).
 - **Filter in the RPCs only.** Rejected: `authenticated` can select from `eval_cases` directly.
 - **Store the source version ids in a column.** It would be cleaner than reading the payload, but it needs a backfill and changes to both draft writers. It can follow without changing this decision.
 - **Port `origin/terraoi/build`'s `decide_eval_case_v1`.** Not ported: its edit rules and conflict check are what #674 asks the supervisor to decide.

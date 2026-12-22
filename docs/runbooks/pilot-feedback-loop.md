@@ -12,7 +12,7 @@
 | 2 | System opens a knowledge-submission / feedback row, not a published source | `AGENT` (the path T-302/T-302b owns) | [T-302b](../tasks/T-302b-knowledge-submissions.md) |
 | 3 | A draft eval case is created with `draft_eval_case_from_feedback_v1` (name as #102 settles it) carrying a source **locator** | `AGENT` | [#102](https://github.com/TerraOI/TerraOI/issues/102): pilot cases count toward the **exit** report, not the §14.1 entry threshold |
 | 4 | Eligible reviewer approves or rejects | `OWNER`-named UAV/GPR reviewer (plan §18.3) | [T-303](../tasks/T-303-eval-review-view.md); approval is a domain-expert act (§14.1, §20.8) |
-| 5 | Approved pilot cases go to the **exit** report, not to F35 | `AGENT` (T-312 harness) | [T-312](../tasks/T-312-eval-harness.md); on `main`, `export_approved_eval_cases_v1` omits `origin='pilot'` cases even after approval (pgTAP `090_eval_cases_and_runs` tests 52-53; `export-approved-cases.test.ts` "refuses origin === pilot even if a row is present (#102)"), so F35 never scores them (#102) |
+| 5 | Approved pilot cases go to the **exit** report, not to F35 | `AGENT` (T-312 harness) | [T-312](../tasks/T-312-eval-harness.md); on `main`, `export_approved_eval_cases_v1` omits `origin='pilot'` cases even after approval (pgTAP `090_eval_cases_and_runs` tests 20-21; `export-approved-cases.test.ts` "refuses origin === pilot even if a row is present (#102)"), so F35 never scores them (#102) |
 
 ## What "done" looks like for one rehearsal cycle
 
