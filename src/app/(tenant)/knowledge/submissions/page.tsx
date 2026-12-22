@@ -1,0 +1,51 @@
+import { headers } from "next/headers";
+import { redirect } from "next/navigation";
+
+import formStyles from "@/components/forms/forms.module.css";
+import { OwnSubmissions } from "@/components/knowledge/own-submissions";
+import { SubmissionQueue } from "@/components/knowledge/submission-queue";
+import { chatEnv, chatPostgrestBase, DEV_HOST_OPTIONS, readChatPageState } from "@/platform/chat/adapters";
+import { LOGIN_PATH } from "@/platform/identity/http-response";
+import { listKnowledgeSubmissions } from "@/platform/knowledge/submission-list";
+
+export const dynamic = "force-dynamic";
+
+/**
+ * T-302 knowledge submissions: the review queue and the member's own submissions, through the list read
+ * of ADR-0017. The organisation comes from the routed host plus membership (ADR-0006 rule 2) and both
+ * reads run with the user's own token. The server decides the rows; an empty queue is its answer both
+ * for "nothing waiting" and for "may not review", so the page does not claim to know which.
+ */
+export default async function KnowledgeSubmissionsPage() {
+  const env = chatEnv();
+  const state = await readChatPageState(await headers(), env, DEV_HOST_OPTIONS);
+
+  if (state.kind === "blocked") {
+    if (state.reason === "no_session") redirect(LOGIN_PATH);
+    return (
+      <section aria-labelledby="submissions-heading">
+        <h1 id="submissions-heading">Knowledge submissions</h1>
+        <p role="status">{state.message}</p>
+      </section>
+    );
+  }
+
+  const deps = { postgrestBaseUrl: chatPostgrestBase(env), publishableKey: env.SUPABASE_ANON_KEY };
+  // An empty token is refused by `withTenantRpc` with no request, and shows as a failed read.
+  const caller = { context: state.context, accessToken: state.accessToken ?? "" };
+  const [review, own] = await Promise.all([
+    listKnowledgeSubmissions({ ...caller, scope: "review" }, deps),
+    listKnowledgeSubmissions({ ...caller, scope: "own" }, deps),
+  ]);
+
+  return (
+    <div>
+      <header className={formStyles.header}>
+        <h1 className={formStyles.title}>Knowledge submissions</h1>
+        <p className={formStyles.subtitle}>Text that members proposed as company knowledge.</p>
+      </header>
+      <SubmissionQueue load={review} />
+      <OwnSubmissions load={own} />
+    </div>
+  );
+}
