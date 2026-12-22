@@ -19,6 +19,7 @@ import {
  * case with its reviewed payload and latest review (`get_eval_case_review_v1`). SQL returns only cases
  * whose expected source the caller may read. These clients never say why a case is missing. A case whose
  * source was revoked or superseded is returned as drafted, and `sourceState` says why.
+ * Do not read `eval_cases` directly instead: the stored row keeps its old `approved` status.
  */
 
 export interface EvalCaseReviewDeps {

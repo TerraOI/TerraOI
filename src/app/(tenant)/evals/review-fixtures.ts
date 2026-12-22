@@ -30,7 +30,6 @@ export const EVIDENCE = {
   span: { startChar: 0, endChar: 9 },
 };
 
-/** An approvable case, valid under `EvalCase` once approved: it needs a citation and has one bound. F34 drafts carry `expectedEvidence: []`. */
 /** What SQL returns once the source of an approved case is revoked or superseded: drafted, no approver. */
 export const EARLIER_APPROVAL = {
   last_review_decision: "approve",
@@ -39,6 +38,7 @@ export const EARLIER_APPROVAL = {
   last_reviewed_at: "2026-12-01T10:00:00+00:00",
 };
 
+/** An approvable case, valid under `EvalCase` once approved: it needs a citation and has one bound. F34 drafts carry `expectedEvidence: []`. */
 export function detailRow(overrides: Record<string, unknown> = {}) {
   return {
     ...listRow(),

@@ -21,33 +21,27 @@ export interface DecisionBlock {
   message: string;
 }
 
-/**
- * An approval that no longer counts: SQL returned the case for review because its source was revoked
- * or superseded (ADR-0016). It stays the latest review, and the case can only be rejected.
- */
-function approvalLapsed({ sourceState, status, latestReview }: EvalCaseReview): boolean {
-  return (
-    (sourceState === "revoked" || sourceState === "superseded") &&
-    status === "drafted" &&
-    latestReview?.decision === "approve"
-  );
-}
+/** SQL returned the case for review because a source it names was revoked or superseded (ADR-0016). */
+const sourceNotCurrent = ({ sourceState }: EvalCaseReview) => sourceState === "revoked" || sourceState === "superseded";
 
 /**
- * Why this member may not decide this case, or null. Any other earlier decision blocks a second one,
- * the strict reading of the packet while #674 is open: `review_eval_case_v1` itself would overwrite it.
+ * Why this member may not decide this case, or null. Once the source is not current, only an earlier
+ * rejection blocks: the case can still be rejected, and `approvalBlock` refuses the approval. Otherwise
+ * any earlier decision blocks a second one, the strict reading of the packet while #674 is open:
+ * `review_eval_case_v1` itself would overwrite it.
  */
 export function decisionBlock(evalCase: EvalCaseReview, userId: string): DecisionBlock | null {
   if (evalCase.createdBy === userId) {
-    return { code: "own_draft", message: "You drafted this case, so another reviewer must decide it." };
+    return { code: "own_draft", message: "You drafted this case, so you cannot decide it." };
   }
+  if (sourceNotCurrent(evalCase) && evalCase.latestReview?.decision !== "reject") return null;
   if (evalCase.status !== "approved" && evalCase.latestReview?.decision === "edit") {
     return {
       code: "edit_not_applied",
       message: "An edit was requested for this case and has not been applied, so it cannot be decided here yet.",
     };
   }
-  if (evalCase.status === "approved" || (evalCase.latestReview !== null && !approvalLapsed(evalCase))) {
+  if (evalCase.status === "approved" || evalCase.latestReview !== null) {
     return { code: "already_decided", message: "This case already has a decision, so it cannot be decided again here." };
   }
   return null;
@@ -133,10 +127,12 @@ const isKnownField = (field: string): field is keyof typeof FIELD_WORDS => Objec
  * Approving a case the contract refuses would only lock it. The contract decides for every case that
  * can be exported. A pilot draft never is, and has no answer points, source or evidence by design
  * (#102), so neither the contract nor the evidence rule applies to it (owner's ruling, 2026-12-22).
+ * The checks before that still do: a source that is not current, answer points without a source, and a
+ * citation mark on a refusal. Only a hand-made pilot payload can fail those.
  */
 export function approvalBlock(evalCase: EvalCaseReview): ApprovalBlock | null {
   const { payload, sourceState } = evalCase;
-  if (sourceState === "revoked" || sourceState === "superseded") {
+  if (sourceNotCurrent(evalCase)) {
     const change = sourceState === "revoked" ? "revoked" : "replaced by a newer version";
     return {
       code: "source_not_current",
@@ -230,7 +226,7 @@ function latestReview(evalCase: EvalCaseReview, userId: string): CaseReviewCase[
   const { latestReview: review } = evalCase;
   if (review === null) return null;
   const { reason } = review.edits;
-  const lapsed = approvalLapsed(evalCase);
+  const lapsed = sourceNotCurrent(evalCase) && review.decision === "approve";
   return {
     summary: `${DECISION_LABEL[review.decision]} by ${review.reviewerId === userId ? "you" : "another reviewer"}`,
     reviewedAt: new Date(review.reviewedAt).toISOString(),
