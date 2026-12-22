@@ -4,6 +4,7 @@ import { useState, type FormEvent } from "react";
 import Link from "next/link";
 
 import styles from "./admin.module.css";
+import { LiveStatus } from "@/components/a11y/live-status";
 
 export type MembershipRoleFormProps = {
   csrfToken: string;
@@ -132,11 +133,13 @@ export function MembershipRoleForm({ csrfToken }: MembershipRoleFormProps) {
             {state.message}
           </p>
         ) : null}
-        {state.kind === "success" ? (
-          <p className={`${styles.status} ${styles.statusOk}`} role="status">
-            {state.action === "grant" ? "Role granted." : "Role revoked."}
-          </p>
-        ) : null}
+        <LiveStatus>
+          {state.kind === "success" ? (
+            <p className={`${styles.status} ${styles.statusOk}`}>
+              {state.action === "grant" ? "Role granted." : "Role revoked."}
+            </p>
+          ) : null}
+        </LiveStatus>
 
         <div className={styles.actions}>
           <button className={styles.primaryButton} type="submit" disabled={state.kind === "submitting"}>

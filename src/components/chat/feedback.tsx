@@ -3,6 +3,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 
 import styles from "./feedback.module.css";
+import { LiveStatus } from "@/components/a11y/live-status";
 
 /**
  * T-302 answer rating controls: Useful, Incorrect, Suggest correction (plan §7.4).
@@ -156,16 +157,10 @@ export function AnswerFeedback({
         </div>
       ) : null}
 
-      {pending ? (
-        <p role="status" className={styles.note}>
-          Saving your feedback...
-        </p>
-      ) : null}
-      {status === "saved" ? (
-        <p role="status" className={styles.note}>
-          Thanks, your feedback was saved.
-        </p>
-      ) : null}
+      <LiveStatus>
+        {pending ? <p className={styles.note}>Saving your feedback...</p> : null}
+        {!pending && status === "saved" ? <p className={styles.note}>Thanks, your feedback was saved.</p> : null}
+      </LiveStatus>
       {status === "failed" ? (
         <p role="alert" className={styles.note}>
           {FEEDBACK_FAILED_MESSAGE}

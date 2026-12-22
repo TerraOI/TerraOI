@@ -99,6 +99,7 @@ describe("AnswerFeedback (T-302 PR-2)", () => {
     let release: (r: Response) => void = () => undefined;
     stubFetch(() => new Promise<Response>((resolve) => (release = resolve)));
     renderWithAnswer();
+    expect(screen.getByRole("status").textContent).toBe(""); // #659: mounted before its text
     fireEvent.click(button("Useful"));
     await waitFor(() => expect(button("Incorrect").disabled).toBe(true));
     expect(screen.getByRole("status").textContent).toContain("Saving");

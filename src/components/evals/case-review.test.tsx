@@ -79,10 +79,11 @@ describe("CaseReview (T-303)", () => {
   it("approves without a reason and sends no reviewer identity or time", async () => {
     const onDecide = vi.fn(ok);
     setup(onDecide);
+    expect(screen.getByRole("status").textContent).toBe(""); // #659: mounted before its text
     fireEvent.click(screen.getByRole("button", { name: "Approve" }));
     await waitFor(() => expect(onDecide).toHaveBeenCalledTimes(1));
     expect(onDecide).toHaveBeenCalledWith({ caseId: draft.id, decision: "approve" });
-    expect((await screen.findByRole("status")).textContent).toContain("Approved");
+    await waitFor(() => expect(screen.getByRole("status").textContent).toContain("Approved"));
   });
 
   it("requires a reason to reject, then sends it", async () => {
@@ -117,7 +118,7 @@ describe("CaseReview (T-303)", () => {
       expect(buttons.every((b) => b.disabled)).toBe(true);
     });
     release({ ok: true });
-    await screen.findByRole("status");
+    await waitFor(() => expect(screen.getByRole("status").textContent).not.toBe(""));
   });
 
   it("shows only the safe message on failure and keeps the case open", async () => {

@@ -4,6 +4,7 @@ import { useState, type FormEvent } from "react";
 import Link from "next/link";
 
 import styles from "./admin.module.css";
+import { LiveStatus } from "@/components/a11y/live-status";
 
 /**
  * The platform service catalog's keys (`uav-compliance`, `gpr`: plan §5.2, #83). A collection's
@@ -197,11 +198,11 @@ export function CreateCollectionForm({ csrfToken, services = CATALOG_SERVICE_KEY
             {state.message}
           </p>
         ) : null}
-        {state.kind === "success" ? (
-          <p className={`${styles.status} ${styles.statusOk}`} role="status">
-            Collection created.
-          </p>
-        ) : null}
+        <LiveStatus>
+          {state.kind === "success" ? (
+            <p className={`${styles.status} ${styles.statusOk}`}>Collection created.</p>
+          ) : null}
+        </LiveStatus>
 
         <div className={styles.actions}>
           <button className={styles.primaryButton} type="submit" disabled={noServices || state.kind === "submitting"}>
