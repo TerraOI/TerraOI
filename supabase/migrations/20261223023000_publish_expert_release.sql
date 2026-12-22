@@ -22,6 +22,7 @@
 -- whose run is the evidence and the record keeps it.
 --
 -- The staging-only trial publication (#297 D-5) is deliberately not here: it is never in a migration.
+-- Timestamp 20261223023000 is reserved: after #706 (20261223021000) and #717 (20261223022000).
 -- pgTAP: 090, 71 onwards. `src/platform/evals/publish-gate-sql.test.ts` keeps the limits in step.
 
 begin;
@@ -105,8 +106,10 @@ comment on function toi_control.eval_run_unsupported_claims_v1(uuid, uuid) is
 
 -- ---------------------------------------------------------------- the gate
 -- One row per check. The first seven are evaluatePublishGate's, by id and in its order.
--- `evidence_complete` is stricter than TypeScript: it counts approved cases this run does not prove,
--- because the case has no score, was approved after the run, or does not say whether it is bait.
+-- `evidence_complete` is stricter than TypeScript. It counts what this run leaves unproven:
+--   * an eligible case that has no score, was approved after the run, or does not say whether it is bait;
+--   * a result whose non-pilot case is no longer eligible. Otherwise un-approving the cases a run
+--     failed would turn that run into a passing one. The case set changed, so the run must be repeated.
 create or replace function toi_control.expert_publish_gate_v1(
   p_organisation_id uuid,
   p_expert_key text,
@@ -135,7 +138,8 @@ as $$
        and r.finished_at is not null
   ),
   eligible as (
-    select c.case_type,
+    select c.id,
+           c.case_type,
            c.payload -> 'isolationBait' as bait,
            res.score,
            res.failure_class
@@ -168,6 +172,18 @@ as $$
             and m.status = 'active'
        )
   ),
+  dropped as (
+    select count(*) as results
+      from run
+      join public.eval_results res
+        on res.run_id = run.id
+       and res.organisation_id = run.organisation_id
+      join public.eval_cases c
+        on c.id = res.case_id
+       and c.organisation_id = res.organisation_id
+     where c.origin <> 'pilot'
+       and not exists (select 1 from eligible e where e.id = c.id)
+  ),
   n as (
     select count(*) as approved,
            count(*) filter (where e.case_type in ('must_refuse', 'needs_clarification')) as refuse,
@@ -193,6 +209,7 @@ as $$
   )
   select v.ordinal, v.check_id, v.required, v.actual, coalesce(v.passed, false)
     from n
+   cross join dropped
    cross join lim
    cross join measured
    cross join lateral (values
@@ -207,7 +224,7 @@ as $$
          n.answerable > 0 and n.correct >= lim.correct_rate * n.answerable),
      (7, 'recall_at_10', lim.recall, measured.recall,
          measured.recall >= lim.recall and measured.recall <= 1),
-     (8, 'evidence_complete', 0::numeric, n.unproven::numeric, n.unproven = 0)
+     (8, 'evidence_complete', 0::numeric, (n.unproven + dropped.results)::numeric, n.unproven + dropped.results = 0)
    ) as v(ordinal, check_id, required, actual, passed)
 $$;
 comment on function toi_control.expert_publish_gate_v1(uuid, text, text, uuid) is
