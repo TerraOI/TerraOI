@@ -64,7 +64,7 @@ A multi-metric rule with any missing input is `not_available` listing those inpu
 
 | Class | Metric (`scripts/ops-metrics.mjs`) | The one query |
 |---|---|---|
-| interactive | `interactive_latency_p95`; `provider_latency_p95` (owed, F22) | p95 of `completed_at - started_at` over finished runs, per expert; p95 of provider call duration |
+| interactive | `interactive_latency_p95`; `provider_latency_p95` (owed, F22) | p95 of `completed_at - started_at` over finished runs, per expert, leaving out runs closed by the stale-run sweep (`unavailable` with a null `answer_status`); p95 of provider call duration |
 | ingestion queue | `ingestion_queue_depth`, `ingestion_queue_oldest_age`, `ingestion_lease_expired_count`, `ingestion_failed_not_replayed`, `ingestion_failed_other`, `ingestion_attempt_pressure`, `reconciler_findings` | over `public.ingestion_jobs` by `stage` and `executor`; dead letter = `status='failed' AND last_error='retries_exhausted'` ([#99](https://github.com/TerraOI/TerraOI/issues/99) / ADR-0005 §10b); the reconciler's three findings from T-211's view |
 | extraction / index | `extract_stage_age_local_box`, `extract_stage_age_cloud_worker`, `index_generation_publish_lag`, `published_generation_pinned` | oldest **in-flight** `extract` (`status in ('queued','leased','running')`, wait on `updated_at`); building→active lag; `status='active'` pin |
 | manual review | `review_backlog_age` | oldest `source_versions` row in `awaiting_review`, per collection |

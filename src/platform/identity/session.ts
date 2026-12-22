@@ -378,6 +378,9 @@ export const REFRESH_SKEW_SECONDS = 60;
  *   `refresh_token_reuse_interval` both get a valid pair, and outside it the second is refused. The
  *   refused one then picks up the first one's write-back from the row. If the re-read comes before
  *   that write lands, that one request answers `refresh_failed`, and the next request is served.
+ *
+ * A caller whose work outlasts the default skew passes a longer `skewSeconds` (#684: chat). It only
+ * makes the refresh earlier; the rule above is the same.
  */
 export async function readLiveSessionTokens(input: {
   cookieHeader: string | null | undefined;
@@ -386,6 +389,8 @@ export async function readLiveSessionTokens(input: {
   store: SessionStore;
   cipher: TokenCipher;
   provider: TokenRefreshProvider;
+  /** Refresh this many seconds before expiry; `REFRESH_SKEW_SECONDS` when absent. */
+  skewSeconds?: number;
 }): Promise<SessionTokensRead> {
   const rotated = await rotateSessionTokens(input);
   if (rotated.ok || rotated.reason !== "refresh_failed") return rotated;
