@@ -295,6 +295,8 @@ pnpm exec wrangler tail --config workers/wrangler.jsonc --env staging
 
 **Closes** T-004 "Worker credentials" and "Extraction Worker storage key".
 
+**Later, for index embeddings:** the gateway code is on `main`, but no Worker calls it until [#694](https://github.com/TerraOI/TerraOI/pull/694) merges. The extraction Worker then needs its own `CONFIG_DB` binding (the config from step 4), `TOI_WORKERS_AI_ACCOUNT_ID` and `TOI_WORKERS_AI_TOKEN`. Until all three are set, index jobs wait and no new document is published. Create a separate Cloudflare token limited to Workers AI on one account; do not reuse the deploy token.
+
 ## Step 10: extraction Worker Supabase URL (blocked)
 
 **Blocked on [#656](https://github.com/TerraOI/TerraOI/issues/656).** `workers/wrangler.jsonc` declares `TOI_SUPABASE_URL` as an empty var, and the 2026-12-22 deploy log shows it bound as `""`. Until it has a value, no upload can be read. A dashboard value is lost at the next deploy, and the preflight refuses the URL in the file. Wait for the ruling.
@@ -388,6 +390,8 @@ Every name that non-test code in `src/`, `workers/` and `localbox/` reads. `scri
 | `TOI_STORAGE_SERVICE_ROLE_KEY` | Extraction **only** | Secret | Yes | [object-signing.ts](../../workers/object-signing.ts) | URL signing answers `not_configured`: no document can be read |
 | `TOI_SUPABASE_URL` | Extraction | Var, declared empty ([#656](https://github.com/TerraOI/TerraOI/issues/656)) | Yes | [object-signing.ts](../../workers/object-signing.ts) | As above; an empty string counts as unset |
 | `TOI_STORAGE_BUCKET` | Extraction | Var, declared `knowledge` | Yes | [object-signing.ts](../../workers/object-signing.ts) | As above |
+| `TOI_WORKERS_AI_ACCOUNT_ID` | Extraction | Var | Not yet: no Worker calls it until [#694](https://github.com/TerraOI/TerraOI/pull/694) | [gateway/embed.ts](../../src/platform/gateway/embed.ts) | No embedder is built, so index jobs wait |
+| `TOI_WORKERS_AI_TOKEN` | Extraction | Secret | Not yet, as above | [gateway/embed.ts](../../src/platform/gateway/embed.ts) | As above |
 | `TOI_JOB_API_BASE_URL` | Box | Environment | Yes | [cli.ts](../../localbox/cli.ts), [localbox/ocr-pull.ts](../../localbox/ocr-pull.ts) | Exits 1 before any connection |
 | `OCR_COMMAND` | Box | Environment | For OCR | [box-extractor.ts](../../localbox/box-extractor.ts) | Each leased job is aborted as `unsupported_document` |
 

@@ -40,6 +40,7 @@ These supersede anything below that disagrees.
 - [ ] Worker credentials ([#134](https://github.com/TerraOI/TerraOI/issues/134)): one token per executor from `scripts/worker-credential.mjs`; the cloud token is `TOI_WORKER_TOKEN` on the extraction Worker, the box token stays on the box
 - [ ] Extraction Worker storage key ([#146](https://github.com/TerraOI/TerraOI/issues/146)): secret `TOI_STORAGE_SERVICE_ROLE_KEY` on `terraoi-extraction-staging` only
 - [ ] Extraction Worker Supabase URL: `TOI_SUPABASE_URL`, declared empty today. **Blocked** on the ruling in [#656](https://github.com/TerraOI/TerraOI/issues/656); no upload can be read without it
+- [ ] Index embeddings on the extraction Worker ([#552](https://github.com/TerraOI/TerraOI/issues/552), after [#694](https://github.com/TerraOI/TerraOI/pull/694)): `CONFIG_DB` bound in `workers/wrangler.jsonc` `env.staging`, `TOI_WORKERS_AI_ACCOUNT_ID`, and the secret `TOI_WORKERS_AI_TOKEN`, limited to Workers AI on one account
 
 ## Done evidence
 `docs/status/` entry listing what exists (no secret values) and a successful `Deploy staging` run.
