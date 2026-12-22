@@ -171,6 +171,37 @@ describe("createCloudExtractor (T-211 × T-212)", () => {
     expect(result.notes).toContain("formula_cached_value_only");
   });
 
+  it("extracts both sheets of a workbook, each cell under its own sheet name and header (#464)", async () => {
+    const MAIN = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+    const REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    const inline = (ref: string, text: string) => `<c r="${ref}" t="inlineStr"><is><t>${text}</t></is></c>`;
+    const sheet = (header: string, value: string) =>
+      `<worksheet xmlns="${MAIN}"><sheetData><row r="1">${inline("B1", header)}</row><row r="2">${inline("B2", value)}</row></sheetData></worksheet>`;
+    const bytes = buildStoredZip([
+      { name: "[Content_Types].xml", body: "<Types/>" },
+      {
+        name: "xl/workbook.xml",
+        body: `<workbook xmlns="${MAIN}" xmlns:r="${REL}"><sheets><sheet name="Payload" sheetId="1" r:id="rId1"/><sheet name="Range" sheetId="2" r:id="rId2"/></sheets></workbook>`,
+      },
+      {
+        name: "xl/_rels/workbook.xml.rels",
+        body: `<Relationships><Relationship Id="rId1" Type="${REL}/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="${REL}/worksheet" Target="worksheets/sheet2.xml"/></Relationships>`,
+      },
+      { name: "xl/worksheets/sheet1.xml", body: sheet("Capacity", "120 kg") },
+      { name: "xl/worksheets/sheet2.xml", body: sheet("Distance", "40 km") },
+    ]);
+    const result = await extractor.extract({ payload: BASE_PAYLOAD, bytes });
+    expect(result.outcome).toBe("extracted");
+    if (result.outcome !== "extracted") return;
+    expect(result.artifacts.map((a) => [a.artifactIndex, a.locator?.table, a.bodyText])).toEqual([
+      [0, "Payload!B1 under header Capacity", "Capacity"],
+      [1, "Payload!B2 under header Capacity", "120 kg"],
+      [2, "Range!B1 under header Distance", "Distance"],
+      [3, "Range!B2 under header Distance", "40 km"],
+    ]);
+    expect(result.notes).toEqual([]);
+  });
+
   // A corrupt DOCX never becomes an empty "successful" source: each failure is `unsupported`
   // with its own safe note. The loop persists only the reason code (`abortWith`, ocr-pull.ts).
   it.each([

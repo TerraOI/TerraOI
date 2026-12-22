@@ -61,15 +61,10 @@ const CELL_START_TAG = new RegExp(`^<${PREFIX}c${NAME_END}[^>]*>`);
 const FORMULA = new RegExp(`<${PREFIX}f${NAME_END}`);
 const CACHED_VALUE = new RegExp(`<${PREFIX}v>([^<]*)<\\/\\1v>`);
 
-/** Text content of every `<t>` (any prefix) in `xml`, in order. */
-function textRuns(xml: string): string[] {
-  return Array.from(elementTexts(xml, "t"));
-}
-
-/** A shared or inline string item: every `<t>` run joined and decoded, phonetic runs excluded. */
-function stringItemText(xml: string): string {
+/** A shared or inline string item: every `<t>` run (any prefix), decoded and joined, phonetic runs excluded. */
+function stringItemText(xml: string, onUnclosed: () => void, onCdataCap: () => void): string {
   // Phonetic guide text (`<rPh>`, e.g. furigana) is a reading aid, not the cell's value.
-  return decodeXmlText(textRuns(withoutElements(xml, "rPh")).join(""));
+  return Array.from(elementTexts(withoutElements(xml, "rPh"), "t", onUnclosed, onCdataCap)).join("");
 }
 
 /** The text of the shared string a cell's `<v>` points at; `undefined` when it was not found. */
@@ -82,7 +77,9 @@ type SharedStrings = (raw: string) => string | undefined;
  */
 function readSharedStrings(xml: string, scan: ScanBudget, notes: string[]): SharedStrings {
   // A self-closing `<si/>` is an empty item: it must still take an index, or every later index shifts.
-  const items = elements(xml, "si", () => notes.push("unclosed_element"));
+  const onUnclosed = () => notes.push("unclosed_element");
+  const onCdataCap = () => notes.push("cdata_cap_reached");
+  const items = elements(xml, "si", onUnclosed);
   const texts: string[] = [];
   return (raw) => {
     const index = raw.trim() === "" ? Number.NaN : Number(raw);
@@ -90,7 +87,7 @@ function readSharedStrings(xml: string, scan: ScanBudget, notes: string[]): Shar
     while (texts.length <= index) {
       const item = items.next();
       if (item.done || --scan.left < 0) return undefined;
-      texts.push(stringItemText(item.value));
+      texts.push(stringItemText(item.value, onUnclosed, onCdataCap));
     }
     return texts[index];
   };
@@ -99,6 +96,11 @@ function readSharedStrings(xml: string, scan: ScanBudget, notes: string[]): Shar
 interface SheetRef {
   name: string;
   part: string;
+}
+
+/** A sheet before `uniqueSheetNames`; `exact` when its name is the workbook's own, not cut or made up. */
+interface NamedSheet extends SheetRef {
+  exact: boolean;
 }
 
 type SheetPart = { part: string } | { note: "sheet_part_refused" | "sheet_part_missing" };
@@ -117,15 +119,40 @@ function resolveSheetPart(target: string, targetMode: string | undefined, names:
   return names.has(part) ? { part } : { note: "sheet_part_missing" };
 }
 
-function cleanSheetName(raw: string, position: number, notes: string[]): string {
+function cleanSheetName(raw: string, position: number, notes: string[]): { name: string; exact: boolean } {
   // Control characters (a decoded `&#10;`) would break the one-line `Sheet!A1` locator.
-  const chars = Array.from(decodeXmlText(raw).replace(/[\u0000-\u001f\u007f]/g, " ").trim());
+  const decoded = decodeXmlText(raw);
+  const chars = Array.from(decoded.replace(/[\u0000-\u001f\u007f]/g, " ").trim());
   if (chars.length === 0) {
     notes.push("sheet_name_missing");
-    return `Sheet${position}`;
+    return { name: `Sheet${position}`, exact: false };
   }
   if (chars.length > MAX_SHEET_NAME_CHARS) notes.push("sheet_name_truncated");
-  return chars.slice(0, MAX_SHEET_NAME_CHARS).join("").trimEnd();
+  const name = chars.slice(0, MAX_SHEET_NAME_CHARS).join("").trimEnd();
+  return { name, exact: name === decoded };
+}
+
+/**
+ * One name per sheet, so a `Sheet!A1` locator never points at two cells. The first sheet that really has
+ * a name keeps it; any other sheet with that name (cut, made up or repeated) gets ` (2)`, ` (3)`, ...
+ * within Excel's length limit, and a note. Like Excel, names that differ only in case are equal.
+ */
+function uniqueSheetNames(sheets: readonly NamedSheet[], notes: string[]): SheetRef[] {
+  const owner = new Map<string, NamedSheet>();
+  for (const sheet of sheets) {
+    const key = sheet.name.toLowerCase();
+    if (sheet.exact && !owner.has(key)) owner.set(key, sheet);
+  }
+  return sheets.map((sheet) => {
+    let name = sheet.name;
+    for (let n = 2; (owner.get(name.toLowerCase()) ?? sheet) !== sheet; n += 1) {
+      const suffix = ` (${n})`;
+      name = `${Array.from(sheet.name).slice(0, MAX_SHEET_NAME_CHARS - suffix.length).join("")}${suffix}`;
+    }
+    owner.set(name.toLowerCase(), sheet);
+    if (name !== sheet.name) notes.push("sheet_name_deduplicated");
+    return { name, part: sheet.part };
+  });
 }
 
 /**
@@ -165,7 +192,7 @@ function listSheets(
   }
 
   const names = new Set(entries.map((e) => e.name));
-  const sheets: SheetRef[] = [];
+  const sheets: NamedSheet[] = [];
   const seen = new Set<string>();
   let position = 0;
   for (const sheetElement of elements(workbookXml, "sheet")) {
@@ -195,9 +222,9 @@ function listSheets(
     }
     const state = attr(tag, "state");
     if (state === "hidden" || state === "veryHidden") notes.push("hidden_sheet_extracted_as_data");
-    sheets.push({ name: cleanSheetName(attr(tag, "name") ?? "", position, notes), part: resolved.part });
+    sheets.push({ ...cleanSheetName(attr(tag, "name") ?? "", position, notes), part: resolved.part });
   }
-  return sheets;
+  return uniqueSheetNames(sheets, notes);
 }
 
 /** No workbook.xml: every `xl/worksheets/sheetN.xml` in N order, named `SheetN`, with a note. */
@@ -207,7 +234,7 @@ function fallbackSheets(entries: readonly ZipEntry[], maxSheets: number, notes: 
     .filter((p) => Number.isFinite(p.n))
     .sort((a, b) => a.n - b.n);
   if (parts.length > 0) notes.push("workbook_sheet_list_missing");
-  const sheets: SheetRef[] = [];
+  const sheets: NamedSheet[] = [];
   const seen = new Set<string>();
   for (const p of parts) {
     const admitted = admitPart(p.part, seen, maxSheets);
@@ -216,9 +243,9 @@ function fallbackSheets(entries: readonly ZipEntry[], maxSheets: number, notes: 
       if (admitted === "sheet_cap_reached") break;
       continue;
     }
-    sheets.push({ name: `Sheet${p.n}`, part: p.part });
+    sheets.push({ name: `Sheet${p.n}`, part: p.part, exact: true });
   }
-  return sheets;
+  return uniqueSheetNames(sheets, notes);
 }
 
 function cellRefParts(ref: string): { col: string; row: number } | null {
@@ -297,6 +324,7 @@ function readSheetCells(
 ): "cell_cap_reached" | "scan_cap_reached" | null {
   const headers = new Map<string, string>();
   const onUnclosed = () => notes.push("unclosed_element");
+  const onCdataCap = () => notes.push("cdata_cap_reached");
   for (const rowXml of elements(sheetXml, "row", onUnclosed)) {
     if (--scan.left < 0) return "scan_cap_reached";
     for (const cXml of elements(rowXml, "c", onUnclosed)) {
@@ -342,7 +370,7 @@ function readSheetCells(
         }
       } else {
         const isXml = elements(cXml, "is", onUnclosed).next().value;
-        if (isXml !== undefined) value = stringItemText(isXml);
+        if (isXml !== undefined) value = stringItemText(isXml, onUnclosed, onCdataCap);
       }
 
       if (value.length === 0) continue;
