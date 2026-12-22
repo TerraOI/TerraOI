@@ -2,8 +2,8 @@
 -- longer holds. Follows eval_evidence_binding (slice 1). Edits no merged migration: eval_case_source_state
 -- is redefined with `create or replace`, and read_eval_source_chunks_v1 is new.
 --
---   * read_eval_source_chunks_v1: a published document, 25 chunks at a time, from an index or a page. Search
---     finds a passage (exact_lookup_v1, search_corpus_v1); neither opens the document around it.
+--   * read_eval_source_chunks_v1: a published document, 25 chunks at a time, from an index, a page or a
+--     chunk. Search finds a passage (exact_lookup_v1, search_corpus_v1); neither opens the document around it.
 --   * eval_case_source_state gains one value, `evidence_outdated`: every source is current, but
 --     eval_case_sources_current says the stored evidence no longer holds. In practice a source's class was
 --     raised above the case's after the approval.
@@ -18,6 +18,11 @@
 -- ---------------------------------------------------------------- eval_case_source_state
 -- The body in eval_case_source_readability with one line added, after `revoked` and `superseded`, which say
 -- more. What is left for it there is exactly the evidence half of eval_case_sources_current.
+-- It applies to every case that holds evidence, a pilot, must-refuse or out-of-scope draft included.
+-- approve_eval_case_with_evidence_v1 does not take those, so such a draft can only be rejected. No normal
+-- writer makes one.
+-- Cost: each call reads the payload's references and joins their sources twice. The list pays it per case,
+-- and the eval_results policy per row. Fine at pilot size; measure it before large result reads.
 create or replace function public.eval_case_source_state(p_case_id uuid)
 returns text language sql stable security definer set search_path = public, pg_temp as $$
   select case
@@ -94,18 +99,20 @@ comment on function public.list_eval_cases_v1(uuid, text) is
 /**
  * Consecutive chunks of one published source version, for a reviewer choosing a quote or checking a stored
  * one. Starts at `p_from_index`, or at the first chunk on `p_page` (the next page that has one, when none
- * starts there), or at the beginning; giving both is an error. `p_limit` is 1 to 25, 25 when null. The next
- * page starts at the last `o_chunk_index` + 1; fewer rows than the limit means the end.
+ * starts there), or at `p_chunk_id` (a stored locator has the id, not the index), or at the beginning; giving
+ * more than one is an error. `p_limit` is 1 to 25, 25 when null. The next page starts at the last
+ * `o_chunk_index` + 1; fewer rows than the limit means the end.
  *
  * SECURITY INVOKER: the caller's RLS is the ceiling, and it also needs evals.review. An unknown, unpublished
- * or unreadable version and a caller without the permission all get no row. Bad arguments are refused before
- * the version is looked at (22023). Not an active member, or a transaction scoped elsewhere: 28000.
+ * or unreadable version, a chunk that is unknown or not in that version, and a caller without the permission
+ * all get no row. Bad arguments are refused before the version is looked at (22023). Not an active member, or a transaction scoped elsewhere: 28000.
  */
 create function public.read_eval_source_chunks_v1(
   p_organisation_id uuid,
   p_source_version_id uuid,
   p_page integer,
   p_from_index integer,
+  p_chunk_id uuid,
   p_limit integer
 ) returns table (
   o_file_name text,
@@ -129,8 +136,9 @@ begin
     raise exception 'read_eval_source_chunks_v1: this transaction is already scoped to another organization (§4.1, #163)'
       using errcode = '28000';
   end if;
-  if p_page is not null and p_from_index is not null then
-    raise exception 'read_eval_source_chunks_v1: give p_page or p_from_index, not both' using errcode = '22023';
+  if num_nonnulls(p_page, p_from_index, p_chunk_id) > 1 then
+    raise exception 'read_eval_source_chunks_v1: give only one of p_page, p_from_index and p_chunk_id'
+      using errcode = '22023';
   end if;
   if p_page < 1 or p_from_index < 0 or p_limit < 1 or p_limit > 25 then
     raise exception 'read_eval_source_chunks_v1: p_page starts at 1, p_from_index at 0, and p_limit is 1 to 25'
@@ -148,6 +156,15 @@ begin
        and (k.locator ->> 'page')::numeric >= p_page
      order by (k.locator ->> 'page')::numeric, k.chunk_index
      limit 1;
+    if not found then
+      return;
+    end if;
+  elsif p_chunk_id is not null then
+    select k.chunk_index into v_from
+      from public.knowledge_chunks k
+     where k.id = p_chunk_id
+       and k.source_version_id = p_source_version_id
+       and k.organisation_id = p_organisation_id;
     if not found then
       return;
     end if;
@@ -171,8 +188,8 @@ begin
      limit coalesce(p_limit, 25);
 end;
 $$;
-comment on function public.read_eval_source_chunks_v1(uuid, uuid, integer, integer, integer) is
-  'Up to 25 consecutive chunks of a published source version the caller may read, from an index or a page, for an evals.review holder choosing or checking evidence (#674, ADR-0018). SECURITY INVOKER. No row, and no reason, for anything withheld.';
-revoke execute on function public.read_eval_source_chunks_v1(uuid, uuid, integer, integer, integer)
+comment on function public.read_eval_source_chunks_v1(uuid, uuid, integer, integer, uuid, integer) is
+  'Up to 25 consecutive chunks of a published source version the caller may read, from an index, a page or a chunk, for an evals.review holder choosing or checking evidence (#674, ADR-0018). SECURITY INVOKER. No row, and no reason, for anything withheld.';
+revoke execute on function public.read_eval_source_chunks_v1(uuid, uuid, integer, integer, uuid, integer)
   from public, anon, authenticated, service_role;
-grant execute on function public.read_eval_source_chunks_v1(uuid, uuid, integer, integer, integer) to authenticated;
+grant execute on function public.read_eval_source_chunks_v1(uuid, uuid, integer, integer, uuid, integer) to authenticated;
