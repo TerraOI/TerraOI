@@ -11,7 +11,7 @@ workflow; TOI-ADR-17 owns the principle: **build agents draft, Company1 domain e
 |---|---|
 | `uav-expert/drafts/`, `gpr-expert/drafts/` | F34-style candidate cases (`agent_drafted`), one JSON file per case — **56 UAV and 58 GPR** in this batch |
 | `uav-expert/`, `gpr-expert/` | approved fixtures only. Empty today: no case has been approved |
-| `uav-expert/documents/` | invented documents the drafts cite, for staging only ([LOADING.md §3a](LOADING.md)); approvals based on them do not count toward pilot entry |
+| `uav-expert/documents/`, `gpr-expert/documents/` | invented documents the drafts cite, for staging only ([LOADING.md §3a](LOADING.md)); approvals based on them do not count toward pilot entry |
 
 A **draft** is a question with expected answer points, a synthetic source reference and an expected answer
 status, written before any lead has looked at it. **F35 ignores drafts** — the runner reads only

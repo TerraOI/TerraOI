@@ -1,0 +1,138 @@
+{
+  "synthetic": true,
+  "countsTowardPilotEntry": false,
+  "documents": [
+    {
+      "id": "SYNTH-GPR-CAL-PROC-06",
+      "title": "Calibration block procedure",
+      "version": "2.0",
+      "dataClass": "internal",
+      "project": null,
+      "fileName": "SYNTH-GPR-CAL-PROC-06.pdf",
+      "mediaType": "application/pdf",
+      "parts": 3,
+      "sizeBytes": 2676,
+      "sha256": "67f146fdc997a8e47ce1f3950f30cdf81209fec720402d9e03627d1530d13410"
+    },
+    {
+      "id": "SYNTH-GPR-DEPTH-NOTE-08",
+      "title": "Depth conversion note",
+      "version": "1.1",
+      "dataClass": "internal",
+      "project": null,
+      "fileName": "SYNTH-GPR-DEPTH-NOTE-08.pdf",
+      "mediaType": "application/pdf",
+      "parts": 2,
+      "sizeBytes": 2015,
+      "sha256": "a7f16296fcc285bd1e2b6c897fe141a4f66c1d9559cd305a3cc387332e9a45db"
+    },
+    {
+      "id": "SYNTH-GPR-LINELOG-XLS-0011",
+      "title": "Line log for survey 2026-0011-SYNTH",
+      "version": "1.0",
+      "dataClass": "client_confidential",
+      "project": "synth-site-07",
+      "fileName": "SYNTH-GPR-LINELOG-XLS-0011.xlsx",
+      "mediaType": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      "parts": 4,
+      "sizeBytes": 10699,
+      "sha256": "96e714910a5d6d827426d036ae8dcfbc94e0217eb556e1d395cc9f9f45747d10"
+    },
+    {
+      "id": "SYNTH-GPR-MAN-G40",
+      "title": "G40 radar manual",
+      "version": "3.0",
+      "dataClass": "internal",
+      "project": null,
+      "fileName": "SYNTH-GPR-MAN-G40.pdf",
+      "mediaType": "application/pdf",
+      "parts": 22,
+      "sizeBytes": 14735,
+      "sha256": "0086aff90f3d8ce959bf0e0f5b3414cd32bbf428484414fb75ed1693f3e88317"
+    },
+    {
+      "id": "SYNTH-GPR-QC-CHK-05",
+      "title": "QC checklist",
+      "version": "2.2",
+      "dataClass": "internal",
+      "project": null,
+      "fileName": "SYNTH-GPR-QC-CHK-05.pdf",
+      "mediaType": "application/pdf",
+      "parts": 8,
+      "sizeBytes": 5701,
+      "sha256": "5a02fc4a2d60b9e79a08ee75e21835d153877bbb203ec2fdc48c7110541c1b42"
+    },
+    {
+      "id": "SYNTH-GPR-SEG-Y-NOTE-07",
+      "title": "Raw dataset note for survey 2026-0011-SYNTH",
+      "version": "1.0",
+      "dataClass": "client_confidential",
+      "project": "synth-site-07",
+      "fileName": "SYNTH-GPR-SEG-Y-NOTE-07.pdf",
+      "mediaType": "application/pdf",
+      "parts": 1,
+      "sizeBytes": 1298,
+      "sha256": "bf335ffd5377da72d200d621b2d5997ae66dfb1aea5ba49f217fc00d10b7bfb2"
+    },
+    {
+      "id": "SYNTH-GPR-SITECOND-02",
+      "title": "Site conditions note for SITE-SYNTH-02",
+      "version": "2.0",
+      "dataClass": "client_confidential",
+      "project": "synth-site-02",
+      "fileName": "SYNTH-GPR-SITECOND-02.pdf",
+      "mediaType": "application/pdf",
+      "parts": 2,
+      "sizeBytes": 1874,
+      "sha256": "630f618470b6bb7877533d244d3623eaeca1dda6c1a6e1897bca9c83d39e37cd"
+    },
+    {
+      "id": "SYNTH-GPR-SOP-FIELD-11",
+      "title": "Field acquisition procedure",
+      "version": "4",
+      "dataClass": "internal",
+      "project": null,
+      "fileName": "SYNTH-GPR-SOP-FIELD-11.pdf",
+      "mediaType": "application/pdf",
+      "parts": 14,
+      "sizeBytes": 10492,
+      "sha256": "739b08b6e6dcb3163ffc8c37dbb2f3c4be8e038ca0f16a08c75edb9757b5e315"
+    },
+    {
+      "id": "SYNTH-GPR-SPEC-CLIENT-03",
+      "title": "Client specification for SITE-SYNTH-02",
+      "version": "1.2",
+      "dataClass": "client_confidential",
+      "project": "synth-site-02",
+      "fileName": "SYNTH-GPR-SPEC-CLIENT-03.pdf",
+      "mediaType": "application/pdf",
+      "parts": 13,
+      "sizeBytes": 8830,
+      "sha256": "605841b3b13f1ba556483f32f7410845a993cde8d5a142659cd415e2068dd220"
+    },
+    {
+      "id": "SYNTH-GPR-STD-REF-02",
+      "title": "Survey reference excerpt",
+      "version": "1.0",
+      "dataClass": "internal",
+      "project": null,
+      "fileName": "SYNTH-GPR-STD-REF-02.pdf",
+      "mediaType": "application/pdf",
+      "parts": 7,
+      "sizeBytes": 4747,
+      "sha256": "e2902afbe9a07f3f5970aadc375b28f7d2f21e1e56a6593e6372cbf7d38b25fa"
+    },
+    {
+      "id": "SYNTH-GPR-UTIL-NOTE-14",
+      "title": "Utility interpretation note",
+      "version": "1.3",
+      "dataClass": "internal",
+      "project": null,
+      "fileName": "SYNTH-GPR-UTIL-NOTE-14.pdf",
+      "mediaType": "application/pdf",
+      "parts": 9,
+      "sizeBytes": 6390,
+      "sha256": "2210cc70782ae918033d6a3eb01e44eefd3e66b3d6184a73417f537895cc9783"
+    }
+  ]
+}
