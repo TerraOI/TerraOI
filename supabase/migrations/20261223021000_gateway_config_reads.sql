@@ -82,10 +82,16 @@ begin
       using errcode = '55000';
   end if;
 
+  -- Only enabled providers count: a disabled one is in none of the returned lists, so a task that has
+  -- only those would load here and then find no provider at call time.
   select string_agg(t.task_class, ', ' order by t.ord)
     into v_bad
     from unnest(array['route', 'condense', 'compose', 'verify']) with ordinality as t(task_class, ord)
-   where not exists (select 1 from public.provider_routes pr where pr.task_class = t.task_class);
+   where not exists (
+     select 1
+       from public.provider_routes pr
+       join public.model_providers mp on mp.provider_key = pr.provider_key and mp.enabled
+      where pr.task_class = t.task_class);
   if v_bad is not null then
     raise exception 'gateway configuration: task without a recorded chain: %', v_bad
       using errcode = '55000';
