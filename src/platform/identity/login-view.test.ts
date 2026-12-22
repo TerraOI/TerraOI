@@ -63,6 +63,7 @@ function ports(overrides: Partial<LoginViewPorts> = {}): LoginViewPorts {
           ? { membershipId: MEMBERSHIP, status: "suspended", roles: [], permittedServiceKeys: [], permittedProjectIds: [] }
           : null,
     policyRevision: async () => 1,
+    entraSignInAvailable: async () => false,
     ...overrides,
   };
 }
@@ -91,6 +92,87 @@ function makeRequest(host: string, cookieHeader: string | null): Request {
 // Restores NODE_ENV after the `next dev` host case (the tenancy adapter binds it to the runtime).
 afterEach(() => {
   vi.unstubAllEnvs();
+});
+
+describe("whether the view offers Microsoft sign-in (#557, ADR-0003 §3b)", () => {
+  /** Answers yes for company1 only, and records every host it was asked about. */
+  function entraRead(answer: (host: string) => Promise<boolean> = async (host) => host === "company1.terraoi.app") {
+    const asked: string[] = [];
+    return {
+      asked,
+      entraSignInAvailable: async (host: string) => {
+        asked.push(host);
+        return answer(host);
+      },
+    };
+  }
+
+  it("offers it when the read says yes for the routed host, beside the CSRF token", async () => {
+    const read = entraRead();
+    const view = await buildLoginView({ request: makeRequest("company1.terraoi.app", null), ports: ports(read) });
+    expect(view).toMatchObject({ kind: "sign_in", csrfToken: expect.any(String), microsoft: true });
+    expect(read.asked).toEqual(["company1.terraoi.app"]);
+  });
+
+  it("does not offer it for a tenant with no issuers", async () => {
+    const read = entraRead();
+    const view = await buildLoginView({ request: makeRequest("company2.terraoi.app", null), ports: ports(read) });
+    expect(view).toMatchObject({ kind: "sign_in", csrfToken: expect.any(String), microsoft: false });
+    expect(read.asked).toEqual(["company2.terraoi.app"]);
+  });
+
+  it("never asks for an unknown host", async () => {
+    const read = entraRead(async () => true);
+    const view = await buildLoginView({ request: makeRequest("nosuch.terraoi.app", null), ports: ports(read) });
+    expect(view).toEqual({ kind: "unknown_address" });
+    expect(read.asked).toEqual([]);
+  });
+
+  it("a read that fails hides it, keeps the other methods and logs no error text", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const read = entraRead(async () => { throw new Error("synthetic backend detail"); });
+      const view = await buildLoginView({ request: makeRequest("company1.terraoi.app", null), ports: ports(read) });
+      expect(view).toMatchObject({ kind: "sign_in", csrfToken: expect.any(String), outcome: null, microsoft: false });
+      expect(log.mock.calls).toEqual([
+        ["identity backend unavailable", { host: "company1.terraoi.app", step: "entraSignInAvailable" }],
+      ]);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it("without a CSRF token it neither asks nor offers", async () => {
+    const read = entraRead(async () => true);
+    for (const overrides of [{ signingSecret: () => null }, { sessionStore: () => null }, { tokenCipher: () => null }]) {
+      const view = await buildLoginView({
+        request: makeRequest("company1.terraoi.app", null),
+        ports: ports({ ...read, ...overrides }),
+      });
+      expect(view).toMatchObject({ kind: "sign_in", csrfToken: null });
+      expect(view).not.toHaveProperty("microsoft", true);
+    }
+    expect(read.asked).toEqual([]);
+  });
+
+  it("takes the host from the routed URL only, never from a header, a cookie or the query", async () => {
+    const read = entraRead();
+    const request = new Request("https://company2.terraoi.app/login?host=company1.terraoi.app", {
+      headers: { "x-forwarded-host": "company1.terraoi.app", cookie: "host=company1.terraoi.app" },
+    });
+    const view = await buildLoginView({ request, ports: ports(read) });
+    expect(view).toMatchObject({ kind: "sign_in", microsoft: false });
+    expect(read.asked).toEqual(["company2.terraoi.app"]);
+  });
+
+  it("still offers it when a stale session keeps the form, so signing in again can use Microsoft", async () => {
+    const store = memoryStore();
+    const view = await buildLoginView({
+      request: makeRequest("company1.terraoi.app", await sessionCookieFor(store, OWNER1)),
+      ports: ports({ ...entraRead(), sessionStore: () => store, findMembership: async () => { throw new Error("JWT expired"); } }),
+    });
+    expect(view).toMatchObject({ kind: "sign_in", outcome: "unavailable", microsoft: true });
+  });
 });
 
 describe("buildLoginView (the surface F02 chooses, plan §4.1 step 4, §4.2)", () => {

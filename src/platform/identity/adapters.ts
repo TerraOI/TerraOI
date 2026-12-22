@@ -315,6 +315,11 @@ export function buildIdentityPorts(
       if (tenancy === null) throw new Error("SUPABASE_URL and SUPABASE_ANON_KEY bindings are required");
       return tenancy.findHost(host);
     },
+    // T-201 (#557): whether the login page offers Microsoft. A throw hides the button (login-view.ts).
+    entraSignInAvailable: async (host) => {
+      if (tenancy === null) throw new Error("SUPABASE_URL and SUPABASE_ANON_KEY bindings are required");
+      return tenancy.entraSignInAvailable(host);
+    },
     findMembership: async (organisationId, accessToken) => {
       if (tenancy === null) throw new Error("SUPABASE_URL and SUPABASE_ANON_KEY bindings are required");
       return tenancy.findMembership(organisationId, accessToken);

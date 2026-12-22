@@ -367,11 +367,11 @@ insert into public.organisation_memberships (organisation_id, user_id, status)
   values ('11111111-1111-4111-8111-111111111111', '00000000-0000-4000-8000-0000000000b1', 'invited')
 on conflict (organisation_id, user_id) do nothing;
 
--- 202 assertions below; their labels run to 220 and are not a count (some numbers are skipped, a few
+-- 208 assertions below; their labels run to 226 and are not a count (some numbers are skipped, a few
 -- repeat). pgTAP fails if plan and finish() disagree.
 -- PR-1b grows this slot (COORDINATION §6b): invite_member_v1 + tenant_invitations bump watch; #229
 -- adds the last-admin guard (186-194); #339 and its review follow-up add projects (195-200).
-select plan(202);
+select plan(208);
 
 -- ================================================================ privileges, shape, no activate
 -- PostgreSQL hands EXECUTE on a new function in `public` to PUBLIC, and a migration cannot close that
@@ -1460,6 +1460,9 @@ select is((select result from t_out where case_name = 'invite_bad_email'), '2202
   '179 a malformed email is a validation error');
 select is((select result from t_out where case_name = 'invite_null_role'), '22023',
   '180 a null role_id is a validation error');
+select is((select count(*)::int from public.tenant_invitations
+            where email in ('not an email', 'null-role@company1.test', 'foreign-role@company1.test')), 0::int,
+  '221 the refused invites (malformed email, null role, foreign role) wrote no tenant_invitations row');
 
 -- RLS: non-admin cannot see invitations; admin under scope can
 set local role authenticated;
@@ -1743,6 +1746,94 @@ select is((select result from t_out where case_name = 'list_a4'), 'error:42501',
   '219 an active member without members.admin is refused 42501, not handed an empty list');
 select is((select result from t_out where case_name = 'list_a3'), 'error:28000',
   '220 the suspended member …a3 is refused 28000');
+
+-- ---------------------------------------------------------------- T-202 failure box: malformed role
+-- A role id that is not a uuid fails the argument cast (22P02) before the function body runs. The
+-- cast sits inside the helper's exception block so the refusal does not abort the file.
+create function pg_temp.try_role_text(p_action text, p_user_id uuid, p_role text) returns text
+language plpgsql security invoker as $fn$
+begin
+  begin
+    if p_action = 'grant' then
+      perform public.grant_membership_role_v1('11111111-1111-4111-8111-111111111111', p_user_id, p_role::uuid);
+    else
+      perform public.revoke_membership_role_v1('11111111-1111-4111-8111-111111111111', p_user_id, p_role::uuid);
+    end if;
+    return 'ok';
+  exception when others then
+    return sqlstate::text;
+  end;
+end;
+$fn$;
+
+create function pg_temp.roles_of(p_user_id uuid) returns text
+language sql security invoker as $fn$
+  select coalesce(string_agg(mr.role_id::text, ',' order by mr.role_id), '')
+    from public.membership_roles mr
+    join public.organisation_memberships m on m.id = mr.membership_id
+   where m.user_id = p_user_id;
+$fn$;
+
+insert into t_out values ('a2_roles_before', pg_temp.roles_of('00000000-0000-4000-8000-0000000000a2'));
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+insert into t_out values ('grant_text_role',
+  pg_temp.try_role_text('grant', '00000000-0000-4000-8000-0000000000a2', 'not-a-role'));
+insert into t_out values ('revoke_text_role',
+  pg_temp.try_role_text('revoke', '00000000-0000-4000-8000-0000000000a2', 'not-a-role'));
+reset role;
+select is((select string_agg(result, ',' order by case_name) from t_out
+            where case_name in ('grant_text_role', 'revoke_text_role')), '22P02,22P02',
+  '222 a malformed, non-null role id is refused as invalid input (22P02) by grant and by revoke');
+select is(pg_temp.roles_of('00000000-0000-4000-8000-0000000000a2'),
+  (select result from t_out where case_name = 'a2_roles_before'),
+  '223 and the member''s roles are unchanged');
+
+-- ---------------------------------------------------------------- invited twice, claimed once
+-- A new identity with a confirmed address and no profile, as in 012's claim fixtures.
+insert into auth.users (
+  id, instance_id, aud, role, email, encrypted_password, email_confirmed_at,
+  created_at, updated_at, raw_app_meta_data, raw_user_meta_data
+) values
+  ('00000000-0000-4000-8000-0000000000f1', '00000000-0000-4000-8000-000000000000',
+   'authenticated', 'authenticated', 'twice@company1.test',
+   extensions.crypt('local-seed-only', extensions.gen_salt('bf', 8)), now(), now(), now(),
+   '{"provider":"email","providers":["email"]}'::jsonb, '{"name":"Synthetic Twice Invited"}'::jsonb);
+
+create function pg_temp.try_claim() returns text
+language plpgsql security invoker as $fn$
+begin
+  begin
+    return public.redeem_invitation_v1('11111111-1111-4111-8111-111111111111');
+  exception when others then
+    return sqlstate::text;
+  end;
+end;
+$fn$;
+
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+insert into t_out values ('twice_first', pg_temp.try_invite('11111111-1111-4111-8111-111111111111',
+  'twice@company1.test', '31000000-0000-4000-8000-000000000001'));
+insert into t_out values ('twice_second', pg_temp.try_invite('11111111-1111-4111-8111-111111111111',
+  'Twice@company1.test', '31000000-0000-4000-8000-000000000001'));
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000f1';
+insert into t_out values ('twice_claim', pg_temp.try_claim());
+reset role;
+select is((select string_agg(result, ',' order by case_name) from t_out
+            where case_name in ('twice_first', 'twice_second', 'twice_claim')), 'redeemed,invited,invited',
+  '224 the address is invited twice and its verified owner then redeems');
+select is((select count(*)::int from public.organisation_memberships
+            where user_id = '00000000-0000-4000-8000-0000000000f1'), 1::int,
+  '225 a duplicate invite followed by the claim gives exactly one membership row');
+
+-- A static check of the current function body, not a concurrency proof: this file is one session, so
+-- it cannot race two revocations. It only fails if a later redefinition drops the lock clause. Line
+-- comments are stripped so that a comment naming the clause cannot satisfy it.
+select ok((select regexp_replace(prosrc, '--[^\n]*', '', 'g') ~* '\mfor[[:space:]]+update\M'
+             from pg_proc
+            where oid = 'public.revoke_membership_role_v1(uuid,uuid,uuid)'::regprocedure),
+  '226 the current revoke_membership_role_v1 body still locks with for update (static check of the body)');
 
 select * from finish();
 rollback;

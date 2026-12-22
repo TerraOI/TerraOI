@@ -230,6 +230,40 @@ describe("chain walking in cost order (plan §12.4, F38)", () => {
   });
 });
 
+describe("a payload-caused failure never opens the shared circuit (issue #606)", () => {
+  const cases: Array<[string, AdapterCallOutcome]> = [
+    ["context overflow", failed("context_overflow")],
+    ["schema-failing answer", answered("not JSON", "open-weights-alpha")],
+    [
+      "cut-off answer",
+      answered("{", "open-weights-alpha", { finishReason: "length" }),
+    ],
+  ];
+  for (const [what, outcome] of cases) {
+    it(`three calls ending in a ${what} leave the provider available to the next caller`, async () => {
+      const h = harness({
+        local_box: [
+          outcome,
+          outcome,
+          outcome,
+          answered(JSON.stringify({ answer: "ok" }), "open-weights-alpha"),
+        ],
+      });
+      const call = () =>
+        callModelGateway(
+          baseInput({ dataClass: "restricted", chain: ["local_box"] }),
+          h.deps,
+        );
+      for (let i = 0; i < 3; i += 1) expect((await call()).ok).toBe(false);
+
+      const next = await call();
+      if (!next.ok) throw new Error(`expected an answer, got ${next.reason}`);
+      expect(next.providerKey).toBe("local_box");
+      expect(next.skipped).toEqual([]);
+    });
+  }
+});
+
 describe("clearance is never relaxed to find a provider (AGENTS.md §4.3)", () => {
   it("a client_confidential payload produces zero calls to DeepSeek, OpenRouter and Workers AI", async () => {
     const h = harness({
@@ -282,7 +316,7 @@ describe("clearance is never relaxed to find a provider (AGENTS.md §4.3)", () =
 
   it("a restricted payload with the local box offline returns unavailable and never falls through to the cloud", async () => {
     const book = new CircuitBook({ openAfterFailures: 1, cooldownMs: 60_000 });
-    book.recordFailure("local_box", T0);
+    book.recordFailure("local_box", T0, "server_error");
     const h = harness(
       {
         local_box: [answered("never", "open-weights-alpha")],
@@ -1230,4 +1264,140 @@ describe('finishReason "unknown" is possibly truncated (issue #87 ruling, plan �
       "answered",
     ]);
   });
+});
+
+describe("provider and ledger faults stay inside the gateway (issue #605 ruling (b) 2)", () => {
+  const OK = JSON.stringify({ answer: "ok" });
+  const FAULT = "synthetic fault text";
+
+  for (const [how, complete] of [
+    ["rejects", () => Promise.reject(new Error(FAULT))],
+    [
+      "throws synchronously",
+      () => {
+        throw new Error(FAULT);
+      },
+    ],
+  ] as const) {
+    it(`an adapter that ${how} is an ambiguous connection attempt, and the chain advances`, async () => {
+      const book = createFreeAllowanceBook({
+        allowances: { local_box: 10_000 },
+      });
+      const finishes: Array<number | null> = [];
+      const h = harness(
+        { local_box: [], workers_ai: [answered(OK, "hosted-beta")] },
+        {
+          freeAllowances: {
+            ...book,
+            finish: (providerKey, held, used) => {
+              if (providerKey === "local_box") finishes.push(used);
+              return book.finish(providerKey, held, used);
+            },
+          },
+        },
+      );
+      adapterFor(h, "local_box").complete = complete;
+      const result = await callModelGateway(
+        baseInput({ chain: ["local_box", "workers_ai"] }),
+        h.deps,
+      );
+      if (!result.ok) throw new Error(`expected an answer, got ${result.reason}`);
+      expect(result.providerKey).toBe("workers_ai");
+      expect(result.attempts[0]).toMatchObject({
+        providerKey: "local_box",
+        outcome: "connection",
+        reconciled: "ambiguous",
+        model: null,
+      });
+      expect(h.book.snapshot("local_box").consecutiveFailures).toBe(1);
+      // Closed once, with no reported units: the whole hold counts as used.
+      expect(finishes).toEqual([null]);
+      expect(JSON.stringify(result)).not.toContain(FAULT);
+    });
+  }
+
+  it("resolves all_attempts_failed when the only provider throws", async () => {
+    const h = harness({ local_box: [] });
+    adapterFor(h, "local_box").complete = () => Promise.reject(new Error(FAULT));
+    const result = await callModelGateway(
+      baseInput({ chain: ["local_box"] }),
+      h.deps,
+    );
+    expect(result).toMatchObject({ ok: false, reason: "all_attempts_failed" });
+  });
+
+  const failReconcile = (h: ReturnType<typeof harness>): void => {
+    h.meter.reconcile = () => Promise.reject(new Error(FAULT));
+  };
+
+  const paths: Array<[string, AdapterCallOutcome]> = [
+    ["a good answer", answered(OK, "open-weights-alpha")],
+    ["an unusable answer", answered("unusable provider prose", "open-weights-alpha")],
+    ["an invalid_request", failed("invalid_request")],
+    ["a provider failure", failed("rate_limited", true)],
+  ];
+  for (const [path, outcome] of paths) {
+    it(`a failed reconcile after ${path} stops the walk, with the free hold and health as without the fault`, async () => {
+      const run = async (ledgerDown: boolean) => {
+        const book = createFreeAllowanceBook({
+          allowances: { local_box: 10_000 },
+        });
+        const finishes: Array<[number, number | null]> = [];
+        const runAudit = createInMemoryRunAuditStore();
+        const h = harness(
+          { local_box: [outcome], claude: [answered(OK, "hosted-gamma")] },
+          {
+            runAudit,
+            freeAllowances: {
+              ...book,
+              finish: (providerKey, held, used) => {
+                finishes.push([held, used]);
+                return book.finish(providerKey, held, used);
+              },
+            },
+          },
+        );
+        // One earlier failure, so that a success is visible as a reset.
+        h.book.recordFailure("local_box", T0, "server_error");
+        if (ledgerDown) failReconcile(h);
+        const result = await callModelGateway(
+          baseInput({ chain: ["local_box", "claude"], runAuditMeta: RUN_AUDIT_META }),
+          h.deps,
+        );
+        const { state, consecutiveFailures } = h.book.snapshot("local_box");
+        return {
+          h,
+          runAudit,
+          result,
+          finishes,
+          health: {
+            state,
+            consecutiveFailures,
+            quotaExhausted: h.book.quotaExhausted("local_box"),
+          },
+        };
+      };
+      const healthy = await run(false);
+      const faulted = await run(true);
+
+      expect(faulted.result).toMatchObject({
+        ok: false,
+        reason: "budget_authority_unavailable",
+        attempts: [{ providerKey: "local_box", reconciled: null }],
+      });
+      expect(faulted.result.attempts).toHaveLength(1);
+      expect(adapterFor(faulted.h, "claude").calls).toHaveLength(0);
+      expect(faulted.runAudit.commits()).toHaveLength(0);
+      expect(
+        await faulted.runAudit.listAttempts(syntheticContext().organisationId, RUN_ID),
+      ).toHaveLength(0);
+      const serialized = JSON.stringify(faulted.result);
+      expect(serialized).not.toContain(FAULT);
+      expect(serialized).not.toContain("unusable provider prose");
+      expect(faulted.result).not.toHaveProperty("text");
+      expect(faulted.finishes).toHaveLength(1);
+      expect(faulted.finishes).toEqual(healthy.finishes);
+      expect(faulted.health).toEqual(healthy.health);
+    });
+  }
 });

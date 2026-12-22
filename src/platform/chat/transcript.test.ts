@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { CONVERSATION_ID, RUN_ID } from "./chat-fixtures";
+import { answeredFixture, CONVERSATION_ID, RUN_ID } from "./chat-fixtures";
 import type { ConversationHistory } from "./store";
 import { transcriptTurns } from "./transcript";
 
@@ -90,5 +90,88 @@ describe("transcriptTurns: a question with no stored reply", () => {
 
   it("keeps an empty history empty", () => {
     expect(transcriptTurns(history([]))).toEqual([]);
+  });
+});
+
+const QUESTION_1 = message(1, "user", "First question?");
+const QUESTION_2 = message(2, "user", "Second question?");
+const Q1 = { role: "user", text: "First question?" };
+const Q2 = { role: "user", text: "Second question?" };
+const WITHHELD = { role: "assistant", answer: null, progress: [], notice: "withheld" };
+
+/** An answer row whose run names the question that started it (#679). Summaries tell them apart. */
+function answerTo(seq: number, userMessageId: string | null, summary: string): Message {
+  const answer = { ...answeredFixture(RUN_ID), summary };
+  return message(seq, "assistant", "stored text", { ...WITHHELD_RUN, withheld: false, answer, userMessageId });
+}
+
+const shown = (summary: string) => ({ role: "assistant", answer: { ...answeredFixture(RUN_ID), summary }, progress: [] });
+
+describe("transcriptTurns: each answer under its own question (#679)", () => {
+  it("renders Q1, Q2, A2, A1 as Q1, A1, Q2, A2", () => {
+    const turns = transcriptTurns(
+      history([QUESTION_1, QUESTION_2, answerTo(3, QUESTION_2.id, "Second."), answerTo(4, QUESTION_1.id, "First.")]),
+    );
+    expect(turns).toEqual([Q1, shown("First."), Q2, shown("Second.")]);
+  });
+
+  it("keeps several answers to one question in seq order", () => {
+    const turns = transcriptTurns(
+      history([answerTo(4, QUESTION_1.id, "Later."), QUESTION_1, QUESTION_2, answerTo(3, QUESTION_1.id, "Earlier.")]),
+    );
+    expect(turns).toEqual([Q1, shown("Earlier."), shown("Later."), Q2, UNAVAILABLE]);
+  });
+
+  it("puts the notice under an unanswered question between answered ones", () => {
+    const question3 = message(3, "user", "Third question?");
+    const turns = transcriptTurns(
+      history([
+        QUESTION_1,
+        QUESTION_2,
+        question3,
+        answerTo(4, question3.id, "Third."),
+        answerTo(5, QUESTION_1.id, "First."),
+      ]),
+    );
+    expect(turns).toEqual([
+      Q1,
+      shown("First."),
+      Q2,
+      UNAVAILABLE,
+      { role: "user", text: "Third question?" },
+      shown("Third."),
+    ]);
+  });
+
+  it("keeps a withheld answer under its own question, still as a notice", () => {
+    const withheld = message(4, "assistant", "stored text", { ...WITHHELD_RUN, userMessageId: QUESTION_1.id });
+    const turns = transcriptTurns(
+      history([QUESTION_1, QUESTION_2, answerTo(3, QUESTION_2.id, "Second."), withheld]),
+    );
+    expect(turns).toEqual([Q1, WITHHELD, Q2, shown("Second.")]);
+  });
+
+  it("renders a history without the key in seq order, with only the last-question notice", () => {
+    const turns = transcriptTurns(
+      history([
+        QUESTION_1,
+        QUESTION_2,
+        message(3, "assistant", "stored text", WITHHELD_RUN),
+        message(4, "user", "Third question?"),
+      ]),
+    );
+    expect(turns).toEqual([Q1, Q2, WITHHELD, { role: "user", text: "Third question?" }, UNAVAILABLE]);
+  });
+
+  it.each([
+    ["a null question id", answerTo(4, null, "Unpaired.")],
+    ["a question not in the history", answerTo(4, "4c000000-0000-4000-8000-000000000009", "Unpaired.")],
+    ["the id of a row that is not a question", answerTo(4, "4c000000-0000-4000-8000-000000000003", "Unpaired.")],
+  ])("shows an answer with %s, keeping the whole history in seq order", (_name, unpaired) => {
+    // The other answer is pairable and out of order: the fallback must not move it either.
+    const turns = transcriptTurns(
+      history([QUESTION_1, QUESTION_2, answerTo(3, QUESTION_2.id, "Second."), unpaired]),
+    );
+    expect(turns).toEqual([Q1, Q2, shown("Second."), shown("Unpaired.")]);
   });
 });
