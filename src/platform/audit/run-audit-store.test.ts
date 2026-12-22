@@ -12,14 +12,25 @@ import { attempt, commitInput, createFakeRunAuditDb, ORG, OTHER_ORG, RUN } from 
 import { createRunAuditStoreFromSql } from "./run-audit-sql";
 
 /** One behaviour suite, two stores: the SQL one must not mean anything the in-memory one does not. */
-const STORES: ReadonlyArray<[string, () => RunAuditStore]> = [
-  ["in-memory", () => createInMemoryRunAuditStore()],
-  ["SQL", () => createRunAuditStoreFromSql({ openSql: createFakeRunAuditDb().openSql })!],
+const STORES: ReadonlyArray<[string, () => { store: RunAuditStore; complete: () => void }]> = [
+  ["in-memory", () => ({ store: createInMemoryRunAuditStore(), complete: () => undefined })],
+  [
+    "SQL",
+    () => {
+      const db = createFakeRunAuditDb();
+      const complete = () => {
+        db.state.completed = true;
+      };
+      return { store: createRunAuditStoreFromSql({ openSql: db.openSql })!, complete };
+    },
+  ],
 ];
 
 const verified = (overrides: Partial<CommitVerifiedRunInput> = {}): CommitVerifiedRunInput => commitInput(overrides);
 
-describe.each(STORES)("RunAuditStore behaviour: %s", (_name, make) => {
+describe.each(STORES)("RunAuditStore behaviour: %s", (_name, open) => {
+  const make = () => open().store;
+
   it("round-trips an attempt with its chain position, tier and reservation (F40, #475)", async () => {
     const store = make();
     const ambiguous = attempt({
@@ -138,6 +149,23 @@ describe.each(STORES)("RunAuditStore behaviour: %s", (_name, make) => {
     });
   });
 
+  it("commitRunResult names a second commit as such, even when it brings an attempt the ledger lacks", async () => {
+    const store = make();
+    await commitRunResult(store, commitInput());
+    const late = commitInput({ attempts: [attempt({ attemptId: `${RUN}:2:compose` })] });
+    expect(await commitRunResult(store, late)).toEqual({ ok: false, reason: "already_committed" });
+  });
+
+  it("commitRunResult refuses an empty list even over recorded attempts: that is commitVerifiedRun's job", async () => {
+    const store = make();
+    await store.appendAttempt(ORG, RUN, attempt());
+    expect(await commitRunResult(store, commitInput({ attempts: [] }))).toEqual({
+      ok: false,
+      reason: "missing_attempts",
+    });
+    expect(await store.isCommitted(ORG, RUN)).toBe(false);
+  });
+
   it("commitRunResult accepts an empty attempt list only with a refusal marker", async () => {
     const refusal = { attempts: [], answerStatus: "refused" as const };
     expect(await commitRunResult(make(), commitInput(refusal))).toEqual({ ok: false, reason: "missing_attempts" });
@@ -158,8 +186,9 @@ describe.each(STORES)("RunAuditStore behaviour: %s", (_name, make) => {
       ["delivered", "withheld"],
       ["withheld", "delivered"],
     ] as const)("records %s once: same again is idempotent, %s is a conflict", async (first, second) => {
-      const store = make();
+      const { store, complete } = open();
       await commitRunResult(store, commitInput());
+      complete();
       const recorded = await recordRunOutcome(store, ORG, RUN, first);
       expect(recorded).toMatchObject({ ok: true });
       expect(await recordRunOutcome(store, ORG, RUN, first)).toEqual(recorded);

@@ -61,7 +61,7 @@ export function createFakeRunAuditDb() {
   const attempts: Row[] = [];
   const commits: Row[] = [];
   const outcomes: Row[] = [];
-  const state = { completed: true, opened: 0, closed: 0, failWith: null as unknown, failClose: false };
+  const state = { completed: false, opened: 0, closed: 0, failWith: null as unknown, failClose: false };
 
   const mine = (rows: Row[], org: unknown, run: unknown) =>
     rows.filter((row) => row.organisation_id === org && row.run_id === run);
@@ -110,6 +110,7 @@ export function createFakeRunAuditDb() {
         requireRun(org, run);
         const known = mine(commits, org, run)[0];
         if (known !== undefined) return [{ result: "already_committed", audit_id: null, committed_at: null }];
+        if (state.completed) throw sqlError("55000", "the run is already completed");
         const ledger = mine(attempts, org, run);
         const wanted = v[14] as string[];
         if (

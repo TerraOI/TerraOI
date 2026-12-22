@@ -265,7 +265,8 @@ function attemptFacts(attempt: RunAttemptAudit): string {
 /**
  * In-memory append-only audit store for unit tests and Worker-isolate admission proofs. Never bound
  * in production: that is `createRunAuditStoreFromSql`. It holds no `agent_runs` row, so it cannot
- * check that a run exists or is completed; the SQL store does.
+ * check that a run exists, that a first commit precedes completion, or that a delivered answer was
+ * stored; the SQL store does.
  */
 export function createInMemoryRunAuditStore(options: {
   failCommit?: boolean;

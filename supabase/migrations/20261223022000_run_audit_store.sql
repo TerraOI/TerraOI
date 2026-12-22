@@ -340,6 +340,11 @@ begin
     return;
   end if;
 
+  -- Audit first, then complete (D-9). After the repeat-commit answer above, so a repeat still gets it.
+  if v_run.completed_at is not null then
+    raise exception 'the run is already completed: its audit commit comes first' using errcode = '55000';
+  end if;
+
   if p_attempt_ids is null or p_expert_versions is null
      or not coalesce(public.data_class_is_valid(p_data_class), false) then
     raise exception 'attempt ids, expert versions and a data class are required' using errcode = '22023';
@@ -470,7 +475,7 @@ $fn$;
 comment on function run_audit.append_attempt_v1(uuid, uuid, text, text, integer, text, text, text, text, bigint, bigint, text, timestamptz) is
   'F22: record one provider attempt. Idempotent on attempt_id; a replay with other facts is 23505, a new attempt after the commit 55000, an unknown run P0002.';
 comment on function run_audit.commit_run_v1(uuid, uuid, uuid, text, text[], integer[], bigint, text, text, text, text, text, jsonb, jsonb, text[]) is
-  'F22: the one commit of a run. Returns committed, already_committed or missing_attempts. Expert, start revision and minimum data class come from the stored run.';
+  'F22: the one commit of a run. Returns committed, already_committed or missing_attempts; a first commit for a completed run is 55000 (D-9). Expert, start revision and minimum data class come from the stored run.';
 comment on function run_audit.record_outcome_v1(uuid, uuid, text) is
   'D-9: delivered or withheld, once, after the commit. Returns recorded, not_committed, run_not_completed or outcome_conflict.';
 comment on function run_audit.list_attempts_v1(uuid, uuid) is

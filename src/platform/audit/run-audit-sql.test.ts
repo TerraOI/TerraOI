@@ -92,10 +92,24 @@ describe("createRunAuditStoreFromSql", () => {
 
   it("refuses 'delivered' while the stored run is not completed; 'withheld' is still recorded", async () => {
     const { db, store } = setup();
-    db.state.completed = false;
+    expect(db.state.completed).toBe(false);
     await commitRunResult(store, commitInput());
     expect(await recordRunOutcome(store, ORG, RUN, "delivered")).toEqual({ ok: false, reason: "run_not_completed" });
     expect(await recordRunOutcome(store, ORG, RUN, "withheld")).toMatchObject({ ok: true });
+  });
+
+  it("fails closed on a first commit for a completed run; a repeat commit is still already_committed (D-9)", async () => {
+    const late = setup();
+    await late.store.appendAttempt(ORG, RUN, attempt());
+    late.db.state.completed = true;
+    expect(await commitVerifiedRun(late.store, commitInput())).toEqual({ ok: false, reason: "persist_failed" });
+    expect(late.db.commits).toHaveLength(0);
+    expect(logged).toHaveBeenCalledWith("run audit call failed", { step: "commit_run", code: "55000" });
+
+    const ordered = setup();
+    await commitRunResult(ordered.store, commitInput());
+    ordered.db.state.completed = true;
+    expect(await commitVerifiedRun(ordered.store, commitInput())).toEqual({ ok: false, reason: "already_committed" });
   });
 
   it("fails closed on any database failure, and carries no driver text", async () => {
