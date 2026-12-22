@@ -37,6 +37,14 @@ Unverified candidate text never reaches the browser (AGENTS.md §4.5, TOI-ADR-07
 `Answer` is persisted with audit and usage **before** delivery (F22); a client disconnect does not
 prove a provider call was cancelled or unbilled.
 
+**The final frame's event name says whether it was saved** ([#682](https://github.com/TerraOI/TerraOI/issues/682), owner ruling
+2026-12-22). A saved answer goes out as `answer`. One that was not saved goes out as `withheld`, with
+the same `Answer` shape. The only answer the server may send unsaved is a claim-free `refused` or
+`unavailable` template, for example when access changes mid-run and the run stays `running`
+([`stream.ts`](../../src/platform/chat/stream.ts)). The browser shows a `withheld` answer but offers
+no rating, because `rate_answer_v1` rates only a finished run. A `withheld` frame that is not such a
+template stops the read.
+
 ## Answer and evidence
 
 `Answer` requires `unknowns` and a `dataClass` (the highest class among the answer's

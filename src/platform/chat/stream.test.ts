@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { RUN_ID, answeredFixture, CONVERSATION_ID, refusedAnswer } from "./chat-fixtures";
 import type { ChatFrame } from "./envelope";
-import { ANSWER_EVENT_NAME, PROGRESS_EVENT_NAME, createFrameChannel, encodeFrame, readChatStream, sseResponse } from "./stream";
+import { ANSWER_EVENT_NAME, PROGRESS_EVENT_NAME, WITHHELD_EVENT_NAME, createFrameChannel, encodeFrame, readChatStream, sseResponse } from "./stream";
 
 /**
  * The transport's own guard (plan §9.3, F22). If "no factual token before the answer is verified and
@@ -51,6 +51,16 @@ describe("encodeFrame", () => {
   it("a claim-free template answer needs no write, because it states no fact about the corpus", () => {
     const encoded = encodeFrame({ kind: "answer", answer: refusedAnswer(RUN_ID, "Nothing in the documents you are allowed to read answers this question."), persisted: false });
     expect(encoded.ok).toBe(true);
+  });
+
+  // #682: the browser must know an answer was not saved, because only a saved run can be rated.
+  it("sends an unsaved refusal template as its own withheld event, and a saved one as an answer", () => {
+    const template = refusedAnswer(RUN_ID, "Nothing in the documents you are allowed to read answers this question.");
+    const unsaved = encodeFrame({ kind: "answer", answer: template, persisted: false });
+    const saved = encodeFrame({ kind: "answer", answer: template, persisted: true });
+    expect(unsaved.ok && unsaved.text.split("\n")[0]).toBe(`event: ${WITHHELD_EVENT_NAME}`);
+    expect(saved.ok && saved.text.split("\n")[0]).toBe(`event: ${ANSWER_EVENT_NAME}`);
+    expect(WITHHELD_EVENT_NAME).not.toBe(ANSWER_EVENT_NAME);
   });
 
   it("refuses an unpersisted claim-free answer that is not a refusal template", () => {
@@ -130,6 +140,28 @@ describe("the stream an employee's browser sees", () => {
       seen.push(frame.kind === "progress" ? frame.event.type : `answer:${frame.answer.status}`);
     }
     expect(seen).toEqual(["searching", `answer:${answeredFixture(RUN_ID).status}`]);
+  });
+
+  it("reads a withheld event back as an answer frame that was not saved (#682)", async () => {
+    const channel = createFrameChannel();
+    const { response } = sseResponse(channel);
+    const template = refusedAnswer(RUN_ID, "Nothing in the documents you are allowed to read answers this question.");
+    channel.push({ kind: "answer", answer: template, persisted: false });
+    channel.close();
+    const read = readChatStream(response);
+    if (!read.ok) throw new Error("expected a stream");
+    const frames = [];
+    for await (const frame of read.frames) frames.push(frame);
+    expect(frames).toEqual([{ kind: "answer", answer: template, persisted: false }]);
+  });
+
+  it("stops the read at a withheld event that carries claims, which the server never sends (#682)", async () => {
+    const body = `event: ${WITHHELD_EVENT_NAME}\ndata: ${JSON.stringify(answeredFixture(RUN_ID))}\n\n`;
+    const read = readChatStream(new Response(body, { headers: { "content-type": "text/event-stream" } }));
+    if (!read.ok) throw new Error("expected a stream");
+    const frames = [];
+    for await (const frame of read.frames) frames.push(frame);
+    expect(frames).toEqual([]);
   });
 
   it("an unreadable frame stops the read rather than being skipped", async () => {

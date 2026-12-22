@@ -10,7 +10,14 @@ import type { ConversationHistory } from "./store";
  */
 export type Turn =
   | { role: "user"; text: string }
-  | { role: "assistant"; answer: Answer | null; progress: ProgressEvent[]; notice?: "withheld" | "unavailable" };
+  | {
+      role: "assistant";
+      answer: Answer | null;
+      progress: ProgressEvent[];
+      notice?: "withheld" | "unavailable";
+      /** A live refusal the server could not save (#682): shown, but its run cannot be rated. */
+      unsaved?: true;
+    };
 
 /**
  * Turns a stored transcript (`chat_load_conversation_v1`) into what the chat panel renders (T-203).
