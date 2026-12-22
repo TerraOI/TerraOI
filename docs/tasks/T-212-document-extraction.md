@@ -56,7 +56,7 @@ still unproven.
       section path, and units survive as text instead of being retyped by a model — not ticked:
       `docx-extract.ts` does not read `w:numPr`, Word's automatic numbering, so an automatically numbered
       heading loses its number and an automatically numbered clause with no heading style has no section
-      path. Proven for numbers typed as text: `docx-extract.test.ts:43` (numbered heading, "2 m" kept),
+      path ([#762](https://github.com/TerraOI/TerraOI/issues/762)). Proven for numbers typed as text: `docx-extract.test.ts:43` (numbered heading, "2 m" kept),
       `:610` (body text under its clause), `:624`, `:629`, `:642` (clause styles by outline level)
 - [ ] negative: formulas are read as cached values and never evaluated; macros, external links, remote
       references and instruction text inside a file are stored as data, never executed or obeyed
@@ -79,7 +79,8 @@ still unproven.
 - [ ] failure: a corrupt DOCX (bad zip), an encrypted PDF, an XLSX with formula errors or no cells, a
       decompression bomb and an over-page-count file each end in `quarantined`/`failed` with a safe
       reason code and visible parse warnings — not ticked: an over-page PDF goes to the local box, not
-      to `failed` (`workers/cloud-extractor.test.ts:249`), which is for the supervisor to rule on.
+      to `failed` (`workers/cloud-extractor.test.ts:249`), which is for the supervisor to rule on
+      ([#763](https://github.com/TerraOI/TerraOI/issues/763)).
       Proven: corrupt DOCX `docx-extract.test.ts:210`, bomb `:229`, encrypted PDF
       `object-validator.test.ts:256`, XLSX errors and no cells `xlsx-extract.test.ts:90`, `:283`
 - [x] duplicate and out-of-order stage events for the same

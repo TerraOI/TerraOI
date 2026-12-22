@@ -65,6 +65,7 @@ still unproven.
       expired, already-used or rate-limited request returns one indistinguishable safe error (no
       address enumeration); an Entra outage gives a generic failure and no partial session — not ticked:
       a rate-limited request answers `rate_limited`, not the same error as an expired or used link
+      ([#764](https://github.com/TerraOI/TerraOI/issues/764))
       (`password-reset.test.ts:184`, `:424`). Proven: other sessions revoked `:329`, no address
       enumeration `:168`, Entra outage `entra-linking.test.ts:402`
 
