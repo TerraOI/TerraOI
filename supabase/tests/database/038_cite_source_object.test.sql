@@ -1,5 +1,5 @@
 -- T-214 / #296 ruling (FAQ-0031, ADR-0014): who may open a cited object.
--- Migration: supabase/migrations/20261217222000_cite_source_object.sql.
+-- Migration: supabase/migrations/20261222151500_cite_source_object.sql.
 --
 -- Two ways in, one decision: `select` on storage.objects as `authenticated` (no tenant scope, which is
 -- how Storage runs a policy) and the scoped `cite_source_object_v1`. The cases below ask both.
@@ -7,11 +7,13 @@
 -- Seed users: …a1 company1, Site A member; …a2 company1, not on Site A; …a3 suspended in company1;
 -- …a4 member of BOTH tenants, on Site A, not on company2's project; …b1 company2, on its project.
 -- Seed chunks: 81…001 tenant-wide manual; 81…004 Site A note; 82…001 company2 project log.
--- Added here: source 61…038 (tenant-wide) with v1 superseded (chunk 81…381) and v2 published (81…382).
+-- Added here: source 61…038 (tenant-wide) with v1 superseded (chunk 81…381), v2 published (81…382), v3
+-- awaiting review (81…385) and v4 quarantined (81…386); a published form submission (81…383) and a
+-- published knowledge submission (81…384), whose keys are synthetic and have no object.
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(50);
+select plan(56);
 
 -- ---------------------------------------------------------------- helpers
 -- Objects of this name the caller can select, with no tenant scope set.
@@ -42,12 +44,12 @@ exception when others then
 end;
 $fn$;
 
--- The other two columns of the same row.
+-- The other two columns of the same row; a null media type reads 'null', so it differs from no row.
 create function pg_temp.cite_meta(p_organisation_id uuid, p_chunk_id uuid) returns text
 language plpgsql security invoker set search_path = public, pg_temp as $fn$
 begin
   perform public.clear_tenant_scope();
-  return (select c.o_source_version_id::text || '|' || c.o_media_type
+  return (select c.o_source_version_id::text || '|' || coalesce(c.o_media_type, 'null')
             from public.cite_source_object_v1(p_organisation_id, p_chunk_id) c);
 exception when others then
   return sqlstate::text;
@@ -67,6 +69,18 @@ $fn$;
 create function pg_temp.src(p_signature text) returns text
 language sql stable as $fn$
   select prosrc from pg_proc where oid = to_regprocedure(p_signature);
+$fn$;
+
+-- Storing an object under a name, as Storage would for the caller.
+create function pg_temp.store(p_name text) returns text
+language plpgsql security invoker set search_path = public, pg_temp as $fn$
+begin
+  perform public.clear_tenant_scope();
+  insert into storage.objects (bucket_id, name) values ('knowledge', p_name);
+  return 'stored';
+exception when others then
+  return sqlstate::text;
+end;
 $fn$;
 
 create temp table t_out (case_name text, result text);
@@ -142,6 +156,45 @@ insert into public.knowledge_chunks (id, organisation_id, source_version_id, chu
   ('81000000-0000-4000-8000-000000000382', '11111111-1111-4111-8111-111111111111',
    '71000000-0000-4000-8000-000000000382', 0, '{"page": 1}', 'Synthetic 038 text, second version.', 'public');
 
+-- What forms.sql and knowledge_submissions.sql capture: a server-issued key that names no object, and
+-- no top-level media_type. The form's own field of that name must not be read as one.
+insert into public.knowledge_sources (id, organisation_id, collection_id, kind, external_id, owner_user_id) values
+  ('61000000-0000-4000-8000-000000000138', '11111111-1111-4111-8111-111111111111', '51000000-0000-4000-8000-000000000001', 'form_submission', 'form_submission/038', '00000000-0000-4000-8000-0000000000a1'),
+  ('61000000-0000-4000-8000-000000000139', '11111111-1111-4111-8111-111111111111', '51000000-0000-4000-8000-000000000001', 'note', 'knowledge_submission/038', '00000000-0000-4000-8000-0000000000a1');
+insert into public.source_versions (
+  id, organisation_id, source_id, collection_id, version_number, uploaded_by, data_class, content_hash,
+  object_ref, state, parser_generation, payload, published_at
+) values
+  ('71000000-0000-4000-8000-000000000383', '11111111-1111-4111-8111-111111111111',
+   '61000000-0000-4000-8000-000000000138', '51000000-0000-4000-8000-000000000001', 1,
+   '00000000-0000-4000-8000-0000000000a1', 'public', repeat('38b3', 16),
+   'knowledge/forms/11111111-1111-4111-8111-111111111111/38000000-0000-4000-8000-000000000004.json',
+   'published', 'v1', '{"values": {"media_type": "application/pdf"}}'::jsonb, now()),
+  ('71000000-0000-4000-8000-000000000384', '11111111-1111-4111-8111-111111111111',
+   '61000000-0000-4000-8000-000000000139', '51000000-0000-4000-8000-000000000001', 1,
+   '00000000-0000-4000-8000-0000000000a1', 'public', repeat('38b4', 16),
+   'knowledge/submissions/11111111-1111-4111-8111-111111111111/38000000-0000-4000-8000-000000000005.json',
+   'published', 'v1', '{"kind": "note"}'::jsonb, now()),
+  ('71000000-0000-4000-8000-000000000385', '11111111-1111-4111-8111-111111111111',
+   '61000000-0000-4000-8000-000000000038', '51000000-0000-4000-8000-000000000001', 3,
+   '00000000-0000-4000-8000-0000000000a1', 'public', repeat('38b5', 16),
+   'knowledge/11111111-1111-4111-8111-111111111111/uploads/38000000-0000-4000-8000-000000000006/object',
+   'awaiting_review', 'v1', '{"media_type": "application/pdf"}'::jsonb, null),
+  ('71000000-0000-4000-8000-000000000386', '11111111-1111-4111-8111-111111111111',
+   '61000000-0000-4000-8000-000000000038', '51000000-0000-4000-8000-000000000001', 4,
+   '00000000-0000-4000-8000-0000000000a1', 'public', repeat('38b6', 16),
+   'knowledge/11111111-1111-4111-8111-111111111111/uploads/38000000-0000-4000-8000-000000000007/object',
+   'quarantined', 'v1', '{"media_type": "application/pdf"}'::jsonb, null);
+insert into public.knowledge_chunks (id, organisation_id, source_version_id, chunk_index, locator, body_text, data_class) values
+  ('81000000-0000-4000-8000-000000000383', '11111111-1111-4111-8111-111111111111',
+   '71000000-0000-4000-8000-000000000383', 0, '{}', 'Synthetic 038 form answer.', 'public'),
+  ('81000000-0000-4000-8000-000000000384', '11111111-1111-4111-8111-111111111111',
+   '71000000-0000-4000-8000-000000000384', 0, '{}', 'Synthetic 038 submitted note.', 'public'),
+  ('81000000-0000-4000-8000-000000000385', '11111111-1111-4111-8111-111111111111',
+   '71000000-0000-4000-8000-000000000385', 0, '{}', 'Synthetic 038 text, version in review.', 'public'),
+  ('81000000-0000-4000-8000-000000000386', '11111111-1111-4111-8111-111111111111',
+   '71000000-0000-4000-8000-000000000386', 0, '{}', 'Synthetic 038 text, quarantined version.', 'public');
+
 -- An open upload session of …a2's, whose object no version names yet (the uploader policy's case).
 insert into public.knowledge_upload_sessions (
   organisation_id, collection_id, created_by, idempotency_key, filename, object_ref,
@@ -160,7 +213,9 @@ insert into storage.objects (bucket_id, name) values
   ('knowledge', 'knowledge/22222222-2222-4222-8222-222222222222/62000000-0000-4000-8000-000000000001/v1.pdf'),
   ('knowledge', 'knowledge/11111111-1111-4111-8111-111111111111/uploads/38000000-0000-4000-8000-000000000001/object'),
   ('knowledge', 'knowledge/11111111-1111-4111-8111-111111111111/uploads/38000000-0000-4000-8000-000000000002/object'),
-  ('knowledge', 'knowledge/11111111-1111-4111-8111-111111111111/uploads/38000000-0000-4000-8000-000000000003/object');
+  ('knowledge', 'knowledge/11111111-1111-4111-8111-111111111111/uploads/38000000-0000-4000-8000-000000000003/object'),
+  ('knowledge', 'knowledge/11111111-1111-4111-8111-111111111111/uploads/38000000-0000-4000-8000-000000000006/object'),
+  ('knowledge', 'knowledge/11111111-1111-4111-8111-111111111111/uploads/38000000-0000-4000-8000-000000000007/object');
 -- A readable key in another bucket, which the reader policy must not reach.
 insert into storage.buckets (id, name) values ('other_038', 'other_038');
 insert into storage.objects (bucket_id, name) values
@@ -187,7 +242,16 @@ insert into t_out values
   ('a1_v2_meta', pg_temp.cite_meta('11111111-1111-4111-8111-111111111111', '81000000-0000-4000-8000-000000000382')),
   ('a1_open_seen', pg_temp.seen('knowledge/11111111-1111-4111-8111-111111111111/uploads/38000000-0000-4000-8000-000000000003/object')),
   ('a1_unknown_cite', pg_temp.cite('11111111-1111-4111-8111-111111111111', '81000000-0000-4000-8000-0000000000ff')),
-  ('a1_null_org', pg_temp.cite(null, '81000000-0000-4000-8000-000000000004'));
+  ('a1_null_org', pg_temp.cite(null, '81000000-0000-4000-8000-000000000004')),
+  ('a1_form', pg_temp.cite('11111111-1111-4111-8111-111111111111', '81000000-0000-4000-8000-000000000383')
+     || '|' || pg_temp.cite_meta('11111111-1111-4111-8111-111111111111', '81000000-0000-4000-8000-000000000383')),
+  ('a1_note', pg_temp.cite('11111111-1111-4111-8111-111111111111', '81000000-0000-4000-8000-000000000384')
+     || '|' || pg_temp.cite_meta('11111111-1111-4111-8111-111111111111', '81000000-0000-4000-8000-000000000384')),
+  ('a1_store_synthetic', pg_temp.store('knowledge/forms/11111111-1111-4111-8111-111111111111/38000000-0000-4000-8000-000000000004.json') || '|' || pg_temp.store('knowledge/submissions/11111111-1111-4111-8111-111111111111/38000000-0000-4000-8000-000000000005.json')),
+  ('a1_in_review', pg_temp.seen('knowledge/11111111-1111-4111-8111-111111111111/uploads/38000000-0000-4000-8000-000000000006/object')
+     || '|' || pg_temp.cite('11111111-1111-4111-8111-111111111111', '81000000-0000-4000-8000-000000000385')),
+  ('a1_quarantined', pg_temp.seen('knowledge/11111111-1111-4111-8111-111111111111/uploads/38000000-0000-4000-8000-000000000007/object')
+     || '|' || pg_temp.cite('11111111-1111-4111-8111-111111111111', '81000000-0000-4000-8000-000000000386'));
 select public.clear_tenant_scope();
 insert into t_out values
   ('a1_unscoped_readable', public.source_is_readable('61000000-0000-4000-8000-000000000002')::text);
@@ -226,6 +290,12 @@ insert into t_out values
   ('a4_site_in_c2', pg_temp.cite('22222222-2222-4222-8222-222222222222', '81000000-0000-4000-8000-000000000004')),
   ('a4_rescoped', pg_temp.cite('11111111-1111-4111-8111-111111111111', '81000000-0000-4000-8000-000000000004',
                                '22222222-2222-4222-8222-222222222222'));
+-- The same person, with the request scoped to company2, reads company1's object straight from Storage.
+set local app.organisation_id = '22222222-2222-4222-8222-222222222222';
+insert into t_out select 'a4_direct_under_c2', count(*)::text from storage.objects
+ where bucket_id = 'knowledge'
+   and name = 'knowledge/11111111-1111-4111-8111-111111111111/61000000-0000-4000-8000-000000000002/v1.json';
+select public.clear_tenant_scope();
 insert into t_par
   select 'a4', chunk_id, pg_temp.cite('11111111-1111-4111-8111-111111111111', chunk_id),
          pg_temp.authorized('11111111-1111-4111-8111-111111111111', source_id) from t_pair;
@@ -378,6 +448,22 @@ select is((select result from t_out where case_name = 'left_tenant_site'), '0|28
   '49 a member who left the tenant loses both, although their project row is still there');
 select is((select result from t_out where case_name = 'left_tenant_manual'), '0',
   '50 and the tenant-wide object too');
+
+-- ---------------------------------------------------------------- 51-56 what ADR-0014 states
+select is((select result from t_out where case_name = 'a1_form'),
+  'knowledge/forms/11111111-1111-4111-8111-111111111111/38000000-0000-4000-8000-000000000004.json|71000000-0000-4000-8000-000000000383|null',
+  '51 a published form submission returns its row with a null media type: readable, but no file (ADR-0014)');
+select is((select result from t_out where case_name = 'a1_note'),
+  'knowledge/submissions/11111111-1111-4111-8111-111111111111/38000000-0000-4000-8000-000000000005.json|71000000-0000-4000-8000-000000000384|null',
+  '52 and so does a published knowledge submission');
+select is((select result from t_out where case_name = 'a1_store_synthetic'), '42501|42501',
+  '53 a member cannot store an object under either synthetic key, so there is never a file behind it');
+select is((select result from t_out where case_name = 'a1_in_review'), '0|no-row',
+  '54 a version awaiting review is neither readable nor citable');
+select is((select result from t_out where case_name = 'a1_quarantined'), '0|no-row',
+  '55 nor is a quarantined one');
+select is((select result from t_out where case_name = 'a4_direct_under_c2'), '1',
+  '56 a direct Storage read follows the version''s organisation, not the request''s; the RPC refuses it (25)');
 
 select * from finish();
 rollback;
