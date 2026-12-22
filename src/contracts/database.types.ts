@@ -1668,6 +1668,9 @@ isOneToOne: false
 "source_version_is_readable":
 { Args: { "p_source_version_id": string }; Returns: boolean
                            },
+"submission_data_class":
+{ Args: { "p_agent_run_id": string,"p_cited_source_version_ids": (string)[],"p_context_data_class": string }; Returns: string
+                           },
 "submit_employee_knowledge_v1":
 { Args: { "p_agent_run_id"?: string,"p_cited_source_version_ids"?: (string)[],"p_collection_id": string,"p_context_data_class": string,"p_kind": string,"p_organisation_id": string,"p_proposed_text": string,"p_review_by"?: string }; Returns: string
                            },
