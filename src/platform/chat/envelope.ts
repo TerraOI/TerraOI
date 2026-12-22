@@ -108,6 +108,9 @@ export function readChatEnvelope(body: unknown): EnvelopeRead {
     clientMessageId = message.id ?? null;
   }
   if (question === null) return { ok: false, reason: "no_user_message" };
+  // Postgres `text` cannot hold U+0000, so this question could never be stored. It is refused as
+  // input here, rather than reaching the database and coming back as an outage no retry can clear.
+  if (question.includes("\u0000")) return { ok: false, reason: "invalid_question" };
 
   const candidate = {
     conversationId: envelope.conversationId ?? newTextId(),

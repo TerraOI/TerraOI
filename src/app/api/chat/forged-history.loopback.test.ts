@@ -85,9 +85,10 @@ function postgrestReply(path: string, args: Record<string, unknown>): { status: 
           dataClass: "internal",
           policyRevision: POLICY_REVISION,
           expertKey: EXPERT_KEY,
-          expertVersions: [],
-          corpusGenerations: [],
-          asOf: "2026-12-05 09:00:00+00",
+          // A started run as `chat_get_run_v1` returns it: these columns are null until completion.
+          expertVersions: null,
+          corpusGenerations: null,
+          asOf: null,
           withheld: false,
           answer: null,
           startedAt: "2026-12-05 09:00:00+00",

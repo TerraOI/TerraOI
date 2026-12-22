@@ -210,6 +210,15 @@ describe("a posted identity is refused before anything happens", () => {
     expect(oversized.runDepsCalls()).toBe(0);
   });
 
+  it("400s a question containing U+0000 as invalid input, and writes nothing for it", async () => {
+    const h = httpHarness();
+    const result = await h.ask(body({ messages: [{ role: "user", parts: [{ type: "text", text: "Which grid\u0000 was surveyed twice?" }] }] }));
+    expect(result.status).toBe(400);
+    expect(result.json.error).toBe("invalid_question");
+    expect(result.runDepsCalls()).toBe(0);
+    expect(h.store.calls).toEqual([]);
+  });
+
   it("400s a body with no question in it", async () => {
     const h = httpHarness();
     const result = await h.ask(body({ messages: [{ role: "assistant", parts: [{ type: "text", text: "talking for the user" }] }] }));

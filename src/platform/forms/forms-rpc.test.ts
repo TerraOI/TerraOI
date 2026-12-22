@@ -102,6 +102,26 @@ describe("forms RPC client (unit)", () => {
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
+  it("refuses a value containing U+0000 as a field error without calling the socket", async () => {
+    const fetchImpl = vi.fn();
+    const client = createFormsRpcClient({
+      postgrestBaseUrl: "https://example.supabase.co/rest/v1",
+      publishableKey: PUBLISHABLE_KEY,
+      fetchImpl,
+    });
+    const outcome = await client.saveDraft({
+      context: CTX_1,
+      accessToken: "user-token-1",
+      template: uavTemplate,
+      templateVersion: "v1",
+      values: { ...VALID_UAV_VALUES, weather_notes: "Wind 4 m/s\u0000, synthetic" },
+    });
+    expect(outcome.ok).toBe(false);
+    if (outcome.ok || outcome.kind !== "validation") throw new Error("expected a validation refusal");
+    expect(Object.keys(outcome.fieldErrors ?? {})).toEqual(["weather_notes"]);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
   it("maps tenancy SQLSTATEs and backend refusals to safe copy without leaking PostgREST detail", async () => {
     const secretDbMsg = "relation public.form_submissions policy denied org=11111111";
     const client42501 = createFormsRpcClient({

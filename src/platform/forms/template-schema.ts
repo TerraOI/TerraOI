@@ -275,6 +275,9 @@ export function validateFormValues(
           fieldErrors[key] = "Enter text for this field.";
         } else if (field.maxLength !== undefined && value.length > field.maxLength) {
           fieldErrors[key] = `Must be at most ${field.maxLength} characters.`;
+        } else if (value.includes("\u0000")) {
+          // Postgres jsonb cannot hold U+0000, so the save would be refused however often it is retried.
+          fieldErrors[key] = "This field contains a character that cannot be saved.";
         } else {
           validated[key] = value;
         }

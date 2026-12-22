@@ -208,7 +208,11 @@ const AssetRowSchema = z.strictObject({
   byte_size: z.number().int(),
 });
 
-function decodeBase64(value: string): Uint8Array | null {
+function decodeBase64(wire: string): Uint8Array | null {
+  // PostgreSQL's `encode(bytea, 'base64')` breaks its output after every 76 characters, so any asset
+  // of 57 bytes or more arrives with line breaks in it. They are layout, not content: dropped here,
+  // and the declared `byte_size` is still checked against what decodes.
+  const value = wire.replace(/[\r\n\t ]/g, "");
   if (value.length === 0 || value.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(value)) return null;
   const digits = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
   const out: number[] = [];
