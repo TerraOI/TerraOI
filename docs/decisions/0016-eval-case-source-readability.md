@@ -1,6 +1,6 @@
 # ADR-0016 Who may read an eval case: the source decides
 
-Status: **proposed** · Date: 2026-12-22 · Deciders: repository owner (six questions on [#306](https://github.com/TerraOI/TerraOI/issues/306) ruled 2026-12-22, see Rulings; one is open, see Open question; the status changes when the PR merges); Lane 2 (T-312, proposal and implementation)
+Status: **proposed** · Date: 2026-12-22 · Deciders: repository owner (six questions on [#306](https://github.com/TerraOI/TerraOI/issues/306) ruled 2026-12-22, see Rulings; a seventh, on pilot drafts, ruled the same day; the status changes when the PR merges); Lane 2 (T-312, proposal and implementation)
 Plan refs: §4.3, §6.2, §14.1 (steps 1 and 3), §16; F08, F14, F34, F35; TOI-ADR-17
 Related: [ADR-0010](0010-eval-case-format.md) (where a case names its source), [ADR-0014](0014-reader-access-to-cited-objects.md) (published versions only, one empty answer)
 
@@ -28,7 +28,9 @@ All six were made by the repository owner on 2026-12-22, in the controlling chat
 
 Q2 follows T-312's acceptance ([lines 88-89](../tasks/T-312-eval-harness.md)) and the [format contract](../contracts/eval-case-format.md) (§3 and §5), which say such a case "re-queues for review". Neither needs amending.
 
-## Open question for the owner
+## Pilot drafts and replaced sources
+
+**Ruled 2026-12-22: option J, leave it as built.** The question and the options are kept below as the record.
 
 **Does the Q2 ruling cover the sources a pilot draft's rated answer cited?** The draft itself names no source, so `source_state` is `none` whatever happened to them. As built:
 
