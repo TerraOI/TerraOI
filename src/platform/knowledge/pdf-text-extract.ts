@@ -344,14 +344,16 @@ const isWhiteSpace = (ch: string | undefined): boolean =>
 /**
  * A `/Pages` node's kids in order (§7.7.3.2), read from its whole dictionary: `dictOf`'s window hid
  * a `/Kids` written after long inheritable `/Resources` (§7.7.3.4), and the node's pages were left
- * out with no note. Null when a `/Kids` is there but gave no reference and is not an empty array
- * (unclosed, or not an array): how many pages the node holds is then unknown, which routes.
+ * out with no note. Null when how many pages the node holds is unknown, which routes: no `/Kids` was
+ * found (it is a required key; a dictionary that never balances is still read through the window), or
+ * one gave no reference and is not an empty array (unclosed, or not an array).
  */
 function pageTreeKids(body: ObjectBody): number[] | null {
   const dict = fullDict(body);
   const kids = referenceNumbers(dict, "/Kids");
   let at = dict.indexOf("/Kids");
-  if (kids.length > 0 || at < 0) return kids;
+  if (at < 0) return null;
+  if (kids.length > 0) return kids;
   at += "/Kids".length;
   while (isWhiteSpace(dict[at])) at += 1;
   if (dict[at] !== "[") return null;

@@ -164,6 +164,11 @@ describe("a /Pages node longer than the 4,096-byte dictionary window (ISO 32000-
     ["a root node whose /Kids array never closes", node(2, "/Kids [5 0 R 4 0 R 6 0 R /Count 3"), ["page_tree_fallback", "page_object_missing", "no_text_layer"]],
     ["an intermediate node whose /Kids array never closes", node(2, "/Kids [20 0 R 6 0 R] /Count 3") + node(20, "/Parent 2 0 R /Kids [4 0 R 5 0 R /Count 2"), ["page_object_missing", "no_text_layer"]],
     ["an intermediate node whose /Kids is not an array", node(2, "/Kids [20 0 R 6 0 R] /Count 3") + node(20, "/Parent 2 0 R /Kids (4 0 R) /Count 2"), ["page_object_missing", "no_text_layer"]],
+    // Unbalanced, the node is read through the 4,096-byte window, which ends before its /Kids: this
+    // published page three as page 1 of 1.
+    ["an intermediate node that never balances, its /Kids past the window", node(2, "/Kids [20 0 R 6 0 R] /Count 3") + node(20, `/Parent 2 0 R /Resources << /Font << ${FONTS} >> /Kids [4 0 R 5 0 R] /Count 2`), ["page_object_missing", "no_text_layer"]],
+    ["an intermediate node with no /Kids, a required key", node(2, "/Kids [20 0 R 6 0 R] /Count 3") + node(20, "/Parent 2 0 R /Count 2"), ["page_object_missing", "no_text_layer"]],
+    ["a root node with no /Kids", node(2, "/Count 3"), ["page_tree_fallback", "page_object_missing", "no_text_layer"]],
   ])("%s routes the document, never publishing a partial page list", async (_label, tree, notes) => {
     const result = await extractPdfTextLayer(await withTree(tree));
     expect(result).toMatchObject({ outcome: "no_text_layer", pages: [], text: "" });
