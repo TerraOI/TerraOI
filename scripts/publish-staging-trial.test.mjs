@@ -226,6 +226,7 @@ describe("dry run", () => {
     expect(printed).toMatch(/uav-expert-system@1\.0\.0/);
     expect(printed).toMatch(/permanently uses up that version on staging for the gated F36 publication/);
     expect(printed).toMatch(/registered only for the trial is the safer choice/);
+    expect(printed).toMatch(/Before --apply, check .*Supabase dashboard/);
     expect(printed).not.toContain("| Observed |");
     expect(db.end).toHaveBeenCalledTimes(1);
   });
@@ -294,22 +295,31 @@ describe("apply", () => {
     expect(db.end).toHaveBeenCalledTimes(1);
   });
 
-  it("rolls the write back when it does not read back as published", async () => {
-    const db = fakeDb();
-    const { connect } = db;
-    db.connect = (target) => {
-      const client = connect(target);
-      return { ...client, transaction: (mode, fn) => client.transaction(mode, (query) => fn(async (text, params) => {
-        const rows = await query(text, params);
-        return text.startsWith("update") ? [] : rows;
-      })) };
-    };
-    const { code, printed } = await invoke({ argv, db });
-    expect(code).toBe(1);
-    expect(db.writes).toHaveLength(1);
-    expect(db.state.status).toBe("registered");
-    expect(printed).not.toContain("| Observed |");
-  });
+  const at = new Date("2026-12-22T23:30:00Z");
+  for (const [name, readBack] of [
+    ["no row", []],
+    ["two rows", [{ status: "published", published_at: at }, { status: "published", published_at: at }]],
+    ["another status", [{ status: "registered", published_at: at }]],
+    ["no publication date", [{ status: "published", published_at: null }]],
+  ]) {
+    it(`rolls the write back when it reads back ${name}`, async () => {
+      const db = fakeDb();
+      const { connect } = db;
+      db.connect = (target) => {
+        const client = connect(target);
+        return { ...client, transaction: (mode, fn) => client.transaction(mode, (query) => fn(async (text, params) => {
+          const rows = await query(text, params);
+          return text.startsWith("update") ? readBack : rows;
+        })) };
+      };
+      const { code, printed } = await invoke({ argv, db });
+      expect(code).toBe(1);
+      expect(printed).toMatch(/did not read back as published\. Nothing was changed/);
+      expect(db.writes).toHaveLength(1);
+      expect(db.state.status).toBe("registered");
+      expect(printed).not.toContain("| Observed |");
+    });
+  }
 
   it("never claims a rollback for an error at COMMIT, and gives the record to use if it landed", async () => {
     // EPIPE has the five-capital shape of a SQLSTATE and is not one. The rest are answers to COMMIT.
@@ -320,6 +330,7 @@ describe("apply", () => {
       expect(result.printed).toMatch(/outcome is unknown/);
       expect(result.printed).not.toMatch(/rolled back|[Nn]othing was changed/);
       expect(result.printed).toMatch(/only if .*already published since 2026-12-22/);
+      expect(result.printed).toMatch(/If it says it would publish, .*discard the row.*--apply can be run again/);
       expect(result.printed).toContain("| Observed |");
     }
   });

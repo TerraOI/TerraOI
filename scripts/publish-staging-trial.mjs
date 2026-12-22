@@ -12,7 +12,9 @@
 //      uses) must be the project the DSN addresses, by its Supabase host or its pooler user;
 //   2. in the transaction, before any write: the database must hold at least one tenant host, and
 //      wrangler.jsonc must route every one of them under env.staging. This catches a production ref
-//      pasted into the staging variable.
+//      pasted into the staging variable, unless that production database holds only staging hosts,
+//      for example before it has a real tenant.
+// So the owner also checks the ref against the staging project in the Supabase dashboard before --apply.
 // The DSN is parsed once, here, and the driver gets the parsed parts, so what was checked is what is
 // dialled. TLS is required, but the server certificate is not verified, so this does not prove who
 // answers at that host. Neither the DSN nor the ref is ever printed.
@@ -243,6 +245,7 @@ export async function run({ argv, env, connect = connectWithPostgres, log = cons
       log(`Its prompt ${prompt} is already published.`);
       log(`${USES_UP}.`);
       log("A version registered only for the trial is the safer choice.");
+      log("Before --apply, check SUPABASE_STAGING_PROJECT_REF against the staging project in the Supabase dashboard.");
       return 0;
     }
     log(`published ${name} on staging as a trial (prompt ${prompt}).`);
@@ -255,7 +258,8 @@ export async function run({ argv, env, connect = connectWithPostgres, log = cons
     if (committing) {
       // Even a SQLSTATE here cannot prove a rollback, so none is claimed.
       log("error: the commit was not confirmed, so the outcome is unknown. Run the same command without --apply.");
-      log(`Use this docs/status/ row only if that says the version is already published since ${isoDate(committing.publishedAt)}:`);
+      log("If it says it would publish, the commit did not land: discard the row below, and --apply can be run again.");
+      log(`Use the docs/status/ row only if it says the version is already published since ${isoDate(committing.publishedAt)}:`);
       log(trialRecord({ ...request, publishedAt: committing.publishedAt }));
     } else {
       log(`error: ${describeFailure(error)}`);
