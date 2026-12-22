@@ -187,6 +187,10 @@ export async function issueSession(input: IssueSessionInput): Promise<IssuedSess
     throw new Error(`session ttl must be a positive number of seconds no greater than ${SESSION_TTL_SECONDS}`);
   }
 
+  // Named before anything is sealed or written: `cookieName` refuses the unprefixed form outside a
+  // development runtime, and a row inserted ahead of that refusal would be live with no cookie.
+  const sessionCookieName = cookieName(SESSION_COOKIE_BASE, input.secureTransport);
+
   const sessionId = randomToken(32);
   const sessionKey = await sessionStoreKey(sessionId);
   // Seal before the insert so a row can never be written with plaintext token material, even for the
@@ -215,7 +219,7 @@ export async function issueSession(input: IssueSessionInput): Promise<IssuedSess
     // development runtime, and `serializeSetCookie` refuses a `__Host-` name that is not
     // `Secure` + `Path=/`; neither rule is weakened by the change of carrier.
     cookie: {
-      name: cookieName(SESSION_COOKIE_BASE, input.secureTransport),
+      name: sessionCookieName,
       value: sessionId,
       maxAge: ttl,
       secure: input.secureTransport,

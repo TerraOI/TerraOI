@@ -364,7 +364,9 @@ export function buildIdentityPorts(
 
     // #529: the refresh grant behind `readLiveSessionTokens`. Missing or privileged bindings throw
     // before any request (authHeaders), a refusal or malformed answer is null, and the caller turns
-    // both into `refresh_failed` without ever reading the error text.
+    // both into `refresh_failed` without ever reading the error text. The bound matters most here:
+    // this call sits on every signed-in request. A stall before the headers is a throw, and a body
+    // the bound cut off is the same null as a malformed one.
     tokenRefresher: (): TokenRefreshProvider => ({
       async refresh({ refreshToken, now }): Promise<SupabaseTokens | null> {
         const headers = authHeaders();
@@ -372,6 +374,7 @@ export function buildIdentityPorts(
           method: "POST",
           headers,
           body: JSON.stringify({ refresh_token: refreshToken }),
+          signal: bounded(),
         });
         if (!response.ok) return null;
         let payload: unknown;
