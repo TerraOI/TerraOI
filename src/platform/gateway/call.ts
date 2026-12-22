@@ -290,9 +290,10 @@ function attemptIdOf(
 ): string {
   // A (run, chain position) pair is not a call. One position can hold a compose **and** a per-claim
   // verify, and their reservations must not satisfy or double-book each other (§12.3), so the id names
-  // the call. A replay of the same call still deduplicates, which is the property the pair alone
-  // appeared to provide. There is no fallback tag: a verify that cannot say which pass it is gets
-  // refused before anything is reserved (see `callModelGateway`).
+  // the call. A replay of the same call still deduplicates while its reservation is open (a closed
+  // one is to be refused, #605), which is the property the pair alone appeared to provide. There is
+  // no fallback tag: a verify that cannot say which pass it is gets refused before anything is
+  // reserved (see `callModelGateway`).
   const role =
     task === "verify"
       ? `verify:${passTag}`
@@ -584,18 +585,24 @@ export async function callModelGateway<T>(
     }
 
     const remainingMs = Math.max(1, deadlineAtMs - clock());
-    const outcome = await adapter.complete({
-      attemptId,
-      // Rule (e) is only real if the selected model is the one the provider is asked for: the route
-      // layer resolved it (the evaluated verifier model for a `verify` task), and the adapter is
-      // forbidden from substituting its endpoint default.
-      model: entry.model,
-      task: input.task,
-      dataClass: input.dataClass,
-      messages: input.messages,
-      maxOutputUnits: input.maxOutputUnits,
-      timeoutMs: Math.min(input.callTimeoutMs, remainingMs),
-    });
+    let outcome: AdapterCallOutcome;
+    try {
+      outcome = await adapter.complete({
+        attemptId,
+        // Rule (e) is only real if the selected model is the one the provider is asked for: the
+        // route layer resolved it (the evaluated verifier model for a `verify` task), and the
+        // adapter is forbidden from substituting its endpoint default.
+        model: entry.model,
+        task: input.task,
+        dataClass: input.dataClass,
+        messages: input.messages,
+        maxOutputUnits: input.maxOutputUnits,
+        timeoutMs: Math.min(input.callTimeoutMs, remainingMs),
+      });
+    } catch {
+      // The request may have reached the provider. The error is dropped: it can carry provider text.
+      outcome = { ok: false, kind: "connection", possiblyBilled: true };
+    }
 
     const attempt: AttemptRecord = {
       attemptId,
@@ -635,19 +642,20 @@ export async function callModelGateway<T>(
           : unknownFinish
             ? "possibly_truncated"
             : "invalid_output";
-        await reconcile(deps, attempt, reservationId, outcome, "ambiguous");
+        const metered = await reconcile(deps, attempt, reservationId, outcome, "ambiguous");
         // The model ran: the free units it burned count, and without usage the whole hold does.
         finishFree(
           outcome.usage === undefined
             ? null
             : outcome.usage.inputUnits + outcome.usage.outputUnits,
         );
-        deps.health.recordFailure(entry.providerKey, clock());
+        deps.health.recordFailure(entry.providerKey, clock(), attempt.outcome);
+        if (!metered) return fail("budget_authority_unavailable");
         previousPosition = entry.chainPosition;
         advanceReason = FAILURE_TO_PROGRESS_REASON[attempt.outcome];
         continue;
       }
-      await reconcile(deps, attempt, reservationId, outcome, "settled");
+      const metered = await reconcile(deps, attempt, reservationId, outcome, "settled");
       // Missing usage keeps the whole hold as used rather than metering the call as free of units.
       finishFree(
         outcome.usage === undefined
@@ -655,6 +663,7 @@ export async function callModelGateway<T>(
           : outcome.usage.inputUnits + outcome.usage.outputUnits,
       );
       deps.health.recordSuccess(entry.providerKey, clock());
+      if (!metered) return fail("budget_authority_unavailable");
 
       // F22: persist audit before returning anything the chat layer could deliver (§9.3 / §12.3).
       if (deps.runAudit !== undefined) {
@@ -727,12 +736,12 @@ export async function callModelGateway<T>(
       // the provider is not scored — the fault is in a request this gateway built. The walk stops
       // instead of failing over: the next provider would be handed the same broken request, and three
       // such calls would open a circuit that is not unhealthy (§12.4).
-      await reconcile(deps, attempt, reservationId, outcome, "released");
+      const metered = await reconcile(deps, attempt, reservationId, outcome, "released");
       finishFree(0);
-      return fail("misconfigured_call");
+      return fail(metered ? "misconfigured_call" : "budget_authority_unavailable");
     }
     // §12.3: an ambiguous attempt keeps its liability; a clean failure releases the reservation.
-    await reconcile(
+    const metered = await reconcile(
       deps,
       attempt,
       reservationId,
@@ -740,9 +749,10 @@ export async function callModelGateway<T>(
       outcome.possiblyBilled ? "ambiguous" : "released",
     );
     finishFree(outcome.possiblyBilled ? null : 0);
-    deps.health.recordFailure(entry.providerKey, clock());
+    deps.health.recordFailure(entry.providerKey, clock(), kind);
     if (kind === "rate_limited")
       deps.health.noteQuotaExhausted(entry.providerKey, true);
+    if (!metered) return fail("budget_authority_unavailable");
     previousPosition = entry.chainPosition;
     advanceReason = FAILURE_TO_PROGRESS_REASON[kind];
   }
@@ -750,25 +760,34 @@ export async function callModelGateway<T>(
   return fail("all_attempts_failed");
 }
 
+/**
+ * False when the budget authority rejected the reconcile: the caller closes its own books as usual
+ * and then stops the walk, because nothing more may be spent or delivered unmetered (§12.3).
+ */
 async function reconcile(
   deps: GatewayDeps,
   attempt: AttemptRecord,
   reservationId: string,
   outcome: AdapterCallOutcome,
   whenUnknown: "settled" | "released" | "ambiguous",
-): Promise<void> {
+): Promise<boolean> {
   const usage = outcome.ok ? outcome.usage : undefined;
   const outcomeKind = usage === undefined ? whenUnknown : "settled";
-  await deps.meter.reconcile({
-    attemptId: attempt.attemptId,
-    reservationId,
-    outcome: outcomeKind,
-    ...(usage === undefined
-      ? {}
-      : {
-          usedInputUnits: usage.inputUnits,
-          usedOutputUnits: usage.outputUnits,
-        }),
-  });
+  try {
+    await deps.meter.reconcile({
+      attemptId: attempt.attemptId,
+      reservationId,
+      outcome: outcomeKind,
+      ...(usage === undefined
+        ? {}
+        : {
+            usedInputUnits: usage.inputUnits,
+            usedOutputUnits: usage.outputUnits,
+          }),
+    });
+  } catch {
+    return false;
+  }
   attempt.reconciled = outcomeKind;
+  return true;
 }
