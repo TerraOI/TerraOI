@@ -18,7 +18,7 @@ import {
 } from "./run-audit";
 
 /**
- * T-313 (F22, #297 D-9): the durable `RunAuditStore` over `20261223032000_run_audit_store.sql`.
+ * T-313 (F22, #297 D-9): the durable `RunAuditStore` over `20261223071000_run_audit_store.sql`.
  *
  * Calls `run_audit.*_v1` functions only, never a table, and never with an employee's token. The
  * database role and the Hyperdrive binding for this path are not ruled yet (#134: one role per server

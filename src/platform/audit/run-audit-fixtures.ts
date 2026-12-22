@@ -53,7 +53,7 @@ function sqlError(code: string, message: string): Error {
 
 /**
  * A stand-in for `run_audit.*_v1` at the driver seam: it answers the SQL text and the bound values the
- * store sends, by the rules `20261223032000_run_audit_store.sql` states. pgTAP 096 proves the real
+ * store sends, by the rules `20261223071000_run_audit_store.sql` states. pgTAP 096 proves the real
  * functions; this proves the store maps them onto the port. `agent_runs` holds one run: RUN of ORG.
  */
 export function createFakeRunAuditDb() {

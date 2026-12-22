@@ -7,7 +7,7 @@ import type { RouteDecision } from "@/platform/gateway/route";
  * T-313 PR-5: F22 / F40 run-audit writer (plan §9.3, §12.3, §17.1).
  *
  * Append-only attempt ledger + final commit. Delivery is the caller's job: this module only records.
- * The durable store is `run-audit-sql.ts` over `20261223032000_run_audit_store.sql`; the in-memory one
+ * The durable store is `run-audit-sql.ts` over `20261223071000_run_audit_store.sql`; the in-memory one
  * here is for tests. Both answer to one behaviour suite (`run-audit-store.test.ts`).
  *
  * Employee-visible surfaces must never receive these records (§9.3): they name providers and models.
