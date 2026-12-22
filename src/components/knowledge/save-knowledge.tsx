@@ -31,6 +31,7 @@ export const SAVE_MESSAGE = {
   ready: "Check the text and choose who may read it.",
   cannotSave: "This answer cannot be saved. The form below says why.",
   saved: "Submitted. A reviewer will look at it.",
+  savedEarlier: "Your earlier text was submitted. That does not include your latest changes.",
   audiencesUnavailable: "The audiences for this answer could not be loaded. Please try again.",
   sourcesLost:
     "This answer cannot be saved: you may no longer be able to read every source it cites, or your access has changed.",
@@ -63,15 +64,13 @@ const NOT_COVERED_LABEL = "What this answer does not cover";
  */
 export function submissionDraft(answer: Answer): string {
   const claims = answer.claims.map((claim) => claim.text).filter((claim) => !answer.summary.includes(claim));
-  // Dropped only when the summary holds the same whole line; a summary that merely mentions the words
-  // is not a caveat.
-  const held = new Set(answer.summary.split("\n").map((line) => line.trim()));
+  // Never compared with the summary: the same words there may say what the answer does cover.
   const caveats = [
     ...answer.unknowns,
     ...answer.conflicts.map((conflict) => `Conflicting sources: ${conflict}`),
     ...answer.claims.flatMap((claim) => claim.limitations).map((limitation) => `Limitation: ${limitation}`),
     ...answer.truncation.map((part) => `Left out: ${part}`),
-  ].filter((line) => !held.has(line.trim()));
+  ];
   return [
     ...(answer.status === "partial" ? [PARTIAL_LABEL] : []),
     answer.summary,
@@ -153,6 +152,11 @@ export function SaveKnowledge({ answer, draft, onDraftChange }: SaveKnowledgePro
   const heading = useRef<HTMLHeadingElement>(null);
   const savedNote = useRef<HTMLParagraphElement>(null);
   const latestRead = useRef(0);
+  // The draft when the last submit completed, while that is still news: a later draft or opening the
+  // form again ends it, and the note then stays out of the live region.
+  const [news, setNews] = useState<string | null>(null);
+  const latestDraft = useRef(draft);
+  const sources = citedSources(answer);
   // The same text is not offered twice; a correction changes the draft and brings the button back.
   const offered = open || saved === null || saved.draft !== draft;
   const refusal = blocked(answer) ?? (load.kind === "ready" ? load.refusal : undefined);
@@ -161,9 +165,15 @@ export function SaveKnowledge({ answer, draft, onDraftChange }: SaveKnowledgePro
     if (open) heading.current?.focus();
   }, [open]);
 
-  // Saving removes the form that had focus, so focus goes to the outcome, whatever the draft is by then.
   useLayoutEffect(() => {
-    if (saved !== null) savedNote.current?.focus();
+    latestDraft.current = draft;
+  }, [draft]);
+
+  // Saving removes the form, and focus that was in it falls to the body: it goes to the outcome. Focus
+  // anywhere else is left alone, since the employee may be typing a correction.
+  useLayoutEffect(() => {
+    const active = document.activeElement;
+    if (saved !== null && (active === null || active === document.body)) savedNote.current?.focus();
   }, [saved]);
 
   async function read(): Promise<void> {
@@ -221,6 +231,7 @@ export function SaveKnowledge({ answer, draft, onDraftChange }: SaveKnowledgePro
       const outcome = await send(audienceId, submitted.trim());
       if (outcome.ok) {
         setSaved({ draft: submitted });
+        setNews(latestDraft.current);
         setOpen(false);
       }
       return outcome;
@@ -228,6 +239,14 @@ export function SaveKnowledge({ answer, draft, onDraftChange }: SaveKnowledgePro
       setSubmitting(false);
     }
   }
+
+  const savedMessage =
+    saved !== null && !open ? (
+      <p ref={savedNote} tabIndex={-1} className={styles.note}>
+        {saved.draft === draft ? SAVE_MESSAGE.saved : SAVE_MESSAGE.savedEarlier}
+      </p>
+    ) : null;
+  const canSave = refusal === undefined && sources.length > 0;
 
   return (
     <div className={styles.root}>
@@ -238,6 +257,7 @@ export function SaveKnowledge({ answer, draft, onDraftChange }: SaveKnowledgePro
           aria-expanded={open}
           disabled={submitting}
           onClick={() => {
+            setNews(null);
             if (!open) void read();
             setOpen(!open);
           }}
@@ -249,15 +269,12 @@ export function SaveKnowledge({ answer, draft, onDraftChange }: SaveKnowledgePro
         {open && load.kind === "loading" ? <p className={styles.note}>{SAVE_MESSAGE.loading}</p> : null}
         {open && load.kind === "ready" ? (
           <p className={styles.note}>
-            {refusal === undefined && load.audiences.some((option) => option.allowed) ? SAVE_MESSAGE.ready : SAVE_MESSAGE.cannotSave}
+            {canSave && load.audiences.some((option) => option.allowed) ? SAVE_MESSAGE.ready : SAVE_MESSAGE.cannotSave}
           </p>
         ) : null}
-        {saved !== null && !open ? (
-          <p ref={savedNote} tabIndex={-1} className={styles.note}>
-            {SAVE_MESSAGE.saved}
-          </p>
-        ) : null}
+        {news === draft ? savedMessage : null}
       </LiveStatus>
+      {news === draft ? null : savedMessage}
       {open ? (
         <>
           <h3 ref={heading} tabIndex={-1}>
@@ -282,7 +299,7 @@ export function SaveKnowledge({ answer, draft, onDraftChange }: SaveKnowledgePro
           ) : null}
           {load.kind === "ready" ? (
             <SubmissionReview
-              sources={citedSources(answer)}
+              sources={sources}
               audiences={load.audiences}
               refusal={refusal}
               proposedText={draft}

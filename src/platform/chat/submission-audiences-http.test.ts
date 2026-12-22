@@ -147,10 +147,13 @@ describe("POST /knowledge/submissions/audiences", () => {
   it("needs a session and an active membership", async () => {
     const anonymous = setup({ session: { ok: false, reason: "no_session" } });
     expect((await handleSubmissionAudiencesPost(post({ runId: RUN_ID }), anonymous.deps)).status).toBe(401);
-    // As the submissions route answers the same case.
+    // A guard on this handler only. The production session reader never returns a session without a
+    // token: it fails first, as `backend_failure`, which is the 503 below.
     const tokenless = setup({ session: { ok: true, context: contextFor(), accessToken: null } });
     expect((await handleSubmissionAudiencesPost(post({ runId: RUN_ID }), tokenless.deps)).status).toBe(401);
     expect(tokenless.calls).toHaveLength(0);
+    const unreadable = setup({ session: { ok: false, reason: "backend_failure" } });
+    expect((await handleSubmissionAudiencesPost(post({ runId: RUN_ID }), unreadable.deps)).status).toBe(503);
     const suspended = setup({ session: { ok: false, reason: "membership_not_active" } });
     const response = await handleSubmissionAudiencesPost(post({ runId: RUN_ID }), suspended.deps);
     expect(response.status).toBe(403);

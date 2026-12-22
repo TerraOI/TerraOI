@@ -124,10 +124,12 @@ describe("the draft keeps what the answer says about itself", () => {
     expect(calls.to(SUBMIT_URL)[0]).toMatchObject({ kind: "answer", proposedText: submissionDraft(qualified) });
   });
 
-  it("does not repeat a line the summary holds, but keeps a caveat the summary only mentions", () => {
-    const lines = submissionDraft({ ...qualified, summary: "Wind limits were not found.\nThe reserve is 30 percent.", unknowns: ["Wind limits were not found.", "The reserve"] }).split("\n");
-    expect(lines.filter((line) => line === "Wind limits were not found.")).toHaveLength(1);
-    expect(lines).toContain("The reserve");
+  it("keeps a caveat even when the summary holds the same line", () => {
+    // The line may be in a list of what the summary does cover, so it says nothing about the caveat.
+    const summary = "This covers:\nNight flights";
+    expect(submissionDraft({ ...answer, summary, claims: [], unknowns: ["Night flights"] })).toBe(
+      `${summary}\nWhat this answer does not cover:\nNight flights`,
+    );
   });
 
   it("adds neither a status nor a caveat heading to an answer without any", () => {
@@ -183,6 +185,17 @@ describe("opening the form", () => {
     fireEvent.click(toggle());
     await screen.findByLabelText("Text to save");
     expect(regions.some((region) => region.textContent === SAVE_MESSAGE.cannotSave)).toBe(true);
+  });
+
+  it("does not announce an answer with no evidence as ready", async () => {
+    stub();
+    const inference = { ...answer.claims[0]!, type: "inference" as const, evidence: [], limitations: ["Not in the documents."] };
+    const { container } = render(<AnswerActions answer={{ ...answer, status: "partial", claims: [inference] }} />);
+    fireEvent.click(toggle());
+    await screen.findByText(/cites no sources/);
+    const announced = [...container.querySelectorAll('[role="status"]')].map((region) => region.textContent);
+    expect(announced).toContain(SAVE_MESSAGE.cannotSave);
+    expect(announced).not.toContain(SAVE_MESSAGE.ready);
   });
 
   it("says to sign in, and not that something was not saved, when the session ended before opening", async () => {
@@ -451,8 +464,11 @@ describe("a suggested correction", () => {
     fireEvent.click(submitButton());
     await correct("The reserve is 30 percent.");
     release(created());
-    const done = await screen.findByText(SAVE_MESSAGE.saved);
-    expect(document.activeElement).toBe(done);
+    // New, so announced; but the draft is other text by now, and the note says so.
+    const done = await screen.findByText(SAVE_MESSAGE.savedEarlier);
+    expect(done.closest('[role="status"]')).not.toBeNull();
+    // The saved correction had given focus back to its own button, which is still there.
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Suggest correction" }));
     expect(calls.to(SUBMIT_URL)[0]).toMatchObject({ kind: "answer" });
     // The draft is now different text, so it is offered beside the note.
     fireEvent.click(toggle());
@@ -464,6 +480,44 @@ describe("a suggested correction", () => {
     expect(document.activeElement).toBe(again);
     expect(calls.to(SUBMIT_URL)).toHaveLength(2);
     expect(screen.queryByRole("button", { name: "Save as knowledge" })).toBeNull();
+  });
+
+  it("being typed when a pending submit completes keeps the focus", async () => {
+    let release: (response: Response) => void = () => undefined;
+    stub({ submit: [() => new Promise<Response>((resolve) => (release = resolve))] });
+    await open();
+    chooseSite();
+    fireEvent.click(submitButton());
+    fireEvent.click(screen.getByRole("button", { name: "Suggest correction" }));
+    const field = screen.getByLabelText("Your correction");
+    field.focus();
+    release(created());
+    await screen.findByText(SAVE_MESSAGE.saved);
+    expect(document.activeElement).toBe(field);
+  });
+
+  it("refused after an earlier save leaves a note about the earlier text only, and does not announce it again", async () => {
+    stub({ submit: [created, () => failure(409, "rejected")] });
+    await open();
+    chooseSite();
+    submitButton().focus();
+    fireEvent.click(submitButton());
+    const note = await screen.findByText(SAVE_MESSAGE.saved);
+    expect(document.activeElement).toBe(note);
+    await correct("The reserve is 30 percent.");
+    const quiet = () => {
+      expect(screen.queryByText(SAVE_MESSAGE.saved)).toBeNull();
+      expect(screen.getByText(SAVE_MESSAGE.savedEarlier).closest('[role="status"], [role="alert"], [aria-live]')).toBeNull();
+    };
+    quiet();
+    fireEvent.click(toggle());
+    await screen.findByLabelText("Text to save");
+    expect(screen.queryByText(SAVE_MESSAGE.savedEarlier)).toBeNull();
+    chooseSite();
+    fireEvent.click(submitButton());
+    expect(await alertText()).toBe(SAVE_MESSAGE.notAccepted);
+    fireEvent.click(toggle());
+    quiet();
   });
 
   it("is added after text the employee already edited, never over it", async () => {
