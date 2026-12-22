@@ -186,12 +186,21 @@ async function post(
   }
 }
 
+/**
+ * Provider-reported usage is untrusted. A count that is negative, fractional, non-finite or past the
+ * safe integer range is no count: settlement refuses it, and a good answer would be lost with it.
+ * Reporting no usage instead makes the gateway settle the attempt at its reserved maximum (§12.3).
+ */
+function isUnitCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
 function usageOf(reported: unknown): { inputUnits: number; outputUnits: number } | undefined {
   if (typeof reported !== "object" || reported === null) return undefined;
   const record = reported as Record<string, unknown>;
   const inputUnits = record["prompt_tokens"] ?? record["input_tokens"];
   const outputUnits = record["completion_tokens"] ?? record["output_tokens"];
-  if (typeof inputUnits !== "number" || typeof outputUnits !== "number") return undefined;
+  if (!isUnitCount(inputUnits) || !isUnitCount(outputUnits)) return undefined;
   return { inputUnits, outputUnits };
 }
 
@@ -216,8 +225,10 @@ export function createLocalBoxAdapter(options: LocalBoxAdapterOptions): Provider
     if (secrets === undefined) return undefined;
     return {
       "content-type": "application/json",
-      "cf-access-key-id": secrets.tokenId,
-      "cf-access-secret": secrets.tokenSecret,
+      // The only two headers Cloudflare Access reads a service token from. Under any other name the
+      // edge sees an unauthenticated request and refuses it before it reaches the box.
+      "CF-Access-Client-Id": secrets.tokenId,
+      "CF-Access-Client-Secret": secrets.tokenSecret,
     };
   };
 
