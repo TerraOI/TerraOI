@@ -22,6 +22,7 @@ import {
   allProvidersOn,
 } from "@/platform/gateway/gateway-fixtures";
 import { CircuitBook } from "@/platform/gateway/circuit";
+import { createSemanticVerifier } from "@/platform/gateway/verifier-pass2";
 import type { AdapterCallOutcome } from "@/platform/gateway/adapters";
 import type { UnboundClaim } from "@/platform/gateway/verify-binding";
 
@@ -1839,4 +1840,40 @@ describe("the #457 / #458 rulings (2026-12-06): what pass 1 lets through, and wh
       expect(Answer.parse(answer)).toBeTruthy();
     },
   );
+});
+
+describe("a ledger fault during verification ends the run (issue #605)", () => {
+  it("composeAnswer rejects after one compose call instead of refusing as insufficient_support", async () => {
+    const payload = candidate([
+      claimOf("c1", "requirement", "Calibration is required before every survey.", [
+        ref("chk-0001", VERSION_A, "Calibrate the antenna"),
+      ]),
+    ]);
+    const h = depsOf({
+      local_box: [answered(payload, "open-weights-alpha")],
+      workers_ai: [answered(payload, "hosted-beta")],
+      claude: [answered(JSON.stringify({ verdicts: [{ claimId: "c1", status: "supported" }] }), "hosted-gamma")],
+    });
+    const reconcile = h.deps.meter.reconcile;
+    h.deps.meter.reconcile = (call) =>
+      call.attemptId.includes(":verify:")
+        ? Promise.reject(new Error("synthetic ledger text"))
+        : reconcile(call);
+    const semanticVerifier = createSemanticVerifier(h.deps, {
+      context: syntheticContext(),
+      runId: RUN_ID,
+      verifyChain: EXPERT.modelChains.verify,
+      minVerifierTier: EXPERT.minVerifierTier,
+      composedWith: { providerKey: "local_box", model: "open-weights-alpha" },
+      maxOutputUnits: 800,
+      callTimeoutMs: 5_000,
+      stageDeadlineMs: 20_000,
+    });
+
+    await expect(composeAnswer(input(), { ...h.deps, semanticVerifier })).rejects.toThrow();
+    expect(adapterFor(h, "local_box").calls).toHaveLength(1);
+    expect(adapterFor(h, "workers_ai").calls).toHaveLength(0);
+    // The one call to Claude is the verification, not a second compose.
+    expect(adapterFor(h, "claude").calls.map((call) => call.task)).toEqual(["verify"]);
+  });
 });
