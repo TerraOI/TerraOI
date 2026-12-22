@@ -1,5 +1,6 @@
 import type { ProviderKey } from "@/contracts/keys";
 
+import type { ProviderFailureKind } from "./adapters";
 import type { CircuitPolicy } from "./config";
 import type { HealthReader } from "./route";
 
@@ -41,9 +42,25 @@ export interface HealthProbeRegistry {
 /** What the chain writer records after an attempt; a timeout is a failure, not a maybe. */
 export interface HealthWriter {
   recordSuccess(providerKey: ProviderKey, nowMs: number): void;
-  recordFailure(providerKey: ProviderKey, nowMs: number): void;
+  recordFailure(providerKey: ProviderKey, nowMs: number, kind: ProviderFailureKind): void;
   noteQuotaExhausted(providerKey: ProviderKey, exhausted: boolean): void;
 }
+
+/**
+ * Whether a failure says something about the provider. The book is shared by every tenant in the
+ * isolate, so a fault one payload (or our own request) caused must not take a provider from everyone.
+ */
+const COUNTS_AGAINST_PROVIDER: Record<ProviderFailureKind, boolean> = {
+  connection: true,
+  timeout: true,
+  rate_limited: true,
+  server_error: true,
+  provider_denied: true,
+  context_overflow: false,
+  invalid_output: false,
+  possibly_truncated: false,
+  invalid_request: false,
+};
 
 const DEFAULT_POLICY: CircuitPolicy = {
   openAfterFailures: 3,
@@ -101,7 +118,9 @@ export class CircuitBook implements HealthReader, HealthWriter {
     current.lastObservedBy = "passive";
   }
 
-  recordFailure(providerKey: ProviderKey, nowMs: number): void {
+  recordFailure(providerKey: ProviderKey, nowMs: number, kind: ProviderFailureKind): void {
+    // Not a success either: the window is left exactly as it was.
+    if (!COUNTS_AGAINST_PROVIDER[kind]) return;
     const current = this.window(providerKey);
     current.lastCheckedAtMs = nowMs;
     current.lastObservedBy = "passive";

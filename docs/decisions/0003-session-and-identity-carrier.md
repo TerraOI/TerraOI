@@ -1,6 +1,6 @@
 # ADR-0003 The session and the identity carrier (#37, T-102)
 
-Status: **accepted** — the supervisor's decision, given in chat on 2026-11-13; B1 of the [#171 review](https://github.com/TerraOI/TerraOI/pull/171#issuecomment-6840937458) asked for this acceptance before that PR merged, and it reaches `main` through [#175](https://github.com/TerraOI/TerraOI/pull/175). Accepted as amended, **including §3b**: the own-row membership read sets no tenant scope, and that exception is now approved rather than proposed. · Date: 2026-11-06 · Amended: 2026-11-12 (#75); 2026-11-13 (§3b, the two pre-activation reads, from the #171 review); 2026-11-20 (§3a the sixth function, §3b the host-keyed Entra issuer read, §4 reset revocation: #182, #184, #185) · Deciders: supervisor ([#37](https://github.com/TerraOI/TerraOI/issues/37), comment `6693315053`, 2026-11-06T19:17:09Z; [#75](https://github.com/TerraOI/TerraOI/issues/75), 2026-11-08T23:16:53Z; acceptance given in chat, 2026-11-13); Lane 1 authored
+Status: **accepted** — the supervisor's decision, given in chat on 2026-11-13; B1 of the [#171 review](https://github.com/TerraOI/TerraOI/pull/171#issuecomment-6840937458) asked for this acceptance before that PR merged, and it reaches `main` through [#175](https://github.com/TerraOI/TerraOI/pull/175). Accepted as amended, **including §3b**: the own-row membership read sets no tenant scope, and that exception is now approved rather than proposed. · Date: 2026-11-06 · Amended: 2026-11-12 (#75); 2026-11-13 (§3b, the two pre-activation reads, from the #171 review); 2026-11-20 (§3a the sixth function, §3b the host-keyed Entra issuer read, §4 reset revocation: #182, #184, #185); 2026-12-22 (§3b, the yes/no read behind the Microsoft button: #557, decided 2026-12-18) · Deciders: supervisor ([#37](https://github.com/TerraOI/TerraOI/issues/37), comment `6693315053`, 2026-11-06T19:17:09Z; [#75](https://github.com/TerraOI/TerraOI/issues/75), 2026-11-08T23:16:53Z; acceptance given in chat, 2026-11-13); Lane 1 authored
 Plan refs: §4.1 (host resolution), §4.2 (authn, cookies, CSRF, cross-host replay), §4.3 (RLS and scoped access), §6.1 (identity/access), §20.8 (human steps); F02, F05; TOI-ADR-15
 Depends on: ADR-0001 (contracts), ADR-0002 (the unexposed-schema + least-privilege-login precedent)
 Amendment: [#75](https://github.com/TerraOI/TerraOI/issues/75) — **how the Worker reaches the session row** (answered: Hyperdrive + `toi_session_worker`; see §3a)
@@ -125,6 +125,17 @@ The Worker passes the host from `request.url`. The grant is `authenticated` only
 is not distinguishable from a tenant with no issuers. What stays visible is what a visitor of that
 host could learn by starting a sign-in there.
 
+**A pre-sign-in companion ([#557](https://github.com/TerraOI/TerraOI/issues/557), decided 2026-12-18):
+whether Microsoft sign-in is offered on the routed host.** `entra_sign_in_available_v1(p_host text)`
+returns one boolean: whether the tenant behind the host has at least one allowed Entra issuer. The
+issuer list is the one source of truth for whether Microsoft sign-in can work, so it also decides
+whether the login page shows the button, and the button stays hidden until provisioning adds an issuer.
+The read has the guards of the issuer read above and is keyed on the host alone. An unknown host, an
+inactive one, a suspended organisation and a tenant with no issuers all answer `false`. It never
+returns an issuer id, and the issuer read stays closed to `anon`. The grant is `anon` only: the login
+page asks before sign-in with the publishable key, even when the browser holds a session, so
+`authenticated` has no caller.
+
 This is deliberately narrow. When the page path wires its `TenancyStore` for real, that store's
 `findMembership(organisationId, userId)` should lose its user argument too, and any new read that
 runs *after* a context exists goes through `withTenantRpc`, not here.
@@ -151,6 +162,13 @@ means "the revocation ran", including when zero rows were revoked
 
 - The access token is used while live; inside a 60-second skew before `token_expires_at` the Worker refreshes
   it with the stored refresh token (`grant_type=refresh_token`, anon/publishable key only).
+- Chat uses a 10-minute (600 s) skew instead ([#684](https://github.com/TerraOI/TerraOI/issues/684)). A run
+  reads one token and uses it again for the check before delivery and for saving the answer, and from the
+  configured limits (not measured) it can take about 4 minutes. The chat session reader passes the margin,
+  so chat requests and answer ratings both get it; every other caller keeps 60 seconds. The failed-refresh
+  rule below is unchanged, so a run that starts on the stored token may still end as `unavailable`. A
+  sign-out during a run is not noticed by this change. A release that raises the stage deadline or adds
+  model stages must revisit the margin.
 - Supabase rotates the refresh token on use, so the new pair **overwrites** the old one in the same row
   (`rotate_session_tokens_v1` updates only a row that is still live and returns whether it did). The session
   id, the row key and the cookie never change, so a live browser is not signed out by a rotation.
@@ -164,8 +182,9 @@ means "the revocation ran", including when zero rows were revoked
 - The session's own lifetime is fixed at issue: refreshing tokens does **not** extend `expires_at`. 8 hours is
   the theft window; a longer stay means a new sign-in, not a sliding cookie.
 - Retention: expired rows and rows revoked more than the grace interval ago are deleted by
-  `prune_expired_sessions_v1`; wiring it to `pg_cron` is a §20.8 human step, mirroring
-  `intake.prune_pilot_inquiries()`.
+  `prune_expired_sessions_v1`. `pg_cron` runs it daily at 03:37 UTC with the default 7-day grace
+  interval, scheduled by `20261223010000_session_prune_cron.sql`
+  ([#562](https://github.com/TerraOI/TerraOI/issues/562)); no manual step is needed.
 
 ### 6. The encryption key: binding and lifetime
 

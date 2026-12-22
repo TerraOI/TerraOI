@@ -382,6 +382,31 @@ describe("other service or collection (D-13)", () => {
   );
 });
 
+describe("a returned row wrong in one field only fails the whole search", () => {
+  const exactRows = (hit: CorpusRow): Reply => ({ status: 200, body: [{ ...columns(hit, 0), o_match_kind: "body_phrase" }] });
+  const asked = () => input({ projectId: PROJECT_SITE_A });
+
+  it.each([
+    ["organisation", { org: ORG_COMPANY2 }],
+    ["service", { service: OTHER_SERVICE }],
+    ["collection", { collection: UNBOUND }],
+    ["project", { project: PROJECT_SITE_B }],
+  ])("%s", async (_field, wrong) => {
+    scripted = { exact_lookup_v1: exactRows(row({ project: PROJECT_SITE_A, ...wrong })) };
+    await expect(adapter().search(asked())).resolves.toMatchObject({ packs: [], diagnostics: "backend_failure" });
+  });
+
+  it.each([
+    ["the asked project", PROJECT_SITE_A],
+    ["no project (tenant-wide)", null],
+  ])("the same row right in every field is used, with %s", async (_label, project) => {
+    scripted = { exact_lookup_v1: exactRows(row({ project })) };
+    const outcome = await adapter().search(asked());
+    expect(outcome.diagnostics).toBe("ok");
+    expect(outcome.packs).toHaveLength(1);
+  });
+});
+
 /** The compose step, over the real gateway with one scripted provider, fed by the adapter. */
 async function turn(options: { accessToken?: string | null; collectionIds?: readonly string[]; question?: string } = {}) {
   const provider = fakeAdapter("local_box", [
@@ -508,6 +533,13 @@ describe("question length (behaviour of the merged planner; #681 is undecided)",
   it("over 200 characters skips the exact lane and searches", async () => {
     const outcome = await adapter().search(input({ question: `${QUESTION} `.repeat(12) }));
     expect(outcome.diagnostics).toBe("ok");
+    expect(seen.map((call) => call.path)).toEqual(["/rest/v1/rpc/search_corpus_v1"]);
+  });
+
+  it("a long question that finds nothing is no evidence, not a failure: the exact lane was skipped, not broken", async () => {
+    scripted = { search_corpus_v1: emptyResult("no_accessible_evidence") };
+    const outcome = await adapter().search(input({ question: `${QUESTION} `.repeat(12) }));
+    expect(outcome).toMatchObject({ packs: [], diagnostics: "no_accessible_evidence" });
     expect(seen.map((call) => call.path)).toEqual(["/rest/v1/rpc/search_corpus_v1"]);
   });
 

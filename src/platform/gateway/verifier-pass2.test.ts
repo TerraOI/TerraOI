@@ -12,6 +12,7 @@ import {
   answered,
   fakeAdapter,
   failed,
+  M1_ENDPOINTS,
   PROVIDER_ROWS,
   recordingMeter,
   registryOf,
@@ -724,5 +725,61 @@ describe("a reply that judges one claim more than once fails that claim closed",
       { claimId: "c1", status: "supported" },
       { claimId: "c2", status: "supported" },
     ]);
+  });
+});
+
+describe("a ledger fault during pass 2 is not a verdict on the claims (issue #605)", () => {
+  const TWO_VERIFIERS: FixtureOptions = {
+    endpoints: M1_ENDPOINTS.map((endpoint) =>
+      endpoint.providerKey === "workers_ai"
+        ? { ...endpoint, verifierModel: { model: "hosted-beta-v", evalSetVersion: "ev-0001" } }
+        : endpoint,
+    ),
+  };
+  const VERIFY_INPUT = {
+    claims: [chunkClaim("c1", "Calibration is required.", "Calibrate the antenna")],
+    evidence: EVIDENCE,
+    route: INTERNAL_ROUTE,
+    tenantPolicy: undefined,
+    composedWith: META_BASE.composedWith,
+  };
+  const UNSUPPORTED = [{ claimId: "c1", status: "unsupported", reason: "verifier_unavailable" }];
+
+  it("a rejected reconcile makes verify() reject, without the ledger's own text", async () => {
+    const h = harness({
+      claude: [answered(JSON.stringify({ verdicts: [{ claimId: "c1", status: "supported" }] }), "hosted-gamma")],
+    });
+    h.deps.meter.reconcile = () => Promise.reject(new Error("synthetic ledger text"));
+    const port = createSemanticVerifier(h.deps, { ...META_BASE, verifyChain: ["claude"] });
+    const error = await port.verify(VERIFY_INPUT).then(
+      () => undefined,
+      (thrown: unknown) => thrown,
+    );
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).not.toContain("synthetic ledger text");
+  });
+
+  it("a refused reserve still fails closed as unsupported (#549)", async () => {
+    const h = harness({ claude: [failed("connection")] });
+    h.deps.meter.reserve = () => Promise.reject(new Error("synthetic refusal"));
+    const port = createSemanticVerifier(h.deps, { ...META_BASE, verifyChain: ["claude"] });
+    const result = await port.verify(VERIFY_INPUT);
+    expect(result.verdicts).toEqual(UNSUPPORTED);
+    expect(result.attempts).toEqual([]);
+  });
+
+  it("so does a reserve refused after an earlier verifier attempt failed and was reconciled", async () => {
+    const h = harness({ claude: [failed("connection")], workers_ai: [failed("connection")] }, TWO_VERIFIERS);
+    const reserve = h.deps.meter.reserve;
+    h.deps.meter.reserve = (input) =>
+      input.providerKey === "workers_ai" ? Promise.reject(new Error("synthetic refusal")) : reserve(input);
+    const port = createSemanticVerifier(h.deps, {
+      ...META_BASE,
+      minVerifierTier: "medium",
+      verifyChain: ["claude", "workers_ai"],
+    });
+    const result = await port.verify(VERIFY_INPUT);
+    expect(result.verdicts).toEqual(UNSUPPORTED);
+    expect(result.attempts).toMatchObject([{ providerKey: "claude", reconciled: "released" }]);
   });
 });

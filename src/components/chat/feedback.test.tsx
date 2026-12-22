@@ -186,7 +186,8 @@ describe("AnswerFeedback (T-302 PR-2)", () => {
     fireEvent.click(send);
 
     await waitFor(() => expect(screen.queryByLabelText("Your correction")).toBeNull());
-    expect(document.activeElement).toBe(button("Suggest correction"));
+    // The effect that moves focus runs after the commit that removes the editor.
+    await waitFor(() => expect(document.activeElement).toBe(button("Suggest correction")));
     expect(button("Suggest correction").getAttribute("aria-pressed")).toBe("true");
   });
 

@@ -16,7 +16,7 @@ The single description of **where things go** in TerraOI. `scripts/check-structu
 | `brand/` | TerraOI Brand Kit, a design source ([brand/README.md](../brand/README.md)) | Supervisor |
 | `public/` | Static files served as-is by Next.js | Shared |
 | `scripts/` | Repository policy checks and dev tooling ([scripts/README.md](../scripts/README.md)) | Shared |
-| `docs/` | Plan, coordination, tasks, decisions, status, operator runbooks under `runbooks/` ([#74](https://github.com/TerraOI/TerraOI/issues/74)), and `BACKLOG.md`, the register of unowned or blocked work ([docs/README.md](README.md)) | Supervisor |
+| `docs/` | Plan, coordination, tasks, decisions, status, operator runbooks under `runbooks/` ([#74](https://github.com/TerraOI/TerraOI/issues/74)), packet evidence captures under `evidence/T-NNN/`, and `BACKLOG.md`, the register of unowned or blocked work ([docs/README.md](README.md)) | Supervisor |
 | `.github/` | CI/CD workflows, CODEOWNERS, PR/issue templates, labels | Supervisor |
 | `.claude/` | Supervisor's Claude Code commands | Supervisor |
 | Root config | `package.json`, `pnpm-lock.yaml`, `tsconfig.json`, `eslint.config.mjs`, `vitest.config.ts`, `next.config.ts`, `open-next.config.ts`, `wrangler.jsonc`, `.nvmrc`, `.gitignore`, `.gitattributes` (LF everywhere) | Shared |
@@ -49,6 +49,7 @@ Allowed platform modules (plan §3.3): `tenancy`, `identity`, `policy`, `brandin
 | Task packet | `docs/tasks/T-NNN-kebab-name.md` | `T-101-host-resolver.md` |
 | Decision record | `docs/decisions/NNNN-kebab-name.md` | `0001-core-contracts.md` |
 | Weekly status | `docs/status/YYYY-Www.md` (ISO week) | `2026-W45.md` |
+| Evidence capture | `docs/evidence/T-NNN/kebab-name.png`, with a `README.md` in the folder saying what each shows and how it was taken | `docs/evidence/T-204/chat-customer-375.png` |
 | Plan | `docs/plan/TerraOI-plan-vX.Y.md`; older versions go to `docs/plan/archive/` unchanged | `TerraOI-plan-v1.3.md` |
 | Migration | `supabase/migrations/YYYYMMDDHHMMSS_snake_name.sql` (UTC), one per PR | `20261110090000_tenancy_core.sql` |
 | pgTAP test | `supabase/tests/database/NNN_topic.test.sql` | `010_tenancy.test.sql` |
