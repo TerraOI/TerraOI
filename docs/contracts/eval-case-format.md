@@ -96,8 +96,9 @@ a field of a case file. It describes what a run produced, and belongs to F35's p
 `expectedSource` is a **review aid**: page, section and sheet-cell strings exist so a lead can find the
 passage. They are never a citation and F35 must not score against them. The review reads do take source
 version ids from it: every UUID in `expectedSource` counts as one, and a `sourceVersionId:` label (in any
-spelling) followed by anything else, such as "none", withholds the case from everyone. Leave the label out
-when there is no id ([ADR-0016](../decisions/0016-eval-case-source-readability.md)).
+spelling) followed by anything else, such as "none", withholds the case from everyone. So does the
+UUID of anything else, such as a chunk, a collection or an object key: put only source version ids there,
+directly after the label, and leave the label out when there is no id ([ADR-0016](../decisions/0016-eval-case-source-readability.md)).
 
 An **approved** case is bound to what the platform can prove. Each entry of `expectedEvidence` must be
 expressible as the `chunk` member of `EvidenceRef`

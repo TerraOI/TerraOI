@@ -17,7 +17,7 @@
 ## What "done" looks like for one rehearsal cycle
 
 1. One "Suggest correction" on a **synthetic** staging tenant produces a `draft` case.
-2. The case carries a locator (collection / source version / chunk id shape as the contract requires) and **zero** quoted client sentences.
+2. The case carries a locator (collection / source version / chunk id shape as the contract requires, in `expectedEvidence`; the only UUID allowed in `expectedSource` is a source version id) and **zero** quoted client sentences.
 3. The next F35 run's result set does not contain that case, before or after an eligible reviewer sets `approvedBy` / `approvedAt` (pilot cases are omitted from export, #102).
 4. The register row cites the run ids and labels the cycle Observed or Planned with the named blocker.
 
