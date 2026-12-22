@@ -43,15 +43,22 @@ jobs:
           [ "$open" = "0" ] || { echo "::error::$open policy-violation issue(s) open; staging deploys stay blocked."; exit 1; }
       # main-guard starts from the last commit it judged, so its pass also covers pushes that ran no
       # workflow. The check below sees only this push. Only this repository's push, schedule and
-      # manual runs count: a pull_request run from a head branch named main runs the PR's copy.
+      # manual runs count: a pull_request run from a head branch named main runs the PR's copy. As in
+      # main-guard, a pass counts only if its check step passed.
       - name: main-guard passed for this commit
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           for _ in $(seq 40); do
-            verdict=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/main-guard.yml/runs?branch=main&head_sha=$GITHUB_SHA&per_page=20" --jq '[.workflow_runs[] | select((.event == "push" or .event == "schedule" or .event == "workflow_dispatch") and .head_repository.full_name == env.GITHUB_REPOSITORY)][0] | "\(.status) \(.conclusion)"') || verdict=unknown
+            verdict=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/main-guard.yml/runs?branch=main&head_sha=$GITHUB_SHA&per_page=20" --jq '[.workflow_runs[] | select((.event == "push" or .event == "schedule" or .event == "workflow_dispatch") and .head_repository.full_name == env.GITHUB_REPOSITORY)][0] | "\(.status) \(.conclusion) \(.id)"') || verdict=unknown
             case "$verdict" in
-              "completed success") exit 0 ;;
+              "completed success "*)
+                check=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/${verdict##* }/jobs" --jq '[.jobs[].steps[]? | select(.name == "Every new commit came through a merged PR") | .conclusion][0]') || check=unknown
+                case "$check" in
+                  success) exit 0 ;;
+                  unknown) ;; # the API did not answer: ask again
+                  *) echo "::error::main-guard's check step did not pass for $GITHUB_SHA ($check)."; exit 1 ;;
+                esac ;;
               completed*) echo "::error::main-guard did not pass for $GITHUB_SHA ($verdict)."; exit 1 ;;
             esac
             sleep 15

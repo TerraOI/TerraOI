@@ -86,7 +86,18 @@ describe("main-guard baseline: the range starts at the last commit the guard jud
     expect(baseline({ routes: { ...history(run(3, SKIPPED, "failure"), run(2, OLD)), "/runs/3/jobs": jobs("failure", "skipped"), ...ahead(OLD) } }).start).toBe(OLD));
 
   it("uses the push's own range when a later push was judged first", () =>
-    expect(baseline({ routes: { ...history(run(1, OLD)), [`/compare/${OLD}...`]: { status: "behind" } } }).start).toBe(BEFORE));
+    expect(baseline({ routes: { ...history(run(1, OLD)), [`/compare/${OLD}...`]: { status: "behind" }, ...ahead(BEFORE) } }).start).toBe(BEFORE));
+
+  // A force-push with no run, then a push back onto a descendant of the judged commit: BEFORE is on a
+  // side line no run judged, so it must not supply the guard.
+  it.each([
+    ["ahead of the baseline", { [`/compare/${OLD}...${BEFORE}`]: { status: "diverged" }, ...ahead(OLD) }],
+    ["behind the baseline", { [`/compare/${OLD}...`]: { status: "behind" }, [`/compare/${BEFORE}...${OLD}`]: { status: "diverged" } }],
+  ])("never trusts a BEFORE that diverged from the judged commit, with the push %s", (_n, compare) => {
+    const r = baseline({ routes: { ...compare, ...history(run(1, OLD)) } });
+    expect(r.start).toBeNull();
+    expect(r.problem).toContain(`${BEFORE} is diverged relative to ${OLD}`);
+  });
 
   it.each([
     ["a pull_request run from a head branch named main", { event: "pull_request" }],
@@ -148,18 +159,48 @@ describe.skipIf(process.platform === "win32" && !process.env.MSYSTEM)("main-guar
   });
   it("passes when the guard passes", () => expect(check({ STATE: "trusted", BEFORE })).toMatchObject({ status: 0, out: "" }));
   it("marks a blocked push recorded once the open issue has the comment", () => {
-    const r = check({ STATE: "blocked", OPEN_ISSUES: "7", PUSH_BEFORE: SKIPPED });
+    const r = check({ STATE: "blocked", OPEN_ISSUES: "7", BEFORE: SKIPPED, PUSH_BEFORE: BEFORE });
     expect(r).toMatchObject({ status: 1, out: "recorded=true\n" });
     expect(r.gh).toContain("issue comment 7");
     expect(r.gh).toContain(`${SKIPPED}..${AFTER}`);
     expect(r.gh).toContain("forced: n/a");
+    expect(r.gh).not.toContain("no starting point");
+  });
+  it("comments on a blocked push with no starting point but does not count it as judged", () => {
+    const r = check({ STATE: "blocked", OPEN_ISSUES: "7", PUSH_BEFORE: SKIPPED, PROBLEM: "GitHub API /x -> 500" });
+    expect(r).toMatchObject({ status: 1, out: "" });
+    expect(r.gh).toContain(`${SKIPPED}..${AFTER}`);
+    expect(r.gh).toContain("no starting point was found (GitHub API /x -> 500)");
   });
   it("opens a new issue instead when the comment fails, and does not claim it was recorded", () => {
     const r = check({ STATE: "blocked", OPEN_ISSUES: "7", BEFORE, GH_FAILS: "1" });
     expect(r.out).toContain("violations<<EOF");
     expect(r.out).not.toContain("recorded=true");
   });
-  it("says why no trusted guard could be loaded", () => expect(check({ STATE: "unloadable", PROBLEM: "x is diverged relative to y" }).out).toContain("diverged"));
+  it("says why no trusted guard could be loaded, and which range to review", () => {
+    const { out } = check({ STATE: "unloadable", PROBLEM: "x is diverged relative to y", PUSH_BEFORE: SKIPPED });
+    expect(out).toContain("diverged");
+    expect(out).toContain(`${SKIPPED}..${AFTER}`);
+    expect(out).toContain("earlier commits may be unverified too");
+  });
+  it("names the judged range when the starting point is known but its guard could not be loaded", () =>
+    expect(check({ STATE: "unloadable", BEFORE: OLD, PUSH_BEFORE: SKIPPED }).out).toContain(`${OLD}..${AFTER}`));
+
+  // deploy-staging's gate, with a gh that answers the run list and then that run's check step.
+  it.each([
+    ["accepts a pass whose check step passed", "completed success 5", "success", 0],
+    ["refuses a pass whose check step was skipped", "completed success 5", "skipped", 1],
+    ["refuses a failed run", "completed failure 5", "success", 1],
+    ["refuses when no verdict arrives", "null null null", "", 1],
+  ])("the deploy gate %s", (_n, verdict, step, status) => {
+    const gate = deploy.split("- name: main-guard passed for this commit\n")[1].split("        run: |\n")[1].split("\n      - name:")[0].replace(/^ {10}/gm, "");
+    const fake = 'sleep() { :; }\ngh() { case "$2" in */jobs*) echo "$STEP" ;; *) echo "$VERDICT" ;; esac; }\n';
+    const done = spawnSync("bash", ["-e", "-o", "pipefail", "-c", fake + gate], {
+      encoding: "utf8",
+      env: { ...process.env, GITHUB_REPOSITORY: "o/r", GITHUB_SHA: AFTER, VERDICT: verdict, STEP: step },
+    });
+    expect(done.status, done.stdout + done.stderr).toBe(status);
+  });
 });
 
 describe("main-guard and deploy-staging wiring", () => {
@@ -178,5 +219,6 @@ describe("main-guard and deploy-staging wiring", () => {
     expect(deploy).toContain("main-guard.yml/runs?branch=main&head_sha=$GITHUB_SHA");
     expect(deploy).toContain('select((.event == "push" or .event == "schedule" or .event == "workflow_dispatch") and .head_repository.full_name == env.GITHUB_REPOSITORY)');
     expect(deploy).toContain("actions: read");
+    expect(deploy).toContain(`select(.name == "${CHECK}")`);
   });
 });

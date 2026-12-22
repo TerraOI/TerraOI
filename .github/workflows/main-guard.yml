@@ -78,17 +78,24 @@ jobs:
               if (String(run.id) !== self && (await judged(run))) { last = run.head_sha; break; }
             }
             if (!last) throw new Error("no earlier run judged a commit");
-            const { status } = await api(`/compare/${last}...${after}`);
+            // How `head` stands to `base`: ahead, identical, behind or diverged.
+            const compare = async (base, head) => (await api(`/compare/${base}...${head}`)).status;
+            const status = await compare(last, after);
             let start;
-            if (status === "ahead" || status === "identical") start = last;
-            else if (status === "behind" && before) start = before; // a later push was judged first
-            else throw new Error(`${last} is ${status} relative to ${after}`);
-            // A push never judges less than its own range: if the baseline is not BEFORE or an
-            // ancestor of it, start from BEFORE.
-            if (before && start === last && last !== before) {
-              const { status: sinceBefore } = await api(`/compare/${last}...${before}`);
-              if (sinceBefore !== "ahead" && sinceBefore !== "identical") start = before;
-            }
+            // BEFORE supplies the guard only when it is an ancestor of the judged commit. A BEFORE on
+            // a side line (a force-push that ran no workflow) was judged by no run: fail closed.
+            if (status === "ahead" || status === "identical") {
+              start = last;
+              // A push never judges less than its own range.
+              const own = before && before !== last ? await compare(last, before) : "identical";
+              if (own === "behind") start = before;
+              else if (own !== "ahead" && own !== "identical") throw new Error(`${before} is ${own} relative to ${last}`);
+            } else if (status === "behind" && before) {
+              // A later push was judged first.
+              const covered = await compare(before, last);
+              if (covered !== "ahead" && covered !== "identical") throw new Error(`${before} is ${covered} relative to ${last}`);
+              start = before;
+            } else throw new Error(`${after} is ${status} relative to ${last}`);
             appendFileSync(output, `start=${start}\n`);
             console.log(`Judging ${start}..${after}`);
           } catch (e) {
@@ -140,6 +147,10 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
+          range="${BEFORE:-${PUSH_BEFORE:-unknown}}..$AFTER"
+          # Without a starting point, only this push's own range is known; say so wherever it is recorded.
+          gap=""
+          [ -n "$BEFORE" ] || gap="; no starting point was found${PROBLEM:+ ($PROBLEM)}, so earlier commits may be unverified too"
           case "$STATE" in
             trusted)
               # The pre-push list and the pushed list, unioned: a removal never narrows protection.
@@ -157,21 +168,21 @@ jobs:
               fi
               # Record this push on every open issue, so nothing lands unseen while main is blocked;
               # the supervisor reviews these ranges before closing. If the comment fails, open a new
-              # issue instead (via `violations`), so the push is always recorded somewhere.
-              range="${BEFORE:-${PUSH_BEFORE:-unknown}}..$AFTER"
-              note="Another push reached \`main\` while this issue is open and was **not** verified: \`$range\` (forced: ${FORCED:-n/a}). Review this range too before closing. Run: $RUN_URL"
+              # issue instead (via `violations`), so the push is always recorded somewhere. With no
+              # starting point the run does not count as judged: a later run then reaches back over it.
+              note="Another push reached \`main\` while this issue is open and was **not** verified: \`$range\` (forced: ${FORCED:-n/a})$gap. Review this range too before closing. Run: $RUN_URL"
               for n in $OPEN_ISSUES; do
                 gh issue comment "$n" --repo "$GITHUB_REPOSITORY" --body "$note" || recorded=no
               done
               if [ "${recorded:-yes}" = "no" ]; then
-                printf 'violations<<EOF\n%s\nEOF\n' "- \`$range\`: pushed while policy-violation issue(s) $OPEN_ISSUES were open; not verified" >> "$GITHUB_OUTPUT"
-              else
+                printf 'violations<<EOF\n%s\nEOF\n' "- \`$range\`: pushed while policy-violation issue(s) $OPEN_ISSUES were open; not verified$gap" >> "$GITHUB_OUTPUT"
+              elif [ -n "$BEFORE" ]; then
                 echo "recorded=true" >> "$GITHUB_OUTPUT"
               fi
               echo "::error::Policy-violation issue(s) $OPEN_ISSUES open; this push is recorded there and main stays unverified until the supervisor closes them."
               exit 1 ;;
             *)
-              printf 'violations<<EOF\n%s\nEOF\n' "- \`(guard)\`: the guard could not be loaded from the last judged commit (${BEFORE:-none found}${PROBLEM:+: $PROBLEM}); no pushed code was run to judge this push" >> "$GITHUB_OUTPUT"
+              printf 'violations<<EOF\n%s\nEOF\n' "- \`$range\`: the guard could not be loaded from the last judged commit; no pushed code was run to judge this push$gap" >> "$GITHUB_OUTPUT"
               echo "::error::The trusted guard could not be loaded; failing closed."
               exit 1 ;;
           esac
