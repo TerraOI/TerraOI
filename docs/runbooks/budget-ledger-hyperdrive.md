@@ -47,10 +47,11 @@ Unit and pgTAP suites prove the SQL authority and MeterPort / F22 writers. They 
 
 The extraction Worker needs its own `BUDGET_DB` binding in `workers/wrangler.jsonc`, to the same role. `src/platform/gateway/embed.ts` reserves every embedding request through it. While it is unbound, index jobs wait and nothing is sent.
 
-Before indexing starts, the `OWNER` creates each organization's account with `ensure_account_v1`. When choosing its numbers:
+Before indexing starts, the `OWNER` creates each organization's account with `ensure_account_v1`. **Choose the numbers first: only the first call counts.** A later call with other numbers succeeds and changes nothing, and no function changes an existing account. Today that takes an owner-run SQL update of `public.budget_accounts`.
 
-- **Indexing and chat share the daily and monthly ceilings.** A document is reserved as a whole before any of it is sent. One that needs more units than the daily ceiling is never indexed: it waits, costs nothing and never fails, so set the ceiling above the largest document.
-- **A document being indexed holds one run slot,** for a few minutes at most. With a cap of 1, that organization's chat is refused meanwhile, so allow at least one more than chat needs.
+- **Indexing and chat share the daily and monthly ceilings.** A document is reserved as a whole before any of it is sent. One that needs more units than either ceiling is never indexed: nothing is sent and it never fails. It is tried again about every five minutes, and may hold the remaining units for a moment each time. Set both ceilings above the largest document.
+- **Each document being indexed holds one run slot** (`concurrent_run_cap`), usually briefly and for about 200 seconds at worst. A new pull starts every minute, so if pulls overlap, about four documents of one organization can hold slots at once. Set the cap about four above what chat needs, or its chat can be refused with `concurrent run cap exceeded`.
+- **After a crash** the slot and the units stay taken until a later reservation of that organization settles rows older than 10 minutes, at full cost ([#605](https://github.com/TerraOI/TerraOI/issues/605)).
 
 ## Out of scope
 

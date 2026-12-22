@@ -80,5 +80,5 @@ shadow re-index runbook (§8.3, later), OCR inputs (T-211/T-212).
 - Publish lease + `index_succeeded` → publish enqueue + cloud publish consumer
   (`publish_version_v1`): **this T-113 follow-up** (skeleton auto-publish; review/revoke policy
   moves to **T-213** ([T-213](./T-213-review-publish-revoke.md))).
-- Index-time embedding ([#552](https://github.com/TerraOI/TerraOI/issues/552) ruling): the gateway's `embedPinned` (T-115), and `workers/index-embed.ts` over `job_api.embedding_indexes_for_lease_v1` and `job_api.release_index_job_v1`. It stays idle until the owner binds `CONFIG_DB`, `TOI_WORKERS_AI_ACCOUNT_ID` and `TOI_WORKERS_AI_TOKEN` on the extraction Worker.
+- Index-time embedding ([#552](https://github.com/TerraOI/TerraOI/issues/552) ruling): the gateway's `embedPinned` (T-115), and `workers/index-embed.ts` over `job_api.embedding_indexes_for_lease_v1` and `job_api.release_index_job_v1`. It stays idle until the owner binds `CONFIG_DB`, `BUDGET_DB` ([#703](https://github.com/TerraOI/TerraOI/issues/703)), `TOI_WORKERS_AI_ACCOUNT_ID` and `TOI_WORKERS_AI_TOKEN` on the extraction Worker.
 - Still owed for end-to-end: those three bindings on staging, and evidence on [#38](https://github.com/TerraOI/TerraOI/issues/38) / [#6](https://github.com/TerraOI/TerraOI/issues/6).

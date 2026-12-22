@@ -643,6 +643,7 @@ describe("embedPinned — every request is reserved and closed (plan §12.3; #70
   it.each<[string, () => Response | Promise<Response>, "released" | "ambiguous"]>([
     ["a refused key", () => new Response("", { status: 401 }), "released"],
     ["a rejected request", () => new Response("", { status: 422 }), "released"],
+    ["a missing route", () => new Response("", { status: 404 }), "released"],
     ["a rate limit", () => new Response("", { status: 429 }), "released"],
     ["no connection", () => Promise.reject(new TypeError("synthetic")), "released"],
     ["a server error", () => new Response("", { status: 500 }), "ambiguous"],
