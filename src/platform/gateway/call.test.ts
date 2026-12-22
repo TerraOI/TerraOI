@@ -230,6 +230,40 @@ describe("chain walking in cost order (plan §12.4, F38)", () => {
   });
 });
 
+describe("a payload-caused failure never opens the shared circuit (issue #606)", () => {
+  const cases: Array<[string, AdapterCallOutcome]> = [
+    ["context overflow", failed("context_overflow")],
+    ["schema-failing answer", answered("not JSON", "open-weights-alpha")],
+    [
+      "cut-off answer",
+      answered("{", "open-weights-alpha", { finishReason: "length" }),
+    ],
+  ];
+  for (const [what, outcome] of cases) {
+    it(`three calls ending in a ${what} leave the provider available to the next caller`, async () => {
+      const h = harness({
+        local_box: [
+          outcome,
+          outcome,
+          outcome,
+          answered(JSON.stringify({ answer: "ok" }), "open-weights-alpha"),
+        ],
+      });
+      const call = () =>
+        callModelGateway(
+          baseInput({ dataClass: "restricted", chain: ["local_box"] }),
+          h.deps,
+        );
+      for (let i = 0; i < 3; i += 1) expect((await call()).ok).toBe(false);
+
+      const next = await call();
+      if (!next.ok) throw new Error(`expected an answer, got ${next.reason}`);
+      expect(next.providerKey).toBe("local_box");
+      expect(next.skipped).toEqual([]);
+    });
+  }
+});
+
 describe("clearance is never relaxed to find a provider (AGENTS.md §4.3)", () => {
   it("a client_confidential payload produces zero calls to DeepSeek, OpenRouter and Workers AI", async () => {
     const h = harness({
@@ -282,7 +316,7 @@ describe("clearance is never relaxed to find a provider (AGENTS.md §4.3)", () =
 
   it("a restricted payload with the local box offline returns unavailable and never falls through to the cloud", async () => {
     const book = new CircuitBook({ openAfterFailures: 1, cooldownMs: 60_000 });
-    book.recordFailure("local_box", T0);
+    book.recordFailure("local_box", T0, "server_error");
     const h = harness(
       {
         local_box: [answered("never", "open-weights-alpha")],
@@ -1324,7 +1358,7 @@ describe("provider and ledger faults stay inside the gateway (issue #605 ruling 
           },
         );
         // One earlier failure, so that a success is visible as a reset.
-        h.book.recordFailure("local_box", T0);
+        h.book.recordFailure("local_box", T0, "server_error");
         if (ledgerDown) failReconcile(h);
         const result = await callModelGateway(
           baseInput({ chain: ["local_box", "claude"], runAuditMeta: RUN_AUDIT_META }),

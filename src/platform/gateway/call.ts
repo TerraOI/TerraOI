@@ -649,7 +649,7 @@ export async function callModelGateway<T>(
             ? null
             : outcome.usage.inputUnits + outcome.usage.outputUnits,
         );
-        deps.health.recordFailure(entry.providerKey, clock());
+        deps.health.recordFailure(entry.providerKey, clock(), attempt.outcome);
         if (!metered) return fail("budget_authority_unavailable");
         previousPosition = entry.chainPosition;
         advanceReason = FAILURE_TO_PROGRESS_REASON[attempt.outcome];
@@ -749,7 +749,7 @@ export async function callModelGateway<T>(
       outcome.possiblyBilled ? "ambiguous" : "released",
     );
     finishFree(outcome.possiblyBilled ? null : 0);
-    deps.health.recordFailure(entry.providerKey, clock());
+    deps.health.recordFailure(entry.providerKey, clock(), kind);
     if (kind === "rate_limited")
       deps.health.noteQuotaExhausted(entry.providerKey, true);
     if (!metered) return fail("budget_authority_unavailable");
