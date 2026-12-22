@@ -1,6 +1,6 @@
 # ADR-0015 Branded ServiceKey and ExpertKey
 
-Status: **proposed** (accepted when the supervisor approves the protected `src/contracts/` change) · Date: 2026-12-22 · Deciders: wyu610 (implementation); supervisor on merge of protected `src/contracts/`
+Status: **accepted** — the owner's decision, given in chat on 2026-12-22 and recorded on [#701](https://github.com/TerraOI/TerraOI/pull/701#issuecomment-7965184332), including the two choices beyond ruling #83 (no cast helper; later moving plain-string key fields to these types needs no new ADR) · Date: 2026-12-22 · Deciders: supervisor ([#83](https://github.com/TerraOI/TerraOI/issues/83) ruling, 2026-11-09; acceptance 2026-12-22); wyu610 (implementation)
 Plan refs: §6.1 (service and expert definitions), §14.1 (eval cases); [#83](https://github.com/TerraOI/TerraOI/issues/83), [#444](https://github.com/TerraOI/TerraOI/issues/444)
 
 ## Context
