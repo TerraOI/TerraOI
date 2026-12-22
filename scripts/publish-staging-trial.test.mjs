@@ -3,13 +3,15 @@
 // Nothing here opens a socket: `connect` is injected, and the fake below keeps a small catalog with
 // real transaction semantics (a throw discards the working copy, a read-only transaction refuses a
 // write), so "dry run writes nothing" and "rollback on failure" are checked on state, not on mocks.
+import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import postgres from "postgres";
 import { describe, expect, it, vi } from "vitest";
 
-import { connectWithPostgres, identifyStaging, parseArgs, run, trialRecord } from "./publish-staging-trial.mjs";
+import { STAGING_PROJECT_REF_SHA256, connectWithPostgres, identifyStaging, parseArgs, run, trialRecord } from "./publish-staging-trial.mjs";
+import { checkReleaseConfig } from "./release-preflight.mjs";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -17,6 +19,7 @@ const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 // (see provision-tenant.test.mjs).
 const STAGING = "synthstagingrefaaaaa";
 const OTHER = "synthproductionrefbb";
+const PINNED = createHash("sha256").update(STAGING).digest("hex");
 const PASSWORD = "supersecretvalue";
 const SCHEME = "post" + "gres";
 const dsn = (user, host, tail = "/postgres", password = PASSWORD) => `${SCHEME}://${user}:${password}@${host}${tail}`;
@@ -69,7 +72,7 @@ function fakeDb({ status = "registered", promptStatus = "published", hosts = ["c
 
 async function invoke({ argv = ARGV, env = ENV, db = fakeDb(), ...rest } = {}) {
   const out = [];
-  const code = await run({ argv, env, connect: db.connect, log: (l) => out.push(l), ...rest });
+  const code = await run({ argv, env, connect: db.connect, log: (l) => out.push(l), pinnedRefHash: PINNED, ...rest });
   const printed = out.join("\n");
   // Every path through run() is held to this, not only the tests that are about it.
   for (const secret of [PASSWORD, STAGING, OTHER, `${SCHEME}://`]) expect(printed).not.toContain(secret);
@@ -147,19 +150,93 @@ describe("refusals before any connection", () => {
   });
 });
 
+describe("the pinned hash of the staging ref", () => {
+  it("refuses every run while it is unset or not a SHA-256, and says what the owner must do", async () => {
+    for (const pinnedRefHash of [null, "", "abc", PINNED.toUpperCase()]) {
+      const { code, printed, db } = await invoke({ argv: [...ARGV, "--apply"], pinnedRefHash });
+      expect(code).toBe(2);
+      expect(printed).toMatch(/STAGING_PROJECT_REF_SHA256 is not set.*Supabase dashboard.*--print-ref-hash.*PR/);
+      expect(db.connect).not.toHaveBeenCalled();
+    }
+  });
+
+  it("refuses another project even when the ref and the DSN agree and its database holds only staging hosts", async () => {
+    for (const url of [direct(OTHER), pooled(OTHER)]) {
+      const { code, printed, db } = await invoke({
+        argv: [...ARGV, "--apply"],
+        env: { SUPABASE_STAGING_PROJECT_REF: OTHER, OWNER_DB_URL: url },
+      });
+      expect(code).toBe(2);
+      expect(printed).toMatch(/is not the staging project pinned/);
+      expect(db.connect).not.toHaveBeenCalled();
+    }
+  });
+
+  it("the right ref still has to pass the DSN and the database checks", async () => {
+    const wrongDsn = await invoke({ env: { ...ENV, OWNER_DB_URL: direct(OTHER) } });
+    expect(wrongDsn.code).toBe(2);
+    expect(wrongDsn.printed).toMatch(/OWNER_DB_URL does not address/);
+    const wrongHosts = await invoke({ db: fakeDb({ hosts: ["company1.terraoi.app"] }) });
+    expect(wrongHosts.code).toBe(1);
+    expect(wrongHosts.db.connect).toHaveBeenCalledTimes(1);
+  });
+
+  it("run uses the shipped constant by default, which is unset or a SHA-256 and never this synthetic ref", async () => {
+    expect(STAGING_PROJECT_REF_SHA256 === null || /^[0-9a-f]{64}$/.test(STAGING_PROJECT_REF_SHA256)).toBe(true);
+    const { code, db } = await invoke({ pinnedRefHash: undefined });
+    expect(code).toBe(2);
+    expect(db.connect).not.toHaveBeenCalled();
+  });
+
+  it("the release preflight's secret and ref scan accepts the hash and still refuses the ref", () => {
+    const rules = (value) => checkReleaseConfig({ env: { staging: { vars: { X: value } } } }, "staging").findings.map((f) => f.rule);
+    expect(rules(PINNED)).toEqual(rules(""));
+    expect(rules(`https://${STAGING}.supabase.co`)).toContain("project-ref-in-config");
+  });
+});
+
+describe("--print-ref-hash", () => {
+  it("prints only the hash, needs neither the DSN nor a pinned hash, and connects to nothing", async () => {
+    const readConfig = vi.fn();
+    const { code, printed, db } = await invoke({
+      argv: ["--print-ref-hash"], env: { SUPABASE_STAGING_PROJECT_REF: ` ${STAGING}\n` }, pinnedRefHash: null, readConfig,
+    });
+    expect(code).toBe(0);
+    expect(printed).toBe(PINNED);
+    expect(db.connect).not.toHaveBeenCalled();
+    expect(readConfig).not.toHaveBeenCalled();
+  });
+
+  it("refuses a ref given as an argument, any other flag, and a missing or malformed ref", async () => {
+    for (const options of [
+      { argv: ["--print-ref-hash", STAGING] },
+      { argv: [`--print-ref-hash=${STAGING}`] },
+      { argv: ["--print-ref-hash", "--apply"] },
+      { argv: [...ARGV, "--print-ref-hash"] },
+      { argv: ["--print-ref-hash"], env: {} },
+      { argv: ["--print-ref-hash"], env: { SUPABASE_STAGING_PROJECT_REF: `https://${STAGING}.supabase.co` } },
+    ]) {
+      const { code, printed, db } = await invoke(options);
+      expect(code).toBe(2);
+      expect(printed).not.toMatch(/[0-9a-f]{64}/);
+      expect(db.connect).not.toHaveBeenCalled();
+    }
+  });
+});
+
 describe("identifyStaging", () => {
   it("accepts the direct and the pooler form, and returns the parsed target that is dialled", () => {
-    expect(identifyStaging(ENV)).toEqual({
+    expect(identifyStaging(ENV, PINNED)).toEqual({
       ok: true,
       secrets: [STAGING, PASSWORD, PASSWORD],
       target: { host: `db.${STAGING}.supabase.co`, port: 5432, username: "postgres", password: PASSWORD, database: "postgres" },
     });
-    const viaPooler = identifyStaging({ ...ENV, OWNER_DB_URL: pooled(STAGING) });
+    const viaPooler = identifyStaging({ ...ENV, OWNER_DB_URL: pooled(STAGING) }, PINNED);
     expect(viaPooler.target).toMatchObject({ username: `postgres.${STAGING}`, port: 6543 });
   });
 
   it("decodes an escaped password", () => {
-    const r = identifyStaging({ ...ENV, OWNER_DB_URL: dsn("postgres", `db.${STAGING}.supabase.co`, "/postgres", "p%40ss") });
+    const r = identifyStaging({ ...ENV, OWNER_DB_URL: dsn("postgres", `db.${STAGING}.supabase.co`, "/postgres", "p%40ss") }, PINNED);
     expect(r.target.password).toBe("p@ss");
   });
 });
@@ -226,7 +303,6 @@ describe("dry run", () => {
     expect(printed).toMatch(/uav-expert-system@1\.0\.0/);
     expect(printed).toMatch(/permanently uses up that version on staging for the gated F36 publication/);
     expect(printed).toMatch(/registered only for the trial is the safer choice/);
-    expect(printed).toMatch(/Before --apply, check .*Supabase dashboard/);
     expect(printed).not.toContain("| Observed |");
     expect(db.end).toHaveBeenCalledTimes(1);
   });
@@ -368,7 +444,7 @@ describe("trialRecord", () => {
 });
 
 describe("connectWithPostgres", () => {
-  const target = identifyStaging(ENV).target;
+  const target = identifyStaging(ENV, PINNED).target;
 
   it("dials the checked target over TLS and passes the transaction mode through", async () => {
     const unsafe = vi.fn(async () => [{ n: 1 }]);

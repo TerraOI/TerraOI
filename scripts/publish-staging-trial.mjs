@@ -6,30 +6,40 @@
 // and only the owner, may publish one named version on the STAGING project with this script. It is not
 // in a migration, no workflow calls it, and a trial is not evidence for F36 or M1-PILOT.
 //
-// How the target is identified. The repo holds no staging project ref on purpose (release-preflight.mjs
-// refuses one in config), so two independent facts must agree:
-//   1. before any connection: the ref in SUPABASE_STAGING_PROJECT_REF (the name deploy-staging.yml
-//      uses) must be the project the DSN addresses, by its Supabase host or its pooler user;
-//   2. in the transaction, before any write: the database must hold at least one tenant host, and
-//      wrangler.jsonc must route every one of them under env.staging. This catches a production ref
-//      pasted into the staging variable, unless that production database holds only staging hosts,
-//      for example before it has a real tenant.
-// So the owner also checks the ref against the staging project in the Supabase dashboard before --apply.
+// How the target is identified. All three must hold:
+//   1. before any connection: the SHA-256 of SUPABASE_STAGING_PROJECT_REF must equal the hash pinned
+//      below. This stops a wrong project, including production's ref in the staging variable, provided
+//      the owner pinned the right one. While no hash is pinned, every run refuses;
+//   2. before any connection: the DSN must address that project, by its Supabase host or pooler user;
+//   3. in the transaction, before any write: the database must hold at least one tenant host, and
+//      wrangler.jsonc must route every one of them under env.staging.
+// The repo holds the hash and not the ref (release-preflight.mjs refuses a ref in config). A ref is 20
+// random letters, so in practice the hash does not reveal it; someone who already has the ref can
+// confirm it. The hash is a guard against mistakes, not an access control.
 // The DSN is parsed once, here, and the driver gets the parsed parts, so what was checked is what is
 // dialled. TLS is required, but the server certificate is not verified, so this does not prove who
 // answers at that host. Neither the DSN nor the ref is ever printed.
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import postgres from "postgres";
 
 import { parseJsonc } from "./release-preflight.mjs";
 
+/**
+ * SHA-256 (lowercase hex) of the staging project's ref, approved by the owner on 2026-12-22. null means
+ * not pinned yet. The owner produces it with --print-ref-hash and commits it by PR (scripts/README.md).
+ */
+export const STAGING_PROJECT_REF_SHA256 = null;
+
 const USAGE = [
   "usage: node scripts/publish-staging-trial.mjs --expert <key> --version <exact-version> --reason <text> [--apply]",
+  "       node scripts/publish-staging-trial.mjs --print-ref-hash",
   "",
   "owner only, staging only (#297 D-5). Without --apply it is a dry run in a read-only transaction.",
   "a trial permanently uses up the version on staging for the gated F36 publication, so prefer a",
   "version registered only for the trial.",
+  "--print-ref-hash connects to nothing and prints only the SHA-256 of SUPABASE_STAGING_PROJECT_REF.",
   "reads, and never prints:",
   "  SUPABASE_STAGING_PROJECT_REF   the staging project's ref",
   "  OWNER_DB_URL                   the staging project's owner DSN (direct or pooler), password included;",
@@ -69,11 +79,24 @@ export function parseArgs(argv) {
   return errors.length > 0 ? { ok: false, errors } : { ok: true, request };
 }
 
-/** Accepts the DSN only if it addresses exactly the project SUPABASE_STAGING_PROJECT_REF names. */
-export function identifyStaging(env) {
-  const refuse = (error) => ({ ok: false, error });
+const REF_PROBLEM = "SUPABASE_STAGING_PROJECT_REF must hold the staging project's ref (20 lowercase letters)";
+
+function readRef(env) {
   const ref = (env.SUPABASE_STAGING_PROJECT_REF ?? "").trim();
-  if (!/^[a-z]{20}$/.test(ref)) return refuse("SUPABASE_STAGING_PROJECT_REF must hold the staging project's ref (20 lowercase letters)");
+  return /^[a-z]{20}$/.test(ref) ? ref : null;
+}
+
+const sha256 = (text) => createHash("sha256").update(text, "utf8").digest("hex");
+
+/** Accepts the DSN only if it addresses exactly the pinned project, which the ref variable must name. */
+export function identifyStaging(env, pinnedRefHash) {
+  const refuse = (error) => ({ ok: false, error });
+  if (!/^[0-9a-f]{64}$/.test(pinnedRefHash ?? "")) {
+    return refuse("STAGING_PROJECT_REF_SHA256 is not set in this script, so staging cannot be identified. The owner checks the staging project's ref in the Supabase dashboard, runs this script with --print-ref-hash, and commits the hash by PR (scripts/README.md)");
+  }
+  const ref = readRef(env);
+  if (!ref) return refuse(REF_PROBLEM);
+  if (sha256(ref) !== pinnedRefHash) return refuse("SUPABASE_STAGING_PROJECT_REF is not the staging project pinned in this script (STAGING_PROJECT_REF_SHA256)");
   const raw = (env.OWNER_DB_URL ?? "").trim();
   if (raw === "") return refuse("OWNER_DB_URL is not set. It must hold the staging project's owner DSN");
 
@@ -197,7 +220,7 @@ function describeFailure(error) {
   return "the connection to the staging database failed before any commit. Nothing was changed.";
 }
 
-export async function run({ argv, env, connect = connectWithPostgres, log = console.log, readConfig = readWrangler }) {
+export async function run({ argv, env, connect = connectWithPostgres, log = console.log, readConfig = readWrangler, pinnedRefHash = STAGING_PROJECT_REF_SHA256 }) {
   if (argv.length === 0 || argv.includes("--help")) {
     log(USAGE);
     return 0;
@@ -208,10 +231,16 @@ export async function run({ argv, env, connect = connectWithPostgres, log = cons
   };
 
   if (env.CI) return refuse("only the owner runs a trial publication, never CI");
+  if (argv.length === 1 && argv[0] === "--print-ref-hash") {
+    const ref = readRef(env);
+    if (!ref) return refuse(REF_PROBLEM);
+    log(sha256(ref));
+    return 0;
+  }
   const parsed = parseArgs(argv);
   if (!parsed.ok) return refuse(...parsed.errors);
   const { request } = parsed;
-  const staging = identifyStaging(env);
+  const staging = identifyStaging(env, pinnedRefHash);
   if (!staging.ok) return refuse(staging.error);
   if (staging.secrets.some((s) => request.reason.includes(s))) {
     return refuse("--reason contains the project ref or the password, and it is printed for a public file");
@@ -245,7 +274,6 @@ export async function run({ argv, env, connect = connectWithPostgres, log = cons
       log(`Its prompt ${prompt} is already published.`);
       log(`${USES_UP}.`);
       log("A version registered only for the trial is the safer choice.");
-      log("Before --apply, check SUPABASE_STAGING_PROJECT_REF against the staging project in the Supabase dashboard.");
       return 0;
     }
     log(`published ${name} on staging as a trial (prompt ${prompt}).`);
