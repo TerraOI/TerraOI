@@ -603,19 +603,44 @@ describe("handleFormAction (POST /forms/submit)", () => {
       expect(fixture.saveAndSubmit).toHaveBeenCalledWith(expect.objectContaining({ values: POSTED }));
     });
 
-    it("an id that is not the caller's draft of this template and version is never submitted under it", async () => {
-      // listDrafts is asked for this template only, so a draft of another template is not in the
-      // answer; a draft of an older version of this one is filtered out here.
-      for (const drafts of [[], [storedDraft({ ...POSTED }, { templateVersion: "v0" })]]) {
-        const fixture = await setupFixture();
-        fixture.listDrafts.mockResolvedValue({ ok: true, drafts });
-        const res = await submitNamed(fixture);
-        expect(res.status).toBe(200);
-        expect(fixture.submitDraft).not.toHaveBeenCalled();
-        expect(fixture.saveAndSubmit).toHaveBeenCalledWith(expect.objectContaining({ values: POSTED }));
-        const json = (await res.json()) as Record<string, unknown>;
-        expect(json).toMatchObject({ templateId: UAV_TEMPLATE_ID, templateVersion: "v1" });
-      }
+    it("a draft on an older version is never submitted under the posted one; the posted values are", async () => {
+      const fixture = await setupFixture();
+      fixture.listDrafts.mockResolvedValue({ ok: true, drafts: [storedDraft({ ...POSTED }, { templateVersion: "v0" })] });
+      const res = await submitNamed(fixture);
+      expect(res.status).toBe(200);
+      expect(fixture.submitDraft).not.toHaveBeenCalled();
+      expect(fixture.saveAndSubmit).toHaveBeenCalledWith(expect.objectContaining({ values: POSTED }));
+      expect(await res.json()).toMatchObject({ templateId: UAV_TEMPLATE_ID, templateVersion: "v1" });
+    });
+
+    it("an id that is not one of the caller's drafts of this template is refused, and nothing is captured", async () => {
+      // listDrafts is asked for this template only, so a draft of another template is not in the answer.
+      const fixture = await setupFixture();
+      fixture.listDrafts.mockResolvedValue({ ok: true, drafts: [] });
+      const res = await submitNamed(fixture);
+      expect(res.status).toBe(409);
+      expect(await res.json()).toEqual({
+        ok: false,
+        code: "draft_unavailable",
+        message: "This draft was already submitted or is no longer available. Open the form again to start a new one.",
+      });
+      expect(fixture.submitDraft).not.toHaveBeenCalled();
+      expect(fixture.saveAndSubmit).not.toHaveBeenCalled();
+    });
+
+    it("a retry after a submit whose response was lost captures the form once", async () => {
+      const fixture = await setupFixture();
+      // As `list_form_drafts_v1` does: a submission stops being a draft once it is captured.
+      let captured = false;
+      fixture.listDrafts.mockImplementation(async () => ({ ok: true, drafts: captured ? [] : [storedDraft({ ...POSTED })] }));
+      fixture.submitDraft.mockImplementation(async () => {
+        captured = true;
+        return { ok: true, submissionId: SUBMISSION_ID };
+      });
+      expect((await submitNamed(fixture)).status).toBe(200);
+      expect((await submitNamed(fixture)).status).toBe(409);
+      expect(fixture.submitDraft).toHaveBeenCalledTimes(1);
+      expect(fixture.saveAndSubmit).not.toHaveBeenCalled();
     });
 
     it("a correction draft matches only when the posted correction link is the draft's", async () => {

@@ -487,6 +487,8 @@ export async function handleFormAction(input: {
   // #640: a named draft is submitted as stored only when it is what this request posts. Otherwise
   // the posted values are saved and submitted, so the immutable record is what was on screen and
   // never another template's draft answered under this one's name.
+  // An id that is not in the list is refused, not saved as a new submission: a captured draft leaves
+  // the list, so a retry after a lost response would otherwise capture the same form twice.
   let draftToSubmit: string | undefined;
   if (body.data.submissionId !== undefined) {
     const drafts = await ports.formsRpc.listDrafts({
@@ -498,7 +500,14 @@ export async function handleFormAction(input: {
       return jsonReply(statusForRpcFailure(drafts.kind), { ok: false, code: drafts.kind, message: drafts.message });
     }
     const named = drafts.drafts.find((draft) => draft.id === body.data.submissionId);
-    if (named !== undefined && draftMatchesPost(template, named, body.data)) draftToSubmit = named.id;
+    if (named === undefined) {
+      return jsonReply(409, {
+        ok: false,
+        code: "draft_unavailable",
+        message: "This draft was already submitted or is no longer available. Open the form again to start a new one.",
+      });
+    }
+    if (draftMatchesPost(template, named, body.data)) draftToSubmit = named.id;
   }
 
   const result =
