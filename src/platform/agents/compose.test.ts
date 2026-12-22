@@ -430,7 +430,7 @@ describe("a hung provider leaves time for the next one (issue #635)", () => {
     const h = depsOf({ local_box: [answered(good, "open-weights-alpha")], workers_ai: [] });
     await composeAnswer(
       input({ expert: { ...EXPERT, limits: { ...EXPERT.limits, stageDeadlineMs: 1 } } }),
-      h.deps,
+      { ...h.deps, clock: () => T0 },
     );
     expect(adapterFor(h, "local_box").calls[0]?.timeoutMs).toBe(1);
   });

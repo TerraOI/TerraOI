@@ -349,12 +349,12 @@ describe("an attempt is cut short only while another provider can still be tried
     const h = harness({ local_box: [ok("open-weights-alpha")], workers_ai: [] });
     await callModelGateway(
       baseInput({ ...timing, dataClass: "restricted", chain: ["local_box"] }),
-      h.deps,
+      { ...h.deps, clock: () => T0 },
     );
     const mixed = harness({ local_box: [ok("open-weights-alpha")], workers_ai: [] });
     await callModelGateway(
       baseInput({ ...timing, dataClass: "restricted", chain: ["local_box", "workers_ai"] }),
-      mixed.deps,
+      { ...mixed.deps, clock: () => T0 },
     );
     expect(adapterFor(h, "local_box").calls[0]?.timeoutMs).toBe(STAGE_MS);
     expect(adapterFor(mixed, "local_box").calls[0]?.timeoutMs).toBe(STAGE_MS);
@@ -368,7 +368,7 @@ describe("an attempt is cut short only while another provider can still be tried
     );
     await callModelGateway(
       baseInput({ ...timing, chain: ["local_box", "workers_ai"] }),
-      h.deps,
+      { ...h.deps, clock: () => T0 },
     );
     expect(adapterFor(h, "local_box").calls[0]?.timeoutMs).toBe(STAGE_MS);
     expect(book.remaining("workers_ai")).toBe(1);
@@ -381,14 +381,17 @@ describe("an attempt is cut short only while another provider can still be tried
     );
     await callModelGateway(
       baseInput({ ...timing, chain: ["local_box", "workers_ai"] }),
-      h.deps,
+      { ...h.deps, clock: () => T0 },
     );
     expect(adapterFor(h, "local_box").calls[0]?.timeoutMs).toBe(STAGE_MS / 2);
   });
 
   it("without the shorter limit every attempt keeps the call timeout", async () => {
     const h = harness({ local_box: [ok("open-weights-alpha")], workers_ai: [] });
-    await callModelGateway(baseInput({ chain: ["local_box", "workers_ai"] }), h.deps);
+    await callModelGateway(baseInput({ chain: ["local_box", "workers_ai"] }), {
+      ...h.deps,
+      clock: () => T0,
+    });
     expect(adapterFor(h, "local_box").calls[0]?.timeoutMs).toBe(5_000);
   });
 });

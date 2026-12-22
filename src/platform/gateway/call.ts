@@ -120,6 +120,7 @@ interface GatewayCallInputBase<T> {
   /**
    * A shorter limit for an attempt that is not the last one possible, so a hung provider leaves time
    * for the next (issue #635). The last provider that can be tried keeps `callTimeoutMs`.
+   * It is a fixed limit: with half the stage, two hung providers still use all of it.
    */
   failoverTimeoutMs?: number;
   stageDeadlineMs: number;
