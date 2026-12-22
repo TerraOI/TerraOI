@@ -71,6 +71,7 @@ async function setup(options: { read?: Reply; decide?: Reply; membership?: "acti
       permittedProjectIds: [],
     }),
     policyRevision: async () => 1,
+    currentAccess: async () => ({ permittedServiceKeys: [], permittedProjectIds: [], policyRevision: 1 }),
   };
   const calls: { rpc: string; body: Record<string, unknown>; authorization: string | undefined }[] = [];
   const fetchImpl: FetchImpl = async (input, init) => {
