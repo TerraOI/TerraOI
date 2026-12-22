@@ -513,7 +513,8 @@ export function createIndexJobApi(deps: JobDbDeps): IndexJobApiPort | null {
             )
         `,
       );
-      return { outcome: rows[0]?.o_outcome === "released" ? "released" : "refused" };
+      const outcome = rows[0]?.o_outcome;
+      return { outcome: outcome === "released" || outcome === "failed" ? outcome : "refused" };
     },
 
     async artifactsForLease({ credential, jobId, leaseToken, fence }) {

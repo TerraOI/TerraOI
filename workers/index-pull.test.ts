@@ -2,8 +2,10 @@ import { describe, expect, it, vi } from "vitest";
 
 import { IngestionJobPayload } from "@/contracts/ingestion-job";
 import type { DataClass } from "@/contracts/data-class";
+import { createProductionPinnedEmbedder, type EmbedUnavailableReason } from "@/platform/gateway/embed";
 import type { Chunk } from "@/platform/knowledge/chunker";
 
+import { createPinnedIndexEmbed } from "./index-embed";
 import {
   createIndexWorkerDeps,
   runIndexWorkerIteration,
@@ -30,6 +32,10 @@ const INDEX_ID = "55555555-5555-4555-8555-555555555555";
 const CHUNK_ID = "66666666-6666-4666-8666-666666666666";
 const WORKER_TOKEN = "synthetic-index-credential-0001";
 
+/** `job_api.max_attempts()` and the hold of `release_index_job_v1`. */
+const MAX_ATTEMPTS = 5;
+const HOLD_MS = 5 * 60_000;
+
 const LEAK_MARKERS = [WORKER_TOKEN, "http://", "https://", "eyJ"];
 
 type FakeIndexJob = {
@@ -41,7 +47,7 @@ type FakeIndexJob = {
   parserGeneration: string;
   indexGeneration: number;
   dataClass: DataClass;
-  status: "queued" | "held" | "leased" | "succeeded" | "cancelled";
+  status: "queued" | "held" | "leased" | "succeeded" | "cancelled" | "failed";
   leaseToken: string | null;
   fence: number;
   attempt: number;
@@ -100,7 +106,8 @@ class FakeIndexJobApi implements IndexJobApiPort {
     if (args.stage !== "index" || args.leaseSeconds < 60 || args.leaseSeconds > 1800) return null;
     const row = this.jobs.find(
       (job) =>
-        job.status === "queued" || (job.status === "leased" && job.expiresAt <= this.clock()),
+        job.status === "queued" ||
+        ((job.status === "leased" || job.status === "held") && job.expiresAt <= this.clock()),
     );
     if (!row) return null;
     row.status = "leased";
@@ -165,11 +172,17 @@ class FakeIndexJobApi implements IndexJobApiPort {
     if (!(await this.credentialMatches(args.credential))) return { outcome: "refused" as const };
     const row = this.jobs.find((job) => this.holds(job, args));
     if (!row) return { outcome: "refused" as const };
+    row.leaseToken = null;
+    if (args.reason === "embedding_failed" && row.attempt > MAX_ATTEMPTS) {
+      row.status = "failed";
+      row.lastError = "retries_exhausted";
+      return { outcome: "failed" as const };
+    }
     // Held like the SQL does it: queued again, but not leaseable until the hold runs out.
     row.status = "held";
+    row.expiresAt = this.clock() + HOLD_MS;
     row.lastError = args.reason;
-    row.leaseToken = null;
-    row.attempt -= 1;
+    if (args.reason === "embedding_route_unavailable") row.attempt -= 1;
     return { outcome: "released" as const };
   }
 
@@ -512,6 +525,149 @@ describe("workers/index-pull.ts — index-stage consumer (T-113)", () => {
       expect(jobApi.jobs.map((job) => job.status)).toEqual(["held", "succeeded"]);
     },
   );
+
+  it.each<[EmbedUnavailableReason, boolean]>([
+    ["switched_off", true],
+    ["provider_switch_unreadable", true],
+    ["connection", true],
+    ["rate_limited", true],
+    ["server_error", true],
+    ["provider_denied", true],
+    ["request_rejected", false],
+    ["invalid_output", false],
+    ["timeout", false],
+  ])("%s gives the attempt back: %s; only an outage stops the pull", async (reason, outage) => {
+    const jobApi = new FakeIndexJobApi([
+      queuedIndex({ attempt: 1 }),
+      queuedIndex({ jobId: "34444444-4444-4444-8444-444444444444" }),
+    ]);
+    const embed = vi
+      .fn<IndexEmbedPort["embed"]>()
+      .mockResolvedValueOnce({ outcome: "route_unavailable", reason })
+      .mockResolvedValueOnce({ outcome: "lexical_only" });
+    const outcomes = await runIndexWorkerPull(
+      createIndexWorkerDeps({ jobApi, credential: () => WORKER_TOKEN, chunker: chunkerReturning([ONE_CHUNK]), embed: { embed } }),
+    );
+    expect(jobApi.jobs[0]).toMatchObject({
+      status: "held",
+      attempt: outage ? 1 : 2,
+      lastError: outage ? "embedding_route_unavailable" : "embedding_failed",
+    });
+    expect(outcomes.map((o) => o.action)).toEqual(outage ? ["released"] : ["released", "completed", "no_work"]);
+  });
+
+  it("reports a job whose last attempt is used up as failed, and goes on to the next", async () => {
+    const jobApi = new FakeIndexJobApi([
+      queuedIndex({ attempt: MAX_ATTEMPTS }),
+      queuedIndex({ jobId: "34444444-4444-4444-8444-444444444444" }),
+    ]);
+    const embed = vi
+      .fn<IndexEmbedPort["embed"]>()
+      .mockResolvedValueOnce({ outcome: "route_unavailable", reason: "timeout" })
+      .mockResolvedValueOnce({ outcome: "lexical_only" });
+    const outcomes = await runIndexWorkerPull(
+      createIndexWorkerDeps({ jobApi, credential: () => WORKER_TOKEN, chunker: chunkerReturning([ONE_CHUNK]), embed: { embed } }),
+    );
+    expect(outcomes.map((o) => o.action)).toEqual(["failed", "completed", "no_work"]);
+    expect(jobApi.jobs[0]).toMatchObject({ status: "failed", lastError: "retries_exhausted" });
+  });
+
+  describe("a document the provider always fails, over the real embedder (#694 B1)", () => {
+    const POISON = "POISON";
+    const TICKS = 60;
+
+    /** One pull a minute, as the cron does, with `bad` failing documents queued before a healthy one. */
+    async function runTicks(bad: number, badReply: () => Response) {
+      const jobs = Array.from({ length: bad + 1 }, (_, i) =>
+        queuedIndex({
+          jobId: `33333333-3333-4333-8333-3333333333${String(i).padStart(2, "0")}`,
+          attempt: 1,
+          artifacts: [{ artifactIndex: 0, bodyText: i < bad ? POISON : "healthy synthetic text" }],
+        }),
+      );
+      const jobApi = new FakeIndexJobApi(jobs);
+      let now = Date.now();
+      jobApi.clock = () => now;
+      const badCalls = vi.fn(badReply);
+      const embedder = createProductionPinnedEmbedder(
+        {
+          CONFIG_DB: { connectionString: "postgres://synthetic" },
+          TOI_WORKERS_AI_ACCOUNT_ID: "synthetic-account",
+          TOI_WORKERS_AI_TOKEN: "synthetic-token",
+        },
+        {
+          providerSwitches: { states: async (keys) => new Map(keys.map((key) => [key, "on"])) },
+          fetchImpl: async (_url, init) =>
+            String(init?.body).includes(POISON)
+              ? badCalls()
+              : Response.json({ success: true, result: { data: [Array.from({ length: 1024 }, () => 0.5)] } }),
+        },
+      );
+      const log = vi.fn();
+      const deps = createIndexWorkerDeps({
+        jobApi,
+        credential: () => WORKER_TOKEN,
+        chunker: { chunk: async (input) => [{ ...ONE_CHUNK, text: input.artifacts[0]?.bodyText ?? "" }] },
+        embed: createPinnedIndexEmbed({
+          jobApi: {
+            embeddingIndexesForLease: async () => ({
+              found: true,
+              dataClass: "internal",
+              indexes: [
+                {
+                  id: INDEX_ID,
+                  indexKey: "corpus",
+                  providerKey: "workers_ai",
+                  model: "@cf/baai/bge-m3",
+                  dimensions: 1024,
+                  metric: "cosine",
+                  generation: 1,
+                  status: "active",
+                  clearedFor: ["public", "internal"],
+                },
+              ],
+            }),
+          },
+          embedder: embedder!,
+        }),
+        log,
+        now: () => now,
+      });
+      let healthyDoneAt: number | null = null;
+      for (let tick = 1; tick <= TICKS; tick += 1) {
+        await runIndexWorkerPull(deps);
+        if (healthyDoneAt === null && jobs[bad]?.status === "succeeded") healthyDoneAt = tick;
+        now += 60_000;
+      }
+      return { jobs, badCalls, healthyDoneAt, log };
+    }
+    const unprocessable = () => new Response("", { status: 422 });
+    const zeroVector = () =>
+      Response.json({ success: true, result: { data: [Array.from({ length: 1024 }, () => 0)] } });
+
+    it.each([
+      ["422", unprocessable],
+      ["invalid_output", zeroVector],
+    ])("a repeating %s ends after a bounded number of tries", async (_name, reply) => {
+      const { jobs, badCalls, log } = await runTicks(1, reply);
+      expect(jobs[0]).toMatchObject({ status: "failed", lastError: "retries_exhausted" });
+      expect(badCalls).toHaveBeenCalledTimes(MAX_ATTEMPTS);
+      expect(log).toHaveBeenCalledWith({ kind: "failed", jobId: jobs[0]?.jobId });
+    });
+
+    it("a healthy job behind six of them is indexed, soon", async () => {
+      const { jobs, badCalls, healthyDoneAt } = await runTicks(6, unprocessable);
+      expect(healthyDoneAt).toBe(2);
+      expect(jobs.map((job) => job.status)).toEqual([...Array.from({ length: 6 }, () => "failed"), "succeeded"]);
+      expect(badCalls).toHaveBeenCalledTimes(6 * MAX_ATTEMPTS);
+    });
+
+    it("an outage as long as that fails nothing", async () => {
+      const { jobs } = await runTicks(1, () => new Response("", { status: 401 }));
+      expect(jobs[0]).toMatchObject({ attempt: 1, lastError: "embedding_route_unavailable" });
+      expect(jobs[0]?.status).not.toBe("failed");
+    });
+  });
 
   it("reports a lost lease when the release is refused", async () => {
     const jobApi = new FakeIndexJobApi();

@@ -414,6 +414,7 @@ describe("createJobApi — JOB_DB Hyperdrive adapter (T-211 PR-3a)", () => {
 
   it.each([
     ["released", { outcome: "released" }],
+    ["failed", { outcome: "failed" }],
     ["refused", { outcome: "refused" }],
     [undefined, { outcome: "refused" }],
   ])("createIndexJobApi release maps %s (#552)", async (answer, expected) => {

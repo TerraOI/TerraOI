@@ -1,7 +1,11 @@
 import { IngestionJobPayload } from "@/contracts/ingestion-job";
 import { maxDataClass, type DataClass } from "@/contracts/data-class";
 import type { EmbeddingIndex } from "@/contracts/provider-route";
-import type { EmbedUnavailableReason } from "@/platform/gateway/embed";
+import {
+  EMBED_FAILURE_SCOPE,
+  type EmbedFailureScope,
+  type EmbedUnavailableReason,
+} from "@/platform/gateway/embed";
 import type { Chunk } from "@/platform/knowledge/chunker";
 
 import type {
@@ -57,6 +61,15 @@ export type WriteChunksOutcome =
   /** The database refused the chunk set itself; ends as `quality_failed` (audit 2026-12-21). */
   | { outcome: "rejected" };
 
+/** An outage gives the attempt back; `embedding_failed` uses it up, because the document may be at fault. */
+export type ReleaseReason = "embedding_route_unavailable" | "embedding_failed";
+
+export type ReleaseOutcome =
+  | { outcome: "released" }
+  /** That was the last attempt: the job ended as `failed` / `retries_exhausted`. */
+  | { outcome: "failed" }
+  | { outcome: "refused" };
+
 /**
  * Job-API surface the index loop needs. `lease` is always `stage: "index"` — extract stays on
  * `ocr-pull`. Adapter hashes the credential before SQL (#134).
@@ -69,10 +82,8 @@ export interface IndexJobApiPort {
   }): Promise<LeaseRow | null>;
   renew(args: LeaseHolder & { credential: string; leaseSeconds: number }): Promise<RenewOutcome>;
   abort(args: LeaseHolder & { credential: string; reason: AbortReason }): Promise<AbortOutcome>;
-  /** Back to the queue, held for a few minutes, without using up an attempt (#552). */
-  release(
-    args: LeaseHolder & { credential: string; reason: "embedding_route_unavailable" },
-  ): Promise<{ outcome: "released" | "refused" }>;
+  /** Back to the queue, held for a few minutes (#552). */
+  release(args: LeaseHolder & { credential: string; reason: ReleaseReason }): Promise<ReleaseOutcome>;
   artifactsForLease(args: LeaseHolder & { credential: string }): Promise<ArtifactsOutcome>;
   writeChunks(
     args: LeaseHolder & {
@@ -113,14 +124,11 @@ export type IndexEmbedUnavailableReason =
   | "index_generation_mismatch"
   | "index_ambiguous";
 
-/** One organisation's index is at fault, so another organisation's job may still go through. */
-const INDEX_FAULTS: ReadonlySet<IndexEmbedUnavailableReason> = new Set([
-  "no_adapter",
-  "index_route_mismatch",
-  "index_not_active",
-  "index_generation_mismatch",
-  "index_ambiguous",
-]);
+const FAILURE_SCOPE: Readonly<Record<IndexEmbedUnavailableReason, EmbedFailureScope>> = {
+  ...EMBED_FAILURE_SCOPE,
+  index_generation_mismatch: "index",
+  index_ambiguous: "index",
+};
 
 export type IndexEmbedResult =
   | {
@@ -132,7 +140,10 @@ export type IndexEmbedResult =
     }
   /** No active index cleared for any chunk of this version — lexical-only write is legitimate. */
   | { outcome: "lexical_only"; dataClass?: DataClass }
-  /** Pinned route down while an index is cleared for some chunk — the job waits, never omit the id. */
+  /**
+   * No vectors while an index is cleared for some chunk — never omit the id. The reason decides whether
+   * the job waits without limit or uses up an attempt (`FAILURE_SCOPE`); none given means an outage.
+   */
   | { outcome: "route_unavailable"; reason?: IndexEmbedUnavailableReason }
   /** The document itself cannot be embedded; every attempt would end the same way. */
   | { outcome: "refused"; reason: Extract<AbortReason, "clearance_refused" | "quality_failed"> }
@@ -166,6 +177,8 @@ export type IndexWorkerEvent =
   | { kind: "completed"; jobId: string; chunks: number; vectors: number }
   | { kind: "already_completed"; jobId: string; chunks: number; vectors: number }
   | { kind: "released"; jobId: string }
+  /** Its last attempt is used up; the reason is in the `embed_unavailable` event before it. */
+  | { kind: "failed"; jobId: string }
   | { kind: "aborted"; jobId: string; reason: AbortReason };
 
 export type IndexIterationOutcome =
@@ -178,6 +191,7 @@ export type IndexIterationOutcome =
   | { action: "aborted"; reason: AbortReason }
   /** Waiting in the queue again. `tryNext`: whether the next job could fare better in this pull. */
   | { action: "released"; tryNext: boolean }
+  | { action: "failed" }
   | { action: "refused" };
 
 export interface IndexWorkerDeps {
@@ -373,17 +387,16 @@ export async function runIndexWorkerIteration(
     if (embedResult.reason !== undefined) {
       deps.log({ kind: "embed_unavailable", jobId: holder.jobId, reason: embedResult.reason });
     }
+    const scope = embedResult.reason === undefined ? "route" : FAILURE_SCOPE[embedResult.reason];
     const released = await deps.jobApi.release({
       credential,
       ...holder,
-      reason: "embedding_route_unavailable",
+      reason: scope === "document" ? "embedding_failed" : "embedding_route_unavailable",
     });
-    if (released.outcome !== "released") return refuseOrLose("release");
-    deps.log({ kind: "released", jobId: holder.jobId });
-    return {
-      action: "released",
-      tryNext: embedResult.reason !== undefined && INDEX_FAULTS.has(embedResult.reason),
-    };
+    if (released.outcome === "refused") return refuseOrLose("release");
+    deps.log({ kind: released.outcome, jobId: holder.jobId });
+    if (released.outcome === "failed") return { action: "failed" };
+    return { action: "released", tryNext: scope !== "route" };
   }
 
   const embeddingIndexId =

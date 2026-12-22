@@ -6,7 +6,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(32);
+select plan(43);
 
 create function pg_temp.syn_hash(p_seed text) returns text
 language sql immutable as $fn$
@@ -175,37 +175,79 @@ select is(pg_temp.release(pg_temp.syn_hash('c2'), '95000000-0000-4000-8000-00000
   'embedding_route_unavailable'), 'refused', '22 another organisation''s credential releases nothing');
 select is(pg_temp.release(pg_temp.syn_hash('c1'), '95000000-0000-4000-8000-000000005203', 'syn-embed-lease-5203', 1,
   'embedding_route_unavailable'), 'refused', '23 an extract job cannot be released');
+select is(pg_temp.release(pg_temp.syn_hash('c1'), '95000000-0000-4000-8000-000000005202', 'syn-other-lease', 1,
+  'embedding_route_unavailable'), 'refused', '24 a wrong lease token with the right fence releases nothing');
+update public.ingestion_jobs set lease_expires_at = now() - interval '1 second'
+ where id = '95000000-0000-4000-8000-000000005202';
+select is(pg_temp.release(pg_temp.syn_hash('c1'), '95000000-0000-4000-8000-000000005202', 'syn-embed-lease-5202', 1,
+  'embedding_route_unavailable'), 'refused', '25 an expired lease releases nothing');
+update public.ingestion_jobs set lease_expires_at = now() + interval '5 minutes'
+ where id = '95000000-0000-4000-8000-000000005202';
+update job_api.worker_credentials set revoked_at = now() where token_hash = pg_temp.syn_hash('c1');
+select is(pg_temp.release(pg_temp.syn_hash('c1'), '95000000-0000-4000-8000-000000005202', 'syn-embed-lease-5202', 1,
+  'embedding_route_unavailable'), 'refused', '26 a revoked credential releases nothing');
+update job_api.worker_credentials set revoked_at = null where token_hash = pg_temp.syn_hash('c1');
 select throws_ok($$ select pg_temp.release(pg_temp.syn_hash('c1'), '95000000-0000-4000-8000-000000005202',
-  'syn-embed-lease-5202', 1, 'some free text') $$, '22023', null, '24 the reason is a closed vocabulary');
+  'syn-embed-lease-5202', 1, 'some free text') $$, '22023', null, '27 the reason is a closed vocabulary');
 select is((select status || '/' || lease_token from public.ingestion_jobs where id = '95000000-0000-4000-8000-000000005202'),
-  'leased/syn-embed-lease-5202', '25 none of those refusals changed the job');
+  'leased/syn-embed-lease-5202', '28 none of those refusals changed the job');
 
 select is(pg_temp.release(pg_temp.syn_hash('c1'), '95000000-0000-4000-8000-000000005202', 'syn-embed-lease-5202', 1,
-  'embedding_route_unavailable'), 'released', '26 the lease holder releases its job');
+  'embedding_route_unavailable'), 'released', '29 the lease holder releases its job');
 select is((select status || '/' || attempt || '/' || lease_fence || '/' || last_error
     from public.ingestion_jobs where id = '95000000-0000-4000-8000-000000005202'),
   'queued/' || job_api.max_attempts() || '/2/embedding_route_unavailable',
-  '27 it is queued again, the attempt is given back, the fence moves on and the reason stays visible');
+  '30 it is queued again, the attempt is given back, the fence moves on and the reason stays visible');
 select ok((select lease_token <> 'syn-embed-lease-5202' and lease_expires_at > now()
     from public.ingestion_jobs where id = '95000000-0000-4000-8000-000000005202'),
-  '28 the old token is gone and a hold is in place');
+  '31 the old token is gone and a hold is in place');
 select is(pg_temp.release(pg_temp.syn_hash('c1'), '95000000-0000-4000-8000-000000005202', 'syn-embed-lease-5202', 1,
-  'embedding_route_unavailable'), 'refused', '29 the released holder can do nothing more');
+  'embedding_route_unavailable'), 'refused', '32 the released holder can do nothing more');
 
 -- Only this file's job may be leaseable below.
 update public.ingestion_jobs set status = 'succeeded', lease_token = null, lease_expires_at = null
  where stage = 'index' and status in ('queued', 'leased', 'running')
    and id <> '95000000-0000-4000-8000-000000005202';
 select is((select o_found from job_api.lease_parse_job_v1(pg_temp.syn_hash('c1'), 'index', 300)), false,
-  '30 a held job is not leased, so it cannot block the queue');
+  '33 a held job is not leased, so it cannot block the queue');
 update public.ingestion_jobs set lease_expires_at = now() - interval '1 second'
  where id = '95000000-0000-4000-8000-000000005202';
 create temp table t_again as
-  select o_job_id, o_attempt from job_api.lease_parse_job_v1(pg_temp.syn_hash('c1'), 'index', 300);
+  select o_job_id, o_attempt, o_lease_token, o_fence from job_api.lease_parse_job_v1(pg_temp.syn_hash('c1'), 'index', 300);
 select is((select o_job_id from t_again), '95000000-0000-4000-8000-000000005202'::uuid,
-  '31 once the hold runs out the job is leased again');
+  '34 once the hold runs out the job is leased again');
 select is((select o_attempt from t_again), job_api.max_attempts() + 1,
-  '32 with the same attempt number, so an outage never exhausts it');
+  '35 with the same attempt number, so an outage never exhausts it');
+
+-- A failure that may be the document's own uses the attempt up, so it ends (#694 B1).
+select is((select pg_temp.release(pg_temp.syn_hash('c1'), o_job_id, o_lease_token, o_fence, 'embedding_failed') from t_again),
+  'failed', '36 on the last allowed lease a failure of the document ends the job');
+select is((select status || '/' || attempt || '/' || last_error from public.ingestion_jobs
+    where id = '95000000-0000-4000-8000-000000005202'),
+  'failed/' || (job_api.max_attempts() + 1) || '/retries_exhausted', '37 as the dead letter every other stage uses');
+select ok((select lease_token is null and lease_expires_at is null from public.ingestion_jobs
+    where id = '95000000-0000-4000-8000-000000005202'), '38 with no lease left on it');
+select is((select o_found from job_api.lease_parse_job_v1(pg_temp.syn_hash('c1'), 'index', 300)), false,
+  '39 and it is never leased again');
+
+update public.ingestion_jobs
+   set status = 'leased', attempt = job_api.max_attempts(), last_error = null,
+       lease_token = 'syn-embed-lease-5202b', lease_expires_at = now() + interval '5 minutes'
+ where id = '95000000-0000-4000-8000-000000005202';
+create temp table t_fence as
+  select lease_fence from public.ingestion_jobs where id = '95000000-0000-4000-8000-000000005202';
+select is((select pg_temp.release(pg_temp.syn_hash('c1'), '95000000-0000-4000-8000-000000005202',
+    'syn-embed-lease-5202b', lease_fence, 'embedding_failed') from t_fence),
+  'released', '40 with a lease still allowed, the job waits for another try');
+select is((select status || '/' || attempt || '/' || last_error from public.ingestion_jobs
+    where id = '95000000-0000-4000-8000-000000005202'),
+  'queued/' || job_api.max_attempts() || '/embedding_failed', '41 the attempt stays used and the reason is visible');
+select ok((select j.lease_token <> 'syn-embed-lease-5202b' and j.lease_expires_at > now()
+      and j.lease_fence = f.lease_fence + 1
+    from public.ingestion_jobs j, t_fence f where j.id = '95000000-0000-4000-8000-000000005202'),
+  '42 the old token is gone, the fence moves on and a hold is in place');
+select throws_ok($$ select pg_temp.release(pg_temp.syn_hash('c1'), '95000000-0000-4000-8000-000000005202',
+  'syn-embed-lease-5202b', 1, null) $$, '22023', null, '43 a missing reason is refused');
 
 select * from finish();
 rollback;
