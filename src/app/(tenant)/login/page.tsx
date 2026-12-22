@@ -20,6 +20,7 @@ export const dynamic = "force-dynamic";
 
 const MAGIC_LINK_PATH = "/auth/magic-link";
 const PASSWORD_PATH = "/auth/password";
+const ENTRA_PATH = "/auth/entra";
 
 /** Bindings are absent under plain `next dev` and on staging before the T-004 human steps. */
 function identityEnv(): Partial<IdentityEnv> {
@@ -111,19 +112,20 @@ export async function renderLoginSurface(input: {
       const status = statusFromOutcome(view.outcome, view.csrfToken);
       // The one switch for every posting surface. The gate withholds the token when sign-in cannot
       // work here (no signing secret, no session store or token cipher to complete it, or a backend
-      // failure the guard chain would hit again), and a method wired onto this page later (password,
-      // reset, Entra start: T-201) must hang off it too.
+      // failure the guard chain would hit again), and a method wired onto this page later (reset:
+      // T-201) must hang off it too.
       const canPost = view.csrfToken !== null;
       return (
         <SignInPage
           brand={brand}
           host={routedHost}
-          // Fixed list: tenant-brand.ts carries no per-tenant method configuration yet. Microsoft and
-          // reset stay off until /auth/entra and /auth/password-reset stop answering `unavailable`.
-          enabledMethods={["magic_link", "password"]}
+          // Fixed list: there is no per-tenant method setting. Microsoft also needs the gate's yes, which
+          // follows the tenant's Entra issuer list (#557). Reset has no control on this page yet.
+          enabledMethods={["microsoft", "magic_link", "password"]}
           status={status}
           magicLinkAction={canPost ? MAGIC_LINK_PATH : undefined}
           passwordAction={canPost ? PASSWORD_PATH : undefined}
+          microsoftAction={canPost && view.microsoft === true ? ENTRA_PATH : undefined}
           csrfToken={canPost ? view.csrfToken ?? undefined : undefined}
         />
       );

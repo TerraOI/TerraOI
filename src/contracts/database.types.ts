@@ -1488,6 +1488,9 @@ isOneToOne: false
 "entra_allowed_issuers_v1":
 { Args: { "p_host": string }; Returns: (string)[]
                            },
+"entra_sign_in_available_v1":
+{ Args: { "p_host": string }; Returns: boolean
+                           },
 "eval_case_source_refs":
 { Args: { "p_payload": Json }; Returns: (string)[]
                            },

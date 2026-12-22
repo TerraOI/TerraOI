@@ -20,6 +20,7 @@ import type {
  *
  * Both the original question and the searched query are recorded on every result so audit / eval
  * can see what ran. Exact hits short-circuit hybrid; a miss or a soft exact failure falls through.
+ * A query with a `hybrid.effectiveOn` date goes to hybrid only: the exact lane has no date bound.
  */
 
 export type RetrievalLane = "exact" | "hybrid";
@@ -39,8 +40,9 @@ export interface QueryPlanInput {
   projectId?: string;
   limit?: number;
   /**
-   * Forwarded to hybrid only when exact misses. Its scope keys (`serviceKeys`, `collectionIds`,
-   * `projectId`, `limit`) also bound the exact lane wherever the top-level key does not.
+   * Forwarded to hybrid, which runs when exact does not answer. Its scope keys (`serviceKeys`,
+   * `collectionIds`, `projectId`, `limit`) also bound the exact lane wherever the top-level key does
+   * not. A set `effectiveOn` skips the exact lane.
    */
   hybrid?: Omit<SearchCorpusCall, "context" | "accessToken" | "queryText">;
 }
@@ -163,6 +165,12 @@ export async function planCorpusQuery(
   const originalQuery = input.originalQuery;
   const searchedQuery = input.searchedQuery ?? originalQuery;
   const scope = resolveScope(input);
+
+  // The exact lookup takes no date, so a hit could return versions published after an "as of" day and
+  // would end the plan before hybrid applied it (#638).
+  if (input.hybrid?.effectiveOn !== undefined) {
+    return runHybrid(input, deps, scope, originalQuery, searchedQuery, "effective_on");
+  }
 
   // An ordinary question longer than an identifier can be is not an identifier: skip the exact lane
   // (no RPC call) and search hybrid, instead of failing a question hybrid would accept (2000 chars).
