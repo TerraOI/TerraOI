@@ -346,11 +346,12 @@ async function sessionHarness(): Promise<{ ports: ChatSessionPorts; cookie: stri
             membershipId: "6a000000-0000-4000-8000-000000000001",
             status: "active",
             roles: ["member"],
-            permittedServiceKeys: [SERVICE_KEY],
+            permittedServiceKeys: [],
             permittedProjectIds: [],
           }
         : null,
     policyRevision: async () => POLICY_REVISION,
+    currentAccess: async () => ({ permittedServiceKeys: [SERVICE_KEY], permittedProjectIds: [], policyRevision: POLICY_REVISION }),
   };
   return { ports, cookie: `${session.cookie.name}=${session.cookie.value}`, hostsLookedUp };
 }
@@ -374,7 +375,7 @@ describe("chatRequest with the production run deps, over two sockets", () => {
     const deps = {
       ...buildChatHttpDeps(env, { hostOptions: {} }),
       session: buildSessionReader(env, {}, harness.ports),
-      catalog: catalogWith({ expertKey: EXPERT_KEY, serviceKey: SERVICE_KEY }),
+      catalogFor: () => catalogWith({ expertKey: EXPERT_KEY, serviceKey: SERVICE_KEY }),
     };
     handler = async (request) => {
       const handled = await chatRequest(request, deps);
