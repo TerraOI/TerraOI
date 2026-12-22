@@ -8,6 +8,14 @@ These supersede anything below that disagrees. From the T-402 finding [#459](htt
 - **A store refusal before the first frame is a status code, not an empty 200.** Every store step that runs before the first frame (conversation, question, run, resume; `run-chat.ts`:164-207 at `27b3e66`) moves ahead of the point where `http.ts` returns the SSE response. Failures map through `http.ts`'s existing helpers: `refused` (42501) is 403 with the shared generic message (`store.ts`:311), `membership` (28000) is 401, and `backend` or `not_configured` is 503. A store failure after the first frame ends in a claim-free `unavailable` template frame, as the `complete` stage already does. No contract change.
 - **Proof:** re-pin `run-chat.test.ts`:477-485, add an `http.test.ts` case, and tighten T-402's `forged-history.loopback.test.ts`:484-500 under FAQ-0007 (see T-402's 2026-12-06 ruling and [FAQ-0032](../FAQ.md)). Add a pgTAP assertion that `chat_ensure_conversation_v1` with a foreign id gives 42501, in `035` with a copy in `110` (T-402 S7).
 
+## Supervisor rulings to apply (2026-12-22)
+[#605 ruling](https://github.com/TerraOI/TerraOI/issues/605#issuecomment-7964387238), part (a). These supersede anything below that disagrees. Ready to build; merges before [T-117](./T-117-chat-composition.md) PR-6a.
+- **Only the request that created the run executes it.** `prepareChat` generates the run id, and `chat_start_run_v1` returns the existing id for a known key, so a returned id that differs from the generated one is a replay. No SQL flag and no migration.
+- **A replay** gets the stored answer if there is one (the withheld path is unchanged). Otherwise it gets the claim-free `unavailable` template with `persisted: false`, and no "still working" frame.
+- **A rejected search** ends as `unavailable`, never `no_evidence` and never a stream with no answer frame.
+- **Accepted:** a run whose creator died is never restarted by its own key. Sweeping runs left `running` stays with [#562](https://github.com/TerraOI/TerraOI/issues/562).
+- **Tests first** (`run-chat.test.ts`): a replay of a `running` run makes zero search, model and reserve calls and never calls `completeRun`; a rejected search ends as `unavailable`.
+
 ## Goal
 An employee picks an expert, asks a question on the tenant origin, sees typed progress events, and
 receives only a **verified, audited** answer with citations — the walking-skeleton end of the loop,
