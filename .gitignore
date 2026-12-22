@@ -19,14 +19,6 @@ $RECYCLE.BIN/
 *.key
 credentials.json
 secrets.*
-# Source and docs named `secrets` are not secrets files; without these git would skip them silently.
-!secrets.ts
-!secrets.tsx
-!secrets.mjs
-!secrets.md
-!secrets.*.ts
-!secrets.*.tsx
-!secrets.*.mjs
 
 # --- Logs & caches ---
 *.log

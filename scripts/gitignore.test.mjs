@@ -29,9 +29,6 @@ describe("the root .gitignore", () => {
     "src/components/dist/panel.tsx",
     "workers/bin/run.ts",
     "workers/obj/store.ts",
-    "src/platform/gateway/secrets.ts",
-    "src/platform/gateway/secrets.test.ts",
-    "docs/runbooks/secrets.md",
     ".env.example",
   ])("does not ignore the source path %s", (path) => {
     expect(ignoredBy(path)).toBeNull();
@@ -49,6 +46,12 @@ describe("the root .gitignore", () => {
     "secrets.env",
     "secrets.ini",
     "workers/secrets.local",
+    // Every `secrets.*` stays ignored, source extensions included: a local secrets module is
+    // named just like this, and no file in the tree needs the name (#623 review B1).
+    "src/platform/gateway/secrets.ts",
+    "src/platform/gateway/secrets.local.ts",
+    "workers/secrets.prod.mjs",
+    "docs/runbooks/secrets.md",
     "localbox/credentials.json",
     "workers/signing.key",
     "workers/signing.pem",
