@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { createTenantContext, type TenantContext } from "@/contracts/tenant-context";
 import type { FetchImpl } from "@/platform/tenancy/tenant-rpc";
 
+import { handleReclassCollection } from "./review-handlers";
 import { createReviewRpcClient, RESTRICTED_RECLASS_MESSAGE, SAFE_REVIEW_RPC_MESSAGE } from "./review-rpc";
 
 const ORG_A = "11111111-1111-4111-8111-111111111111";
@@ -223,5 +224,48 @@ describe("createReviewRpcClient", () => {
     });
     expect(refused).toEqual({ ok: false, kind: "tenancy", message: SAFE_REVIEW_RPC_MESSAGE.tenancy });
     expect(JSON.stringify(refused)).not.toContain("not permitted");
+  });
+});
+
+// review_reclass_v1 filters by id and organisation in one predicate, so an unknown collection and
+// another organisation's collection raise the same P0002; PostgREST answers it with HTTP 500.
+describe("a target that is not in this workspace", () => {
+  const reclassAgainst = (status: number, body: unknown) =>
+    createReviewRpcClient({
+      postgrestBaseUrl: "https://postgrest.test",
+      publishableKey: PUBLISHABLE_KEY,
+      fetchImpl: recordingFetch(status, body).fetchImpl,
+    });
+
+  it("reclass answers 409 constraint with the fixed text, not an outage", async () => {
+    const client = reclassAgainst(500, { code: "P0002", message: "no such collection" });
+    const input = { context: context(ORG_A), accessToken: TOKEN, collectionId: COLLECTION, newDataClass: "internal" };
+    const outcome = await client.reclassCollection(input);
+    expect(outcome).toEqual({ ok: false, kind: "constraint", message: SAFE_REVIEW_RPC_MESSAGE.constraint });
+
+    const response = await handleReclassCollection(
+      new Request("https://company1.terraoi.test/api/knowledge/review/reclass", {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: "https://company1.terraoi.test" },
+        body: JSON.stringify({ collectionId: COLLECTION, newDataClass: "internal" }),
+      }),
+      { resolveContext: async () => ({ ok: true, context: context(ORG_A) }), accessToken: async () => TOKEN, client },
+    );
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({
+      error: { code: "constraint", message: SAFE_REVIEW_RPC_MESSAGE.constraint },
+    });
+  });
+
+  it("a 500 with any other code is still an outage", async () => {
+    for (const code of ["P0003", "XX000", "53100"]) {
+      const outcome = await reclassAgainst(500, { code }).reclassCollection({
+        context: context(ORG_A),
+        accessToken: TOKEN,
+        collectionId: COLLECTION,
+        newDataClass: "internal",
+      });
+      expect(outcome).toMatchObject({ ok: false, kind: "backend_failure" });
+    }
   });
 });

@@ -110,6 +110,15 @@ function mapTenantRpcFailure(failure: TenantRpcFailure): ReviewRpcFailure {
         message: SAFE_REVIEW_RPC_MESSAGE.not_configured,
       };
     case "backend_failure":
+      // "No such row in this organisation": the same answer for an unknown id and another
+      // organisation's id, because the RPC raises the same code for both.
+      if (failure.sqlstate === "P0002") {
+        return {
+          ok: false,
+          kind: "constraint",
+          message: SAFE_REVIEW_RPC_MESSAGE.constraint,
+        };
+      }
       return mapBackendFailure(failure.reason);
     default: {
       const _exhaustive: never = failure;

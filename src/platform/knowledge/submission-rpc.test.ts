@@ -121,3 +121,30 @@ describe("createSubmissionRpcClient", () => {
     expect(JSON.stringify(refused)).not.toContain("author cannot");
   });
 });
+
+// Both RPCs filter by id and organisation in one predicate, so an unknown submission and another
+// organisation's submission raise the same P0002; PostgREST answers it with HTTP 500.
+describe("a submission that is not in this workspace", () => {
+  const clientAgainst = (status: number, body: unknown) =>
+    createSubmissionRpcClient({
+      postgrestBaseUrl: "https://postgrest.test",
+      publishableKey: PUBLISHABLE_KEY,
+      fetchImpl: recordingFetch(status, body).fetchImpl,
+    });
+  const target = { context: context(ORG_A), accessToken: TOKEN, submissionId: SUBMISSION };
+  const constraint = { ok: false, kind: "constraint", message: SAFE_SUBMISSION_RPC_MESSAGE.constraint };
+
+  it("review and withdraw answer constraint with the fixed text, not an outage", async () => {
+    const client = clientAgainst(500, { code: "P0002", message: "no such submission" });
+    expect(await client.review({ ...target, decision: "approve" })).toEqual(constraint);
+    expect(await client.withdraw(target)).toEqual(constraint);
+  });
+
+  it("a 500 with any other code is still an outage", async () => {
+    for (const code of ["P0003", "XX000", "53100"]) {
+      const client = clientAgainst(500, { code });
+      expect(await client.review({ ...target, decision: "reject" })).toMatchObject({ kind: "backend_failure" });
+      expect(await client.withdraw(target)).toMatchObject({ kind: "backend_failure" });
+    }
+  });
+});
