@@ -35,8 +35,8 @@
       "fileName": "SYNTH-GPR-LINELOG-XLS-0011.xlsx",
       "mediaType": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
       "parts": 4,
-      "sizeBytes": 10699,
-      "sha256": "96e714910a5d6d827426d036ae8dcfbc94e0217eb556e1d395cc9f9f45747d10"
+      "sizeBytes": 11116,
+      "sha256": "8cfe6731510bedb47034de6baca864ce48dc88b69119c31257e1638501c918db"
     },
     {
       "id": "SYNTH-GPR-MAN-G40",
@@ -59,8 +59,8 @@
       "fileName": "SYNTH-GPR-QC-CHK-05.pdf",
       "mediaType": "application/pdf",
       "parts": 8,
-      "sizeBytes": 5701,
-      "sha256": "5a02fc4a2d60b9e79a08ee75e21835d153877bbb203ec2fdc48c7110541c1b42"
+      "sizeBytes": 5788,
+      "sha256": "c65eac9f04011230d63f54fa27160f2c64d80b5a388f11556a62b26e1c34aabc"
     },
     {
       "id": "SYNTH-GPR-SEG-Y-NOTE-07",
@@ -107,8 +107,8 @@
       "fileName": "SYNTH-GPR-SPEC-CLIENT-03.pdf",
       "mediaType": "application/pdf",
       "parts": 13,
-      "sizeBytes": 8830,
-      "sha256": "605841b3b13f1ba556483f32f7410845a993cde8d5a142659cd415e2068dd220"
+      "sizeBytes": 9051,
+      "sha256": "05b73708786453a8b5a65df995c70ac88df3d97507900fff44e138ed88b5a0b1"
     },
     {
       "id": "SYNTH-GPR-STD-REF-02",
@@ -131,8 +131,8 @@
       "fileName": "SYNTH-GPR-UTIL-NOTE-14.pdf",
       "mediaType": "application/pdf",
       "parts": 9,
-      "sizeBytes": 6390,
-      "sha256": "2210cc70782ae918033d6a3eb01e44eefd3e66b3d6184a73417f537895cc9783"
+      "sizeBytes": 6515,
+      "sha256": "be1b56694b246ef9ce4c996942f38da0d191059c4a4f409d99d9c67ea3dbd480"
     }
   ]
 }

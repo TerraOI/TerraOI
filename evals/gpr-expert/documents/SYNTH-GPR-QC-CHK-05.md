@@ -20,7 +20,7 @@ Before a survey line is signed off, check that:
 - the velocity calibration is recorded
 - gaps in coupling were re-run
 
-The QC reviewer signs the line.
+The QC reviewer signs the line. This checklist is procedure text: no software enforces the sign-off.
 
 <!-- page 4 -->
 ## 2.3 Critical findings

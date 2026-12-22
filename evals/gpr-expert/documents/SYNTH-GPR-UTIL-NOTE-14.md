@@ -27,6 +27,8 @@ Call a service metallic only when the EM channel and the radar both respond at t
 
 Record an ambiguous response as unresolved and give its line and chainage. Do not join it to a nearby service by guesswork.
 
+This note is guidance. The procedure for congested corridors is SYNTH-GPR-SOP-FIELD-11.
+
 <!-- page 9 -->
 ## 4 Closing the interpretation
 
