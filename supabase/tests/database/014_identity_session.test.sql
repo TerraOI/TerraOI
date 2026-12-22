@@ -21,7 +21,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(44);
+select plan(46);
 
 -- Helpers report an error as its SQLSTATE instead of aborting the test transaction, and run as the
 -- role under test (SECURITY INVOKER): the pattern 010_tenancy.test.sql established.
@@ -327,7 +327,42 @@ select is(
     where n.nspname = 'toi_identity'
       and p.prosecdef),
   6::int,
-  '44 (final) the six session functions really are SECURITY DEFINER, so assertion 5 is not vacuous (FAQ-0007 per #184)'
+  '44 the six session functions really are SECURITY DEFINER, so assertion 5 is not vacuous (FAQ-0007 per #184)'
+);
+
+-- ---------------------------------------------------------------- 45-46 the daily prune (#562)
+-- The job is scheduled by 20261223010000_session_prune_cron.sql, as 030 pins for pilot inquiries.
+select ok(
+  exists (select 1 from cron.job
+           where jobname = 'prune-expired-sessions'
+             and schedule = '37 3 * * *'
+             and command = 'select toi_identity.prune_expired_sessions_v1(now())'
+             and active),
+  '45 the daily pg_cron job exists and calls prune_expired_sessions_v1'
+);
+
+-- Run the stored command itself, so a call that does not resolve or a changed default grace period
+-- fails here. The clock is now(), as it is for the job, so the fixed-date rows above are cleared first.
+delete from toi_identity.sessions;
+insert into toi_identity.sessions
+  (session_key, user_id, host, created_at, expires_at, revoked_at, key_version, access_token_ciphertext, refresh_token_ciphertext, token_expires_at)
+select v.key_prefix || repeat('A', 35), '00000000-0000-4000-8000-0000000000a1', 'company1.terraoi.app',
+       now() - v.age - interval '8 hours', now() - v.age, null, 'v1',
+       'v1.AAAAAAAAAAAAAAAA.YYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYY',
+       'v1.CCCCCCCCCCCCCCCC.ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ',
+       now() - v.age
+  from (values ('a1exp8d0', interval '8 days'), ('a1exp6d0', interval '6 days')) as v(key_prefix, age);
+
+create function pg_temp.run_job(p_jobname text) returns integer language plpgsql as $fn$
+declare
+  v_deleted integer;
+begin
+  execute coalesce((select command from cron.job where jobname = p_jobname), 'select -1') into v_deleted;
+  return v_deleted;
+end;
+$fn$;
+select is(pg_temp.run_job('prune-expired-sessions'), 1,
+  '46 the scheduled command deletes the session expired 8 days ago and keeps the one expired 6 days ago'
 );
 
 select * from finish();

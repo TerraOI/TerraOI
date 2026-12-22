@@ -164,8 +164,9 @@ means "the revocation ran", including when zero rows were revoked
 - The session's own lifetime is fixed at issue: refreshing tokens does **not** extend `expires_at`. 8 hours is
   the theft window; a longer stay means a new sign-in, not a sliding cookie.
 - Retention: expired rows and rows revoked more than the grace interval ago are deleted by
-  `prune_expired_sessions_v1`; wiring it to `pg_cron` is a §20.8 human step, mirroring
-  `intake.prune_pilot_inquiries()`.
+  `prune_expired_sessions_v1`. `pg_cron` runs it daily at 03:37 UTC with the default 7-day grace
+  interval, scheduled by `20261223010000_session_prune_cron.sql`
+  ([#562](https://github.com/TerraOI/TerraOI/issues/562)); no manual step is needed.
 
 ### 6. The encryption key: binding and lifetime
 
