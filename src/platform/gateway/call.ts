@@ -290,9 +290,10 @@ function attemptIdOf(
 ): string {
   // A (run, chain position) pair is not a call. One position can hold a compose **and** a per-claim
   // verify, and their reservations must not satisfy or double-book each other (§12.3), so the id names
-  // the call. A replay of the same call still deduplicates, which is the property the pair alone
-  // appeared to provide. There is no fallback tag: a verify that cannot say which pass it is gets
-  // refused before anything is reserved (see `callModelGateway`).
+  // the call. A replay of the same call still deduplicates while its reservation is open (a closed
+  // one is to be refused, #605), which is the property the pair alone appeared to provide. There is
+  // no fallback tag: a verify that cannot say which pass it is gets refused before anything is
+  // reserved (see `callModelGateway`).
   const role =
     task === "verify"
       ? `verify:${passTag}`

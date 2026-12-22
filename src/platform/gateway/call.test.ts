@@ -1246,10 +1246,22 @@ describe("provider and ledger faults stay inside the gateway (issue #605 ruling 
     ],
   ] as const) {
     it(`an adapter that ${how} is an ambiguous connection attempt, and the chain advances`, async () => {
-      const h = harness({
-        local_box: [],
-        workers_ai: [answered(OK, "hosted-beta")],
+      const book = createFreeAllowanceBook({
+        allowances: { local_box: 10_000 },
       });
+      const finishes: Array<number | null> = [];
+      const h = harness(
+        { local_box: [], workers_ai: [answered(OK, "hosted-beta")] },
+        {
+          freeAllowances: {
+            ...book,
+            finish: (providerKey, held, used) => {
+              if (providerKey === "local_box") finishes.push(used);
+              return book.finish(providerKey, held, used);
+            },
+          },
+        },
+      );
       adapterFor(h, "local_box").complete = complete;
       const result = await callModelGateway(
         baseInput({ chain: ["local_box", "workers_ai"] }),
@@ -1264,6 +1276,8 @@ describe("provider and ledger faults stay inside the gateway (issue #605 ruling 
         model: null,
       });
       expect(h.book.snapshot("local_box").consecutiveFailures).toBe(1);
+      // Closed once, with no reported units: the whole hold counts as used.
+      expect(finishes).toEqual([null]);
       expect(JSON.stringify(result)).not.toContain(FAULT);
     });
   }
