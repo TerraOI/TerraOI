@@ -7,13 +7,19 @@ import {
   inflateStream,
   isFlateOnlyChain,
   looksLikePdf,
+  ownLevelText,
+  ownReferences,
+  parmsMayPredict,
   parseObjectStreamHeader,
   readReferenceArray,
   readStream,
   referenceNumbers,
   scanObjects,
   sliceLatin1,
+  streamMayPredict,
+  TextRuns,
   unsupportedFilterNote,
+  withoutComments,
   type CompressedObjectEntry,
   type PdfFeature,
   type PdfObjectSpan,
@@ -41,7 +47,8 @@ import {
  * as a name or as a single-element array (ISO 32000-1 §7.4, Table 6). Anything else — another
  * filter, a longer chain, a `/Filter` value that could not be read — is refused with an
  * `unsupported_filter_*` note, and the whole document with it (see `wholeDocumentToLocalBox`).
- * There is no third option, because the alternative is appending bytes whose encoding was never
+ * So is a FlateDecode stream with a `/Predictor` (`UNDONE_PREDICTOR`), whose inflated bytes are not the
+ * content. There is no third option, because the alternative is appending bytes whose encoding was never
  * decoded to the text layer, and that text would be quoted to users.
  */
 
@@ -141,24 +148,36 @@ const CONTENT_REPEAT_BYTES = 1024 * 1024;
 const MAX_TREE_DEPTH = 16;
 /** No object has this number: a `/Contents` entry that is there but gave no reference resolves to nothing. */
 const UNREAD_CONTENTS = -1;
+/** The note for a content stream whose `/Predictor` (§7.4.4.4) is not undone, or cannot be checked. */
+const UNDONE_PREDICTOR = "unsupported_filter_predictor";
 const NAME_END = String.raw`(?![^\s()<>[\]{}/%])`;
 const TYPE_CATALOG = new RegExp(String.raw`/Type\s*/Catalog${NAME_END}`);
 const TYPE_PAGES = new RegExp(String.raw`/Type\s*/Pages${NAME_END}`);
 const TYPE_PAGE = new RegExp(String.raw`/Type\s*/Page${NAME_END}`);
-/** A page's `/Contents` is a reference or an array; an annotation's `/Contents` is a text string. */
-const CONTENTS_VALUE = /\/Contents\s*[[\d]/;
 const EMPTY_CONTENTS = /\/Contents\s*\[\s*\]/;
 
 /**
  * A page's `/Contents` references, read from the page's whole dictionary (`dictOf`'s window would
  * hide a `/Contents` written after a long `/Annots` array, as Word-style writers do). Absent, or an
  * empty array, the page is empty (ISO 32000-1 §7.7.3.3, Table 30) but still takes its page number, or
- * every later page's F12 locator would be off by one. A reference or array value that gave no
- * reference (`[6 0 R null]`, unclosed) is not empty but unread: `UNREAD_CONTENTS`, which routes.
+ * every later page's F12 locator would be off by one. Any other value (a string, an array with an
+ * element that is no reference) is not empty but unread: `UNREAD_CONTENTS`, which routes. A dictionary
+ * whose own level is unknown (`ownLevelText`) is searched whole, and one that says `/Contents` anywhere
+ * and gives no reference routes too: it may be the page's. So does one that does not close within its
+ * object and gives none (cut at the `endobj` in `/T (where endobj goes)`): it may come after the cut.
  */
-function pageContents(dict: string): number[] {
-  const refs = referenceNumbers(dict, "/Contents");
-  return refs.length > 0 || !CONTENTS_VALUE.test(dict) || EMPTY_CONTENTS.test(dict) ? refs : [UNREAD_CONTENTS];
+function pageContents(body: ObjectBody): number[] {
+  const dict = wholeDict(body);
+  const own = ownLevelText(dict);
+  if (own !== null) {
+    const refs = ownReferences(own, "/Contents");
+    return refs === undefined ? [] : (refs ?? [UNREAD_CONTENTS]);
+  }
+  const text = withoutComments(dict);
+  const refs = referenceNumbers(text, "/Contents");
+  if (refs.length > 0 || EMPTY_CONTENTS.test(text)) return refs;
+  const closes = dictionaryEnd(body.bytes, body.span.bodyStart, body.span.bodyEnd) >= 0;
+  return closes && !text.includes("/Contents") ? [] : [UNREAD_CONTENTS];
 }
 
 /**
@@ -179,8 +198,33 @@ interface ObjectBody {
  * the object's end, so finding an object costs one bounded scan however many times it is referenced.
  * Reading it costs its stored bytes every time; those are metered (`CONTENT_REPEAT_BYTES`). An
  * object in an object stream is never a stream, but may be the indirect array.
+ *
+ * `predicted` holds the FlateDecode streams with a `/Predictor` this parser does not undo. Decided here,
+ * while object streams are held: `/DecodeParms` may be a reference to an object in one. Each object
+ * so named is read once, and told to `onRead` (a revision of it elsewhere makes the answer stale).
  */
-function contentResolver(bytes: Uint8Array, bodyOf: (objectNumber: number) => ObjectBody | undefined) {
+function contentResolver(
+  bytes: Uint8Array,
+  bodyOf: (objectNumber: number) => ObjectBody | undefined,
+  onRead: (objectNumber: number) => void,
+) {
+  const predicted = new Set<PdfStreamData>();
+  /** A reference to parameters, read once each: `follow` says what a reference inside them gives. */
+  const parmsReader = (follow: (ref: number) => boolean, inArray: boolean) => {
+    const known = new Map<number, boolean>();
+    return (ref: number): boolean => {
+      let predicts = known.get(ref);
+      if (predicts === undefined) {
+        onRead(ref);
+        const body = bodyOf(ref);
+        predicts = !body || parmsMayPredict(body.bytes, body.span.bodyStart, body.span.bodyEnd, follow, inArray);
+        known.set(ref, predicts);
+      }
+      return predicts;
+    };
+  };
+  // One reference, and one more from an array it names; a longer chain is not followed, and routes.
+  const parmsOf = parmsReader(parmsReader(() => true, true), false);
   const streams = new Map<number, PdfStreamData | null>();
   const expansions = new Map<number, readonly number[]>();
   const streamOf = (ref: number): PdfStreamData | null => {
@@ -188,6 +232,10 @@ function contentResolver(bytes: Uint8Array, bodyOf: (objectNumber: number) => Ob
     if (stream === undefined) {
       const body = bodyOf(ref);
       stream = body && !body.compressed ? readStream(bytes.subarray(0, body.span.bodyEnd), body.span) : null;
+      if (body && stream && isFlateOnlyChain(stream.filters)) {
+        const start = body.span.bodyStart;
+        if (streamMayPredict(bytes, start, start + stream.dict.length, parmsOf)) predicted.add(stream);
+      }
       streams.set(ref, stream);
     }
     return stream;
@@ -201,7 +249,7 @@ function contentResolver(bytes: Uint8Array, bodyOf: (objectNumber: number) => Ob
     }
     return refs;
   };
-  return { streamOf, expand };
+  return { streamOf, expand, predicted };
 }
 
 export interface ExtractedPage {
@@ -346,10 +394,13 @@ const isWhiteSpace = (ch: string | undefined): boolean =>
  * a `/Kids` written after long inheritable `/Resources` (§7.7.3.4), and the node's pages were left
  * out with no note. Null when how many pages the node holds is unknown, which routes: no `/Kids` was
  * found (it is a required key; a dictionary that never balances is still read through the window), or
- * one gave no reference and is not an empty array (unclosed, or not an array).
+ * its value is not an array of references (unclosed, not an array, or holding anything else: that kid
+ * would be left out).
  */
 function pageTreeKids(body: ObjectBody): number[] | null {
-  const dict = fullDict(body);
+  const own = ownLevelText(fullDict(body));
+  if (own !== null) return ownReferences(own, "/Kids") ?? null;
+  const dict = withoutComments(fullDict(body));
   const kids = referenceNumbers(dict, "/Kids");
   let at = dict.indexOf("/Kids");
   if (at < 0) return null;
@@ -384,23 +435,39 @@ const ESCAPES: Record<string, string> = {
  * `&#0;`. One character for one, so lengths and the text budget are unchanged.
  */
 function withoutNul(value: string): string {
-  return value.replaceAll("\u0000", "\uFFFD");
+  if (!value.includes("\u0000")) return value;
+  // By character codes, a part at a time: `replaceAll` over 8 MB of NULs keeps a node for each.
+  const codes = new Uint16Array(Math.min(8192, value.length));
+  const parts: string[] = [];
+  for (let at = 0; at < value.length; at += codes.length) {
+    const count = Math.min(codes.length, value.length - at);
+    for (let i = 0; i < count; i += 1) codes[i] = value.charCodeAt(at + i) || 0xfffd;
+    parts.push(String.fromCharCode.apply(null, codes.subarray(0, count) as unknown as number[]));
+  }
+  return parts.join("");
 }
 
-/** A PDF literal string `(...)`, with the spec's escape forms; nesting is counted, as the spec says. */
+/**
+ * A PDF literal string `(...)`, with the spec's escape forms; nesting is counted, as the spec says.
+ * Read in runs up to each escape (`TextRuns`): one string may be the whole of a page's content.
+ */
 function readLiteral(content: string, at: number): { value: string; next: number } {
-  let out = "";
+  const out = new TextRuns();
   let depth = 1;
   let i = at + 1;
+  let from = i;
   while (i < content.length) {
-    const ch = content[i] as string;
-    if (ch === "\\") {
+    const ch = content.charCodeAt(i);
+    if (ch === 0x5c) {
+      out.push(content.slice(from, i));
+      from = content.length; // a backslash that ends the content is dropped
       const nextCh = content[i + 1];
       if (nextCh === undefined) break;
       if (nextCh === "\r" || nextCh === "\n") {
         // A line-continuation backslash: the newline pair is not content.
         i += 2;
         if (nextCh === "\r" && content[i] === "\n") i += 1;
+        from = i;
         continue;
       }
       if (nextCh >= "0" && nextCh <= "7") {
@@ -413,40 +480,61 @@ function readLiteral(content: string, at: number): { value: string; next: number
           j += 1;
         }
         // Three digits reach 0o777; §7.3.4.2 ignores the overflow, so the value is one byte.
-        out += String.fromCharCode(Number.parseInt(octal, 8) & 0xff);
+        out.push(String.fromCharCode(Number.parseInt(octal, 8) & 0xff));
         i = j;
+        from = i;
         continue;
       }
-      out += ESCAPES[nextCh] ?? nextCh;
+      out.push(ESCAPES[nextCh] ?? nextCh);
       i += 2;
+      from = i;
       continue;
     }
-    if (ch === "(") depth += 1;
-    if (ch === ")") {
-      depth -= 1;
-      if (depth === 0) return { value: withoutNul(out), next: i + 1 };
+    if (ch === 0x28) depth += 1;
+    else if (ch === 0x29 && --depth === 0) {
+      out.push(content.slice(from, i));
+      return { value: withoutNul(out.toString()), next: i + 1 };
     }
-    out += ch;
     i += 1;
   }
-  return { value: withoutNul(out), next: content.length };
+  out.push(content.slice(from));
+  return { value: withoutNul(out.toString()), next: content.length };
 }
 
+/** A hex digit's value (§7.3.4.3), or -1. */
+function hexValue(code: number): number {
+  if (code >= 0x30 && code <= 0x39) return code - 0x30;
+  const lower = code | 0x20;
+  return lower >= 0x61 && lower <= 0x66 ? lower - 0x57 : -1;
+}
+
+/** A hex string `<...>`: pairs of digits, anything else in it skipped, an odd last digit padded with 0. */
 function readHex(content: string, at: number): { value: string; next: number } {
-  const end = content.indexOf(">", at + 1);
-  const body = content.slice(at + 1, end < 0 ? content.length : end);
-  let out = "";
-  let pending = "";
-  for (const ch of body) {
-    if (!/[0-9a-fA-F]/.test(ch)) continue;
-    pending += ch;
-    if (pending.length === 2) {
-      out += String.fromCharCode(Number.parseInt(pending, 16));
-      pending = "";
+  const close = content.indexOf(">", at + 1);
+  const end = close < 0 ? content.length : close;
+  const chunk = new Uint8Array(Math.min(8192, (end - at) >> 1));
+  const out: string[] = [];
+  let filled = 0;
+  const put = (byte: number): void => {
+    if (filled === chunk.length) {
+      out.push(sliceLatin1(chunk, 0, filled));
+      filled = 0;
+    }
+    chunk[filled++] = byte;
+  };
+  let high = -1;
+  for (let i = at + 1; i < end; i += 1) {
+    const digit = hexValue(content.charCodeAt(i));
+    if (digit < 0) continue;
+    if (high < 0) high = digit;
+    else {
+      put(high * 16 + digit);
+      high = -1;
     }
   }
-  if (pending) out += String.fromCharCode(Number.parseInt(pending + "0", 16));
-  return { value: withoutNul(out), next: end < 0 ? content.length : end + 1 };
+  if (high >= 0) put(high * 16);
+  out.push(sliceLatin1(chunk, 0, filled));
+  return { value: withoutNul(out.join("")), next: close < 0 ? content.length : close + 1 };
 }
 
 const isDelimiter = (ch: string): boolean => " \t\r\n\f()<>[]{}/%".includes(ch);
@@ -546,11 +634,9 @@ function contentText(content: string, maxChars: number): ShownText {
     } else if (/[-+.0-9]/.test(ch)) {
       while (i < content.length && /[-+.0-9eE]/.test(content[i] as string)) i += 1;
     } else if (/[A-Za-z'"*]/.test(ch)) {
-      let operator = "";
-      while (i < content.length && /[A-Za-z0-9'"*]/.test(content[i] as string)) {
-        operator += content[i];
-        i += 1;
-      }
+      const start = i;
+      while (i < content.length && /[A-Za-z0-9'"*]/.test(content[i] as string)) i += 1;
+      const operator = content.slice(start, i);
       if (inImage) {
         if (operator === "ID") {
           const end = inlineImageEnd(content, i);
@@ -911,7 +997,7 @@ function findCatalog(
   if (catalogNumbers.size > 1 || (catalog && rootRef !== undefined && catalog.span.objectNumber !== rootRef)) return null;
   return {
     catalog: catalog?.span.objectNumber,
-    pageTreeRoot: catalog ? referenceNumbers(fullDict(catalog), "/Pages")[0] : rootRef,
+    pageTreeRoot: catalog ? referenceNumbers(withoutComments(fullDict(catalog)), "/Pages")[0] : rootRef,
   };
 }
 
@@ -1005,7 +1091,7 @@ export async function extractPdfTextLayer(
       for (const kid of kids ?? []) walk(kid, depth + 1);
     } else if (body && TYPE_PAGE.test(dict)) {
       if (body.compressed) readCompressedPage = true;
-      pageContentRefs.push(pageContents(wholeDict(body)));
+      pageContentRefs.push(pageContents(body));
     } else if (depth > 0) {
       // A kid this parser cannot read as a page (not in the file, in an object stream it could not
       // read or that another one also defines, §7.5.7, or of another type): it keeps its page
@@ -1035,7 +1121,7 @@ export async function extractPdfTextLayer(
       const dict = dictOf(fileBody(span));
       if (TYPE_PAGE.test(dict) && !TYPE_PAGES.test(dict)) {
         visited.add(span.objectNumber);
-        pageContentRefs.push(pageContents(wholeDict(fileBody(span))));
+        pageContentRefs.push(pageContents(fileBody(span)));
       }
     }
     for (const body of compressed.inOrder) {
@@ -1043,7 +1129,7 @@ export async function extractPdfTextLayer(
       if (!mayBePage(body)) continue;
       const dict = dictOf(body);
       if (!TYPE_PAGE.test(dict) || TYPE_PAGES.test(dict)) continue;
-      if (isCurrent(body)) pageContentRefs.push(pageContents(wholeDict(body)));
+      if (isCurrent(body)) pageContentRefs.push(pageContents(body));
       visited.add(body.span.objectNumber);
       readCompressedPage = true;
     }
@@ -1061,7 +1147,7 @@ export async function extractPdfTextLayer(
   }
 
   // Resolved, and counted, before any content stream is inflated (the same rule as the page budget above).
-  const { streamOf, expand } = contentResolver(bytes, bodyOf);
+  const { streamOf, expand, predicted } = contentResolver(bytes, bodyOf, (objectNumber) => visited.add(objectNumber));
   const referenceBudget = budget.maxPages * CONTENT_REFERENCES_PER_PAGE;
   const storedBudget = 2 * bytes.length + CONTENT_REPEAT_BYTES;
   let references = 0;
@@ -1128,6 +1214,17 @@ export async function extractPdfTextLayer(
       }
       let data = stream.data;
       const chain = stream.filters;
+      if (predicted.has(stream)) {
+        if (!refusedFilters.includes(UNDONE_PREDICTOR)) refusedFilters.push(UNDONE_PREDICTOR);
+        continue;
+      }
+      if (chain.length === 0 && stream.noEndstream) {
+        // Uncompressed, with no `endstream` where its `/Length` ends: what was read may be the page cut
+        // short, or run on, and nothing else says so (a FlateDecode stream has its own end and
+        // checksum, and fails to inflate).
+        contentMissing = true;
+        continue;
+      }
       if (isFlateOnlyChain(chain)) {
         const inflated = await inflateStream(stream, inflateBudget);
         if (!inflated.ok) {

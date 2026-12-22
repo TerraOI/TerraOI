@@ -58,7 +58,7 @@ export type EnvelopeRejection =
   | "invalid_envelope"
   /** No usable user turn: an empty question, or a transcript with no question in it. */
   | "no_user_message"
-  /** The question text is not a `ChatRequest.message.text`. */
+  /** The question cannot be used as sent: its text is not a `ChatRequest.message.text`, or it has attachments. */
   | "invalid_question";
 
 export type EnvelopeRead =
@@ -111,6 +111,9 @@ export function readChatEnvelope(body: unknown): EnvelopeRead {
   // Postgres `text` cannot hold U+0000, so this question could never be stored. It is refused as
   // input here, rather than reaching the database and coming back as an outage no retry can clear.
   if (question.includes("\u0000")) return { ok: false, reason: "invalid_question" };
+  // Nothing downstream reads an attachment yet, so an answer would claim an unread file was read
+  // (T-203, plan §9.1). Fail closed until something does; remove this line then.
+  if ((envelope.attachmentIds?.length ?? 0) > 0) return { ok: false, reason: "invalid_question" };
 
   const candidate = {
     conversationId: envelope.conversationId ?? newTextId(),
