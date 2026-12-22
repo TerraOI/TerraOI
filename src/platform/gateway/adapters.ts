@@ -411,14 +411,19 @@ export function createWorkersAiEmbeddingAdapter(options: WorkersAiEmbeddingAdapt
       );
       if ("failure" in response) return { ok: false, kind: response.failure.kind };
 
-      const body = await readOutcomeText(response);
       if (!response.ok) {
-        const { kind } = classifyStatus(response.status, body);
+        const { kind } = classifyStatus(response.status, await readOutcomeText(response));
         const refusedKey = response.status === 401 || response.status === 403;
         return { ok: false, kind: kind === "provider_denied" && !refusedKey ? "request_rejected" : kind };
       }
-      // An empty body is a reply that broke off, not a wrong one: worth another try.
-      if (body.length === 0) return { ok: false, kind: "connection" };
+      let body: string;
+      try {
+        body = await response.text();
+      } catch (error) {
+        // The timeout covers the body too: a slow reply may be this document's, a cut socket is not.
+        return { ok: false, kind: classifyThrown(error).kind };
+      }
+      if (body.length === 0) return { ok: false, kind: "empty_reply" };
       const envelope = asRecord(parseJson(body));
       const vectors =
         envelope?.["success"] === true

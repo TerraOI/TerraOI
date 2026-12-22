@@ -1,3 +1,6 @@
+import { createServer, type RequestListener } from "node:http";
+import type { AddressInfo } from "node:net";
+
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { DataClass } from "@/contracts/data-class";
@@ -312,6 +315,16 @@ describe("embedPinned — failures", () => {
     expect(h.sent).toHaveLength(2);
   });
 
+  it("retries an empty 200, then calls it this document's failure, not an outage", async () => {
+    const h = harness({ reply: () => new Response("") });
+    expect(await embedPinned({ index: INDEX, chunks: [chunk(1)] }, h.deps)).toEqual({
+      outcome: "route_unavailable",
+      reason: "empty_reply",
+    });
+    expect(h.sent).toHaveLength(MAX_BATCH_TRIES);
+    expect(EMBED_FAILURE_SCOPE.empty_reply).toBe("document");
+  });
+
   it("returns no vectors at all when a later batch fails", async () => {
     const h = harness({
       reply: (request, attempt) =>
@@ -402,6 +415,51 @@ describe("embedPinned — failures", () => {
     const h = harness({ reply: () => new Response(`leak ${TOKEN} synthetic text 1`, { status: 500 }) });
     const result = await embedPinned({ index: INDEX, chunks: [chunk(1)] }, h.deps);
     expect(JSON.stringify(result)).not.toMatch(/leak|synthetic/);
+  });
+});
+
+describe("the embedding adapter — a reply that breaks off, over a real loopback socket", () => {
+  /** One request against a local server; the adapter's own `fetch` options, signal included, are used. */
+  async function ask(listener: RequestListener, timeoutMs: number) {
+    const server = createServer(listener);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const { port } = server.address() as AddressInfo;
+      const adapter = createWorkersAiEmbeddingAdapter({
+        accountId: "synthetic-account",
+        apiToken: () => TOKEN,
+        route: ROUTE,
+        fetchImpl: (_url, init) => fetch(`http://127.0.0.1:${port}/`, init),
+      });
+      return await adapter.embed({ texts: ["synthetic"], timeoutMs });
+    } finally {
+      server.closeAllConnections();
+      await new Promise((resolve) => server.close(resolve));
+    }
+  }
+
+  it("a body that stalls past our own timeout is a timeout", async () => {
+    const outcome = await ask((_request, response) => {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.write('{"success":');
+    }, 300);
+    expect(outcome).toEqual({ ok: false, kind: "timeout" });
+  });
+
+  it("a socket cut mid-body is a connection failure", async () => {
+    const outcome = await ask((_request, response) => {
+      response.writeHead(200, { "content-type": "application/json", "content-length": "500" });
+      response.write('{"success":', () => response.socket?.destroy());
+    }, 10_000);
+    expect(outcome).toEqual({ ok: false, kind: "connection" });
+  });
+
+  it("a 503 whose body is cut is still a server error", async () => {
+    const outcome = await ask((_request, response) => {
+      response.writeHead(503, { "content-length": "500" });
+      response.write("x", () => response.socket?.destroy());
+    }, 10_000);
+    expect(outcome).toEqual({ ok: false, kind: "server_error" });
   });
 });
 
