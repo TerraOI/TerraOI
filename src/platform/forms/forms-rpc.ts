@@ -203,6 +203,29 @@ function parseTemplateRows(data: unknown): FormTemplate[] | null {
   }
 }
 
+/**
+ * The list keeps what it can: one template the contract refuses must not hide every other form. Null
+ * when nothing in a non-empty list parses, because that is a shape drift, not a workspace with no forms.
+ */
+function parseTemplateList(data: unknown, host: string): FormTemplate[] | null {
+  if (!Array.isArray(data)) return null;
+  const templates: FormTemplate[] = [];
+  for (const row of data) {
+    try {
+      templates.push(mapFormTemplateRow(row));
+    } catch {
+      // The id only, and only when it is one: the row and the parse error can carry template content.
+      const known = z.object({ id: z.uuid() }).safeParse(row);
+      console.error("form template refused", {
+        host,
+        step: "list_form_templates",
+        ...(known.success ? { templateId: known.data.id } : {}),
+      });
+    }
+  }
+  return data.length > 0 && templates.length === 0 ? null : templates;
+}
+
 export function createFormsRpcClient(deps: FormsRpcDeps): FormsRpcClient {
   const config = {
     postgrestBaseUrl: deps.postgrestBaseUrl,
@@ -220,7 +243,7 @@ export function createFormsRpcClient(deps: FormsRpcDeps): FormsRpcClient {
     );
     if (!outcome.ok) return mapTenantRpcFailure(outcome);
 
-    const templates = parseTemplateRows(outcome.data);
+    const templates = parseTemplateList(outcome.data, input.context.host);
     if (templates === null) {
       return { ok: false, kind: "backend_failure", message: SAFE_FORMS_RPC_MESSAGE.backend_failure };
     }

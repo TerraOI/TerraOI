@@ -80,7 +80,13 @@ node scripts/check-release-preflight.mjs --env production
 #    printf + `IFS= read -rs` works in bash and zsh (zsh's `read -p` reads a coprocess instead).
 printf 'Production DB password: ' >&2; IFS= read -rs SUPABASE_DB_PASSWORD; echo
 export SUPABASE_DB_PASSWORD
-pnpm exec supabase db push --remote --yes
+#    `--remote` means the project this checkout is linked to, which may still be staging. Link
+#    production by its ref, then read the dry run: it must list only this release's migrations.
+#    Stop if it lists anything else. Run these three lines one at a time. The push has no `--yes`, so
+#    it lists the migrations, names the project and asks: answer yes only if both are right.
+pnpm exec supabase link --project-ref <PRODUCTION_PROJECT_REF>
+pnpm exec supabase db push --remote --dry-run
+pnpm exec supabase db push --remote
 unset SUPABASE_DB_PASSWORD
 # 3. the extraction Worker, FIRST: the web Worker's OBJECT_URL_MINT binding needs it to exist
 pnpm exec wrangler deploy --config workers/wrangler.jsonc --env production

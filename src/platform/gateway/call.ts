@@ -373,6 +373,22 @@ function toRunAttemptAudits(
   }));
 }
 
+/**
+ * `work`, or a rejection once `timeoutMs` has passed. The race stays subscribed to `work`, so its
+ * rejection after a timeout is handled, never an unhandled one. `work` itself is not cancelled.
+ */
+async function settleWithin<T>(work: Promise<T>, timeoutMs: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error("timed out")), Math.max(0, timeoutMs));
+  });
+  try {
+    return await Promise.race([work, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function callModelGateway<T>(
   input: GatewayCallInput<T>,
   deps: GatewayDeps,
@@ -432,7 +448,11 @@ export async function callModelGateway<T>(
   // #297 D-14: read the switches for exactly this call's chain, now, so a flip lands on the next call.
   let switches: ReadonlyMap<ProviderKey, ProviderSwitchState>;
   try {
-    switches = await deps.providerSwitches.states(input.chain ?? [...DEFAULT_TASK_CHAIN_ORDER[input.task]]);
+    // Plan §8.3: the stage deadline bounds this read too; a stalled database refuses, like a failed read.
+    switches = await settleWithin(
+      deps.providerSwitches.states(input.chain ?? [...DEFAULT_TASK_CHAIN_ORDER[input.task]]),
+      deadlineAtMs - clock(),
+    );
   } catch {
     return {
       ok: false,

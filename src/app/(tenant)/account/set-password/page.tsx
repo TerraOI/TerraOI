@@ -1,4 +1,5 @@
 import { headers } from "next/headers";
+import Link from "next/link";
 import { redirect } from "next/navigation";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 
@@ -12,8 +13,8 @@ export const dynamic = "force-dynamic";
 /**
  * Set-password surface after a recovery completion (plan §4.2; packet Owns
  * `src/app/(tenant)/account/`). Logic lives in `src/platform/identity/set-password.ts`; this page
- * only renders the form or follows the view's redirect. Brand chrome is T-103/T-131 — a plain form
- * is enough for the credential change.
+ * only renders the form or the expired notice, or follows the view's redirect. Brand chrome is
+ * T-103/T-131 — a plain form is enough for the credential change.
  */
 
 function identityEnv(): Partial<IdentityEnv> {
@@ -57,6 +58,17 @@ export default async function SetPasswordPage({
     const location = view.response.headers.get("location");
     if (location !== null) redirect(location);
     redirect(LOGIN_PATH);
+  }
+
+  // Reached by a plain visit too, so the words hold whether the reset link ran out or was never used.
+  if (view.kind === "expired") {
+    return (
+      <section>
+        <h1>Choose a new password</h1>
+        <p role="status">This page needs a recent password reset link. Your password was not changed this time.</p>
+        <Link href="/chat">Back to the workspace</Link>
+      </section>
+    );
   }
 
   const message =
