@@ -8,7 +8,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(52);
+select plan(55);
 
 -- ---------------------------------------------------------------- helpers
 -- Lets this suite SET ROLE to the reader (the 105 idiom). Rolled back with the file.
@@ -444,6 +444,24 @@ select is(
     cross join unnest(array['public.budget_reservations', 'job_api.reconciler_findings']) as rel),
   'anon=false authenticated=false service_role=false anon=false authenticated=false service_role=false',
   '52 the sources closed to request roles before this migration are still closed');
+
+-- ---------------------------------------------------------------- 53-55 swept chat runs (#562, T-104)
+-- A run closed by chat_maintenance.close_stale_chat_runs() is `unavailable` with a null answer_status.
+insert into public.agent_runs (id, organisation_id, conversation_id, requested_by, idempotency_key, expert_key,
+                               status, data_class, policy_revision, started_at) values
+  ('a1110000-0000-4000-8000-000000000025', 'a1110000-0000-4000-8000-000000000001', 'a1110000-0000-4000-8000-000000000020',
+   '00000000-0000-4000-8000-0000000000a1', 'ops-swept', 'gpr-expert', 'running', 'public', 1, now() - interval '2 hours');
+select is(chat_maintenance.close_stale_chat_runs(), 1,
+  '53 the sweep closes the 2-hour-old run, so 54 reads a swept run and not a running one');
+select is(pg_temp.rows_of('(select organisation_id, expert_key, round(p95_seconds::numeric, 1) as s, run_count from ops_metrics.interactive_latency_p95(interval ''1 day''))', 'a'),
+  'gpr-expert 3.9 2', '54 a swept run does not change the latency metric: the reading is 35''s');
+insert into public.agent_runs (id, organisation_id, conversation_id, requested_by, idempotency_key, expert_key,
+                               status, data_class, policy_revision, answer_json, answer_status, started_at, completed_at) values
+  ('a1110000-0000-4000-8000-000000000026', 'a1110000-0000-4000-8000-000000000001', 'a1110000-0000-4000-8000-000000000020',
+   '00000000-0000-4000-8000-0000000000a1', 'ops-unavailable', 'gpr-expert', 'unavailable', 'public', 1,
+   '{"text": "Synthetic"}', 'unavailable', now() - interval '1 hour', now() - interval '1 hour' + interval '3 seconds');
+select is(pg_temp.rows_of('(select organisation_id, expert_key, round(p95_seconds::numeric, 1) as s, run_count from ops_metrics.interactive_latency_p95(interval ''1 day''))', 'a'),
+  'gpr-expert 3.9 3', '55 a delivered `unavailable` answer is still counted: only swept runs are left out');
 
 select * from finish();
 rollback;
