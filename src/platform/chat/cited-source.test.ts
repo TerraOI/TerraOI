@@ -100,7 +100,9 @@ describe("openCitedSource", () => {
   });
 
   it.each([204, 206, 302, 400, 401, 403, 404, 500])("Storage %i is a failure that carries nothing of it", async (status) => {
-    const { result } = open([row("application/pdf")], () => new Response(null, { status, headers: { location: "/x" } }));
+    // A body wherever HTTP allows one, so that only the status can refuse it: a 206 is part of a file.
+    const body = status === 204 ? null : "partial synthetic bytes";
+    const { result } = open([row("application/pdf")], () => new Response(body, { status, headers: { location: "/x" } }));
     expect(await result).toEqual({ kind: "failed", reason: "storage" });
   });
 
