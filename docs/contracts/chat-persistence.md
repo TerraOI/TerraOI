@@ -51,7 +51,14 @@ about one call path.
 
 `refused` and `unavailable` are persisted and audited like any other outcome. A run whose write was
 refused is not delivered; what the employee sees instead is the expert's own template sentence with no
-claims, and the run stays `running` for the stale-run sweep (T-214), which is stated rather than hidden.
+claims, and the run stays `running` for the stale-run sweep (T-104), which is stated rather than hidden.
+
+The sweep is `chat_maintenance.close_stale_chat_runs()`
+([`20261223020000_stale_chat_run_sweep.sql`](../../supabase/migrations/20261223020000_stale_chat_run_sweep.sql),
+[#562](https://github.com/TerraOI/TerraOI/issues/562)). `pg_cron` runs it hourly, and no request role can. It
+closes a run still `running` after 1 hour: `status = 'unavailable'` and `completed_at` set, with
+`answer_json` and `answer_status` left null and no `messages` row. That null `answer_status` marks a swept
+run. A completion that arrives later is refused like any second completion (035 80-88).
 
 ## What must never be in these rows
 
