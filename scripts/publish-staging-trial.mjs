@@ -27,7 +27,7 @@ import postgres from "postgres";
 import { parseJsonc } from "./release-preflight.mjs";
 
 /**
- * SHA-256 (lowercase hex) of the staging project's ref, approved by the owner on 2026-12-22. null means
+ * SHA-256 (lowercase hex) of the staging project's ref. The owner approved pinning one on 2026-12-22. null means
  * not pinned yet. The owner produces it with --print-ref-hash and commits it by PR (scripts/README.md).
  */
 export const STAGING_PROJECT_REF_SHA256 = null;
@@ -92,7 +92,7 @@ const sha256 = (text) => createHash("sha256").update(text, "utf8").digest("hex")
 export function identifyStaging(env, pinnedRefHash) {
   const refuse = (error) => ({ ok: false, error });
   if (!/^[0-9a-f]{64}$/.test(pinnedRefHash ?? "")) {
-    return refuse("STAGING_PROJECT_REF_SHA256 is not set in this script, so staging cannot be identified. The owner checks the staging project's ref in the Supabase dashboard, runs this script with --print-ref-hash, and commits the hash by PR (scripts/README.md)");
+    return refuse("STAGING_PROJECT_REF_SHA256 is not set to a valid hash in this script, so staging cannot be identified. The owner checks the staging project's ref in the Supabase dashboard, runs this script with --print-ref-hash, and commits the hash by PR (scripts/README.md)");
   }
   const ref = readRef(env);
   if (!ref) return refuse(REF_PROBLEM);
@@ -286,7 +286,7 @@ export async function run({ argv, env, connect = connectWithPostgres, log = cons
     if (committing) {
       // Even a SQLSTATE here cannot prove a rollback, so none is claimed.
       log("error: the commit was not confirmed, so the outcome is unknown. Run the same command without --apply.");
-      log("If it says it would publish, the commit did not land: discard the row below, and --apply can be run again.");
+      log("If it says it would publish, the commit has not landed so far, and --apply can be run again. Keep the row below until that run succeeds or a dry run says the version is already published.");
       log(`Use the docs/status/ row only if it says the version is already published since ${isoDate(committing.publishedAt)}:`);
       log(trialRecord({ ...request, publishedAt: committing.publishedAt }));
     } else {

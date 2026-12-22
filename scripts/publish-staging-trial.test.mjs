@@ -406,7 +406,9 @@ describe("apply", () => {
       expect(result.printed).toMatch(/outcome is unknown/);
       expect(result.printed).not.toMatch(/rolled back|[Nn]othing was changed/);
       expect(result.printed).toMatch(/only if .*already published since 2026-12-22/);
-      expect(result.printed).toMatch(/If it says it would publish, .*discard the row.*--apply can be run again/);
+      // The server may still be finishing the commit, so the row is kept, not discarded.
+      expect(result.printed).toMatch(/If it says it would publish, .*--apply can be run again\. Keep the row below until that run succeeds or a dry run says/);
+      expect(result.printed).not.toMatch(/did not land|discard/);
       expect(result.printed).toContain("| Observed |");
     }
   });
