@@ -6,7 +6,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(34);
+select plan(39);
 
 -- ---------------------------------------------------------------- helpers
 create function pg_temp.as_user(p_sub uuid) returns void language plpgsql as $$
@@ -68,12 +68,18 @@ insert into public.agent_runs (id, organisation_id, conversation_id, requested_b
                                expert_key, status, data_class, policy_revision, completed_at)
 values ('e3069000-0000-4000-8000-000000000002', '11111111-1111-4111-8111-111111111111',
         'e3069000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-0000000000a4',
-        'idem-091-pilot', 'uav-expert', 'answered', 'client_confidential', 1, now());
+        'idem-091-pilot', 'uav-expert', 'answered', 'client_confidential', 1, now()),
+       ('e3069000-0000-4000-8000-000000000004', '11111111-1111-4111-8111-111111111111',
+        'e3069000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-0000000000a4',
+        'idem-091-pilot-public', 'uav-expert', 'answered', 'public', 1, now());
 insert into public.agent_run_evidence (organisation_id, run_id, claim_id, evidence_kind,
                                        source_version_id, chunk_id, quoted_text, data_class)
 values ('11111111-1111-4111-8111-111111111111', 'e3069000-0000-4000-8000-000000000002', 'claim-1', 'chunk',
         '71000000-0000-4000-8000-000000000002', '81000000-0000-4000-8000-000000000004',
-        'Synthetic quoted text for 091.', 'client_confidential');
+        'Synthetic quoted text for 091.', 'client_confidential'),
+       ('11111111-1111-4111-8111-111111111111', 'e3069000-0000-4000-8000-000000000004', 'claim-1', 'chunk',
+        '71000000-0000-4000-8000-000000000001', '81000000-0000-4000-8000-000000000001',
+        'Synthetic quoted text for 091.', 'public');
 
 insert into public.eval_cases (id, organisation_id, case_key, expert_key, origin, case_type, question,
                                data_class, payload, derived_from_run_id, created_by, drafted_by, drafted_on)
@@ -112,12 +118,24 @@ select ('e3060000-0000-4000-8000-0000000000' || v.n)::uuid, v.org::uuid, 'T091-'
     ('11', '11111111-1111-4111-8111-111111111111', 'expert_written', 'answerable', 'client_confidential',
      '{"expectedEvidence": [{"kind": "chunk", "chunkId": "c1",
         "sourceVersionId": "71000000-0000-4000-8000-000000000002"}]}', null),
+    -- 12 and 13 spell the marker differently; 14 and 15 carry evidence that names no usable version.
+    ('12', '11111111-1111-4111-8111-111111111111', 'agent_drafted', 'answerable', 'internal',
+     '{"expectedSource": "SYNTH-UAV-0002 sourceVersionId=71000000-0000-4000-8000-000000000002"}', null),
+    ('13', '11111111-1111-4111-8111-111111111111', 'agent_drafted', 'answerable', 'internal',
+     '{"expectedSource": "SYNTH-UAV-0002 source_version_id: 71000000-0000-4000-8000-000000000002"}', null),
+    ('14', '11111111-1111-4111-8111-111111111111', 'expert_written', 'answerable', 'internal',
+     '{"expectedEvidence": {"sourceVersionId": "71000000-0000-4000-8000-000000000001"}}', null),
+    ('15', '11111111-1111-4111-8111-111111111111', 'expert_written', 'answerable', 'internal',
+     '{"expectedEvidence": [{"kind": "chunk", "chunkId": "c1"}]}', null),
+    -- 16 is a pilot draft from an answer that cited the public version.
+    ('16', '11111111-1111-4111-8111-111111111111', 'pilot', 'must_refuse', 'internal',
+     '{"rating": "incorrect"}', 'e3069000-0000-4000-8000-000000000004'),
     ('20', '22222222-2222-4222-8222-222222222222', 'agent_drafted', 'answerable', 'client_confidential',
      '{"expectedSource": "SYNTH-GPR-0001 sourceVersionId:72000000-0000-4000-8000-000000000001"}', null)
   ) as v(n, org, origin, case_type, data_class, payload, run);
--- 11 is already approved, by a2, so the export has a Site A case to return or withhold.
+-- 11 is already approved, by a1, who may read its source, so the export has a Site A case to return or withhold.
 update public.eval_cases
-   set status = 'approved', approved_by = '00000000-0000-4000-8000-0000000000a2', approved_at = now()
+   set status = 'approved', approved_by = '00000000-0000-4000-8000-0000000000a1', approved_at = now()
  where id = 'e3060000-0000-4000-8000-000000000011';
 
 insert into public.eval_reviews (organisation_id, case_id, reviewer_id, decision, edits, created_at) values
@@ -158,10 +176,10 @@ select ok(
 
 -- ---------------------------------------------------------------- 4-13 a reviewer outside Site A
 select pg_temp.as_user('00000000-0000-4000-8000-0000000000a2');
-select is(pg_temp.listed(), '01,04,09',
-  '4 a reviewer outside Site A lists the public cases and the sourceless must-refuse one, and no case '
+select is(pg_temp.listed(), '01,04,09,16',
+  '4 a reviewer outside Site A lists the public cases, the pilot draft from a public answer and the sourceless must-refuse one, and no case '
   || 'naming Site A, another tenant''s version, a malformed version, or nothing while confidential');
-select is(pg_temp.selected(), '01,04,09',
+select is(pg_temp.selected(), '01,04,09,16',
   '5 a direct table read under RLS gives the same answer: no bypass around the RPC');
 select is(pg_temp.details('e3060000-0000-4000-8000-000000000002')
           + pg_temp.details('e3060000-0000-4000-8000-000000000007')
@@ -169,6 +187,9 @@ select is(pg_temp.details('e3060000-0000-4000-8000-000000000002')
   '6 the detail read returns no row for a known id of a withheld case');
 select is(pg_temp.details('e3069999-0000-4000-8000-000000000099'), 0,
   '7 and no row for a guessed id: the same answer');
+select is(pg_temp.details('e3060000-0000-4000-8000-000000000012')::text || '/'
+          || pg_temp.details('e3060000-0000-4000-8000-000000000013')::text, '0/0',
+  '35 nor for an internal case that spells the marker sourceVersionId= or source_version_id:');
 select is(pg_temp.details('e3060000-0000-4000-8000-000000000004'), 1,
   '8 control: a must-refuse case with no source opens');
 select is(pg_temp.review('e3060000-0000-4000-8000-000000000002', 'approve'),
@@ -190,9 +211,12 @@ select is((select count(*)::int from public.eval_results
 
 -- ---------------------------------------------------------------- 14-20 a Site A reviewer
 select pg_temp.as_user('00000000-0000-4000-8000-0000000000a1');
-select is(pg_temp.listed(), '01,02,03,04,07,09,10,11',
-  '14 a Site A reviewer also lists the Site A cases, the pilot draft included; 05, 06 and 08 stay withheld');
-select is(pg_temp.selected(), '01,02,03,04,07,09,10,11', '15 and the direct table read agrees');
+select is(pg_temp.listed(), '01,02,03,04,07,09,10,11,12,13,16',
+  '14 a Site A reviewer also lists the Site A cases, the pilot draft included; 05, 06, 08, 14 and 15 stay withheld');
+select is(pg_temp.selected(), '01,02,03,04,07,09,10,11,12,13,16', '15 and the direct table read agrees');
+select is(pg_temp.details('e3060000-0000-4000-8000-000000000014')::text || '/'
+          || pg_temp.details('e3060000-0000-4000-8000-000000000015')::text, '0/0',
+  '36 evidence that is not a list, or an entry with no source version, withholds the case from everyone');
 select is(
   (select d.payload -> 'expectedAnswerPoints' ->> 0 from public.get_eval_case_review_v1(
      '11111111-1111-4111-8111-111111111111', 'e3060000-0000-4000-8000-000000000002') as d),
@@ -242,13 +266,29 @@ select is(pg_temp.details('e3060000-0000-4000-8000-000000000001', '22222222-2222
 select is(pg_temp.review('e3060000-0000-4000-8000-000000000001', 'approve', '22222222-2222-4222-8222-222222222222'),
   '42501: not permitted to review eval cases', '28 nor can they review a company1 case');
 
--- ---------------------------------------------------------------- 29 leaving the project
+-- ---------------------------------------------------------------- 37-38 a binding narrows the source
+-- The public source is bound to Site A, so a2 loses it and a1 keeps it (060: bindings only narrow).
 reset role;
+insert into public.source_acl_bindings (organisation_id, source_id, project_id)
+values ('11111111-1111-4111-8111-111111111111', '61000000-0000-4000-8000-000000000001',
+        '41000000-0000-4000-8000-000000000001');
+select pg_temp.as_user('00000000-0000-4000-8000-0000000000a2');
+select is(pg_temp.listed() || '/' || pg_temp.selected(), '04/04',
+  '37 binding a tenant-wide source to a project withholds its cases from a reviewer outside that project');
+select pg_temp.as_user('00000000-0000-4000-8000-0000000000a1');
+select is(pg_temp.listed(), '01,02,03,04,07,09,10,11,12,13,16',
+  '38 and a member of the bound project still lists them');
+reset role;
+delete from public.source_acl_bindings
+ where source_id = '61000000-0000-4000-8000-000000000001'
+   and project_id = '41000000-0000-4000-8000-000000000001';
+
+-- ---------------------------------------------------------------- 29 leaving the project
 delete from public.project_memberships
  where project_id = '41000000-0000-4000-8000-000000000001'
    and user_id = '00000000-0000-4000-8000-0000000000a1';
 select pg_temp.as_user('00000000-0000-4000-8000-0000000000a1');
-select is(pg_temp.listed() || '/' || pg_temp.exported(), '01,04,09/none',
+select is(pg_temp.listed() || '/' || pg_temp.exported(), '01,04,09,16/none',
   '29 after leaving Site A the admin neither lists nor exports its cases');
 
 -- ---------------------------------------------------------------- 30 superseded version
@@ -258,7 +298,9 @@ create temp table t_approved on commit drop as
 reset role;
 update public.source_versions set state = 'superseded' where id = '71000000-0000-4000-8000-000000000001';
 select pg_temp.as_user('00000000-0000-4000-8000-0000000000a2');
-select is(pg_temp.listed(), '04', '30 a case naming a superseded version is withheld, as retrieval would');
+select is(pg_temp.listed(), '04,16',
+  '30 a case naming a superseded version is withheld, as retrieval would; a pilot draft whose answer cited it '
+  || 'stays, as the answer itself does');
 reset role;
 update public.source_versions set state = 'published' where id = '71000000-0000-4000-8000-000000000001';
 
@@ -271,6 +313,10 @@ select public.revoke_source_v1('11111111-1111-4111-8111-111111111111',
 select is(pg_temp.listed() || '/' || pg_temp.exported(), '04/none',
   '32 once the source is revoked its cases leave the list, and the approved one leaves the export');
 select pg_temp.as_user('00000000-0000-4000-8000-0000000000a2');
+select is(pg_temp.details('e3060000-0000-4000-8000-000000000016')::text || '/'
+          || pg_temp.review('e3060000-0000-4000-8000-000000000016', 'approve'),
+  '0/42501: not permitted to review eval cases',
+  '39 a pilot draft whose answer cited the revoked source can be neither opened nor approved (30 is the control)');
 select is(pg_temp.review('e3060000-0000-4000-8000-000000000009', 'approve'),
   '42501: not permitted to review eval cases',
   '33 approving a case whose expected source was revoked is refused');

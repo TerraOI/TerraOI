@@ -4,7 +4,7 @@ import { createTenantContext } from "@/contracts/tenant-context";
 
 import { SAFE_TENANT_RPC_MESSAGE, type FetchImpl } from "@/platform/tenancy/tenant-rpc";
 
-import { getEvalCaseReview, listEvalCasesForReview } from "./eval-case-review";
+import { getEvalCaseReview, listEvalCasesForReview, UNRECOGNISED_PAYLOAD_MESSAGE } from "./eval-case-review";
 
 const ORG = "11111111-1111-4111-8111-111111111111";
 const TOKEN =
@@ -168,14 +168,40 @@ describe("getEvalCaseReview", () => {
     ["another case's row", [{ ...DETAIL_ROW, id: OTHER_CASE_ID }]],
     ["an unknown column", [{ ...DETAIL_ROW, organisation_id: ORG }]],
     ["a missing payload", [{ ...DETAIL_ROW, payload: undefined }]],
-    ["an unknown payload key the reviewer would not be shown", [{ ...DETAIL_ROW, payload: { hiddenNote: "x" } }]],
-    ["answer points that are not a list", [{ ...DETAIL_ROW, payload: { expectedAnswerPoints: "Two." } }]],
     ["an unknown case type", [{ ...DETAIL_ROW, case_type: "trivia" }]],
     ["an unknown data class", [{ ...DETAIL_ROW, data_class: "secret" }]],
     ["a half-present review", [{ ...DETAIL_ROW, last_reviewer_id: null }]],
   ])("fails closed on %s", async (_name, body) => {
     const { deps } = transport(body);
     expect(await getEvalCaseReview(CTX, TOKEN, CASE_ID, deps)).toEqual(BACKEND_FAILURE);
+  });
+
+  it("accepts bound evidence with the quote the format contract requires (§3), and without it", async () => {
+    const entry = {
+      kind: "chunk",
+      sourceVersionId: VERSION_ID,
+      chunkId: "81000000-0000-4000-8000-000000000004",
+      span: { startChar: 0, endChar: 9 },
+    };
+    const payload = { expectedEvidence: [{ ...entry, quotedText: "Synthetic" }, entry] };
+    const { deps } = transport([{ ...DETAIL_ROW, payload }]);
+    const outcome = await getEvalCaseReview(CTX, TOKEN, CASE_ID, deps);
+    expect(outcome.ok && outcome.case?.payload).toEqual(payload);
+  });
+
+  it.each<[string, Record<string, unknown>]>([
+    ["an unknown key the reviewer would not be shown", { hiddenNote: "synthetic-stored-text" }],
+    ["answer points that are not a list", { expectedAnswerPoints: "synthetic-stored-text" }],
+    ["an unknown key inside an evidence entry", { expectedEvidence: [{ kind: "chunk", note: "synthetic-stored-text" }] }],
+  ])("reports a stored payload with %s as payload_unrecognised, not an outage", async (_name, payload) => {
+    const { deps } = transport([{ ...DETAIL_ROW, payload }]);
+    const outcome = await getEvalCaseReview(CTX, TOKEN, CASE_ID, deps);
+    // Exactly these keys: no content, question or parse detail comes back.
+    expect(outcome).toEqual({
+      ok: false,
+      reason: "payload_unrecognised",
+      employeeMessage: UNRECOGNISED_PAYLOAD_MESSAGE,
+    });
   });
 
   it("maps a scope refusal to the safe tenancy message and repeats nothing from the database", async () => {

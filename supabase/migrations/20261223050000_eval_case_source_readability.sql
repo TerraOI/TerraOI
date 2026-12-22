@@ -18,7 +18,8 @@
 /**
  * Every source version reference in a case payload, lower-cased, as text: `expectedEvidence[]
  * .sourceVersionId` (approved cases) and each `sourceVersionId:<uuid>` marker in `expectedSource` (F34
- * drafts, src/platform/evals/draft.ts). A reference that is present but not usable comes back as text
+ * drafts, src/platform/evals/draft.ts). `expectedSource` is free text, so the other spellings of that
+ * marker count too (`source_version_id: …`, `sourceVersionId=…`). A reference that is present but not usable comes back as text
  * that is not a uuid, so the caller of this function refuses it instead of overlooking it.
  */
 create function public.eval_case_source_refs(p_payload jsonb)
@@ -34,7 +35,7 @@ returns text[] language sql immutable set search_path = public, pg_temp as $$
       union all
       select m.parts[1]
         from regexp_matches(coalesce(p_payload ->> 'expectedSource', ''),
-                            'sourceVersionId"?\s*:\s*"?([0-9a-f-]*)', 'gi') as m(parts)
+                            'source[\s_-]?version[\s_-]?id"?\s*[:=]\s*"?([0-9a-f-]*)', 'gi') as m(parts)
     ) as r;
 $$;
 comment on function public.eval_case_source_refs(jsonb) is
@@ -50,7 +51,8 @@ revoke execute on function public.eval_case_source_refs(jsonb)
  *      reference, all give false.
  *   2. A pilot draft names no expected source, but its text comes from an answer. Every version that
  *      answer cited must pass `source_version_is_readable`, the rule that withholds the answer itself
- *      (chat_run_answer_withheld).
+ *      (chat_run_answer_withheld). Open gap (ADR-0016): an answer that cited nothing, or only a public
+ *      source, restricts nobody, even when the case is client_confidential.
  *   3. A case that names nothing and comes from no run is readable while its class is public or
  *      internal: must-refuse, clarification and missing-source cases. Above that its audience is
  *      unknown, so it is withheld.

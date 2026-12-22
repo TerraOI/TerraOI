@@ -1,7 +1,8 @@
 import { z } from "zod";
 
+import { ChunkEvidence } from "@/contracts/answer";
 import { DataClass } from "@/contracts/data-class";
-import { CaseType, EvalCase, EvalCaseOrigin, EvalCaseStatus } from "@/contracts/eval-case";
+import { CaseType, EvalCase, EvalCaseOrigin, EvalCaseStatus, EvalChunkEvidence } from "@/contracts/eval-case";
 import { ExpertKey } from "@/contracts/keys";
 import type { TenantContext } from "@/contracts/tenant-context";
 
@@ -29,13 +30,21 @@ export interface EvalCaseReviewDeps {
   fetchImpl?: FetchImpl;
 }
 
+/** A stored entry may carry the quote (eval-case-format.md §3); committed files leave it out. */
+const StoredEvidence = EvalChunkEvidence.extend({ quotedText: ChunkEvidence.shape.quotedText.optional() });
+
 /**
  * What `eval_cases.payload` may hold: any `EvalCase` body key, plus the two keys a pilot draft carries
  * (#102). Every key is optional because drafts are stored as given. An unknown key fails the read:
  * a reviewer must not approve content the page never showed them.
  */
 const ReviewedPayload = z
-  .strictObject({ ...EvalCase.shape, rating: z.string(), correction: z.string() })
+  .strictObject({
+    ...EvalCase.shape,
+    expectedEvidence: z.array(StoredEvidence),
+    rating: z.string(),
+    correction: z.string(),
+  })
   .partial();
 export type ReviewedEvalCasePayload = z.infer<typeof ReviewedPayload>;
 
@@ -64,7 +73,8 @@ const reviewColumns = {
 };
 const detailColumns = {
   ...listColumns,
-  payload: ReviewedPayload,
+  // Parsed on its own, so a stored payload we do not recognise is not reported as an outage.
+  payload: z.record(z.string(), z.unknown()),
   expected_source_version_ids: z.array(z.uuid()),
 };
 /** The four review columns are all set or all null; a mix is a malformed row. */
@@ -109,7 +119,15 @@ export interface EvalCaseReview extends EvalCaseQueueItem {
 }
 
 type Failure = { ok: false; reason: TenantRpcFailure["kind"]; employeeMessage: string };
-export type EvalCaseReviewOutcome = { ok: true; case: EvalCaseReview | null } | Failure;
+/**
+ * The case exists and the caller may read it, but its stored payload is not one this client knows, so
+ * none of it is returned. Retrying does not help: the case has to be drafted again.
+ */
+export type UnrecognisedPayload = { ok: false; reason: "payload_unrecognised"; employeeMessage: string };
+export const UNRECOGNISED_PAYLOAD_MESSAGE =
+  "This case cannot be shown because its stored content is not in the expected format.";
+
+export type EvalCaseReviewOutcome = { ok: true; case: EvalCaseReview | null } | Failure | UnrecognisedPayload;
 export type EvalCaseQueueOutcome = { ok: true; cases: ReadonlyArray<EvalCaseQueueItem> } | Failure;
 
 function failure(reason: TenantRpcFailure["kind"]): Failure {
@@ -162,12 +180,16 @@ export async function getEvalCaseReview(
   const row = read.rows[0];
   if (row === undefined) return { ok: true, case: null };
   if (read.rows.length > 1 || row.id !== caseId.toLowerCase()) return failure("backend_failure");
+  const payload = ReviewedPayload.safeParse(row.payload);
+  if (!payload.success) {
+    return { ok: false, reason: "payload_unrecognised", employeeMessage: UNRECOGNISED_PAYLOAD_MESSAGE };
+  }
 
   return {
     ok: true,
     case: {
       ...toQueueItem(row),
-      payload: row.payload,
+      payload: payload.data,
       expectedSourceVersionIds: row.expected_source_version_ids,
       latestReview:
         row.last_review_decision === null
