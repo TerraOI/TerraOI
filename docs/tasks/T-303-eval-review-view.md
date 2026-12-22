@@ -1,12 +1,18 @@
 # T-303 Eval review view for the UAV and GPR leads (plan §14.1 step 3)
 
-Lane: 1 · Week: 3 · Protected: no · Depends on: T-102 (code halves a–d merged as #30/#50/#52/#57; staging evidence owed), T-103 (the brand validation half merged as #119; brand rows #150 and the shell #173 merged), T-312 (same week: the eval tables, `eval_cases`/`eval_reviews` and the F34 drafts must merge first; in progress, wyu610) · Status: in progress (wyu610) — slice: props-driven case review component (#321, merged); the page and its RPC wiring wait on T-312; staging evidence owed
+Lane: 1 · Week: 3 · Protected: no · Depends on: T-102 (code halves a–d merged as #30/#50/#52/#57; staging evidence owed), T-103 (the brand validation half merged as #119; brand rows #150 and the shell #173 merged), T-312 (same week: the eval tables, `eval_cases`/`eval_reviews` and the F34 drafts must merge first; in progress, wyu610) · Status: in progress (wyu610) — slice: props-driven case review component (#321, merged); slice: list and detail pages and `POST /evals/decide` on the review read of [ADR-0016](../decisions/0016-eval-case-source-readability.md) (proposed, #306); staging evidence owed
 Plan refs: §14.1 (steps 1 and 3), §6.1 (Evaluation group), §15.0 ("Eval review view for UAV/GPR leads"), §18.3 (named reviewers still open), §16; F34/F35 boundary (harness is [T-312](./T-312-eval-harness.md))
 
 ## Supervisor rulings to apply (2026-11-09)
 These supersede anything below that disagrees.
 - **Permission and data** ([#82](https://github.com/TerraOI/TerraOI/issues/82)): build against T-312's `eval_cases`/`eval_reviews` routes and the `evals.review` permission; define no permission of your own.
 - **Pilot drafts** ([#102](https://github.com/TerraOI/TerraOI/issues/102)): show `origin = 'pilot'` drafts with their data class, readable only to `evals.review` holders in the tenant.
+
+## Page slice: what it does not close
+- **Edit stays unticked.** `review_eval_case_v1` records an edit and changes nothing ([#674](https://github.com/TerraOI/TerraOI/issues/674)), so the page offers no edit, says so, and the handler refuses one.
+- **Second decision.** The handler refuses a decision on any case that already has one. Two decisions sent at the same moment can still both be recorded, and the later one wins: only SQL can close that (#674).
+- **Revoked source.** ADR-0016 makes a withheld case look absent, so the page gives it the same answer as an unknown id.
+- **No nav entry yet.** Nothing in the app reads whether a member holds `evals.review`; the page is reached at `/evals`. How the shell learns it is part of [#658](https://github.com/TerraOI/TerraOI/issues/658).
 
 ## Goal
 The Company1 UAV lead and GPR lead sign in on their tenant host and see **only the candidate eval

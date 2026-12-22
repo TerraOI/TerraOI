@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useState } from "react";
+import { Fragment, useEffect, useId, useRef, useState } from "react";
 
 import type { DataClass } from "@/contracts/data-class";
 import type { CaseType, EvalCaseOrigin } from "@/contracts/eval-case";
@@ -10,25 +10,31 @@ import styles from "../admin/admin.module.css";
 import formStyles from "../forms/forms.module.css";
 import { LiveStatus } from "@/components/a11y/live-status";
 
+import { MAX_REASON_CHARS } from "./decision-limits";
+import { ORIGIN_LABEL } from "./labels";
+
+export type CaseReviewDetail = { label: string; values: ReadonlyArray<string> };
+
 /** One drafted case as the reviewer sees it. No organisation id, expert key or reviewer identity. */
 export type CaseReviewCase = {
   /** Opaque handle echoed back to `onDecide`; never rendered. */
   id: string;
   question: string;
   expectedAnswerPoints: ReadonlyArray<string>;
-  /** Human label of the expected source version (title and version), not an id. */
+  /** The expected source version. The review read gives only its id (#306), so the page shows that. */
   sourceVersion: string;
   locator: string;
   caseType: CaseType;
   /** Shown on every case; pilot drafts carry the highest class of their inputs (#102). */
   dataClass: DataClass;
   origin: EvalCaseOrigin;
-};
-
-const ORIGIN_LABEL: Record<EvalCaseOrigin, string> = {
-  agent_drafted: "Agent drafted",
-  expert_written: "Expert written",
-  pilot: "Pilot feedback",
+  expectedStatus?: string;
+  /** Any other stored content the reviewer is approving. */
+  details?: ReadonlyArray<CaseReviewDetail>;
+  /** Null when the case was never reviewed. `reviewedAt` is an ISO time in UTC. */
+  latestReview?: { summary: string; reviewedAt: string; reason?: string } | null;
+  /** Why this case cannot be decided; it replaces the controls. */
+  decisionBlocked?: string;
 };
 
 /** Reviewer and time are recorded server-side from the session; the UI never sends them. */
@@ -79,7 +85,7 @@ export function CaseReview({ cases, onDecide }: CaseReviewProps) {
 type CardState =
   | { kind: "idle" }
   | { kind: "pending" }
-  | { kind: "error"; message: string }
+  | { kind: "error"; message: string; field?: "reason" }
   | { kind: "done"; decision: "approve" | "reject" };
 
 function CaseCard({
@@ -94,6 +100,16 @@ function CaseCard({
   const locked = state.kind === "pending" || state.kind === "done";
   // useId, not the case id: the case id must never reach the DOM.
   const reasonId = useId();
+  const hintId = useId();
+  const errorId = useId();
+  const reasonRef = useRef<HTMLInputElement>(null);
+  const outcomeRef = useRef<HTMLParagraphElement>(null);
+  const reasonMissing = state.kind === "error" && state.field === "reason";
+
+  // The buttons are disabled while a decision is sent, which drops focus: give it back to the outcome.
+  useEffect(() => {
+    if (state.kind === "error" || state.kind === "done") (reasonMissing ? reasonRef : outcomeRef).current?.focus();
+  }, [state, reasonMissing]);
 
   async function decide(input: CaseReviewDecision) {
     setState({ kind: "pending" });
@@ -112,7 +128,7 @@ function CaseCard({
   function reject() {
     const trimmed = reason.trim();
     if (trimmed.length === 0) {
-      setState({ kind: "error", message: "Give a reason before rejecting this case." });
+      setState({ kind: "error", message: "Give a reason before rejecting this case.", field: "reason" });
       return;
     }
     void decide({ caseId: item.id, decision: "reject", reason: trimmed });
@@ -131,64 +147,115 @@ function CaseCard({
           <span className={formStyles.badge}>{ORIGIN_LABEL[item.origin]}</span>
         </dd>
         <dt className={styles.hint}>Case type</dt>
-        <dd>{item.caseType}</dd>
+        <dd>{item.caseType.replaceAll("_", " ")}</dd>
         <dt className={styles.hint}>Expected answer points</dt>
         <dd>
-          <ul>
-            {item.expectedAnswerPoints.map((point, index) => (
-              <li key={index}>{point}</li>
-            ))}
-          </ul>
+          {item.expectedAnswerPoints.length === 0 ? (
+            "None given."
+          ) : (
+            <ul>
+              {item.expectedAnswerPoints.map((point, index) => (
+                <li key={index}>{point}</li>
+              ))}
+            </ul>
+          )}
         </dd>
-        <dt className={styles.hint}>Expected source</dt>
+        {item.expectedStatus === undefined ? null : (
+          <>
+            <dt className={styles.hint}>Expected answer status</dt>
+            <dd>{item.expectedStatus}</dd>
+          </>
+        )}
+        <dt className={styles.hint}>Expected source version</dt>
         <dd>{item.sourceVersion}</dd>
         <dt className={styles.hint}>Locator</dt>
         <dd>{item.locator}</dd>
+        {(item.details ?? []).map((detail) => (
+          <Fragment key={detail.label}>
+            <dt className={styles.hint}>{detail.label}</dt>
+            {detail.values.map((value, index) => (
+              <dd key={index}>{value}</dd>
+            ))}
+          </Fragment>
+        ))}
+        {item.latestReview === undefined ? null : (
+          <>
+            <dt className={styles.hint}>Latest review</dt>
+            {item.latestReview === null ? (
+              <dd>Not reviewed yet.</dd>
+            ) : (
+              <dd>
+                {item.latestReview.summary},{" "}
+                <time dateTime={item.latestReview.reviewedAt}>
+                  {item.latestReview.reviewedAt.slice(0, 16).replace("T", " ")} UTC
+                </time>
+                {item.latestReview.reason === undefined ? null : <p>Reason: {item.latestReview.reason}</p>}
+              </dd>
+            )}
+          </>
+        )}
       </dl>
 
-      {state.kind === "done" ? null : (
+      {item.decisionBlocked === undefined ? null : <p className={styles.status}>{item.decisionBlocked}</p>}
+
+      {state.kind === "done" || item.decisionBlocked !== undefined ? null : (
         <div className={styles.field}>
           <label className={styles.label} htmlFor={reasonId}>
             Reason for rejecting
           </label>
           <input
+            ref={reasonRef}
             id={reasonId}
+            aria-invalid={reasonMissing}
+            aria-describedby={reasonMissing ? `${errorId} ${hintId}` : hintId}
+            maxLength={MAX_REASON_CHARS}
             className={styles.input}
             value={reason}
             onChange={(event) => setReason(event.target.value)}
             autoComplete="off"
             disabled={locked}
           />
-          <p className={styles.hint}>Required to reject; not needed to approve.</p>
+          <p id={hintId} className={styles.hint}>
+            Required to reject; not needed to approve. Editing is not available yet: to ask for a change, reject the
+            case and say what should change.
+          </p>
         </div>
       )}
 
       {state.kind === "error" ? (
-        <p className={`${styles.status} ${styles.statusError}`} role="alert">
+        <p
+          ref={outcomeRef}
+          id={errorId}
+          tabIndex={-1}
+          className={`${styles.status} ${styles.statusError}`}
+          role="alert"
+        >
           {state.message}
         </p>
       ) : null}
       <LiveStatus>
         {state.kind === "done" ? (
-          <p className={`${styles.status} ${styles.statusOk}`}>
+          <p ref={outcomeRef} tabIndex={-1} className={`${styles.status} ${styles.statusOk}`}>
             {state.decision === "approve" ? "Approved." : "Rejected."}
           </p>
         ) : null}
       </LiveStatus>
 
-      <div className={styles.actions}>
-        <button
-          className={styles.primaryButton}
-          type="button"
-          disabled={locked}
-          onClick={() => void decide({ caseId: item.id, decision: "approve" })}
-        >
-          Approve
-        </button>
-        <button className={styles.primaryButton} type="button" disabled={locked} onClick={reject}>
-          Reject
-        </button>
-      </div>
+      {item.decisionBlocked === undefined ? (
+        <div className={styles.actions}>
+          <button
+            className={styles.primaryButton}
+            type="button"
+            disabled={locked}
+            onClick={() => void decide({ caseId: item.id, decision: "approve" })}
+          >
+            Approve
+          </button>
+          <button className={styles.primaryButton} type="button" disabled={locked} onClick={reject}>
+            Reject
+          </button>
+        </div>
+      ) : null}
     </li>
   );
 }

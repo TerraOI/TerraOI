@@ -1,0 +1,168 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+
+import { contextFor } from "@/platform/chat/chat-fixtures";
+import { verifyCsrfToken } from "@/platform/identity/csrf";
+
+import { AUTHOR, CASE_ID, ORG, REVIEWER, VERSION_ID, detailRow, listRow } from "./review-fixtures";
+
+const SECRET = "synthetic-signing-secret-0123456789abcdef";
+const readChatPageState = vi.fn();
+vi.mock("next/headers", () => ({ headers: async () => new Headers() }));
+vi.mock("next/navigation", () => ({
+  redirect: (location: string) => {
+    throw new Error(`NEXT_REDIRECT:${location}`);
+  },
+}));
+vi.mock("@/platform/chat/adapters", async () => ({
+  ...(await vi.importActual<typeof import("@/platform/chat/adapters")>("@/platform/chat/adapters")),
+  readChatPageState: (...args: unknown[]) => readChatPageState(...args),
+  chatEnv: () => ({
+    SUPABASE_URL: "https://project.supabase.test",
+    SUPABASE_ANON_KEY: "synthetic-publishable-key",
+    IDENTITY_SESSION_KEY: SECRET,
+  }),
+}));
+
+import EvalCasePage from "./[caseId]/page";
+import EvalCasesPage from "./page";
+
+const fetchMock = vi.fn();
+const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+const casePage = async (caseId = CASE_ID) => EvalCasePage({ params: Promise.resolve({ caseId }) });
+
+beforeEach(() => {
+  vi.stubGlobal("fetch", fetchMock);
+  readChatPageState.mockResolvedValue({
+    kind: "ready",
+    context: contextFor({ userId: REVIEWER }),
+    accessToken: "synthetic-access-token",
+  });
+});
+afterEach(() => {
+  cleanup();
+  fetchMock.mockReset();
+  readChatPageState.mockReset();
+  vi.unstubAllGlobals();
+});
+
+describe("/evals", () => {
+  it("lists only what the read returned, with data class and origin, pilot drafts included (#102)", async () => {
+    const pilot = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    fetchMock.mockResolvedValue(
+      reply([listRow(), listRow({ id: pilot, case_key: "PILOT-1", origin: "pilot", question: "Pilot <b>question</b>" })]),
+    );
+    render(await EvalCasesPage());
+
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("https://project.supabase.test/rest/v1/rpc/list_eval_cases_v1");
+    expect(JSON.parse(String(init.body))).toEqual({ p_status: null, p_organisation_id: ORG });
+    const links = screen.getAllByRole("link");
+    expect(links.map((link) => link.getAttribute("href"))).toEqual([`/evals/${CASE_ID}`, `/evals/${pilot}`]);
+    const row = links[1]?.closest("li");
+    expect(row?.textContent).toContain("Pilot <b>question</b>");
+    expect(row?.textContent).toContain("Pilot feedback");
+    expect(row?.textContent).toContain("Client confidential");
+  });
+
+  it("does not claim the queue is empty when the member may simply lack the permission", async () => {
+    fetchMock.mockResolvedValue(reply([]));
+    render(await EvalCasesPage());
+    expect(document.body.textContent).toMatch(/no cases/i);
+    expect(document.body.textContent).toMatch(/permission/i);
+  });
+
+  it("shows an outage as an outage, a blocked member the safe message, and sends a visitor to sign in", async () => {
+    fetchMock.mockResolvedValue(reply({ message: "boom" }, 500));
+    render(await EvalCasesPage());
+    expect(screen.getByRole("status").textContent).toMatch(/temporarily unavailable/);
+    cleanup();
+
+    fetchMock.mockClear();
+    readChatPageState.mockResolvedValue({ kind: "blocked", reason: "membership_not_active", message: "Access ended." });
+    render(await EvalCasesPage());
+    expect(screen.getByRole("status").textContent).toBe("Access ended.");
+
+    readChatPageState.mockResolvedValue({ kind: "blocked", reason: "no_session", message: "Sign in." });
+    await expect(EvalCasesPage()).rejects.toThrow("NEXT_REDIRECT:/login");
+    await expect(casePage()).rejects.toThrow("NEXT_REDIRECT:/login");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("/evals/[caseId]", () => {
+  it("shows the case and posts an approval with a valid CSRF token and no reviewer", async () => {
+    fetchMock.mockResolvedValueOnce(reply([detailRow()])).mockResolvedValueOnce(reply({ ok: true }));
+    render(await casePage());
+    const text = document.body.textContent ?? "";
+    for (const shown of ["how many passes", "Two passes.", VERSION_ID, "SYNTH-UAV-0002 page:1", "answerable", "answered"]) {
+      expect(text).toContain(shown);
+    }
+    expect(text).toContain("Agent drafted");
+    expect(text).toContain("Client confidential");
+    expect(text).toContain("Not reviewed yet");
+    expect(text).not.toContain("sourceVersionId");
+
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Approved."));
+    const [url, init] = fetchMock.mock.calls[1] as [string, RequestInit];
+    expect(url).toBe("/evals/decide");
+    const { csrfToken, ...sent } = JSON.parse(String(init.body)) as Record<string, string>;
+    expect(sent).toEqual({ caseId: CASE_ID, decision: "approve" });
+    const now = Math.floor(Date.now() / 1000);
+    expect(await verifyCsrfToken({ token: csrfToken, host: "company1.terraoi.app", secret: SECRET, now })).toEqual({ ok: true });
+  });
+
+  it("offers no edit control and explains why (#674)", async () => {
+    fetchMock.mockResolvedValue(reply([detailRow()]));
+    render(await casePage());
+    expect(screen.queryByRole("button", { name: /edit|save/i })).toBeNull();
+    expect(document.body.textContent).toMatch(/editing is not available/i);
+  });
+
+  it("shows a pilot draft's rating and correction as text, never as markup", async () => {
+    const correction = '<img src=x onerror="alert(1)"> Use the revised limit';
+    const payload = { rating: "suggest_correction", correction };
+    fetchMock.mockResolvedValue(reply([detailRow({ origin: "pilot", payload, expected_source_version_ids: [] })]));
+    const { container } = render(await casePage());
+    expect(container.textContent).toContain(correction);
+    expect(container.querySelector("img")).toBeNull();
+    expect(container.textContent).toContain("Pilot feedback");
+  });
+
+  it("shows a stored case type or class that disagrees with the case's own column", async () => {
+    fetchMock.mockResolvedValue(reply([detailRow({ payload: { ...detailRow().payload, dataClass: "internal" } })]));
+    render(await casePage());
+    expect(screen.getByText("Data class in the case content")).toBeTruthy();
+  });
+
+  it("shows the latest review and offers no second decision", async () => {
+    const reviewed = detailRow({
+      last_review_decision: "reject",
+      last_review_edits: { reason: "Name the section" },
+      last_reviewer_id: AUTHOR,
+      last_reviewed_at: "2026-12-01T10:00:00+00:00",
+    });
+    fetchMock.mockResolvedValue(reply([reviewed]));
+    render(await casePage());
+    expect(document.body.textContent).toContain("Rejected by another reviewer");
+    expect(document.body.textContent).toContain("Name the section");
+    expect(document.body.textContent).toContain("already has a decision");
+    expect(document.body.textContent).not.toContain(AUTHOR);
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("gives an unknown id, another tenant's case and a malformed id one answer", async () => {
+    const answers: string[] = [];
+    for (const id of [CASE_ID, "not-an-id"]) {
+      fetchMock.mockResolvedValue(reply([]));
+      render(await casePage(id));
+      answers.push(document.body.textContent ?? "");
+      expect(screen.queryByRole("button")).toBeNull();
+      cleanup();
+    }
+    expect(answers[0]).toContain("This case is not available");
+    expect(answers[1]).toBe(answers[0]);
+  });
+});

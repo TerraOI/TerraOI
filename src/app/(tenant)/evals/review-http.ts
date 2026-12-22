@@ -1,0 +1,146 @@
+import { z } from "zod";
+
+import { MAX_REASON_CHARS } from "@/components/evals/decision-limits";
+import { buildSessionReader, chatPostgrestBase, type ChatEnv } from "@/platform/chat/adapters";
+import type { ChatSessionRead } from "@/platform/chat/http";
+import { getEvalCaseReview, type EvalCaseReviewDeps } from "@/platform/evals/eval-case-review";
+import { reviewEvalCase } from "@/platform/evals/review-eval-case";
+import { issueCsrfToken, verifyCsrfToken } from "@/platform/identity/csrf";
+import { readCappedBody } from "@/platform/identity/http-response";
+import { hasUsableSecret } from "@/platform/identity/signed-token";
+import { SAFE_FAILURE_MESSAGE } from "@/platform/tenancy/resolve-tenant-context";
+
+import { decisionBlock, namesNoSource, NOT_AVAILABLE_MESSAGE } from "./review-view";
+
+/**
+ * `POST /evals/decide` (T-303). Order: exact Origin, JSON content type, bounded body, strict body
+ * shape, verified session, CSRF token for this host, then the case as this member may read it, then
+ * `review_eval_case_v1`. The organisation comes from `TenantContext` and the reviewer from the
+ * member's own token: the body schema is strict, so naming either is a 422.
+ *
+ * The case is read first because the RPC does not refuse a second decision (#674). That check is not
+ * atomic: two decisions sent at the same moment can both reach the RPC. Closing it needs SQL.
+ */
+
+/** 4 UTF-8 bytes a character, doubled for JSON escapes, plus room for the token and keys. */
+export const MAX_DECISION_BODY_BYTES = MAX_REASON_CHARS * 4 * 2 + 2048;
+
+const target = { csrfToken: z.string().min(1).max(512), caseId: z.uuid() };
+const DecisionBody = z.discriminatedUnion("decision", [
+  z.strictObject({ ...target, decision: z.literal("approve") }),
+  z.strictObject({
+    ...target,
+    decision: z.literal("reject"),
+    reason: z.string().trim().min(1).max(MAX_REASON_CHARS),
+  }),
+]);
+const EditBody = z.looseObject({ decision: z.literal("edit") });
+
+const UNAVAILABLE_MESSAGE =
+  "The service is temporarily unavailable. Reload this page to see whether the decision was saved before you try again.";
+
+export interface DecisionHttpDeps {
+  session(request: Request): Promise<ChatSessionRead>;
+  signingSecret: string | null;
+  now(): number;
+  rpc: EvalCaseReviewDeps;
+}
+
+export function evalRpcDeps(env: Partial<ChatEnv>): EvalCaseReviewDeps {
+  return { postgrestBaseUrl: chatPostgrestBase(env), publishableKey: env.SUPABASE_ANON_KEY };
+}
+
+const nowSeconds = () => Math.floor(Date.now() / 1000);
+
+/** The token the case page puts in its form and `handleDecisionPost` checks. */
+export function issueDecisionToken(host: string, secret: string): Promise<string> {
+  return issueCsrfToken({ host, secret, now: nowSeconds() });
+}
+
+export function decisionHttpDeps(env: Partial<ChatEnv>): DecisionHttpDeps {
+  return {
+    session: buildSessionReader(env),
+    signingSecret: env.IDENTITY_SESSION_KEY ?? null,
+    now: nowSeconds,
+    rpc: evalRpcDeps(env),
+  };
+}
+
+function json(status: number, body: Record<string, unknown>): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },
+  });
+}
+
+function fail(status: number, error: string, message: string): Response {
+  return json(status, { ok: false, error, message });
+}
+
+function sameOrigin(request: Request): boolean {
+  try {
+    return request.headers.get("origin") === new URL(request.url).origin;
+  } catch {
+    return false;
+  }
+}
+
+export async function handleDecisionPost(request: Request, deps: DecisionHttpDeps): Promise<Response> {
+  if (!sameOrigin(request)) {
+    return fail(403, "origin_mismatch", "This request did not come from this workspace.");
+  }
+  const media = request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
+  if (media !== "application/json") return fail(415, "unsupported_media_type", "Send a JSON body.");
+
+  let posted: unknown;
+  try {
+    const raw = await readCappedBody(request, MAX_DECISION_BODY_BYTES);
+    if (raw === null) return fail(413, "too_large", "The request is too large.");
+    posted = JSON.parse(raw);
+  } catch {
+    posted = null;
+  }
+  if (EditBody.safeParse(posted).success) {
+    return fail(422, "edit_unavailable", "Editing is not available yet. Nothing was changed.");
+  }
+  const body = DecisionBody.safeParse(posted);
+  if (!body.success) return fail(422, "invalid", "The decision is not valid. Nothing was saved.");
+  const { caseId, decision, csrfToken } = body.data;
+
+  const session = await deps.session(request);
+  if (!session.ok) {
+    const status = session.reason === "no_session" ? 401 : session.reason === "backend_failure" ? 503 : 403;
+    return fail(status, session.reason, SAFE_FAILURE_MESSAGE[session.reason]);
+  }
+  const { context, accessToken } = session;
+  const secret = deps.signingSecret;
+  if (accessToken === null || !hasUsableSecret(secret)) return fail(503, "unavailable", UNAVAILABLE_MESSAGE);
+
+  const csrf = await verifyCsrfToken({ token: csrfToken, host: context.host, secret, now: deps.now() });
+  if (!csrf.ok) return fail(403, "csrf_invalid", "This page has expired. Reload it and try again.");
+
+  const read = await getEvalCaseReview(context, accessToken, caseId, deps.rpc);
+  if (!read.ok) {
+    return read.reason === "tenancy"
+      ? fail(403, "not_permitted", read.employeeMessage)
+      : fail(503, "unavailable", UNAVAILABLE_MESSAGE);
+  }
+  if (read.case === null) return fail(404, "not_available", `${NOT_AVAILABLE_MESSAGE} Nothing was saved.`);
+
+  const blocked = decisionBlock(read.case, context.userId);
+  if (blocked !== null) return fail(blocked.code === "own_draft" ? 403 : 409, blocked.code, blocked.message);
+  if (decision === "approve" && namesNoSource(read.case)) {
+    return fail(422, "source_missing", "This case names no source for its answer points, so it cannot be approved.");
+  }
+
+  const outcome = await reviewEvalCase(
+    context,
+    accessToken,
+    { caseId, decision, ...(body.data.decision === "reject" ? { edits: { reason: body.data.reason } } : {}) },
+    deps.rpc,
+  );
+  if (outcome.ok) return json(200, { ok: true });
+  return outcome.reason === "tenancy"
+    ? fail(403, "not_permitted", "You do not have permission to decide this case. Nothing was saved.")
+    : fail(503, "unavailable", UNAVAILABLE_MESSAGE);
+}

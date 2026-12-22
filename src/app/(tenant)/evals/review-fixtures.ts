@@ -1,0 +1,42 @@
+/** Synthetic rows for this folder's tests, in the shape `get_eval_case_review_v1` returns. */
+export const ORG = "11111111-1111-4111-8111-111111111111";
+export const CASE_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+export const VERSION_ID = "71000000-0000-4000-8000-000000000002";
+export const REVIEWER = "00000000-0000-4000-8000-0000000000a2";
+export const AUTHOR = "00000000-0000-4000-8000-0000000000a4";
+
+export function listRow(overrides: Record<string, unknown> = {}) {
+  return {
+    id: CASE_ID,
+    case_key: "UAV-E012",
+    expert_key: "uav-expert",
+    status: "drafted",
+    origin: "agent_drafted",
+    case_type: "answerable",
+    question: "Synthetic: how many passes were flown over grid four?",
+    data_class: "client_confidential",
+    approved_by: null,
+    approved_at: null,
+    created_by: AUTHOR,
+    ...overrides,
+  };
+}
+
+export function detailRow(overrides: Record<string, unknown> = {}) {
+  return {
+    ...listRow(),
+    payload: {
+      expectedAnswerPoints: ["Two passes."],
+      expectedClaimTypes: ["source_fact"],
+      expectedAnswerStatus: "answered",
+      expectedSource: `SYNTH-UAV-0002 page:1 sourceVersionId:${VERSION_ID}`,
+      expectedEvidence: [],
+    },
+    expected_source_version_ids: [VERSION_ID],
+    last_review_decision: null,
+    last_review_edits: null,
+    last_reviewer_id: null,
+    last_reviewed_at: null,
+    ...overrides,
+  };
+}
