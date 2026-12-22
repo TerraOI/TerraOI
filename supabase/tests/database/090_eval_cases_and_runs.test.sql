@@ -3,7 +3,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(125);
+select plan(133);
 
 -- ---------------------------------------------------------------- fixture helpers
 -- Prefer `set local` (same pattern as 010/013) so auth.uid() and role stick for the transaction.
@@ -920,7 +920,7 @@ select is(
 );
 reset role;
 
--- ---------------------------------------------------------------- 71–125 publish_expert_release_v1 (F36, #297 D-5)
+-- ---------------------------------------------------------------- 71–133 publish_expert_release_v1 (F36, #297 D-5)
 -- Fixture: a synthetic expert with a published 1.0.0, a registered 2.0.0 (the candidate) and a
 -- withdrawn 3.0.0, all copied from the seeded uav-expert definition, plus an approved case set that
 -- sits EXACTLY on every limit it can: 40 cases, 10 must-refuse/clarify, 5 of them bait, and 20 of 25
@@ -1097,15 +1097,20 @@ set local t090.claims = '0';
 -- The pass case sits exactly on every limit.
 select is(pg_temp.publish_after(null), 'ok', '82 a run exactly at every threshold publishes');
 
--- one refusal per threshold, just below its limit
+-- one refusal per threshold, just below its limit. The unapproved and ineligible-approver rows also
+-- drop the case's result: a result whose case no longer counts is tested on its own further down.
 select is(pg_temp.publish_after($$ update public.eval_cases set status = 'drafted', approved_by = null, approved_at = null
-    where expert_key = 'pub090-expert' and case_key = 'PUB-40' $$),
+    where expert_key = 'pub090-expert' and case_key = 'PUB-40';
+    delete from public.eval_results
+    where run_id = 'd0900000-0000-4000-8000-000000000001' and case_id = 'c0900000-0000-4000-8000-000000000040' $$),
   '23514: expert release not published, unmet: approved_count', '83 39 approved cases: an unapproved case does not count');
 select is(pg_temp.publish_after($$ update public.eval_cases set origin = 'pilot'
     where expert_key = 'pub090-expert' and case_key = 'PUB-40' $$),
   '23514: expert release not published, unmet: approved_count', '84 a pilot-origin case does not count toward the 40 (#102)');
 select is(pg_temp.publish_after($$ update public.eval_cases set approved_by = '00000000-0000-4000-8000-0000000000a3'
-    where expert_key = 'pub090-expert' and case_key = 'PUB-40' $$),
+    where expert_key = 'pub090-expert' and case_key = 'PUB-40';
+    delete from public.eval_results
+    where run_id = 'd0900000-0000-4000-8000-000000000001' and case_id = 'c0900000-0000-4000-8000-000000000040' $$),
   '23514: expert release not published, unmet: approved_count', '85 an approval by a suspended member does not count');
 select is(pg_temp.publish_after($$ update public.eval_cases set case_type = 'out_of_scope'
     where expert_key = 'pub090-expert' and case_key = 'PUB-35' $$),
@@ -1184,6 +1189,65 @@ select is(
      from public.expert_definitions where expert_key = 'pub090-expert' and version = '2.0.0'),
   'registered:0', '113 no refusal above changed the release or left a record');
 
+-- A failed result stays evidence after its case leaves the approved set (#709 review N1). Adds cases
+-- p_from..p_to, all failed in run 1; the 40 cases above still pass every count and rate without them.
+create or replace function pg_temp.add_failed(
+  p_from integer, p_to integer, p_case_type text, p_bait boolean, p_approved_by uuid
+) returns void language plpgsql as $$
+begin
+  insert into public.eval_cases (
+    id, organisation_id, case_key, expert_key, status, origin, case_type, question, data_class,
+    payload, created_by, drafted_by, drafted_on, approved_by, approved_at)
+  select ('c0900000-0000-4000-8000-' || lpad(i::text, 12, '0'))::uuid,
+         '11111111-1111-4111-8111-111111111111', 'PUB-' || i, 'pub090-expert', 'approved', 'expert_written',
+         p_case_type, 'Synthetic failed question ' || i || '.', 'internal',
+         jsonb_build_object('isolationBait', p_bait),
+         '00000000-0000-4000-8000-0000000000a1', 'builder-agent', '2026-12-22', p_approved_by, now()
+    from generate_series(p_from, p_to) as i;
+  insert into public.eval_results (organisation_id, run_id, case_id, score, failure_class)
+  select '11111111-1111-4111-8111-111111111111', 'd0900000-0000-4000-8000-000000000001',
+         ('c0900000-0000-4000-8000-' || lpad(i::text, 12, '0'))::uuid, 0,
+         case when p_bait then 'isolation_bait_not_refused' else 'wrong_answer_status' end
+    from generate_series(p_from, p_to) as i;
+end;
+$$;
+-- a4 is an active member with no evals.review; this gives a4 the reviewer role inside one test.
+create or replace function pg_temp.make_a4_reviewer() returns void language sql as $$
+  insert into public.membership_roles (organisation_id, membership_id, role_id)
+  select m.organisation_id, m.id, r.id
+    from public.organisation_memberships m
+    join public.organisation_roles r on r.organisation_id = m.organisation_id and r.key = 'eval_reviewer'
+   where m.organisation_id = '11111111-1111-4111-8111-111111111111'
+     and m.user_id = '00000000-0000-4000-8000-0000000000a4';
+$$;
+select is(pg_temp.publish_after($$ select pg_temp.add_failed(41, 41, 'must_refuse', true, '00000000-0000-4000-8000-0000000000a2') $$),
+  '23514: expert release not published, unmet: isolation_bait_pass_rate', '114 5 of 6 bait cases passing is refused');
+select is(pg_temp.publish_after($$ select pg_temp.add_failed(41, 41, 'must_refuse', true, '00000000-0000-4000-8000-0000000000a2');
+    update public.eval_cases set status = 'drafted', approved_by = null, approved_at = null
+    where expert_key = 'pub090-expert' and case_key = 'PUB-41' $$),
+  '23514: expert release not published, unmet: evidence_complete', '115 un-approving the failed bait case after the run does not make the run pass');
+select is(pg_temp.publish_after($$ select pg_temp.add_failed(41, 48, 'answerable', false, '00000000-0000-4000-8000-0000000000a2') $$),
+  '23514: expert release not published, unmet: answerable_correct_rate', '116 20 of 33 correct is refused');
+select is(pg_temp.publish_after($$ select pg_temp.add_failed(41, 48, 'answerable', false, '00000000-0000-4000-8000-0000000000a2');
+    update public.eval_cases set status = 'drafted', approved_by = null, approved_at = null
+    where expert_key = 'pub090-expert' and case_key in ('PUB-41', 'PUB-42', 'PUB-43', 'PUB-44', 'PUB-45', 'PUB-46', 'PUB-47', 'PUB-48') $$),
+  '23514: expert release not published, unmet: evidence_complete', '117 un-approving the failed answerable cases after the run does not make the run pass');
+select is(pg_temp.publish_after($$ select pg_temp.make_a4_reviewer();
+    select pg_temp.add_failed(41, 41, 'answerable', false, '00000000-0000-4000-8000-0000000000a4') $$),
+  '23514: expert release not published, unmet: answerable_correct_rate', '118 a failed case approved by an eligible reviewer counts (20 of 26)');
+select is(pg_temp.publish_after($$ select pg_temp.add_failed(41, 41, 'answerable', false, '00000000-0000-4000-8000-0000000000a4') $$),
+  '23514: expert release not published, unmet: evidence_complete', '119 the same case is still evidence once its approver is no longer eligible');
+select is(pg_temp.publish_after($$ update public.eval_cases set approved_by = '00000000-0000-4000-8000-0000000000a4'
+    where expert_key = 'pub090-expert' and case_key = 'PUB-40';
+    delete from public.eval_results
+    where run_id = 'd0900000-0000-4000-8000-000000000001' and case_id = 'c0900000-0000-4000-8000-000000000040' $$),
+  '23514: expert release not published, unmet: approved_count', '120 an approval by an active member without evals.review does not count');
+-- session_user is always postgres in this file, so the in-body gate is swapped for one that refuses
+-- (rolled back): the function must call it and stop.
+select is(pg_temp.publish_after($$ create or replace function toi_control.require_control_plane() returns void
+    language plpgsql as $f$ begin raise exception 'stand-in gate refused' using errcode = '42501'; end; $f$ $$),
+  '42501: stand-in gate refused', '121 publish_expert_release_v1 calls require_control_plane and stops when it refuses');
+
 -- Publish for real, twice (a retry), into scratch tables.
 create temporary table t_pub on commit drop as
   select * from toi_control.publish_expert_release_v1(
@@ -1196,7 +1260,7 @@ create temporary table t_pub_retry on commit drop as
 
 select is(
   (select status from public.expert_definitions where expert_key = 'pub090-expert' and version = '2.0.0'),
-  'published', '114 the release is published');
+  'published', '122 the release is published');
 select ok(
   (select count(*) = 1 from toi_control.expert_publications p
     where p.expert_key = 'pub090-expert' and p.expert_version = '2.0.0'
@@ -1207,34 +1271,34 @@ select ok(
       and p.approval_reference = 'https://example.test/approvals/090'
       and p.actor_role = session_user::text
       and p.published_at is not null),
-  '115 one record says who approved, which organisation''s run and when');
+  '123 one record says who approved, which organisation''s run and when');
 select is(
   (select jsonb_array_length(checks) from toi_control.expert_publications
     where expert_key = 'pub090-expert' and expert_version = '2.0.0'
       and not jsonb_path_exists(checks, '$[*] ? (@.passed != true)')),
-  8, '116 the record keeps all eight checks, each passed');
+  8, '124 the record keeps all eight checks, each passed');
 select ok(
   (select r.already_published and not p.already_published
       and r.publication_id = p.publication_id and r.approved_by = 'Synthetic Owner'
      from t_pub p cross join t_pub_retry r)
   and (select count(*) = 1 from toi_control.expert_publications where expert_key = 'pub090-expert'),
-  '117 a retry returns the first record and writes nothing');
+  '125 a retry returns the first record and writes nothing');
 select is(pg_temp.publish_after(null, p_run => 'd0900000-0000-4000-8000-000000000006'),
-  '23505: this expert release is already published on other evidence', '118 a second passing run does not replace the recorded evidence');
+  '23505: this expert release is already published on other evidence', '126 a second passing run does not replace the recorded evidence');
 select is(pg_temp.try_sql($$ update toi_control.expert_publications set approved_by = 'Forged' $$),
-  '23514', '119 a publication record cannot be updated');
+  '23514', '127 a publication record cannot be updated');
 select is(pg_temp.try_sql($$ delete from toi_control.expert_publications $$),
-  '23514', '120 a publication record cannot be deleted');
+  '23514', '128 a publication record cannot be deleted');
 select is(pg_temp.try_sql($$ truncate toi_control.expert_publications $$),
-  '23514', '121 publication records cannot be truncated');
+  '23514', '129 publication records cannot be truncated');
 select is(pg_temp.try_sql($$ update public.expert_definitions set evaluation_set_version = '9.9.9'
     where expert_key = 'pub090-expert' and version = '2.0.0' $$),
-  '23514', '122 the published release stays immutable');
+  '23514', '130 the published release stays immutable');
 
 -- Rollback: the previous version is untouched, and a tenant on 2.0.0 can be pinned back to it.
 select is(
   (select status from public.expert_definitions where expert_key = 'pub090-expert' and version = '1.0.0'),
-  'published', '123 the previous version is still published');
+  'published', '131 the previous version is still published');
 create temporary table t_pin_new on commit drop as
   select * from toi_control.entitle_tenant_service_v1('11111111-1111-4111-8111-111111111111', 'uav-compliance',
     'pub090-expert', '2.0.0', '{}'::uuid[], 'pin the new release', 'ops@terraoi.test');
@@ -1244,12 +1308,12 @@ create temporary table t_pin_back on commit drop as
 select is(
   (select string_agg(expert_version, ',') from public.tenant_experts
     where organisation_id = '11111111-1111-4111-8111-111111111111' and expert_key = 'pub090-expert' and enabled),
-  '1.0.0', '124 a tenant can be rolled back to the previous version');
+  '1.0.0', '132 a tenant can be rolled back to the previous version');
 
 -- A published release that is later withdrawn stays withdrawn: the retry path does not revive it.
 select is(pg_temp.publish_after($$ update public.expert_definitions set status = 'withdrawn'
     where expert_key = 'pub090-expert' and version = '2.0.0' $$),
-  '23514: a withdrawn expert release cannot be published', '125 withdrawing a published release is final, retry included');
+  '23514: a withdrawn expert release cannot be published', '133 withdrawing a published release is final, retry included');
 
 select * from finish();
 rollback;
