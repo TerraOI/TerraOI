@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 
 import type { FormTemplate } from "@/contracts/form-template";
 import {
@@ -14,6 +14,7 @@ import {
 } from "@/platform/forms/template-schema";
 
 import styles from "./forms.module.css";
+import { LiveStatus } from "@/components/a11y/live-status";
 
 interface ActionResponse {
   ok: boolean;
@@ -51,12 +52,27 @@ export function FormRenderer({
     toRawFormInputs(fields, initialValues),
   );
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  // #659: element ids come from React and the field's position, never from its property name. A
+  // name may hold a space, which splits `aria-describedby`, and `a` + "-help" is the field `a-help`.
+  const idBase = useId();
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [draftSubmissionId, setDraftSubmissionId] = useState<string | null>(reopenedDraftId ?? null);
   const [submittedId, setSubmittedId] = useState<string | null>(null);
   const [pending, setPending] = useState<"draft" | "submit" | null>(null);
+  // Counts edits. The fields stay editable while a request is in flight, so a response compares
+  // this with what it was at send time to know whether its draft still matches the screen.
+  const edits = useRef(0);
+  const confirmation = useRef<HTMLDivElement>(null);
+
+  // The confirmation replaces the form, and with it the button that had focus. A status region
+  // mounted with its text already in it is not reliably announced (WCAG 4.1.3), so focus goes to it.
+  // `submittedId` starts null and is set only by a submit, so this never runs on first render.
+  useEffect(() => {
+    if (submittedId !== null) confirmation.current?.focus();
+  }, [submittedId]);
 
   function updateField(name: string, nextValue: string | boolean) {
+    edits.current += 1;
     setRawValues((prev) => ({ ...prev, [name]: nextValue }));
     setFieldErrors((prev) => {
       if (!(name in prev)) return prev;
@@ -79,6 +95,10 @@ export function FormRenderer({
     }
 
     setPending(action);
+    // A submit that names a draft captures the stored draft and ignores the posted values, so a
+    // draft id is adopted only while the values it was saved from are still the ones on screen.
+    const editsAtSend = edits.current;
+    const valuesUnchanged = () => edits.current === editsAtSend;
     try {
       const payload: Record<string, unknown> = {
         action,
@@ -107,7 +127,7 @@ export function FormRenderer({
       if (!response.ok || !body.ok) {
         setErrorMessage(body.message ?? "Could not save this form. Please try again.");
         setFieldErrors(body.fieldErrors ?? {});
-        if (typeof body.draftSubmissionId === "string") {
+        if (typeof body.draftSubmissionId === "string" && valuesUnchanged()) {
           setDraftSubmissionId(body.draftSubmissionId);
         }
         return;
@@ -115,7 +135,7 @@ export function FormRenderer({
 
       setFieldErrors({});
       if (body.state === "draft" && typeof body.submissionId === "string") {
-        setDraftSubmissionId(body.submissionId);
+        if (valuesUnchanged()) setDraftSubmissionId(body.submissionId);
       } else if (body.state === "submitted" && typeof body.submissionId === "string") {
         setSubmittedId(body.submissionId);
       }
@@ -137,7 +157,7 @@ export function FormRenderer({
         <Link className={styles.backLink} href="/forms">
           ← Back to forms
         </Link>
-        <div className={styles.statusBanner} role="status">
+        <div ref={confirmation} className={styles.statusBanner} role="status" tabIndex={-1}>
           <h1 id="form-submitted-heading" className={styles.title}>
             Form submitted
           </h1>
@@ -187,11 +207,13 @@ export function FormRenderer({
         </p>
       ) : null}
 
-      {draftSubmissionId !== null ? (
-        <p className={styles.statusBanner} role="status">
-          Draft saved (ID <code>{draftSubmissionId}</code>). It is private to you until you submit.
-        </p>
-      ) : null}
+      <LiveStatus>
+        {draftSubmissionId !== null ? (
+          <p className={styles.statusBanner}>
+            Draft saved (ID <code>{draftSubmissionId}</code>). It is private to you until you submit.
+          </p>
+        ) : null}
+      </LiveStatus>
 
       {errorMessage !== null ? (
         <p className={styles.errorBanner} role="alert">
@@ -202,8 +224,8 @@ export function FormRenderer({
       <form className={styles.form} onSubmit={onSubmit} noValidate>
         <input type="hidden" name="templateVersion" value={template.version} />
 
-        {fields.map((field) => {
-          const inputId = `field-${field.name}`;
+        {fields.map((field, index) => {
+          const inputId = `${idBase}-field-${index}`;
           const helpId = field.helpText ? `${inputId}-help` : undefined;
           const errorId = fieldErrors[field.name] ? `${inputId}-error` : undefined;
           const describedBy = [helpId, errorId].filter(Boolean).join(" ") || undefined;

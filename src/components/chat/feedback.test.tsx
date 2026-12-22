@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { AnswerFeedback, CORRECTION_MAX } from "./feedback";
@@ -99,6 +99,7 @@ describe("AnswerFeedback (T-302 PR-2)", () => {
     let release: (r: Response) => void = () => undefined;
     stubFetch(() => new Promise<Response>((resolve) => (release = resolve)));
     renderWithAnswer();
+    expect(screen.getByRole("status").textContent).toBe(""); // #659: mounted before its text
     fireEvent.click(button("Useful"));
     await waitFor(() => expect(button("Incorrect").disabled).toBe(true));
     expect(screen.getByRole("status").textContent).toContain("Saving");
@@ -140,6 +141,74 @@ describe("AnswerFeedback (T-302 PR-2)", () => {
     fireEvent.click(button("Useful"));
     expect(calls).toHaveLength(0);
     expect(button("Suggest correction").disabled).toBe(true);
+  });
+
+  it("under a refusal offers only Incorrect and Suggest correction, named, focusable and operable (#446)", async () => {
+    const calls = stubFetch(saved);
+    renderWithAnswer({ refused: true });
+    const group = screen.getByRole("group", { name: "Rate this answer" });
+    const buttons = within(group).getAllByRole("button") as HTMLButtonElement[];
+    expect(buttons.map((b) => b.textContent)).toEqual(["Incorrect", "Suggest correction"]);
+    for (const control of buttons) {
+      // Native buttons in the tab order: Enter and Space activate them without any key handler.
+      expect(control.tagName).toBe("BUTTON");
+      expect(control.tabIndex).toBe(0);
+      expect(control.getAttribute("aria-pressed")).toBe("false");
+      control.focus();
+      expect(document.activeElement).toBe(control);
+    }
+
+    fireEvent.click(button("Incorrect"));
+    expect(screen.getByRole("status").textContent).toContain("Saving");
+    await waitFor(() => expect(button("Incorrect").getAttribute("aria-pressed")).toBe("true"));
+
+    fireEvent.click(button("Suggest correction"));
+    expect(button("Suggest correction").getAttribute("aria-expanded")).toBe("true");
+    const field = screen.getByRole("textbox", { name: "Your correction" });
+    field.focus();
+    expect(document.activeElement).toBe(field);
+    fireEvent.change(field, { target: { value: "The manual covers this." } });
+    fireEvent.click(button("Send correction"));
+    await waitFor(() => expect(button("Suggest correction").getAttribute("aria-pressed")).toBe("true"));
+    expect(calls.map((c) => c.body)).toEqual([
+      { runId: RUN_ID, kind: "incorrect" },
+      { runId: RUN_ID, kind: "suggest_correction", correctionText: "The manual covers this." },
+    ]);
+  });
+
+  it("returns focus to Suggest correction when a saved correction closes the editor under it", async () => {
+    stubFetch(saved);
+    renderWithAnswer();
+    fireEvent.click(button("Suggest correction"));
+    fireEvent.change(screen.getByLabelText("Your correction"), { target: { value: "It is 10 m/s." } });
+    const send = button("Send correction");
+    send.focus();
+    fireEvent.click(send);
+
+    await waitFor(() => expect(screen.queryByLabelText("Your correction")).toBeNull());
+    expect(document.activeElement).toBe(button("Suggest correction"));
+    expect(button("Suggest correction").getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("leaves focus alone when the correction fails, and when another rating is saved", async () => {
+    let fail = true;
+    stubFetch(() => (fail ? Response.json({ ok: false }, { status: 503 }) : saved()));
+    renderWithAnswer();
+    fireEvent.click(button("Suggest correction"));
+    const field = screen.getByLabelText("Your correction");
+    fireEvent.change(field, { target: { value: "It is 10 m/s." } });
+    field.focus();
+    fireEvent.click(button("Send correction"));
+    await screen.findByRole("alert");
+    // The editor stays open with the text, so there is nothing to hand focus back from.
+    expect((screen.getByLabelText("Your correction") as HTMLTextAreaElement).value).toBe("It is 10 m/s.");
+    expect(document.activeElement).not.toBe(button("Suggest correction"));
+
+    fail = false;
+    button("Incorrect").focus();
+    fireEvent.click(button("Incorrect"));
+    await waitFor(() => expect(button("Incorrect").getAttribute("aria-pressed")).toBe("true"));
+    expect(document.activeElement).toBe(button("Incorrect"));
   });
 
   it("offers no Save as knowledge control yet", () => {

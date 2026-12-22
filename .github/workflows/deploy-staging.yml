@@ -15,6 +15,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
   pull-requests: read
   issues: read
 
@@ -27,7 +28,7 @@ jobs:
     name: provenance
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -40,6 +41,30 @@ jobs:
         run: |
           open=$(gh issue list --repo "$GITHUB_REPOSITORY" --label policy-violation --state open --json number --jq 'length') || open=unknown
           [ "$open" = "0" ] || { echo "::error::$open policy-violation issue(s) open; staging deploys stay blocked."; exit 1; }
+      # main-guard starts from the last commit it judged, so its pass also covers pushes that ran no
+      # workflow. The check below sees only this push. Only this repository's push, schedule and
+      # manual runs count: a pull_request run from a head branch named main runs the PR's copy. As in
+      # main-guard, a pass counts only if its check step passed.
+      - name: main-guard passed for this commit
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          for _ in $(seq 40); do
+            verdict=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/main-guard.yml/runs?branch=main&head_sha=$GITHUB_SHA&per_page=20" --jq '[.workflow_runs[] | select((.event == "push" or .event == "schedule" or .event == "workflow_dispatch") and .head_repository.full_name == env.GITHUB_REPOSITORY)][0] | "\(.status) \(.conclusion) \(.id)"') || verdict=unknown
+            case "$verdict" in
+              "completed success "*)
+                check=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/${verdict##* }/jobs" --jq '[.jobs[].steps[]? | select(.name == "Every new commit came through a merged PR") | .conclusion][0]') || check=unknown
+                case "$check" in
+                  success) exit 0 ;;
+                  unknown) ;; # the API did not answer: ask again
+                  *) echo "::error::main-guard's check step did not pass for $GITHUB_SHA ($check)."; exit 1 ;;
+                esac ;;
+              completed*) echo "::error::main-guard did not pass for $GITHUB_SHA ($verdict)."; exit 1 ;;
+            esac
+            sleep 15
+          done
+          echo "::error::No main-guard verdict for $GITHUB_SHA; run the Main guard workflow, then deploy again."
+          exit 1
       - name: Every commit came through a merged, reviewed PR; no open violations
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -51,9 +76,36 @@ jobs:
           SHAS: ${{ github.event_name == 'workflow_dispatch' && github.sha || '' }}
         run: node scripts/check-pr-provenance.mjs
 
+  # #561: staging takes only a commit whose CI run concluded success (verify, database and, on a
+  # push, migration-order), so a commit that fails CI never pushes its schema. It waits on this push's
+  # own CI run rather than starting from a workflow_run event, which carries no before/after range
+  # for the provenance job. CI on main is never cancelled (ci.yml), so the run always reaches a verdict.
+  ci-green:
+    name: ci-green
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      actions: read
+    steps:
+      - name: CI passed for this commit
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          for _ in $(seq 160); do
+            verdict=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&head_sha=$GITHUB_SHA&event=push&per_page=20" --jq '[.workflow_runs[] | select(.head_repository.full_name == env.GITHUB_REPOSITORY)][0] | "\(.status) \(.conclusion)"') || verdict=unknown
+            case "$verdict" in
+              "completed success") exit 0 ;;
+              completed*) echo "::error::CI did not pass for $GITHUB_SHA ($verdict); staging keeps the previous deploy."; exit 1 ;;
+            esac
+            sleep 15
+          done
+          echo "::error::No CI verdict for $GITHUB_SHA after 40 minutes; re-run CI, then this workflow."
+          exit 1
+
   deploy:
     name: deploy-staging
-    needs: provenance
+    needs: [provenance, ci-green]
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment: staging
@@ -97,6 +149,11 @@ jobs:
       - name: Release preflight (staging env)
         if: steps.gate.outputs.ready == 'true'
         run: node scripts/check-release-preflight.mjs --env staging
+      # Each run checks one Worker, so the extraction Worker, which holds the storage service-role
+      # key, gets its own run before anything changes.
+      - name: Release preflight (extraction Worker, staging env)
+        if: steps.gate.outputs.ready == 'true'
+        run: node scripts/check-release-preflight.mjs --env staging --config workers/wrangler.jsonc
       - name: Apply migrations to staging (compatible changes first, plan §17.2)
         if: steps.gate.outputs.ready == 'true'
         env:

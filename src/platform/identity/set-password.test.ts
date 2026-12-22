@@ -1,4 +1,7 @@
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { ROUTED_HOST_HEADER } from "@/platform/tenancy/page-host";
 
 import { issueCsrfToken } from "./csrf";
 import { issueSession } from "./session";
@@ -9,7 +12,7 @@ import {
   SET_PASSWORD_PATH,
   type SetPasswordPorts,
 } from "./set-password";
-import { issueSetPasswordGrant } from "./set-password-grant";
+import { issueSetPasswordGrant, SET_PASSWORD_GRANT_COOKIE_BASE } from "./set-password-grant";
 import { createTokenCipher, type SessionStore, type StoredSession } from "./session-store";
 
 /**
@@ -110,6 +113,7 @@ async function harness(overrides: Partial<Harness> = {}): Promise<Harness> {
     signingSecret: () => SECRET,
     sessionStore: () => state.store,
     tokenCipher: () => cipher,
+    tokenRefresher: () => ({ refresh: async () => null }),
     findHost: async (host) => (host === HOST_A ? { organisationId: C1, organisationStatus: "active" } : null),
     findMembership: async () =>
       state.membershipStatus === null
@@ -216,9 +220,8 @@ describe("buildSetPasswordView", () => {
       }),
       ports: h.ports,
     });
-    expect(view.kind).toBe("redirect");
-    if (view.kind !== "redirect") return;
-    expect(outcomeOf(view.response)).toBe("unavailable");
+    // Exactly this: no CSRF token travels with it.
+    expect(view).toEqual({ kind: "expired" });
   });
 
   it("gives a host that is not a live tenant a bare 404, even with a live session and grant", async () => {
@@ -280,6 +283,37 @@ describe("handleSetPassword (POST /auth/set-password)", () => {
     expect(h.updates).toHaveLength(1);
   });
 
+  it("a membership read that fails after a successful update never says the password was not set", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const { response, h } = await post({
+        configure: (s) => {
+          s.ports = {
+            ...s.ports,
+            findMembership: async () => {
+              throw new Error("membership read failed");
+            },
+          };
+        },
+      });
+      expect(h.updates).toHaveLength(1);
+      // The password is saved: not the set-password form again, and not the workspace without a
+      // membership answer. Login says only that the service is unavailable, and its own gate reads
+      // membership before it routes anyone in.
+      expect(response.status).toBe(303);
+      expect(locationOf(response).pathname).toBe("/login");
+      expect(outcomeOf(response)).toBe("unavailable");
+      // The grant has done its job, so it is cleared exactly as on the other post-update answers.
+      const cookies = response.headers.getSetCookie();
+      expect(cookies).toHaveLength(1);
+      expect(cookies[0]).toContain(SET_PASSWORD_GRANT_COOKIE_BASE);
+      expect(cookies[0]).toMatch(/Max-Age=0/i);
+      expect(errors.mock.calls).toEqual([["set-password failed", { host: HOST_A, step: "membership" }]]);
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
   it("a too-short or mismatched password never reaches the provider", async () => {
     const short = await post({ password: "x".repeat(MIN_PASSWORD_LENGTH - 1) });
     expect(locationOf(short.response).pathname).toBe(SET_PASSWORD_PATH);
@@ -299,8 +333,12 @@ describe("handleSetPassword (POST /auth/set-password)", () => {
     expect(noSession.h.updates).toHaveLength(0);
 
     const sessionOnly = await harness();
-    const withoutGrant = await post({ cookie: sessionOnly.sessionCookie });
-    expect(outcomeOf(withoutGrant.response)).toBe("unavailable");
+    // The session must be live in the store the POST reads, or this stops at the session check.
+    const withoutGrant = await post({
+      cookie: sessionOnly.sessionCookie,
+      configure: (s) => { s.store = sessionOnly.store; },
+    });
+    expect(outcomeOf(withoutGrant.response)).toBe("expired");
     expect(withoutGrant.h.updates).toHaveLength(0);
   });
 
@@ -311,6 +349,122 @@ describe("handleSetPassword (POST /auth/set-password)", () => {
 
     const boom = await post({ configure: (s) => { s.boom = true; } });
     expect(outcomeOf(boom.response)).toBe("unavailable");
+  });
+});
+
+// The grant lasts 15 minutes and the session 8 hours. `/login` sends a live session on to `/`,
+// so answering with it dropped the submitted password without a word.
+describe("set-password after the recovery grant has run out", () => {
+  const MINUTE = 60;
+
+  afterEach(() => {
+    vi.doUnmock("next/headers");
+    vi.doUnmock("next/navigation");
+    vi.doUnmock("@opennextjs/cloudflare");
+    vi.doUnmock("./adapters");
+    vi.resetModules();
+  });
+
+  const at = (h: Harness, minutes: number): SetPasswordPorts => ({ ...h.ports, now: () => NOW + minutes * MINUTE });
+
+  const viewAt = async (minutes: number, cookies: "both" | "session" | "grant", outcome?: string) => {
+    const h = await harness();
+    const cookie = { both: `${h.sessionCookie}; ${h.grantCookie}`, session: h.sessionCookie, grant: h.grantCookie }[cookies];
+    return buildSetPasswordView({
+      request: new Request(`https://${HOST_A}${SET_PASSWORD_PATH}`, { headers: { cookie } }),
+      ports: at(h, minutes),
+      outcome,
+    });
+  };
+
+  it("after 14 minutes the form is shown and the password is saved", async () => {
+    expect((await viewAt(14, "both")).kind).toBe("form");
+    const { response, h } = await post({ configure: (s) => { s.ports = at(s, 14); } });
+    expect(locationOf(response).pathname).toBe("/");
+    expect(h.updates).toHaveLength(1);
+  });
+
+  it.each(["both", "session"] as const)(
+    "after 16 minutes (cookies sent: %s) the POST says so on this surface and updates nothing",
+    async (cookies) => {
+      const sent = await harness();
+      const { response, h } = await post({
+        // The cookies are the other harness's, so the POST reads its session row from that store.
+        configure: (s) => {
+          s.store = sent.store;
+          s.ports = at(s, 16);
+        },
+        cookie: cookies === "both" ? `${sent.sessionCookie}; ${sent.grantCookie}` : sent.sessionCookie,
+      });
+      expect(response.status).toBe(303);
+      expect(response.headers.get("location")).toBe(`https://${HOST_A}${SET_PASSWORD_PATH}?outcome=expired`);
+      expect(h.updates).toHaveLength(0);
+      expect(h.limiterKeys).toHaveLength(0);
+    },
+  );
+
+  it.each([
+    ["both", undefined],
+    ["both", "expired"],
+    ["both", "rejected"],
+    ["session", undefined],
+    ["session", "expired"],
+    ["session", "unavailable"],
+  ] as const)("after 16 minutes (cookies sent: %s, ?outcome=%s) the view has no form and no CSRF token", async (cookies, outcome) => {
+    expect(await viewAt(16, cookies, outcome)).toEqual({ kind: "expired" });
+  });
+
+  it("a hand-typed ?outcome=expired with a valid grant still shows the form", async () => {
+    expect(await viewAt(14, "both", "expired")).toMatchObject({ kind: "form", outcome: null });
+  });
+
+  it("without a live session it is still login, whatever the grant or ?outcome= says", async () => {
+    for (const outcome of [undefined, "expired"]) {
+      const view = await viewAt(16, "grant", outcome);
+      expect(view.kind).toBe("redirect");
+      if (view.kind !== "redirect") return;
+      expect(locationOf(view.response).pathname).toBe("/login");
+    }
+  });
+
+  it("a grant for another user is not an expired one: refused to login as before", async () => {
+    const other = await issueSetPasswordGrant({
+      host: HOST_A,
+      userId: "00000000-0000-4000-8000-0000000000a2",
+      secret: SECRET,
+      now: NOW,
+      secureTransport: true,
+    });
+    const h = await harness();
+    const cookie = `${h.sessionCookie}; ${other.name}=${other.value}`;
+    const view = await buildSetPasswordView({
+      request: new Request(`https://${HOST_A}${SET_PASSWORD_PATH}`, { headers: { cookie } }),
+      ports: h.ports,
+    });
+    expect(view.kind).toBe("redirect");
+    const refused = await post({ cookie, configure: (s) => { s.store = h.store; } });
+    expect(locationOf(refused.response).pathname).toBe("/login");
+    expect(refused.h.updates).toHaveLength(0);
+  });
+
+  it("the page tells the user the password was not changed and links back, with nothing to submit", async () => {
+    const h = await harness();
+    const headers = new Headers({ [ROUTED_HOST_HEADER]: HOST_A, cookie: h.sessionCookie });
+    vi.doMock("next/headers", () => ({ headers: async () => headers }));
+    vi.doMock("next/navigation", () => ({
+      redirect: (path: string) => {
+        throw new Error(`NEXT_REDIRECT:${path}`);
+      },
+    }));
+    vi.doMock("@opennextjs/cloudflare", () => ({ getCloudflareContext: () => ({ env: {} }) }));
+    vi.doMock("./adapters", () => ({ buildIdentityPorts: () => at(h, 16) }));
+    const { default: SetPasswordPage } = await import("@/app/(tenant)/account/set-password/page");
+
+    const html = renderToStaticMarkup(await SetPasswordPage({ searchParams: Promise.resolve({ outcome: "expired" }) }));
+    expect(html).toContain("needs a recent password reset link");
+    expect(html).toContain("Your password was not changed");
+    expect(html).toContain('href="/chat"');
+    expect(html).not.toMatch(/<form|<input|<button|csrf/i);
   });
 });
 

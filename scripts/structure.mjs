@@ -33,6 +33,12 @@ export const REQUIRED_FILES = [
 // `src/middleware.ts`, which Next 16 no longer treats as the proxy — from arriving unnoticed.
 export const SRC_ROOT_FILES = new Set(["README.md", "proxy.ts", "proxy.test.ts", "proxy.loopback.test.ts"]);
 
+// Folders allowed directly under `src/` (docs/REPO-STRUCTURE.md, "Inside src/"). A path in any other
+// folder belongs to no lane and no protected path, so it would merge as shared work.
+export const SRC_FOLDERS = new Set(["app", "components", "contracts", "platform", "modules"]);
+
+const MIGRATIONS_DIR = "supabase/migrations/";
+
 const NAMING = [
   { dir: "docs/tasks/", re: /^(_TEMPLATE|T-\d{3}[a-z]?-[a-z0-9-]+)\.md$/, hint: "T-123-short-name.md or T-123b-short-name.md (a split packet)" },
   { dir: "docs/decisions/", re: /^(README|\d{4}-[a-z0-9-]+)\.md$/, hint: "0001-short-name.md" },
@@ -87,8 +93,19 @@ export function checkStructure(paths, read) {
     if (srcRoot && !srcRoot[1].startsWith(".") && !SRC_ROOT_FILES.has(srcRoot[1])) {
       problems.push(`${p}: only ${[...SRC_ROOT_FILES].join(", ")} may sit directly under src/ (see docs/REPO-STRUCTURE.md)`);
     }
+    const srcFolder = /^src\/([^/]+)\//.exec(p)?.[1];
+    if (srcFolder && !SRC_FOLDERS.has(srcFolder)) {
+      problems.push(`${p}: '${srcFolder}' is not an allowed folder under src/ (${[...SRC_FOLDERS].join(", ")}; see docs/REPO-STRUCTURE.md)`);
+    }
+    if (/^src\/platform\/[^/]+$/.test(p)) {
+      problems.push(`${p}: a file may not sit directly under src/platform/; it belongs in a module folder (see docs/REPO-STRUCTURE.md)`);
+    }
     const mod = /^src\/platform\/([^/]+)\//.exec(p)?.[1];
     if (mod && !PLATFORM_MODULES.has(mod)) problems.push(`${p}: unknown platform module '${mod}' (plan §3.3)`);
+    // Migrations are one flat, timestamp-ordered folder; a nested file sits outside the order the checks and reviewers read.
+    if (p.startsWith(MIGRATIONS_DIR) && p.slice(MIGRATIONS_DIR.length).includes("/") && /\.sql$/i.test(p)) {
+      problems.push(`${p}: a migration must sit directly in supabase/migrations/, not in a sub-folder`);
+    }
     for (const rule of NAMING) {
       if (!p.startsWith(rule.dir) || (rule.skip && p.startsWith(rule.skip))) continue;
       const rest = p.slice(rule.dir.length);

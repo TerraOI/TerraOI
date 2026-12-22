@@ -149,8 +149,8 @@ export interface CreateSemanticVerifierInput {
 }
 
 /**
- * Gateway-backed SemanticVerifierPort. Missing or malformed verdicts fail closed as `unsupported`
- * so a requirement claim cannot pass after a verifier outage.
+ * Gateway-backed SemanticVerifierPort. Missing, repeated or malformed verdicts fail closed as
+ * `unsupported` so a requirement claim cannot pass after a verifier outage or a self-contradicting reply.
  */
 export function createSemanticVerifier(
   gateway: GatewayDeps,
@@ -246,9 +246,20 @@ export function createSemanticVerifier(
       // `invalid_output` attempt the gateway already advanced past (§12.4), and the run audit keeps it.
       if (!result.ok || result.parsed === undefined) return failClosed("verifier_unavailable", result.attempts);
 
-      const byId = new Map(result.parsed.verdicts.map((v) => [v.claimId, v]));
+      // A reply that judges one claim twice has no single verdict for it. The verifier reads
+      // untrusted quotes, so neither entry is trusted: a later `supported` must not replace an
+      // earlier refusal, and the claim fails closed like a missing verdict.
+      const byId = new Map<string, Pass2Output["verdicts"][number]>();
+      const repeated = new Set<string>();
+      for (const verdict of result.parsed.verdicts) {
+        if (byId.has(verdict.claimId)) repeated.add(verdict.claimId);
+        byId.set(verdict.claimId, verdict);
+      }
       const verdicts = built.map((claim): SemanticVerdict => {
         if (spanless.has(claim.claimId)) return spanlessVerdict(claim.claimId);
+        if (repeated.has(claim.claimId)) {
+          return { claimId: claim.claimId, status: "unsupported", reason: "duplicate_verdict" };
+        }
         const hit = byId.get(claim.claimId);
         if (hit === undefined) {
           return { claimId: claim.claimId, status: "unsupported", reason: "missing_verdict" };

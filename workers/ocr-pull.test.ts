@@ -15,6 +15,7 @@ import {
   runCloudWorkerPull,
   type ArtifactInput,
   type CloudWorkerDeps,
+  type CompleteOutcome,
   type ExtractorPort,
   type IterationOutcome,
   type JobApiPort,
@@ -273,7 +274,7 @@ class FakeJobApi implements JobApiPort {
     artifacts: readonly ArtifactInput[];
     notes: readonly string[];
     confidence: number | null;
-  }) {
+  }): Promise<CompleteOutcome> {
     this.calls.push("complete");
     const row = await this.present(args.credential);
     if (!row) return { outcome: "refused" as const };
@@ -644,6 +645,22 @@ describe("workers/ocr-pull.ts — the cloud executor (#135, ADR-0011)", () => {
     expect(jobApi.calls.filter((call) => call === "abort")).toEqual(["abort"]);
     expect(jobApi.jobs[0]!.status).toBe("cancelled");
     expect(jobApi.jobs[0]!.lastError).toBe("source_revoked");
+  });
+
+  it("a completion the database cannot store ends as quality_failed instead of retrying (audit 2026-12-21)", async () => {
+    const jobApi = new FakeJobApi();
+    const events: WorkerEvent[] = [];
+    jobApi.complete = async () => {
+      jobApi.calls.push("complete");
+      return { outcome: "rejected" };
+    };
+    const outcome = await runCloudWorkerIteration(depsOf({ jobApi, log: (event) => events.push(event) }));
+    expect(outcome).toEqual({ action: "aborted", reason: "quality_failed" });
+    expect(jobApi.calls.filter((call) => call === "abort")).toEqual(["abort"]);
+    expect(jobApi.jobs[0]!.status).toBe("cancelled");
+    expect(jobApi.jobs[0]!.lastError).toBe("quality_failed");
+    expect(events).toContainEqual({ kind: "content_rejected", jobId: jobApi.jobs[0]!.jobId, call: "complete" });
+    expect(jobApi.artifactRows).toHaveLength(0);
   });
 
   it("a revoked credential leaves the loop with no work and no Storage call", async () => {

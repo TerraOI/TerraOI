@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { ascii, buildSyntheticPdf, concatBytes, deflateZlib, type PdfPageSpec } from "./fixtures";
+import { ascii, ascii85Encode, buildSyntheticPdf, concatBytes, deflateZlib, type PdfPageSpec, syntheticPdfWithContentStream } from "./fixtures";
 import * as pdfFormat from "./pdf-format";
 import { DEFAULT_EXTRACTION_LIMITS, extractPdfTextLayer } from "./pdf-text-extract";
 
@@ -269,6 +269,138 @@ describe("extractPdfTextLayer", () => {
     const result = await extractPdfTextLayer(bytes);
     expect(result).toMatchObject({ outcome: "no_text_layer", pages: [], text: "" });
     expect(result.notes).toEqual([note, "no_text_layer"]);
+  });
+
+  // A real reader (poppler, pdf.js) reads these dictionaries as filtered, so the stored bytes are
+  // not the page's content: published, they would be text no reader ever shows. The strict chain
+  // reads `[]` or a name it cannot decode for each; any plausible reading of a filter routes.
+  const STORED = "BT /F1 12 Tf 72 720 Td (STORED-BYTES-A-READER-WOULD-DECODE) Tj ET";
+  it.each([
+    ["the abbreviated key", "<< /Length {length} /F /FlateDecode >>", "unsupported_filter_unparsed"],
+    ["the abbreviated key and name", "<< /Length {length} /F /Fl >>", "unsupported_filter_unparsed"],
+    ["the abbreviated name", "<< /Length {length} /Filter /Fl >>", "unsupported_filter_fl"],
+    ["an escaped key", "<< /Length {length} /Fil#74er /FlateDecode >>", "unsupported_filter_unparsed"],
+    ["an escaped name", "<< /Length {length} /Filter /Flate#44ecode >>", "unsupported_filter_flate#44ecode"],
+    ["a key past an early >>", "<< /Foo >> /Filter /FlateDecode /Length {length} >>", "unsupported_filter_unparsed"],
+    ["a later /Filter in a fragment with no <<", "/Length {length} >> /Filter /FlateDecode", "unsupported_filter_unparsed"],
+    ["a nested /Filter in a fragment with no <<", "/Length {length} /DecodeParms << /Filter /Fl >> >>", "unsupported_filter_unparsed"],
+    ["an unbalanced fragment with no <<", "/Length {length} /Foo [1 2 >>", "unsupported_filter_unparsed"],
+    ["ASCII85 over Flate under /F", "<< /Length {length} /F [/A85 /Fl] >>", "unsupported_filter_unparsed"],
+    // Poppler fetches a referenced filter (object 90 below is /FlateDecode or /AHx) and shows nothing
+    // of these stored bytes; an empty name is an unknown filter to it.
+    ["a reference under /F", "<< /Length {length} /F 90 0 R >>", "unsupported_filter_unparsed"],
+    ["a reference under /F to a text filter", "<< /Length {length} /F 91 0 R >>", "unsupported_filter_unparsed"],
+    ["a reference in a /F array", "<< /Length {length} /F [90 0 R] >>", "unsupported_filter_unparsed"],
+    ["the empty name under /F", "<< /Length {length} /F / >>", "unsupported_filter_unparsed"],
+    ["a text layer alone under /F", "<< /Length {length} /F [/AHx] >>", "unsupported_filter_unparsed"],
+    // References as poppler's lexer reads them: a sign ends a number, a bare sign is 0. Object 90.
+    ["a reference with an attached minus under /F", "<< /Length {length} /F 90- R >>", "unsupported_filter_unparsed"],
+    ["a reference with a bare minus under /F", "<< /Length {length} /F 90 - R >>", "unsupported_filter_unparsed"],
+    ["a reference with an attached minus in a /F array", "<< /Length {length} /F [90- R] >>", "unsupported_filter_unparsed"],
+    // `#` and one hex digit: poppler takes the next byte into the name, `%` and `(` too, so it reads
+    // the `/Filter` that the strict scan reads as a comment or a string.
+    ["a key that takes in a comment's %", "<< /Length {length} /X#7% 0 /Filter /FlateDecode\n0 >>", "unsupported_filter_unparsed"],
+    ["a name that takes in a string's (", "<< /Length {length} /A /X#7(/Filter /FlateDecode) >>", "unsupported_filter_unparsed"],
+    // A dictionary a reader's parse gives up on: the strict chain is not taken on trust.
+    ["an error token where a value belongs", "<< /Length {length} /Filter /FlateDecode /Foo ) >>", "unsupported_filter_unparsed"],
+    ["dictionaries nested deeper than the reader parse follows", `<< /Length {length} /Filter /FlateDecode /A ${"<< /B ".repeat(70)}1 ${">> ".repeat(70)}>>`, "unsupported_filter_unparsed"],
+    // A comment before the `<<`: the strict scan reads a fragment, so its `/Filter` is nested.
+    ["a comment before <<", "% writer comment\n<< /Length {length} /Filter /FlateDecode >>", "unsupported_filter_unparsed"],
+  ])("%s routes the document and never publishes the stored bytes", async (_label, dict, note) => {
+    const pdf = latin1(await syntheticPdfWithContentStream(dict, ascii(STORED)));
+    const at = pdf.indexOf("trailer");
+    const objects = "90 0 obj\n/FlateDecode\nendobj\n91 0 obj\n/AHx\nendobj\n";
+    const result = await extractPdfTextLayer(fromLatin1(`${pdf.slice(0, at)}${objects}${pdf.slice(at)}`));
+    expect(result.text, "stored bytes must not become text").not.toContain("STORED-BYTES");
+    expect(result).toMatchObject({ outcome: "no_text_layer", pages: [], text: "" });
+    expect(result.notes).toEqual([note, "no_text_layer"]);
+  });
+
+  it.each([
+    ["a later /Filter", "<< /Length {length} /Filter /FlateDecode /Filter [/FlateDecode /FlateDecode] >>"],
+    ["a later /Filter past an early >>", "<< /Length {length} /Filter /FlateDecode /Foo >> /Filter [/Fl /Fl] >>"],
+    ["a later /Filter spelled otherwise", "<< /Length {length} /Filter /FlateDecode /Filter [/Fl /Fl] >>"],
+    // A `/Filter` token where no key belongs: poppler, finding no `/Filter` key, takes `/F`.
+    ["a /F beside a /Filter value", "<< /F [/Fl /Fl] /Length {length} /K /Filter /FlateDecode /X 1 >>"],
+    ["a /F beside a /Filter in an array", "<< /F [/Fl /Fl] /Length {length} /K [/Filter /FlateDecode] >>"],
+    ["a /F beside a /Filter key (pdf.js takes /F first)", "<< /Filter /FlateDecode /F [/Fl /Fl] /Length {length} >>"],
+  ])("%s that disagrees with the strict FlateDecode routes, never one hop published", async (_label, dict) => {
+    // Poppler and pdf.js keep the last `/Filter` and inflate twice; the strict chain reads the first
+    // and would inflate once, publishing the inner zlib stream as the page's text.
+    const twice = await deflateZlib(await deflateZlib(ascii(STORED)));
+    const result = await extractPdfTextLayer(await syntheticPdfWithContentStream(dict, twice));
+    expect(result).toMatchObject({ outcome: "no_text_layer", pages: [], text: "" });
+    expect(result.notes).toEqual(["unsupported_filter_unparsed", "no_text_layer"]);
+  });
+
+  it.each([
+    ["a /Filter name inside an array value", "<< /Length {length} /K [/Filter /FlateDecode] >>"],
+    ["a /Filter name that is a value", "<< /Type /Filter /FlateDecode /Length {length} >>"],
+    // Poppler takes the `/` after `#7` into the name `/Xp`, so `Filter` is no key to it.
+    ["a /Filter whose / a name before it takes in", "<< /Length {length} /A /X#7/Filter /FlateDecode 0 >>"],
+  ])("%s, a strict /Filter no reader's parse finds, routes, never the inflated bytes published", async (_label, dict) => {
+    // pdftotext shows nothing of either: to poppler the dictionary has no filter, so the zlib bytes
+    // are the content stream as stored.
+    const result = await extractPdfTextLayer(await syntheticPdfWithContentStream(dict, await deflateZlib(ascii(STORED))));
+    expect(result).toMatchObject({ outcome: "no_text_layer", pages: [], text: "" });
+    expect(result.notes).toEqual(["unsupported_filter_unparsed", "no_text_layer"]);
+  });
+
+  it("a repeated /Filter that agrees with the strict chain is still read", async () => {
+    const once = await deflateZlib(ascii(STORED));
+    const result = await extractPdfTextLayer(await syntheticPdfWithContentStream("<< /Length {length} /Filter /FlateDecode /Filter /FlateDecode >>", once));
+    expect(result).toMatchObject({ outcome: "extracted", notes: [] });
+    expect(result.text).toContain("STORED-BYTES-A-READER-WOULD-DECODE");
+  });
+
+  it("ASCII85 over Flate is refused however it is spelled, not decoded", async () => {
+    const stored = ascii85Encode(await deflateZlib(ascii(STORED)));
+    for (const dict of ["<< /Length {length} /Filter [/A85 /Fl] >>", "<< /Length {length} /F [/ASCII85Decode /FlateDecode] >>"]) {
+      const result = await extractPdfTextLayer(await syntheticPdfWithContentStream(dict, stored));
+      expect(result, dict).toMatchObject({ outcome: "no_text_layer", text: "" });
+    }
+  });
+
+  it.each([
+    ["a string", "<< /Length {length} /T (stream) /Filter /FlateDecode >>"],
+    ["a name", "<< /Length {length} /Upstream 1 /Filter /FlateDecode >>"],
+    ["a comment", "<< /Length {length} %stream\n /Filter /FlateDecode >>"],
+    ["a hex string", "<< /Length {length} /T <stream> /Filter /FlateDecode >>"],
+    ["a name after /Filter", "<< /Length {length} /Filter /FlateDecode /Mainstream true >>"],
+  ])("reads the dictionary to its own >> past `stream` bytes in %s, as poppler does", async (_label, dict) => {
+    // The first `stream` bytes used to end the dictionary: its `/Filter` unseen (the page routed) or
+    // its data started mid-dictionary (capture refused it as malformed). pdftotext reads all of them.
+    const result = await extractPdfTextLayer(await syntheticPdfWithContentStream(dict, await deflateZlib(ascii(STORED))));
+    expect(result).toMatchObject({ outcome: "extracted", notes: [] });
+    expect(result.text).toContain("STORED-BYTES-A-READER-WOULD-DECODE");
+  });
+
+  it("a plain stream with a comment before its << is still read as stored", async () => {
+    // Read as a fragment, the comment made `<< ... >>` never close, so the page routed.
+    const result = await extractPdfTextLayer(await syntheticPdfWithContentStream("% writer comment\n<< /Length {length} >>", ascii(STORED)));
+    expect(result).toMatchObject({ outcome: "extracted", notes: [] });
+    expect(result.text).toContain("STORED-BYTES-A-READER-WOULD-DECODE");
+  });
+
+  it("a /F that names a file, not a filter, leaves the stored content as it was read", async () => {
+    // §7.3.8.2 (Table 5): a file specification string. No reading calls these bytes filtered.
+    const result = await extractPdfTextLayer(await syntheticPdfWithContentStream("<< /Length {length} /F (synthetic-external.bin) >>", ascii(STORED)));
+    expect(result.outcome).toBe("extracted");
+    expect(result.text).toContain("STORED-BYTES-A-READER-WOULD-DECODE");
+  });
+
+  it("stays linear on 20,000 objects that each carry many /F and /Filter keys", async () => {
+    // Object streams by their `/Type`, so the extractor reads each one's filter (the first 256 of
+    // them; past that cap the font check is unverified and the document routes).
+    const dict = `<< /Type /ObjStm ${"/F /Fl /Filter /Fl#20 /F [/AHx /Fl] /Fil#74er /LZW ".repeat(4)}>>`;
+    const objects = Array.from({ length: 19_990 }, (_, i) => `${100 + i} 0 obj\n${dict}\nstream\nx^789C\r\nendstream\nendobj\n`).join("");
+    const pdf = latin1(await buildSyntheticPdf({ pages: [{ lines: ["Synthetic visible page."] }] }));
+    const at = pdf.indexOf("1 0 obj");
+    const bytes = fromLatin1(`${pdf.slice(0, at)}${objects}${pdf.slice(at)}`);
+    const started = performance.now();
+    const result = await extractPdfTextLayer(bytes);
+    expect(performance.now() - started).toBeLessThan(TIMING_LIMIT_MS);
+    expect(result).toMatchObject({ outcome: "no_text_layer", notes: ["undecoded_glyph_codes", "composite_font_unverified", "no_text_layer"] });
   });
 
   it("a later page that blows the decompression budget still fails the parse, as it did before", async () => {

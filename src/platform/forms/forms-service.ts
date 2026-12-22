@@ -5,7 +5,7 @@ import { VersionTag } from "@/contracts/keys";
 import type { TenantContext } from "@/contracts/tenant-context";
 import { issueCsrfToken, verifyCsrfToken } from "@/platform/identity/csrf";
 import { readCappedBody } from "@/platform/identity/http-response";
-import { readSessionTokens } from "@/platform/identity/session";
+import { readLiveSessionTokens, type TokenRefreshProvider } from "@/platform/identity/session";
 import type { SessionStore, TokenCipher } from "@/platform/identity/session-store";
 import { hasUsableSecret } from "@/platform/identity/signed-token";
 import { parseHost, requestHost, type HostAdapterOptions } from "@/platform/tenancy/host";
@@ -18,7 +18,13 @@ import {
 } from "@/platform/tenancy/resolve-tenant-context";
 
 import type { FormDraft, FormsRpcClient, FormsRpcFailure, FormsRpcFailureKind } from "./forms-rpc";
-import { extractFormFields, pickDeclaredFormValues, type FormFieldSpec, type FormValues } from "./template-schema";
+import {
+  extractFormFields,
+  pickDeclaredFormValues,
+  validateFormValues,
+  type FormFieldSpec,
+  type FormValues,
+} from "./template-schema";
 
 /**
  * Request boundary for `/forms`, `/forms/[templateId]` and `POST /forms/submit` (plan §7.6, §4.1).
@@ -35,6 +41,8 @@ export interface FormsPorts {
   signingSecret(): string | null;
   sessionStore(): SessionStore | null;
   tokenCipher(): TokenCipher | null;
+  /** #529: refreshes the pair inside the ADR-0003 §5 skew. */
+  tokenRefresher(): TokenRefreshProvider;
   findHost(host: string): Promise<HostRecord | null>;
   findMembership(organisationId: string, accessToken: string): Promise<MembershipRecord | null>;
   policyRevision(organisationId: string, accessToken: string): Promise<number>;
@@ -112,12 +120,13 @@ async function resolveAuthenticatedContext(input: {
     return { ok: false, kind: "unavailable", message: SAFE_FAILURE_MESSAGE.backend_failure };
   }
 
-  const tokens = await readSessionTokens({
+  const tokens = await readLiveSessionTokens({
     cookieHeader: input.request.headers.get("cookie"),
     host: parsed.host,
     now: ports.now(),
     store: sessionStore,
     cipher: tokenCipher,
+    provider: ports.tokenRefresher(),
   });
 
   const userId = tokens.ok ? tokens.userId : null;
@@ -293,6 +302,30 @@ const FormActionBodySchema = z.strictObject({
   supersedesSubmissionId: z.uuid().optional(),
 });
 
+/**
+ * #640: the stored draft is the posted form when it is on the posted version, carries the same
+ * correction link, and holds the same value for every declared field. Form values are flat
+ * primitives, so a field-by-field `Object.is` over both key sets is exact: a field only one
+ * side holds compares a value with `undefined`. Posted values that fail validation never
+ * match: the save-and-submit path then reports the field errors.
+ */
+function draftMatchesPost(
+  template: FormTemplate,
+  draft: FormDraft,
+  posted: { templateVersion: string; values: Record<string, unknown>; supersedesSubmissionId?: string },
+): boolean {
+  if (draft.templateVersion !== posted.templateVersion) return false;
+  if ((draft.supersedesSubmissionId ?? undefined) !== posted.supersedesSubmissionId) return false;
+  const validated = validateFormValues(template, posted.templateVersion, posted.values);
+  if (!validated.ok) return false;
+  const stored = pickDeclaredFormValues(extractFormFields(template), draft.values);
+  const keys = new Set([...Object.keys(validated.values), ...Object.keys(stored)]);
+  for (const key of keys) {
+    if (!Object.is(validated.values[key], stored[key])) return false;
+  }
+  return true;
+}
+
 function jsonReply(status: number, body: Record<string, unknown>): Response {
   return new Response(JSON.stringify(body), {
     status,
@@ -451,12 +484,38 @@ export async function handleFormAction(input: {
     });
   }
 
+  // #640: a named draft is submitted as stored only when it is what this request posts. Otherwise
+  // the posted values are saved and submitted, so the immutable record is what was on screen and
+  // never another template's draft answered under this one's name.
+  // An id that is not in the list is refused, not saved as a new submission: a captured draft leaves
+  // the list, so a retry after a lost response would otherwise capture the same form twice.
+  let draftToSubmit: string | undefined;
+  if (body.data.submissionId !== undefined) {
+    const drafts = await ports.formsRpc.listDrafts({
+      context: auth.context,
+      accessToken: auth.accessToken,
+      templateId: template.id,
+    });
+    if (!drafts.ok) {
+      return jsonReply(statusForRpcFailure(drafts.kind), { ok: false, code: drafts.kind, message: drafts.message });
+    }
+    const named = drafts.drafts.find((draft) => draft.id === body.data.submissionId);
+    if (named === undefined) {
+      return jsonReply(409, {
+        ok: false,
+        code: "draft_unavailable",
+        message: "This draft was already submitted or is no longer available. Open the form again to start a new one.",
+      });
+    }
+    if (draftMatchesPost(template, named, body.data)) draftToSubmit = named.id;
+  }
+
   const result =
-    body.data.submissionId !== undefined
+    draftToSubmit !== undefined
       ? await ports.formsRpc.submitDraft({
           context: auth.context,
           accessToken: auth.accessToken,
-          submissionId: body.data.submissionId,
+          submissionId: draftToSubmit,
         })
       : await ports.formsRpc.saveAndSubmit({
           context: auth.context,

@@ -12,6 +12,7 @@ import {
   syntheticContext,
   testConfiguration,
   type FakeAdapter,
+  allProvidersOn,
 } from "@/platform/gateway/gateway-fixtures";
 import { CircuitBook } from "@/platform/gateway/circuit";
 
@@ -50,6 +51,7 @@ function deps(adapters: FakeAdapter[]): CondenseDeps {
     adapters: registryOf(...adapters),
     health: new CircuitBook({ openAfterFailures: 3, cooldownMs: 10_000 }),
     meter: recordingMeter(),
+    providerSwitches: allProvidersOn(),
     clock: () => T0,
   };
 }

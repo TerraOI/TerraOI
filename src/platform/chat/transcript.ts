@@ -33,9 +33,15 @@ export function transcriptTurns(history: ConversationHistory): Turn[] {
     } else if (run !== null && run.answer !== null) {
       turns.push({ role: "assistant", answer: run.answer, progress: [] });
     } else {
-      // A run still in flight, or a message with no run: no verified answer exists, so no text is shown.
+      // A run with no answer, or a message with no run: no verified answer exists, so no text is shown.
       turns.push({ role: "assistant", answer: null, progress: [], notice: "unavailable" });
     }
+  }
+  // The assistant row is written only when its run completes, so a run still in flight, or one that
+  // never finished, leaves the question last. Only the last: overlapping questions can be stored out of
+  // order, so an earlier gap does not say which question went unanswered.
+  if (turns.at(-1)?.role === "user") {
+    turns.push({ role: "assistant", answer: null, progress: [], notice: "unavailable" });
   }
   return turns;
 }

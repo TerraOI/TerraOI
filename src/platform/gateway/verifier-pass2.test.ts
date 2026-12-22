@@ -19,6 +19,7 @@ import {
   syntheticContext,
   testConfiguration,
   type FixtureOptions,
+  allProvidersOn,
 } from "./gateway-fixtures";
 import {
   buildPass2Claims,
@@ -77,6 +78,7 @@ function harness(
       adapters: registryOf(...list),
       health: new CircuitBook(testConfiguration(fixture).circuit),
       meter: recordingMeter(),
+      providerSwitches: allProvidersOn(),
       clock: () => 1_700_000_000_000,
     },
   };
@@ -648,5 +650,79 @@ describe("pass 2 calls only what the run's verifier route made eligible (#532)",
     });
     expect(h.adapters.get("claude")!.calls).toHaveLength(0);
     expect(result.verifiedBy?.providerKey).toBe("workers_ai");
+  });
+});
+
+describe("a reply that judges one claim more than once fails that claim closed", () => {
+  const twoClaims = [
+    chunkClaimOn("c1", "chk-0001", "Calibrate the antenna"),
+    chunkClaimOn("c2", "chk-0002", "Ground the aircraft"),
+  ];
+
+  async function verifyWith(reply: unknown) {
+    const h = harness({ claude: [answered(JSON.stringify(reply), "hosted-gamma")] });
+    const port = createSemanticVerifier(h.deps, { ...META_BASE, verifyChain: ["claude"] });
+    return port.verify({
+      claims: twoClaims,
+      evidence: TWO_CHUNKS,
+      route: INTERNAL_ROUTE,
+      tenantPolicy: undefined,
+      composedWith: META_BASE.composedWith,
+      summary: "Calibrate the antenna and ground the aircraft.",
+    });
+  }
+
+  it.each([
+    ["unsupported then supported", ["unsupported", "supported"]],
+    ["supported then unsupported", ["supported", "unsupported"]],
+    ["contradicted then supported", ["contradicted", "supported"]],
+    // Agreeing entries are still a reply that did not follow its contract: neither is trusted.
+    ["supported twice", ["supported", "supported"]],
+  ] as const)("%s: the claim is unsupported, whichever entry came last", async (_label, statuses) => {
+    const result = await verifyWith({
+      verdicts: [
+        ...statuses.map((status) => ({ claimId: "c1", status, reason: "Span states it." })),
+        { claimId: "c2", status: "supported", reason: "Span states it." },
+      ],
+      summary: { status: "supported", reason: "Both spans state it." },
+    });
+    expect(result.verdicts).toEqual([
+      { claimId: "c1", status: "unsupported", reason: "duplicate_verdict" },
+      // The rest of the reply stands: one repeated claim does not void the others.
+      { claimId: "c2", status: "supported", reason: "Span states it." },
+    ]);
+    expect(result.summaryVerdict).toEqual({ status: "supported", reason: "Both spans state it." });
+    expect(result.verifiedBy?.providerKey).toBe("claude");
+  });
+
+  it("entries for a repeated claim that are not adjacent are still caught", async () => {
+    const result = await verifyWith({
+      verdicts: [
+        { claimId: "c1", status: "unsupported" },
+        { claimId: "c2", status: "partial" },
+        { claimId: "c1", status: "supported" },
+      ],
+      summary: { status: "supported" },
+    });
+    expect(result.verdicts).toEqual([
+      { claimId: "c1", status: "unsupported", reason: "duplicate_verdict" },
+      { claimId: "c2", status: "partial" },
+    ]);
+  });
+
+  it("a repeated verdict for a claim that was never sent changes nothing", async () => {
+    const result = await verifyWith({
+      verdicts: [
+        { claimId: "c1", status: "supported" },
+        { claimId: "c2", status: "supported" },
+        { claimId: "not-sent", status: "unsupported" },
+        { claimId: "not-sent", status: "supported" },
+      ],
+      summary: { status: "supported" },
+    });
+    expect(result.verdicts).toEqual([
+      { claimId: "c1", status: "supported" },
+      { claimId: "c2", status: "supported" },
+    ]);
   });
 });

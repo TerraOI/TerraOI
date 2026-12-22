@@ -96,6 +96,15 @@ describe("handlePilotInquiry request path", () => {
     expect((await handlePilotInquiry(req({ body: "{not json" }), deps())).status).toBe(400);
   });
 
+  it("returns 400 for U+0000 in a text field, and neither verifies nor submits it", async () => {
+    const d = deps();
+    const res = await handlePilotInquiry(req({ body: JSON.stringify({ ...body, company: "Company\u00001" }) }), d);
+    expect(res.status).toBe(400);
+    expect(await json(res)).toEqual({ fieldErrors: { company: "Enter your company (up to 160 characters)." } });
+    expect(d.verifyTurnstile).not.toHaveBeenCalled();
+    expect(d.submit).not.toHaveBeenCalled();
+  });
+
   it("returns 400 when Turnstile fails", async () => {
     const res = await handlePilotInquiry(req(), deps({ verifyTurnstile: vi.fn(async () => false) }));
     expect(res.status).toBe(400);

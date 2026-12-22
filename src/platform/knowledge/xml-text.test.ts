@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
-import { decodeXmlText, elements, elementTexts, withoutElements } from "./xml-text";
+import { decodeXmlText, elements, elementTexts, MAX_CDATA_SECTIONS, withoutElements } from "./xml-text";
 
 describe("decodeXmlText (T-212)", () => {
   it("decodes the five predefined XML entities", () => {
@@ -17,7 +17,7 @@ describe("decodeXmlText (T-212)", () => {
     expect(decodeXmlText("&#x1F681;")).toBe("\u{1F681}");
   });
 
-  it("decodes &amp; last, so a double-encoded reference stays literal", () => {
+  it("decodes &amp; in the same single pass, so a double-encoded reference stays literal", () => {
     expect(decodeXmlText("&amp;#60;")).toBe("&#60;");
     expect(decodeXmlText("&amp;#x3C;")).toBe("&#x3C;");
     expect(decodeXmlText("&amp;lt;5 kg")).toBe("&lt;5 kg");
@@ -170,6 +170,50 @@ describe("elementTexts (T-212)", () => {
       for (let j = 0; j < length; j += 1) xml += pieces[Math.floor(next() * pieces.length)];
       expect([...elementTexts(xml, "t")], xml).toEqual(regexElementTexts(xml, "t"));
     }
+  });
+
+  it("decodes references outside CDATA sections and keeps CDATA content literal", () => {
+    const xml = "<t>A &amp; <![CDATA[<B> &amp; </t>]]> C</t><t><![CDATA[]]></t><t><![CDATA[x]]]></t>";
+    expect([...elementTexts(xml, "t")]).toEqual(["A & <B> &amp; </t> C", "", "x]"]);
+  });
+
+  it("does not read a tag inside a CDATA section as an element", () => {
+    expect([...elementTexts("<x:t><![CDATA[<t>b]]></t><t>c</t>", "t")]).toEqual(["c"]);
+  });
+
+  it("still tries a later start tag that shares the > of one whose close tag did not match", () => {
+    expect([...elementTexts("<x:t <t><![CDATA[a]]></t>", "t")]).toEqual(["a"]);
+  });
+
+  it("reports a CDATA section that never ends, once", () => {
+    const onUnclosed = vi.fn();
+    expect([...elementTexts("<t>a</t><t><![CDATA[b</t><t><![CDATA[c</t>", "t", onUnclosed)]).toEqual(["a"]);
+    expect(onUnclosed).toHaveBeenCalledTimes(1);
+  });
+
+  // Each CDATA section in a text element is held as a run until its close tag matches, so the runs
+  // are capped: 60 MiB of `<![CDATA[]]>` (about 119 KB deflated) otherwise held ~824 MB of heap.
+  it(`reads up to ${MAX_CDATA_SECTIONS} CDATA sections in one text element`, () => {
+    const onCap = vi.fn();
+    const xml = `<t>${"<![CDATA[x]]>".repeat(MAX_CDATA_SECTIONS)}</t>`;
+    expect([...elementTexts(xml, "t", undefined, onCap)]).toEqual(["x".repeat(MAX_CDATA_SECTIONS)]);
+    expect(onCap).not.toHaveBeenCalled();
+  });
+
+  it("stops at one CDATA section past the cap, reports it once, and reads nothing after", () => {
+    const onCap = vi.fn();
+    const onUnclosed = vi.fn();
+    const xml = `<t>a</t><t>${"<![CDATA[x]]>".repeat(MAX_CDATA_SECTIONS + 1)}</t><t>b</t>`;
+    expect([...elementTexts(xml, "t", onUnclosed, onCap)]).toEqual(["a"]);
+    expect(onCap).toHaveBeenCalledTimes(1);
+    expect(onUnclosed).not.toHaveBeenCalled();
+  });
+
+  it("stops on a million empty CDATA sections without walking them all", () => {
+    const onCap = vi.fn();
+    const xml = `<t>${"<![CDATA[]]>".repeat(1_000_000)}</t>`;
+    expect([...elementTexts(xml, "t", undefined, onCap)]).toEqual([]);
+    expect(onCap).toHaveBeenCalledTimes(1);
   });
 
   // The regex re-scanned to the next `>` from every `<t `, so it was quadratic: 4 s locally at 180 KB,

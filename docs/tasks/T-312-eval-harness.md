@@ -22,6 +22,14 @@ These supersede anything below that disagrees.
 - **This packet wires the live asker.** One PR, stacked after [T-116](./T-116-provider-configuration.md) PR-5b, builds the staging `GatewayDeps` and calls `runExpertEvalAndPersist` once per expert. It also waits on #333, #396 and the leads' approvals (§20.8). The comment at `scripts/eval-nightly.mjs:53` names this packet, not T-315 or T-403.
 - **Owns** gains `scripts/eval-nightly.mjs` and `scripts/eval-nightly.test.mjs`, which PR-7a added (#74) but no packet listed.
 
+## Supervisor rulings to apply (2026-12-22)
+[#297 ruling](https://github.com/TerraOI/TerraOI/issues/297#issuecomment-7963903218) (T-117 D-5). These supersede anything below that disagrees.
+- **This packet owns the expert publication function (F36).** Nothing on `main` can publish a release today. The function refuses without a passing eval run at the §14.1 thresholds and the owner's approval, and it can start now. It is a new migration with no request-role grant (FAQ-0010). T-117's draft suggests `toi_control.publish_expert_release_v1` for `toi_control_plane`; the ruling does not fix the name or role.
+- **Staging-only trial, an exception to F36.** On the staging project only, the owner may publish a release before eval cases are approved, so chat can be tested end to end.
+  - It is not in a migration and never exists in production. An agent may write the script; only the owner runs it.
+  - Each trial is recorded in `docs/status/` with the expert, version, date and reason.
+  - It is not evidence for F36 or M1-PILOT.
+
 ## Goal
 An expert version is only as good as its approved case set. This packet lands the harness: F34 drafts
 candidate cases from published collection versions (marked `agent_drafted`, and never drafted from a
@@ -59,7 +67,7 @@ and ≥85% Recall@10 — recording which tier answered so a cheap tier with poor
 Every eval run is a **real** gateway call: same clearance, same reservation, no bypass
 ([docs/contracts/model-chain.md](../../docs/contracts/model-chain.md), AGENTS.md §4.3/§4.4).
 **Assumed:** [T-311](./T-311-expert-definitions.md) registers the two v1 experts; they are *selectable*,
-not *published*, until this packet's F36 gate can pass.
+not *published*, until this packet's F36 gate can pass (except a recorded staging-only trial, ruled 2026-12-22).
 
 ## Acceptance tests (write first)
 - [ ] positive: `src/platform/evals/run.test.ts` — the same inputs produce the same case order, and the run row
@@ -79,7 +87,7 @@ not *published*, until this packet's F36 gate can pass.
       the wrong way; a corpus generation that changed mid-run discards the run; F36 refuses publication when any
       threshold or the approved count is short and the previous expert version stays selectable; a case whose
       expected source was revoked (T-213) re-queues for review instead of silently scoring zero
-- [ ] negative (#474): `scripts/eval-nightly.test.mjs` — with the staging secrets set but no live asker, or with
+- [x] negative (#474): `scripts/eval-nightly.test.mjs` — with the staging secrets set but no live asker, or with
       no approved case for one expert, the nightly reports `unavailable` naming each missing item and exits 0;
       the stand-in Vitest command is not run; the summary step never writes "passed". No existing assertion is
       loosened

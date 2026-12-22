@@ -7,18 +7,23 @@ import { z } from "zod";
 export const SERVICES = ["uav", "gpr", "other"] as const;
 export type Service = (typeof SERVICES)[number];
 
+// Postgres text cannot hold U+0000. Refusing it here keeps it a 400 on the field, like the length
+// limits; accepted, the insert would fail and every retry would answer 503.
+const storable = (v: string) => !v.includes("\u0000");
+
 const optionalText = (max: number) =>
   z
     .string()
     .trim()
     .max(max)
+    .refine(storable)
     .optional()
     .transform((v) => (v ? v : null));
 
 export const PilotInquiryInput = z.strictObject({
-  name: z.string().trim().min(1).max(120),
+  name: z.string().trim().min(1).max(120).refine(storable),
   email: z.string().trim().max(254).pipe(z.email()).transform((v) => v.toLowerCase()),
-  company: z.string().trim().min(1).max(160),
+  company: z.string().trim().min(1).max(160).refine(storable),
   role: optionalText(120),
   services: z
     .array(z.enum(SERVICES))

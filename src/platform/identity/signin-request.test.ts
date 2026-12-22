@@ -335,6 +335,10 @@ describe("a registered host whose organisation is not active gets a bare 404 (T-
         calls.dialed.push("tokenCipher");
         return null;
       },
+      tokenRefresher: () => {
+        calls.dialed.push("tokenRefresher");
+        return { refresh: async () => null };
+      },
       findMembership: async () => {
         calls.dialed.push("findMembership");
         return null;

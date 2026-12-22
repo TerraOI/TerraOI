@@ -53,11 +53,11 @@ export function WorkspaceFinder({ navigate = (url) => window.location.assign(url
           Continue
         </button>
       </div>
-      {hint && (
-        <p className={styles.finderHint} id={hintId}>
-          {hint}
-        </p>
-      )}
+      {/* Always rendered, empty until needed: a live region added together with its text is not
+          reliably announced (WCAG 4.1.3). */}
+      <p className={styles.finderHint} id={hintId} role="alert">
+        {hint ?? ""}
+      </p>
     </form>
   );
 }

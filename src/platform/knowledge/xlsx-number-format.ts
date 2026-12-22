@@ -117,6 +117,7 @@ function renderSerial(serial: number, kind: NumberFormatKind, date1904: boolean,
   const days = Math.floor(total / SECONDS_PER_DAY);
   const secs = total - days * SECONDS_PER_DAY;
   const clock = `${pad(Math.floor(secs / 3600) % 24)}:${pad(Math.floor(secs / 60) % 60)}:${pad(secs % 60)}`;
+  // Always h:mm:ss, also for `[mm]:ss` and `[ss]`: a bare `90:00` could be read as 90 hours.
   if (kind === "elapsed") return `${Math.floor(total / 3600)}:${pad(Math.floor(total / 60) % 60)}:${pad(total % 60)}`;
   if (kind === "time") return clock;
 
@@ -124,7 +125,10 @@ function renderSerial(serial: number, kind: NumberFormatKind, date1904: boolean,
   if (date1904) {
     date = new Date(Date.UTC(1904, 0, 1 + days)).toISOString().slice(0, 10);
   } else if (days === 0) {
-    return null; // Excel shows "1900-01-00".
+    // Excel shows "1900-01-00", a day that does not exist; a date-time still has its time of day.
+    if (kind !== "datetime") return null;
+    notes.push("excel_1900_day_zero");
+    return clock;
   } else if (days === 60) {
     // Excel keeps Lotus 1-2-3's 29 February 1900, a day that never existed; show what the author saw.
     notes.push("excel_1900_leap_day");
@@ -133,6 +137,19 @@ function renderSerial(serial: number, kind: NumberFormatKind, date1904: boolean,
     date = new Date(Date.UTC(1899, 11, days < 60 ? 31 + days : 30 + days)).toISOString().slice(0, 10);
   }
   return kind === "datetime" ? `${date}T${clock}` : date;
+}
+
+/** `n` as a percentage at 15 significant digits, in plain digits: `String` writes `1e+21` and `1e-7`. */
+function renderPercent(n: number): string {
+  const [mantissa = "", exponent = "0"] = Math.abs(n).toExponential(14).split("e");
+  const digits = mantissa.replace(".", "").replace(/0+$/, "");
+  if (digits === "") return "0%";
+  // Digits left of the decimal point once multiplied by 100; moving the point cannot overflow.
+  const whole = Number(exponent) + 3;
+  const sign = n < 0 ? "-" : "";
+  if (whole <= 0) return `${sign}0.${"0".repeat(-whole)}${digits}%`;
+  if (whole >= digits.length) return `${sign}${digits.padEnd(whole, "0")}%`;
+  return `${sign}${digits.slice(0, whole)}.${digits.slice(whole)}%`;
 }
 
 /** The evidence text for a numeric cell's raw `<v>` under the cell's `s` style index. */
@@ -145,7 +162,7 @@ export function displayNumber(raw: string, styleIndex: number, formats: XlsxNumb
   }
   const n = Number(raw);
   if (kind === "general" || raw.trim() === "" || !Number.isFinite(n)) return raw;
-  if (kind === "percent") return `${Number((n * 100).toPrecision(15))}%`;
+  if (kind === "percent") return renderPercent(n);
   const rendered = renderSerial(n, kind, formats.date1904, notes);
   if (rendered === null) notes.push("date_serial_out_of_range");
   return rendered ?? raw;

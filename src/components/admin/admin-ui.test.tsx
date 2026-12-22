@@ -7,6 +7,8 @@ vi.mock("next/link", () => ({
     <a href={href}>{children}</a>
   ),
 }));
+const refresh = vi.fn();
+vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: () => refresh() }) }));
 
 import { CreateCollectionForm } from "./create-collection-form";
 import { CreateProjectForm } from "./create-project-form";
@@ -17,6 +19,7 @@ import { RenameCollectionForm } from "./rename-collection-form";
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  refresh.mockClear();
 });
 
 describe("CreateProjectForm (T-202 PR-2b)", () => {
@@ -34,6 +37,7 @@ describe("CreateProjectForm (T-202 PR-2b)", () => {
     fireEvent.change(screen.getByLabelText("Key"), { target: { value: "site-alpha" } });
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Site Alpha" } });
     fireEvent.change(screen.getByLabelText("Visibility"), { target: { value: "project" } });
+    expect(screen.getByRole("status").textContent).toBe(""); // #659: mounted before its text
     fireEvent.click(screen.getByRole("button", { name: "Create project" }));
 
     await waitFor(() => expect(calls).toHaveLength(1));
@@ -47,7 +51,7 @@ describe("CreateProjectForm (T-202 PR-2b)", () => {
       visibility: "project",
     });
     expect(JSON.stringify(body)).not.toMatch(/organisation|organization/i);
-    expect((await screen.findByRole("status")).textContent).toContain("Project created.");
+    await waitFor(() => expect(screen.getByRole("status").textContent).toContain("Project created."));
   });
 
   it("surfaces the server message on refusal", async () => {
@@ -88,6 +92,7 @@ describe("CreateCollectionForm (T-202 PR-2c)", () => {
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: "UAV ops" } });
     fireEvent.change(screen.getByLabelText("Service"), { target: { value: "gpr" } });
     fireEvent.change(screen.getByLabelText("Data class"), { target: { value: "public" } });
+    expect(screen.getByRole("status").textContent).toBe(""); // #659: mounted before its text
     fireEvent.click(screen.getByRole("button", { name: "Create collection" }));
 
     await waitFor(() => expect(calls).toHaveLength(1));
@@ -102,7 +107,7 @@ describe("CreateCollectionForm (T-202 PR-2c)", () => {
       projectId: null,
     });
     expect(JSON.stringify(body)).not.toMatch(/organisation|organization/i);
-    expect((await screen.findByRole("status")).textContent).toContain("Collection created.");
+    await waitFor(() => expect(screen.getByRole("status").textContent).toContain("Collection created."));
   });
 });
 
@@ -119,6 +124,7 @@ describe("RenameCollectionForm (T-202, #41)", () => {
       target: { value: "cccccccc-cccc-4ccc-8ccc-cccccccccccc" },
     });
     fireEvent.change(screen.getByLabelText("New name"), { target: { value: "UAV field ops" } });
+    expect(screen.getByRole("status").textContent).toBe(""); // #659: mounted before its text
     fireEvent.click(screen.getByRole("button", { name: "Rename collection" }));
 
     await waitFor(() => expect(calls).toHaveLength(1));
@@ -129,7 +135,7 @@ describe("RenameCollectionForm (T-202, #41)", () => {
       collectionId: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
       name: "UAV field ops",
     });
-    expect((await screen.findByRole("status")).textContent).toContain("Collection renamed.");
+    await waitFor(() => expect(screen.getByRole("status").textContent).toContain("Collection renamed."));
   });
 });
 
@@ -148,6 +154,7 @@ describe("InviteMemberForm (T-202 PR-2f)", () => {
     fireEvent.change(screen.getByLabelText("Role id"), {
       target: { value: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" },
     });
+    expect(screen.getByRole("status").textContent).toBe(""); // #659: mounted before its text
     fireEvent.click(screen.getByRole("button", { name: "Send invitation" }));
 
     await waitFor(() => expect(calls).toHaveLength(1));
@@ -159,7 +166,7 @@ describe("InviteMemberForm (T-202 PR-2f)", () => {
       roleId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
     });
     expect(JSON.stringify(body)).not.toMatch(/organisation|organization/i);
-    expect((await screen.findByRole("status")).textContent).toContain("Invitation recorded.");
+    await waitFor(() => expect(screen.getByRole("status").textContent).toContain("Invitation recorded."));
   });
 
   it("surfaces the server message on refusal", async () => {
@@ -190,6 +197,50 @@ describe("InviteMemberForm (T-202 PR-2f)", () => {
       "You do not have permission to perform this action in this workspace.",
     );
   });
+
+  // The invitation list under this form is server-rendered: only a re-read of the page shows the new row.
+  describe("re-reading the page for the invitation list", () => {
+    function invite() {
+      render(<InviteMemberForm csrfToken="csrf-token-4" />);
+      fireEvent.change(screen.getByLabelText("Email"), { target: { value: "field.tech@company1.test" } });
+      fireEvent.change(screen.getByLabelText("Role id"), {
+        target: { value: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Send invitation" }));
+    }
+
+    it("refreshes once after a successful invite", async () => {
+      vi.stubGlobal("fetch", async () => Response.json({ ok: true }, { status: 200 }));
+      invite();
+      await waitFor(() => expect(screen.getByRole("status").textContent).toContain("Invitation recorded."));
+      expect(refresh).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not refresh after a refusal", async () => {
+      vi.stubGlobal("fetch", async () =>
+        Response.json({ ok: false, code: "tenancy", message: "Not permitted here." }, { status: 403 }),
+      );
+      invite();
+      expect((await screen.findByRole("alert")).textContent).toContain("Not permitted here.");
+      expect(refresh).not.toHaveBeenCalled();
+    });
+
+    it("does not refresh after a success status whose body does not confirm it", async () => {
+      vi.stubGlobal("fetch", async () => new Response("<html>", { status: 200 }));
+      invite();
+      expect((await screen.findByRole("alert")).textContent).toContain("The invitation could not be sent.");
+      expect(refresh).not.toHaveBeenCalled();
+    });
+
+    it("does not refresh after a network error", async () => {
+      vi.stubGlobal("fetch", async () => {
+        throw new TypeError("network down");
+      });
+      invite();
+      expect((await screen.findByRole("alert")).textContent).toContain("temporarily unavailable");
+      expect(refresh).not.toHaveBeenCalled();
+    });
+  });
 });
 
 describe("MembershipRoleForm (T-202 PR-2e)", () => {
@@ -207,6 +258,7 @@ describe("MembershipRoleForm (T-202 PR-2e)", () => {
     fireEvent.change(screen.getByLabelText("Role id"), {
       target: { value: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" },
     });
+    expect(screen.getByRole("status").textContent).toBe(""); // #659: mounted before its text
     fireEvent.click(screen.getByRole("button", { name: "Grant role" }));
 
     await waitFor(() => expect(calls).toHaveLength(1));
@@ -219,7 +271,7 @@ describe("MembershipRoleForm (T-202 PR-2e)", () => {
       roleId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
     });
     expect(JSON.stringify(body)).not.toMatch(/organisation|organization/i);
-    expect((await screen.findByRole("status")).textContent).toContain("Role granted.");
+    await waitFor(() => expect(screen.getByRole("status").textContent).toContain("Role granted."));
   });
 
   it("surfaces last-admin refusal copy from the server", async () => {

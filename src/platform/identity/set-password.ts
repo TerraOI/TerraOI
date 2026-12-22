@@ -6,10 +6,11 @@ import { issueCsrfToken, verifyCsrfToken } from "./csrf";
 import { loginRedirect, redirectSameHost, readCappedBody, statusOnly } from "./http-response";
 import { MAX_PASSWORD_CHARS } from "./password-signin";
 import { MAX_BODY_BYTES } from "./request-magic-link";
-import { readSessionTokens } from "./session";
+import { readLiveSessionTokens, type TokenRefreshProvider } from "./session";
 import {
   clearSetPasswordGrant,
   verifySetPasswordGrant,
+  type SetPasswordGrantRejection,
 } from "./set-password-grant";
 import type { SessionStore, TokenCipher } from "./session-store";
 import { checkRateLimit, resolveActiveTenantHost } from "./signin-request";
@@ -41,6 +42,8 @@ export interface SetPasswordPorts {
   signingSecret(): string | null;
   sessionStore(): SessionStore | null;
   tokenCipher(): TokenCipher | null;
+  /** #529: refreshes the pair inside the ADR-0003 §5 skew. */
+  tokenRefresher(): TokenRefreshProvider;
   findHost(host: string): Promise<HostRecord | null>;
   findMembership(organisationId: string, accessToken: string): Promise<MembershipRecord | null>;
   /**
@@ -55,11 +58,14 @@ export interface SetPasswordPorts {
 
 export type SetPasswordView =
   | { kind: "form"; host: string; csrfToken: string; outcome: SetPasswordOutcome | null }
+  /** A live session whose recovery grant is missing or expired: words only, nothing to submit. */
+  | { kind: "expired" }
   | { kind: "redirect"; response: Response };
 
 /**
- * GET half: a live recovery grant + session on this host is required. No grant → login, even if a
- * normal session cookie is present — never a form that would accept a password for an ordinary visit.
+ * GET half: a live recovery grant + session on this host is required. No session → login. A session
+ * without the grant → `expired`, never a form that would accept a password for an ordinary visit. The
+ * grant decides that, not `?outcome=`.
  */
 export async function buildSetPasswordView(input: {
   request: Request;
@@ -85,12 +91,13 @@ export async function buildSetPasswordView(input: {
     return { kind: "redirect", response: loginRedirect(host, "unavailable", []) };
   }
 
-  const tokens = await readSessionTokens({
+  const tokens = await readLiveSessionTokens({
     cookieHeader: input.request.headers.get("cookie"),
     host,
     now: ports.now(),
     store: sessionStore,
     cipher: tokenCipher,
+    provider: ports.tokenRefresher(),
   });
   if (!tokens.ok) {
     return { kind: "redirect", response: loginRedirect(host, "unavailable", []) };
@@ -104,6 +111,7 @@ export async function buildSetPasswordView(input: {
     now: ports.now(),
   });
   if (!grant.ok) {
+    if (grantRanOut(grant.reason)) return { kind: "expired" };
     return { kind: "redirect", response: loginRedirect(host, "unavailable", []) };
   }
 
@@ -159,12 +167,13 @@ export async function handleSetPassword(input: {
   }
 
   const cookieHeader = input.request.headers.get("cookie");
-  const tokens = await readSessionTokens({
+  const tokens = await readLiveSessionTokens({
     cookieHeader,
     host,
     now: ports.now(),
     store: sessionStore,
     cipher: tokenCipher,
+    provider: ports.tokenRefresher(),
   });
   if (!tokens.ok) return loginRedirect(host, "unavailable", []);
 
@@ -175,7 +184,11 @@ export async function handleSetPassword(input: {
     secret,
     now: ports.now(),
   });
-  if (!grant.ok) return loginRedirect(host, "unavailable", []);
+  if (!grant.ok) {
+    // Login would send this live session on to "/", and the user would believe the password changed.
+    if (grantRanOut(grant.reason)) return redirectSameHost(host, `${SET_PASSWORD_PATH}?outcome=expired`, []);
+    return loginRedirect(host, "unavailable", []);
+  }
 
   // Per-user budget on this host: not shared with Entra start or malformed-address posts (B2/N4). A
   // limiter that cannot answer (unbound binding) refuses the same way, before GoTrue (T-102).
@@ -218,9 +231,16 @@ export async function handleSetPassword(input: {
     }
     return loginRedirect(host, "not_a_member", clearGrant);
   } catch {
+    // The password is already saved, so the set-password form would wrongly ask for it again. Login
+    // says only that the service is unavailable, and reads membership itself before routing anyone in.
     console.error("set-password failed", { host, step: "membership" });
-    return redirectSameHost(host, `${SET_PASSWORD_PATH}?outcome=unavailable`, []);
+    return loginRedirect(host, "unavailable", clearGrant);
   }
+}
+
+/** A browser drops an expired grant cookie, so a grant that ran out usually arrives as a missing one. */
+function grantRanOut(reason: SetPasswordGrantRejection): boolean {
+  return reason === "missing" || reason === "expired";
 }
 
 function safeSetPasswordOutcome(raw: unknown): SetPasswordOutcome | null {

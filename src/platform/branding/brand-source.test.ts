@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
+import { platformBrand } from "./kit-brand";
 import { loadTenantBrand } from "./load-tenant-brand";
 import { brandAssetUrl, brandSourceReader, BrandSourceFailure, readBrandAsset } from "./brand-source";
 
@@ -264,6 +265,48 @@ describe("readBrandAsset", () => {
       .rejects.toBeInstanceOf(BrandSourceFailure);
   });
 
+  /** Base64 as PostgreSQL's `encode(bytea, 'base64')` writes it: a newline after every 76 characters. */
+  function postgresBase64(bytes: Uint8Array): string {
+    return btoa(String.fromCharCode(...bytes)).replace(/.{76}/g, "$&\n");
+  }
+
+  it("decodes an asset long enough for the database to wrap its base64 across lines", async () => {
+    const bytes = Uint8Array.from({ length: 230 }, (_, index) => (index * 7 + 3) % 256);
+    const wrapped = postgresBase64(bytes);
+    expect(wrapped.split("\n").map((line) => line.length)).toEqual([76, 76, 76, 76, 4]);
+    const { impl } = fetchReturning([{ content_type: "image/png", content_base64: wrapped, byte_size: bytes.length }]);
+    const asset = await readBrandAsset(env, { host: "company1.terraoi.app", configVersion: "1", name: "logo.png" }, { fetchImpl: impl });
+    expect(Array.from(asset?.bytes ?? [])).toEqual(Array.from(bytes));
+  });
+
+  it("decodes the shortest asset the database wraps: 57 bytes, one line break", async () => {
+    const bytes = Uint8Array.from({ length: 57 }, (_, index) => 255 - index);
+    const wrapped = postgresBase64(bytes);
+    expect(wrapped).toHaveLength(77);
+    expect(wrapped.endsWith("\n")).toBe(true);
+    const { impl } = fetchReturning([{ content_type: "image/x-icon", content_base64: wrapped, byte_size: bytes.length }]);
+    const asset = await readBrandAsset(env, { host: "company1.terraoi.app", configVersion: "1", name: "favicon.ico" }, { fetchImpl: impl });
+    expect(Array.from(asset?.bytes ?? [])).toEqual(Array.from(bytes));
+  });
+
+  it.each([
+    ["a character outside the base64 alphabet", "PHN2*y8+"],
+    ["a wrapped body with a character outside the alphabet", "PHN2\nZy8_"],
+    ["padding in the middle of a wrapped body", "PHN2Zy8=\nPHN2"],
+  ])("still refuses %s", async (_label, content) => {
+    const { impl } = fetchReturning([{ content_type: "image/svg+xml", content_base64: content, byte_size: 6 }]);
+    await expect(readBrandAsset(env, { host: "company1.terraoi.app", configVersion: "1", name: "logo.svg" }, { fetchImpl: impl }))
+      .rejects.toBeInstanceOf(BrandSourceFailure);
+  });
+
+  it("line breaks do not excuse a body shorter than its declared size", async () => {
+    const bytes = Uint8Array.from({ length: 230 }, (_, index) => index);
+    const truncated = postgresBase64(bytes).slice(0, 77 * 2);
+    const { impl } = fetchReturning([{ content_type: "image/png", content_base64: truncated, byte_size: bytes.length }]);
+    await expect(readBrandAsset(env, { host: "company1.terraoi.app", configVersion: "1", name: "logo.png" }, { fetchImpl: impl }))
+      .rejects.toBeInstanceOf(BrandSourceFailure);
+  });
+
   it("returns undefined for no row, which the route answers as the shared 404", async () => {
     const { impl } = fetchReturning([]);
     await expect(readBrandAsset(env, { host: "company1.terraoi.app", configVersion: "1", name: "nope.png" }, { fetchImpl: impl }))
@@ -278,6 +321,23 @@ describe("brandAssetUrl", () => {
     expect(brandAssetUrl("logo.svg")).toBeNull();
     expect(brandAssetUrl("../1/logo.svg")).toBeNull();
     expect(brandAssetUrl("https://company2.terraoi.app/brand-assets/1/logo.svg")).toBeNull();
+  });
+
+  it("serves the platform brand's own artwork from the kit copy, and no other kit path", () => {
+    const { logoPath, faviconPath } = platformBrand();
+    expect(brandAssetUrl(logoPath)).toBe(`/brand/${logoPath}`);
+    expect(brandAssetUrl(faviconPath)).toBe(`/brand/${faviconPath}`);
+    expect(brandAssetUrl("v0.0.0/svg/terraoi-logo-color.svg")).toBeNull();
+    expect(brandAssetUrl(logoPath?.replace("color", "black") ?? null)).toBeNull();
+  });
+
+  it.each(["powered", "customer"])("refuses a %s tenant row that names the platform's artwork", async (mode) => {
+    // White-label: a row may only name that tenant's own `<configVersion>/<name>` asset.
+    const row = { ...ROW, mode, show_powered_by: mode === "powered" };
+    for (const overrides of [{ logo_path: platformBrand().logoPath }, { favicon_path: platformBrand().faviconPath, favicon_bytes: 512 }]) {
+      const { impl } = fetchReturning([{ ...row, ...overrides }]);
+      await expect(brandSourceReader(env, { fetchImpl: impl })("company1.terraoi.app")).rejects.toThrow(BrandSourceFailure);
+    }
   });
 });
 

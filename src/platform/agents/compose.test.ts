@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { Answer, type ClaimType } from "@/contracts/answer";
+import { Answer, ClaimType } from "@/contracts/answer";
 import type { DataClass } from "@/contracts/data-class";
 import {
   DEFAULT_TASK_CHAIN_ORDER,
@@ -19,6 +19,7 @@ import {
   syntheticContext,
   testConfiguration,
   type FakeAdapter,
+  allProvidersOn,
 } from "@/platform/gateway/gateway-fixtures";
 import { CircuitBook } from "@/platform/gateway/circuit";
 import type { AdapterCallOutcome } from "@/platform/gateway/adapters";
@@ -26,6 +27,7 @@ import type { UnboundClaim } from "@/platform/gateway/verify-binding";
 
 import {
   composeAnswer,
+  ComposeCandidate,
   type ComposeDeps,
   type ComposeOutcome,
   type ComposeRunInput,
@@ -211,6 +213,7 @@ function depsOf(
       adapters: registryOf(...adapters),
       health: book,
       meter,
+      providerSwitches: allProvidersOn(),
       // A fixed clock: circuit state is recorded in the book at T0, and a real `Date.now()` would
       // be years past the cooldown and hide an open circuit.
       clock: () => T0,
@@ -379,6 +382,84 @@ describe("compose on the gateway (plan §12.4, §12.1)", () => {
     expect(audit.answeredBy).toBeNull();
     expect(answer.unknowns.length).toBeGreaterThan(0);
     assertNothingInternalLeaks(answer, "empty pack");
+  });
+});
+
+describe("the prompt states the reply's shape", () => {
+  type Shape = {
+    claims: [{ evidence: [Record<string, unknown>] } & Record<string, unknown>];
+  } & Record<string, unknown>;
+
+  async function systemPrompt(): Promise<string> {
+    const h = depsOf({ local_box: [answered(candidate([]), "open-weights-alpha")] });
+    await composeAnswer(input(), h.deps);
+    const messages = adapterFor(h, "local_box").calls[0]?.messages ?? [];
+    return messages.find((message) => message.role === "system")?.text ?? "";
+  }
+
+  /** The shape line of the prompt itself, so what is checked is what the model reads. */
+  function shapeIn(prompt: string): Shape {
+    const line = prompt.split("\n").find((text) => text.startsWith("{"));
+    if (line === undefined) throw new Error("the prompt shows no output shape");
+    return JSON.parse(line) as Shape;
+  }
+
+  const claimSchema = ComposeCandidate.shape.claims.element;
+  const evidenceOptions = claimSchema.shape.evidence.unwrap().element.options;
+  const chunkSchema = evidenceOptions[0];
+
+  it("shows exactly the schema's keys at every level, so a new field fails here", async () => {
+    const shape = shapeIn(await systemPrompt());
+    const claim = shape.claims[0];
+    expect(Object.keys(shape).sort()).toEqual(Object.keys(ComposeCandidate.shape).sort());
+    expect(Object.keys(claim).sort()).toEqual(Object.keys(claimSchema.shape).sort());
+    expect(Object.keys(claim.evidence[0]).sort()).toEqual(Object.keys(chunkSchema.shape).sort());
+    expect(claim.evidence[0].kind).toBe("chunk");
+  });
+
+  it("explains every key, names every claim type and asks for JSON alone", async () => {
+    const prompt = await systemPrompt();
+    const shapeLine = prompt.split("\n").find((text) => text.startsWith("{")) ?? "";
+    const prose = prompt.slice(prompt.indexOf(shapeLine) + shapeLine.length);
+    for (const key of [
+      ...Object.keys(ComposeCandidate.shape),
+      ...Object.keys(claimSchema.shape),
+      ...Object.keys(chunkSchema.shape),
+    ]) {
+      expect(prose, key).toMatch(new RegExp(`\\b${key}\\b`));
+    }
+    expect(prose).toContain(ClaimType.options.join(", "));
+    expect(prompt).toMatch(/one JSON object only/);
+    expect(prompt).toMatch(/no code fence/);
+  });
+
+  it("a reply filled in from that shape parses, binds and is answered", async () => {
+    const shape = shapeIn(await systemPrompt());
+    const claim = shape.claims[0];
+    const reply = {
+      ...shape,
+      claims: [
+        {
+          ...claim,
+          id: "c1",
+          text: "Calibrate the antenna",
+          type: "source_fact",
+          evidence: [
+            {
+              ...claim.evidence[0],
+              chunkId: CALIBRATION_CHUNK.chunkId,
+              sourceVersionId: CALIBRATION_CHUNK.sourceVersionId,
+              quotedText: "Calibrate the antenna",
+            },
+          ],
+          authority: CALIBRATION_CHUNK.authority,
+        },
+      ],
+    };
+    expect(ComposeCandidate.safeParse(reply).error).toBeUndefined();
+    const h = depsOf({ local_box: [answered(JSON.stringify(reply), "open-weights-alpha")] });
+    const { answer } = await composeAnswer(input(), h.deps);
+    expect(answer.status).toBe("answered");
   });
 });
 

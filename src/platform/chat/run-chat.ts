@@ -303,7 +303,9 @@ export async function streamChat(input: ChatInput, prepared: PreparedChat, deps:
     projectId,
   });
   const packs: readonly EvidencePackEntry[] = retrieval.packs;
-  if (packs.length === 0 && (retrieval.mode === "lexical_only" || retrieval.diagnostics !== "ok")) {
+  // The lexical-only lane is labelled whether or not it found evidence: an answer composed from it
+  // is of reduced search quality, and the protocol states that rather than hiding it.
+  if (retrieval.mode === "lexical_only" || (packs.length === 0 && retrieval.diagnostics !== "ok")) {
     deps.emit(progress("searching", context, run, conversationId, iso(now), { retrievalMode: "lexical_only" }));
   }
 
@@ -361,6 +363,7 @@ export async function streamChat(input: ChatInput, prepared: PreparedChat, deps:
           adapters: deps.gateway.adapters,
           health: deps.gateway.health,
           meter: deps.gateway.meter,
+          providerSwitches: deps.gateway.providerSwitches,
           // The gateway's chain events become the employee's `tier_changed` frames; the gateway
           // already excludes provider and model identity from them (contracts/chat.ts:59-78).
           onProgress: (event: ProgressEvent) => deps.emit({ kind: "progress", event }),

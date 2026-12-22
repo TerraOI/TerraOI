@@ -512,6 +512,49 @@ describe("localbox/ocr-pull.ts — the tenant box (plan §13, F32, ADR-0011)", (
     expect(polls).toBe(2);
     expect(seenJobApiCalls.filter((call) => call.path === "/api/jobs/lease")).toHaveLength(3);
   });
+
+  // An installed box runs with no iteration cap, for weeks: one outcome per poll kept until the loop
+  // ends would grow for as long as the box is up. The caller reads only the last one.
+  it("a run with no iteration cap keeps only its latest outcome, however long it polls", async () => {
+    let polls = 0;
+    stubs["/api/jobs/lease"] = { status: 200, body: { found: false } };
+    const outcomes = await runBoxPullLoop(depsOf(), {
+      pollIntervalMs: 0,
+      sleep: async () => {
+        polls += 1;
+        // The fourth poll finds work, so the last outcome differs from every one before it.
+        if (polls === 3) stubs["/api/jobs/lease"] = leaseStub();
+      },
+      stop: () => polls >= 4,
+    });
+    expect(seenJobApiCalls.filter((call) => call.path === "/api/jobs/lease")).toHaveLength(4);
+    expect(outcomes).toEqual([{ action: "completed", artifactCount: 1 }]);
+  });
+
+  it("a run with an iteration cap still returns every outcome, in order", async () => {
+    let polls = 0;
+    stubs["/api/jobs/lease"] = { status: 200, body: { found: false } };
+    const outcomes = await runBoxPullLoop(depsOf(), {
+      maxIterations: 4,
+      pollIntervalMs: 0,
+      sleep: async () => {
+        polls += 1;
+        if (polls === 3) stubs["/api/jobs/lease"] = leaseStub();
+      },
+    });
+    expect(outcomes).toEqual([
+      { action: "no_work" },
+      { action: "no_work" },
+      { action: "no_work" },
+      { action: "completed", artifactCount: 1 },
+    ]);
+  });
+
+  it("a run with no iteration cap that is stopped before its first poll returns nothing", async () => {
+    const outcomes = await runBoxPullLoop(depsOf(), { pollIntervalMs: 0, sleep: async () => undefined, stop: () => true });
+    expect(outcomes).toEqual([]);
+    expect(seenJobApiCalls).toHaveLength(0);
+  });
 });
 
 // A connection reset, or the AbortSignal timeout firing, after the headers have arrived surfaces as

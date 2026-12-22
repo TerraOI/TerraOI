@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { chunkExtractedText } from "./chunker";
+import { chunkExtractedText, parseAtxHeading } from "./chunker";
 
 /**
  * T-113 acceptance, written first (packet "Acceptance tests"; plan §7.2 steps 4–5, §6.2).
@@ -61,6 +61,38 @@ describe("chunking keeps the structure that makes a chunk quotable (plan §7.2 s
       expect(chunk.text).toContain("depth");
       expect(chunk.text).toContain("result");
     }
+  });
+
+  it("does not repeat a table header longer than the packing target: every row once, no copy per row", async () => {
+    // Repeated, this 20,000-character header over 5,000 short rows made 100 MB of chunks from 69 KB.
+    const header = `| ${"h".repeat(20_000)} |`;
+    const rows = Array.from({ length: 5_000 }, (_unused, i) => `| r${i} |`);
+    const table = [header, ...rows].join("\n");
+    const chunks = await chunked(table);
+    expect(chunks.reduce((total, chunk) => total + chunk.text.length, 0)).toBeLessThanOrEqual(2 * table.length);
+    expect(chunks.flatMap((chunk) => chunk.text.split("\n"))).toEqual([header, ...rows]);
+  });
+
+  it("does not repeat a header and separator that together pass half the packing target", async () => {
+    const header = `| ${"h".repeat(50)} |`;
+    const separator = `| ${"-".repeat(50)} |`;
+    const rows = Array.from({ length: 200 }, (_unused, i) => `| r${i} |`);
+    // 54 characters and a newline each: 110, against half of 200.
+    const chunks = await chunked([header, separator, ...rows].join("\n"), { maxChars: 200 });
+    expect(chunks.length).toBeGreaterThan(1);
+    expect(chunks.flatMap((chunk) => chunk.text.split("\n"))).toEqual([header, separator, ...rows]);
+  });
+
+  it("still repeats a header of exactly half the packing target, and the chunks stay under three times the text", async () => {
+    const header = `| ${"h".repeat(95)} |`;
+    const rows = Array.from({ length: 500 }, (_unused, i) => `| r${i} |`);
+    const table = [header, ...rows].join("\n");
+    // 99 characters and a newline: 100, half of 200.
+    const chunks = await chunked(table, { maxChars: 200 });
+    expect(chunks.length).toBeGreaterThan(1);
+    for (const chunk of chunks) expect(chunk.text.startsWith(`${header}\n`)).toBe(true);
+    expect(chunks.reduce((total, chunk) => total + chunk.text.length, 0)).toBeLessThanOrEqual(3 * table.length);
+    expect(chunks.flatMap((chunk) => chunk.text.split("\n").slice(1))).toEqual(rows);
   });
 });
 
@@ -260,5 +292,43 @@ describe("a chunk never carries a locator its text did not come from (F12, plan 
       expect(chunk).not.toHaveProperty("section");
       expect(chunk).not.toHaveProperty("table");
     }
+  });
+});
+
+describe("heading detection is linear on hostile extracted text (audit: ReDoS)", () => {
+  /** The pattern the chunker used before; kept here only as the reference for short inputs. */
+  const LEGACY_HEADING = /^(#{1,6})[ \t]+(.+?)[ \t]*#*[ \t]*$/;
+
+  function legacy(line: string): { level: number; title: string } | null {
+    const match = LEGACY_HEADING.exec(line);
+    return match ? { level: (match[1] as string).length, title: (match[2] as string).trim() } : null;
+  }
+
+  it("agrees with the previous pattern on every short line over the heading alphabet", () => {
+    const alphabet = ["#", " ", "\t", "a", "b"];
+    const lines: string[] = [""];
+    let frontier: string[] = [""];
+    for (let length = 1; length <= 7; length += 1) {
+      const next: string[] = [];
+      for (const prefix of frontier) for (const ch of alphabet) next.push(prefix + ch);
+      lines.push(...next);
+      frontier = next;
+    }
+    lines.push("# Title ##", "## Site procedure", "####### seven", "# a #b", "#\u2028x", "# x\u2028");
+    for (const line of lines) {
+      expect(parseAtxHeading(line), JSON.stringify(line)).toEqual(legacy(line));
+    }
+  });
+
+  it("chunks a heading line padded with 50,000 spaces and keeps its title", async () => {
+    const title = `a${" ".repeat(50_000)}b`;
+    const chunks = await chunked(`# ${title}\n\nBody.`);
+    expect(chunks.some((chunk) => chunk.headings.includes(title))).toBe(true);
+  });
+
+  it("chunks a heading line holding a ~100,000-character run of # (just under the line cap)", async () => {
+    const title = `a${"#".repeat(99_990)}b`;
+    const chunks = await chunked(`# ${title}\n\nBody.`);
+    expect(chunks.some((chunk) => chunk.headings.includes(title))).toBe(true);
   });
 });

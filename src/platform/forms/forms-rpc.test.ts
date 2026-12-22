@@ -102,6 +102,26 @@ describe("forms RPC client (unit)", () => {
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
+  it("refuses a value containing U+0000 as a field error without calling the socket", async () => {
+    const fetchImpl = vi.fn();
+    const client = createFormsRpcClient({
+      postgrestBaseUrl: "https://example.supabase.co/rest/v1",
+      publishableKey: PUBLISHABLE_KEY,
+      fetchImpl,
+    });
+    const outcome = await client.saveDraft({
+      context: CTX_1,
+      accessToken: "user-token-1",
+      template: uavTemplate,
+      templateVersion: "v1",
+      values: { ...VALID_UAV_VALUES, weather_notes: "Wind 4 m/s\u0000, synthetic" },
+    });
+    expect(outcome.ok).toBe(false);
+    if (outcome.ok || outcome.kind !== "validation") throw new Error("expected a validation refusal");
+    expect(Object.keys(outcome.fieldErrors ?? {})).toEqual(["weather_notes"]);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
   it("maps tenancy SQLSTATEs and backend refusals to safe copy without leaking PostgREST detail", async () => {
     const secretDbMsg = "relation public.form_submissions policy denied org=11111111";
     const client42501 = createFormsRpcClient({
@@ -176,6 +196,58 @@ describe("forms RPC client (unit)", () => {
     });
     expect(unsafeGet.ok).toBe(false);
     if (!unsafeGet.ok) expect(unsafeGet.kind).toBe("backend_failure");
+  });
+
+  describe("listTemplates with a row the contract refuses", () => {
+    const REFUSED_NAME = "Refused synthetic template";
+
+    async function listRows(rows: unknown) {
+      const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        const client = createFormsRpcClient({
+          postgrestBaseUrl: "https://example.supabase.co/rest/v1",
+          publishableKey: PUBLISHABLE_KEY,
+          fetchImpl: async () => new Response(JSON.stringify(rows), { status: 200 }),
+        });
+        const outcome = await client.listTemplates({ context: CTX_1, accessToken: "user-token-1" });
+        return { outcome, logged: errors.mock.calls.map((call) => [...call]) };
+      } finally {
+        errors.mockRestore();
+      }
+    }
+
+    it("leaves that row out, keeps the others and logs only its template id", async () => {
+      const { outcome, logged } = await listRows([
+        uavRow,
+        { ...siteARow, name: REFUSED_NAME, data_class: "restricted" },
+        gprRow,
+      ]);
+      expect(outcome).toEqual({ ok: true, templates: [uavTemplate, gprTemplate] });
+      expect(logged).toEqual([
+        ["form template refused", { host: CTX_1.host, step: "list_form_templates", templateId: siteARow.id }],
+      ]);
+    });
+
+    it("never logs an id that is not a UUID, or a row that is not an object", async () => {
+      const { outcome, logged } = await listRows([{ ...siteARow, id: REFUSED_NAME }, null, uavRow]);
+      expect(outcome).toEqual({ ok: true, templates: [uavTemplate] });
+      const line = ["form template refused", { host: CTX_1.host, step: "list_form_templates" }];
+      expect(logged).toEqual([line, line]);
+    });
+
+    it("stays backend_failure when every row is refused, so a shape drift is not shown as no forms", async () => {
+      const { outcome } = await listRows([
+        { ...uavRow, unexpected_column: 1 },
+        { ...gprRow, unexpected_column: 1 },
+      ]);
+      expect(outcome).toMatchObject({ ok: false, kind: "backend_failure" });
+    });
+
+    it("answers an empty list as no templates", async () => {
+      const { outcome, logged } = await listRows([]);
+      expect(outcome).toEqual({ ok: true, templates: [] });
+      expect(logged).toEqual([]);
+    });
   });
 
   it("preserves draftSubmissionId when saveAndSubmit saves the draft but submit_form_v1 refuses permission", async () => {

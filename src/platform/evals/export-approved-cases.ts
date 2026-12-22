@@ -1,3 +1,5 @@
+import { z } from "zod";
+
 import type { TenantContext } from "@/contracts/tenant-context";
 
 import {
@@ -113,6 +115,18 @@ function parseExportedCases(data: unknown): ExportedEvalCase[] | undefined {
   return cases;
 }
 
+/** What a timestamptz looks like in PostgREST JSON: ISO 8601 with an offset, up to microseconds. */
+const PostgrestTimestamp = z.iso.datetime({ offset: true });
+
+/**
+ * The same instant in the `Z` form `EvalCase.approvedAt` requires, or undefined when it is no valid
+ * date. Microseconds are cut to milliseconds, the precision the committed-case cross-check compares at.
+ */
+function toUtcIso(value: unknown): string | undefined {
+  const parsed = PostgrestTimestamp.safeParse(value);
+  return parsed.success ? new Date(parsed.data).toISOString() : undefined;
+}
+
 function parseExportedCase(item: unknown): ExportedEvalCase | undefined {
   if (typeof item !== "object" || item === null) return undefined;
   const raw = item as Record<string, unknown>;
@@ -123,7 +137,7 @@ function parseExportedCase(item: unknown): ExportedEvalCase | undefined {
   const question = raw.question;
   const dataClass = raw.data_class;
   const approvedBy = raw.approved_by;
-  const approvedAt = raw.approved_at;
+  const approvedAt = toUtcIso(raw.approved_at);
   const payload = raw.payload;
 
   if (typeof id !== "string" || id.length === 0) return undefined;
@@ -133,7 +147,7 @@ function parseExportedCase(item: unknown): ExportedEvalCase | undefined {
   if (typeof question !== "string" || question.length === 0) return undefined;
   if (typeof dataClass !== "string" || dataClass.length === 0) return undefined;
   if (typeof approvedBy !== "string" || approvedBy.length === 0) return undefined;
-  if (typeof approvedAt !== "string" || approvedAt.length === 0) return undefined;
+  if (approvedAt === undefined) return undefined;
   if (typeof payload !== "object" || payload === null || Array.isArray(payload)) return undefined;
 
   return {

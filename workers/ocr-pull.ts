@@ -128,7 +128,13 @@ export type CompleteOutcome =
   | { outcome: "completed"; artifactCount: number }
   | { outcome: "already_completed"; artifactCount: number }
   /** Foreign, unknown, revoked, uncleared or superseded: all one answer (ADR-0005 §8). */
-  | { outcome: "refused" };
+  | { outcome: "refused" }
+  /**
+   * The database refused the artifact set itself (a data exception or a CHECK): the same payload
+   * fails on every attempt, so the loop ends the job as `quality_failed` rather than letting the
+   * reclaim retry it to the attempt cap (audit 2026-12-21). Carries no postgres detail.
+   */
+  | { outcome: "rejected" };
 
 export type AbortOutcome = { outcome: "aborted" } | { outcome: "refused" };
 export type RetargetOutcome = { outcome: "retargeted" } | { outcome: "refused" };
@@ -228,6 +234,7 @@ export type WorkerEvent =
   | { kind: "bytes_missing"; jobId: string }
   | { kind: "artifact_set_rejected"; jobId: string; rule: ArtifactRejectionRule }
   | { kind: "mutation_refused"; jobId: string; call: "complete" | "abort" | "retarget" }
+  | { kind: "content_rejected"; jobId: string; call: "complete" }
   | { kind: "completed"; jobId: string; artifacts: number }
   | { kind: "already_completed"; jobId: string; artifacts: number }
   | { kind: "retargeted"; jobId: string; reason: RetargetReason }
@@ -625,6 +632,13 @@ export async function runCloudWorkerIteration(deps: CloudWorkerDeps): Promise<It
     // is what keeps one artifact set and one outbox event per stage.
     deps.log({ kind: "already_completed", jobId: holder.jobId, artifacts: completed.artifactCount });
     return { action: "already_completed", artifactCount: completed.artifactCount };
+  }
+
+  if (completed.outcome === "rejected") {
+    // The write transaction refused the content, not the holder: a retry would send the same set.
+    // The abort is compare-guarded, so a lost lease still ends as `lease_lost` through `abortWith`.
+    deps.log({ kind: "content_rejected", jobId: holder.jobId, call: "complete" });
+    return abortWith("quality_failed");
   }
 
   // Refused. If the lease is live, the only arms left are the content ones — the version was revoked

@@ -2,8 +2,10 @@
 
 import { useState, type FormEvent } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 
 import styles from "./admin.module.css";
+import { LiveStatus } from "@/components/a11y/live-status";
 
 export type InviteMemberFormProps = {
   csrfToken: string;
@@ -23,6 +25,7 @@ export function InviteMemberForm({ csrfToken }: InviteMemberFormProps) {
   const [email, setEmail] = useState("");
   const [roleId, setRoleId] = useState("");
   const [state, setState] = useState<SubmitState>({ kind: "idle" });
+  const router = useRouter();
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -48,6 +51,9 @@ export function InviteMemberForm({ csrfToken }: InviteMemberFormProps) {
       setState({ kind: "success" });
       setEmail("");
       setRoleId("");
+      // The invitation list under this form is rendered by the server: re-read it, or it keeps
+      // saying what was true before this invitation.
+      router.refresh();
     } catch {
       setState({
         kind: "error",
@@ -112,11 +118,11 @@ export function InviteMemberForm({ csrfToken }: InviteMemberFormProps) {
             {state.message}
           </p>
         ) : null}
-        {state.kind === "success" ? (
-          <p className={`${styles.status} ${styles.statusOk}`} role="status">
-            Invitation recorded.
-          </p>
-        ) : null}
+        <LiveStatus>
+          {state.kind === "success" ? (
+            <p className={`${styles.status} ${styles.statusOk}`}>Invitation recorded.</p>
+          ) : null}
+        </LiveStatus>
 
         <div className={styles.actions}>
           <button className={styles.primaryButton} type="submit" disabled={state.kind === "submitting"}>

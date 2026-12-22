@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 
 import { SEEDED_FORM_TEMPLATE_ROWS } from "@/platform/forms/seeded-template-fixtures";
 import { extractFormFields, mapFormTemplateRow } from "@/platform/forms/template-schema";
@@ -39,6 +39,7 @@ const FOREIGN_ID = "aa000000-0000-4000-8000-0000000000f2";
 
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   requestHeaders = new Headers();
   buildFormDetailView.mockReset();
 });
@@ -79,5 +80,80 @@ describe("FormDetailPage", () => {
     expect(call.supersedesSubmissionId).toBe(FOREIGN_ID);
     expect(screen.getByRole("status").textContent).toBe("That submission cannot be corrected here.");
     expect(document.querySelector("form")).toBeNull();
+  });
+});
+
+/**
+ * A link that changes only the query string re-renders this page in place, so React keeps the form's
+ * state unless the page gives it a new identity. `rerender` reproduces that navigation.
+ */
+describe("FormDetailPage, moving between a form's query strings", () => {
+  const VALUES = { airframe_check: "As submitted", battery_pct: 77, weather_notes: "Calm" };
+
+  async function pageFor(query: Record<string, string>, view: Record<string, unknown>) {
+    buildFormDetailView.mockResolvedValue({
+      kind: "ready",
+      host: "company1.terraoi.app",
+      template: uav,
+      fields: extractFormFields(uav),
+      csrfToken: "csrf-123",
+      ...view,
+    });
+    requestHeaders = new Headers({ [ROUTED_HOST_HEADER]: "company1.terraoi.app" });
+    return FormDetailPage(pageProps(query));
+  }
+
+  const airframe = () => (screen.getByLabelText(/airframe check/i) as HTMLTextAreaElement).value;
+  const typeAirframe = (value: string) =>
+    fireEvent.change(screen.getByLabelText(/airframe check/i), { target: { value } });
+
+  it("opens the correction after a draft is submitted, although the submission keeps the draft's id", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(JSON.stringify({ ok: true, state: "submitted", submissionId: DRAFT_ID }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+      ),
+    );
+    const { rerender } = render(
+      await pageFor({ draft: DRAFT_ID }, { draftSubmissionId: DRAFT_ID, initialValues: VALUES }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Submit form" }));
+    const link = await screen.findByRole("link", { name: /create correction/i });
+    expect(link.getAttribute("href")).toBe(`/forms/${uav.id}?supersedes=${DRAFT_ID}`);
+
+    rerender(await pageFor({ supersedes: DRAFT_ID }, { supersedesSubmissionId: DRAFT_ID, initialValues: VALUES }));
+
+    expect(screen.queryByRole("heading", { name: "Form submitted" })).toBeNull();
+    expect(screen.getByRole("note").textContent).toContain(DRAFT_ID);
+    expect(airframe()).toBe("As submitted");
+  });
+
+  it("opens a draft over a fresh form, and a fresh form over a draft, without carrying values across", async () => {
+    const { rerender } = render(await pageFor({}, {}));
+    typeAirframe("Typed into the fresh form");
+
+    rerender(await pageFor({ draft: DRAFT_ID }, { draftSubmissionId: DRAFT_ID, initialValues: VALUES }));
+    expect(airframe()).toBe("As submitted");
+    expect(screen.getByRole("status").textContent).toContain(DRAFT_ID);
+
+    rerender(await pageFor({}, {}));
+    expect(airframe()).toBe("");
+    // #659: the draft region stays mounted; no banner means it says nothing.
+    expect(screen.getByRole("status").textContent).toBe("");
+  });
+
+  it.each([
+    ["fresh form", {}, {}],
+    ["draft", { draft: DRAFT_ID }, { draftSubmissionId: DRAFT_ID, initialValues: VALUES }],
+    ["correction", { supersedes: FOREIGN_ID }, { supersedesSubmissionId: FOREIGN_ID, initialValues: VALUES }],
+  ])("keeps typed values when the same %s re-renders", async (_label, query, view) => {
+    const { rerender } = render(await pageFor(query as Record<string, string>, view));
+    typeAirframe("Still typing");
+
+    rerender(await pageFor(query as Record<string, string>, { ...view, csrfToken: "csrf-456" }));
+    expect(airframe()).toBe("Still typing");
   });
 });

@@ -8,6 +8,7 @@ import { dataClassLabel } from "@/platform/forms/template-schema";
 
 import styles from "../admin/admin.module.css";
 import formStyles from "../forms/forms.module.css";
+import { LiveStatus } from "@/components/a11y/live-status";
 
 /** One drafted case as the reviewer sees it. No organisation id, expert key or reviewer identity. */
 export type CaseReviewCase = {
@@ -167,11 +168,13 @@ function CaseCard({
           {state.message}
         </p>
       ) : null}
-      {state.kind === "done" ? (
-        <p className={`${styles.status} ${styles.statusOk}`} role="status">
-          {state.decision === "approve" ? "Approved." : "Rejected."}
-        </p>
-      ) : null}
+      <LiveStatus>
+        {state.kind === "done" ? (
+          <p className={`${styles.status} ${styles.statusOk}`}>
+            {state.decision === "approve" ? "Approved." : "Rejected."}
+          </p>
+        ) : null}
+      </LiveStatus>
 
       <div className={styles.actions}>
         <button
