@@ -80,6 +80,12 @@ export function createSupabaseObjectStore(config: SupabaseObjectStoreConfig): Ob
       );
 
       if (response.status === 404 || response.status === 400) return { status: "missing" };
+      if (response.status === 416) {
+        // The range starts at byte 0, so it is unsatisfiable only when the object has no bytes.
+        // That is an empty object, which capture refuses by name, and not an outage to retry.
+        void response.body?.cancel().catch(() => undefined);
+        return { status: "ok", bytes: new Uint8Array(0) };
+      }
       if (!response.ok) throw new Error("storage_read_failed");
 
       const contentLengthHeader = response.headers.get("content-length");

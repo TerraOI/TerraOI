@@ -1,4 +1,4 @@
-import { createServer, type Server, type ServerResponse } from "node:http";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo, Socket } from "node:net";
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -20,7 +20,7 @@ const CHUNK = Buffer.alloc(1024 * 1024, 0x61);
 let server: Server;
 let base = "";
 const sockets = new Set<Socket>();
-let respond: (response: ServerResponse) => void = () => undefined;
+let respond: (response: ServerResponse, request: IncomingMessage) => void = () => undefined;
 
 const stallBeforeHeaders = () => undefined;
 const stallMidBody = (response: ServerResponse) => {
@@ -31,7 +31,7 @@ const stallMidBody = (response: ServerResponse) => {
 beforeAll(async () => {
   server = createServer((request, response) => {
     request.resume();
-    respond(response);
+    respond(response, request);
   });
   server.on("connection", (socket) => {
     sockets.add(socket);
@@ -168,4 +168,76 @@ describe("a Storage that sends too many bytes (T-112)", () => {
     if (result.status !== "ok") throw new Error(`expected ok, got ${result.status}`);
     expect(Buffer.compare(Buffer.from(result.bytes), bytes)).toBe(0);
   }, 30_000);
+});
+
+// The read asks for a range from byte 0. An object with no bytes has no byte 0, so a server that
+// honours Range answers 416, and that answer has to reach capture as an empty object.
+describe("a Storage that holds a zero-byte object (T-112)", () => {
+  const unsatisfiable = (response: ServerResponse) => {
+    response.writeHead(416, { "content-range": "bytes */0" });
+    response.end();
+  };
+
+  it("reads it as ok and empty", async () => {
+    const ranges: Array<string | undefined> = [];
+    respond = (response, request) => {
+      ranges.push(request.headers.range);
+      unsatisfiable(response);
+    };
+    await expect(store().readBounded(OBJECT_REF, 1024)).resolves.toEqual({ status: "ok", bytes: new Uint8Array(0) });
+    expect(ranges).toEqual(["bytes=0-1024"]);
+  });
+
+  it("refuses the upload as empty_object and removes the object, instead of answering 503 to every retry", async () => {
+    const methods: Array<string | undefined> = [];
+    respond = (response, request) => {
+      methods.push(request.method);
+      if (request.method === "GET") return unsatisfiable(response);
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end("{}");
+    };
+    const session: UploadSession = {
+      id: "7b0f4a52-6f0e-4d0c-9d2e-3a1b5c7d9e11",
+      organisationId: "0f9fd6dd-0f0a-4b02-9b45-2fda5e6d1e01",
+      collectionId: "b1d1e0a6-1a5c-4d7e-9c47-2c1e6a5b0f22",
+      createdBy: "6f0a1e6a-8f4a-4b57-9e30-1d6b9a0e4a11",
+      idempotencyKey: "synthetic-key-2",
+      objectRef: OBJECT_REF,
+      maxBytes: MAX_UPLOAD_BYTES,
+      state: "awaiting_upload",
+      reasonCode: null,
+      expiresAt: new Date(Date.now() + 600_000).toISOString(),
+      createdAt: new Date().toISOString(),
+      sourceId: null,
+      sourceVersionId: null,
+    };
+    const registerVersion = vi.fn();
+    const recordOutcome = vi.fn(async () => undefined);
+    const deps = {
+      resolveContext: async () => ({
+        ok: true,
+        context: { organisationId: session.organisationId, userId: session.createdBy },
+      }),
+      store: { beginSession: vi.fn(), findSession: async () => session, registerVersion, recordOutcome },
+      objects: store(),
+    } as unknown as UploadDeps;
+    const origin = "https://company1.terraoi.app";
+
+    const response = await handleCompleteUpload(
+      new Request(`${origin}/api/knowledge/uploads/${session.id}/complete`, {
+        method: "POST",
+        headers: { origin, "content-type": "application/json" },
+        body: JSON.stringify({ sha256: "a".repeat(64) }),
+      }),
+      deps,
+    );
+
+    expect(response.status).toBe(422);
+    expect(await response.json()).toMatchObject({ error: { code: "empty_object" } });
+    expect(recordOutcome).toHaveBeenCalledTimes(1);
+    expect(recordOutcome).toHaveBeenCalledWith(expect.objectContaining({ state: "failed", reason: "empty_object" }));
+    expect(registerVersion).not.toHaveBeenCalled();
+    // The bytes were read, then the refused object was deleted while the session was still open.
+    expect(methods).toEqual(["GET", "DELETE"]);
+  });
 });
