@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useRef, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
 
 import styles from "./submission-review.module.css";
 import { LiveStatus } from "@/components/a11y/live-status";
@@ -48,6 +48,18 @@ export type SubmissionOutcome = { ok: true } | { ok: false; message?: string };
 /** `CreateKnowledgeSubmissionRequest.proposedText`'s limit. */
 export const PROPOSED_TEXT_MAX = 200_000;
 
+/** The submit route caps the whole body at 220,000 bytes; this leaves room for the other fields. */
+const PROPOSED_TEXT_MAX_BYTES = 219_000;
+
+/** The longest this text may be, in characters: lower when its characters take several bytes each. */
+function textLimit(text: string): number {
+  // No character takes more than six bytes in JSON, so shorter text needs no measuring.
+  if (text.length * 6 <= PROPOSED_TEXT_MAX_BYTES) return PROPOSED_TEXT_MAX;
+  const bytes = new TextEncoder().encode(JSON.stringify(text)).length - 2; // without the quotes
+  if (bytes <= PROPOSED_TEXT_MAX_BYTES) return PROPOSED_TEXT_MAX;
+  return Math.min(PROPOSED_TEXT_MAX, Math.floor((text.length * PROPOSED_TEXT_MAX_BYTES) / bytes));
+}
+
 export const SUBMISSION_FAILED_MESSAGE = "This could not be saved as knowledge. Please try again.";
 export const NO_AUDIENCE_MESSAGE = "No audience can be chosen for this answer, so it cannot be saved.";
 
@@ -85,8 +97,9 @@ export function SubmissionReview({
   const alert = useRef<HTMLParagraphElement>(null);
   const inFlight = useRef(false);
 
-  // The submit button is disabled while pending and loses focus, so a failure takes it.
-  useEffect(() => {
+  // The submit button is disabled while pending and loses focus, so a failure takes it, in the same
+  // commit that shows it.
+  useLayoutEffect(() => {
     if (status === "failed") alert.current?.focus();
   }, [status]);
 
@@ -97,7 +110,8 @@ export function SubmissionReview({
   const chosen = audiences.find((option) => option.id === audienceId);
   const confirmed = chosen !== undefined && confirmedAudience === confirmationOf(chosen);
   const length = proposedText.trim().length;
-  const tooLong = length > PROPOSED_TEXT_MAX;
+  const limit = textLimit(proposedText.trim());
+  const tooLong = length > limit;
   const pending = status === "pending";
   const locked = disabled || pending || status === "saved";
   const canSubmit = !locked && chosen !== undefined && isAllowed(chosen) && confirmed && length > 0 && !tooLong;
@@ -129,9 +143,9 @@ export function SubmissionReview({
       }}
     >
       <section aria-label="Cited sources">
-        <h3>Sources this answer cites</h3>
+        <h4>Sources this answer cites</h4>
         {sources.length === 0 ? (
-          <p className={styles.note}>This answer cites no sources, so it cannot be saved.</p>
+          <p className={styles.note}>{refusal ?? "This answer cites no sources, so it cannot be saved."}</p>
         ) : (
           <ul className={styles.list}>
             {sources.map((source) => (
@@ -154,7 +168,9 @@ export function SubmissionReview({
         />
         {tooLong ? (
           <p role="alert" className={styles.note}>
-            Keep the text to {PROPOSED_TEXT_MAX} characters or fewer.
+            {limit === PROPOSED_TEXT_MAX
+              ? `Keep the text to ${PROPOSED_TEXT_MAX} characters or fewer.`
+              : `This text is too large to submit. Shorten it to about ${limit} characters.`}
           </p>
         ) : null}
       </div>

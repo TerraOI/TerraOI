@@ -4,11 +4,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Answer } from "@/contracts/answer";
 import { CreateKnowledgeSubmissionRequest } from "@/contracts/knowledge-submission";
+import { ChatPanel } from "@/app/(tenant)/chat/chat-panel";
 import { AnswerActions } from "@/components/chat/answer-actions";
 import { RUN_ID, SOURCE_VERSION_CONFIDENTIAL, answeredFixture, refusedAnswer } from "@/platform/chat/chat-fixtures";
 
-import { SAVE_MESSAGE } from "./save-knowledge";
-import { NO_AUDIENCE_MESSAGE } from "./submission-review";
+import { SAVE_MESSAGE, submissionDraft } from "./save-knowledge";
+import { NO_AUDIENCE_MESSAGE, PROPOSED_TEXT_MAX } from "./submission-review";
 
 /** T-302 "Save as knowledge", driven through the control the chat answer renders. */
 
@@ -90,6 +91,62 @@ describe("which answers offer Save as knowledge (FAQ-0030)", () => {
   });
 });
 
+describe("the draft keeps what the answer says about itself", () => {
+  const claim = answer.claims[0]!;
+  const qualified: Answer = {
+    ...answer,
+    status: "partial",
+    claims: [{ ...claim, limitations: ["Checked for one airframe only."] }],
+    unknowns: ["Wind limits were not found."],
+    conflicts: ["The manual says 25 percent, the procedure says 30 percent."],
+    truncation: ["Two older surveys."],
+  };
+
+  it("carries every caveat line and the status in the words the chat answer shows", () => {
+    // Read from the rendered answer, so a label changed there and not here fails.
+    render(<ChatPanel experts={[{ key: "uav", label: "UAV" }]} initial={{ conversationId: RUN_ID, expertKey: "uav", turns: [{ role: "assistant", answer: qualified, progress: [] }] }} />);
+    const heading = screen.getByText("What this answer does not cover");
+    const shown = within(heading.closest("details") as HTMLElement).getAllByRole("listitem", { hidden: true }).map((item) => item.textContent ?? "");
+    expect(shown).toHaveLength(4);
+    const status = screen.getByText(qualified.summary).nextElementSibling?.firstElementChild?.textContent ?? "";
+    expect(status).toMatch(/Partly answered/);
+    const lines = submissionDraft(qualified).split("\n");
+    expect(lines[0]).toBe(status);
+    for (const line of [...shown, `${heading.textContent}:`]) expect(lines).toContain(line);
+  });
+
+  it("submits an untouched qualified draft whole, as kind answer", async () => {
+    const calls = stub();
+    await open(qualified);
+    chooseSite();
+    fireEvent.click(submitButton());
+    await screen.findByText(SAVE_MESSAGE.saved);
+    expect(calls.to(SUBMIT_URL)[0]).toMatchObject({ kind: "answer", proposedText: submissionDraft(qualified) });
+  });
+
+  it("does not repeat a line the summary holds, but keeps a caveat the summary only mentions", () => {
+    const lines = submissionDraft({ ...qualified, summary: "Wind limits were not found.\nThe reserve is 30 percent.", unknowns: ["Wind limits were not found.", "The reserve"] }).split("\n");
+    expect(lines.filter((line) => line === "Wind limits were not found.")).toHaveLength(1);
+    expect(lines).toContain("The reserve");
+  });
+
+  it("adds neither a status nor a caveat heading to an answer without any", () => {
+    expect(submissionDraft(answer)).toBe(`${answer.summary}\n${claim.text}`);
+  });
+
+  it("never cuts a draft that is too long: the caveats stay and the form refuses it", async () => {
+    const calls = stub();
+    const many = Array.from({ length: 30 }, (_, index) => ({ ...claim, id: `c${index}`, text: `${index} `.padEnd(8000, "x") }));
+    await open({ ...qualified, claims: many });
+    expect(text().value.length).toBeGreaterThan(PROPOSED_TEXT_MAX);
+    expect(text().value).toContain("Left out: Two older surveys.");
+    chooseSite();
+    expect(submitButton().disabled).toBe(true);
+    expect(await alertText()).toContain("200000");
+    expect(calls.to(SUBMIT_URL)).toHaveLength(0);
+  });
+});
+
 describe("opening the form", () => {
   it("sends only the run id, then shows the sources, the text and the server's audiences", async () => {
     const calls = stub();
@@ -114,7 +171,35 @@ describe("opening the form", () => {
     expect(regions.some((region) => region.textContent === SAVE_MESSAGE.loading)).toBe(true);
     release(Response.json(allowed));
     await screen.findByLabelText("Text to save");
-    expect(regions.every((region) => region.textContent === "")).toBe(true);
+    expect(regions.some((region) => region.textContent === SAVE_MESSAGE.ready)).toBe(true);
+    // A level below this control's own heading.
+    expect(screen.getByRole("heading", { level: 4, name: "Sources this answer cites" })).toBeTruthy();
+  });
+
+  it("announces that the answer cannot be saved when opening finds that out", async () => {
+    stub({ audiences: [lost] });
+    const { container } = render(<AnswerActions answer={answer} />);
+    const regions = [...container.querySelectorAll('[role="status"]')];
+    fireEvent.click(toggle());
+    await screen.findByLabelText("Text to save");
+    expect(regions.some((region) => region.textContent === SAVE_MESSAGE.cannotSave)).toBe(true);
+  });
+
+  it("says to sign in, and not that something was not saved, when the session ended before opening", async () => {
+    stub({ audiences: [() => failure(401, "unauthorized")] });
+    render(<AnswerActions answer={answer} />);
+    fireEvent.click(toggle());
+    expect(await alertText()).toBe(SAVE_MESSAGE.signedOutOnOpen);
+    expect(SAVE_MESSAGE.signedOutOnOpen).not.toMatch(/not saved|copy/i);
+  });
+
+  it("gives the real reason for an answer that rests on records alone", async () => {
+    stub();
+    const record = { kind: "record", toolCallId: "t1", recordType: "flight", recordId: "r1", recordVersion: 1, observedAt: answer.asOf } as const;
+    await open({ ...answer, claims: [{ ...answer.claims[0]!, evidence: [record] }] });
+    expect(screen.getByText(SAVE_MESSAGE.uncheckedEvidence)).toBeTruthy();
+    expect(screen.queryByText(/cites no sources/)).toBeNull();
+    expect(submitButton().disabled).toBe(true);
   });
 
   it("gives each form its own field ids", async () => {
@@ -272,6 +357,32 @@ describe("submitting", () => {
     expect(text().value).toBe("My careful wording.");
   });
 
+  it.each([
+    ["an outage", () => failure(503, "x")],
+    ["a suspended membership", () => Response.json({ ok: false, error: "membership_not_active" }, { status: 403 })],
+  ] as Array<[string, Reply]>)("still says the save was refused when the re-read fails on %s", async (_name, reply) => {
+    stub({ audiences: [() => Response.json(allowed), reply], submit: [() => failure(403, "tenancy")] });
+    await open();
+    fireEvent.change(text(), { target: { value: "My careful wording." } });
+    chooseSite();
+    fireEvent.click(submitButton());
+    expect(await alertText()).toBe(SAVE_MESSAGE.refusedUnexplained);
+    expect(SAVE_MESSAGE.refusedUnexplained).toMatch(/not saved/);
+    expect(text().value).toBe("My careful wording.");
+  });
+
+  it("refuses text within the character limit that the submit route would find too large", async () => {
+    const calls = stub();
+    await open();
+    chooseSite();
+    fireEvent.change(text(), { target: { value: "地".repeat(80_000) } });
+    expect(submitButton().disabled).toBe(true);
+    expect(await alertText()).toMatch(/about 73000 characters/);
+    fireEvent.change(text(), { target: { value: "地".repeat(73_000) } });
+    expect(submitButton().disabled).toBe(false);
+    expect(calls.to(SUBMIT_URL)).toHaveLength(0);
+  });
+
   // Today the RPC helper drops DETAIL, so a containment refusal arrives as `rejected`; both are 409.
   it.each(["audience_refused", "rejected"])("re-reads after %s and offers only what the server now allows", async (code) => {
     const now = { ok: true, audiences: [{ ...allowed.audiences[0], allowed: false }, { id: COMPANY, label: "Handbook", allowed: true }] };
@@ -330,6 +441,29 @@ describe("a suggested correction", () => {
     await screen.findByText(SAVE_MESSAGE.saved);
     expect(calls.to(SUBMIT_URL)[0]).toMatchObject({ kind: "correction", proposedText: "The reserve is 30 percent." });
     expect(JSON.stringify(answer)).toBe(frozen);
+  });
+
+  it("arriving while a submit is pending does not hide that the submit succeeded", async () => {
+    let release: (response: Response) => void = () => undefined;
+    const calls = stub({ submit: [() => new Promise<Response>((resolve) => (release = resolve)), created] });
+    await open();
+    chooseSite();
+    fireEvent.click(submitButton());
+    await correct("The reserve is 30 percent.");
+    release(created());
+    const done = await screen.findByText(SAVE_MESSAGE.saved);
+    expect(document.activeElement).toBe(done);
+    expect(calls.to(SUBMIT_URL)[0]).toMatchObject({ kind: "answer" });
+    // The draft is now different text, so it is offered beside the note.
+    fireEvent.click(toggle());
+    await screen.findByLabelText("Text to save");
+    expect(text().value).toBe("The reserve is 30 percent.");
+    chooseSite();
+    fireEvent.click(submitButton());
+    const again = await screen.findByText(SAVE_MESSAGE.saved);
+    expect(document.activeElement).toBe(again);
+    expect(calls.to(SUBMIT_URL)).toHaveLength(2);
+    expect(screen.queryByRole("button", { name: "Save as knowledge" })).toBeNull();
   });
 
   it("is added after text the employee already edited, never over it", async () => {

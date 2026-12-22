@@ -131,6 +131,10 @@ describe("POST /knowledge/submissions/audiences", () => {
     for (const reply of [
       { status: 500, body: { message: "boom: relation knowledge_collections" } },
       { status: 200, body: [siteRow, { ...companyRow, allowed: true }] },
+      // PostgREST and gateway refusals that say nothing about the run or its sources.
+      { status: 404, body: { code: "PGRST202", message: "boom" } },
+      { status: 401, body: { code: "PGRST301", message: "boom" } },
+      { status: 429, body: { message: "boom" } },
     ]) {
       const response = await handleSubmissionAudiencesPost(post({ runId: RUN_ID }), setup(reply).deps);
       expect(response.status).toBe(503);
@@ -143,6 +147,10 @@ describe("POST /knowledge/submissions/audiences", () => {
   it("needs a session and an active membership", async () => {
     const anonymous = setup({ session: { ok: false, reason: "no_session" } });
     expect((await handleSubmissionAudiencesPost(post({ runId: RUN_ID }), anonymous.deps)).status).toBe(401);
+    // As the submissions route answers the same case.
+    const tokenless = setup({ session: { ok: true, context: contextFor(), accessToken: null } });
+    expect((await handleSubmissionAudiencesPost(post({ runId: RUN_ID }), tokenless.deps)).status).toBe(401);
+    expect(tokenless.calls).toHaveLength(0);
     const suspended = setup({ session: { ok: false, reason: "membership_not_active" } });
     const response = await handleSubmissionAudiencesPost(post({ runId: RUN_ID }), suspended.deps);
     expect(response.status).toBe(403);

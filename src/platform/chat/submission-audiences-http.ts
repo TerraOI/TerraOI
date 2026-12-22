@@ -73,7 +73,7 @@ export async function handleSubmissionAudiencesPost(request: Request, deps: Feed
 
   const session = await deps.session(request);
   if (!session.ok) return sessionFailure(session.reason);
-  if (session.accessToken === null) return fail(503, "unavailable", UNAVAILABLE_MESSAGE);
+  if (session.accessToken === null) return sessionFailure("no_session");
 
   const outcome = await createSubmissionRpcClient(deps.rpc).audiences({
     context: session.context,

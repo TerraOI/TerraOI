@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { LiveStatus } from "@/components/a11y/live-status";
 import type { Answer } from "@/contracts/answer";
@@ -28,6 +28,8 @@ export const SUBMISSIONS_ENDPOINT = "/api/knowledge/submissions";
 /** Fixed sentences: a server's own error text is never shown. */
 export const SAVE_MESSAGE = {
   loading: "Checking who may read this...",
+  ready: "Check the text and choose who may read it.",
+  cannotSave: "This answer cannot be saved. The form below says why.",
   saved: "Submitted. A reviewer will look at it.",
   audiencesUnavailable: "The audiences for this answer could not be loaded. Please try again.",
   sourcesLost:
@@ -36,6 +38,9 @@ export const SAVE_MESSAGE = {
   notAccepted:
     "This was not saved: that audience did not accept it. Its collection may not be cleared for this answer's data class. Choose another one.",
   invalid: "This was not saved. Check the text, or shorten it, and try again.",
+  refusedUnexplained:
+    "This was not saved: the service refused it, and the reason could not be checked. Your text is still here. Please try again.",
+  signedOutOnOpen: "You are signed out. Sign in again to save this answer.",
   signedOut: "This was not saved because you are signed out. Copy your text, then sign in again.",
   unconfirmed:
     "The service did not confirm this, so it may not have been saved. Your text is still here. If you try again, a reviewer may see it twice.",
@@ -44,13 +49,35 @@ export const SAVE_MESSAGE = {
   restricted: "This answer is in the restricted class, which cannot be saved as knowledge.",
 } as const;
 
-/** The proposed text: the summary, then each claim it does not already contain, with its limitations. */
+/**
+ * The chat answer's own words for a partial answer and for what it does not cover (`chat-panel.tsx`).
+ * A test compares them with the rendered answer, so a change there fails until it is made here too.
+ */
+const PARTIAL_LABEL = "Partly answered — some of it was withheld";
+const NOT_COVERED_LABEL = "What this answer does not cover";
+
+/**
+ * The proposed text: the summary, each claim it does not already contain, then everything the answer
+ * says it does not cover. A reviewer cannot open the run, so a caveat left out here is lost to them. It
+ * is never cut to fit: the form refuses text that is too long, and the employee decides what goes.
+ */
 export function submissionDraft(answer: Answer): string {
-  const claims = answer.claims.flatMap((claim) => {
-    const limits = claim.limitations.map((limitation) => `Limitation: ${limitation}`);
-    return answer.summary.includes(claim.text) ? limits : [claim.text, ...limits];
-  });
-  return [answer.summary, ...claims].join("\n");
+  const claims = answer.claims.map((claim) => claim.text).filter((claim) => !answer.summary.includes(claim));
+  // Dropped only when the summary holds the same whole line; a summary that merely mentions the words
+  // is not a caveat.
+  const held = new Set(answer.summary.split("\n").map((line) => line.trim()));
+  const caveats = [
+    ...answer.unknowns,
+    ...answer.conflicts.map((conflict) => `Conflicting sources: ${conflict}`),
+    ...answer.claims.flatMap((claim) => claim.limitations).map((limitation) => `Limitation: ${limitation}`),
+    ...answer.truncation.map((part) => `Left out: ${part}`),
+  ].filter((line) => !held.has(line.trim()));
+  return [
+    ...(answer.status === "partial" ? [PARTIAL_LABEL] : []),
+    answer.summary,
+    ...claims,
+    ...(caveats.length > 0 ? [`${NOT_COVERED_LABEL}:`, ...new Set(caveats)] : []),
+  ].join("\n");
 }
 
 const QUOTE_MAX = 200;
@@ -121,21 +148,23 @@ export function SaveKnowledge({ answer, draft, onDraftChange }: SaveKnowledgePro
   const [open, setOpen] = useState(false);
   const [load, setLoad] = useState<Load>({ kind: "loading" });
   const [submitting, setSubmitting] = useState(false);
-  const [savedDraft, setSavedDraft] = useState<string | null>(null);
+  // The last completed submit. An object, so submitting the same text again is still a new outcome.
+  const [saved, setSaved] = useState<{ draft: string } | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const savedNote = useRef<HTMLParagraphElement>(null);
   const latestRead = useRef(0);
-  // The same text is not offered twice; a new correction changes the draft and brings the button back.
-  const saved = savedDraft !== null && savedDraft === draft;
+  // The same text is not offered twice; a correction changes the draft and brings the button back.
+  const offered = open || saved === null || saved.draft !== draft;
+  const refusal = blocked(answer) ?? (load.kind === "ready" ? load.refusal : undefined);
 
   useEffect(() => {
     if (open) heading.current?.focus();
   }, [open]);
 
-  // Saving removes the form and the button that had focus, so focus goes to the outcome.
-  useEffect(() => {
-    if (savedDraft !== null) savedNote.current?.focus();
-  }, [savedDraft]);
+  // Saving removes the form that had focus, so focus goes to the outcome, whatever the draft is by then.
+  useLayoutEffect(() => {
+    if (saved !== null) savedNote.current?.focus();
+  }, [saved]);
 
   async function read(): Promise<void> {
     const mine = ++latestRead.current;
@@ -144,7 +173,7 @@ export function SaveKnowledge({ answer, draft, onDraftChange }: SaveKnowledgePro
     if (mine !== latestRead.current) return; // closed and opened again since
     if (result.ok) setLoad({ kind: "ready", audiences: result.audiences, refusal: result.refusal });
     else if (result.reason === "lost") setLoad({ kind: "ready", audiences: [], refusal: SAVE_MESSAGE.sourcesLost });
-    else setLoad({ kind: "failed", message: result.reason === "signed_out" ? SAVE_MESSAGE.signedOut : SAVE_MESSAGE.audiencesUnavailable });
+    else setLoad({ kind: "failed", message: result.reason === "signed_out" ? SAVE_MESSAGE.signedOutOnOpen : SAVE_MESSAGE.audiencesUnavailable });
   }
 
   /** What a refused submit means now: the read is repeated and the form shows its answer. */
@@ -159,7 +188,7 @@ export function SaveKnowledge({ answer, draft, onDraftChange }: SaveKnowledgePro
       setLoad({ kind: "ready", audiences: [] });
       return SAVE_MESSAGE.sourcesLost;
     }
-    return result.reason === "signed_out" ? SAVE_MESSAGE.signedOut : SAVE_MESSAGE.audiencesUnavailable;
+    return result.reason === "signed_out" ? SAVE_MESSAGE.signedOut : SAVE_MESSAGE.refusedUnexplained;
   }
 
   async function send(audienceId: string, text: string): Promise<SubmissionOutcome> {
@@ -191,7 +220,7 @@ export function SaveKnowledge({ answer, draft, onDraftChange }: SaveKnowledgePro
     try {
       const outcome = await send(audienceId, submitted.trim());
       if (outcome.ok) {
-        setSavedDraft(submitted);
+        setSaved({ draft: submitted });
         setOpen(false);
       }
       return outcome;
@@ -202,7 +231,7 @@ export function SaveKnowledge({ answer, draft, onDraftChange }: SaveKnowledgePro
 
   return (
     <div className={styles.root}>
-      {saved ? null : (
+      {offered ? (
         <button
           type="button"
           className={styles.button}
@@ -215,10 +244,15 @@ export function SaveKnowledge({ answer, draft, onDraftChange }: SaveKnowledgePro
         >
           Save as knowledge
         </button>
-      )}
+      ) : null}
       <LiveStatus>
         {open && load.kind === "loading" ? <p className={styles.note}>{SAVE_MESSAGE.loading}</p> : null}
-        {saved ? (
+        {open && load.kind === "ready" ? (
+          <p className={styles.note}>
+            {refusal === undefined && load.audiences.some((option) => option.allowed) ? SAVE_MESSAGE.ready : SAVE_MESSAGE.cannotSave}
+          </p>
+        ) : null}
+        {saved !== null && !open ? (
           <p ref={savedNote} tabIndex={-1} className={styles.note}>
             {SAVE_MESSAGE.saved}
           </p>
@@ -250,7 +284,7 @@ export function SaveKnowledge({ answer, draft, onDraftChange }: SaveKnowledgePro
             <SubmissionReview
               sources={citedSources(answer)}
               audiences={load.audiences}
-              refusal={blocked(answer) ?? load.refusal}
+              refusal={refusal}
               proposedText={draft}
               onProposedTextChange={onDraftChange}
               onSubmit={({ audienceId }) => submit(audienceId)}
