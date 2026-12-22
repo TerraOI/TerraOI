@@ -4,7 +4,7 @@ import type { EvalCaseQueueItem } from "@/platform/evals/eval-case-review";
 import { dataClassLabel } from "@/platform/forms/template-schema";
 
 import styles from "../forms/forms.module.css";
-import { ORIGIN_LABEL } from "./labels";
+import { ORIGIN_LABEL, SOURCE_STATE_LABEL } from "./labels";
 
 const HEADING = "Review eval cases";
 
@@ -33,7 +33,10 @@ export function CaseList({ cases, userId }: { cases: ReadonlyArray<EvalCaseQueue
         <h1 id="eval-cases-heading" className={styles.title}>
           {HEADING}
         </h1>
-        <p className={styles.subtitle}>Open a case to read it and decide. Rejected cases stay under Not approved.</p>
+        <p className={styles.subtitle}>
+          Open a case to read it and decide. Rejected cases stay under Not approved. A case whose source was revoked or
+          replaced returns there too: it cannot be approved, only rejected.
+        </p>
       </header>
       {groups.map((group) =>
         group.cases.length === 0 ? null : (
@@ -50,6 +53,7 @@ export function CaseList({ cases, userId }: { cases: ReadonlyArray<EvalCaseQueue
                     <span className={styles.badge}>{item.caseType.replaceAll("_", " ")}</span>
                     <span className={styles.badge}>{ORIGIN_LABEL[item.origin]}</span>
                     <span className={styles.badge}>{dataClassLabel(item.dataClass)}</span>
+                    <span className={styles.badge}>{SOURCE_STATE_LABEL[item.sourceState]}</span>
                     {item.createdBy === userId ? <span className={styles.badge}>Drafted by you</span> : null}
                   </div>
                 </li>

@@ -18,6 +18,7 @@ export function listRow(overrides: Record<string, unknown> = {}) {
     approved_by: null,
     approved_at: null,
     created_by: AUTHOR,
+    source_state: "current",
     ...overrides,
   };
 }
@@ -30,6 +31,14 @@ export const EVIDENCE = {
 };
 
 /** An approvable case, valid under `EvalCase` once approved: it needs a citation and has one bound. F34 drafts carry `expectedEvidence: []`. */
+/** What SQL returns once the source of an approved case is revoked or superseded: drafted, no approver. */
+export const EARLIER_APPROVAL = {
+  last_review_decision: "approve",
+  last_review_edits: {},
+  last_reviewer_id: AUTHOR,
+  last_reviewed_at: "2026-12-01T10:00:00+00:00",
+};
+
 export function detailRow(overrides: Record<string, unknown> = {}) {
   return {
     ...listRow(),

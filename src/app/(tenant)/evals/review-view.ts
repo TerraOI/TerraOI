@@ -1,4 +1,5 @@
 import type { CaseReviewCase, CaseReviewDetail } from "@/components/evals/case-review";
+import { SOURCE_STATE_LABEL } from "@/components/evals/labels";
 import { EvalCase } from "@/contracts/eval-case";
 import type { EvalCaseReview, ReviewedEvalCasePayload } from "@/platform/evals/eval-case-review";
 import { exportedCaseToEvalCaseJson } from "@/platform/evals/export-approved-cases";
@@ -10,7 +11,7 @@ import { exportedCaseToEvalCaseJson } from "@/platform/evals/export-approved-cas
 
 /** One answer for an unknown id, another tenant's case and one whose source is withheld (ADR-0016). */
 export const NOT_AVAILABLE_MESSAGE =
-  "This case is not available. It may not exist, its source may have been revoked or replaced, or you may not have access to it.";
+  "This case is not available. It may not exist, its source may have been revoked, or you may not have access to it.";
 
 /** Added to the read's own message for a case whose stored content it does not recognise. */
 export const UNRECOGNISED_ADVICE = "Reloading will not help. Report the case to your workspace administrator.";
@@ -21,8 +22,20 @@ export interface DecisionBlock {
 }
 
 /**
- * Why this member may not decide this case, or null. Any earlier decision blocks a second one, the
- * strict reading of the packet while #674 is open: `review_eval_case_v1` itself would overwrite it.
+ * An approval that no longer counts: SQL returned the case for review because its source was revoked
+ * or superseded (ADR-0016). It stays the latest review, and the case can only be rejected.
+ */
+function approvalLapsed({ sourceState, status, latestReview }: EvalCaseReview): boolean {
+  return (
+    (sourceState === "revoked" || sourceState === "superseded") &&
+    status === "drafted" &&
+    latestReview?.decision === "approve"
+  );
+}
+
+/**
+ * Why this member may not decide this case, or null. Any other earlier decision blocks a second one,
+ * the strict reading of the packet while #674 is open: `review_eval_case_v1` itself would overwrite it.
  */
 export function decisionBlock(evalCase: EvalCaseReview, userId: string): DecisionBlock | null {
   if (evalCase.createdBy === userId) {
@@ -34,7 +47,7 @@ export function decisionBlock(evalCase: EvalCaseReview, userId: string): Decisio
       message: "An edit was requested for this case and has not been applied, so it cannot be decided here yet.",
     };
   }
-  if (evalCase.status === "approved" || evalCase.latestReview !== null) {
+  if (evalCase.status === "approved" || (evalCase.latestReview !== null && !approvalLapsed(evalCase))) {
     return { code: "already_decided", message: "This case already has a decision, so it cannot be decided again here." };
   }
   return null;
@@ -42,6 +55,7 @@ export function decisionBlock(evalCase: EvalCaseReview, userId: string): Decisio
 
 export interface ApprovalBlock {
   code:
+    | "source_not_current"
     | "answer_points_missing"
     | "source_missing"
     | "citation_flag_wrong"
@@ -117,11 +131,18 @@ const isKnownField = (field: string): field is keyof typeof FIELD_WORDS => Objec
 /**
  * Why this case may be rejected but not approved, or null; the page and the handler both ask this.
  * Approving a case the contract refuses would only lock it. The contract decides for every case that
- * can be exported. A pilot draft never is, and has no answer points or source by design (#102), so
- * only the evidence rule applies to it, strictly: saying nothing about citations counts as needing one.
+ * can be exported. A pilot draft never is, and has no answer points, source or evidence by design
+ * (#102), so neither the contract nor the evidence rule applies to it (owner's ruling, 2026-12-22).
  */
 export function approvalBlock(evalCase: EvalCaseReview): ApprovalBlock | null {
-  const { payload } = evalCase;
+  const { payload, sourceState } = evalCase;
+  if (sourceState === "revoked" || sourceState === "superseded") {
+    const change = sourceState === "revoked" ? "revoked" : "replaced by a newer version";
+    return {
+      code: "source_not_current",
+      message: `The source of this case was ${change}, so it cannot be approved.`,
+    };
+  }
   const pilot = evalCase.origin === "pilot";
   const hasPoints = (payload.expectedAnswerPoints ?? []).length > 0;
   if (!pilot && !hasPoints) {
@@ -139,24 +160,22 @@ export function approvalBlock(evalCase: EvalCaseReview): ApprovalBlock | null {
     };
   }
 
-  const faults = pilot ? new Set<string>() : faultsWhenApproved(evalCase);
+  if (pilot) return null;
+  const faults = faultsWhenApproved(evalCase);
   const noEvidence = (payload.expectedEvidence ?? []).length === 0;
   const onlyEvidence = faults.size === 1 && faults.has("expectedEvidence") && payload.citationRequired === true;
-  if (noEvidence && (pilot ? (payload.citationRequired ?? !refusal) : onlyEvidence)) {
-    const need =
-      payload.citationRequired === undefined
-        ? "This case does not say whether its answer needs a citation, so it is treated as needing one"
-        : "This case needs a citation";
+  if (noEvidence && onlyEvidence) {
     return {
       code: "evidence_missing",
-      message: `${need}, and it has no evidence attached. Evidence cannot be attached here yet, so this case cannot be approved yet.`,
+      message:
+        "This case needs a citation, and it has no evidence attached. Evidence cannot be attached here yet, so this case cannot be approved yet.",
     };
   }
   if (faults.size === 0) return null;
   const named = [...faults].map((field) => (isKnownField(field) ? FIELD_WORDS[field] : "another field"));
   return {
     code: "invalid_when_approved",
-    message: `This case cannot be approved as it is stored. These parts are missing, not allowed, or do not fit the rest of the case: ${named.join(", ")}.`,
+    message: `This case cannot be approved as it is stored. It has a problem in at least these parts, which are missing, not allowed, or do not fit the rest of the case: ${named.join(", ")}.`,
   };
 }
 
@@ -207,13 +226,16 @@ function details(evalCase: EvalCaseReview): CaseReviewDetail[] {
 
 const DECISION_LABEL = { approve: "Approved", edit: "Edit requested", reject: "Rejected" } as const;
 
-function latestReview({ latestReview: review }: EvalCaseReview, userId: string): CaseReviewCase["latestReview"] {
+function latestReview(evalCase: EvalCaseReview, userId: string): CaseReviewCase["latestReview"] {
+  const { latestReview: review } = evalCase;
   if (review === null) return null;
   const { reason } = review.edits;
+  const lapsed = approvalLapsed(evalCase);
   return {
     summary: `${DECISION_LABEL[review.decision]} by ${review.reviewerId === userId ? "you" : "another reviewer"}`,
     reviewedAt: new Date(review.reviewedAt).toISOString(),
     ...(typeof reason === "string" ? { reason } : {}),
+    ...(lapsed ? { note: "This approval no longer counts, because the source of the case has changed since." } : {}),
   };
 }
 
@@ -226,6 +248,7 @@ export function toCaseReviewCase(evalCase: EvalCaseReview, userId: string): Case
     question: evalCase.question,
     expectedAnswerPoints: payload.expectedAnswerPoints ?? [],
     sourceVersion: sourceVersion(evalCase),
+    sourceState: SOURCE_STATE_LABEL[evalCase.sourceState],
     // As stored: each version id marker stays beside the text it belongs to.
     locator: (payload.expectedSource ?? "").trim() || "None given.",
     evidence: (payload.expectedEvidence ?? []).map((entry) => ({

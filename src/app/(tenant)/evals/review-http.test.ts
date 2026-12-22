@@ -8,7 +8,7 @@ import { SESSION_COOKIE_BASE, issueSession } from "@/platform/identity/session";
 import { createTokenCipher, type SessionStore, type StoredSession } from "@/platform/identity/session-store";
 import type { FetchImpl } from "@/platform/tenancy/tenant-rpc";
 
-import { CASE_ID, ORG, REVIEWER, AUTHOR, VERSION_ID, detailRow } from "./review-fixtures";
+import { CASE_ID, EARLIER_APPROVAL, ORG, REVIEWER, AUTHOR, VERSION_ID, detailRow } from "./review-fixtures";
 import { POST } from "./decide/route";
 import { decisionHttpDeps, handleDecisionPost } from "./review-http";
 
@@ -235,7 +235,9 @@ describe("POST /evals/decide", () => {
     ["a refusal that still claims to need a citation", { payload: { ...refusal, citationRequired: true } }, "citation_flag_wrong"],
     ["a refusal without a refusal key", { payload: { ...refusal, expectedRefusalKey: undefined } }, "invalid_when_approved"],
     ["a refusal that does not say whether it needs a citation", { payload: { ...refusal, citationRequired: undefined } }, "invalid_when_approved"],
-    ["a pilot draft", { origin: "pilot", payload: pilot, expected_source_version_ids: [] }, "evidence_missing"],
+    ["a case whose source was revoked", { source_state: "revoked" }, "source_not_current"],
+    ["a case whose source was replaced", { source_state: "superseded" }, "source_not_current"],
+    ["a pilot draft whose named source was revoked", { origin: "pilot", payload: pilot, source_state: "revoked" }, "source_not_current"],
     ["empty content", { payload: {}, expected_source_version_ids: [] }, "answer_points_missing"],
   ])("refuses approval of %s and saves nothing; rejecting stays possible", async (_label, overrides, code) => {
     const h = await setup({ read: { body: [detailRow(overrides)] } });
@@ -250,11 +252,46 @@ describe("POST /evals/decide", () => {
     ["a must-refuse case that needs no citation", { payload: refusal }],
     ["a refusal for an unavailable service", { payload: { ...refusal, expectedAnswerStatus: "unavailable", expectedRefusalKey: "unavailable" } }],
     ["a clarification case that needs no citation", { payload: { ...noEvidence, caseType: "needs_clarification", expectedAnswerStatus: "partial", citationRequired: false } }],
-    ["a pilot draft that says it needs no citation", { origin: "pilot", payload: { ...pilot, citationRequired: false }, expected_source_version_ids: [] }],
+    ["a pilot draft that says it needs no citation", { origin: "pilot", payload: { ...pilot, citationRequired: false }, expected_source_version_ids: [], source_state: "none" }],
+    ["a pilot draft that says nothing about citations", { origin: "pilot", payload: pilot, expected_source_version_ids: [], source_state: "none" }],
+    ["a pilot draft that says it needs a citation", { origin: "pilot", payload: { ...pilot, citationRequired: true }, expected_source_version_ids: [], source_state: "none" }],
   ])("approves %s without evidence", async (_label, overrides) => {
     const h = await setup({ read: { body: [detailRow(overrides)] } });
     expect((await h.post(APPROVE)).status).toBe(200);
     expect(h.decided()).toHaveLength(1);
+  });
+
+  it.each(["revoked", "superseded"])("lets an approved case whose source is %s be rejected, not approved", async (source_state) => {
+    const h = await setup({ read: { body: [detailRow({ ...EARLIER_APPROVAL, source_state })] } });
+    const refused = await h.post(APPROVE);
+    expect([refused.status, refused.body.error]).toEqual([422, "source_not_current"]);
+    expect(h.decided()).toHaveLength(0);
+    expect((await h.post({ ...APPROVE, decision: "reject", reason: "Source withdrawn" })).status).toBe(200);
+    expect(h.decided()).toHaveLength(1);
+  });
+
+  it("keeps every other decided case blocked, whatever its source state (#674)", async () => {
+    const rejected = { ...EARLIER_APPROVAL, last_review_decision: "reject" };
+    const cases = [
+      { ...rejected, source_state: "revoked" },
+      { ...rejected, source_state: "current" },
+      { ...EARLIER_APPROVAL, source_state: "current" },
+      { ...EARLIER_APPROVAL, source_state: "none" },
+    ];
+    for (const row of cases) {
+      const h = await setup({ read: { body: [detailRow(row)] } });
+      const refused = await h.post({ ...APPROVE, decision: "reject", reason: "Synthetic" });
+      expect([refused.status, refused.body.error]).toEqual([409, "already_decided"]);
+      expect(h.decided()).toHaveLength(0);
+    }
+  });
+
+  it("says that the source changed when SQL refuses the approval for it, not that there is an outage", async () => {
+    const h = await setup({ decide: { status: 400, body: { code: "23514", message: "relation eval_cases" } } });
+    const refused = await h.post(APPROVE);
+    expect([refused.status, refused.body.error]).toEqual([422, "source_not_current"]);
+    expect(refused.body.message).toMatch(/revoked or replaced.*nothing was saved/i);
+    expect(refused.body.message).not.toMatch(/temporarily|eval_cases/);
   });
 
   it("does not call an unapplied edit a decision, and still refuses one here (#674)", async () => {

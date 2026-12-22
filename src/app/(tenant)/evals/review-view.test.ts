@@ -50,6 +50,8 @@ describe("approvalBlock asks the EvalCase contract about the approved form", () 
     const block = approvalBlock(await read({ payload }));
     expect(block?.code).toBe("invalid_when_approved");
     for (const words of named) expect(block?.message).toContain(words);
+    // EvalCase stops before its cross-field rules when a field is malformed, so the list may be partial.
+    expect(block?.message).toContain("at least");
     expect(block?.message).not.toMatch(/expected[A-Z]|citationRequired|ADR|invalid_|evidence is attached/);
   });
 
@@ -66,10 +68,10 @@ describe("approvalBlock asks the EvalCase contract about the approved form", () 
 describe("the committed drafts, as approvable cases", () => {
   it("can approve every draft that needs no citation, and no other", async () => {
     const root = join(process.cwd(), "evals");
-    const approvable: Record<string, number> = {};
-    const blocked: Record<string, number> = {};
+    let checked = 0;
+    const wrong: string[] = [];
     for (const expert of ["uav-expert", "gpr-expert"]) {
-      for (const file of readdirSync(join(root, expert, "drafts"))) {
+      for (const file of readdirSync(join(root, expert, "drafts")).filter((name) => name.endsWith(".json"))) {
         const draft = EvalCase.parse(JSON.parse(readFileSync(join(root, expert, "drafts", file), "utf8")));
         // The columns `create_eval_case_draft_v1` takes from the file; the payload is the file itself.
         // The SYNTH- fixtures name no version id. Whether a reviewer may read the row is ADR-0016's rule.
@@ -82,13 +84,15 @@ describe("the committed drafts, as approvable cases", () => {
           data_class: draft.dataClass,
           payload: draft,
           expected_source_version_ids: [],
+          source_state: "none",
         });
-        const block = approvalBlock(row);
-        const [counts, key] = block === null ? [approvable, draft.caseType] : [blocked, `${draft.caseType}: ${block.code}`];
-        counts[key] = (counts[key] ?? 0) + 1;
+        // Drafts carry no evidence, so each file's own flag says whether its approved form is valid.
+        const code = approvalBlock(row)?.code ?? null;
+        if (code !== (draft.citationRequired ? "evidence_missing" : null)) wrong.push(`${file}: ${code}`);
+        checked += 1;
       }
     }
-    expect(approvable).toEqual({ answerable: 2, needs_clarification: 18, must_refuse: 28, out_of_scope: 8 });
-    expect(blocked).toEqual({ "answerable: evidence_missing": 58 });
+    expect(wrong).toEqual([]);
+    expect(checked).toBeGreaterThan(0);
   });
 });

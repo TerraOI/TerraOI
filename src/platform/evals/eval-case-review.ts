@@ -17,7 +17,8 @@ import {
 /**
  * The review reads for T-303 (#306, ADR-0016): the queue (`list_eval_cases_v1`, every column) and one
  * case with its reviewed payload and latest review (`get_eval_case_review_v1`). SQL returns only cases
- * whose expected source the caller may read. These clients never say why a case is missing.
+ * whose expected source the caller may read. These clients never say why a case is missing. A case whose
+ * source was revoked or superseded is returned as drafted, and `sourceState` says why.
  */
 
 export interface EvalCaseReviewDeps {
@@ -50,6 +51,13 @@ export type ReviewedEvalCasePayload = z.infer<typeof ReviewedPayload>;
 
 const Timestamp = z.iso.datetime({ offset: true });
 
+/**
+ * Whether the source versions a case names are still current. SQL refuses to approve or export a
+ * `revoked` or `superseded` one. `none`: the case names no source.
+ */
+export const EvalCaseSourceState = z.enum(["none", "current", "superseded", "revoked"]);
+export type EvalCaseSourceState = z.infer<typeof EvalCaseSourceState>;
+
 const listColumns = {
   id: z.uuid(),
   case_key: z.string().min(1),
@@ -62,6 +70,7 @@ const listColumns = {
   approved_by: z.uuid().nullable(),
   approved_at: Timestamp.nullable(),
   created_by: z.uuid(),
+  source_state: EvalCaseSourceState,
 };
 const ListRow = z.strictObject(listColumns);
 
@@ -102,6 +111,7 @@ function toQueueItem(row: z.infer<typeof ListRow>) {
     approvedBy: row.approved_by,
     approvedAt: row.approved_at,
     createdBy: row.created_by,
+    sourceState: row.source_state,
   };
 }
 export type EvalCaseQueueItem = ReturnType<typeof toQueueItem>;
@@ -121,7 +131,7 @@ export interface EvalCaseReview extends EvalCaseQueueItem {
 type Failure = { ok: false; reason: TenantRpcFailure["kind"]; employeeMessage: string };
 /**
  * The case exists and the caller may read it, but its stored payload is not one this client knows, so
- * none of it is returned. Retrying does not help: the case has to be drafted again.
+ * none of it is returned. Retrying does not help: someone has to correct the stored case.
  */
 export type UnrecognisedPayload = { ok: false; reason: "payload_unrecognised"; employeeMessage: string };
 export const UNRECOGNISED_PAYLOAD_MESSAGE =

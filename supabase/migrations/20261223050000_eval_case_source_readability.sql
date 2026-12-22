@@ -1,26 +1,33 @@
--- #306 (T-312 for T-303; ADR-0016, proposed): eval case review read, filtered to what the caller may read.
--- Timestamp after 20261223000000 (#709, open; COORDINATION §3). Edits no merged migration: three
--- functions are redefined with `create or replace` and three policies are re-created.
+-- #306 (T-312 for T-303; ADR-0016): eval case review read, filtered to what the caller may read.
+-- Timestamp after 20261223000000 (#709, open; COORDINATION §3). Edits no merged migration: two functions
+-- are redefined with `create or replace`, list_eval_cases_v1 is dropped and re-created because it gains a
+-- column, and three policies are re-created.
 --
 -- Before this, any evals.review holder read every case in the tenant, through the RPCs and through a
 -- direct table read, including a case written from a client_confidential source of a project they are
--- not in. Now one predicate, `eval_case_is_readable`, decides for all of them:
---   * RLS on eval_cases, eval_reviews (its `edits` can hold case text) and eval_results (its `evidence`)
---   * list_eval_cases_v1, export_approved_eval_cases_v1 and the new get_eval_case_review_v1
---   * review_eval_case_v1, for every decision
--- SECURITY DEFINER functions bypass RLS, so each RPC applies the predicate itself.
+-- not in. Now one function, `eval_case_source_state`, decides for all of them. It answers null (withheld),
+-- or whether the sources the case names are still current:
+--   * not null: RLS on eval_cases and eval_reviews, list_eval_cases_v1, get_eval_case_review_v1 (new), and
+--     review_eval_case_v1 for every decision
+--   * none or current only: approving, export_approved_eval_cases_v1, and RLS on eval_results, whose
+--     `evidence` can quote the source
+-- SECURITY DEFINER functions bypass RLS, so each RPC applies it itself.
+--
+-- A case whose source was revoked or superseded goes back for review (T-312, eval-case-format.md §5): the
+-- two reads report it as `drafted` with no approver, whatever the row stores. The row is not changed, so
+-- anything that reads eval_cases.status directly still sees the old approval (ADR-0016, consequences).
 --
 -- Not changed: what `edit` does (#674), any data class column (#603), record_eval_run_v1, eval_runs and
--- the ops_metrics views (owner-run aggregates). Return shapes of the existing RPCs are the same.
+-- the ops_metrics views (owner-run aggregates).
 -- pgTAP: 091_eval_case_review_read.
 
 -- ---------------------------------------------------------------- which source versions a case names
 /**
  * Every source version reference in a case payload, lower-cased, as text: `expectedEvidence[]
- * .sourceVersionId` (approved cases) and each `sourceVersionId:<uuid>` marker in `expectedSource` (F34
- * drafts, src/platform/evals/draft.ts). `expectedSource` is free text, so the other spellings of that
- * marker count too (`source_version_id: …`, `sourceVersionId=…`). A reference that is present but not usable comes back as text
- * that is not a uuid, so the caller of this function refuses it instead of overlooking it.
+ * .sourceVersionId` (approved cases), and from the free text of `expectedSource` (F34 drafts,
+ * src/platform/evals/draft.ts) every uuid, however it is labelled. A reference that is present but not
+ * usable, such as `sourceVersionId:unknown`, comes back as text that is not a uuid, so the caller of this
+ * function refuses it instead of overlooking it.
  */
 create function public.eval_case_source_refs(p_payload jsonb)
 returns text[] language sql immutable set search_path = public, pg_temp as $$
@@ -36,6 +43,10 @@ returns text[] language sql immutable set search_path = public, pg_temp as $$
       select m.parts[1]
         from regexp_matches(coalesce(p_payload ->> 'expectedSource', ''),
                             'source[\s_-]?version[\s_-]?id"?\s*[:=]\s*"?([0-9a-f-]*)', 'gi') as m(parts)
+      union all
+      select u.parts[1]
+        from regexp_matches(coalesce(p_payload ->> 'expectedSource', ''),
+                            '([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})', 'gi') as u(parts)
     ) as r;
 $$;
 comment on function public.eval_case_source_refs(jsonb) is
@@ -43,71 +54,94 @@ comment on function public.eval_case_source_refs(jsonb) is
 revoke execute on function public.eval_case_source_refs(jsonb)
   from public, anon, authenticated, service_role;
 
--- ---------------------------------------------------------------- the one predicate
+-- ---------------------------------------------------------------- the one decision
 /**
- * May the caller read this case, as far as its sources go? In the transaction's tenant scope:
- *   1. Every version the case names is published and its source passes `source_is_readable`: what
- *      retrieval requires (search_corpus_v1). A revoked, superseded or foreign version, and a malformed
- *      reference, all give false.
+ * May the caller read this case, as far as its sources go, and are those sources still current? Null means
+ * no: withheld, or no such case. Otherwise `none` (it names no source), `current`, `superseded` or
+ * `revoked` (which wins when both apply). In the transaction's tenant scope:
+ *   1. The caller must be in the audience of every source the case names, by the rule retrieval uses
+ *      (`source_audience_allows`: project and bindings). That holds for a revoked or superseded version
+ *      too, so its case goes back to the people who could read it and to nobody else. A foreign version,
+ *      one never published or being deleted, and a malformed reference all give null.
  *   2. A pilot draft names no expected source, but its text comes from an answer. Every version that
  *      answer cited must pass `source_version_is_readable`, the rule that withholds the answer itself
- *      (chat_run_answer_withheld). Open gap (ADR-0016): an answer that cited nothing, or only a public
- *      source, restricts nobody, even when the case is client_confidential.
- *   3. A case that names nothing and comes from no run is readable while its class is public or
- *      internal: must-refuse, clarification and missing-source cases. Above that its audience is
- *      unknown, so it is withheld.
- * It takes the id, not the payload, so a direct call answers only about an existing case, and false
- * means "no such case" as much as "withheld". evals.review is the callers' check.
+ *      (chat_run_answer_withheld), so a revoked one still withholds the draft.
+ *   3. A public or internal case that passes 1 and 2 is readable: must-refuse, clarification and
+ *      missing-source cases belong here. Above that, something must establish the audience. A case must
+ *      name a source. A pilot draft's answer must have cited a source limited to a project, because its
+ *      question and correction can repeat an earlier confidential turn; its own payload does not count,
+ *      as any member can write it. Otherwise only the member who drafted it reads it.
+ * It takes the id, not the payload, so a direct call answers only about an existing case. evals.review is
+ * the callers' check.
  */
-create function public.eval_case_is_readable(p_case_id uuid)
-returns boolean language sql stable security definer set search_path = public, pg_temp as $$
-  select exists (
-    select 1
-      from public.eval_cases c
-     cross join lateral (select public.eval_case_source_refs(c.payload) as refs) as named
-     where c.id = p_case_id
-       and c.organisation_id = public.current_organisation_id()
-       and public.is_active_member(c.organisation_id)
-       and not exists (
-         select 1
-           from unnest(named.refs) as r(ref)
-          where not case
-            when r.ref ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then exists (
-              select 1
-                from public.source_versions v
-               where v.id = r.ref::uuid
-                 and v.organisation_id = c.organisation_id
-                 and v.state = 'published'
-                 and public.source_is_readable(v.source_id)
-            )
-            else false
-          end
-       )
-       and not exists (
-         select 1
-           from public.agent_run_evidence e
-          where e.run_id = c.derived_from_run_id
-            and e.organisation_id = c.organisation_id
-            and e.source_version_id is not null
-            and not public.source_version_is_readable(e.source_version_id)
-       )
-       and (
-         c.data_class in ('public', 'internal')
-         or cardinality(named.refs) > 0
-         or exists (
-           select 1
-             from public.agent_runs run
-            where run.id = c.derived_from_run_id
-              and run.organisation_id = c.organisation_id
-         )
-       )
-  );
+create function public.eval_case_source_state(p_case_id uuid)
+returns text language sql stable security definer set search_path = public, pg_temp as $$
+  select case
+           when cardinality(named.refs) = 0 then 'none'
+           when src.any_revoked then 'revoked'
+           when src.any_superseded then 'superseded'
+           else 'current'
+         end
+    from public.eval_cases c
+   cross join lateral (select public.eval_case_source_refs(c.payload) as refs) as named
+   cross join lateral (
+     select bool_and(coalesce(
+              v.state in ('published', 'superseded', 'revoked')
+              and s.lifecycle_state in ('active', 'revoked')
+              and public.source_audience_allows(v.source_id), false)) as all_in_audience,
+            bool_or(v.state = 'revoked' or s.lifecycle_state = 'revoked') as any_revoked,
+            bool_or(v.state = 'superseded') as any_superseded
+       from unnest(named.refs) as r(ref)
+       left join public.source_versions v
+         on v.id = case
+                     when r.ref ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then r.ref::uuid
+                   end
+        and v.organisation_id = c.organisation_id
+       left join public.knowledge_sources s
+         on s.id = v.source_id
+        and s.organisation_id = v.organisation_id
+   ) as src
+   where c.id = p_case_id
+     and c.organisation_id = public.current_organisation_id()
+     and public.is_active_member(c.organisation_id)
+     and coalesce(src.all_in_audience, true)
+     and not exists (
+       select 1
+         from public.agent_run_evidence e
+        where e.run_id = c.derived_from_run_id
+          and e.organisation_id = c.organisation_id
+          and e.source_version_id is not null
+          and not public.source_version_is_readable(e.source_version_id)
+     )
+     and case
+           when c.data_class in ('public', 'internal') then true
+           when c.origin = 'pilot' then
+             c.created_by = auth.uid()
+             or exists (
+               select 1
+                 from public.agent_run_evidence e
+                 join public.source_versions ev
+                   on ev.id = e.source_version_id and ev.organisation_id = e.organisation_id
+                 join public.knowledge_sources es
+                   on es.id = ev.source_id and es.organisation_id = ev.organisation_id
+                 join public.knowledge_collections k
+                   on k.id = es.collection_id and k.organisation_id = es.organisation_id
+                where e.run_id = c.derived_from_run_id
+                  and e.organisation_id = c.organisation_id
+                  and (k.project_id is not null
+                       or exists (select 1
+                                    from public.source_acl_bindings b
+                                   where b.source_id = es.id
+                                     and b.organisation_id = es.organisation_id))
+             )
+           else cardinality(named.refs) > 0
+         end;
 $$;
-comment on function public.eval_case_is_readable(uuid) is
-  'Source half of eval case access (#306, ADR-0016): every source version the case names is published and readable by the caller; a pilot draft follows the sources its rated answer cited; a case above internal that names no source is withheld. False for an unknown id too. EXECUTE is granted to authenticated because RLS evaluates it as the querying role; it does not check evals.review.';
-revoke execute on function public.eval_case_is_readable(uuid)
+comment on function public.eval_case_source_state(uuid) is
+  'Source half of eval case access (#306, ADR-0016): null when the case is withheld from the caller or does not exist; otherwise none, current, superseded or revoked for the source versions it names. Only none and current may be approved or exported. EXECUTE is granted to authenticated because RLS evaluates it as the querying role; it does not check evals.review.';
+revoke execute on function public.eval_case_source_state(uuid)
   from public, anon, authenticated, service_role;
-grant execute on function public.eval_case_is_readable(uuid) to authenticated;
+grant execute on function public.eval_case_source_state(uuid) to authenticated;
 
 -- ---------------------------------------------------------------- RLS: the direct table path
 drop policy eval_cases_member_read on public.eval_cases;
@@ -117,7 +151,7 @@ create policy eval_cases_member_read on public.eval_cases
     public.is_active_member(organisation_id)
     and organisation_id = public.current_organisation_id()
     and public.member_has_evals_review(organisation_id, 'read')
-    and public.eval_case_is_readable(id)
+    and public.eval_case_source_state(id) is not null
   );
 
 drop policy eval_reviews_member_read on public.eval_reviews;
@@ -127,7 +161,7 @@ create policy eval_reviews_member_read on public.eval_reviews
     public.is_active_member(organisation_id)
     and organisation_id = public.current_organisation_id()
     and public.member_has_evals_review(organisation_id, 'read')
-    and public.eval_case_is_readable(case_id)
+    and public.eval_case_source_state(case_id) is not null
   );
 
 drop policy eval_results_member_read on public.eval_results;
@@ -137,11 +171,14 @@ create policy eval_results_member_read on public.eval_results
     public.is_active_member(organisation_id)
     and organisation_id = public.current_organisation_id()
     and public.member_has_evals_review(organisation_id, 'read')
-    and public.eval_case_is_readable(case_id)
+    and public.eval_case_source_state(case_id) in ('none', 'current')
   );
 
 -- ---------------------------------------------------------------- list_eval_cases_v1
-create or replace function public.list_eval_cases_v1(
+-- One more column, source_state, which `create or replace` cannot add. A case whose source is no longer
+-- current is listed as drafted, so p_status = 'approved' (how a run maps its cases) leaves it out.
+drop function public.list_eval_cases_v1(uuid, text);
+create function public.list_eval_cases_v1(
   p_organisation_id uuid,
   p_status text
 ) returns table (
@@ -155,7 +192,8 @@ create or replace function public.list_eval_cases_v1(
   data_class text,
   approved_by uuid,
   approved_at timestamptz,
-  created_by uuid
+  created_by uuid,
+  source_state text
 )
 -- volatile, not stable: it sets the tenant scope (FAQ-0011).
 language plpgsql volatile security definer set search_path = public, pg_temp as $$
@@ -168,23 +206,30 @@ begin
   end if;
 
   return query
-    select c.id, c.case_key, c.expert_key, c.status, c.origin, c.case_type, c.question,
-           c.data_class, c.approved_by, c.approved_at, c.created_by
+    select c.id, c.case_key, c.expert_key, eff.status, c.origin, c.case_type, c.question,
+           c.data_class,
+           case when eff.status = 'approved' then c.approved_by end,
+           case when eff.status = 'approved' then c.approved_at end,
+           c.created_by, src.state
       from public.eval_cases c
+     cross join lateral public.eval_case_source_state(c.id) as src(state)
+     cross join lateral (
+       select case when src.state in ('none', 'current') then c.status else 'drafted' end as status
+     ) as eff
      where c.organisation_id = public.current_organisation_id()
-       and (p_status is null or c.status = p_status)
-       and public.eval_case_is_readable(c.id)
+       and src.state is not null
+       and (p_status is null or eff.status = p_status)
      order by c.expert_key, c.case_key, c.id;
 end;
 $$;
 comment on function public.list_eval_cases_v1(uuid, text) is
-  'Scoped list of eval cases for reviewers (evals.review read+) whose sources the caller may read (eval_case_is_readable, #306). Empty when unscoped or unentitled.';
+  'Scoped list of eval cases for reviewers (evals.review read+) who are in the audience of the sources they name (#306, ADR-0016). A case whose source was revoked or superseded is listed as drafted, with source_state saying which. Empty when unscoped or unentitled.';
 
 -- ---------------------------------------------------------------- get_eval_case_review_v1
 /**
  * One case as a reviewer reads it: the list columns, the reviewed payload (ADR-0010 keeps the answer
- * points, source, evidence, status and claim types there), the source versions it names, and its latest
- * review. No row for an unknown id, another tenant's case, a withheld case or a caller without
+ * points, source, evidence, status and claim types there), the source versions it names, whether they are
+ * still current, and its latest review. Status and approval are as in the list. No row for an unknown id, another tenant's case, a withheld case or a caller without
  * evals.review: one answer for all four.
  */
 create function public.get_eval_case_review_v1(
@@ -202,6 +247,7 @@ create function public.get_eval_case_review_v1(
   approved_by uuid,
   approved_at timestamptz,
   created_by uuid,
+  source_state text,
   payload jsonb,
   expected_source_version_ids uuid[],
   last_review_decision text,
@@ -216,17 +262,24 @@ begin
   if public.current_organisation_id() is null
      or not public.is_active_member(public.current_organisation_id())
      or not public.member_has_evals_review(public.current_organisation_id(), 'read')
-     or not public.eval_case_is_readable(p_case_id) then
+     or public.eval_case_source_state(p_case_id) is null then
     return;
   end if;
 
-  -- The predicate above admits a case only when every reference is a real version id, so the cast holds.
+  -- The check above admits a case only when every reference is a real version id, so the cast holds.
   return query
-    select c.id, c.case_key, c.expert_key, c.status, c.origin, c.case_type, c.question,
-           c.data_class, c.approved_by, c.approved_at, c.created_by, c.payload,
+    select c.id, c.case_key, c.expert_key, eff.status, c.origin, c.case_type, c.question,
+           c.data_class,
+           case when eff.status = 'approved' then c.approved_by end,
+           case when eff.status = 'approved' then c.approved_at end,
+           c.created_by, src.state, c.payload,
            public.eval_case_source_refs(c.payload)::uuid[],
            r.decision, r.edits, r.reviewer_id, r.created_at
       from public.eval_cases c
+     cross join lateral public.eval_case_source_state(c.id) as src(state)
+     cross join lateral (
+       select case when src.state in ('none', 'current') then c.status else 'drafted' end as status
+     ) as eff
       left join lateral (
         select er.decision, er.edits, er.reviewer_id, er.created_at
           from public.eval_reviews er
@@ -236,19 +289,21 @@ begin
          limit 1
       ) as r on true
      where c.id = p_case_id
-       and c.organisation_id = public.current_organisation_id();
+       and c.organisation_id = public.current_organisation_id()
+       and src.state is not null;
 end;
 $$;
 comment on function public.get_eval_case_review_v1(uuid, uuid) is
-  'T-303 case detail (#306, ADR-0016): one readable eval case with its payload, the source versions it names and its latest review, for evals.review read+. No row, and no reason, for anything withheld.';
+  'T-303 case detail (#306, ADR-0016): one readable eval case with its payload, the source versions it names, their source_state and its latest review, for evals.review read+. No row, and no reason, for anything withheld.';
 revoke execute on function public.get_eval_case_review_v1(uuid, uuid)
   from public, anon, authenticated, service_role;
 grant execute on function public.get_eval_case_review_v1(uuid, uuid) to authenticated;
 
 -- ---------------------------------------------------------------- review_eval_case_v1
--- Unchanged except for the readability test in the row lookup. A case whose source is revoked,
--- superseded or outside the caller's projects gets the same refusal as a case that does not exist,
--- for every decision and before the author check, so the answer says nothing about it.
+-- Unchanged except for the source checks. A case outside the caller's audience gets the same refusal as a
+-- case that does not exist, for every decision and before the author check, so the answer says nothing
+-- about it. A reviewer who can read the case may reject it, but not approve it, once its source is revoked
+-- or superseded; they already see that in source_state, so that refusal has its own code.
 create or replace function public.review_eval_case_v1(
   p_organisation_id uuid,
   p_case_id uuid,
@@ -260,6 +315,7 @@ declare
   v_org uuid;
   v_actor uuid;
   v_case public.eval_cases%rowtype;
+  v_source_state text;
 begin
   perform public.set_tenant_scope(p_organisation_id);
   v_org := public.current_organisation_id();
@@ -274,17 +330,21 @@ begin
     raise exception 'decision must be approve, edit or reject' using errcode = '22023';
   end if;
 
+  v_source_state := public.eval_case_source_state(p_case_id);
   select * into v_case
     from public.eval_cases c
    where c.id = p_case_id
      and c.organisation_id = v_org
-     and public.eval_case_is_readable(c.id)
+     and v_source_state is not null
    for update;
   if not found then
     raise exception 'not permitted to review eval cases' using errcode = '42501';
   end if;
   if v_case.created_by = v_actor then
     raise exception 'author cannot review their own draft' using errcode = '42501';
+  end if;
+  if p_decision = 'approve' and v_source_state not in ('none', 'current') then
+    raise exception 'the source of this case is no longer current' using errcode = '23514';
   end if;
 
   insert into public.eval_reviews (organisation_id, case_id, reviewer_id, decision, edits)
@@ -310,10 +370,10 @@ begin
 end;
 $$;
 comment on function public.review_eval_case_v1(uuid, uuid, text, jsonb) is
-  'Scoped review: non-author with evals.review write may approve/edit/reject (#82) a case whose sources they may read (#306). An unreadable or revoked source is refused like an unknown case.';
+  'Scoped review: non-author with evals.review write may approve/edit/reject (#82) a case whose sources they may read (#306). An unreadable source is refused like an unknown case; approving on a revoked or superseded one is refused with 23514.';
 
 -- ---------------------------------------------------------------- export_approved_eval_cases_v1
--- Unchanged except for the readability test: this RPC returns the payload, so without it an
+-- Unchanged except for the source test (readable and still current): this RPC returns the payload, so without it an
 -- evals.review admin outside a project would still read that project's cases here.
 create or replace function public.export_approved_eval_cases_v1(
   p_organisation_id uuid
@@ -346,7 +406,7 @@ begin
        and c.status = 'approved'
        and c.approved_by is not null
        and c.origin <> 'pilot'
-       and public.eval_case_is_readable(c.id)
+       and public.eval_case_source_state(c.id) in ('none', 'current')
        -- T-312 acceptance: an approval is valid only while its approver is still an active member
        -- who still holds evals.review at write or above (the same test review_eval_case_v1 applied
        -- when they approved). Otherwise the case stays out of the exported (scored) set until an
@@ -370,9 +430,9 @@ begin
 end;
 $$;
 comment on function public.export_approved_eval_cases_v1(uuid) is
-  'Export approved non-pilot cases whose approver is still an active member and whose sources the caller may read (#306), for evals/<expert>/ fixtures (#82 / #102). Requires evals.review admin.';
+  'Export approved non-pilot cases whose approver is still an active member and whose sources the caller may read and are still current (#306), for evals/<expert>/ fixtures (#82 / #102). Requires evals.review admin.';
 
--- Restated: `create or replace` keeps the grants 20261125100000 set.
+-- list_eval_cases_v1 was re-created, so its grants are new; the other two are restated.
 revoke execute on function
   public.list_eval_cases_v1(uuid, text),
   public.review_eval_case_v1(uuid, uuid, text, jsonb),
