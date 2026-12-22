@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished } from "vitest";
 
 import type { Answer } from "@/contracts/answer";
 import { buildChatHttpDeps, buildSessionReader, type ChatEnv, type ChatSessionPorts } from "@/platform/chat/adapters";
@@ -187,7 +187,7 @@ let cookie = "";
 let outcomes: ChatHandled["outcome"][] = [];
 /** What the handler asked the Worker to keep alive after the response (`ctx.waitUntil`). */
 const keptAlive: Promise<unknown>[] = [];
-/** Resolves once per client that went away early, after the response body was cancelled. */
+/** One entry per request, in order. It settles only if that client went away early, once the body is cancelled. */
 const disconnected: Promise<void>[] = [];
 const search = searchReturning();
 
@@ -495,6 +495,11 @@ describe(`T-104 the browser disconnects while the model composes, then sends the
     provider.hold = new Promise((resolve) => {
       finishModel = resolve;
     });
+    // A test that fails early must not leave the model held, or its run writing into the next test.
+    onTestFinished(async () => {
+      finishModel();
+      await Promise.allSettled(outcomes);
+    });
     const composing = new Promise<void>((resolve) => {
       provider.onCompose = resolve;
     });
@@ -504,6 +509,7 @@ describe(`T-104 the browser disconnects while the model composes, then sends the
     browser.abort();
     await expect(response.text()).rejects.toThrow();
     // The server saw the socket close, with the run unfinished and nothing stored.
+    expect(disconnected).toHaveLength(1);
     await disconnected[0];
     expect([...db.runs.values()]).toMatchObject([{ status: "running", answer: null }]);
     expect(rpcCalls(CHAT_RPCS.completeRun)).toHaveLength(0);
