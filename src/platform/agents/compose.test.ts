@@ -433,6 +433,14 @@ describe("the prompt states the reply's shape", () => {
     expect(prompt).toMatch(/no code fence/);
   });
 
+  it("says in words that conflicts holds pairs of claim ids and no text, and that listed text is not shown (#633)", async () => {
+    const prompt = await systemPrompt();
+    expect(prompt).toContain("conflicts is an array of pairs of claim ids, one pair for each two claims whose sources disagree");
+    expect(prompt).toContain("it holds no other text");
+    expect(prompt).toMatch(/unknowns \([^)]*\) and limitations \([^)]*\) are arrays of strings/);
+    expect(prompt).toContain("The reader is told only that something is listed there, never its text.");
+  });
+
   it("a reply filled in from that shape parses, binds and is answered", async () => {
     const shape = shapeIn(await systemPrompt());
     const claim = shape.claims[0];
