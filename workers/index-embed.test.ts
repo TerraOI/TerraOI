@@ -65,6 +65,8 @@ describe("createPinnedIndexEmbed", () => {
     expect(h.embeddingIndexesForLease).toHaveBeenCalledWith(LEASE);
     const pin = Object.fromEntries(Object.entries(INDEX).filter(([key]) => key !== "id"));
     expect(h.embed).toHaveBeenCalledWith({
+      // What the spend is booked under (#703): the leased job, and the fence that tells its leases apart.
+      job: { organisationId: "11111111-1111-4111-8111-111111111111", jobId: LEASE.jobId, fence: LEASE.fence },
       index: pin,
       chunks: [{ chunkId: "chunk-1", text: "synthetic", dataClass: "internal" }],
     });

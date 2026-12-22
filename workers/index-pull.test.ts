@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { IngestionJobPayload } from "@/contracts/ingestion-job";
 import type { DataClass } from "@/contracts/data-class";
+import type { BudgetLedgerExec } from "@/platform/budgets/meter";
 import { createProductionPinnedEmbedder, type EmbedUnavailableReason } from "@/platform/gateway/embed";
 import type { Chunk } from "@/platform/knowledge/chunker";
 
@@ -514,8 +515,8 @@ describe("workers/index-pull.ts — index-stage consumer (T-113)", () => {
     expect(log).toHaveBeenCalledWith({ kind: "released", jobId: JOB_ID });
   });
 
-  it.each(["no_adapter", "index_route_mismatch", "index_not_active", "index_generation_mismatch", "index_ambiguous"] as const)(
-    "goes on to the next job when only this organisation's index is at fault (%s)",
+  it.each(["budget_refused", "no_adapter", "index_route_mismatch", "index_not_active", "index_generation_mismatch", "index_ambiguous"] as const)(
+    "goes on to the next job when only this organisation is held up (%s), and gives the attempt back",
     async (reason) => {
       const jobApi = new FakeIndexJobApi([queuedIndex(), queuedIndex({ jobId: "34444444-4444-4444-8444-444444444444" })]);
       const embed = vi
@@ -527,6 +528,7 @@ describe("workers/index-pull.ts — index-stage consumer (T-113)", () => {
       );
       expect(outcomes.map((o) => o.action)).toEqual(["released", "completed", "no_work"]);
       expect(jobApi.jobs.map((job) => job.status)).toEqual(["held", "succeeded"]);
+      expect(jobApi.jobs[0]).toMatchObject({ attempt: 0, lastError: "embedding_route_unavailable" });
     },
   );
 
@@ -538,6 +540,7 @@ describe("workers/index-pull.ts — index-stage consumer (T-113)", () => {
     ["server_error", true],
     ["provider_denied", true],
     ["route_not_found", true],
+    ["budget_unavailable", true],
     ["request_rejected", false],
     ["invalid_output", false],
     ["timeout", false],
@@ -598,8 +601,13 @@ describe("workers/index-pull.ts — index-stage consumer (T-113)", () => {
       await work;
     }
 
+    const openLedger = (): BudgetLedgerExec => ({
+      reserve: async (args) => args.attemptId,
+      reconcile: async () => undefined,
+    });
+
     /** One pull a minute, as the cron does, with `bad` failing documents queued before a healthy one. */
-    async function runTicks(bad: number, badReply: () => Response, badGeneration = 1) {
+    async function runTicks(bad: number, badReply: () => Response, badGeneration = 1, ledger = openLedger()) {
       const jobs = Array.from({ length: bad + 1 }, (_, i) =>
         queuedIndex({
           jobId: `33333333-3333-4333-8333-3333333333${String(i).padStart(2, "0")}`,
@@ -615,11 +623,13 @@ describe("workers/index-pull.ts — index-stage consumer (T-113)", () => {
       const embedder = createProductionPinnedEmbedder(
         {
           CONFIG_DB: { connectionString: "postgres://synthetic" },
+          BUDGET_DB: { connectionString: "postgres://synthetic" },
           TOI_WORKERS_AI_ACCOUNT_ID: "synthetic-account",
           TOI_WORKERS_AI_TOKEN: "synthetic-token",
         },
         {
           providerSwitches: { states: async (keys) => new Map(keys.map((key) => [key, "on"])) },
+          ledger,
           fetchImpl: async (_url, init) =>
             String(init?.body).includes(POISON)
               ? badCalls()
@@ -697,6 +707,24 @@ describe("workers/index-pull.ts — index-stage consumer (T-113)", () => {
       const { badCalls, healthyDoneAt } = await runTicks(24, unprocessable, 2);
       expect(healthyDoneAt).toBe(7);
       expect(badCalls).not.toHaveBeenCalled();
+    });
+
+    it("a document the budget refuses waits without using attempts, is never sent, and holds nobody up", async () => {
+      const ledger = openLedger();
+      const refused = vi.fn();
+      ledger.reserve = async (args) => {
+        if (args.runId.endsWith("00")) {
+          refused();
+          throw Object.assign(new Error("synthetic ceiling"), { code: "P0001" });
+        }
+        return args.attemptId;
+      };
+      const { jobs, badCalls, healthyDoneAt } = await runTicks(1, unprocessable, 1, ledger);
+      expect(healthyDoneAt).toBe(1);
+      expect(refused.mock.calls.length).toBeGreaterThan(MAX_ATTEMPTS);
+      expect(badCalls).not.toHaveBeenCalled();
+      expect(jobs[0]).toMatchObject({ attempt: 1, lastError: "embedding_route_unavailable" });
+      expect(jobs[0]?.status).not.toBe("failed");
     });
 
     it("an outage as long as that fails nothing", async () => {

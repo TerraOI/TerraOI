@@ -35,6 +35,8 @@ export function createPinnedIndexEmbed(deps: {
 
       const { id, ...index } = cleared;
       const result = await deps.embedder.embed({
+        // The spend is booked to the leased row's organisation and job; the fence tells its leases apart (#703).
+        job: { organisationId: input.organisationId, jobId: input.lease.jobId, fence: input.lease.fence },
         index,
         chunks: input.chunks.map(({ chunkId, text }) => ({ chunkId, text, dataClass })),
       });

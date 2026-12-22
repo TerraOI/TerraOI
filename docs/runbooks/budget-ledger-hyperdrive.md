@@ -23,7 +23,7 @@ F19 reservation authority lives in schema `budget_ledger` as role `toi_budget_le
 
 1. **Login user.** In the staging database, create a login role whose only membership is `IN ROLE toi_budget_ledger`. Generate a password; store it only in the password manager. Do not grant table privileges.
 2. **Hyperdrive.** Create a Hyperdrive config pointed at that login (SSL required). Note the config id in the password manager next to the password — not in git.
-3. **Worker binding.** Add to the app Worker's `wrangler.jsonc` `env.staging` (and later production) a Hyperdrive binding named **`BUDGET_DB`** with that config id. Ship the binding name in a PR if the file is not already updated; the id value is environment configuration the owner sets.
+3. **Worker binding.** (For the extraction Worker, see below.) Add to the app Worker's `wrangler.jsonc` `env.staging` (and later production) a Hyperdrive binding named **`BUDGET_DB`** with that config id. Ship the binding name in a PR if the file is not already updated; the id value is environment configuration the owner sets.
 4. **Smoke (staging).** From a one-off Worker or `wrangler d1`/`psql` session **as that login only**:
    - `select budget_ledger.ensure_account_v1(<synth org>, …)` succeeds for a synthetic ceiling.
    - `select budget_ledger.reserve_v1(…)` returns a reservation id.
@@ -42,6 +42,15 @@ Unit and pgTAP suites prove the SQL authority and MeterPort / F22 writers. They 
 ## Code half (agent)
 
 `src/platform/budgets/ledger-sql.ts` — `createBudgetLedgerExecFromSql({ binding: env.BUDGET_DB })` returns `null` when unbound (fail closed) and dials only `reserve_v1` / `reconcile_v1` when bound. `createMeterPortFromBudgetDb` composes that into a gateway `MeterPort` (also `null` when unbound). Pass `env.BUDGET_DB` into gateway deps once the OWNER binding exists; do not substitute an in-memory ceiling.
+
+## The extraction Worker (index embedding, [#703](https://github.com/TerraOI/TerraOI/issues/703))
+
+The extraction Worker needs its own `BUDGET_DB` binding in `workers/wrangler.jsonc`, to the same role. `src/platform/gateway/embed.ts` reserves every embedding request through it. While it is unbound, index jobs wait and nothing is sent.
+
+Before indexing starts, the `OWNER` creates each organization's account with `ensure_account_v1`. When choosing its numbers:
+
+- **Indexing and chat share the daily and monthly ceilings.** A document is reserved as a whole before any of it is sent. One that needs more units than the daily ceiling is never indexed: it waits, costs nothing and never fails, so set the ceiling above the largest document.
+- **A document being indexed holds one run slot,** for a few minutes at most. With a cap of 1, that organization's chat is refused meanwhile, so allow at least one more than chat needs.
 
 ## Out of scope
 

@@ -45,9 +45,11 @@
       "preview_urls": false,
       // Login user IN ROLE toi_job_api, as for the app Worker's JOB_DB. Binding + id only.
       // CONFIG_DB: login user IN ROLE toi_gateway_config, for the embedding provider's kill switch (#552).
+      // BUDGET_DB: login user IN ROLE toi_budget_ledger, to reserve each embedding request (#703).
       "hyperdrive": [
         { "binding": "JOB_DB", "id": "<PROD_JOB_DB_HYPERDRIVE_ID>" },
-        { "binding": "CONFIG_DB", "id": "<PROD_CONFIG_DB_HYPERDRIVE_ID>" }
+        { "binding": "CONFIG_DB", "id": "<PROD_CONFIG_DB_HYPERDRIVE_ID>" },
+        { "binding": "BUDGET_DB", "id": "<PROD_BUDGET_DB_HYPERDRIVE_ID>" }
       ],
       "vars": {
         "TOI_SUPABASE_URL": "",
@@ -57,8 +59,8 @@
     }
   }
   // Secrets (wrangler secret put --env <name>): TOI_STORAGE_SERVICE_ROLE_KEY, TOI_WORKER_TOKEN
-  // Index embedding (#552), all three or the index pull stays idle: Hyperdrive CONFIG_DB (login user IN
-  // ROLE toi_gateway_config), var TOI_WORKERS_AI_ACCOUNT_ID, secret TOI_WORKERS_AI_TOKEN.
+  // Index embedding (#552, #703), all four or the index pull stays idle: Hyperdrive CONFIG_DB (login user
+  // IN ROLE toi_gateway_config) and BUDGET_DB (login user IN ROLE toi_budget_ledger), var TOI_WORKERS_AI_ACCOUNT_ID, secret TOI_WORKERS_AI_TOKEN.
   // Hyperdrive JOB_DB: bound under env.staging by the owner; env.production carries a placeholder
   // the owner fills (T-004) — same pattern as the app Worker's JOB_DB, login user IN ROLE toi_job_api.
 }

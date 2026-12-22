@@ -585,7 +585,11 @@ describe("the extraction Worker (workers/wrangler.jsonc)", () => {
   /** The real config with the owner's production placeholders filled in, then `edit` applied. */
   function filled(edit = () => {}) {
     const c = structuredClone(real);
-    c.env.production.hyperdrive = [{ binding: "JOB_DB", id: "hd-prod-job" }, { binding: "CONFIG_DB", id: "hd-prod-config" }];
+    c.env.production.hyperdrive = [
+      { binding: "JOB_DB", id: "hd-prod-job" },
+      { binding: "CONFIG_DB", id: "hd-prod-config" },
+      { binding: "BUDGET_DB", id: "hd-prod-budget" },
+    ];
     c.env.production.vars.TOI_WORKERS_AI_ACCOUNT_ID = "synthetic-account";
     edit(c.env.production, c.env.staging, c);
     return c;
@@ -597,6 +601,7 @@ describe("the extraction Worker (workers/wrangler.jsonc)", () => {
       "placeholder-in-target: TOI_WORKERS_AI_ACCOUNT_ID is still <PROD_WORKERS_AI_ACCOUNT_ID>",
       "placeholder-in-target: id is still <PROD_JOB_DB_HYPERDRIVE_ID>",
       "placeholder-in-target: id is still <PROD_CONFIG_DB_HYPERDRIVE_ID>",
+      "placeholder-in-target: id is still <PROD_BUDGET_DB_HYPERDRIVE_ID>",
     ]);
   });
 
@@ -621,6 +626,7 @@ describe("the extraction Worker (workers/wrangler.jsonc)", () => {
     const without = (name) => filled((p) => { p.hyperdrive = p.hyperdrive.filter((h) => h.binding !== name); });
     expect(lines(checkReleaseConfig(without("JOB_DB"), "production"))).toEqual(["missing-binding: JOB_DB"]);
     expect(lines(checkReleaseConfig(without("CONFIG_DB"), "production"))).toEqual(["missing-binding: CONFIG_DB"]);
+    expect(lines(checkReleaseConfig(without("BUDGET_DB"), "production"))).toEqual(["missing-binding: BUDGET_DB"]);
     expect(lines(checkReleaseConfig(filled((p) => delete p.vars.TOI_WORKERS_AI_ACCOUNT_ID), "production"))).toEqual([
       "missing-var: TOI_WORKERS_AI_ACCOUNT_ID",
     ]);

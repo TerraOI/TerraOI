@@ -31,7 +31,7 @@ Every flip, a suspend or resume included, is recorded with its actor and reason 
 
 Index jobs (T-113) tell two cases apart ([knowledge-and-jobs.md](../contracts/knowledge-and-jobs.md), [#552](https://github.com/TerraOI/TerraOI/issues/552)):
 
-- **`last_error = 'embedding_route_unavailable'`:** the jobs wait and use no attempts. The `embed_unavailable` log event gives the reason. Fix that cause: the key, the account id, a rate limit, an unreadable switch, or an `embedding_indexes` row that does not match. One document that always gets `server_error` also stays here.
+- **`last_error = 'embedding_route_unavailable'`:** the jobs wait and use no attempts. The `embed_unavailable` log event gives the reason. Fix that cause: the key, the account id, a rate limit, an unreadable switch, or an `embedding_indexes` row that does not match. `budget_refused` concerns one organization: it is over a ceiling or its run cap, is suspended, or has no budget account. `budget_unavailable` means the ledger cannot be reached over `BUDGET_DB`, and stops everyone ([budget-ledger-hyperdrive.md](budget-ledger-hyperdrive.md)). One document that always gets `server_error` also stays here.
 - **`last_error = 'embedding_failed'`:** each try uses an attempt, and after five the job is `failed` with `retries_exhausted`. One such document is that document's problem. **Many at once, with the reason `timeout`, `request_rejected` or `empty_reply`, is an outage the Worker cannot recognize.** The first documents can fail for good after as little as 20 minutes, so act on this one quickly.
 
 1. `AGENT`: read the reasons in the extraction Worker's `embed_unavailable` log events. No ops view shows `last_error` for waiting jobs.

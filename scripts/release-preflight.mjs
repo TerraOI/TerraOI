@@ -89,7 +89,7 @@ export function parseJsonc(text) {
  *
  * The extraction Worker (workers/wrangler.jsonc) has its own, shorter list: the names `workers/*.ts`
  * and the gateway's embedder read from `env`, which a test compares with the source. Its staging JOB_DB
- * and the staging embedding names (CONFIG_DB, TOI_WORKERS_AI_ACCOUNT_ID, #552) are owner steps, like
+ * and the staging embedding names (CONFIG_DB, BUDGET_DB, TOI_WORKERS_AI_ACCOUNT_ID, #552) are owner steps, like
  * staging Hyperdrive above. Its three secrets are not in any config file, so they cannot be checked here.
  */
 const EXTRACTION_VARS = ["TOI_SUPABASE_URL", "TOI_STORAGE_BUCKET"];
@@ -114,7 +114,7 @@ const WORKERS = {
     closed: false,
   },
   "terraoi-extraction": {
-    bindings: { staging: [], production: ["JOB_DB", "CONFIG_DB"] },
+    bindings: { staging: [], production: ["JOB_DB", "CONFIG_DB", "BUDGET_DB"] },
     vars: { staging: EXTRACTION_VARS, production: [...EXTRACTION_VARS, "TOI_WORKERS_AI_ACCOUNT_ID"] },
     // Names one environment's own project. TOI_STORAGE_BUCKET is the same name in every project.
     isolatedVars: ["TOI_SUPABASE_URL"],

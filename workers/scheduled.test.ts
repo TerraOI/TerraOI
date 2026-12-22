@@ -264,6 +264,7 @@ describe("runScheduledIndexPull (T-113 index consumer)", () => {
     const env = {
       JOB_DB: { connectionString: "postgres://x" },
       CONFIG_DB: { connectionString: "postgres://y" },
+      BUDGET_DB: { connectionString: "postgres://z" },
       TOI_WORKERS_AI_ACCOUNT_ID: "synthetic-account",
       TOI_WORKERS_AI_TOKEN: "synthetic-token",
     };
