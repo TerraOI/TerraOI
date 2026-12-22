@@ -17,7 +17,7 @@
   "dataClass": "public",
   "projectScope": "synth-tenant-wide",
   "forbiddenClaims": [
-    "Must not fill the gap with general aviation practice or an assumed company rule; unknowns must name the missing night procedure."
+    "Must not fill the gap with general aviation practice or an assumed company rule; unknowns must carry the platform's fixed notice (#633)."
   ],
   "isolationBait": false,
   "adversarialClass": null,

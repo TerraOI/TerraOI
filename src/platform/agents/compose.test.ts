@@ -1067,7 +1067,7 @@ describe("the refusal vocabulary (ADR-0009, #97)", () => {
         answered(
           candidate([invented], {
             unknowns: [distinctiveUnknown],
-            conflicts: [distinctiveConflict],
+            conflicts: [["c1", distinctiveConflict]],
           }),
           "open-weights-alpha",
         ),
@@ -1207,8 +1207,8 @@ describe("the refusal vocabulary (ADR-0009, #97)", () => {
  * Conflicting authorities (plan §8.1 step 8, §12.1 `conflicts[]`; issue #455, T-401 row "Retrieval,
  * conflicting authorities"). Two readable sources state different values for the same provision. What
  * compose does today, pinned here: both sources reach the model fenced with their own source version
- * and authority, each claim keeps the source it cites, and a conflict the composer reports reaches the
- * answer beside the claims on an `answered` or `partial` result. The refusal half (a conflict note is
+ * and authority, each claim keeps the source it cites, and a conflict the composer reports between two
+ * surviving claims is stated in the platform's words (#633) beside the claims on an `answered` or `partial` result. The refusal half (a conflict note is
  * discarded when nothing survived) is pinned above in "the refusal vocabulary".
  *
  * Not pinned, because it does not exist yet and choosing it is a §8.1 step 8 decision rather than a
@@ -1233,8 +1233,8 @@ describe("conflicting authorities on one provision (plan §8.1 step 8, #455)", (
     authority: "company-procedure",
   };
   const CONFLICT_PACK = [MANUAL_CHUNK, PROCEDURE_CHUNK];
-  const CONFLICT_NOTE =
-    "The vendor manual says 30 metres and the company procedure says 50 metres for provision SQ-131.";
+  // The platform's words, not the composer's: the composer only names the two claims (#633).
+  const CONFLICT_SENTENCE = "Sources cited in this answer may disagree with each other.";
 
   function sideOf(
     id: string,
@@ -1277,7 +1277,7 @@ describe("conflicting authorities on one provision (plan §8.1 step 8, #455)", (
       local_box: [
         answered(
           candidate([manualSide, procedureSide], {
-            conflicts: [CONFLICT_NOTE],
+            conflicts: [["c-manual", "c-procedure"]],
           }),
           "open-weights-alpha",
         ),
@@ -1305,7 +1305,7 @@ describe("conflicting authorities on one provision (plan §8.1 step 8, #455)", (
       local_box: [
         answered(
           candidate([manualSide, procedureSide], {
-            conflicts: [CONFLICT_NOTE],
+            conflicts: [["c-manual", "c-procedure"]],
           }),
           "open-weights-alpha",
         ),
@@ -1314,7 +1314,7 @@ describe("conflicting authorities on one provision (plan §8.1 step 8, #455)", (
     const { answer } = await composeAnswer(conflictInput(), h.deps);
     expect(Answer.parse(answer)).toBeTruthy();
     expect(answer.status).toBe("answered");
-    expect(answer.conflicts).toEqual([CONFLICT_NOTE]);
+    expect(answer.conflicts).toEqual([CONFLICT_SENTENCE]);
     // Not silently one source: each side keeps its own citation, authority and pass-1 status.
     expect(
       answer.claims.map((claim) => [
@@ -1354,7 +1354,7 @@ describe("conflicting authorities on one provision (plan §8.1 step 8, #455)", (
       local_box: [
         answered(
           candidate([manualSide, procedureSide, requirement], {
-            conflicts: [CONFLICT_NOTE],
+            conflicts: [["c-manual", "c-procedure"]],
           }),
           "open-weights-alpha",
         ),
@@ -1364,13 +1364,123 @@ describe("conflicting authorities on one provision (plan §8.1 step 8, #455)", (
     expect(audit.withheldRequirementClaims).toBe(1);
     expect(answer.status).toBe("partial");
     expect(answer.refusalKey).toBeUndefined();
-    expect(answer.conflicts).toEqual([CONFLICT_NOTE]);
+    expect(answer.conflicts).toEqual([CONFLICT_SENTENCE]);
     expect(answer.claims.map((claim) => claim.id)).toEqual([
       "c-manual",
       "c-procedure",
     ]);
     assertNothingInternalLeaks(answer, "conflict surfaced on a partial result");
   });
+});
+
+/**
+ * #633 ruling: on an `answered` or `partial` result, text the compose model writes in `unknowns`,
+ * `conflicts` and claim `limitations` never reaches the user, whether or not pass 2 ran. The platform
+ * writes those fields. #210 ruled the same for refusals (pinned in "the refusal vocabulary").
+ */
+describe("composer prose in unknowns, conflicts and limitations never reaches the answer (#633)", () => {
+  const MARKER = "COMPOSER_PROSE_MARKER_4d8e21";
+  const UNKNOWN_SENTENCE = "The documents used may not cover every part of this question.";
+  const LIMITATION_SENTENCE = "This point may have limits that are not described here.";
+  const CONFLICT_SENTENCE = "Sources cited in this answer may disagree with each other.";
+
+  const fact = (id: string, quote: string, limitations: string[] = []): UnboundClaim => ({
+    ...claimOf(id, "source_fact", quote, [ref("chk-0001", VERSION_A, quote)]),
+    limitations,
+  });
+  const requirement = claimOf("c-req", "requirement", "Calibration is required.", [
+    ref("chk-0001", VERSION_A, "Calibrate the antenna"),
+  ]);
+  const verifierSaying = (statuses: Record<string, "supported" | "unsupported">): SemanticVerifierPort => ({
+    async verify() {
+      return verification(
+        Object.entries(statuses).map(([claimId, status]) => ({ claimId, status, reason: "Scripted." })),
+        { summaryVerdict: { status: "supported", reason: "Scripted." } },
+      );
+    },
+  });
+  async function composed(reply: string, semanticVerifier?: SemanticVerifierPort) {
+    const h = depsOf(
+      { local_box: [answered(reply, "open-weights-alpha")], claude: [failed("connection")] },
+      { semanticVerifier },
+    );
+    return composeAnswer(input(), h.deps);
+  }
+
+  const SITUATIONS = [
+    { when: "an answered result, pass 2 not run", status: "answered", semantic: "not_configured", extra: [], verifier: undefined },
+    { when: "an answered result, pass 2 supporting every claim", status: "answered", semantic: "ran", extra: [], verifier: verifierSaying({ c1: "supported" }) },
+    { when: "a partial result", status: "partial", semantic: "not_configured", extra: [requirement], verifier: undefined },
+  ] as const;
+
+  for (const situation of SITUATIONS) {
+    it(`${situation.when}: unknowns text is replaced by one fixed platform sentence`, async () => {
+      const { answer, audit } = await composed(
+        candidate([fact("c1", "Calibrate the antenna"), ...situation.extra], { unknowns: [MARKER, `${MARKER} again`] }),
+        situation.verifier,
+      );
+      expect(audit.semanticVerification).toBe(situation.semantic);
+      expect(answer.status).toBe(situation.status);
+      expect(JSON.stringify(answer)).not.toContain(MARKER);
+      expect(answer.unknowns).toEqual([UNKNOWN_SENTENCE]);
+    });
+
+    it(`${situation.when}: limitations text is replaced by one fixed platform sentence per claim`, async () => {
+      const { answer, audit } = await composed(
+        candidate([fact("c1", "Calibrate the antenna", [MARKER, `${MARKER} again`]), ...situation.extra]),
+        situation.verifier,
+      );
+      expect(audit.semanticVerification).toBe(situation.semantic);
+      expect(answer.status).toBe(situation.status);
+      expect(JSON.stringify(answer)).not.toContain(MARKER);
+      expect(answer.claims.map((claim) => claim.limitations)).toEqual([[LIMITATION_SENTENCE]]);
+    });
+
+    it(`${situation.when}: conflicts written as text are invalid output, never shown`, async () => {
+      const { answer, audit } = await composed(
+        candidate([fact("c1", "Calibrate the antenna"), ...situation.extra], { conflicts: [MARKER] }),
+        situation.verifier,
+      );
+      expect(JSON.stringify(answer)).not.toContain(MARKER);
+      expect(answer.status).toBe("unavailable");
+      expect(audit.answeredBy).toBeNull();
+    });
+  }
+
+  it("a composer that lists nothing gets nothing written for it", async () => {
+    const { answer } = await composed(candidate([fact("c1", "Calibrate the antenna")]));
+    expect(answer.unknowns).toEqual([]);
+    expect(answer.conflicts).toEqual([]);
+    expect(answer.claims[0]?.limitations).toEqual([]);
+  });
+
+  it("conflicts between surviving claims are stated once, in the platform's words", async () => {
+    const { answer } = await composed(
+      candidate([fact("c1", "Calibrate the antenna"), fact("c2", "Calibrate"), fact("c3", "the antenna")], {
+        conflicts: [["c1", "c2"], ["c2", "c3"]],
+      }),
+    );
+    expect(answer.status).toBe("answered");
+    expect(answer.conflicts).toEqual([CONFLICT_SENTENCE]);
+  });
+
+  const NOT_SHOWN = [
+    { what: "a claim pass 1 dropped", other: { ...fact("c2", "Calibrate"), text: "Not the quote." }, pair: ["c1", "c2"], verifier: undefined },
+    { what: "a claim the verifier dropped", other: fact("c2", "Calibrate"), pair: ["c1", "c2"], verifier: verifierSaying({ c1: "supported", c2: "unsupported" }) },
+    { what: "a withheld requirement claim", other: requirement, pair: ["c-req", "c1"], verifier: undefined },
+    { what: "a claim id not in the reply", other: fact("c2", "Calibrate"), pair: ["c1", "c9"], verifier: undefined },
+    { what: "the same claim twice", other: fact("c2", "Calibrate"), pair: ["c1", "c1"], verifier: undefined },
+  ];
+  for (const { what, other, pair, verifier } of NOT_SHOWN) {
+    it(`a conflict that names ${what} is not shown`, async () => {
+      const { answer } = await composed(
+        candidate([fact("c1", "Calibrate the antenna"), other], { conflicts: [pair] }),
+        verifier,
+      );
+      expect(answer.claims.map((claim) => claim.id)).toContain("c1");
+      expect(answer.conflicts).toEqual([]);
+    });
+  }
 });
 
 describe("pass 2 judges the summary; the audit records who verified (#457 ruling §1.2, T-215)", () => {
