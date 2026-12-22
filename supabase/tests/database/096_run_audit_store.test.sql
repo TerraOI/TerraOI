@@ -4,7 +4,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(78);
+select plan(82);
 
 -- ---------------------------------------------------------------- 1-14 shape and privileges
 select has_schema('run_audit', '1 run_audit schema exists');
@@ -74,7 +74,8 @@ $$, '14 every function pins an empty search_path, and all but the two pure check
 insert into public.conversations (id, organisation_id, user_id, expert_key) values
   ('96a00000-0000-4000-8000-000000000001', '11111111-1111-4111-8111-111111111111', '00000000-0000-4000-8000-0000000000a2', 'uav-doc-expert'),
   ('96a00000-0000-4000-8000-000000000002', '22222222-2222-4222-8222-222222222222', '00000000-0000-4000-8000-0000000000b1', 'uav-doc-expert');
--- …01 the main run; …02 makes no attempt; …03 is confidential; …04 is for refusals; …05 is company2's.
+-- …01 the main run; …02 makes no attempt; …03 is confidential; …04 is for refusals; …05 is company2's;
+-- …06 and …07 are completed before any commit.
 insert into public.agent_runs (id, organisation_id, conversation_id, requested_by, idempotency_key,
                                expert_key, status, data_class, policy_revision) values
   ('96b00000-0000-4000-8000-000000000001', '11111111-1111-4111-8111-111111111111', '96a00000-0000-4000-8000-000000000001',
@@ -86,7 +87,11 @@ insert into public.agent_runs (id, organisation_id, conversation_id, requested_b
   ('96b00000-0000-4000-8000-000000000004', '11111111-1111-4111-8111-111111111111', '96a00000-0000-4000-8000-000000000001',
    '00000000-0000-4000-8000-0000000000a2', 'idem-96-4', 'uav-doc-expert', 'running', 'internal', 3),
   ('96b00000-0000-4000-8000-000000000005', '22222222-2222-4222-8222-222222222222', '96a00000-0000-4000-8000-000000000002',
-   '00000000-0000-4000-8000-0000000000b1', 'idem-96-5', 'uav-doc-expert', 'running', 'internal', 3);
+   '00000000-0000-4000-8000-0000000000b1', 'idem-96-5', 'uav-doc-expert', 'running', 'internal', 3),
+  ('96b00000-0000-4000-8000-000000000006', '11111111-1111-4111-8111-111111111111', '96a00000-0000-4000-8000-000000000001',
+   '00000000-0000-4000-8000-0000000000a2', 'idem-96-6', 'uav-doc-expert', 'running', 'internal', 3),
+  ('96b00000-0000-4000-8000-000000000007', '11111111-1111-4111-8111-111111111111', '96a00000-0000-4000-8000-000000000001',
+   '00000000-0000-4000-8000-0000000000a2', 'idem-96-7', 'uav-doc-expert', 'running', 'internal', 3);
 
 -- Each helper answers 'ok' or the function's result, or the SQLSTATE it raised.
 create function pg_temp.append(
@@ -310,24 +315,47 @@ select is(pg_temp.outcome('96b00000-0000-4000-8000-000000000004', 'delivered'),
 select is(pg_temp.outcome('96b00000-0000-4000-8000-000000000004', 'withheld'),
   'recorded', '69 and withheld is recorded for it');
 
--- ---------------------------------------------------------------- 70-78 append-only, even for the owner
+-- ---------------------------------------------------------------- 70-73 audit first, then complete (D-9)
+select is(pg_temp.commit_run('96b00000-0000-4000-8000-000000000001'),
+  'already_committed', '70 a repeat commit after completion still answers already_committed');
+do $$
+begin
+  perform pg_temp.append('96b00000-0000-4000-8000-000000000006', 'r6:1:compose');
+end;
+$$;
+update public.agent_runs
+   set status = 'answered', answer_status = 'answered', completed_at = now(),
+       answer_json = '{"summary":"Synthetic answer.","claims":[],"unknowns":[]}'
+ where id = '96b00000-0000-4000-8000-000000000006';
+update public.agent_runs set status = 'unavailable', completed_at = now()
+ where id = '96b00000-0000-4000-8000-000000000007';
+select is(pg_temp.commit_run('96b00000-0000-4000-8000-000000000006', p_ids => array['r6:1:compose']),
+  '55000', '71 a first commit is refused once the answer is stored');
+select is(pg_temp.commit_run('96b00000-0000-4000-8000-000000000007', p_status => 'unavailable',
+                             p_marker => 'provider_unavailable'),
+  '55000', '72 and once the run was closed with no answer');
+select is((select count(*)::integer from public.run_audit_commits
+            where run_id in ('96b00000-0000-4000-8000-000000000006', '96b00000-0000-4000-8000-000000000007')),
+  0, '73 neither refusal left a commit');
+
+-- ---------------------------------------------------------------- 74-82 append-only, even for the owner
 select throws_ok('update public.run_audit_attempts set outcome = ''answered''', '23514', null,
-  '70 attempts cannot be updated');
-select throws_ok('delete from public.run_audit_attempts', '23514', null, '71 or deleted');
+  '74 attempts cannot be updated');
+select throws_ok('delete from public.run_audit_attempts', '23514', null, '75 or deleted');
 select throws_ok('update public.run_audit_commits set answer_status = ''refused''', '23514', null,
-  '72 commits cannot be updated');
-select throws_ok('delete from public.run_audit_commits where attempt_count = 0', '23514', null, '73 or deleted');
+  '76 commits cannot be updated');
+select throws_ok('delete from public.run_audit_commits where attempt_count = 0', '23514', null, '77 or deleted');
 select throws_ok('update public.run_audit_outcomes set outcome = ''delivered''', '23514', null,
-  '74 outcomes cannot be updated');
-select throws_ok('delete from public.run_audit_outcomes', '23514', null, '75 or deleted');
-select throws_ok('truncate public.run_audit_attempts', '23514', null, '76 truncate is refused too');
+  '78 outcomes cannot be updated');
+select throws_ok('delete from public.run_audit_outcomes', '23514', null, '79 or deleted');
+select throws_ok('truncate public.run_audit_attempts', '23514', null, '80 truncate is refused too');
 select throws_ok(
   'delete from public.agent_runs where id = ''96b00000-0000-4000-8000-000000000003''', '23503', null,
-  '77 an audited run cannot be deleted from under its audit');
+  '81 an audited run cannot be deleted from under its audit');
 select is((select count(*)::integer from public.run_audit_attempts)
           + (select count(*)::integer from public.run_audit_commits)
           + (select count(*)::integer from public.run_audit_outcomes),
-  10, '78 every row is still there: 3 attempts, 4 commits, 3 outcomes');
+  11, '82 every row is still there: 4 attempts, 4 commits, 3 outcomes');
 
 select * from finish();
 rollback;
