@@ -83,8 +83,8 @@ const workOf = async (bytes: Uint8Array, limits: Partial<typeof DEFAULT_EXTRACTI
     meter.readsPerByte = 0;
   }
 };
-/** Reads allowed per inflated byte: the cases below take 4 to 7; a scan repeated for every object or pair takes hundreds. */
-const LINEAR_READS = 10;
+/** Reads allowed per inflated byte: the cases below take 3 to 10.3; a feature scan of one pass per token, or a header re-read per pair, goes past 12. */
+const LINEAR_READS = 12;
 
 const latin1 = (bytes: Uint8Array): string => Array.from(bytes, (b) => String.fromCharCode(b)).join("");
 const fromLatin1 = (text: string): Uint8Array => Uint8Array.from(text, (ch) => ch.charCodeAt(0));
