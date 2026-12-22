@@ -5,6 +5,7 @@ import type { TenantResolution } from "@/platform/tenancy/resolve-tenant-context
 
 import { buildSyntheticPdf, sha256Hex, syntheticExecutableBytes } from "./fixtures";
 import type { ObjectStore } from "./object-store";
+import { buildStoredZip } from "./ooxml-zip";
 import {
   handleCompleteUpload,
   handleCreateUpload,
@@ -789,6 +790,20 @@ describe("POST /api/knowledge/uploads/:id/complete", () => {
       expect(fake.removes, testCase.label).toEqual([objectRef]);
       expect(objects.has(objectRef), testCase.label).toBe(false);
     }
+  });
+
+  it("an unsupported file type gets the exact safe answer and nothing is half-ingested (T-212)", async () => {
+    // A well-formed ZIP that is not an Office document: a real type the pipeline does not take.
+    const bytes = buildStoredZip([{ name: "synthetic-notes.txt", body: "Synthetic unsupported payload." }]);
+    const { response, body, fake, objectRef } = await capture(bytes);
+    expect(response.status).toBe(415);
+    expect(body).toEqual({ error: { code: "unsupported_type", message: "That file type cannot be added yet." } });
+    expect(fake.versions).toHaveLength(0);
+    expect(fake.jobs).toHaveLength(0);
+    expect(fake.outbox).toHaveLength(0);
+    const session = fake.sessions.values().next().value;
+    expect(session).toMatchObject({ state: "quarantined", reasonCode: "unsupported_type", sourceId: null, sourceVersionId: null });
+    expect(fake.removes).toEqual([objectRef]);
   });
 
   it("a refused object is gone; an accepted one stays in place (#40 item 5)", async () => {
