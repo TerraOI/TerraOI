@@ -37,6 +37,10 @@ import { createTokenCipher, type SessionStore, type StoredSession } from "@/plat
  * - **Access removed, or the policy revision moved, between the start of a run and its delivery**
  *   (part of the "membership revoked mid-session" row).
  *
+ * And one T-104 leg on the same listeners (#718): **the browser disconnects mid-run, then sends the
+ * same request again.** The panel uses a fresh key for every question, so an employee who reloads the
+ * page sees the stored run through the chat history instead, which this file does not exercise.
+ *
  * **What is real.** The merged `chatRequest` handler, the envelope, `prepareChat` and `streamChat`,
  * the SSE transport, the session reader, and from `buildChatHttpDeps` the PostgREST chat store and
  * the pre-delivery re-check, which both speak to the database listener over a socket. Compose, pass-1
@@ -152,6 +156,8 @@ const provider = {
   calls: [] as string[],
   /** Runs when the compose call arrives: after the run started, before anything is delivered. */
   onCompose: null as (() => void) | null,
+  /** When set, the compose reply waits for it: the model is still working. */
+  hold: null as Promise<void> | null,
 };
 const meter = recordingMeter();
 
@@ -179,6 +185,10 @@ let providerBase = "";
 let deps: ChatHttpDeps;
 let cookie = "";
 let outcomes: ChatHandled["outcome"][] = [];
+/** What the handler asked the Worker to keep alive after the response (`ctx.waitUntil`). */
+const keptAlive: Promise<unknown>[] = [];
+/** Resolves once per client that went away early, after the response body was cancelled. */
+const disconnected: Promise<void>[] = [];
 const search = searchReturning();
 
 async function body(req: IncomingMessage): Promise<string> {
@@ -187,17 +197,30 @@ async function body(req: IncomingMessage): Promise<string> {
   return raw;
 }
 
-/** Stands in for the Next/OpenNext adapter, as `forged-history.loopback.test.ts` does. */
+/**
+ * Stands in for the Next/OpenNext adapter, as `forged-history.loopback.test.ts` does. A client that
+ * goes away aborts the request's signal and cancels the response body, the two ways a handler can see it.
+ */
 async function serveChat(req: IncomingMessage, res: ServerResponse): Promise<void> {
   const headers = new Headers();
   for (const [name, value] of Object.entries(req.headers)) {
     if (typeof value === "string" && !["host", "connection", "keep-alive", "transfer-encoding"].includes(name)) headers.set(name, value);
   }
-  const request = new Request(`${TENANT_ORIGIN}${req.url ?? "/"}`, { method: req.method, headers, body: await body(req) });
+  const client = new AbortController();
+  const gone = new Promise<void>((resolve) => {
+    res.once("close", () => {
+      if (res.writableFinished) return;
+      client.abort();
+      resolve();
+    });
+  });
+  const request = new Request(`${TENANT_ORIGIN}${req.url ?? "/"}`, { method: req.method, headers, body: await body(req), signal: client.signal });
   const handled = await chatRequest(request, deps);
   outcomes.push(handled.outcome);
   res.writeHead(handled.response.status, Object.fromEntries(handled.response.headers));
-  if (handled.response.body !== null) for await (const chunk of handled.response.body) res.write(chunk);
+  const reader = handled.response.body?.getReader();
+  disconnected.push(gone.then(() => reader?.cancel()));
+  for (let next = await reader?.read(); next !== undefined && !next.done; next = await reader?.read()) res.write(next.value);
   res.end();
 }
 
@@ -222,8 +245,10 @@ beforeAll(async () => {
     void body(req).then((raw) => {
       provider.calls.push(raw);
       provider.onCompose?.();
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ text: composeCandidate(CHUNK_TEXT, CHUNK_ONE, SOURCE_VERSION_PUBLIC) }));
+      void Promise.resolve(provider.hold).then(() => {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ text: composeCandidate(CHUNK_TEXT, CHUNK_ONE, SOURCE_VERSION_PUBLIC) }));
+      });
     });
   });
   chatServer = createServer((req, res) => void serveChat(req, res));
@@ -273,6 +298,7 @@ beforeAll(async () => {
     ...production,
     session: buildSessionReader(env, {}, ports),
     catalog: catalogWith({ expertKey: EXPERT_KEY, serviceKey: SERVICE_KEY }),
+    waitUntil: (task) => void keptAlive.push(task),
     // The store and the re-check stay production's; only the search and the gateway are swapped in.
     runDeps: (context, accessToken) => ({ ...production.runDeps(context, accessToken), search, gateway: bundle }),
   };
@@ -295,10 +321,13 @@ beforeEach(() => {
   db.afterRecheck = null;
   provider.calls.length = 0;
   provider.onCompose = null;
+  provider.hold = null;
   meter.reserveCalls.length = 0;
   meter.events.length = 0;
   search.searches.length = 0;
   outcomes = [];
+  keptAlive.length = 0;
+  disconnected.length = 0;
 });
 
 // ---------------------------------------------------------------- one turn over the socket
@@ -308,8 +337,8 @@ interface Turn {
   answer: Answer;
 }
 
-async function submit(idempotencyKey: string): Promise<Turn> {
-  const response = await fetch(`${chatBase}/api/chat`, {
+function send(idempotencyKey: string, signal: AbortSignal): Promise<Response> {
+  return fetch(`${chatBase}/api/chat`, {
     method: "POST",
     headers: { "content-type": "application/json", origin: TENANT_ORIGIN, cookie },
     body: JSON.stringify({
@@ -319,8 +348,12 @@ async function submit(idempotencyKey: string): Promise<Turn> {
       expertKey: EXPERT_KEY,
       messages: [{ role: "user", parts: [{ type: "text", text: QUESTION }] }],
     }),
-    signal: AbortSignal.timeout(4_000),
+    signal,
   });
+}
+
+async function submit(idempotencyKey: string): Promise<Turn> {
+  const response = await send(idempotencyKey, AbortSignal.timeout(4_000));
   const raw = await response.text();
   const frames = raw
     .split("\n\n")
@@ -452,5 +485,72 @@ describe(`T-402 access removed or policy revision moved after the run starts, be
     expectWithheld(turn, "unavailable");
     expect(rpcCalls("current_policy_revision_v1").map((call) => call.status)).toEqual([200]);
     expect(rpcCalls(CHAT_RPCS.completeRun).map((call) => call.status)).toEqual([403]);
+  });
+});
+
+describe(`T-104 the browser disconnects while the model composes, then sends the same request again (#718) — ${LABEL}`, () => {
+  /** Starts a turn, closes its socket once the model has the question, and leaves the model working. */
+  async function disconnectMidRun(idempotencyKey: string): Promise<{ finishModel: () => void }> {
+    let finishModel = (): void => undefined;
+    provider.hold = new Promise((resolve) => {
+      finishModel = resolve;
+    });
+    const composing = new Promise<void>((resolve) => {
+      provider.onCompose = resolve;
+    });
+    const browser = new AbortController();
+    const response = await send(idempotencyKey, browser.signal);
+    await composing;
+    browser.abort();
+    await expect(response.text()).rejects.toThrow();
+    // The server saw the socket close, with the run unfinished and nothing stored.
+    await disconnected[0];
+    expect([...db.runs.values()]).toMatchObject([{ status: "running", answer: null }]);
+    expect(rpcCalls(CHAT_RPCS.completeRun)).toHaveLength(0);
+    return { finishModel };
+  }
+
+  /** One run, one retrieval, one model call, one reservation and one durable write, however often it was asked. */
+  function expectRanOnce(): void {
+    expect(db.runs.size).toBe(1);
+    expect(search.searches).toHaveLength(1);
+    expect(provider.calls).toHaveLength(1);
+    expect(meter.reserveCalls).toHaveLength(1);
+    expect(meter.events.filter((event) => event.startsWith("reconcile:"))).toHaveLength(1);
+    expect(rpcCalls(CHAT_RPCS.completeRun).map((call) => call.status)).toEqual([200]);
+  }
+
+  it("the run the Worker was asked to keep alive finishes and is stored, and the repeated request gets that answer without a second model call", async () => {
+    const { finishModel } = await disconnectMidRun("idem-gone-0001");
+    finishModel();
+
+    expect(keptAlive).toHaveLength(1);
+    await expect(keptAlive[0]).resolves.toMatchObject({ kind: "delivered", status: "answered", persisted: true });
+    const [stored] = [...db.runs.values()];
+    expect(stored?.status).toBe("answered");
+
+    const repeat = await submit("idem-gone-0001");
+    expectComposed(repeat);
+    expect(repeat.frames).toHaveLength(1);
+    expect(repeat.answer).toEqual(stored?.answer);
+    expect(repeat.answer.runId).toBe(stored?.id);
+    expectRanOnce();
+  });
+
+  it("a repeat while the model is still working is told unavailable and starts nothing; the first run still finishes", async () => {
+    const { finishModel } = await disconnectMidRun("idem-gone-0002");
+
+    const early = await submit("idem-gone-0002");
+    expect(early.frames).toHaveLength(1);
+    expect(early.answer).toMatchObject({ status: "unavailable", refusalKey: "unavailable", claims: [] });
+    expect(early.raw).not.toContain(CHUNK_TEXT);
+    expect(rpcCalls(CHAT_RPCS.completeRun)).toHaveLength(0);
+
+    finishModel();
+    await expect(keptAlive[0]).resolves.toMatchObject({ kind: "delivered", status: "answered", persisted: true });
+    const late = await submit("idem-gone-0002");
+    expectComposed(late);
+    expect(late.answer.runId).toBe(early.answer.runId);
+    expectRanOnce();
   });
 });
