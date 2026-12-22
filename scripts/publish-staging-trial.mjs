@@ -25,6 +25,8 @@ const USAGE = [
   "usage: node scripts/publish-staging-trial.mjs --expert <key> --version <exact-version> --reason <text> [--apply]",
   "",
   "owner only, staging only (#297 D-5). Without --apply it is a dry run in a read-only transaction.",
+  "a trial permanently uses up the version on staging for the gated F36 publication, so prefer a",
+  "version registered only for the trial.",
   "reads, and never prints:",
   "  SUPABASE_STAGING_PROJECT_REF   the staging project's ref",
   "  OWNER_DB_URL                   the staging project's owner DSN (direct or pooler), password included;",
@@ -129,22 +131,17 @@ async function loadRelease(query, { expertKey, version, apply }) {
     throw new Refusal(`that version is already published (since ${isoDate(row.published_at)}, UTC). Nothing to do; if an earlier trial did it, check that docs/status/ records it`);
   }
   if (row.status !== "registered") throw new Refusal(`that version is ${row.status}, and only a registered version can be published`);
-  if (!["draft", "published"].includes(row.prompt_status)) throw new Refusal(`its prompt is ${row.prompt_status} and cannot be published`);
+  // The insert guard already required a published prompt, so the only other state it can reach is retired.
+  if (row.prompt_status !== "published") throw new Refusal(`its prompt is ${row.prompt_status}, so chat could not serve it`);
   return row;
 }
 
 /**
- * The only write. T-312's F36 function may add columns or guards to these tables: change this function
- * to match, and never switch a guard off. A trigger that refuses is reported by its SQLSTATE.
+ * The only write: the expert status. The guard trigger sets published_at. It never calls F36's gated
+ * function and never writes that function's publication record, because a trial has no evidence to
+ * record. If F36 adds columns or guards here, change this function to match, and never switch one off.
  */
-async function writePublication(query, { expertKey, version }, release) {
-  if (release.prompt_status === "draft") {
-    const prompts = await query(
-      "update public.prompt_templates set status = 'published' where id = $1 and version = $2 and status = 'draft' returning status",
-      [release.prompt_id, release.prompt_version],
-    );
-    if (prompts.length !== 1 || prompts[0].status !== "published") throw new Refusal("the prompt did not read back as published");
-  }
+async function writePublication(query, { expertKey, version }) {
   const experts = await query(
     "update public.expert_definitions set status = 'published' where expert_key = $1 and version = $2 and status = 'registered' returning status, published_at",
     [expertKey, version],
@@ -155,6 +152,9 @@ async function writePublication(query, { expertKey, version }, release) {
   return experts[0].published_at;
 }
 
+/** Shown by the dry run, after an apply and in the record. The guard trigger makes it permanent. */
+const USES_UP = "This permanently uses up that version on staging for the gated F36 publication: it cannot go back to registered, only be withdrawn for good";
+
 const isoDate = (value) => new Date(value).toISOString().slice(0, 10);
 
 /** One row for the evidence register in docs/status/YYYY-Www.md. */
@@ -163,7 +163,7 @@ export function trialRecord({ expertKey, version, reason, publishedAt }) {
   return (
     "| **STAGING TRIAL publication (#297 D-5); not F36 or M1-PILOT evidence** " +
     `| \`${expertKey}\` version \`${version}\` published on the staging project on ${isoDate(publishedAt)} (UTC) | Observed ` +
-    `| Reason: ${text}. Published by the owner with \`scripts/publish-staging-trial.mjs\` before eval cases were approved, as an exception to F36. No eval run or approval stands behind it |`
+    `| Reason: ${text}. Published by the owner with \`scripts/publish-staging-trial.mjs\` before eval cases were approved, as an exception to F36. No eval run or approval stands behind it. ${USES_UP} |`
   );
 }
 
@@ -223,18 +223,20 @@ export async function run({ argv, env, connect = connectWithPostgres, log = cons
     const { release, publishedAt } = await client.transaction(request.apply ? "read write" : "read only", async (query) => {
       await assertStagingDatabase(query, routes);
       const found = await loadRelease(query, request);
-      return { release: found, publishedAt: request.apply ? await writePublication(query, request, found) : null };
+      return { release: found, publishedAt: request.apply ? await writePublication(query, request) : null };
     });
 
     const name = `${request.expertKey}@${request.version}`;
     const prompt = `${release.prompt_id}@${release.prompt_version}`;
     if (!request.apply) {
       log(`DRY RUN, nothing was changed. --apply would publish ${name} on staging, for every tenant entitled to it.`);
-      log(release.prompt_status === "draft" ? `It would also publish its prompt ${prompt}.` : `Its prompt ${prompt} is already published.`);
-      log("This is one-way: a published version cannot go back to registered, only be withdrawn for good.");
+      log(`Its prompt ${prompt} is already published.`);
+      log(`${USES_UP}.`);
+      log("A version registered only for the trial is the safer choice.");
       return 0;
     }
     log(`published ${name} on staging as a trial (prompt ${prompt}).`);
+    log(`${USES_UP}. A version registered only for the trial is the safer choice.`);
     log("Paste this row into the evidence register of this week's docs/status/YYYY-Www.md:");
     log("");
     log(trialRecord({ ...request, publishedAt }));

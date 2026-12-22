@@ -48,11 +48,6 @@ function fakeDb({ status = "registered", promptStatus = "published", hosts = ["c
         }
         if (mode !== "read write") throw Object.assign(new Error("read-only"), { code: "25006" });
         db.writes.push({ text, params });
-        if (/^update public\.prompt_templates/.test(text)) {
-          if (work.promptStatus !== "draft") return [];
-          work.promptStatus = "published";
-          return [{ status: "published" }];
-        }
         if (/^update public\.expert_definitions/.test(text)) {
           if (work.status !== "registered") return [];
           work.status = "published";
@@ -192,14 +187,15 @@ describe("the second identity check, read from the database before any write", (
 
 describe("dry run", () => {
   it("uses a read-only transaction, writes nothing and prints no record", async () => {
-    const { code, printed, db } = await invoke({ db: fakeDb({ promptStatus: "draft" }) });
+    const { code, printed, db } = await invoke({ db: fakeDb() });
     expect(code).toBe(0);
     expect(db.modes).toEqual(["read only"]);
     expect(db.writes).toEqual([]);
-    expect(db.state).toMatchObject({ status: "registered", promptStatus: "draft" });
+    expect(db.state.status).toBe("registered");
     expect(printed).toMatch(/dry run/i);
     expect(printed).toMatch(/uav-expert-system@1\.0\.0/);
-    expect(printed).toMatch(/cannot go back to registered/);
+    expect(printed).toMatch(/permanently uses up that version on staging for the gated F36 publication/);
+    expect(printed).toMatch(/registered only for the trial is the safer choice/);
     expect(printed).not.toContain("| Observed |");
     expect(db.end).toHaveBeenCalledTimes(1);
   });
@@ -214,32 +210,25 @@ describe("dry run", () => {
 describe("apply", () => {
   const argv = [...ARGV, "--apply"];
 
-  it("publishes only the named version in one transaction, and leaves a published prompt alone", async () => {
+  it("changes only the named version's status, in one transaction", async () => {
     const { code, db } = await invoke({ argv });
     expect(code).toBe(0);
     expect(db.modes).toEqual(["read write"]);
     expect(db.writes).toHaveLength(1);
-    expect(db.writes[0].text).toMatch(/^update public\.expert_definitions/);
+    expect(db.writes[0].text).toMatch(/^update public\.expert_definitions set status = 'published' where /);
     expect(db.writes[0].params).toEqual(["uav-expert", "1.0.0"]);
     expect(db.state.status).toBe("published");
     expect(db.end).toHaveBeenCalledTimes(1);
-  });
-
-  it("publishes a draft prompt first, in the same transaction", async () => {
-    const { code, db } = await invoke({ argv, db: fakeDb({ promptStatus: "draft" }) });
-    expect(code).toBe(0);
-    expect(db.modes).toHaveLength(1);
-    expect(db.writes.map((w) => w.text.split(" ")[1])).toEqual(["public.prompt_templates", "public.expert_definitions"]);
-    expect(db.writes[0].params).toEqual(["uav-expert-system", "1.0.0"]);
-    expect(db.state).toMatchObject({ status: "published", promptStatus: "published" });
   });
 
   it("prints the docs/status record, dated by the database and labelled as a trial", async () => {
     const { printed } = await invoke({ argv });
     expect(printed).toContain(
       "| **STAGING TRIAL publication (#297 D-5); not F36 or M1-PILOT evidence** | `uav-expert` version `1.0.0` published on the staging project on 2026-12-22 (UTC) | Observed | " +
-        "Reason: end-to-end chat test. Published by the owner with `scripts/publish-staging-trial.mjs` before eval cases were approved, as an exception to F36. No eval run or approval stands behind it |",
+        "Reason: end-to-end chat test. Published by the owner with `scripts/publish-staging-trial.mjs` before eval cases were approved, as an exception to F36. No eval run or approval stands behind it. " +
+        "This permanently uses up that version on staging for the gated F36 publication: it cannot go back to registered, only be withdrawn for good |",
     );
+    expect(printed.split("\n").filter((l) => !l.startsWith("|")).join("\n")).toMatch(/permanently uses up.*safer choice/);
     expect(printed).toMatch(/docs\/status\//);
   });
 
@@ -259,9 +248,8 @@ describe("apply", () => {
     });
   }
 
-  it("rolls the prompt back when the expert write is refused, and keeps only the SQLSTATE", async () => {
+  it("rolls back when the write is refused, and keeps only the SQLSTATE", async () => {
     const db = fakeDb({
-      promptStatus: "draft",
       fail: (text) => /^update public\.expert_definitions/.test(text)
         && Object.assign(new Error(`guard text ${PASSWORD}`), { code: "23514" }),
     });
@@ -271,8 +259,25 @@ describe("apply", () => {
     expect(printed).toMatch(/rolled back/);
     expect(printed).not.toMatch(/guard text/);
     expect(printed).not.toContain("| Observed |");
-    expect(db.state).toMatchObject({ status: "registered", promptStatus: "draft" });
+    expect(db.state.status).toBe("registered");
     expect(db.end).toHaveBeenCalledTimes(1);
+  });
+
+  it("rolls the write back when it does not read back as published", async () => {
+    const db = fakeDb();
+    const { connect } = db;
+    db.connect = (target) => {
+      const client = connect(target);
+      return { ...client, transaction: (mode, fn) => client.transaction(mode, (query) => fn(async (text, params) => {
+        const rows = await query(text, params);
+        return text.startsWith("update") ? [] : rows;
+      })) };
+    };
+    const { code, printed } = await invoke({ argv, db });
+    expect(code).toBe(1);
+    expect(db.writes).toHaveLength(1);
+    expect(db.state.status).toBe("registered");
+    expect(printed).not.toContain("| Observed |");
   });
 
   it("does not claim a rollback when the connection drops, since COMMIT may have landed", async () => {
@@ -348,8 +353,8 @@ describe("the ruling's limits", () => {
     }
   });
 
-  it("the script turns no guard off and touches no eval table", () => {
+  it("the script turns no guard off and touches no eval or F36 record", () => {
     const source = readFileSync(path.join(root, "scripts/publish-staging-trial.mjs"), "utf8");
-    expect(source).not.toMatch(/disable\s+trigger|session_replication_role|drop\s+constraint|eval_(runs|results|cases|reviews)/i);
+    expect(source).not.toMatch(/disable\s+trigger|session_replication_role|drop\s+constraint|eval_(runs|results|cases|reviews)|expert_publications|publish_expert_release/i);
   });
 });
