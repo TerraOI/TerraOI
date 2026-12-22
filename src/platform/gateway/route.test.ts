@@ -249,7 +249,7 @@ describe("clearance filter (plan §12.4, TOI-ADR-12)", () => {
 
   it("client_confidential with the box offline goes to Claude, the plan's stated consequence", () => {
     const book = new CircuitBook({ openAfterFailures: 1, cooldownMs: 30_000 });
-    book.recordFailure("local_box", T0);
+    book.recordFailure("local_box", T0, "server_error");
     const decision = route(
       { task: "compose", dataClass: "client_confidential", chain: FULL_COMPOSE_CHAIN, nowMs: T0 + 1 },
       { book },
@@ -442,8 +442,8 @@ describe("verify chain (issue #9, plan §12.1, §12.4 (d)/(e))", () => {
 describe("health, circuits and quota (plan §12.4 (b)/(c), F37)", () => {
   it("an open circuit is skipped and closes after a successful health check", () => {
     const book = new CircuitBook({ openAfterFailures: 2, cooldownMs: 30_000 });
-    book.recordFailure("local_box", T0);
-    book.recordFailure("local_box", T0 + 100);
+    book.recordFailure("local_box", T0, "server_error");
+    book.recordFailure("local_box", T0 + 100, "server_error");
 
     const blocked = route(
       { task: "compose", dataClass: "public", chain: ["local_box"], nowMs: T0 + 200 },

@@ -25,6 +25,11 @@ These supersede anything below that disagrees. From the T-402 finding [#459](htt
 
 [#684 ruling](https://github.com/TerraOI/TerraOI/issues/684#issuecomment-7964990001): [T-102](./T-102-magic-link-signin.md) builds the 10-minute token margin for chat, including its one-line change in this packet's `src/platform/chat/adapters.ts` (`buildSessionReader`).
 
+[#679 ruling](https://github.com/TerraOI/TerraOI/issues/679#issuecomment-7965055529), database half. Must be on `main` before launch; does not block PR-6a.
+- **`chat_load_conversation_v1` returns the run's question.** One new migration, which this packet may add, replaces the function so the run object gains `userMessageId` from `agent_runs.user_message_id`. Nothing else in it changes.
+- **Merges second:** only after [T-203](./T-203-chat-ux.md)'s reader PR is on `main` and, once an environment is live, deployed there. `RunSummaryShape` is a strict object and deploys apply migrations first, so the other order breaks saved conversations.
+- **Tests first (pgTAP `035`):** with two overlapping runs, each returned run carries the id of the question that started it; the owner-only refusal is unchanged.
+
 ## Goal
 An employee picks an expert, asks a question on the tenant origin, sees typed progress events, and
 receives only a **verified, audited** answer with citations — the walking-skeleton end of the loop,

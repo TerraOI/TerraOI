@@ -32,7 +32,16 @@ export interface EmbeddingAdapter {
 
 export type EmbeddingAdapterOutcome =
   | { ok: true; vectors: readonly (readonly number[])[] }
-  | { ok: false; kind: ProviderFailureKind };
+  | { ok: false; kind: EmbeddingFailureKind };
+
+/**
+ * `request_rejected`: a 4xx about the request itself (400, 413, 422 …), which `classifyStatus` files
+ * under `provider_denied` with 401 and 403. The chained gateway advances for either; here they differ,
+ * because a refused key stops every document and a refused request may be one document's.
+ *
+ * `empty_reply`: a complete 200 with no body. Worth another try, and not an outage if it repeats.
+ */
+export type EmbeddingFailureKind = ProviderFailureKind | "request_rejected" | "empty_reply";
 
 export interface PinnedEmbedDeps {
   adapters: ReadonlyMap<ProviderKey, EmbeddingAdapter>;
@@ -46,7 +55,34 @@ export type EmbedUnavailableReason =
   | "index_not_active"
   | "provider_switch_unreadable"
   | "switched_off"
-  | ProviderFailureKind;
+  | EmbeddingFailureKind;
+
+/**
+ * Whose failure it is, so the caller knows what may be retried without limit (#552):
+ * - `route`: an outage. Every document meets it, and waiting is the answer.
+ * - `index`: one organisation's index row does not match this deployment.
+ * - `document`: may repeat for this document alone, so its retries must be bounded.
+ */
+export type EmbedFailureScope = "route" | "index" | "document";
+
+export const EMBED_FAILURE_SCOPE: Readonly<Record<EmbedUnavailableReason, EmbedFailureScope>> = {
+  switched_off: "route",
+  provider_switch_unreadable: "route",
+  connection: "route",
+  rate_limited: "route",
+  server_error: "route",
+  provider_denied: "route",
+  no_adapter: "index",
+  index_route_mismatch: "index",
+  index_not_active: "index",
+  timeout: "document",
+  request_rejected: "document",
+  invalid_output: "document",
+  empty_reply: "document",
+  context_overflow: "document",
+  possibly_truncated: "document",
+  invalid_request: "document",
+};
 
 export type PinnedEmbedResult =
   /** `lexicalOnly`: chunk ids the index is not cleared for; they were not sent. */
@@ -65,12 +101,14 @@ const REQUEST_TIMEOUT_MS = 30_000;
 /** Whole document. Well inside the worker's 300-second lease. */
 const DEFAULT_DEADLINE_MS = 120_000;
 const RETRY_DELAYS_MS = [500, 2_000];
+const SWITCH_TIMEOUT_MS = 10_000;
 
-const RETRYABLE: ReadonlySet<ProviderFailureKind> = new Set([
+const RETRYABLE: ReadonlySet<EmbeddingFailureKind> = new Set([
   "connection",
   "timeout",
   "rate_limited",
   "server_error",
+  "empty_reply",
 ]);
 
 function toBatches(chunks: readonly ChunkToEmbed[]): ChunkToEmbed[][] {
@@ -142,22 +180,36 @@ export async function embedPinned(
     }
   }
 
-  const state = await readSwitch(deps.providerSwitches, index.providerKey, deadlineAt - Date.now());
-  if (state === null) return unavailable("provider_switch_unreadable");
-  if (state === "off") return unavailable("switched_off");
-
   const vectors = new Map<string, readonly number[]>();
-  for (const batch of toBatches(chunks.filter((_, position) => plan[position]?.kind === "embed"))) {
+  const pending = toBatches(chunks.filter((_, position) => plan[position]?.kind === "embed"));
+  let sent = false;
+  for (let batch = pending.shift(); batch !== undefined; batch = pending.shift()) {
+    // Read for every batch, so switching off stops a long document part-way (#297 D-14).
+    const switchMs = deadlineAt - Date.now();
+    const state = await readSwitch(deps.providerSwitches, index.providerKey, Math.min(SWITCH_TIMEOUT_MS, switchMs));
+    if (state === null) {
+      // Out of time after earlier batches is a slow document, not a fault of the switch.
+      return unavailable(sent && Date.now() >= deadlineAt ? "timeout" : "provider_switch_unreadable");
+    }
+    if (state === "off") return unavailable("switched_off");
+
     const texts = batch.map((chunk) => chunk.text);
     for (let attempt = 1; ; attempt += 1) {
       const remainingMs = deadlineAt - Date.now();
       if (remainingMs <= 0) return unavailable("timeout");
+      sent = true;
       const reply = await adapter.embed({ texts, timeoutMs: Math.min(REQUEST_TIMEOUT_MS, remainingMs) });
       if (reply.ok) {
         batch.forEach((chunk, position) => vectors.set(chunk.chunkId, reply.vectors[position] as readonly number[]));
         break;
       }
-      if (reply.kind === "context_overflow") return { outcome: "refused", reason: "input_too_long" };
+      if (reply.kind === "context_overflow") {
+        if (batch.length === 1) return { outcome: "refused", reason: "input_too_long" };
+        // Too long together says nothing about each text alone. Halving ends at single texts.
+        const half = Math.ceil(batch.length / 2);
+        pending.unshift(batch.slice(0, half), batch.slice(half));
+        break;
+      }
       if (!RETRYABLE.has(reply.kind) || attempt >= MAX_BATCH_TRIES) return unavailable(reply.kind);
       await sleep(RETRY_DELAYS_MS[attempt - 1] ?? 0);
     }
@@ -172,7 +224,6 @@ const M1_EMBEDDING_ROUTE: EmbeddingRoute = {
   dimensions: 1024,
   metric: "cosine",
 };
-const SWITCH_TIMEOUT_MS = 10_000;
 
 /** Names only; the owner sets the values (T-004 §20.8). */
 export interface EmbeddingEnv {

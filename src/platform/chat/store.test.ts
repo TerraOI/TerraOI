@@ -463,3 +463,66 @@ describe("a database refusal is named, not smoothed into an empty result", () =>
     expect(result).toEqual({ ok: false, kind: "backend", detail: "chat_get_run_v1:unparsable" });
   });
 });
+
+describe("the run object's question id (#679)", () => {
+  const uuid = "4a000000-0000-4000-8000-000000000001";
+  const question = "4a010000-0000-4000-8000-000000000001";
+
+  function load(extra: Record<string, unknown>) {
+    const run = {
+      id: RUN_ID,
+      status: "answered",
+      answerStatus: "answered",
+      dataClass: "internal",
+      policyRevision: 1,
+      expertVersions: [],
+      corpusGenerations: [],
+      asOf: "2026-11-13 09:00:00+00",
+      withheld: false,
+      answer: answeredFixture(RUN_ID),
+      ...extra,
+    };
+    const body = {
+      conversation: {
+        id: uuid,
+        expertKey: "gpr-field-officer",
+        projectId: null,
+        status: "open",
+        createdAt: "2026-11-13 09:00:00+00",
+        lastActivityAt: "2026-11-13 09:00:01+00",
+      },
+      messages: [
+        {
+          id: "4a020000-0000-4000-8000-000000000001",
+          seq: 1,
+          role: "assistant",
+          bodyText: "Synthetic.",
+          dataClass: "internal",
+          createdAt: "2026-11-13 09:00:01+00",
+          runId: RUN_ID,
+          run,
+        },
+      ],
+    };
+    const { store } = storeFor([{ status: 200, body: JSON.stringify(body) }]);
+    return store.loadConversation(context, { conversationId: uuid });
+  }
+
+  it.each([
+    ["an id", { userMessageId: question }, question],
+    ["null", { userMessageId: null }, null],
+    ["no key at all", {}, undefined],
+  ])("loads a history whose run carries %s", async (_name, extra, expected) => {
+    const history = await load(extra);
+    expect(history.ok).toBe(true);
+    if (!history.ok) return;
+    expect(history.value.messages[0]?.run?.userMessageId).toBe(expected);
+  });
+
+  it.each([
+    ["a question id that is not a uuid", { userMessageId: "not-a-uuid" }],
+    ["any other unknown key", { userMessageBody: "Synthetic." }],
+  ])("still refuses %s", async (_name, extra) => {
+    expect(await load(extra)).toEqual({ ok: false, kind: "backend", detail: "chat_load_conversation_v1:unparsable" });
+  });
+});
