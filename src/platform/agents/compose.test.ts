@@ -393,18 +393,12 @@ describe("a hung provider leaves time for the next one (issue #635)", () => {
     ]),
   ]);
 
-  it("asks each provider with a timeout below the stage deadline", async () => {
-    const h = depsOf({ local_box: [answered(good, "open-weights-alpha")] });
-    await composeAnswer(input(), h.deps);
-    const timeoutMs = adapterFor(h, "local_box").calls[0]?.timeoutMs;
-    expect(timeoutMs).toBeGreaterThan(0);
-    expect(timeoutMs).toBeLessThan(EXPERT.limits.stageDeadlineMs);
-  });
-
-  it("a first provider that uses its whole call timeout is followed by the second, which answers", async () => {
+  it("a hung first provider is cut off at half the stage, and the second answers in what is left", async () => {
     let now = T0;
+    const seen: number[] = [];
     const h = depsOf({ local_box: [], workers_ai: [answered(good, "hosted-beta")] });
     adapterFor(h, "local_box").complete = async (request) => {
+      seen.push(request.timeoutMs);
       now += request.timeoutMs;
       return failed("timeout", true);
     };
@@ -412,13 +406,28 @@ describe("a hung provider leaves time for the next one (issue #635)", () => {
       ...h.deps,
       clock: () => now,
     });
-    expect(adapterFor(h, "workers_ai").calls).toHaveLength(1);
+    expect(seen).toEqual([10_000]);
+    expect(adapterFor(h, "workers_ai").calls.map((c) => c.timeoutMs)).toEqual([10_000]);
     expect(audit.answeredBy).toMatchObject({ providerKey: "workers_ai" });
     expect(answer.status).toBe("answered");
   });
 
-  it("a one-millisecond stage still passes a positive timeout", async () => {
-    const h = depsOf({ local_box: [answered(good, "open-weights-alpha")] });
+  it("the only provider that can answer has the whole stage: a valid answer after 12 s is delivered", async () => {
+    let now = T0;
+    const h = depsOf({ local_box: [] });
+    adapterFor(h, "local_box").complete = async (request) => {
+      const needed = 12_000;
+      now += Math.min(needed, request.timeoutMs);
+      return needed <= request.timeoutMs
+        ? answered(good, "open-weights-alpha")
+        : failed("timeout", true);
+    };
+    const { answer } = await composeAnswer(input(), { ...h.deps, clock: () => now });
+    expect(answer.status).toBe("answered");
+  });
+
+  it("a one-millisecond stage still passes a positive timeout to a provider that is not the last", async () => {
+    const h = depsOf({ local_box: [answered(good, "open-weights-alpha")], workers_ai: [] });
     await composeAnswer(
       input({ expert: { ...EXPERT, limits: { ...EXPERT.limits, stageDeadlineMs: 1 } } }),
       h.deps,

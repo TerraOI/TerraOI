@@ -302,6 +302,97 @@ describe("a payload-caused failure never opens the shared circuit (issue #606)",
   }
 });
 
+describe("an attempt is cut short only while another provider can still be tried (issue #635)", () => {
+  const STAGE_MS = 20_000;
+  const ok = (model: string) => answered(JSON.stringify({ answer: "ok" }), model);
+  const timing = {
+    callTimeoutMs: STAGE_MS,
+    failoverTimeoutMs: STAGE_MS / 2,
+    stageDeadlineMs: STAGE_MS,
+  };
+
+  it("a hung first provider gets the shorter limit and the last one gets all the time left", async () => {
+    let now = T0;
+    const h = harness({ local_box: [], workers_ai: [ok("hosted-beta")] });
+    const box = adapterFor(h, "local_box");
+    const seen: number[] = [];
+    box.complete = async (request) => {
+      seen.push(request.timeoutMs);
+      now += request.timeoutMs;
+      return failed("timeout", true);
+    };
+    const result = await callModelGateway(
+      baseInput({ ...timing, chain: ["local_box", "workers_ai"] }),
+      { ...h.deps, clock: () => now },
+    );
+    if (!result.ok) throw new Error(`expected an answer, got ${result.reason}`);
+    expect(result.providerKey).toBe("workers_ai");
+    expect(seen).toEqual([10_000]);
+    expect(adapterFor(h, "workers_ai").calls.map((c) => c.timeoutMs)).toEqual([10_000]);
+  });
+
+  it("when the first provider refuses at once, the last one gets the whole remaining stage", async () => {
+    let now = T0;
+    const h = harness({ local_box: [], workers_ai: [ok("hosted-beta")] });
+    adapterFor(h, "local_box").complete = async () => {
+      now += 100;
+      return failed("connection");
+    };
+    await callModelGateway(
+      baseInput({ ...timing, chain: ["local_box", "workers_ai"] }),
+      { ...h.deps, clock: () => now },
+    );
+    expect(adapterFor(h, "workers_ai").calls.map((c) => c.timeoutMs)).toEqual([19_900]);
+  });
+
+  it("a later provider this payload may not reach does not shorten the only one that can answer", async () => {
+    const h = harness({ local_box: [ok("open-weights-alpha")], workers_ai: [] });
+    await callModelGateway(
+      baseInput({ ...timing, dataClass: "restricted", chain: ["local_box"] }),
+      h.deps,
+    );
+    const mixed = harness({ local_box: [ok("open-weights-alpha")], workers_ai: [] });
+    await callModelGateway(
+      baseInput({ ...timing, dataClass: "restricted", chain: ["local_box", "workers_ai"] }),
+      mixed.deps,
+    );
+    expect(adapterFor(h, "local_box").calls[0]?.timeoutMs).toBe(STAGE_MS);
+    expect(adapterFor(mixed, "local_box").calls[0]?.timeoutMs).toBe(STAGE_MS);
+  });
+
+  it("a later free provider that is out of allowance does not count, and nothing is held for it", async () => {
+    const book = createFreeAllowanceBook({ allowances: { workers_ai: 1 } });
+    const h = harness(
+      { local_box: [ok("open-weights-alpha")], workers_ai: [] },
+      { freeAllowances: book },
+    );
+    await callModelGateway(
+      baseInput({ ...timing, chain: ["local_box", "workers_ai"] }),
+      h.deps,
+    );
+    expect(adapterFor(h, "local_box").calls[0]?.timeoutMs).toBe(STAGE_MS);
+    expect(book.remaining("workers_ai")).toBe(1);
+  });
+
+  it("a later free provider that still has allowance does count", async () => {
+    const h = harness(
+      { local_box: [ok("open-weights-alpha")], workers_ai: [] },
+      { freeAllowances: createFreeAllowanceBook({ allowances: { workers_ai: 1_000_000 } }) },
+    );
+    await callModelGateway(
+      baseInput({ ...timing, chain: ["local_box", "workers_ai"] }),
+      h.deps,
+    );
+    expect(adapterFor(h, "local_box").calls[0]?.timeoutMs).toBe(STAGE_MS / 2);
+  });
+
+  it("without the shorter limit every attempt keeps the call timeout", async () => {
+    const h = harness({ local_box: [ok("open-weights-alpha")], workers_ai: [] });
+    await callModelGateway(baseInput({ chain: ["local_box", "workers_ai"] }), h.deps);
+    expect(adapterFor(h, "local_box").calls[0]?.timeoutMs).toBe(5_000);
+  });
+});
+
 describe("clearance is never relaxed to find a provider (AGENTS.md §4.3)", () => {
   it("a client_confidential payload produces zero calls to DeepSeek, OpenRouter and Workers AI", async () => {
     const h = harness({

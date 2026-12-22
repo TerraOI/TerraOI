@@ -117,6 +117,11 @@ interface GatewayCallInputBase<T> {
   messages: readonly ModelMessage[];
   maxOutputUnits: number;
   callTimeoutMs: number;
+  /**
+   * A shorter limit for an attempt that is not the last one possible, so a hung provider leaves time
+   * for the next (issue #635). The last provider that can be tried keeps `callTimeoutMs`.
+   */
+  failoverTimeoutMs?: number;
   stageDeadlineMs: number;
   /** The tenant's recorded narrowing, resolved server-side — never from a request (§12.4). */
   tenantPolicy?: Partial<ClearanceMatrix>;
@@ -590,6 +595,20 @@ export async function callModelGateway<T>(
       return fail("budget_authority_unavailable");
     }
 
+    const laterProviderRemains = decision.eligible.some(
+      (later) =>
+        later.chainPosition > entry.chainPosition &&
+        deps.adapters.has(later.providerKey) &&
+        // A free provider without the allowance for this call is skipped by the walk above.
+        (deps.freeAllowances === undefined ||
+          !isFreeTierProvider(later.providerKey) ||
+          deps.freeAllowances.predict(later.providerKey, maxUnits, []).status ===
+            "within_allowance"),
+    );
+    const attemptTimeoutMs =
+      laterProviderRemains && input.failoverTimeoutMs !== undefined
+        ? Math.min(input.callTimeoutMs, input.failoverTimeoutMs)
+        : input.callTimeoutMs;
     const remainingMs = Math.max(1, deadlineAtMs - clock());
     let outcome: AdapterCallOutcome;
     try {
@@ -603,7 +622,7 @@ export async function callModelGateway<T>(
         dataClass: input.dataClass,
         messages: input.messages,
         maxOutputUnits: input.maxOutputUnits,
-        timeoutMs: Math.min(input.callTimeoutMs, remainingMs),
+        timeoutMs: Math.min(attemptTimeoutMs, remainingMs),
       });
     } catch {
       // The request may have reached the provider. The error is dropped: it can carry provider text.
