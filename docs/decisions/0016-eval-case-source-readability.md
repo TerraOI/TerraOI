@@ -1,6 +1,6 @@
 # ADR-0016 Who may read an eval case: the source decides
 
-Status: **proposed** · Date: 2026-12-22 · Deciders: repository owner (all six questions on [#306](https://github.com/TerraOI/TerraOI/issues/306) ruled 2026-12-22, see Rulings; the status changes when the PR merges); Lane 2 (T-312, proposal and implementation)
+Status: **proposed** · Date: 2026-12-22 · Deciders: repository owner (six questions on [#306](https://github.com/TerraOI/TerraOI/issues/306) ruled 2026-12-22, see Rulings; one is open, see Open question; the status changes when the PR merges); Lane 2 (T-312, proposal and implementation)
 Plan refs: §4.3, §6.2, §14.1 (steps 1 and 3), §16; F08, F14, F34, F35; TOI-ADR-17
 Related: [ADR-0010](0010-eval-case-format.md) (where a case names its source), [ADR-0014](0014-reader-access-to-cited-objects.md) (published versions only, one empty answer)
 
@@ -28,6 +28,18 @@ All six were made by the repository owner on 2026-12-22, in the controlling chat
 
 Q2 follows T-312's acceptance ([lines 88-89](../tasks/T-312-eval-harness.md)) and the [format contract](../contracts/eval-case-format.md) (§3 and §5), which say such a case "re-queues for review". Neither needs amending.
 
+## Open question for the owner
+
+**Does the Q2 ruling cover the sources a pilot draft's rated answer cited?** The draft itself names no source, so `source_state` is `none` whatever happened to them. As built:
+
+- **Superseded:** the draft stays readable, shows no warning, and **can be approved**. For example, an answer cites version 1 of a manual, an employee suggests a correction, and version 2 is published. A reviewer can then approve a correction written against version 1.
+- **Revoked:** the draft is **hidden from everyone**, the source's own project included. It does not go back for review.
+
+Options:
+
+- **J. Leave it (recommended, built).** Pilot cases are never exported or scored, and the publication gate does not count them. Approved ones do count towards the exit report (#102), so that report can include a correction written against a replaced version. A revoked source keeps its draft hidden, as it hides the answer the draft came from.
+- **K. Extend Q2 to the cited sources.** The state would also come from `agent_run_evidence`, so both kinds of draft would go back to the source's audience, marked, and could not be approved. That audience could then read a draft from an answer that chat itself hides after the revocation. pgTAP `091` tests 30 and 39 would change.
+
 ## Decision
 
 1. **One function decides.** `eval_case_source_state(case id)` returns null when the case is withheld or does not exist. Otherwise it returns `none` (the case names no source), `current`, `superseded` or `revoked`. The caller must be in the audience of **every** source the case names, by `source_audience_allows`, the T-214 rule retrieval uses. One unreadable, foreign or malformed reference withholds the case. So does a version that was never published or is being deleted.
@@ -36,7 +48,8 @@ Q2 follows T-312's acceptance ([lines 88-89](../tasks/T-312-eval-harness.md)) an
    - **An approved case is reported as `drafted`, with no approver**, and the list leaves it out of `approved`. The approval that no longer counts stays in `eval_reviews` and is the latest review in the detail read. It cannot come back by itself: neither a revoked nor a superseded version can be published again.
    - **Approving it is refused** with `23514`, and the export omits it. Rejecting it is allowed, and clears the stored approval.
    - **Nobody outside the audience can tell it from an unknown id.** They get no row, and the same `42501` and message for every decision.
-   - **What stays readable** is the case itself and its reviews. `eval_results` of such a case are hidden, because their evidence can quote the source.
+   - **The stored row keeps its old values.** Someone in the audience who selects from `eval_cases` directly still sees `approved` and the approver, so a page must use the two reads.
+   - **What stays readable** is the case itself and its reviews. `eval_results` of such a case are hidden. After a revocation that is because their evidence can quote the source. After an ordinary new version it is only so that one rule covers both, and the cost is that reviewers lose sight of that case's past results. The rows are kept.
 4. **Cases with no expected source.** `public` and `internal` ones are visible to every reviewer: must-refuse, clarification and missing-source cases belong here. Higher classes are withheld (Q3).
 5. **Pilot drafts** name no expected source, but their question and correction come from an answer.
    - A draft is withheld when that answer cited a source the reader may not open, by the rule that withholds the answer itself (`source_version_is_readable`). That includes a revoked source: showing the draft would contradict the rule that hides the answer.
@@ -61,6 +74,8 @@ Q2 follows T-312's acceptance ([lines 88-89](../tasks/T-312-eval-harness.md)) an
   - `create_eval_case_draft_v1` reports a duplicate `case_key` even when the existing case is withheld. Case keys are guessable (`UAV-E012`), so this is an easy probe.
   - A `client_confidential` case that names only a tenant-wide public version is readable by every reviewer, because the class is not compared with the source. F34 copies the class from the source and cannot produce one, but a hand-made draft can.
   - A confidential pilot draft whose answer cited one project's source is readable by that project's reviewers, even if an earlier turn drew on another project.
+  - Q6 covers drafts above `internal` only. An `internal` pilot draft whose answer cited nothing is readable by every reviewer, even if an earlier turn cited an `internal` source limited to a project.
+  - A UUID in `expectedSource` that is not a source version, such as a chunk or collection id, withholds the case from everyone, and nothing can repair it (#674). No current writer produces one and no committed draft contains one.
   - A reviewer's `edits` are not checked for sources, so Site A text typed into a review of a public case is returned to every reviewer as the latest review. Settle that with #674.
 - [#548](https://github.com/TerraOI/TerraOI/issues/548) (what the runner measures) is unaffected.
 
