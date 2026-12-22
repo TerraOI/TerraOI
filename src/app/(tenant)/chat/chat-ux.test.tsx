@@ -166,6 +166,54 @@ describe("evidence panel (T-203)", () => {
     render(<ChatPanel experts={EXPERTS} initial={{ conversationId: CONVERSATION, expertKey: "gpr-field-officer", turns: [{ role: "assistant", answer, progress: [] }] }} />);
     expect(screen.getByText(/may disagree with each other/).textContent).toBe(`Possible conflict: ${conflict}`);
   });
+
+  describe("limitations sit under the claim they qualify (#705 N1)", () => {
+    const LIMITATION = "This point may have limits that are not described here.";
+
+    /** One claim per entry, each carrying that entry's limitations. */
+    function renderClaims(limitationsPerClaim: string[][], rest: Partial<Answer> = {}) {
+      const base = answeredFixture(RUN_ID);
+      const claims = limitationsPerClaim.map((limitations, index) => ({
+        ...base.claims[0]!,
+        id: `claim-${index + 1}`,
+        text: `Synthetic claim ${index + 1}.`,
+        limitations,
+      }));
+      const answer: Answer = { ...base, claims, ...rest };
+      render(<ChatPanel experts={EXPERTS} initial={{ conversationId: CONVERSATION, expertKey: "gpr-field-officer", turns: [{ role: "assistant", answer, progress: [] }] }} />);
+    }
+
+    function claimItem(index: number): HTMLElement {
+      return screen.getByText(`Synthetic claim ${index}.`).closest("li") as HTMLElement;
+    }
+
+    it("shows the same sentence once under each claim that carries it, and under no other", () => {
+      renderClaims([[LIMITATION], [], [LIMITATION]]);
+      expect(within(claimItem(1)).getAllByText(`Limitation: ${LIMITATION}`)).toHaveLength(1);
+      expect(within(claimItem(2)).queryByText(/^Limitation:/)).toBeNull();
+      expect(within(claimItem(3)).getAllByText(`Limitation: ${LIMITATION}`)).toHaveLength(1);
+      expect(screen.getAllByText(/^Limitation:/)).toHaveLength(2);
+    });
+
+    it("shows every limitation of a claim that has several", () => {
+      renderClaims([["First limit.", "Second limit."]]);
+      expect(within(claimItem(1)).getByText("Limitation: First limit.")).toBeTruthy();
+      expect(within(claimItem(1)).getByText("Limitation: Second limit.")).toBeTruthy();
+    });
+
+    it("does not open the list of what the answer does not cover for limitations alone", () => {
+      renderClaims([[LIMITATION]]);
+      expect(screen.queryByText("What this answer does not cover")).toBeNull();
+    });
+
+    it("keeps limitations out of that list when it is shown for another reason", () => {
+      renderClaims([[LIMITATION]], { unknowns: ["The documents used may not cover every part of this question."] });
+      const list = screen.getByText("What this answer does not cover").closest("details") as HTMLElement;
+      expect(within(list).getAllByRole("listitem", { hidden: true }).map((item) => item.textContent)).toEqual([
+        "The documents used may not cover every part of this question.",
+      ]);
+    });
+  });
 });
 
 describe("history list", () => {

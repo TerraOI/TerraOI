@@ -9,7 +9,7 @@ Plan refs: §4.2, §4.4; F02, F05 (invite part)
 - **ADR-0003 §5** calls this scheduling a manual owner step. The same PR corrects that line.
 - **Test first (pgTAP):** the `cron.job` row exists and calls the prune function, as `030` does for pilot inquiries.
 
-[#684 ruling](https://github.com/TerraOI/TerraOI/issues/684#issuecomment-7964990001). Ready to build, as its own PR; merges before [T-117](./T-117-chat-composition.md) PR-6a.
+[#684 ruling](https://github.com/TerraOI/TerraOI/issues/684#issuecomment-7964990001). **Merged** as [#725](https://github.com/TerraOI/TerraOI/pull/725) on 2026-12-22, before [T-117](./T-117-chat-composition.md) PR-6a as ruled.
 - **Chat starts with at least 10 minutes left on its access token.** `readLiveSessionTokens` accepts an optional margin and passes it to `rotateSessionTokens` as `skewSeconds`. The default stays 60 s.
 - **`buildSessionReader` passes 600 s**, from one named constant, so chat requests and answer ratings both get the margin ([correction](https://github.com/TerraOI/TerraOI/issues/684#issuecomment-7965187030)). Every other caller keeps 60 s. This packet may make that one-line change in [T-104](./T-104-chat-skeleton.md)'s `src/platform/chat/adapters.ts`.
 - **The #529 fallback stays:** if the refresh fails, the stored token is served while it has not expired.
