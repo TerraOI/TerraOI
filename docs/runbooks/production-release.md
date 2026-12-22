@@ -87,13 +87,24 @@ Then re-run both production preflights: neither may report a finding. Filling `r
 
 ## Step 5 — deploy schema, then the two Workers, then cut over · `AGENT` prepares, `OWNER` runs and decides the cutover
 
-The production commands, in order. Each is an `OWNER` line (§20.8), and each stops the release if it fails. The preflight is the gate, so it runs first, once per Worker: no deploy step runs until both report no findings.
+The production commands, in order. Each is an `OWNER` line (§20.8), and each stops the release if it fails. The preflight is the gate, once per Worker: nothing is deployed until both report no findings. The web bundle is built **before** the schema changes, so a build that fails leaves production untouched.
+
+Run all of it in a fresh checkout of the release tag, never in a working folder. `wrangler.jsonc` deploys `.open-next/worker.js`, which is git-ignored and which `wrangler deploy` does not build. In a working folder it can be a leftover from another commit, and that old app would ship under the new release's name. `pnpm cf:build` also copies the values of any `.env*` file it finds into the bundle, and a fresh checkout has none. Build on Linux or macOS with the Node version in `.nvmrc`, as CI does: on Windows without symlink rights `pnpm cf:build` stops with `EPERM`.
 
 ```bash
-# 1. the gate, before any deploy step: both must pass
+# 1. a fresh checkout of the release tag. Both lines must print the target commit recorded in step 1.
+git fetch origin --tags
+git worktree add --detach <RELEASE_DIR> v<SEMVER>     # <RELEASE_DIR>: a new path outside this repository
+cd <RELEASE_DIR>
+git rev-parse HEAD
+git rev-parse "v<SEMVER>^{commit}"
+pnpm install --frozen-lockfile
+# 2. the gate, before the build and any deploy step: both must pass
 node scripts/check-release-preflight.mjs --env production
 node scripts/check-release-preflight.mjs --env production --config workers/wrangler.jsonc
-# 2. schema (compatible changes first, as deploy-staging.yml does for staging).
+# 3. the web bundle. It writes .open-next/; stop here if it fails, nothing has been deployed yet
+pnpm cf:build
+# 4. schema (compatible changes first, as deploy-staging.yml does for staging).
 #    The password never goes on the command line: read it without echo into the variable the
 #    Supabase CLI reads, so it stays out of shell history and the process list (AGENTS §4).
 #    printf + `IFS= read -rs` works in bash and zsh (zsh's `read -p` reads a coprocess instead).
@@ -107,11 +118,13 @@ pnpm exec supabase link --project-ref <PRODUCTION_PROJECT_REF>
 pnpm exec supabase db push --remote --dry-run
 pnpm exec supabase db push --remote
 unset SUPABASE_DB_PASSWORD
-# 3. the extraction Worker, FIRST: the web Worker's OBJECT_URL_MINT binding needs it to exist
+# 5. the extraction Worker, FIRST: the web Worker's OBJECT_URL_MINT binding needs it to exist
 pnpm exec wrangler deploy --config workers/wrangler.jsonc --env production
-# 4. the web Worker
+# 6. the web Worker: deploys the .open-next/ built in 3
 pnpm exec wrangler deploy --env production
 ```
+
+Every command after `cd` runs in `<RELEASE_DIR>`; if the shell is closed part-way, go back there before continuing. Remove it with `git worktree remove` once the register row is written.
 
 Record both version ids `wrangler` prints (one per Worker) in the register row. Every production command names `--env production`, including `wrangler secret put`. Since [#466](https://github.com/TerraOI/TerraOI/issues/466) the top level of both configs is a non-production `-dev` Worker (`terraoi-web-dev`, `terraoi-extraction-dev`) with no routes, so a command that forgets `--env` lands there and never on production. `scripts/wrangler-configs.test.mjs` fails if either top-level name becomes a production name, or if a deploy, rollback or `secret put` command in a workflow or runbook omits `--env`.
 
@@ -123,8 +136,9 @@ The register row for a release carries: the tag, the version id, the migration f
 
 ## Stop conditions
 
+- The checkout is not the target commit, or `pnpm install` or `pnpm cf:build` fails → **stop**. Nothing has been deployed and the schema has not changed. Never deploy a `.open-next/` built from another commit.
 - The extraction Worker deploy fails → **stop**; the web Worker is not deployed, because its `OBJECT_URL_MINT` binding would point at a Worker that is missing or one version behind.
-- Either preflight run reports a finding → **stop**, no deploy step runs (they are the first commands of step 5 for that reason). That is the rule, not advice (`scripts/check-release-preflight.mjs` exits 1; a mis-typed environment name exits 2, which is a different fact and should be read as one).
+- Either preflight run reports a finding → **stop**, no deploy step runs (they run before the build and every deploy command of step 5 for that reason). That is the rule, not advice (`scripts/check-release-preflight.mjs` exits 1; a mis-typed environment name exits 2, which is a different fact and should be read as one).
 - A migration in the sequence fails → the environment stays on the previous compatible version and the sequence is recorded in the register, per §17.2.
 - `pg_prove` is not green after the schema deploy → stop; the app deploy does not proceed. pgTAP runs only in CI's `database` job here (FAQ-0009: no Docker on a builder machine).
 - Nobody can name the previous artifact pair in one line → stop and write it down first.

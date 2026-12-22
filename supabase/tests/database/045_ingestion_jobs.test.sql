@@ -26,7 +26,7 @@ create extension if not exists pgtap with schema extensions;
 
 -- Each pgTAP file is its own `begin; … rollback;`, and `supabase test db` runs the directory in file
 -- name order (000 → 045 → 050), so this file sees the seed and every earlier file's rollback.
--- `plan(183)` equals the number of assertions this file executes: 183 numbered messages, 1..183, each
+-- `plan(187)` equals the number of assertions this file executes: 187 numbered messages, 1..187, each
 -- one top-level assertion statement. Verified mechanically against the file before pushing; #143's
 -- review was the plan-count trap, and `is(have, want)` is the argument order used here. 134-139 are
 -- the #152 byte-path policy; 140-154 are Round-1 B1–B3 / N1 on #149; 165-170 enumerate the worker
@@ -34,8 +34,9 @@ create extension if not exists pgtap with schema extensions;
 -- 171-175 close #314's N1-N3 (platform-schema ACLs, memberships, attributes, default ACLs, a
 -- non-empty universe); 176-179 close #376's N1 (171's ACL arms read real entries), 180 its N2 (the
 -- ACLs of objects outside any schema) and 181 #314's N4 (the exact job_api EXECUTE set); 182-183
--- close R-2 (#299 ruling, #469: members cannot read lease_token).
-select plan(183);
+-- close R-2 (#299 ruling, #469: members cannot read lease_token); 184 the version side of a retarget;
+-- 185-187 the token arm of completion alone and the stage arm of retarget.
+select plan(187);
 
 -- ---------------------------------------------------------------- helpers
 create function pg_temp.syn_hash(p_seed text) returns text
@@ -1718,6 +1719,83 @@ $memberjobcols$, $allowjobcols$
          ('lease_fence')
 $allowjobcols$, '183 authenticated reads exactly the sixteen named ingestion_jobs columns, lease_fence '
    || 'among them, and not lease_token (R-2, #469)');
+
+-- 184 the version side of a retarget (§7.2): a scan waiting for the box is still being extracted. 86-89
+-- retarget a job on the seed's `published` version, so this needs its own `extracting` one. The job is
+-- inserted already leased so that no earlier leftover in the queue can be the one retargeted.
+insert into public.source_versions (
+  id, organisation_id, source_id, collection_id, version_number, uploaded_by, data_class,
+  content_hash, object_ref, state, parser_generation, body_text
+) values
+  ('71000000-0000-4000-8000-0000000000d1', '11111111-1111-4111-8111-111111111111',
+   '61000000-0000-4000-8000-000000000009', '51000000-0000-4000-8000-000000000001', 3,
+   '00000000-0000-4000-8000-0000000000a1', 'public', pg_temp.syn_hash('vd1'),
+   'knowledge/11111111-1111-4111-8111-111111111111/61000000-0000-4000-8000-000000000009/vd1.pdf',
+   'extracting', 'v1', null);
+insert into public.ingestion_jobs (
+  id, organisation_id, source_version_id, stage, executor, status, data_class, parser_generation,
+  index_generation, attempt, lease_token, lease_expires_at, lease_fence, created_at
+) values
+  ('95000000-0000-4000-8000-0000000000d1', '11111111-1111-4111-8111-111111111111',
+   '71000000-0000-4000-8000-0000000000d1', 'extract', 'cloud_worker', 'leased', 'public', 't211d1', 1,
+   1, 'waiting-scan-token-dddddd', now() + interval '5 minutes', 1, now());
+insert into t_act
+  select 'retarget_waiting', o_outcome, null, null, null, null, null, null, null
+    from job_api.retarget_extract_job_v1(pg_temp.syn_hash('cloud-c1'),
+         '95000000-0000-4000-8000-0000000000d1', 'waiting-scan-token-dddddd', 1, 'no_text_layer');
+select is(
+  (select outcome from t_act where case_name = 'retarget_waiting') || '/'
+  || (select executor || '/' || status from public.ingestion_jobs
+       where id = '95000000-0000-4000-8000-0000000000d1') || '/'
+  || (select state from public.source_versions where id = '71000000-0000-4000-8000-0000000000d1'),
+  'retargeted/local_box/queued/extracting',
+  '184 a version whose extract job was retargeted and is waiting for the box stays extracting (§7.2)');
+
+-- 185-186 the token arm of completion, on its own: 77 presents an old token *and* an old fence, so it
+-- passes if either arm stands. Here the lease is live and the fence current; only the token is wrong.
+-- 186 is the control: the same call with the right token completes, so nothing else refused 185.
+insert into public.ingestion_jobs (
+  id, organisation_id, source_version_id, stage, executor, status, data_class, parser_generation,
+  index_generation, attempt, lease_token, lease_expires_at, lease_fence, created_at
+) values
+  ('95000000-0000-4000-8000-0000000000d2', '11111111-1111-4111-8111-111111111111',
+   '71000000-0000-4000-8000-0000000000d1', 'extract', 'cloud_worker', 'leased', 'public', 't211d2', 1,
+   1, 'held-lease-token-dddddddd', now() + interval '5 minutes', 1, now()),
+  -- 187: an index-stage job the same cloud worker holds
+  ('95000000-0000-4000-8000-0000000000d3', '11111111-1111-4111-8111-111111111111',
+   '71000000-0000-4000-8000-0000000000d1', 'index', 'cloud_worker', 'leased', 'public', 't211d3', 1,
+   1, 'held-index-token-dddddddd', now() + interval '5 minutes', 1, now());
+insert into t_out values
+  ('wrong_token_only', pg_temp.try_complete(pg_temp.syn_hash('cloud-c1'),
+    '95000000-0000-4000-8000-0000000000d2', 'guessed-lease-token-dddddd', 1,
+    '71000000-0000-4000-8000-0000000000d1', 'extract', 1,
+    '[{"artifact_index":0,"body_text":"wrong token write"}]'::jsonb));
+select is(
+  (select result from t_out where case_name = 'wrong_token_only') || '/'
+  || (select count(*)::text from public.extraction_artifacts
+       where job_id = '95000000-0000-4000-8000-0000000000d2') || '/'
+  || (select count(*)::text from public.outbox_events
+       where aggregate_id = '95000000-0000-4000-8000-0000000000d2') || '/'
+  || (select status || '/' || lease_fence::text from public.ingestion_jobs
+       where id = '95000000-0000-4000-8000-0000000000d2'),
+  '42501/0/0/leased/1',
+  '185 a wrong lease token with the current fence matches no row: no artifact, no event, lease intact');
+select is(pg_temp.try_complete(pg_temp.syn_hash('cloud-c1'), '95000000-0000-4000-8000-0000000000d2',
+         'held-lease-token-dddddddd', 1, '71000000-0000-4000-8000-0000000000d1', 'extract', 1,
+         '[{"artifact_index":0,"body_text":"right token write"}]'::jsonb), 'ok',
+  '186 and the same call with the right token completes, so the token alone made the difference');
+
+-- 187 the stage arm of retarget: the holder's own live lease and current fence, but not `extract`.
+-- A soft refusal reports 'ok' from the helper, so the unchanged row is what proves it was refused.
+insert into t_out values
+  ('retarget_index', pg_temp.try_retarget(pg_temp.syn_hash('cloud-c1'),
+    '95000000-0000-4000-8000-0000000000d3', 'held-index-token-dddddddd', 1, 'no_text_layer'));
+select is(
+  (select result from t_out where case_name = 'retarget_index') || '/'
+  || (select executor || '/' || status || '/' || lease_fence::text || '/' || lease_token
+        from public.ingestion_jobs where id = '95000000-0000-4000-8000-0000000000d3'),
+  'ok/cloud_worker/leased/1/held-index-token-dddddddd',
+  '187 retarget refuses the caller''s own leased job when its stage is not extract (#134)');
 
 select * from finish();
 rollback;

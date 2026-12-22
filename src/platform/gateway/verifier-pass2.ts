@@ -151,6 +151,8 @@ export interface CreateSemanticVerifierInput {
 /**
  * Gateway-backed SemanticVerifierPort. Missing, repeated or malformed verdicts fail closed as
  * `unsupported` so a requirement claim cannot pass after a verifier outage or a self-contradicting reply.
+ * One fault is not a verdict: when the budget authority does not reconcile an attempt, `verify()`
+ * rejects, so the run ends as unavailable (#605).
  */
 export function createSemanticVerifier(
   gateway: GatewayDeps,
@@ -241,6 +243,16 @@ export function createSemanticVerifier(
         },
         gateway,
       );
+
+      // Throwing keeps compose from reading a ledger fault as "the documents do not support this". The
+      // unreconciled attempt sets it apart from a refused reserve, which fails closed below (#549).
+      if (
+        !result.ok &&
+        result.reason === "budget_authority_unavailable" &&
+        result.attempts.some((attempt) => attempt.reconciled === null)
+      ) {
+        throw new Error("verifier pass 2: the budget authority did not reconcile an attempt");
+      }
 
       // Every attempt goes back to the caller, failed ones included: an off-schema reply is an
       // `invalid_output` attempt the gateway already advanced past (§12.4), and the run audit keeps it.

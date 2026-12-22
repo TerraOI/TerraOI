@@ -305,6 +305,7 @@ describe("LoginPage → real buildLoginView composition", () => {
         host === "company1.terraoi.app" ? { organisationId: C1, organisationStatus: "active" } : null,
       findMembership: async () => null,
       policyRevision: async () => 1,
+      entraSignInAvailable: async () => false,
       ...overrides,
     };
   }
@@ -324,6 +325,51 @@ describe("LoginPage → real buildLoginView composition", () => {
     expect(screen.queryByLabelText("Password")).toBeNull();
     expect(screen.queryByText("Sign in with Microsoft")).toBeNull();
   }
+
+  const microsoftForm = () => document.querySelector('form[action="/auth/entra"]');
+
+  // #557: the button is a POST form behind this host's CSRF token, and shows only on the read's yes.
+  it("posts Microsoft sign-in to /auth/entra with the CSRF token the email form carries", async () => {
+    const asked: string[] = [];
+    await useRealGate(fakePorts({ entraSignInAvailable: async (host) => { asked.push(host); return true; } }));
+    await renderPage({ [ROUTED_HOST_HEADER]: "company1.terraoi.app", host: "company2.terraoi.app", "x-forwarded-host": "company2.terraoi.app" });
+    const form = microsoftForm();
+    expect(form?.getAttribute("method")).toBe("post");
+    expect(form?.contains(screen.getByRole("button", { name: "Sign in with Microsoft" }))).toBe(true);
+    const token = (form?.querySelector('input[name="csrf_token"]') as HTMLInputElement | null)?.value;
+    expect(token).toMatch(/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/);
+    const emailForm = screen.getByLabelText("Work email").closest("form");
+    expect((emailForm?.querySelector('input[name="csrf_token"]') as HTMLInputElement | null)?.value).toBe(token);
+    expect([...(form?.querySelectorAll("input") ?? [])].map((input) => input.name)).toEqual(["csrf_token"]);
+    expect(asked).toEqual(["company1.terraoi.app"]);
+  });
+
+  it.each([
+    ["the tenant has no issuers", async () => false],
+    ["the read fails", async () => { throw new Error("read down"); }],
+  ] satisfies Array<[string, () => Promise<boolean>]>)("hides Microsoft when %s, and keeps the other methods", async (_name, entraSignInAvailable) => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await useRealGate(fakePorts({ entraSignInAvailable }));
+      await renderPage({ [ROUTED_HOST_HEADER]: "company1.terraoi.app" });
+      expect(screen.queryByText("Sign in with Microsoft")).toBeNull();
+      expect(microsoftForm()).toBeNull();
+      expect(screen.getByLabelText("Work email")).toBeTruthy();
+      expect(screen.getByLabelText("Password")).toBeTruthy();
+      expect(screen.getByRole("status").textContent).toBe("");
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it.each([
+    ["an unknown host", "nosuch.terraoi.app", {}],
+    ["no CSRF token", "company1.terraoi.app", { signingSecret: () => null }],
+  ] satisfies Array<[string, string, Partial<LoginViewPorts>]>)("hides Microsoft for %s, even if the read would say yes", async (_name, host, overrides) => {
+    await useRealGate(fakePorts({ entraSignInAvailable: async () => true, ...overrides }));
+    await renderPage({ [ROUTED_HOST_HEADER]: host });
+    expectNoPostingSurface();
+  });
 
   it("a missing proxy stamp fails closed as unknown_address through the real gate", async () => {
     await useRealGate(fakePorts());

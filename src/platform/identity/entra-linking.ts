@@ -34,6 +34,13 @@ const ENTRA_PROVIDER_KEYS: readonly string[] = ["azure", "microsoft"];
 /** The provider's own authorize endpoint. The path is this server's, never the request's (F05). */
 export const ENTRA_AUTHORIZE_PATH = "/auth/v1/authorize";
 
+/**
+ * The one scope asked for beyond the `openid` Supabase always sends. Supabase requires Entra to return an
+ * email address, and the callback refuses an identity without a verified one.
+ * https://supabase.com/docs/guides/auth/social-login/auth-azure
+ */
+const ENTRA_SCOPES = "email";
+
 /** Exact match, never case-folded: Entra tenant ids are uuids, and a near miss is a refusal. */
 export function isEntraIdentity(provider: string | undefined): boolean {
   return typeof provider === "string" && ENTRA_PROVIDER_KEYS.includes(provider);
@@ -116,8 +123,9 @@ export interface EntraSignInStartInput {
  *
  * What the browser is then sent to is built entirely here: the configured project's authorize endpoint,
  * the provider key this server chose, and a `redirect_to` that is exactly this host's callback with
- * this attempt's state. A `redirect_to`, `provider` or `tenant` in the request changes nothing, which
- * is what keeps a callback URL from becoming an open redirect or a way to pick your own issuer.
+ * this attempt's state. A `redirect_to`, `provider`, `scopes` or `tenant` in the request changes
+ * nothing, which is what keeps a callback URL from becoming an open redirect or a way to pick your own
+ * issuer.
  */
 export async function handleEntraSignInRequest(input: EntraSignInStartInput): Promise<Response> {
   const { ports } = input;
@@ -150,6 +158,7 @@ export async function handleEntraSignInRequest(input: EntraSignInStartInput): Pr
 
   const url = new URL(`${base}${ENTRA_AUTHORIZE_PATH}`);
   url.searchParams.set("provider", "azure");
+  url.searchParams.set("scopes", ENTRA_SCOPES);
   url.searchParams.set("redirect_to", callbackUrl);
   url.searchParams.set("code_challenge", challenge);
   url.searchParams.set("code_challenge_method", "s256");

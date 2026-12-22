@@ -19,8 +19,9 @@ create extension if not exists pgtap with schema extensions;
 select plan(41);
 
 -- ---------------------------------------------------------------- 1-15 anon executes nothing here
--- §12.4/§4.1: knowledge is behind sign-in. The tenancy host resolver is the only `public` function
--- anon may reach, and `010_tenancy.test.sql` pins what it can do with it.
+-- §12.4/§4.1: knowledge is behind sign-in. The few `public` functions anon may reach are the
+-- pre-sign-in reads on 31's allow-list; the tenancy host resolver is one, and `010_tenancy.test.sql`
+-- pins what it can do with it.
 select is(has_function_privilege('anon', 'public.data_class_is_valid(text)', 'execute'), false,
   '1 anon cannot execute data_class_is_valid');
 select is(has_function_privilege('anon', 'public.data_class_rank(text)', 'execute'), false,
@@ -96,8 +97,11 @@ select is(has_function_privilege('authenticated', 'public.source_versions_outbox
 -- `tenancy_core.sql:356` because sign-in must resolve the tenant before anyone is authenticated, and
 -- the two brand readers `20261116210000_brand_config.sql` adds for the same reason — the sign-in
 -- surface must render a tenant's own brand and logo before anyone is signed in (FAQ-0008, ADR-0004
--- §4). Both return a projection for one exact host, never a row set. Anything else in `public` that
--- anon can execute is a finding, whoever added it and whenever.
+-- §4). Both return a projection for one exact host, never a row set. The fourth is
+-- `entra_sign_in_available_v1(text)` (`20261223030000_entra_sign_in_available.sql`, T-201, #557,
+-- ADR-0003 §3b): one yes or no for one exact host, so the sign-in page knows whether to offer Microsoft;
+-- 012 tests 73-82. Anything else in `public` that anon can execute is a finding, whoever added it and
+-- whenever.
 select is_empty($$
   select p.pronamespace::regnamespace || '.' || p.proname || '(' ||
          pg_get_function_identity_arguments(p.oid) || ')' as function
@@ -111,7 +115,8 @@ select is_empty($$
          from (values
            ('public.resolve_tenant_host(text)'::regprocedure),
            ('public.load_public_brand(text)'::regprocedure),
-           ('public.load_public_brand_asset(text, bigint, text)'::regprocedure)
+           ('public.load_public_brand_asset(text, bigint, text)'::regprocedure),
+           ('public.entra_sign_in_available_v1(text)'::regprocedure)
          ) as allowed(proc)
      )
 $$, '31 no function in public is executable by anon except the named allow-list (§4.1, #60)');
@@ -257,7 +262,7 @@ select is_empty($$
            ('public.review_eval_case_v1(uuid, uuid, text, jsonb)'::regprocedure),
            ('public.list_eval_cases_v1(uuid, text)'::regprocedure),
            ('public.export_approved_eval_cases_v1(uuid)'::regprocedure),
-           -- T-312 for T-303 (`20261223050000_eval_case_source_readability.sql`, #306, ADR-0016): the scoped
+           -- T-312 for T-303 (`20261223071000_eval_case_source_readability.sql`, #306, ADR-0016): the scoped
            -- case detail read (`p_organisation_id` first), and the source predicate, which RLS executes as
            -- the querying role (it answers only about the caller's own access). 091.
            ('public.get_eval_case_review_v1(uuid, uuid)'::regprocedure),
@@ -390,7 +395,8 @@ select is((
      and p.oid not in (select allowed.proc::oid from (values
         ('public.resolve_tenant_host(text)'::regprocedure),
         ('public.load_public_brand(text)'::regprocedure),
-        ('public.load_public_brand_asset(text, bigint, text)'::regprocedure)) as allowed(proc))
+        ('public.load_public_brand_asset(text, bigint, text)'::regprocedure),
+        ('public.entra_sign_in_available_v1(text)'::regprocedure)) as allowed(proc))
 ), 'public.probe_001_default_privileges()',
   '38 the anon allow-list rule of 31 is not vacuous: with exactly one default-granted function live it '
   || 'names that function and nothing else, whoever the creating role was');
