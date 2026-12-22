@@ -380,3 +380,58 @@ describe("FormRenderer", () => {
     });
   });
 });
+
+describe("FormRenderer field ids (#659 item 2)", () => {
+  // Property names are not constrained (template-schema `extractFormFields`, the SQL guard): a name
+  // with a space split `aria-describedby`, and `a` with help collided with a field named `a-help`.
+  const oddTemplate = {
+    ...uavTemplate,
+    jsonSchema: {
+      type: "object",
+      required: ["flight notes", "a", "a-help"],
+      properties: {
+        "flight notes": { type: "string", maxLength: 100 },
+        a: { type: "string", maxLength: 100 },
+        "a-help": { type: "string", maxLength: 100 },
+      },
+    },
+    uiHints: { a: { helpText: "Help for a." }, "a-help": { helpText: "Help for a-help." } },
+  } as typeof uavTemplate;
+
+  function idsNamedBy(element: Element): string[] {
+    return (element.getAttribute("aria-describedby") ?? "").split(/\s+/).filter(Boolean);
+  }
+
+  it("links every field to its own help and error text, whatever its property name", async () => {
+    vi.stubGlobal("fetch", vi.fn());
+    const view = render(
+      <FormRenderer template={oddTemplate} fields={extractFormFields(oddTemplate)} csrfToken="csrf-123" />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /submit/i }));
+    await waitFor(() => expect(view.container.querySelectorAll('[aria-invalid="true"]')).toHaveLength(3));
+
+    const ids = Array.from(view.container.querySelectorAll("[id]")).map((element) => element.id);
+    expect(new Set(ids).size).toBe(ids.length);
+
+    for (const input of Array.from(view.container.querySelectorAll("input:not([type=hidden]), textarea"))) {
+      const named = idsNamedBy(input);
+      expect(named.length).toBeGreaterThan(0);
+      for (const id of named) expect(view.container.querySelector(`[id="${CSS.escape(id)}"]`)).not.toBeNull();
+      // Each label still names its own control.
+      const label = view.container.querySelector(`label[for="${CSS.escape(input.id)}"]`);
+      expect(label).not.toBeNull();
+    }
+
+    // The two help texts belong to their own fields, not to each other.
+    const [aInput, aHelpInput] = ["a", "a-help"].map(
+      (name) => view.container.querySelector(`[name="${name}"]`) as HTMLElement,
+    );
+    const helpOf = (input: HTMLElement) =>
+      idsNamedBy(input)
+        .map((id) => view.container.querySelector(`[id="${CSS.escape(id)}"]`)?.textContent ?? "")
+        .filter((text) => text.startsWith("Help for"));
+    expect(helpOf(aInput!)).toEqual(["Help for a."]);
+    expect(helpOf(aHelpInput!)).toEqual(["Help for a-help."]);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+});

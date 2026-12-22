@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 
 import type { FormTemplate } from "@/contracts/form-template";
 import {
@@ -51,6 +51,9 @@ export function FormRenderer({
     toRawFormInputs(fields, initialValues),
   );
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  // #659: element ids come from React and the field's position, never from its property name. A
+  // name may hold a space, which splits `aria-describedby`, and `a` + "-help" is the field `a-help`.
+  const idBase = useId();
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [draftSubmissionId, setDraftSubmissionId] = useState<string | null>(reopenedDraftId ?? null);
   const [submittedId, setSubmittedId] = useState<string | null>(null);
@@ -218,8 +221,8 @@ export function FormRenderer({
       <form className={styles.form} onSubmit={onSubmit} noValidate>
         <input type="hidden" name="templateVersion" value={template.version} />
 
-        {fields.map((field) => {
-          const inputId = `field-${field.name}`;
+        {fields.map((field, index) => {
+          const inputId = `${idBase}-field-${index}`;
           const helpId = field.helpText ? `${inputId}-help` : undefined;
           const errorId = fieldErrors[field.name] ? `${inputId}-error` : undefined;
           const describedBy = [helpId, errorId].filter(Boolean).join(" ") || undefined;

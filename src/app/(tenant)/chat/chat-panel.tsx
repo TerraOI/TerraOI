@@ -38,6 +38,11 @@ export interface ChatPanelProps {
    * under the same id. Never built in the browser; a reload re-reads it from the server.
    */
   initial?: { conversationId: string; expertKey: string; turns: readonly Turn[] };
+  /**
+   * Called once per delivered answer frame (#659): the run and its conversation are stored by then,
+   * so the workspace can ask the server to render the history list again.
+   */
+  onAnswerDelivered?: () => void;
 }
 
 const PROGRESS_LABEL: Record<ProgressEvent["type"], string> = {
@@ -95,7 +100,7 @@ function newId(): string {
   return crypto.randomUUID();
 }
 
-export function ChatPanel({ experts, notice, initial }: ChatPanelProps) {
+export function ChatPanel({ experts, notice, initial, onAnswerDelivered }: ChatPanelProps) {
   const [expertKey, setExpertKey] = useState<string>(initial?.expertKey ?? experts[0]?.key ?? "");
   const [question, setQuestion] = useState("");
   const [turns, setTurns] = useState<Turn[]>(() => [...(initial?.turns ?? [])]);
@@ -193,6 +198,7 @@ export function ChatPanel({ experts, notice, initial }: ChatPanelProps) {
           if (last !== undefined && last.role === "assistant") next[next.length - 1] = { role: "assistant", answer: frame.answer, progress: last.progress };
           return next;
         });
+        onAnswerDelivered?.();
       }
       if (!delivered) {
         // The stream ended without an answer frame. That is a fact about the connection, not about the
@@ -216,7 +222,7 @@ export function ChatPanel({ experts, notice, initial }: ChatPanelProps) {
     } finally {
       setBusy(false);
     }
-  }, [busy, expertKey, initial, question]);
+  }, [busy, expertKey, initial, onAnswerDelivered, question]);
 
   const canAsk = useMemo(() => expertKey.length > 0 && question.trim().length > 0 && !busy, [busy, expertKey, question]);
 

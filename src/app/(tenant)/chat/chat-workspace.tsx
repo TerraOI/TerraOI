@@ -1,6 +1,7 @@
 "use client";
 
-import { useState } from "react";
+import { useRouter } from "next/navigation";
+import { useCallback, useState } from "react";
 
 import type { StoredConversation } from "@/platform/chat/store";
 
@@ -18,6 +19,10 @@ import { ConversationHistory } from "./history";
  * counts here, and the count is part of the key of a panel that has no stored conversation.
  *
  * It holds no transcript and no conversation id of its own: those come from the server (F17).
+ *
+ * The history list is server-rendered too, so a conversation started here appears only when the
+ * server renders again (#659). Once an answer is delivered the run is stored, and the workspace asks
+ * for that render. The panel's key is unchanged by it, so the panel keeps its turns.
  */
 export function ChatWorkspace({
   conversations,
@@ -33,6 +38,8 @@ export function ChatWorkspace({
 }) {
   const [started, setStarted] = useState(0);
   const activeId = initial?.conversationId ?? null;
+  const router = useRouter();
+  const refreshHistory = useCallback(() => router.refresh(), [router]);
   return (
     <div className={styles.layout}>
       <ConversationHistory
@@ -46,7 +53,12 @@ export function ChatWorkspace({
             {notice}
           </p>
         )}
-        <ChatPanel key={activeId ?? `new-${started}`} experts={experts} initial={initial} />
+        <ChatPanel
+          key={activeId ?? `new-${started}`}
+          experts={experts}
+          initial={initial}
+          onAnswerDelivered={refreshHistory}
+        />
       </div>
     </div>
   );
