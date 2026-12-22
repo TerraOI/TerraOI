@@ -24,12 +24,13 @@ const LOC_SIG = 0x04034b50;
 const CEN_SIG = 0x02014b50;
 const EOCD_SIG = 0x06054b50;
 const BUDGET = 1024 * 1024;
+const inflatedInput = () =>
+  [...vi.mocked(pdf.inflateBounded).mock.calls, ...vi.mocked(pdf.meterInflate).mock.calls].reduce((n, call) => n + call[0].byteLength, 0);
 const inflateCalls = () => vi.mocked(pdf.inflateBounded).mock.calls.length + vi.mocked(pdf.meterInflate).mock.calls.length;
 
-/** `count` central-directory records that all point at one local entry whose deflate stream is empty. */
-function floodZip(count: number): Uint8Array {
+/** `count` central-directory records that all point at one local entry, by default an empty deflate stream. */
+function floodZip(count: number, stream: Uint8Array = new Uint8Array(deflateRawSync(new Uint8Array(0)))): Uint8Array {
   const name = new TextEncoder().encode("p");
-  const stream = new Uint8Array(deflateRawSync(new Uint8Array(0)));
   const local = new Uint8Array(30 + name.length + stream.length);
   const lview = new DataView(local.buffer);
   lview.setUint32(0, LOC_SIG, true);
@@ -102,5 +103,20 @@ describe("the ZIP entry cap", () => {
     });
     expect(result).toMatchObject({ ok: false, outcome: "quarantined", reason: "decompression_bomb" });
     expect(inflateCalls()).toBe(0);
+  });
+
+  it("reads the compressed bytes of a package no more than once in all, however its records overlap", async () => {
+    // A large raw-deflate stream that inflates to nothing: 20,000 empty stored blocks, then a final
+    // one. Under the entry cap, 1,000 records pointing at it would feed it to inflate 1,000 times,
+    // and its empty output never touches the byte budget.
+    const empty = [0x00, 0x00, 0x00, 0xff, 0xff];
+    const stream = new Uint8Array(empty.length * 20_001);
+    for (let i = 0; i < 20_001; i++) stream.set(empty, i * empty.length);
+    stream[stream.length - empty.length] = 0x01;
+    const bytes = floodZip(1_000, stream);
+    expect(await zip.scanZipEntries(bytes, BUDGET, () => false)).toEqual({ ok: false, reason: "bomb" });
+    expect(await zip.readZipEntries(bytes, BUDGET)).toEqual({ ok: false, reason: "bomb" });
+    // Two scans, each feeding inflate no more than the file holds.
+    expect(inflatedInput()).toBeLessThanOrEqual(2 * bytes.length);
   });
 });

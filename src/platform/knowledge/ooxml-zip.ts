@@ -73,6 +73,10 @@ export async function scanZipEntries(
   if (entryCount > MAX_ZIP_ENTRIES) return { ok: false, reason: "bomb" };
   let cenOffset = u32(bytes, eocd + 16);
   let budget = budgetBytes;
+  // Compressed bytes handed to a reader, summed over entries. Entries that do not overlap cannot
+  // sum past the file, so more means records sharing data: refused before the bytes are read again.
+  // The byte budget counts output only, and a large stream can inflate to nothing (#653).
+  let compressedRead = 0;
   const entries: ZipEntry[] = [];
   const names: string[] = [];
 
@@ -102,6 +106,8 @@ export async function scanZipEntries(
     const dataEnd = dataStart + compSize;
     if (dataEnd > bytes.length) return { ok: false, reason: "malformed" };
     const compressed = bytes.subarray(dataStart, dataEnd);
+    compressedRead += compSize;
+    if (compressedRead > bytes.length) return { ok: false, reason: "bomb" };
 
     const kept = keep(name);
     let data: Uint8Array | null = null;
