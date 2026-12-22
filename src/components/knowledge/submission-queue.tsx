@@ -86,7 +86,22 @@ function without<T>(record: Record<string, T>, id: string): Record<string, T> {
   return Object.fromEntries(Object.entries(record).filter(([key]) => key !== id));
 }
 
-export function SubmissionQueue({ load }: { load: QueueLoad }) {
+/**
+ * Typed reasons, failures and the notice belong to one member of one organisation. `owner` is an
+ * opaque key for that pair, or `null` when an outage left it unknown: `null` keeps the state, and the
+ * next known owner decides whether it stays. A different owner gets a new queue with nothing in it.
+ */
+export function SubmissionQueue({ load, owner }: { load: QueueLoad; owner: string | null }) {
+  const [held, setHeld] = useState({ owner, generation: 0 });
+  if (owner !== null && owner !== held.owner) {
+    // Set during render, so the new owner never sees a frame of the old state. The first known owner
+    // after an outage on arrival keeps the generation: nothing could be typed before it.
+    setHeld({ owner, generation: held.owner === null ? held.generation : held.generation + 1 });
+  }
+  return <OwnedQueue key={held.generation} load={load} />;
+}
+
+function OwnedQueue({ load }: { load: QueueLoad }) {
   const router = useRouter();
   const heading = useRef<HTMLHeadingElement>(null);
   const cards = useRef(new Map<string, HTMLHeadingElement>());
@@ -240,8 +255,11 @@ function QueueCard({
   useEffect(() => {
     if (isGone && document.activeElement === document.body) title.current?.focus();
   }, [isGone]);
+  // Only for a new error: a card that comes back after an outage brings its old one with it.
+  const seen = useRef(failure);
   useEffect(() => {
-    if (unsendable) field.current?.focus();
+    if (seen.current !== failure && unsendable) field.current?.focus();
+    seen.current = failure;
   }, [unsendable, failure]);
 
   return (

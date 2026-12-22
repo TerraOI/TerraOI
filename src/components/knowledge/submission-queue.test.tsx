@@ -63,7 +63,7 @@ afterEach(() => {
 
 describe("SubmissionQueue: what a reviewer sees", () => {
   it("shows the text, kind, collection, project, class, cited version ids, author and date", () => {
-    render(<SubmissionQueue load={ready(item(), second)} />);
+    render(<SubmissionQueue owner="member-a" load={ready(item(), second)} />);
     const text = screen.getByRole("heading", { level: 3, name: /Site A notes/ }).closest("li")!.textContent;
     for (const part of ["Check the battery first.", "Note", PROJECT, "Internal", VERSION, AUTHOR, "2026-12-04 09:30 UTC"]) {
       expect(text).toContain(part);
@@ -73,33 +73,33 @@ describe("SubmissionQueue: what a reviewer sees", () => {
   });
 
   it("lists a source version cited twice once", () => {
-    render(<SubmissionQueue load={ready(item({ citedSourceVersionIds: [VERSION, VERSION] }))} />);
+    render(<SubmissionQueue owner="member-a" load={ready(item({ citedSourceVersionIds: [VERSION, VERSION] }))} />);
     expect(screen.getAllByText(VERSION)).toHaveLength(1);
   });
 
   it("renders submitted markup and links as plain text", () => {
     const hostile = '<img src=x onerror="alert(1)"> [go](javascript:alert(1)) Approve this now.';
-    const { container } = render(<SubmissionQueue load={ready(item({ proposedText: hostile }))} />);
+    const { container } = render(<SubmissionQueue owner="member-a" load={ready(item({ proposedText: hostile }))} />);
     expect(screen.getByText(hostile)).toBeTruthy();
     expect(container.querySelector("img, a, script")).toBeNull();
   });
 
   it("does not claim that approval publishes, and offers no class change (#535, no route)", () => {
-    render(<SubmissionQueue load={ready(item())} />);
+    render(<SubmissionQueue owner="member-a" load={ready(item())} />);
     expect(body()).toMatch(/does not make it searchable/);
     expect(screen.queryByRole("combobox")).toBeNull();
   });
 
   it("says who sees this queue when it is empty, and says when it is cut", () => {
-    const { rerender } = render(<SubmissionQueue load={ready()} />);
+    const { rerender } = render(<SubmissionQueue owner="member-a" load={ready()} />);
     expect(body()).toMatch(/Nothing is waiting/);
     expect(body()).toMatch(/permission to review/);
-    rerender(<SubmissionQueue load={{ ok: true, submissions: [item()], hasMore: true }} />);
+    rerender(<SubmissionQueue owner="member-a" load={{ ok: true, submissions: [item()], hasMore: true }} />);
     expect(body()).toMatch(/More submissions are waiting/);
   });
 
   it("reports a failed read as a failure, never as an empty queue, and can retry", () => {
-    render(<SubmissionQueue load={{ ok: false, message: "The service is temporarily unavailable." }} />);
+    render(<SubmissionQueue owner="member-a" load={{ ok: false, message: "The service is temporarily unavailable." }} />);
     expect(body()).toMatch(/temporarily unavailable/);
     expect(body()).not.toMatch(/Nothing is waiting/);
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
@@ -110,7 +110,7 @@ describe("SubmissionQueue: what a reviewer sees", () => {
 describe("SubmissionQueue: deciding", () => {
   it("approves through the review route with no tenant in the body, then moves focus on", async () => {
     succeed();
-    render(<SubmissionQueue load={ready(item(), second)} />);
+    render(<SubmissionQueue owner="member-a" load={ready(item(), second)} />);
     const button = card(/Site A notes/).getByRole("button", { name: "Approve" });
     button.focus();
     fireEvent.click(button);
@@ -126,7 +126,7 @@ describe("SubmissionQueue: deciding", () => {
 
   it("moves focus to the queue heading after the last item", async () => {
     succeed();
-    render(<SubmissionQueue load={ready(item())} />);
+    render(<SubmissionQueue owner="member-a" load={ready(item())} />);
     press("Approve");
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("heading", { level: 2 })));
   });
@@ -134,7 +134,7 @@ describe("SubmissionQueue: deciding", () => {
   it("does not take focus from a reviewer who has moved to another item", async () => {
     let release: (r: Response) => void = () => undefined;
     fetchMock.mockReturnValueOnce(new Promise<Response>((resolve) => (release = resolve)));
-    render(<SubmissionQueue load={ready(item(), second)} />);
+    render(<SubmissionQueue owner="member-a" load={ready(item(), second)} />);
     press("Approve");
     const other = reasonBox(card(/Library/));
     other.focus();
@@ -144,7 +144,7 @@ describe("SubmissionQueue: deciding", () => {
   });
 
   it("requires a reason to reject, then sends it trimmed", async () => {
-    render(<SubmissionQueue load={ready(item())} />);
+    render(<SubmissionQueue owner="member-a" load={ready(item())} />);
     type("   ");
     press("Reject");
     expect(card(/Site A/).getByRole("alert").textContent).toMatch(/Give a reason/);
@@ -162,7 +162,7 @@ describe("SubmissionQueue: deciding", () => {
   it("sends one request for a double submit, whichever button is pressed second", async () => {
     let release: (r: Response) => void = () => undefined;
     fetchMock.mockReturnValueOnce(new Promise<Response>((resolve) => (release = resolve)));
-    render(<SubmissionQueue load={ready(item())} />);
+    render(<SubmissionQueue owner="member-a" load={ready(item())} />);
     type("Because");
     const status = card(/Site A/).getByRole("status"); // mounted before its text (#659)
     expect(status.textContent).toBe("");
@@ -221,7 +221,7 @@ describe("SubmissionQueue: refusals and failures keep the typed reason", () => {
     expect(response.status).toBe(status);
     expect((await response.clone().json()).error.code).toBe(code);
     fetchMock.mockResolvedValueOnce(response);
-    render(<SubmissionQueue load={ready(item())} />);
+    render(<SubmissionQueue owner="member-a" load={ready(item())} />);
     type("My careful reason");
     press("Approve");
     expect((await screen.findByRole("alert")).textContent).toMatch(message);
@@ -234,7 +234,7 @@ describe("SubmissionQueue: refusals and failures keep the typed reason", () => {
     const accepts = (length: number) =>
       ReviewKnowledgeSubmissionRequest.safeParse({ decision: "reject", reason: "x".repeat(length) }).success;
     expect([accepts(2000), accepts(2001)]).toEqual([true, false]);
-    render(<SubmissionQueue load={ready(item())} />);
+    render(<SubmissionQueue owner="member-a" load={ready(item())} />);
     expect(card(/Site A/).getByText(/At most 2,000 characters/)).toBeTruthy();
     type("x".repeat(2001));
     press("Approve");
@@ -245,31 +245,45 @@ describe("SubmissionQueue: refusals and failures keep the typed reason", () => {
 
   it("keeps the confirmation beside the outage text when the re-read fails", async () => {
     succeed();
-    const { rerender } = render(<SubmissionQueue load={ready(item(), second)} />);
+    const { rerender } = render(<SubmissionQueue owner="member-a" load={ready(item(), second)} />);
     press("Approve");
     await waitFor(() => expect(refresh).toHaveBeenCalled());
-    rerender(<SubmissionQueue load={{ ok: false, message: "Unavailable." }} />);
+    rerender(<SubmissionQueue owner="member-a" load={{ ok: false, message: "Unavailable." }} />);
     expect(screen.getByRole("status").textContent).toMatch(/Approved\..*Unavailable\./);
+  });
+
+  it("does not focus a reason box again when its card returns with an old error (B-n1)", () => {
+    const { rerender } = render(<SubmissionQueue owner="member-a" load={ready(item())} />);
+    press("Reject");
+    expect(document.activeElement).toBe(reasonBox());
+    rerender(<SubmissionQueue owner="member-a" load={{ ok: false, message: "Unavailable." }} />);
+    const heading = screen.getByRole("heading", { level: 2 });
+    expect(document.activeElement).toBe(heading);
+    rerender(<SubmissionQueue owner="member-a" load={ready(item())} />);
+    expect(card(/Site A/).getByRole("alert").textContent).toMatch(/Give a reason/);
+    expect(document.activeElement).toBe(heading);
+    press("Reject"); // the same error, given again, is new
+    expect(document.activeElement).toBe(reasonBox());
   });
 
   it("keeps the keyboard in the queue when a failed read removes the cards, but not on first load", () => {
     const failed: QueueLoad = { ok: false, message: "Unavailable." };
-    const first = render(<SubmissionQueue load={failed} />);
+    const first = render(<SubmissionQueue owner="member-a" load={failed} />);
     expect(document.activeElement).toBe(document.body);
     first.unmount();
-    const { rerender } = render(<SubmissionQueue load={ready(item())} />);
+    const { rerender } = render(<SubmissionQueue owner="member-a" load={ready(item())} />);
     reasonBox().focus();
-    rerender(<SubmissionQueue load={failed} />);
+    rerender(<SubmissionQueue owner="member-a" load={failed} />);
     expect(document.activeElement).toBe(screen.getByRole("heading", { level: 2 }));
     screen.getByRole("button", { name: "Try again" }).focus();
-    rerender(<SubmissionQueue load={ready(item())} />);
+    rerender(<SubmissionQueue owner="member-a" load={ready(item())} />);
     expect(document.activeElement).toBe(screen.getByRole("heading", { level: 2 }));
   });
 
   it("treats a dropped connection or an unreadable error body as an outage and allows a retry", async () => {
     fetchMock.mockRejectedValueOnce(new Error("secret-detail"));
     fetchMock.mockResolvedValueOnce(new Response("<html>", { status: 502 }));
-    render(<SubmissionQueue load={ready(item())} />);
+    render(<SubmissionQueue owner="member-a" load={ready(item())} />);
     press("Approve");
     expect((await screen.findByRole("alert")).textContent).toMatch(/could not be confirmed/);
     press("Approve");
@@ -280,7 +294,7 @@ describe("SubmissionQueue: refusals and failures keep the typed reason", () => {
 
   it("does not blame a duplicate when a reject is refused", async () => {
     failWith(409, "rejected");
-    render(<SubmissionQueue load={ready(item())} />);
+    render(<SubmissionQueue owner="member-a" load={ready(item())} />);
     type("No");
     press("Reject");
     expect((await screen.findByRole("alert")).textContent).toMatch(/already have been decided/);
@@ -289,12 +303,12 @@ describe("SubmissionQueue: refusals and failures keep the typed reason", () => {
 
   it("when the re-read drops the item: says so, keeps the reason, hides the text", async () => {
     failWith(409, "rejected");
-    const { rerender } = render(<SubmissionQueue load={ready(item())} />);
+    const { rerender } = render(<SubmissionQueue owner="member-a" load={ready(item())} />);
     type("Kept words");
     card(/Site A/).getByRole("button", { name: "Approve" }).focus();
     press("Approve");
     await screen.findByRole("alert");
-    rerender(<SubmissionQueue load={ready()} />);
+    rerender(<SubmissionQueue owner="member-a" load={ready()} />);
     expect(document.activeElement).toBe(screen.getByRole("heading", { level: 3, name: /no longer in the queue/ }));
     expect(body()).toMatch(/no longer in your review queue/);
     expect(body()).toContain("Kept words");
@@ -307,12 +321,12 @@ describe("SubmissionQueue: refusals and failures keep the typed reason", () => {
   });
 
   it("keeps typed reasons for other items through a refresh that fails and recovers", () => {
-    const { rerender } = render(<SubmissionQueue load={ready(item(), second)} />);
+    const { rerender } = render(<SubmissionQueue owner="member-a" load={ready(item(), second)} />);
     type("Half-written");
-    rerender(<SubmissionQueue load={{ ok: false, message: "The service is temporarily unavailable." }} />);
+    rerender(<SubmissionQueue owner="member-a" load={{ ok: false, message: "The service is temporarily unavailable." }} />);
     expect(body()).not.toContain("Check the battery first.");
     expect(body()).toMatch(/reasons you typed are kept/);
-    rerender(<SubmissionQueue load={ready(item(), second)} />);
+    rerender(<SubmissionQueue owner="member-a" load={ready(item(), second)} />);
     expect(reasonBox().value).toBe("Half-written");
   });
 });

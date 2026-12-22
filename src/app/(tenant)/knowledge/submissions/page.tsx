@@ -4,11 +4,19 @@ import { redirect } from "next/navigation";
 import formStyles from "@/components/forms/forms.module.css";
 import { OwnSubmissions } from "@/components/knowledge/own-submissions";
 import { SubmissionQueue } from "@/components/knowledge/submission-queue";
+import type { TenantContext } from "@/contracts/tenant-context";
 import { chatEnv, chatPostgrestBase, DEV_HOST_OPTIONS, readChatPageState } from "@/platform/chat/adapters";
 import { LOGIN_PATH } from "@/platform/identity/http-response";
 import { listKnowledgeSubmissions, type SubmissionListOutcome } from "@/platform/knowledge/submission-list";
 
 export const dynamic = "force-dynamic";
+
+/** Says "same member of the same organisation" to the browser without naming either. */
+async function ownerKey(context: TenantContext): Promise<string> {
+  const input = new TextEncoder().encode(`submission-queue:${context.organisationId}:${context.userId}`);
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", input));
+  return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
 
 /**
  * T-302 knowledge submissions: the review queue and the member's own submissions, through the list read
@@ -26,7 +34,9 @@ export default async function KnowledgeSubmissionsPage() {
 
   let review: SubmissionListOutcome;
   let own: SubmissionListOutcome;
+  let owner: string | null = null;
   if (state.kind === "ready") {
+    owner = await ownerKey(state.context);
     const deps = { postgrestBaseUrl: chatPostgrestBase(env), publishableKey: env.SUPABASE_ANON_KEY };
     // An empty token is refused by `withTenantRpc` with no request, and shows as a failed read.
     const caller = { context: state.context, accessToken: state.accessToken ?? "" };
@@ -52,7 +62,7 @@ export default async function KnowledgeSubmissionsPage() {
         <h1 className={formStyles.title}>Knowledge submissions</h1>
         <p className={formStyles.subtitle}>Text that members proposed as company knowledge.</p>
       </header>
-      <SubmissionQueue load={review} />
+      <SubmissionQueue load={review} owner={owner} />
       <OwnSubmissions load={own} />
     </div>
   );

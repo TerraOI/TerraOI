@@ -142,6 +142,75 @@ describe("knowledge submissions page", () => {
     expect(screen.getByLabelText<HTMLTextAreaElement>("Reason").value).toBe("long careful reason");
   });
 
+  describe("client state belongs to one member of one organisation (B-n2)", () => {
+    const outage = { kind: "blocked", reason: "backend_failure", message: "Unavailable." };
+    const as = (userId: string, organisationId = ORG) => ({
+      kind: "ready",
+      context: { organisationId, userId },
+      accessToken: "user-token",
+    });
+    const THIRD = "20000000-0000-4000-8000-000000000003";
+    const ORG_B = "10000000-0000-4000-8000-000000000002";
+    const kept = row("review", { id: "a0000000-0000-4000-8000-000000000003", collection_name: "Other" });
+
+    /** Member A leaves a failed, typed reason on the second item, then approves the first. */
+    async function memberA() {
+      answer({ own: () => Response.json([]), review: () => Response.json([row("review"), kept]) });
+      readChatPageState.mockResolvedValue(as(ME));
+      const view = render(await KnowledgeSubmissionsPage());
+      fireEvent.change(screen.getAllByLabelText("Reason")[1]!, { target: { value: "words of A" } });
+      fetchMock.mockResolvedValueOnce(Response.json({ error: { code: "backend_failure" } }, { status: 503 }));
+      fireEvent.click(screen.getAllByRole("button", { name: "Reject" })[1]!);
+      await screen.findByRole("alert");
+      fetchMock.mockResolvedValueOnce(Response.json({ submissionId: row("review").id }));
+      fireEvent.click(screen.getAllByRole("button", { name: "Approve" })[0]!);
+      await waitFor(() => expect(body()).toContain("Approved."));
+      return async (state: unknown) => {
+        readChatPageState.mockResolvedValue(state);
+        view.rerender(await KnowledgeSubmissionsPage());
+      };
+    }
+    const reasons = () => screen.getAllByLabelText<HTMLTextAreaElement>("Reason").map((box) => box.value);
+    function expectClean() {
+      // Both items again: A's decision must not hide a row from B either.
+      expect(reasons()).toEqual(["", ""]);
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(body()).not.toContain("Approved.");
+    }
+
+    it.each([
+      ["another member", as(THIRD)],
+      ["another organisation", as(ME, ORG_B)],
+    ])("starts clean for %s", async (_name, next) => {
+      const show = await memberA();
+      await show(next);
+      expectClean();
+    });
+
+    it("keeps the state for the same member through an outage", async () => {
+      const show = await memberA();
+      await show(outage);
+      await show(as(ME));
+      expect(reasons()).toEqual(["words of A"]);
+      expect(screen.getByRole("alert")).toBeTruthy();
+      expect(body()).toContain("Approved.");
+    });
+
+    it("starts clean for another member after an outage", async () => {
+      const show = await memberA();
+      await show(outage);
+      await show(as(THIRD));
+      expectClean();
+    });
+
+    it("does not put the member's id on the page or in the client props", async () => {
+      answer({ own: () => Response.json([]), review: () => Response.json([]) });
+      const tree = await KnowledgeSubmissionsPage();
+      expect(JSON.stringify(tree)).not.toContain(ME);
+      expect(JSON.stringify(tree)).not.toContain(ORG);
+    });
+  });
+
   it("drops all submission content when a re-read finds the membership has ended", async () => {
     answer({ own: () => Response.json([row("own")]), review: () => Response.json([row("review")]) });
     const { rerender } = render(await KnowledgeSubmissionsPage());
