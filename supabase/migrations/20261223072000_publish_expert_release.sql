@@ -22,7 +22,7 @@
 -- whose run is the evidence and the record keeps it.
 --
 -- The staging-only trial publication (#297 D-5) is deliberately not here: it is never in a migration.
--- Timestamp 20261223033000 is reserved: after #706 (20261223031000) and #717 (20261223032000).
+-- Timestamp 20261223072000 is reserved: after #706 (20261223031000) and #717 (20261223071000).
 -- pgTAP: 090, 71 onwards. `src/platform/evals/publish-gate-sql.test.ts` keeps the limits in step.
 
 begin;
