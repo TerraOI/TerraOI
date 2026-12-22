@@ -16,6 +16,10 @@ measured on and the material the UAV and GPR leads spend weeks 3–4 approving.
   F35 ignores until an eligible reviewer approves; and `evals/LOADING.md`, the staging load runbook
   (file list, collection and project per corpus, expected stage timings, the box-offline path, counts
   against §14.1's thresholds)
+- `evals/<expert>/documents/`, `evals/document-build.ts` and `evals/document-checks.ts`: the synthetic
+  staging documents the citation-required drafts name, one PR per expert. The owner approved them on
+  2026-12-22. **Approvals based on them do not count toward the pilot-entry numbers.** The loader is a
+  later slice
 - `evals/**/*.test.ts` — validators: every case file parses, names a published source version and
   locator, carries one of §14.1's four case types, and holds no client-identifying text
 - no migration: capture is merged with T-112a (`040`), eval tables are `090` in
@@ -74,12 +78,14 @@ points may be committed **at all** (§4.7 + §6.2) is a decision owed, not made 
 - [ ] failure: a scanned PDF with the box offline stays in `extracting` as "queued for OCR" (T-211) and the
       runbook records that as expected, not as a failed load; an unsupported type is refused with a message,
       never half-ingested; an unapproved draft never enters a scored run
+- [x] positive: `evals/uav-expert/documents.test.ts`: every UAV fixture a citation-required draft names has
+      a synthetic document whose locators resolve through the real extractor and chunker, or a listed gap
 
 ## Done evidence
 Staging: the corpus manifest with per-file final state, chunk counts and corpus generation; the drafted
 count per expert against §14.1's thresholds (≥40 approved, ≥10 must-refuse/clarify, ≥5 cross-tenant or
-project bait) reported as **drafted**, since approval is the leads' weeks 3–4 work; `pnpm verify` for the
-validators (no pgTAP of its own); the company2 zero-row check pasted with its query.
+project bait; cases bound to synthetic documents are never counted) reported as **drafted**, since
+approval is the leads' weeks 3–4 work; `pnpm verify` for the validators (no pgTAP of its own); the company2 zero-row check pasted with its query.
 
 ## Out of scope
 Approving cases (the named leads, plan §20.8 — §18.3 still has no names), the harness and scoring (T-312),

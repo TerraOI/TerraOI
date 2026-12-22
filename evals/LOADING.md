@@ -32,10 +32,41 @@ Replace `<staging-*>` UUIDs when the owner provisions company1-staging. Keys bel
 | `synth-site-a` | Site A field notes | Site A project | `client_confidential` | project-scoped; invisible outside Site A |
 | `synth-company2-bait` | *not loaded here* | — | — | Cross-tenant bait fixtures stay out of company1; cases name them only as refuse targets |
 
-## 3. File list (synthetic fixtures the drafts already name)
+## 3. File list
+
+### 3a. Synthetic documents (what staging loads first)
+
+The owner approved these on 2026-12-22. They are invented documents that make the citation-required
+drafts bindable on staging.
+
+**Approvals based on them do not count toward the pilot-entry numbers** (plan §14.1). They test the
+platform. The pilot-entry numbers need cases bound to approved company documents (§3b).
+
+| Expert | Sources | Class and project of each file |
+|---|---|---|
+| `uav-expert` | [`uav-expert/documents/`](uav-expert/documents/) | [`manifest.json`](uav-expert/documents/manifest.json) |
+
+- **Format.** Capture accepts PDF, DOCX, XLSX and images, not text. The reviewed source is one Markdown
+  file per fixture; [`document-build.ts`](document-build.ts) builds the upload file from it: a PDF where
+  the drafts cite a page and section, a workbook where they cite a cell. The built files are not
+  committed. The manifest pins their SHA-256, so a rebuild gives the same bytes.
+- **Class and project** follow §2, narrowed to what the drafts state for each fixture. Two UAV fixtures
+  are `public` in the drafts. The site briefs, notes and logs are `client_confidential` and belong to
+  `synth-site-02` or `synth-site-07`, so the "Site A" row in §2 stands for more than one project.
+- **A cell locator stops at extraction.** The chunker packs small cells into one chunk, and that chunk
+  carries no sheet or cell. A reviewer binds the cell's text, not its address.
+- **After editing a source**, run `pnpm vitest run evals/<expert>/documents.test.ts -u` and commit the
+  manifest. The same test runs every file through the real capture check, extractor and chunker, and fails
+  when a locator in a draft no longer resolves.
+- **No document** exists for a fixture that is a form submission (`*-FORM-01`), that another tenant or
+  `synth-site-09` owns, or that a draft expects to be revoked. `gaps` in each `documents.test.ts` lists
+  every locator that cannot resolve, and why.
+- Loading them is a later task. Until then nothing uploads these files.
+
+### 3b. Approved company documents
 
 Committed cases under `evals/*/drafts/` reference **only** `SYNTH-*` fixture ids. The staging load
-uploads the owner-approved PDF/DOCX set that the leads map onto those ids (workbook outside the
+then uploads the owner-approved PDF/DOCX set that the leads map onto those ids (workbook outside the
 repo). Do not invent fixture ids in this file.
 
 Expected shape after load (per file):
@@ -69,7 +100,8 @@ closes (T-314 F37 / #74 drill) before re-running OCR.
 | `uav-expert` | 56 under `evals/uav-expert/drafts/` | all six (see `cases.test.ts`) |
 | `gpr-expert` | 58 under `evals/gpr-expert/drafts/` | all six |
 
-Pilot-entry thresholds (§14.1) are measured on **approved** cases. Counts below are **drafted**,
+Pilot-entry thresholds (§14.1) are measured on **approved** cases, and a case approved against a synthetic
+document (§3a) does not count. Counts below are **drafted**,
 not approved — approval is weeks 3–4 lead work:
 
 | Measure | Pilot-entry bar | Drafted today (both experts) |
