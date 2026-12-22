@@ -7,7 +7,7 @@ Plan refs: §7.2 steps 4–8, §12.4 (pinned embeddings and embedding clearance)
 These supersede anything below that disagrees.
 - **Database side** ([#136](https://github.com/TerraOI/TerraOI/issues/136)): this packet also owns one migration `supabase/migrations/YYYYMMDDHHMMSS_chunk_publish.sql` (timestamp from the daily sync, landing after T-211's) and `supabase/tests/database/036_chunk_publish.test.sql` ([COORDINATION.md §6b](../COORDINATION.md)).
 - **Write path is the job API, not a member RPC** ([#134](https://github.com/TerraOI/TerraOI/issues/134), [#136](https://github.com/TerraOI/TerraOI/issues/136)): `job_api.write_chunks_v1` writes chunks and vectors only for the version of the job the caller has leased (credential hash, lease token and fence checked as in T-211; tenant and version from the job row), and `job_api.publish_version_v1` switches the pointer in one statement, a re-run of the same stage key being a no-op. `EXECUTE` to `toi_job_api` only; nothing in `public` ([#142](https://github.com/TerraOI/TerraOI/issues/142)).
-- **Embedding route down:** the worker aborts the `index` job with a closed reason ([#99](https://github.com/TerraOI/TerraOI/issues/99)); the source stays visibly in `indexing` and no pointer moves. pgTAP proves no publication; the TypeScript test proves no provider call after a refusal.
+- **Embedding route down** (changed by the owner on 2026-12-22, [#552](https://github.com/TerraOI/TerraOI/issues/552)): the worker returns the `index` job to the queue with a closed reason (`job_api.release_index_job_v1`), held for five minutes and without using up an attempt; it was an abort under [#99](https://github.com/TerraOI/TerraOI/issues/99), which is final; the source stays visibly in `indexing` and no pointer moves. pgTAP proves no publication; the TypeScript test proves no provider call after a refusal.
 - **Struck:** "metadata-only ACL change flips visibility" is a read-path property, asserted in T-214 (`060`) and T-114, not here.
 - **This packet is the only writer** of chunk and vector rows and of the publish pointer; T-114 reads.
 
@@ -41,8 +41,8 @@ only when the tenant has no active embedding index cleared for any chunk of the 
 an E2/public-only index policy where `planEmbeddings` refuses every chunk for
 `class_not_cleared_for_index`, or a deliberately lexical-only tenant configuration). When an active
 index is cleared for any chunk of the version and the pinned embedding route is unavailable, the
-worker must **not** omit `p_embedding_index_id` to skip embedding; it must abort the `index` job
-with `embedding_route_unavailable` ([#99](https://github.com/TerraOI/TerraOI/issues/99),
+worker must **not** omit `p_embedding_index_id` to skip embedding; it must return the `index` job to
+the queue with `embedding_route_unavailable` ([#99](https://github.com/TerraOI/TerraOI/issues/99),
 [#136](https://github.com/TerraOI/TerraOI/issues/136)) so the version waits in `indexing` with no
 pointer movement.
 
@@ -80,4 +80,5 @@ shadow re-index runbook (§8.3, later), OCR inputs (T-211/T-212).
 - Publish lease + `index_succeeded` → publish enqueue + cloud publish consumer
   (`publish_version_v1`): **this T-113 follow-up** (skeleton auto-publish; review/revoke policy
   moves to **T-213** ([T-213](./T-213-review-publish-revoke.md))).
-- Still owed for end-to-end: `#219` merge, OWNER staging embed wiring, evidence on [#38](https://github.com/TerraOI/TerraOI/issues/38) / [#6](https://github.com/TerraOI/TerraOI/issues/6).
+- Index-time embedding ([#552](https://github.com/TerraOI/TerraOI/issues/552) ruling): the gateway's `embedPinned` (T-115), and `workers/index-embed.ts` over `job_api.embedding_indexes_for_lease_v1` and `job_api.release_index_job_v1`. It stays idle until the owner binds `CONFIG_DB`, `TOI_WORKERS_AI_ACCOUNT_ID` and `TOI_WORKERS_AI_TOKEN` on the extraction Worker.
+- Still owed for end-to-end: those three bindings on staging, and evidence on [#38](https://github.com/TerraOI/TerraOI/issues/38) / [#6](https://github.com/TerraOI/TerraOI/issues/6).

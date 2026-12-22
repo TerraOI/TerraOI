@@ -1,5 +1,7 @@
 import { IngestionJobPayload } from "@/contracts/ingestion-job";
-import type { DataClass } from "@/contracts/data-class";
+import { maxDataClass, type DataClass } from "@/contracts/data-class";
+import type { EmbeddingIndex } from "@/contracts/provider-route";
+import type { EmbedUnavailableReason } from "@/platform/gateway/embed";
 import type { Chunk } from "@/platform/knowledge/chunker";
 
 import type {
@@ -16,9 +18,9 @@ import { DEFAULT_LEASE_SECONDS, DEFAULT_MAX_JOBS_PER_INVOCATION } from "./ocr-pu
  * chunk → embed (injected ports) → `job_api.write_chunks_v1`.
  *
  * Mirrors `ocr-pull.ts` discipline: no listener, tenant only from the leased job row, closed
- * event vocabulary, fail closed without a credential. Real embedding calls are an OWNER
- * staging concern — tests inject fixture vectors. Gateway clearance is never bypassed: the
- * embed port is expected to refuse before contacting a provider (plan §12.4).
+ * event vocabulary, fail closed without a credential. The production embed port is
+ * `index-embed.ts` over the gateway's pinned embedder (#552), which refuses on clearance before
+ * contacting a provider (plan §12.4); tests inject fixture vectors.
  *
  * Publish (`publish_version_v1`) is a separate stage in `publish-pull.ts`, keyed off
  * `index_succeeded` outbox dispatch.
@@ -67,6 +69,10 @@ export interface IndexJobApiPort {
   }): Promise<LeaseRow | null>;
   renew(args: LeaseHolder & { credential: string; leaseSeconds: number }): Promise<RenewOutcome>;
   abort(args: LeaseHolder & { credential: string; reason: AbortReason }): Promise<AbortOutcome>;
+  /** Back to the queue, held for a few minutes, without using up an attempt (#552). */
+  release(
+    args: LeaseHolder & { credential: string; reason: "embedding_route_unavailable" },
+  ): Promise<{ outcome: "released" | "refused" }>;
   artifactsForLease(args: LeaseHolder & { credential: string }): Promise<ArtifactsOutcome>;
   writeChunks(
     args: LeaseHolder & {
@@ -77,6 +83,18 @@ export interface IndexJobApiPort {
       chunks: readonly ChunkWriteRow[];
     },
   ): Promise<WriteChunksOutcome>;
+}
+
+/** An organisation's active index, as the lease holder may read it. */
+export type LeasedEmbeddingIndex = EmbeddingIndex & { id: string };
+
+export type EmbeddingIndexesOutcome =
+  /** `dataClass` is the higher of the job's class and the version's class now. */
+  | { found: true; dataClass: DataClass; indexes: readonly LeasedEmbeddingIndex[] }
+  | { found: false };
+
+export interface EmbeddingIndexReader {
+  embeddingIndexesForLease(args: LeaseHolder & { credential: string }): Promise<EmbeddingIndexesOutcome>;
 }
 
 export interface IndexChunkerInput {
@@ -90,19 +108,43 @@ export interface IndexChunkerPort {
   chunk(input: IndexChunkerInput): Promise<readonly Chunk[]>;
 }
 
+export type IndexEmbedUnavailableReason =
+  | EmbedUnavailableReason
+  | "index_generation_mismatch"
+  | "index_ambiguous";
+
+/** One organisation's index is at fault, so another organisation's job may still go through. */
+const INDEX_FAULTS: ReadonlySet<IndexEmbedUnavailableReason> = new Set([
+  "no_adapter",
+  "index_route_mismatch",
+  "index_not_active",
+  "index_generation_mismatch",
+  "index_ambiguous",
+]);
+
 export type IndexEmbedResult =
   | {
       outcome: "embedded";
       embeddingIndexId: string;
       vectors: ReadonlyMap<string, readonly number[]>;
+      /** The version's class now, when it was read; the chunks are written under it if it is higher. */
+      dataClass?: DataClass;
     }
   /** No active index cleared for any chunk of this version — lexical-only write is legitimate. */
-  | { outcome: "lexical_only" }
-  /** Pinned route down while an index is cleared for some chunk — must abort, never omit the id. */
-  | { outcome: "route_unavailable" };
+  | { outcome: "lexical_only"; dataClass?: DataClass }
+  /** Pinned route down while an index is cleared for some chunk — the job waits, never omit the id. */
+  | { outcome: "route_unavailable"; reason?: IndexEmbedUnavailableReason }
+  /** The document itself cannot be embedded; every attempt would end the same way. */
+  | { outcome: "refused"; reason: Extract<AbortReason, "clearance_refused" | "quality_failed"> }
+  /** The index read answered nothing: the lease is gone, or the version is. */
+  | { outcome: "lease_refused" };
 
 export interface IndexEmbedPort {
+  /** Asked before anything is leased; false leaves the jobs queued. Absent means open. */
+  routeOpen?(): Promise<boolean>;
   embed(input: {
+    /** The live lease, for reading the index under the same compare as every other job call. */
+    lease: LeaseHolder & { credential: string };
     organisationId: string;
     indexGeneration: number;
     dataClass: DataClass;
@@ -118,10 +160,12 @@ export type IndexWorkerEvent =
   | { kind: "lease_lost"; jobId: string }
   | { kind: "artifacts_refused"; jobId: string }
   | { kind: "chunk_set_empty"; jobId: string }
-  | { kind: "mutation_refused"; jobId: string; call: "writeChunks" | "abort" }
+  | { kind: "embed_unavailable"; jobId: string; reason: string }
+  | { kind: "mutation_refused"; jobId: string; call: "writeChunks" | "abort" | "release" }
   | { kind: "content_rejected"; jobId: string; call: "writeChunks" }
   | { kind: "completed"; jobId: string; chunks: number; vectors: number }
   | { kind: "already_completed"; jobId: string; chunks: number; vectors: number }
+  | { kind: "released"; jobId: string }
   | { kind: "aborted"; jobId: string; reason: AbortReason };
 
 export type IndexIterationOutcome =
@@ -132,6 +176,8 @@ export type IndexIterationOutcome =
   | { action: "completed"; chunkCount: number; vectorCount: number }
   | { action: "already_completed"; chunkCount: number; vectorCount: number }
   | { action: "aborted"; reason: AbortReason }
+  /** Waiting in the queue again. `tryNext`: whether the next job could fare better in this pull. */
+  | { action: "released"; tryNext: boolean }
   | { action: "refused" };
 
 export interface IndexWorkerDeps {
@@ -183,13 +229,15 @@ async function leaseIsStillHeld(
 function chunksToWriteRows(
   chunks: readonly Chunk[],
   vectors: ReadonlyMap<string, readonly number[]> | null,
+  versionClass: DataClass,
 ): ChunkWriteRow[] {
   return chunks.map((chunk) => {
     const row: ChunkWriteRow = {
       chunkIndex: chunk.ordinal,
       bodyText: chunk.text,
       chunkId: chunk.chunkId,
-      dataClass: chunk.dataClass,
+      // A version raised since the job was queued (T-213): write_chunks_v1 refuses a lower class.
+      dataClass: maxDataClass([chunk.dataClass, versionClass]),
     };
     const locator: Record<string, unknown> = {};
     // Keys stay inside the knowledge_chunks.locator CHECK: page a number, section/table strings.
@@ -260,7 +308,7 @@ export async function runIndexWorkerIteration(
   };
 
   const refuseOrLose = async (
-    call: "writeChunks" | "abort",
+    call: "writeChunks" | "abort" | "release",
     contentReason?: AbortReason,
   ): Promise<IndexIterationOutcome> => {
     deps.log({ kind: "mutation_refused", jobId: holder.jobId, call });
@@ -281,14 +329,19 @@ export async function runIndexWorkerIteration(
     return refuseOrLose("abort");
   };
 
-  const artifacts = await deps.jobApi.artifactsForLease({ credential, ...holder });
-  if (!artifacts.found) {
-    deps.log({ kind: "artifacts_refused", jobId: holder.jobId });
+  /** A read under the lease answered nothing: either the lease is lost or the version is gone. */
+  const goneOrLost = async (): Promise<IndexIterationOutcome> => {
     if (!(await leaseIsStillHeld(deps, credential, holder))) {
       deps.log({ kind: "lease_lost", jobId: holder.jobId });
       return { action: "lease_lost" };
     }
     return abortWith("object_missing");
+  };
+
+  const artifacts = await deps.jobApi.artifactsForLease({ credential, ...holder });
+  if (!artifacts.found) {
+    deps.log({ kind: "artifacts_refused", jobId: holder.jobId });
+    return goneOrLost();
   }
   if (artifacts.artifacts.length < 1) {
     deps.log({ kind: "chunk_set_empty", jobId: holder.jobId });
@@ -307,20 +360,36 @@ export async function runIndexWorkerIteration(
   }
 
   const embedResult = await deps.embed.embed({
+    lease: { credential, ...holder },
     organisationId: payload.organisationId,
     indexGeneration: payload.indexGeneration,
     dataClass: payload.dataClass,
     chunks,
   });
 
+  if (embedResult.outcome === "lease_refused") return goneOrLost();
+  if (embedResult.outcome === "refused") return abortWith(embedResult.reason);
   if (embedResult.outcome === "route_unavailable") {
-    return abortWith("embedding_route_unavailable");
+    if (embedResult.reason !== undefined) {
+      deps.log({ kind: "embed_unavailable", jobId: holder.jobId, reason: embedResult.reason });
+    }
+    const released = await deps.jobApi.release({
+      credential,
+      ...holder,
+      reason: "embedding_route_unavailable",
+    });
+    if (released.outcome !== "released") return refuseOrLose("release");
+    deps.log({ kind: "released", jobId: holder.jobId });
+    return {
+      action: "released",
+      tryNext: embedResult.reason !== undefined && INDEX_FAULTS.has(embedResult.reason),
+    };
   }
 
   const embeddingIndexId =
     embedResult.outcome === "embedded" ? embedResult.embeddingIndexId : null;
   const vectors = embedResult.outcome === "embedded" ? embedResult.vectors : null;
-  const writeRows = chunksToWriteRows(chunks, vectors);
+  const writeRows = chunksToWriteRows(chunks, vectors, embedResult.dataClass ?? payload.dataClass);
 
   if (!(await leaseIsStillHeld(deps, credential, holder))) {
     deps.log({ kind: "lease_lost", jobId: holder.jobId });
@@ -385,7 +454,9 @@ export async function runIndexWorkerPull(
       outcome.action === "no_work" ||
       outcome.action === "credential_missing" ||
       outcome.action === "lease_row_rejected" ||
-      outcome.action === "lease_lost"
+      outcome.action === "lease_lost" ||
+      // The next job would meet the same outage.
+      (outcome.action === "released" && !outcome.tryNext)
     ) {
       break;
     }

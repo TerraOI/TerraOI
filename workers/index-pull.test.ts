@@ -41,7 +41,7 @@ type FakeIndexJob = {
   parserGeneration: string;
   indexGeneration: number;
   dataClass: DataClass;
-  status: "queued" | "leased" | "succeeded" | "cancelled";
+  status: "queued" | "held" | "leased" | "succeeded" | "cancelled";
   leaseToken: string | null;
   fence: number;
   attempt: number;
@@ -154,6 +154,25 @@ class FakeIndexJobApi implements IndexJobApiPort {
     return { outcome: "aborted" as const };
   }
 
+  async release(args: {
+    credential: string;
+    jobId: string;
+    leaseToken: string;
+    fence: number;
+    reason: string;
+  }) {
+    this.calls.push("release");
+    if (!(await this.credentialMatches(args.credential))) return { outcome: "refused" as const };
+    const row = this.jobs.find((job) => this.holds(job, args));
+    if (!row) return { outcome: "refused" as const };
+    // Held like the SQL does it: queued again, but not leaseable until the hold runs out.
+    row.status = "held";
+    row.lastError = args.reason;
+    row.leaseToken = null;
+    row.attempt -= 1;
+    return { outcome: "released" as const };
+  }
+
   async artifactsForLease(args: {
     credential: string;
     jobId: string;
@@ -210,7 +229,7 @@ class FakeIndexJobApi implements IndexJobApiPort {
 
   private async present(credential: string): Promise<FakeIndexJob | null> {
     if (!(await this.credentialMatches(credential))) return null;
-    return this.jobs[0] ?? null;
+    return this.jobs.find((job) => job.status === "leased") ?? this.jobs[0] ?? null;
   }
 
   private holds(
@@ -374,7 +393,7 @@ describe("workers/index-pull.ts — index-stage consumer (T-113)", () => {
     ]);
   });
 
-  it("aborts with embedding_route_unavailable and never writes when the embed route is down", async () => {
+  it("returns the job to the queue and never writes when the embed route is down (#552)", async () => {
     const jobApi = new FakeIndexJobApi();
     const embed = vi.fn(async () => ({ outcome: "route_unavailable" as const }));
     const outcome = await runIndexWorkerIteration(
@@ -385,12 +404,131 @@ describe("workers/index-pull.ts — index-stage consumer (T-113)", () => {
         embed: { embed },
       }),
     );
-    expect(outcome).toEqual({ action: "aborted", reason: "embedding_route_unavailable" });
-    expect(jobApi.calls).toContain("abort");
+    expect(outcome).toEqual({ action: "released", tryNext: false });
+    expect(jobApi.calls).not.toContain("abort");
     expect(jobApi.calls).not.toContain("writeChunks");
-    expect(jobApi.jobs[0]?.status).toBe("cancelled");
-    expect(jobApi.jobs[0]?.lastError).toBe("embedding_route_unavailable");
+    expect(jobApi.jobs[0]).toMatchObject({ status: "held", attempt: 0, lastError: "embedding_route_unavailable" });
     expect(embed).toHaveBeenCalledOnce();
+  });
+
+  it("hands the embed port the lease it must read the index under", async () => {
+    const jobApi = new FakeIndexJobApi();
+    const embed = vi.fn(async () => ({ outcome: "lexical_only" as const }));
+    await runIndexWorkerIteration(
+      createIndexWorkerDeps({ jobApi, credential: () => WORKER_TOKEN, chunker: chunkerReturning([ONE_CHUNK]), embed: { embed } }),
+    );
+    expect(embed).toHaveBeenCalledWith(
+      expect.objectContaining({
+        lease: { credential: WORKER_TOKEN, jobId: JOB_ID, leaseToken: "synthetic-index-lease-01", fence: 1 },
+      }),
+    );
+  });
+
+  it.each([
+    ["embedded", { outcome: "embedded", embeddingIndexId: INDEX_ID, vectors: new Map([[CHUNK_ID, [1]]]), dataClass: "client_confidential" }],
+    ["lexical-only", { outcome: "lexical_only", dataClass: "client_confidential" }],
+  ] as const)("writes %s chunks under the class the version was raised to", async (_name, answer) => {
+    const jobApi = new FakeIndexJobApi();
+    await runIndexWorkerIteration(
+      createIndexWorkerDeps({
+        jobApi,
+        credential: () => WORKER_TOKEN,
+        chunker: chunkerReturning([ONE_CHUNK]),
+        embed: { embed: async () => answer },
+      }),
+    );
+    // write_chunks_v1 refuses a chunk below the version's class, and that refusal ends the job.
+    expect(jobApi.written[0]?.map((row) => row.dataClass)).toEqual(["client_confidential"]);
+  });
+
+  it.each(["clearance_refused", "quality_failed"] as const)(
+    "ends the job as %s when the document cannot be embedded, and writes nothing",
+    async (reason) => {
+      const jobApi = new FakeIndexJobApi();
+      const outcome = await runIndexWorkerIteration(
+        createIndexWorkerDeps({
+          jobApi,
+          credential: () => WORKER_TOKEN,
+          chunker: chunkerReturning([ONE_CHUNK]),
+          embed: { embed: async () => ({ outcome: "refused", reason }) },
+        }),
+      );
+      expect(outcome).toEqual({ action: "aborted", reason });
+      expect(jobApi.calls).not.toContain("writeChunks");
+    },
+  );
+
+  it("treats a refused index read like a refused artifact read: lost lease, or a gone object", async () => {
+    for (const lost of [true, false]) {
+      const jobApi = new FakeIndexJobApi();
+      const outcome = await runIndexWorkerIteration(
+        createIndexWorkerDeps({
+          jobApi,
+          credential: () => WORKER_TOKEN,
+          chunker: chunkerReturning([ONE_CHUNK]),
+          embed: {
+            embed: async () => {
+              if (lost) jobApi.credentialRevoked = true;
+              return { outcome: "lease_refused" };
+            },
+          },
+        }),
+      );
+      expect(outcome).toEqual(lost ? { action: "lease_lost" } : { action: "aborted", reason: "object_missing" });
+      expect(jobApi.calls).not.toContain("writeChunks");
+    }
+  });
+
+  it("stops the pull after an outage, so the jobs behind it stay queued, and names the reason", async () => {
+    const jobApi = new FakeIndexJobApi([queuedIndex(), queuedIndex({ jobId: "34444444-4444-4444-8444-444444444444" })]);
+    const log = vi.fn();
+    const outcomes = await runIndexWorkerPull(
+      createIndexWorkerDeps({
+        jobApi,
+        credential: () => WORKER_TOKEN,
+        chunker: chunkerReturning([ONE_CHUNK]),
+        embed: { embed: async () => ({ outcome: "route_unavailable", reason: "server_error" }) },
+        log,
+      }),
+    );
+    expect(outcomes).toEqual([{ action: "released", tryNext: false }]);
+    expect(jobApi.jobs[1]?.status).toBe("queued");
+    expect(log).toHaveBeenCalledWith({ kind: "embed_unavailable", jobId: JOB_ID, reason: "server_error" });
+    expect(log).toHaveBeenCalledWith({ kind: "released", jobId: JOB_ID });
+  });
+
+  it.each(["no_adapter", "index_route_mismatch", "index_not_active", "index_generation_mismatch", "index_ambiguous"] as const)(
+    "goes on to the next job when only this organisation's index is at fault (%s)",
+    async (reason) => {
+      const jobApi = new FakeIndexJobApi([queuedIndex(), queuedIndex({ jobId: "34444444-4444-4444-8444-444444444444" })]);
+      const embed = vi
+        .fn<IndexEmbedPort["embed"]>()
+        .mockResolvedValueOnce({ outcome: "route_unavailable", reason })
+        .mockResolvedValueOnce({ outcome: "lexical_only" });
+      const outcomes = await runIndexWorkerPull(
+        createIndexWorkerDeps({ jobApi, credential: () => WORKER_TOKEN, chunker: chunkerReturning([ONE_CHUNK]), embed: { embed } }),
+      );
+      expect(outcomes.map((o) => o.action)).toEqual(["released", "completed", "no_work"]);
+      expect(jobApi.jobs.map((job) => job.status)).toEqual(["held", "succeeded"]);
+    },
+  );
+
+  it("reports a lost lease when the release is refused", async () => {
+    const jobApi = new FakeIndexJobApi();
+    const outcome = await runIndexWorkerIteration(
+      createIndexWorkerDeps({
+        jobApi,
+        credential: () => WORKER_TOKEN,
+        chunker: chunkerReturning([ONE_CHUNK]),
+        embed: {
+          embed: async () => {
+            jobApi.credentialRevoked = true;
+            return { outcome: "route_unavailable", reason: "timeout" };
+          },
+        },
+      }),
+    );
+    expect(outcome).toEqual({ action: "lease_lost" });
   });
 
   it("aborts quality_failed when the chunker yields an empty set", async () => {

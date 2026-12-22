@@ -1,0 +1,211 @@
+-- T-113, #552: job_api.embedding_indexes_for_lease_v1 and job_api.release_index_job_v1
+-- (supabase/migrations/20261222200000_embedding_index_for_lease.sql).
+-- Same idiom as 047: privileged calls run as the test role; request-role negatives switch role.
+-- Synthetic fixtures only; the two organisations' indexes come from supabase/seed.sql.
+
+begin;
+create extension if not exists pgtap with schema extensions;
+
+select plan(32);
+
+create function pg_temp.syn_hash(p_seed text) returns text
+language sql immutable as $fn$
+  select md5('t113-embed-idx-' || p_seed) || md5('t113-embed-idx-' || p_seed || '-tail');
+$fn$;
+
+select ok(
+  has_function_privilege('toi_job_api', 'job_api.embedding_indexes_for_lease_v1(text,uuid,text,bigint)', 'execute'),
+  '1 toi_job_api holds EXECUTE');
+select is(
+  (select count(*)::int from unnest(array['anon', 'authenticated', 'service_role']) r
+    where has_function_privilege(r, 'job_api.embedding_indexes_for_lease_v1(text,uuid,text,bigint)', 'execute')),
+  0, '2 no request role holds EXECUTE');
+select ok(
+  not has_table_privilege('toi_job_api', 'public.embedding_indexes', 'select'),
+  '3 toi_job_api still cannot read the table itself');
+
+insert into job_api.worker_credentials (label, token_hash, executor, organisations, revoked_at) values
+  ('syn-t113-embed-c1', pg_temp.syn_hash('c1'), 'cloud_worker',
+   array['11111111-1111-4111-8111-111111111111']::uuid[], null),
+  ('syn-t113-embed-c2', pg_temp.syn_hash('c2'), 'cloud_worker',
+   array['22222222-2222-4222-8222-222222222222']::uuid[], null);
+
+insert into public.knowledge_sources (id, organisation_id, collection_id, kind, external_id, owner_user_id) values
+  ('61000000-0000-4000-8000-000000005201', '11111111-1111-4111-8111-111111111111',
+   '51000000-0000-4000-8000-000000000001', 'upload', 'syn-t113-embed-s5201',
+   '00000000-0000-4000-8000-0000000000a1');
+insert into public.source_versions (
+  id, organisation_id, source_id, collection_id, version_number, uploaded_by, data_class,
+  content_hash, object_ref, state, parser_generation, body_text
+) values (
+  '71000000-0000-4000-8000-000000005201', '11111111-1111-4111-8111-111111111111',
+  '61000000-0000-4000-8000-000000005201', '51000000-0000-4000-8000-000000000001', 1,
+  '00000000-0000-4000-8000-0000000000a1', 'internal', pg_temp.syn_hash('s5201v1'),
+  'knowledge/11111111-1111-4111-8111-111111111111/61000000-0000-4000-8000-000000005201/v1.pdf',
+  'extracting', 'v1', null
+);
+insert into public.ingestion_jobs (
+  id, organisation_id, source_version_id, stage, executor, status, data_class,
+  parser_generation, index_generation, attempt, lease_fence, lease_token, lease_expires_at
+) values (
+  '95000000-0000-4000-8000-000000005201', '11111111-1111-4111-8111-111111111111',
+  '71000000-0000-4000-8000-000000005201', 'index', 'cloud_worker', 'leased', 'internal',
+  'v1', 1, 1, 7, 'syn-embed-lease-5201', now() + interval '5 minutes'
+);
+
+create function pg_temp.read_index(p_hash text, p_token text, p_fence bigint)
+returns table (found boolean, class text, index_id uuid, provider text, dims integer, gen integer, cleared text[])
+language sql as $fn$
+  select o_found, o_data_class, o_index_id, o_provider_key, o_dimensions, o_generation, o_cleared_for
+    from job_api.embedding_indexes_for_lease_v1(p_hash, '95000000-0000-4000-8000-000000005201', p_token, p_fence);
+$fn$;
+
+select results_eq(
+  $$ select * from pg_temp.read_index(pg_temp.syn_hash('c1'), 'syn-embed-lease-5201', 7) $$,
+  $$ values (true, 'internal'::text, '91000000-0000-4000-8000-000000000001'::uuid, 'workers_ai'::text, 1024, 1,
+             array['public', 'internal', 'client_confidential']::text[]) $$,
+  '4 a live lease reads its own organisation''s active index, and no other organisation''s');
+
+select is((select found from pg_temp.read_index(pg_temp.syn_hash('c1'), 'syn-embed-lease-5201', 8)), false,
+  '5 a stale fence reads nothing');
+select is((select found from pg_temp.read_index(pg_temp.syn_hash('c1'), 'syn-other-lease', 7)), false,
+  '6 a wrong lease token reads nothing');
+select results_eq(
+  $$ select * from pg_temp.read_index(pg_temp.syn_hash('c2'), 'syn-embed-lease-5201', 7) $$,
+  $$ values (false, null::text, null::uuid, null::text, null::integer, null::integer, null::text[]) $$,
+  '7 another organisation''s credential learns nothing, not even the class');
+select throws_ok(
+  $$ select * from pg_temp.read_index('not-a-digest', 'syn-embed-lease-5201', 7) $$, '22023', null,
+  '8 a credential that is not a digest is refused');
+
+update public.source_versions set data_class = 'client_confidential'
+ where id = '71000000-0000-4000-8000-000000005201';
+select is((select class from pg_temp.read_index(pg_temp.syn_hash('c1'), 'syn-embed-lease-5201', 7)),
+  'client_confidential', '9 a version raised after the job was queued answers its class now');
+
+insert into public.embedding_indexes (
+  organisation_id, index_key, provider_key, model, dimensions, metric, generation, status, cleared_for
+) values
+  ('11111111-1111-4111-8111-111111111111', 'corpus', 'workers_ai', 'synthetic-next', 1024, 'cosine', 2,
+   'building', array['public']::text[]);
+select is((select count(*)::int from pg_temp.read_index(pg_temp.syn_hash('c1'), 'syn-embed-lease-5201', 7)), 1,
+  '10 an index still being built is not offered');
+
+update public.embedding_indexes set status = 'retired' where id = '91000000-0000-4000-8000-000000000001';
+select results_eq(
+  $$ select found, index_id from pg_temp.read_index(pg_temp.syn_hash('c1'), 'syn-embed-lease-5201', 7) $$,
+  $$ values (true, null::uuid) $$,
+  '11 a live lease with no active index is one found row with no index');
+
+update public.embedding_indexes set status = 'active'
+ where organisation_id = '11111111-1111-4111-8111-111111111111' and generation = 2;
+select is((select gen from pg_temp.read_index(pg_temp.syn_hash('c1'), 'syn-embed-lease-5201', 7)), 2,
+  '12 an active index at another generation than the job''s is shown, so the worker can wait');
+
+update public.ingestion_jobs set lease_expires_at = now() - interval '1 second'
+ where id = '95000000-0000-4000-8000-000000005201';
+select is((select found from pg_temp.read_index(pg_temp.syn_hash('c1'), 'syn-embed-lease-5201', 7)), false,
+  '13 an expired lease reads nothing');
+update public.ingestion_jobs set lease_expires_at = now() + interval '5 minutes'
+ where id = '95000000-0000-4000-8000-000000005201';
+
+update job_api.worker_credentials set revoked_at = now() where token_hash = pg_temp.syn_hash('c1');
+select is((select found from pg_temp.read_index(pg_temp.syn_hash('c1'), 'syn-embed-lease-5201', 7)), false,
+  '14 a revoked credential reads nothing');
+update job_api.worker_credentials set revoked_at = null where token_hash = pg_temp.syn_hash('c1');
+
+update public.source_versions set state = 'revoked' where id = '71000000-0000-4000-8000-000000005201';
+select is((select found from pg_temp.read_index(pg_temp.syn_hash('c1'), 'syn-embed-lease-5201', 7)), false,
+  '15 a revoked version reads nothing');
+
+-- Three answers the cases above would not notice: the job's class being the higher one, a quarantined
+-- version, and a live lease of another stage.
+insert into public.source_versions (
+  id, organisation_id, source_id, collection_id, version_number, uploaded_by, data_class,
+  content_hash, object_ref, state, parser_generation, body_text
+) values (
+  '71000000-0000-4000-8000-000000005202', '11111111-1111-4111-8111-111111111111',
+  '61000000-0000-4000-8000-000000005201', '51000000-0000-4000-8000-000000000001', 2,
+  '00000000-0000-4000-8000-0000000000a1', 'internal', pg_temp.syn_hash('s5201v2'),
+  'knowledge/11111111-1111-4111-8111-111111111111/61000000-0000-4000-8000-000000005201/v2.pdf',
+  'extracting', 'v1', null
+);
+insert into public.ingestion_jobs (
+  id, organisation_id, source_version_id, stage, executor, status, data_class,
+  parser_generation, index_generation, attempt, lease_fence, lease_token, lease_expires_at
+) values
+  ('95000000-0000-4000-8000-000000005202', '11111111-1111-4111-8111-111111111111',
+   '71000000-0000-4000-8000-000000005202', 'index', 'cloud_worker', 'leased', 'client_confidential',
+   'v1', 1, 1, 1, 'syn-embed-lease-5202', now() + interval '5 minutes'),
+  ('95000000-0000-4000-8000-000000005203', '11111111-1111-4111-8111-111111111111',
+   '71000000-0000-4000-8000-000000005202', 'extract', 'cloud_worker', 'leased', 'internal',
+   'v1', 1, 1, 1, 'syn-embed-lease-5203', now() + interval '5 minutes');
+select is((select distinct o_data_class from job_api.embedding_indexes_for_lease_v1(
+    pg_temp.syn_hash('c1'), '95000000-0000-4000-8000-000000005202', 'syn-embed-lease-5202', 1)),
+  'client_confidential', '16 the job''s class counts when it is the higher one');
+select is((select o_found from job_api.embedding_indexes_for_lease_v1(
+    pg_temp.syn_hash('c1'), '95000000-0000-4000-8000-000000005203', 'syn-embed-lease-5203', 1)),
+  false, '17 a live extract lease reads nothing');
+update public.source_versions set state = 'quarantined' where id = '71000000-0000-4000-8000-000000005202';
+select is((select o_found from job_api.embedding_indexes_for_lease_v1(
+    pg_temp.syn_hash('c1'), '95000000-0000-4000-8000-000000005202', 'syn-embed-lease-5202', 1)),
+  false, '18 a quarantined version reads nothing');
+
+-- ── release_index_job_v1: an outage returns the job instead of cancelling it ───────────────────
+create function pg_temp.release(p_hash text, p_job uuid, p_token text, p_fence bigint, p_reason text)
+returns text language sql as $fn$
+  select o_outcome from job_api.release_index_job_v1(p_hash, p_job, p_token, p_fence, p_reason);
+$fn$;
+
+select ok(
+  has_function_privilege('toi_job_api', 'job_api.release_index_job_v1(text,uuid,text,bigint,text)', 'execute'),
+  '19 toi_job_api holds EXECUTE on release_index_job_v1');
+select is(
+  (select count(*)::int from unnest(array['anon', 'authenticated', 'service_role']) r
+    where has_function_privilege(r, 'job_api.release_index_job_v1(text,uuid,text,bigint,text)', 'execute')),
+  0, '20 no request role holds EXECUTE on release_index_job_v1');
+
+-- Last allowed lease: an outage must not use it up.
+update public.ingestion_jobs set attempt = job_api.max_attempts() + 1
+ where id = '95000000-0000-4000-8000-000000005202';
+
+select is(pg_temp.release(pg_temp.syn_hash('c1'), '95000000-0000-4000-8000-000000005202', 'syn-embed-lease-5202', 2,
+  'embedding_route_unavailable'), 'refused', '21 a stale fence releases nothing');
+select is(pg_temp.release(pg_temp.syn_hash('c2'), '95000000-0000-4000-8000-000000005202', 'syn-embed-lease-5202', 1,
+  'embedding_route_unavailable'), 'refused', '22 another organisation''s credential releases nothing');
+select is(pg_temp.release(pg_temp.syn_hash('c1'), '95000000-0000-4000-8000-000000005203', 'syn-embed-lease-5203', 1,
+  'embedding_route_unavailable'), 'refused', '23 an extract job cannot be released');
+select throws_ok($$ select pg_temp.release(pg_temp.syn_hash('c1'), '95000000-0000-4000-8000-000000005202',
+  'syn-embed-lease-5202', 1, 'some free text') $$, '22023', null, '24 the reason is a closed vocabulary');
+select is((select status || '/' || lease_token from public.ingestion_jobs where id = '95000000-0000-4000-8000-000000005202'),
+  'leased/syn-embed-lease-5202', '25 none of those refusals changed the job');
+
+select is(pg_temp.release(pg_temp.syn_hash('c1'), '95000000-0000-4000-8000-000000005202', 'syn-embed-lease-5202', 1,
+  'embedding_route_unavailable'), 'released', '26 the lease holder releases its job');
+select is((select status || '/' || attempt || '/' || lease_fence || '/' || last_error
+    from public.ingestion_jobs where id = '95000000-0000-4000-8000-000000005202'),
+  'queued/' || job_api.max_attempts() || '/2/embedding_route_unavailable',
+  '27 it is queued again, the attempt is given back, the fence moves on and the reason stays visible');
+select ok((select lease_token <> 'syn-embed-lease-5202' and lease_expires_at > now()
+    from public.ingestion_jobs where id = '95000000-0000-4000-8000-000000005202'),
+  '28 the old token is gone and a hold is in place');
+select is(pg_temp.release(pg_temp.syn_hash('c1'), '95000000-0000-4000-8000-000000005202', 'syn-embed-lease-5202', 1,
+  'embedding_route_unavailable'), 'refused', '29 the released holder can do nothing more');
+
+-- Only this file's job may be leaseable below.
+update public.ingestion_jobs set status = 'succeeded', lease_token = null, lease_expires_at = null
+ where stage = 'index' and status in ('queued', 'leased', 'running')
+   and id <> '95000000-0000-4000-8000-000000005202';
+select is((select o_found from job_api.lease_parse_job_v1(pg_temp.syn_hash('c1'), 'index', 300)), false,
+  '30 a held job is not leased, so it cannot block the queue');
+update public.ingestion_jobs set lease_expires_at = now() - interval '1 second'
+ where id = '95000000-0000-4000-8000-000000005202';
+create temp table t_again as
+  select o_job_id, o_attempt from job_api.lease_parse_job_v1(pg_temp.syn_hash('c1'), 'index', 300);
+select is((select o_job_id from t_again), '95000000-0000-4000-8000-000000005202'::uuid,
+  '31 once the hold runs out the job is leased again');
+select is((select o_attempt from t_again), job_api.max_attempts() + 1,
+  '32 with the same attempt number, so an outage never exhausts it');
+
+select * from finish();
+rollback;

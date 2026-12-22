@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  createEmbeddingIndexReader,
   createIndexJobApi,
   createJobApi,
   createPublishJobApi,
@@ -409,6 +410,89 @@ describe("createJobApi — JOB_DB Hyperdrive adapter (T-211 PR-3a)", () => {
         await expect(api.writeChunks(writeArgs)).rejects.toBe(err);
       },
     );
+  });
+
+  it.each([
+    ["released", { outcome: "released" }],
+    ["refused", { outcome: "refused" }],
+    [undefined, { outcome: "refused" }],
+  ])("createIndexJobApi release maps %s (#552)", async (answer, expected) => {
+    const { sql, calls } = recordingSql(async () => (answer === undefined ? [] : [{ o_outcome: answer }]));
+    await expect(
+      createIndexJobApi({ openSql: () => sql })!.release({
+        credential: TOKEN,
+        jobId: JOB,
+        leaseToken: "lease-token-1",
+        fence: 3,
+        reason: "embedding_route_unavailable",
+      }),
+    ).resolves.toEqual(expected);
+    expect(calls[0]?.sql).toContain("job_api.release_index_job_v1");
+    expect(calls[0]?.values).toEqual([DIGEST, JOB, "lease-token-1", 3, "embedding_route_unavailable"]);
+  });
+
+  describe("createEmbeddingIndexReader (#552)", () => {
+    const LEASE = { credential: TOKEN, jobId: JOB, leaseToken: "lease-token-1", fence: 3 };
+    const ROW = {
+      o_found: true,
+      o_data_class: "internal",
+      o_index_id: "55555555-5555-4555-8555-555555555555",
+      o_index_key: "corpus",
+      o_provider_key: "workers_ai",
+      o_model: "@cf/baai/bge-m3",
+      o_dimensions: 1024,
+      o_metric: "cosine",
+      o_generation: 1,
+      o_cleared_for: ["public", "internal"],
+    };
+
+    it("sends the digest and maps the active indexes with the version's class", async () => {
+      const { sql, calls } = recordingSql(async () => [ROW]);
+      await expect(createEmbeddingIndexReader({ openSql: () => sql })!.embeddingIndexesForLease(LEASE)).resolves.toEqual({
+        found: true,
+        dataClass: "internal",
+        indexes: [
+          {
+            id: ROW.o_index_id,
+            indexKey: "corpus",
+            providerKey: "workers_ai",
+            model: "@cf/baai/bge-m3",
+            dimensions: 1024,
+            metric: "cosine",
+            generation: 1,
+            status: "active",
+            clearedFor: ["public", "internal"],
+          },
+        ],
+      });
+      expect(calls[0]?.sql).toContain("job_api.embedding_indexes_for_lease_v1");
+      expect(calls[0]?.values).toEqual([DIGEST, JOB, "lease-token-1", 3]);
+    });
+
+    it("reads a live lease with no active index as an empty list", async () => {
+      const { sql } = recordingSql(async () => [{ o_found: true, o_data_class: "internal", o_index_id: null }]);
+      await expect(createEmbeddingIndexReader({ openSql: () => sql })!.embeddingIndexesForLease(LEASE)).resolves.toEqual({
+        found: true,
+        dataClass: "internal",
+        indexes: [],
+      });
+    });
+
+    it.each([
+      ["no row", []],
+      ["a refused lease", [{ o_found: false }]],
+    ])("answers found: false for %s", async (_name, rows) => {
+      const { sql } = recordingSql(async () => rows);
+      await expect(createEmbeddingIndexReader({ openSql: () => sql })!.embeddingIndexesForLease(LEASE)).resolves.toEqual({ found: false });
+    });
+
+    it.each([
+      ["class", { ...ROW, o_data_class: "secret" }],
+      ["index row", { ...ROW, o_dimensions: "1024" }],
+    ])("throws on an unreadable %s rather than reading it as no index", async (_name, row) => {
+      const { sql } = recordingSql(async () => [row]);
+      await expect(createEmbeddingIndexReader({ openSql: () => sql })!.embeddingIndexesForLease(LEASE)).rejects.toThrow();
+    });
   });
 
   it("createIndexJobApi artifactsForLease maps found rows", async () => {
