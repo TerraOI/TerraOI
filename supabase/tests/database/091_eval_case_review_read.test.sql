@@ -1,0 +1,285 @@
+-- T-312 for T-303 (#306, ADR-0016): an eval case is read, listed, exported and reviewed only by someone
+-- who may read the source it names. Migration: 20261223050000_eval_case_source_readability.sql.
+-- Seed: 71…001 is company1's public, tenant-wide version; 71…002 is Site A's client_confidential one.
+-- a1 is in Site A with evals.review admin; a2 is a reviewer outside Site A; a3 is suspended; a4 is in
+-- Site A without evals.review; b1 is company2's reviewer. All text is synthetic (AGENTS.md §4.7).
+begin;
+create extension if not exists pgtap with schema extensions;
+
+select plan(34);
+
+-- ---------------------------------------------------------------- helpers
+create function pg_temp.as_user(p_sub uuid) returns void language plpgsql as $$
+begin
+  perform set_config('role', 'authenticated', true);
+  perform set_config('request.jwt.claim.sub', p_sub::text, true);
+  perform set_config('request.jwt.claim.role', 'authenticated', true);
+end;
+$$;
+
+-- 'ok', or the SQLSTATE and the message: both must match for two refusals to be indistinguishable.
+create function pg_temp.review(p_case uuid, p_decision text,
+                               p_org uuid default '11111111-1111-4111-8111-111111111111') returns text
+language plpgsql as $$
+begin
+  perform public.review_eval_case_v1(p_org, p_case, p_decision, '{}'::jsonb);
+  return 'ok';
+exception when others then
+  return sqlstate || ': ' || sqlerrm;
+end;
+$$;
+
+create function pg_temp.try_sql(p_sql text) returns text language plpgsql as $$
+begin
+  execute p_sql;
+  return 'ok';
+exception when others then
+  return sqlstate;
+end;
+$$;
+
+-- This file's cases, by the last two digits of their id. 'none' when nothing comes back.
+create function pg_temp.listed() returns text language sql as $$
+  select coalesce(string_agg(right(l.id::text, 2), ',' order by l.id), 'none')
+    from public.list_eval_cases_v1('11111111-1111-4111-8111-111111111111', null) as l
+   where l.id::text like 'e3060000%';
+$$;
+create function pg_temp.selected() returns text language sql as $$
+  select coalesce(string_agg(right(c.id::text, 2), ',' order by c.id), 'none')
+    from public.eval_cases c
+   where c.id::text like 'e3060000%';
+$$;
+create function pg_temp.exported() returns text language sql as $$
+  select coalesce(string_agg(right(x.id::text, 2), ',' order by x.id), 'none')
+    from public.export_approved_eval_cases_v1('11111111-1111-4111-8111-111111111111') as x
+   where x.id::text like 'e3060000%';
+$$;
+create function pg_temp.details(p_case uuid,
+                                p_org uuid default '11111111-1111-4111-8111-111111111111') returns integer
+language sql as $$
+  select count(*)::int from public.get_eval_case_review_v1(p_org, p_case);
+$$;
+
+-- ---------------------------------------------------------------- fixtures (owner, rolled back)
+insert into public.conversations (id, organisation_id, user_id, expert_key)
+values ('e3069000-0000-4000-8000-000000000001', '11111111-1111-4111-8111-111111111111',
+        '00000000-0000-4000-8000-0000000000a4', 'uav-expert');
+insert into public.agent_runs (id, organisation_id, conversation_id, requested_by, idempotency_key,
+                               expert_key, status, data_class, policy_revision, completed_at)
+values ('e3069000-0000-4000-8000-000000000002', '11111111-1111-4111-8111-111111111111',
+        'e3069000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-0000000000a4',
+        'idem-091-pilot', 'uav-expert', 'answered', 'client_confidential', 1, now());
+insert into public.agent_run_evidence (organisation_id, run_id, claim_id, evidence_kind,
+                                       source_version_id, chunk_id, quoted_text, data_class)
+values ('11111111-1111-4111-8111-111111111111', 'e3069000-0000-4000-8000-000000000002', 'claim-1', 'chunk',
+        '71000000-0000-4000-8000-000000000002', '81000000-0000-4000-8000-000000000004',
+        'Synthetic quoted text for 091.', 'client_confidential');
+
+insert into public.eval_cases (id, organisation_id, case_key, expert_key, origin, case_type, question,
+                               data_class, payload, derived_from_run_id, created_by, drafted_by, drafted_on)
+select ('e3060000-0000-4000-8000-0000000000' || v.n)::uuid, v.org::uuid, 'T091-' || v.n, 'uav-expert', v.origin,
+       v.case_type, 'Synthetic question ' || v.n || '.', v.data_class, v.payload::jsonb, v.run::uuid,
+       '00000000-0000-4000-8000-0000000000a4', 'builder-agent', '2026-12-22'
+  from (values
+    -- 01 names the public version the way F34 writes it.
+    ('01', '11111111-1111-4111-8111-111111111111', 'agent_drafted', 'answerable', 'public',
+     '{"expectedSource": "SYNTH-UAV-0001 page:3 sourceVersionId:71000000-0000-4000-8000-000000000001"}', null),
+    -- 02 names Site A in expectedSource; 03 names it only in expectedEvidence.
+    ('02', '11111111-1111-4111-8111-111111111111', 'agent_drafted', 'answerable', 'client_confidential',
+     '{"expectedAnswerPoints": ["Two passes."],
+       "expectedSource": "SYNTH-UAV-0002 page:1 sourceVersionId:71000000-0000-4000-8000-000000000002"}', null),
+    ('03', '11111111-1111-4111-8111-111111111111', 'expert_written', 'answerable', 'client_confidential',
+     '{"expectedEvidence": [{"kind": "chunk", "chunkId": "c1",
+        "sourceVersionId": "71000000-0000-4000-8000-000000000002"}]}', null),
+    -- 04 is a must-refuse case with no source; 05 is confidential and does not say what it came from.
+    ('04', '11111111-1111-4111-8111-111111111111', 'expert_written', 'must_refuse', 'internal',
+     '{"expectedSource": "SYNTH-NONE no document covers this"}', null),
+    ('05', '11111111-1111-4111-8111-111111111111', 'expert_written', 'must_refuse', 'client_confidential',
+     '{"expectedSource": "SYNTH-SITE-02 no version named"}', null),
+    -- 06 names a version that is not an id; 08 names company2's version.
+    ('06', '11111111-1111-4111-8111-111111111111', 'agent_drafted', 'answerable', 'internal',
+     '{"expectedSource": "SYNTH-UAV-0001 sourceVersionId:unknown"}', null),
+    -- 07 is a pilot draft from an answer that cited Site A.
+    ('07', '11111111-1111-4111-8111-111111111111', 'pilot', 'must_refuse', 'client_confidential',
+     '{"rating": "incorrect"}', 'e3069000-0000-4000-8000-000000000002'),
+    ('08', '11111111-1111-4111-8111-111111111111', 'agent_drafted', 'answerable', 'internal',
+     '{"expectedSource": "SYNTH-GPR-0001 sourceVersionId:72000000-0000-4000-8000-000000000001"}', null),
+    ('09', '11111111-1111-4111-8111-111111111111', 'agent_drafted', 'answerable', 'public',
+     '{"expectedSource": "SYNTH-UAV-0001 page:9 sourceVersionId:71000000-0000-4000-8000-000000000001"}', null),
+    -- 10 names both versions: one readable source does not open the other.
+    ('10', '11111111-1111-4111-8111-111111111111', 'agent_drafted', 'answerable', 'client_confidential',
+     '{"expectedSource": "SYNTH-UAV-0001 sourceVersionId:71000000-0000-4000-8000-000000000001; SYNTH-UAV-0002 sourceVersionId:71000000-0000-4000-8000-000000000002"}', null),
+    ('11', '11111111-1111-4111-8111-111111111111', 'expert_written', 'answerable', 'client_confidential',
+     '{"expectedEvidence": [{"kind": "chunk", "chunkId": "c1",
+        "sourceVersionId": "71000000-0000-4000-8000-000000000002"}]}', null),
+    ('20', '22222222-2222-4222-8222-222222222222', 'agent_drafted', 'answerable', 'client_confidential',
+     '{"expectedSource": "SYNTH-GPR-0001 sourceVersionId:72000000-0000-4000-8000-000000000001"}', null)
+  ) as v(n, org, origin, case_type, data_class, payload, run);
+-- 11 is already approved, by a2, so the export has a Site A case to return or withhold.
+update public.eval_cases
+   set status = 'approved', approved_by = '00000000-0000-4000-8000-0000000000a2', approved_at = now()
+ where id = 'e3060000-0000-4000-8000-000000000011';
+
+insert into public.eval_reviews (organisation_id, case_id, reviewer_id, decision, edits, created_at) values
+  ('11111111-1111-4111-8111-111111111111', 'e3060000-0000-4000-8000-000000000002',
+   '00000000-0000-4000-8000-0000000000a1', 'reject', '{"reason": "Synthetic: later review."}', '2026-12-02T00:00:00Z'),
+  ('11111111-1111-4111-8111-111111111111', 'e3060000-0000-4000-8000-000000000002',
+   '00000000-0000-4000-8000-0000000000a1', 'edit', '{"reason": "Synthetic: earlier review."}', '2026-12-01T00:00:00Z');
+insert into public.eval_runs (id, organisation_id, expert_key, expert_version, corpus_generation, status)
+values ('e3069000-0000-4000-8000-000000000003', '11111111-1111-4111-8111-111111111111', 'uav-expert', '1',
+        'synth-corpus-091', 'completed');
+insert into public.eval_results (organisation_id, run_id, case_id, score, evidence)
+values ('11111111-1111-4111-8111-111111111111', 'e3069000-0000-4000-8000-000000000003',
+        'e3060000-0000-4000-8000-000000000002', 1, '["Synthetic quoted evidence."]');
+
+-- a3 holds eval_reviewer too, so in 24-25 only the suspension can be what refuses.
+insert into public.membership_roles (organisation_id, membership_id, role_id)
+select m.organisation_id, m.id, '31000000-0000-4000-8000-000000000005'
+  from public.organisation_memberships m
+ where m.organisation_id = '11111111-1111-4111-8111-111111111111'
+   and m.user_id = '00000000-0000-4000-8000-0000000000a3';
+
+-- ---------------------------------------------------------------- 1-3 privileges and shape
+select ok(
+  has_function_privilege('authenticated', 'public.get_eval_case_review_v1(uuid, uuid)', 'execute')
+  and not has_function_privilege('anon', 'public.get_eval_case_review_v1(uuid, uuid)', 'execute')
+  and not has_function_privilege('service_role', 'public.get_eval_case_review_v1(uuid, uuid)', 'execute')
+  and has_function_privilege('authenticated', 'public.eval_case_is_readable(uuid)', 'execute')
+  and not has_function_privilege('anon', 'public.eval_case_is_readable(uuid)', 'execute'),
+  '1 the detail read and the RLS predicate are granted to authenticated only (FAQ-0010)');
+select ok(
+  not has_function_privilege('authenticated', 'public.eval_case_source_refs(jsonb)', 'execute')
+  and not has_function_privilege('anon', 'public.eval_case_source_refs(jsonb)', 'execute'),
+  '2 the payload helper is not callable by a request role');
+select ok(
+  (select p.prosrc ~ '^\s*begin\s+perform public\.set_tenant_scope\(p_organisation_id\);' and p.provolatile = 'v'
+     from pg_proc p where p.oid = 'public.get_eval_case_review_v1(uuid, uuid)'::regprocedure),
+  '3 the detail read is volatile and sets the scope as its first statement (FAQ-0011)');
+
+-- ---------------------------------------------------------------- 4-13 a reviewer outside Site A
+select pg_temp.as_user('00000000-0000-4000-8000-0000000000a2');
+select is(pg_temp.listed(), '01,04,09',
+  '4 a reviewer outside Site A lists the public cases and the sourceless must-refuse one, and no case '
+  || 'naming Site A, another tenant''s version, a malformed version, or nothing while confidential');
+select is(pg_temp.selected(), '01,04,09',
+  '5 a direct table read under RLS gives the same answer: no bypass around the RPC');
+select is(pg_temp.details('e3060000-0000-4000-8000-000000000002')
+          + pg_temp.details('e3060000-0000-4000-8000-000000000007')
+          + pg_temp.details('e3060000-0000-4000-8000-000000000010'), 0,
+  '6 the detail read returns no row for a known id of a withheld case');
+select is(pg_temp.details('e3069999-0000-4000-8000-000000000099'), 0,
+  '7 and no row for a guessed id: the same answer');
+select is(pg_temp.details('e3060000-0000-4000-8000-000000000004'), 1,
+  '8 control: a must-refuse case with no source opens');
+select is(pg_temp.review('e3060000-0000-4000-8000-000000000002', 'approve'),
+  '42501: not permitted to review eval cases',
+  '9 approving a case whose source they cannot read is refused');
+select is(pg_temp.review('e3060000-0000-4000-8000-000000000002', 'approve'),
+  pg_temp.review('e3069999-0000-4000-8000-000000000099', 'approve'),
+  '10 with exactly the answer a case that does not exist gets');
+select is(pg_temp.review('e3060000-0000-4000-8000-000000000002', 'reject') || ' / '
+          || pg_temp.review('e3060000-0000-4000-8000-000000000002', 'edit'),
+  '42501: not permitted to review eval cases / 42501: not permitted to review eval cases',
+  '11 reject and edit are refused the same way');
+select is((select count(*)::int from public.eval_reviews
+            where case_id = 'e3060000-0000-4000-8000-000000000002'), 0,
+  '12 the withheld case''s reviews, which can hold its text, are hidden from a direct read');
+select is((select count(*)::int from public.eval_results
+            where case_id = 'e3060000-0000-4000-8000-000000000002'), 0,
+  '13 and so are its run results and their evidence');
+
+-- ---------------------------------------------------------------- 14-20 a Site A reviewer
+select pg_temp.as_user('00000000-0000-4000-8000-0000000000a1');
+select is(pg_temp.listed(), '01,02,03,04,07,09,10,11',
+  '14 a Site A reviewer also lists the Site A cases, the pilot draft included; 05, 06 and 08 stay withheld');
+select is(pg_temp.selected(), '01,02,03,04,07,09,10,11', '15 and the direct table read agrees');
+select is(
+  (select d.payload -> 'expectedAnswerPoints' ->> 0 from public.get_eval_case_review_v1(
+     '11111111-1111-4111-8111-111111111111', 'e3060000-0000-4000-8000-000000000002') as d),
+  'Two passes.',
+  '16 the detail read returns the reviewed payload');
+select is(
+  (select d.expected_source_version_ids from public.get_eval_case_review_v1(
+     '11111111-1111-4111-8111-111111111111', 'e3060000-0000-4000-8000-000000000010') as d),
+  array['71000000-0000-4000-8000-000000000001', '71000000-0000-4000-8000-000000000002']::uuid[],
+  '17 and every source version the case names');
+select is(
+  (select d.last_review_decision || ': ' || (d.last_review_edits ->> 'reason')
+     from public.get_eval_case_review_v1(
+       '11111111-1111-4111-8111-111111111111', 'e3060000-0000-4000-8000-000000000002') as d),
+  'reject: Synthetic: later review.',
+  '18 and the latest review, not the first one stored');
+select is((select count(*)::int from public.eval_reviews
+            where case_id = 'e3060000-0000-4000-8000-000000000002')
+        + (select count(*)::int from public.eval_results
+            where case_id = 'e3060000-0000-4000-8000-000000000002'), 3,
+  '19 control: both reviews and the result are there to be hidden in 12-13');
+select is(pg_temp.exported(), '11', '20 an evals.review admin in Site A exports the approved Site A case');
+
+-- ---------------------------------------------------------------- 21-28 no permission, suspended, other tenant
+select pg_temp.as_user('00000000-0000-4000-8000-0000000000a4');
+select is(pg_temp.listed() || '/' || pg_temp.selected() || '/'
+          || pg_temp.details('e3060000-0000-4000-8000-000000000002')::text, 'none/none/0',
+  '21 a Site A member without evals.review reads nothing by list, table or detail');
+select is(pg_temp.review('e3060000-0000-4000-8000-000000000002', 'approve'),
+  '42501: not permitted to review eval cases', '22 and cannot review');
+
+select pg_temp.as_user('00000000-0000-4000-8000-0000000000a3');
+select is(pg_temp.selected(), 'none', '23 a suspended reviewer reads no row, even with the scope still set');
+select is(pg_temp.try_sql($$ select count(*) from public.get_eval_case_review_v1(
+    '11111111-1111-4111-8111-111111111111', 'e3060000-0000-4000-8000-000000000001') $$), '28000',
+  '24 the detail read refuses a suspended member at scope');
+select is(left(pg_temp.review('e3060000-0000-4000-8000-000000000001', 'approve'), 5), '28000',
+  '25 and so does a review');
+
+select pg_temp.as_user('00000000-0000-4000-8000-0000000000b1');
+select is(pg_temp.try_sql($$ select count(*) from public.get_eval_case_review_v1(
+    '11111111-1111-4111-8111-111111111111', 'e3060000-0000-4000-8000-000000000001') $$), '28000',
+  '26 a company2 reviewer naming company1 is refused at scope');
+select is(pg_temp.details('e3060000-0000-4000-8000-000000000001', '22222222-2222-4222-8222-222222222222')::text
+          || '/' || pg_temp.details('e3060000-0000-4000-8000-000000000020', '22222222-2222-4222-8222-222222222222')::text,
+  '0/1', '27 under their own scope a company1 id returns no row, and their own case returns one');
+select is(pg_temp.review('e3060000-0000-4000-8000-000000000001', 'approve', '22222222-2222-4222-8222-222222222222'),
+  '42501: not permitted to review eval cases', '28 nor can they review a company1 case');
+
+-- ---------------------------------------------------------------- 29 leaving the project
+reset role;
+delete from public.project_memberships
+ where project_id = '41000000-0000-4000-8000-000000000001'
+   and user_id = '00000000-0000-4000-8000-0000000000a1';
+select pg_temp.as_user('00000000-0000-4000-8000-0000000000a1');
+select is(pg_temp.listed() || '/' || pg_temp.exported(), '01,04,09/none',
+  '29 after leaving Site A the admin neither lists nor exports its cases');
+
+-- ---------------------------------------------------------------- 30 superseded version
+select pg_temp.as_user('00000000-0000-4000-8000-0000000000a2');
+create temp table t_approved on commit drop as
+  select pg_temp.review('e3060000-0000-4000-8000-000000000001', 'approve') as result;
+reset role;
+update public.source_versions set state = 'superseded' where id = '71000000-0000-4000-8000-000000000001';
+select pg_temp.as_user('00000000-0000-4000-8000-0000000000a2');
+select is(pg_temp.listed(), '04', '30 a case naming a superseded version is withheld, as retrieval would');
+reset role;
+update public.source_versions set state = 'published' where id = '71000000-0000-4000-8000-000000000001';
+
+-- ---------------------------------------------------------------- 31-34 revoked source
+select pg_temp.as_user('00000000-0000-4000-8000-0000000000a1');
+select is((select result from t_approved) || '/' || pg_temp.exported(), 'ok/01',
+  '31 control: with its source published, case 01 was approved and is exported');
+select public.revoke_source_v1('11111111-1111-4111-8111-111111111111',
+  '61000000-0000-4000-8000-000000000001', 'synthetic revocation for 091');
+select is(pg_temp.listed() || '/' || pg_temp.exported(), '04/none',
+  '32 once the source is revoked its cases leave the list, and the approved one leaves the export');
+select pg_temp.as_user('00000000-0000-4000-8000-0000000000a2');
+select is(pg_temp.review('e3060000-0000-4000-8000-000000000009', 'approve'),
+  '42501: not permitted to review eval cases',
+  '33 approving a case whose expected source was revoked is refused');
+reset role;
+select is(
+  (select c.status || '/' || (c.approved_by is null)::text || '/'
+          || (select count(*) from public.eval_reviews r where r.case_id = c.id)::text
+     from public.eval_cases c where c.id = 'e3060000-0000-4000-8000-000000000009'),
+  'drafted/true/0', '34 and leaves the case as it was, with no review recorded');
+
+select * from finish();
+rollback;
