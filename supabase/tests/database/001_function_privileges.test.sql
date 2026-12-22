@@ -191,7 +191,7 @@ select is_empty($$
            -- querying role (it answers only about the caller's own open session).
            ('public.find_upload_session_v1(uuid, uuid)'::regprocedure),
            ('public.user_may_access_knowledge_object(text)'::regprocedure),
-           -- T-211 (`20261223100000_upload_status_read.sql`): the uploader's own status read (SECURITY
+           -- T-211 (`20261223110000_upload_status_read.sql`): the uploader's own status read (SECURITY
            -- INVOKER, `p_organisation_id` first). 043.
            ('public.knowledge_upload_status_v1(uuid, uuid)'::regprocedure),
            ('public.create_collection_v1(uuid, text, text, text, uuid, text)'::regprocedure),

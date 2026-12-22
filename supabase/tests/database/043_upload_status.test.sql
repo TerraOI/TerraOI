@@ -1,5 +1,5 @@
 -- T-211 failure box: a scan waiting for the local box reads as "queued for OCR", to its uploader only.
--- Migration: supabase/migrations/20261223100000_upload_status_read.sql.
+-- Migration: supabase/migrations/20261223110000_upload_status_read.sql.
 --
 -- 045 test 136 already proves a cloud credential cannot lease a box job, 93 and 95 that nothing moves a
 -- job back or names a vendor, and 184 that a retarget leaves the version alone. 22-24 here add what 045 does
