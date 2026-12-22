@@ -240,8 +240,10 @@ function CaseCard({
             disabled={locked}
           />
           <p id={hintId} className={styles.hint}>
-            Required to reject; not needed to approve. A rejection is final on this page. Editing is not available yet,
-            so a corrected case has to be drafted as a new one.
+            Required to reject; not needed to approve. A rejection is final on this page. Editing is not available yet
+            {item.origin === "pilot"
+              ? ", and a pilot case cannot be drafted from the same answer twice, so a corrected version has to be written as a separate case."
+              : ", so a corrected case has to be drafted as a new one."}
           </p>
         </div>
       )}

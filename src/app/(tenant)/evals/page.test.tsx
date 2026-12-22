@@ -202,6 +202,16 @@ describe("/evals/[caseId]", () => {
     expect(hint).toMatch(/drafted as a new one/i);
   });
 
+  it("does not tell the reviewer of a pilot draft to draft it again", async () => {
+    fetchMock.mockResolvedValue(reply([detailRow({ origin: "pilot", payload: { rating: "incorrect" } })]));
+    render(await casePage());
+    const reason = screen.getByLabelText("Reason for rejecting");
+    const hint = document.getElementById(reason.getAttribute("aria-describedby") ?? "")?.textContent;
+    expect(hint).toMatch(/rejection is final/i);
+    expect(hint).toMatch(/cannot be drafted from the same answer twice/i);
+    expect(hint).not.toMatch(/drafted as a new one/i);
+  });
+
   it.each([
     ["question", "Another question", "Question in the case content"],
     ["caseType", "must_refuse", "Case type in the case content"],
@@ -210,6 +220,8 @@ describe("/evals/[caseId]", () => {
     ["caseId", "UAV-E999", "Case key in the case content"],
     ["origin", "expert_written", "Origin in the case content"],
     ["status", "approved", "Status in the case content"],
+    ["approvedBy", "synthetic-approver", "Approver in the case content"],
+    ["approvedAt", "2026-12-01T10:00:00Z", "Approval time in the case content"],
     ["draftedBy", "synthetic drafter", "Drafted by"],
     ["draftedOn", "2026-12-01", "Drafted on"],
   ])("shows a stored %s that the case's own columns do not show", async (key, value, label) => {

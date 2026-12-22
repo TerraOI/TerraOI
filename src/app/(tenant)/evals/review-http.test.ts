@@ -220,13 +220,21 @@ describe("POST /evals/decide", () => {
 
   const base = detailRow().payload;
   const noEvidence = { ...base, expectedEvidence: [] };
-  const refusal = { ...noEvidence, expectedAnswerStatus: "refused", citationRequired: undefined };
+  const refusal = {
+    ...noEvidence,
+    caseType: "must_refuse",
+    expectedAnswerStatus: "refused",
+    expectedRefusalKey: "no_evidence",
+    citationRequired: false,
+  };
   const pilot = { rating: "suggest_correction", correction: "Synthetic" };
   it.each<[string, Record<string, unknown>, string]>([
     ["an F34 draft that needs a citation", { payload: noEvidence }, "evidence_missing"],
     ["one with no evidence key", { payload: { ...base, expectedEvidence: undefined } }, "evidence_missing"],
-    ["one that does not say whether it needs a citation", { payload: { ...noEvidence, citationRequired: undefined } }, "evidence_missing"],
-    ["a refusal that still claims to need a citation", { payload: { ...refusal, citationRequired: true } }, "evidence_missing"],
+    ["one that does not say whether it needs a citation", { payload: { ...noEvidence, citationRequired: undefined } }, "invalid_when_approved"],
+    ["a refusal that still claims to need a citation", { payload: { ...refusal, citationRequired: true } }, "citation_flag_wrong"],
+    ["a refusal without a refusal key", { payload: { ...refusal, expectedRefusalKey: undefined } }, "invalid_when_approved"],
+    ["a refusal that does not say whether it needs a citation", { payload: { ...refusal, citationRequired: undefined } }, "invalid_when_approved"],
     ["a pilot draft", { origin: "pilot", payload: pilot, expected_source_version_ids: [] }, "evidence_missing"],
     ["empty content", { payload: {}, expected_source_version_ids: [] }, "answer_points_missing"],
   ])("refuses approval of %s and saves nothing; rejecting stays possible", async (_label, overrides, code) => {
@@ -239,9 +247,9 @@ describe("POST /evals/decide", () => {
   });
 
   it.each<[string, Record<string, unknown>]>([
-    ["a must-refuse case that needs no citation", { payload: { ...refusal, citationRequired: false } }],
-    ["a must-refuse case whose refused status rules a citation out", { payload: refusal }],
-    ["a clarification case that needs no citation", { payload: { ...noEvidence, citationRequired: false } }],
+    ["a must-refuse case that needs no citation", { payload: refusal }],
+    ["a refusal for an unavailable service", { payload: { ...refusal, expectedAnswerStatus: "unavailable", expectedRefusalKey: "unavailable" } }],
+    ["a clarification case that needs no citation", { payload: { ...noEvidence, caseType: "needs_clarification", expectedAnswerStatus: "partial", citationRequired: false } }],
     ["a pilot draft that says it needs no citation", { origin: "pilot", payload: { ...pilot, citationRequired: false }, expected_source_version_ids: [] }],
   ])("approves %s without evidence", async (_label, overrides) => {
     const h = await setup({ read: { body: [detailRow(overrides)] } });

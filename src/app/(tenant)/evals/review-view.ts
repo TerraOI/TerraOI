@@ -1,5 +1,7 @@
 import type { CaseReviewCase, CaseReviewDetail } from "@/components/evals/case-review";
-import type { EvalCaseReview } from "@/platform/evals/eval-case-review";
+import { EvalCase } from "@/contracts/eval-case";
+import type { EvalCaseReview, ReviewedEvalCasePayload } from "@/platform/evals/eval-case-review";
+import { exportedCaseToEvalCaseJson } from "@/platform/evals/export-approved-cases";
 
 /**
  * What the `/evals` pages and `POST /evals/decide` agree on (T-303): how a case from the review read
@@ -39,36 +41,108 @@ export function decisionBlock(evalCase: EvalCaseReview, userId: string): Decisio
 }
 
 export interface ApprovalBlock {
-  code: "answer_points_missing" | "source_missing" | "evidence_missing";
+  code:
+    | "answer_points_missing"
+    | "source_missing"
+    | "citation_flag_wrong"
+    | "evidence_missing"
+    | "invalid_when_approved";
   message: string;
 }
 
-/**
- * Whether an approved copy of this case must carry bound evidence. `citationRequired` is a required
- * field of the format, but SQL stores drafts as given, so it can be missing. Missing counts as yes,
- * unless the expected status is refused or unavailable, where the format allows only no.
- */
-function needsCitation({ payload }: EvalCaseReview): boolean {
-  const refusal = payload.expectedAnswerStatus === "refused" || payload.expectedAnswerStatus === "unavailable";
-  return payload.citationRequired ?? !refusal;
-}
+const FIELD_WORDS: Record<keyof ReviewedEvalCasePayload, string> = {
+  schemaVersion: "format version",
+  caseId: "case key",
+  expertKey: "expert",
+  status: "status",
+  origin: "origin",
+  caseType: "case type",
+  question: "question",
+  expectedAnswerPoints: "expected answer points",
+  expectedClaimTypes: "expected claim types",
+  expectedAnswerStatus: "expected answer status",
+  citationRequired: "whether a citation is required",
+  dataClass: "data class",
+  projectScope: "project scope",
+  forbiddenClaims: "claims that make the answer wrong",
+  isolationBait: "isolation bait",
+  adversarialClass: "adversarial class",
+  expectedSource: "expected source",
+  expectedFixtures: "fixtures",
+  expectedEvidence: "attached evidence",
+  expectedRefusalKey: "expected refusal",
+  approvedBy: "approver",
+  approvedAt: "approval time",
+  draftedBy: "who drafted it",
+  draftedOn: "drafting date",
+  rating: "pilot rating",
+  correction: "pilot correction",
+};
 
 /**
- * Why this case may be rejected but not approved, or null. `EvalCase` refuses an approved case that
- * needs a citation and has no evidence, and nothing can attach evidence today (#674), so approving one
- * would only lock it. A pilot draft has no answer points or source by design (#102).
+ * The fields `EvalCase` would reject if this case were approved: the export's own mapping, so the
+ * columns win over the payload, with a stand-in approver and time. `quotedText` is left out because
+ * the contract refuses it in a case file although a stored row may carry it.
+ */
+function faultsWhenApproved(evalCase: EvalCaseReview): Set<string> {
+  const { payload } = evalCase;
+  const approved = exportedCaseToEvalCaseJson({
+    id: evalCase.id,
+    caseKey: evalCase.caseKey,
+    expertKey: evalCase.expertKey,
+    origin: evalCase.origin,
+    question: evalCase.question,
+    dataClass: evalCase.dataClass,
+    approvedBy: "stand-in-approver",
+    approvedAt: "2026-01-01T00:00:00.000Z",
+    payload: {
+      ...payload,
+      expectedEvidence: payload.expectedEvidence?.map(({ kind, sourceVersionId, chunkId, span }) => ({
+        kind,
+        sourceVersionId,
+        chunkId,
+        span,
+      })),
+    },
+  });
+  const parsed = EvalCase.safeParse(approved);
+  if (parsed.success) return new Set();
+  return new Set(
+    parsed.error.issues.flatMap((issue) => (issue.code === "unrecognized_keys" ? issue.keys : [String(issue.path[0])])),
+  );
+}
+
+const isKnownField = (field: string): field is keyof typeof FIELD_WORDS => Object.hasOwn(FIELD_WORDS, field);
+
+/**
+ * Why this case may be rejected but not approved, or null; the page and the handler both ask this.
+ * Approving a case the contract refuses would only lock it. The contract decides for every case that
+ * can be exported. A pilot draft never is, and has no answer points or source by design (#102), so
+ * only the evidence rule applies to it, strictly: saying nothing about citations counts as needing one.
  */
 export function approvalBlock(evalCase: EvalCaseReview): ApprovalBlock | null {
-  const { payload, origin } = evalCase;
+  const { payload } = evalCase;
+  const pilot = evalCase.origin === "pilot";
   const hasPoints = (payload.expectedAnswerPoints ?? []).length > 0;
-  if (origin !== "pilot" && !hasPoints) {
+  if (!pilot && !hasPoints) {
     return { code: "answer_points_missing", message: "This case gives no expected answer points, so it cannot be approved." };
   }
   const namesSource = (payload.expectedSource ?? "").trim() !== "" || evalCase.expectedSourceVersionIds.length > 0;
   if (hasPoints && !namesSource) {
     return { code: "source_missing", message: "This case names no source for its answer points, so it cannot be approved." };
   }
-  if (needsCitation(evalCase) && (payload.expectedEvidence ?? []).length === 0) {
+  const refusal = payload.expectedAnswerStatus === "refused" || payload.expectedAnswerStatus === "unavailable";
+  if (refusal && payload.citationRequired === true) {
+    return {
+      code: "citation_flag_wrong",
+      message: `This case expects the answer to be ${payload.expectedAnswerStatus}, but it is marked as requiring a citation. That mark is wrong for such a case, so it cannot be approved.`,
+    };
+  }
+
+  const faults = pilot ? new Set<string>() : faultsWhenApproved(evalCase);
+  const noEvidence = (payload.expectedEvidence ?? []).length === 0;
+  const onlyEvidence = faults.size === 1 && faults.has("expectedEvidence") && payload.citationRequired === true;
+  if (noEvidence && (pilot ? (payload.citationRequired ?? !refusal) : onlyEvidence)) {
     const need =
       payload.citationRequired === undefined
         ? "This case does not say whether its answer needs a citation, so it is treated as needing one"
@@ -78,7 +152,12 @@ export function approvalBlock(evalCase: EvalCaseReview): ApprovalBlock | null {
       message: `${need}, and it has no evidence attached. Evidence cannot be attached here yet, so this case cannot be approved yet.`,
     };
   }
-  return null;
+  if (faults.size === 0) return null;
+  const named = [...faults].map((field) => (isKnownField(field) ? FIELD_WORDS[field] : "another field"));
+  return {
+    code: "invalid_when_approved",
+    message: `This case cannot be approved as it is stored. These parts are missing, not allowed, or do not fit the rest of the case: ${named.join(", ")}.`,
+  };
 }
 
 const words = (value: string) => value.replaceAll("_", " ");

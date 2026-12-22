@@ -29,11 +29,20 @@ export const EVIDENCE = {
   span: { startChar: 0, endChar: 9 },
 };
 
-/** An approvable case: it needs a citation and has one bound. F34 drafts carry `expectedEvidence: []`. */
+/** An approvable case, valid under `EvalCase` once approved: it needs a citation and has one bound. F34 drafts carry `expectedEvidence: []`. */
 export function detailRow(overrides: Record<string, unknown> = {}) {
   return {
     ...listRow(),
     payload: {
+      schemaVersion: 1,
+      caseType: "answerable",
+      projectScope: null,
+      forbiddenClaims: [],
+      isolationBait: false,
+      adversarialClass: null,
+      expectedFixtures: ["SYNTH-UAV-0002"],
+      draftedBy: "synthetic drafter",
+      draftedOn: "2026-11-06",
       expectedAnswerPoints: ["Two passes."],
       expectedClaimTypes: ["source_fact"],
       expectedAnswerStatus: "answered",
