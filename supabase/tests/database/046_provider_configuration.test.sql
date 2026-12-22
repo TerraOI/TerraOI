@@ -10,7 +10,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(75);
+select plan(112);
 
 -- Helpers report an error as its SQLSTATE instead of aborting the test transaction (010/040 idiom).
 create function pg_temp.try_insert_provider(
@@ -350,6 +350,299 @@ select is((select result from t_policy_read where case_name = 'a3_suspended'), '
 set local role authenticated;
 select is(pg_temp.try_health('workers_ai', 'healthy', 100), '42501', 'authenticated cannot write provider_health even through a helper: the revoke is real');
 reset role;
+
+-- ── 9. PR-4a: the server-path reads (T-117 D-1, D-8; 20261222220000_gateway_config_reads.sql) ─
+-- Every probe runs its setup in a subtransaction that is always rolled back (075's idiom), so probes
+-- cannot leak into each other; the last assertion of this section checks that.
+-- SET ROLE only works for roles the session is a member of (105's idiom).
+grant toi_gateway_config to postgres;
+
+-- Runs p_setup as postgres, then p_query as toi_gateway_config, and rolls both back by raising. An
+-- error comes back as `ERR:<sqlstate>:<message>`, so a test names the check that must have fired.
+create function pg_temp.as_gateway(p_setup text, p_query text)
+returns text language plpgsql security invoker as $fn$
+declare
+  v text;
+begin
+  begin
+    if p_setup is not null then
+      execute p_setup;
+    end if;
+    execute 'set local role toi_gateway_config';
+    execute p_query into v;
+    raise exception using errcode = 'P0001', message = 'RESULT:' || coalesce(v, '<null>');
+  exception when others then
+    if sqlstate = 'P0001' and sqlerrm like 'RESULT:%' then
+      return substr(sqlerrm, 8);
+    end if;
+    return 'ERR:' || sqlstate || ':' || sqlerrm;
+  end;
+end;
+$fn$;
+
+-- Runs p_query as a request role after granting it schema USAGE (rolled back), so a 42501 proves the
+-- function's own EXECUTE revoke and not only the closed schema.
+create function pg_temp.call_as(p_role text, p_query text)
+returns text language plpgsql security invoker as $fn$
+begin
+  begin
+    execute format('grant usage on schema gateway_config to %I', p_role);
+    execute format('set local role %I', p_role);
+    execute p_query;
+    raise exception using errcode = 'P0001', message = 'CALLED';
+  exception when others then
+    if sqlstate = 'P0001' and sqlerrm = 'CALLED' then
+      return 'ok';
+    end if;
+    return sqlstate::text;
+  end;
+end;
+$fn$;
+
+-- 9a. shape and privileges
+select has_function('gateway_config', 'load_gateway_configuration_v1', array[]::text[],
+  'PR-4a: gateway_config.load_gateway_configuration_v1() exists');
+select has_function('gateway_config', 'load_tenant_provider_policy_v1', array['uuid'],
+  'PR-4a: gateway_config.load_tenant_provider_policy_v1(uuid) exists');
+select is(
+  (select string_agg(p.proname || ':' || p.prosecdef::text || ':' || p.provolatile::text || ':'
+                     || replace(array_to_string(p.proconfig, ','), ' ', ''), ' ' order by p.proname::text)
+     from pg_proc p
+    where p.oid in ('gateway_config.load_gateway_configuration_v1()'::regprocedure,
+                    'gateway_config.load_tenant_provider_policy_v1(uuid)'::regprocedure)),
+  'load_gateway_configuration_v1:true:s:search_path=pg_catalog,pg_temp '
+  || 'load_tenant_provider_policy_v1:true:s:search_path=pg_catalog,pg_temp',
+  'both reads are SECURITY DEFINER and STABLE with search_path pinned to pg_catalog, pg_temp');
+select is(
+  pg_get_function_result('gateway_config.load_gateway_configuration_v1()'::regprocedure),
+  'TABLE(providers jsonb, endpoints jsonb, clearance jsonb, "matrixRevision" integer, circuit jsonb)',
+  'the configuration read declares exactly the GatewayConfiguration keys, with these types');
+select is(
+  pg_get_function_result('gateway_config.load_tenant_provider_policy_v1(uuid)'::regprocedure),
+  'TABLE(organisation_id uuid, policy_recorded boolean, policy jsonb)',
+  'the policy read declares the stored organisation, the recorded flag and the policy');
+-- Exact grantee list, so PUBLIC, anon, authenticated, service_role and any later role all fail it.
+select is(
+  (select string_agg(p.proname || '=' || coalesce(r.rolname::text, 'PUBLIC'), ' '
+                     order by p.proname::text, r.rolname::text)
+     from pg_proc p
+     cross join lateral aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+     left join pg_roles r on r.oid = a.grantee
+    where p.oid in ('gateway_config.load_gateway_configuration_v1()'::regprocedure,
+                    'gateway_config.load_tenant_provider_policy_v1(uuid)'::regprocedure)
+      and a.privilege_type = 'EXECUTE'
+      and a.grantee <> p.proowner),
+  'load_gateway_configuration_v1=toi_gateway_config load_tenant_provider_policy_v1=toi_gateway_config',
+  'besides the owner, only toi_gateway_config holds EXECUTE: not PUBLIC, anon, authenticated or service_role (FAQ-0010)');
+select is(
+  (select string_agg(r.role || '=' || has_function_privilege(r.role, f.sig, 'execute')::text, ' '
+                     order by r.ord, f.ord)
+     from unnest(array['anon', 'authenticated', 'service_role', 'toi_gateway_config']) with ordinality as r(role, ord)
+     cross join unnest(array['gateway_config.load_gateway_configuration_v1()',
+                             'gateway_config.load_tenant_provider_policy_v1(uuid)']) with ordinality as f(sig, ord)),
+  'anon=false anon=false authenticated=false authenticated=false service_role=false service_role=false '
+  || 'toi_gateway_config=true toi_gateway_config=true',
+  'the effective EXECUTE privilege, inherited grants included, says the same');
+
+select is(pg_temp.call_as('anon', 'select * from gateway_config.load_gateway_configuration_v1()'), '42501',
+  'anon calling the configuration read gets 42501 even with schema USAGE');
+select is(pg_temp.call_as('authenticated', 'select * from gateway_config.load_gateway_configuration_v1()'), '42501',
+  'authenticated calling the configuration read gets 42501 even with schema USAGE');
+select is(pg_temp.call_as('service_role', 'select * from gateway_config.load_gateway_configuration_v1()'), '42501',
+  'service_role calling the configuration read gets 42501 even with schema USAGE');
+select is(pg_temp.call_as('anon',
+  $q$ select * from gateway_config.load_tenant_provider_policy_v1('11111111-1111-4111-8111-111111111111') $q$), '42501',
+  'anon calling the policy read gets 42501 even with schema USAGE');
+select is(pg_temp.call_as('authenticated',
+  $q$ select * from gateway_config.load_tenant_provider_policy_v1('11111111-1111-4111-8111-111111111111') $q$), '42501',
+  'authenticated calling the policy read gets 42501 even with schema USAGE');
+select is(pg_temp.call_as('service_role',
+  $q$ select * from gateway_config.load_tenant_provider_policy_v1('11111111-1111-4111-8111-111111111111') $q$), '42501',
+  'service_role calling the policy read gets 42501 even with schema USAGE');
+
+select is(
+  (select bool_or(has_any_column_privilege('toi_gateway_config', t.rel, 'select, insert, update')
+                  or has_table_privilege('toi_gateway_config', t.rel, 'delete, truncate'))
+     from unnest(array['public.model_providers', 'public.provider_routes', 'public.tenant_provider_policy',
+                       'public.provider_health', 'public.organisations']) as t(rel)),
+  false,
+  'toi_gateway_config has no table or column privilege on any table these reads touch');
+select is(pg_temp.as_gateway(null, 'select count(*)::text from public.tenant_provider_policy'),
+  'ERR:42501:permission denied for table tenant_provider_policy',
+  'toi_gateway_config selecting the policy table directly is refused');
+
+-- 9b. a complete configuration. Section 5 left all five providers with no model and two compose
+-- routes; section 6 left claude disabled.
+select is(pg_temp.as_gateway(null, 'select * from gateway_config.load_gateway_configuration_v1()'),
+  'ERR:55000:gateway configuration: malformed provider row: local_box, workers_ai, deepseek, openrouter',
+  'failure: a registry whose models were never recorded raises, naming every enabled provider');
+
+update public.model_providers
+   set model = provider_key || '-model-1',
+       enabled = true,
+       supports_structured_output = provider_key in ('claude', 'workers_ai'),
+       context_window_units = case when provider_key = 'claude' then 200000 end,
+       verifier_model = case when provider_key = 'claude' then 'claude-verifier-1' end,
+       verifier_eval_set_version = case when provider_key = 'claude' then 'eval-2026.12' end,
+       clearance_revision = 9;
+insert into public.provider_routes (task_class, provider_key, route_position) values
+  ('compose', 'claude', 3), ('compose', 'deepseek', 4), ('compose', 'openrouter', 5),
+  ('route', 'local_box', 1), ('route', 'workers_ai', 2), ('route', 'deepseek', 3), ('route', 'openrouter', 4),
+  ('condense', 'local_box', 1), ('condense', 'workers_ai', 2), ('condense', 'deepseek', 3), ('condense', 'openrouter', 4),
+  ('verify', 'local_box', 1), ('verify', 'claude', 2), ('verify', 'workers_ai', 3), ('verify', 'deepseek', 4),
+  ('verify', 'openrouter', 5);
+
+-- The $providers$, $endpoints$, $clearance$, $policy$ and $deny_all$ blocks below are also the fixture
+-- of src/platform/gateway/config.test.ts, which passes them to parseGatewayConfiguration.
+select is(pg_temp.as_gateway(null, 'select providers::text from gateway_config.load_gateway_configuration_v1()'),
+  ($providers$[
+    {"providerKey": "local_box", "capabilityTier": "medium", "costRank": 1, "maxClearedClass": "restricted",
+     "taskClasses": ["route", "condense", "compose", "verify"], "supportsStructuredOutput": false},
+    {"providerKey": "workers_ai", "capabilityTier": "large", "costRank": 2, "maxClearedClass": "internal",
+     "taskClasses": ["route", "condense", "compose", "verify"], "supportsStructuredOutput": true},
+    {"providerKey": "claude", "capabilityTier": "large", "costRank": 3, "maxClearedClass": "client_confidential",
+     "taskClasses": ["compose", "verify"], "supportsStructuredOutput": true},
+    {"providerKey": "deepseek", "capabilityTier": "large", "costRank": 4, "maxClearedClass": "public",
+     "taskClasses": ["route", "condense", "compose", "verify"], "supportsStructuredOutput": false},
+    {"providerKey": "openrouter", "capabilityTier": "medium", "costRank": 5, "maxClearedClass": "public",
+     "taskClasses": ["route", "condense", "compose", "verify"], "supportsStructuredOutput": false}
+  ]$providers$)::jsonb::text,
+  'positive: providers come back in cost order with the tasks provider_routes gives them');
+select is(pg_temp.as_gateway(null, 'select endpoints::text from gateway_config.load_gateway_configuration_v1()'),
+  ($endpoints$[
+    {"providerKey": "local_box", "model": "local_box-model-1"},
+    {"providerKey": "workers_ai", "model": "workers_ai-model-1"},
+    {"providerKey": "claude", "model": "claude-model-1", "contextWindowUnits": 200000,
+     "verifierModel": {"model": "claude-verifier-1", "evalSetVersion": "eval-2026.12"}},
+    {"providerKey": "deepseek", "model": "deepseek-model-1"},
+    {"providerKey": "openrouter", "model": "openrouter-model-1"}
+  ]$endpoints$)::jsonb::text,
+  'positive: endpoints carry the recorded models, and an unset optional field is absent, not null');
+select is(pg_temp.as_gateway(null, 'select clearance::text from gateway_config.load_gateway_configuration_v1()'),
+  ($clearance${
+    "public": ["local_box", "workers_ai", "claude", "deepseek", "openrouter"],
+    "internal": ["local_box", "workers_ai", "claude"],
+    "client_confidential": ["local_box", "claude"],
+    "restricted": ["local_box"]
+  }$clearance$)::jsonb::text,
+  'positive: the matrix derived from max_cleared_class is the reviewed §12.4 default');
+select is(pg_temp.as_gateway(null,
+    $q$ select count(*) over () || '|' || "matrixRevision" || '|' || circuit::text || '|'
+               || concat_ws(',', pg_typeof(providers), pg_typeof(endpoints), pg_typeof(clearance),
+                            pg_typeof("matrixRevision"), pg_typeof(circuit))
+          from gateway_config.load_gateway_configuration_v1() $q$),
+  '1|9|{}|jsonb,jsonb,jsonb,integer,jsonb',
+  'positive: toi_gateway_config gets one row of the declared types, with the recorded matrix revision');
+select is(pg_temp.as_gateway(
+    $s$ update public.model_providers
+           set enabled = provider_key <> 'openrouter',
+               model = case when provider_key <> 'openrouter' then model end,
+               clearance_revision = 10 $s$,
+    $q$ select jsonb_array_length(providers) || '|' || jsonb_array_length(endpoints) || '|'
+               || (clearance -> 'public')::text || '|' || (providers::text || endpoints::text like '%openrouter%')::text
+          from gateway_config.load_gateway_configuration_v1() $q$),
+  '4|4|["local_box", "workers_ai", "claude", "deepseek"]|false',
+  'a disabled provider, configured or not, is in none of the three lists');
+
+-- 9c. missing or malformed configuration raises; there is never a partial row
+select is(pg_temp.as_gateway(
+    $s$ update public.model_providers set model = null where provider_key = 'claude' $s$,
+    'select * from gateway_config.load_gateway_configuration_v1()'),
+  'ERR:55000:gateway configuration: malformed provider row: claude',
+  'failure: one enabled provider without a model fails the whole read');
+select is(pg_temp.as_gateway(
+    $s$ alter table public.model_providers drop constraint model_providers_verifier_pair;
+        update public.model_providers set verifier_eval_set_version = null where provider_key = 'claude' $s$,
+    'select * from gateway_config.load_gateway_configuration_v1()'),
+  'ERR:55000:gateway configuration: malformed provider row: claude',
+  'failure: a verifier model without its eval set raises even if the table CHECK is gone');
+select is(pg_temp.as_gateway(
+    $s$ alter table public.model_providers drop constraint model_providers_class_valid;
+        update public.model_providers
+           set max_cleared_class = case when provider_key = 'deepseek' then 'secret_class' else max_cleared_class end,
+               clearance_revision = 10 $s$,
+    'select * from gateway_config.load_gateway_configuration_v1()'),
+  'ERR:55000:gateway configuration: malformed provider row: deepseek',
+  'failure: an unknown data class raises instead of dropping the provider from the matrix');
+select is(pg_temp.as_gateway(
+    $s$ delete from public.provider_routes where provider_key = 'deepseek' $s$,
+    'select * from gateway_config.load_gateway_configuration_v1()'),
+  'ERR:55000:gateway configuration: enabled provider without a route: deepseek',
+  'failure: an enabled provider with no route row raises');
+select is(pg_temp.as_gateway(
+    $s$ delete from public.provider_routes where task_class = 'verify' $s$,
+    'select * from gateway_config.load_gateway_configuration_v1()'),
+  'ERR:55000:gateway configuration: task without a recorded chain: verify',
+  'failure: a task with no chain row raises');
+select is(pg_temp.as_gateway(
+    $s$ set constraints public.model_providers_one_revision deferred;
+        update public.model_providers set clearance_revision = 10 where provider_key = 'claude' $s$,
+    'select * from gateway_config.load_gateway_configuration_v1()'),
+  'ERR:55000:gateway configuration: more than one clearance_revision is recorded',
+  'failure: a half-swapped matrix raises inside the transaction that is swapping it');
+select is(pg_temp.as_gateway(
+    $s$ update public.model_providers set enabled = false, clearance_revision = 10 $s$,
+    'select * from gateway_config.load_gateway_configuration_v1()'),
+  'ERR:55000:gateway configuration: no enabled provider is recorded',
+  'failure: a registry with every provider disabled raises');
+select is(pg_temp.as_gateway(
+    $s$ delete from public.tenant_provider_policy;
+        delete from public.provider_routes;
+        delete from public.model_providers $s$,
+    'select * from gateway_config.load_gateway_configuration_v1()'),
+  'ERR:55000:gateway configuration: no enabled provider is recorded',
+  'failure: an empty registry raises; it is never an empty configuration');
+
+-- 9d. tenant policy. Section 6 recorded company1: client_confidential claude, internal workers_ai;
+-- company2: public deepseek.
+select is(pg_temp.as_gateway(null,
+    $q$ select count(*) over () || '|' || organisation_id || '|' || policy_recorded || '|' || policy::text
+          from gateway_config.load_tenant_provider_policy_v1('11111111-1111-4111-8111-111111111111') $q$),
+  '1|11111111-1111-4111-8111-111111111111|true|'
+  || ($policy${"internal": ["workers_ai"], "client_confidential": ["claude"]}$policy$)::jsonb::text,
+  'positive: company1 gets one row with its stored id and exactly the classes it recorded');
+select is(pg_temp.as_gateway(null,
+    $q$ select organisation_id || '|' || policy_recorded || '|' || policy::text
+          from gateway_config.load_tenant_provider_policy_v1('22222222-2222-4222-8222-222222222222') $q$),
+  '22222222-2222-4222-8222-222222222222|true|{"public": ["deepseek"]}',
+  'other tenant: company2 gets its own policy and nothing of company1''s');
+select is(pg_temp.as_gateway(
+    $s$ insert into public.tenant_provider_policy (organisation_id, data_class, provider_key)
+        values ('11111111-1111-4111-8111-111111111111', 'internal', 'claude');
+        update public.model_providers set enabled = provider_key <> 'claude', clearance_revision = 10 $s$,
+    $q$ select policy::text
+          from gateway_config.load_tenant_provider_policy_v1('11111111-1111-4111-8111-111111111111') $q$),
+  '{"internal": ["claude", "workers_ai"], "client_confidential": ["claude"]}',
+  'a provider disabled later stays in the recorded lists, so client_confidential keeps its narrowing');
+select is(pg_temp.as_gateway(
+    $s$ delete from public.tenant_provider_policy
+         where organisation_id = '11111111-1111-4111-8111-111111111111' $s$,
+    $q$ select count(*) over () || '|' || organisation_id || '|' || policy_recorded || '|' || policy::text
+          from gateway_config.load_tenant_provider_policy_v1('11111111-1111-4111-8111-111111111111') $q$),
+  '1|11111111-1111-4111-8111-111111111111|false|'
+  || ($deny_all${"public": [], "internal": [], "client_confidential": [], "restricted": []}$deny_all$)::jsonb::text,
+  'no policy row: flagged as not recorded and deny-all, never permissive and never company2''s row (D-8)');
+select is(pg_temp.as_gateway(null, 'select * from gateway_config.load_tenant_provider_policy_v1(null)'),
+  'ERR:22023:tenant provider policy: organisation is required',
+  'failure: a null organisation raises, so it cannot be read as "no policy"');
+select is(pg_temp.as_gateway(null,
+    $q$ select * from gateway_config.load_tenant_provider_policy_v1('99999999-9999-4999-8999-999999999999') $q$),
+  'ERR:P0002:tenant provider policy: no active organisation',
+  'failure: an unknown organisation raises, so it cannot be read as "no policy"');
+select is(pg_temp.as_gateway(
+    $s$ update public.organisations set status = 'suspended'
+         where id = '11111111-1111-4111-8111-111111111111' $s$,
+    $q$ select * from gateway_config.load_tenant_provider_policy_v1('11111111-1111-4111-8111-111111111111') $q$),
+  'ERR:P0002:tenant provider policy: no active organisation',
+  'failure: a suspended organisation raises although its policy rows exist');
+
+select is(
+  (select count(*) || '|' || count(*) filter (where enabled and model is not null) || '|' || max(clearance_revision)
+     from public.model_providers)
+  || '|' || (select count(*) from public.provider_routes)
+  || '|' || (select count(*) from public.tenant_provider_policy),
+  '5|5|9|18|3',
+  'no probe above leaked its setup');
 
 select * from finish();
 rollback;
