@@ -34,7 +34,7 @@ T-302b merged the RPCs that submit, review and withdraw a knowledge submission. 
 
 6. **Do not build `list_submission_collections_v1`.** The merged `knowledge_submission_audiences_v1` (FAQ-0018, FAQ-0025) already returns every collection the caller may submit to, using the same `collection_is_readable` test as submit, and it marks which ones the cited sources allow. Site A collections stay hidden from people outside Site A.
 
-   **One part of the request is still missing.** That read ignores data class and does not return the collection's class (`20261203223000_submission_run_class_floor.sql` says so on purpose). The picker can therefore offer a collection that submit then refuses with `23514`: for example, a `public` library for an answer whose run is `internal`. The refusal is safe, but the employee meets it only after pressing save. The fix belongs in the audience read, which T-302 owns (FAQ-0024), not in a second list that could disagree with it. This record does not make that change.
+   **Part 2 of #307 is therefore only partly met, and #307 stays open for the rest.** The audience read ignores data class and does not return the collection's class (`20261203223000_submission_run_class_floor.sql` says so on purpose). The picker can therefore offer a collection that submit then refuses with `23514`: for example, a `public` library for an answer whose run is `internal`. The refusal is safe, but the employee meets it only after pressing save. The fix belongs in the audience read, which T-302 owns (FAQ-0024), not in a second list that could disagree with it. This record does not make that change, so merging it does not close #307.
 
 ## Consequences
 
