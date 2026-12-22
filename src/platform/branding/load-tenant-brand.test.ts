@@ -1,8 +1,21 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DEFAULT_TTL_MS } from "./brand-cache";
 import { loadTenantBrand } from "./load-tenant-brand";
 import type { BrandSource } from "./tenant-brand";
+
+// React memoizes `cache` only inside a server-component request, which vitest does not have. This
+// stand-in gives the module one request's worth of memoization, reset before each test.
+const request = vi.hoisted(() => ({ memo: new Set<string>() }));
+vi.mock("react", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("react")>()),
+  cache: (fn: (...args: string[]) => unknown) => (...args: string[]) => {
+    const key = JSON.stringify(args);
+    if (request.memo.has(key)) return;
+    request.memo.add(key);
+    fn(...args);
+  },
+}));
 
 /**
  * F04 `loadTenantBrand` (plan §11 line 694): "Host-resolved org + config version -> safe product
@@ -224,5 +237,61 @@ describe("a configuration change reaches a cached host within the TTL", () => {
     // Once B's own TTL passes it picks up v2 as well.
     vi.advanceTimersByTime(DEFAULT_TTL_MS / 2);
     expect((await load("ttl-b.terraoi.app")).brand.displayName).toBe("Company B v2");
+  });
+});
+
+/**
+ * The `brand.fallback` server event (ADR-0004 §7 "Not violations", #62): a degraded tenant brand
+ * logs one line carrying event, host and reason, and nothing else.
+ */
+describe("brand.fallback", () => {
+  const HOST = "company1.terraoi.app";
+
+  let log: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => {
+    request.memo.clear();
+    log = vi.spyOn(console, "error").mockImplementation(() => {});
+  });
+  afterEach(() => {
+    log.mockRestore();
+  });
+
+  const lines = () => log.mock.calls;
+  const line = (reason: string) => ["brand.fallback", { event: "brand.fallback", host: HOST, reason }];
+
+  it.each([
+    ["no_brand_row", () => undefined],
+    ["invalid_brand", () => ({ displayName: "Secret Row Contents" })],
+    [
+      "source_error",
+      () => {
+        throw new Error("connect ECONNREFUSED postgres://inner:5432/brand");
+      },
+    ],
+  ])("logs exactly event, host and reason for %s", async (reason, readSource) => {
+    await loadTenantBrand({ host: HOST, readSource });
+    // toEqual on every argument: no row contents, error text or extra field can ride along.
+    expect(lines()).toEqual([line(reason)]);
+  });
+
+  it("is silent for platform and admin hosts and for a host parseHost refuses", async () => {
+    for (const host of ["terraoi.app", "admin.terraoi.app", "10.0.0.7", "Company1.TerraOI.app", "evil\nhost", ""]) {
+      await loadTenantBrand({ host, readSource: () => undefined });
+    }
+    expect(lines()).toEqual([]);
+  });
+
+  it("writes one line when the same request loads the brand several times", async () => {
+    for (let i = 0; i < 3; i += 1) await loadTenantBrand({ host: HOST, readSource: () => undefined });
+    expect(lines()).toEqual([line("no_brand_row")]);
+  });
+
+  it("never throws into rendering when the log sink throws", async () => {
+    log.mockImplementation(() => {
+      throw new Error("sink down");
+    });
+    const resolved = await loadTenantBrand({ host: HOST, readSource: () => undefined });
+    expect(resolved.fallback?.reason).toBe("no_brand_row");
+    expect(log).toHaveBeenCalledTimes(1);
   });
 });
