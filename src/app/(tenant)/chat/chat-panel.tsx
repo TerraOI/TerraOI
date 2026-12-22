@@ -371,7 +371,7 @@ function AnswerBlock({ answer, reducedSearch: reduced }: { answer: Answer; reduc
               <li key={`unknown-${position}`}>{unknown}</li>
             ))}
             {answer.conflicts.map((conflict, position) => (
-              <li key={`conflict-${position}`}>Conflicting sources: {conflict}</li>
+              <li key={`conflict-${position}`}>Possible conflict: {conflict}</li>
             ))}
             {limitations.map((limitation, position) => (
               <li key={`limitation-${position}`}>Limitation: {limitation}</li>
