@@ -1,0 +1,389 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { DataClass } from "@/contracts/data-class";
+import type { EmbeddingIndex } from "@/contracts/provider-route";
+import type { ChunkToEmbed } from "@/platform/retrieval/embeddings";
+
+import { createWorkersAiEmbeddingAdapter, type FetchImpl } from "./adapters";
+import {
+  createProductionPinnedEmbedder,
+  embedPinned,
+  MAX_BATCH_CHARACTERS,
+  MAX_BATCH_TEXTS,
+  MAX_BATCH_TRIES,
+  type EmbeddingAdapter,
+  type PinnedEmbedDeps,
+} from "./embed";
+import { allProvidersOn } from "./gateway-fixtures";
+import type { ProviderSwitchReader } from "./provider-switch";
+
+/**
+ * Index-time embedding through the gateway (plan §12.4, TOI-ADR-13, ADR-0007; #552 ruling of
+ * 2026-12-18). Everything runs against an injected `fetch`; no provider is contacted.
+ */
+
+const DIMENSIONS = 4;
+const TOKEN = "synthetic-workers-ai-token";
+const ROUTE = {
+  providerKey: "workers_ai",
+  model: "@cf/synthetic/embedder",
+  dimensions: DIMENSIONS,
+  metric: "cosine",
+} as const;
+
+const INDEX: EmbeddingIndex = {
+  indexKey: "corpus",
+  ...ROUTE,
+  generation: 1,
+  status: "active",
+  clearedFor: ["public", "internal", "client_confidential"],
+};
+
+function chunk(n: number, dataClass: DataClass = "internal", text = `synthetic text ${n}`): ChunkToEmbed {
+  return { chunkId: `chunk-${n}`, text, dataClass };
+}
+
+/** A vector that names the text it came from, so a swapped pairing is visible. */
+function vectorFor(text: string): number[] {
+  return [text.length, text.charCodeAt(text.length - 1), 0.5, -0.25];
+}
+
+type Sent = { url: string; headers: Headers; body: { text: string[] } };
+
+function harness(options: {
+  reply?: (sent: Sent, attempt: number) => Response | Promise<Response>;
+  switches?: ProviderSwitchReader;
+  token?: string | undefined;
+  route?: EmbeddingAdapter["route"];
+} = {}) {
+  const sent: Sent[] = [];
+  const reply =
+    options.reply ??
+    ((request: Sent) =>
+      Response.json({
+        success: true,
+        result: { shape: [request.body.text.length, DIMENSIONS], data: request.body.text.map(vectorFor) },
+      }));
+  const fetchImpl: FetchImpl = async (url, init) => {
+    const request = {
+      url: String(url),
+      headers: new Headers(init?.headers),
+      body: JSON.parse(String(init?.body)) as { text: string[] },
+    };
+    sent.push(request);
+    return reply(request, sent.length);
+  };
+  const adapter = createWorkersAiEmbeddingAdapter({
+    accountId: "synthetic-account",
+    apiToken: () => ("token" in options ? options.token : TOKEN),
+    route: options.route ?? ROUTE,
+    fetchImpl,
+  });
+  const sleeps: number[] = [];
+  const deps: PinnedEmbedDeps = {
+    adapters: new Map([[adapter.route.providerKey, adapter]]),
+    providerSwitches: options.switches ?? allProvidersOn(),
+    sleep: async (ms) => {
+      sleeps.push(ms);
+    },
+  };
+  return { deps, sent, sleeps };
+}
+
+describe("embedPinned — the pinned route", () => {
+  it("asks the pinned model for the chunk texts and pairs each vector with its own chunk", async () => {
+    const h = harness();
+    const chunks = [chunk(1), chunk(2, "public"), chunk(3, "client_confidential", "a longer synthetic text")];
+    const result = await embedPinned({ index: INDEX, chunks }, h.deps);
+
+    expect(result).toEqual({
+      outcome: "embedded",
+      vectors: new Map(chunks.map((c) => [c.chunkId, vectorFor(c.text)])),
+      lexicalOnly: [],
+    });
+    expect(h.sent).toHaveLength(1);
+    // The documented path keeps the model's slashes literal.
+    expect(h.sent[0]?.url).toBe(
+      "https://api.cloudflare.com/client/v4/accounts/synthetic-account/ai/run/@cf/synthetic/embedder",
+    );
+    expect(h.sent[0]?.headers.get("authorization")).toBe(`Bearer ${TOKEN}`);
+    expect(h.sent[0]?.body).toEqual({ text: chunks.map((c) => c.text) });
+  });
+
+  it.each([
+    ["model", { model: "@cf/synthetic/other" }],
+    ["dimensions", { dimensions: 8 }],
+    ["metric", { metric: "ip" as const }],
+  ])("sends nothing when the deployed route's %s is not the pinned one", async (_name, change) => {
+    const h = harness({ route: { ...ROUTE, ...change } });
+    expect(await embedPinned({ index: INDEX, chunks: [chunk(1)] }, h.deps)).toEqual({
+      outcome: "route_unavailable",
+      reason: "index_route_mismatch",
+    });
+    expect(h.sent).toEqual([]);
+  });
+
+  it("never falls back to another provider's adapter", async () => {
+    const h = harness();
+    const result = await embedPinned({ index: { ...INDEX, providerKey: "local_box" }, chunks: [chunk(1)] }, h.deps);
+    expect(result).toEqual({ outcome: "route_unavailable", reason: "no_adapter" });
+    expect(h.sent).toEqual([]);
+  });
+
+  it.each(["building", "retired"] as const)("sends nothing for an index that is %s", async (status) => {
+    const h = harness();
+    expect(await embedPinned({ index: { ...INDEX, status }, chunks: [chunk(1)] }, h.deps)).toEqual({
+      outcome: "route_unavailable",
+      reason: "index_not_active",
+    });
+    expect(h.sent).toEqual([]);
+  });
+});
+
+describe("embedPinned — clearance comes before the call (ADR-0007)", () => {
+  it("never sends a restricted chunk, nor anything else from the same document", async () => {
+    const h = harness();
+    // Even an index row that wrongly lists `restricted` does not clear it.
+    const index: EmbeddingIndex = { ...INDEX, clearedFor: [...INDEX.clearedFor, "restricted"] };
+    const result = await embedPinned({ index, chunks: [chunk(1), chunk(2, "restricted", "RESTRICTED-MARK")] }, h.deps);
+    expect(result).toEqual({ outcome: "refused", reason: "class_not_ingestible_in_m1" });
+    expect(h.sent).toEqual([]);
+  });
+
+  it("sends only the chunks the index is cleared for and names the others as lexical only", async () => {
+    const h = harness();
+    const index: EmbeddingIndex = { ...INDEX, clearedFor: ["public"] };
+    const result = await embedPinned(
+      { index, chunks: [chunk(1, "public"), chunk(2, "client_confidential", "CLIENT-MARK")] },
+      h.deps,
+    );
+    expect(result).toMatchObject({ outcome: "embedded", lexicalOnly: ["chunk-2"] });
+    expect(JSON.stringify(h.sent)).not.toContain("CLIENT-MARK");
+  });
+
+  it("answers lexical_only when no chunk is cleared, even if the route is down", async () => {
+    const states = vi.fn(async () => {
+      throw new Error("not expected");
+    });
+    const h = harness({ switches: { states } });
+    const result = await embedPinned(
+      { index: { ...INDEX, providerKey: "local_box", clearedFor: ["public"] }, chunks: [chunk(1), chunk(2)] },
+      h.deps,
+    );
+    expect(result).toEqual({ outcome: "lexical_only", lexicalOnly: ["chunk-1", "chunk-2"] });
+    expect(states).not.toHaveBeenCalled();
+    expect(h.sent).toEqual([]);
+  });
+});
+
+describe("embedPinned — the provider kill switch (#297 D-14)", () => {
+  it("sends nothing while the provider is switched off", async () => {
+    const h = harness({ switches: allProvidersOn({ workers_ai: "off" }) });
+    expect(await embedPinned({ index: INDEX, chunks: [chunk(1)] }, h.deps)).toEqual({
+      outcome: "route_unavailable",
+      reason: "switched_off",
+    });
+    expect(h.sent).toEqual([]);
+  });
+
+  it.each([
+    ["throws", async () => Promise.reject(new Error("postgres://inner-host"))],
+    ["leaves the provider out", async () => new Map()],
+  ])("sends nothing when the switch reader %s", async (_name, states) => {
+    const h = harness({ switches: { states } });
+    expect(await embedPinned({ index: INDEX, chunks: [chunk(1)] }, h.deps)).toEqual({
+      outcome: "route_unavailable",
+      reason: "provider_switch_unreadable",
+    });
+    expect(h.sent).toEqual([]);
+  });
+});
+
+describe("embedPinned — batches", () => {
+  it("splits by count and keeps every pairing", async () => {
+    const h = harness();
+    const chunks = Array.from({ length: MAX_BATCH_TEXTS + 3 }, (_, i) => chunk(i));
+    const result = await embedPinned({ index: INDEX, chunks }, h.deps);
+    expect(h.sent.map((s) => s.body.text.length)).toEqual([MAX_BATCH_TEXTS, 3]);
+    expect(result).toMatchObject({ vectors: new Map(chunks.map((c) => [c.chunkId, vectorFor(c.text)])) });
+  });
+
+  it("splits by size, and a text over the size limit goes alone", async () => {
+    const h = harness();
+    const half = "x".repeat(MAX_BATCH_CHARACTERS / 2);
+    const chunks = [
+      chunk(1, "internal", half),
+      chunk(2, "internal", half),
+      chunk(3, "internal", "y"),
+      chunk(4, "internal", "z".repeat(MAX_BATCH_CHARACTERS + 1)),
+    ];
+    await embedPinned({ index: INDEX, chunks }, h.deps);
+    expect(h.sent.map((s) => s.body.text.length)).toEqual([2, 1, 1]);
+  });
+});
+
+describe("embedPinned — failures", () => {
+  it.each([
+    [429, "rate_limited"],
+    [503, "server_error"],
+  ])("retries a %i a bounded number of times, then reports the outage", async (status, reason) => {
+    const h = harness({ reply: () => new Response("synthetic-internal-detail", { status }) });
+    const result = await embedPinned({ index: INDEX, chunks: [chunk(1)] }, h.deps);
+    expect(result).toEqual({ outcome: "route_unavailable", reason });
+    expect(h.sent).toHaveLength(MAX_BATCH_TRIES);
+    expect(h.sleeps).toHaveLength(MAX_BATCH_TRIES - 1);
+  });
+
+  it("recovers when a retry succeeds", async () => {
+    const h = harness({
+      reply: (request, attempt) =>
+        attempt === 1
+          ? new Response("", { status: 503 })
+          : Response.json({ success: true, result: { data: request.body.text.map(vectorFor) } }),
+    });
+    expect(await embedPinned({ index: INDEX, chunks: [chunk(1)] }, h.deps)).toMatchObject({ outcome: "embedded" });
+    expect(h.sent).toHaveLength(2);
+  });
+
+  it("retries a reply that breaks off part-way", async () => {
+    const h = harness({
+      reply: (request, attempt) =>
+        attempt === 1
+          ? new Response(new ReadableStream({ start: (controller) => controller.error(new Error("reset")) }))
+          : Response.json({ success: true, result: { data: request.body.text.map(vectorFor) } }),
+    });
+    expect(await embedPinned({ index: INDEX, chunks: [chunk(1)] }, h.deps)).toMatchObject({ outcome: "embedded" });
+    expect(h.sent).toHaveLength(2);
+  });
+
+  it("returns no vectors at all when a later batch fails", async () => {
+    const h = harness({
+      reply: (request, attempt) =>
+        attempt === 1
+          ? Response.json({ success: true, result: { data: request.body.text.map(vectorFor) } })
+          : new Response("", { status: 401 }),
+    });
+    const chunks = Array.from({ length: MAX_BATCH_TEXTS + 1 }, (_, i) => chunk(i));
+    expect(await embedPinned({ index: INDEX, chunks }, h.deps)).toEqual({
+      outcome: "route_unavailable",
+      reason: "provider_denied",
+    });
+    expect(h.sent).toHaveLength(2);
+  });
+
+  it("calls a text the provider finds too long a refusal, not an outage, and does not retry it", async () => {
+    const h = harness({
+      reply: () => Response.json({ success: false, errors: [{ message: "input is too long" }] }, { status: 400 }),
+    });
+    expect(await embedPinned({ index: INDEX, chunks: [chunk(1)] }, h.deps)).toEqual({
+      outcome: "refused",
+      reason: "input_too_long",
+    });
+    expect(h.sent).toHaveLength(1);
+  });
+
+  const good = vectorFor("synthetic text 1");
+  it.each<[string, unknown]>([
+    ["not JSON", "<html>"],
+    ["an unsuccessful envelope", { success: false, errors: [], result: { data: [good] } }],
+    ["no data", { success: true, result: {} }],
+    ["too few vectors", { success: true, result: { data: [] } }],
+    ["too many vectors", { success: true, result: { data: [good, good] } }],
+    ["another model's dimensions", { success: true, result: { data: [[1, 2, 3]] } }],
+    ["a value that is not a number", { success: true, result: { data: [[1, 2, 3, null]] } }],
+    ["an all-zero vector, which has no direction", { success: true, result: { data: [[0, 0, 0, 0]] } }],
+  ])("refuses a reply with %s", async (_name, body) => {
+    const h = harness({ reply: () => new Response(typeof body === "string" ? body : JSON.stringify(body)) });
+    const result = await embedPinned({ index: INDEX, chunks: [chunk(1)] }, h.deps);
+    expect(result).toMatchObject({ outcome: "route_unavailable" });
+    expect(h.sent).toHaveLength(1);
+  });
+
+  it("sends nothing without a token", async () => {
+    const h = harness({ token: undefined });
+    expect(await embedPinned({ index: INDEX, chunks: [chunk(1)] }, h.deps)).toEqual({
+      outcome: "route_unavailable",
+      reason: "provider_denied",
+    });
+    expect(h.sent).toEqual([]);
+  });
+
+  it("carries no token, text or provider wording in a failure", async () => {
+    const h = harness({ reply: () => new Response(`leak ${TOKEN} synthetic text 1`, { status: 500 }) });
+    const result = await embedPinned({ index: INDEX, chunks: [chunk(1)] }, h.deps);
+    expect(JSON.stringify(result)).not.toMatch(/leak|synthetic/);
+  });
+});
+
+describe("embedPinned — one deadline for the whole document", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("a switch read that never settles refuses at the deadline", async () => {
+    const h = harness({ switches: { states: () => new Promise(() => undefined) } });
+    let result: unknown;
+    void embedPinned({ index: INDEX, chunks: [chunk(1)], deadlineMs: 1_000 }, h.deps).then((r) => {
+      result = r;
+    });
+    await vi.advanceTimersByTimeAsync(999);
+    expect(result).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(result).toEqual({ outcome: "route_unavailable", reason: "provider_switch_unreadable" });
+    expect(h.sent).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("starts no batch and no retry after the deadline", async () => {
+    const h = harness({
+      reply: () => {
+        vi.setSystemTime(Date.now() + 2_000);
+        return new Response("", { status: 503 });
+      },
+    });
+    const result = await embedPinned({ index: INDEX, chunks: [chunk(1)], deadlineMs: 1_000 }, h.deps);
+    expect(result).toEqual({ outcome: "route_unavailable", reason: "timeout" });
+    expect(h.sent).toHaveLength(1);
+  });
+});
+
+describe("createProductionPinnedEmbedder", () => {
+  const ENV = {
+    CONFIG_DB: { connectionString: "postgres://synthetic" },
+    TOI_WORKERS_AI_ACCOUNT_ID: "synthetic-account",
+    TOI_WORKERS_AI_TOKEN: TOKEN,
+  };
+  const PINNED: EmbeddingIndex = { ...INDEX, model: "@cf/baai/bge-m3", dimensions: 1024 };
+
+  it.each(["CONFIG_DB", "TOI_WORKERS_AI_ACCOUNT_ID", "TOI_WORKERS_AI_TOKEN"] as const)(
+    "is absent without %s, so index jobs stay queued",
+    (name) => {
+      expect(createProductionPinnedEmbedder({ ...ENV, [name]: undefined })).toBeNull();
+      if (name !== "CONFIG_DB") expect(createProductionPinnedEmbedder({ ...ENV, [name]: "" })).toBeNull();
+    },
+  );
+
+  it("serves the ADR-0007 pin", async () => {
+    const urls: string[] = [];
+    const embedder = createProductionPinnedEmbedder(ENV, {
+      providerSwitches: allProvidersOn(),
+      fetchImpl: async (url) => {
+        urls.push(url);
+        return Response.json({ success: true, result: { data: [Array.from({ length: 1024 }, () => 0.5)] } });
+      },
+    });
+    expect(await embedder?.embed({ index: PINNED, chunks: [chunk(1)] })).toMatchObject({ outcome: "embedded" });
+    expect(urls[0]).toMatch(/\/ai\/run\/@cf\/baai\/bge-m3$/);
+  });
+
+  it.each([
+    ["on", allProvidersOn(), true],
+    ["off", allProvidersOn({ workers_ai: "off" }), false],
+    ["unreadable", { states: async () => Promise.reject(new Error("down")) }, false],
+  ] as const)("routeOpen with the switch %s", async (_name, providerSwitches, open) => {
+    expect(await createProductionPinnedEmbedder(ENV, { providerSwitches })?.routeOpen()).toBe(open);
+  });
+});

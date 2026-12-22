@@ -156,6 +156,8 @@ function makeFakeStore(options: FakeOptions = {}) {
         return { status: "refused", reason: "session_not_found" };
       }
       if (session.state === "completed") {
+        // The replay is re-authorized and writes nothing (#96 clause 1, capture_scope.sql).
+        if (!mayRead.has(key(session.collectionId, cmd.userId))) return { status: "refused", reason: "not_publishable" };
         const existing = versions.find((v) => v.id === session.sourceVersionId);
         return { status: "ok", sourceId: existing?.sourceId ?? "", sourceVersionId: session.sourceVersionId ?? "", state: "received", alreadyUploaded: true };
       }
@@ -664,6 +666,100 @@ describe("POST /api/knowledge/uploads/:id/complete", () => {
     expect(fake.versions).toHaveLength(1);
     expect(fake.jobs).toHaveLength(1);
     expect(fake.outbox).toHaveLength(1);
+  });
+
+  describe("a repeated completion is answered by the write path, not the session row (#644)", () => {
+    /** Captures once, so the next completion of the same session is a replay. */
+    async function captured() {
+      const bytes = await buildSyntheticPdf({ pages: [{ lines: ["Synthetic replayed manual."] }] });
+      const fake = makeFakeStore();
+      const objects = new Map<string, Uint8Array>();
+      const deps = makeDeps({ fake, objects }) as UploadDeps;
+      const { uploadId, objectRef } = await begin(deps, { collectionId: PROJECT_C1 });
+      objects.set(objectRef, bytes);
+      expect((await finish(deps, uploadId, bytes)).status).toBe(200);
+      const session = fake.sessions.get(uploadId) as UploadSession;
+      fake.reads.length = 0;
+      return { bytes, fake, deps, uploadId, session };
+    }
+
+    function expectNoIds(text: string, session: UploadSession): void {
+      expect(session.sourceId).toBeTruthy();
+      expect(session.sourceVersionId).toBeTruthy();
+      expect(text).not.toContain(session.sourceId);
+      expect(text).not.toContain(session.sourceVersionId);
+      expect(text).not.toContain("sourceId");
+      expect(text).not.toContain("sourceVersionId");
+    }
+
+    it("answers 403 with no ids once the caller can no longer read the source", async () => {
+      const { bytes, fake, deps, uploadId, session } = await captured();
+      fake.mayRead.delete(key(PROJECT_C1, OWNER1));
+      const response = await finish(deps, uploadId, bytes);
+      expect(response.status).toBe(403);
+      const text = await response.text();
+      expect(JSON.parse(text)).toMatchObject({ error: { code: "not_publishable" } });
+      expectNoIds(text, session);
+      expect(session.state).toBe("completed");
+    });
+
+    it("never names an unreadable duplicate in a replay refusal (#13(2))", async () => {
+      const { bytes, fake, deps, uploadId } = await captured();
+      const refusing: UploadDeps = {
+        ...deps,
+        store: { ...fake.store, registerVersion: async (): Promise<RegisterResult> => ({ status: "refused", reason: "duplicate_unreadable" }) },
+      };
+      const response = await finish(refusing, uploadId, bytes);
+      expect(response.status).toBe(403);
+      expect(await errorCode(response)).toBe("not_publishable");
+    });
+
+    it("answers 503 with no ids when the store cannot be asked", async () => {
+      const { bytes, fake, deps, uploadId, session } = await captured();
+      const broken: UploadDeps = {
+        ...deps,
+        store: {
+          ...fake.store,
+          registerVersion: async (): Promise<never> => {
+            throw new Error("register_source_version_v1 unavailable");
+          },
+        },
+      };
+      const response = await finish(broken, uploadId, bytes);
+      expect(response.status).toBe(503);
+      const text = await response.text();
+      expect(JSON.parse(text)).toMatchObject({ error: { code: "storage_unavailable" } });
+      expectNoIds(text, session);
+    });
+
+    it("still gives a readable replay its ids, past expiry, without touching the object", async () => {
+      const { bytes, fake, deps, uploadId, session } = await captured();
+      session.expiresAt = new Date(Date.now() - 1000).toISOString();
+      const asked: number[] = [];
+      const watched: UploadDeps = {
+        ...deps,
+        objects: null,
+        store: {
+          ...fake.store,
+          registerVersion: async (cmd) => {
+            asked.push(cmd.sizeBytes);
+            return fake.store.registerVersion(cmd);
+          },
+        },
+      };
+      const response = await finish(watched, uploadId, bytes);
+      expect(response.status).toBe(200);
+      expect(await bodyOf(response)).toEqual({
+        sourceId: session.sourceId,
+        sourceVersionId: session.sourceVersionId,
+        state: "received",
+        alreadyUploaded: true,
+      });
+      // A size the write path can never capture: a replay has measured nothing.
+      expect(asked).toEqual([0]);
+      expect(fake.reads).toEqual([]);
+      expect(fake.versions).toHaveLength(1);
+    });
   });
 
   it("re-uploading the same bytes into the same collection hints at the copy this uploader can read", async () => {

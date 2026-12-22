@@ -259,6 +259,12 @@ describe("the metric set is closed and named", () => {
     expect(byId("review_backlog_age").latencyClass).toBe("manual_review");
   });
 
+  it("leaves chat runs closed by the sweep out of the interactive latency (#562)", () => {
+    const latency = byId("interactive_latency_p95");
+    expect(latency.source.query).toMatch(/not \(status = 'unavailable' and answer_status is null\)/);
+    expect(latency.sourceColumns).toContain("answer_status");
+  });
+
   it("defines dead-letter as failed + retries_exhausted, with other failures counted apart", () => {
     const dead = byId("ingestion_failed_not_replayed");
     expect(dead.source.table).toBe("public.ingestion_jobs");

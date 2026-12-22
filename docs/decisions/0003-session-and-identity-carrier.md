@@ -151,6 +151,13 @@ means "the revocation ran", including when zero rows were revoked
 
 - The access token is used while live; inside a 60-second skew before `token_expires_at` the Worker refreshes
   it with the stored refresh token (`grant_type=refresh_token`, anon/publishable key only).
+- Chat uses a 10-minute (600 s) skew instead ([#684](https://github.com/TerraOI/TerraOI/issues/684)). A run
+  reads one token and uses it again for the check before delivery and for saving the answer, and from the
+  configured limits (not measured) it can take about 4 minutes. The chat session reader passes the margin,
+  so chat requests and answer ratings both get it; every other caller keeps 60 seconds. The failed-refresh
+  rule below is unchanged, so a run that starts on the stored token may still end as `unavailable`. A
+  sign-out during a run is not noticed by this change. A release that raises the stage deadline or adds
+  model stages must revisit the margin.
 - Supabase rotates the refresh token on use, so the new pair **overwrites** the old one in the same row
   (`rotate_session_tokens_v1` updates only a row that is still live and returns whether it did). The session
   id, the row key and the cookie never change, so a live browser is not signed out by a rotation.
@@ -164,8 +171,9 @@ means "the revocation ran", including when zero rows were revoked
 - The session's own lifetime is fixed at issue: refreshing tokens does **not** extend `expires_at`. 8 hours is
   the theft window; a longer stay means a new sign-in, not a sliding cookie.
 - Retention: expired rows and rows revoked more than the grace interval ago are deleted by
-  `prune_expired_sessions_v1`; wiring it to `pg_cron` is a §20.8 human step, mirroring
-  `intake.prune_pilot_inquiries()`.
+  `prune_expired_sessions_v1`. `pg_cron` runs it daily at 03:37 UTC with the default 7-day grace
+  interval, scheduled by `20261223010000_session_prune_cron.sql`
+  ([#562](https://github.com/TerraOI/TerraOI/issues/562)); no manual step is needed.
 
 ### 6. The encryption key: binding and lifetime
 
