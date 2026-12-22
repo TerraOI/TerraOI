@@ -54,6 +54,10 @@
 -- (`20261223030000_entra_sign_in_available.sql`, #557, ADR-0003 §3b): asked by `anon` before sign-in,
 -- keyed on the routed host, the same `false` for the four cases above, and never an issuer id.
 --
+-- 83–88 are the claim by an identity that already has a profile and works in another tenant: the profile
+-- is reused as it stands, and only the inviting tenant gains a membership. 20–27 redeem for an identity
+-- with no profile, and 37–39 are refusals, so neither covers it.
+--
 -- pgTAP cannot run on a builder machine (FAQ-0009): CI's `database` job is the venue for every number
 -- below, and the plan count here is a claim CI checks, not local evidence. Fixtures are synthetic and
 -- live inside this transaction, which rolls back; `supabase/seed.sql` is untouched (AGENTS.md §4.7).
@@ -62,7 +66,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(82);
+select plan(88);
 
 -- ---------------------------------------------------------------- fixtures, in this transaction only
 -- `removed` is a status the merged check constraint allows and no seeded row holds, so it is created
@@ -897,6 +901,93 @@ select ok(
   and not has_function_privilege('authenticated', 'public.entra_sign_in_available_v1(text)', 'execute')
   and not has_function_privilege('service_role', 'public.entra_sign_in_available_v1(text)', 'execute'),
   '82 anon alone holds EXECUTE: not authenticated, not service_role (FAQ-0010)');
+
+-- ----------------------------------- 83–88: redeem_invitation_v1 for an identity that already has a profile
+-- …e7 is an active company1 contributor with a profile, invited to company2 as a member. The profile's
+-- display name and dates are fixed values the claim would not write, so an overwrite is visible.
+insert into auth.users (
+  id, instance_id, aud, role, email, encrypted_password, email_confirmed_at,
+  created_at, updated_at, raw_app_meta_data, raw_user_meta_data
+) values
+  ('00000000-0000-4000-8000-0000000000e7', '00000000-0000-4000-8000-000000000000',
+   'authenticated', 'authenticated', 'HasProfile@Company1.test',
+   extensions.crypt('local-seed-only', extensions.gen_salt('bf', 8)), now(), now(), now(),
+   '{"provider":"email","providers":["email"]}'::jsonb, '{"name":"Synthetic Provider Name"}'::jsonb);
+insert into public.profiles (id, email, display_name, created_at) values
+  ('00000000-0000-4000-8000-0000000000e7', 'hasprofile@company1.test', 'Synthetic Existing Profile',
+   timestamptz '2026-01-02 03:04:05+00');
+insert into public.organisation_memberships (id, organisation_id, user_id, status, invited_at, joined_at) values
+  ('e7000000-0000-4000-8000-000000000001', '11111111-1111-4111-8111-111111111111',
+   '00000000-0000-4000-8000-0000000000e7', 'active',
+   timestamptz '2026-01-02 03:04:05+00', timestamptz '2026-01-03 03:04:05+00');
+insert into public.membership_roles (organisation_id, membership_id, role_id) values
+  ('11111111-1111-4111-8111-111111111111', 'e7000000-0000-4000-8000-000000000001',
+   '31000000-0000-4000-8000-000000000004');
+insert into public.tenant_invitations (id, organisation_id, email, role_id, status, invited_by, expires_at) values
+  ('e0000000-0000-4000-8000-000000000009', '22222222-2222-4222-8222-222222222222', 'hasprofile@company1.test',
+   '32000000-0000-4000-8000-000000000001', 'pending', '00000000-0000-4000-8000-0000000000b1', now() + interval '7 days');
+
+-- Every profile row for this person, by identity or by address, whole: a second row or a changed column shows.
+create function pg_temp.profile_rows() returns text
+language sql security invoker set search_path = pg_temp as $fn$
+  select string_agg(to_jsonb(p)::text, ' ' order by p.id) from public.profiles p
+   where p.id = '00000000-0000-4000-8000-0000000000e7' or p.email = 'hasprofile@company1.test';
+$fn$;
+
+-- Everything they hold outside company2, whole rows: memberships, then the roles on them.
+create function pg_temp.held_elsewhere() returns text
+language sql security invoker set search_path = pg_temp as $fn$
+  select (select string_agg(to_jsonb(m)::text, ' ' order by m.id) from public.organisation_memberships m
+           where m.user_id = '00000000-0000-4000-8000-0000000000e7'
+             and m.organisation_id <> '22222222-2222-4222-8222-222222222222')
+    || ' | ' ||
+         (select string_agg(to_jsonb(mr)::text, ' ' order by mr.id) from public.membership_roles mr
+            join public.organisation_memberships m on m.id = mr.membership_id
+           where m.user_id = '00000000-0000-4000-8000-0000000000e7'
+             and m.organisation_id <> '22222222-2222-4222-8222-222222222222');
+$fn$;
+
+insert into t_claim values
+  ('link_profile_before', pg_temp.profile_rows()),
+  ('link_elsewhere_before', pg_temp.held_elsewhere());
+insert into t_counts select 'before_link', 'profiles', count(*)::int from public.profiles;
+insert into t_counts select 'before_link', 'users', count(*)::int from auth.users;
+
+select is(
+  pg_temp.footprint('00000000-0000-4000-8000-0000000000e7') || ' '
+  || ((select result from t_claim where case_name = 'link_profile_before') is not null
+      and (select result from t_claim where case_name = 'link_elsewhere_before') is not null)::text,
+  '1/1/1 true',
+  '83 (fixture) the invitee already has one profile, one company1 membership and one role, and both snapshots hold rows');
+
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000e7';
+insert into t_claim values ('link_claim', pg_temp.try_redeem('22222222-2222-4222-8222-222222222222'));
+reset role;
+
+select is(
+  (select result from t_claim where case_name = 'link_claim') || ' '
+  || pg_temp.invite_status('e0000000-0000-4000-8000-000000000009'),
+  'redeemed accepted',
+  '84 an identity that already has a profile redeems company2''s invitation');
+select is(pg_temp.profile_rows(), (select result from t_claim where case_name = 'link_profile_before'),
+  '85 the existing profile row is reused unchanged, and no second row exists for the identity or the address');
+select is(
+  (select count(*)::int from public.profiles)::text || '/' || (select count(*)::int from auth.users)::text,
+  (select n from t_counts where phase = 'before_link' and what = 'profiles')::text || '/'
+  || (select n from t_counts where phase = 'before_link' and what = 'users')::text,
+  '86 the claim added no profile and no identity anywhere');
+select is(
+  pg_temp.footprint('00000000-0000-4000-8000-0000000000e7') || ' '
+  || (select string_agg(m.status || ':' || (m.joined_at is not null)::text || ':' || mr.role_id::text, ',')
+        from public.organisation_memberships m
+        left join public.membership_roles mr on mr.membership_id = m.id
+       where m.user_id = '00000000-0000-4000-8000-0000000000e7'
+         and m.organisation_id = '22222222-2222-4222-8222-222222222222'),
+  '1/2/2 active:true:32000000-0000-4000-8000-000000000001',
+  '87 exactly one membership was added: company2, active and joined, with the invited role');
+select is(pg_temp.held_elsewhere(), (select result from t_claim where case_name = 'link_elsewhere_before'),
+  '88 the company1 membership and its role are exactly as they were');
 
 select * from finish();
 rollback;
