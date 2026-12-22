@@ -114,6 +114,24 @@ describe("readLiveSessionTokens (#529, ADR-0003 §5)", () => {
     expect(seen).toEqual(["synthetic-refresh-1"]);
   });
 
+  it("a caller that passes no margin does not refresh a token with 5 minutes left (#684)", async () => {
+    const { store, cookieHeader } = await signedIn();
+    const { provider, seen } = counting(async () => pair("2", NOW + 7200));
+    const result = await readLiveSessionTokens({ cookieHeader, host: HOST, now: NOW + 3300, store, cipher: cipher(), provider });
+    expect(result.ok && result.tokens.accessToken).toBe("synthetic-access-1");
+    expect(seen).toEqual([]);
+  });
+
+  it("a longer margin refreshes earlier, and a failed refresh still serves the stored token (#684)", async () => {
+    const { store, cookieHeader } = await signedIn();
+    const { provider, seen } = counting(async () => null);
+    const args = { cookieHeader, host: HOST, store, cipher: cipher(), provider, skewSeconds: 600 };
+    const live = await readLiveSessionTokens({ ...args, now: NOW + 3300 });
+    expect(live.ok && live.tokens.accessToken).toBe("synthetic-access-1");
+    expect(seen).toEqual(["synthetic-refresh-1"]);
+    expect(await readLiveSessionTokens({ ...args, now: NOW + 3600 })).toEqual({ ok: false, reason: "refresh_failed" });
+  });
+
   it("after expiry, a failed refresh is refresh_failed and leaks no token material", async () => {
     const { store, cookieHeader } = await signedIn();
     const { provider } = counting(async () => {
