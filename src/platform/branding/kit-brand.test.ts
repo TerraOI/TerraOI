@@ -4,8 +4,8 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { ACCENT_CONTRAST_MIN_RATIO, MAX_BRAND_ASSET_BYTES, hasUnresolvedPlaceholder, meetsContrast } from "./brand-rules";
-import { BRAND_SURFACE_COLOR, kitBrandSourceForMode, kitModeNames, platformBrand } from "./kit-brand";
+import { ACCENT_CONTRAST_MIN_RATIO, MAX_BRAND_ASSET_BYTES, assetFactProblem, hasUnresolvedPlaceholder, meetsContrast } from "./brand-rules";
+import { BRAND_KIT_VERSION, BRAND_SURFACE_COLOR, kitAssetUrl, kitBrandSourceForMode, kitModeNames, platformBrand, platformBrandForHost } from "./kit-brand";
 import { parseTenantBrand } from "./tenant-brand";
 
 /**
@@ -43,14 +43,50 @@ describe("platformBrand (the terraoi mode the platform hosts render)", () => {
     }
   });
 
-  it("does not pretend to know a logo URL: the platform artwork is a component, not an asset path", () => {
-    // src/components/site/logo-wordmark.tsx already carries the kit's SVG as JSX, and public/ is
-    // empty. Serving kit artwork as a file is a separate decision (issue opened by this PR).
-    expect(platformBrand().logoPath).toBeNull();
+  it("points the logo and favicon at the versioned kit copy (#118, FAQ-0008)", () => {
+    expect(platformBrand().logoPath).toBe(`v${BRAND_KIT_VERSION}/svg/terraoi-logo-color.svg`);
+    expect(platformBrand().faviconPath).toBe(`v${BRAND_KIT_VERSION}/favicon/favicon.svg`);
+    expect(kitAssetUrl(platformBrand().logoPath)).toBe(`/brand/v${BRAND_KIT_VERSION}/svg/terraoi-logo-color.svg`);
+    expect(kitAssetUrl(platformBrand().faviconPath)).toBe(`/brand/v${BRAND_KIT_VERSION}/favicon/favicon.svg`);
+  });
+
+  it("carries the same two paths on every host it is stamped with", () => {
+    const stamped = platformBrandForHost("company1.terraoi.app");
+    expect(stamped.logoPath).toBe(platformBrand().logoPath);
+    expect(stamped.faviconPath).toBe(platformBrand().faviconPath);
+  });
+
+  it("holds its own artwork to every asset rule a customer asset must clear", () => {
+    for (const path of [platformBrand().logoPath, platformBrand().faviconPath]) {
+      const file = join(KIT, "01-identity", (path ?? "").replace(`v${BRAND_KIT_VERSION}/`, ""));
+      const containsScript = /<script|<foreignObject|\son[a-z]+=/i.test(readFileSync(file, "utf8"));
+      expect(assetFactProblem({ path, bytes: statSync(file).size, containsScript }), path ?? "null").toBeNull();
+    }
+  });
+
+  it("resolves only the two paths the platform brand carries, not any name under the kit copy", () => {
+    for (const path of [
+      null,
+      "",
+      "1/logo.svg",
+      "v0.0.0/svg/terraoi-logo-color.svg",
+      `v${BRAND_KIT_VERSION}/svg/terraoi-logo-black.svg`,
+      `v${BRAND_KIT_VERSION}/../svg/terraoi-logo-color.svg`,
+      `/brand/v${BRAND_KIT_VERSION}/svg/terraoi-logo-color.svg`,
+    ]) {
+      expect(kitAssetUrl(path), String(path)).toBeNull();
+    }
   });
 });
 
 describe("the kit's own placeholders stay placeholders", () => {
+  it("gives the powered and customer entries no asset, so no kit artwork reaches a white-label brand", () => {
+    for (const mode of ["powered", "customer"] as const) {
+      expect(kitBrandSourceForMode(mode), mode).not.toHaveProperty("logo");
+      expect(kitBrandSourceForMode(mode), mode).not.toHaveProperty("favicon");
+    }
+  });
+
   it("exposes exactly the three modes the kit defines", () => {
     expect(kitModeNames()).toEqual(["terraoi", "powered", "customer"]);
   });

@@ -226,6 +226,48 @@ describe("the invite claim is redeem_invitation_v1 as the signed-in user", () =>
   });
 });
 
+describe("the Entra issuer read is keyed on the routed host (#185, ADR-0003 §3b)", () => {
+  const HOST = "company1.terraoi.app";
+  const ISSUER = "6f1e0000-0000-4000-8000-0000000000aa";
+
+  it("dials entra_allowed_issuers_v1 as the user, with a body of exactly the host", async () => {
+    const { api, calls } = harness(json(true, 200, JSON.stringify([ISSUER])));
+
+    await expect(api.allowedEntraIssuers(HOST, TOKEN)).resolves.toEqual([ISSUER]);
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.url).toBe(`${BASE}/rest/v1/rpc/entra_allowed_issuers_v1`);
+    expect(calls[0]?.headers.authorization).toBe(`Bearer ${TOKEN}`);
+    expect(calls[0]?.headers.apikey).toBe(ANON);
+    // No organisation id: the database resolves the tenant from the host.
+    expect(JSON.parse(String(calls[0]?.body))).toEqual({ p_host: HOST });
+  });
+
+  it("an empty list is an answer: no issuer is permitted", async () => {
+    const { api } = harness(json(true, 200, "[]"));
+    await expect(api.allowedEntraIssuers(HOST, TOKEN)).resolves.toEqual([]);
+  });
+
+  it("a list it cannot read is backend_failure, never an empty list", async () => {
+    for (const body of ["", "null", JSON.stringify(ISSUER), JSON.stringify([null]), JSON.stringify([ISSUER, 7]), JSON.stringify({ issuers: [ISSUER] }), "<html>gateway</html>"]) {
+      const { api } = harness(json(true, 200, body));
+      await expect(api.allowedEntraIssuers(HOST, TOKEN), body).rejects.toMatchObject({ kind: "backend_failure" });
+    }
+  });
+
+  it("refuses before dialling when there is no user token, and keeps refusals and outages apart", async () => {
+    const empty = harness(json(true, 200, "[]"));
+    await expect(empty.api.allowedEntraIssuers(HOST, " ")).rejects.toMatchObject({ kind: "not_configured" });
+    expect(empty.calls).toHaveLength(0);
+
+    const denied = harness(json(false, 403, JSON.stringify({ code: "42501" })));
+    await expect(denied.api.allowedEntraIssuers(HOST, TOKEN)).rejects.toMatchObject({ kind: "tenancy" });
+
+    const down = harness(json(false, 503, "upstream"));
+    await expect(down.api.allowedEntraIssuers(HOST, TOKEN)).rejects.toMatchObject({ kind: "backend_failure" });
+  });
+});
+
 describe("the host read stays on its anon RPC", () => {
   it("resolves through resolve_tenant_host and validates the row", async () => {
     const { api, calls } = harness(json(true, 200, JSON.stringify([
@@ -319,6 +361,7 @@ describe("a privileged key in the binding is refused before any request (#385 ru
           api.policyRevision(ORG, TOKEN),
           api.currentAccess(ORG, TOKEN),
           api.redeemInvitation(ORG, TOKEN),
+          api.allowedEntraIssuers("company1.terraoi.app", TOKEN),
         ];
         for (const read of reads) {
           const error = await read.then(

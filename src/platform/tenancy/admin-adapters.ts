@@ -37,6 +37,7 @@ export function buildAdminPorts(env: AdminEnv, options: AdminAdapterOptions = {}
     signingSecret: () => identity.signingSecret(),
     sessionStore: () => identity.sessionStore(),
     tokenCipher: () => identity.tokenCipher(),
+    tokenRefresher: () => identity.tokenRefresher(),
     findHost: (host) => identity.findHost(host),
     findMembership: (organisationId, accessToken) => identity.findMembership(organisationId, accessToken),
     policyRevision: (organisationId, accessToken) => identity.policyRevision(organisationId, accessToken),

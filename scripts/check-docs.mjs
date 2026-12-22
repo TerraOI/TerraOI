@@ -7,8 +7,9 @@
 //      every other check passed, so this is the check that makes it unmergeable.
 // Archived plans are frozen history and are skipped (plan §19).
 import { readdirSync, readFileSync, statSync, existsSync } from "node:fs";
-import { join, dirname, resolve } from "node:path";
+import { join } from "node:path";
 
+import { brokenLinks } from "./doc-links.mjs";
 import { escapeNonAscii, findMojibake, looksBinary } from "./encoding.mjs";
 
 const SKIP = new Set(["node_modules", ".git", ".next", ".open-next", ".wrangler", "archive"]);
@@ -41,15 +42,7 @@ const TEXT_EXT = /\.(md|markdown|ts|tsx|mts|cts|js|mjs|cjs|json|jsonc|sql|yaml|y
 })(".");
 
 const missing = [];
-const linkRe = /\]\(([^)\s]+)\)/g;
-for (const file of markdown) {
-  const text = readFileSync(file, "utf8").replace(/```[\s\S]*?```/g, "");
-  for (const [, raw] of text.matchAll(linkRe)) {
-    if (/^(https?:|mailto:|#)/.test(raw)) continue;
-    const target = decodeURIComponent(raw.split("#")[0]);
-    if (target && !existsSync(resolve(dirname(file), target))) missing.push(`${file} -> ${raw}`);
-  }
-}
+for (const file of markdown) missing.push(...brokenLinks(file, readFileSync(file, "utf8"), existsSync));
 if (missing.length) {
   console.error(`Broken relative links (${missing.length}):\n` + missing.join("\n"));
   process.exit(1);

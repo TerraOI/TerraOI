@@ -361,6 +361,7 @@ export async function streamChat(input: ChatInput, prepared: PreparedChat, deps:
           adapters: deps.gateway.adapters,
           health: deps.gateway.health,
           meter: deps.gateway.meter,
+          providerSwitches: deps.gateway.providerSwitches,
           // The gateway's chain events become the employee's `tier_changed` frames; the gateway
           // already excludes provider and model identity from them (contracts/chat.ts:59-78).
           onProgress: (event: ProgressEvent) => deps.emit({ kind: "progress", event }),

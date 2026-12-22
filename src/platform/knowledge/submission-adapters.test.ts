@@ -66,6 +66,7 @@ function ports(store: SessionStore, overrides?: Partial<SubmissionIdentityPorts>
   return {
     sessionStore: () => store,
     tokenCipher: () => cipher(),
+    tokenRefresher: () => ({ refresh: async () => null }),
     now: () => NOW,
     findHost: async (host) =>
       host === HOST

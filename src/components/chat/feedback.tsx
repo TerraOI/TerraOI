@@ -10,7 +10,8 @@ import styles from "./feedback.module.css";
  * The component only reports a rating for `runId` to the same-origin endpoint. It owns no answer text,
  * never receives it and never re-renders it, and the correction text travels in the request body only.
  * The tenant is not sent: the server takes it from the verified host and session (AGENTS.md §4.1).
- * "Save as knowledge" is deliberately absent until its audience picker exists (#307).
+ * "Save as knowledge" is deliberately absent until its audience picker exists (#307), and stays absent
+ * under a refusal, which has nothing to save (#446, FAQ-0030).
  */
 
 export type FeedbackKind = "useful" | "incorrect" | "suggest_correction";
@@ -26,6 +27,8 @@ export interface AnswerFeedbackProps {
   /** The rating already stored for this run, when the page knows it. */
   initialRating?: FeedbackKind | null;
   disabled?: boolean;
+  /** The answer is a refusal: there is nothing useful to praise, so "Useful" is not offered (#446). */
+  refused?: boolean;
 }
 
 type Status = "idle" | "pending" | "failed" | "saved";
@@ -41,6 +44,7 @@ export function AnswerFeedback({
   endpoint = FEEDBACK_ENDPOINT,
   initialRating = null,
   disabled = false,
+  refused = false,
 }: AnswerFeedbackProps) {
   const [current, setCurrent] = useState<FeedbackKind | null>(initialRating);
   const [status, setStatus] = useState<Status>("idle");
@@ -94,7 +98,7 @@ export function AnswerFeedback({
   return (
     <div className={styles.root} aria-label="Rate this answer" role="group">
       <div className={styles.row}>
-        {rateButton("useful")}
+        {refused ? null : rateButton("useful")}
         {rateButton("incorrect")}
         <button
           type="button"

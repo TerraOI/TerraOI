@@ -16,8 +16,9 @@ export interface XlsxExtractionLimits {
   /** Distinct worksheet parts walked; later sheets are dropped with a visible `sheet_cap_reached` note. */
   maxSheets: number;
   /**
-   * `<row>` and `<c>` elements visited across all sheets, blank or not; past it extraction stops with a
-   * visible `scan_cap_reached` note. `maxCells` counts only emitted cells, so it cannot bound this work.
+   * `<row>` and `<c>` elements visited across all sheets, blank or not, plus the shared strings read to
+   * resolve them; past it extraction stops with a visible `scan_cap_reached` note. `maxCells` counts
+   * only emitted cells, so it cannot bound this work.
    */
   maxScannedCells: number;
 }
@@ -71,9 +72,28 @@ function stringItemText(xml: string): string {
   return decodeXmlText(textRuns(withoutElements(xml, "rPh")).join(""));
 }
 
-function parseSharedStrings(xml: string): string[] {
+/** The text of the shared string a cell's `<v>` points at; `undefined` when it was not found. */
+type SharedStrings = (raw: string) => string | undefined;
+
+/**
+ * Reads the shared-string table only as far as a cell needs, in order, each `<si>` spending one step of
+ * `scan`. When that runs out (`scan.left < 0`) the caller must stop: the string was not reached, which
+ * is not the same as an empty or a missing one.
+ */
+function readSharedStrings(xml: string, scan: ScanBudget, notes: string[]): SharedStrings {
   // A self-closing `<si/>` is an empty item: it must still take an index, or every later index shifts.
-  return Array.from(elements(xml, "si"), stringItemText);
+  const items = elements(xml, "si", () => notes.push("unclosed_element"));
+  const texts: string[] = [];
+  return (raw) => {
+    const index = raw.trim() === "" ? Number.NaN : Number(raw);
+    if (!Number.isInteger(index) || index < 0) return undefined;
+    while (texts.length <= index) {
+      const item = items.next();
+      if (item.done || --scan.left < 0) return undefined;
+      texts.push(stringItemText(item.value));
+    }
+    return texts[index];
+  };
 }
 
 interface SheetRef {
@@ -229,9 +249,6 @@ export async function extractXlsx(
     notes.push("external_links_present_as_data");
   }
 
-  const sharedXml = entryText(unzipped.entries, "xl/sharedStrings.xml") ?? "";
-  const shared = sharedXml.length > 0 ? parseSharedStrings(sharedXml) : [];
-
   const workbookXml = entryText(unzipped.entries, "xl/workbook.xml");
   const sheets =
     listSheets(unzipped.entries, workbookXml, budget.maxSheets, notes) ??
@@ -243,6 +260,7 @@ export async function extractXlsx(
   const formats = readNumberFormats(entryText(unzipped.entries, "xl/styles.xml"), workbookXml, notes);
   const cells: XlsxCell[] = [];
   const scan: ScanBudget = { left: budget.maxScannedCells };
+  const shared = readSharedStrings(entryText(unzipped.entries, "xl/sharedStrings.xml") ?? "", scan, notes);
   for (const sheet of sheets) {
     const sheetXml = entryText(unzipped.entries, sheet.part) ?? "";
     const stop = readSheetCells(sheet.name, sheetXml, shared, formats, budget.maxCells, scan, cells, notes);
@@ -258,7 +276,7 @@ export async function extractXlsx(
   return { outcome: "extracted", cells, notes: [...new Set(notes)] };
 }
 
-/** `<row>` and `<c>` visits left, shared by every sheet of one extraction. */
+/** `<row>`, `<c>` and shared-string `<si>` visits left, shared by every sheet of one extraction. */
 interface ScanBudget {
   left: number;
 }
@@ -270,7 +288,7 @@ interface ScanBudget {
 function readSheetCells(
   sheetName: string,
   sheetXml: string,
-  shared: readonly string[],
+  shared: SharedStrings,
   formats: XlsxNumberFormats,
   maxCells: number,
   scan: ScanBudget,
@@ -278,9 +296,10 @@ function readSheetCells(
   notes: string[],
 ): "cell_cap_reached" | "scan_cap_reached" | null {
   const headers = new Map<string, string>();
-  for (const rowXml of elements(sheetXml, "row")) {
+  const onUnclosed = () => notes.push("unclosed_element");
+  for (const rowXml of elements(sheetXml, "row", onUnclosed)) {
     if (--scan.left < 0) return "scan_cap_reached";
-    for (const cXml of elements(rowXml, "c")) {
+    for (const cXml of elements(rowXml, "c", onUnclosed)) {
       if (--scan.left < 0) return "scan_cap_reached";
       // Read `r` and `t` from the `<c>` start tag only: inner elements such as `<f t="shared">`
       // carry their own `t`, which is not the cell type. `[^>]*` also takes a self-closing `/`.
@@ -308,8 +327,13 @@ function readSheetCells(
       if (vMatch) {
         const raw = vMatch[2] ?? "";
         if (t === "s") {
-          const idx = Number(raw);
-          value = Number.isFinite(idx) ? (shared[idx] ?? "") : "";
+          const text = shared(raw);
+          if (scan.left < 0) return "scan_cap_reached";
+          if (text === undefined) {
+            notes.push("shared_string_missing");
+            continue;
+          }
+          value = text;
         } else if (t === "" || t === "n") {
           // A number's evidence text is what Excel shows: a date, time or percent, not the raw serial.
           value = displayNumber(decodeXmlText(raw), Number(attr(startTag, "s") ?? "0"), formats, notes);
@@ -317,7 +341,7 @@ function readSheetCells(
           value = decodeXmlText(raw);
         }
       } else {
-        const isXml = elements(cXml, "is").next().value;
+        const isXml = elements(cXml, "is", onUnclosed).next().value;
         if (isXml !== undefined) value = stringItemText(isXml);
       }
 

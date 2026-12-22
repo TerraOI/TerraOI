@@ -199,6 +199,30 @@ describe("local_box adapter (plan §12.4 Local box contract)", () => {
     expect(JSON.stringify(outcome)).not.toMatch(/tunnel|fetch failed/);
   });
 
+  it.each([
+    ["stop", "stop"],
+    ["length", "length"],
+    ["tool_calls", "unknown"],
+    ["content_filter", "unknown"],
+    ["a_value_added_later", "unknown"],
+    [null, "unknown"],
+    [undefined, "unknown"],
+  ])("finish_reason %s is reported as %s (issue #87)", async (reported, finishReason) => {
+    const capture = capturingFetch([
+      () => Response.json({ choices: [{ message: { content: "Hold the trigger." }, finish_reason: reported }] }),
+    ]);
+    const outcome = await localBox(capture.fetch).complete({
+      attemptId: "attempt-finish",
+      model: "open-weights-alpha",
+      task: "compose",
+      dataClass: "internal",
+      messages: [{ role: "user", text: "Q?" }],
+      maxOutputUnits: 400,
+      timeoutMs: 5_000,
+    });
+    expect(outcome).toMatchObject({ ok: true, text: "Hold the trigger.", finishReason });
+  });
+
   it("health is the box's own endpoint, and a non-2xx answer means unhealthy", async () => {
     const capture = capturingFetch([() => Response.json({ ok: true }), () => new Response(null, { status: 503 })]);
     const adapter = localBox(capture.fetch);

@@ -1245,6 +1245,26 @@ isOneToOne: false
       referencedColumns: ["id"]
     }
                   ]
+                },"tenant_entra_issuers": {
+                  Row: {
+                    "created_at": string,"id": string,"issuer_tenant_id": string,"organisation_id": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "created_at"?: string,"id"?: string,"issuer_tenant_id": string,"organisation_id": string
+                  }
+                  Update: {
+                    "created_at"?: string,"id"?: string,"issuer_tenant_id"?: string,"organisation_id"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "tenant_entra_issuers_organisation_id_fkey"
+      columns: ["organisation_id"]
+isOneToOne: false
+      referencedRelation: "organisations"
+      referencedColumns: ["id"]
+    }
+                  ]
                 },"tenant_experts": {
                   Row: {
                     "collection_bindings": (string)[],"created_at": string,"enabled": boolean,"expert_key": string,"expert_version": string,"id": string,"organisation_id": string,"service_key": string,"updated_at": string,"vocabulary_override": NonNullable<Json>
@@ -1464,6 +1484,9 @@ isOneToOne: false
                            },
 "draft_eval_case_from_feedback_v1":
 { Args: { "p_body": Json,"p_organisation_id": string }; Returns: string
+                           },
+"entra_allowed_issuers_v1":
+{ Args: { "p_host": string }; Returns: (string)[]
                            },
 "exact_lookup_v1":
 { Args: { "p_collection_ids": (string)[],"p_identifier": string,"p_limit": number,"p_organisation_id": string,"p_project_id": string,"p_service_keys": (string)[] }; Returns: {

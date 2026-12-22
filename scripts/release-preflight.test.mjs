@@ -8,10 +8,10 @@
 // Every fixture here is synthetic. No real project ref, host or key appears in this file (AGENTS §4.6);
 // the hosts are the `*.terraoi.app` names already public in wrangler.jsonc, and the secret-looking values
 // are made-up strings that match the shapes the check looks for.
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { checkReleaseConfig, parseJsonc, requiredBindings } from "./release-preflight.mjs";
+import { checkReleaseConfig, parseJsonc, requiredBindings, requiredVars } from "./release-preflight.mjs";
 
 /**
  * The shape of `wrangler.jsonc`: the top level is the production config and `env.<name>` overrides it.
@@ -162,23 +162,24 @@ describe("checkReleaseConfig: bindings and secret material", () => {
     const r = checkReleaseConfig(config(), "production");
     expect(r.ok).toBe(false);
     const missing = r.findings.filter((f) => f.rule === "missing-binding");
-    expect(missing.map((f) => f.detail)).toEqual(expect.arrayContaining(["SESSION_DB", "CONFIG_DB", "JOB_DB", "INQUIRY_DB"]));
+    expect(missing.map((f) => f.detail)).toEqual(expect.arrayContaining(["SESSION_DB", "CONFIG_DB", "JOB_DB", "INQUIRY_DB", "BUDGET_DB"]));
   });
 
-  it("passes production once every required binding is declared (names, never values)", () => {
+  it("passes production once every required binding is declared with a filled id", () => {
     const production = {
       name: "terraoi-web",
       routes: [{ pattern: "company1.example.test/*", zone_name: "example.test" }],
       vars: { TURNSTILE_SITE_KEY: "" },
       // wrangler 4.157 Hyperdrive: binding + id only (no database_id / database URL fields).
       hyperdrive: [
-        { binding: "SESSION_DB", id: "<SESSION_DB_HYPERDRIVE_ID>" },
-        { binding: "CONFIG_DB", id: "<CONFIG_DB_HYPERDRIVE_ID>" },
-        { binding: "JOB_DB", id: "<JOB_DB_HYPERDRIVE_ID>" },
-        { binding: "INQUIRY_DB", id: "<INQUIRY_DB_HYPERDRIVE_ID>" },
+        { binding: "SESSION_DB", id: "hd-prod-session" },
+        { binding: "CONFIG_DB", id: "hd-prod-config" },
+        { binding: "JOB_DB", id: "hd-prod-job" },
+        { binding: "INQUIRY_DB", id: "hd-prod-inquiry" },
+        { binding: "BUDGET_DB", id: "hd-prod-budget" },
       ],
       services: services("terraoi-web", "terraoi-extraction"),
-      ratelimits: [{ name: "INQUIRY_RATE_LIMITER", namespace_id: "<PROD_RATE_LIMIT_NS>", simple: { limit: 3, period: 60 } }],
+      ratelimits: [{ name: "INQUIRY_RATE_LIMITER", namespace_id: "1003", simple: { limit: 3, period: 60 } }],
       assets: { directory: ".open-next/assets", binding: "ASSETS" },
     };
     const r = checkReleaseConfig(config({ production }), "production");
@@ -223,6 +224,9 @@ describe("checkReleaseConfig: bindings and secret material", () => {
     // Production checklist includes CONFIG_DB/JOB_DB (owner T-004 / T-116 / T-211) plus the
     // SESSION_DB/INQUIRY_DB names code on main already reads.
     expect(requiredBindings("production")).toEqual(expect.arrayContaining(["SESSION_DB", "CONFIG_DB", "JOB_DB", "INQUIRY_DB"]));
+    // #465 / #134: the budget ledger's own role is reached only over BUDGET_DB, and the meter is null without it.
+    expect(requiredBindings("production")).toContain("BUDGET_DB");
+    expect(requiredBindings("staging")).not.toContain("BUDGET_DB");
     // Staging Hyperdrive is still an owner step; requiring it here would fail every staging deploy.
     expect(requiredBindings("staging")).toEqual(expect.arrayContaining(["ASSETS", "WORKER_SELF_REFERENCE"]));
     // Round 3 B4: the extraction-Worker RPC binding is read by the app on main (#228), in both.
@@ -306,6 +310,40 @@ describe("checkReleaseConfig: resource ids stay isolated across environments (§
       "staging",
     );
     expect(rules(r)).not.toContain("staging-reuses-production-resource-id");
+  });
+});
+
+describe("a leftover placeholder in the environment being deployed (#465 item 3)", () => {
+  const placeholders = (result) => result.findings.filter((f) => f.rule === "placeholder-in-target").map((f) => f.detail);
+
+  it("refuses an unfilled id in a resource array, a var and a route", () => {
+    const production = {
+      hyperdrive: [{ binding: "SESSION_DB", id: "<PROD_SESSION_DB_HYPERDRIVE_ID>" }],
+      vars: { TURNSTILE_SITE_KEY: "<PROD_TURNSTILE_SITE_KEY>" },
+      routes: [{ pattern: "<PROD_HOST>/*", zone_name: "example.test" }],
+    };
+    const r = checkReleaseConfig(config({ production }), "production");
+    expect(r.ok).toBe(false);
+    expect(placeholders(r).sort()).toEqual([
+      "TURNSTILE_SITE_KEY is still <PROD_TURNSTILE_SITE_KEY>",
+      "id is still <PROD_SESSION_DB_HYPERDRIVE_ID>",
+      "pattern is still <PROD_HOST>",
+    ]);
+  });
+
+  it("refuses one under staging as well, when staging is the target", () => {
+    const r = checkReleaseConfig(config({ staging: { hyperdrive: [{ binding: "SESSION_DB", id: "<STAGING_ID>" }] } }), "staging");
+    expect(placeholders(r)).toEqual(["id is still <STAGING_ID>"]);
+  });
+
+  it("does not block a staging deploy on production's unfilled ids", () => {
+    const r = checkReleaseConfig(config({ production: { hyperdrive: [{ binding: "SESSION_DB", id: "<PROD_ID>" }] } }), "staging");
+    expect(r.findings).toEqual([]);
+  });
+
+  it("does not mistake an address in angle brackets for a placeholder", () => {
+    const r = checkReleaseConfig(config({ staging: { vars: { TURNSTILE_SITE_KEY: "", FROM: "TerraOI <noreply@example.test>" } } }), "staging");
+    expect(placeholders(r)).toEqual([]);
   });
 });
 
@@ -472,13 +510,21 @@ describe("the real wrangler.jsonc", () => {
     expect(checkReleaseConfig(real, "staging").findings).toEqual([]);
   });
 
-  it("leaves production with exactly one finding, and that finding is the owner's line to fill", () => {
-    // The block declares the bindings by name and the routes are deliberately empty until the owner
-    // verifies DNS and adds them (T-004, and the file's own comment). So the honest expectation is not
-    // "production passes" — it is "production is complete except for the one thing an agent must not
-    // do", and the preflight is what keeps a production deploy from happening before then.
+  it("leaves production with only the owner's lines to fill: the routes and each placeholder id", () => {
+    // The block declares the bindings by name; the routes stay empty until the owner verifies DNS, and
+    // each id is a placeholder until the owner creates the resource (T-004). So the honest expectation
+    // is not "production passes" but "nothing is missing except what an agent must not do", and every
+    // one of those lines is reported, so a half-filled block cannot be deployed (#465).
     const r = checkReleaseConfig(real, "production");
-    expect(rules(r)).toEqual(["no-routes-declared"]);
+    expect(r.findings.map((f) => `${f.rule}: ${f.detail}`).sort()).toEqual([
+      "no-routes-declared: production declares 0 routes, so nothing new would be reachable",
+      "placeholder-in-target: id is still <PROD_BUDGET_DB_HYPERDRIVE_ID>",
+      "placeholder-in-target: id is still <PROD_CONFIG_DB_HYPERDRIVE_ID>",
+      "placeholder-in-target: id is still <PROD_INQUIRY_DB_HYPERDRIVE_ID>",
+      "placeholder-in-target: id is still <PROD_JOB_DB_HYPERDRIVE_ID>",
+      "placeholder-in-target: id is still <PROD_SESSION_DB_HYPERDRIVE_ID>",
+      "placeholder-in-target: namespace_id is still <PROD_INQUIRY_RATE_LIMIT_NS>",
+    ]);
   });
 
   it("refuses a staging route copied into env.production", () => {
@@ -528,5 +574,75 @@ describe("the real wrangler.jsonc", () => {
     const tampered = structuredClone(real);
     tampered.env.production.name = "terraoi-web-staging";
     expect(rules(checkReleaseConfig(tampered, "production"))).toContain("production-uses-staging-worker-name");
+  });
+});
+
+describe("the extraction Worker (workers/wrangler.jsonc)", () => {
+  const workersDir = fileURLToPath(new URL("../workers/", import.meta.url));
+  const real = parseJsonc(readFileSync(`${workersDir}wrangler.jsonc`, "utf8"));
+  const lines = (result) => result.findings.map((f) => `${f.rule}: ${f.detail}`);
+
+  /** The real config with the owner's one production placeholder filled in, then `edit` applied. */
+  function filled(edit = () => {}) {
+    const c = structuredClone(real);
+    c.env.production.hyperdrive = [{ binding: "JOB_DB", id: "hd-prod-job" }];
+    edit(c.env.production, c.env.staging, c);
+    return c;
+  }
+
+  it("is checked against its own list: staging passes, production owes only the JOB_DB id", () => {
+    expect(checkReleaseConfig(real, "staging").findings).toEqual([]);
+    expect(lines(checkReleaseConfig(real, "production"))).toEqual(["placeholder-in-target: id is still <PROD_JOB_DB_HYPERDRIVE_ID>"]);
+  });
+
+  it("passes production once that id is filled", () => {
+    expect(checkReleaseConfig(filled(), "production").findings).toEqual([]);
+  });
+
+  it("requires exactly the names its code reads; the two secrets are the owner's `wrangler secret put`", () => {
+    const secrets = ["TOI_STORAGE_SERVICE_ROLE_KEY", "TOI_WORKER_TOKEN"];
+    const read = new Set();
+    for (const file of readdirSync(workersDir)) {
+      // job-adapters.ts is imported by the app Worker's /api/jobs routes only, never by this Worker.
+      if (!file.endsWith(".ts") || file.endsWith(".test.ts") || file === "job-adapters.ts") continue;
+      for (const m of readFileSync(workersDir + file, "utf8").matchAll(/\benv\??\.([A-Z][A-Z0-9_]*)/g)) read.add(m[1]);
+    }
+    const required = [...requiredBindings("production", "terraoi-extraction"), ...requiredVars("production", "terraoi-extraction")];
+    expect([...read].sort()).toEqual([...required, ...secrets].sort());
+  });
+
+  it("refuses production without JOB_DB or without a var it reads", () => {
+    expect(lines(checkReleaseConfig(filled((p) => delete p.hyperdrive), "production"))).toEqual(["missing-binding: JOB_DB"]);
+    const r = checkReleaseConfig(filled((p, s) => { delete p.vars.TOI_SUPABASE_URL; delete s.vars.TOI_SUPABASE_URL; }), "production");
+    expect(lines(r)).toEqual(["missing-var: TOI_SUPABASE_URL"]);
+  });
+
+  it.each([
+    ["its Worker name", (p) => { p.name = "terraoi-extraction-staging"; }, "production-uses-staging-worker-name"],
+    ["its Hyperdrive id", (p, s) => { s.hyperdrive = [{ binding: "JOB_DB", id: "hd-prod-job" }]; }, "production-reuses-staging-resource-id"],
+    ["a staging-named bucket", (p) => { p.vars.TOI_STORAGE_BUCKET = "knowledge-staging"; }, "staging-value-in-production"],
+    ["its Supabase URL", (p, s) => { p.vars.TOI_SUPABASE_URL = s.vars.TOI_SUPABASE_URL = "https://db.example.test"; }, "production-reuses-staging-var"],
+  ])("refuses a staging value in its production block: %s", (_what, edit, rule) => {
+    const r = checkReleaseConfig(filled(edit), "production");
+    expect(r.ok).toBe(false);
+    expect(rules(r)).toContain(rule);
+  });
+
+  it("accepts the same bucket name in both environments: each project has its own `knowledge` bucket", () => {
+    expect(real.env.staging.vars.TOI_STORAGE_BUCKET).toBe(real.env.production.vars.TOI_STORAGE_BUCKET);
+    expect(rules(checkReleaseConfig(filled(), "production"))).not.toContain("production-reuses-staging-var");
+  });
+
+  it("refuses a route: ADR-0011 gives this Worker no public surface", () => {
+    for (const env of ["staging", "production"]) {
+      const host = env === "staging" ? "jobs-staging.example.test" : "jobs.example.test";
+      const c = filled((p, s) => { (env === "staging" ? s : p).routes = [{ pattern: `${host}/*`, zone_name: "example.test" }]; });
+      expect(lines(checkReleaseConfig(c, env)), env).toEqual([`route-on-closed-worker: ${host}/*`]);
+    }
+  });
+
+  it("does not give the web Worker the shorter list when only one name says extraction", () => {
+    const c = config({ staging: { name: "terraoi-extraction-staging" } });
+    expect(lines(checkReleaseConfig(c, "production"))).toContain("missing-binding: SESSION_DB");
   });
 });
