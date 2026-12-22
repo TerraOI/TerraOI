@@ -28,8 +28,11 @@ const PG_INT_MAX = 2_147_483_647;
 
 export interface EvalSourceChunksInput {
   sourceVersionId: string;
-  /** A page opens at the first chunk that starts on it, or on the next page that has one. Default: the beginning. */
-  start?: { page: number } | { fromIndex: number };
+  /**
+   * One place to start; the beginning when absent. A page opens at the first chunk that starts on it, or on
+   * the next page that has one. A chunk id, as a stored locator holds, opens at that chunk.
+   */
+  start?: { page: number } | { fromIndex: number } | { chunkId: string };
   limit?: number;
 }
 const Position = z.object({
@@ -73,7 +76,8 @@ export type EvalSourceChunksOutcome =
       ok: true;
       /**
        * Null is the one answer for an unknown, unpublished, replaced, revoked or unreadable document, a
-       * reader without `evals.review`, and a position past the end. Never say which.
+       * reader without `evals.review`, a chunk that is unknown or not in this version, and a position past
+       * the end. Never say which.
        */
       source: EvalSourceChunks | null;
     }
@@ -98,6 +102,8 @@ export async function readEvalSourceChunks(
   deps: EvalSourceChunksDeps,
 ): Promise<EvalSourceChunksOutcome> {
   const { start } = input;
+  // The type allows an object with two of these keys, and the database refuses it.
+  if (start !== undefined && Object.keys(start).length !== 1) return positionInvalid();
   const position = Position.safeParse({
     page: start !== undefined && "page" in start ? start.page : null,
     fromIndex: start !== undefined && "fromIndex" in start ? start.fromIndex : null,
@@ -105,12 +111,20 @@ export async function readEvalSourceChunks(
   });
   if (!position.success) return positionInvalid();
   if (!z.uuid().safeParse(input.sourceVersionId).success) return { ok: true, source: null };
+  const chunkId = start !== undefined && "chunkId" in start ? start.chunkId : null;
+  if (chunkId !== null && !z.uuid().safeParse(chunkId).success) return { ok: true, source: null };
 
   const { page, fromIndex, limit } = position.data;
   const outcome = await withTenantRpc(
     context,
     "read_eval_source_chunks_v1",
-    { p_source_version_id: input.sourceVersionId, p_page: page, p_from_index: fromIndex, p_limit: limit },
+    {
+      p_source_version_id: input.sourceVersionId,
+      p_page: page,
+      p_from_index: fromIndex,
+      p_chunk_id: chunkId,
+      p_limit: limit,
+    },
     accessToken,
     { postgrestBaseUrl: deps.postgrestBaseUrl, publishableKey: deps.publishableKey, fetchImpl: deps.fetchImpl },
   );
@@ -122,7 +136,7 @@ export async function readEvalSourceChunks(
   const [first] = rows;
   const last = rows.at(-1);
   if (first === undefined || last === undefined) return { ok: true, source: null };
-  // One document, in reading order: anything else would put a quote beside the wrong text.
+  // The chunk that was asked for, then one document in reading order: anything else would put a quote beside the wrong text.
   const inOrder = rows.every((row, i) => {
     const previous = rows[i - 1];
     return (
@@ -131,7 +145,8 @@ export async function readEvalSourceChunks(
       (previous === undefined || row.o_chunk_index > previous.o_chunk_index)
     );
   });
-  if (!inOrder) return failure("backend_failure");
+  const startsAtChunk = chunkId === null || first.o_chunk_id.toLowerCase() === chunkId.toLowerCase();
+  if (!inOrder || !startsAtChunk) return failure("backend_failure");
 
   return {
     ok: true,

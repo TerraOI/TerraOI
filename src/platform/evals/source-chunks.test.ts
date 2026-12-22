@@ -58,6 +58,7 @@ describe("readEvalSourceChunks", () => {
       p_source_version_id: VERSION,
       p_page: 3,
       p_from_index: null,
+      p_chunk_id: null,
       p_limit: 2,
     });
     expect(outcome).toEqual({
@@ -77,14 +78,31 @@ describe("readEvalSourceChunks", () => {
   it("starts at the beginning with 25 chunks by default, and a short answer is the end", async () => {
     const { sent, deps } = transport(200, [row(0, { o_file_name: null })]);
     const outcome = await readEvalSourceChunks(CTX, TOKEN, { sourceVersionId: VERSION }, deps);
-    expect(sent[0]?.body).toMatchObject({ p_page: null, p_from_index: null, p_limit: 25 });
+    expect(sent[0]?.body).toMatchObject({ p_page: null, p_from_index: null, p_chunk_id: null, p_limit: 25 });
     expect(outcome.ok && outcome.source).toMatchObject({ fileName: null, nextIndex: null });
+  });
+
+  it("opens at a chunk, and fails closed when the answer starts at another one", async () => {
+    const start = { chunkId: row(4).o_chunk_id };
+    const { sent, deps } = transport(200, [row(4), row(5)]);
+    const outcome = await readEvalSourceChunks(CTX, TOKEN, { sourceVersionId: VERSION, start, limit: 2 }, deps);
+    expect(sent[0]?.body).toMatchObject({ p_page: null, p_from_index: null, p_chunk_id: start.chunkId });
+    expect(outcome.ok && outcome.source?.chunks.map((chunk) => chunk.chunkIndex)).toEqual([4, 5]);
+
+    const other = transport(200, [row(3), row(4)]);
+    expect(await readEvalSourceChunks(CTX, TOKEN, { sourceVersionId: VERSION, start, limit: 2 }, other.deps)).toMatchObject({
+      ok: false,
+      reason: "backend_failure",
+    });
   });
 
   it("gives one answer for no row and for an id that is not one", async () => {
     const { sent, deps } = transport(200, []);
     expect(await readEvalSourceChunks(CTX, TOKEN, { sourceVersionId: VERSION }, deps)).toEqual({ ok: true, source: null });
     expect(await readEvalSourceChunks(CTX, TOKEN, { sourceVersionId: "nope" }, deps)).toEqual({ ok: true, source: null });
+    expect(
+      await readEvalSourceChunks(CTX, TOKEN, { sourceVersionId: VERSION, start: { chunkId: "nope" } }, deps),
+    ).toEqual({ ok: true, source: null });
     expect(sent).toHaveLength(1);
   });
 
@@ -94,6 +112,8 @@ describe("readEvalSourceChunks", () => {
     [{ start: { page: 2 ** 31 } }],
     [{ start: { fromIndex: -1 } }],
     [{ start: { fromIndex: Number.NaN } }],
+    [{ start: { page: 1, fromIndex: 0 } }],
+    [{ start: { page: 1, chunkId: row(0).o_chunk_id } }],
     [{ limit: 0 }],
     [{ limit: 26 }],
   ])("refuses %j without sending it", async (input) => {
