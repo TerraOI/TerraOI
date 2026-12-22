@@ -111,7 +111,10 @@ export type TenantRpcFailure =
       ok: false;
       kind: "backend_failure";
       reason: BackendFailureReason;
-      /** Present when PostgREST returned a five-digit SQLSTATE that is not a tenancy refusal. */
+      /**
+       * Present when PostgREST returned a five-digit SQLSTATE that is not a tenancy refusal, or
+       * `P0002` (an RPC's "no such row").
+       */
       sqlstate?: string;
     }
   | { ok: false; kind: "not_configured"; reason: NotConfiguredReason };
@@ -272,8 +275,10 @@ export async function withTenantRpc(
     }
     // Non-tenancy SQLSTATEs (e.g. 23514 last-admin, 23503/23505 constraints) stay backend_failure
     // so callers that care — T-202 admin — can map them without this helper inventing employee copy.
+    // P0002 is the one lettered code let through: PostgREST answers it with HTTP 500, so without the
+    // code a missing target reads as an outage.
     const sqlstate =
-      typeof code === "string" && /^\d{5}$/.test(code) ? code : undefined;
+      typeof code === "string" && (/^\d{5}$/.test(code) || code === "P0002") ? code : undefined;
     return {
       ok: false,
       kind: "backend_failure",
