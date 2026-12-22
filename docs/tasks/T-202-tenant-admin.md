@@ -51,15 +51,15 @@ collections are project-scoped (§6.2 of
 
 ## Acceptance tests (write first)
 Evidence added 2026-12-22. `NNN` is `supabase/tests/database/NNN_*.test.sql`, then the pgTAP test number
-and its line. pgTAP runs only in CI's `database` job, green on main `4bf6b55c` ([run
-51153270463](https://github.com/TerraOI/TerraOI/actions/runs/51153270463)). An open box names what is
+and its line. pgTAP runs only in CI's `database` job, green on main `9d965a7a` ([run
+51178107522](https://github.com/TerraOI/TerraOI/actions/runs/51178107522)). An open box names what is
 still unproven. 013 repeats some numbers, so go by the line.
 
 - [x] positive: `supabase/tests/database/013_tenant_admin.test.sql` — an admin invites an address, a
       pending invitation appears and no membership row exists, and the membership is created `active`
       only by the invitee's verified claim (T-201); a known and an unknown address get the same answer —
       013: 164-165 (`:1347`, `:1351`), 167 (`:1362`), same answer 169 (`:1375`), active only after the
-      claim 40 and 42 (`:491`, `:515`); 012: 21-23 (`:451`-`:460`)
+      claim 40 and 42 (`:491`, `:515`); 012: 21-23 (`:459`-`:468`)
 - [x] negative: same file — a company1 admin cannot read, invite into or modify company2 rows, and a
       `project_id` from company2 is refused by the composite FK (`23503`), never silently ignored — 013:
       read 68-70 (`:626`-`:630`), invite 177 (`:1456`), modify 46 and 59 (`:553`, `:562`), `23503` 60
@@ -67,18 +67,19 @@ still unproven. 013 repeats some numbers, so go by the line.
 - [x] negative: same file — a member without the matching `*.admin` level is refused by the RPC, a
       suspended membership's admin call fails, and demotion or removal bites on the next request — 013:
       54-56 (`:652`-`:656`), 175 (`:1424`), suspended 57-58 (`:669`, `:671`), demotion 70 (`:774`),
-      project removal 110 (`:884`); 012: 7 (`:217`, removed)
+      project removal 110 (`:884`); 012: 7 (`:225`, removed)
 - [x] negative: `src/platform/tenancy/collection-admin.test.ts` — `create_collection_v1` (T-111's RPC)
       refuses a `client_confidential` collection with no project; a class may be raised by an authorized
       reviewer and is **never** lowered here, and relabeling never widens an existing source's audience
       — `collection-admin.test.ts:50` (nothing sent), 025: 24 (`:360`, the database refuses it too);
       raise 051: 7-10 (`:165`-`:176`), non-reviewer 21 (`:257`), never lowered 13 (`:191`); a rename
       changes neither class nor audience 025: 35-36 (`:437`, `:441`)
-- [ ] failure: duplicate invite is idempotent (exactly one membership row); a malformed email or role
+- [x] failure: duplicate invite is idempotent (exactly one membership row); a malformed email or role
       key is a validation error with no partial write; a failed role grant leaves permissions unchanged
-      — not ticked: no test shows that a refused email or role key leaves no `tenant_invitations` row,
-      that a malformed non-null role key is refused, or that a duplicate invite and its claim end in one
-      membership. Proven in 013: duplicate invite 170-171 (`:1386`, `:1390`), failed grant 65 (`:589`),
+      — 013: duplicate invite 170-171 (`:1386`, `:1390`), invited twice and claimed
+      once 224-225 (`:1825`, `:1828`), refused invites write no row
+      221 (`:1465`), malformed role id refused with roles unchanged 222-223 (`:1787`, `:1790`); the
+      validation answers, with no RPC, `admin-members-post.test.ts:234`, `:246`; 013: failed grant 65 (`:589`),
       79 (`:698`)
 
 ## Done evidence

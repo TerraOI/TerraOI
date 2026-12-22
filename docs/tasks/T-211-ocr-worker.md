@@ -69,14 +69,14 @@ Rulings that bind this packet (2026-11-08):
 
 ## Acceptance tests (write first)
 Evidence added 2026-12-22. `NNN` is `supabase/tests/database/NNN_*.test.sql`, then the pgTAP test number
-and its line. pgTAP runs only in CI's `database` job, green on main `4bf6b55c` ([run
-51153270463](https://github.com/TerraOI/TerraOI/actions/runs/51153270463)). An open box names what is
+and its line. pgTAP runs only in CI's `database` job, green on main `9d965a7a` ([run
+51178107522](https://github.com/TerraOI/TerraOI/actions/runs/51178107522)). An open box names what is
 still unproven.
 
 - [x] positive: `supabase/tests/database/045_ingestion_jobs.test.sql` — one job is leased at a time with
       `leaseToken` and expiry recorded, and `complete_parse_job_v1` stores the artifact and releases
-      the lease exactly once — 045: 23-25 (`:374`-`:379`), 29-30 (`:386`, `:389`), 53-55
-      (`:541`-`:546`), released 64-65 (`:586`, `:589`), once 66-68 (`:599`-`:606`)
+      the lease exactly once — 045: 23-25 (`:375`-`:380`), 29-30 (`:387`, `:390`), 53-55
+      (`:542`-`:547`), released 64-65 (`:587`, `:590`), once 66-68 (`:600`-`:607`)
 - [x] positive: `workers/ocr-pull.test.ts` — the worker binds no port, authenticates outbound, and gets
       a **short-lived** object URL from the API rather than a key or token inside the payload —
       `workers/ocr-pull.test.ts:396` (no listener), `:424` (outbound credential), `:433` (no key, URL or
@@ -84,27 +84,27 @@ still unproven.
       `:231`
 - [x] negative: a job id belonging to another tenant returns no row (no existence signal), and the
       worker role can select no table other than its own job and artifact views — 045: 33-35
-      (`:406`-`:422`), 52 (`:523`), 119 (`:920`); no table or view at all 165 (`:1388`)
-- [ ] negative: another worker's lease cannot be renewed or completed with a different `leaseToken`, and
-      a completion naming the wrong stage or a superseded `indexGeneration` is refused — not ticked: no
-      test completes with a wrong `leaseToken` and the current fence (045: 77, `:668`, changes both).
-      Proven: renew 50 (`:518`), wrong stage and superseded generation 70 (`:624`)
+      (`:407`-`:423`), 52 (`:524`), 119 (`:921`); no table or view at all 165 (`:1389`)
+- [x] negative: another worker's lease cannot be renewed or completed with a different `leaseToken`, and
+      a completion naming the wrong stage or a superseded `indexGeneration` is refused — 045:
+      renew 50 (`:519`), complete with a wrong token and the current fence 185 (`:1782`), with a
+      right-token control 186 (`:1786`), wrong stage and superseded generation 70 (`:625`)
 - [x] failure: lease expiry makes the job claimable again and the old worker's late completion is
       discarded; the same completion delivered twice is a no-op (one artifact set, one outbox event) —
-      045: claimable again 74-75 (`:653`, `:655`), late completion 72-73 (`:644`, `:647`) and 77
-      (`:668`), duplicate 66-68 (`:599`-`:606`); `workers/ocr-pull.test.ts:567`, `:587`, `:611`
+      045: claimable again 74-75 (`:654`, `:656`), late completion 72-73 (`:645`, `:648`) and 77
+      (`:669`), duplicate 66-68 (`:600`-`:607`); `workers/ocr-pull.test.ts:567`, `:587`, `:611`
 - [ ] failure: the source is revoked mid-job → the next worker call aborts, the queued artifact is
       deleted and no chunk is written; box offline → the version waits in `extracting` as "queued for
       OCR" and is **never** re-routed to a third-party OCR service — not ticked: no
       test covers the offline "queued for OCR" wait, which is checked only by
       `docs/runbooks/box-offline-drill.md`, on staging. The artifact of a revoked source is hidden, not
       deleted, as ADR-0005 §10c settles.
-      Proven: abort with no artifact `workers/ocr-pull.test.ts:633`; 045: 145-149 (`:1195`-`:1210`)
-- [ ] negative (#66, #134): `retarget_extract_job_v1` refuses another tenant's job, a job leased by another
+      Proven: a scan waiting for the box stays `extracting` 045: 184 (`:1752`); abort with no artifact `workers/ocr-pull.test.ts:633`; 045: 145-149 (`:1196`-`:1211`)
+- [x] negative (#66, #134): `retarget_extract_job_v1` refuses another tenant's job, a job leased by another
       credential or with a stale fence, a non-`extract` stage and any target other than `local_box` —
-      not ticked: no test retargets a leased job of a non-`extract` stage. Proven in 045: other tenant
-      154 (`:1298`), stale fence and wrong token 152 (`:1280`), box credential 92 (`:752`), and the call
-      takes no target, only `local_box` 87 (`:720`)
+      045: a leased non-`extract` job 187 (`:1798`), other tenant
+      154 (`:1299`), stale fence and wrong token 152 (`:1281`), box credential 92 (`:753`), and the call
+      takes no target, only `local_box` 87 (`:721`)
 
 ## Done evidence
 `pnpm db:test`, `pnpm verify`; staging through the staging tunnel: upload a synthetic scanned PDF for
