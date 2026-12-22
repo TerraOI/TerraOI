@@ -22,6 +22,12 @@ const CONVERSATION: StoredConversation = {
 };
 
 vi.mock("next/headers", () => ({ headers: async () => new Headers() }));
+// #659: the workspace refreshes the server-rendered history through the app router; no router is
+// mounted in this test, so only `useRouter` is stood in for.
+vi.mock("next/navigation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("next/navigation")>()),
+  useRouter: () => ({ refresh: () => undefined }),
+}));
 vi.mock("@/platform/chat/adapters", () => ({
   chatEnv: () => ({}),
   chatPostgrestBase: () => undefined,
