@@ -46,6 +46,12 @@ describe.each(STORES)("RunAuditStore behaviour: %s", (_name, open) => {
     expect(await store.listAttempts(ORG, RUN)).toEqual([attempt(), ambiguous]);
   });
 
+  it("records an attempt whose reconcile failed as unreconciled, not as settled (#605)", async () => {
+    const store = make();
+    await store.appendAttempt(ORG, RUN, attempt({ outcome: "connection", model: null, reconciled: null }));
+    expect((await store.listAttempts(ORG, RUN))[0]?.reconciled).toBeNull();
+  });
+
   it("is idempotent on attemptId; the first recordedAt stays", async () => {
     const store = make();
     await store.appendAttempt(ORG, RUN, attempt());
