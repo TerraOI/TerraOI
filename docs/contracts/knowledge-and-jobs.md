@@ -59,7 +59,7 @@ replayed or stale message cannot process another tenant's object or resurrect a 
   does not match. Any other embedding failure may be the document's own: the job is held the same way
   with `last_error = 'embedding_failed'`, uses up the attempt, and ends as `retries_exhausted`.
   Jobs are leased in the order they became available: creation time, or the end of the hold for a
-  released job, so released jobs cannot keep a newer one waiting.
+  released job, so released jobs cannot keep a newer one waiting indefinitely.
 - Retargeting an `extract` job from the cloud worker to the box is **the cloud worker's** decision,
   made from a live lease on its own job and with a named reason code; the box never retargets, and
   nothing can move a job back to `cloud_worker` (#66, #134). Extracted text with page/section/table
