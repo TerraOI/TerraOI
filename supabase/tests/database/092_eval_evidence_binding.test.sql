@@ -1,5 +1,5 @@
 -- T-312 (#674, ADR-0018 slice 1): evidence is attached to an eval case at the moment of approval.
--- Migration: 20261223090000_eval_evidence_binding.sql.
+-- Migration: 20261223100000_eval_evidence_binding.sql.
 -- Seed: 71…001 is company1's public, tenant-wide version (chunk 81…001); 71…002 is Site A's
 -- client_confidential one (chunk 81…004). a1 is in Site A with evals.review admin; a2 is a reviewer
 -- outside Site A; a3 is suspended; a4 is in Site A without evals.review and drafted these cases; b1 is

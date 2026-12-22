@@ -1,5 +1,5 @@
 -- #674 (T-312; ADR-0018 slice 1): evidence is attached to an eval case at the moment it is approved.
--- Follows 20261223050000 (#306, ADR-0016) and reuses its `eval_case_source_refs` and
+-- Follows eval_case_source_readability (#306, ADR-0016) and reuses its `eval_case_source_refs` and
 -- `eval_case_source_state`. Edits no merged migration: review_eval_case_v1 is redefined with
 -- `create or replace`, and eval_cases gains one constraint.
 --
@@ -450,7 +450,7 @@ revoke execute on function public.approve_eval_case_with_evidence_v1(uuid, uuid,
 grant execute on function public.approve_eval_case_with_evidence_v1(uuid, uuid, jsonb) to authenticated;
 
 -- ---------------------------------------------------------------- review_eval_case_v1
--- The body of 20261223050000 with one refusal added, after the source check so that a case whose source is
+-- The body in eval_case_source_readability with one refusal added, after the source check so that a case whose source is
 -- not current keeps its own code (23514).
 create or replace function public.review_eval_case_v1(
   p_organisation_id uuid,
