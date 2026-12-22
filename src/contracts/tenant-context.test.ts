@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { z } from "zod";
 
 import { TenantContext, createTenantContext } from "./tenant-context";
 
@@ -84,5 +85,20 @@ describe("TenantContext (plan §4.1–§4.3)", () => {
       (ctx as { organisationId: string }).organisationId = "00000000-0000-4000-8000-000000000000";
     }).toThrow();
     expect(ctx.organisationId).toBe(ORG_ID);
+  });
+});
+
+/** Every issue the parser raised; `toMatchObject` on the list also pins that there is no other one. */
+const issuesOf = (schema: z.ZodType, value: unknown) => schema.safeParse(value).error?.issues ?? [];
+
+describe("each guard on its own (T-002 audit: these removals used to survive)", () => {
+  it.each([
+    ["a malformed role", "roles", "Admin!"],
+    ["a project id that is not a uuid", "permittedProjectIds", "project-1"],
+  ])("rejects %s", (_name, field, bad) => {
+    expect(issuesOf(TenantContext, validContext())).toEqual([]);
+    expect(issuesOf(TenantContext, { ...validContext(), [field]: [bad] })).toMatchObject([
+      { code: "invalid_format", path: [field, 0] },
+    ]);
   });
 });
