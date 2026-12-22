@@ -12,6 +12,7 @@ Plan refs: §8.1 (collection bindings), §9.3 (no unverified tokens streamed), �
 - **Publication** (D-5) belongs to [T-312](./T-312-eval-harness.md), and the **durable `RunAuditStore`** (D-9) to [T-313](./T-313-budgets-run-audit.md).
 - **Before launch:** [#605](https://github.com/TerraOI/TerraOI/issues/605) must be ruled and fixed. A replayed run could otherwise meet `already_committed`.
 - **Still open elsewhere:** part 1 of [#616](https://github.com/TerraOI/TerraOI/issues/616) (condense history carries no data class). D-9 answers its part 2.
+- **Also before PR-6a:** the [#633 ruling](https://github.com/TerraOI/TerraOI/issues/633#issuecomment-7964820088) must be built and merged. On `answered` and `partial` results, compose replaces the model's `unknowns`, `conflicts` and claim `limitations` text with fixed platform wording before the answer is stored. It is a Lane 2 PR of its own, not yet claimed, and it updates [ADR-0009](../decisions/0009-refusal-vocabulary.md). Without it, a real model's unverified text would reach employees.
 
 ## Decisions this packet needs
 **D-1, D-3 and D-4 were ruled on 2026-12-03** ([#297 ruling](https://github.com/TerraOI/TerraOI/issues/297#issuecomment-7384587735); FAQ-0020, FAQ-0021, FAQ-0022). Each ruled item starts with its ruling, which supersedes the options text after it. D-0 was ruled on 2026-12-06 and D-14's provider half on 2026-12-20. **The rest were ruled on 2026-12-22** ([#297 ruling](https://github.com/TerraOI/TerraOI/issues/297#issuecomment-7963903218)). No decision here is open; the options and recommendations are kept for the record.
@@ -89,6 +90,7 @@ A signed-in Company1 employee on `company1.terraoi.app` asks a question of a gra
   - It returns `null` if any part is absent or fails, including when no durable (non-in-memory) `RunAuditStore` is bound.
 - **PR-6a (Lane 1; blocked on PR-5b and PR-7; about 350 lines).**
   - Wire `withDefaultSemanticVerifier(deps, meta)` ([`compose-deps.ts`](../../src/platform/agents/compose-deps.ts):52-58; today imported only by its own test) in `run-chat.ts`, in the same PR that wires the gateway. The `meta` is built from the release's verify chain, `minVerifierTier` and limits (`verifier-pass2.ts`:101-115).
+  - **Also blocked on the [#633](https://github.com/TerraOI/TerraOI/issues/633#issuecomment-7964820088) compose fix**: do not wire a real model until it is on `main`.
   - `chatGatewayBundle()` (`adapters.ts`:185-187) receives PR-5b's bundle by injection, through the D-12 seam (the async `gatewayFor(context)` factory on `ChatHttpDeps`).
   - `ChatEnv` (`adapters.ts`:41-44) widens to the binding names D-7 fixes.
   - Thread `tenantPolicy` (D-8) into `composeAnswer` (`run-chat.ts`:265-277) and a per-request `userIdForRun` into the meter.
