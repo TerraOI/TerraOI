@@ -81,7 +81,7 @@ describe("/evals", () => {
     expect(screen.getByText(label)).toBeTruthy();
   });
 
-  it("marks the member's own drafts, which another reviewer must decide", async () => {
+  it("marks the member's own drafts, which they cannot decide", async () => {
     const own = listRow({ id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", case_key: "UAV-E013", created_by: REVIEWER });
     fetchMock.mockResolvedValue(reply([listRow(), own]));
     render(await EvalCasesPage());

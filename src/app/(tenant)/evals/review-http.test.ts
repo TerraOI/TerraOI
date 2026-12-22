@@ -208,6 +208,8 @@ describe("POST /evals/decide", () => {
     const own = await setup({ read: { body: [detailRow({ created_by: REVIEWER })] } });
     const ownRefused = await own.post(APPROVE);
     expect([ownRefused.status, ownRefused.body.error]).toEqual([403, "own_draft"]);
+    // Nobody else may be able to read it (ADR-0016), so the message must not send the author to someone.
+    expect(ownRefused.body.message).toBe("You drafted this case, so you cannot decide it.");
     expect(own.decided()).toHaveLength(0);
 
     const row = detailRow({ payload: { expectedAnswerPoints: ["Two passes."] }, expected_source_version_ids: [] });
@@ -270,10 +272,20 @@ describe("POST /evals/decide", () => {
     expect(h.decided()).toHaveLength(1);
   });
 
+  it.each(["revoked", "superseded"])("lets a case with an unapplied edit be rejected, not approved, once its source is %s", async (source_state) => {
+    const h = await setup({ read: { body: [detailRow({ ...EARLIER_APPROVAL, last_review_decision: "edit", source_state })] } });
+    const refused = await h.post(APPROVE);
+    expect([refused.status, refused.body.error]).toEqual([422, "source_not_current"]);
+    expect(h.decided()).toHaveLength(0);
+    expect((await h.post({ ...APPROVE, decision: "reject", reason: "Source withdrawn" })).status).toBe(200);
+    expect(h.decided()).toHaveLength(1);
+  });
+
   it("keeps every other decided case blocked, whatever its source state (#674)", async () => {
     const rejected = { ...EARLIER_APPROVAL, last_review_decision: "reject" };
     const cases = [
       { ...rejected, source_state: "revoked" },
+      { ...rejected, source_state: "superseded" },
       { ...rejected, source_state: "current" },
       { ...EARLIER_APPROVAL, source_state: "current" },
       { ...EARLIER_APPROVAL, source_state: "none" },
