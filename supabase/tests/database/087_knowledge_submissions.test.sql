@@ -3,7 +3,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(93);
+select plan(106);
 
 -- ---------------------------------------------------------------- helpers
 create function pg_temp.try_submit(
@@ -819,6 +819,142 @@ select matches(pg_temp.try_submit('11111111-1111-4111-8111-111111111111',
   '^[0-9a-f-]{36}$',
   '93 a note with text inside the whitespace is accepted (control for 89-91)');
 reset role;
+
+-- ================================================================ 94-106 the read applies the class rule (#307)
+-- `20261223080000_audience_read_data_class.sql`. The read marks a collection not allowed when its
+-- class is below the class the submit would compute (submission_data_class). Fixtures (as the
+-- migration owner, after 44-45 so their collection counts hold): an `internal` Field-notes collection
+-- and a client_confidential Field-notes version, so class can refuse where containment allows. The
+-- first four runs cite only the public tenant-wide version, so containment allows every collection
+-- and only the run's stored class can refuse. cls_raised is the reverse: a `public` run whose
+-- evidence is client_confidential.
+insert into public.knowledge_collections (id, organisation_id, key, service_key, project_id, name, data_class) values
+  ('d3020000-0000-4000-8000-000000000003', '11111111-1111-4111-8111-111111111111', 'fn-302-internal',
+   'uav-compliance', '41000000-0000-4000-8000-000000000002', 'Field notes internal fixture (synthetic)', 'internal');
+insert into public.source_versions (
+  id, organisation_id, source_id, collection_id, version_number, uploaded_by, data_class, content_hash,
+  object_ref, state, parser_generation, body_text
+) values
+  ('d3020000-0000-4000-8000-000000000024', '11111111-1111-4111-8111-111111111111',
+   'd3020000-0000-4000-8000-000000000011', 'd3020000-0000-4000-8000-000000000001', 3,
+   '00000000-0000-4000-8000-0000000000a1', 'client_confidential',
+   'd302d302d302d302d302d302d302d302d302d302d302d302d302d302d302d304',
+   'knowledge/11111111-1111-4111-8111-111111111111/d3020000-0000-4000-8000-000000000011/v3.json',
+   'received', 'v1', 'Synthetic confidential Field-notes fixture for #307.');
+create temp table cls_runs (name text primary key, run_id uuid not null);
+insert into cls_runs (name, run_id) values
+  ('cls_public', pg_temp.make_run('cls_public', '00000000-0000-4000-8000-0000000000a1',
+    array['71000000-0000-4000-8000-000000000001'::uuid], p_data_class => 'public')),
+  ('cls_internal', pg_temp.make_run('cls_internal', '00000000-0000-4000-8000-0000000000a1',
+    array['71000000-0000-4000-8000-000000000001'::uuid], p_data_class => 'internal')),
+  ('cls_client_confidential', pg_temp.make_run('cls_client_confidential', '00000000-0000-4000-8000-0000000000a1',
+    array['71000000-0000-4000-8000-000000000001'::uuid], p_data_class => 'client_confidential')),
+  ('cls_restricted', pg_temp.make_run('cls_restricted', '00000000-0000-4000-8000-0000000000a1',
+    array['71000000-0000-4000-8000-000000000001'::uuid], p_data_class => 'restricted')),
+  ('cls_raised', pg_temp.make_run('cls_raised', '00000000-0000-4000-8000-0000000000a1',
+    array['d3020000-0000-4000-8000-000000000024'::uuid], p_data_class => 'public'));
+create temp table cls_targets (label text primary key, collection_id uuid not null);
+insert into cls_targets (label, collection_id) values
+  ('1:public', '51000000-0000-4000-8000-000000000001'),
+  ('2:internal', 'd3020000-0000-4000-8000-000000000002'),
+  ('3:fn-internal', 'd3020000-0000-4000-8000-000000000003'),
+  ('4:fn-confidential', 'd3020000-0000-4000-8000-000000000001'),
+  ('5:site-a-confidential', '51000000-0000-4000-8000-000000000002');
+create temp table cls_submits (run_id uuid, collection_id uuid, result text);
+grant select on cls_runs, cls_targets to authenticated;
+grant select, insert on cls_submits to authenticated;
+select pg_temp.make_run('cls_a2', '00000000-0000-4000-8000-0000000000a2',
+  array['71000000-0000-4000-8000-000000000001'::uuid], p_data_class => 'internal');
+select pg_temp.make_run('cls_b1', '00000000-0000-4000-8000-0000000000b1', '{}'::uuid[],
+  p_organisation_id => '22222222-2222-4222-8222-222222222222', p_data_class => 'internal');
+
+-- The labels of the collections the read allows, in order.
+create function pg_temp.allowed_targets(p_run uuid, p_cited uuid[] default '{}'::uuid[]) returns text
+language sql volatile security invoker as $fn$
+  select coalesce(string_agg(t.label, ' ' order by t.label), 'none')
+    from public.knowledge_submission_audiences_v1('11111111-1111-4111-8111-111111111111', p_cited, p_run) a
+    join cls_targets t on t.collection_id = a.collection_id
+   where a.allowed;
+$fn$;
+
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+select is(pg_temp.allowed_targets((select id from fx_runs where name = 'cls_public')),
+  '1:public 2:internal 3:fn-internal 4:fn-confidential 5:site-a-confidential',
+  '94 a public run citing public sources may go to every collection (control for 95-97)');
+select is(pg_temp.allowed_targets((select id from fx_runs where name = 'cls_internal')),
+  '2:internal 3:fn-internal 4:fn-confidential 5:site-a-confidential',
+  '95 an internal run is not offered the public library, though every cited source is public (#307)');
+select is(pg_temp.allowed_targets((select id from fx_runs where name = 'cls_client_confidential')),
+  '4:fn-confidential 5:site-a-confidential',
+  '96 a client_confidential run is offered only client_confidential collections');
+select is(pg_temp.allowed_targets((select id from fx_runs where name = 'cls_restricted')), 'none',
+  '97 a restricted run is offered nothing: no collection clears restricted');
+select is(pg_temp.allowed_targets((select id from fx_runs where name = 'cls_raised')), '4:fn-confidential',
+  '98 a cited version above the run''s own class raises it: its project''s internal collection is refused');
+select is(pg_temp.allowed_targets(null, array['d3020000-0000-4000-8000-000000000024'::uuid]), '4:fn-confidential',
+  '99 a note with no run is held to its cited versions'' class the same way');
+
+insert into cls_submits (run_id, collection_id, result)
+select r.run_id, t.collection_id, pg_temp.try_submit_reason(t.collection_id, '{}'::uuid[], r.run_id)
+  from cls_runs r cross join cls_targets t;
+select is((select count(*)::text || ' pairs, '
+                  || count(*) filter (where s.result = 'ok')::text || ' saved, '
+                  || count(*) filter (where (s.result = 'ok') is distinct from a.allowed
+                                         or (s.result <> 'ok' and s.result not like '23514%'))::text || ' differ'
+             from cls_submits s
+             left join lateral public.knowledge_submission_audiences_v1(
+               '11111111-1111-4111-8111-111111111111', '{}'::uuid[], s.run_id) a on a.collection_id = s.collection_id),
+  '25 pairs, 12 saved, 0 differ',
+  '100 for every run and collection above, the submit saves exactly what the read allows');
+select is((select count(*) filter (where not allowed and refused_reason = 'audience_wider_than_sources')::text
+                  || '/' || count(*)::text
+             from public.knowledge_submission_audiences_v1('11111111-1111-4111-8111-111111111111', '{}'::uuid[],
+               (select id from fx_runs where name = 'cls_restricted'))),
+  '5/5', '101 a class refusal carries a reason the client knows; a refused row without one would fail its whole read');
+reset role;
+
+-- ---------------------------------------------------------------- 102-104 nothing new is revealed
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000b1';
+select is(pg_temp.try_audiences('22222222-2222-4222-8222-222222222222', '{}'::uuid[],
+  (select id from fx_runs where name = 'cls_internal')), '22023',
+  '102 a company1 run named under company2 scope is refused before any class is read');
+select is((select count(*) filter (where a.collection_id = '52000000-0000-4000-8000-000000000001' and not a.allowed)::text
+                  || '/' || count(*) filter (where a.collection_id in (select collection_id from cls_targets))::text
+             from public.knowledge_submission_audiences_v1('22222222-2222-4222-8222-222222222222', '{}'::uuid[],
+               (select id from fx_runs where name = 'cls_b1')) a),
+  '1/0', '103 company2''s internal run is refused its own public library and sees no company1 collection');
+reset role;
+
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a2';
+select is((select count(*) filter (where a.collection_id = '51000000-0000-4000-8000-000000000001' and not a.allowed)::text
+                  || '/' || count(*) filter (where a.collection_id = '51000000-0000-4000-8000-000000000002')::text
+             from public.knowledge_submission_audiences_v1('11111111-1111-4111-8111-111111111111', '{}'::uuid[],
+               (select id from fx_runs where name = 'cls_a2')) a),
+  '1/0', '104 a non-member of Site A is refused the public library for an internal run and is not shown Site A''s collection');
+reset role;
+
+-- ---------------------------------------------------------------- 105-106 the shared helper
+select is(has_function_privilege('anon', 'public.submission_data_class(text,uuid,uuid[])', 'execute'), false,
+  '105 anon cannot execute submission_data_class');
+create temp table cls_helper (who text primary key, run_class text);
+grant select, insert on cls_helper to authenticated;
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+insert into cls_helper
+select 'owner', public.submission_data_class('public', (select id from fx_runs where name = 'cls_internal'), '{}'::uuid[])
+  from public.set_tenant_scope('11111111-1111-4111-8111-111111111111');
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a2';
+insert into cls_helper
+select 'other', public.submission_data_class('public', (select id from fx_runs where name = 'cls_internal'), '{}'::uuid[])
+  from public.set_tenant_scope('11111111-1111-4111-8111-111111111111');
+reset role;
+select is((select string_agg(who || '=' || coalesce(run_class, 'null'), ' ' order by who) from cls_helper),
+  'other=null owner=internal',
+  '106 called directly, the helper gives a run''s class to its owner and null to a co-worker');
 
 select * from finish();
 rollback;
