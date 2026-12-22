@@ -1238,6 +1238,19 @@ describe("readStream", () => {
     }
   });
 
+  it("says when no endstream follows a declared end, across any white space, and reads the same data", () => {
+    const readAt = (length: number, eol: string) => {
+      const bytes = ascii(`1 0 obj\n<< /Length ${length} >>\nstream\nDATAMORE${eol}endstream\nendobj\n`);
+      const span = scanObjects(bytes, 10).spans[0];
+      if (!span) throw new Error("fixture has no object");
+      const stream = readStream(bytes.subarray(0, span.bodyEnd), span);
+      return stream && [String.fromCharCode(...stream.data), stream.noEndstream];
+    };
+    for (const eol of ["", "\n", "\r\n", "\r", "\x00\n", " ".repeat(100)]) expect(readAt(8, eol), JSON.stringify(eol)).toEqual(["DATAMORE", undefined]);
+    expect(readAt(4, "\n")).toEqual(["DATA", true]);
+    expect(readAt(12, "\n")).toEqual(["DATAMORE\nend", true]);
+  });
+
   it("reads an indirect /Length to endstream", () => {
     expect(read("<< /Length 6 0 R >>\nstream\nDATAMORE\nendstream")?.data).toBe("DATAMORE");
   });
@@ -1676,6 +1689,63 @@ describe("scanObjects", () => {
     const result = scan(`${PAGES}4 0 obj\n<< /A (1 0 obj) >>\ntrailer\n<< /Size 5 >>\n%%EOF\n`);
     expect(result.numbers).toEqual([2]);
     expect(result.truncated).toBe(true);
+  });
+
+  it.each([
+    ["a string", "<< /T (Upstream report) >>"],
+    ["a name", "<< /Upstream 1 >>"],
+    ["a hex string", "<< /T <stream> >>"],
+    ["a comment", "<< /A 1 >> % stream"],
+    ["a string object", "(Upstream (nested) \\) stream)"],
+  ])("the bytes in %s are no keyword: the object has no stream and ends at its own endobj", (_label, value) => {
+    const result = scan(`1 0 obj\n${value}\nendobj\n${PAGES}3 0 obj\n<< /Length 3 >>\nstream\nabc\nendstream\nendobj\n`);
+    expect(result.numbers).toEqual([1, 2, 3]);
+    expect(result.body(0)).toBe(`\n${value}\n`);
+    expect(result.data(0)).toBeNull();
+    expect(result.data(2)).toBe("abc");
+  });
+
+  it("the stream keyword after a string that holds stream places the data, by the /Length after that string", () => {
+    const content = "ab endstream endobj 9 0 obj cd";
+    const result = scan(`1 0 obj\n<< /T (stream) /Length ${content.length} >>\nstream\n${content}\nendstream\nendobj\n${PAGES}`);
+    expect(result.numbers).toEqual([1, 2]);
+    expect(result.data(0)).toBe(content);
+  });
+
+  it("the first endobj ends the object, in a string too, as after a string left open", () => {
+    // The two look the same, and reading on would take the objects after an unclosed string.
+    const result = scan(`1 0 obj\n<< /T (left open >>\nendobj\n${PAGES}3 0 obj\n<< /T (closes it) ) >>\nendobj\n`);
+    expect(result.numbers).toEqual([1, 2, 3]);
+  });
+
+  it("an endobj that is a token of an open dictionary ends the object, whatever follows it", () => {
+    const result = scan(`1 0 obj\n<< /A 1\nendobj\n(stream)\n${PAGES}`);
+    expect(result.numbers).toEqual([1, 2]);
+    expect(result.body(0)).toBe("\n<< /A 1\n");
+  });
+
+  it.each([
+    ["dictionaries left open before a far endobj", (n: number) => `${n} 0 obj<</Length 0\nstream\n\nendstream `, "endobj\n"],
+    ["keys that take the >> before the next header, ahead of one far endobj", (n: number) => `${n} 0 obj<</F>> `, "(stream)endobj "],
+  ])("stays linear on 20,000 objects and 2 MB: %s", (_label, object, tail) => {
+    // Without the allowance `readObject` works under, each object of the first row reads on to the end
+    // of the file (7 s at a fifth of the size); the second pins a shape that is linear without it.
+    const objects = Array.from({ length: 20_000 }, (_, i) => object(i + 1)).join("");
+    const bytes = bytesOf(`%PDF-1.7\n${objects}${"/A ".repeat(700_000)}${tail}`);
+    const started = performance.now();
+    scanObjects(bytes, 20_001);
+    expect(performance.now() - started).toBeLessThan(TIMING_LIMIT_MS);
+  });
+
+  it("stays linear where a closed value with no stream after it is cut at a header, ahead of 4 MB with no stream", () => {
+    // Each object's value closes just before the far endobj. Looking for `stream` past that endobj read
+    // the padding once per object (20 s).
+    const size = 4_000_000;
+    const count = Math.floor(0.98 * Math.sqrt((2 * size) / 13));
+    const bytes = bytesOf(`%PDF-1.7\n${"1 0 obj<</F>>".repeat(count)}<</G(stream)>>X endobj\n${"s".repeat(size)}\n%%EOF\n`);
+    const started = performance.now();
+    scanObjects(bytes, count + 1);
+    expect(performance.now() - started).toBeLessThan(TIMING_LIMIT_MS);
   });
 
   const PADDING = " ".repeat(900_000);

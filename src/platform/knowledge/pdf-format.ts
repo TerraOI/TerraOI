@@ -31,6 +31,11 @@ export interface PdfObjectSpan {
    * first `endobj` after that `endstream`, the end of the file when there is none.
    */
   bodyEnd: number;
+  /**
+   * Set when the object holds the bytes `stream` but no stream: they sit in a string, a name or a
+   * comment (or the scan ended the object before its stream's data, see the fence in `scanObjects`).
+   */
+  noStream?: true;
 }
 
 export interface PdfStreamData {
@@ -58,6 +63,11 @@ export interface PdfStreamData {
    * 0x0D (§7.3.8.1 allows both), and only the decoder can tell; `inflateStream` tries both.
    */
   dataWithCr?: Uint8Array;
+  /**
+   * Set when `data` was read by a direct `/Length` and no `endstream` follows its end: the length is
+   * wrong, or the keyword is missing, so `data` may be cut short or run past the stream.
+   */
+  noEndstream?: true;
 }
 
 export function indexOfAscii(haystack: Uint8Array, needle: string, from = 0): number {
@@ -108,6 +118,30 @@ export function sliceLatin1(bytes: Uint8Array, start: number, end: number): stri
   return parts.join("");
 }
 
+/** Pieces joined at once, so a text of many small runs is held as flat strings, not a node each. */
+const RUNS_PER_CHUNK = 1024;
+
+/**
+ * A text built from runs of another. A `+=` a character keeps a chain of nodes some 20 to 30 times
+ * the text's size until it is read, which ran a 128 MB isolate out on one 8 MB string.
+ */
+export class TextRuns {
+  private readonly chunks: string[] = [];
+  private runs: string[] = [];
+
+  push(run: string): void {
+    if (run === "") return;
+    this.runs.push(run);
+    if (this.runs.length < RUNS_PER_CHUNK) return;
+    this.chunks.push(this.runs.join(""));
+    this.runs = [];
+  }
+
+  toString(): string {
+    return this.chunks.join("") + this.runs.join("");
+  }
+}
+
 const isDigit = (code: number | undefined): boolean => code !== undefined && code >= 0x30 && code <= 0x39;
 const isWhitespace = (code: number | undefined): boolean =>
   code === 0x20 || code === 0x09 || code === 0x0a || code === 0x0d || code === 0x0c;
@@ -154,6 +188,17 @@ const isWhitespace = (code: number | undefined): boolean =>
  * `stream` comes first (below). No `stream` lies in that stretch, so this cut never moves a stream
  * from one object to another.
  *
+ * `stream` is a keyword only where a reader takes it for one. An object with `stream` bytes before its
+ * `endobj` is read as a reader reads it (`readObject`): `/Title (Upstream report)`
+ * is no stream, and searching on for its `endstream` took every object up to the next one in the file
+ * into it, so stale or missing pages came out with no note. When the token after the object's value is
+ * `endobj`, it has no stream; when it is `stream`, that is the keyword, as `readStream` finds it, and the
+ * dictionary up to there gives the `/Length`. When it is anything else and no `stream` bytes lie between
+ * the value and `endobj`, there is no stream either (that object may end at a header). Otherwise, and
+ * for a value that does not close, the first `stream` bytes count, as before. The first `endobj` bytes
+ * are the limit of that reading, in a string too: a string a writer forgot to close looks the same, and
+ * reading on could take the objects after it, unmetered by capture.
+ *
  * An object with a `stream` before its `endobj` is never cut at a header, not even one after a closed
  * dictionary (`4 0 obj << /A 1 >> 5 0 obj << /Length 3 >> stream`): everything from its header to
  * `stream` is its dictionary, as before the cut existed. Which `<< >>` owns a stream is a reader's
@@ -169,9 +214,13 @@ const isWhitespace = (code: number | undefined): boolean =>
  * fence while it is set (so resuming after the fence never sends a search back), the header
  * check reads the bytes of each object with no stream once, the check for `endstream` at a declared
  * end reads at most 64 whitespace bytes and the keyword, and the whitespace after an `endstream` is
- * walked once (only for an `endstream` before any fence). A search that ran on to the end of the
- * file once per object made this quadratic before: for `stream` past a stream-less object, and for an
- * `endstream` that is never written.
+ * walked once (only for an `endstream` before any fence). `readObject` reads bytes the cursor then
+ * passes, which it never reads again, but for a value that does not close or an object cut at a header:
+ * what it, and the search for `stream` between the value and `endobj`, read past the new cursor is
+ * taken off an allowance of one file's length, and with none left the first `stream` bytes count, as
+ * before (from the start with `firstKeyword`, for capture's strict metering). A search that ran on to
+ * the end of the file once per object made this quadratic before: for `stream` past a stream-less
+ * object, and for an `endstream` that is never written.
  *
  * `truncated` is part of the contract, not an optimization detail: it says "there may be more
  * objects after the last one I returned". Every caller has to fail closed on it — a document with
@@ -183,6 +232,8 @@ const isWhitespace = (code: number | undefined): boolean =>
 export interface PdfObjectScan {
   spans: PdfObjectSpan[];
   truncated: boolean;
+  /** Set when `stream` bytes were taken for no keyword: with `firstKeyword` the spans may differ. */
+  keywordsRead?: true;
 }
 
 /**
@@ -303,7 +354,35 @@ function nextHeaderIn(bytes: Uint8Array, from: number, to: number): number {
   return -1;
 }
 
-export function scanObjects(bytes: Uint8Array, maxObjects: number): PdfObjectScan {
+/** What follows an object's value to a reader. */
+interface ObjectReading {
+  /** The token after the value: `stream` only after a dictionary; `other` too when the value does not close. */
+  next: "endobj" | "stream" | "other";
+  /** Where that token starts, past white space and comments. */
+  at: number;
+  /** Where the value ends, or -1 when it does not close before `end`. */
+  close: number;
+  /** How far this read. */
+  reached: number;
+}
+
+/** Reads the value from `from`, and what follows it, as `readStream`'s reader does (`readerObjectEnd`). */
+function readObject(bytes: Uint8Array, from: number, end: number): ObjectReading {
+  const rooted = readerToken(bytes, from, end) === TOKEN_OPEN_DICT;
+  const close = rooted ? readerDictionaryBodyEnd(bytes, tokenEnd, end, 1) : readerObjectEnd(bytes, from, end, 1);
+  if (close < 0) return { next: "other", at: -1, close, reached: tokenEnd };
+  const at = skipSpaceAndCommentBytes(bytes, close, end);
+  // A comment cut at `end` ends there: the bytes after it are still in it.
+  if (at + "endobj".length > end) return { next: "other", at, close, reached: at };
+  if (startsWithAscii(bytes, at, "endobj")) return { next: "endobj", at, close, reached: at };
+  return { next: rooted && isStreamKeyword(bytes, at) ? "stream" : "other", at, close, reached: at };
+}
+
+/** Whether the token at `at` is `stream`. */
+const isStreamKeyword = (bytes: Uint8Array, at: number): boolean =>
+  startsWithAscii(bytes, at, "stream") && NAME_END[bytes[at + "stream".length] ?? 0x20] === 1;
+
+export function scanObjects(bytes: Uint8Array, maxObjects: number, firstKeyword = false): PdfObjectScan {
   const objects: PdfObjectSpan[] = [];
   const findObj = forwardSearch(bytes, "obj");
   const findEndobj = forwardSearch(bytes, "endobj");
@@ -315,13 +394,17 @@ export function scanObjects(bytes: Uint8Array, maxObjects: number): PdfObjectSca
   // every object the scan finds starts at or before it (its `endobj` is the next one the scan can
   // reach) and ends at or before it, and the scan resumes after it, where it would have.
   let fence = -1;
+  // What `readObject` may still read past where the scan then resumes (see "Linear" above).
+  let nearLeft = firstKeyword ? 0 : bytes.length;
+  let keywordsRead = false;
+  const scanned = (truncated: boolean): PdfObjectScan => (keywordsRead ? { spans: objects, truncated, keywordsRead } : { spans: objects, truncated });
   for (;;) {
     // Cleared once the scan is past it, on every path: also when the `obj` inside its `endobj` was
     // read as a keyword and skipped (a header that does not parse).
     if (fence >= 0 && cursor >= fence) fence = -1;
     const keyword = findObj(cursor);
-    if (keyword < 0) return { spans: objects, truncated: false };
-    if (objects.length >= maxObjects) return { spans: objects, truncated: true };
+    if (keyword < 0) return scanned(false);
+    if (objects.length >= maxObjects) return scanned(true);
     // Read `<number> <generation> obj` backwards from the keyword.
     let p = keyword - 1;
     while (p >= 0 && isWhitespace(bytes[p])) p -= 1;
@@ -344,8 +427,25 @@ export function scanObjects(bytes: Uint8Array, maxObjects: number): PdfObjectSca
     const bodyStart = keyword + 3;
     const endobjAt = findEndobj(bodyStart);
     // A `stream` past this object's `endobj` is not this object's.
-    const streamAt = findStream(bodyStart);
-    const hasStream = streamAt >= 0 && (endobjAt < 0 || streamAt < endobjAt);
+    let streamAt = findStream(bodyStart);
+    let hasStream = streamAt >= 0 && (endobjAt < 0 || streamAt < endobjAt);
+    let noStream = false;
+    let nearReached = 0;
+    if (hasStream && nearLeft > 0) {
+      const limit = endobjAt < 0 ? bytes.length : endobjAt + "endobj".length;
+      const first = streamAt;
+      const reading = readObject(bytes, bodyStart, Math.min(limit, bodyStart + nearLeft));
+      nearReached = reading.reached;
+      if (reading.next === "stream") streamAt = reading.at;
+      else if (reading.next === "endobj") noStream = true;
+      else if (reading.close >= 0 && reading.close <= endobjAt && streamAt < reading.close) {
+        // Only up to `endobj`, and charged: `findStream` would read on, once per object cut at a header.
+        noStream = indexOfAscii(bytes.subarray(0, endobjAt), "stream", reading.close) < 0;
+        nearReached = endobjAt;
+      }
+      hasStream = !noStream;
+      keywordsRead ||= noStream || streamAt !== first;
+    }
     // Only an object with no stream is cut at a header (see above): a stream's dictionary runs from
     // this header to `stream`, whatever it holds.
     const headerAt = hasStream ? -1 : nextHeaderIn(bytes, bodyStart, endobjAt >= 0 ? endobjAt : bytes.length);
@@ -372,6 +472,7 @@ export function scanObjects(bytes: Uint8Array, maxObjects: number): PdfObjectSca
         // finds no stream in it (the scan without the fence took these bytes into the stream object
         // before it, and no reader read them as this object's data).
         bodyEnd = streamAt;
+        noStream = true;
         cursor = fence + "endobj".length;
       } else if (endstreamAt < 0) {
         // No `endstream` where it should be: up to the first `endobj` at or after the declared end
@@ -412,9 +513,10 @@ export function scanObjects(bytes: Uint8Array, maxObjects: number): PdfObjectSca
       bodyEnd = bytes.length;
       cursor = bytes.length;
     } else {
-      return { spans: objects, truncated: true };
+      return scanned(true);
     }
-    objects.push({ objectNumber, bodyStart, bodyEnd });
+    nearLeft -= Math.max(0, nearReached - cursor);
+    objects.push(noStream ? { objectNumber, bodyStart, bodyEnd, noStream } : { objectNumber, bodyStart, bodyEnd });
   }
 }
 
@@ -1000,11 +1102,13 @@ export const DICTIONARY_TEXT_WORK = 2;
  * keyword is the token after the dictionary's `>>` as a reader finds it (`readerDictionaryEnd`), not
  * `stream` bytes in a string, name or comment before it; failing that, or with `firstKeyword` (what
  * capture's strict metering reads), the first `stream` bytes, as before. An object with no `stream`
- * bytes is not parsed. With `work`, the parse and the dictionary's text are charged to it
+ * bytes is not parsed, and one the scan found to have no stream (`noStream`) has none but to
+ * `firstKeyword`. With `work`, the parse and the dictionary's text are charged to it
  * (`READER_PARSE_WORK`, `DICTIONARY_TEXT_WORK`) before they run, the parse cut where the work left
  * ends; past the cap, null with `work.spent` over `work.limit`.
  */
 export function readStream(bytes: Uint8Array, span: PdfObjectSpan, firstKeyword = false, work?: WorkCounter): PdfStreamData | null {
+  if (span.noStream && !firstKeyword) return null;
   const first = indexOfAscii(bytes, "stream", span.bodyStart);
   if (first < 0 || first > span.bodyEnd) return null;
   let reader: { close: number; values: FilterReadings | null } | null = null;
@@ -1019,7 +1123,7 @@ export function readStream(bytes: Uint8Array, span: PdfObjectSpan, firstKeyword 
     }
   }
   const after = !reader || reader.close < 0 ? -1 : skipSpaceAndCommentBytes(bytes, reader.close, bytes.length);
-  const keyword = after >= 0 && startsWithAscii(bytes, after, "stream") && NAME_END[bytes[after + 6] ?? 0x20] === 1;
+  const keyword = after >= 0 && isStreamKeyword(bytes, after);
   const streamAt = keyword ? after : first;
   if (streamAt > span.bodyEnd) return null;
   if (work) {
@@ -1051,8 +1155,15 @@ export function readStream(bytes: Uint8Array, span: PdfObjectSpan, firstKeyword 
   const { filters, strict } = filterChains(dict, values);
   const single = filters.length === 1 && filters[0] !== UNREADABLE_FILTER ? (filters[0] as string) : null;
   const data = bytes.subarray(dataStart, dataEnd);
-  const stream = { dict, data, filter: single, filters, strictFilters: strict };
-  return dataWithCr ? { ...stream, dataWithCr } : stream;
+  const stream: PdfStreamData = { dict, data, filter: single, filters, strictFilters: strict };
+  if (dataWithCr) stream.dataWithCr = dataWithCr;
+  if (measured) {
+    // Any white space, not only the 64 bytes `scanObjects` allows: the data is whole all the same.
+    let next = dataEnd;
+    while (next < bytes.length && PDF_SPACE[bytes[next] as number] === 1) next += 1;
+    if (!startsWithAscii(bytes, next, "endstream")) stream.noEndstream = true;
+  }
+  return stream;
 }
 
 /**
@@ -2464,16 +2575,26 @@ const reference = (): RegExp => /(?<!\d)(\d+)\s+\d+\s+R/g;
 
 /**
  * The references of an object whose whole body is an array of them, `N 0 obj [6 0 R 7 0 R] endobj`
- * (an indirect `/Contents` array, ISO 32000-1 §7.7.3.3); null when the body is anything else. Reads
- * only inside the span, and only past a leading `[`, so a large object of another kind costs nothing.
+ * (an indirect `/Contents` array, ISO 32000-1 §7.7.3.3); null when the body is anything else. A
+ * comment is white space (§7.2.3), so a `]` or a reference in one is not the array's. Reads only
+ * inside the span, and only past a leading `[`, so a large object of another kind costs nothing.
  */
 export function readReferenceArray(bytes: Uint8Array, span: PdfObjectSpan): number[] | null {
-  let at = span.bodyStart;
-  while (at < span.bodyEnd && isWhitespace(bytes[at])) at += 1;
-  if (at >= span.bodyEnd || bytes[at] !== 0x5b) return null;
-  const close = indexOfAscii(bytes.subarray(0, span.bodyEnd), "]", at);
-  if (close < 0) return null;
-  const inside = sliceLatin1(bytes, at + 1, close);
+  const open = skipSpaceAndCommentBytes(bytes, span.bodyStart, span.bodyEnd);
+  if (open >= span.bodyEnd || bytes[open] !== 0x5b) return null;
+  const runs = new TextRuns();
+  let from = open + 1;
+  let at = from;
+  for (; bytes[at] !== 0x5d; at += 1) {
+    if (at >= span.bodyEnd) return null;
+    if (bytes[at] !== 0x25) continue;
+    runs.push(`${sliceLatin1(bytes, from, at)} `);
+    while (at < span.bodyEnd && bytes[at] !== 0x0a && bytes[at] !== 0x0d) at += 1;
+    from = at;
+  }
+  if (at >= span.bodyEnd) return null;
+  runs.push(sliceLatin1(bytes, from, at));
+  const inside = runs.toString();
   if (inside.replace(reference(), "").trim() !== "") return null; // not only references
   return Array.from(inside.matchAll(reference()), (match) => Number(match[1]));
 }
@@ -2544,4 +2665,162 @@ export function referenceNumbers(text: string, entry: string): number[] {
   const refs: number[] = [];
   for (const match of inside.matchAll(reference())) refs.push(Number(match[1]));
   return refs;
+}
+
+/** `text` with each comment (§7.2.3) outside a string replaced by a space. */
+export function withoutComments(text: string): string {
+  if (!text.includes("%")) return text;
+  const runs = new TextRuns();
+  let from = 0;
+  for (let i = 0; i < text.length; ) {
+    const code = text.charCodeAt(i);
+    if (code === 0x28) i = skipLiteralString(text, i);
+    else if (code === 0x25) {
+      runs.push(`${text.slice(from, i)} `);
+      i = skipPdfComment(text, i);
+      from = i;
+    } else i += 1;
+  }
+  runs.push(text.slice(from));
+  return runs.toString();
+}
+
+/**
+ * What a dictionary says at its own level: `dict` with each comment and NUL as a space, and nothing
+ * inside its strings and nested dictionaries (their delimiters stay), so a key searched for in it is
+ * the dictionary's own, not an annotation's `/Contents` or a word in a string. Null when `dict` does not
+ * open with a dictionary, does not balance, or goes on after its `>>` (a key with no value may have taken
+ * that `>>`, `readerDictionaryEnd`): its own level is then unknown. One pass.
+ */
+export function ownLevelText(dict: string): string | null {
+  const skip = (at: number): number => {
+    let i = at;
+    for (;;) {
+      while (isPdfWhitespace(dict, i)) i += 1;
+      if (dict[i] !== "%") return i;
+      i = skipPdfComment(dict, i);
+    }
+  };
+  let i = skip(0);
+  if (!dict.startsWith("<<", i)) return null;
+  i += 2;
+  const runs = new TextRuns();
+  let from = i;
+  let depth = 1;
+  /** Keeps the text since `from` when it is this level's, then `mark` for what follows, which ends at `next`. */
+  const keep = (mark: string, next: number): void => {
+    if (depth === 1) {
+      runs.push(dict.slice(from, i));
+      runs.push(mark);
+    }
+    i = next;
+    from = next;
+  };
+  while (i < dict.length) {
+    const code = dict.charCodeAt(i);
+    const paired = dict.charCodeAt(i + 1) === code;
+    if (code === 0x25) keep(" ", skipPdfComment(dict, i));
+    else if (code === 0x28) keep("()", skipLiteralString(dict, i));
+    else if (code === 0x3c && paired) {
+      keep("<<>>", i + 2);
+      depth += 1;
+    } else if (code === 0x3c) {
+      const close = dict.indexOf(">", i);
+      if (close < 0) return null;
+      keep("<>", close + 1);
+    } else if (code === 0x3e && paired) {
+      if (depth === 1) {
+        keep("", i + 2);
+        return skip(i) >= dict.length ? runs.toString().replace(/\x00/g, " ") : null;
+      }
+      depth -= 1;
+      i += 2;
+      from = i;
+    } else i += 1;
+  }
+  return null;
+}
+
+/** The reference at the sticky position, and no longer name after its `R`. */
+const REFERENCE_VALUE = /\s*(\d+)\s+\d+\s+R(?![^\s()<>[\]{}/%])/y;
+const NULL_VALUE = /\s*null(?![^\s()<>[\]{}/%])/y;
+const ARRAY_VALUE = /\s*\[([^\]]*)\]/y;
+
+/**
+ * The references of `entry` (`/Contents`, `/Kids`) in a dictionary's `ownLevelText`: one, or an array of
+ * them, a `null` naming nothing. Undefined when the entry is absent; null when it is there and its value,
+ * or an element of its array, is anything else, so a caller never takes it for an empty one.
+ */
+export function ownReferences(own: string, entry: string): number[] | null | undefined {
+  let at = own.indexOf(entry);
+  while (at >= 0 && !isDelimiterAt(own, at + entry.length)) at = own.indexOf(entry, at + 1);
+  if (at < 0) return undefined;
+  const value = (pattern: RegExp): RegExpExecArray | null => {
+    pattern.lastIndex = at + entry.length;
+    return pattern.exec(own);
+  };
+  const single = value(REFERENCE_VALUE);
+  if (single) return [Number(single[1])];
+  if (value(NULL_VALUE)) return [];
+  const inside = value(ARRAY_VALUE)?.[1];
+  if (inside === undefined || inside.replace(reference(), " ").replace(/\bnull\b/g, "").trim() !== "") return null;
+  return Array.from(inside.matchAll(reference()), (match) => Number(match[1]));
+}
+
+/** Whether the name token at `at` (its `/`) is `name`, escapes decoded (§7.3.5). */
+function isName(bytes: Uint8Array, at: number, name: string): boolean {
+  let i = at + 1;
+  for (let k = 0; k < name.length; k += 1) {
+    const hi = bytes[i] === 0x23 ? hexDigit(bytes[i + 1]) : -1;
+    const lo = hi >= 0 ? hexDigit(bytes[i + 2]) : -1;
+    if ((lo >= 0 ? hi * 16 + lo : bytes[i]) !== name.charCodeAt(k)) return false;
+    i += lo >= 0 ? 3 : 1;
+  }
+  return i >= bytes.length || NAME_END[bytes[i] as number] === 1;
+}
+
+/** Follows a reference to filter parameters: whether they may name a predictor (`parmsMayPredict`). */
+export type ParmsResolver = (objectNumber: number) => boolean;
+
+/**
+ * Whether the filter parameters at `at` name a `/Predictor` other than 1 (§7.4.4.4), or cannot be
+ * checked: a dictionary, `null`, an array of either, or a reference to one, which `resolve` follows.
+ */
+export function parmsMayPredict(bytes: Uint8Array, at: number, end: number, resolve: ParmsResolver, inArray = false): boolean {
+  const skip = (from: number): number => skipSpaceAndCommentBytes(bytes, from, end);
+  let i = skip(at);
+  if (bytes[i] === 0x5b && !inArray) {
+    for (i = skip(i + 1); i < end && bytes[i] !== 0x5d; i = skip(i)) {
+      if (parmsMayPredict(bytes, i, end, resolve, true)) return true;
+      // Past the element, which was read: a reference, or one object.
+      i = isDigit(bytes[i]) ? numberRun(bytes, i, skip).end : readerObjectEnd(bytes, i, end, 1);
+    }
+    return i >= end;
+  }
+  if (isNumberStart(bytes[i])) {
+    const run = numberRun(bytes, i, skip);
+    return !run.reference || !run.plain || run.tokens !== 2 || resolve(run.number);
+  }
+  if (startsWithAscii(bytes, i, "null")) return i + 4 < end && NAME_END[bytes[i + 4] as number] !== 1;
+  let predicts = false;
+  const close = readerDictionaryEnd(bytes, i, end, (key, value) => {
+    if (predicts || !isName(bytes, key, "Predictor")) return;
+    const number = skip(value);
+    const run = isNumberStart(bytes[number]) ? numberRun(bytes, number, skip) : null;
+    predicts = !run || !run.plain || run.reference || run.tokens !== 1 || run.number !== 1;
+  });
+  return close < 0 || predicts;
+}
+
+/**
+ * Whether the stream dictionary at `start` has a `/DecodeParms` (or `/DP`, which readers take too) that
+ * `parmsMayPredict`: the inflated bytes are then row-tagged and differenced, which nothing here undoes.
+ */
+export function streamMayPredict(bytes: Uint8Array, start: number, end: number, resolve: ParmsResolver): boolean {
+  let predicts = false;
+  const close = readerDictionaryEnd(bytes, start, end, (key, value) => {
+    if (predicts || (!isName(bytes, key, "DecodeParms") && !isName(bytes, key, "DP"))) return;
+    predicts = parmsMayPredict(bytes, value, end, resolve);
+  });
+  return close < 0 || predicts;
 }
