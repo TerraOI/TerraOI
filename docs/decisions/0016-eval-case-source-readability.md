@@ -68,7 +68,7 @@ Q2 follows T-312's acceptance ([lines 88-89](../tasks/T-312-eval-harness.md)) an
 
 - **Add `payload` to the list** (Q1). Rejected: every list would carry every case's full text.
 - **Withhold a case once its source is revoked or superseded, as retrieval does** (Q2; the first version of this proposal). Rejected by the owner: the case would go back to nobody.
-- **Store the return to review on the row**, by a trigger on the source version (Q2). Not chosen: a fault in it would block a revocation, which must come first (plan §7.4). It would also have made the publication gate and `record_eval_run_v1` drop the case.
+- **Store the return to review on the row**, by a trigger on the source version (Q2). Not chosen: a fault in it would block a revocation, which must come first (plan §7.3). It would also have made the publication gate and `record_eval_run_v1` drop the case.
 - **Show a sourceless case above `internal` to every reviewer** (Q3). Rejected: the author's data class would be the only warning.
 - **Leave pilot drafts visible to every reviewer, as #102 reads** (Q4), or leave only the uncited confidential ones visible (Q6). Rejected: a follow-up that cites nothing would expose an earlier confidential turn to the whole tenant.
 - **Check every source cited in the conversation** (Q6). Not chosen: it is a wider rule than the leak needs. It would let some of these drafts be reviewed, and would close the two-project gap above.
