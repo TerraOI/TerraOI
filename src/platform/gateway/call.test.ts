@@ -1231,3 +1231,125 @@ describe('finishReason "unknown" is possibly truncated (issue #87 ruling, plan Â
     ]);
   });
 });
+
+describe("provider and ledger faults stay inside the gateway (issue #605 ruling (b) 2)", () => {
+  const OK = JSON.stringify({ answer: "ok" });
+  const FAULT = "synthetic fault text";
+
+  for (const [how, complete] of [
+    ["rejects", () => Promise.reject(new Error(FAULT))],
+    [
+      "throws synchronously",
+      () => {
+        throw new Error(FAULT);
+      },
+    ],
+  ] as const) {
+    it(`an adapter that ${how} is an ambiguous connection attempt, and the chain advances`, async () => {
+      const h = harness({
+        local_box: [],
+        workers_ai: [answered(OK, "hosted-beta")],
+      });
+      adapterFor(h, "local_box").complete = complete;
+      const result = await callModelGateway(
+        baseInput({ chain: ["local_box", "workers_ai"] }),
+        h.deps,
+      );
+      if (!result.ok) throw new Error(`expected an answer, got ${result.reason}`);
+      expect(result.providerKey).toBe("workers_ai");
+      expect(result.attempts[0]).toMatchObject({
+        providerKey: "local_box",
+        outcome: "connection",
+        reconciled: "ambiguous",
+        model: null,
+      });
+      expect(h.book.snapshot("local_box").consecutiveFailures).toBe(1);
+      expect(JSON.stringify(result)).not.toContain(FAULT);
+    });
+  }
+
+  it("resolves all_attempts_failed when the only provider throws", async () => {
+    const h = harness({ local_box: [] });
+    adapterFor(h, "local_box").complete = () => Promise.reject(new Error(FAULT));
+    const result = await callModelGateway(
+      baseInput({ chain: ["local_box"] }),
+      h.deps,
+    );
+    expect(result).toMatchObject({ ok: false, reason: "all_attempts_failed" });
+  });
+
+  const failReconcile = (h: ReturnType<typeof harness>): void => {
+    h.meter.reconcile = () => Promise.reject(new Error(FAULT));
+  };
+
+  const paths: Array<[string, AdapterCallOutcome]> = [
+    ["a good answer", answered(OK, "open-weights-alpha")],
+    ["an unusable answer", answered("unusable provider prose", "open-weights-alpha")],
+    ["an invalid_request", failed("invalid_request")],
+    ["a provider failure", failed("rate_limited", true)],
+  ];
+  for (const [path, outcome] of paths) {
+    it(`a failed reconcile after ${path} stops the walk, with the free hold and health as without the fault`, async () => {
+      const run = async (ledgerDown: boolean) => {
+        const book = createFreeAllowanceBook({
+          allowances: { local_box: 10_000 },
+        });
+        const finishes: Array<[number, number | null]> = [];
+        const runAudit = createInMemoryRunAuditStore();
+        const h = harness(
+          { local_box: [outcome], claude: [answered(OK, "hosted-gamma")] },
+          {
+            runAudit,
+            freeAllowances: {
+              ...book,
+              finish: (providerKey, held, used) => {
+                finishes.push([held, used]);
+                return book.finish(providerKey, held, used);
+              },
+            },
+          },
+        );
+        // One earlier failure, so that a success is visible as a reset.
+        h.book.recordFailure("local_box", T0);
+        if (ledgerDown) failReconcile(h);
+        const result = await callModelGateway(
+          baseInput({ chain: ["local_box", "claude"], runAuditMeta: RUN_AUDIT_META }),
+          h.deps,
+        );
+        const { state, consecutiveFailures } = h.book.snapshot("local_box");
+        return {
+          h,
+          runAudit,
+          result,
+          finishes,
+          health: {
+            state,
+            consecutiveFailures,
+            quotaExhausted: h.book.quotaExhausted("local_box"),
+          },
+        };
+      };
+      const healthy = await run(false);
+      const faulted = await run(true);
+
+      expect(faulted.result).toMatchObject({
+        ok: false,
+        reason: "budget_authority_unavailable",
+        attempts: [{ providerKey: "local_box", reconciled: null }],
+      });
+      expect(faulted.result.attempts).toHaveLength(1);
+      expect(adapterFor(faulted.h, "claude").calls).toHaveLength(0);
+      expect(faulted.runAudit.commits()).toHaveLength(0);
+      expect(
+        await faulted.runAudit.listAttempts(syntheticContext().organisationId, RUN_ID),
+      ).toHaveLength(0);
+      const serialized = JSON.stringify(faulted.result);
+      expect(serialized).not.toContain(FAULT);
+      expect(serialized).not.toContain("unusable provider prose");
+      expect(faulted.result).not.toHaveProperty("text");
+      expect(faulted.finishes).toHaveLength(1);
+      expect(faulted.finishes).toEqual(healthy.finishes);
+      expect(faulted.health).toEqual(healthy.health);
+    });
+  }
+});
