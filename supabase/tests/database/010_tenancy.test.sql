@@ -5,7 +5,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(63);
+select plan(66);
 
 -- Helpers report an error as its SQLSTATE instead of aborting the test transaction.
 -- SECURITY INVOKER on purpose: they run with the privileges of the role under test.
@@ -402,6 +402,30 @@ select is((select result from t_out where case_name = 'forced_field2_site_a'), '
   '62 an active company1 member outside Site A reads none of its project_memberships rows');
 select is((select result from t_out where case_name = 'forced_owner1_site_a'), '1',
   '63 control: a Site A member reads their own Site A membership row');
+
+-- ---------------------------------------------------------------- the scope half of project_memberships_scoped_read
+-- The dual-membership user is an active member of both tenants and holds a company1 Site A row, so the
+-- membership and audience clauses both pass for it. Under the company2 scope only
+-- `organisation_id = current_organisation_id()` is left to hide it.
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a4';
+insert into t_out values ('pm_scope_c2', pg_temp.try_scope('22222222-2222-4222-8222-222222222222'));
+insert into t_scoped select 'pm_scope_c2', public.current_organisation_id();
+insert into t_meta select 'pm_multi_c2', 'project_membership', organisation_id from public.project_memberships;
+insert into t_out values ('pm_scope_c1', pg_temp.try_scope('11111111-1111-4111-8111-111111111111'));
+insert into t_out select 'pm_multi_c1_own', count(*)::text from public.project_memberships
+  where project_id = '41000000-0000-4000-8000-000000000001'
+    and user_id = '00000000-0000-4000-8000-0000000000a4';
+reset role;
+
+select is((select org from t_scoped where case_name = 'pm_scope_c2'), '22222222-2222-4222-8222-222222222222'::uuid,
+  '64 the dual-membership user is scoped to company2, so the zero below is not the missing-scope rule');
+select is((select count(*)::int from t_meta
+            where case_name = 'pm_multi_c2'
+              and organisation_id = '11111111-1111-4111-8111-111111111111'), 0::int,
+  '65 under the company2 scope their own company1 project_memberships row is not readable');
+select is((select result from t_out where case_name = 'pm_multi_c1_own'), '1',
+  '66 control: under the company1 scope the same user reads that row');
 
 select * from finish();
 rollback;
