@@ -1633,6 +1633,11 @@ isOneToOne: false
               "allowed": boolean,"collection_id": string,"collection_name": string,"project_id": string,"refused_reason": string
             }[]
                            },
+"knowledge_submission_names_v1":
+{ Args: { "p_organisation_id": string,"p_scope": string }; Returns: {
+              "author_name": string,"cited_sources": Json,"project_name": string,"submission_id": string
+            }[]
+                           },
 "knowledge_upload_status_v1":
 { Args: { "p_organisation_id": string,"p_upload_session_id": string }; Returns: {
               "o_version_state": string,"o_waiting_for_box": boolean
@@ -1761,6 +1766,9 @@ isOneToOne: false
                            },
 "source_version_is_readable":
 { Args: { "p_source_version_id": string }; Returns: boolean
+                           },
+"submission_author_name":
+{ Args: { "p_submission_id": string }; Returns: string
                            },
 "submission_data_class":
 { Args: { "p_agent_run_id": string,"p_cited_source_version_ids": (string)[],"p_context_data_class": string }; Returns: string
