@@ -11,6 +11,15 @@ Agents working on TerraOI share no memory and cannot message each other. **GitHu
 | **Lane 1 builder + agent** | Builder A | PRs and issues for `src/app/`, tenancy, identity, branding, chat, forms |
 | **Lane 2 builder + agent** | Builder B | PRs and issues for knowledge, retrieval, agents, gateway, evals, workers |
 
+**Accounts.** The role follows the GitHub login a session is signed in as (`gh api user --jq .login`), not the machine or the person at the keyboard:
+
+| Login | Role | Means |
+|---|---|---|
+| `wyu610` | **Supervisor** | Repository owner and only admin; the only login in the `SUPERVISOR_LOGINS` variable and the owner of every [CODEOWNERS](../.github/CODEOWNERS) path. Posts `[Supervisor]` reviews and answers, approves protected paths, runs `/terraoi-review`, `/terraoi-inbox` and `/terraoi-housekeeping` |
+| `wyuinline` | **Builder** | Claims packets, opens PRs and issues, answers review items. Never posts as `[Supervisor]`, never runs the supervisor commands, and its approval is not a supervisor approval. It counts only as the non-author approval on a PR the supervisor wrote (§5) |
+
+A session signed in as `wyuinline` is a builder session even when the supervisor commands are present in `.claude/commands/`.
+
 Humans decide; agents propose. An agent never closes another person's issue, approves a PR, or merges.
 
 ## 1. Claiming a task (before writing code)

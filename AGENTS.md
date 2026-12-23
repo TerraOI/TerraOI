@@ -32,6 +32,8 @@ Next.js (App Router) + React + TypeScript on Cloudflare Workers through OpenNext
 
 ## 3. Repository map and lane ownership
 
+**Who is who:** GitHub login `wyu610` is the **supervisor** (repository owner); `wyuinline` is a **builder**. Your role is the login your session is signed in as ([COORDINATION.md, Roles](docs/COORDINATION.md)).
+
 Two builders work in parallel, one per lane. **Edit only your lane's paths plus shared paths.** A PR that touches both lanes fails CI unless it carries the `cross-lane` label with a reason.
 
 | Lane | Owns |
