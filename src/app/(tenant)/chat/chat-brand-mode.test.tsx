@@ -34,7 +34,8 @@ describe("chat in customer mode (#65 remove-then-scan)", () => {
         <ChatPanel experts={[]} />
       </TenantShell>,
     );
-    expect(container.querySelectorAll("li")).toHaveLength(0);
+    // No message in the chat; the shell's own menu is a list too, outside <main>.
+    expect(screen.getByRole("main").querySelectorAll("li")).toHaveLength(0);
     expect(scanCustomerModePage(customerLoaded(), "chatEmpty", container)).toEqual({ ok: true, reasons: [] });
   });
 

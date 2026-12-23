@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { evaluateMode, parseArgs } from "./check-ops-alerts.mjs";
+import { evaluateAlerts, ruleIds } from "./ops-metrics.mjs";
 
 /**
  * The CLI is thin on purpose, so these tests are about the three things a thin CLI gets wrong:
@@ -216,6 +217,48 @@ describe("evaluate mode: real input, three different absences kept apart", () =>
     });
     expect(out.code).toBe(1);
     expect(out.lines[0]).toContain("unknown metric");
+  });
+});
+
+describe("a failed evaluation does not disable the rule (T-405, failure box)", () => {
+  // The predicate throws on the first run only: the next run must evaluate the rule again.
+  it("evaluates and fires the same rule on the run after the one that threw", () => {
+    let runs = 0;
+    const rule = {
+      id: "throws_once",
+      className: "scheduler",
+      metricIds: ["outbox_oldest_lag"],
+      thresholdKind: "definitional",
+      definition: "any lag",
+      predicate: ({ values }) => {
+        runs += 1;
+        if (runs === 1) throw new Error("predicate exploded");
+        return values.outbox_oldest_lag > 0;
+      },
+    };
+    const facts = {
+      tables: ["public.outbox_events"],
+      values: { outbox_oldest_lag: 60 },
+      columnsByTable: { "public.outbox_events": ["organisation_id", "processed_at", "created_at"] },
+    };
+    const rules = [rule];
+    expect(evaluateAlerts({ rules, facts })).toEqual([{ ruleId: "throws_once", verdict: "evaluation_error", detail: "predicate exploded" }]);
+    expect(rules).toEqual([rule]);
+    expect(evaluateAlerts({ rules, facts })[0].verdict).toBe("fired");
+    expect(runs).toBe(2);
+  });
+
+  it("evaluates all eight rules again after a run whose source could not be reached", () => {
+    const thresholds = { box_offline_max_seconds: 7200 };
+    const down = evaluateAlerts({ facts: { error: "connection timed out" }, thresholds });
+    expect(down.find((v) => v.ruleId === "box_offline_too_long").verdict).toBe("not_available");
+    const facts = {
+      tables: ["public.provider_health", "public.ingestion_jobs"],
+      values: { local_box_uptime: 9000, extract_stage_age_local_box: 60 },
+    };
+    const next = evaluateAlerts({ facts, thresholds });
+    expect(next.map((v) => v.ruleId)).toEqual(ruleIds());
+    expect(next.find((v) => v.ruleId === "box_offline_too_long").verdict).toBe("fired");
   });
 });
 

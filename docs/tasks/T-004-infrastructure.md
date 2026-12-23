@@ -15,7 +15,7 @@ These supersede anything below that disagrees.
 
 ## Steps
 - [x] Supabase **staging** project; note its project ref (TerraOI-Staging, separate from production; W45 register)
-- [ ] Cloudflare: proxied DNS for staging tenant hosts, in a `terraoi.app` zone the deploy token can read. The staging `routes` are already in `wrangler.jsonc` `env.staging`. Open: the deploy cannot find the zone ([#396](https://github.com/TerraOI/TerraOI/issues/396)), and on 2026-12-22 the three hosts resolve to Cloudflare but answer 523
+- [ ] Cloudflare: proxied DNS for staging tenant hosts, in a `terraoi.app` zone the deploy token can read. The staging `routes` are already in `wrangler.jsonc` `env.staging`. Open ([#396](https://github.com/TerraOI/TerraOI/issues/396)): the zone exists, and on 2026-12-22 the three hosts resolve to Cloudflare but answer 523. The deploy's account or token cannot see it, so check which account holds the zone and the token's scope
 - [x] Cloudflare API token (Workers deploy only) and account id (W45 register)
 - [x] GitHub → Settings → Environments → `staging`: add secrets `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `SUPABASE_ACCESS_TOKEN`, `SUPABASE_STAGING_PROJECT_REF`, `SUPABASE_STAGING_DB_PASSWORD`; restrict the environment to `main`
 - [ ] Local box: Cloudflare Tunnel + Access service token (staging), recorded in a password manager, not the repo
@@ -41,7 +41,7 @@ These supersede anything below that disagrees.
 - [ ] Worker credentials ([#134](https://github.com/TerraOI/TerraOI/issues/134)): one token per executor from `scripts/worker-credential.mjs`; the cloud token is `TOI_WORKER_TOKEN` on the extraction Worker, the box token stays on the box
 - [ ] Extraction Worker storage key ([#146](https://github.com/TerraOI/TerraOI/issues/146)): secret `TOI_STORAGE_SERVICE_ROLE_KEY` on `terraoi-extraction-staging` only
 - [ ] Extraction Worker Supabase URL: `TOI_SUPABASE_URL`, declared empty today. **Blocked** on the ruling in [#656](https://github.com/TerraOI/TerraOI/issues/656); no upload can be read without it
-- [ ] Index embeddings on the extraction Worker ([#552](https://github.com/TerraOI/TerraOI/issues/552), after [#694](https://github.com/TerraOI/TerraOI/pull/694)): `CONFIG_DB` and `BUDGET_DB` bound in `workers/wrangler.jsonc` `env.staging`, `TOI_WORKERS_AI_ACCOUNT_ID`, and the secret `TOI_WORKERS_AI_TOKEN`, limited to Workers AI on one account
+- [ ] Index embeddings on the extraction Worker ([#552](https://github.com/TerraOI/TerraOI/issues/552), [#694](https://github.com/TerraOI/TerraOI/pull/694) is merged): `CONFIG_DB` and `BUDGET_DB` bound in `workers/wrangler.jsonc` `env.staging`, `TOI_WORKERS_AI_ACCOUNT_ID`, and the secret `TOI_WORKERS_AI_TOKEN`, limited to Workers AI on one account
 
 ## Done evidence
 `docs/status/` entry listing what exists (no secret values) and a successful `Deploy staging` run.
