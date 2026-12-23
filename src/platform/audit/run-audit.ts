@@ -189,6 +189,18 @@ export function assertCommitRecordable(input: CommitRunResultInput): void {
 }
 
 /**
+ * Opaque fingerprint of an answer for `answerFingerprint`. Not a security hash: it keeps the answer
+ * body out of the audit store while letting two records of one answer be compared.
+ */
+export function answerFingerprint(text: string): string {
+  let mix = text.length;
+  for (let i = 0; i < text.length; i += 1) {
+    mix = (mix * 33 + text.charCodeAt(i)) >>> 0;
+  }
+  return `fp:${text.length.toString(16)}:${mix.toString(16)}`;
+}
+
+/**
  * F22: persist the audit (and the caller's final answer fingerprint) **before** any delivery.
  * Returns the commit result; the caller must not stream factual content unless `ok: true`.
  */

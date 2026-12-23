@@ -24,13 +24,29 @@ The app can send a transactional email (magic link, invite, password reset, know
 - The provider choice is recorded in this PR's description, with the reason and the dependency it adds (AGENTS.md §6).
 
 ## Acceptance tests (write first)
-- [ ] positive: a well-formed message goes to the fake transport with the configured From address and the tenant display name
-- [ ] negative: a caller-supplied From address or a sender domain other than the configured one is refused
-- [ ] negative: a link whose host is not the resolved tenant host (another tenant, a `workers.dev` alias, the apex) is refused before sending
-- [ ] negative: header injection (CR/LF in subject, display name or recipient) is refused
-- [ ] failure: missing credential → `unavailable`, and no network call is made
-- [ ] failure: provider 5xx or timeout → `unavailable`; provider 4xx → `rejected` with a safe code; neither leaks provider text or the credential
-- [ ] the credential never appears in a thrown error, a log line or a returned value
+Evidence added 2026-12-22: `file:line` of the test, under `src/platform/notifications/` unless a path is given; these run in
+CI's `verify` job, green on main `c39211aa` ([run
+51222486206](https://github.com/TerraOI/TerraOI/actions/runs/51222486206)). An open box names what is still unproven.
+
+- [x] positive: a well-formed message goes to the fake transport with the configured From address and the tenant display name
+      — `email.test.ts:67`
+- [x] negative: a caller-supplied From address or a sender domain other than the configured one is refused
+      — `email.test.ts:125` (a caller-supplied From), `:142` (a From outside the sending domain)
+- [x] negative: a link whose host is not the resolved tenant host (another tenant, a `workers.dev` alias, the apex) is refused before sending
+      — `email.test.ts:194` (17 foreign links, among them another tenant, a `workers.dev` alias and the
+      apex; nothing is sent), `:213`
+- [x] negative: header injection (CR/LF in subject, display name or recipient) is refused
+      — `email.test.ts:306` (CR, LF or both in subject, display name, recipient and reply-to)
+- [x] failure: missing credential → `unavailable`, and no network call is made
+      — `email.test.ts:388`; `postmark-adapter.test.ts:149`; over a socket
+      `postmark-loopback.test.ts:153`
+- [x] failure: provider 5xx or timeout → `unavailable`; provider 4xx → `rejected` with a safe code; neither leaks provider text or the credential
+      — `postmark-adapter.test.ts:173` (500, 502, 503 are `unavailable`; 401, 404, 413, 415, 422, 429 are
+      `rejected` with a closed reason), `:203` (timeout), `:179` (provider text and credential in no
+      result or log)
+- [x] the credential never appears in a thrown error, a log line or a returned value
+      — `email.test.ts:432` (a throwing transport becomes a returned `unavailable`), `:448` (no log
+      line); `postmark-adapter.test.ts:179`, `:222`
 
 ## Done evidence
 `pnpm verify` output. Staging check once T-004's email steps are done: one magic-link email for a synthetic address on `company1-staging.terraoi.app`, showing the From, display name and link host (headers only, no secrets).

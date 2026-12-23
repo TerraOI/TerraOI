@@ -211,7 +211,11 @@ describe("embedPinned — clearance comes before the call (ADR-0007)", () => {
       { job: JOB, index: { ...INDEX, providerKey: "local_box", clearedFor: ["public"] }, chunks: [chunk(1), chunk(2)] },
       h.deps,
     );
-    expect(result).toEqual({ outcome: "lexical_only", lexicalOnly: ["chunk-1", "chunk-2"] });
+    expect(result).toEqual({
+      outcome: "lexical_only",
+      reason: "class_not_cleared_for_index",
+      lexicalOnly: ["chunk-1", "chunk-2"],
+    });
     expect(states).not.toHaveBeenCalled();
     expect(h.sent).toEqual([]);
   });
