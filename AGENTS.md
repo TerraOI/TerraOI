@@ -62,6 +62,8 @@ Breaking any of these is a blocking review finding, whatever the tests say.
 
 **Coordination with the other lane and the supervisor follows [docs/COORDINATION.md](docs/COORDINATION.md)**: how to claim a task, ask the other lane for a contract change, handle shared files and migrations, use labels and respond to supervisor reviews.
 
+**Git worktrees follow [docs/WORKTREES.md](docs/WORKTREES.md)**, on every machine: where to create one, and what to check before removing it.
+
 0. **Start of every session:** pick up answers to your questions (COORDINATION.md §6, step 4). Then claim the task (§1): check open PRs, confirm dependencies are merged, open a draft PR.
 1. Read your packet in `docs/tasks/T-xxx.md` and the plan sections it cites.
 2. **Write the acceptance tests first** and confirm they fail for the right reason.

@@ -61,10 +61,33 @@ const CELL_START_TAG = new RegExp(`^<${PREFIX}c${NAME_END}[^>]*>`);
 const FORMULA = new RegExp(`<${PREFIX}f${NAME_END}`);
 const CACHED_VALUE = new RegExp(`<${PREFIX}v>([^<]*)<\\/\\1v>`);
 
+/**
+ * `_xHHHH_`, SpreadsheetML's escape for a UTF-16 code unit XML cannot hold (ECMA-376 `ST_Xstring`): an
+ * escaped surrogate pair first, so the two halves join, then any single unit. Exactly four hex digits,
+ * either case, in lowercase `_x`; one left-to-right pass, so `_x005F_x000D_` is the literal `_x000D_`.
+ */
+const XSTRING_ESCAPE = /_x([Dd][89ABab][0-9A-Fa-f]{2})__x([Dd][C-Fc-f][0-9A-Fa-f]{2})_|_x([0-9A-Fa-f]{4})_/g;
+const LINE_FEED_NEXT = /^(?:\n|_x000[Aa]_)/;
+
+/**
+ * Decodes `_xHHHH_` escapes (#464 item 7). Excel writes `_x000D_` before the newline of a line break
+ * inside a cell; that CR is dropped, and a CR with no newline after it becomes a space. NUL and a lone
+ * surrogate become U+FFFD, as `xml-text.ts`'s `codePoint` does: Postgres `jsonb` refuses both.
+ */
+function decodeXString(text: string): string {
+  return text.replace(XSTRING_ESCAPE, (match: string, high?: string, low?: string, unit?: string, offset = 0) => {
+    if (high !== undefined && low !== undefined) return String.fromCharCode(Number.parseInt(high, 16), Number.parseInt(low, 16));
+    const code = Number.parseInt(unit ?? "", 16);
+    if (code === 0 || (code >= 0xd800 && code <= 0xdfff)) return "\uFFFD";
+    if (code === 0x0d) return LINE_FEED_NEXT.test(text.slice(offset + match.length, offset + match.length + 7)) ? "" : " ";
+    return String.fromCharCode(code);
+  });
+}
+
 /** A shared or inline string item: every `<t>` run (any prefix), decoded and joined, phonetic runs excluded. */
 function stringItemText(xml: string, onUnclosed: () => void, onCdataCap: () => void): string {
   // Phonetic guide text (`<rPh>`, e.g. furigana) is a reading aid, not the cell's value.
-  return Array.from(elementTexts(withoutElements(xml, "rPh"), "t", onUnclosed, onCdataCap)).join("");
+  return decodeXString(Array.from(elementTexts(withoutElements(xml, "rPh"), "t", onUnclosed, onCdataCap)).join(""));
 }
 
 /** The text of the shared string a cell's `<v>` points at; `undefined` when it was not found. */

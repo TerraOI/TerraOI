@@ -1,4 +1,4 @@
-import type { ClearanceMatrix } from "@/contracts/provider-route";
+import { ClearanceMatrix } from "@/contracts/provider-route";
 import type { ProviderKey } from "@/contracts/keys";
 import type { TenantContext } from "@/contracts/tenant-context";
 import { createRunAuditStoreFromSql, type RunAuditDbBinding } from "@/platform/audit/run-audit-sql";
@@ -33,8 +33,10 @@ import { createProviderSwitchReader } from "./provider-switch";
  *   or in-memory audit store to fall back to.
  * - **A missing provider secret removes that adapter only** (D-7). The router then skips the provider
  *   as `no_adapter`; the clearance filter is untouched, so no other provider gains anything by it.
- * - **Two open decisions are not made here.** The stored tenant policy and the loaded configuration
- *   are passed on unchanged: #802 (a data class with no policy row) and #803 (`route_position`).
+ * - **A partial tenant policy is completed by denial** (#802). A tenant that has any policy row must
+ *   have one for every data class; a class with no row clears no provider.
+ * - **One open decision is not made here.** The loaded configuration is passed on unchanged: #803
+ *   (`route_position`), whose check needs its own migration.
  */
 
 /**
@@ -50,22 +52,26 @@ export interface GatewayBundleEnv extends GatewayEnv, BudgetGatewayEnv {
   TOI_CLAUDE_API_KEY?: string | undefined;
   TOI_DEEPSEEK_API_KEY?: string | undefined;
   TOI_OPENROUTER_API_KEY?: string | undefined;
+  /** Hyperdrive to the run-audit store, as `toi_run_audit` (#831). */
+  RUN_AUDIT_DB?: RunAuditDbBinding | null | undefined;
 }
 
 /** `GatewayDeps` with a run audit that is always there, plus the policy each call must be given. */
 export interface ProductionGatewayBundle extends GatewayDeps {
   runAudit: RunAuditStore;
-  /** As stored. The caller passes it as `tenantPolicy` on every gateway call; it can only narrow. */
-  tenantPolicy: Partial<ClearanceMatrix>;
+  /**
+   * The stored policy, with every data class that has no row filled in as an empty list (#802). The
+   * caller passes it as `tenantPolicy` on every gateway call; it can only narrow.
+   */
+  tenantPolicy: ClearanceMatrix;
 }
 
 export interface ProductionGatewayBundleOptions {
   /**
-   * The run audit's database. An argument, not an `env` name, because no ruling names its role or
-   * binding yet (#717 E2, #134). It is a binding and not a store, so an in-memory store cannot be
-   * passed. `null` gives no bundle.
+   * The run audit's database. When omitted, `env.RUN_AUDIT_DB` is used (#831). It is a binding and
+   * not a store, so an in-memory store cannot be passed. `null` gives no bundle.
    */
-  runAuditDb: RunAuditDbBinding | null;
+  runAuditDb?: RunAuditDbBinding | null;
   /** Injected in tests; production opens a short-lived client from the given binding. */
   openSql?: (binding: ConfigDbBinding) => ConfigSql;
   fetchImpl?: FetchImpl;
@@ -138,6 +144,18 @@ function sharedCircuitBook(policy: CircuitPolicy): CircuitBook {
   return shared.book;
 }
 
+const POLICY_CLASSES = Object.keys(ClearanceMatrix.shape) as (keyof ClearanceMatrix)[];
+
+/**
+ * #802 option 2: a tenant that has any `tenant_provider_policy` row must have one for every data
+ * class. A class with no row clears no provider, so deleting a row can only narrow.
+ */
+function completePolicy(stored: Partial<ClearanceMatrix>): ClearanceMatrix {
+  const policy = {} as ClearanceMatrix;
+  for (const cls of POLICY_CLASSES) policy[cls] = [...(stored[cls] ?? [])];
+  return policy;
+}
+
 function unavailable(reason: "config_db_unbound" | "budget_db_unbound" | "run_audit_unbound"): null {
   console.error("gateway bundle unavailable", { reason });
   return null;
@@ -153,7 +171,7 @@ export async function createProductionGatewayBundle(
   if (configDb === null) return unavailable("config_db_unbound");
   const budgetDb = boundTo(env.BUDGET_DB);
   if (budgetDb === null) return unavailable("budget_db_unbound");
-  const runAuditDb = boundTo(options.runAuditDb);
+  const runAuditDb = boundTo(options.runAuditDb === undefined ? env.RUN_AUDIT_DB : options.runAuditDb);
   if (runAuditDb === null) return unavailable("run_audit_unbound");
 
   const { openSql } = options;
@@ -174,7 +192,7 @@ export async function createProductionGatewayBundle(
 
   return {
     config: loaded.config,
-    tenantPolicy: loaded.tenantPolicy,
+    tenantPolicy: completePolicy(loaded.tenantPolicy),
     adapters: adaptersFor(loaded.config, env, options.fetchImpl ?? ((url, init) => fetch(url, init))),
     health: sharedCircuitBook(loaded.config.circuit),
     meter,

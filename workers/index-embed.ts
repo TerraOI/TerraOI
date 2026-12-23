@@ -27,7 +27,11 @@ export function createPinnedIndexEmbed(deps: {
       if (!isIngestibleInM1(dataClass)) return { outcome: "refused", reason: "clearance_refused" };
 
       const [cleared, ...others] = read.indexes.filter((index) => index.clearedFor.includes(dataClass));
-      if (cleared === undefined) return { outcome: "lexical_only", dataClass };
+      if (cleared === undefined) {
+        // The read answers active indexes only, so none at all means the organisation has no active one.
+        const reason = read.indexes.length === 0 ? "index_not_active" : "class_not_cleared_for_index";
+        return { outcome: "lexical_only", reason, dataClass };
+      }
       if (others.length > 0) return { outcome: "route_unavailable", reason: "index_ambiguous" };
       if (cleared.generation !== input.indexGeneration) {
         return { outcome: "route_unavailable", reason: "index_generation_mismatch" };
@@ -44,7 +48,7 @@ export function createPinnedIndexEmbed(deps: {
         case "embedded":
           return { outcome: "embedded", embeddingIndexId: id, vectors: result.vectors, dataClass };
         case "lexical_only":
-          return { outcome: "lexical_only", dataClass };
+          return { outcome: "lexical_only", reason: result.reason, dataClass };
         case "refused":
           return {
             outcome: "refused",

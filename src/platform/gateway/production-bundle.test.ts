@@ -201,7 +201,7 @@ describe("createProductionGatewayBundle: a configured environment", () => {
     expect(network.hosts()).toEqual([HOSTS.workers_ai]);
   });
 
-  it("hands back the stored tenant policy unchanged, and it narrows the call", async () => {
+  it("hands back the stored tenant policy, and a class with no row clears no provider (#802)", async () => {
     const policy = { client_confidential: ["local_box"] };
     const { network, build } = await harness({
       failing: [HOSTS.local_box],
@@ -210,10 +210,39 @@ describe("createProductionGatewayBundle: a configured environment", () => {
       },
     });
     const bundle = present(await build());
-    // #802: a class with no row stays absent. This builder does not fill it in.
-    expect(bundle.tenantPolicy).toEqual(policy);
+    expect(bundle.tenantPolicy).toEqual({ public: [], internal: [], client_confidential: ["local_box"], restricted: [] });
     expect(await ask(bundle, { dataClass: "client_confidential" })).toMatchObject({ ok: false });
     expect(network.hosts()).toEqual([HOSTS.local_box]);
+    expect(await ask(bundle, { dataClass: "internal" })).toMatchObject({ ok: false });
+    expect(network.hosts()).toEqual([HOSTS.local_box]);
+  });
+
+  it("deleting one class's row narrows that class and never returns it to the platform baseline (#802)", async () => {
+    const full = { public: EVERY_CLASS, internal: EVERY_CLASS, client_confidential: EVERY_CLASS, restricted: EVERY_CLASS };
+    const before = await harness({
+      sql: { load_tenant_provider_policy_v1: ([id]) => [{ organisation_id: id, policy_recorded: true, policy: full }] },
+    });
+    expect(await ask(present(await before.build()), { dataClass: "internal" })).toMatchObject({ ok: true });
+
+    const partial: Partial<typeof full> = { ...full };
+    delete partial.internal;
+    const after = await harness({
+      sql: { load_tenant_provider_policy_v1: ([id]) => [{ organisation_id: id, policy_recorded: true, policy: partial }] },
+    });
+    const bundle = present(await after.build());
+    expect(bundle.tenantPolicy.internal).toEqual([]);
+    expect(await ask(bundle, { dataClass: "internal" })).toMatchObject({ ok: false });
+    expect(after.network.hosts()).toEqual([]);
+    expect(await ask(bundle, { dataClass: "public" })).toMatchObject({ ok: true });
+  });
+
+  it("reads the run audit from RUN_AUDIT_DB when no binding argument is given (#831)", async () => {
+    const databases = fakeDatabases();
+    const create = await freshBuilder();
+    const bundle = present(await create({ ...ENV, RUN_AUDIT_DB: AUDIT }, syntheticContext(), { openSql: databases.openSql, fetchImpl: fakeNetwork().fetchImpl }));
+    expect(await ask(bundle)).toMatchObject({ ok: true });
+    expect(databases.callsTo("append_attempt_v1").map((call) => call.binding)).toEqual([AUDIT]);
+    expect(await create(ENV, syntheticContext(), { openSql: databases.openSql, fetchImpl: fakeNetwork().fetchImpl })).toBeNull();
   });
 });
 

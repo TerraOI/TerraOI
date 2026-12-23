@@ -19,7 +19,7 @@ Placeholders are `<LIKE_THIS>`. Real refs, ids, passwords, keys and connection s
 | [1](#step-1-restore-the-cloudflare-zone) | Cloudflare zone and first green deploy | – | **Start here** ([#396](https://github.com/TerraOI/TerraOI/issues/396)) |
 | [2](#step-2-supabase-project-settings) | Supabase API and redirect settings | – | Ready |
 | [3](#step-3-database-logins) | Database logins | – | Ready |
-| [4](#step-4-hyperdrive-configs-and-bindings) | Hyperdrive configs and bindings | 1, 3, [#784](https://github.com/TerraOI/TerraOI/pull/784) | Ready once #784 is merged |
+| [4](#step-4-hyperdrive-configs-and-bindings) | Hyperdrive configs and bindings | 1, 3 | Ready |
 | [5](#step-5-app-worker-identity-values) | App Worker identity values | 1 | Ready |
 | [6](#step-6-sign-in-rate-limiter-blocked) | Sign-in rate limiter | ruling | **Blocked** ([#547](https://github.com/TerraOI/TerraOI/issues/547)) |
 | [7](#step-7-pilot-inquiry-form) | Pilot inquiry form | 4 | Ready |
@@ -154,7 +154,7 @@ If `create role` is refused for lack of privilege, stop and record the error. Do
    pnpm exec wrangler hyperdrive get <HYPERDRIVE_ID>
    ```
 
-3. **First, [#784](https://github.com/TerraOI/TerraOI/pull/784) must be merged.** Without it, this pull request fails two preflight tests. Then bind them in a pull request, all five at once: the preflight refuses a partial list for the app Worker. Both files are read by the preflight, which accepts real staging ids. The owner accepted on 2026-12-22 that the ids are committed: an id is not a credential. **This repository is public**, so the ids will be too.
+3. Bind them in a pull request, all five at once: the preflight refuses a partial list for the app Worker. Both files are read by the preflight, which accepts real staging ids. The owner accepted on 2026-12-22 that the ids are committed: an id is not a credential. **This repository is public**, so the ids will be too.
 
    ```jsonc
    // wrangler.jsonc → env.staging
@@ -299,7 +299,7 @@ pnpm exec wrangler tail --config workers/wrangler.jsonc --env staging
 
 **Closes** T-004 "Worker credentials" and "Extraction Worker storage key".
 
-**Later, for index embeddings:** the gateway code is on `main`, but no Worker calls it until [#694](https://github.com/TerraOI/TerraOI/pull/694) merges. The extraction Worker then needs its own `CONFIG_DB` and `BUDGET_DB` bindings (the configs from step 4), `TOI_WORKERS_AI_ACCOUNT_ID` and `TOI_WORKERS_AI_TOKEN`. Until all four are set, index jobs wait and no new document is published. Create a separate Cloudflare token limited to Workers AI on one account; do not reuse the deploy token.
+**Later, for index embeddings:** the extraction Worker calls the gateway since [#694](https://github.com/TerraOI/TerraOI/pull/694). It needs its own `CONFIG_DB` and `BUDGET_DB` bindings (the configs from step 4), `TOI_WORKERS_AI_ACCOUNT_ID` and `TOI_WORKERS_AI_TOKEN`. Until all four are set, index jobs wait and no new document is published. First do the checks in the "Index-stage embedding" row of [production-release.md](production-release.md), for staging. Create a separate Cloudflare token limited to Workers AI on one account; do not reuse the deploy token.
 
 ## Step 10: extraction Worker Supabase URL (blocked)
 
@@ -402,8 +402,9 @@ Every name that non-test code in `src/`, `workers/` and `localbox/` reads. `scri
 | `POSTGREST_BASE_URL` | App | Var | No, leave unset | [admin-adapters.ts](../../src/platform/tenancy/admin-adapters.ts), [forms/adapters.ts](../../src/platform/forms/adapters.ts) | Admin and forms use `SUPABASE_URL` + `/rest/v1`. When set, it receives users' access tokens |
 | `JOB_DB` | App and extraction | Hyperdrive | Yes | [job-adapters.ts](../../workers/job-adapters.ts), [mint-object-url.ts](../../workers/mint-object-url.ts), [scheduled.ts](../../workers/scheduled.ts) | App: `/api/jobs/*` answers 503. Extraction: the cron skips with `job_db_unbound`, and no object URL is minted |
 | `OBJECT_URL_MINT` | App | Service binding, declared | Yes | [job-adapters.ts](../../workers/job-adapters.ts) | `/api/jobs/object-url` answers 503, so the box cannot fetch a document |
-| `CONFIG_DB` | App; extraction after [#694](https://github.com/TerraOI/TerraOI/pull/694) | Hyperdrive | Not yet: no route calls it | [gateway/bundle.ts](../../src/platform/gateway/bundle.ts) | Health observations are not stored. The provider-switch and expert-release readers, which take the same binding, refuse |
-| `BUDGET_DB` | App; extraction after [#694](https://github.com/TerraOI/TerraOI/pull/694) | Hyperdrive | Not yet: no route calls it | [ledger-sql.ts](../../src/platform/budgets/ledger-sql.ts) | No meter: every metered model call is refused |
+| `CONFIG_DB` | App and extraction | Hyperdrive | Extraction: for index embeddings (step 9). App: not yet, no route calls it | [gateway/bundle.ts](../../src/platform/gateway/bundle.ts) | Health observations are not stored. The provider-switch and expert-release readers, which take the same binding, refuse |
+| `BUDGET_DB` | App and extraction | Hyperdrive | Extraction: for index embeddings (step 9). App: not yet, no route calls it | [ledger-sql.ts](../../src/platform/budgets/ledger-sql.ts) | No meter: every metered model call is refused |
+| `RUN_AUDIT_DB` | App | Hyperdrive, not declared | Not yet: no route calls it until T-117 PR-6a | [production-bundle.ts](../../src/platform/gateway/production-bundle.ts) | No gateway bundle: chat answers `unavailable` (#831) |
 | `INQUIRY_DB` | App | Hyperdrive | For the pilot form | [site/adapters.ts](../../src/platform/site/adapters.ts) | The form answers a generic 503 |
 | `INQUIRY_RATE_LIMITER` | App | Rate limiter, declared | For the pilot form | [site/adapters.ts](../../src/platform/site/adapters.ts) | The form answers a generic 503 |
 | `INQUIRY_IP_HMAC_KEY` | App | Secret, not empty | For the pilot form | [site/adapters.ts](../../src/platform/site/adapters.ts) | The form answers a generic 503 |
@@ -413,8 +414,8 @@ Every name that non-test code in `src/`, `workers/` and `localbox/` reads. `scri
 | `TOI_STORAGE_SERVICE_ROLE_KEY` | Extraction **only** | Secret | Yes | [object-signing.ts](../../workers/object-signing.ts) | URL signing answers `not_configured`: no document can be read |
 | `TOI_SUPABASE_URL` | Extraction | Var, declared empty ([#656](https://github.com/TerraOI/TerraOI/issues/656)) | Yes | [object-signing.ts](../../workers/object-signing.ts) | As above; an empty string counts as unset |
 | `TOI_STORAGE_BUCKET` | Extraction | Var, declared `knowledge` | Yes | [object-signing.ts](../../workers/object-signing.ts) | As above |
-| `TOI_WORKERS_AI_ACCOUNT_ID` | App and extraction | Var | Not yet: no Worker calls it until [#694](https://github.com/TerraOI/TerraOI/pull/694) | [gateway/embed.ts](../../src/platform/gateway/embed.ts), [production-bundle.ts](../../src/platform/gateway/production-bundle.ts) | No embedder is built, so index jobs wait. App: chat skips Workers AI |
-| `TOI_WORKERS_AI_TOKEN` | App and extraction | Secret, limited to Workers AI on one account | Not yet, as above | [gateway/embed.ts](../../src/platform/gateway/embed.ts), [production-bundle.ts](../../src/platform/gateway/production-bundle.ts) | As above |
+| `TOI_WORKERS_AI_ACCOUNT_ID` | App and extraction | Var | Extraction: for index embeddings (step 9). App: not yet, no route calls it until T-117 PR-6a | [gateway/embed.ts](../../src/platform/gateway/embed.ts), [production-bundle.ts](../../src/platform/gateway/production-bundle.ts) | No embedder is built, so index jobs wait. App: chat skips Workers AI |
+| `TOI_WORKERS_AI_TOKEN` | App and extraction | Secret, limited to Workers AI on one account | Extraction: for index embeddings (step 9). App: not yet, as above | [gateway/embed.ts](../../src/platform/gateway/embed.ts), [production-bundle.ts](../../src/platform/gateway/production-bundle.ts) | As above |
 | `TOI_LOCAL_BOX_BASE_URL` | App | Var, `https` only | Not yet: no route calls it until T-117 PR-6a | [production-bundle.ts](../../src/platform/gateway/production-bundle.ts) | Chat skips the box, so restricted content is `unavailable` |
 | `TOI_LOCAL_BOX_ACCESS_CLIENT_ID` | App | Secret | Not yet: no route calls it until T-117 PR-6a | [production-bundle.ts](../../src/platform/gateway/production-bundle.ts) | As above |
 | `TOI_LOCAL_BOX_ACCESS_CLIENT_SECRET` | App | Secret | Not yet: no route calls it until T-117 PR-6a | [production-bundle.ts](../../src/platform/gateway/production-bundle.ts) | As above |

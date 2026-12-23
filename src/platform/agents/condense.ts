@@ -1,4 +1,4 @@
-import type { DataClass } from "@/contracts/data-class";
+import { maxDataClass, type DataClass } from "@/contracts/data-class";
 import type { ProviderKey } from "@/contracts/keys";
 import type { ClearanceMatrix } from "@/contracts/provider-route";
 import type { TenantContext } from "@/contracts/tenant-context";
@@ -10,6 +10,11 @@ import { callModelGateway, type GatewayDeps } from "@/platform/gateway/call";
  *
  * History is **injected** (F17 / Lane 1). This module never reads chat tables (T-104). Condensation
  * is a search rewrite only: the original question stays for composition; both strings are recorded.
+ *
+ * Data class (plan §6.2, §12.4; #616 ruling part 1): the prompt holds the follow-up and every
+ * history turn, so the gateway call carries the highest class among them, and every result
+ * reports the class of the `searchedQuery` it returns so a later step (query embedding) can
+ * route on it.
  */
 
 /** One F17 turn the asker is authorized to see. */
@@ -18,6 +23,8 @@ export type AuthorizedHistoryTurn = {
   text: string;
   /** Must equal `TenantContext.userId` — another user's turn is refused, not rewritten. */
   conversationUserId: string;
+  /** The stored message's data class (§6.2). */
+  dataClass: DataClass;
 };
 
 export type CondenseExpertPolicy = {
@@ -33,6 +40,7 @@ export type CondenseInput = {
   followUp: string;
   authorizedHistory: readonly AuthorizedHistoryTurn[];
   expert: CondenseExpertPolicy;
+  /** The follow-up's own class; history turns carry theirs. */
   dataClass: DataClass;
   tenantPolicy?: Partial<ClearanceMatrix>;
 };
@@ -50,6 +58,8 @@ export type CondenseResult =
       status: "condensed";
       originalQuery: string;
       searchedQuery: string;
+      /** Highest class of the follow-up and every history turn: the rewrite may quote any of them. */
+      searchedQueryDataClass: DataClass;
       via: "model";
     }
   | {
@@ -57,6 +67,11 @@ export type CondenseResult =
       originalQuery: string;
       /** Raw follow-up plus last authorized user turn when available (plan §8.1). */
       searchedQuery: string;
+      /**
+       * Highest class of the text actually in `searchedQuery`: the follow-up, plus the previous
+       * user turn when it is the fallback. Turns that are not in the text do not raise it.
+       */
+      searchedQueryDataClass: DataClass;
       reason: CondenseSkipReason;
     };
 
@@ -72,31 +87,27 @@ function maxCharsForTokens(tokens: number): number {
   return Math.max(32, tokens * 4);
 }
 
-function lastUserTurn(history: readonly AuthorizedHistoryTurn[]): string | null {
+function lastUserTurn(history: readonly AuthorizedHistoryTurn[]): AuthorizedHistoryTurn | null {
   for (let i = history.length - 1; i >= 0; i -= 1) {
     const turn = history[i];
-    if (turn?.role === "user") return turn.text;
+    if (turn?.role === "user") return turn;
   }
   return null;
 }
 
-function fallbackSearchedQuery(
-  followUp: string,
-  history: readonly AuthorizedHistoryTurn[],
-): string {
-  const prior = lastUserTurn(history);
-  return prior === null ? followUp : `${prior}\n${followUp}`;
-}
-
+/** Fallback search: the follow-up, preceded by the last user turn in `history` when there is one. */
 function skipped(
-  followUp: string,
+  followUp: { text: string; dataClass: DataClass },
   history: readonly AuthorizedHistoryTurn[],
   reason: CondenseSkipReason,
 ): CondenseResult {
+  const prior = lastUserTurn(history);
   return {
     status: "skipped",
-    originalQuery: followUp,
-    searchedQuery: fallbackSearchedQuery(followUp, history),
+    originalQuery: followUp.text,
+    searchedQuery: prior === null ? followUp.text : `${prior.text}\n${followUp.text}`,
+    searchedQueryDataClass:
+      prior === null ? followUp.dataClass : maxDataClass([followUp.dataClass, prior.dataClass]),
     reason,
   };
 }
@@ -142,21 +153,26 @@ export async function condenseQuery(
 ): Promise<CondenseResult> {
   const followUp = input.followUp.trim();
   const history = input.authorizedHistory;
+  const asked = { text: followUp, dataClass: input.dataClass };
 
   for (const turn of history) {
     if (turn.conversationUserId !== input.context.userId) {
       // The fallback must not draw on refused history either: search with the follow-up alone
       // (supervisor round 1 on #266 — the prior-turn fallback leaked another user's text).
-      return skipped(followUp, [], "unauthorized_history");
+      return skipped(asked, [], "unauthorized_history");
     }
   }
+
+  // The prompt below holds the follow-up and every turn, so the route is cleared for the highest
+  // class among them, not for the follow-up alone (§6.2, §12.4).
+  const promptDataClass = maxDataClass([input.dataClass, ...history.map((turn) => turn.dataClass)]);
 
   const gateway = await callModelGateway(
     {
       context: input.context,
       runId: input.runId,
       task: "condense",
-      dataClass: input.dataClass,
+      dataClass: promptDataClass,
       messages: [
         {
           role: "system",
@@ -187,29 +203,30 @@ export async function condenseQuery(
   );
 
   if (!gateway.ok) {
-    return skipped(followUp, history, "unavailable");
+    return skipped(asked, history, "unavailable");
   }
 
   const condensed = gateway.text.trim();
   if (condensed.length === 0) {
-    return skipped(followUp, history, "empty");
+    return skipped(asked, history, "empty");
   }
   if (condensed.length > maxCharsForTokens(input.expert.limits.maxOutputTokens)) {
-    return skipped(followUp, history, "oversized");
+    return skipped(asked, history, "oversized");
   }
 
   const corpus = historyCorpus(history, followUp);
   if (inventsEntity(condensed, corpus)) {
-    return skipped(followUp, history, "invented_entity");
+    return skipped(asked, history, "invented_entity");
   }
   if (widensProjectScope(condensed, corpus, input.context.permittedProjectIds)) {
-    return skipped(followUp, history, "scope_widened");
+    return skipped(asked, history, "scope_widened");
   }
 
   return {
     status: "condensed",
     originalQuery: followUp,
     searchedQuery: condensed,
+    searchedQueryDataClass: promptDataClass,
     via: "model",
   };
 }
