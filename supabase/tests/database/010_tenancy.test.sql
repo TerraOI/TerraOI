@@ -5,7 +5,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(46);
+select plan(66);
 
 -- Helpers report an error as its SQLSTATE instead of aborting the test transaction.
 -- SECURITY INVOKER on purpose: they run with the privileges of the role under test.
@@ -311,6 +311,121 @@ reset role;
 
 select is((select count(*)::int from t_meta where case_name = 'multi_noscope'), 0::int,
   '46 with no scope all four tenant-configuration tables read empty even for a member of both tenants (fail closed, §4.3)');
+
+-- ---------------------------------------------------------------- the membership half of each policy, on its own
+-- set_tenant_scope refuses a non-member, so the tests above stop them at the setter and never reach
+-- `is_active_member` in these six policies. Here the scope is forced straight into the setting, as a
+-- stale or forged value would be, and the policy is the only thing left to refuse.
+create function pg_temp.visible_tenant_rows() returns table (kind text, organisation_id uuid)
+language sql security invoker as $fn$
+  select 'domain', d.organisation_id from public.tenant_domains d
+  union all select 'role', r.organisation_id from public.organisation_roles r
+  union all select 'role_permission', p.organisation_id from public.role_permissions p
+  union all select 'membership_role', a.organisation_id from public.membership_roles a
+  union all select 'project', j.organisation_id from public.projects j
+  union all select 'project_membership', m.organisation_id from public.project_memberships m;
+$fn$;
+
+-- Site A rows for the suspended member and the company2 member. Without them the audience clause of
+-- project_memberships_scoped_read would return 0 rows by itself and hide a missing membership check.
+insert into public.project_memberships (organisation_id, project_id, user_id) values
+  ('11111111-1111-4111-8111-111111111111', '41000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-0000000000a3'),
+  ('11111111-1111-4111-8111-111111111111', '41000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-0000000000b1');
+
+-- As the table owner, whom RLS does not filter: what there is to leak.
+insert into t_meta select 'forced_base', kind, organisation_id from pg_temp.visible_tenant_rows();
+
+set local app.organisation_id = '11111111-1111-4111-8111-111111111111';
+
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+insert into t_scoped select 'forced_owner1', public.current_organisation_id();
+insert into t_meta select 'forced_owner1', kind, organisation_id from pg_temp.visible_tenant_rows();
+insert into t_out select 'forced_owner1_site_a', count(*)::text from public.project_memberships
+  where project_id = '41000000-0000-4000-8000-000000000001'
+    and user_id = '00000000-0000-4000-8000-0000000000a1';
+
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a2';
+insert into t_scoped select 'forced_field2', public.current_organisation_id();
+insert into t_out select 'forced_field2_site_a', count(*)::text from public.project_memberships
+  where project_id = '41000000-0000-4000-8000-000000000001';
+
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a3';
+insert into t_scoped select 'forced_left', public.current_organisation_id();
+insert into t_meta select 'forced_left', kind, organisation_id from pg_temp.visible_tenant_rows();
+
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000b1';
+insert into t_scoped select 'forced_owner2', public.current_organisation_id();
+insert into t_meta select 'forced_owner2', kind, organisation_id from pg_temp.visible_tenant_rows();
+reset role;
+
+select is((select string_agg(distinct kind, ',' order by kind) from t_meta
+            where case_name = 'forced_base'
+              and organisation_id = '11111111-1111-4111-8111-111111111111'),
+  'domain,membership_role,project,project_membership,role,role_permission',
+  '47 all six tables hold company1 rows, so no zero below is an empty table');
+select is((select string_agg(case_name, ',' order by case_name) from t_scoped
+            where case_name like 'forced%' and org = '11111111-1111-4111-8111-111111111111'),
+  'forced_field2,forced_left,forced_owner1,forced_owner2',
+  '48 the forced company1 scope was in force for all four callers, so no zero below is the missing-scope rule');
+select is((select string_agg(distinct kind, ',' order by kind) from t_meta where case_name = 'forced_owner1'),
+  'domain,membership_role,project,project_membership,role,role_permission',
+  '49 control: an active member under the same forced scope reads all six tables');
+
+select is((select count(*)::int from t_meta where case_name = 'forced_left' and kind = 'domain'), 0::int,
+  '50 a deactivated member reads no tenant_domains row under a forced company1 scope');
+select is((select count(*)::int from t_meta where case_name = 'forced_left' and kind = 'role'), 0::int,
+  '51 a deactivated member reads no organisation_roles row under a forced company1 scope');
+select is((select count(*)::int from t_meta where case_name = 'forced_left' and kind = 'role_permission'), 0::int,
+  '52 a deactivated member reads no role_permissions row under a forced company1 scope');
+select is((select count(*)::int from t_meta where case_name = 'forced_left' and kind = 'membership_role'), 0::int,
+  '53 a deactivated member reads no membership_roles row under a forced company1 scope');
+select is((select count(*)::int from t_meta where case_name = 'forced_left' and kind = 'project'), 0::int,
+  '54 a deactivated member reads no projects row under a forced company1 scope');
+select is((select count(*)::int from t_meta where case_name = 'forced_left' and kind = 'project_membership'), 0::int,
+  '55 a deactivated member reads no project_memberships row under a forced company1 scope');
+
+select is((select count(*)::int from t_meta where case_name = 'forced_owner2' and kind = 'domain'), 0::int,
+  '56 a member of another tenant reads no tenant_domains row under a forced company1 scope');
+select is((select count(*)::int from t_meta where case_name = 'forced_owner2' and kind = 'role'), 0::int,
+  '57 a member of another tenant reads no organisation_roles row under a forced company1 scope');
+select is((select count(*)::int from t_meta where case_name = 'forced_owner2' and kind = 'role_permission'), 0::int,
+  '58 a member of another tenant reads no role_permissions row under a forced company1 scope');
+select is((select count(*)::int from t_meta where case_name = 'forced_owner2' and kind = 'membership_role'), 0::int,
+  '59 a member of another tenant reads no membership_roles row under a forced company1 scope');
+select is((select count(*)::int from t_meta where case_name = 'forced_owner2' and kind = 'project'), 0::int,
+  '60 a member of another tenant reads no projects row under a forced company1 scope');
+select is((select count(*)::int from t_meta where case_name = 'forced_owner2' and kind = 'project_membership'), 0::int,
+  '61 a member of another tenant reads no project_memberships row under a forced company1 scope');
+
+select is((select result from t_out where case_name = 'forced_field2_site_a'), '0',
+  '62 an active company1 member outside Site A reads none of its project_memberships rows');
+select is((select result from t_out where case_name = 'forced_owner1_site_a'), '1',
+  '63 control: a Site A member reads their own Site A membership row');
+
+-- ---------------------------------------------------------------- the scope half of project_memberships_scoped_read
+-- The dual-membership user is an active member of both tenants and holds a company1 Site A row, so the
+-- membership and audience clauses both pass for it. Under the company2 scope only
+-- `organisation_id = current_organisation_id()` is left to hide it.
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a4';
+insert into t_out values ('pm_scope_c2', pg_temp.try_scope('22222222-2222-4222-8222-222222222222'));
+insert into t_scoped select 'pm_scope_c2', public.current_organisation_id();
+insert into t_meta select 'pm_multi_c2', 'project_membership', organisation_id from public.project_memberships;
+insert into t_out values ('pm_scope_c1', pg_temp.try_scope('11111111-1111-4111-8111-111111111111'));
+insert into t_out select 'pm_multi_c1_own', count(*)::text from public.project_memberships
+  where project_id = '41000000-0000-4000-8000-000000000001'
+    and user_id = '00000000-0000-4000-8000-0000000000a4';
+reset role;
+
+select is((select org from t_scoped where case_name = 'pm_scope_c2'), '22222222-2222-4222-8222-222222222222'::uuid,
+  '64 the dual-membership user is scoped to company2, so the zero below is not the missing-scope rule');
+select is((select count(*)::int from t_meta
+            where case_name = 'pm_multi_c2'
+              and organisation_id = '11111111-1111-4111-8111-111111111111'), 0::int,
+  '65 under the company2 scope their own company1 project_memberships row is not readable');
+select is((select result from t_out where case_name = 'pm_multi_c1_own'), '1',
+  '66 control: under the company1 scope the same user reads that row');
 
 select * from finish();
 rollback;

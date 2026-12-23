@@ -19,6 +19,7 @@ import type { FetchImpl } from "@/platform/tenancy/tenant-rpc";
 import type { EvalCase } from "@/contracts/eval-case";
 
 import { runExpertEvalAndPersist } from "./run-and-persist";
+import { ExpertKey } from "@/contracts/keys";
 
 const CASE_A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const ORG = "0f9fd6dd-0f0a-4b02-9b45-2fda5e6d1e01";
@@ -31,7 +32,7 @@ function approvedFixture(): EvalCase {
   return {
     schemaVersion: 1,
     caseId: "UAV-E001",
-    expertKey: "uav-expert",
+    expertKey: ExpertKey.parse("uav-expert"),
     status: "approved",
     origin: "expert_written",
     caseType: "answerable",
@@ -75,7 +76,7 @@ describe("runExpertEvalAndPersist", () => {
     const result = await runExpertEvalAndPersist({
       context: syntheticContext({ organisationId: ORG }),
       accessToken: TOKEN,
-      expertKey: "uav-expert",
+      expertKey: ExpertKey.parse("uav-expert"),
       expertVersion: "1.0.0-test",
       chainConfig: { compose: FULL_COMPOSE_CHAIN },
       corpusGeneration: "gen-persist",
@@ -126,7 +127,7 @@ describe("runExpertEvalAndPersist", () => {
         resolvedAt: "2026-11-05T09:00:00.000Z",
       }),
       accessToken: TOKEN,
-      expertKey: "uav-expert",
+      expertKey: ExpertKey.parse("uav-expert"),
       expertVersion: "1.0.0-test",
       chainConfig: {},
       corpusGeneration: "gen-a",
@@ -179,7 +180,7 @@ describe("runExpertEvalAndPersist", () => {
     const result = await runExpertEvalAndPersist({
       context: syntheticContext({ organisationId: ORG }),
       accessToken: TOKEN,
-      expertKey: "uav-expert",
+      expertKey: ExpertKey.parse("uav-expert"),
       expertVersion: "1.0.0-test",
       chainConfig: { compose: FULL_COMPOSE_CHAIN },
       corpusGeneration: "gen-list",
@@ -245,7 +246,7 @@ describe("runExpertEvalAndPersist", () => {
     const result = await runExpertEvalAndPersist({
       context: syntheticContext({ organisationId: ORG }),
       accessToken: TOKEN,
-      expertKey: "uav-expert",
+      expertKey: ExpertKey.parse("uav-expert"),
       expertVersion: "1.0.0-test",
       chainConfig: { compose: FULL_COMPOSE_CHAIN },
       corpusGeneration: "gen-list",
@@ -292,7 +293,7 @@ describe("runExpertEvalAndPersist", () => {
     const result = await runExpertEvalAndPersist({
       context: syntheticContext({ organisationId: ORG }),
       accessToken: TOKEN,
-      expertKey: "uav-expert",
+      expertKey: ExpertKey.parse("uav-expert"),
       expertVersion: "1.0.0-test",
       chainConfig: {},
       corpusGeneration: "gen-a",

@@ -72,7 +72,29 @@ function schemaFromMergedMigrations() {
   return byTable;
 }
 
+/**
+ * The objects the merged migrations create in `ops_metrics`: a view maps to `null`, a function to
+ * the column names of its `returns table (…)`. pgTAP slot 111 pins the same against the catalogue;
+ * this is the half that runs without a database.
+ */
+function opsObjectsFromMergedMigrations() {
+  const root = join(dirname(fileURLToPath(import.meta.url)), "..", "supabase", "migrations");
+  const objects = {};
+  for (const file of readdirSync(root).filter((f) => f.endsWith(".sql")).sort()) {
+    const sql = readFileSync(join(root, file), "utf8");
+    for (const match of sql.matchAll(/create\s+(?:or\s+replace\s+)?view\s+ops_metrics\.(\w+)/gi)) {
+      objects[match[1]] = null;
+    }
+    const fn = /create\s+(?:or\s+replace\s+)?function\s+ops_metrics\.(\w+)\s*\([^)]*\)\s*returns\s+table\s*\(([^)]*)\)/gi;
+    for (const match of sql.matchAll(fn)) {
+      objects[match[1]] = match[2].split(",").map((part) => part.trim().split(/\s+/)[0]);
+    }
+  }
+  return objects;
+}
+
 const SCHEMA = schemaFromMergedMigrations();
+const OPS_OBJECTS = opsObjectsFromMergedMigrations();
 const MAIN_TABLES = Object.keys(SCHEMA);
 
 /**
@@ -243,6 +265,66 @@ describe("the metric set is closed and named", () => {
     }
   });
 
+  it("reads the durable run audit for the three metrics its columns can answer (T-313's store)", () => {
+    const fromRunAudit = {
+      fallback_rate: ["public.run_audit_attempts", ["organisation_id", "outcome", "created_at"], "outcome"],
+      budget_refused_runs: ["public.run_audit_commits", ["organisation_id", "refusal_marker", "committed_at"], "refusal_marker"],
+      authz_anomaly_count: ["public.run_audit_commits", ["organisation_id", "refusal_marker", "committed_at"], "refusal_marker"],
+    };
+    for (const [id, [table, sourceColumns, written]] of Object.entries(fromRunAudit)) {
+      const metric = byId(id);
+      expect(metric.source.table, id).toBe(table);
+      expect(metric.sourceColumns, id).toEqual(sourceColumns);
+      for (const col of sourceColumns) expect(SCHEMA[table], `${id}.${col}`).toContain(col);
+      // The store is merged, and nothing on a request path writes to it yet: a reading would be
+      // empty for ever, so the metric stays not_available until the caller says the writer runs.
+      expect(metric.owedFor, id).toEqual([`writer:${table}.${written}`]);
+    }
+    expect(byId("budget_refused_runs").source.query).toMatch(/refusal_marker = 'budget_exhausted'/);
+    expect(byId("authz_anomaly_count").source.query).toMatch(/refusal_marker = 'permission_denied'/);
+    expect(byId("fallback_rate").source.query).toMatch(/group by outcome/);
+  });
+
+  it("names no audit table that was only ever a placeholder", () => {
+    const text = JSON.stringify(METRICS);
+    expect(text).not.toMatch(/public\.audit_(attempts|runs|events)\b/);
+  });
+
+  it("keeps the metrics the run audit has no column for owed, naming the column", () => {
+    const latency = byId("provider_latency_p95");
+    expect(latency.source.table).toBe("public.run_audit_attempts");
+    expect(latency.owedFor).toEqual([
+      "column:public.run_audit_attempts.task",
+      "column:public.run_audit_attempts.duration_ms",
+    ]);
+    const pass = byId("verification_pass_rate");
+    expect(pass.source.table).toBe("public.run_audit_commits");
+    expect(pass.owedFor).toEqual(["column:public.run_audit_commits.verifier_outcome"]);
+    // No task column on an attempt, so the fallback rate has no task-class breakdown.
+    expect(byId("fallback_rate").columns).not.toContain("task_class");
+    expect(byId("fallback_rate").owedBy).toMatch(/task/);
+    for (const id of ["provider_latency_p95", "verification_pass_rate"]) {
+      const v = metricValue(byId(id), { tables: MAIN_TABLES, values: { [id]: 1 }, columnsByTable: SCHEMA });
+      expect(v.status, id).toBe("not_available");
+      expect(v.reason, id).toMatch(/source columns not measurable yet/);
+    }
+  });
+
+  it("has one ops_metrics object per metric that has a table and its columns, and none for the rest", () => {
+    // per_tenant_fairness is measurable and has no object yet: 111's test 4 says the same.
+    const readable = METRICS.filter(
+      (mt) => mt.id !== "per_tenant_fairness" && !(mt.owedFor ?? []).some((e) => /^(table|column):/.test(e)),
+    ).map((mt) => mt.id);
+    expect(Object.keys(OPS_OBJECTS).sort()).toEqual([...readable].sort());
+    expect(readable).toHaveLength(28);
+  });
+
+  it("gives each ops_metrics function exactly the columns its metric declares, in order", () => {
+    const functions = Object.entries(OPS_OBJECTS).filter(([, columns]) => columns !== null);
+    expect(functions).toHaveLength(10);
+    for (const [id, columns] of functions) expect(columns, id).toEqual(byId(id).columns);
+  });
+
   it("keeps the four latency classes as separate metrics", () => {
     expect(LATENCY_CLASSES).toEqual([
       "interactive",
@@ -312,10 +394,10 @@ describe("the metric set is closed and named", () => {
 
 describe("metric evaluation", () => {
   it("reports not_available with a reason for a metric whose table is missing", () => {
-    const v = metricValue(byId("authz_anomaly_count"), { tables: MAIN_TABLES, values: {} });
+    const v = metricValue(byId("audit_write_failure_count"), { tables: MAIN_TABLES, values: {} });
     expect(v.status).toBe("not_available");
     expect(v.value).toBeNull();
-    expect(v.reason).toContain("public.audit_events");
+    expect(v.reason).toContain("public.audit_write_failures");
     expect(v.owedBy).toBeTruthy();
   });
 
@@ -394,12 +476,12 @@ describe("metric evaluation", () => {
     });
     expect(v.status).toBe("not_available");
     expect(v.value).toBeNull();
-    expect(v.reason).toMatch(/no writer yet: public\.agent_runs\.refusal_reason/);
+    expect(v.reason).toMatch(/no writer yet: public\.run_audit_commits\.refusal_marker/);
     const written = metricValue(byId("budget_refused_runs"), {
       tables: MAIN_TABLES,
       values: { budget_refused_runs: 0 },
       columnsByTable: SCHEMA,
-      writtenColumns: ["public.agent_runs.refusal_reason"],
+      writtenColumns: ["public.run_audit_commits.refusal_marker"],
     });
     expect(written.status).toBe("ok");
     expect(written.value).toBe(0);
@@ -486,9 +568,10 @@ describe("the alert vocabulary", () => {
     const verdicts = evaluateAlerts({
       rules: [boom, ...ALERT_RULES],
       facts: {
-        tables: [...MAIN_TABLES, "public.audit_events"],
+        tables: MAIN_TABLES,
         values: { authz_anomaly_count: 5 },
-        columnsByTable: { "public.audit_events": ["organisation_id", "outcome"] },
+        columnsByTable: SCHEMA,
+        writtenColumns: ["public.run_audit_commits.refusal_marker"],
       },
       thresholds: {},
     });
@@ -520,10 +603,10 @@ describe("the alert vocabulary", () => {
     const [verdict] = evaluateAlerts({
       rules: ALERT_RULES.filter((r) => r.id === "verification_pass_rate_below_baseline"),
       facts: {
-        tables: ["public.audit_runs"],
+        tables: ["public.run_audit_commits"],
         values: { verification_pass_rate: 0.5 },
         columnsByTable: {
-          "public.audit_runs": ["organisation_id", "tier", "verifier_outcome"],
+          "public.run_audit_commits": ["organisation_id", "verifier_outcome"],
         },
       },
       thresholds: { verification_pass_floor: 0.8 },

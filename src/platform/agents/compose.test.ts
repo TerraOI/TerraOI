@@ -386,6 +386,56 @@ describe("compose on the gateway (plan §12.4, §12.1)", () => {
   });
 });
 
+describe("a hung provider leaves time for the next one (issue #635)", () => {
+  const good = candidate([
+    claimOf("c1", "source_fact", "Calibrate the antenna", [
+      ref("chk-0001", VERSION_A, "Calibrate the antenna"),
+    ]),
+  ]);
+
+  it("a hung first provider is cut off at half the stage, and the second answers in what is left", async () => {
+    let now = T0;
+    const seen: number[] = [];
+    const h = depsOf({ local_box: [], workers_ai: [answered(good, "hosted-beta")] });
+    adapterFor(h, "local_box").complete = async (request) => {
+      seen.push(request.timeoutMs);
+      now += request.timeoutMs;
+      return failed("timeout", true);
+    };
+    const { answer, audit } = await composeAnswer(input(), {
+      ...h.deps,
+      clock: () => now,
+    });
+    expect(seen).toEqual([10_000]);
+    expect(adapterFor(h, "workers_ai").calls.map((c) => c.timeoutMs)).toEqual([10_000]);
+    expect(audit.answeredBy).toMatchObject({ providerKey: "workers_ai" });
+    expect(answer.status).toBe("answered");
+  });
+
+  it("the only provider that can answer has the whole stage: a valid answer after 12 s is delivered", async () => {
+    let now = T0;
+    const h = depsOf({ local_box: [] });
+    adapterFor(h, "local_box").complete = async (request) => {
+      const needed = 12_000;
+      now += Math.min(needed, request.timeoutMs);
+      return needed <= request.timeoutMs
+        ? answered(good, "open-weights-alpha")
+        : failed("timeout", true);
+    };
+    const { answer } = await composeAnswer(input(), { ...h.deps, clock: () => now });
+    expect(answer.status).toBe("answered");
+  });
+
+  it("a one-millisecond stage still passes a positive timeout to a provider that is not the last", async () => {
+    const h = depsOf({ local_box: [answered(good, "open-weights-alpha")], workers_ai: [] });
+    await composeAnswer(
+      input({ expert: { ...EXPERT, limits: { ...EXPERT.limits, stageDeadlineMs: 1 } } }),
+      { ...h.deps, clock: () => T0 },
+    );
+    expect(adapterFor(h, "local_box").calls[0]?.timeoutMs).toBe(1);
+  });
+});
+
 describe("the prompt states the reply's shape", () => {
   type Shape = {
     claims: [{ evidence: [Record<string, unknown>] } & Record<string, unknown>];

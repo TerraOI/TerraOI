@@ -33,6 +33,15 @@ export type BudgetLedgerExec = {
   reconcile(args: ReconcileBudgetArgs): Promise<void>;
 };
 
+/**
+ * Whether `reserve` failed because the ledger answered no for this tenant: a ceiling, the run cap or no
+ * account (P0001), or a tenant that is not active (55000). Anything else is the ledger's own failure.
+ */
+export function isBudgetRefusal(error: unknown): boolean {
+  const code = typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
+  return code === "P0001" || code === "55000";
+}
+
 const GATEWAY_TASKS = new Set<TaskClass>(["route", "compose", "verify", "condense"]);
 
 function asBudgetTask(task: TaskClass): BudgetTask {
@@ -90,6 +99,9 @@ export function createBoundMeterPortFromBudgetLedger(
   };
 }
 
+/** A refusal as the SQL ledger raises it, so `isBudgetRefusal` reads both the same way. */
+const refusal = (message: string) => Object.assign(new Error(message), { code: "P0001" });
+
 /** In-memory ledger for unit tests: same fail-closed ceilings as the SQL authority. */
 export function createInMemoryBudgetLedger(options: {
   dailyCeiling: number;
@@ -123,7 +135,7 @@ export function createInMemoryBudgetLedger(options: {
       const max = args.maxInputUnits + args.maxOutputUnits;
       // Ambiguous and settled liability still counts against the daily ceiling (§12.3).
       if (reservedUnits + settledUnits + max > options.dailyCeiling) {
-        throw new Error("daily budget ceiling exceeded");
+        throw refusal("daily budget ceiling exceeded");
       }
       const openRuns = new Set(
         [...reservations.values()]
@@ -131,13 +143,13 @@ export function createInMemoryBudgetLedger(options: {
           .map((r) => r.runId),
       );
       if (openRuns.size >= concurrentRunCap && !openRuns.has(args.runId)) {
-        throw new Error("concurrent run cap exceeded");
+        throw refusal("concurrent run cap exceeded");
       }
       if (args.userId) {
         const burst = [...reservations.values()].filter(
           (r) => r.org === args.organisationId && r.userId === args.userId && r.state === "reserved",
         ).length;
-        if (burst >= burstPerUser) throw new Error("per-user burst limit exceeded");
+        if (burst >= burstPerUser) throw refusal("per-user burst limit exceeded");
       }
 
       const id = `res-${nextId++}`;
