@@ -13,7 +13,7 @@ import type {
 } from "@/platform/agents/compose";
 
 import type { ModelMessage } from "./adapters";
-import { callModelGateway, type GatewayDeps } from "./call";
+import { callModelGateway, type GatewayDeps, type GatewayRunAuditMeta } from "./call";
 import type { RunEvidence } from "./verify-binding";
 
 /**
@@ -146,6 +146,11 @@ export interface CreateSemanticVerifierInput {
   maxOutputUnits: number;
   callTimeoutMs: number;
   stageDeadlineMs: number;
+  /**
+   * The run's audit stamps, passed on every verify call (#297 D-9). Required when the gateway has
+   * `runAudit` bound: without it each verify call is refused and every claim fails closed.
+   */
+  runAuditMeta?: GatewayRunAuditMeta;
 }
 
 /**
@@ -240,6 +245,7 @@ export function createSemanticVerifier(
           // A second compose pass re-runs pass 2: tag it so its attempt ids are its own (§12.3).
           passTag: (input.composePass ?? 1) > 1 ? `pass2-c${input.composePass}` : "pass2",
           outputSchema: Pass2Output,
+          runAuditMeta: meta.runAuditMeta,
         },
         gateway,
       );

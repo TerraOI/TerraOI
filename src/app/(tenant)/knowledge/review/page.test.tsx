@@ -18,6 +18,18 @@ vi.mock("@/platform/chat/adapters", () => ({
   readChatPageState: (...args: unknown[]) => readChatPageState(...args),
 }));
 
+const clientProps = vi.fn();
+vi.mock("@/components/knowledge/document-review", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/components/knowledge/document-review")>();
+  return {
+    ...actual,
+    DocumentReview: (props: Parameters<typeof actual.DocumentReview>[0]) => {
+      clientProps(props);
+      return actual.DocumentReview(props);
+    },
+  };
+});
+
 import DocumentReviewPage from "./page";
 
 const ORG = "10000000-0000-4000-8000-000000000001";
@@ -31,6 +43,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   fetchMock.mockReset();
+  clientProps.mockReset();
   vi.unstubAllGlobals();
 });
 
@@ -61,6 +74,29 @@ describe("document review page", () => {
     expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Review documents");
     expect(text()).toContain("Low OCR confidence");
     expect(text()).not.toContain("user-token");
+    // The client component gets the queue and nothing else, so no token can ride along as a prop.
+    expect(clientProps).toHaveBeenCalled();
+    for (const [props] of clientProps.mock.calls) {
+      expect(props).toEqual({
+        items: [
+          {
+            sourceVersionId: row.source_version_id,
+            collectionName: "UAV reference",
+            projectName: null,
+            kind: "upload",
+            filename: "synthetic.pdf",
+            dataClass: "internal",
+            createdAt: row.created_at,
+            lowOcrConfidence: true,
+            approved: false,
+            mayDecide: true,
+            passageCount: 1,
+            excerpt: "Synthetic text.",
+          },
+        ],
+        hasMore: false,
+      });
+    }
   });
 
   it("tells a member who may not review so, and shows no queue", async () => {

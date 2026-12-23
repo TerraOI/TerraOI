@@ -20,6 +20,8 @@ import {
   type FixtureOptions,
   allProvidersOn,
 } from "@/platform/gateway/gateway-fixtures";
+import { createInMemoryRunAuditStore } from "@/platform/audit/run-audit";
+import type { GatewayRunAuditMeta } from "@/platform/gateway/call";
 import { CircuitBook } from "@/platform/gateway/circuit";
 import type { AdapterCallOutcome } from "@/platform/gateway/adapters";
 import type { UnboundClaim } from "@/platform/gateway/verify-binding";
@@ -346,6 +348,97 @@ describe("withDefaultSemanticVerifier", () => {
     expect(handInjectedCalls).toBe(1);
     expect(audit.semanticVerification).toBe("ran");
     expect(adapterFor(h.adapters, "claude").calls).toHaveLength(0);
+  });
+});
+
+describe("the run audit through compose and pass 2 (T-117 PR-7, #297 D-9, #616 part 2)", () => {
+  const RUN_AUDIT_META: GatewayRunAuditMeta = {
+    expertKey: EXPERT.key,
+    expertVersions: [`${EXPERT.key}@${EXPERT.version}`],
+    corpusGenerations: [3],
+    policyRevision: 1,
+    policyRevisionDelivered: 1,
+  };
+  const bad = candidate([
+    claimOf("c1", "requirement", "Grounding is mandatory.", [ref("chk-0003", VERSION_C, "Ground the aircraft")]),
+  ]);
+  const good = candidate([
+    claimOf("c2", "requirement", "Calibration is required before every survey.", [
+      ref("chk-0001", VERSION_A, "Calibrate the antenna"),
+    ]),
+  ]);
+  const ledgerOf = (runAudit: ReturnType<typeof createInMemoryRunAuditStore>) =>
+    runAudit.listAttempts(syntheticContext().organisationId, RUN_ID);
+
+  it.each([
+    ["supported", supportedVerdict("c2"), "answered"],
+    ["unsupported", unsupportedVerdict("c2"), "refused"],
+  ] as const)(
+    "compose, retry, pass2 and pass2-c2 each append their attempts once and commit nothing when the last verdict is %s",
+    async (_verdict, secondVerdict, status) => {
+      const runAudit = createInMemoryRunAuditStore();
+      const h = gatewayOf({
+        local_box: [answered(bad, "open-weights-alpha")],
+        workers_ai: [answered(good, "hosted-beta")],
+        claude: [answered(unsupportedVerdict("c1"), "hosted-gamma"), answered(secondVerdict, "hosted-gamma")],
+      });
+      const deps = createComposeDepsWithSemanticVerifier(
+        { ...h.deps, runAudit },
+        wireMeta({ runAuditMeta: RUN_AUDIT_META }),
+      );
+      const { answer, audit } = await composeAnswer(input({ runAuditMeta: RUN_AUDIT_META }), deps);
+
+      expect(answer.status).toBe(status);
+      // Four gateway calls ran: none was refused for missing audit stamps.
+      expect(adapterFor(h.adapters, "local_box").calls).toHaveLength(1);
+      expect(adapterFor(h.adapters, "workers_ai").calls).toHaveLength(1);
+      expect(adapterFor(h.adapters, "claude").calls).toHaveLength(2);
+      expect(runAudit.commits()).toHaveLength(0);
+      const ledgerIds = (await ledgerOf(runAudit)).map((attempt) => attempt.attemptId);
+      const auditIds = [...audit.composeAttempts, ...audit.verifyAttempts].map((attempt) => attempt.attemptId);
+      expect(ledgerIds).toHaveLength(4);
+      expect(new Set(ledgerIds).size).toBe(4);
+      expect([...ledgerIds].sort()).toEqual([...auditIds].sort());
+    },
+  );
+
+  it("a compose call without runAuditMeta is refused before any provider is called, and nothing is answered", async () => {
+    const runAudit = createInMemoryRunAuditStore();
+    const h = gatewayOf({
+      local_box: [answered(good, "open-weights-alpha")],
+      claude: [answered(supportedVerdict("c2"), "hosted-gamma")],
+    });
+    const deps = createComposeDepsWithSemanticVerifier(
+      { ...h.deps, runAudit },
+      wireMeta({ runAuditMeta: RUN_AUDIT_META }),
+    );
+    const { answer } = await composeAnswer(input(), deps);
+
+    expect(answer.status).toBe("unavailable");
+    expect(answer.claims).toEqual([]);
+    expect(h.adapters.flatMap((adapter) => adapter.calls)).toHaveLength(0);
+    expect(await ledgerOf(runAudit)).toHaveLength(0);
+  });
+
+  it("a verifier wired without runAuditMeta calls no provider, and its requirement claim is not delivered", async () => {
+    const runAudit = createInMemoryRunAuditStore();
+    const h = gatewayOf({
+      local_box: [answered(good, "open-weights-alpha")],
+      claude: [answered(supportedVerdict("c2"), "hosted-gamma")],
+    });
+    const deps = createComposeDepsWithSemanticVerifier({ ...h.deps, runAudit }, wireMeta());
+    const { answer } = await composeAnswer(
+      input({
+        runAuditMeta: RUN_AUDIT_META,
+        expert: { ...EXPERT, modelChains: { ...EXPERT.modelChains, compose: ["local_box"] } },
+      }),
+      deps,
+    );
+
+    expect(adapterFor(h.adapters, "claude").calls).toHaveLength(0);
+    expect(answer.claims).toEqual([]);
+    expect(answer.status).toBe("refused");
+    expect(runAudit.commits()).toHaveLength(0);
   });
 });
 

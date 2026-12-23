@@ -33,6 +33,7 @@ import {
   UNAVAILABLE_MESSAGE,
   type GatewayCallInput,
   type GatewayDeps,
+  type GatewayRunAuditMeta,
   type ModelCallInput,
   type VerifierCallInput,
 } from "./call";
@@ -551,7 +552,9 @@ describe("metering every attempt (plan §12.3, F19 reserve-only)", () => {
     }
   });
 
-  it("commits F22 audit before returning an answer when runAudit is bound", async () => {
+  // #616 ruling part 2 (2026-12-22): the gateway never commits a run result. These replace the
+  // final-commit tests, as that ruling authorizes under FAQ-0007.
+  it("appends its attempts before returning an answer and commits nothing (#616 part 2)", async () => {
     const runAudit = createInMemoryRunAuditStore();
     const h = harness(
       { local_box: [answered(JSON.stringify({ answer: "ok" }), "open-weights-alpha")] },
@@ -562,12 +565,20 @@ describe("metering every attempt (plan §12.3, F19 reserve-only)", () => {
       h.deps,
     );
     expect(result.ok).toBe(true);
-    expect(runAudit.commits()).toHaveLength(1);
-    expect(runAudit.commits()[0]?.attempts[0]?.providerKey).toBe("local_box");
+    expect(runAudit.commits()).toHaveLength(0);
+    const ledger = await runAudit.listAttempts(syntheticContext().organisationId, RUN_ID);
+    expect(ledger.map((attempt) => [attempt.providerKey, attempt.outcome])).toEqual([
+      ["local_box", "answered"],
+    ]);
   });
 
-  it("fails closed with audit_persist_failed and does not return the answer text", async () => {
-    const runAudit = createInMemoryRunAuditStore({ failCommit: true });
+  it("fails closed with audit_persist_failed when an attempt cannot be appended, and returns no answer text", async () => {
+    const runAudit: RunAuditStore = {
+      ...createInMemoryRunAuditStore(),
+      appendAttempt: async () => {
+        throw new Error("synthetic ledger outage");
+      },
+    };
     const h = harness(
       { local_box: [answered(JSON.stringify({ answer: "secret" }), "open-weights-alpha")] },
       { runAudit },
@@ -580,7 +591,7 @@ describe("metering every attempt (plan §12.3, F19 reserve-only)", () => {
     if (result.ok) throw new Error("expected unavailable");
     expect(result.reason).toBe("audit_persist_failed");
     expect(result).not.toHaveProperty("text");
-    expect(runAudit.commits()).toHaveLength(0);
+    expect(JSON.stringify(result)).not.toContain("secret");
   });
 
   it("refuses a missing runAuditMeta before any provider is called (round 1 on #261)", async () => {
@@ -594,7 +605,7 @@ describe("metering every attempt (plan §12.3, F19 reserve-only)", () => {
     expect(h.adapters[0]?.calls).toHaveLength(0);
   });
 
-  it("appends a non-final call's attempts and commits the run once on the final call (round 1 on #261)", async () => {
+  it("every call of a run only appends: two calls leave two attempts and no commit (#616 part 2)", async () => {
     const runAudit = createInMemoryRunAuditStore();
     const h = harness(
       {
@@ -605,24 +616,21 @@ describe("metering every attempt (plan §12.3, F19 reserve-only)", () => {
       },
       { runAudit },
     );
-    const first = await callModelGateway(
-      baseInput({
-        chain: ["local_box"],
-        passTag: "compose-1",
-        runAuditMeta: { ...RUN_AUDIT_META, finalForRun: false },
-      }),
-      h.deps,
-    );
-    expect(first.ok).toBe(true);
+    for (const passTag of ["compose-1", "compose-2"]) {
+      const result = await callModelGateway(
+        baseInput({ chain: ["local_box"], passTag, runAuditMeta: RUN_AUDIT_META }),
+        h.deps,
+      );
+      expect(result.ok).toBe(true);
+    }
     expect(runAudit.commits()).toHaveLength(0);
-    expect(await runAudit.listAttempts(syntheticContext().organisationId, RUN_ID)).toHaveLength(1);
+    expect(await runAudit.listAttempts(syntheticContext().organisationId, RUN_ID)).toHaveLength(2);
+  });
 
-    const second = await callModelGateway(
-      baseInput({ chain: ["local_box"], passTag: "compose-2", runAuditMeta: RUN_AUDIT_META }),
-      h.deps,
-    );
-    expect(second.ok).toBe(true);
-    expect(runAudit.commits()).toHaveLength(1);
+  it("has no setting that makes a call commit the run (#616 part 2)", () => {
+    // @ts-expect-error `finalForRun` is removed: no caller can ask the gateway for a run commit.
+    const meta: GatewayRunAuditMeta = { ...RUN_AUDIT_META, finalForRun: true };
+    expect(meta.expertKey).toBe(RUN_AUDIT_META.expertKey);
   });
 
   it("refuses a runAudit binding without runAuditMeta rather than inventing expert stamps", async () => {
@@ -1391,10 +1399,8 @@ describe('finishReason "unknown" is possibly truncated (issue #87 ruling, plan �
       h.deps,
     );
     expect(result.ok).toBe(true);
-    expect(runAudit.commits()[0]?.attempts.map((attempt) => attempt.outcome)).toEqual([
-      "invalid_output",
-      "answered",
-    ]);
+    const ledger = await runAudit.listAttempts(syntheticContext().organisationId, RUN_ID);
+    expect(ledger.map((attempt) => attempt.outcome)).toEqual(["invalid_output", "answered"]);
   });
 });
 
