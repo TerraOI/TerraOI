@@ -63,10 +63,15 @@ function locatorsOf(caseFile: EvalCase): Locator[] {
 
 const words = (text: string): string => text.replace(/\s+/g, " ").trim();
 
-/** Holds the phrase as whole words: "0.24 m" is not found in "0.24 mm", "0.24 m/s" or "10.24 m". */
+/**
+ * Holds the phrase as whole words: "0.24 m" is not found in "0.24 mm", "0.24 m/s", "0.24 m²", "0.24 m·s",
+ * "10.24 m" or "-0.24 m", nor "240 m" in "1,240 m". A sign, unit or digit group set off by a space is not seen.
+ */
 export function says(passage: string, phrase: string): boolean {
   const literal = phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(`(?<![\\w.])${literal}(?![\\w/]|\\.\\d)`).test(passage);
+  const before = String.raw`(?<![\p{L}\p{N}_.\-\u2212\u2013\u00b1]|\d,)`;
+  const after = String.raw`(?![\p{L}\p{N}_/^*\u00b7\u22c5\u00d7\u207b]|[.,\-\u2212\u2013]\d)`;
+  return new RegExp(before + literal + after, "u").test(passage);
 }
 
 /** The extractor sniffs the bytes and reads nothing from its payload; the ids are made up. */

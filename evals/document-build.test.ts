@@ -46,11 +46,25 @@ describe("the passage check (T-315)", () => {
     ["Nominal trace spacing 0.24 m/s.", false],
     ["Nominal trace spacing 10.24 m.", false],
     ["Nominal trace spacing 5.0.24 m.", false],
+    ["Nominal trace spacing (0.24 m).", true],
+    ["Nominal trace area 0.24 m\u00b2.", false],
+    ["Nominal trace volume 0.24 m\u00b3.", false],
+    ["Nominal trace product 0.24 m\u00b7s.", false],
+    ["Nominal trace density 0.24 m\u207b\u00b9.", false],
+    ["Nominal trace density 0.24 m^-1.", false],
+    ["Nominal trace density 0.24 m-1.", false],
+    ["Nominal trace offset -0.24 m.", false],
+    ["Nominal trace offset \u22120.24 m.", false],
+    ["Nominal trace tolerance \u00b10.24 m.", false],
   ])("reads '0.24 m' in '%s' as a whole value with its unit: %s", (passage, expected) => {
     expect(says(passage, "0.24 m")).toBe(expected);
   });
 
   it("does not read a longer number as the one expected, and takes the phrase literally", () => {
+    expect(says("a survey line of 240 m", "240 m")).toBe(true);
+    expect(says("a survey line of 1,240 m", "240 m")).toBe(false);
+    expect(says("a chainage of 1,240", "1")).toBe(false);
+    expect(says("on lines 1, 240 m apart", "240 m")).toBe(true);
     expect(says("version 1.2", "version 1.2")).toBe(true);
     expect(says("version 1.2.", "version 1.2")).toBe(true);
     expect(says("version 1.2.5", "version 1.2")).toBe(false);
