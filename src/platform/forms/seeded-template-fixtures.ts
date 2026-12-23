@@ -1,4 +1,5 @@
 import type { FormTemplateRow } from "./template-schema";
+import { ServiceKey } from "@/contracts/keys";
 
 /**
  * Test-only fixtures mirroring the three M1 platform-seeded rows in `supabase/seed.sql`
@@ -10,7 +11,7 @@ export const SEEDED_FORM_TEMPLATE_ROWS: readonly FormTemplateRow[] = [
     id: "80000000-0000-4000-8000-000000000001",
     organisation_id: "11111111-1111-4111-8111-111111111111",
     scope: "platform",
-    service_key: "uav-compliance",
+    service_key: ServiceKey.parse("uav-compliance"),
     name: "UAV pre-flight check (synthetic)",
     description: "Before-flight airframe, battery and weather check, captured as a knowledge record.",
     version: "v1",
@@ -39,7 +40,7 @@ export const SEEDED_FORM_TEMPLATE_ROWS: readonly FormTemplateRow[] = [
     id: "80000000-0000-4000-8000-000000000002",
     organisation_id: "11111111-1111-4111-8111-111111111111",
     scope: "platform",
-    service_key: "uav-compliance",
+    service_key: ServiceKey.parse("uav-compliance"),
     name: "Site A field observation (synthetic)",
     description: "What a crew saw on Site A; confidential, so it stays inside the project audience.",
     version: "v1",
@@ -66,7 +67,7 @@ export const SEEDED_FORM_TEMPLATE_ROWS: readonly FormTemplateRow[] = [
     id: "80000000-0000-4000-8000-000000000003",
     organisation_id: "22222222-2222-4222-8222-222222222222",
     scope: "platform",
-    service_key: "gpr",
+    service_key: ServiceKey.parse("gpr"),
     name: "GPR field log (synthetic)",
     description: "One line of a ground-penetrating radar survey: line id and pass count.",
     version: "v1",
