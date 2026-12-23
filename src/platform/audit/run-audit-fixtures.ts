@@ -71,6 +71,7 @@ export function createFakeRunAuditDb() {
 
   function answer(call: FakeCall): Row[] {
     const v = call.values;
+    if (["begin", "set local role toi_run_audit", "commit", "rollback"].includes(call.sql)) return [];
     const name = /run_audit\.([a-z_]+_v1)\(/.exec(call.sql)?.[1];
     const [org, run] = v;
     switch (name) {

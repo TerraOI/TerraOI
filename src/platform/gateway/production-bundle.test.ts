@@ -2,6 +2,7 @@ import { inspect } from "node:util";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { DEFAULT_TASK_CHAIN_ORDER, TaskClass } from "@/contracts/provider-route";
 import type { TenantContext } from "@/contracts/tenant-context";
 
 import { callModelGateway, type ModelCallInput } from "./call";
@@ -29,6 +30,7 @@ const AUDIT = db("audit");
 const ENV = {
   CONFIG_DB: CONFIG,
   BUDGET_DB: BUDGET,
+  RUN_AUDIT_DB: AUDIT,
   TOI_LOCAL_BOX_BASE_URL: "https://box.invalid",
   TOI_LOCAL_BOX_ACCESS_CLIENT_ID: "sentinel-box-id",
   TOI_LOCAL_BOX_ACCESS_CLIENT_SECRET: "sentinel-box-secret",
@@ -52,10 +54,30 @@ type Answer = (values: unknown[]) => Row[];
 
 const EVERY_CLASS = ["local_box", "workers_ai", "claude", "deepseek", "openrouter"];
 
+/** Every stored route of the fixture providers, in DEFAULT_TASK_CHAIN_ORDER's order (#803). */
+function routePositions(): { taskClass: string; providerKey: string; routePosition: number }[] {
+  const { providers } = testConfiguration();
+  return TaskClass.options.flatMap((taskClass) =>
+    providers
+      .filter((provider) => provider.taskClasses.includes(taskClass))
+      .map((provider) => provider.providerKey)
+      .sort((a, b) => rank(taskClass, a) - rank(taskClass, b))
+      .map((providerKey, index) => ({ taskClass, providerKey, routePosition: index + 1 })),
+  );
+}
+
+function rank(taskClass: TaskClass, providerKey: string): number {
+  const order: readonly string[] = DEFAULT_TASK_CHAIN_ORDER[taskClass];
+  const index = order.indexOf(providerKey);
+  return index === -1 ? order.length : index;
+}
+
 function fakeDatabases(overrides: Record<string, Answer> = {}) {
   const { providers, endpoints, clearance, matrixRevision, circuit } = testConfiguration();
   const answers: Record<string, Answer> = {
-    load_gateway_configuration_v1: () => [{ providers, endpoints, clearance, matrixRevision, circuit }],
+    load_gateway_configuration_v2: () => [
+      { providers, endpoints, clearance, matrixRevision, circuit, routePositions: routePositions() },
+    ],
     load_tenant_provider_policy_v1: ([organisationId]) => [
       {
         organisation_id: organisationId,
@@ -73,12 +95,15 @@ function fakeDatabases(overrides: Record<string, Answer> = {}) {
   };
   const clients: { binding: ConfigDbBinding; ended: boolean }[] = [];
   const calls: { fn: string; values: unknown[]; binding: ConfigDbBinding }[] = [];
+  const roles: { sql: string; binding: ConfigDbBinding }[] = [];
   const openSql = (binding: ConfigDbBinding): ConfigSql => {
     const client = { binding, ended: false };
     clients.push(client);
     const sql = async (strings: TemplateStringsArray, ...values: unknown[]) => {
       if (client.ended) throw new Error("used after it was closed");
-      const fn = /\b(\w+_v1)\(/.exec(strings.join("?"))?.[1];
+      const text = strings.join("?").replace(/\s+/g, " ").trim();
+      if (text.startsWith("set local role")) roles.push({ sql: text, binding });
+      const fn = /\b(\w+_v[12])\(/.exec(text)?.[1];
       if (fn === undefined) return [];
       calls.push({ fn, values, binding });
       return answers[fn]?.(values) ?? [];
@@ -89,7 +114,7 @@ function fakeDatabases(overrides: Record<string, Answer> = {}) {
       },
     }) as ConfigSql;
   };
-  return { openSql, clients, calls, callsTo: (fn: string) => calls.filter((call) => call.fn === fn) };
+  return { openSql, clients, calls, roles, callsTo: (fn: string) => calls.filter((call) => call.fn === fn) };
 }
 
 const chatReply = { choices: [{ message: { content: "ok" }, finish_reason: "stop" }] };
@@ -142,14 +167,12 @@ async function harness(options: {
   context?: TenantContext;
   sql?: Record<string, Answer>;
   failing?: readonly string[];
-  runAuditDb?: ConfigDbBinding | null;
 } = {}) {
   const databases = fakeDatabases(options.sql);
   const network = fakeNetwork(options.failing);
   const create = await freshBuilder();
   const build = (context = options.context ?? syntheticContext()) =>
     create(options.env ?? ENV, context, {
-      runAuditDb: options.runAuditDb === undefined ? AUDIT : options.runAuditDb,
       openSql: databases.openSql,
       fetchImpl: network.fetchImpl,
     });
@@ -182,7 +205,8 @@ describe("createProductionGatewayBundle: a configured environment", () => {
     expect(network.hosts()).toEqual([HOSTS.local_box]);
     expect(bundle.config).toEqual(testConfiguration());
     const bindingOf = (fn: string) => databases.callsTo(fn).map((call) => call.binding);
-    expect(bindingOf("load_gateway_configuration_v1")).toEqual([CONFIG]);
+    expect(bindingOf("load_gateway_configuration_v2")).toEqual([CONFIG]);
+    expect(bindingOf("load_gateway_configuration_v1")).toEqual([]);
     expect(bindingOf("provider_switch_state_v1")).toEqual([CONFIG]);
     expect(bindingOf("reserve_v1")).toEqual([BUDGET]);
     expect(bindingOf("reconcile_v1")).toEqual([BUDGET]);
@@ -236,13 +260,69 @@ describe("createProductionGatewayBundle: a configured environment", () => {
     expect(await ask(bundle, { dataClass: "public" })).toMatchObject({ ok: true });
   });
 
-  it("reads the run audit from RUN_AUDIT_DB when no binding argument is given (#831)", async () => {
+  it("returns the clearance already narrowed, so a call that leaves out tenantPolicy cannot widen it (#825 N1)", async () => {
+    const policy = { public: EVERY_CLASS, internal: ["local_box"], client_confidential: ["local_box"], restricted: ["local_box"] };
+    const { network, build } = await harness({
+      failing: [HOSTS.local_box],
+      sql: {
+        load_tenant_provider_policy_v1: ([id]) => [{ organisation_id: id, policy_recorded: true, policy }],
+      },
+    });
+    const bundle = present(await build());
+    expect(bundle.config.clearance.internal).toEqual(["local_box"]);
+    expect(await ask(bundle, { dataClass: "internal", tenantPolicy: undefined })).toMatchObject({ ok: false });
+    expect(network.hosts()).toEqual([HOSTS.local_box]);
+  });
+
+  it("keeps OpenRouter's reviewed model pin when the endpoint row names another model (#825 N2)", async () => {
+    const { providers, endpoints, clearance, matrixRevision, circuit } = testConfiguration();
+    const { network, build } = await harness({
+      failing: [HOSTS.local_box, HOSTS.workers_ai, HOSTS.claude, HOSTS.deepseek],
+      sql: {
+        load_gateway_configuration_v2: () => [
+          {
+            providers,
+            endpoints: endpoints.map((endpoint) =>
+              endpoint.providerKey === "openrouter" ? { ...endpoint, model: "unreviewed-upstream" } : endpoint,
+            ),
+            clearance,
+            matrixRevision,
+            circuit,
+            routePositions: routePositions(),
+          },
+        ],
+      },
+    });
+    const result = await ask(present(await build()), { dataClass: "public" });
+    expect(result).toMatchObject({ ok: false });
+    expect(network.hosts()).not.toContain(HOSTS.openrouter);
+  });
+
+  it("the default fetch wrapper follows no redirect (#825 N2)", async () => {
+    const network = fakeNetwork();
+    const globalFetch = vi.spyOn(globalThis, "fetch").mockImplementation(network.fetchImpl as typeof fetch);
+    try {
+      const databases = fakeDatabases();
+      const create = await freshBuilder();
+      const bundle = present(await create(ENV, syntheticContext(), { openSql: databases.openSql }));
+      expect(await ask(bundle)).toMatchObject({ ok: true, providerKey: "local_box" });
+      expect(network.hosts()).toEqual([HOSTS.local_box]);
+      expect(network.requests.map((request) => request.redirect)).toEqual(["manual"]);
+    } finally {
+      globalFetch.mockRestore();
+    }
+  });
+
+  it("reads the run audit from RUN_AUDIT_DB, as toi_run_audit (#831)", async () => {
     const databases = fakeDatabases();
     const create = await freshBuilder();
-    const bundle = present(await create({ ...ENV, RUN_AUDIT_DB: AUDIT }, syntheticContext(), { openSql: databases.openSql, fetchImpl: fakeNetwork().fetchImpl }));
+    const bundle = present(await create(ENV, syntheticContext(), { openSql: databases.openSql, fetchImpl: fakeNetwork().fetchImpl }));
     expect(await ask(bundle)).toMatchObject({ ok: true });
     expect(databases.callsTo("append_attempt_v1").map((call) => call.binding)).toEqual([AUDIT]);
-    expect(await create(ENV, syntheticContext(), { openSql: databases.openSql, fetchImpl: fakeNetwork().fetchImpl })).toBeNull();
+    expect(databases.roles.filter((role) => role.binding === AUDIT).map((role) => role.sql)).toEqual(
+      expect.arrayContaining(["set local role toi_run_audit"]),
+    );
+    expect(databases.roles.filter((role) => role.binding === AUDIT).every((role) => role.sql === "set local role toi_run_audit")).toBe(true);
   });
 });
 
@@ -252,23 +332,37 @@ describe("createProductionGatewayBundle: fails closed (#297 D-8, D-9)", () => {
     throw new Error(`terminated ${CONFIG.connectionString}`);
   };
 
-  it.each<[string, Parameters<typeof harness>[0]]>([
-    ["CONFIG_DB unbound", { env: without("CONFIG_DB") }],
-    ["CONFIG_DB with a blank connection string", { env: { ...ENV, CONFIG_DB: { connectionString: " " } } }],
-    ["BUDGET_DB unbound (null meter)", { env: without("BUDGET_DB") }],
-    ["BUDGET_DB with a blank connection string", { env: { ...ENV, BUDGET_DB: { connectionString: "" } } }],
-    ["no durable run audit", { runAuditDb: null }],
-    ["a run audit with a blank connection string", { runAuditDb: { connectionString: "" } }],
-  ])("%s: no bundle, and no database is opened", async (_label, options) => {
+  it.each<[string, Parameters<typeof harness>[0], string]>([
+    ["CONFIG_DB unbound", { env: without("CONFIG_DB") }, "config_db_unbound"],
+    ["CONFIG_DB with a blank connection string", { env: { ...ENV, CONFIG_DB: { connectionString: " " } } }, "config_db_unbound"],
+    ["BUDGET_DB unbound (null meter)", { env: without("BUDGET_DB") }, "budget_db_unbound"],
+    ["BUDGET_DB with a blank connection string", { env: { ...ENV, BUDGET_DB: { connectionString: "" } } }, "budget_db_unbound"],
+    ["RUN_AUDIT_DB unbound (no durable run audit)", { env: without("RUN_AUDIT_DB") }, "run_audit_unbound"],
+    ["RUN_AUDIT_DB with a blank connection string", { env: { ...ENV, RUN_AUDIT_DB: { connectionString: "" } } }, "run_audit_unbound"],
+  ])("%s: no bundle, no database is opened, and the log names why (#825 N3)", async (_label, options, reason) => {
     const { databases, build } = await harness(options);
     expect(await build()).toBeNull();
     expect(databases.clients).toHaveLength(0);
     expect(logged).toHaveBeenCalledTimes(1);
+    expect(logged).toHaveBeenCalledWith("gateway bundle unavailable", { reason });
   });
 
   it.each<[string, Record<string, Answer>]>([
-    ["a failed configuration read", { load_gateway_configuration_v1: throwing }],
-    ["a malformed configuration", { load_gateway_configuration_v1: () => [{ providers: [] }] }],
+    ["a failed configuration read", { load_gateway_configuration_v2: throwing }],
+    ["a malformed configuration", { load_gateway_configuration_v2: () => [{ providers: [] }] }],
+    ["a table whose route_position disagrees with the code order (#803)", {
+      load_gateway_configuration_v2: () => {
+        const { providers, endpoints, clearance, matrixRevision, circuit } = testConfiguration();
+        const rows = routePositions().map((row) =>
+          row.taskClass === "compose" && row.providerKey === "local_box"
+            ? { ...row, routePosition: 2 }
+            : row.taskClass === "compose" && row.providerKey === "workers_ai"
+              ? { ...row, routePosition: 1 }
+              : row,
+        );
+        return [{ providers, endpoints, clearance, matrixRevision, circuit, routePositions: rows }];
+      },
+    }],
     ["a failed tenant-policy read", { load_tenant_provider_policy_v1: throwing }],
     ["no recorded tenant policy", { load_tenant_provider_policy_v1: ([id]) => [{ organisation_id: id, policy_recorded: false, policy: {} }] }],
   ])("%s: no bundle, and one scrubbed log line", async (_label, sql) => {
@@ -380,9 +474,9 @@ describe("createProductionGatewayBundle: per request (AGENTS.md §4.1, #297 D-12
     let cooldownMs = 30_000;
     const row = () => {
       const { providers, endpoints, clearance, matrixRevision, circuit } = testConfiguration({ cooldownMs });
-      return [{ providers, endpoints, clearance, matrixRevision, circuit }];
-    };
-    const { build } = await harness({ sql: { load_gateway_configuration_v1: row } });
+        return [{ providers, endpoints, clearance, matrixRevision, circuit, routePositions: routePositions() }];
+      };
+      const { build } = await harness({ sql: { load_gateway_configuration_v2: row } });
     const first = present(await build());
     expect(present(await build()).health).toBe(first.health);
     cooldownMs = 5_000;

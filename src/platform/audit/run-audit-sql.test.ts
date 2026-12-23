@@ -26,12 +26,15 @@ describe("createRunAuditStoreFromSql", () => {
     expect(createRunAuditStoreFromSql({ binding: null })).toBeNull();
   });
 
-  it("calls run_audit functions only, with every value bound, and closes each client", async () => {
+  it("calls run_audit functions only, as toi_run_audit, with every value bound, and closes each client", async () => {
     const { db, store } = setup();
     await commitRunResult(store, commitInput());
     await store.listAttempts(ORG, RUN);
     await recordRunOutcome(store, ORG, RUN, "delivered");
+    const statements = db.calls.map((call) => call.sql);
+    expect(statements.filter((sql) => sql === "set local role toi_run_audit").length).toBe(db.state.opened);
     for (const call of db.calls) {
+      if (["begin", "set local role toi_run_audit", "commit", "rollback"].includes(call.sql)) continue;
       expect(call.sql).toMatch(/run_audit\.[a-z_]+_v1\(/);
       expect(call.sql).not.toMatch(/public\.|insert |update |delete /i);
       expect(call.sql).not.toContain(ORG);
@@ -59,7 +62,7 @@ describe("createRunAuditStoreFromSql", () => {
         ...extra,
       },
     });
-    const values = db.calls.at(-1)!.values;
+    const values = db.calls.filter((call) => call.sql.includes("run_audit.commit_run_v1(")).at(-1)!.values;
     expect(values[6]).toBe(5);
     expect(JSON.parse(values[12] as string)).toEqual([{ providerKey: "claude", reason: "switched_off" }]);
     expect(JSON.parse(values[13] as string)).toEqual({
@@ -75,7 +78,8 @@ describe("createRunAuditStoreFromSql", () => {
   it("stores null, not an empty list, when no route was recorded", async () => {
     const { db, store } = setup();
     await commitRunResult(store, commitInput());
-    expect(db.calls.at(-1)!.values.slice(11, 14)).toEqual([null, null, null]);
+    const commit = db.calls.filter((call) => call.sql.includes("run_audit.commit_run_v1(")).at(-1)!;
+    expect(commit.values.slice(11, 14)).toEqual([null, null, null]);
   });
 
   it("refuses a run that is not a chat run of the organisation, loudly (eval runs, other tenants)", async () => {
