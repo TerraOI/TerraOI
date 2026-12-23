@@ -2,7 +2,7 @@
 -- Ruling S6 (2026-11-18) and the 2026-12-06 packet ruling: the dashboard product's own NOLOGIN role
 -- reads aggregate, content-free rows; anon, authenticated and service_role get 42501 on every object.
 -- Written first: red until 20261217224000_ops_metrics.sql lands. 56-60 and the three run-audit
--- functions are 20261223120000_ops_metrics_run_audit.sql.
+-- functions are 20261223121000_ops_metrics_run_audit.sql.
 --
 -- All fixtures are synthetic. now() is fixed for the transaction, so ages are exact. Every content
 -- field a metric could leak carries the marker `opsleak`, which tests 50 and 51 look for.
