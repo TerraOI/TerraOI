@@ -79,6 +79,9 @@ function recordingLedger(overrides: Partial<BudgetLedgerExec> = {}, order: strin
   return { ledger, reserved, closed, order };
 }
 
+/** What Node's `fetch` carries as the cause of a failed connection. */
+const withCode = (code: string) => Object.assign(new Error(`synthetic ${code}`), { code });
+
 /** What `postgres` throws for a SQLSTATE the ledger raises. */
 const sqlError = (code: string) => Object.assign(new Error("synthetic ledger error"), { code });
 
@@ -155,6 +158,7 @@ describe("embedPinned — the pinned route", () => {
     expect(await embedPinned({ job: JOB, index: INDEX, chunks: [chunk(1)] }, h.deps)).toEqual({
       outcome: "route_unavailable",
       reason: "index_route_mismatch",
+      booked: false,
     });
     expect(h.sent).toEqual([]);
   });
@@ -162,7 +166,7 @@ describe("embedPinned — the pinned route", () => {
   it("never falls back to another provider's adapter", async () => {
     const h = harness();
     const result = await embedPinned({ job: JOB, index: { ...INDEX, providerKey: "local_box" }, chunks: [chunk(1)] }, h.deps);
-    expect(result).toEqual({ outcome: "route_unavailable", reason: "no_adapter" });
+    expect(result).toEqual({ outcome: "route_unavailable", reason: "no_adapter", booked: false });
     expect(h.sent).toEqual([]);
   });
 
@@ -171,6 +175,7 @@ describe("embedPinned — the pinned route", () => {
     expect(await embedPinned({ job: JOB, index: { ...INDEX, status }, chunks: [chunk(1)] }, h.deps)).toEqual({
       outcome: "route_unavailable",
       reason: "index_not_active",
+      booked: false,
     });
     expect(h.sent).toEqual([]);
   });
@@ -218,6 +223,7 @@ describe("embedPinned — the provider kill switch (#297 D-14)", () => {
     expect(await embedPinned({ job: JOB, index: INDEX, chunks: [chunk(1)] }, h.deps)).toEqual({
       outcome: "route_unavailable",
       reason: "switched_off",
+      booked: false,
     });
     expect(h.sent).toEqual([]);
   });
@@ -230,6 +236,7 @@ describe("embedPinned — the provider kill switch (#297 D-14)", () => {
     expect(await embedPinned({ job: JOB, index: INDEX, chunks: [chunk(1)] }, h.deps)).toEqual({
       outcome: "route_unavailable",
       reason: "provider_switch_unreadable",
+      booked: false,
     });
     expect(h.sent).toEqual([]);
   });
@@ -249,6 +256,7 @@ describe("embedPinned — the switch is read again for each batch", () => {
     expect(await embedPinned({ job: JOB, index: INDEX, chunks: THREE_BATCHES }, h.deps)).toEqual({
       outcome: "route_unavailable",
       reason,
+      booked: true,
     });
     expect(h.sent).toHaveLength(1);
   });
@@ -322,7 +330,7 @@ describe("embedPinned — failures", () => {
   ])("retries a %i a bounded number of times, then reports the outage", async (status, reason) => {
     const h = harness({ reply: () => new Response("synthetic-internal-detail", { status }) });
     const result = await embedPinned({ job: JOB, index: INDEX, chunks: [chunk(1)] }, h.deps);
-    expect(result).toEqual({ outcome: "route_unavailable", reason });
+    expect(result).toEqual({ outcome: "route_unavailable", reason, booked: status === 503 });
     expect(h.sent).toHaveLength(MAX_BATCH_TRIES);
     expect(h.sleeps).toHaveLength(MAX_BATCH_TRIES - 1);
   });
@@ -354,6 +362,7 @@ describe("embedPinned — failures", () => {
     expect(await embedPinned({ job: JOB, index: INDEX, chunks: [chunk(1)] }, h.deps)).toEqual({
       outcome: "route_unavailable",
       reason: "empty_reply",
+      booked: true,
     });
     expect(h.sent).toHaveLength(MAX_BATCH_TRIES);
     expect(EMBED_FAILURE_SCOPE.empty_reply).toBe("document");
@@ -370,6 +379,7 @@ describe("embedPinned — failures", () => {
     expect(await embedPinned({ job: JOB, index: INDEX, chunks }, h.deps)).toEqual({
       outcome: "route_unavailable",
       reason: "provider_denied",
+      booked: true,
     });
     expect(h.sent).toHaveLength(2);
   });
@@ -389,14 +399,15 @@ describe("embedPinned — failures", () => {
     [401, "provider_denied"],
     [403, "provider_denied"],
     [400, "request_rejected"],
-    [404, "request_rejected"],
+    [404, "route_not_found"],
     [413, "request_rejected"],
     [422, "request_rejected"],
-  ])("tells a refused key from a refused request: %i is %s", async (status, reason) => {
+  ])("tells a refused key or a missing route from a refused request: %i is %s", async (status, reason) => {
     const h = harness({ reply: () => new Response("", { status }) });
     expect(await embedPinned({ job: JOB, index: INDEX, chunks: [chunk(1)] }, h.deps)).toEqual({
       outcome: "route_unavailable",
       reason,
+      booked: false,
     });
     expect(h.sent).toHaveLength(1);
   });
@@ -413,6 +424,7 @@ describe("embedPinned — failures", () => {
       "provider_denied",
       "provider_switch_unreadable",
       "rate_limited",
+      "route_not_found",
       "server_error",
       "switched_off",
     ]);
@@ -443,6 +455,7 @@ describe("embedPinned — failures", () => {
     expect(await embedPinned({ job: JOB, index: INDEX, chunks: [chunk(1)] }, h.deps)).toEqual({
       outcome: "route_unavailable",
       reason: "provider_denied",
+      booked: false,
     });
     expect(h.sent).toEqual([]);
   });
@@ -490,6 +503,30 @@ describe("the embedding adapter — a reply that breaks off, over a real loopbac
     expect(outcome).toEqual({ ok: false, kind: "connection", possiblyBilled: true });
   });
 
+  // #703 E3: only a connection that was certainly never made is free.
+  it("a connection cut after the request was sent, before any reply, is possibly billed", async () => {
+    const outcome = await ask((request) => request.socket.destroy(), 10_000);
+    expect(outcome).toEqual({ ok: false, kind: "connection", possiblyBilled: true });
+  });
+
+  it("a refused connection is free", async () => {
+    const server = createServer();
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as AddressInfo;
+    await new Promise((resolve) => server.close(resolve));
+    const adapter = createWorkersAiEmbeddingAdapter({
+      accountId: "synthetic-account",
+      apiToken: () => TOKEN,
+      route: ROUTE,
+      fetchImpl: (_url, init) => fetch(`http://127.0.0.1:${port}/`, init),
+    });
+    expect(await adapter.embed({ texts: ["synthetic"], timeoutMs: 10_000 })).toEqual({
+      ok: false,
+      kind: "connection",
+      possiblyBilled: false,
+    });
+  });
+
   it("a 503 whose body is cut is still a server error", async () => {
     const outcome = await ask((_request, response) => {
       response.writeHead(503, { "content-length": "500" });
@@ -516,7 +553,7 @@ describe("embedPinned — one deadline for the whole document", () => {
     await vi.advanceTimersByTimeAsync(999);
     expect(result).toBeUndefined();
     await vi.advanceTimersByTimeAsync(1);
-    expect(result).toEqual({ outcome: "route_unavailable", reason: "provider_switch_unreadable" });
+    expect(result).toEqual({ outcome: "route_unavailable", reason: "provider_switch_unreadable", booked: false });
     expect(h.sent).toEqual([]);
     expect(vi.getTimerCount()).toBe(0);
   });
@@ -531,7 +568,7 @@ describe("embedPinned — one deadline for the whole document", () => {
       },
     });
     const result = await embedPinned({ job: JOB, index: INDEX, chunks: TWO_BATCHES, deadlineMs: 1_000 }, h.deps);
-    expect(result).toEqual({ outcome: "route_unavailable", reason: "timeout" });
+    expect(result).toEqual({ outcome: "route_unavailable", reason: "timeout", booked: true });
     expect(h.sent).toHaveLength(1);
   });
 
@@ -549,7 +586,7 @@ describe("embedPinned — one deadline for the whole document", () => {
       result = r;
     });
     await vi.advanceTimersByTimeAsync(10_000);
-    expect(result).toEqual({ outcome: "route_unavailable", reason });
+    expect(result).toEqual({ outcome: "route_unavailable", reason, booked: true });
     expect(h.sent).toHaveLength(1);
   });
 
@@ -561,7 +598,7 @@ describe("embedPinned — one deadline for the whole document", () => {
       },
     });
     const result = await embedPinned({ job: JOB, index: INDEX, chunks: TWO_BATCHES, deadlineMs: 1_000 }, h.deps);
-    expect(result).toEqual({ outcome: "route_unavailable", reason: "timeout" });
+    expect(result).toEqual({ outcome: "route_unavailable", reason: "timeout", booked: false });
     expect(h.sent).toHaveLength(2);
   });
 
@@ -573,7 +610,7 @@ describe("embedPinned — one deadline for the whole document", () => {
       },
     });
     const result = await embedPinned({ job: JOB, index: INDEX, chunks: [chunk(1)], deadlineMs: 1_000 }, h.deps);
-    expect(result).toEqual({ outcome: "route_unavailable", reason: "timeout" });
+    expect(result).toEqual({ outcome: "route_unavailable", reason: "timeout", booked: true });
     expect(h.sent).toHaveLength(1);
   });
 });
@@ -642,8 +679,12 @@ describe("embedPinned — every request is reserved and closed (plan §12.3; #70
   it.each<[string, () => Response | Promise<Response>, "released" | "ambiguous"]>([
     ["a refused key", () => new Response("", { status: 401 }), "released"],
     ["a rejected request", () => new Response("", { status: 422 }), "released"],
+    ["a missing route", () => new Response("", { status: 404 }), "released"],
     ["a rate limit", () => new Response("", { status: 429 }), "released"],
-    ["no connection", () => Promise.reject(new TypeError("synthetic")), "released"],
+    ["a refused connection", () => Promise.reject(new TypeError("synthetic", { cause: withCode("ECONNREFUSED") })), "released"],
+    ["a failed DNS lookup", () => Promise.reject(new TypeError("synthetic", { cause: withCode("ENOTFOUND") })), "released"],
+    ["a connection error that does not say whether anything was sent", () => Promise.reject(new TypeError("synthetic")), "ambiguous"],
+    ["a reset connection", () => Promise.reject(new TypeError("synthetic", { cause: withCode("ECONNRESET") })), "ambiguous"],
     ["a server error", () => new Response("", { status: 500 }), "ambiguous"],
     ["an empty 200", () => new Response(""), "ambiguous"],
     ["an unusable 200", () => new Response("<html>"), "ambiguous"],
@@ -669,12 +710,78 @@ describe("embedPinned — every request is reserved and closed (plan §12.3; #70
       },
     });
     const h = harness({ ledger: m.ledger });
-    expect(await embedPinned({ job: JOB, index: INDEX, chunks: [chunk(1)] }, h.deps)).toEqual({ outcome: "route_unavailable", reason });
+    expect(await embedPinned({ job: JOB, index: INDEX, chunks: [chunk(1)] }, h.deps)).toEqual({ outcome: "route_unavailable", reason, booked: false });
     expect(h.sent).toHaveLength(0);
     expect(m.closed).toHaveLength(0);
   });
 
   const LONG = Array.from({ length: 2 * MAX_BATCH_TEXTS + 1 }, (_, i) => chunk(i));
+
+  // #703 E2: `booked` tells the worker whether this try may have cost anything, because only such a
+  // try has to count towards the cap.
+  describe("says whether the try booked any spend", () => {
+    const tooMany = () => new Response("", { status: 429 });
+    const vectors = (request: Sent) => Response.json({ success: true, result: { data: request.body.text.map(vectorFor) } });
+
+    it.each<[string, () => Response | Promise<Response>, string, boolean]>([
+      ["a server error", () => new Response("", { status: 503 }), "server_error", true],
+      ["a cut connection", () => Promise.reject(new TypeError("synthetic")), "connection", true],
+      ["a timeout", () => Promise.reject(new DOMException("synthetic", "TimeoutError")), "timeout", true],
+      ["a refused connection", () => Promise.reject(new TypeError("synthetic", { cause: withCode("ECONNREFUSED") })), "connection", false],
+      ["a rate limit", tooMany, "rate_limited", false],
+      ["a refused key", () => new Response("", { status: 401 }), "provider_denied", false],
+    ])("%s on the first request: %s, booked %s", async (_name, reply, reason, booked) => {
+      const h = harness({ reply });
+      expect(await embedPinned({ job: JOB, index: INDEX, chunks: [chunk(1)] }, h.deps)).toEqual({ outcome: "route_unavailable", reason, booked });
+    });
+
+    it("a rate limit after an earlier batch was paid for is booked", async () => {
+      const m = recordingLedger();
+      const h = harness({ ledger: m.ledger, reply: (request, attempt) => (attempt === 1 ? vectors(request) : tooMany()) });
+      expect(await embedPinned({ job: JOB, index: INDEX, chunks: LONG }, h.deps)).toEqual({
+        outcome: "route_unavailable",
+        reason: "rate_limited",
+        booked: true,
+      });
+      expect(m.closed.map((c) => c.outcome).sort()).toEqual(["released", "released", "released", "released", "settled"]);
+    });
+
+    it("the provider switched off after an earlier batch was paid for is booked", async () => {
+      let reads = 0;
+      const h = harness({ switches: { states: async (keys) => new Map(keys.map((key) => [key, (reads += 1) > 2 ? "off" : "on"])) } });
+      expect(await embedPinned({ job: JOB, index: INDEX, chunks: LONG }, h.deps)).toEqual({
+        outcome: "route_unavailable",
+        reason: "switched_off",
+        booked: true,
+      });
+      expect(h.sent).toHaveLength(1);
+    });
+
+    it("a release the ledger does not confirm is booked, because the ledger keeps it in full", async () => {
+      const m = recordingLedger({
+        reconcile: async () => {
+          throw new Error("synthetic");
+        },
+      });
+      const h = harness({ ledger: m.ledger, reply: tooMany });
+      expect(await embedPinned({ job: JOB, index: INDEX, chunks: [chunk(1)] }, h.deps)).toEqual({
+        outcome: "route_unavailable",
+        reason: "rate_limited",
+        booked: true,
+      });
+    });
+
+    it("an unsent batch whose release the ledger does not confirm is booked too", async () => {
+      const m = recordingLedger();
+      const reconcile = m.ledger.reconcile;
+      m.ledger.reconcile = async (args) => {
+        if (args.reservationId === "reservation-3") throw new Error("synthetic");
+        return reconcile(args);
+      };
+      const h = harness({ ledger: m.ledger, reply: tooMany });
+      expect(await embedPinned({ job: JOB, index: INDEX, chunks: LONG }, h.deps)).toMatchObject({ reason: "rate_limited", booked: true });
+    });
+  });
 
   it("reserves the whole document before sending any of it", async () => {
     const m = recordingLedger();
@@ -697,7 +804,7 @@ describe("embedPinned — every request is reserved and closed (plan §12.3; #70
       return reserve(args);
     };
     const h = harness({ ledger: m.ledger });
-    expect(await embedPinned({ job: JOB, index: INDEX, chunks: LONG }, h.deps)).toEqual({ outcome: "route_unavailable", reason: "budget_refused" });
+    expect(await embedPinned({ job: JOB, index: INDEX, chunks: LONG }, h.deps)).toEqual({ outcome: "route_unavailable", reason: "budget_refused", booked: false });
     expect(h.sent).toHaveLength(0);
     expect(m.closed.map((c) => [c.reservationId, c.outcome])).toEqual([["reservation-1", "released"], ["reservation-2", "released"]]);
   });
@@ -719,7 +826,7 @@ describe("embedPinned — every request is reserved and closed (plan §12.3; #70
       return reserve(args);
     };
     const h = harness({ ledger: m.ledger, reply: () => new Response("") });
-    expect(await embedPinned({ job: JOB, index: INDEX, chunks: [chunk(1)] }, h.deps)).toEqual({ outcome: "route_unavailable", reason: "empty_reply" });
+    expect(await embedPinned({ job: JOB, index: INDEX, chunks: [chunk(1)] }, h.deps)).toEqual({ outcome: "route_unavailable", reason: "empty_reply", booked: true });
     expect(h.sent).toHaveLength(1);
   });
 
@@ -735,7 +842,7 @@ describe("embedPinned — every request is reserved and closed (plan §12.3; #70
       reply: () => Response.json({ success: false, errors: [{ message: "input is too long" }] }, { status: 400 }),
     });
     const result = await embedPinned({ job: JOB, index: INDEX, chunks: [chunk(1), chunk(2)] }, h.deps);
-    expect(result).toEqual({ outcome: "route_unavailable", reason: "context_overflow" });
+    expect(result).toEqual({ outcome: "route_unavailable", reason: "context_overflow", booked: false });
     expect(EMBED_FAILURE_SCOPE.context_overflow).toBe("document");
   });
 
@@ -784,7 +891,7 @@ describe("embedPinned — every request is reserved and closed (plan §12.3; #70
       const h = harness({ ledger: m.ledger, reply: () => after(850, new Response("", { status: 503 })) });
       const result = embedPinned({ job: JOB, index: INDEX, chunks: [chunk(1)], deadlineMs: 1_000 }, h.deps);
       await vi.advanceTimersByTimeAsync(2_000);
-      expect(await result).toEqual({ outcome: "route_unavailable", reason: "timeout" });
+      expect(await result).toEqual({ outcome: "route_unavailable", reason: "timeout", booked: true });
       expect(h.sent).toHaveLength(1);
       expect(m.closed.map((c) => c.outcome)).toEqual(["ambiguous", "released"]);
     });
@@ -805,7 +912,7 @@ describe("embedPinned — every request is reserved and closed (plan §12.3; #70
       const h = harness({ ledger: m.ledger });
       const result = embedPinned({ job: JOB, index: INDEX, chunks: LONG, deadlineMs: 1_000 }, h.deps);
       await vi.advanceTimersByTimeAsync(5_000);
-      expect(await result).toEqual({ outcome: "route_unavailable", reason: "budget_unavailable" });
+      expect(await result).toEqual({ outcome: "route_unavailable", reason: "budget_unavailable", booked: false });
       expect(h.sent).toHaveLength(0);
       expect(m.closed.map((c) => c.outcome)).toEqual(["released", "released", "released"]);
     });
@@ -817,7 +924,7 @@ describe("embedPinned — every request is reserved and closed (plan §12.3; #70
         result = r;
       });
       await vi.advanceTimersByTimeAsync(1_100);
-      expect(result).toEqual({ outcome: "route_unavailable", reason: "budget_unavailable" });
+      expect(result).toEqual({ outcome: "route_unavailable", reason: "budget_unavailable", booked: false });
     });
 
     it("a ledger that hangs while closing cannot hold the document past its lease", async () => {
@@ -843,7 +950,7 @@ describe("embedPinned — every request is reserved and closed (plan §12.3; #70
       const h = harness({ ledger: m.ledger });
       const result = embedPinned({ job: JOB, index: INDEX, chunks: [chunk(1)] }, h.deps);
       await vi.advanceTimersByTimeAsync(10_000);
-      expect(await result).toEqual({ outcome: "route_unavailable", reason: "budget_unavailable" });
+      expect(await result).toEqual({ outcome: "route_unavailable", reason: "budget_unavailable", booked: false });
       expect(h.sent).toHaveLength(0);
     } finally {
       vi.useRealTimers();
