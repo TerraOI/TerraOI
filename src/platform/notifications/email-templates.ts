@@ -1,6 +1,6 @@
 import { hasUnresolvedPlaceholder, parseHexColor } from "@/platform/branding/brand-rules";
 
-import { tenantEmailLink } from "./email";
+import { tenantEmailLink, type EmailMessage } from "./email";
 import type { EmailBrandFields, EmailSurface } from "./email-branding";
 
 /**
@@ -142,8 +142,8 @@ function colour(value: string): string {
 
 export function renderEmail(surface: EmailSurface, fields: EmailBrandFields, input: EmailTemplateInput = {}): RenderedEmail {
   if (fields.surface !== surface) throw new EmailTemplateError("surface");
-  for (const text of [fields.displayName, fields.senderDisplayName, fields.supportLabel, fields.attributionText]) {
-    // An empty attribution is the normal non-powered value, not a placeholder.
+  for (const text of [fields.displayName, fields.senderDisplayName, fields.supportLabel, fields.attributionText, fields.replyTo ?? ""]) {
+    // No reply-to and an empty attribution are normal values, not placeholders.
     if (text !== "" && hasUnresolvedPlaceholder(text)) throw new EmailTemplateError("placeholder");
   }
 
@@ -185,4 +185,20 @@ export function renderEmail(surface: EmailSurface, fields: EmailBrandFields, inp
     .join("\n");
 
   return { subject: copy.subject, text, html, fallback: fields.fallback };
+}
+
+/**
+ * The `EmailMessage` that `sendEmail` takes for one surface. The reply-to comes only from the fields, and
+ * the key is absent, not empty, when there is none.
+ */
+export function composeEmail(surface: EmailSurface, fields: EmailBrandFields, to: string, input: EmailTemplateInput = {}): EmailMessage {
+  const { subject, text, html } = renderEmail(surface, fields, input);
+  return {
+    to,
+    subject,
+    text,
+    html,
+    senderDisplayName: fields.senderDisplayName,
+    ...(fields.replyTo === null ? {} : { replyTo: fields.replyTo }),
+  };
 }

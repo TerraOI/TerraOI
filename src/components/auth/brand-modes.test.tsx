@@ -31,7 +31,7 @@ function signIn(brand: SignInBrand, host?: string) {
       status="link_sent"
       magicLinkAction={() => {}}
       passwordAction={() => {}}
-      microsoftHref="/auth/microsoft"
+      microsoftAction={() => {}}
     />
   );
 }
@@ -71,6 +71,20 @@ describe("brand modes", () => {
       ok: false,
       reasons: ["no routing island showing the host"],
     });
+  });
+
+  it.each([
+    ["terraoi", terraoiBrand],
+    ["powered", company1Powered],
+    ["customer", company1Customer],
+  ])("%s mode sign-in links to the legal page on the tenant's own origin", (_mode, brand) => {
+    render(signIn(brand, TENANT_HOST));
+    expect(screen.getByRole("link", { name: "Legal information" }).getAttribute("href")).toBe("/legal");
+  });
+
+  it.each(customerPages)("%s page links to the legal page once", (_name, page) => {
+    render(page(TENANT_HOST));
+    expect(screen.getAllByRole("link", { name: "Legal information" }).map((link) => link.getAttribute("href"))).toEqual(["/legal"]);
   });
 
   it("logo has the brand name as alt text", () => {

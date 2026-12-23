@@ -1,4 +1,6 @@
+import { isUsableAction } from "./form-action";
 import styles from "./sign-in.module.css";
+import type { SignInFormAction } from "./types";
 
 /** Microsoft's four-square logo, per its sign-in branding guidelines. */
 function MicrosoftLogo() {
@@ -12,11 +14,17 @@ function MicrosoftLogo() {
   );
 }
 
-export function MicrosoftButton({ href }: { href: string }) {
+/** A form, not a link: `/auth/entra` accepts only a POST with this host's CSRF token (#557). */
+export function MicrosoftButton({ action, csrfToken }: { action: SignInFormAction | string; csrfToken?: string }) {
+  // A refused string action (off-site path or no CSRF token) renders no form: fail closed (#44).
+  if (!isUsableAction(action, csrfToken)) return null;
   return (
-    <a className={styles.microsoft} href={href}>
-      <MicrosoftLogo />
-      <span>Sign in with Microsoft</span>
-    </a>
+    <form className={styles.form} action={action} method={typeof action === "string" ? "post" : undefined}>
+      {csrfToken ? <input type="hidden" name="csrf_token" value={csrfToken} /> : null}
+      <button className={styles.microsoft} type="submit">
+        <MicrosoftLogo />
+        <span>Sign in with Microsoft</span>
+      </button>
+    </form>
   );
 }

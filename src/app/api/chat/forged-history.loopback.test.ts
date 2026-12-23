@@ -346,11 +346,12 @@ async function sessionHarness(): Promise<{ ports: ChatSessionPorts; cookie: stri
             membershipId: "6a000000-0000-4000-8000-000000000001",
             status: "active",
             roles: ["member"],
-            permittedServiceKeys: [SERVICE_KEY],
+            permittedServiceKeys: [],
             permittedProjectIds: [],
           }
         : null,
     policyRevision: async () => POLICY_REVISION,
+    currentAccess: async () => ({ permittedServiceKeys: [SERVICE_KEY], permittedProjectIds: [], policyRevision: POLICY_REVISION }),
   };
   return { ports, cookie: `${session.cookie.name}=${session.cookie.value}`, hostsLookedUp };
 }
@@ -374,7 +375,7 @@ describe("chatRequest with the production run deps, over two sockets", () => {
     const deps = {
       ...buildChatHttpDeps(env, { hostOptions: {} }),
       session: buildSessionReader(env, {}, harness.ports),
-      catalog: catalogWith({ expertKey: EXPERT_KEY, serviceKey: SERVICE_KEY }),
+      catalogFor: () => catalogWith({ expertKey: EXPERT_KEY, serviceKey: SERVICE_KEY }),
     };
     handler = async (request) => {
       const handled = await chatRequest(request, deps);
@@ -473,13 +474,13 @@ describe("chatRequest with the production run deps, over two sockets", () => {
       expect(frame.event).toBe("progress");
       expect(PROGRESS_TYPES).toContain(frame.data.type);
     }
-    // NOT_WIRED_SEARCH gives no packs and the gateway is null: the answer is the expert's own
-    // published no_evidence sentence, with no claims (§9.3).
+    // The expert has no collection bindings yet, so the search is refused before it is dialled: the
+    // answer is the expert's own published unavailable sentence, with no claims (§9.3, ADR-0009).
     expect(last?.data).toMatchObject({
-      status: "refused",
-      refusalKey: "no_evidence",
+      status: "unavailable",
+      refusalKey: "unavailable",
       claims: [],
-      summary: findExpert(EXPERT_KEY)?.refusalTemplates.no_evidence,
+      summary: findExpert(EXPERT_KEY)?.refusalTemplates.unavailable,
     });
   });
 

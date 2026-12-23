@@ -244,3 +244,35 @@ describe("createPostgresUploadStore.registerVersion — SQLSTATE refusals", () =
     await expect(store.registerVersion(REGISTER)).rejects.toThrow("register_source_version_v1 unavailable");
   });
 });
+
+describe("createPostgresUploadStore.findStatus", () => {
+  const ASK = { uploadId: UPLOAD, organisationId: ORG_A };
+  const row = (o_version_state: string, o_waiting_for_box: unknown) =>
+    jsonResponse(200, [{ o_version_state, o_waiting_for_box }]);
+
+  it("returns the state and whether the job waits for the box", async () => {
+    const { store, sent } = storeAnswering(() => row("extracting", true));
+    await expect(store.findStatus(ASK)).resolves.toEqual({ versionState: "extracting", waitingForBox: true });
+    expect(sent).toEqual([`${BASE}/rpc/knowledge_upload_status_v1`]);
+  });
+
+  it("no row and a refused scope are the same null", async () => {
+    await expect(storeAnswering(() => jsonResponse(200, [])).store.findStatus(ASK)).resolves.toBeNull();
+    await expect(storeAnswering(() => raised(403, "28000")).store.findStatus(ASK)).resolves.toBeNull();
+  });
+
+  // A withdrawn version is never a row (the RPC withholds it), so its state here is a wrong answer.
+  it.each([
+    ["an unknown state", () => row("somewhere", false)],
+    ["a withdrawn state", () => row("revoked", false)],
+    ["a missing flag", () => row("extracting", null)],
+    ["an extra column", () => jsonResponse(200, [{ o_version_state: "failed", o_waiting_for_box: false, o_note: "x" }])],
+  ])("throws on %s", async (_label, answer) => {
+    await expect(storeAnswering(answer).store.findStatus(ASK)).rejects.toThrow("knowledge_upload_status_v1 shape mismatch");
+  });
+
+  it("throws, with no database text, when the backend failed", async () => {
+    const { store } = storeAnswering(() => raised(500, "XX000"));
+    await expect(store.findStatus(ASK)).rejects.toThrow(/^knowledge_upload_status_v1 unavailable$/);
+  });
+});

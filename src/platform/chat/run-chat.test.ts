@@ -89,7 +89,7 @@ function harness(
   const search = searchReturning({
     packs: options.packs ?? [],
     corpusGenerations: hasPacks ? [1] : [],
-    diagnostics: hasPacks ? "ok" : "not_wired",
+    diagnostics: hasPacks ? "ok" : "no_accessible_evidence",
     mode: hasPacks ? "hybrid" : "lexical_only",
     ...options.retrieval,
   });
@@ -166,10 +166,17 @@ describe("retrieval empty", () => {
     const h = harness({ packs: [] });
     await h.run();
     expect(h.searches).toHaveLength(1);
-    const input = h.searches[0] as { context: { organisationId: string }; serviceKey: string; projectId: string | null };
+    const input = h.searches[0] as {
+      context: { organisationId: string };
+      serviceKey: string;
+      projectId: string | null;
+      collectionIds: string[];
+    };
     expect(input.context.organisationId).toBe(contextFor().organisationId);
     expect(input.serviceKey).toBe("uav-compliance");
     expect(input.projectId).toBeNull();
+    // The definition's own bindings, and nothing made up when it has none (D-13; PR-3c supplies them).
+    expect(input.collectionIds).toEqual([]);
   });
 
   it("a degraded or un-wired lane is labelled in the stream, not taken quietly (§8.1)", async () => {
@@ -179,6 +186,33 @@ describe("retrieval empty", () => {
       (frame): frame is { kind: "progress"; event: ProgressEventValue } => frame.kind === "progress" && frame.event.type === "searching",
     );
     expect(searching.some((frame) => frame.event.type === "searching" && frame.event.retrievalMode === "lexical_only")).toBe(true);
+  });
+});
+
+describe("a search that did not run is not a corpus with nothing in it (ADR-0009 rule 2)", () => {
+  const wired = () => ({ local_box: fakeAdapter("local_box", [answered(candidateJson(), "open-weights-alpha")]) });
+
+  it.each(["backend_failure", "index_unavailable", "not_wired"] as const)(
+    "%s persists unavailable/unavailable and dials no model, whatever came with it",
+    async (diagnostics) => {
+      for (const packs of [[], evidencePack()]) {
+        const h = harness({ packs, scripts: wired(), retrieval: { diagnostics } });
+        const outcome = await h.run();
+        expect(outcome).toMatchObject({ kind: "delivered", status: "unavailable", persisted: true });
+        expect(h.store.completed).toEqual([
+          expect.objectContaining({ status: "unavailable", refusalKey: "unavailable", claims: [] }),
+        ]);
+        expect(answerFrame(h.frames).answer.refusalKey).toBe("unavailable");
+        expect(h.adapterCalls()).toBe(0);
+        expect(h.reservations()).toBe(0);
+      }
+    },
+  );
+
+  it.each(["no_accessible_evidence", "coverage_unknown"] as const)("%s ran and found nothing: refused/no_evidence", async (diagnostics) => {
+    const h = harness({ packs: [], scripts: wired(), retrieval: { diagnostics } });
+    await h.run();
+    expect(h.store.completed).toEqual([expect.objectContaining({ status: "refused", refusalKey: "no_evidence" })]);
   });
 });
 
@@ -388,6 +422,37 @@ describe("the same question asked twice", () => {
     expect(h.adapterCalls()).toBe(0);
   });
 
+  it("a replay of a run still running is answered `unavailable` and executes nothing (#605)", async () => {
+    const store = new RecordingStore();
+    // Another id than the generated one: the run belongs to an earlier request, still in flight.
+    store.answers.startRun = { ok: true, value: RUN_ID };
+    const h = harness({
+      packs: evidencePack(),
+      store,
+      scripts: { local_box: fakeAdapter("local_box", [answered(candidateJson(), "open-weights-alpha")]) },
+    });
+    const outcome = await h.run();
+
+    expect(outcome).toEqual({
+      kind: "delivered",
+      runId: RUN_ID,
+      status: "unavailable",
+      persisted: false,
+      audit: null,
+    });
+    expect(h.frames).toHaveLength(1);
+    const frame = answerFrame(h.frames);
+    expect(frame.persisted).toBe(false);
+    expect(frame.answer.status).toBe("unavailable");
+    expect(frame.answer.refusalKey).toBe("unavailable");
+    expect(frame.answer.claims).toEqual([]);
+    expect(h.searches).toHaveLength(0);
+    expect(h.adapterCalls()).toBe(0);
+    expect(h.reservations()).toBe(0);
+    expect(h.rechecks).toHaveLength(0);
+    expect(h.store.calls.map((call) => call.name)).not.toContain("completeRun");
+  });
+
   it("a reload after a disconnect reads the run by id and never re-runs the question", async () => {
     // The same mechanism the client uses when it reopens `/chat`: the run id it already has.
     const store = new RecordingStore();
@@ -593,6 +658,29 @@ describe("what crosses the wire before the answer", () => {
 });
 
 describe("a fault inside the pipeline delivers nothing that was in flight", () => {
+  it("a rejected search becomes a persisted `unavailable`, never `no_evidence`, and dials no model (#605)", async () => {
+    const h = harness({
+      packs: evidencePack(),
+      scripts: { local_box: fakeAdapter("local_box", [answered(candidateJson(), "open-weights-alpha")]) },
+    });
+    h.deps.search = {
+      search: async () => {
+        throw new Error("synthetic-search-fault");
+      },
+    };
+    const outcome = await h.run();
+
+    expect(outcome).toMatchObject({ kind: "delivered", status: "unavailable", persisted: true });
+    expect(h.store.completed).toHaveLength(1);
+    expect(h.store.completed[0]?.status).toBe("unavailable");
+    expect(h.store.completed[0]?.refusalKey).toBe("unavailable");
+    expect(h.store.completed[0]?.corpusGenerations).toEqual([]);
+    expect(h.rechecks).toHaveLength(1);
+    expect(h.adapterCalls()).toBe(0);
+    expect(answerFrame(h.frames).answer.status).toBe("unavailable");
+    expect(JSON.stringify(h.frames)).not.toContain("synthetic-search-fault");
+  });
+
   it("an unparseable candidate becomes a persisted `unavailable`, never a half-answer", async () => {
     const h = harness({
       packs: evidencePack(),

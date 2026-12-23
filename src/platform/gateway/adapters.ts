@@ -398,7 +398,7 @@ export function createWorkersAiEmbeddingAdapter(options: WorkersAiEmbeddingAdapt
     route,
     async embed({ texts, timeoutMs }) {
       const token = options.apiToken();
-      if (token === undefined || token.length === 0) return { ok: false, kind: "provider_denied" };
+      if (token === undefined || token.length === 0) return { ok: false, kind: "provider_denied", possiblyBilled: false };
       const response = await post(
         url,
         {
@@ -409,18 +409,28 @@ export function createWorkersAiEmbeddingAdapter(options: WorkersAiEmbeddingAdapt
         timeoutMs,
         fetchImpl,
       );
-      if ("failure" in response) return { ok: false, kind: response.failure.kind };
+      if ("failure" in response) return { ok: false, ...response.failure };
 
-      const body = await readOutcomeText(response);
-      if (!response.ok) return { ok: false, kind: classifyStatus(response.status, body).kind };
-      // An empty body is a reply that broke off, not a wrong one: worth another try.
-      if (body.length === 0) return { ok: false, kind: "connection" };
+      if (!response.ok) {
+        const { kind, possiblyBilled } = classifyStatus(response.status, await readOutcomeText(response));
+        const refusedKey = response.status === 401 || response.status === 403;
+        return { ok: false, kind: kind === "provider_denied" && !refusedKey ? "request_rejected" : kind, possiblyBilled };
+      }
+      let body: string;
+      try {
+        body = await response.text();
+      } catch (error) {
+        // The timeout covers the body too: a slow reply may be this document's, a cut socket is not.
+        // Either way the provider had answered 200, so the work may be billed.
+        return { ok: false, kind: classifyThrown(error).kind, possiblyBilled: true };
+      }
+      if (body.length === 0) return { ok: false, kind: "empty_reply", possiblyBilled: true };
       const envelope = asRecord(parseJson(body));
       const vectors =
         envelope?.["success"] === true
           ? vectorsOf(asRecord(envelope["result"])?.["data"], texts.length, route.dimensions)
           : undefined;
-      return vectors === undefined ? { ok: false, kind: "invalid_output" } : { ok: true, vectors };
+      return vectors === undefined ? { ok: false, kind: "invalid_output", possiblyBilled: true } : { ok: true, vectors };
     },
   };
 }

@@ -163,6 +163,7 @@ function depsForResolution(resolution: TenantResolution): UploadDeps {
         throw new Error("upload store unreachable");
       },
       findSession: async () => null,
+      findStatus: async () => null,
       registerVersion: async () => ({ status: "refused", reason: "session_not_found" }),
       recordOutcome: async () => {
         throw new Error("upload store unreachable");
