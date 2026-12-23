@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { z } from "zod";
 
 import { FormTemplate, containsUnsafeFormContent } from "./form-template";
 
@@ -104,5 +105,35 @@ describe("FormTemplate (plan §7.6)", () => {
     expect(
       containsUnsafeFormContent({ type: "object", properties: { a: { description: "see the manual" } } }),
     ).toBe(false);
+  });
+});
+
+/** Every issue the parser raised; `toMatchObject` on the list also pins that there is no other one. */
+const issuesOf = (schema: z.ZodType, value: unknown) => schema.safeParse(value).error?.issues ?? [];
+
+describe("each guard on its own (T-002 audit: these removals used to survive)", () => {
+  it("rejects a URL in a field's help text", () => {
+    const withHelp = (helpText: string) => ({ ...validTemplate(), uiHints: { notes: { helpText } } });
+    expect(issuesOf(FormTemplate, withHelp("See the manual."))).toEqual([]);
+    expect(issuesOf(FormTemplate, withHelp("See https://example.test/doc"))).toMatchObject([
+      {
+        path: ["uiHints"],
+        message: "ui hints cannot contain scripts, custom CSS or remote URLs (§7.6)",
+      },
+    ]);
+  });
+
+  it("rejects an unsafe string inside an array, such as an enum", () => {
+    const withOption = (option: string) => ({
+      ...validTemplate(),
+      jsonSchema: { type: "object", properties: { site: { type: "string", enum: ["north", option] } } },
+    });
+    expect(issuesOf(FormTemplate, withOption("south"))).toEqual([]);
+    expect(issuesOf(FormTemplate, withOption("javascript:alert(1)"))).toMatchObject([
+      {
+        path: ["jsonSchema"],
+        message: "templates cannot contain scripts, custom CSS or remote URLs (§7.6)",
+      },
+    ]);
   });
 });

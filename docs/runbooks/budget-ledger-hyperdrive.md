@@ -22,13 +22,13 @@ F19 reservation authority lives in schema `budget_ledger` as role `toi_budget_le
 ## Procedure · `OWNER`
 
 1. **Login user.** In the staging database, create a login role whose only membership is `IN ROLE toi_budget_ledger`. Generate a password; store it only in the password manager. Do not grant table privileges.
-2. **Hyperdrive.** Create a Hyperdrive config pointed at that login (SSL required). Note the config id in the password manager next to the password — not in git.
-3. **Worker binding.** (For the extraction Worker, see below.) Add to the app Worker's `wrangler.jsonc` `env.staging` (and later production) a Hyperdrive binding named **`BUDGET_DB`** with that config id. Ship the binding name in a PR if the file is not already updated; the id value is environment configuration the owner sets.
+2. **Hyperdrive.** Create a Hyperdrive config pointed at that login (SSL required). The config id is not a credential and goes in `wrangler.jsonc` (owner, 2026-12-22); the password stays in the password manager only.
+3. **Worker binding.** (For the extraction Worker, see below.) Add to the app Worker's `wrangler.jsonc` `env.staging` (and later production) a Hyperdrive binding named **`BUDGET_DB`** with that config id. Ship the name and the id in one PR. For staging, bind it together with the other four, as [staging-bring-up.md step 4](staging-bring-up.md#step-4-hyperdrive-configs-and-bindings) says.
 4. **Smoke (staging).** From a one-off Worker or `wrangler d1`/`psql` session **as that login only**:
    - `select budget_ledger.ensure_account_v1(<synth org>, …)` succeeds for a synthetic ceiling.
    - `select budget_ledger.reserve_v1(…)` returns a reservation id.
    - A direct `select * from public.budget_accounts` as that login fails (no table grant).
-5. **Record.** Append one row to the current `docs/status/YYYY-Www.md`: Hyperdrive config created (yes/no), binding name `BUDGET_DB` present (yes/no), smoke pass/fail. **No passwords, no connection strings, no Hyperdrive ids.**
+5. **Record.** Append one row to the current `docs/status/YYYY-Www.md`: Hyperdrive config created (yes/no), binding name `BUDGET_DB` present (yes/no), smoke pass/fail. **No passwords, no connection strings, no Hyperdrive ids** (the ids belong in `wrangler.jsonc` only).
 
 ## Agent half (no owner credentials)
 

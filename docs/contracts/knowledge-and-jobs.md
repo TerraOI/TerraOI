@@ -65,6 +65,13 @@ replayed or stale message cannot process another tenant's object or resurrect a 
   made from a live lease on its own job and with a named reason code; the box never retargets, and
   nothing can move a job back to `cloud_worker` (#66, #134). Extracted text with page/section/table
   locators lands in `extraction_artifacts`, never in a version's `body_text` (#51).
+- The member who began an upload can read where it is: `GET /api/knowledge/uploads/:uploadId` over
+  `knowledge_upload_status_v1` returns the version state, and the label "Queued for OCR" while the
+  current extract job is queued for the box. It says the job is waiting, not whether the box is
+  running. Every other caller, and an upload that is unfinished or no longer readable, gets one
+  not-found answer. So does a file refused at upload (quarantined or failed before capture), because it
+  never became a version: only the `complete` response carries that reason, so an upload page must keep
+  it and must not read this 404 as "still processing".
 - `executor: local_box` is valid **only** for `extract`: inference and OCR are separate
   processes on the box, and OCR load must not starve chat (§13).
 - `dataClass: restricted` cannot be enqueued in M1 (§12.4). Lifting that needs an ADR.

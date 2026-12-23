@@ -57,7 +57,7 @@ next-env.d.ts
 *.tsbuildinfo
 supabase/.temp/
 supabase/.branches/
-coverage/
+/coverage/
 
 # --- Local agent state (housekeeping 2026-W49 H9) ---
 # Only .claude/commands/ is tracked. Session worktrees, review drafts, agent scratch and the

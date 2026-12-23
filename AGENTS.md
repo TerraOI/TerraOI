@@ -22,6 +22,7 @@ Next.js (App Router) + React + TypeScript on Cloudflare Workers through OpenNext
 | Dev server | `pnpm dev` |
 | **Full local check (run before every PR)** | `pnpm verify` |
 | Unit tests | `pnpm test` |
+| Eval subset (also part of `pnpm test`) | `pnpm eval:ci` |
 | Local database (needs Docker) | `pnpm db:start`, then `pnpm db:reset` |
 | Database tests (pgTAP) | `pnpm db:test` |
 | Regenerate DB types after a migration | `pnpm db:types` (commit the result) |
@@ -31,6 +32,8 @@ Next.js (App Router) + React + TypeScript on Cloudflare Workers through OpenNext
 `pnpm verify` = lint + typecheck + unit tests + structure check + docs link check + Next build. CI also runs the database tests, the Workers build, the lane check and a secret scan.
 
 ## 3. Repository map and lane ownership
+
+**Who is who:** GitHub login `wyu610` is the **supervisor** (repository owner); `wyuinline` is a **builder**. Your role is the login your session is signed in as ([COORDINATION.md, Roles](docs/COORDINATION.md)).
 
 Two builders work in parallel, one per lane. **Edit only your lane's paths plus shared paths.** A PR that touches both lanes fails CI unless it carries the `cross-lane` label with a reason.
 

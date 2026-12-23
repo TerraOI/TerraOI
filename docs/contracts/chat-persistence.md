@@ -58,7 +58,7 @@ The sweep is `chat_maintenance.close_stale_chat_runs()`
 [#562](https://github.com/TerraOI/TerraOI/issues/562)). `pg_cron` runs it hourly, and no request role can. It
 closes a run still `running` after 1 hour: `status = 'unavailable'` and `completed_at` set, with
 `answer_json` and `answer_status` left null and no `messages` row. That null `answer_status` marks a swept
-run. A completion that arrives later is refused like any second completion (035 80-88).
+run. A completion that arrives later is refused like any second completion (035 82-90).
 
 ## What must never be in these rows
 

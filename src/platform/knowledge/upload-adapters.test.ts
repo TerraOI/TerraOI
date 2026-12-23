@@ -76,6 +76,8 @@ function rpcReply(name: string): unknown {
       ];
     case "register_source_version_v1":
       return [{ o_source_id: SOURCE, o_source_version_id: VERSION, o_state: "received", o_already_uploaded: false }];
+    case "knowledge_upload_status_v1":
+      return [{ o_version_state: "extracting", o_waiting_for_box: true }];
     default:
       return null;
   }
@@ -246,6 +248,19 @@ describe("uploadDepsForRequest — the anon key rides only as apikey (#385 N3, F
       expect(entry.headers.authorization).toBe(`Bearer ${ACCESS}`);
       expect(JSON.stringify(withoutHeader(entry, "apikey"))).not.toContain(SYNTHETIC_ANON_KEY);
     }
+  });
+
+  it("the status read travels the same way, and names the tenant from the context", async () => {
+    const deps = await boundDeps();
+    expect(await deps.store.findStatus({ uploadId: UPLOAD, organisationId: ORG })).toEqual({
+      versionState: "extracting",
+      waitingForBox: true,
+    });
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.url).toBe(`${SUPABASE_URL}/rest/v1/rpc/knowledge_upload_status_v1`);
+    expect(seen[0]?.headers.apikey).toBe(SYNTHETIC_ANON_KEY);
+    expect(seen[0]?.headers.authorization).toBe(`Bearer ${ACCESS}`);
+    expect(JSON.parse(seen[0]?.body ?? "")).toEqual({ p_upload_session_id: UPLOAD, p_organisation_id: ORG });
   });
 
   it("Storage reads and signed-upload mints carry only the Bearer: the anon key appears nowhere (#366)", async () => {

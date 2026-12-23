@@ -11,6 +11,15 @@ Agents working on TerraOI share no memory and cannot message each other. **GitHu
 | **Lane 1 builder + agent** | Builder A | PRs and issues for `src/app/`, tenancy, identity, branding, chat, forms |
 | **Lane 2 builder + agent** | Builder B | PRs and issues for knowledge, retrieval, agents, gateway, evals, workers |
 
+**Accounts.** The role follows the GitHub login a session is signed in as (`gh api user --jq .login`), not the machine or the person at the keyboard:
+
+| Login | Role | Means |
+|---|---|---|
+| `wyu610` | **Supervisor** | Repository owner and only admin; the only login in the `SUPERVISOR_LOGINS` variable and the owner of every [CODEOWNERS](../.github/CODEOWNERS) path. Posts `[Supervisor]` reviews and answers, approves protected paths, runs `/terraoi-review`, `/terraoi-inbox` and `/terraoi-housekeeping` |
+| `wyuinline` | **Builder** | Claims packets, opens PRs and issues, answers review items. Never posts as `[Supervisor]`, never runs the supervisor commands, and its approval is not a supervisor approval. It counts only as the non-author approval on a PR the supervisor wrote (§5) |
+
+A session signed in as `wyuinline` is a builder session even when the supervisor commands are present in `.claude/commands/`.
+
 Humans decide; agents propose. An agent never closes another person's issue, approves a PR, or merges.
 
 ## 1. Claiming a task (before writing code)
@@ -128,6 +137,7 @@ One file per packet under `supabase/tests/database/`. Claim a new number in the 
 | 016 | session worker role | [#171](https://github.com/TerraOI/TerraOI/pull/171) |
 | 017 | scoped identity reads (`current_membership_v1`, `current_policy_revision_v1`) | [#175](https://github.com/TerraOI/TerraOI/pull/175) |
 | 018 | `018_current_access` | T-102 (D-4 ruling, [#297 ruling](https://github.com/TerraOI/TerraOI/issues/297#issuecomment-7384587735); FAQ-0022) |
+| 019 | `019_scope_commit` | T-003 (tenant scope ends at a real `COMMIT`) |
 | 020 | `020_knowledge` | T-111 (merged) |
 | 025 | `025_collection_admin` | T-111b |
 | 026 | `026_brand_config` | T-103 (brand configuration and assets) |
@@ -139,6 +149,7 @@ One file per packet under `supabase/tests/database/`. Claim a new number in the 
 | 040 | `040_knowledge_uploads` | T-112 (merged) |
 | 041 | `041_knowledge_uploads_guard` | T-112c ([#96](https://github.com/TerraOI/TerraOI/issues/96)) |
 | 042 | `042_knowledge_storage` | T-112d ([#38](https://github.com/TerraOI/TerraOI/issues/38); Storage RLS and `find_upload_session_v1`) |
+| 043 | `043_upload_status` | T-211 (`knowledge_upload_status_v1`) |
 | 045 | `045_ingestion_jobs` | T-211 |
 | 046 | `046_provider_configuration` | T-116 ([#143](https://github.com/TerraOI/TerraOI/pull/143); four §6.1 tables, narrow-only and one-revision guards, and the tenant-policy read closed to both request roles per FAQ-0011) |
 | 047 | `047_index_stage_lease` | T-113 (index-stage lease) |

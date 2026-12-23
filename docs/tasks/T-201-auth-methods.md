@@ -37,8 +37,8 @@ edited); additive `supabase/seed.sql` fixtures only in the same PR as a new migr
 
 ## Acceptance tests (write first)
 Evidence added 2026-12-22. `NNN` is `supabase/tests/database/NNN_*.test.sql`, then the pgTAP test number
-and its line. pgTAP runs only in CI's `database` job, green on main `4bf6b55c` ([run
-51153270463](https://github.com/TerraOI/TerraOI/actions/runs/51153270463)). An open box names what is
+and its line. pgTAP runs only in CI's `database` job, green on main `9dc6fbca` ([run
+51184794397](https://github.com/TerraOI/TerraOI/actions/runs/51184794397)). An open box names what is
 still unproven.
 
 - [x] positive: `src/platform/identity/password-signin.test.ts` — seeded `owner1@company1.test` signs
@@ -47,19 +47,21 @@ still unproven.
       `Domain`) and `:242`
 - [ ] positive: `src/platform/identity/entra-linking.test.ts` — Entra sign-in with a
       **provider-verified** email matching a pending invitation links to the existing profile: one
-      profile row, one membership, no duplicate identity — not ticked: no test redeems an invitation for
-      an identity that already has a `profiles` row, so "links to the existing profile" is unproven.
-      Proven for a first sign-in: `entra-linking.test.ts:291`; 012: 21-23 (`:451`-`:460`)
+      profile row, one membership, no duplicate identity — not ticked: Supabase
+      attaches the Entra identity to an existing user before our code runs, and only a staging sign-in
+      can show it. Proven: first sign-in `entra-linking.test.ts:291`; 012: 21-23 (`:459`-`:468`); a
+      claim by someone who already has a profile reuses it and adds one membership 84-88
+      (`:972`-`:990`)
 - [x] negative: same file — an unverified provider email is never auto-linked; a Microsoft account
       with no membership row sees only the no-access page; a tenant allow-listed to one Entra tenant
       ID refuses an outside account — `entra-linking.test.ts:312`, `:325`, `:342`
 - [x] negative: `supabase/tests/database/012_auth_methods.test.sql` — a `suspended` or `removed`
       membership cannot scope to the tenant (`28000`) even with a valid session and the right
-      organization id; a link or invite replayed against company2 creates nothing — 012: 3 (`:196`,
-      suspended) and 7 (`:217`, removed), each with a live session (1 `:178`, 6 `:206`); replay on
-      company2 11-15 (`:263`-`:290`), 35-36 (`:535`, `:542`); `entra-linking.test.ts:469`
+      organization id; a link or invite replayed against company2 creates nothing — 012: 3 (`:204`,
+      suspended) and 7 (`:225`, removed), each with a live session (1 `:186`, 6 `:214`); replay on
+      company2 11-15 (`:271`-`:298`), 35-36 (`:543`, `:550`); `entra-linking.test.ts:469`
 - [x] negative: an invite bound to `field2@company1.test` cannot be claimed by another address, and a
-      reset link opened on the wrong host yields no session — 012: 28-29 (`:489`, `:492`);
+      reset link opened on the wrong host yields no session — 012: 28-29 (`:497`, `:500`);
       `password-reset.test.ts:398` (wrong host)
 - [ ] failure: `src/platform/identity/password-reset.test.ts` — reset revokes other sessions; an
       expired, already-used or rate-limited request returns one indistinguishable safe error (no
