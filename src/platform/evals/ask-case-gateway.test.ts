@@ -23,11 +23,12 @@ import {
   providerKeysFromAttempts,
 } from "./ask-case-gateway";
 import { clearanceForEvalCase, runExpertEval } from "./run";
+import { ExpertKey } from "@/contracts/keys";
 
 function approvedFixture(overrides: Partial<EvalCase> & Pick<EvalCase, "caseId">): EvalCase {
   return {
     schemaVersion: 1,
-    expertKey: "uav-expert",
+    expertKey: ExpertKey.parse("uav-expert"),
     status: "approved",
     origin: "expert_written",
     caseType: "answerable",
@@ -174,7 +175,7 @@ describe("createEvalGatewayAsker", () => {
     });
 
     const run = await runExpertEval({
-      expertKey: "uav-expert",
+      expertKey: ExpertKey.parse("uav-expert"),
       expertVersion: "1.0.0-test",
       chainConfig: { compose: FULL_COMPOSE_CHAIN },
       corpusGeneration: "gen-gw",
@@ -207,7 +208,7 @@ describe("createEvalGatewayAsker", () => {
       composeChain: FULL_COMPOSE_CHAIN,
     });
     await runExpertEval({
-      expertKey: "uav-expert",
+      expertKey: ExpertKey.parse("uav-expert"),
       expertVersion: "1.0.0-test",
       chainConfig: { compose: FULL_COMPOSE_CHAIN },
       corpusGeneration: "gen-gw",
