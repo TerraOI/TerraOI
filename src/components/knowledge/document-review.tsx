@@ -181,7 +181,8 @@ function ReviewCard({
       </dl>
       {item.lowOcrConfidence ? (
         <p className={styles.message}>
-          Part of this document is a scan that was hard to read. Compare the text with the original before you approve it.
+          Part of this document is a scan that was hard to read. Ask for the original and compare the text before you
+          approve it: the file cannot be opened here.
         </p>
       ) : null}
       {hasText && item.excerpt !== null ? (
