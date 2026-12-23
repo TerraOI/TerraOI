@@ -39,4 +39,21 @@ describe("the SQL publication gate and evaluatePublishGate (F36, §14.1)", () =>
     }).checks.map((check) => check.id);
     expect(sqlChecks).toEqual([...tsChecks, "evidence_complete"]);
   });
+
+  it("counts a case only while its sources are current and none is synthetic (#817)", () => {
+    const body = newestBody("toi_control.expert_publish_gate_v1(");
+    expect(body).toMatch(/and public\.eval_case_sources_current\(c\.id\) is true/);
+    expect(body).toMatch(/and toi_control\.eval_case_depends_on_synthetic_v1\(c\.id\) is false/);
+  });
+
+  it("keeps the two unrecorded facts null and grants no role execute on the gate (#817)", () => {
+    expect(newestBody("toi_control.eval_run_recall_at_10_v1(")).toMatch(/select null::numeric/);
+    expect(newestBody("toi_control.eval_run_unsupported_claims_v1(")).toMatch(/select null::bigint/);
+    const grants = readdirSync(MIGRATIONS)
+      .filter((name) => name.endsWith(".sql"))
+      .map((name) => readFileSync(join(MIGRATIONS, name), "utf8"))
+      .join("\n")
+      .match(/grant\s+execute\s+on\s+function[^;]*expert_publish_gate_v1[^;]*;/gi);
+    expect(grants).toBeNull();
+  });
 });
