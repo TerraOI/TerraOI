@@ -33,7 +33,9 @@ Next.js (App Router) + React + TypeScript on Cloudflare Workers through OpenNext
 
 ## 3. Repository map and lane ownership
 
-The work is split into two lanes, and every task packet names its lane (`Lane:`). The builder (GitHub login `wyuinline`) works both; the supervisor is `wyu610` ([COORDINATION.md, Roles](docs/COORDINATION.md)). **Edit only the paths of your packet's lane plus shared paths.** A PR that touches both lanes fails CI unless it carries the `cross-lane` label with a reason.
+**Who is who:** GitHub login `wyu610` is the **supervisor** (repository owner); `wyuinline` is the **builder** and works both lanes. Your role is the login your session is signed in as ([COORDINATION.md, Roles](docs/COORDINATION.md)).
+
+The work is split into two lanes, and every task packet names its lane (`Lane:`). **Edit only the paths of your packet's lane plus shared paths.** A PR that touches both lanes fails CI unless it carries the `cross-lane` label with a reason.
 
 | Lane | Owns |
 |---|---|

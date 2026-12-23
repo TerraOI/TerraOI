@@ -10,7 +10,14 @@ Agents working on TerraOI share no memory and cannot message each other. **GitHu
 | **Repository steward** | Claude Code working with the supervisor (`/terraoi-housekeeping`) | Keeps the project organized and understandable: enforces [REPO-STRUCTURE.md](REPO-STRUCTURE.md), reviews the weekly `housekeeping` issue, proposes fixes as `chore/housekeeping-YYYY-Www` PRs. Proposes; the supervisor decides |
 | **Builder + agent** | GitHub login `wyuinline`, working both lanes | PRs and issues for Lane 1 (`src/app/`, tenancy, identity, branding, chat, forms) and Lane 2 (knowledge, retrieval, agents, gateway, evals, workers) |
 
-**A role belongs to a GitHub login.** `wyu610` is the only supervisor login: it is the `SUPERVISOR_LOGINS` value that `main-guard` reads, the owner of every path in [`.github/CODEOWNERS`](../.github/CODEOWNERS), and the assignee of *Question* and *Needs supervisor decision* issues. `wyuinline` is the builder login. An agent has the role of the login it acts as (`gh api user --jq .login`). An agent acting as `wyuinline` never posts a `[Supervisor]` review or answer and never runs the supervisor commands.
+**Accounts.** The role follows the GitHub login a session is signed in as (`gh api user --jq .login`), not the machine or the person at the keyboard:
+
+| Login | Role | Means |
+|---|---|---|
+| `wyu610` | **Supervisor** | Repository owner and only admin; the only login in the `SUPERVISOR_LOGINS` variable and the owner of every [CODEOWNERS](../.github/CODEOWNERS) path. Posts `[Supervisor]` reviews and answers, approves protected paths, runs `/terraoi-review`, `/terraoi-inbox` and `/terraoi-housekeeping` |
+| `wyuinline` | **Builder** | Claims packets, opens PRs and issues, answers review items. Never posts as `[Supervisor]`, never runs the supervisor commands, and its approval is not a supervisor approval. It counts only as the non-author approval on a PR the supervisor wrote (§5) |
+
+A session signed in as `wyuinline` is a builder session even when the supervisor commands are present in `.claude/commands/`.
 
 There is one builder login, so each account reviews the other's work: `wyu610` reviews `wyuinline`'s PRs, and the builder's approval that §5 requires on a `wyu610` code PR is `wyuinline`'s. The two lanes remain as path boundaries ([AGENTS.md §3](../AGENTS.md)), and the lane rules apply to every PR, whoever writes it.
 
