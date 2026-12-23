@@ -102,17 +102,63 @@ describe("the draft keeps what the answer says about itself", () => {
     truncation: ["Two older surveys."],
   };
 
+  const panel = (of: Answer) => (
+    <ChatPanel experts={[{ key: "uav", label: "UAV" }]} initial={{ conversationId: RUN_ID, expertKey: "uav", turns: [{ role: "assistant", answer: of, progress: [] }] }} />
+  );
+
   it("carries every caveat line and the status in the words the chat answer shows", () => {
     // Read from the rendered answer, so a label changed there and not here fails.
-    render(<ChatPanel experts={[{ key: "uav", label: "UAV" }]} initial={{ conversationId: RUN_ID, expertKey: "uav", turns: [{ role: "assistant", answer: qualified, progress: [] }] }} />);
+    render(panel(qualified));
     const heading = screen.getByText("What this answer does not cover");
     const shown = within(heading.closest("details") as HTMLElement).getAllByRole("listitem", { hidden: true }).map((item) => item.textContent ?? "");
-    expect(shown).toHaveLength(4);
+    expect(shown).toHaveLength(3);
     const status = screen.getByText(qualified.summary).nextElementSibling?.firstElementChild?.textContent ?? "";
     expect(status).toMatch(/Partly answered/);
     const lines = submissionDraft(qualified).split("\n");
     expect(lines[0]).toBe(status);
-    for (const line of [...shown, `${heading.textContent}:`]) expect(lines).toContain(line);
+    // The heading, then exactly the lines under it in the chat, in the chat's order.
+    expect(lines.slice(lines.indexOf(`${heading.textContent}:`))).toEqual([`${heading.textContent}:`, ...shown]);
+  });
+
+  it("puts each limitation straight after its own claim, as the chat does, and repeats a shared sentence", () => {
+    // Every limited claim carries the same sentence (#705), and the summary already holds claim C's text.
+    const same = "This statement is not directly supported by the cited sources.";
+    const limited: Answer = {
+      ...qualified,
+      summary: "Survey findings. Claim C text.",
+      claims: [
+        { ...claim, id: "a", text: "Claim A text.", limitations: [same] },
+        { ...claim, id: "b", text: "Claim B text.", limitations: [] },
+        { ...claim, id: "c", text: "Claim C text.", limitations: [same, "Checked for one airframe only."] },
+      ],
+    };
+    render(panel(limited));
+    const evidence = screen.getByRole("region", { name: "Evidence" });
+    const pairs = [...evidence.querySelectorAll(":scope > ol > li")].map((item) => ({
+      claim: item.querySelector(":scope > p")?.textContent ?? "",
+      limitations: [...item.querySelectorAll('[aria-label="Limitations"] > li')].map((line) => line.textContent ?? ""),
+    }));
+    expect(pairs.map((pair) => pair.limitations.length)).toEqual([1, 0, 2]);
+    const lines = submissionDraft(limited).split("\n");
+    // Between the summary and the heading: every claim the chat shows, each followed by its own lines.
+    expect(lines.slice(2, lines.indexOf("What this answer does not cover:"))).toEqual(
+      pairs.flatMap((pair) => [pair.claim, ...pair.limitations]),
+    );
+    expect(lines.filter((line) => line === `Limitation: ${same}`)).toHaveLength(2);
+  });
+
+  it("leaves out a claim the summary already holds only when it has no limitation", () => {
+    const plain = { ...answer, summary: `Intro. ${claim.text}` };
+    expect(submissionDraft(plain)).toBe(plain.summary);
+    expect(submissionDraft({ ...plain, claims: [{ ...claim, limitations: ["One site only."] }] })).toBe(
+      `${plain.summary}\n${claim.text}\nLimitation: One site only.`,
+    );
+  });
+
+  it("keeps a limitation when no other caveat exists, without the not-covered heading the chat does not show", () => {
+    expect(submissionDraft({ ...answer, claims: [{ ...claim, limitations: ["One site only."] }] })).toBe(
+      `${answer.summary}\n${claim.text}\nLimitation: One site only.`,
+    );
   });
 
   it("submits an untouched qualified draft whole, as kind answer", async () => {

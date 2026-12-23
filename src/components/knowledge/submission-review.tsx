@@ -63,6 +63,15 @@ function textLimit(text: string): number {
 export const SUBMISSION_FAILED_MESSAGE = "This could not be saved as knowledge. Please try again.";
 export const NO_AUDIENCE_MESSAGE = "No audience can be chosen for this answer, so it cannot be saved.";
 
+/** Why the submit button cannot be used yet. Shown under it and tied to it, so it is read with the button. */
+export const SUBMIT_HINT = {
+  cannotSave: "This answer cannot be submitted. The form above says why.",
+  noText: "Enter the text to save before you submit.",
+  tooLong: "Shorten the text before you submit.",
+  chooseAudience: "Choose who may read this before you submit.",
+  confirmAudience: "Confirm the audience before you submit.",
+} as const;
+
 export interface SubmissionReviewProps {
   sources: readonly CitedSource[];
   audiences: readonly AudienceOption[];
@@ -94,6 +103,8 @@ export function SubmissionReview({
   const [status, setStatus] = useState<Status>("idle");
   const [failure, setFailure] = useState(SUBMISSION_FAILED_MESSAGE);
   const textId = useId();
+  const tooLongId = useId();
+  const hintId = useId();
   const alert = useRef<HTMLParagraphElement>(null);
   const inFlight = useRef(false);
 
@@ -115,6 +126,19 @@ export function SubmissionReview({
   const pending = status === "pending";
   const locked = disabled || pending || status === "saved";
   const canSubmit = !locked && chosen !== undefined && isAllowed(chosen) && confirmed && length > 0 && !tooLong;
+
+  // The first thing still missing. Nothing while the form is locked: the status line speaks then.
+  const hint = locked || canSubmit
+    ? undefined
+    : refused || noneAllowed
+      ? SUBMIT_HINT.cannotSave
+      : length === 0
+        ? SUBMIT_HINT.noText
+        : tooLong
+          ? SUBMIT_HINT.tooLong
+          : chosen === undefined || !isAllowed(chosen)
+            ? SUBMIT_HINT.chooseAudience
+            : SUBMIT_HINT.confirmAudience;
 
   async function submit(): Promise<void> {
     // The ref covers a second submit that arrives before the pending state has rendered.
@@ -164,10 +188,12 @@ export function SubmissionReview({
           className={styles.textarea}
           value={proposedText}
           readOnly={locked}
+          aria-invalid={tooLong || undefined}
+          aria-describedby={tooLong ? tooLongId : undefined}
           onChange={(event) => onProposedTextChange(event.target.value)}
         />
         {tooLong ? (
-          <p role="alert" className={styles.note}>
+          <p id={tooLongId} role="alert" className={styles.note}>
             {limit === PROPOSED_TEXT_MAX
               ? `Keep the text to ${PROPOSED_TEXT_MAX} characters or fewer.`
               : `This text is too large to submit. Shorten it to about ${limit} characters.`}
@@ -206,9 +232,14 @@ export function SubmissionReview({
         </label>
       </fieldset>
 
-      <button type="submit" className={styles.button} disabled={!canSubmit}>
+      <button type="submit" className={styles.button} disabled={!canSubmit} aria-describedby={hint ? hintId : undefined}>
         Submit for review
       </button>
+      {hint ? (
+        <p id={hintId} className={styles.note}>
+          {hint}
+        </p>
+      ) : null}
 
       <LiveStatus>
         {pending ? <p className={styles.note}>Submitting...</p> : null}

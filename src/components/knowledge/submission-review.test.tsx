@@ -4,6 +4,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   NO_AUDIENCE_MESSAGE,
+  PROPOSED_TEXT_MAX,
+  SUBMIT_HINT,
   SUBMISSION_FAILED_MESSAGE,
   SubmissionReview,
   type AudienceOption,
@@ -166,6 +168,39 @@ describe("SubmissionReview (T-302)", () => {
     expect(submitButton().disabled).toBe(false);
     fireEvent.click(submitButton());
     await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(2));
+  });
+
+  const describedBy = (element: HTMLElement) =>
+    (element.getAttribute("aria-describedby") ?? "").split(" ").filter(Boolean).map((id) => document.getElementById(id)?.textContent ?? "").join(" ");
+
+  it("ties the too-long message to the text box, and only while the text is too long (#744 N3)", () => {
+    setup({ proposedText: "x".repeat(PROPOSED_TEXT_MAX + 1) });
+    const box = screen.getByLabelText("Text to save");
+    expect(box.getAttribute("aria-invalid")).toBe("true");
+    expect(describedBy(box)).toBe(screen.getByRole("alert").textContent);
+    cleanup();
+    setup();
+    expect(screen.getByLabelText("Text to save").hasAttribute("aria-invalid")).toBe(false);
+    expect(screen.getByLabelText("Text to save").hasAttribute("aria-describedby")).toBe(false);
+  });
+
+  it("says why the submit button is disabled, step by step, and says nothing once it can be used (#744 N3)", () => {
+    setup();
+    expect(describedBy(submitButton())).toBe(SUBMIT_HINT.chooseAudience);
+    fireEvent.click(screen.getByLabelText("Site A team"));
+    expect(describedBy(submitButton())).toBe(SUBMIT_HINT.confirmAudience);
+    fireEvent.click(confirmBox());
+    expect(submitButton().disabled).toBe(false);
+    expect(submitButton().hasAttribute("aria-describedby")).toBe(false);
+    cleanup();
+    setup({ proposedText: "  " });
+    expect(describedBy(submitButton())).toBe(SUBMIT_HINT.noText);
+    cleanup();
+    setup({ proposedText: "x".repeat(PROPOSED_TEXT_MAX + 1) });
+    expect(describedBy(submitButton())).toBe(SUBMIT_HINT.tooLong);
+    cleanup();
+    setup({ refusal: "The cited sources span two projects." });
+    expect(describedBy(submitButton())).toBe(SUBMIT_HINT.cannotSave);
   });
 
   it("honours disabled", () => {

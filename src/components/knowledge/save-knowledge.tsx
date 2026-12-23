@@ -59,24 +59,31 @@ const PARTIAL_LABEL = "Partly answered — some of it was withheld";
 const NOT_COVERED_LABEL = "What this answer does not cover";
 
 /**
- * The proposed text: the summary, each claim it does not already contain, then everything the answer
- * says it does not cover. A reviewer cannot open the run, so a caveat left out here is lost to them. It
- * is never cut to fit: the form refuses text that is too long, and the employee decides what goes.
+ * The proposed text, in the order the chat answer shows it: the summary, each claim with its own
+ * limitations straight after it, then everything the answer says it does not cover. A reviewer cannot
+ * open the run, so a caveat left out here, or cut loose from its claim, is lost to them.
+ *
+ * A claim the summary already contains is left out only when it has no limitation: a limitation always
+ * follows the claim it belongs to. Nothing is deduplicated, since limited claims share one sentence and
+ * each must keep its own. It is never cut to fit: the form refuses text that is too long.
  */
 export function submissionDraft(answer: Answer): string {
-  const claims = answer.claims.map((claim) => claim.text).filter((claim) => !answer.summary.includes(claim));
+  const claims = answer.claims.flatMap((claim) =>
+    claim.limitations.length === 0 && answer.summary.includes(claim.text)
+      ? []
+      : [claim.text, ...claim.limitations.map((limitation) => `Limitation: ${limitation}`)],
+  );
   // Never compared with the summary: the same words there may say what the answer does cover.
-  const caveats = [
+  const notCovered = [
     ...answer.unknowns,
-    ...answer.conflicts.map((conflict) => `Conflicting sources: ${conflict}`),
-    ...answer.claims.flatMap((claim) => claim.limitations).map((limitation) => `Limitation: ${limitation}`),
+    ...answer.conflicts.map((conflict) => `Possible conflict: ${conflict}`),
     ...answer.truncation.map((part) => `Left out: ${part}`),
   ];
   return [
     ...(answer.status === "partial" ? [PARTIAL_LABEL] : []),
     answer.summary,
     ...claims,
-    ...(caveats.length > 0 ? [`${NOT_COVERED_LABEL}:`, ...new Set(caveats)] : []),
+    ...(notCovered.length > 0 ? [`${NOT_COVERED_LABEL}:`, ...notCovered] : []),
   ].join("\n");
 }
 
@@ -209,6 +216,8 @@ export function SaveKnowledge({ answer, draft, onDraftChange }: SaveKnowledgePro
       response = await post(SUBMISSIONS_ENDPOINT, {
         collectionId: audienceId,
         // Text that is no longer the answer's own is the employee's correction of it.
+        // The browser decides this and the server does not compare the text with the run, so `answer`
+        // is a label for the reviewer, never proof that the text is the verified answer (#744 N2).
         kind: text === submissionDraft(answer).trim() ? "answer" : "correction",
         proposedText: text,
         contextDataClass: answer.dataClass,
