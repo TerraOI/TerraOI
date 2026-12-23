@@ -35,8 +35,8 @@ import { createProviderSwitchReader } from "./provider-switch";
  *   as `no_adapter`; the clearance filter is untouched, so no other provider gains anything by it.
  * - **A partial tenant policy is completed by denial** (#802). A tenant that has any policy row must
  *   have one for every data class; a class with no row clears no provider.
- * - **One open decision is not made here.** The loaded configuration is passed on unchanged: #803
- *   (`route_position`), whose check needs its own migration.
+ * - **Code order is the authority** (#803). The repository refuses a stored `route_position` order
+ *   that disagrees with `DEFAULT_TASK_CHAIN_ORDER`, so a disagreeing table gives no bundle.
  */
 
 /**
@@ -67,11 +67,6 @@ export interface ProductionGatewayBundle extends GatewayDeps {
 }
 
 export interface ProductionGatewayBundleOptions {
-  /**
-   * The run audit's database. When omitted, `env.RUN_AUDIT_DB` is used (#831). It is a binding and
-   * not a store, so an in-memory store cannot be passed. `null` gives no bundle.
-   */
-  runAuditDb?: RunAuditDbBinding | null;
   /** Injected in tests; production opens a short-lived client from the given binding. */
   openSql?: (binding: ConfigDbBinding) => ConfigSql;
   fetchImpl?: FetchImpl;
@@ -165,13 +160,15 @@ function unavailable(reason: "config_db_unbound" | "budget_db_unbound" | "run_au
 export async function createProductionGatewayBundle(
   env: GatewayBundleEnv,
   context: TenantContext,
-  options: ProductionGatewayBundleOptions,
+  options: ProductionGatewayBundleOptions = {},
 ): Promise<ProductionGatewayBundle | null> {
   const configDb = boundTo(env.CONFIG_DB);
   if (configDb === null) return unavailable("config_db_unbound");
   const budgetDb = boundTo(env.BUDGET_DB);
   if (budgetDb === null) return unavailable("budget_db_unbound");
-  const runAuditDb = boundTo(options.runAuditDb === undefined ? env.RUN_AUDIT_DB : options.runAuditDb);
+  // The run audit's database comes only from the environment (#831). A binding, not a store, so an
+  // in-memory store cannot be passed.
+  const runAuditDb = boundTo(env.RUN_AUDIT_DB);
   if (runAuditDb === null) return unavailable("run_audit_unbound");
 
   const { openSql } = options;

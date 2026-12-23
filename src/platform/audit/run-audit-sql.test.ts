@@ -62,7 +62,7 @@ describe("createRunAuditStoreFromSql", () => {
         ...extra,
       },
     });
-    const values = db.calls.at(-1)!.values;
+    const values = db.calls.filter((call) => call.sql.includes("run_audit.commit_run_v1(")).at(-1)!.values;
     expect(values[6]).toBe(5);
     expect(JSON.parse(values[12] as string)).toEqual([{ providerKey: "claude", reason: "switched_off" }]);
     expect(JSON.parse(values[13] as string)).toEqual({
@@ -78,7 +78,8 @@ describe("createRunAuditStoreFromSql", () => {
   it("stores null, not an empty list, when no route was recorded", async () => {
     const { db, store } = setup();
     await commitRunResult(store, commitInput());
-    expect(db.calls.at(-1)!.values.slice(11, 14)).toEqual([null, null, null]);
+    const commit = db.calls.filter((call) => call.sql.includes("run_audit.commit_run_v1(")).at(-1)!;
+    expect(commit.values.slice(11, 14)).toEqual([null, null, null]);
   });
 
   it("refuses a run that is not a chat run of the organisation, loudly (eval runs, other tenants)", async () => {
