@@ -25,7 +25,7 @@ Placeholders are `<LIKE_THIS>`. Real refs, ids, passwords, keys and connection s
 | [7](#step-7-pilot-inquiry-form) | Pilot inquiry form | 4 | Ready |
 | [8](#step-8-synthetic-tenants) | Synthetic tenants | 3 | Ready; activation **blocked** ([#460](https://github.com/TerraOI/TerraOI/issues/460)) |
 | [9](#step-9-worker-credentials-and-the-storage-key) | Worker credentials and storage key | 4, 8 | Ready |
-| [10](#step-10-extraction-worker-supabase-url-blocked) | Extraction Worker Supabase URL | ruling | **Blocked** ([#656](https://github.com/TerraOI/TerraOI/issues/656)) |
+| [10](#step-10-extraction-worker-supabase-url) | Extraction Worker Supabase URL | owner | Worker secret ([#656](https://github.com/TerraOI/TerraOI/issues/656)) |
 | [11](#step-11-microsoft-entra) | Microsoft Entra | 2 | Ready |
 | [12](#step-12-email) | Email | 1 | Ready; the app's own transport waits for code |
 | [13](#step-13-local-box) | Local box | 4, 9 | Part ready |
@@ -301,9 +301,16 @@ pnpm exec wrangler tail --config workers/wrangler.jsonc --env staging
 
 **Later, for index embeddings:** the extraction Worker calls the gateway since [#694](https://github.com/TerraOI/TerraOI/pull/694). It needs its own `CONFIG_DB` and `BUDGET_DB` bindings (the configs from step 4), `TOI_WORKERS_AI_ACCOUNT_ID` and `TOI_WORKERS_AI_TOKEN`. Until all four are set, index jobs wait and no new document is published. First do the checks in the "Index-stage embedding" row of [production-release.md](production-release.md), for staging. Create a separate Cloudflare token limited to Workers AI on one account; do not reuse the deploy token.
 
-## Step 10: extraction Worker Supabase URL (blocked)
+## Step 10: extraction Worker Supabase URL
 
-**Blocked on [#656](https://github.com/TerraOI/TerraOI/issues/656).** `workers/wrangler.jsonc` declares `TOI_SUPABASE_URL` as an empty var, and the 2026-12-22 deploy log shows it bound as `""`. Until it has a value, no upload can be read. A dashboard value is lost at the next deploy, and the preflight refuses the URL in the file. Wait for the ruling.
+Ruled in [#656](https://github.com/TerraOI/TerraOI/issues/656): `TOI_SUPABASE_URL` is a Worker secret. `workers/wrangler.jsonc` no longer declares it as a var. Until it has a value, no upload can be read.
+
+Set it only after the deploy that removes the var has finished. While a deployed config still declares `TOI_SUPABASE_URL` as a var, the next `deploy-staging.yml` deploy of that config replaces a secret of the same name with the empty var.
+
+```bash
+pnpm exec wrangler secret put TOI_SUPABASE_URL --config workers/wrangler.jsonc --env staging
+pnpm exec wrangler secret put TOI_SUPABASE_URL --config workers/wrangler.jsonc --env production
+```
 
 **Closes** T-004 "Extraction Worker Supabase URL".
 
@@ -405,7 +412,7 @@ Every name that non-test code in `src/`, `workers/` and `localbox/` reads. `scri
 | `TURNSTILE_SITE_KEY` | App | Var, declared empty | For the pilot form | [page.tsx](../../src/app/page.tsx) | The widget fails, so the form cannot be sent |
 | `TOI_WORKER_TOKEN` | Extraction and box, **different tokens** | Secret; box environment | Yes | [scheduled.ts](../../workers/scheduled.ts), [cli.ts](../../localbox/cli.ts), [localbox/ocr-pull.ts](../../localbox/ocr-pull.ts) | Extraction: outbox and publish skip with `worker_token_missing`. Box: exits 1 |
 | `TOI_STORAGE_SERVICE_ROLE_KEY` | Extraction **only** | Secret | Yes | [object-signing.ts](../../workers/object-signing.ts) | URL signing answers `not_configured`: no document can be read |
-| `TOI_SUPABASE_URL` | Extraction | Var, declared empty ([#656](https://github.com/TerraOI/TerraOI/issues/656)) | Yes | [object-signing.ts](../../workers/object-signing.ts) | As above; an empty string counts as unset |
+| `TOI_SUPABASE_URL` | Extraction | Secret ([#656](https://github.com/TerraOI/TerraOI/issues/656)) | Yes | [object-signing.ts](../../workers/object-signing.ts) | As above; an empty string counts as unset |
 | `TOI_STORAGE_BUCKET` | Extraction | Var, declared `knowledge` | Yes | [object-signing.ts](../../workers/object-signing.ts) | As above |
 | `TOI_WORKERS_AI_ACCOUNT_ID` | Extraction | Var | For index embeddings (step 9) | [gateway/embed.ts](../../src/platform/gateway/embed.ts) | No embedder is built, so index jobs wait |
 | `TOI_WORKERS_AI_TOKEN` | Extraction | Secret | For index embeddings (step 9) | [gateway/embed.ts](../../src/platform/gateway/embed.ts) | As above |

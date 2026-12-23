@@ -659,6 +659,12 @@ describe("the extraction Worker (workers/wrangler.jsonc)", () => {
     }
     expect(requiredVars("staging", "terraoi-extraction")).not.toContain("TOI_SUPABASE_URL");
     expect(requiredVars("production", "terraoi-extraction")).not.toContain("TOI_SUPABASE_URL");
+    const declared = filled((p, s) => {
+      p.vars.TOI_SUPABASE_URL = "";
+      s.vars.TOI_SUPABASE_URL = "";
+    });
+    expect(lines(checkReleaseConfig(declared, "staging"))).toContain("secret-declared-as-var: TOI_SUPABASE_URL");
+    expect(lines(checkReleaseConfig(declared, "production"))).toContain("secret-declared-as-var: TOI_SUPABASE_URL");
   });
 
   it("requires exactly the names its code reads; the four secrets are the owner's `wrangler secret put`", () => {
