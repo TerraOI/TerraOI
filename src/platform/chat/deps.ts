@@ -50,6 +50,8 @@ export interface CorpusSearch {
 /** An expert this employee may use, with the service that licenses it and any project narrowing. */
 export interface ExpertGrant {
   expertKey: string;
+  /** The tenant's pinned release (`tenant_experts.expert_version`). No other version is ever loaded. */
+  expertVersion: string;
   serviceKey: ServiceKey;
   /** Empty means "any project this caller may see"; a list narrows to those project ids. */
   projectIds: readonly string[];

@@ -709,6 +709,51 @@ describe("extractXlsx: XML text decoding and rich-text runs (T-212)", () => {
     expect(result.cells.map((c) => c.value)).toEqual(["R&D <5 kg", "a & &lt;"]);
   });
 
+  // #464 item 7: SpreadsheetML escapes characters XML cannot hold as `_xHHHH_` (ECMA-376 ST_Xstring), one
+  // UTF-16 code unit each, and `_x005F_` escapes the underscore that starts one.
+  describe("_xHHHH_ escapes in shared and inline strings", () => {
+    async function values(...strings: string[]): Promise<string[]> {
+      const items = strings.map((text) => `<si><t xml:space="preserve">${text}</t></si>`).join("");
+      const cells = strings.map((_, i) => `<c r="${String.fromCharCode(65 + i)}2" t="s"><v>${i}</v></c>`).join("");
+      const result = await extractXlsx(sharedSheetZip(items, `<row r="2">${cells}</row>`));
+      return result.cells.map((c) => c.value);
+    }
+
+    it("drops the CR of a line break, and makes a lone CR a space", async () => {
+      expect(await values("Line1_x000D_\nLine2", "a_x000D_b")).toEqual(["Line1\nLine2", "a b"]);
+    });
+
+    it("decodes any code unit, upper- or lower-case hex, and leaves _x005F_ as an escaped underscore", async () => {
+      expect(await values("tab_x0009_here", "_x0041__x00e9_", "_x005F_x000D_", "a_x005F_b")).toEqual([
+        "tab\there",
+        "Aé",
+        "_x000D_",
+        "a_b",
+      ]);
+    });
+
+    it("joins an escaped surrogate pair, and turns NUL and a lone surrogate into U+FFFD", async () => {
+      expect(await values("_xD83D__xDE00_", "a_x0000_b", "_xD83D_x", "_xDE00_")).toEqual(["\u{1F600}", "a\uFFFDb", "\uFFFDx", "\uFFFD"]);
+    });
+
+    it("leaves text that only looks like an escape", async () => {
+      expect(await values("_x12_", "_x000D", "x000D_", "_X000D_", "_x00G0_")).toEqual(["_x12_", "_x000D", "x000D_", "_X000D_", "_x00G0_"]);
+    });
+
+    it("decodes an inline string and a header, so a citation names the real header text", async () => {
+      const result = await extractXlsx(
+        sharedSheetZip(
+          `<si><t>Payload_x000D_\ncapacity</t></si>`,
+          `<row r="1"><c r="A1" t="s"><v>0</v></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>12_x000D_\nkg</t></is></c></row>`,
+        ),
+      );
+      expect(result.cells.map((c) => [`${c.column}${c.row}`, c.header, c.value])).toEqual([
+        ["A1", "Payload\ncapacity", "Payload\ncapacity"],
+        ["A2", "Payload\ncapacity", "12\nkg"],
+      ]);
+    });
+  });
+
   it("leaves a note when a CDATA section never ends", async () => {
     const result = await extractXlsx(
       sharedSheetZip(
