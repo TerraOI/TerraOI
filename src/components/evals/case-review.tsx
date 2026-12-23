@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 
 import type { DataClass } from "@/contracts/data-class";
 import type { CaseType, EvalCaseOrigin } from "@/contracts/eval-case";
@@ -9,6 +9,7 @@ import { dataClassLabel } from "@/platform/forms/template-schema";
 import styles from "../admin/admin.module.css";
 import formStyles from "../forms/forms.module.css";
 import { LiveStatus } from "@/components/a11y/live-status";
+import { useRestoreFocus } from "@/components/a11y/use-restore-focus";
 
 /** One drafted case as the reviewer sees it. No organisation id, expert key or reviewer identity. */
 export type CaseReviewCase = {
@@ -94,8 +95,12 @@ function CaseCard({
   const locked = state.kind === "pending" || state.kind === "done";
   // useId, not the case id: the case id must never reach the DOM.
   const reasonId = useId();
+  const card = useRef<HTMLLIElement>(null);
+  // A decision disables the controls, and a browser takes focus away from a disabled one (#836).
+  const holdFocus = useRestoreFocus(card, state.kind === "pending");
 
   async function decide(input: CaseReviewDecision) {
+    holdFocus();
     setState({ kind: "pending" });
     try {
       const outcome = await onDecide(input);
@@ -119,7 +124,7 @@ function CaseCard({
   }
 
   return (
-    <li className={styles.form} style={{ marginBottom: 20 }}>
+    <li ref={card} className={styles.form} style={{ marginBottom: 20 }}>
       <h2 className={styles.label}>{item.question}</h2>
       <dl>
         <dt className={styles.hint}>Data class</dt>

@@ -1,9 +1,10 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import styles from "./submission-review.module.css";
 import { LiveStatus } from "@/components/a11y/live-status";
+import { useRestoreFocus } from "@/components/a11y/use-restore-focus";
 
 /**
  * T-302 "Save as knowledge" review form (plan §7.4, F15).
@@ -66,6 +67,9 @@ export function SubmissionReview({
   const [audienceId, setAudienceId] = useState<string | null>(null);
   const [confirmed, setConfirmed] = useState(false);
   const [status, setStatus] = useState<Status>("idle");
+  const form = useRef<HTMLFormElement>(null);
+  // A submit disables the controls, and a browser takes focus away from a disabled one (#836).
+  const holdFocus = useRestoreFocus(form, status === "pending");
 
   // Fail closed: a server refusal, no cited sources, or an `allowed` that is not exactly `true` refuses.
   const refused = refusal !== undefined || sources.length === 0;
@@ -78,6 +82,7 @@ export function SubmissionReview({
 
   async function submit(): Promise<void> {
     if (!canSubmit || chosen === undefined) return;
+    holdFocus();
     setStatus("pending");
     try {
       const outcome = await onSubmit({ audienceId: chosen.id });
@@ -89,6 +94,7 @@ export function SubmissionReview({
 
   return (
     <form
+      ref={form}
       className={styles.root}
       aria-label="Save as knowledge"
       onSubmit={(event) => {
