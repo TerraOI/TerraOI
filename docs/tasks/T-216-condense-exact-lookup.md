@@ -1,6 +1,6 @@
 # T-216 Query condensation (F30) and deterministic exact lookup before hybrid search
 
-Lane: 2 · Week: 2 · Protected: no (the lookup RPC migration is protected) · Depends on: T-104, T-111, T-114, T-115 · Status: done — merged as **PR-1** [#247](https://github.com/TerraOI/TerraOI/pull/247) `exact_lookup_v1` SQL, **PR-2** [#258](https://github.com/TerraOI/TerraOI/pull/258) query-plan and **PR-3** [#266](https://github.com/TerraOI/TerraOI/pull/266) F30 `condenseQuery` (all 2026-11-26); every acceptance box below is ticked. **One follow-up PR is ready to build:** the 2026-12-22 ruling below.
+Lane: 2 · Week: 2 · Protected: no (the lookup RPC migration is protected) · Depends on: T-104, T-111, T-114, T-115 · Status: done — merged as **PR-1** [#247](https://github.com/TerraOI/TerraOI/pull/247) `exact_lookup_v1` SQL, **PR-2** [#258](https://github.com/TerraOI/TerraOI/pull/258) query-plan and **PR-3** [#266](https://github.com/TerraOI/TerraOI/pull/266) F30 `condenseQuery` (all 2026-11-26); every acceptance box below is ticked. **One follow-up PR is in review:** the 2026-12-22 ruling below, claimed by [#794](https://github.com/TerraOI/TerraOI/pull/794).
 Plan refs: §8.1 steps 4–5, §8.2, §12.4 (per-task chains), §16 (retrieval row); F16, F17, F30
 
 ## Supervisor rulings to apply (2026-12-22)
@@ -10,6 +10,7 @@ Plan refs: §8.1 steps 4–5, §8.2, §12.4 (per-task chains), §16 (retrieval r
 - **Every result returns the class of `searchedQuery`:** that maximum when `condensed`; the maximum of the follow-up and the previous user turn when that turn is the fallback; the follow-up's class when it is searched alone (including `unauthorized_history`).
 - **Accepted:** after a `client_confidential` answer, only the local box is cleared by default (Workers AI is a tenant decision); after a `restricted` one, only the local box, with no tenant choice. If no cleared provider is available, the existing fallback query is used.
 - **Tests first:** a `restricted` assistant turn sends zero requests to a provider cleared only for `internal`; with no cleared provider the result is `skipped` / `unavailable` with the fallback query; each result reports the class above.
+- **For the packet that wires `condenseQuery` into chat** ([#794](https://github.com/TerraOI/TerraOI/pull/794) N2, [#808](https://github.com/TerraOI/TerraOI/pull/808) N1): fill each history turn's `dataClass` from the stored message, and pass `searchedQueryDataClass` to query embedding as the data class of the text it embeds. `condenseQuery` passes no `runAuditMeta` today, so once `runAudit` is bound the gateway refuses its call as `misconfigured_call` and every follow-up uses the fallback query: add the run's `runAuditMeta` to `CondenseInput` and the call.
 
 ## Supervisor rulings to apply (2026-11-09)
 These supersede anything below that disagrees.

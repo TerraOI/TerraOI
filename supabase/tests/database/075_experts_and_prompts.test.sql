@@ -23,7 +23,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(118);
+select plan(119);
 
 -- ---------------------------------------------------------------- helpers (pg_temp, security invoker)
 create function pg_temp.try_sql(p_sql text)
@@ -1533,6 +1533,19 @@ select is((select result from t_auth_probes where case_name = 'select_tenant_exp
   '117 authenticated select * from tenant_experts fails with 42501: the hidden column cannot ride along');
 select is((select result from t_auth_probes where case_name = 'select_tenant_experts_member_columns'), 'ok',
   '118 authenticated selecting the nine member columns of tenant_experts still succeeds');
+
+-- ---------------------------------------------------------------- 119 loader column types (T-117 PR-4 box 1)
+-- 88 pins the names; this pins every name with its type, in order (046's idiom for the PR-4a reads).
+select is(
+  pg_get_function_result('gateway_config.load_expert_release_v1(uuid, text, text)'::regprocedure),
+  'TABLE(organisation_id uuid, service_key text, expert_key text, version text, '
+  || 'instruction_template_version text, retrieval_profile_version text, tool_keys text[], '
+  || 'workflow_keys text[], answer_schema_version text, evaluation_set_version text, risk_class text, '
+  || 'prompt_template_id text, prompt_template_version text, model_chains jsonb, embedding_index_key text, '
+  || 'limits jsonb, clarification_policy text, refusal_templates jsonb, min_verifier_tier text, status text, '
+  || 'collection_bindings uuid[], vocabulary_override jsonb, prompt_body text, prompt_body_hash text)',
+  '119 the loader declares exactly these columns with these types, in this order'
+);
 
 select * from finish();
 rollback;
