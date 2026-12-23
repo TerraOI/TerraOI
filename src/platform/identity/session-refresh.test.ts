@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
 
 import { cookieName } from "./cookie";
-import { SESSION_COOKIE_BASE, issueSession, readLiveSessionTokens, type TokenRefreshProvider } from "./session";
+import {
+  SESSION_COOKIE_BASE,
+  issueSession,
+  readLiveSessionTokens,
+  tenantFailureForTokenRejection,
+  type TokenRefreshProvider,
+} from "./session";
 import { createTokenCipher, type SessionStore, type StoredSession, type SupabaseTokens } from "./session-store";
 
 /**
@@ -62,7 +68,7 @@ async function signedIn(tokens = pair("1", NOW + 3600)) {
   return { store, session, cookieHeader };
 }
 
-function counting(answer: (refreshToken: string) => Promise<SupabaseTokens | null>) {
+function counting(answer: (refreshToken: string) => Promise<SupabaseTokens | "refused" | null>) {
   const seen: string[] = [];
   const provider: TokenRefreshProvider = {
     refresh: async ({ refreshToken }) => {
@@ -170,7 +176,7 @@ describe("readLiveSessionTokens (#529, ADR-0003 §5)", () => {
         // The loser presents the already-used token: let the winner write back, then refuse.
         release();
         await writtenBack;
-        return null;
+        return "refused";
       },
     };
     const now = NOW + 3601;
@@ -198,7 +204,7 @@ describe("readLiveSessionTokens (#529, ADR-0003 §5)", () => {
           refreshCiphertext: await cipher().seal(fresh.refreshToken),
           tokenExpiresAt: fresh.expiresAt,
         });
-        return null;
+        return "refused";
       },
     };
     const result = await readLiveSessionTokens({ cookieHeader, host: HOST, now: NOW + 3601, store, cipher: cipher(), provider });
@@ -231,5 +237,160 @@ describe("readLiveSessionTokens (#529, ADR-0003 §5)", () => {
     });
     expect(result.ok).toBe(false);
     expect(seen).toEqual([]);
+  });
+});
+
+// #641 and #772 (ADR-0003 §5): one rule for a refresh that was refused, a refresh that failed and a
+// save that threw. The row is read again and its pair is served only while that access token has not
+// expired. A save that returns false is a lost race with a revocation: no re-read, no retry.
+describe("readLiveSessionTokens — a refused refresh, a failed refresh, a save that cannot be made (#641, #772)", () => {
+  /** Counts row reads, so a case can show that no re-read happened. */
+  function countingFinds(store: SessionStore) {
+    const counter = { finds: 0 };
+    const find = store.find;
+    store.find = async (input) => {
+      counter.finds += 1;
+      return find(input);
+    };
+    return counter;
+  }
+
+  it("a refused refresh inside the skew serves the stored token that has not expired yet", async () => {
+    const { store, cookieHeader } = await signedIn();
+    const { provider, seen } = counting(async () => "refused");
+    const result = await readLiveSessionTokens({ cookieHeader, host: HOST, now: NOW + 3570, store, cipher: cipher(), provider });
+    expect(result.ok && result.tokens.accessToken).toBe("synthetic-access-1");
+    expect(seen).toEqual(["synthetic-refresh-1"]);
+  });
+
+  it("a refused refresh with an expired token is refresh_refused, and no token is served", async () => {
+    const { store, cookieHeader } = await signedIn();
+    const { provider } = counting(async () => "refused");
+    const result = await readLiveSessionTokens({ cookieHeader, host: HOST, now: NOW + 3600, store, cipher: cipher(), provider });
+    expect(result).toEqual({ ok: false, reason: "refresh_refused" });
+    expect(JSON.stringify(result)).not.toContain("synthetic-");
+  });
+
+  it("a failed refresh with an expired token stays refresh_failed", async () => {
+    const { store, cookieHeader } = await signedIn();
+    const { provider } = counting(async () => null);
+    const result = await readLiveSessionTokens({ cookieHeader, host: HOST, now: NOW + 3600, store, cipher: cipher(), provider });
+    expect(result).toEqual({ ok: false, reason: "refresh_failed" });
+  });
+
+  it("a save that throws serves the stored token while it has not expired, and is not retried", async () => {
+    const { store, cookieHeader } = await signedIn();
+    let saves = 0;
+    store.replaceTokens = async () => {
+      saves += 1;
+      throw new Error("synthetic store outage");
+    };
+    const { provider, seen } = counting(async () => pair("2", NOW + 7200));
+    const result = await readLiveSessionTokens({ cookieHeader, host: HOST, now: NOW + 3570, store, cipher: cipher(), provider });
+    // The stored pair, not the rotated one that could not be saved.
+    expect(result.ok && result.tokens.accessToken).toBe("synthetic-access-1");
+    expect(seen).toEqual(["synthetic-refresh-1"]);
+    expect(saves).toBe(1);
+  });
+
+  it("a save that throws with an expired stored token is store_failure, and no token is served", async () => {
+    const { store, cookieHeader } = await signedIn();
+    let saves = 0;
+    store.replaceTokens = async () => {
+      saves += 1;
+      throw new Error("synthetic store outage");
+    };
+    const { provider } = counting(async () => pair("2", NOW + 7200));
+    const result = await readLiveSessionTokens({ cookieHeader, host: HOST, now: NOW + 3600, store, cipher: cipher(), provider });
+    expect(result).toEqual({ ok: false, reason: "store_failure" });
+    expect(JSON.stringify(result)).not.toContain("synthetic-");
+    expect(saves).toBe(1);
+  });
+
+  it("a save that throws, with the store still down for the re-read, is store_failure", async () => {
+    const { store, cookieHeader } = await signedIn();
+    const find = store.find;
+    let down = false;
+    store.find = async (input) => {
+      if (down) throw new Error("synthetic store outage");
+      return find(input);
+    };
+    store.replaceTokens = async () => {
+      down = true;
+      throw new Error("synthetic store outage");
+    };
+    const { provider } = counting(async () => pair("2", NOW + 7200));
+    const result = await readLiveSessionTokens({ cookieHeader, host: HOST, now: NOW + 3570, store, cipher: cipher(), provider });
+    expect(result).toEqual({ ok: false, reason: "store_failure" });
+  });
+
+  it("a save that returns false is revoked: no token is served, and the row is not read again", async () => {
+    const { store, cookieHeader } = await signedIn();
+    let saves = 0;
+    // The stored token is still live, so a re-read would serve it. A lost save must not.
+    store.replaceTokens = async () => {
+      saves += 1;
+      return false;
+    };
+    const counter = countingFinds(store);
+    const { provider } = counting(async () => pair("2", NOW + 7200));
+    const result = await readLiveSessionTokens({ cookieHeader, host: HOST, now: NOW + 3570, store, cipher: cipher(), provider });
+    expect(result).toEqual({ ok: false, reason: "revoked" });
+    expect(counter.finds).toBe(1);
+    expect(saves).toBe(1);
+  });
+
+  it("a session revoked between the failed save and the re-read is refused", async () => {
+    const { store, session, cookieHeader } = await signedIn();
+    store.replaceTokens = async () => {
+      const row = store.rows.get(session.sessionKey) as StoredSession;
+      store.rows.set(session.sessionKey, { ...row, revokedAt: NOW + 3570 });
+      throw new Error("synthetic store outage");
+    };
+    const { provider } = counting(async () => pair("2", NOW + 7200));
+    // The stored access token is still live: only the revocation refuses it.
+    const result = await readLiveSessionTokens({ cookieHeader, host: HOST, now: NOW + 3570, store, cipher: cipher(), provider });
+    expect(result).toEqual({ ok: false, reason: "revoked" });
+  });
+
+  it("a session revoked during a refused refresh is refused as revoked", async () => {
+    const { store, session, cookieHeader } = await signedIn();
+    const provider: TokenRefreshProvider = {
+      refresh: async () => {
+        const row = store.rows.get(session.sessionKey) as StoredSession;
+        store.rows.set(session.sessionKey, { ...row, revokedAt: NOW + 3570 });
+        return "refused";
+      },
+    };
+    const result = await readLiveSessionTokens({ cookieHeader, host: HOST, now: NOW + 3570, store, cipher: cipher(), provider });
+    expect(result).toEqual({ ok: false, reason: "revoked" });
+  });
+
+  it("a store that is down for the first read is store_failure, and the row is not read again", async () => {
+    const { store, cookieHeader } = await signedIn();
+    let finds = 0;
+    store.find = async () => {
+      finds += 1;
+      throw new Error("synthetic store outage");
+    };
+    const { provider, seen } = counting(async () => pair("2", NOW + 7200));
+    const result = await readLiveSessionTokens({ cookieHeader, host: HOST, now: NOW + 3570, store, cipher: cipher(), provider });
+    expect(result).toEqual({ ok: false, reason: "store_failure" });
+    expect(finds).toBe(1);
+    expect(seen).toEqual([]);
+  });
+});
+
+// #641 rule 5: the one mapping every surface uses for a token read that did not serve a token.
+describe("tenantFailureForTokenRejection (#641)", () => {
+  it.each(["refresh_refused", "missing", "malformed", "unknown_session", "revoked", "expired", "host_mismatch"] as const)(
+    "%s means there is no live session: no_session",
+    (reason) => {
+      expect(tenantFailureForTokenRejection(reason)).toBe("no_session");
+    },
+  );
+
+  it.each(["refresh_failed", "store_failure", "undecryptable"] as const)("%s is a fault: backend_failure", (reason) => {
+    expect(tenantFailureForTokenRejection(reason)).toBe("backend_failure");
   });
 });
