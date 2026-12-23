@@ -40,6 +40,12 @@ jobs:
       - run: pnpm build
       - name: Workers build (OpenNext)
         run: pnpm cf:build
+      # The staging deploy pushes the schema before it bundles this Worker, so a bundling error must
+      # fail here first. --dry-run bundles and stops: no login, no secret, no upload.
+      - name: Release preflight (extraction Worker, staging env)
+        run: node scripts/check-release-preflight.mjs --env staging --config workers/wrangler.jsonc
+      - name: Extraction Worker bundle (dry run)
+        run: pnpm exec wrangler deploy --dry-run --config workers/wrangler.jsonc --env staging
 
   # #538: a PR's `migrations` check compares it with main as it was when the PR last ran. This job
   # re-checks what each push to main added against main before the push, so an out-of-order merge
