@@ -625,7 +625,7 @@ describe(`T-402 access removed or policy revision moved after the run starts, be
 });
 
 describe(`T-313 the run audit cannot be written: no composed text crosses the socket (#719) — ${LABEL}`, () => {
-  const unavailable = findExpert(EXPERT_KEY)?.refusalTemplates.unavailable;
+  const unavailable = provisionalExpert(EXPERT_KEY)?.refusalTemplates.unavailable;
   // Built at run time, so the source holds no token-shaped literal (as in `failure-secrets.test.ts`).
   const CREDENTIAL = ["SYNTH", "CREDENTIAL", "run", "audit", "sentinel"].join("-");
   /** A driver's error, carrying the connection string's password in its message and its cause. */
