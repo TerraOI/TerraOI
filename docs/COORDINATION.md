@@ -158,6 +158,7 @@ One file per packet under `supabase/tests/database/`. Claim a new number in the 
 | 049 | `049_publish_respects_review` | T-213 publication rule on the worker path (TOI-013) |
 | 050 | `050_review_publish` | T-213 |
 | 051 | `051_review_reclass` | T-213 (#21 cascade) |
+| 052 | `052_embedding_index_for_lease` | T-113 (index read and release for the embedding step, [#552](https://github.com/TerraOI/TerraOI/issues/552)) |
 | 060 | `060_project_acl` | T-214 |
 | 070 | `070_exact_lookup` | T-216 |
 | 075 | `075_experts_and_prompts` | T-311 |

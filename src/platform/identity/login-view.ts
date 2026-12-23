@@ -8,7 +8,7 @@ import {
 
 import { issueCsrfToken } from "./csrf";
 import { safeOutcome, type SigninOutcome } from "./outcomes";
-import { readLiveSessionTokens, readSession, type TokenRefreshProvider } from "./session";
+import { readLiveSessionTokens, readSession, tenantFailureForTokenRejection, type TokenRefreshProvider } from "./session";
 import type { SessionStore, TokenCipher } from "./session-store";
 import { hasUsableSecret } from "./signed-token";
 import { logIdentityBackendFault } from "./signin-request";
@@ -98,6 +98,9 @@ export async function buildLoginView(input: BuildLoginViewInput): Promise<LoginV
           provider: ports.tokenRefresher(),
         });
         if (tokens.ok) accessToken = tokens.tokens.accessToken;
+        // #641 rule 6: a refused refresh, like any reason that means no live session, is signed out.
+        // The visitor gets the normal form. A fault keeps the session and says unavailable below.
+        else if (tenantFailureForTokenRejection(tokens.reason) === "no_session") userId = null;
       }
     }
   }

@@ -29,6 +29,8 @@ import { STORE_MESSAGE } from "./store";
 const KEY = "gpr-field-officer";
 const GRANT = { expertKey: KEY, serviceKey: "uav-compliance" };
 const QUESTION = "Was grid four surveyed twice?";
+/** `ChatRequest.message.text`'s limit, written out so a change to the contract is noticed here. */
+const MAX_QUESTION_CHARS = 32_000;
 
 function body(overrides: Record<string, unknown> = {}) {
   return {
@@ -215,6 +217,33 @@ describe("a posted identity is refused before anything happens", () => {
     const oversized = await h.ask(body({ messages: [{ role: "user", parts: [{ type: "text", text: "x".repeat(MAX_CHAT_BODY_BYTES + 10) }] }] }));
     expect(oversized.status).toBe(413);
     expect(oversized.runDepsCalls()).toBe(0);
+  });
+
+  // The contract counts characters and the cap counts bytes, so each case fills every character the
+  // contract allows with one that costs more than a byte on the wire.
+  it.each([
+    ["a three-byte script", "\u6d4b", 3],
+    ["characters JSON escapes to two bytes", '"', 2],
+    ["characters JSON escapes to six bytes", "\u0001", 6],
+  ])("accepts the longest valid question in %s", async (_label, character, bytesEach) => {
+    const question = character.repeat(MAX_QUESTION_CHARS);
+    const payload = body({ messages: [{ role: "user", parts: [{ type: "text", text: question }] }] });
+    expect(new TextEncoder().encode(JSON.stringify(payload)).length).toBeGreaterThan(MAX_QUESTION_CHARS * bytesEach);
+
+    const h = httpHarness();
+    const result = await h.ask(payload);
+    expect(result.status).toBe(200);
+    expect(result.runDepsCalls()).toBe(1);
+  });
+
+  it("413s a body one byte over the cap, and accepts one exactly at it", async () => {
+    const atCap = JSON.stringify(body()).padEnd(MAX_CHAT_BODY_BYTES, " ");
+    const h = httpHarness();
+    const over = await h.ask(`${atCap} `);
+    expect(over.status).toBe(413);
+    expect(h.sessionCalls()).toBe(0);
+    expect(over.runDepsCalls()).toBe(0);
+    expect((await h.ask(atCap)).status).toBe(200);
   });
 
   it("400s a question containing U+0000 as invalid input, and writes nothing for it", async () => {
