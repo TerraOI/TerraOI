@@ -24,14 +24,14 @@ file to the signed address it returns, `POST …/uploads/:id/complete`, `GET …
 `POST /api/knowledge/review/decision` and `POST /api/knowledge/review/publish`.
 
 ## Acceptance tests (write first)
-- [ ] positive: a chosen file is checked, sent to the signed address with its checksum, and its state shown
-- [ ] positive: approving a version publishes it; one already approved offers only Publish
-- [ ] positive: a version with the low-confidence flag says so
-- [ ] negative: a member with no upload permission sees no form; one who may not review sees no queue
-- [ ] negative: the uploader in an independent collection cannot decide
-- [ ] failure: a refused file keeps its reason; a retry repeats no finished step; a failed publish after an
+- [x] positive: a chosen file is checked, sent to the signed address with its checksum, and its state shown
+- [x] positive: approving a version publishes it; one already approved offers only Publish
+- [x] positive: a version with the low-confidence flag says so
+- [x] negative: a member with no upload permission sees no form; one who may not review sees no queue
+- [x] negative: the uploader in an independent collection cannot decide
+- [x] failure: a refused file keeps its reason; a retry repeats no finished step; a failed publish after an
       approval says the document is approved and not published
-- [ ] file names and extracted text render as plain text
+- [x] file names and extracted text render as plain text
 
 ## Done evidence
 Test output, and a browser check of both pages at phone and desktop width. On staging: upload one synthetic
