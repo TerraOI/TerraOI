@@ -240,6 +240,23 @@ describe("checkReleaseConfig: bindings and secret material", () => {
     // Round 3 B4: the extraction-Worker RPC binding is read by the app on main (#228), in both.
     expect(requiredBindings("staging")).toContain("OBJECT_URL_MINT");
     expect(requiredBindings("production")).toContain("OBJECT_URL_MINT");
+    // #547: both sign-in limits are required in staging and production.
+    for (const name of ["IDENTITY_RATE_LIMITER", "IDENTITY_IP_RATE_LIMITER"]) {
+      expect(requiredBindings("staging"), name).toContain(name);
+      expect(requiredBindings("production"), name).toContain(name);
+    }
+  });
+
+  it.each(["IDENTITY_RATE_LIMITER", "IDENTITY_IP_RATE_LIMITER"])("refuses staging and production without %s (#547)", (name) => {
+    const drop = (block) => {
+      block.ratelimits = (block.ratelimits ?? []).filter((entry) => entry.name !== name);
+    };
+    const staging = config();
+    drop(staging.env.staging);
+    expect(checkReleaseConfig(staging, "staging").findings).toContainEqual({ rule: "missing-binding", env: "staging", detail: name });
+    const production = config();
+    drop(production.env.production);
+    expect(checkReleaseConfig(production, "production").findings).toContainEqual({ rule: "missing-binding", env: "production", detail: name });
   });
 
   it("refuses a Postgres URI hidden in hyperdrive.localConnectionString", () => {
