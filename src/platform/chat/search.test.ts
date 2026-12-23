@@ -24,6 +24,9 @@ import {
   composeCandidate,
   contextFor,
   gatewayBundle,
+  configDbReturning,
+  provisionalExpert,
+  releaseRowFor,
 } from "./chat-fixtures";
 import type { CorpusSearch } from "./deps";
 import type { ChatFrame } from "./envelope";
@@ -429,11 +432,12 @@ async function turn(options: { accessToken?: string | null; collectionIds?: read
     },
     {
       store,
-      // PR-3c supplies the release's bindings; until then a test that wants a search states them.
-      search:
-        options.collectionIds === undefined
-          ? search
-          : { search: (call) => search.search({ ...call, collectionIds: options.collectionIds ?? [] }) },
+      search,
+      // The collections searched are the release's own bindings (D-13, T-117 PR-3c).
+      loadRelease: configDbReturning((org) => {
+        const expert = provisionalExpert("gpr-field-officer");
+        return expert === null ? [] : [releaseRowFor(expert, org, { collection_bindings: options.collectionIds ?? [] })];
+      }).loadRelease,
       gateway: bundle,
       emit: (frame) => frames.push(frame),
       grants: (context) => catalogWith({ expertKey: "gpr-field-officer", serviceKey: SERVICE }).grants(context),

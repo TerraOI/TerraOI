@@ -11,8 +11,9 @@ import {
   USER_ACCESS_TOKEN,
   USER_B1,
   catalogWith,
+  provisionalExpert,
+  provisionalReleases,
 } from "@/platform/chat/chat-fixtures";
-import { findExpert } from "@/platform/chat/experts";
 import { chatRequest, type ChatHandled } from "@/platform/chat/http";
 import { CHAT_RPCS } from "@/platform/chat/store";
 import { issueSession } from "@/platform/identity/session";
@@ -376,6 +377,7 @@ describe("chatRequest with the production run deps, over two sockets", () => {
       ...buildChatHttpDeps(env, { hostOptions: {} }),
       session: buildSessionReader(env, {}, harness.ports),
       catalogFor: () => catalogWith({ expertKey: EXPERT_KEY, serviceKey: SERVICE_KEY }),
+      loadRelease: provisionalReleases().loadRelease,
     };
     handler = async (request) => {
       const handled = await chatRequest(request, deps);
@@ -480,7 +482,7 @@ describe("chatRequest with the production run deps, over two sockets", () => {
       status: "unavailable",
       refusalKey: "unavailable",
       claims: [],
-      summary: findExpert(EXPERT_KEY)?.refusalTemplates.unavailable,
+      summary: provisionalExpert(EXPERT_KEY)?.refusalTemplates.unavailable,
     });
   });
 

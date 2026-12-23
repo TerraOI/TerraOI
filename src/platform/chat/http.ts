@@ -1,4 +1,5 @@
 import type { TenantContext } from "@/contracts/tenant-context";
+import type { LoadExpertRelease } from "@/platform/agents/expert-release-db";
 import { readCappedBody } from "@/platform/identity/http-response";
 import { SAFE_FAILURE_MESSAGE, type TenantFailureReason } from "@/platform/tenancy/resolve-tenant-context";
 
@@ -59,12 +60,17 @@ export interface ChatHttpDeps {
   /** Routed host + verified session + membership, in the merged `resolveTenantContext` order. */
   session(request: Request): Promise<ChatSessionRead>;
   /** Built per verified context, so the access token in scope is the caller's and nobody else's. */
-  runDeps(context: TenantContext, accessToken: string | null): Omit<ChatRunDeps, "emit" | "grants">;
+  runDeps(context: TenantContext, accessToken: string | null): Omit<ChatRunDeps, "emit" | "grants" | "loadRelease">;
   /**
    * Called once per request, after `session()` (#297 D-2). Both grant reads of a turn use the one
    * catalog it returns, which reads as this caller.
    */
   catalogFor(context: TenantContext, accessToken: string | null): ExpertCatalog;
+  /**
+   * The published-release read over CONFIG_DB (#297 D-3), or `null` when it is unbound. It holds no
+   * token: it is called only for a grant the caller's own read returned, with the context's tenant.
+   */
+  loadRelease: LoadExpertRelease | null;
   /** Keeps a Worker run alive after the handler returns (Cloudflare `ctx.waitUntil`). */
   waitUntil?: (task: Promise<unknown>) => void;
   maxBodyBytes?: number;
@@ -219,6 +225,7 @@ export async function chatRequest(request: Request, deps: ChatHttpDeps): Promise
       expertKey: envelope.request.expertKey,
       projectId: envelope.request.projectId ?? null,
       catalog,
+      loadRelease: deps.loadRelease,
     });
   } catch (error) {
     return catalogUnavailable(error);
@@ -233,6 +240,7 @@ export async function chatRequest(request: Request, deps: ChatHttpDeps): Promise
   const baseDeps = {
     ...deps.runDeps(context, accessToken),
     grants: (ctx: TenantContext) => catalog.grants(ctx),
+    loadRelease: deps.loadRelease,
   };
   let preparation: ChatPreparation;
   try {
@@ -265,7 +273,7 @@ export async function chatRequest(request: Request, deps: ChatHttpDeps): Promise
   return { response: sse.response, outcome, refusedFrames: () => sse.refused.length };
 }
 
-/** Grants that could not be read: a 503 before the stream opens. Any other error is not ours to answer. */
+/** Grants or the release that could not be read: a 503 before the stream opens. Any other error is not ours to answer. */
 function catalogUnavailable(error: unknown): ChatHandled {
   if (!(error instanceof ExpertCatalogUnavailable)) throw error;
   return refused(sessionFailure("backend_failure"), `expert_catalog_${error.kind}`);
