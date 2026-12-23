@@ -12,7 +12,7 @@
 --   * review_eval_case_v1: `approve` is refused for a case that needs evidence or holds unchecked evidence.
 --   * eval_cases_citation_has_evidence: the same rule on the table, for every other writer.
 --   * eval_case_sources_current: "is this approval still good" without a signed-in user, for the export
---     (slice 2) and the publication gate (#709).
+--     (slice 2) and the publication gate (#817).
 --
 -- Not changed: what `edit` does and what a conflicting second decision does (#674, open), the export, the
 -- reads, and the RLS policies.

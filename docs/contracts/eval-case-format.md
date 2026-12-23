@@ -48,7 +48,7 @@ listed here is required; **unknown keys are an error** (the same convention as `
 |---|---|---|---|
 | `schemaVersion` | integer | required | `1` for the shape in this file |
 | `caseId` | string | required | unique across the whole `evals/` tree; matches the file name |
-| `expertKey` | string | required | `ExpertKey` shape, `keys.ts:19-20`; matches the folder name (see **Blank 1**) |
+| `expertKey` | string | required | an `ExpertKey` ([Keys](README.md#keys)); matches the folder name (see **Blank 1**) |
 | `status` | `"drafted"` \| `"approved"` | required | file-lifecycle marker; `drafts/` files must say `drafted` |
 | `origin` | `"agent_drafted"` \| `"expert_written"` \| `"pilot"` | required | plan §6.1 line 336 (F34 marks every draft `agent_drafted`) |
 | `caseType` | see [Enums](#enums) | required | plan §14.1 step 1 |
@@ -108,7 +108,7 @@ expressible as the `chunk` member of `EvidenceRef`
 |---|---|---|
 | `kind` | `"chunk"` | the only member a document-eval case can use; `record` and `form_field` belong to other evidence classes |
 | `sourceVersionId` | UUID | a **published** source version the reviewing expert is authorized to read; a revoked version makes the case invalid (plan §14.1, T-213) |
-| `chunkId` | `OpaqueId` | `^[A-Za-z0-9_-]{1,128}$` ([`keys.ts:45`](../../src/contracts/keys.ts)) |
+| `chunkId` | `OpaqueId` | `^[A-Za-z0-9_-]{1,128}$` ([`keys.ts:55`](../../src/contracts/keys.ts)) |
 | `span.startChar` / `span.endChar` | non-negative integers | `endChar >= startChar`; **UTF-16 code units** from the start of that chunk version's `body_text`, the same span F21 checks verbatim quotes against ([ADR-0008](../decisions/0008-citation-span-unit-and-origin.md)) |
 
 - Drafts carry `[]` here, because a draft names a synthetic fixture that does not exist in any tenant.
@@ -170,7 +170,7 @@ Committed case files are fixtures, and fixtures use synthetic or explicitly appr
 
    | What happened (`source_state`) | What they can do |
    |---|---|
-   | The source has a newer version (`superseded`) | Approve again, with evidence from the current version of the same source |
+   | The source has a newer version (`superseded`) | Approve again, with evidence from the current version of the same source. A must-refuse or out-of-scope case takes no evidence, so it can only be rejected and drafted again under a new key |
    | The source's data class was raised above the case's (`evidence_outdated`) | Approve again; the class is recomputed |
    | The source was revoked (`revoked`) | Reject it, and draft a new case under a new key |
    | The approver left, or lost `evals.review` | Another reviewer approves it again |
@@ -181,18 +181,13 @@ These are quoted as evidence, not resolved. Anything here that blocks a merge go
 own question issue (COORDINATION.md §6).
 
 **Blank 1 — which expert key is canonical.** Resolved by
-[#83](https://github.com/TerraOI/TerraOI/issues/83) and by T-311's merged migration. Two kinds of key are
-in use, and they name different things:
-
-| Key | Values | Names | Where it is on `main` |
-|---|---|---|---|
-| expert key | `uav-expert`, `gpr-expert` | what runs: `expert_definitions.expert_key`, `evals/<expert-key>/`, `expertKey` in each case file | [`20261120218000_experts_and_prompts.sql:956`](../../supabase/migrations/20261120218000_experts_and_prompts.sql) (`'uav-expert', '1.0.0', 'uav-compliance'`) and `:986` (`'gpr-expert', '1.0.0', 'gpr'`) |
-| service key | `uav-compliance`, `gpr` | what a tenant is entitled to: `service_definitions.service_key`, `tenant_services`, `knowledge_collections.service_key` | the same rows' `service_key` column; the migration header (`:7-8`) cites #83 for the split |
-
-Each expert definition links to its service through `expert_definitions.service_key`. The folder names
-and `expertKey` are therefore the expert keys, `evals/uav-expert/` and `evals/gpr-expert/`, which is what
-this layout already used, so no file moves. Both forms satisfy `ExpertKey` (`keys.ts:19-20`), so the
-shape check alone does not tell them apart; the §2 rule that `expertKey` matches the folder name does.
+[#83](https://github.com/TerraOI/TerraOI/issues/83) and by T-311's merged migration. The expert-key /
+service-key split is stated once, in [the contracts README's Keys section](README.md#keys). For this
+format: the folder names and `expertKey` are expert keys, `evals/uav-expert/` and `evals/gpr-expert/`,
+which is what this layout already used, so no file moves. Since ADR-0015, code that types a field or
+parameter as `ExpertKey` rejects a service key at compile time; one still typed as a plain string does
+not. A case *file* is parsed at run time, where both forms still pass the shape check, so the §2 rule
+that `expertKey` matches the folder name is what catches a file that uses the service key.
 
 **Blank 2 — who is an eligible reviewer.** Partly resolved by
 [#82](https://github.com/TerraOI/TerraOI/issues/82): the `evals.review` area exists.
@@ -220,8 +215,8 @@ database: export omits `origin = 'pilot'`
 ([`20261125100000_evals.sql:386`](../../supabase/migrations/20261125100000_evals.sql)), so a committed
 case file is still only `agent_drafted` or `expert_written`.
 
-**Blank 4 — may an approved client case be committed at all.** Resolved 2026-12-22 by the owner, in
-[ADR-0018](../decisions/0018-eval-case-evidence-binding.md) (ruling 2): no. A case bound to a real company
+**Blank 4 — may an approved client case be committed at all.** Resolved by the owner
+[on #674](https://github.com/TerraOI/TerraOI/issues/674#issuecomment-7998560430), ruling 2 of [ADR-0018](../decisions/0018-eval-case-evidence-binding.md): no. A case bound to a real company
 document is not committed to this repository, even without a quote. It stays in the database.
 
 **Blank 5 — `restricted` in a draft.** Resolved by [#137](https://github.com/TerraOI/TerraOI/issues/137):

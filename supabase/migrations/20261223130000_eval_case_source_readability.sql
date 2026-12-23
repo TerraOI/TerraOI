@@ -1,7 +1,6 @@
 -- #306 (T-312 for T-303; ADR-0016): eval case review read, filtered to what the caller may read.
--- Timestamp after 20261223000000 (#709, open; COORDINATION §3). Edits no merged migration: two functions
--- are redefined with `create or replace`, list_eval_cases_v1 is dropped and re-created because it gains a
--- column, and three policies are re-created.
+-- Edits no merged migration: two functions are redefined with `create or replace`, list_eval_cases_v1 is
+-- dropped and re-created because it gains a column, and three policies are re-created.
 --
 -- Before this, any evals.review holder read every case in the tenant, through the RPCs and through a
 -- direct table read, including a case written from a client_confidential source of a project they are

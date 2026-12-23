@@ -2,6 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 
+import { ServiceKey } from "@/contracts/keys";
 import { buildIdentityPorts, type IdentityEnv } from "@/platform/identity/adapters";
 import { issueSession } from "@/platform/identity/session";
 import { createTokenCipher, type SessionStore, type StoredSession } from "@/platform/identity/session-store";
@@ -11,10 +12,10 @@ import {
   buildSessionReader,
   chatHttpDepsForRequest,
   chatPostgrestBase,
+  readChatPageState,
   type ChatSessionPorts,
 } from "./adapters";
 import { CONVERSATION_ID, ORG_COMPANY1, ORG_COMPANY2, RUN_ID, USER_A2, USER_ACCESS_TOKEN, contextFor } from "./chat-fixtures";
-import { NOT_WIRED_SEARCH } from "./deps";
 import { handleChatPost } from "./http";
 import { CHAT_RPCS } from "./store";
 
@@ -47,9 +48,9 @@ describe("chatPostgrestBase — chat RPCs go to PostgREST, not the project root 
  * driven by the real `fetch`, so "nothing dialled" means nothing arrived on a socket.
  *
  * Only one listener is needed: on `main` the database (Auth's project URL, and PostgREST under it)
- * is the one base URL the root reads from its bindings. Model and search calls have no base URL to
- * point anywhere — the gateway bundle is `null` and search is `NOT_WIRED_SEARCH` — which the
- * `runDeps` assertions below pin directly.
+ * is the one base URL the root reads from its bindings, and corpus search dials the same one
+ * (`search.test.ts`). Model calls have no base URL to point anywhere — the gateway bundle is `null` —
+ * which the `runDeps` assertions below pin directly.
  *
  * Every value here is synthetic (AGENTS.md §4.6-4.7): the "keys" are shape-only strings.
  */
@@ -141,10 +142,17 @@ describe("buildChatHttpDeps — the production root fails closed with nothing bo
     expect(buildChatHttpDeps({}, { waitUntil }).waitUntil).toBe(waitUntil);
   });
 
-  it("runDeps wires no search and no gateway, and a null token gives a store that dials nothing", async () => {
+  it("runDeps wires no gateway, and a null token gives a store and a search that dial nothing", async () => {
     const context = contextFor();
     const run = buildChatHttpDeps(loopbackEnv()).runDeps(context, null);
-    expect(run.search).toBe(NOT_WIRED_SEARCH);
+    const search = await run.search.search({
+      context,
+      question: "Was grid four surveyed twice?",
+      serviceKey: ServiceKey.parse("uav-compliance"),
+      projectId: null,
+      collectionIds: ["2c000000-0000-4000-8000-000000000001"],
+    });
+    expect(search).toMatchObject({ packs: [], diagnostics: "backend_failure" });
     expect(run.gateway).toBeNull();
 
     const result = await run.store.getRun(context, { runId: RUN_ID });
@@ -549,5 +557,80 @@ describe("buildSessionReader — a chat request starts with more than 10 minutes
     expect(refreshes).toHaveLength(1);
     expect(result.ok).toBe(false);
     expect(seen.filter((call) => call.headers.authorization === `Bearer ${STORED_ACCESS}`)).toEqual([]);
+  });
+
+  // #641 rule 5: chat requests and answer ratings share this reader.
+  it("with an expired token, a refused refresh (400) is no_session, so the caller is asked to sign in", async () => {
+    const { result, refreshes } = await readWith(0, 400);
+    expect(refreshes).toHaveLength(1);
+    expect(result).toEqual({ ok: false, reason: "no_session" });
+    expect(seen.filter((call) => call.path !== REFRESH_PATH)).toEqual([]);
+  });
+
+  it.each([401, 409, 429, 500])("with an expired token, a refresh that fails with %i is backend_failure", async (status) => {
+    const { result, refreshes } = await readWith(0, status);
+    expect(refreshes).toHaveLength(1);
+    expect(result).toEqual({ ok: false, reason: "backend_failure" });
+  });
+});
+
+// #641 rule 5: the chat page reads the same token, and maps a failure the same way.
+describe("readChatPageState — a refresh that is refused or fails (#641)", () => {
+  async function pageStateWith(refresh: () => Promise<"refused" | null>) {
+    const rows = new Map<string, StoredSession>();
+    const store: SessionStore = {
+      async insert({ sessionKey, session }) {
+        rows.set(sessionKey, session);
+      },
+      async find({ sessionKey }) {
+        return rows.get(sessionKey) ?? null;
+      },
+      async revoke() {},
+      async replaceTokens() {
+        return false;
+      },
+    };
+    const session = await issueSession({
+      userId: USER_A2,
+      host: "company1.terraoi.app",
+      now: NOW,
+      secureTransport: true,
+      store,
+      cipher: createTokenCipher(CIPHER),
+      tokens: { accessToken: USER_ACCESS_TOKEN, refreshToken: "synthetic-refresh-token", expiresAt: NOW + 3600 },
+    });
+    const tokensUsed: string[] = [];
+    const state = await readChatPageState(
+      new Headers({ "x-toi-routed-host": "company1.terraoi.app", cookie: `${session.cookie.name}=${session.cookie.value}` }),
+      {},
+      {},
+      {
+        sessionStore: () => store,
+        tokenCipher: () => createTokenCipher(CIPHER),
+        tokenRefresher: () => ({ refresh }),
+        // The access token expired a second ago; the session itself has seven hours left.
+        now: () => NOW + 3601,
+        findHost: async () => ({ organisationId: ORG_COMPANY1, organisationStatus: "active" }),
+        findMembership: async (_organisationId, accessToken) => {
+          tokensUsed.push(accessToken);
+          return { membershipId: MEMBERSHIP, status: "active", roles: ["member"], permittedServiceKeys: [], permittedProjectIds: [] };
+        },
+        policyRevision: async () => 3,
+        currentAccess: async () => ({ permittedServiceKeys: [], permittedProjectIds: [], policyRevision: 3 }),
+      },
+    );
+    return { state, tokensUsed };
+  }
+
+  it("a refused refresh is no_session: the page sends the visitor to sign in", async () => {
+    const { state, tokensUsed } = await pageStateWith(async () => "refused");
+    expect(state).toMatchObject({ kind: "blocked", reason: "no_session" });
+    expect(tokensUsed).toEqual([]);
+  });
+
+  it("a failed refresh is backend_failure: the page says temporarily unavailable", async () => {
+    const { state, tokensUsed } = await pageStateWith(async () => null);
+    expect(state).toMatchObject({ kind: "blocked", reason: "backend_failure" });
+    expect(tokensUsed).toEqual([]);
   });
 });

@@ -1,6 +1,6 @@
 # ADR-0016 Who may read an eval case: the source decides
 
-Status: **proposed** · Date: 2026-12-22 · Deciders: repository owner (six questions on [#306](https://github.com/TerraOI/TerraOI/issues/306) ruled 2026-12-22, see Rulings; a seventh, on pilot drafts, ruled the same day; the status changes when the PR merges); Lane 2 (T-312, proposal and implementation)
+Status: **accepted** — the owner confirmed all seven rulings [on #306](https://github.com/TerraOI/TerraOI/issues/306#issuecomment-7998558569), 2026-12-23 · Date: 2026-12-22 · Deciders: repository owner (six questions on [#306](https://github.com/TerraOI/TerraOI/issues/306) ruled 2026-12-22, see Rulings; a seventh, on pilot drafts, ruled the same day); Lane 2 (T-312, proposal and implementation)
 Plan refs: §4.3, §6.2, §14.1 (steps 1 and 3), §16; F08, F14, F34, F35; TOI-ADR-17
 Related: [ADR-0010](0010-eval-case-format.md) (where a case names its source), [ADR-0014](0014-reader-access-to-cited-objects.md) (published versions only, one empty answer)
 
@@ -15,7 +15,7 @@ A case names its source in two places: `expectedEvidence[].sourceVersionId` once
 
 ## Rulings
 
-All six were made by the repository owner on 2026-12-22, in the controlling chat session.
+All six were made by the repository owner on 2026-12-22, in the controlling chat session, and confirmed [on #306](https://github.com/TerraOI/TerraOI/issues/306#issuecomment-7998558569) on 2026-12-23, with the seventh below.
 
 | # | Question | Ruling |
 |---|---|---|

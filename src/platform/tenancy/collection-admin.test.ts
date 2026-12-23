@@ -4,6 +4,7 @@ import type { TenantContext } from "@/contracts/tenant-context";
 
 import { createAdminRpcClient, SAFE_ADMIN_RPC_MESSAGE, type AdminRpcClient } from "./admin-rpc";
 import type { FetchImpl } from "./tenant-rpc";
+import { ServiceKey } from "@/contracts/keys";
 
 // T-202 acceptance box: `create_collection_v1` (T-111b) refuses a client_confidential collection with
 // no project; a class is never lowered here, and relabeling never widens an audience (#41, plan §6.2).
@@ -24,7 +25,7 @@ const CTX: TenantContext = {
   membershipId: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
   membershipStatus: "active",
   roles: ["admin"],
-  permittedServiceKeys: ["uav", "gpr"],
+  permittedServiceKeys: [ServiceKey.parse("uav"), ServiceKey.parse("gpr")],
   permittedProjectIds: [],
   policyRevision: 1,
   resolvedAt: "2026-12-09T20:00:00.000Z",

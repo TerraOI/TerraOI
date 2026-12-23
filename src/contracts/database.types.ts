@@ -1642,6 +1642,11 @@ isOneToOne: false
               "allowed": boolean,"collection_id": string,"collection_name": string,"project_id": string,"refused_reason": string
             }[]
                            },
+"knowledge_upload_status_v1":
+{ Args: { "p_organisation_id": string,"p_upload_session_id": string }; Returns: {
+              "o_version_state": string,"o_waiting_for_box": boolean
+            }[]
+                           },
 "list_authorized_experts_v1":
 { Args: { "p_organisation_id": string }; Returns: {
               "expert_key": string,"expert_version": string,"service_key": string,"status": string
@@ -1688,6 +1693,11 @@ isOneToOne: false
                            },
 "rate_answer_v1":
 { Args: { "p_correction_text"?: string,"p_kind": string,"p_organisation_id": string,"p_run_id": string }; Returns: string
+                           },
+"read_eval_source_chunks_v1":
+{ Args: { "p_chunk_id": string,"p_from_index": number,"p_limit": number,"p_organisation_id": string,"p_page": number,"p_source_version_id": string }; Returns: {
+              "o_body_text": string,"o_chunk_id": string,"o_chunk_index": number,"o_data_class": string,"o_file_name": string,"o_locator": Json,"o_version_number": number
+            }[]
                            },
 "record_eval_run_v1":
 { Args: { "p_organisation_id": string,"p_results": Json,"p_run": Json }; Returns: string

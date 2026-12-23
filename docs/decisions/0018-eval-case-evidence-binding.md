@@ -1,6 +1,6 @@
 # ADR-0018 Evidence is attached to an eval case at the moment of approval
 
-Status: **proposed** · Date: 2026-12-22 · Deciders: repository owner (three questions at the end, all ruled 2026-12-22 as recommended; the status changes when the PR merges); Lane 2 (T-312, proposal), Lane 1 (T-303, pages)
+Status: **accepted** — the owner confirmed eight rulings [on #674](https://github.com/TerraOI/TerraOI/issues/674#issuecomment-7998560430), 2026-12-23 (see [What the owner decided](#what-the-owner-decided)) · Date: 2026-12-22 · Deciders: repository owner; Lane 2 (T-312, proposal), Lane 1 (T-303, pages)
 Plan refs: §6.1, §6.2, §8.2, §14.1 (steps 1 and 3), §16; F14, F21, F34, F35, F36; TOI-ADR-17
 Related: [#674](https://github.com/TerraOI/TerraOI/issues/674), [ADR-0008](0008-citation-span-unit-and-origin.md) (spans), [ADR-0010](0010-eval-case-format.md) (case format), [ADR-0016](0016-eval-case-source-readability.md) (who may read a case), [eval-case-format.md](../contracts/eval-case-format.md) §3 and §4
 
@@ -119,10 +119,14 @@ Nothing rewrites the case at that moment. Whether it is current is worked out fr
 
 | What happened | What the reviewer sees | What they can do |
 |---|---|---|
-| Superseded by a new version | The case, marked `superseded`, if they may read the source's project. No quote | Bind the same source's current version. This is a new approval with a new approver and time |
+| Superseded by a new version | The case, marked `superseded`, if they may read the source's project. No quote | Bind the same source's current version. This is a new approval with a new approver and time. **Not for a case that takes no evidence** (below) |
 | Class raised above the case's | The case, marked `evidence_outdated` | Approve again. The class is recomputed |
 | Revoked | The case, marked `revoked` | Reject it, and draft a new case under a new key. Check 4 refuses it, so a case from a revoked document is never bound to something else |
 | The approver left or lost `evals.review` | An approved case. The export already leaves it out | Another reviewer approves it again |
+
+**A refusal case has no way back.** A must-refuse or out-of-scope case takes no evidence (check 3), and the old path refuses a case whose source is not current (`23514`). So when the document it names is republished, a reviewer can only reject it, and it is drafted again under a new key.
+
+**Owed to the next slice, by the owner's decision [on #778](https://github.com/TerraOI/TerraOI/pull/778#issuecomment-7998575754), 2026-12-23.** A case that names a source but stores no evidence must also go back for review when that source's class is raised. Today only stored evidence is compared, so such a case stays approved and is exported under its old class. Refusal cases need a way to be approved again first, or they would get stuck. Neither is built yet.
 
 ### 5. Exports
 
@@ -159,7 +163,7 @@ Three (`UAV-E013`, `UAV-E022`, `GPR-E012`) must be restated or rejected (ADR-001
 
 **A case can change after approval in one way only:** a new approval of a case whose approval no longer counts, because its sources are not current or its approver may no longer review. Its evidence, class, scope, approver and time then change together. The gate already ignores a result older than `approved_at`, so earlier runs stop proving that case and a new run is needed. That is the right outcome.
 
-**One gap is open, and its fix waits for the owner.** #709 merged on 2026-12-22 without it. From the moment a case's source is revoked or superseded, or its evidence no longer holds, until someone approves or rejects the case, the row is still `approved`. The gate (`toi_control.expert_publish_gate_v1`) keeps counting it, with its old result. Example: 40 cases pass, then the source behind 5 of them is revoked. The gate still counts 40, when 35 hold.
+**One gap is open, tracked in [#817](https://github.com/TerraOI/TerraOI/issues/817).** #709 merged on 2026-12-22 without it. From the moment a case's source is revoked or superseded, or its evidence no longer holds, until someone approves or rejects the case, the row is still `approved`. The gate (`toi_control.expert_publish_gate_v1`) keeps counting it, with its old result. Example: 40 cases pass, then the source behind 5 of them is revoked. The gate still counts 40, when 35 hold.
 
 - **Today** nothing can be published on such a count: the gate refuses every release until two missing facts are recorded. The gap must be closed before that changes.
 - **Proposed fix, not built:** a new migration that re-creates the gate and counts a case only while `eval_case_sources_current` is true for it. A stale case's result then counts as dropped, and the run must be repeated, as for a case that is no longer approved. The gate runs without a signed-in user, so it cannot use `eval_case_source_state`.
@@ -182,15 +186,26 @@ Nothing here builds it, and the gate should keep refusing until a run records wh
 
 ## What the owner decided
 
-**Ruled 2026-12-22, all three as recommended:** (1) store only the locator, never the quote; (2) no case bound to a real company document is committed to this repository; (3) write the 25 synthetic documents, and do not count approvals based on them toward the pilot-entry numbers. The ADR-0008 amendment in section 2 is accepted with them. The questions are kept below as they were asked.
+Ruled 2026-12-22 and confirmed [on #674](https://github.com/TerraOI/TerraOI/issues/674#issuecomment-7998560430) on 2026-12-23:
 
-**Also ruled 2026-12-22, on two points the build raised:** a case whose approver left or lost `evals.review` may be approved again by another eligible reviewer; and a tenant-wide source limited by `source_acl_bindings` counts as belonging to its bound projects, for the one-project rule and for the stored `projectScope`.
+| # | Subject | Ruling |
+|---|---|---|
+| 1 | What is stored | Only where a passage is, never its text |
+| 2 | Real company documents | No case tied to one is committed to this repository. This settles Blank 4 of the [case format](../contracts/eval-case-format.md) |
+| 3 | Synthetic documents | The 25 for staging may be written ([#773](https://github.com/TerraOI/TerraOI/pull/773) to [#775](https://github.com/TerraOI/TerraOI/pull/775)). Approvals based on them do not count toward the pilot-entry numbers |
+| 4 | [ADR-0008](0008-citation-span-unit-and-origin.md) | Amended, so that this one SQL function may work out a text position (section 2) |
+| 5 | The approver left or lost review rights | Another eligible reviewer may approve the case again |
+| 6 | A company-wide source limited to certain projects | Counts as belonging to those projects, for the one-project rule and for the stored `projectScope` |
+| 7 | Pilot drafts | Exempt from the evidence rule ([#756](https://github.com/TerraOI/TerraOI/pull/756)) |
+| 8 | `GPR-E051` | The edit in [#775](https://github.com/TerraOI/TerraOI/pull/775) is approved |
+
+**Still open on #674:** which fields a reviewer may edit, and what a second, conflicting decision does. The strict behaviour here is a stopgap until that is ruled.
+
+Rulings 1 to 3 answer these questions, kept as they were asked:
 
 1. **Keep only the locator, not the quote (option C)?** The accepted contract says the case "must record the quote it expects". Recommended: yes. If no, option D is needed, and the quote must be hidden once the source is revoked.
 2. **May a case bound to a real company document be committed to this public repository, even with no quote in it?** This is Blank 4 of the contract. Recommended: no. Commit only cases bound to synthetic documents, and let the nightly read the others from the database, which is a later slice. Nothing writes case files today.
 3. **Shall we write the 25 synthetic documents for staging?** Recommended: yes. They make the 58 drafts bindable and safe to commit. Approvals on them test the platform. Whether they count toward the pilot-entry numbers for real company documents is part of this question; recommended: no.
-
-Accepting this ADR also accepts the ADR-0008 amendment in section 2.
 
 ## Build plan
 
@@ -199,10 +214,11 @@ Slices 1 to 5 need question 1 and the ADR-0016 change on #732. They do not need 
 | Slice | Lane | Files | Tests | Size |
 |---|---|---|---|---|
 | **0. Pilot exemption** (may already be under way on [#756](https://github.com/TerraOI/TerraOI/pull/756)) | 1, T-303 | `src/app/(tenant)/evals/review-view.ts` | `review-view.test.ts`, `review-http.test.ts` | ~60 |
-| **1. Approve with evidence** | 2, T-312 (protected) | `20261223100000_eval_evidence_binding.sql`: UTF-16 length, both helpers, the new function, the old path's refusal, the constraint. `eval-case-format.md` §3 and §5, the `answer.ts` comment, COORDINATION §6b slot row | pgTAP `092_eval_evidence_binding`: each check in section 2; another tenant, another project, a suspended member; emoji spans; the old path; pilots exempt. `001` allow-list | ~400 |
-| **2. Read and export** | 2, T-312 (protected) | `20261223101000_eval_evidence_reads.sql`: `read_eval_source_chunks_v1`, and `evidence_outdated` in `eval_case_source_state`, which the export follows. The review client and page must know that value first, because they parse it strictly | pgTAP `093_eval_evidence_reads`: superseded, revoked, raised class; nothing returned across tenants or projects. `001` allow-list | ~250 |
+| **1. Approve with evidence** | 2, T-312 (protected) | `20261223133000_eval_evidence_binding.sql`: UTF-16 length, both helpers, the new function, the old path's refusal, the constraint. `eval-case-format.md` §3 and §5, the `answer.ts` comment, COORDINATION §6b slot row | pgTAP `092_eval_evidence_binding`: each check in section 2; another tenant, another project, a suspended member; emoji spans; the old path; pilots exempt. `001` allow-list | ~400 |
+| **2. Read and export** | 2, T-312 (protected) | `20261223134000_eval_evidence_reads.sql`: `read_eval_source_chunks_v1`, and `evidence_outdated` in `eval_case_source_state`, which the export follows. The review client and page must know that value first, because they parse it strictly | pgTAP `093_eval_evidence_reads`: superseded, revoked, raised class; nothing returned across tenants or projects. `001` allow-list | ~250 |
+| **Owed next** (owner, [on #778](https://github.com/TerraOI/TerraOI/pull/778#issuecomment-7998575754)) | 2, T-312 (protected) | A new migration: a way to approve a refusal case again, then a raised class returns a case that names a source and stores no evidence | pgTAP for both, a refusal case approved again included | not sized |
 | **3. Clients** | 2, T-312 | `src/platform/evals/approve-with-evidence.ts`, `source-chunks.ts`, `shared-text.ts` (the 12-word check), `export-approved-cases.ts` | Vitest beside each; export output parses as `EvalCase`; a stored quote never comes through | ~350 |
-| **4. Find and pick** | 1, T-303 | `src/app/(tenant)/evals/[caseId]/evidence/`, `src/components/evals/evidence-picker.tsx` | Component and page tests: no result, no access, paging, keyboard use | ~400 |
+| **4. Find and pick** | 1, T-303 | `src/app/(tenant)/evals/[caseId]/evidence/`, `src/components/evals/evidence-picker.tsx`. First, a limit on the size of one page of passages: today only the number of rows, 25, is limited | Component and page tests: no result, no access, paging, keyboard use | ~400 |
 | **5. Approve from the page** | 1, T-303 | `review-http.ts`, `review-view.ts`, `case-decision.tsx` | Handler tests: a forged span, class or reviewer is a 422; quote not found; stale case approved again | ~300 |
 | **6. Synthetic documents and draft loader** (needs question 3) | 2, T-315 | Generated documents under `evals/`, one PR per expert, and a loader that adds source markers | Every fixture id has a document, and every locator resolves | 3 PRs, each ≤ 400 |
 
