@@ -1,6 +1,6 @@
 # T-212 DOCX/XLSX extraction and routing of scans and images
 
-Lane: 2 · Week: 2 · Protected: no · Depends on: T-111, T-112, T-211 · Status: in progress (wyu610, handed over from wyuinline by the owner on 2026-12-03; open: [#653](https://github.com/TerraOI/TerraOI/issues/653) items 1 and 4, the ZIP entry cap and `#xx`-escaped PDF feature names; #312, #380 and #407 merged) — earlier: claim `t-212-docx-xlsx-extract` [#224](https://github.com/TerraOI/TerraOI/pull/224): extractors + routing + mapper. Cloud loop wire merged as [#238](https://github.com/TerraOI/TerraOI/pull/238) (T-211 Cut E). Staging evidence owed (T-004 §20.8)
+Lane: 2 · Week: 2 · Protected: no · Depends on: T-111, T-112, T-211 · Status: in progress (wyuinline, handed back from wyu610 by the owner on 2026-12-22; wyu610 held it from 2026-12-03; open: [#653](https://github.com/TerraOI/TerraOI/issues/653) items 1 and 4, the ZIP entry cap and `#xx`-escaped PDF feature names; #312, #380 and #407 merged) — earlier: claim `t-212-docx-xlsx-extract` [#224](https://github.com/TerraOI/TerraOI/pull/224): extractors + routing + mapper. Cloud loop wire merged as [#238](https://github.com/TerraOI/TerraOI/pull/238) (T-211 Cut E). Staging evidence owed (T-004 §20.8)
 Plan refs: §7.1 (M1 file types), §7.2 steps 2–3 and "extraction executors", §7.5, §16 (ingestion row); F09, F10, F12
 
 **Images at capture (#135):** capture checks an image's signature, size and digest only, and then routes it to the box. The box-side image parser is therefore the component that must treat image bytes as hostile.
@@ -44,8 +44,8 @@ added is listed with its reason in the PR (AGENTS.md §6) and runs only in the b
 
 ## Acceptance tests (write first)
 Evidence added 2026-12-22. `NNN` is `supabase/tests/database/NNN_*.test.sql`, then the pgTAP test number
-and its line. pgTAP runs only in CI's `database` job, green on main `9dc6fbca` ([run
-51184794397](https://github.com/TerraOI/TerraOI/actions/runs/51184794397)). An open box names what is
+and its line. pgTAP runs only in CI's `database` job, green on main `c39211aa` ([run
+51222486206](https://github.com/TerraOI/TerraOI/actions/runs/51222486206)). An open box names what is
 still unproven.
 
 - [x] positive: `src/platform/knowledge/xlsx-extract.test.ts` — a row keeps sheet, row and column
@@ -69,7 +69,7 @@ still unproven.
       unsupported type is rejected with a clear message, never half-ingested — every listed route
       `extract-routing.test.ts:7`, `:13`, quality check `text-layer-quality.test.ts:6`, `:11`,
       `workers/cloud-extractor.test.ts:148`, `:242`; an unsupported type gets
-      the exact message and creates no version, job or event `upload-session.test.ts:891`, and is
+      the exact message and creates no version, job or event `upload-session.test.ts:903`, and is
       quarantined `object-validator.test.ts:164`, `:236`
 - [x] negative: a `source_version` id from another tenant is refused by the composite FK, and a
       `client_confidential` version is never handed to a cloud or third-party OCR route its data class

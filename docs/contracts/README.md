@@ -20,3 +20,24 @@ Rules of use (plan §20.1, [COORDINATION.md §2–§3](../COORDINATION.md)):
 2. The other lane asks for a change through a `needs-contract` issue; nobody edits files outside
    their lane to unblock themselves.
 3. Anything here marked **proposed** becomes binding only when the schema and its tests merge.
+
+## Keys
+
+Ruling [#83](https://github.com/TerraOI/TerraOI/issues/83) and [ADR-0015](../decisions/0015-branded-service-and-expert-keys.md).
+This is the one place that states the split; other contracts link here.
+
+| Key | Type | Values | Names | Where it is on `main` |
+|---|---|---|---|---|
+| expert key | `ExpertKey` | `uav-expert`, `gpr-expert` | what runs: `expert_definitions.expert_key`, `evals/<expert-key>/`, `expertKey` in a chat request, a routing event and each eval case file | [`20261120218000_experts_and_prompts.sql:956`](../../supabase/migrations/20261120218000_experts_and_prompts.sql) (`'uav-expert', '1.0.0', 'uav-compliance'`) and `:986` (`'gpr-expert', '1.0.0', 'gpr'`) |
+| service key | `ServiceKey` | `uav-compliance`, `gpr` | what a tenant is entitled to: `service_definitions.service_key`, `tenant_services`, `knowledge_collections.service_key`, `TenantContext.permittedServiceKeys`, a form template's `serviceKey` | the same rows' `service_key` column; the migration header (`:7-8`) cites #83 for the split |
+
+Each expert definition links to its service through `expert_definitions.service_key`.
+
+**The rule the types carry.** Both keys have one shape, `^[a-z0-9][a-z0-9-]{0,63}$`, so a value cannot
+say which it is. [`keys.ts`](../../src/contracts/keys.ts) therefore gives each its own branded type: a
+`ServiceKey` is not assignable to `ExpertKey`, the reverse fails too, and a bare string is neither.
+[`keys.test.ts`](../../src/contracts/keys.test.ts) pins this, and `pnpm typecheck` fails if it stops
+holding. A key comes from parsing (`ExpertKey.parse`, `ServiceKey.parse`, or a contract schema that
+contains one). The brand exists only in the type: parsing checks the shape and nothing else, so it says
+nothing about whether the key exists or whether the caller may use it. That is still SQL's (plan §4.1,
+AGENTS.md §4.1).

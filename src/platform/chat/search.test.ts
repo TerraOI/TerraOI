@@ -5,6 +5,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { ChatRequest } from "@/contracts/chat";
 import type { DataClass } from "@/contracts/data-class";
+import { ServiceKey } from "@/contracts/keys";
 import { answered, fakeAdapter } from "@/platform/gateway/gateway-fixtures";
 
 import { buildChatHttpDeps } from "./adapters";
@@ -38,7 +39,7 @@ import { CORPUS_AUTHORITY, createChatCorpusSearch } from "./search";
  * the SQL itself are proven by pgTAP 037 and 070, not here. Every value is synthetic (AGENTS.md §4.7).
  */
 
-const SERVICE = "uav-compliance";
+const SERVICE = ServiceKey.parse("uav-compliance");
 const OTHER_SERVICE = "gpr-survey";
 const BOUND = "2c000000-0000-4000-8000-000000000001";
 const UNBOUND = "2c000000-0000-4000-8000-000000000002";
@@ -362,9 +363,11 @@ describe("other service or collection (D-13)", () => {
     expect(outcome.packs.map((pack) => pack.chunkId)).toEqual([CHUNK_ONE, CHUNK_FOUR]);
   });
 
+  // Malformed on purpose: `ServiceKey.parse` refuses both, so the cast is the only way to hand the
+  // adapter a key its type says cannot exist. The adapter's own check is what these cases test.
   it.each([
-    ["an empty service key", { serviceKey: "" }],
-    ["a blank service key", { serviceKey: "  " }],
+    ["an empty service key", { serviceKey: "" as ServiceKey }],
+    ["a blank service key", { serviceKey: "  " as ServiceKey }],
     ["no collection ids", { collectionIds: [] }],
   ])("%s is refused locally, never widened", async (_label, overrides) => {
     const outcome = await adapter().search(input(overrides));
