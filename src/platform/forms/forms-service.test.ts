@@ -117,6 +117,25 @@ function storedDraft(
   };
 }
 
+// #641 rule 5: the access token expired a second ago and the refresh did not produce a new one.
+describe("forms with an expired access token (#641)", () => {
+  const expired = { now: () => NOW + 3601 };
+  const formsRequest = (cookieHeader: string) => new Request("https://company1.terraoi.app/forms", { headers: { cookie: cookieHeader } });
+
+  it("a refused refresh sends the visitor to sign in, and reads nothing", async () => {
+    const { ports, cookieHeader, listTemplates } = await setupFixture({ ...expired, tokenRefresher: () => ({ refresh: async () => "refused" }) });
+    expect(await buildFormsListView({ request: formsRequest(cookieHeader), ports })).toEqual({ kind: "redirect", location: "/login" });
+    expect(listTemplates).not.toHaveBeenCalled();
+  });
+
+  it("a failed refresh is unavailable, not a redirect to sign in", async () => {
+    const { ports, cookieHeader, listTemplates } = await setupFixture({ ...expired, tokenRefresher: () => ({ refresh: async () => null }) });
+    const view = await buildFormsListView({ request: formsRequest(cookieHeader), ports });
+    expect(view.kind).toBe("unavailable");
+    expect(listTemplates).not.toHaveBeenCalled();
+  });
+});
+
 describe("forms views (GET /forms, GET /forms/:id)", () => {
   it("lists authorized tenant templates via scoped read RPC and hides foreign templates", async () => {
     const { ports, cookieHeader, listTemplates, getTemplate } = await setupFixture();

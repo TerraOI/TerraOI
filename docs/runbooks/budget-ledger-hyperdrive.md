@@ -23,7 +23,7 @@ F19 reservation authority lives in schema `budget_ledger` as role `toi_budget_le
 
 1. **Login user.** In the staging database, create a login role whose only membership is `IN ROLE toi_budget_ledger`. Generate a password; store it only in the password manager. Do not grant table privileges.
 2. **Hyperdrive.** Create a Hyperdrive config pointed at that login (SSL required). The config id is not a credential and goes in `wrangler.jsonc` (owner, 2026-12-22); the password stays in the password manager only.
-3. **Worker binding.** Add to the app Worker's `wrangler.jsonc` `env.staging` (and later production) a Hyperdrive binding named **`BUDGET_DB`** with that config id. Ship the name and the id in one PR. For staging, bind it together with the other four, as [staging-bring-up.md step 4](staging-bring-up.md#step-4-hyperdrive-configs-and-bindings) says.
+3. **Worker binding.** (For the extraction Worker, see below.) Add to the app Worker's `wrangler.jsonc` `env.staging` (and later production) a Hyperdrive binding named **`BUDGET_DB`** with that config id. Ship the name and the id in one PR. For staging, bind it together with the other four, as [staging-bring-up.md step 4](staging-bring-up.md#step-4-hyperdrive-configs-and-bindings) says.
 4. **Smoke (staging).** From a one-off Worker or `wrangler d1`/`psql` session **as that login only**:
    - `select budget_ledger.ensure_account_v1(<synth org>, …)` succeeds for a synthetic ceiling.
    - `select budget_ledger.reserve_v1(…)` returns a reservation id.
@@ -42,6 +42,18 @@ Unit and pgTAP suites prove the SQL authority and MeterPort / F22 writers. They 
 ## Code half (agent)
 
 `src/platform/budgets/ledger-sql.ts` — `createBudgetLedgerExecFromSql({ binding: env.BUDGET_DB })` returns `null` when unbound (fail closed) and dials only `reserve_v1` / `reconcile_v1` when bound. `createMeterPortFromBudgetDb` composes that into a gateway `MeterPort` (also `null` when unbound). Pass `env.BUDGET_DB` into gateway deps once the OWNER binding exists; do not substitute an in-memory ceiling.
+
+## The extraction Worker (index embedding, [#703](https://github.com/TerraOI/TerraOI/issues/703))
+
+The extraction Worker needs its own `BUDGET_DB` binding in `workers/wrangler.jsonc`, to the same role. `src/platform/gateway/embed.ts` reserves every embedding request through it. While it is unbound, index jobs wait and nothing is sent.
+
+Before indexing starts, the `OWNER` creates each organization's account with `ensure_account_v1`. **Choose the numbers first: only the first call counts.** A later call with other numbers succeeds and changes nothing, and no function changes an existing account. Today that takes an owner-run SQL update of `public.budget_accounts`.
+
+- **Indexing and chat share the daily and monthly ceilings.** A document is reserved as a whole before any of it is sent. One that needs more units than either ceiling is never indexed: nothing is sent and it never fails. It is tried again about every five minutes, and may hold the remaining units for a moment each time. Set both ceilings above the largest document.
+- **One document that keeps failing at the provider can book at most 15 times its own size.** A try that booked spend and then failed uses one of the job's five attempts, and each batch is sent at most three times in a try ([#703](https://github.com/TerraOI/TerraOI/issues/703) E2). In the usual case, where the first request already fails, that is 15 requests of the first batch (a full batch of 50,000 characters is reserved at 55,000 units at most). As a share of the daily ceiling it is 15 × the document's units ÷ the ceiling, and reservations stop at the ceiling. To keep one failing document under a tenth of the day, set the daily ceiling at 150 times the largest document or more.
+- **A connection error to a provider is booked as possibly billed** unless it is certain that no connection was made (a refused connection or a failed DNS lookup). This holds for chat as well as indexing ([#703](https://github.com/TerraOI/TerraOI/issues/703) E3). The Workers runtime does not say which case it was, so in production every connection error keeps its reservation booked.
+- **Each document being indexed holds one run slot** (`concurrent_run_cap`), usually briefly and for about 200 seconds at worst. A new pull starts every minute, so if pulls overlap, about four documents of one organization can hold slots at once. Set the cap about four above what chat needs, or its chat can be refused with `concurrent run cap exceeded`.
+- **After a crash** the slot and the units stay taken until a later reservation of that organization settles rows older than 10 minutes, at full cost ([#605](https://github.com/TerraOI/TerraOI/issues/605)).
 
 ## Out of scope
 
