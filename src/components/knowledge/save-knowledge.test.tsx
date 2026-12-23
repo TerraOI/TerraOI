@@ -33,6 +33,7 @@ type Reply = () => Response | Promise<Response>;
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  sessionStorage.clear();
 });
 
 /** Each endpoint answers from its own list, in order; the last reply repeats. */
@@ -404,9 +405,12 @@ describe("submitting", () => {
     chooseSite();
     fireEvent.click(submitButton());
     await screen.findByText(SAVE_MESSAGE.saved);
+    fireEvent.click(screen.getByRole("button", { name: "Suggest correction" }));
+    fireEvent.change(screen.getByLabelText("Your correction"), { target: { value: "Another deliberate note." } });
+    fireEvent.click(screen.getByRole("button", { name: "Send correction" }));
+    await screen.findByText("Thanks, your feedback was saved.");
     fireEvent.click(toggle());
     await screen.findByLabelText("Text to save");
-    fireEvent.change(text(), { target: { value: "Another deliberate note." } });
     chooseSite();
     fireEvent.click(submitButton());
     await waitFor(() => expect(calls.to(SUBMIT_URL)).toHaveLength(2));

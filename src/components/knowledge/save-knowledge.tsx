@@ -45,7 +45,7 @@ export const SAVE_MESSAGE = {
   signedOutOnOpen: "You are signed out. Sign in again to save this answer.",
   signedOut: "This was not saved because you are signed out. Copy your text, then sign in again.",
   unconfirmed:
-    "The service did not confirm this, so it may not have been saved. Your text is still here. If you try again, a reviewer may see it twice.",
+    "The service did not confirm this, so it may not have been saved. Your text is still here. If you try again with the same text and audience, it is the same save.",
   uncheckedEvidence:
     "This answer also rests on records or form fields. Who may read those cannot be checked yet, so it cannot be saved.",
   restricted: "This answer is in the restricted class, which cannot be saved as knowledge.",
@@ -111,6 +111,51 @@ function blocked(answer: Answer): string | undefined {
 type Audiences = { audiences: AudienceOption[]; refusal?: string };
 type AudienceRead = ({ ok: true } & Audiences) | { ok: false; reason: "lost" | "signed_out" | "unavailable" };
 
+/**
+ * Unconfirmed save attempts of one answer (#835, ADR-0020): the retry id of each save whose outcome
+ * the form has not seen confirmed, keyed by the save itself. Kept in this tab's session storage so a
+ * retry after a lost reply, including after the page is loaded again, is the same save. A confirmed
+ * save drops its attempt, so a later deliberate save is a new attempt.
+ */
+const RETRY_STORAGE_PREFIX = "terraoi.submission-retry.";
+const UUID_TEXT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+type PendingAttempts = Record<string, string>;
+
+function newRetryId(): string {
+  if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6]! & 0x0f) | 0x40;
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+function readPending(runId: string): PendingAttempts {
+  try {
+    const raw = sessionStorage.getItem(RETRY_STORAGE_PREFIX + runId);
+    if (raw === null) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return {};
+    const pending: PendingAttempts = {};
+    for (const [payload, retryId] of Object.entries(parsed)) {
+      if (typeof retryId === "string" && UUID_TEXT.test(retryId)) pending[payload] = retryId;
+    }
+    return pending;
+  } catch {
+    return {};
+  }
+}
+
+function writePending(runId: string, pending: PendingAttempts): void {
+  try {
+    if (Object.keys(pending).length === 0) sessionStorage.removeItem(RETRY_STORAGE_PREFIX + runId);
+    else sessionStorage.setItem(RETRY_STORAGE_PREFIX + runId, JSON.stringify(pending));
+  } catch {
+    // Storage may be unavailable; the in-memory copy still covers a retry on this page.
+  }
+}
+
 function post(url: string, body: Record<string, unknown>): Promise<Response> {
   return fetch(url, {
     method: "POST",
@@ -163,6 +208,8 @@ export function SaveKnowledge({ answer, draft, onDraftChange }: SaveKnowledgePro
   // form again ends it, and the note then stays out of the live region.
   const [news, setNews] = useState<string | null>(null);
   const latestDraft = useRef(draft);
+  // #835: one retry id per unconfirmed save attempt of this answer.
+  const pendingRetries = useRef<PendingAttempts | null>(null);
   const sources = citedSources(answer);
   // The same text is not offered twice; a correction changes the draft and brings the button back.
   const offered = open || saved === null || saved.draft !== draft;
@@ -208,25 +255,53 @@ export function SaveKnowledge({ answer, draft, onDraftChange }: SaveKnowledgePro
     return result.reason === "signed_out" ? SAVE_MESSAGE.signedOut : SAVE_MESSAGE.refusedUnexplained;
   }
 
+  /** The retry id of this save attempt: the same one again while that save is unconfirmed. */
+  function retryIdFor(payload: string): string {
+    const pending = pendingRetries.current ?? readPending(answer.runId);
+    const existing = pending[payload];
+    if (existing !== undefined) {
+      pendingRetries.current = pending;
+      return existing;
+    }
+    const retryId = newRetryId();
+    pending[payload] = retryId;
+    pendingRetries.current = pending;
+    writePending(answer.runId, pending);
+    return retryId;
+  }
+
+  function settleRetry(payload: string): void {
+    const pending = { ...(pendingRetries.current ?? readPending(answer.runId)) };
+    delete pending[payload];
+    pendingRetries.current = pending;
+    writePending(answer.runId, pending);
+  }
+
   async function send(audienceId: string, text: string): Promise<SubmissionOutcome> {
+    const save = {
+      collectionId: audienceId,
+      // Text that is no longer the answer's own is the employee's correction of it.
+      // The browser decides this and the server does not compare the text with the run, so `answer`
+      // is a label for the reviewer, never proof that the text is the verified answer (#744 N2).
+      kind: text === submissionDraft(answer).trim() ? "answer" : "correction",
+      proposedText: text,
+      contextDataClass: answer.dataClass,
+      agentRunId: answer.runId,
+    };
+    const payload = JSON.stringify(save);
+    const retryId = retryIdFor(payload);
     let response: Response;
     let body: { submissionId?: unknown } | null;
     try {
-      response = await post(SUBMISSIONS_ENDPOINT, {
-        collectionId: audienceId,
-        // Text that is no longer the answer's own is the employee's correction of it.
-        // The browser decides this and the server does not compare the text with the run, so `answer`
-        // is a label for the reviewer, never proof that the text is the verified answer (#744 N2).
-        kind: text === submissionDraft(answer).trim() ? "answer" : "correction",
-        proposedText: text,
-        contextDataClass: answer.dataClass,
-        agentRunId: answer.runId,
-      });
+      response = await post(SUBMISSIONS_ENDPOINT, { ...save, retryId });
       body = (await response.json().catch(() => null)) as { submissionId?: unknown } | null;
     } catch {
       return { ok: false, message: SAVE_MESSAGE.unconfirmed };
     }
-    if (response.ok && typeof body?.submissionId === "string") return { ok: true };
+    if (response.ok && typeof body?.submissionId === "string") {
+      settleRetry(payload);
+      return { ok: true };
+    }
     if (response.status === 401) return { ok: false, message: SAVE_MESSAGE.signedOut };
     if (response.status === 403 || response.status === 409) return { ok: false, message: await explainRefusal(audienceId) };
     if (response.status >= 400 && response.status < 500) return { ok: false, message: SAVE_MESSAGE.invalid };
