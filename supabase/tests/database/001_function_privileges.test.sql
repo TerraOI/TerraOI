@@ -251,6 +251,10 @@ select is_empty($$
            ('public.review_decision_v1(uuid, uuid, text, text)'::regprocedure),
            ('public.publish_knowledge_version_v1(uuid, uuid)'::regprocedure),
            ('public.revoke_source_v1(uuid, uuid, text)'::regprocedure),
+           -- #554 (`20261223150000_knowledge_page_reads.sql`, ADR-0019): upload destinations and the review
+           -- queue. SECURITY DEFINER, `p_organisation_id` first, scope and permission checked inside; 053.
+           ('public.list_upload_collections_v1(uuid)'::regprocedure),
+           ('public.list_knowledge_review_queue_v1(uuid)'::regprocedure),
            -- T-214 PR-1 (`20261124140000_project_acl.sql`): shared source access decision (F08).
            ('public.authorize_source_access_v1(uuid, uuid, text)'::regprocedure),
            -- T-214 (`20261222151500_cite_source_object.sql`, #296, ADR-0014): the scoped citation-open
