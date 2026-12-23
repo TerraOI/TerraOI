@@ -36,16 +36,34 @@ picker) driven by one validated `TenantBrand`, and the `terraoi` platform mode f
 `src/platform/branding/` ([FAQ-0001](../../docs/FAQ.md), [brand/README.md](../../brand/README.md)).
 
 ## Acceptance tests (write first)
-- [ ] positive: mode `terraoi` for platform hosts, `customer`/`powered` selectable only by tenant
+Evidence added 2026-12-22: `file:line` of the test, under `src/platform/branding/` unless a path is given; these run in
+CI's `verify` job, green on main `c39211aa` ([run
+51222486206](https://github.com/TerraOI/TerraOI/actions/runs/51222486206)). An open box names what is still unproven.
+
+- [x] positive: mode `terraoi` for platform hosts, `customer`/`powered` selectable only by tenant
       configuration — never by a query parameter or header
-- [ ] negative: an unknown host, or a tenant with no brand row, falls back to the platform brand
+      — `load-tenant-brand.test.ts:58` (platform hosts), `:82` (the tenant's row), `:91` (the reader is
+      given the host and nothing else), `:150` (a tenant row cannot ask for `terraoi`);
+      `tenant-brand.test.ts:63` (an extra key is refused); `brand-cache.test.ts:67` (`?brand=customer` is
+      not a key)
+- [x] negative: an unknown host, or a tenant with no brand row, falls back to the platform brand
       and leaks no other customer's name, logo or colors
-- [ ] negative: invalid color values, an SVG/HTML asset over the size limit, a non-https support
+      — `load-tenant-brand.test.ts:70` (unknown host), `:103` (no row), `:111` (no Company1 name, color
+      or logo on company2)
+- [x] negative: invalid color values, an SVG/HTML asset over the size limit, a non-https support
       URL and an unresolved placeholder (`{{company}}`) are each rejected with a safe error
-- [ ] negative: contrast check — white text on a light primary is refused, not shipped
-- [ ] failure: brand row missing/partial → platform fallback plus an admin-visible note, never a
+      — `tenant-brand.test.ts:70` (color, asset size, support URL and placeholder, each a named reason),
+      `:118` (the rejected value is not echoed); `brand-rules.test.ts:114`, `:129` (an HTML asset)
+- [x] negative: contrast check — white text on a light primary is refused, not shipped
+      — `brand-rules.test.ts:52`; `tenant-brand.test.ts:70` (`contrast`)
+- [x] failure: brand row missing/partial → platform fallback plus an admin-visible note, never a
       blank shell or a crash
-- [ ] cache: the public brand cache is hostname-keyed, bounded, and contains **no** membership data
+      — `load-tenant-brand.test.ts:103` (missing), `:124` (partial, with a named reason), `:135` (the
+      reader throws), `:160` (always a renderable shell); the admin-visible note
+      `src/app/(tenant)/admin/layout.test.tsx:69`
+- [x] cache: the public brand cache is hostname-keyed, bounded, and contains **no** membership data
+      — `brand-cache.test.ts:23` (bounded), `:57`, `:67` (keyed by normalized host only), `:85`, `:113`
+      (no identity fields, no token material)
 
 ## Done evidence
 `pnpm verify`; staging: company1 host shows Company1 colors/logo/title, company2 host shows its
