@@ -24,6 +24,16 @@ afterEach(() => {
 
 const TENANT_HOST = CUSTOMER_HOST;
 
+describe("tagline contrast (#454)", () => {
+  // The brand check holds onPrimary on primary to 4.5:1 (#116). Opacity would take the tagline below what it checked.
+  it.each(["tenant-shell/tenant-shell.module.css", "auth/sign-in.module.css"])("%s does not fade the tagline", (file) => {
+    const css = readFileSync(join(process.cwd(), "src/components", file), "utf8");
+    const rules = [...css.matchAll(/\.tagline\s*\{([^}]*)\}/g)].map((m) => m[1] as string);
+    expect(rules.length).toBeGreaterThan(0);
+    for (const rule of rules) expect(rule).not.toMatch(/opacity|color/);
+  });
+});
+
 describe("TenantShell customer mode (#65 remove-then-scan, ADR-0004 §7)", () => {
   it("names no provider outside the islands and shows the real host as the routing island", () => {
     const { container } = render(
@@ -206,6 +216,62 @@ describe("TenantShell collapsible nav (T-203, plan §9.3 'navigation collapses')
     expect(phone).toMatch(/\.navBody\[data-open="false"\]\s*\{\s*display: none;/);
     expect(wide).toMatch(/\.navToggle\s*\{\s*display: none;/);
     expect(css.replace(phone, "")).not.toMatch(/\.navBody\[data-open="false"\]/);
+  });
+});
+
+describe("TenantShell workspace links (#658, plan §9.1)", () => {
+  const LINKS = [
+    ["Assistant", "/chat"],
+    ["Forms", "/forms"],
+    ["Add a document", "/knowledge/upload"],
+    ["Review documents", "/knowledge/review"],
+    ["Admin", "/admin"],
+  ];
+  const shell = () => (
+    <TenantShell brand={company1Customer}>
+      <p>Workspace body</p>
+    </TenantShell>
+  );
+  const current = () =>
+    screen
+      .getAllByRole("link")
+      .filter((link) => link.hasAttribute("aria-current"))
+      .map((link) => [link.textContent, link.getAttribute("aria-current")]);
+
+  it("links to every area of the workspace, inside the collapsible menu", () => {
+    render(shell());
+    const region = navRegion(screen.getByRole("button", { name: "Workspace menu" }));
+    const links = Array.from(region.querySelectorAll("a"), (link) => [link.textContent, link.getAttribute("href")]);
+    expect(links).toEqual(LINKS);
+  });
+
+  it.each(LINKS)("marks %s as the current page on %s, and only that one", (label, href) => {
+    pathname = href!;
+    render(shell());
+    expect(current()).toEqual([[label, "page"]]);
+  });
+
+  it.each([
+    ["/admin/members", [["Admin", "true"]]],
+    ["/forms/some-template", [["Forms", "true"]]],
+    ["/administrator", []],
+    ["/knowledge/submissions", []],
+  ])("on %s marks the area it belongs to, if any", (path, expected) => {
+    pathname = path;
+    render(shell());
+    expect(current()).toEqual(expected);
+  });
+
+  it("closes the phone menu once a link has led to another page", () => {
+    pathname = "/chat";
+    const { rerender } = render(shell());
+    const toggle = screen.getByRole("button", { name: "Workspace menu" });
+    fireEvent.click(toggle);
+    rerender(shell());
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    pathname = "/forms";
+    rerender(shell());
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
   });
 });
 

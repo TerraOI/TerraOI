@@ -141,11 +141,27 @@ export function senderDisplayNameIsSendable(displayName: string): boolean {
 }
 
 /**
+ * The canonical reply-to, or null. A reply-to is the product's one address shape (`canonicalEmail`)
+ * plus one thing: an apostrophe before the `@`. The brand contract accepts `o'brien@co.example` as a
+ * stored reply-to, the character is ordinary address text and cannot re-open a header field, and
+ * refusing it cost the tenant its whole email brand (#771 N1). Everything else the address rule
+ * refuses (`, ; : < > " \`, an apostrophe in the domain, a non-ASCII domain) stays refused, and a
+ * recipient is not loosened at all: an invite binds to the canonical address (plan §4.2).
+ */
+function replyToAddressOf(address: string): string | null {
+  const at = address.lastIndexOf("@");
+  if (at < 0) return null;
+  // Shape-check with each apostrophe standing in as a letter; the address itself is returned unchanged.
+  const shape = address.slice(0, at).replace(/'/g, "a") + address.slice(at);
+  return canonicalEmail(shape) === null ? null : address.trim().toLowerCase();
+}
+
+/**
  * The one reply-to rule, shared with `email-branding.ts` for the same reason. Control characters are
  * refused before the address is canonicalized: trimming would quietly delete a trailing CRLF.
  */
 export function replyToIsSendable(address: string): boolean {
-  return !HEADER_CONTROL_CHARS.test(address) && addressOf(address) !== null;
+  return !HEADER_CONTROL_CHARS.test(address) && replyToAddressOf(address) !== null;
 }
 
 /** The body is content: line breaks are allowed, everything else in the C0 range is not. */
@@ -387,7 +403,7 @@ export async function sendEmail(message: EmailMessage, transport: EmailTransport
     subject,
     text,
     ...(html === undefined ? {} : { html }),
-    ...(parsed.data.replyTo === undefined ? {} : { replyTo: addressOf(parsed.data.replyTo) as string }),
+    ...(parsed.data.replyTo === undefined ? {} : { replyTo: replyToAddressOf(parsed.data.replyTo) as string }),
   };
 
   let outcome: TransportOutcome;

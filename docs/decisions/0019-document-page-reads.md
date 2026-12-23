@@ -1,0 +1,42 @@
+# ADR-0019 Scoped reads for the document pages
+
+Status: **accepted** · Date: 2026-12-23, accepted 2026-12-23 · Deciders: the repository owner ([ruling on #554](https://github.com/TerraOI/TerraOI/issues/554#issuecomment-8004799000)); Lane 2 (T-213)
+Plan refs: §4.3, §6.2, §7.2 steps 1 and 7, §17; F09, F13; [FAQ-0010](../FAQ.md), FAQ-0011, FAQ-0015, FAQ-0029
+Related: [#554](https://github.com/TerraOI/TerraOI/issues/554), [#445](https://github.com/TerraOI/TerraOI/issues/445)
+
+## Context
+
+The upload and review routes exist, and no page calls them. A page cannot be built on them alone: nothing tells it which collections a member may upload into, or which documents wait for review.
+
+#554 asks who builds this. The owner took its option 1 on 2026-12-23 ([ruling on #554](https://github.com/TerraOI/TerraOI/issues/554#issuecomment-8004799000)): a scoped list read under T-213, and the two pages as Lane 1 work ([T-205](../tasks/T-205-document-pages.md)).
+
+## Decision
+
+1. **Add two read-only functions** in `20261223150000_knowledge_page_reads.sql`, with typed clients in `src/platform/knowledge/document-lists.ts`. `src/contracts/` changes only in the generated `database.types.ts`.
+
+   | Function | Rows | Refusal |
+   |---|---|---|
+   | `list_upload_collections_v1` | collections the caller may upload into and can read | `28000`; empty for a member with no upload permission |
+   | `list_knowledge_review_queue_v1` | versions in `awaiting_review` that the caller can read, oldest first, at most 50 | `28000`; `42501` for a member who may not review |
+
+2. **Both are `SECURITY DEFINER`.** They call the merged permission helpers, which no request role may execute, instead of copying their rules. The queue also needs one fact from `extraction_artifacts`, which no request role can read. It returns that as one boolean, so the table stays closed. Because RLS does not filter a definer body, each function checks organisation, membership, permission and audience itself, and `053` tests each check.
+
+3. **The queue shows the low-confidence flag** (#445 part (a)), with the same test that holds such a version back from auto-publishing.
+
+4. **An approved version stays in the queue until it is published.** Approve and publish are two calls, and nothing retries the second. Without this, a failed publish would leave a document approved, unpublished and invisible.
+
+5. **`may_decide` is false for the uploader** in a collection that requires an independent reviewer (#8). `review_decision_v1` still decides; the flag only lets the page say so before the click.
+
+6. **The reviewer reads the start of the extracted text,** at most 4,000 characters from the first five passages, with the total number of passages. Those passages are what retrieval would serve. The uploaded file is not offered: the Storage reader policy (ADR-0014) covers published versions only, and widening it is a separate decision.
+
+## Consequences
+
+- A reviewer of a long document decides on its beginning. The owner accepted that for now; reading the whole text before approval is [#848](https://github.com/TerraOI/TerraOI/issues/848), needed before real customers use the review page. Opening the uploaded file is still a separate decision.
+- The uploader is not named, because no read returns a member's name to a reviewer.
+- `restricted` cannot appear: M1 does not ingest it.
+
+## Alternatives considered
+
+- **`SECURITY INVOKER` with a read grant on `extraction_artifacts`.** Rejected: it opens every page of extracted text, and OCR scores, to every member who can read the document, to deliver one flag.
+- **Reuse `knowledge_submission_audiences_v1` for the upload list.** Rejected: it returns collections the caller can read, so the page would offer destinations that the upload then refuses.
+- **Return an empty queue to a member who may not review,** as ADR-0017 does. Rejected here: the page could not tell "nothing waiting" from "not allowed".

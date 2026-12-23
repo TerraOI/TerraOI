@@ -141,6 +141,14 @@ describe("checkReleaseConfig: staging may not reference production resources", (
 });
 
 describe("checkReleaseConfig: production may not reference staging resources (the mirror)", () => {
+  it("refuses a Supabase project reference in the production environment as well", () => {
+    // The check cannot tell whose project a ref names, so it refuses any ref, in either environment.
+    const vars = { TURNSTILE_SITE_KEY: "", API_URL: "https://abcdefghijklmnopqrst.supabase.co/rest/v1" };
+    const r = checkReleaseConfig(config({ production: { vars } }), "production");
+    expect(r.ok).toBe(false);
+    expect(r.findings).toContainEqual({ rule: "project-ref-in-config", env: "production", detail: "API_URL names a Supabase project URL" });
+  });
+
   it("refuses a staging route pattern in the production environment", () => {
     const r = checkReleaseConfig(
       config({ production: { routes: [{ pattern: "company1-staging.example.test/*", zone_name: "example.test" }] } }),

@@ -7,6 +7,7 @@ import {
   type EmbedUnavailableReason,
 } from "@/platform/gateway/embed";
 import type { Chunk } from "@/platform/knowledge/chunker";
+import type { EmbeddingRefusalReason } from "@/platform/retrieval/embeddings";
 
 import type {
   AbortOutcome,
@@ -134,6 +135,15 @@ const FAILURE_SCOPE: Readonly<Record<IndexEmbedUnavailableReason, EmbedFailureSc
   index_ambiguous: "index",
 };
 
+/**
+ * Why a version was written without vectors, in the embedding planner's words (#13(4)):
+ * `index_not_active` when the organisation has no active index, otherwise its class is not cleared.
+ */
+export type LexicalOnlyReason = Extract<
+  EmbeddingRefusalReason,
+  "class_not_cleared_for_index" | "index_not_active"
+>;
+
 export type IndexEmbedResult =
   | {
       outcome: "embedded";
@@ -143,7 +153,7 @@ export type IndexEmbedResult =
       dataClass?: DataClass;
     }
   /** No active index cleared for any chunk of this version — lexical-only write is legitimate. */
-  | { outcome: "lexical_only"; dataClass?: DataClass }
+  | { outcome: "lexical_only"; reason: LexicalOnlyReason; dataClass?: DataClass }
   /**
    * No vectors while an index is cleared for some chunk — never omit the id. The reason decides whether
    * the job waits without limit or uses up an attempt (`FAILURE_SCOPE`); none given means an outage.
@@ -179,8 +189,14 @@ export type IndexWorkerEvent =
   | { kind: "embed_unavailable"; jobId: string; reason: string }
   | { kind: "mutation_refused"; jobId: string; call: "writeChunks" | "abort" | "release" }
   | { kind: "content_rejected"; jobId: string; call: "writeChunks" }
-  | { kind: "completed"; jobId: string; chunks: number; vectors: number }
-  | { kind: "already_completed"; jobId: string; chunks: number; vectors: number }
+  /** `lexicalOnlyReason` is present only when the version was left without vectors. */
+  | {
+      kind: "completed" | "already_completed";
+      jobId: string;
+      chunks: number;
+      vectors: number;
+      lexicalOnlyReason?: LexicalOnlyReason;
+    }
   | { kind: "released"; jobId: string }
   /** Its last attempt is used up; the reason is in the `embed_unavailable` event before it. */
   | { kind: "failed"; jobId: string }
@@ -409,6 +425,8 @@ export async function runIndexWorkerIteration(
   const embeddingIndexId =
     embedResult.outcome === "embedded" ? embedResult.embeddingIndexId : null;
   const vectors = embedResult.outcome === "embedded" ? embedResult.vectors : null;
+  const whyNoVectors =
+    embedResult.outcome === "lexical_only" ? { lexicalOnlyReason: embedResult.reason } : {};
   const writeRows = chunksToWriteRows(chunks, vectors, embedResult.dataClass ?? payload.dataClass);
 
   if (!(await leaseIsStillHeld(deps, credential, holder))) {
@@ -431,6 +449,7 @@ export async function runIndexWorkerIteration(
       jobId: holder.jobId,
       chunks: written.chunkCount,
       vectors: written.vectorCount,
+      ...whyNoVectors,
     });
     return {
       action: "completed",
@@ -444,6 +463,7 @@ export async function runIndexWorkerIteration(
       jobId: holder.jobId,
       chunks: written.chunkCount,
       vectors: written.vectorCount,
+      ...whyNoVectors,
     });
     return {
       action: "already_completed",

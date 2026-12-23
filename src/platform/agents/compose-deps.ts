@@ -11,6 +11,9 @@ import type { ComposeDeps, SemanticVerifierPort } from "./compose";
  *
  * `composedWith` is **not** fixed here: `composeAnswer` passes the live composer on each
  * `verify()` call so a material pass-2 failure retry excludes the right model (§12.4 (e)).
+ *
+ * `runAuditMeta` is fixed here, for the run: it must be the one the caller gives `composeAnswer`,
+ * so compose and both pass-2 runs append their attempts to the same run audit (#297 D-9).
  */
 export type SemanticVerifierWireMeta = Omit<CreateSemanticVerifierInput, "composedWith">;
 

@@ -91,5 +91,7 @@ answered. There is no admin view of other employees' conversations: plan §13.1 
 registry table (T-102c's `expert_grants`, T-113's `expert_versions`). Since T-117 PR-3a, grants come from
 T-311's registry through `list_authorized_experts_v1`, read with the employee's token
 ([`expert-catalog.ts`](../../src/platform/chat/expert-catalog.ts)): only `published` releases are grants,
-and a read that fails is a 503, never an empty list. Definitions still come from
-[`experts.ts`](../../src/platform/chat/experts.ts) until PR-3c.
+and a read that fails is a 503, never an empty list. Since T-117 PR-3c, the definition
+and prompt of the granted release come from `gateway_config.load_expert_release_v1` over `CONFIG_DB`
+([`experts.ts`](../../src/platform/chat/experts.ts)), read only after the grant and service checks pass.
+No definition is held in code: without the binding, or when the read fails, the turn is a 503.

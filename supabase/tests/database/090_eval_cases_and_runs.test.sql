@@ -600,12 +600,13 @@ select is(
 
 -- a2 was suspended for 32-33 and reactivated after 33; still holds eval_reviewer from 31.
 select pg_temp.set_jwt('00000000-0000-4000-8000-0000000000a2');
-select lives_ok(
-  format(
+select is(
+  pg_temp.try_sql(format(
     $$ select public.review_eval_case_v1('11111111-1111-4111-8111-111111111111', %L::uuid, 'approve', '{}'::jsonb) $$,
     (select case_id from t_fb)
-  ),
-  '52 feedback pilot draft can be approved by a non-author reviewer'
+  )),
+  '42501',
+  '52 a confidential pilot draft whose answer cited no restricted source is withheld from other reviewers (ADR-0016)'
 );
 
 select pg_temp.set_jwt('00000000-0000-4000-8000-0000000000a1');
