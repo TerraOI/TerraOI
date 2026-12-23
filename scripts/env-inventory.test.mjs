@@ -8,6 +8,7 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
+import { mergeEnvironment, parseJsonc } from "./release-preflight.mjs";
 
 const repo = (p) => fileURLToPath(new URL(`../${p}`, import.meta.url));
 const read = (p) => readFileSync(repo(p), "utf8");
@@ -35,14 +36,41 @@ function unwrap(node) {
   return n;
 }
 
-/** `env`, `chatEnv`, `process.env`, `options.env`, `getCloudflareContext().env`, `identityEnv()`, `env ?? {}`. */
-function isEnvObject(node) {
+/**
+ * `env`, `chatEnv`, `process.env`, `options.env`, `getCloudflareContext().env`, `identityEnv()`,
+ * `env ?? {}`, and any name in `aliases`.
+ */
+function isEnvObject(node, aliases) {
   const n = unwrap(node);
-  if (ts.isIdentifier(n)) return isEnvWord(n.text);
+  if (ts.isIdentifier(n)) return isEnvWord(n.text) || aliases.has(n.text);
   if (ts.isPropertyAccessExpression(n)) return isEnvWord(n.name.text);
-  if (ts.isCallExpression(n)) return isEnvObject(n.expression);
-  if (ts.isBinaryExpression(n)) return isEnvObject(n.left);
+  if (ts.isCallExpression(n)) return isEnvObject(n.expression, aliases);
+  if (ts.isBinaryExpression(n)) return isEnvObject(n.left, aliases);
   return false;
+}
+
+/**
+ * Variables of this file that hold an environment object under another name, such as
+ * `const bindings = getCloudflareContext().env`, and copies of those. Matched by name in the whole
+ * file, so it can over-report but not miss one. A function argument or property is not followed.
+ */
+function envAliases(file) {
+  const aliases = new Set();
+  const visit = (node) => {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer && isEnvObject(node.initializer, aliases)) {
+      aliases.add(node.name.text);
+    }
+    if (
+      ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+      ts.isIdentifier(node.left) && isEnvObject(node.right, aliases)
+    ) aliases.add(node.left.text);
+    ts.forEachChild(node, visit);
+  };
+  for (let before = -1; before !== aliases.size; ) {
+    before = aliases.size;
+    visit(file);
+  }
+  return aliases;
 }
 
 /**
@@ -57,6 +85,7 @@ function envNames(text, path = "sample.ts") {
   const add = (set, name) => ENV_NAME.test(name) && set.add(name);
   const kind = path.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
   const file = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true, kind);
+  const aliases = envAliases(file);
 
   const addPattern = (pattern) => {
     for (const element of pattern.elements) add(reads, (element.propertyName ?? element.name).text ?? "");
@@ -66,12 +95,12 @@ function envNames(text, path = "sample.ts") {
     ts.forEachChild(node, addMembers);
   };
   const visit = (node) => {
-    if (ts.isPropertyAccessExpression(node) && isEnvObject(node.expression)) add(reads, node.name.text);
-    if (ts.isElementAccessExpression(node) && isEnvObject(node.expression)) {
+    if (ts.isPropertyAccessExpression(node) && isEnvObject(node.expression, aliases)) add(reads, node.name.text);
+    if (ts.isElementAccessExpression(node) && isEnvObject(node.expression, aliases)) {
       if (ts.isStringLiteralLike(node.argumentExpression)) add(reads, node.argumentExpression.text);
       else computed.push(`${path}: ${node.getText()}`);
     }
-    if (ts.isVariableDeclaration(node) && ts.isObjectBindingPattern(node.name) && node.initializer && isEnvObject(node.initializer)) {
+    if (ts.isVariableDeclaration(node) && ts.isObjectBindingPattern(node.name) && node.initializer && isEnvObject(node.initializer, aliases)) {
       addPattern(node.name);
     }
     if (ts.isParameter(node) && ts.isObjectBindingPattern(node.name) && /Env\b/.test(node.type?.getText() ?? "")) addPattern(node.name);
@@ -118,6 +147,10 @@ describe("the extractor sees each way this repository reads its environment", ()
     ["a destructured parameter", "function f({ PARAM_NAME }: Partial<SomeEnv>) {}", ["PARAM_NAME"]],
     ["a cast context", "const a = (getCloudflareContext().env as { CAST_NAME?: string }).CAST_NAME ?? '';", ["CAST_NAME"]],
     ["a call that returns it", "const a = identityEnv().CALL_NAME;", ["CALL_NAME"]],
+    ["a renamed variable", "const bindings = getCloudflareContext().env; const a = bindings.RENAMED_NAME;", ["RENAMED_NAME"]],
+    ["a renamed variable with a cast and a fallback", "const b = (process.env as Partial<SomeEnv>) ?? {}; const { FALLBACK_NAME } = b;", ["FALLBACK_NAME"]],
+    ["a copy of a copy, whatever the order", "function f() { return two.COPY_NAME; }\nconst two = one;\nconst one = options.env;", ["COPY_NAME"]],
+    ["a variable assigned later", "let held; held = getCloudflareContext().env; const a = held?.ASSIGNED_NAME;", ["ASSIGNED_NAME"]],
   ])("%s", (_label, text, expected) => expect(readsOf(text)).toEqual(expected));
 
   it("typed interfaces and inline parameter types", () => {
@@ -157,6 +190,20 @@ describe(`${RUNBOOK} lists the environment`, () => {
     const listed = rows.map((r) => r.name);
     expect(listed.filter((n) => !reads.has(n)), "remove the row, or the code that should read it is missing").toEqual([]);
     expect(listed.filter((n, i) => listed.indexOf(n) !== i)).toEqual([]);
+  });
+
+  it.each([
+    ["wrangler.jsonc", "App", /\bapp\b/i],
+    ["workers/wrangler.jsonc", "extraction", /\bextraction\b/i],
+  ])("says %s's Worker (%s) in \"Where\" for each name that file declares", (config, _label, worker) => {
+    const production = mergeEnvironment(parseJsonc(read(config)), "production");
+    const declared = [
+      ...Object.keys(production.vars),
+      ...[...production.hyperdrive, ...production.services, ...production.ratelimits].map((b) => b.binding ?? b.name),
+    ];
+    const checked = rows.filter((r) => declared.includes(r.name));
+    expect(checked.length).toBeGreaterThan(0);
+    expect(checked.filter((r) => !worker.test(r.line.split("|")[2])).map((r) => r.name)).toEqual([]);
   });
 
   it("cites, in each row, a source file that reads the name", () => {

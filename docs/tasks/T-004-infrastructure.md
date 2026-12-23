@@ -33,7 +33,7 @@ These supersede anything below that disagrees.
 - [ ] Pilot inquiry writer (ADR-0002): login role `IN ROLE inquiry_writer`, Hyperdrive config `INQUIRY_DB`, `TURNSTILE_SECRET` and `INQUIRY_IP_HMAC_KEY` as Worker secrets. The public site key is not a secret: it goes in the `TURNSTILE_SITE_KEY` var in `wrangler.jsonc` ([T-130](./T-130-landing-pilot-inquiry.md) human step 1)
 - [ ] Email transport ([#64](https://github.com/TerraOI/TerraOI/issues/64), T-105): choose the provider, verify the sending domain, publish SPF, DKIM and DMARC records, and set the API key as a Worker secret (staging first)
 - [ ] Claude verifier ([#46](https://github.com/TerraOI/TerraOI/issues/46), T-115f): Anthropic account with a spend limit, and the API key as a Worker secret (staging first)
-- [ ] Supabase staging settings: only `public` and `graphql_public` are exposed API schemas (ADR-0002, ADR-0005 §9), and each staging tenant's `/auth/callback` is an allowed redirect URL
+- [ ] Supabase staging settings: only `public` and `graphql_public` are exposed API schemas (ADR-0002, ADR-0005 §9), and each staging tenant's callback is an allowed redirect URL as the pattern `https://<tenant host>/auth/callback\?state=*` (the code always sends a `state`, and an entry without it does not match)
 - [ ] Supabase connection for the app Worker: `SUPABASE_URL` (project root) and `SUPABASE_ANON_KEY` (the publishable key, never a secret or service-role key; FAQ-0027). Every sign-in, tenant page and brand read needs both
 - [ ] Sign-in rate limiter: `IDENTITY_RATE_LIMITER` in `wrangler.jsonc`. **Blocked** on the ruling in [#547](https://github.com/TerraOI/TerraOI/issues/547); every sign-in is refused without it
 - [ ] Job API database path ([#134](https://github.com/TerraOI/TerraOI/issues/134), T-211): login role `IN ROLE toi_job_api`, one Hyperdrive config bound as `JOB_DB` in `env.staging` of **both** `wrangler.jsonc` and `workers/wrangler.jsonc`
@@ -41,7 +41,7 @@ These supersede anything below that disagrees.
 - [ ] Worker credentials ([#134](https://github.com/TerraOI/TerraOI/issues/134)): one token per executor from `scripts/worker-credential.mjs`; the cloud token is `TOI_WORKER_TOKEN` on the extraction Worker, the box token stays on the box
 - [ ] Extraction Worker storage key ([#146](https://github.com/TerraOI/TerraOI/issues/146)): secret `TOI_STORAGE_SERVICE_ROLE_KEY` on `terraoi-extraction-staging` only
 - [ ] Extraction Worker Supabase URL: `TOI_SUPABASE_URL`, declared empty today. **Blocked** on the ruling in [#656](https://github.com/TerraOI/TerraOI/issues/656); no upload can be read without it
-- [ ] Index embeddings on the extraction Worker ([#552](https://github.com/TerraOI/TerraOI/issues/552), after [#694](https://github.com/TerraOI/TerraOI/pull/694)): `CONFIG_DB` bound in `workers/wrangler.jsonc` `env.staging`, `TOI_WORKERS_AI_ACCOUNT_ID`, and the secret `TOI_WORKERS_AI_TOKEN`, limited to Workers AI on one account
+- [ ] Index embeddings on the extraction Worker ([#552](https://github.com/TerraOI/TerraOI/issues/552), after [#694](https://github.com/TerraOI/TerraOI/pull/694)): `CONFIG_DB` and `BUDGET_DB` bound in `workers/wrangler.jsonc` `env.staging`, `TOI_WORKERS_AI_ACCOUNT_ID`, and the secret `TOI_WORKERS_AI_TOKEN`, limited to Workers AI on one account
 
 ## Done evidence
 `docs/status/` entry listing what exists (no secret values) and a successful `Deploy staging` run.

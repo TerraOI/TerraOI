@@ -19,7 +19,7 @@ Placeholders are `<LIKE_THIS>`. Real refs, ids, passwords, keys and connection s
 | [1](#step-1-restore-the-cloudflare-zone) | Cloudflare zone and first green deploy | – | **Start here** ([#396](https://github.com/TerraOI/TerraOI/issues/396)) |
 | [2](#step-2-supabase-project-settings) | Supabase API and redirect settings | – | Ready |
 | [3](#step-3-database-logins) | Database logins | – | Ready |
-| [4](#step-4-hyperdrive-configs-and-bindings) | Hyperdrive configs and bindings | 1, 3 | Ready |
+| [4](#step-4-hyperdrive-configs-and-bindings) | Hyperdrive configs and bindings | 1, 3, [#784](https://github.com/TerraOI/TerraOI/pull/784) | Ready once #784 is merged |
 | [5](#step-5-app-worker-identity-values) | App Worker identity values | 1 | Ready |
 | [6](#step-6-sign-in-rate-limiter-blocked) | Sign-in rate limiter | ruling | **Blocked** ([#547](https://github.com/TerraOI/TerraOI/issues/547)) |
 | [7](#step-7-pilot-inquiry-form) | Pilot inquiry form | 4 | Ready |
@@ -75,11 +75,13 @@ curl -sS -o /dev/null -w '%{http_code}\n' https://staging.terraoi.app/
 **Where.** Supabase dashboard, project TerraOI-Staging.
 
 1. **API settings → exposed schemas:** only `public` and `graphql_public`. None of `intake`, `toi_identity`, `job_api`, `toi_control`, `budget_ledger`, `gateway_config` or `ops_metrics` may be listed (ADR-0002, ADR-0005 §9).
-2. **Authentication → URL configuration → redirect URLs:** add the two exact callbacks below. The code sends `redirect_to` as `https://<tenant host>/auth/callback`, and Supabase falls back to the Site URL when it is not allowed.
-   - `https://company1-staging.terraoi.app/auth/callback`
-   - `https://company2-staging.terraoi.app/auth/callback`
+2. **Authentication → URL configuration → redirect URLs:** add the two patterns below, exactly as written.
+   - `https://company1-staging.terraoi.app/auth/callback\?state=*`
+   - `https://company2-staging.terraoi.app/auth/callback\?state=*`
 
-**Check.** Reload both pages and read the saved values. The end-to-end check is the first delivered link (step 12).
+   All three flows (sign-in link, password reset, Microsoft) send `https://<tenant host>/auth/callback?state=<nonce>`. [Supabase Auth](https://github.com/supabase/auth/blob/master/internal/utilities/request.go) removes only a `#fragment` before it matches, so an entry that stops at `/auth/callback` does not match. The user would then land on the Site URL with no state, and sign-in would fail. In a pattern, an unescaped `?` stands for any one character, so `\?` means a real question mark. `*` covers the nonce, which holds no `.` or `/`. **Unverified:** this comes from the source, not a live project. If the dashboard refuses the backslash, leave it out; the pattern still matches, a little more loosely.
+
+**Check.** Reload both pages and compare the saved values, including `\?state=*`. That does not prove a match. The proof is the first delivered link (step 12): it must open `/auth/callback` on the tenant host with a `state` in the address, not the Site URL.
 
 **Closes** T-004 "Supabase staging settings".
 
@@ -152,7 +154,7 @@ If `create role` is refused for lack of privilege, stop and record the error. Do
    pnpm exec wrangler hyperdrive get <HYPERDRIVE_ID>
    ```
 
-3. Bind them in a pull request. Both files are read by the release preflight, which accepts real staging ids. An id is not a credential, but **this repository is public**, so the ids will be too.
+3. **First, [#784](https://github.com/TerraOI/TerraOI/pull/784) must be merged.** Without it, this pull request fails two preflight tests. Then bind them in a pull request, all five at once: the preflight refuses a partial list for the app Worker. Both files are read by the preflight, which accepts real staging ids. An id is not a credential, but **this repository is public**, so the ids will be too.
 
    ```jsonc
    // wrangler.jsonc → env.staging
@@ -295,7 +297,7 @@ pnpm exec wrangler tail --config workers/wrangler.jsonc --env staging
 
 **Closes** T-004 "Worker credentials" and "Extraction Worker storage key".
 
-**Later, for index embeddings:** the gateway code is on `main`, but no Worker calls it until [#694](https://github.com/TerraOI/TerraOI/pull/694) merges. The extraction Worker then needs its own `CONFIG_DB` binding (the config from step 4), `TOI_WORKERS_AI_ACCOUNT_ID` and `TOI_WORKERS_AI_TOKEN`. Until all three are set, index jobs wait and no new document is published. Create a separate Cloudflare token limited to Workers AI on one account; do not reuse the deploy token.
+**Later, for index embeddings:** the gateway code is on `main`, but no Worker calls it until [#694](https://github.com/TerraOI/TerraOI/pull/694) merges. The extraction Worker then needs its own `CONFIG_DB` and `BUDGET_DB` bindings (the configs from step 4), `TOI_WORKERS_AI_ACCOUNT_ID` and `TOI_WORKERS_AI_TOKEN`. Until all four are set, index jobs wait and no new document is published. Create a separate Cloudflare token limited to Workers AI on one account; do not reuse the deploy token.
 
 ## Step 10: extraction Worker Supabase URL (blocked)
 
@@ -376,7 +378,7 @@ Add a row to the current `docs/status/YYYY-Www.md`: which names exist (never val
 
 ## Environment inventory
 
-Every name that non-test code in `src/`, `workers/` and `localbox/` reads. `scripts/env-inventory.test.mjs` fails when a name is missing here, or when a row names something no code reads. "App" is `terraoi-web-staging`, "extraction" is `terraoi-extraction-staging`, "box" is the OCR process.
+Every name that non-test code in `src/`, `workers/` and `localbox/` reads. `scripts/env-inventory.test.mjs` fails when a name is missing here, when a row names something no code reads, or when "Where" omits a Worker whose production config declares the name. It follows an environment object through a renamed variable, but not through a function argument or an object of another name. "App" is `terraoi-web-staging`, "extraction" is `terraoi-extraction-staging`, "box" is the OCR process.
 
 | Name | Where | Kind | Required | Read in | When unset |
 |---|---|---|---|---|---|
@@ -390,8 +392,8 @@ Every name that non-test code in `src/`, `workers/` and `localbox/` reads. `scri
 | `POSTGREST_BASE_URL` | App | Var | No, leave unset | [admin-adapters.ts](../../src/platform/tenancy/admin-adapters.ts), [forms/adapters.ts](../../src/platform/forms/adapters.ts) | Admin and forms use `SUPABASE_URL` + `/rest/v1`. When set, it receives users' access tokens |
 | `JOB_DB` | App and extraction | Hyperdrive | Yes | [job-adapters.ts](../../workers/job-adapters.ts), [mint-object-url.ts](../../workers/mint-object-url.ts), [scheduled.ts](../../workers/scheduled.ts) | App: `/api/jobs/*` answers 503. Extraction: the cron skips with `job_db_unbound`, and no object URL is minted |
 | `OBJECT_URL_MINT` | App | Service binding, declared | Yes | [job-adapters.ts](../../workers/job-adapters.ts) | `/api/jobs/object-url` answers 503, so the box cannot fetch a document |
-| `CONFIG_DB` | App | Hyperdrive | Not yet: no route calls it | [gateway/bundle.ts](../../src/platform/gateway/bundle.ts) | Health observations are not stored. The provider-switch and expert-release readers, which take the same binding, refuse |
-| `BUDGET_DB` | App | Hyperdrive | Not yet: no route calls it | [ledger-sql.ts](../../src/platform/budgets/ledger-sql.ts) | No meter: every metered model call is refused |
+| `CONFIG_DB` | App; extraction after [#694](https://github.com/TerraOI/TerraOI/pull/694) | Hyperdrive | Not yet: no route calls it | [gateway/bundle.ts](../../src/platform/gateway/bundle.ts) | Health observations are not stored. The provider-switch and expert-release readers, which take the same binding, refuse |
+| `BUDGET_DB` | App; extraction after [#694](https://github.com/TerraOI/TerraOI/pull/694) | Hyperdrive | Not yet: no route calls it | [ledger-sql.ts](../../src/platform/budgets/ledger-sql.ts) | No meter: every metered model call is refused |
 | `INQUIRY_DB` | App | Hyperdrive | For the pilot form | [site/adapters.ts](../../src/platform/site/adapters.ts) | The form answers a generic 503 |
 | `INQUIRY_RATE_LIMITER` | App | Rate limiter, declared | For the pilot form | [site/adapters.ts](../../src/platform/site/adapters.ts) | The form answers a generic 503 |
 | `INQUIRY_IP_HMAC_KEY` | App | Secret, not empty | For the pilot form | [site/adapters.ts](../../src/platform/site/adapters.ts) | The form answers a generic 503 |
