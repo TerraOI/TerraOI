@@ -53,8 +53,8 @@ once as `authorize_source_access_v1(uuid)` and reused by citation access (F24, c
 
 ## Acceptance tests (write first)
 Evidence added 2026-12-22. `NNN` is `supabase/tests/database/NNN_*.test.sql`, then the pgTAP test number
-and its line. pgTAP runs only in CI's `database` job, green on main `9dc6fbca` ([run
-51184794397](https://github.com/TerraOI/TerraOI/actions/runs/51184794397)). An open box names what is
+and its line. pgTAP runs only in CI's `database` job, green on main `c39211aa` ([run
+51222486206](https://github.com/TerraOI/TerraOI/actions/runs/51222486206)). An open box names what is
 still unproven.
 
 - [x] positive: `supabase/tests/database/060_project_acl.test.sql` — a Site A member retrieves the
@@ -81,7 +81,7 @@ still unproven.
       or already-embedded result for a de-projected source is refused — vector lane and saved
       answers 060: after an archive 51-53 (`:540`-`:544`), after an unbind 56-58 (`:571`-`:575`), with
       controls before each 49-50 and 54-55 (`:526`-`:557`); archive 060: 13-14 (`:260`, `:266`); mid-run change
-      `duplicate-submit-and-revocation.loopback.test.ts:421`, `:433`; project removal moves
+      `duplicate-submit-and-revocation.loopback.test.ts:454`, `:466`; project removal moves
       `policyRevision` 013: 111 (`:887`)
 
 ## Done evidence
