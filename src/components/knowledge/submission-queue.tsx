@@ -60,7 +60,7 @@ const FAILURE_MESSAGE: Record<Failure, string> = {
 const APPROVE_REFUSED =
   "This submission could not be approved. It may already have been decided or withdrawn. If it stays in " +
   "this list, an identical note may already be in the collection, or the collection may not accept its " +
-  "data class. You can then reject it, or its author can withdraw it.";
+  "data class. You can then reject it.";
 
 const GONE =
   "This submission is no longer in your review queue. It may have been decided (by someone else, or by " +
