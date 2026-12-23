@@ -376,12 +376,14 @@ export function buildIdentityPorts(
     },
 
     // #529: the refresh grant behind `readLiveSessionTokens`. Missing or privileged bindings throw
-    // before any request (authHeaders), a refusal or malformed answer is null, and the caller turns
-    // both into `refresh_failed` without ever reading the error text. The bound matters most here:
-    // this call sits on every signed-in request. A stall before the headers is a throw, and a body
-    // the bound cut off is the same null as a malformed one.
+    // before any request (authHeaders). #641: only a 400 means the provider refused the refresh
+    // token, and it is `"refused"`. Every other status (401 and 403 for a rejected key, 409, 429,
+    // 5xx) and a malformed answer are null, a fault, and the caller turns null and a throw into
+    // `refresh_failed` without ever reading the error text. The bound matters most here: this call
+    // sits on every signed-in request. A stall before the headers is a throw, and a body the bound
+    // cut off is the same null as a malformed one.
     tokenRefresher: (): TokenRefreshProvider => ({
-      async refresh({ refreshToken, now }): Promise<SupabaseTokens | null> {
+      async refresh({ refreshToken, now }): Promise<SupabaseTokens | "refused" | null> {
         const headers = authHeaders();
         const response = await fetchImpl(`${baseUrl}${SUPABASE_REFRESH_PATH}`, {
           method: "POST",
@@ -389,6 +391,7 @@ export function buildIdentityPorts(
           body: JSON.stringify({ refresh_token: refreshToken }),
           signal: bounded(),
         });
+        if (response.status === 400) return "refused";
         if (!response.ok) return null;
         let payload: unknown;
         try {

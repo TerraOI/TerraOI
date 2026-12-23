@@ -52,6 +52,22 @@ replayed or stale message cannot process another tenant's object or resurrect a 
   call for that tenant and executor; a job that has used its `max_attempts` leases moves to `failed`
   with `last_error = 'retries_exhausted'` — a state, never a deletion — and `job_api.reconciler_findings`
   lists stuck jobs, recent failures and versions with no job row (#99).
+- An `index` job whose pinned embedding route is unavailable goes back to `queued` with
+  `last_error = 'embedding_route_unavailable'`. It is held for five minutes through its lease pair and
+  does not use up an attempt, so an outage never fails or cancels it (#552). An outage is: the provider
+  switched off or its switch unreadable, a connection failure, 429, 5xx, 401/403/404, an index row that
+  does not match, or the budget: refused for this organization, or a ledger that cannot be reached (#703).
+  Any other embedding failure may be the document's own: the job is held the same way
+  with `last_error = 'embedding_failed'`, uses up the attempt, and ends as `retries_exhausted`.
+  **An outage gives the attempt back only when the try left nothing booked in the budget** (#703 E2,
+  owner 2026-12-22). A try that left spend booked (a 5xx, a connection cut after the request was sent,
+  or any outage after an earlier batch of the document was paid for) goes back with
+  `last_error = 'embedding_provider_error'`, uses up the attempt, and is held longer each time: 15
+  minutes, 1 hour, 4 hours, 12 hours. The fifth such try ends the job as `retries_exhausted`. One
+  document therefore books at most 15 times its own one-time cost (5 tries, each batch sent at most 3
+  times), whatever the failures.
+  Jobs are leased in the order they became available: creation time, or the end of the hold for a
+  released job, so released jobs cannot keep a newer one waiting indefinitely.
 - Retargeting an `extract` job from the cloud worker to the box is **the cloud worker's** decision,
   made from a live lease on its own job and with a named reason code; the box never retargets, and
   nothing can move a job back to `cloud_worker` (#66, #134). Extracted text with page/section/table

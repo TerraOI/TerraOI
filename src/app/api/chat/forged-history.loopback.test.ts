@@ -14,7 +14,7 @@ import {
   provisionalExpert,
   provisionalReleases,
 } from "@/platform/chat/chat-fixtures";
-import { chatRequest, type ChatHandled } from "@/platform/chat/http";
+import { chatRequest, MAX_CHAT_BODY_BYTES, type ChatHandled } from "@/platform/chat/http";
 import { CHAT_RPCS } from "@/platform/chat/store";
 import { issueSession } from "@/platform/identity/session";
 import { createTokenCipher, type SessionStore, type StoredSession } from "@/platform/identity/session-store";
@@ -257,8 +257,12 @@ describe("POST /api/chat, the real route export, over a socket: no echo, nothing
     expectClosedErrorBody(response.text, "unsupported_media_type");
   });
 
-  it("a body over 64 KiB is 413", async () => {
-    const response = await send(envelope({ padding: "x".repeat(70 * 1024) }));
+  it("a body one byte over the chat body limit is 413", async () => {
+    // Exactly MAX_CHAT_BODY_BYTES + 1 bytes on the wire (#581 ruling): ASCII padding is one byte each.
+    const unpadded = Buffer.byteLength(JSON.stringify(envelope({ padding: "" })));
+    const body = JSON.stringify(envelope({ padding: "x".repeat(MAX_CHAT_BODY_BYTES + 1 - unpadded) }));
+    expect(Buffer.byteLength(body)).toBe(MAX_CHAT_BODY_BYTES + 1);
+    const response = await send(body);
     expect(response.status).toBe(413);
     expectClosedErrorBody(response.text, "invalid_envelope");
   });
