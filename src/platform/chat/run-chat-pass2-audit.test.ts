@@ -16,6 +16,8 @@ import {
   packOf,
   RecordingStore,
   searchReturning,
+  PROVISIONAL_VERSION,
+  provisionalReleases,
 } from "./chat-fixtures";
 import type { ChatFrame } from "./envelope";
 import { runChat } from "./run-chat";
@@ -58,9 +60,18 @@ beforeEach(() => {
   audit = createInMemoryRunAuditStore();
 });
 
-async function run(claude: ReturnType<typeof fakeAdapter>, breakReconcile = false) {
+async function run(claude: ReturnType<typeof fakeAdapter>, breakReconcile = false, refuseVerifyBudget = false) {
   const candidate = composeCandidate(CHUNK_TEXT, CHUNK_ONE, SOURCE_VERSION_PUBLIC);
   const gateway = gatewayBundle({ local_box: fakeAdapter("local_box", [answered(candidate, "open-weights-alpha")]), claude }, audit);
+  if (refuseVerifyBudget) {
+    const reserve = gateway.meter.reserve;
+    gateway.meter.reserve = async (input) => {
+      if (input.attemptId.includes(":verify:")) {
+        throw Object.assign(new Error("synthetic budget refusal"), { code: "P0001" });
+      }
+      return reserve(input);
+    };
+  }
   if (breakReconcile) {
     const reconcile = gateway.meter.reconcile;
     gateway.meter.reconcile = async (input) => {
@@ -90,7 +101,8 @@ async function run(claude: ReturnType<typeof fakeAdapter>, breakReconcile = fals
       }),
       gateway: gateway.bundle,
       emit: (frame) => frames.push(frame),
-      grants: async () => [{ expertKey: "gpr-field-officer", serviceKey: ServiceKey.parse("uav-compliance"), projectIds: [] }],
+      grants: async () => [{ expertKey: "gpr-field-officer", expertVersion: PROVISIONAL_VERSION, serviceKey: ServiceKey.parse("uav-compliance"), projectIds: [] }],
+      loadRelease: provisionalReleases().loadRelease,
     },
   );
   return { outcome, reserved: gateway.meter.reserveCalls.map((call) => call.attemptId) };
@@ -114,6 +126,13 @@ describe("the run audit when pass 2 runs", () => {
     const ledger = await audit.listAttempts(ORG_COMPANY1, outcome.runId);
     expect(ledger.map((row) => row.attemptId).sort()).toEqual([...reserved].sort());
     expect(ledger.filter((row) => row.attemptId.includes(":verify:")).map((row) => row.outcome)).toEqual(["timeout"]);
+  });
+
+  it("a budget refusal on the verifier is committed as budget_exhausted (#810 E2)", async () => {
+    const { outcome } = await run(fakeAdapter("claude", [answered(VERDICT, "hosted-gamma")]), false, true);
+    expect(outcome.kind).toBe("delivered");
+    expect(audit.commits()).toEqual([expect.objectContaining({ refusalMarker: "budget_exhausted" })]);
+    expect(JSON.stringify(frames)).not.toContain(CHUNK_TEXT);
   });
 
   it("a throw out of compose is a failed audit: a spent reservation may have no row, so the run is never committed", async () => {
