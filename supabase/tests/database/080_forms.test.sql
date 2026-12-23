@@ -20,7 +20,7 @@
 
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(158);
+select plan(174);
 
 -- ---------------------------------------------------------------- probes: SQLSTATE or a value
 create function pg_temp.try_draft(
@@ -1100,6 +1100,171 @@ select is(pg_temp.try_get_values('11111111-1111-4111-8111-111111111111',
                                  (select result::uuid from pg_temp.drafts where tag = 'a1_uav')),
           '28000',
   '154 a suspended member is refused by get_form_submission_values_v1 (28000)');
+
+-- ------------------------------------- 155..161 a foreign collection is not nameable (T-301 negative)
+-- A submission has no collection column: where it lands is its template's default_collection_id, and
+-- what it captured is its (source_id, source_version_id). Both are composite FKs carrying
+-- organisation_id, so the pairing is refused by the schema (23503) even on a hand-built insert as the
+-- migration role, with no RPC in the way (AGENTS.md 4.1). Collections: 51...001 company1 public,
+-- 52...001 company2 public. Sources: 61...001 / 71...001 company1, 62...001 / 72...001 company2.
+reset role;
+create function pg_temp.try_template_in_collection(
+  p_template_id uuid, p_organisation_id uuid, p_service_key text, p_collection_id uuid
+) returns text language plpgsql security invoker as $fn$
+begin
+  begin
+    insert into public.form_templates
+      (id, organisation_id, scope, service_key, name, version, json_schema, ui_hints,
+       default_collection_id, data_class, status, published_at)
+      values (p_template_id, p_organisation_id, 'tenant', p_service_key,
+              'Collection pairing probe (synthetic)', 'v1',
+              '{"type": "object", "properties": {"note": {"type": "string"}}}'::jsonb, '{}'::jsonb,
+              p_collection_id, 'public', 'published', now());
+    return 'ok';
+  exception when others then
+    return sqlstate::text;
+  end;
+end;
+$fn$;
+
+create function pg_temp.try_repoint_template(p_template_id uuid, p_collection_id uuid) returns text
+language plpgsql security invoker as $fn$
+begin
+  begin
+    update public.form_templates set default_collection_id = p_collection_id
+     where id = p_template_id;
+    if not found then
+      return 'no row';
+    end if;
+    return 'ok';
+  exception when others then
+    return sqlstate::text;
+  end;
+end;
+$fn$;
+
+-- A hand-built *submitted* row: the capture markers CHECK wants body_text and both pointers, so this
+-- reaches the two capture FKs instead of stopping at the CHECK.
+create function pg_temp.try_raw_captured_submission(
+  p_organisation_id uuid, p_template_id uuid, p_created_by uuid, p_source_id uuid,
+  p_source_version_id uuid
+) returns text language plpgsql security invoker as $fn$
+begin
+  begin
+    insert into public.form_submissions
+      (organisation_id, template_id, template_version, created_by, state, values_json, body_text,
+       source_id, source_version_id)
+      values (p_organisation_id, p_template_id, 'v1', p_created_by, 'submitted',
+              '{"note": "synthetic"}'::jsonb, 'note: synthetic', p_source_id, p_source_version_id);
+    return 'ok';
+  exception when others then
+    return sqlstate::text;
+  end;
+end;
+$fn$;
+
+select is(pg_temp.try_template_in_collection('80000000-0000-4000-8000-0000000000c1',
+                                             '11111111-1111-4111-8111-111111111111', 'uav-compliance',
+                                             '52000000-0000-4000-8000-000000000001'), '23503',
+  '155 a company1 template naming a company2 collection is refused by the composite FK, so no '
+  || 'company1 submission can land in a company2 corpus');
+select is(pg_temp.try_template_in_collection('80000000-0000-4000-8000-0000000000c2',
+                                             '22222222-2222-4222-8222-222222222222', 'gpr',
+                                             '51000000-0000-4000-8000-000000000001'), '23503',
+  '156 and the other way round: a company2 template cannot name a company1 collection');
+select is(pg_temp.try_template_in_collection('80000000-0000-4000-8000-0000000000c1',
+                                             '11111111-1111-4111-8111-111111111111', 'uav-compliance',
+                                             '51000000-0000-4000-8000-000000000001'), 'ok',
+  '157 the same insert naming company1''s own collection works, so 155 tests the pairing and not a typo');
+select is(pg_temp.try_repoint_template('80000000-0000-4000-8000-000000000099',
+                                       '52000000-0000-4000-8000-000000000001'), '23503',
+  '158 an existing company1 template cannot be re-pointed at a company2 collection either');
+select is_empty($q$select t.id from public.form_templates t
+                    join public.knowledge_collections c on c.id = t.default_collection_id
+                   where c.organisation_id <> t.organisation_id$q$,
+  '159 after the refused writes no template in any tenant lands in another tenant''s collection');
+select is(pg_temp.try_raw_captured_submission('11111111-1111-4111-8111-111111111111',
+                                              '80000000-0000-4000-8000-0000000000c1',
+                                              '00000000-0000-4000-8000-0000000000a1',
+                                              '62000000-0000-4000-8000-000000000001',
+                                              '72000000-0000-4000-8000-000000000001'), '23503',
+  '160 a company1 submission naming a source and version in a company2 collection is refused by the '
+  || 'composite FK');
+select is(pg_temp.try_raw_captured_submission('11111111-1111-4111-8111-111111111111',
+                                              '80000000-0000-4000-8000-0000000000c1',
+                                              '00000000-0000-4000-8000-0000000000a1',
+                                              '61000000-0000-4000-8000-000000000001',
+                                              '71000000-0000-4000-8000-000000000001'), 'ok',
+  '161 the same row naming a company1 source and version is storable, so 160 tests the pairing');
+
+-- ----------------------------- 162..170 a member suspended after drafting cannot submit (T-301 negative)
+-- 53 covers a membership that was already suspended when it tried to draft. This is the other half:
+-- ...a2 (seeded contributor, so the publish predicate would pass) opens a draft while active on the
+-- published tenant-wide probe template from 157, is suspended, and then tries to submit it. The
+-- membership flip stands in for the admin action, as 026 and 038 do with theirs; it is put back for
+-- the control in 170.
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a2';
+insert into pg_temp.drafts (tag, result) values
+  ('a2_susp', pg_temp.try_draft('11111111-1111-4111-8111-111111111111'::uuid,
+                                '80000000-0000-4000-8000-0000000000c1'::uuid, 'v1',
+                                '{"note": "synthetic, written while active"}'::jsonb));
+select ok((select result from pg_temp.drafts where tag = 'a2_susp')
+             ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
+  '162 while active, the member opens a draft on a published tenant-wide template');
+
+reset role;
+update public.organisation_memberships set status = 'suspended'
+ where organisation_id = '11111111-1111-4111-8111-111111111111'
+   and user_id = '00000000-0000-4000-8000-0000000000a2';
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a2';
+insert into pg_temp.drafts (tag, result) values
+  ('a2_susp_submit', pg_temp.try_submit('11111111-1111-4111-8111-111111111111'::uuid,
+                                        (select result::uuid from pg_temp.drafts where tag = 'a2_susp'))),
+  ('a2_susp_draft', pg_temp.try_draft('11111111-1111-4111-8111-111111111111'::uuid,
+                                      '80000000-0000-4000-8000-0000000000c1'::uuid, 'v1',
+                                      '{"note": "synthetic, written while suspended"}'::jsonb));
+
+select is((select result from pg_temp.drafts where tag = 'a2_susp_submit'), '28000',
+  '163 once suspended, the author cannot submit the draft they opened while active (4.2 negative)');
+select is((select result from pg_temp.drafts where tag = 'a2_susp_draft'), '28000',
+  '164 nor open another draft');
+select is((select count(*) from public.form_submissions), 0::bigint,
+  '165 and reads no submission row any more, not even their own draft');
+
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a3';
+select is(pg_temp.try_submit('11111111-1111-4111-8111-111111111111'::uuid,
+                             (select result::uuid from pg_temp.drafts where tag = 'a2_susp')),
+          '28000',
+  '166 the seeded suspended member is refused at the scope too, before any submission is looked up');
+
+reset role;
+select is((select state || '/' || coalesce(source_version_id::text, 'none')
+             from public.form_submissions
+            where id = (select result::uuid from pg_temp.drafts where tag = 'a2_susp')),
+          'draft/none',
+  '167 the refused submits captured nothing: the row is still a draft with no source version');
+select is((select count(*) from public.knowledge_sources
+            where external_id = 'form_submission/'
+                                || (select result from pg_temp.drafts where tag = 'a2_susp')),
+          0::bigint,
+  '168 and no knowledge source was written for it');
+select is((select count(*) from public.form_submissions
+            where created_by = '00000000-0000-4000-8000-0000000000a2'
+              and template_id = '80000000-0000-4000-8000-0000000000c1'),
+          1::bigint,
+  '169 the draft refused in 164 created no row: one row by that author on the template, not two');
+
+update public.organisation_memberships set status = 'active'
+ where organisation_id = '11111111-1111-4111-8111-111111111111'
+   and user_id = '00000000-0000-4000-8000-0000000000a2';
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a2';
+select is(pg_temp.try_submit('11111111-1111-4111-8111-111111111111'::uuid,
+                             (select result::uuid from pg_temp.drafts where tag = 'a2_susp')),
+          (select result from pg_temp.drafts where tag = 'a2_susp'),
+  '170 reactivated, the same draft submits: the suspension alone is what refused 163');
 
 reset role;
 select * from finish();
