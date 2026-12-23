@@ -12,7 +12,7 @@ Metric queries and alert rules live in [T-405](../tasks/T-405-dashboards-and-ale
 | 1 | Isolation smoke: tenant A refuses tenant B's corpus | §16 Host/Tenant rows; week-1 smoke re-run | Chat + `search_corpus_v1` (#178/#160 merged) once a staging corpus (T-315) and a chat answer (T-117, #297) exist |
 | 2 | Refusal / partial / unavailable counts **separately** | §14: refusing quickly is not a successful answer | T-405 / chat audit |
 | 2–3 | Four latency classes kept apart (interactive, ingestion queue, extraction/index, manual review) | §17.1 | [observability.md](observability.md) "The four latency classes stay four numbers" |
-| 3–4 | Which tier answered, per expert | §14.1: a cheap tier with poor quality must be visible | T-313 run audit (not claimable: `agent_runs` holds no tier, and the durable attempt ledger is not on `main`) |
+| 3–4 | Which tier answered, per expert | §14.1: a cheap tier with poor quality must be visible | T-313 run audit (not claimable yet: `agent_runs` holds no tier, and the durable run audit ([#717](https://github.com/TerraOI/TerraOI/pull/717)) has no server role ([#134](https://github.com/TerraOI/TerraOI/issues/134)) and no writer in chat) |
 | 4–5 | Kill-switch drill recorded (tenant suspension / expert / provider; no platform switch in M1) | §15.2 gate item; T-304 owns the drill | T-304 + [incident-notes.md](incident-notes.md) (T-404) |
 | 5–6 | Feedback → draft case count (locators only) | §14.1 step 5; #102 exit vs entry | [pilot-feedback-loop.md](pilot-feedback-loop.md) |
 | 7 | Outstanding owner steps still open | §20.8 honesty | Tables below + the T-406 rows in [docs/status/](../status/2026-W50.md) |
