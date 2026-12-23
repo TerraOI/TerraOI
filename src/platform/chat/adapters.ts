@@ -1,7 +1,7 @@
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 
 import { buildIdentityPorts, type IdentityEnv, type IdentityPorts } from "@/platform/identity/adapters";
-import { readLiveSessionTokens, readSession } from "@/platform/identity/session";
+import { readLiveSessionTokens, readSession, tenantFailureForTokenRejection } from "@/platform/identity/session";
 import type { HostAdapterOptions } from "@/platform/tenancy/host";
 import { requestHost } from "@/platform/tenancy/host";
 import { pageRoutedHost, resolvePageTenantContext } from "@/platform/tenancy/page-host";
@@ -127,7 +127,9 @@ export function buildSessionReader(
         provider: ports.tokenRefresher(),
         skewSeconds: CHAT_TOKEN_MARGIN_SECONDS,
       });
-      if (tokens.ok) accessToken = tokens.tokens.accessToken;
+      // #641 rule 5: a refusal asks for a sign-in (401), a fault says temporarily unavailable (503).
+      if (!tokens.ok) return { ok: false, reason: tenantFailureForTokenRejection(tokens.reason) };
+      accessToken = tokens.tokens.accessToken;
     }
 
     const store: TenancyStore = {
@@ -171,8 +173,7 @@ export async function readChatPageState(
   pageHeaders: Headers,
   env: Partial<ChatEnv> = chatEnv(),
   hostOptions: HostAdapterOptions = DEV_HOST_OPTIONS,
-  // Test-only seam, as in `buildSessionReader`: it replaces where the ports come from, never where the
-  // host comes from.
+  // Test-only seam, as in `buildSessionReader`: production passes nothing.
   ports: ChatSessionPorts = buildIdentityPorts(env),
 ): Promise<ChatPageState> {
   const routedHost = pageRoutedHost(pageHeaders);
@@ -192,6 +193,8 @@ export async function readChatPageState(
       if (cipher !== null) {
         const tokens = await readLiveSessionTokens({ cookieHeader, host, now: ports.now(), store: sessionStore, cipher, provider: ports.tokenRefresher() });
         if (tokens.ok) accessToken = tokens.tokens.accessToken;
+        // #641 rule 5: a refusal is signed out (no_session). A fault stays backend_failure below.
+        else if (tenantFailureForTokenRejection(tokens.reason) === "no_session") userId = null;
       }
     }
   }

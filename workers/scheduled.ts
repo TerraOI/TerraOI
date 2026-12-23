@@ -1,6 +1,8 @@
+import { createProductionPinnedEmbedder, type EmbeddingEnv } from "@/platform/gateway/embed";
 import { chunkExtractedText, type PageText } from "@/platform/knowledge/chunker";
 
 import {
+  createEmbeddingIndexReader,
   createIndexJobApi,
   createJobApi,
   createPublishJobApi,
@@ -9,6 +11,7 @@ import {
   type JobDbBinding,
 } from "./job-db";
 import { createCloudExtractor } from "./cloud-extractor";
+import { createPinnedIndexEmbed } from "./index-embed";
 import {
   createIndexWorkerDeps,
   runIndexWorkerPull,
@@ -41,7 +44,7 @@ import {
  *
  * Outbox dispatch runs whenever `JOB_DB` + `TOI_WORKER_TOKEN` are bound. Extract pull runs with the
  * T-212-backed port from `resolveCloudExtractor()`. Index pull stays idle until `resolveIndexEmbed()`
- * returns a port (OWNER wires real embed; chunker is the in-process T-113 chunker by default).
+ * finds its bindings, and while the embedding provider's kill switch is off; its jobs then wait queued.
  * Publish pull runs whenever JOB_DB + token are bound; `job_api.publish_version_v1` applies T-213's
  * publication rule, so an unreviewed version is parked in `awaiting_review`, never published (TOI-013).
  *
@@ -49,10 +52,11 @@ import {
  * pull is handed it, minus the empty-queue answer.
  */
 
-export type ScheduledEnv = CloudWorkerEnv & {
-  JOB_DB?: JobDbBinding;
-  TOI_WORKER_TOKEN?: string;
-};
+export type ScheduledEnv = CloudWorkerEnv &
+  EmbeddingEnv & {
+    JOB_DB?: JobDbBinding;
+    TOI_WORKER_TOKEN?: string;
+  };
 
 type LoopEvent = WorkerEvent | IndexWorkerEvent | PublishWorkerEvent;
 
@@ -97,11 +101,16 @@ export function resolveCloudExtractor(): ExtractorPort | null {
 }
 
 /**
- * OWNER / gateway wiring replaces this with a real embed port. Until then the index loop stays
- * idle — lexical-only fixture embeds belong in unit tests, not production cron.
+ * The gateway's pinned embedder over this deployment's bindings (#552). Null while any is missing: the
+ * index loop then leases nothing, rather than publishing documents without vectors.
  */
-export function resolveIndexEmbed(): IndexEmbedPort | null {
-  return null;
+export function resolveIndexEmbed(
+  env: EmbeddingEnv & { JOB_DB?: JobDbBinding | undefined },
+): IndexEmbedPort | null {
+  const jobApi = createEmbeddingIndexReader({ binding: env.JOB_DB ?? null });
+  const embedder = createProductionPinnedEmbedder(env);
+  if (jobApi === null || embedder === null) return null;
+  return createPinnedIndexEmbed({ jobApi, embedder });
 }
 
 /**
@@ -238,7 +247,7 @@ export async function runScheduledIndexPull(
   env: ScheduledEnv,
   deps: ScheduledDeps = {},
 ): Promise<IndexIterationOutcome[] | { skipped: string }> {
-  const embed = deps.indexEmbed !== undefined ? deps.indexEmbed : resolveIndexEmbed();
+  const embed = deps.indexEmbed !== undefined ? deps.indexEmbed : resolveIndexEmbed(env);
   if (embed === null) {
     deps.log?.({ kind: "scheduled_skip", reason: "index_embed_unwired" });
     return { skipped: "index_embed_unwired" };
@@ -246,6 +255,10 @@ export async function runScheduledIndexPull(
   if (env.JOB_DB === undefined) {
     deps.log?.({ kind: "scheduled_skip", reason: "job_db_unbound" });
     return { skipped: "job_db_unbound" };
+  }
+  if (embed.routeOpen !== undefined && !(await embed.routeOpen())) {
+    deps.log?.({ kind: "scheduled_skip", reason: "index_embed_route_closed" });
+    return { skipped: "index_embed_route_closed" };
   }
   const jobApi = createIndexJobApi({ binding: env.JOB_DB });
   if (jobApi === null) {
