@@ -6,8 +6,10 @@ import { join } from "node:path";
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
+import type { TenantContext } from "@/contracts/tenant-context";
+
 import { createLocalBoxAdapter } from "./adapters";
-import { callModelGateway, type GatewayCallInput } from "./call";
+import { callModelGateway, type GatewayCallInput, type GatewayRunAuditMeta, type VerifierCallInput } from "./call";
 import { CircuitBook } from "./circuit";
 import {
   CONVERSATION_ID,
@@ -28,14 +30,22 @@ import {
  * `selectModelRoute` take a typed input with no `Request`, no `Headers` and no free-form bag, and
  * `callModelGateway` copies five named fields into the route request (`dataClass`, `tenantPolicy`,
  * `chain`, `minTier`, `nowMs`) instead of spreading its input. No HTTP handler calls the gateway
- * yet. So the nearest real boundary is the gateway call itself, and two things are pinned here:
+ * yet. So the nearest real boundary is the gateway call itself, and three things are pinned here:
  *
  * 1. Behaviour, on a loopback socket (COORDINATION §6a): with the circuit open, a call that carries
  *    request headers and override-looking fields past the type system sends **nothing** to the
  *    provider. The same call after a successful health check sends exactly one request, so the zero
  *    is not a dead harness.
- * 2. Structure: the modules that choose and dial a provider never read a request, a header or a
- *    cookie. A later change that hands them one fails here before it can be used to force a route.
+ * 2. Keys: a recording proxy lists every key the call reads from its input, its `context` and its
+ *    messages. Only keys their types declare may appear, so an override under any other name is
+ *    reported wherever the code that reads it lives. No list of likely names is involved.
+ * 3. Structure: the modules of the chained gateway (`callModelGateway` and what it routes on) never
+ *    read a request, a header or a cookie. `embed.ts` also dials a provider, on one fixed route with
+ *    no chain and no circuit check, so it is not part of this claim.
+ *
+ * Limits of 2: it sees the calls made below, so a key read only on a branch they do not take is
+ * missed, and so is an override that does not travel in the input at all (a new `deps` field, or a
+ * helper that asks the framework for the current request).
  *
  * Not covered, and said so: `nowMs` is a real input field, and a clock past the cooldown half-opens
  * the circuit by design (`circuit.ts`, the next call is the probe). Every caller on `main` fills it
@@ -212,6 +222,139 @@ describe("T-314: no request header forces a provider whose circuit is open", () 
   });
 });
 
+/** Every key the input's own types declare. `satisfies` makes a missing or an extra name a compile error. */
+type InputKey = keyof GatewayCallInput<never> | keyof VerifierCallInput<never>;
+const DECLARED_INPUT = {
+  context: true,
+  runId: true,
+  conversationId: true,
+  dataClass: true,
+  messages: true,
+  maxOutputUnits: true,
+  callTimeoutMs: true,
+  failoverTimeoutMs: true,
+  stageDeadlineMs: true,
+  tenantPolicy: true,
+  chain: true,
+  minTier: true,
+  outputSchema: true,
+  nowMs: true,
+  runAuditMeta: true,
+  task: true,
+  composedWith: true,
+  passTag: true,
+} satisfies Record<InputKey, true>;
+const DECLARED_CONTEXT = {
+  organisationId: true,
+  host: true,
+  userId: true,
+  membershipId: true,
+  membershipStatus: true,
+  roles: true,
+  permittedServiceKeys: true,
+  permittedProjectIds: true,
+  policyRevision: true,
+  resolvedAt: true,
+} satisfies Record<keyof TenantContext, true>;
+const DECLARED_MESSAGE = { role: true, text: true } satisfies Record<keyof GatewayCallInput<never>["messages"][number], true>;
+
+const DECLARED = new Set([
+  ...Object.keys(DECLARED_INPUT),
+  ...Object.keys(DECLARED_CONTEXT).map((key) => `context.${key}`),
+  ...Object.keys(DECLARED_MESSAGE).map((key) => `message.${key}`),
+]);
+
+/** `target`, noting every key that is read, tested with `in`, or listed (a spread lists them all). */
+function recording<T extends object>(target: T, prefix: string, reads: Set<string>): T {
+  const note = (key: string | symbol) => void reads.add(prefix + String(key));
+  return new Proxy(target, {
+    get(from, key) {
+      note(key);
+      return Reflect.get(from, key) as unknown;
+    },
+    has(from, key) {
+      note(key);
+      return Reflect.has(from, key);
+    },
+    getOwnPropertyDescriptor(from, key) {
+      note(key);
+      return Reflect.getOwnPropertyDescriptor(from, key);
+    },
+    ownKeys(from) {
+      note("<all keys>");
+      return Reflect.ownKeys(from);
+    },
+  });
+}
+
+/** `input` with its own keys, its context's and its messages' recorded into `reads`. */
+function recordedInput(input: GatewayCallInput<never>, reads: Set<string>): GatewayCallInput<never> {
+  // Copies: a proxy may not wrap the frozen context's or the shared fixture's own properties in place.
+  const messages = input.messages.map((message) => recording({ ...message }, "message.", reads));
+  return recording({ ...input, context: recording({ ...input.context }, "context.", reads), messages }, "", reads);
+}
+
+const undeclared = (reads: ReadonlySet<string>) => [...reads].filter((key) => !DECLARED.has(key)).sort();
+
+describe("T-314: the gateway call reads only the keys its types declare", () => {
+  const AUDIT_META: GatewayRunAuditMeta = {
+    expertKey: "uav-doc-expert",
+    expertVersions: ["uav-doc-expert@v1"],
+    corpusGenerations: [1],
+    policyRevision: 1,
+    policyRevisionDelivered: 1,
+  };
+  const VERIFY = {
+    task: "verify",
+    passTag: "pass2",
+    minTier: "medium",
+    composedWith: { providerKey: "claude", model: "hosted-gamma" },
+  };
+
+  it.each([
+    ["a compose call with the circuit open", {}, false],
+    ["a compose call that reaches the provider", { runAuditMeta: AUDIT_META }, true],
+    ["a verify call", VERIFY, false],
+  ] as const)("%s", async (_label, overrides, healthy) => {
+    const book = new CircuitBook(POLICY);
+    book.recordFailure("local_box", T0, "server_error");
+    if (healthy) book.noteScheduledProbe("local_box", true, T0 + 1);
+    const input = { ...smuggled(new Headers(FORCING_HEADERS)), ...overrides } as unknown as GatewayCallInput<never>;
+    const reads = new Set<string>();
+
+    const result = await callModelGateway(recordedInput(input, reads), depsWith(book));
+
+    expect(result.ok).toBe(healthy);
+    expect(wire).toHaveLength(healthy ? 1 : 0);
+    expect(undeclared(reads)).toEqual([]);
+    // The recorder really is what the call read: without this an unused proxy would pass.
+    for (const key of ["task", "chain", "dataClass"]) expect(reads).toContain(key);
+    if (healthy) for (const key of ["context.organisationId", "message.text"]) expect(reads).toContain(key);
+  });
+
+  it("the recorder reports a read under any name, at each level", () => {
+    const reads = new Set<string>();
+    const input = recordedInput(HONEST_INPUT, reads) as unknown as Record<string, unknown> & {
+      context: Record<string, unknown>;
+      messages: Array<Record<string, unknown>>;
+    };
+    void input.overrideCircuit;
+    void input["meta"];
+    void ("someHeader" in input);
+    void input.context.forceProvider;
+    void input.messages[0]?.route;
+    void { ...input };
+    expect(undeclared(reads)).toEqual([
+      "<all keys>",
+      "context.forceProvider",
+      "message.route",
+      "meta",
+      "overrideCircuit",
+      "someHeader",
+    ]);
+  });
+});
+
 /** Source with comments removed, so a rule written in prose ("never from a header") is not a finding. */
 function codeOf(source: string): string {
   return source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`\\])\/\/.*$/gm, "$1");
@@ -231,7 +374,7 @@ function requestReads(source: string): string[] {
   return REQUEST_MARKERS.filter(([pattern]) => pattern.test(code)).map(([, label]) => label);
 }
 
-describe("T-314: the modules that choose and dial a provider never see a request", () => {
+describe("T-314: the chained gateway's modules never see a request", () => {
   const GATEWAY = fileURLToPath(new URL(".", import.meta.url));
   /** Route selection, the call that walks the chain, and every source of circuit and switch state. */
   const SELECTION_MODULES = [
