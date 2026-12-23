@@ -16,9 +16,10 @@ import {
   composeCandidate,
   packOf,
   searchReturning,
+  provisionalExpert,
+  provisionalReleases,
 } from "@/platform/chat/chat-fixtures";
 import type { GatewayBundle } from "@/platform/chat/deps";
-import { findExpert } from "@/platform/chat/experts";
 import { chatRequest, type ChatHandled, type ChatHttpDeps } from "@/platform/chat/http";
 import { CHAT_RPCS } from "@/platform/chat/store";
 import type { ProviderAdapter } from "@/platform/gateway/adapters";
@@ -299,6 +300,7 @@ beforeAll(async () => {
     ...production,
     session: buildSessionReader(env, {}, ports),
     catalogFor: () => catalogWith({ expertKey: EXPERT_KEY, serviceKey: SERVICE_KEY }),
+    loadRelease: provisionalReleases().loadRelease,
     waitUntil: (task) => void keptAlive.push(task),
     // The store and the re-check stay production's; only the search and the gateway are swapped in.
     runDeps: (context, accessToken) => ({ ...production.runDeps(context, accessToken), search, gateway: bundle }),
@@ -425,7 +427,7 @@ describe(`T-402 duplicate submit with one idempotency key, one after the other â
 });
 
 describe(`T-402 access removed or policy revision moved after the run starts, before delivery â€” ${LABEL}`, () => {
-  const expert = findExpert(EXPERT_KEY);
+  const expert = provisionalExpert(EXPERT_KEY);
 
   /** The template the employee gets instead: no claim, and nothing that names or counts a source. */
   function expectWithheld(turn: Turn, status: "refused" | "unavailable"): void {

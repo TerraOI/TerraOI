@@ -8,7 +8,19 @@ import { issueSession } from "@/platform/identity/session";
 import { createTokenCipher, type SessionStore, type StoredSession } from "@/platform/identity/session-store";
 
 import { buildChatHttpDeps, buildSessionReader, type ChatSessionPorts } from "./adapters";
-import { CONVERSATION_ID, ORG_COMPANY1, ORG_COMPANY2, USER_A2, USER_B1, contextFor } from "./chat-fixtures";
+import {
+  CONVERSATION_ID,
+  ORG_COMPANY1,
+  ORG_COMPANY2,
+  USER_A2,
+  USER_B1,
+  configDbReturning,
+  contextFor,
+  provisionalExpert,
+  releaseRowFor,
+  type RecordingConfigDb,
+  type ReleaseRow,
+} from "./chat-fixtures";
 import { ExpertCatalogUnavailable, createChatExpertCatalog } from "./expert-catalog";
 import { chatRequest } from "./http";
 import { CHAT_RPCS } from "./store";
@@ -19,7 +31,9 @@ import { CHAT_RPCS } from "./store";
  * `fetch`. It decides by the bearer and `p_organisation_id` it receives, as the scoped RPCs do, but it
  * runs no SQL: `075` and `018` prove the SQL. Every value is synthetic (AGENTS.md §4.6-4.7).
  *
- * The expert key is the provisional one because definitions still come from `experts.ts` until PR-3c.
+ * T-117 PR-3c: the definition comes from `load_expert_release_v1`, through the real release reader
+ * over a scripted CONFIG_DB (`configDbReturning`). `config.rows` is what that function would return
+ * for an organisation, key and version; pgTAP `075` proves which rows it really returns.
  */
 
 const EXPERT = "gpr-field-officer";
@@ -37,7 +51,30 @@ const PLANTED = {
   collection_bindings: ["planted-collection-binding"],
   prompt_body: "planted-prompt-body",
 };
-const PLANTED_TEXT = /planted-|model_chains|collection_bindings|prompt_body/;
+const PLANTED_TEXT = /planted-|model_chains|collection_bindings|prompt_body|SYNTHETIC_RELEASE_BODY|51000000/;
+const RELEASE_BODY = "SYNTHETIC_RELEASE_BODY";
+const COLLECTION = "51000000-0000-4000-8000-000000000001";
+const RELEASE_TEMPLATES = {
+  no_evidence: "Released: nothing you can read answers this.",
+  insufficient_support: "Released: the documents do not support an answer.",
+  out_of_scope: "Released: outside this expert.",
+  unavailable: "Released: try again shortly.",
+};
+
+/** The published release of `EXPERT` at `version`, as CONFIG_DB would return it for `organisationId`. */
+function release(organisationId: string, version = "1.0.0"): ReleaseRow {
+  const fixture = provisionalExpert(EXPERT);
+  if (fixture === null) throw new Error("the provisional fixture should exist");
+  return releaseRowFor({ ...fixture, version, refusalTemplates: RELEASE_TEMPLATES, collectionBindings: [COLLECTION] }, organisationId, {
+    prompt_body: RELEASE_BODY,
+  });
+}
+
+/** The scripted CONFIG_DB: `rows` plays `load_expert_release_v1` and may throw. */
+const config: { rows: (organisationId: string, expertKey: string, version: string) => ReleaseRow[]; db: RecordingConfigDb } = {
+  rows: () => [],
+  db: configDbReturning(() => []),
+};
 
 type Row = Record<string, unknown>;
 /** `raw` is written as it is, for the replies that are not JSON. */
@@ -170,6 +207,9 @@ beforeEach(() => {
   db.lists = new Map([[ORG_COMPANY1, [[row()]]]]);
   db.override.clear();
   db.calls.length = 0;
+  // Company1 has version 1.0.0 published, and nothing else exists.
+  config.rows = (org, key, version) => (org === ORG_COMPANY1 && key === EXPERT && version === "1.0.0" ? [release(org)] : []);
+  config.db = configDbReturning((org, key, version) => config.rows(org, key, version));
 });
 
 /** Reads that failed or cannot be understood. None of them says "nothing is granted". */
@@ -191,7 +231,7 @@ describe("createChatExpertCatalog", () => {
     createChatExpertCatalog({ accessToken }, { postgrestBaseUrl: `${base}/rest/v1`, publishableKey: PUBLISHABLE_KEY });
 
   it("grants a published expert, read as the caller for the context's tenant and nothing else", async () => {
-    await expect(catalog().grants(contextFor())).resolves.toEqual([{ expertKey: EXPERT, serviceKey: SERVICE, projectIds: [] }]);
+    await expect(catalog().grants(contextFor())).resolves.toEqual([{ expertKey: EXPERT, expertVersion: "1.0.0", serviceKey: SERVICE, projectIds: [] }]);
     expect(db.calls).toEqual([
       {
         rpc: LIST,
@@ -262,7 +302,7 @@ describe("createChatExpertCatalog", () => {
 });
 
 /** The production root and session reader; only the session row, the clock and the host lookup are local. */
-async function signedIn(host: string, userId: string, accessToken: string) {
+async function signedIn(host: string, userId: string, accessToken: string, bound: { configDb: boolean } = { configDb: true }) {
   const rows = new Map<string, StoredSession>();
   const store: SessionStore = {
     insert: async ({ sessionKey, session }) => void rows.set(sessionKey, session),
@@ -294,7 +334,13 @@ async function signedIn(host: string, userId: string, accessToken: string) {
     policyRevision: real.policyRevision,
     currentAccess: real.currentAccess,
   };
-  const deps = { ...buildChatHttpDeps(env, { hostOptions: {} }), session: buildSessionReader(env, {}, ports) };
+  const production = buildChatHttpDeps(env, { hostOptions: {} });
+  const deps = {
+    ...production,
+    session: buildSessionReader(env, {}, ports),
+    // The real reader over the scripted CONFIG_DB; unbound, it is the production root's own `null`.
+    loadRelease: bound.configDb ? config.db.loadRelease : production.loadRelease,
+  };
   return async (headers: Record<string, string> = {}, extra: Row = {}) => {
     const handled = await chatRequest(
       new Request(`https://${host}/api/chat`, {
@@ -337,6 +383,20 @@ describe("POST /api/chat through the production root and the registry catalog", 
     expect(result.text).not.toMatch(PLANTED_TEXT);
     expect(callsTo("current_access_v1")).toHaveLength(1);
     expect(callsTo(LIST)).toHaveLength(2);
+    // One release read behind each grant read, for the session's tenant and the pinned version.
+    expect(config.db.loads).toEqual([
+      [ORG_COMPANY1, EXPERT, "1.0.0"],
+      [ORG_COMPANY1, EXPERT, "1.0.0"],
+    ]);
+  });
+
+  it("the delivered template and version are the release's, not an in-code definition's (#297 D-3)", async () => {
+    const result = await (await company1())();
+    expect(result.text).toContain(RELEASE_TEMPLATES.unavailable);
+    expect(result.text).toContain(`${EXPERT}@1.0.0`);
+    expect(result.text).not.toContain("provisional");
+    // The release binds a collection, so the search is dialled with it and nothing wider (D-13).
+    expect(JSON.stringify(db.calls)).toContain(COLLECTION);
   });
 
   it("an expert that is not granted is a 403 before the stream opens", async () => {
@@ -344,12 +404,15 @@ describe("POST /api/chat through the production root and the registry catalog", 
     const result = await (await company1())();
     expectRefusal(result, 403, "expert_not_permitted");
     expect(result.text).not.toContain("another-expert");
+    expect(config.db.opens()).toBe(0);
   });
 
   it("a grant that disappears between the two reads is a 403, and nothing is stored", async () => {
     db.lists.set(ORG_COMPANY1, [[row()], []]);
     expectRefusal(await (await company1())(), 403, "expert_not_permitted");
     expect(callsTo(LIST)).toHaveLength(2);
+    // Only the first read, where the grant still stood, reached CONFIG_DB.
+    expect(config.db.opens()).toBe(1);
   });
 
   it("company1's expert is refused for a company2 session, whatever tenant the headers name", async () => {
@@ -357,11 +420,21 @@ describe("POST /api/chat through the production root and the registry catalog", 
     expectRefusal(result, 403, "expert_not_permitted");
     expect(callsTo(LIST).map((call) => call.args)).toEqual([{ p_organisation_id: ORG_COMPANY2 }]);
     expect(JSON.stringify(db.calls)).not.toContain(ORG_COMPANY1);
+    expect(config.db.opens()).toBe(0);
+  });
+
+  it("the loader is asked for the session's tenant, whatever tenant the headers name", async () => {
+    db.lists.set(ORG_COMPANY2, [[row()]]);
+    const result = await (await company2())({ "x-toi-routed-host": "company1.terraoi.app", "x-organisation-id": ORG_COMPANY1 });
+    // Company2 holds a grant row, but CONFIG_DB has no release for company2: company1's is not served.
+    expectRefusal(result, 403, "expert_not_permitted");
+    expect(config.db.loads).toEqual([[ORG_COMPANY2, EXPERT, "1.0.0"]]);
   });
 
   it("a body that names a tenant is a 400, and no grant is read for it", async () => {
     expectRefusal(await (await company2())({}, { organisationId: ORG_COMPANY1 }), 400, "invalid_envelope");
     expect(db.calls).toEqual([]);
+    expect(config.db.opens()).toBe(0);
   });
 
   it("a member deactivated after the session read has zero grants: refused, not an error", async () => {
@@ -375,14 +448,48 @@ describe("POST /api/chat through the production root and the registry catalog", 
     expect(callsTo(LIST)).toEqual([]);
   });
 
-  it.each(["registered", "withdrawn"])("a %s release is refused", async (status) => {
+  it.each(["registered", "withdrawn"])("a %s release is refused, and CONFIG_DB is not opened", async (status) => {
     db.lists.set(ORG_COMPANY1, [[row({ status })]]);
     expectRefusal(await (await company1())(), 403, "expert_not_permitted");
+    expect(config.db.opens()).toBe(0);
+  });
+
+  it("a pin on a withdrawn v1 is never served the published v2", async () => {
+    db.lists.set(ORG_COMPANY1, [[row({ status: "withdrawn" })]]);
+    config.rows = (org) => [release(org, "2.0.0")];
+    expectRefusal(await (await company1())(), 403, "expert_not_permitted");
+    expect(config.db.opens()).toBe(0);
+  });
+
+  it("a published pin on v1 is not served a v2 row, even if CONFIG_DB returns one", async () => {
+    config.rows = (org) => [release(org, "2.0.0")];
+    expectRefusal(await (await company1())(), 503, "backend_failure");
+    expect(config.db.loads).toEqual([[ORG_COMPANY1, EXPERT, "1.0.0"]]);
+  });
+
+  it("an expert switched off (D-14) is refused before the stream opens: the loader returns nothing", async () => {
+    config.rows = () => [];
+    expectRefusal(await (await company1())(), 403, "expert_not_permitted");
+    expect(config.db.opens()).toBe(1);
+  });
+
+  it("without CONFIG_DB a granted turn is a 503, never an in-code definition", async () => {
+    const result = await (await signedIn("company1.terraoi.app", USER_A2, TOKEN_A, { configDb: false }))();
+    expectRefusal(result, 503, "backend_failure");
+    expect(result.outcome).toEqual({ kind: "refused_request", status: 503, reason: "expert_catalog_not_configured" });
+  });
+
+  it("a CONFIG_DB read that fails is a 503 that carries nothing from the driver", async () => {
+    config.rows = () => {
+      throw new Error("planted-driver-detail");
+    };
+    expectRefusal(await (await company1())(), 503, "backend_failure");
   });
 
   it("a service missing from current_access_v1 is out of scope, although the grant row names it", async () => {
     db.services.set(ORG_COMPANY1, ["gpr"]);
     expectRefusal(await (await company1())(), 403, "out_of_scope");
+    expect(config.db.opens()).toBe(0);
   });
 
   it.each(BROKEN_READS)("%s on the first read is a 503, not a refusal", async (_name, reply) => {
