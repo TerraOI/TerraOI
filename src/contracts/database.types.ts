@@ -1663,6 +1663,11 @@ isOneToOne: false
               "created_at": string,"email": string,"expires_at": string,"id": string,"role_id": string,"status": string
             }[]
                            },
+"list_knowledge_submissions_v1":
+{ Args: { "p_organisation_id": string,"p_scope": string }; Returns: {
+              "author_user_id": string,"cited_source_version_ids": (string)[],"collection_id": string,"collection_name": string,"created_at": string,"data_class": string,"has_more": boolean,"id": string,"kind": string,"project_id": string,"proposed_text": string,"review_reason": string,"state": string
+            }[]
+                           },
 "load_public_brand":
 { Args: { "p_host": string }; Returns: {
               "accent_color": string,"descriptor": string,"display_name": string,"document_prefix": string,"email_sender_name": string,"favicon_bytes": number,"favicon_path": string,"logo_bytes": number,"logo_path": string,"mode": string,"on_primary_color": string,"primary_color": string,"report_owner": string,"show_powered_by": boolean,"support_label": string,"support_url": string,"tagline": string
