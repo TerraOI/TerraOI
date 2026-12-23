@@ -3,6 +3,13 @@
 // Usage: node scripts/check-release-preflight.mjs --env staging
 //        node scripts/check-release-preflight.mjs --env production --config wrangler.jsonc
 //        node scripts/check-release-preflight.mjs --env production --config workers/wrangler.jsonc
+//        pnpm exec wrangler secret list --env production \
+//          | node scripts/check-release-preflight.mjs --env production --secrets -
+//
+// `--secrets <file>` (or `-` for stdin) takes the names `wrangler secret list` prints for the same
+// Worker and environment, and reports each expected provider secret that is missing (#297 D-7). This
+// script never runs wrangler itself. The report never changes the exit code: a missing provider secret
+// is allowed, and that provider is then not used.
 //
 // Each run checks one Worker, the one the config names (printed in the result): a release of both
 // Workers needs both runs.
@@ -16,7 +23,9 @@
 // (missing argument, unreadable or unparseable config). Distinguishing 1 from 2 matters: "the check
 // refused this deploy" and "the check never ran" are different facts for whoever reads the log.
 import { readFileSync } from "node:fs";
-import { checkReleaseConfig, parseJsonc, workerOf } from "./release-preflight.mjs";
+import {
+  checkProviderSecrets, checkReleaseConfig, parseJsonc, providerSecrets, withoutProviderSecret, workerOf,
+} from "./release-preflight.mjs";
 
 const argv = process.argv.slice(2);
 const flag = (name) => {
@@ -26,7 +35,7 @@ const flag = (name) => {
 
 const env = flag("env") ?? process.env.DEPLOY_ENV;
 if (!env) {
-  console.error('usage: node scripts/check-release-preflight.mjs --env <environment> [--config wrangler.jsonc]');
+  console.error('usage: node scripts/check-release-preflight.mjs --env <environment> [--config wrangler.jsonc] [--secrets <file>|-]');
   process.exit(2);
 }
 
@@ -41,6 +50,34 @@ try {
 
 const result = checkReleaseConfig(config, env);
 const worker = workerOf(config);
+
+/** Prints names from our own list only, never anything read from the input or an error about it. */
+function reportProviderSecrets() {
+  const label = `Provider secrets for "${env}" (${worker})`;
+  const source = flag("secrets");
+  let report;
+  if (!source) {
+    report = { checked: false, reason: "no --secrets list given" };
+  } else {
+    try {
+      report = checkProviderSecrets(readFileSync(source === "-" ? 0 : source, "utf8"), worker);
+    } catch {
+      report = { checked: false, reason: "the --secrets input cannot be read" };
+    }
+  }
+  if (!report.checked) {
+    console.log(`${label}: could not check, ${report.reason}.`);
+  } else if (report.missing.length === 0) {
+    console.log(`${label}: none missing.`);
+  } else {
+    console.log(
+      `${label}: ${report.missing.length} of ${providerSecrets(worker).length} missing (allowed, does not stop the deploy):\n` +
+        report.missing.map((name) => `- ${name}: ${withoutProviderSecret(name, worker)}`).join("\n"),
+    );
+  }
+}
+if (!result.findings.some((f) => f.rule === "unknown-environment")) reportProviderSecrets();
+
 if (result.ok) {
   console.log(`Release preflight passed for "${env}" (${worker}).`);
 } else if (result.findings.every((f) => f.rule === "unknown-environment")) {

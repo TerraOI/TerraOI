@@ -11,7 +11,10 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { checkReleaseConfig, parseJsonc, requiredBindings, requiredVars, stagingHyperdrive } from "./release-preflight.mjs";
+import ts from "typescript";
+import {
+  checkProviderSecrets, checkReleaseConfig, parseJsonc, providerSecrets, requiredBindings, requiredVars, stagingHyperdrive,
+} from "./release-preflight.mjs";
 
 /**
  * The shape of `wrangler.jsonc`: the top level is the production config and `env.<name>` overrides it.
@@ -697,5 +700,72 @@ describe("the extraction Worker (workers/wrangler.jsonc)", () => {
   it("does not give the web Worker the shorter list when only one name says extraction", () => {
     const c = config({ staging: { name: "terraoi-extraction-staging" } });
     expect(lines(checkReleaseConfig(c, "production"))).toContain("missing-binding: SESSION_DB");
+  });
+});
+
+describe("checkProviderSecrets: each expected provider secret that is missing (#297 D-7)", () => {
+  const deployed = (...names) => JSON.stringify(names.map((name) => ({ name, type: "secret_text" })));
+  const web = providerSecrets("terraoi-web");
+
+  it.each(["terraoi-web", "terraoi-extraction"])("%s: reports exactly the absent names", (worker) => {
+    const expected = providerSecrets(worker);
+    expect(expected.length).toBeGreaterThan(0);
+    expect(checkProviderSecrets(deployed(...expected), worker)).toEqual({ checked: true, missing: [] });
+    expect(checkProviderSecrets("[]", worker)).toEqual({ checked: true, missing: expected });
+    for (const name of expected) {
+      const others = expected.filter((n) => n !== name);
+      expect(checkProviderSecrets(deployed(...others, "SESSION_TOKEN_KEY"), worker)).toEqual({ checked: true, missing: [name] });
+    }
+  });
+
+  it("matches whole names only", () => {
+    const near = web.flatMap((n) => [`${n}_OLD`, n.toLowerCase()]);
+    expect(checkProviderSecrets(deployed(...near), "terraoi-web").missing).toEqual(web);
+  });
+
+  it.each([
+    ["nothing", undefined],
+    ["empty text", " \n"],
+    ["text that is not JSON", "sentinel-value"],
+    ["null", "null"],
+    ["an object", '{"TOI_CLAUDE_API_KEY":"sentinel-value"}'],
+    ["a list of strings", '["TOI_CLAUDE_API_KEY"]'],
+    ["an entry with no name", '[{"name":"TOI_CLAUDE_API_KEY"},{"type":"secret_text"}]'],
+    ["an entry with an empty name", '[{"name":""}]'],
+    ["a null entry", "[null]"],
+  ])("does not call %s a check, and quotes none of it", (_what, text) => {
+    const r = checkProviderSecrets(text, "terraoi-web");
+    expect(r.checked).toBe(false);
+    expect(r).not.toHaveProperty("missing");
+    expect(r.reason).toBeTruthy();
+    expect(JSON.stringify(r)).not.toContain("sentinel-value");
+  });
+
+  it("does not pass a Worker it has no list for", () => {
+    expect(checkProviderSecrets("[]", "some-other-worker").checked).toBe(false);
+  });
+
+  // One source for the names: the gateway's own env types. Secret or plain var comes from the runbook's
+  // inventory, which env-inventory.test.mjs already keeps complete.
+  const repoFile = (p) => readFileSync(fileURLToPath(new URL(`../${p}`, import.meta.url)), "utf8");
+  const inventory = repoFile("docs/runbooks/staging-bring-up.md");
+  const kindOf = (name) => inventory.split("\n").find((l) => l.startsWith(`| \`${name}\` |`))?.split("|")[3].trim() ?? "no row";
+  function providerNames(path, interfaceName) {
+    const file = ts.createSourceFile(path, repoFile(path), ts.ScriptTarget.Latest, true);
+    const type = file.statements.find((s) => ts.isInterfaceDeclaration(s) && s.name.text === interfaceName);
+    // CONFIG_DB and the like are bindings, which checkReleaseConfig covers.
+    return type.members.map((m) => m.name.text).filter((n) => !n.endsWith("_DB"));
+  }
+
+  it.each([
+    ["terraoi-web", "src/platform/gateway/production-bundle.ts", "GatewayBundleEnv", ["TOI_LOCAL_BOX_BASE_URL", "TOI_WORKERS_AI_ACCOUNT_ID"]],
+    ["terraoi-extraction", "src/platform/gateway/embed.ts", "EmbeddingEnv", ["TOI_WORKERS_AI_ACCOUNT_ID"]],
+  ])("%s: expects exactly the secrets %s declares, and not its plain vars", (worker, path, type, vars) => {
+    const names = providerNames(path, type);
+    const plain = names.filter((n) => /^Var\b/.test(kindOf(n)));
+    expect(plain.sort()).toEqual(vars);
+    const secrets = names.filter((n) => !plain.includes(n));
+    for (const name of secrets) expect(kindOf(name), name).toMatch(/^Secret\b/);
+    expect(providerSecrets(worker).toSorted()).toEqual(secrets.sort());
   });
 });
