@@ -309,8 +309,8 @@ export function ChatPanel({ experts, notice, initial, onAnswerDelivered }: ChatP
 
 /**
  * One delivered answer and its evidence panel (T-203, plan §9.1, §12.1): the summary, status, data
- * class and freshness; each claim with the passage it rests on and its locator; and the answer's
- * unknowns, conflicts, limitations and truncation. There is deliberately no link to open a document
+ * class and freshness; each claim with the passage it rests on, its locator and its own limitations;
+ * and the answer's unknowns, conflicts and truncation. There is deliberately no link to open a document
  * here: citation open must be re-authorized on click (F24, #296), so a locator without access would
  * be a leak. Only the platform-derived span is shown, never a chunk, record or run id.
  *
@@ -322,7 +322,6 @@ export function ChatPanel({ experts, notice, initial, onAnswerDelivered }: ChatP
  * "Save as knowledge" stays absent until its audience picker exists (#307, D-53).
  */
 function AnswerBlock({ answer, reducedSearch: reduced, saved }: { answer: Answer; reducedSearch: boolean; saved: boolean }) {
-  const limitations = answer.claims.flatMap((claim) => claim.limitations);
   // rate_answer_v1 rates only a finished, saved run, and never an outage (#446, #682).
   const rateable = saved && answer.status !== "unavailable";
   return (
@@ -361,12 +360,19 @@ function AnswerBlock({ answer, reducedSearch: reduced, saved }: { answer: Answer
                     </li>
                   ))}
                 </ul>
+                {claim.limitations.length > 0 && (
+                  <ul className={styles.limitations} aria-label="Limitations">
+                    {claim.limitations.map((limitation, position) => (
+                      <li key={`${claim.id}-limitation-${position}`}>Limitation: {limitation}</li>
+                    ))}
+                  </ul>
+                )}
               </li>
             ))}
           </ol>
         </section>
       )}
-      {(answer.unknowns.length > 0 || answer.conflicts.length > 0 || limitations.length > 0 || answer.truncation.length > 0) && (
+      {(answer.unknowns.length > 0 || answer.conflicts.length > 0 || answer.truncation.length > 0) && (
         <details className={styles.unknowns}>
           <summary>What this answer does not cover</summary>
           <ul>
@@ -374,10 +380,7 @@ function AnswerBlock({ answer, reducedSearch: reduced, saved }: { answer: Answer
               <li key={`unknown-${position}`}>{unknown}</li>
             ))}
             {answer.conflicts.map((conflict, position) => (
-              <li key={`conflict-${position}`}>Conflicting sources: {conflict}</li>
-            ))}
-            {limitations.map((limitation, position) => (
-              <li key={`limitation-${position}`}>Limitation: {limitation}</li>
+              <li key={`conflict-${position}`}>Possible conflict: {conflict}</li>
             ))}
             {answer.truncation.map((part, position) => (
               <li key={`truncation-${position}`}>Left out: {part}</li>

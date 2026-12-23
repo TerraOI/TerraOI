@@ -7,7 +7,8 @@ Plan §9.2–§9.4, §10.1, §12.1 · Functions F17, F21–F24, F29
 
 `ChatRequest` is TerraOI's **logical** contract. The route normalizes the pinned AI SDK envelope
 into it, then validates. It has no organization, user, role, host or data-class field: those come
-from the verified session and host only. `idempotencyKey` identifies the logical run, so a retry
+from the verified session and host only. Attachments are not read yet, so a request with a non-empty
+`attachmentIds` is refused (400 `invalid_question`) before any run; absent or `[]` is accepted. `idempotencyKey` identifies the logical run, so a retry
 or a reconnect reuses it and a deliberate new question gets a fresh one (plan §9.2).
 
 `projectId` is a **filter, not a grant** (issue #16 N5). The route must reject a value that is not
