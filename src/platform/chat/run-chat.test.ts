@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { ChatRequest, ProgressEvent, type ProgressEvent as ProgressEventValue } from "@/contracts/chat";
 import type { EvidencePackEntry } from "@/platform/agents/compose";
@@ -25,7 +25,7 @@ import {
 import type { ChatFrame } from "./envelope";
 import type { PreDeliveryState, RetrievalOutcome } from "./deps";
 import type { ChatRunDeps, ChatRunOutcome } from "./run-chat";
-import { prepareChat, runChat } from "./run-chat";
+import { AUDIT_CALL_TIMEOUT_MS, prepareChat, runChat } from "./run-chat";
 import { ServiceKey } from "@/contracts/keys";
 
 /**
@@ -1043,6 +1043,18 @@ describe("the run audit: chat commits once, after verification and before the an
       expect.objectContaining({ answerStatus: "unavailable", refusalMarker: "provider_unavailable", attempts: [] }),
     ]);
     expect(h.audit.of("outcome").map((write) => write.detail)).toEqual(["delivered"]);
+  });
+
+  it("an audit call is given five seconds by default (#810 N5)", async () => {
+    expect(AUDIT_CALL_TIMEOUT_MS).toBe(5_000);
+    const h = harness({ packs: evidencePack(), scripts: composing() });
+    const timers = vi.spyOn(globalThis, "setTimeout");
+    try {
+      await h.run();
+      expect(timers.mock.calls.some((call) => call[1] === 5_000)).toBe(true);
+    } finally {
+      timers.mockRestore();
+    }
   });
 
   it("no outcome is recorded when the reply to saving the answer is lost (#810 E4)", async () => {
