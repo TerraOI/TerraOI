@@ -4,7 +4,7 @@ import type { Answer, RefusalKey } from "@/contracts/answer";
 import type { DataClass } from "@/contracts/data-class";
 import type { GatewayConfiguration } from "@/platform/gateway/config";
 import type { MeterPort } from "@/platform/gateway/call";
-import type { ProviderKey } from "@/contracts/keys";
+import { ServiceKey, type ProviderKey } from "@/contracts/keys";
 import type { ProviderAdapter } from "@/platform/gateway/adapters";
 import { CircuitBook } from "@/platform/gateway/circuit";
 import {
@@ -57,9 +57,7 @@ export function contextFor(overrides: Partial<TenantContext> = {}): TenantContex
     membershipId: "6a000000-0000-4000-8000-000000000001",
     membershipStatus: "active",
     roles: ["member"],
-    // Production chat gets an empty list because chat's stores do not bind `currentAccess` yet
-    // (T-117 PR-3a), so the chat surface refuses. A test that wants an allowed expert says which
-    // service it may use.
+    // In production this list comes from `current_access_v1` (FAQ-0022).
     permittedServiceKeys: ["uav-compliance"],
     permittedProjectIds: [PROJECT_SITE_A],
     policyRevision: 1,
@@ -243,7 +241,7 @@ export class RecordingStore implements ChatStore {
 export function catalogWith(...grants: { expertKey: string; serviceKey: string; projectIds?: string[] }[]): ExpertCatalog {
   return {
     async grants() {
-      return grants.map((g) => ({ ...g, projectIds: g.projectIds ?? [] }));
+      return grants.map((g) => ({ ...g, serviceKey: ServiceKey.parse(g.serviceKey), projectIds: g.projectIds ?? [] }));
     },
   };
 }
@@ -264,7 +262,7 @@ export function searchReturning(outcome: Partial<RetrievalOutcome> = {}): Corpus
         packs: [],
         corpusGenerations: [],
         mode: "lexical_only",
-        diagnostics: "not_wired",
+        diagnostics: "no_accessible_evidence",
         ...outcome,
       };
     },

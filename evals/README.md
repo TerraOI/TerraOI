@@ -40,12 +40,11 @@ to an approved company document.
 
 ## Assumptions stated plainly
 
-- **Folder names.** `uav-expert` / `gpr-expert` are the expert keys, settled by
-  [#83](https://github.com/TerraOI/TerraOI/issues/83) and seeded by T-311's migration
-  ([`20261120218000_experts_and_prompts.sql:956`](../supabase/migrations/20261120218000_experts_and_prompts.sql)
-  and `:986`). `uav-compliance` / `gpr` are the service keys those experts link to through
-  `expert_definitions.service_key`; they never name a folder or an `expertKey`. See Blank 1 in
-  [`docs/contracts/eval-case-format.md`](../docs/contracts/eval-case-format.md).
+- **Folder names.** `uav-expert` / `gpr-expert` are expert keys. A service key (`uav-compliance`, `gpr`)
+  never names a folder or an `expertKey`. The split is stated once, in the
+  [Keys section of the contracts README](../docs/contracts/README.md#keys); Blank 1 in
+  [`docs/contracts/eval-case-format.md`](../docs/contracts/eval-case-format.md) says what it means for
+  case files.
 - **Validators (T-315).** `uav-expert/cases.test.ts` and `gpr-expert/cases.test.ts` parse every case
   file, require SYNTH fixtures + a §14.1 case type, refuse client-identifying patterns, and assert the
   six adversarial classes are present. They run under `pnpm test` / `pnpm eval:ci`.

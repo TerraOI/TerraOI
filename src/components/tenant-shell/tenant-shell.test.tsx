@@ -10,7 +10,7 @@ vi.mock("next/font/google", () => ({
   Inter: () => ({ className: "inter-cls", variable: "inter-var" }),
 }));
 
-import { company1Customer, company1Powered } from "@/components/auth/fixtures";
+import { company1Customer, company1Powered, terraoiBrand } from "@/components/auth/fixtures";
 import { CUSTOMER_HOST, customerLoaded } from "@/components/brand/customer-mode-fixtures";
 import { scanCustomerModePage } from "@/components/brand/customer-mode-scan";
 import { BRAND_FACT_MARKERS } from "@/contracts/tenant-brand";
@@ -181,6 +181,21 @@ describe("TenantShell collapsible nav (T-203, plan §9.3 'navigation collapses')
     expect(region.dataset.open).toBe("false");
     expect(region.contains(powered)).toBe(false);
     expect(screen.getByRole("navigation", { name: "Workspace" }).contains(powered)).toBe(true);
+  });
+
+  it.each([
+    ["terraoi", terraoiBrand],
+    ["powered", company1Powered],
+    ["customer", company1Customer],
+  ])("%s mode links to the legal page outside the collapsible region, on the tenant's own origin", (_mode, brand) => {
+    render(
+      <TenantShell brand={brand}>
+        <p>Workspace body</p>
+      </TenantShell>,
+    );
+    const link = screen.getByRole("link", { name: "Legal information" });
+    expect(link.getAttribute("href")).toBe("/legal");
+    expect(navRegion(screen.getByRole("button", { name: "Workspace menu" })).contains(link)).toBe(false);
   });
 
   it("hides the closed region only below 768px and the toggle only from 768px", () => {

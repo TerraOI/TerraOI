@@ -140,6 +140,14 @@ export function senderDisplayNameIsSendable(displayName: string): boolean {
   );
 }
 
+/**
+ * The one reply-to rule, shared with `email-branding.ts` for the same reason. Control characters are
+ * refused before the address is canonicalized: trimming would quietly delete a trailing CRLF.
+ */
+export function replyToIsSendable(address: string): boolean {
+  return !HEADER_CONTROL_CHARS.test(address) && addressOf(address) !== null;
+}
+
 /** The body is content: line breaks are allowed, everything else in the C0 range is not. */
 function normalizeBody(raw: string): string {
   return raw.replace(/\r\n?/g, "\n");
@@ -343,10 +351,7 @@ export async function sendEmail(message: EmailMessage, transport: EmailTransport
   const to = addressOf(parsed.data.to);
   if (to === null) return reject("recipient");
 
-  if (parsed.data.replyTo !== undefined) {
-    if (/[\r\n]/.test(parsed.data.replyTo)) return reject("recipient");
-    if (addressOf(parsed.data.replyTo) === null) return reject("recipient");
-  }
+  if (parsed.data.replyTo !== undefined && !replyToIsSendable(parsed.data.replyTo)) return reject("recipient");
 
   const subject = parsed.data.subject;
   if (subject.trim().length === 0 || subject.length > EMAIL_LIMITS.subject || HEADER_CONTROL_CHARS.test(subject)) {

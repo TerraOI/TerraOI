@@ -35,6 +35,15 @@
   opacity: 0.9;
 }
 
+.legalLink {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  min-height: 44px;
+  color: var(--slate);
+  font-size: 0.875rem;
+}
+
 .host {
   margin: 4px 0 0;
   font-size: 0.75rem;

@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { readZipEntries } from "@/platform/knowledge/ooxml-zip";
 
 import { buildDocument } from "./document-build";
+import { says } from "./document-checks";
 
 const FRONT = "---\ntitle: Test\nversion: 1\ndataClass: internal\nproject: tenant-wide\n---\n";
 
@@ -30,7 +31,31 @@ describe("synthetic document builder (T-315)", () => {
     ["pages out of order", "<!-- page 2 -->\nx\n<!-- page 1 -->\ny"],
     ["a character the PDF font cannot show", "<!-- page 1 -->\n\u2265 5"],
     ["more lines than a page holds", `<!-- page 1 -->\n${"x\n".repeat(60)}`],
+    ["a sheet with a header and no rows", "<!-- sheet One -->\n| A | B |\n|---|---|"],
+    ["a line that is not a table row in a sheet", "<!-- sheet One -->\n| A | B |\n|---|---|\nstray\n| 1 | 2 |"],
   ])("refuses %s", (_, body) => {
     expect(() => buildDocument("SYNTH-T", FRONT + body)).toThrow(/^SYNTH-T: /);
+  });
+});
+
+describe("the passage check (T-315)", () => {
+  it.each([
+    ["Nominal trace spacing 0.24 m.", true],
+    ["Nominal trace spacing 0.24 m, checked daily", true],
+    ["Nominal trace spacing 0.24 mm.", false],
+    ["Nominal trace spacing 0.24 m/s.", false],
+    ["Nominal trace spacing 10.24 m.", false],
+    ["Nominal trace spacing 5.0.24 m.", false],
+  ])("reads '0.24 m' in '%s' as a whole value with its unit: %s", (passage, expected) => {
+    expect(says(passage, "0.24 m")).toBe(expected);
+  });
+
+  it("does not read a longer number as the one expected, and takes the phrase literally", () => {
+    expect(says("version 1.2", "version 1.2")).toBe(true);
+    expect(says("version 1.2.", "version 1.2")).toBe(true);
+    expect(says("version 1.2.5", "version 1.2")).toBe(false);
+    expect(says("version 1.25", "version 1.2")).toBe(false);
+    expect(says("version 1x2", "version 1.2")).toBe(false);
+    expect(says("velocity calibration 0.083 m/ns (line 1)", "0.083 m/ns")).toBe(true);
   });
 });
