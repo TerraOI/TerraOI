@@ -75,7 +75,9 @@ points may be committed **at all** (§4.7 + §6.2) is a decision owed, not made 
       identifier or quoted document sentence in any `evals/` file (AGENTS.md §4.7). Client names come from
       the `EVAL_CLIENT_DENYLIST` CI secret, never the repo; quotes over 11 words fail; SharePoint site ids,
       tenant URLs and `-my.sharepoint.com` OneDrive URLs fail (owner ruling 2026-12-03, [FAQ-0019](../FAQ.md))
-- [ ] failure: a scanned PDF with the box offline stays in `extracting` as "queued for OCR" (T-211) and the
+- [ ] failure: a scanned PDF with the box offline has its `extract` job waiting `queued` for the box as
+      "queued for OCR", read from the job and not from the version (T-211,
+      [#781](https://github.com/TerraOI/TerraOI/issues/781)), and the
       runbook records that as expected, not as a failed load; an unsupported type is refused with a message,
       never half-ingested; an unapproved draft never enters a scored run
 
