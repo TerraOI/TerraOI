@@ -5,6 +5,7 @@ import { useEffect, useId, useRef, useState } from "react";
 
 import { LiveStatus } from "@/components/a11y/live-status";
 import type { KnowledgeSubmissionItem } from "@/platform/knowledge/submission-list";
+import type { KnowledgeSubmissionNames } from "@/platform/knowledge/submission-names";
 
 import formStyles from "../forms/forms.module.css";
 import { SubmissionFacts, submissionTitle } from "./submission-facts";
@@ -91,17 +92,30 @@ function without<T>(record: Record<string, T>, id: string): Record<string, T> {
  * opaque key for that pair, or `null` when an outage left it unknown: `null` keeps the state, and the
  * next known owner decides whether it stays. A different owner gets a new queue with nothing in it.
  */
-export function SubmissionQueue({ load, owner }: { load: QueueLoad; owner: string | null }) {
+/**
+ * `names` is what the names read returned. `undefined` means that read was not available, and the
+ * facts keep their ids.
+ */
+export function SubmissionQueue({
+  load,
+  owner,
+  names,
+}: {
+  load: QueueLoad;
+  owner: string | null;
+  names?: readonly KnowledgeSubmissionNames[];
+}) {
   const [held, setHeld] = useState({ owner, generation: 0 });
   if (owner !== null && owner !== held.owner) {
     // Set during render, so the new owner never sees a frame of the old state. The first known owner
     // after an outage on arrival keeps the generation: nothing could be typed before it.
     setHeld({ owner, generation: held.owner === null ? held.generation : held.generation + 1 });
   }
-  return <OwnedQueue key={held.generation} load={load} />;
+  return <OwnedQueue key={held.generation} load={load} names={names} />;
 }
 
-function OwnedQueue({ load }: { load: QueueLoad }) {
+function OwnedQueue({ load, names }: { load: QueueLoad; names: readonly KnowledgeSubmissionNames[] | undefined }) {
+  const namesById = names === undefined ? undefined : new Map(names.map((entry) => [entry.submissionId, entry]));
   const router = useRouter();
   const heading = useRef<HTMLHeadingElement>(null);
   const cards = useRef(new Map<string, HTMLHeadingElement>());
@@ -201,6 +215,7 @@ function OwnedQueue({ load }: { load: QueueLoad }) {
           <QueueCard
             key={id}
             item={item}
+            names={namesById === undefined ? undefined : (namesById.get(id) ?? null)}
             reason={reasons[id] ?? ""}
             failure={failures[id]}
             pending={pending[id] === true}
@@ -226,6 +241,7 @@ function OwnedQueue({ load }: { load: QueueLoad }) {
 
 function QueueCard({
   item,
+  names,
   reason,
   failure,
   pending,
@@ -236,6 +252,7 @@ function QueueCard({
 }: {
   /** `null` once the server stopped returning it: only the reviewer's own words are still shown. */
   item: KnowledgeSubmissionItem | null;
+  names: KnowledgeSubmissionNames | null | undefined;
   reason: string;
   failure: { failure: Failure; decision: Decision } | undefined;
   pending: boolean;
@@ -287,7 +304,7 @@ function QueueCard({
         </>
       ) : (
         <>
-          <SubmissionFacts item={item} />
+          <SubmissionFacts item={item} names={names} />
           <div className={styles.field}>
             <label htmlFor={`${id}-reason`}>Reason</label>
             <textarea
