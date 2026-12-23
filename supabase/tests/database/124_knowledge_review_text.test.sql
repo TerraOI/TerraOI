@@ -151,6 +151,15 @@ insert into public.organisation_roles (id, organisation_id, key, name) values
   ('31000000-0000-4000-8000-000000000124', '11111111-1111-4111-8111-111111111111', 'reviewer_124', 'Knowledge reviewer (124)');
 insert into public.role_permissions (organisation_id, role_id, area, level) values
   ('11111111-1111-4111-8111-111111111111', '31000000-0000-4000-8000-000000000124', 'knowledge.review', 'write');
+insert into public.organisation_roles (id, organisation_id, key, name) values
+  ('32000000-0000-4000-8000-000000000124', '22222222-2222-4222-8222-222222222222', 'reviewer_124', 'Knowledge reviewer (124)');
+insert into public.role_permissions (organisation_id, role_id, area, level) values
+  ('22222222-2222-4222-8222-222222222222', '32000000-0000-4000-8000-000000000124', 'knowledge.review', 'write');
+insert into public.membership_roles (organisation_id, membership_id, role_id)
+select m.organisation_id, m.id, '32000000-0000-4000-8000-000000000124'
+  from public.organisation_memberships m
+ where m.organisation_id = '22222222-2222-4222-8222-222222222222'
+   and m.user_id = '00000000-0000-4000-8000-0000000000b1';
 
 -- ---------------------------------------------------------------- 1-5 grants and shape
 select is(has_function_privilege('anon', 'public.read_knowledge_review_text_v1(uuid, uuid, integer)', 'execute'), false,

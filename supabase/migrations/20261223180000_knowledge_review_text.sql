@@ -167,7 +167,7 @@ begin
            case when jsonb_typeof(s.locator -> 'page') = 'number'
                  and (s.locator ->> 'page')::numeric between 0 and 2147483647
                  and (s.locator ->> 'page')::numeric = trunc((s.locator ->> 'page')::numeric)
-                then (s.locator ->> 'page')::numeric::int end,
+                then (s.locator ->> 'page')::numeric::int end as page,
            case when jsonb_typeof(s.locator -> 'section') = 'string' then s.locator ->> 'section' end as section,
            case when jsonb_typeof(s.locator -> 'table') = 'string' then s.locator ->> 'table' end as table_ref,
            s.body_text,
