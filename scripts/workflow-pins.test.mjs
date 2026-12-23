@@ -70,6 +70,23 @@ describe("reading `uses:` lines", () => {
   });
 });
 
+// The TruffleHog action is a wrapper: its SHA pins the script, and its `version` input picks the image
+// that does the scan (`latest` when absent). Dependabot bumps the SHA only, so its PR fails here until
+// `version` is bumped too. A tag can still be moved; the image is not pinned by digest.
+describe("the secret scan runs a fixed release on a checkout without a token", () => {
+  const job = readFileSync(`${dir}pr-policy.yml`, "utf8").split(/\n(?= {2}[\w-]+:\n)/).find((j) => j.includes("trufflesecurity/trufflehog@"));
+
+  it("runs the image of the release the action is pinned to", () => {
+    const pinned = /trufflesecurity\/trufflehog@[0-9a-f]{40} # v(\d+\.\d+\.\d+)/.exec(job ?? "")?.[1];
+    expect(pinned).toBeDefined();
+    expect(/^ {10}version: (\S+)$/m.exec(job)?.[1]).toBe(pinned);
+  });
+
+  it("checks out without leaving the token in .git/config", () => {
+    expect(job).toMatch(/^ {10}persist-credentials: false$/m);
+  });
+});
+
 describe("every action in the workflows is pinned", () => {
   const files = readdirSync(dir).filter((f) => /\.ya?ml$/.test(f));
   const uses = files.flatMap((f) => readUses(readFileSync(`${dir}${f}`, "utf8")).map((u) => ({ ...u, path: `${DIR}/${f}` })));
