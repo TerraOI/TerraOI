@@ -17,7 +17,7 @@ import {
 import type { GatewayEnv } from "./bundle";
 import type { GatewayDeps } from "./call";
 import { CircuitBook } from "./circuit";
-import type { CircuitPolicy, GatewayConfiguration, ProviderEndpoint } from "./config";
+import { effectiveClearance, type CircuitPolicy, type GatewayConfiguration, type ProviderEndpoint } from "./config";
 import { createGatewayConfigurationRepository } from "./config-repository";
 import type { ConfigDbBinding, ConfigSql } from "./health-config-db";
 import { createProviderSwitchReader } from "./provider-switch";
@@ -35,6 +35,8 @@ import { createProviderSwitchReader } from "./provider-switch";
  *   as `no_adapter`; the clearance filter is untouched, so no other provider gains anything by it.
  * - **A partial tenant policy is completed by denial** (#802). A tenant that has any policy row must
  *   have one for every data class; a class with no row clears no provider.
+ * - **Clearance is already narrowed** (#825 N1). `config.clearance` is the platform baseline
+ *   intersected with the completed tenant policy, so a call that omits `tenantPolicy` stays narrow.
  * - **Code order is the authority** (#803). The repository refuses a stored `route_position` order
  *   that disagrees with `DEFAULT_TASK_CHAIN_ORDER`, so a disagreeing table gives no bundle.
  */
@@ -187,9 +189,11 @@ export async function createProductionGatewayBundle(
   const loaded = await createGatewayConfigurationRepository(configDeps).load(context);
   if (loaded === null) return null;
 
+  const tenantPolicy = completePolicy(loaded.tenantPolicy);
   return {
-    config: loaded.config,
-    tenantPolicy: completePolicy(loaded.tenantPolicy),
+    // Already narrowed (#825 N1): a call that leaves out `tenantPolicy` still cannot widen access.
+    config: { ...loaded.config, clearance: effectiveClearance(loaded.config, tenantPolicy) },
+    tenantPolicy,
     adapters: adaptersFor(loaded.config, env, options.fetchImpl ?? ((url, init) => fetch(url, init))),
     health: sharedCircuitBook(loaded.config.circuit),
     meter,

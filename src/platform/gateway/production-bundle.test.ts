@@ -260,6 +260,59 @@ describe("createProductionGatewayBundle: a configured environment", () => {
     expect(await ask(bundle, { dataClass: "public" })).toMatchObject({ ok: true });
   });
 
+  it("returns the clearance already narrowed, so a call that leaves out tenantPolicy cannot widen it (#825 N1)", async () => {
+    const policy = { public: EVERY_CLASS, internal: ["local_box"], client_confidential: ["local_box"], restricted: ["local_box"] };
+    const { network, build } = await harness({
+      failing: [HOSTS.local_box],
+      sql: {
+        load_tenant_provider_policy_v1: ([id]) => [{ organisation_id: id, policy_recorded: true, policy }],
+      },
+    });
+    const bundle = present(await build());
+    expect(bundle.config.clearance.internal).toEqual(["local_box"]);
+    expect(await ask(bundle, { dataClass: "internal", tenantPolicy: undefined })).toMatchObject({ ok: false });
+    expect(network.hosts()).toEqual([HOSTS.local_box]);
+  });
+
+  it("keeps OpenRouter's reviewed model pin when the endpoint row names another model (#825 N2)", async () => {
+    const { providers, endpoints, clearance, matrixRevision, circuit } = testConfiguration();
+    const { network, build } = await harness({
+      failing: [HOSTS.local_box, HOSTS.workers_ai, HOSTS.claude, HOSTS.deepseek],
+      sql: {
+        load_gateway_configuration_v2: () => [
+          {
+            providers,
+            endpoints: endpoints.map((endpoint) =>
+              endpoint.providerKey === "openrouter" ? { ...endpoint, model: "unreviewed-upstream" } : endpoint,
+            ),
+            clearance,
+            matrixRevision,
+            circuit,
+            routePositions: routePositions(),
+          },
+        ],
+      },
+    });
+    const result = await ask(present(await build()), { dataClass: "public" });
+    expect(result).toMatchObject({ ok: false });
+    expect(network.hosts()).not.toContain(HOSTS.openrouter);
+  });
+
+  it("the default fetch wrapper follows no redirect (#825 N2)", async () => {
+    const network = fakeNetwork();
+    const globalFetch = vi.spyOn(globalThis, "fetch").mockImplementation(network.fetchImpl as typeof fetch);
+    try {
+      const databases = fakeDatabases();
+      const create = await freshBuilder();
+      const bundle = present(await create(ENV, syntheticContext(), { openSql: databases.openSql }));
+      expect(await ask(bundle)).toMatchObject({ ok: true, providerKey: "local_box" });
+      expect(network.hosts()).toEqual([HOSTS.local_box]);
+      expect(network.requests.map((request) => request.redirect)).toEqual(["manual"]);
+    } finally {
+      globalFetch.mockRestore();
+    }
+  });
+
   it("reads the run audit from RUN_AUDIT_DB, as toi_run_audit (#831)", async () => {
     const databases = fakeDatabases();
     const create = await freshBuilder();
@@ -279,18 +332,19 @@ describe("createProductionGatewayBundle: fails closed (#297 D-8, D-9)", () => {
     throw new Error(`terminated ${CONFIG.connectionString}`);
   };
 
-  it.each<[string, Parameters<typeof harness>[0]]>([
-    ["CONFIG_DB unbound", { env: without("CONFIG_DB") }],
-    ["CONFIG_DB with a blank connection string", { env: { ...ENV, CONFIG_DB: { connectionString: " " } } }],
-    ["BUDGET_DB unbound (null meter)", { env: without("BUDGET_DB") }],
-    ["BUDGET_DB with a blank connection string", { env: { ...ENV, BUDGET_DB: { connectionString: "" } } }],
-    ["RUN_AUDIT_DB unbound (no durable run audit)", { env: without("RUN_AUDIT_DB") }],
-    ["RUN_AUDIT_DB with a blank connection string", { env: { ...ENV, RUN_AUDIT_DB: { connectionString: "" } } }],
-  ])("%s: no bundle, and no database is opened", async (_label, options) => {
+  it.each<[string, Parameters<typeof harness>[0], string]>([
+    ["CONFIG_DB unbound", { env: without("CONFIG_DB") }, "config_db_unbound"],
+    ["CONFIG_DB with a blank connection string", { env: { ...ENV, CONFIG_DB: { connectionString: " " } } }, "config_db_unbound"],
+    ["BUDGET_DB unbound (null meter)", { env: without("BUDGET_DB") }, "budget_db_unbound"],
+    ["BUDGET_DB with a blank connection string", { env: { ...ENV, BUDGET_DB: { connectionString: "" } } }, "budget_db_unbound"],
+    ["RUN_AUDIT_DB unbound (no durable run audit)", { env: without("RUN_AUDIT_DB") }, "run_audit_unbound"],
+    ["RUN_AUDIT_DB with a blank connection string", { env: { ...ENV, RUN_AUDIT_DB: { connectionString: "" } } }, "run_audit_unbound"],
+  ])("%s: no bundle, no database is opened, and the log names why (#825 N3)", async (_label, options, reason) => {
     const { databases, build } = await harness(options);
     expect(await build()).toBeNull();
     expect(databases.clients).toHaveLength(0);
     expect(logged).toHaveBeenCalledTimes(1);
+    expect(logged).toHaveBeenCalledWith("gateway bundle unavailable", { reason });
   });
 
   it.each<[string, Record<string, Answer>]>([
