@@ -1,3 +1,6 @@
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+
 import { describe, expect, it } from "vitest";
 
 import { createLocalBoxAdapter, createWorkersAiAdapter, type AdapterCallRequest, type FetchImpl } from "./adapters";
@@ -31,6 +34,16 @@ const localBox = (fetchImpl: FetchImpl, secrets = { tokenId: "synthetic-id", tok
     secrets: () => secrets,
     fetchImpl,
   });
+
+const REQUEST: AdapterCallRequest = {
+  attemptId: "attempt-1",
+  model: "open-weights-alpha",
+  task: "compose",
+  dataClass: "internal",
+  messages: [{ role: "user", text: "Q?" }],
+  maxOutputUnits: 400,
+  timeoutMs: 5_000,
+};
 
 describe("local_box adapter (plan §12.4 Local box contract)", () => {
   it("posts an OpenAI-compatible chat request to the tunnel with the Access service token", async () => {
@@ -185,21 +198,51 @@ describe("local_box adapter (plan §12.4 Local box contract)", () => {
     expect(timeout).toMatchObject({ ok: false, kind: "timeout", possiblyBilled: true });
   });
 
-  it("a refused connection is a clean failure with no liability", async () => {
-    const refusing: FetchImpl = async () => {
-      throw new TypeError("fetch failed: tunnel unavailable");
-    };
-    const outcome = await localBox(refusing).complete({
-      attemptId: "attempt-1",
-      model: "open-weights-alpha",
-      task: "compose",
-      dataClass: "internal",
-      messages: [{ role: "user", text: "Q?" }],
-      maxOutputUnits: 400,
-      timeoutMs: 5_000,
+  // #703 E3 (owner, 2026-12-22): a connection error is possibly billed unless it is certain that no
+  // connection was made. The chat adapters share the rule with embedding (`classifyThrown`).
+  const failingWith = (cause: unknown): FetchImpl => async () => {
+    throw new TypeError("fetch failed: tunnel unavailable", cause === undefined ? undefined : { cause });
+  };
+  const withCode = (code: string) => Object.assign(new Error(`synthetic ${code}`), { code });
+
+  it.each<[string, unknown, boolean]>([
+    ["a refused connection", withCode("ECONNREFUSED"), false],
+    ["a failed DNS lookup", withCode("ENOTFOUND"), false],
+    ["a DNS lookup that timed out", withCode("EAI_AGAIN"), false],
+    ["every address refused", new AggregateError([withCode("ECONNREFUSED"), withCode("ECONNREFUSED")]), false],
+    ["one address refused and one reset", new AggregateError([withCode("ECONNREFUSED"), withCode("ECONNRESET")]), true],
+    ["a reset connection", withCode("ECONNRESET"), true],
+    ["a closed socket", withCode("UND_ERR_SOCKET"), true],
+    ["an error that does not say", undefined, true],
+    ["a cause with no code", new Error("synthetic"), true],
+  ])("%s is a connection failure, possibly billed: %s", async (_name, cause, possiblyBilled) => {
+    const outcome = await localBox(failingWith(cause)).complete(REQUEST);
+    expect(outcome).toEqual({ ok: false, kind: "connection", possiblyBilled });
+    expect(JSON.stringify(outcome)).not.toMatch(/tunnel|fetch failed|synthetic/);
+  });
+
+  describe("over a real loopback socket", () => {
+    const viaLoopback = (port: number) => localBox((_url, init) => fetch(`http://127.0.0.1:${port}/`, init));
+
+    it("a connection cut after the request was sent is possibly billed", async () => {
+      const server = createServer((request) => request.socket.destroy());
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      try {
+        const { port } = server.address() as AddressInfo;
+        expect(await viaLoopback(port).complete(REQUEST)).toEqual({ ok: false, kind: "connection", possiblyBilled: true });
+      } finally {
+        server.closeAllConnections();
+        await new Promise((resolve) => server.close(resolve));
+      }
     });
-    expect(outcome).toMatchObject({ ok: false, kind: "connection", possiblyBilled: false });
-    expect(JSON.stringify(outcome)).not.toMatch(/tunnel|fetch failed/);
+
+    it("a refused connection is free", async () => {
+      const server = createServer();
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      const { port } = server.address() as AddressInfo;
+      await new Promise((resolve) => server.close(resolve));
+      expect(await viaLoopback(port).complete(REQUEST)).toEqual({ ok: false, kind: "connection", possiblyBilled: false });
+    });
   });
 
   it.each([

@@ -125,7 +125,7 @@ describe("resume from server history (F17)", () => {
     );
     const stored = messages.find((m) => m.role === "assistant")?.bodyText ?? "";
     render(<ChatPanel experts={EXPERTS} initial={{ conversationId: CONVERSATION, expertKey: "gpr-field-officer", turns: transcriptTurns({ ...history, messages }) }} />);
-    expect(screen.getByRole("note").textContent).toContain("not available");
+    expect(screen.getByRole("note").textContent).toBe("No answer is available yet. Reload this page later, or ask again.");
     expect(document.body.textContent).not.toContain(stored);
   });
 });
@@ -310,13 +310,13 @@ describe("rating controls under a delivered answer (T-302, plan §7.4)", () => {
   const RATE = { name: "Rate this answer" } as const;
 
   /** Streams one answer through the panel, as a live turn does, and waits for its summary. */
-  async function deliver(answer: Answer) {
+  async function deliver(answer: Answer, persisted = true) {
     const channel = createFrameChannel();
     vi.stubGlobal("fetch", async () => sseResponse(channel).response);
     const view = render(<ChatPanel experts={EXPERTS} />);
     fireEvent.change(view.container.querySelector("textarea") as HTMLTextAreaElement, { target: { value: "q?" } });
     fireEvent.click(view.container.querySelector('button[type="submit"]') as HTMLButtonElement);
-    channel.push({ kind: "answer", answer, persisted: true });
+    channel.push({ kind: "answer", answer, persisted });
     channel.close();
     await screen.findByText(answer.summary);
     return view;
@@ -370,6 +370,18 @@ describe("rating controls under a delivered answer (T-302, plan §7.4)", () => {
     expect(document.body.textContent).not.toContain(RUN_ID);
   });
 
+  // #682: a refusal sent after access changed mid-run is not saved (the run stays running), and
+  // rate_answer_v1 accepts only a finished run, so every rating of it would fail.
+  it("shows no controls on a refusal the server could not save, and still shows the refusal", async () => {
+    const refusal = refusedAnswer(RUN_ID, "The documents you may read do not cover this.");
+    await deliver(refusal, false);
+    expect(screen.getByText(refusal.summary)).toBeTruthy();
+    expect(screen.queryByRole("group", RATE)).toBeNull();
+    cleanup();
+    await deliver(refusal, true);
+    expect(screen.getByRole("group", RATE)).toBeTruthy();
+  });
+
   it("shows no controls on a withheld turn", () => {
     render(<ChatPanel experts={EXPERTS} initial={{ conversationId: CONVERSATION, expertKey: "gpr-field-officer", turns: transcriptTurns(storedHistory(true)) }} />);
     expect(screen.getByRole("note")).toBeTruthy();
@@ -379,7 +391,8 @@ describe("rating controls under a delivered answer (T-302, plan §7.4)", () => {
 
   it("shows no controls on an unavailable turn", () => {
     render(<ChatPanel experts={EXPERTS} initial={{ conversationId: CONVERSATION, expertKey: "gpr-field-officer", turns: [{ role: "assistant", answer: null, progress: [], notice: "unavailable" }] }} />);
-    expect(screen.getByRole("note").textContent).toContain("not available");
+    // #682 / #666: also the notice for a question still being answered when the page was reloaded.
+    expect(screen.getByRole("note").textContent).toBe("No answer is available yet. Reload this page later, or ask again.");
     expect(screen.queryByRole("group", RATE)).toBeNull();
   });
 
