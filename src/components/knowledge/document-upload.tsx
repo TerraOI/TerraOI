@@ -189,9 +189,6 @@ function UploadCard({ entry, onRetry }: { entry: Entry; onRetry: (retry: Retry) 
       <LiveStatus>
         {phase.kind === "sending" ? <p className={styles.message}>{STEP_TEXT[phase.step]}</p> : null}
         {phase.kind === "refused" ? <p className={styles.error}>{phase.message}</p> : null}
-        {phase.kind === "added" && phase.alreadyUploaded ? (
-          <p className={styles.message}>This file is already in this collection. No second copy was added.</p>
-        ) : null}
       </LiveStatus>
       {phase.kind === "refused" && phase.retry !== "none" ? (
         <button
@@ -207,13 +204,23 @@ function UploadCard({ entry, onRetry }: { entry: Entry; onRetry: (retry: Retry) 
           Try again
         </button>
       ) : null}
-      {phase.kind === "added" ? <UploadProgress uploadId={phase.uploadId} name={file.name} /> : null}
+      {phase.kind === "added" ? (
+        <UploadProgress uploadId={phase.uploadId} name={file.name} alreadyUploaded={phase.alreadyUploaded} />
+      ) : null}
     </li>
   );
 }
 
 /** Asks where the captured document is until it settles, or for ten minutes: OCR can wait for hours. */
-function UploadProgress({ uploadId, name }: { uploadId: string; name: string }) {
+function UploadProgress({
+  uploadId,
+  name,
+  alreadyUploaded,
+}: {
+  uploadId: string;
+  name: string;
+  alreadyUploaded: boolean;
+}) {
   const [shown, setShown] = useState<{ state: UploadState; label: string | null } | null>(null);
   const [gone, setGone] = useState(false);
   const [paused, setPaused] = useState(false);
@@ -250,9 +257,15 @@ function UploadProgress({ uploadId, name }: { uploadId: string; name: string }) 
     : shown === null
       ? "The document was added. Checking its progress…"
       : (shown.label ?? UPLOAD_STATES[shown.state].text);
+  // A rejected or quarantined copy says "Not added", so the duplicate line would contradict it (#841 N2).
+  const duplicate =
+    alreadyUploaded && shown !== null && shown.state !== "failed" && shown.state !== "quarantined";
   return (
     <>
       <LiveStatus>
+        {duplicate ? (
+          <p className={styles.message}>This file is already in this collection. No second copy was added.</p>
+        ) : null}
         <p className={styles.message}>{text}</p>
       </LiveStatus>
       {paused ? (
