@@ -45,10 +45,11 @@ comment on table toi_control.synthetic_sources is
 create function toi_control.synthetic_marker_append_only()
 returns trigger language plpgsql set search_path = pg_catalog, pg_temp as $$
 begin
-  if tg_op = 'DELETE' and tg_table_name = 'synthetic_sources'
-     and not exists (select 1 from public.knowledge_sources s where s.id = old.source_id) then
+  if tg_op = 'DELETE' and tg_table_name = 'synthetic_sources' then
     -- The source itself is gone (tenant teardown cascades). The marker goes with it.
-    return old;
+    if not exists (select 1 from public.knowledge_sources s where s.id = old.source_id) then
+      return old;
+    end if;
   end if;
   raise exception 'synthetic markers are append-only' using errcode = '23514';
 end;
@@ -203,12 +204,12 @@ returns boolean language sql stable security definer set search_path = pg_catalo
                from (
                  select lower(m.parts[1]) as ref
                    from regexp_matches(c.payload::text,
-                          '([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})', 'gi') as m(parts)
+                          '([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})', 'gi') as m(parts)
                  union
                  select lower(m.parts[1])
                    from public.eval_results r
                   cross join lateral regexp_matches(r.evidence::text,
-                          '([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})', 'gi') as m(parts)
+                          '([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})', 'gi') as m(parts)
                   where r.case_id = c.id and r.organisation_id = c.organisation_id
                  union
                  select e.source_version_id::text
