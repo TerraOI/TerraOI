@@ -1,4 +1,4 @@
-import type { ChunkEvidence, Claim, EvidenceRef } from "@/contracts/answer";
+import { Claim, type ChunkEvidence, type EvidenceRef } from "@/contracts/answer";
 import type { DataClass } from "@/contracts/data-class";
 
 /**
@@ -10,13 +10,19 @@ import type { DataClass } from "@/contracts/data-class";
  * schema itself is enforced by the frozen `Answer`/`Claim` contract, so this is the part a model can
  * still get wrong on purpose (an invented `chunkId` parses perfectly).
  *
- * Two rules bind the claim itself, not only its citations (supervisor ruling on #457/#458):
- * - **A `source_fact` is its quote.** Its `text` must equal the `quotedText` of at least one of its
- *   chunk citations after whitespace normalization (runs of whitespace collapse to one space, ends
- *   trimmed; no case folding, no punctuation stripping). Anything else the composer says is an
- *   `inference` (plan §12.1: "Keep quoted source text distinct from interpretation").
+ * Three rules bind the claim itself, not only its citations (supervisor ruling on #457/#458, #604):
+ * - **A `source_fact` or a `record_fact` is its quote.** Its `text` must equal the `quotedText` of
+ *   at least one of its chunk citations after whitespace normalization (runs of whitespace collapse
+ *   to one space, ends trimmed; no case folding, no punctuation stripping). Anything else the
+ *   composer says is an `inference` (plan §12.1: "Keep quoted source text distinct from
+ *   interpretation"). A `record_fact` is held to the same rule (#604): relabelling a paraphrase
+ *   `record_fact` does not carry it past pass 1.
  * - **Every claim cites something**, an `inference` included: one with no evidence is dropped here,
  *   as pass 2 already drops it, even though the frozen contract still parses one with a limitation.
+ * - **A claim's `authority` is its chunk's, never the model's** (#604). Binding overwrites whatever
+ *   the model wrote with the authority of the chunk cited, and rejects a claim whose cited chunks
+ *   carry different authorities. Every corpus chunk is `unclassified` today (`CORPUS_AUTHORITY`);
+ *   the values themselves are #708's to decide.
  *
  * One reference that fails rejects the **whole claim**: a claim backed by one real and one invented
  * citation is not a mostly-true claim, it is an unverified one. The reasons are audit content (F40)
@@ -30,6 +36,8 @@ export interface RunEvidence {
   sourceVersionId: string;
   text: string;
   dataClass: DataClass;
+  /** The chunk's own authority, carried from the evidence pack (#604). Never the model's. */
+  authority: string;
 }
 
 /**
@@ -49,7 +57,10 @@ export type BindingRejectReason =
   | "quote_not_verbatim"
   | "evidence_kind_not_bound"
   | "no_evidence_bound"
-  | "source_fact_not_quote";
+  | "source_fact_not_quote"
+  | "record_fact_not_quote"
+  | "authority_disagreement"
+  | "authority_unbound";
 // `span_out_of_range` is gone: it had no producer left, because the only span in a bound claim is
 // one pass 1 derived from text that is by construction inside the chunk. A reason no code path can
 // choose is audit noise (the same rule #97 applied to the refusal vocabulary).
@@ -77,9 +88,32 @@ interface RefBinding {
   reasons: BindingRejectReason[];
 }
 
-/** Whitespace normalization for the source_fact text/quote rule (#457); nothing else is folded. */
+/** Whitespace normalization for the source_fact/record_fact text/quote rule (#457, #604); nothing else is folded. */
 function normalizeWs(text: string): string {
   return text.replace(/\s+/g, " ").trim();
+}
+
+/** The claim types whose text must be one of their quotes, and the reason each fails with. */
+function quoteRuleReason(type: Claim["type"]): BindingRejectReason | undefined {
+  switch (type) {
+    case "source_fact":
+      return "source_fact_not_quote";
+    case "record_fact":
+      return "record_fact_not_quote";
+    case "requirement":
+    case "inference":
+      return undefined;
+    default: {
+      const unreachable: never = type;
+      return unreachable;
+    }
+  }
+}
+
+/** A chunk authority the frozen `Claim` contract can hold; anything else cannot be delivered. */
+function chunkAuthority(chunk: RunEvidence): string | undefined {
+  const parsed = Claim.shape.authority.safeParse(chunk.authority);
+  return parsed.success ? parsed.data : undefined;
 }
 
 function bindRef(ref: UnboundEvidenceRef, evidence: Map<string, RunEvidence>): RefBinding {
@@ -119,24 +153,39 @@ export function bindClaimsToEvidence(
   for (const claim of claims) {
     const reasons = new Set<BindingRejectReason>();
     if (claim.evidence.length === 0) reasons.add("no_evidence_bound");
-    if (claim.type === "source_fact") {
+    const quoteReason = quoteRuleReason(claim.type);
+    if (quoteReason !== undefined) {
       const quotes = claim.evidence.flatMap((ref) =>
         ref.kind === "chunk" ? [normalizeWs(ref.quotedText)] : [],
       );
       if (quotes.length > 0 && !quotes.includes(normalizeWs(claim.text))) {
-        reasons.add("source_fact_not_quote");
+        reasons.add(quoteReason);
       }
     }
     const boundRefs: EvidenceRef[] = [];
+    const authorities = new Set<string>();
     for (const ref of claim.evidence) {
       const binding = bindRef(ref, byChunkId);
       for (const reason of binding.reasons) reasons.add(reason);
-      if (binding.ref !== undefined) boundRefs.push(binding.ref);
+      if (binding.ref !== undefined && binding.ref.kind === "chunk") {
+        boundRefs.push(binding.ref);
+        const chunk = byChunkId.get(binding.ref.chunkId);
+        const authority = chunk === undefined ? undefined : chunkAuthority(chunk);
+        if (authority === undefined) reasons.add("authority_unbound");
+        else authorities.add(authority);
+      }
     }
+    // #604: one claim speaks with one authority, the one its chunks carry.
+    if (authorities.size > 1) reasons.add("authority_disagreement");
+    const [authority] = authorities;
 
-    if (reasons.size === 0) {
-      bound.push({ ...claim, evidence: boundRefs, verificationStatus: "binding_passed" });
+    if (reasons.size === 0 && authority !== undefined) {
+      // The model's authority is overwritten: what is delivered is the cited chunk's (#604).
+      bound.push({ ...claim, evidence: boundRefs, authority, verificationStatus: "binding_passed" });
     } else {
+      // Unreachable: with no reason, at least one chunk bound and gave an authority. Kept so that
+      // no path can deliver the model's authority.
+      if (reasons.size === 0) reasons.add("authority_unbound");
       rejected.push({
         claimId: claim.id,
         claim: { ...claim, verificationStatus: "binding_failed" },
