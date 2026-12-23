@@ -21,5 +21,6 @@ describe("AdminHubPage (T-202 PR-2)", () => {
     expect(screen.getByRole("link", { name: "Collections" }).getAttribute("href")).toBe(
       "/admin/collections",
     );
+    expect(screen.getByRole("link", { name: "Add a document" }).getAttribute("href")).toBe("/knowledge/upload");
   });
 });

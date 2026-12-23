@@ -24,6 +24,9 @@ export default function AdminHubPage() {
           <li>
             <Link href="/admin/collections">Collections</Link>
           </li>
+          <li>
+            <Link href="/knowledge/upload">Add a document</Link>
+          </li>
         </ul>
       </nav>
     </section>
