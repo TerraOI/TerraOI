@@ -27,6 +27,9 @@ import { createProviderSwitchReader, type ProviderSwitchReader } from "./provide
  * Every provider request, retries and split batches included, is reserved in the tenant's budget before
  * it is sent and closed after it (plan §12.3; #703). No reservation, no request. All batches are
  * reserved before the first is sent, so a document that does not fit the budget costs nothing.
+ *
+ * A failed call says whether it left anything booked, so the worker can cap the tries that cost
+ * something (#703 E2). One try books at most `MAX_BATCH_TRIES` requests of each batch.
  */
 
 export interface EmbeddingAdapter {
@@ -124,7 +127,11 @@ export type PinnedEmbedResult =
   | { outcome: "lexical_only"; lexicalOnly: readonly string[] }
   /** The document itself cannot be embedded: another attempt gives the same answer. */
   | { outcome: "refused"; reason: "class_not_ingestible_in_m1" | "input_too_long" }
-  | { outcome: "route_unavailable"; reason: EmbedUnavailableReason };
+  /**
+   * `booked`: some reservation of this call was not confirmed as released, so the organisation's
+   * budget may carry spend for it. The worker counts such a try against the job's attempts.
+   */
+  | { outcome: "route_unavailable"; reason: EmbedUnavailableReason; booked: boolean };
 
 /** Per request. The provider documents no limit on texts, only a 60,000-token context window. */
 export const MAX_BATCH_TEXTS = 50;
@@ -216,8 +223,11 @@ async function within<T>(work: Promise<T>, timeoutMs: number): Promise<T> {
 }
 
 type Outcome = "settled" | "released" | "ambiguous";
-/** Never throws: what the ledger does not confirm stays booked in full. */
-type Reservation = { close(outcome: Outcome): Promise<void> };
+/**
+ * Never throws: what the ledger does not confirm stays booked in full. Answers whether anything is
+ * left booked: true unless the ledger confirmed a release.
+ */
+type Reservation = { close(outcome: Outcome): Promise<boolean> };
 
 /** Reserves one request, or says why it may not be sent. */
 async function reserveRequest(
@@ -256,21 +266,28 @@ async function reserveRequest(
     async close(outcome) {
       try {
         await within(reconcile(reservationId, outcome), LEDGER_TIMEOUT_MS);
+        return outcome !== "released";
       } catch {
         // Still booked in full, so the spend is not lost. The error text can carry connection detail.
         console.error("embedding reservation left open", { step: "reconcile", outcome });
+        return true;
       }
     },
   };
 }
 
-/** Releases what was reserved and not sent. What a failing ledger does not confirm, it settles as stale (#605). */
-async function releaseUnsent(batches: readonly PendingBatch[]): Promise<void> {
+/**
+ * Releases what was reserved and not sent. What a failing ledger does not confirm, it settles as stale
+ * (#605), so the answer is whether anything is left booked.
+ */
+async function releaseUnsent(batches: readonly PendingBatch[]): Promise<boolean> {
   const stopAt = Date.now() + RELEASE_ALL_MS;
+  let booked = false;
   for (const { reservation } of batches) {
-    if (Date.now() >= stopAt) return;
-    await reservation?.close("released");
+    if (reservation === undefined) continue;
+    if (Date.now() >= stopAt || (await reservation.close("released"))) booked = true;
   }
+  return booked;
 }
 
 /** A batch waiting to be sent: its booked request, and the failure that made it be sent again. */
@@ -283,9 +300,12 @@ export async function embedPinned(
   const { job, index, chunks } = input;
   const deadlineAt = Date.now() + (input.deadlineMs ?? DEFAULT_DEADLINE_MS);
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  // Whether any reservation of this call is left booked; set as each one is closed.
+  let booked = false;
   const unavailable = (reason: EmbedUnavailableReason): PinnedEmbedResult => ({
     outcome: "route_unavailable",
     reason,
+    booked,
   });
 
   // Class first, judged against the pin itself: a document this index is not cleared for is
@@ -311,11 +331,13 @@ export async function embedPinned(
   const pending: PendingBatch[] = toBatches(chunks.filter((_, position) => plan[position]?.kind === "embed")).map(
     (batch) => ({ chunks: batch }),
   );
+  let result: PinnedEmbedResult;
   try {
-    return await sendAll();
+    result = await sendAll();
   } finally {
-    await releaseUnsent(pending);
+    if (await releaseUnsent(pending)) booked = true;
   }
+  return result.outcome === "route_unavailable" ? { ...result, booked } : result;
 
   async function sendAll(): Promise<PinnedEmbedResult> {
     const vectors = new Map<string, readonly number[]>();
@@ -379,7 +401,7 @@ export async function embedPinned(
         const reply = await send({ texts, timeoutMs: Math.min(REQUEST_TIMEOUT_MS, remainingMs) }).catch(
           (): EmbeddingAdapterOutcome => ({ ok: false, kind: "connection", possiblyBilled: true }),
         );
-        await reservation.close(reply.ok ? "settled" : reply.possiblyBilled ? "ambiguous" : "released");
+        if (await reservation.close(reply.ok ? "settled" : reply.possiblyBilled ? "ambiguous" : "released")) booked = true;
         if (reply.ok) {
           batch.forEach((chunk, position) => vectors.set(chunk.chunkId, reply.vectors[position] as readonly number[]));
           pending.shift();

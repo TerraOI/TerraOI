@@ -15,6 +15,7 @@ import {
   type ChunkWriteRow,
   type IndexChunkerPort,
   type IndexEmbedPort,
+  type IndexEmbedUnavailableReason,
   type IndexJobApiPort,
   type IndexWorkerEvent,
   type LeaseRow,
@@ -36,6 +37,11 @@ const WORKER_TOKEN = "synthetic-index-credential-0001";
 /** `job_api.max_attempts()` and the hold of `release_index_job_v1`. */
 const MAX_ATTEMPTS = 5;
 const HOLD_MS = 5 * 60_000;
+const HOUR_MS = 60 * 60_000;
+/** The holds of `job_api.release_index_job_v1` after the first to fourth booked failure (#703 E2). */
+const BOOKED_FAILURE_HOLDS_MS = [15 * 60_000, HOUR_MS, 4 * HOUR_MS, 12 * HOUR_MS];
+/** The most requests one batch is sent in one try (`MAX_BATCH_TRIES` in the gateway). */
+const BATCH_TRIES = 3;
 
 const LEAK_MARKERS = [WORKER_TOKEN, "http://", "https://", "eyJ"];
 
@@ -178,14 +184,17 @@ class FakeIndexJobApi implements IndexJobApiPort {
     const row = this.jobs.find((job) => this.holds(job, args));
     if (!row) return { outcome: "refused" as const };
     row.leaseToken = null;
-    if (args.reason === "embedding_failed" && row.attempt > MAX_ATTEMPTS) {
+    if (args.reason !== "embedding_route_unavailable" && row.attempt > MAX_ATTEMPTS) {
       row.status = "failed";
       row.lastError = "retries_exhausted";
       return { outcome: "failed" as const };
     }
     // Held like the SQL does it: queued again, but not leaseable until the hold runs out.
     row.status = "held";
-    row.expiresAt = this.clock() + HOLD_MS;
+    // As the SQL: a fresh row has attempt 1 and a lease adds one, so the try number is attempt - 1.
+    row.expiresAt =
+      this.clock() +
+      (args.reason === "embedding_provider_error" ? (BOOKED_FAILURE_HOLDS_MS[row.attempt - 2] ?? 12 * HOUR_MS) : HOLD_MS);
     row.lastError = args.reason;
     if (args.reason === "embedding_route_unavailable") row.attempt -= 1;
     return { outcome: "released" as const };
@@ -564,6 +573,68 @@ describe("workers/index-pull.ts — index-stage consumer (T-113)", () => {
     expect(outcomes.map((o) => o.action)).toEqual(outage ? ["released"] : ["released", "completed", "no_work"]);
   });
 
+  it.each<[IndexEmbedUnavailableReason, boolean]>([
+    ["server_error", false],
+    ["connection", false],
+    ["rate_limited", false],
+    ["switched_off", false],
+    ["provider_denied", false],
+    ["budget_unavailable", false],
+    ["budget_refused", true],
+    ["index_generation_mismatch", true],
+  ])("%s after spend was booked uses the attempt and waits longer (#703 E2); the pull goes on: %s", async (reason, goesOn) => {
+    const jobApi = new FakeIndexJobApi([
+      queuedIndex({ attempt: 1 }),
+      queuedIndex({ jobId: "34444444-4444-4444-8444-444444444444" }),
+    ]);
+    const now = 1_000_000;
+    jobApi.clock = () => now;
+    const embed = vi
+      .fn<IndexEmbedPort["embed"]>()
+      .mockResolvedValueOnce({ outcome: "route_unavailable", reason, booked: true })
+      .mockResolvedValueOnce({ outcome: "lexical_only" });
+    const outcomes = await runIndexWorkerPull(
+      createIndexWorkerDeps({ jobApi, credential: () => WORKER_TOKEN, chunker: chunkerReturning([ONE_CHUNK]), embed: { embed } }),
+    );
+    expect(jobApi.jobs[0]).toMatchObject({
+      status: "held",
+      attempt: 2,
+      lastError: "embedding_provider_error",
+      expiresAt: now + 15 * 60_000,
+    });
+    expect(outcomes.map((o) => o.action)).toEqual(goesOn ? ["released", "completed", "no_work"] : ["released"]);
+  });
+
+  it("a failure of the document itself keeps its own reason when spend was booked", async () => {
+    const jobApi = new FakeIndexJobApi([queuedIndex({ attempt: 1 })]);
+    await runIndexWorkerIteration(
+      createIndexWorkerDeps({
+        jobApi,
+        credential: () => WORKER_TOKEN,
+        chunker: chunkerReturning([ONE_CHUNK]),
+        embed: { embed: async () => ({ outcome: "route_unavailable", reason: "timeout", booked: true }) },
+      }),
+    );
+    expect(jobApi.jobs[0]).toMatchObject({ status: "held", attempt: 2, lastError: "embedding_failed" });
+  });
+
+  it("the last allowed try of a booked failure ends the job, and the pull stops as for any outage", async () => {
+    const jobApi = new FakeIndexJobApi([queuedIndex({ attempt: MAX_ATTEMPTS })]);
+    const log = vi.fn();
+    const outcomes = await runIndexWorkerPull(
+      createIndexWorkerDeps({
+        jobApi,
+        credential: () => WORKER_TOKEN,
+        chunker: chunkerReturning([ONE_CHUNK]),
+        embed: { embed: async () => ({ outcome: "route_unavailable", reason: "server_error", booked: true }) },
+        log,
+      }),
+    );
+    expect(outcomes).toEqual([{ action: "failed", tryNext: false }]);
+    expect(jobApi.jobs[0]).toMatchObject({ status: "failed", lastError: "retries_exhausted" });
+    expect(log).toHaveBeenCalledWith({ kind: "failed", jobId: JOB_ID });
+  });
+
   it("reports a job whose last attempt is used up as failed, and goes on to the next", async () => {
     const jobApi = new FakeIndexJobApi([
       queuedIndex({ attempt: MAX_ATTEMPTS }),
@@ -607,7 +678,15 @@ describe("workers/index-pull.ts — index-stage consumer (T-113)", () => {
     });
 
     /** One pull a minute, as the cron does, with `bad` failing documents queued before a healthy one. */
-    async function runTicks(bad: number, badReply: () => Response, badGeneration = 1, ledger = openLedger()) {
+    async function runTicks(
+      bad: number,
+      badReply: () => Response | Promise<Response>,
+      badGeneration = 1,
+      ledger = openLedger(),
+      more: { ticks?: number; otherJobs?: FakeIndexJob[] } = {},
+    ) {
+      const leasedAt = new Map<string, number[]>();
+      let tick = 1;
       const jobs = Array.from({ length: bad + 1 }, (_, i) =>
         queuedIndex({
           jobId: `33333333-3333-4333-8333-3333333333${String(i).padStart(2, "0")}`,
@@ -616,7 +695,7 @@ describe("workers/index-pull.ts — index-stage consumer (T-113)", () => {
           artifacts: [{ artifactIndex: 0, bodyText: i < bad ? POISON : "healthy synthetic text" }],
         }),
       );
-      const jobApi = new FakeIndexJobApi(jobs);
+      const jobApi = new FakeIndexJobApi([...jobs, ...(more.otherJobs ?? [])]);
       let now = Date.now();
       jobApi.clock = () => now;
       const badCalls = vi.fn(badReply);
@@ -636,7 +715,9 @@ describe("workers/index-pull.ts — index-stage consumer (T-113)", () => {
               : Response.json({ success: true, result: { data: [Array.from({ length: 1024 }, () => 0.5)] } }),
         },
       );
-      const log = vi.fn();
+      const log = vi.fn((event: IndexWorkerEvent) => {
+        if (event.kind === "leased") leasedAt.set(event.jobId, [...(leasedAt.get(event.jobId) ?? []), tick]);
+      });
       const deps = createIndexWorkerDeps({
         jobApi,
         credential: () => WORKER_TOKEN,
@@ -667,12 +748,12 @@ describe("workers/index-pull.ts — index-stage consumer (T-113)", () => {
         now: () => now,
       });
       let healthyDoneAt: number | null = null;
-      for (let tick = 1; tick <= TICKS; tick += 1) {
+      for (; tick <= (more.ticks ?? TICKS); tick += 1) {
         await skippingWaits(runIndexWorkerPull(deps));
         if (healthyDoneAt === null && jobs[bad]?.status === "succeeded") healthyDoneAt = tick;
         now += 60_000;
       }
-      return { jobs, badCalls, healthyDoneAt, log };
+      return { jobs, badCalls, healthyDoneAt, log, leasedAt, allJobs: jobApi.jobs };
     }
     const unprocessable = () => new Response("", { status: 422 });
     const zeroVector = () =>
@@ -699,8 +780,71 @@ describe("workers/index-pull.ts — index-stage consumer (T-113)", () => {
       const { jobs, healthyDoneAt } = await runTicks(6, () => new Response("", { status: 503 }));
       expect(healthyDoneAt).toBe(7);
       expect(jobs.slice(0, 6).map((job) => job.lastError)).toEqual(
-        Array.from({ length: 6 }, () => "embedding_route_unavailable"),
+        Array.from({ length: 6 }, () => "embedding_provider_error"),
       );
+    });
+
+    // #703 E2 (owner, 2026-12-22). 18 hours of one-minute pulls: the four holds add up to 17 h 15 min.
+    describe.each<[string, () => Response | Promise<Response>]>([
+      ["always gets 503", () => new Response("", { status: 503 })],
+      ["always has its connection cut", () => Promise.reject(new TypeError("synthetic"))],
+    ])("a document that %s", (_name, reply) => {
+      const OTHER_ORG = "22222222-2222-4222-8222-222222222222";
+      const OTHER_JOB = "44444444-4444-4444-8444-444444444444";
+
+      async function run() {
+        const sizes = new Map<string, { organisationId: string; runId: string; units: number }>();
+        const booked = new Map<string, number>();
+        const ledger: BudgetLedgerExec = {
+          reserve: async (args) => {
+            sizes.set(args.attemptId, { organisationId: args.organisationId, runId: args.runId, units: args.maxInputUnits });
+            return args.attemptId;
+          },
+          reconcile: async (args) => {
+            const size = sizes.get(args.attemptId);
+            if (size === undefined) throw new Error("closed a reservation that was never made");
+            if (args.outcome === "released") return;
+            const key = `${size.organisationId}/${size.runId}`;
+            booked.set(key, (booked.get(key) ?? 0) + size.units);
+          },
+        };
+        const otherJobs = [
+          queuedIndex({
+            jobId: OTHER_JOB,
+            organisationId: OTHER_ORG,
+            attempt: 1,
+            createdAt: 1,
+            artifacts: [{ artifactIndex: 0, bodyText: "healthy synthetic text" }],
+          }),
+        ];
+        const ran = await runTicks(1, reply, 1, ledger, { ticks: 18 * 60, otherJobs });
+        return { ...ran, sizes, booked };
+      }
+
+      it("waits longer after each try, and ends at the cap", async () => {
+        const { jobs, leasedAt, badCalls, log } = await run();
+        // Tried at 0 min, then after 15 min, 1 h, 4 h and 12 h.
+        expect(leasedAt.get(jobs[0]!.jobId)).toEqual([1, 16, 76, 316, 1036]);
+        expect(jobs[0]).toMatchObject({ status: "failed", lastError: "retries_exhausted" });
+        expect(badCalls).toHaveBeenCalledTimes(MAX_ATTEMPTS * BATCH_TRIES);
+        expect(log).toHaveBeenCalledWith({ kind: "failed", jobId: jobs[0]!.jobId });
+      });
+
+      it("books no more than the stated figure: 15 times what the document costs once", async () => {
+        const { jobs, sizes, booked } = await run();
+        const once = [...sizes.values()].find((size) => size.runId === jobs[0]!.jobId)!.units;
+        const total = booked.get(`${ORG}/${jobs[0]!.jobId}`);
+        expect(total).toBe(MAX_ATTEMPTS * BATCH_TRIES * once);
+        // Nothing of it is booked to another company.
+        expect([...booked.keys()].filter((key) => key.startsWith(OTHER_ORG))).toEqual([`${OTHER_ORG}/${OTHER_JOB}`]);
+      });
+
+      it("holds up neither another document nor another company", async () => {
+        const { healthyDoneAt, allJobs, leasedAt } = await run();
+        expect(healthyDoneAt).toBe(2);
+        expect(allJobs.map((job) => job.status)).toEqual(["failed", "succeeded", "succeeded"]);
+        expect(leasedAt.get(OTHER_JOB)).toEqual([2]);
+      });
     });
 
     it("a healthy job behind 24 jobs at another index generation is indexed", async () => {

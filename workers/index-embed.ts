@@ -51,6 +51,7 @@ export function createPinnedIndexEmbed(deps: {
             reason: result.reason === "input_too_long" ? "quality_failed" : "clearance_refused",
           };
         case "route_unavailable":
+          // `booked` goes with it: a try that cost something counts against the job's attempts (#703 E2).
           return result;
       }
     },

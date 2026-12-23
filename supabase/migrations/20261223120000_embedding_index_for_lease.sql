@@ -13,10 +13,15 @@
 -- be the document's own (`embedding_failed`) uses up its attempt instead, so it ends like any other job
 -- that has used `max_attempts` leases.
 --
+-- A try that left spend booked and then failed for a reason that is not the document's, a provider 5xx
+-- above all (`embedding_provider_error`), uses up its attempt as well and is held longer each time: 15
+-- minutes, 1 hour, 4 hours, 12 hours, and the fifth such try ends the job (owner, 2026-12-22, #703 E2).
+-- Retried every five minutes without limit, one such document could use up its organisation's budget.
+--
 -- `lease_parse_job_v1` is re-created with one line changed, its order, so that jobs released again and
 -- again cannot keep a healthy one waiting.
 --
--- Timestamp: after `main`'s newest, `20261222160000`. One migration in this PR; no table or policy
+-- Timestamp: after `main`'s newest, `20261223110000`. One migration in this PR; no table or policy
 -- changes.
 
 begin;
@@ -126,6 +131,7 @@ language plpgsql security definer set search_path = job_api, public, pg_temp
 as $fn$
 declare
   v_outage boolean := p_reason_code = 'embedding_route_unavailable';
+  v_booked boolean := p_reason_code = 'embedding_provider_error';
   -- Null for an outage, which no attempt count ends.
   v_limit integer := case when v_outage then null else job_api.max_attempts() end;
   v_status text;
@@ -133,7 +139,8 @@ begin
   if p_token_hash is null or p_token_hash !~ '^[0-9a-f]{64}$' then
     raise exception 'worker credential digest is required' using errcode = '22023';
   end if;
-  if p_reason_code is null or p_reason_code not in ('embedding_route_unavailable', 'embedding_failed') then
+  if p_reason_code is null
+     or p_reason_code not in ('embedding_route_unavailable', 'embedding_failed', 'embedding_provider_error') then
     raise exception 'reason must be a named release code' using errcode = '22023';
   end if;
 
@@ -141,7 +148,16 @@ begin
      set status = case when j.attempt > v_limit then 'failed' else 'queued' end,
          lease_token = case when j.attempt > v_limit then null
                             else encode(extensions.gen_random_bytes(24), 'base64') end,
-         lease_expires_at = case when j.attempt > v_limit then null else now() + interval '5 minutes' end,
+         -- A fresh row has attempt 1 and each lease adds one, so `attempt - 1` is the number of tries
+         -- that used an attempt, this one included.
+         lease_expires_at = case
+           when j.attempt > v_limit then null
+           when v_booked then now() + case j.attempt - 1
+             when 1 then interval '15 minutes'
+             when 2 then interval '1 hour'
+             when 3 then interval '4 hours'
+             else interval '12 hours' end
+           else now() + interval '5 minutes' end,
          lease_fence = j.lease_fence + 1,
          -- The lease counted an attempt; an outage is not the document's failure, so give it back.
          attempt = case when v_outage then greatest(j.attempt - 1, 1) else j.attempt end,
@@ -174,7 +190,7 @@ grant execute on function job_api.release_index_job_v1(text, uuid, text, bigint,
   to toi_job_api;
 
 comment on function job_api.release_index_job_v1(text, uuid, text, bigint, text) is
-  'Return a leased index job that could not be embedded to the queue (#552): held for five minutes through the lease pair, fence bumped, last_error set. embedding_route_unavailable gives the attempt back; embedding_failed uses it up, and past max_attempts the job ends as failed / retries_exhausted (o_outcome = failed). A zero-row match is o_outcome = refused.';
+  'Return a leased index job that could not be embedded to the queue (#552): held through the lease pair, fence bumped, last_error set. embedding_route_unavailable gives the attempt back and holds five minutes. embedding_failed uses the attempt up and holds five minutes. embedding_provider_error (a try that left spend booked, #703 E2) uses it up and holds 15 minutes, 1 hour, 4 hours, then 12 hours. Past max_attempts either ends the job as failed / retries_exhausted (o_outcome = failed). A zero-row match is o_outcome = refused.';
 
 -- `lease_parse_job_v1` from `20261126200000_publish_stage_lease.sql`, unchanged but for `order by`: when
 -- the job became available, not when it was created. A queued row carries a lease expiry only after a

@@ -432,6 +432,18 @@ describe("createJobApi — JOB_DB Hyperdrive adapter (T-211 PR-3a)", () => {
     expect(calls[0]?.values).toEqual([DIGEST, JOB, "lease-token-1", 3, "embedding_route_unavailable"]);
   });
 
+  it("createIndexJobApi release hands the booked-failure reason to SQL unchanged (#703 E2)", async () => {
+    const { sql, calls } = recordingSql(async () => [{ o_outcome: "released" }]);
+    await createIndexJobApi({ openSql: () => sql })!.release({
+      credential: TOKEN,
+      jobId: JOB,
+      leaseToken: "lease-token-1",
+      fence: 3,
+      reason: "embedding_provider_error",
+    });
+    expect(calls[0]?.values).toEqual([DIGEST, JOB, "lease-token-1", 3, "embedding_provider_error"]);
+  });
+
   describe("createEmbeddingIndexReader (#552)", () => {
     const LEASE = { credential: TOKEN, jobId: JOB, leaseToken: "lease-token-1", fence: 3 };
     const ROW = {

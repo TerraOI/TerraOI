@@ -61,8 +61,12 @@ export type WriteChunksOutcome =
   /** The database refused the chunk set itself; ends as `quality_failed` (audit 2026-12-21). */
   | { outcome: "rejected" };
 
-/** An outage gives the attempt back; `embedding_failed` uses it up, because the document may be at fault. */
-export type ReleaseReason = "embedding_route_unavailable" | "embedding_failed";
+/**
+ * An outage gives the attempt back. `embedding_failed` uses it up, because the document may be at
+ * fault. `embedding_provider_error` uses it up too and is held longer after each try: the failure is
+ * not the document's, but the try left spend booked, and booked tries are capped (#703 E2).
+ */
+export type ReleaseReason = "embedding_route_unavailable" | "embedding_failed" | "embedding_provider_error";
 
 export type ReleaseOutcome =
   | { outcome: "released" }
@@ -82,7 +86,7 @@ export interface IndexJobApiPort {
   }): Promise<LeaseRow | null>;
   renew(args: LeaseHolder & { credential: string; leaseSeconds: number }): Promise<RenewOutcome>;
   abort(args: LeaseHolder & { credential: string; reason: AbortReason }): Promise<AbortOutcome>;
-  /** Back to the queue, held for a few minutes (#552). */
+  /** Back to the queue, held for a while (#552, #703 E2). */
   release(args: LeaseHolder & { credential: string; reason: ReleaseReason }): Promise<ReleaseOutcome>;
   artifactsForLease(args: LeaseHolder & { credential: string }): Promise<ArtifactsOutcome>;
   writeChunks(
@@ -143,8 +147,9 @@ export type IndexEmbedResult =
   /**
    * No vectors while an index is cleared for some chunk — never omit the id. The reason decides whether
    * the job waits without limit or uses up an attempt (`FAILURE_SCOPE`); none given means an outage.
+   * `booked`: the try left spend booked, so it uses up an attempt whatever the reason (#703 E2).
    */
-  | { outcome: "route_unavailable"; reason?: IndexEmbedUnavailableReason }
+  | { outcome: "route_unavailable"; reason?: IndexEmbedUnavailableReason; booked?: boolean }
   /** The document itself cannot be embedded; every attempt would end the same way. */
   | { outcome: "refused"; reason: Extract<AbortReason, "clearance_refused" | "quality_failed"> }
   /** The index read answered nothing: the lease is gone, or the version is. */
@@ -191,7 +196,8 @@ export type IndexIterationOutcome =
   | { action: "aborted"; reason: AbortReason }
   /** Waiting in the queue again. `tryNext`: whether the next job could fare better in this pull. */
   | { action: "released"; tryNext: boolean }
-  | { action: "failed" }
+  /** Its last attempt is used up. `tryNext` as above. */
+  | { action: "failed"; tryNext: boolean }
   | { action: "refused" };
 
 export interface IndexWorkerDeps {
@@ -388,15 +394,16 @@ export async function runIndexWorkerIteration(
       deps.log({ kind: "embed_unavailable", jobId: holder.jobId, reason: embedResult.reason });
     }
     const scope = embedResult.reason === undefined ? "route" : FAILURE_SCOPE[embedResult.reason];
-    const released = await deps.jobApi.release({
-      credential,
-      ...holder,
-      reason: scope === "document" ? "embedding_failed" : "embedding_route_unavailable",
-    });
+    const reason: ReleaseReason =
+      scope === "document"
+        ? "embedding_failed"
+        : embedResult.booked === true
+          ? "embedding_provider_error"
+          : "embedding_route_unavailable";
+    const released = await deps.jobApi.release({ credential, ...holder, reason });
     if (released.outcome === "refused") return refuseOrLose("release");
     deps.log({ kind: released.outcome, jobId: holder.jobId });
-    if (released.outcome === "failed") return { action: "failed" };
-    return { action: "released", tryNext: scope !== "route" };
+    return { action: released.outcome, tryNext: scope !== "route" };
   }
 
   const embeddingIndexId =
@@ -469,7 +476,7 @@ export async function runIndexWorkerPull(
       outcome.action === "lease_row_rejected" ||
       outcome.action === "lease_lost" ||
       // The next job would meet the same outage.
-      (outcome.action === "released" && !outcome.tryNext)
+      ((outcome.action === "released" || outcome.action === "failed") && !outcome.tryNext)
     ) {
       break;
     }

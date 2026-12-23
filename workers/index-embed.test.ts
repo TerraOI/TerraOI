@@ -123,7 +123,14 @@ describe("createPinnedIndexEmbed", () => {
     [{ outcome: "lexical_only", lexicalOnly: ["chunk-1"] }, { outcome: "lexical_only", dataClass: "internal" }],
     [{ outcome: "refused", reason: "input_too_long" }, { outcome: "refused", reason: "quality_failed" }],
     [{ outcome: "refused", reason: "class_not_ingestible_in_m1" }, { outcome: "refused", reason: "clearance_refused" }],
-    [{ outcome: "route_unavailable", reason: "server_error" }, { outcome: "route_unavailable", reason: "server_error" }],
+    [
+      { outcome: "route_unavailable", reason: "server_error", booked: true },
+      { outcome: "route_unavailable", reason: "server_error", booked: true },
+    ],
+    [
+      { outcome: "route_unavailable", reason: "rate_limited", booked: false },
+      { outcome: "route_unavailable", reason: "rate_limited", booked: false },
+    ],
   ])("maps the gateway's %o", async (answer, expected) => {
     expect(await run(found([INDEX]), answer).result).toEqual(expected);
   });

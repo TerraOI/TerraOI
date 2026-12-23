@@ -6,7 +6,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(47);
+select plan(65);
 
 create function pg_temp.syn_hash(p_seed text) returns text
 language sql immutable as $fn$
@@ -276,6 +276,70 @@ select is((select o_job_id from job_api.lease_parse_job_v1(pg_temp.syn_hash('c1'
   '95000000-0000-4000-8000-000000005202'::uuid, '46 then the released job, from the end of its hold');
 select is((select o_job_id from job_api.lease_parse_job_v1(pg_temp.syn_hash('c1'), 'index', 300)),
   '95000000-0000-4000-8000-000000005206'::uuid, '47 and a job that arrived after that hold ended goes behind it');
+
+-- ── #703 E2: a try that left spend booked uses its attempt and waits longer each time ────────────
+-- 5202 as a live lease at the given attempt number, then released with the given reason.
+create function pg_temp.release_5202_at(p_attempt integer, p_reason text) returns text
+language plpgsql as $fn$
+declare
+  v_fence bigint;
+begin
+  update public.ingestion_jobs
+     set status = 'leased', attempt = p_attempt, last_error = null,
+         lease_token = 'syn-embed-lease-5202c', lease_expires_at = now() + interval '5 minutes'
+   where id = '95000000-0000-4000-8000-000000005202'
+  returning lease_fence into v_fence;
+  return (select o_outcome from job_api.release_index_job_v1(
+    pg_temp.syn_hash('c1'), '95000000-0000-4000-8000-000000005202', 'syn-embed-lease-5202c', v_fence, p_reason));
+end;
+$fn$;
+-- now() does not move inside this transaction, so the hold is exact.
+create function pg_temp.hold_5202() returns interval language sql as $fn$
+  select lease_expires_at - now() from public.ingestion_jobs where id = '95000000-0000-4000-8000-000000005202';
+$fn$;
+
+-- A fresh row has attempt 1; its first lease makes it 2.
+select is(pg_temp.release_5202_at(2, 'embedding_provider_error'), 'released',
+  '48 the first booked failure returns the job to the queue');
+select is((select status || '/' || attempt || '/' || last_error from public.ingestion_jobs
+    where id = '95000000-0000-4000-8000-000000005202'),
+  'queued/2/embedding_provider_error', '49 the attempt stays used and the reason is visible');
+select is(pg_temp.hold_5202(), interval '15 minutes', '50 held for 15 minutes after the first');
+
+-- The held job keeps nobody waiting: a job queued behind it is leased at once.
+insert into public.ingestion_jobs (
+  id, organisation_id, source_version_id, stage, executor, status, data_class,
+  parser_generation, index_generation, attempt, lease_fence
+) values
+  ('95000000-0000-4000-8000-000000005207', '11111111-1111-4111-8111-111111111111',
+   '71000000-0000-4000-8000-000000005202', 'index', 'cloud_worker', 'queued', 'internal',
+   'v1', 5, 1, 0);
+select is((select o_job_id from job_api.lease_parse_job_v1(pg_temp.syn_hash('c1'), 'index', 300)),
+  '95000000-0000-4000-8000-000000005207'::uuid, '51 another document is leased while this one is held');
+
+select is(pg_temp.release_5202_at(3, 'embedding_provider_error'), 'released', '52 the second is released too');
+select is(pg_temp.hold_5202(), interval '1 hour', '53 and held for an hour');
+select is(pg_temp.release_5202_at(4, 'embedding_provider_error'), 'released', '54 the third');
+select is(pg_temp.hold_5202(), interval '4 hours', '55 is held for four hours');
+select is(pg_temp.release_5202_at(5, 'embedding_provider_error'), 'released', '56 the fourth');
+select is(pg_temp.hold_5202(), interval '12 hours', '57 is held for twelve hours');
+select is(pg_temp.release_5202_at(job_api.max_attempts() + 1, 'embedding_provider_error'), 'failed',
+  '58 the fifth ends the job: the cap');
+select is((select status || '/' || last_error from public.ingestion_jobs
+    where id = '95000000-0000-4000-8000-000000005202'),
+  'failed/retries_exhausted', '59 as the dead letter every other stage uses');
+select ok((select lease_token is null and lease_expires_at is null from public.ingestion_jobs
+    where id = '95000000-0000-4000-8000-000000005202'), '60 with no lease left on it');
+
+-- An outage that booked nothing gives only its own attempt back: the tries already used stay counted.
+-- Two were used (attempt 3); the next lease makes it 4.
+select is(pg_temp.release_5202_at(4, 'embedding_route_unavailable'), 'released', '61 an outage after two booked failures');
+select is((select attempt from public.ingestion_jobs where id = '95000000-0000-4000-8000-000000005202'), 3,
+  '62 leaves the two used attempts counted');
+select is(pg_temp.hold_5202(), interval '5 minutes', '63 and holds for five minutes, as before');
+-- A failure of the document itself keeps its five-minute hold.
+select is(pg_temp.release_5202_at(4, 'embedding_failed'), 'released', '64 a failure of the document itself');
+select is(pg_temp.hold_5202(), interval '5 minutes', '65 still holds for five minutes');
 
 select * from finish();
 rollback;
