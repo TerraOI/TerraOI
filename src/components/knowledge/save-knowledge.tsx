@@ -333,7 +333,7 @@ export function SaveKnowledge({ answer, draft, onDraftChange }: SaveKnowledgePro
   const canSave = refusal === undefined && sources.length > 0;
 
   return (
-    <div className={styles.root}>
+    <div className={styles.root} data-save-knowledge="">
       {offered ? (
         <button
           type="button"

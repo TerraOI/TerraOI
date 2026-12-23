@@ -60,6 +60,8 @@ export function AnswerFeedback({
   // The control that had focus when a save began. Set only by a save, so closing the editor by hand
   // never moves focus.
   const heldFocus = useRef<HTMLElement | null>(null);
+  // A saved correction closes its editor. If that left focus nowhere, it goes back to the toggle.
+  const correctionClosed = useRef(false);
 
   const pending = status === "pending";
 
@@ -67,9 +69,25 @@ export function AnswerFeedback({
   // once they are enabled again, or to the toggle when a saved correction removed the editor. Focus
   // the employee has moved elsewhere in the meantime is never taken.
   useEffect(() => {
-    if (pending || heldFocus.current === null) return;
+    if (pending) return;
     const held = heldFocus.current;
+    const closed = correctionClosed.current;
     heldFocus.current = null;
+    correctionClosed.current = false;
+    if (held === null && !closed) return;
+    if (closed) {
+      // The editor is gone. Focus that fell to the body, or that is still on the save form, goes
+      // back to the toggle that opened the editor.
+      const active = document.activeElement;
+      const lost = active === null || active === document.body;
+      const onSaveForm = active instanceof HTMLElement && active.closest("[data-save-knowledge]") !== null;
+      if (lost || onSaveForm) {
+        toggle.current?.focus();
+        return;
+      }
+      return;
+    }
+    if (held === null) return;
     if (document.activeElement !== null && document.activeElement !== document.body) return;
     (held.isConnected ? held : toggle.current)?.focus();
   }, [pending]);
@@ -98,6 +116,7 @@ export function AnswerFeedback({
       setCurrent(kind);
       setStatus("saved");
       if (kind === "suggest_correction") {
+        correctionClosed.current = true;
         setEditing(false);
         setText("");
         if (correctionText !== undefined) onCorrectionSaved?.(correctionText);
