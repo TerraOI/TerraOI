@@ -22,6 +22,7 @@ import {
   contextFor,
   packOf,
   searchReturning,
+  provisionalReleases,
 } from "@/platform/chat/chat-fixtures";
 import type { GatewayBundle } from "@/platform/chat/deps";
 import { chatRequest, type ChatHttpDeps } from "@/platform/chat/http";
@@ -237,6 +238,7 @@ function depsFor(pack: ReturnType<typeof packFor>): ChatHttpDeps {
   return {
     session: async () => ({ ok: true, context: contextFor(), accessToken: USER_ACCESS_TOKEN }),
     catalogFor: () => catalogWith(GRANT),
+    loadRelease: provisionalReleases().loadRelease,
     runDeps: () => ({
       store: new RecordingStore(),
       search: searchReturning({ packs: pack, corpusGenerations: [1], mode: "hybrid", diagnostics: "ok" }),

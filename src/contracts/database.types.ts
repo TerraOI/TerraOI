@@ -1663,6 +1663,21 @@ isOneToOne: false
               "created_at": string,"email": string,"expires_at": string,"id": string,"role_id": string,"status": string
             }[]
                            },
+"list_knowledge_review_queue_v1":
+{ Args: { "p_organisation_id": string }; Returns: {
+              "approved": boolean,"collection_name": string,"created_at": string,"data_class": string,"excerpt": string,"filename": string,"has_more": boolean,"kind": string,"low_ocr_confidence": boolean,"may_decide": boolean,"passage_count": number,"project_name": string,"source_version_id": string
+            }[]
+                           },
+"list_knowledge_submissions_v1":
+{ Args: { "p_organisation_id": string,"p_scope": string }; Returns: {
+              "author_user_id": string,"cited_source_version_ids": (string)[],"collection_id": string,"collection_name": string,"created_at": string,"data_class": string,"has_more": boolean,"id": string,"kind": string,"project_id": string,"proposed_text": string,"review_reason": string,"state": string
+            }[]
+                           },
+"list_upload_collections_v1":
+{ Args: { "p_organisation_id": string }; Returns: {
+              "data_class": string,"id": string,"name": string,"project_name": string
+            }[]
+                           },
 "load_public_brand":
 { Args: { "p_host": string }; Returns: {
               "accent_color": string,"descriptor": string,"display_name": string,"document_prefix": string,"email_sender_name": string,"favicon_bytes": number,"favicon_path": string,"logo_bytes": number,"logo_path": string,"mode": string,"on_primary_color": string,"primary_color": string,"report_owner": string,"show_powered_by": boolean,"support_label": string,"support_url": string,"tagline": string
@@ -1746,6 +1761,9 @@ isOneToOne: false
                            },
 "source_version_is_readable":
 { Args: { "p_source_version_id": string }; Returns: boolean
+                           },
+"submission_data_class":
+{ Args: { "p_agent_run_id": string,"p_cited_source_version_ids": (string)[],"p_context_data_class": string }; Returns: string
                            },
 "submit_employee_knowledge_v1":
 { Args: { "p_agent_run_id"?: string,"p_cited_source_version_ids"?: (string)[],"p_collection_id": string,"p_context_data_class": string,"p_kind": string,"p_organisation_id": string,"p_proposed_text": string,"p_review_by"?: string }; Returns: string

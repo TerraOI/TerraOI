@@ -330,7 +330,8 @@ $fn$;
 --   runs          4b000000-…-001 a2's answer · …002 a4's client_confidential answer ·
 --                 4b000000-…-003 a2's withheld attempt · …004 a2's refused run
 --   #679          conversation 4a000000-…-010 (a2), overlapping runs 4b000000-…-011 and …012
-select plan(90);
+--   T-203         91-97 add no row: they list the conversations above as a2, a4 and a1
+select plan(97);
 
 -- ================================================================ 1-8 the shape of the surface
 -- 1-4 a red run here says "the migration did not land", which is a different diagnosis from "the
@@ -1285,6 +1286,95 @@ select is(
                                        pg_temp.answer_json('internal', '[]'::jsonb, 'refused')) as r) s),
   'accepted',
   '90 and the younger run can still be completed after a sweep has run');
+
+-- ================================================================ 91-97 T-203: history is per user
+-- The history panel reads chat_list_conversations_v1 (src/platform/chat/conversation-list.ts). 37 ran
+-- while a2's was the only conversation in company1, and 55/56 separate tenants; nothing listed as a
+-- second user of the SAME tenant who has conversations of their own. By now company1 holds a2's
+-- 4a…001, …003, …004, …010 and a4's 4a…002 (a4's 4a…005 is company2's). a1 is the tenant admin and
+-- owns none (68). The ids come back sorted so each list is compared whole, not counted.
+reset role;
+create function pg_temp.list_conversation_ids(p_organisation_id uuid, p_limit integer)
+returns text language plpgsql security invoker as $fn$
+declare
+  v_ids text;
+begin
+  begin
+    select string_agg(c.value ->> 'id', ',' order by c.value ->> 'id')
+      into v_ids
+      from jsonb_array_elements(
+             public.chat_list_conversations_v1(p_organisation_id, p_limit) -> 'conversations') as c(value);
+    return coalesce(v_ids, '(none)');
+  exception when others then
+    return 'error:' || sqlstate;
+  end;
+end;
+$fn$;
+
+select is((select string_agg(right(s.user_id::text, 2) || ':' || s.n::text, ',' order by s.user_id::text)
+             from (select user_id, count(*) as n from public.conversations
+                    where organisation_id = '11111111-1111-4111-8111-111111111111'
+                    group by user_id) s),
+  'a2:4,a4:1',
+  '91 the fixture: two users of company1 each own conversations there, so the lists below have '
+  || 'someone else''s rows to keep out');
+
+-- a2's conversations are made the newest in the tenant, as the owner (last_activity_at is otherwise
+-- now() for every row of this one transaction), so 94 can tell "filter, then cap" from "cap, then filter".
+update public.conversations set last_activity_at = now() + interval '1 hour'
+ where organisation_id = '11111111-1111-4111-8111-111111111111'
+   and user_id = '00000000-0000-4000-8000-0000000000a2';
+
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a2';
+select pg_temp.try_clear_scope();
+
+select is(pg_temp.list_conversation_ids('11111111-1111-4111-8111-111111111111', 20),
+  '4a000000-0000-4000-8000-000000000001,4a000000-0000-4000-8000-000000000003,'
+  || '4a000000-0000-4000-8000-000000000004,4a000000-0000-4000-8000-000000000010',
+  '92 a2''s history is exactly a2''s four conversations: a4''s conversation in the same tenant is not '
+  || 'in it (T-203, plan §9.1)');
+
+select pg_temp.try_scope('11111111-1111-4111-8111-111111111111');
+select is((select count(*)::text || '|' || (count(*) filter (
+                    where user_id <> '00000000-0000-4000-8000-0000000000a2'))::text
+             from public.conversations
+            where organisation_id = '11111111-1111-4111-8111-111111111111'),
+  '4|0',
+  '93 and the plain RLS-scoped SELECT agrees: a2 reads four company1 conversations, none of them '
+  || 'another user''s');
+
+reset role;
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a4';
+select pg_temp.try_clear_scope();
+
+select is(pg_temp.list_conversation_ids('11111111-1111-4111-8111-111111111111', 20),
+  '4a000000-0000-4000-8000-000000000002',
+  '94 and the other way round: a4''s history in company1 is a4''s one conversation and none of a2''s '
+  || 'four');
+
+select is(pg_temp.list_conversation_ids('11111111-1111-4111-8111-111111111111', 1),
+  '4a000000-0000-4000-8000-000000000002',
+  '95 capped at one, a4 still gets their own conversation although four of a2''s are newer: the cap '
+  || 'applies to the caller''s rows, not to the tenant''s');
+
+select pg_temp.try_scope('11111111-1111-4111-8111-111111111111');
+select is((select count(*)::text || '|' || (count(*) filter (
+                    where user_id <> '00000000-0000-4000-8000-0000000000a4'))::text
+             from public.conversations
+            where organisation_id = '11111111-1111-4111-8111-111111111111'),
+  '1|0',
+  '96 the plain SELECT as a4 reads one company1 conversation, their own');
+
+reset role;
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+select pg_temp.try_clear_scope();
+
+select is(pg_temp.list_conversation_ids('11111111-1111-4111-8111-111111111111', 20), '(none)',
+  '97 the tenant admin, who owns no conversation, gets an empty history rather than their '
+  || 'colleagues'': there is no admin view in this read');
 
 select * from finish();
 rollback;

@@ -1,6 +1,6 @@
 # T-212 DOCX/XLSX extraction and routing of scans and images
 
-Lane: 2 · Week: 2 · Protected: no · Depends on: T-111, T-112, T-211 · Status: in progress (wyuinline, handed back from wyu610 by the owner on 2026-12-22; wyu610 held it from 2026-12-03; open: [#653](https://github.com/TerraOI/TerraOI/issues/653) items 1 and 4, the ZIP entry cap and `#xx`-escaped PDF feature names; #312, #380 and #407 merged) — earlier: claim `t-212-docx-xlsx-extract` [#224](https://github.com/TerraOI/TerraOI/pull/224): extractors + routing + mapper. Cloud loop wire merged as [#238](https://github.com/TerraOI/TerraOI/pull/238) (T-211 Cut E). Staging evidence owed (T-004 §20.8)
+Lane: 2 · Week: 2 · Protected: no · Depends on: T-111, T-112, T-211 · Status: in progress (wyuinline, handed back from wyu610 by the owner on 2026-12-22; wyu610 held it from 2026-12-03; open: [#464](https://github.com/TerraOI/TerraOI/issues/464) item 7, `_xHHHH_` escapes in XLSX strings; #312, #380, #407 and #691 merged) — earlier: claim `t-212-docx-xlsx-extract` [#224](https://github.com/TerraOI/TerraOI/pull/224): extractors + routing + mapper. Cloud loop wire merged as [#238](https://github.com/TerraOI/TerraOI/pull/238) (T-211 Cut E). Staging evidence owed (T-004 §20.8)
 Plan refs: §7.1 (M1 file types), §7.2 steps 2–3 and "extraction executors", §7.5, §16 (ingestion row); F09, F10, F12
 
 **Images at capture (#135):** capture checks an image's signature, size and digest only, and then routes it to the box. The box-side image parser is therefore the component that must treat image bytes as hostile.

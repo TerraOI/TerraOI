@@ -1,0 +1,127 @@
+import { z } from "zod";
+
+import { DataClass } from "@/contracts/data-class";
+import { isIngestibleInM1 } from "@/contracts/provider-route";
+import type { TenantContext } from "@/contracts/tenant-context";
+import { withTenantRpc, type TenantRpcConfig } from "@/platform/tenancy/tenant-rpc";
+
+/**
+ * Typed clients for the two reads behind the document pages (#554, ADR-0019): where the caller may
+ * upload, and what waits for a reviewer. The database decides the rows; this file only checks that the
+ * answer has the agreed shape, and one row that does not fails the whole read. `p_organisation_id`
+ * comes only from `TenantContext` (FAQ-0011).
+ */
+
+const IngestibleClass = DataClass.refine(isIngestibleInM1);
+
+const CollectionRow = z.strictObject({
+  id: z.uuid(),
+  name: z.string().min(1),
+  data_class: IngestibleClass,
+  project_name: z.string().min(1).nullable(),
+});
+
+const QueueRow = z.strictObject({
+  source_version_id: z.uuid(),
+  collection_name: z.string().min(1),
+  project_name: z.string().min(1).nullable(),
+  kind: z.enum(["upload", "note", "form_submission", "connector"]),
+  filename: z.string().min(1).nullable(),
+  data_class: IngestibleClass,
+  created_at: z.iso.datetime({ offset: true }),
+  low_ocr_confidence: z.boolean(),
+  approved: z.boolean(),
+  may_decide: z.boolean(),
+  passage_count: z.int().min(0),
+  excerpt: z.string().nullable(),
+  has_more: z.boolean(),
+});
+
+export interface UploadCollection {
+  id: string;
+  name: string;
+  dataClass: DataClass;
+  /** `null` = the whole workspace can read it. */
+  projectName: string | null;
+}
+
+export interface ReviewQueueItem {
+  sourceVersionId: string;
+  collectionName: string;
+  projectName: string | null;
+  kind: z.infer<typeof QueueRow>["kind"];
+  /** The uploader's label. Untrusted text, like `excerpt`: render both as data (AGENTS.md §4.8). */
+  filename: string | null;
+  dataClass: DataClass;
+  createdAt: string;
+  /** The #445 ruling, part (a): at least one page was read by OCR with low confidence. */
+  lowOcrConfidence: boolean;
+  /** Approved, but not published: the publish step still has to run. */
+  approved: boolean;
+  /** False for the uploader in a collection that requires an independent reviewer (#8). */
+  mayDecide: boolean;
+  passageCount: number;
+  /** The start of the extracted text, or `null` when there is none. */
+  excerpt: string | null;
+}
+
+export type ListFailure = { ok: false; reason: "not_permitted" | "unavailable" };
+export type UploadCollectionsOutcome = { ok: true; collections: UploadCollection[] } | ListFailure;
+export type ReviewQueueOutcome = { ok: true; items: ReviewQueueItem[]; hasMore: boolean } | ListFailure;
+
+export interface ListCaller {
+  context: TenantContext;
+  accessToken: string;
+}
+
+async function readRows<Row>(
+  rpc: string,
+  row: z.ZodType<Row>,
+  caller: ListCaller,
+  config: TenantRpcConfig,
+): Promise<{ ok: true; rows: Row[] } | ListFailure> {
+  const outcome = await withTenantRpc(caller.context, rpc, {}, caller.accessToken, config);
+  if (!outcome.ok) return { ok: false, reason: outcome.kind === "tenancy" ? "not_permitted" : "unavailable" };
+  const parsed = z.array(row).safeParse(outcome.data);
+  return parsed.success ? { ok: true, rows: parsed.data } : { ok: false, reason: "unavailable" };
+}
+
+export async function listUploadCollections(
+  caller: ListCaller,
+  config: TenantRpcConfig,
+): Promise<UploadCollectionsOutcome> {
+  const read = await readRows("list_upload_collections_v1", CollectionRow, caller, config);
+  if (!read.ok) return read;
+  return {
+    ok: true,
+    collections: read.rows.map((r) => ({
+      id: r.id,
+      name: r.name,
+      dataClass: r.data_class,
+      projectName: r.project_name,
+    })),
+  };
+}
+
+export async function listReviewQueue(caller: ListCaller, config: TenantRpcConfig): Promise<ReviewQueueOutcome> {
+  const read = await readRows("list_knowledge_review_queue_v1", QueueRow, caller, config);
+  if (!read.ok) return read;
+  return {
+    ok: true,
+    hasMore: read.rows.some((r) => r.has_more),
+    items: read.rows.map((r) => ({
+      sourceVersionId: r.source_version_id,
+      collectionName: r.collection_name,
+      projectName: r.project_name,
+      kind: r.kind,
+      filename: r.filename,
+      dataClass: r.data_class,
+      createdAt: r.created_at,
+      lowOcrConfidence: r.low_ocr_confidence,
+      approved: r.approved,
+      mayDecide: r.may_decide,
+      passageCount: r.passage_count,
+      excerpt: r.excerpt,
+    })),
+  };
+}
