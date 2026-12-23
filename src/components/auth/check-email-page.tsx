@@ -1,5 +1,6 @@
 import { AuthShell } from "./auth-shell";
 import { STATUS_COPY } from "./copy";
+import { LegalLink } from "./legal-link";
 import styles from "./sign-in.module.css";
 import type { SignInBrand } from "./types";
 
@@ -9,6 +10,7 @@ export function CheckEmailPage({ brand, host }: { brand: SignInBrand; host?: str
     <AuthShell brand={brand} host={host}>
       <h1 className={styles.heading}>Check your email</h1>
       <p className={styles.body}>{STATUS_COPY.link_sent}</p>
+      <LegalLink />
     </AuthShell>
   );
 }

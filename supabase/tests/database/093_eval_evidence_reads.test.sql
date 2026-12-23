@@ -1,5 +1,5 @@
 -- T-312 (#674, ADR-0018 slice 2): reading a source to pick a quote from, and an approved case whose
--- evidence no longer holds. Migration: 20261223101000_eval_evidence_reads.sql.
+-- evidence no longer holds. Migration: 20261223134000_eval_evidence_reads.sql.
 -- Seed: as in 092. a1 is in Site A with evals.review admin; a2 is a reviewer outside Site A; a3 is
 -- suspended; a4 is in Site A and in company2, without evals.review; b1 is company2's reviewer.
 -- Added here: source 931 (public, tenant-wide), version 1 superseded (930) and version 2 published (931,

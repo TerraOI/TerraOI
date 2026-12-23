@@ -3,11 +3,13 @@ import postgres from "postgres";
 
 import type { DataClass } from "@/contracts/data-class";
 import type { IngestionStage, JobExecutor } from "@/contracts/ingestion-job";
+import { EmbeddingIndex } from "@/contracts/provider-route";
 
 import type {
   ArtifactRow,
   ArtifactsOutcome,
   ChunkWriteRow,
+  EmbeddingIndexReader,
   IndexJobApiPort,
   WriteChunksOutcome,
 } from "./index-pull";
@@ -501,6 +503,20 @@ export function createIndexJobApi(deps: JobDbDeps): IndexJobApiPort | null {
       return { outcome: "aborted" };
     },
 
+    async release({ credential, jobId, leaseToken, fence, reason }) {
+      const tokenHash = digestOf(credential);
+      const rows = await withSql(async (sql) =>
+        sql<{ o_outcome: string }>`
+          select o_outcome
+            from job_api.release_index_job_v1(
+              ${tokenHash}, ${jobId}::uuid, ${leaseToken}, ${fence}, ${reason}
+            )
+        `,
+      );
+      const outcome = rows[0]?.o_outcome;
+      return { outcome: outcome === "released" || outcome === "failed" ? outcome : "refused" };
+    },
+
     async artifactsForLease({ credential, jobId, leaseToken, fence }) {
       const tokenHash = digestOf(credential);
       try {
@@ -578,6 +594,55 @@ export function createIndexJobApi(deps: JobDbDeps): IndexJobApiPort | null {
         if (isPayloadFault(err)) return { outcome: "rejected" };
         throw err;
       }
+    },
+  };
+}
+
+/**
+ * The organisation's active embedding indexes for a leased index job (#552). A row that does not parse
+ * throws: read as "no index", it would publish the version without vectors.
+ */
+export function createEmbeddingIndexReader(deps: JobDbDeps): EmbeddingIndexReader | null {
+  const open: (() => JobSql) | null =
+    deps.openSql ?? (deps.binding ? () => openFromBinding(deps.binding as JobDbBinding) : null);
+  if (open === null) return null;
+
+  return {
+    async embeddingIndexesForLease({ credential, jobId, leaseToken, fence }) {
+      const sql = open();
+      let rows: Record<string, unknown>[];
+      try {
+        rows = await sql`
+          select o_found, o_data_class, o_index_id, o_index_key, o_provider_key, o_model, o_dimensions,
+                 o_metric, o_generation, o_cleared_for
+            from job_api.embedding_indexes_for_lease_v1(
+              ${digestOf(credential)}, ${jobId}::uuid, ${leaseToken}, ${fence}
+            )
+        `;
+      } finally {
+        await closeQuietly(sql, "embedding index");
+      }
+      const first = rows[0];
+      if (!first || first.o_found !== true) return { found: false };
+      const dataClass = asDataClass(first.o_data_class);
+      if (dataClass === null) throw new Error("embedding index read: unknown data class");
+      const indexes = rows
+        .filter((row) => row.o_index_id !== null)
+        .map((row) => {
+          if (typeof row.o_index_id !== "string") throw new Error("embedding index read: no id");
+          const pin = EmbeddingIndex.parse({
+            indexKey: row.o_index_key,
+            providerKey: row.o_provider_key,
+            model: row.o_model,
+            dimensions: row.o_dimensions,
+            metric: row.o_metric,
+            generation: row.o_generation,
+            status: "active",
+            clearedFor: row.o_cleared_for,
+          });
+          return { id: row.o_index_id, ...pin };
+        });
+      return { found: true, dataClass, indexes };
     },
   };
 }

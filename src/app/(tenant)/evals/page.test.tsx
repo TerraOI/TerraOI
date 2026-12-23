@@ -249,7 +249,7 @@ describe("/evals/[caseId]", () => {
   it.each([
     ["revoked", /was revoked, so it cannot be approved/, /because the source of the case has changed since/],
     ["superseded", /was replaced by a newer version, so it cannot be approved/, /because the source of the case has changed since/],
-    ["evidence_outdated", /evidence attached to this case does not hold now, so it cannot be approved/, /because the evidence attached to the case does not hold now/],
+    ["evidence_outdated", /evidence attached to this case does not hold now, so it cannot be approved here yet\..*Leave this case for now/, /because the evidence attached to the case does not hold now/],
   ])("shows an approved case whose source state is %s as returned, with the approval as history", async (source_state, why, lapsed) => {
     fetchMock.mockResolvedValue(reply([detailRow({ ...EARLIER_APPROVAL, source_state })]));
     render(await casePage());

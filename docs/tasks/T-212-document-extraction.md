@@ -1,6 +1,6 @@
 # T-212 DOCX/XLSX extraction and routing of scans and images
 
-Lane: 2 · Week: 2 · Protected: no · Depends on: T-111, T-112, T-211 · Status: in progress (wyu610, handed over from wyuinline by the owner on 2026-12-03; open: [#653](https://github.com/TerraOI/TerraOI/issues/653) items 1 and 4, the ZIP entry cap and `#xx`-escaped PDF feature names; #312, #380 and #407 merged) — earlier: claim `t-212-docx-xlsx-extract` [#224](https://github.com/TerraOI/TerraOI/pull/224): extractors + routing + mapper. Cloud loop wire merged as [#238](https://github.com/TerraOI/TerraOI/pull/238) (T-211 Cut E). Staging evidence owed (T-004 §20.8)
+Lane: 2 · Week: 2 · Protected: no · Depends on: T-111, T-112, T-211 · Status: in progress (wyuinline, handed back from wyu610 by the owner on 2026-12-22; wyu610 held it from 2026-12-03; open: [#653](https://github.com/TerraOI/TerraOI/issues/653) items 1 and 4, the ZIP entry cap and `#xx`-escaped PDF feature names; #312, #380 and #407 merged) — earlier: claim `t-212-docx-xlsx-extract` [#224](https://github.com/TerraOI/TerraOI/pull/224): extractors + routing + mapper. Cloud loop wire merged as [#238](https://github.com/TerraOI/TerraOI/pull/238) (T-211 Cut E). Staging evidence owed (T-004 §20.8)
 Plan refs: §7.1 (M1 file types), §7.2 steps 2–3 and "extraction executors", §7.5, §16 (ingestion row); F09, F10, F12
 
 **Images at capture (#135):** capture checks an image's signature, size and digest only, and then routes it to the box. The box-side image parser is therefore the component that must treat image bytes as hostile.
@@ -44,13 +44,13 @@ added is listed with its reason in the PR (AGENTS.md §6) and runs only in the b
 
 ## Acceptance tests (write first)
 Evidence added 2026-12-22. `NNN` is `supabase/tests/database/NNN_*.test.sql`, then the pgTAP test number
-and its line. pgTAP runs only in CI's `database` job, green on main `4bf6b55c` ([run
-51153270463](https://github.com/TerraOI/TerraOI/actions/runs/51153270463)). An open box names what is
+and its line. pgTAP runs only in CI's `database` job, green on main `c39211aa` ([run
+51222486206](https://github.com/TerraOI/TerraOI/actions/runs/51222486206)). An open box names what is
 still unproven.
 
 - [x] positive: `src/platform/knowledge/xlsx-extract.test.ts` — a row keeps sheet, row and column
       locators plus header context, so "Sheet2!B7 under header *Payload capacity*" is citable —
-      `xlsx-extract.test.ts:360` (this exact case, through the artifact locator), `:30`, `:392` (no
+      `xlsx-extract.test.ts:379` (this exact case, through the artifact locator), `:30`, `:411` (no
       header carried across sheets)
 - [ ] positive: `src/platform/knowledge/docx-extract.test.ts` — headings and numbered clauses keep their
       section path, and units survive as text instead of being retyped by a model — not ticked:
@@ -58,23 +58,23 @@ still unproven.
       heading loses its number and an automatically numbered clause with no heading style has no section
       path ([#762](https://github.com/TerraOI/TerraOI/issues/762)). Proven for numbers typed as text: `docx-extract.test.ts:43` (numbered heading, "2 m" kept),
       `:610` (body text under its clause), `:624`, `:629`, `:642` (clause styles by outline level)
-- [ ] negative: formulas are read as cached values and never evaluated; macros, external links, remote
+- [x] negative: formulas are read as cached values and never evaluated; macros, external links, remote
       references and instruction text inside a file are stored as data, never executed or obeyed
-      (AGENTS.md §4.8) — not ticked: no test puts a macro in an XLSX. Proven: cached values
+      (AGENTS.md §4.8) — XLSX macro `xlsx-extract.test.ts:82`, cached values
       `xlsx-extract.test.ts:45`, external link `:52`; DOCX macro and instruction text
       `docx-extract.test.ts:51`, remote references `:143`, `:158`; PDF actions
       `pdf-text-extract.test.ts:1795`
-- [ ] negative: routing — a scanned PDF, a PNG/JPEG/TIFF/HEIC image and a PDF whose text layer fails the
+- [x] negative: routing — a scanned PDF, a PNG/JPEG/TIFF/HEIC image and a PDF whose text layer fails the
       quality check get `executor: local_box`; a digital PDF, DOCX or XLSX gets `cloud_worker`; an
-      unsupported type is rejected with a clear message, never half-ingested — not ticked: no test
-      asserts the message shown for an unsupported type. Proven: every listed route
+      unsupported type is rejected with a clear message, never half-ingested — every listed route
       `extract-routing.test.ts:7`, `:13`, quality check `text-layer-quality.test.ts:6`, `:11`,
-      `workers/cloud-extractor.test.ts:148`, `:242`; unsupported is quarantined
-      `object-validator.test.ts:164`, `:236`
+      `workers/cloud-extractor.test.ts:148`, `:242`; an unsupported type gets
+      the exact message and creates no version, job or event `upload-session.test.ts:903`, and is
+      quarantined `object-validator.test.ts:164`, `:236`
 - [x] negative: a `source_version` id from another tenant is refused by the composite FK, and a
       `client_confidential` version is never handed to a cloud or third-party OCR route its data class
-      does not clear (plan §12.4) — composite FK 045: 96 (`:773`), 020: 59 (`:656`); clearance 045:
-      113-115 (`:878`-`:889`), 134-135 (`:1065`, `:1071`, no unnamed executor clears anything). Under
+      does not clear (plan §12.4) — composite FK 045: 96 (`:774`), 020: 59 (`:656`); clearance 045:
+      113-115 (`:879`-`:890`), 134-135 (`:1066`, `:1072`, no unnamed executor clears anything). Under
       #152 our own cloud worker is cleared for `client_confidential`
 - [ ] failure: a corrupt DOCX (bad zip), an encrypted PDF, an XLSX with formula errors or no cells, a
       decompression bomb and an over-page-count file each end in `quarantined`/`failed` with a safe
@@ -82,11 +82,11 @@ still unproven.
       to `failed` (`workers/cloud-extractor.test.ts:249`), which is for the supervisor to rule on
       ([#763](https://github.com/TerraOI/TerraOI/issues/763)).
       Proven: corrupt DOCX `docx-extract.test.ts:210`, bomb `:229`, encrypted PDF
-      `object-validator.test.ts:256`, XLSX errors and no cells `xlsx-extract.test.ts:90`, `:283`
+      `object-validator.test.ts:256`, XLSX errors and no cells `xlsx-extract.test.ts:109`, `:302`
 - [x] duplicate and out-of-order stage events for the same
       `(org, source, version, stage, parserGeneration)` produce exactly one artifact set — 045:
-      duplicate 66-68 (`:599`-`:606`), unique artifact key 100 (`:788`), late completion after a newer
-      lease 77 (`:668`), replayed event 162-163 (`:1352`, `:1357`); 020: 79 (`:743`, one job per stage
+      duplicate 66-68 (`:600`-`:607`), unique artifact key 100 (`:789`), late completion after a newer
+      lease 77 (`:669`), replayed event 162-163 (`:1353`, `:1358`); 020: 79 (`:743`, one job per stage
       key)
 
 ## Done evidence
