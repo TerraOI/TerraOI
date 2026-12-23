@@ -18,6 +18,7 @@ import {
   type IndexEmbedUnavailableReason,
   type IndexJobApiPort,
   type IndexWorkerEvent,
+  type LeasedEmbeddingIndex,
   type LeaseRow,
   type WriteChunksOutcome,
 } from "./index-pull";
@@ -313,7 +314,7 @@ describe("workers/index-pull.ts — index-stage consumer (T-113)", () => {
         jobApi,
         credential: () => undefined,
         chunker: chunkerReturning([ONE_CHUNK]),
-        embed: embedReturning({ outcome: "lexical_only" }),
+        embed: embedReturning({ outcome: "lexical_only", reason: "index_not_active" }),
         log: (e) => events.push(e),
       }),
     );
@@ -329,7 +330,7 @@ describe("workers/index-pull.ts — index-stage consumer (T-113)", () => {
         jobApi,
         credential: () => WORKER_TOKEN,
         chunker: chunkerReturning([ONE_CHUNK]),
-        embed: embedReturning({ outcome: "lexical_only" }),
+        embed: embedReturning({ outcome: "lexical_only", reason: "index_not_active" }),
       }),
     );
     expect(outcome).toEqual({ action: "no_work" });
@@ -386,7 +387,7 @@ describe("workers/index-pull.ts — index-stage consumer (T-113)", () => {
         jobApi,
         credential: () => WORKER_TOKEN,
         chunker: chunkerReturning([ONE_CHUNK]),
-        embed: embedReturning({ outcome: "lexical_only" }),
+        embed: embedReturning({ outcome: "lexical_only", reason: "index_not_active" }),
       }),
     );
     expect(outcome).toEqual({ action: "completed", chunkCount: 1, vectorCount: 0 });
@@ -410,7 +411,7 @@ describe("workers/index-pull.ts — index-stage consumer (T-113)", () => {
         jobApi,
         credential: () => WORKER_TOKEN,
         chunker: chunkerReturning([docx, xlsx]),
-        embed: embedReturning({ outcome: "lexical_only" }),
+        embed: embedReturning({ outcome: "lexical_only", reason: "index_not_active" }),
       }),
     );
     expect(outcome).toEqual({ action: "completed", chunkCount: 2, vectorCount: 0 });
@@ -440,7 +441,7 @@ describe("workers/index-pull.ts — index-stage consumer (T-113)", () => {
 
   it("hands the embed port the lease it must read the index under", async () => {
     const jobApi = new FakeIndexJobApi();
-    const embed = vi.fn(async () => ({ outcome: "lexical_only" as const }));
+    const embed = vi.fn(async () => ({ outcome: "lexical_only" as const, reason: "index_not_active" as const }));
     await runIndexWorkerIteration(
       createIndexWorkerDeps({ jobApi, credential: () => WORKER_TOKEN, chunker: chunkerReturning([ONE_CHUNK]), embed: { embed } }),
     );
@@ -453,7 +454,7 @@ describe("workers/index-pull.ts — index-stage consumer (T-113)", () => {
 
   it.each([
     ["embedded", { outcome: "embedded", embeddingIndexId: INDEX_ID, vectors: new Map([[CHUNK_ID, [1]]]), dataClass: "client_confidential" }],
-    ["lexical-only", { outcome: "lexical_only", dataClass: "client_confidential" }],
+    ["lexical-only", { outcome: "lexical_only", reason: "class_not_cleared_for_index", dataClass: "client_confidential" }],
   ] as const)("writes %s chunks under the class the version was raised to", async (_name, answer) => {
     const jobApi = new FakeIndexJobApi();
     await runIndexWorkerIteration(
@@ -531,7 +532,7 @@ describe("workers/index-pull.ts — index-stage consumer (T-113)", () => {
       const embed = vi
         .fn<IndexEmbedPort["embed"]>()
         .mockResolvedValueOnce({ outcome: "route_unavailable", reason })
-        .mockResolvedValueOnce({ outcome: "lexical_only" });
+        .mockResolvedValueOnce({ outcome: "lexical_only", reason: "index_not_active" });
       const outcomes = await runIndexWorkerPull(
         createIndexWorkerDeps({ jobApi, credential: () => WORKER_TOKEN, chunker: chunkerReturning([ONE_CHUNK]), embed: { embed } }),
       );
@@ -561,7 +562,7 @@ describe("workers/index-pull.ts — index-stage consumer (T-113)", () => {
     const embed = vi
       .fn<IndexEmbedPort["embed"]>()
       .mockResolvedValueOnce({ outcome: "route_unavailable", reason })
-      .mockResolvedValueOnce({ outcome: "lexical_only" });
+      .mockResolvedValueOnce({ outcome: "lexical_only", reason: "index_not_active" });
     const outcomes = await runIndexWorkerPull(
       createIndexWorkerDeps({ jobApi, credential: () => WORKER_TOKEN, chunker: chunkerReturning([ONE_CHUNK]), embed: { embed } }),
     );
@@ -592,7 +593,7 @@ describe("workers/index-pull.ts — index-stage consumer (T-113)", () => {
     const embed = vi
       .fn<IndexEmbedPort["embed"]>()
       .mockResolvedValueOnce({ outcome: "route_unavailable", reason, booked: true })
-      .mockResolvedValueOnce({ outcome: "lexical_only" });
+      .mockResolvedValueOnce({ outcome: "lexical_only", reason: "index_not_active" });
     const outcomes = await runIndexWorkerPull(
       createIndexWorkerDeps({ jobApi, credential: () => WORKER_TOKEN, chunker: chunkerReturning([ONE_CHUNK]), embed: { embed } }),
     );
@@ -643,7 +644,7 @@ describe("workers/index-pull.ts — index-stage consumer (T-113)", () => {
     const embed = vi
       .fn<IndexEmbedPort["embed"]>()
       .mockResolvedValueOnce({ outcome: "route_unavailable", reason: "timeout" })
-      .mockResolvedValueOnce({ outcome: "lexical_only" });
+      .mockResolvedValueOnce({ outcome: "lexical_only", reason: "index_not_active" });
     const outcomes = await runIndexWorkerPull(
       createIndexWorkerDeps({ jobApi, credential: () => WORKER_TOKEN, chunker: chunkerReturning([ONE_CHUNK]), embed: { embed } }),
     );
@@ -903,7 +904,7 @@ describe("workers/index-pull.ts — index-stage consumer (T-113)", () => {
         jobApi,
         credential: () => WORKER_TOKEN,
         chunker: chunkerReturning([]),
-        embed: embedReturning({ outcome: "lexical_only" }),
+        embed: embedReturning({ outcome: "lexical_only", reason: "index_not_active" }),
       }),
     );
     expect(outcome).toEqual({ action: "aborted", reason: "quality_failed" });
@@ -922,7 +923,7 @@ describe("workers/index-pull.ts — index-stage consumer (T-113)", () => {
         jobApi,
         credential: () => WORKER_TOKEN,
         chunker: chunkerReturning([ONE_CHUNK]),
-        embed: embedReturning({ outcome: "lexical_only" }),
+        embed: embedReturning({ outcome: "lexical_only", reason: "index_not_active" }),
       }),
     );
     expect(outcome).toEqual({ action: "aborted", reason: "object_missing" });
@@ -940,7 +941,7 @@ describe("workers/index-pull.ts — index-stage consumer (T-113)", () => {
         jobApi,
         credential: () => WORKER_TOKEN,
         chunker: chunkerReturning([ONE_CHUNK]),
-        embed: embedReturning({ outcome: "lexical_only" }),
+        embed: embedReturning({ outcome: "lexical_only", reason: "index_not_active" }),
         log: (event) => events.push(event),
       }),
     );
@@ -958,7 +959,7 @@ describe("workers/index-pull.ts — index-stage consumer (T-113)", () => {
         jobApi,
         credential: () => WORKER_TOKEN,
         chunker: chunkerReturning([ONE_CHUNK]),
-        embed: embedReturning({ outcome: "lexical_only" }),
+        embed: embedReturning({ outcome: "lexical_only", reason: "index_not_active" }),
       }),
     );
     expect(first.action).toBe("completed");
@@ -991,10 +992,100 @@ describe("workers/index-pull.ts — index-stage consumer (T-113)", () => {
         jobApi,
         credential: () => WORKER_TOKEN,
         chunker: chunkerReturning([ONE_CHUNK]),
-        embed: embedReturning({ outcome: "lexical_only" }),
+        embed: embedReturning({ outcome: "lexical_only", reason: "index_not_active" }),
       }),
     );
     expect(second).toEqual({ action: "already_completed", chunkCount: 1, vectorCount: 0 });
+  });
+
+  /** Acceptance box 3 (#13(4)): the production embed port and gateway, with only the network and the database doubled. */
+  describe("says why a document was left without vectors", () => {
+    const SENTINEL = "SENTINEL-DOCUMENT-TEXT";
+    const PIN: LeasedEmbeddingIndex = {
+      id: INDEX_ID,
+      indexKey: "corpus",
+      providerKey: "workers_ai",
+      model: "@cf/baai/bge-m3",
+      dimensions: 1024,
+      metric: "cosine",
+      generation: 1,
+      status: "active",
+      clearedFor: ["public", "internal"],
+    };
+
+    async function indexOne(dataClass: DataClass, indexes: LeasedEmbeddingIndex[], jobApi = new FakeIndexJobApi([queuedIndex({ dataClass })])) {
+      const fetchImpl = vi.fn(async () =>
+        Response.json({ success: true, result: { data: [Array.from({ length: 1024 }, () => 0.5)] } }),
+      );
+      const reserve = vi.fn<BudgetLedgerExec["reserve"]>(async (args) => args.attemptId);
+      const embedder = createProductionPinnedEmbedder(
+        {
+          CONFIG_DB: { connectionString: "postgres://synthetic" },
+          BUDGET_DB: { connectionString: "postgres://synthetic" },
+          TOI_WORKERS_AI_ACCOUNT_ID: "synthetic-account",
+          TOI_WORKERS_AI_TOKEN: "synthetic-token",
+        },
+        {
+          providerSwitches: { states: async (keys) => new Map(keys.map((key) => [key, "on"])) },
+          ledger: { reserve, reconcile: async () => undefined },
+          fetchImpl,
+        },
+      );
+      const events: IndexWorkerEvent[] = [];
+      await runIndexWorkerIteration(
+        createIndexWorkerDeps({
+          jobApi,
+          credential: () => WORKER_TOKEN,
+          chunker: chunkerReturning([{ ...ONE_CHUNK, dataClass, text: SENTINEL, headings: [SENTINEL] }]),
+          embed: createPinnedIndexEmbed({
+            jobApi: { embeddingIndexesForLease: async () => ({ found: true, dataClass, indexes }) },
+            embedder: embedder!,
+          }),
+          log: (event) => events.push(event),
+        }),
+      );
+      assertNoLeaks(events);
+      expect(JSON.stringify(events)).not.toContain(SENTINEL);
+      return { jobApi, events, fetchImpl, reserve };
+    }
+
+    it.each<[string, LeasedEmbeddingIndex[], string]>([
+      ["the class is not cleared for the index", [PIN], "class_not_cleared_for_index"],
+      ["the organisation has no active index", [], "index_not_active"],
+    ])("when %s: logged, nothing sent, the class unchanged", async (_name, indexes, lexicalOnlyReason) => {
+      const { jobApi, events, fetchImpl, reserve } = await indexOne("client_confidential", indexes);
+      expect(events.at(-1)).toEqual({ kind: "completed", jobId: JOB_ID, chunks: 1, vectors: 0, lexicalOnlyReason });
+      expect(fetchImpl).not.toHaveBeenCalled();
+      expect(reserve).not.toHaveBeenCalled();
+      expect(jobApi.writeArgs).toEqual([{ embeddingIndexId: null }]);
+      expect(jobApi.written[0]?.map((row) => [row.dataClass, row.embedding])).toEqual([["client_confidential", undefined]]);
+    });
+
+    it("gives no such reason for a document that was embedded", async () => {
+      const { events, fetchImpl } = await indexOne("internal", [PIN]);
+      expect(fetchImpl).toHaveBeenCalledOnce();
+      expect(events.at(-1)).toStrictEqual({ kind: "completed", jobId: JOB_ID, chunks: 1, vectors: 1 });
+    });
+
+    it("gives the reason when the write turns out to be done already", async () => {
+      const jobApi = new FakeIndexJobApi([queuedIndex({ dataClass: "client_confidential" })]);
+      jobApi.writeChunks = async () => ({ outcome: "already_completed", chunkCount: 1, vectorCount: 0 });
+      const { events } = await indexOne("client_confidential", [PIN], jobApi);
+      expect(events.at(-1)).toEqual({
+        kind: "already_completed",
+        jobId: JOB_ID,
+        chunks: 1,
+        vectors: 0,
+        lexicalOnlyReason: "class_not_cleared_for_index",
+      });
+    });
+
+    it("claims nothing was left without a vector when the write was refused", async () => {
+      const jobApi = new FakeIndexJobApi([queuedIndex({ dataClass: "client_confidential" })]);
+      jobApi.writeChunks = async () => ({ outcome: "refused" });
+      const { events } = await indexOne("client_confidential", [PIN], jobApi);
+      expect(JSON.stringify(events)).not.toContain("lexicalOnlyReason");
+    });
   });
 
   it("pull loop stops on no_work without spinning", async () => {
@@ -1004,7 +1095,7 @@ describe("workers/index-pull.ts — index-stage consumer (T-113)", () => {
         jobApi,
         credential: () => WORKER_TOKEN,
         chunker: chunkerReturning([ONE_CHUNK]),
-        embed: embedReturning({ outcome: "lexical_only" }),
+        embed: embedReturning({ outcome: "lexical_only", reason: "index_not_active" }),
       }),
       { maxJobs: 4 },
     );

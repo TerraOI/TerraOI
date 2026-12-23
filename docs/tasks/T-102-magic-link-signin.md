@@ -57,18 +57,38 @@ cookies, and state-changing requests require exact-Origin plus CSRF checks.
 `supabase/migrations/20261105060000_tenancy_core.sql` (lands with T-003).
 
 ## Acceptance tests (write first)
-- [ ] positive: magic link issued on `company1.terraoi.app` establishes a session whose cookie is
+Evidence added 2026-12-22: `file:line` of the test, under `src/platform/identity/` unless a path is given (CI's
+`verify` job). `NNN` is `supabase/tests/database/NNN_*.test.sql`, then the pgTAP test number and its
+line; pgTAP runs only in CI's `database` job. Both green on main `c39211aa` ([run
+51222486206](https://github.com/TerraOI/TerraOI/actions/runs/51222486206)). An open box names what is still unproven.
+
+- [x] positive: magic link issued on `company1.terraoi.app` establishes a session whose cookie is
       host-only (`Set-Cookie` has no `Domain=`), `Secure`, `HttpOnly`, `SameSite=Lax`, and a
       `__Host-` prefix where the adapter allows it
-- [ ] negative: a valid identity with **no** membership row (or status `suspended`/`invited`) sees
+      — `complete-magic-link.test.ts:200` (the callback's `Set-Cookie`: exact attributes, `__Host-`, no
+      `Domain`); `cookie.test.ts:26`, `:32`
+- [x] negative: a valid identity with **no** membership row (or status `suspended`/`invited`) sees
       the generic no-access page — not tenant branding beyond the public login surface
-- [ ] negative: a session cookie from `company1` is not accepted on `company2`; a callback URL for
+      — `login-view.test.ts:206` (no row), `:215` (suspended), `:224` (invited), `:281` (a denied surface
+      carries no tenant name, host or id); `complete-magic-link.test.ts:472`
+- [x] negative: a session cookie from `company1` is not accepted on `company2`; a callback URL for
       tenant A replayed on tenant B's host fails
-- [ ] negative: a `POST` without a matching `Origin` and valid CSRF token is rejected
-- [ ] negative: an invite bound to `user@example.test` cannot be claimed by `User@Example.test`
+      — cookie: `complete-magic-link.test.ts:527` (`host_mismatch` on company2),
+      `login-view.test.ts:263`; callback: `complete-magic-link.test.ts:223` (no exchange, no session)
+- [x] negative: a `POST` without a matching `Origin` and valid CSRF token is rejected
+      — `request-magic-link.test.ts:144` (no `Origin`), `:157` (another origin), `:178` (missing, forged,
+      foreign-host or expired CSRF token)
+- [x] negative: an invite bound to `user@example.test` cannot be claimed by `User@Example.test`
       bypassing normalization, and cannot be redeemed on another tenant
-- [ ] failure: expired / already-used magic link → safe error, no session, no tenant data;
+      — 012: 89-93 (`:1010`-`:1094`): an address that differs only in case reaches the claim through the
+      normalization alone, and without that line it finds no invitation (92); another address cannot claim
+      28-29 (`:497`, `:500`); not on another tenant 35-36 (`:543`, `:550`),
+      `complete-magic-link.test.ts:441`. 89-93 are from #804, green on main `9ca4bfad` ([run 51394894517](https://github.com/TerraOI/TerraOI/actions/runs/51394894517))
+- [x] failure: expired / already-used magic link → safe error, no session, no tenant data;
       rate-limited request does not leak whether the address is invited
+      — `complete-magic-link.test.ts:274` (no session, no membership read), `:297` (expired, used,
+      refused and foreign links get one answer); `request-magic-link.test.ts:246` (an invited address and
+      a stranger are answered identically, rate limited or not)
 
 ## Done evidence
 `pnpm verify`, `pnpm db:test` (pgTAP for the membership/invite constraints), staging: sign in as

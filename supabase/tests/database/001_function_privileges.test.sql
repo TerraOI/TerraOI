@@ -272,15 +272,26 @@ select is_empty($$
            ('public.review_eval_case_v1(uuid, uuid, text, jsonb)'::regprocedure),
            ('public.list_eval_cases_v1(uuid, text)'::regprocedure),
            ('public.export_approved_eval_cases_v1(uuid)'::regprocedure),
+           -- T-312 for T-303 (`20261223130000_eval_case_source_readability.sql`, #306, ADR-0016): the scoped
+           -- case detail read (`p_organisation_id` first), and the source predicate, which RLS executes as
+           -- the querying role (it answers only about the caller's own access). 091.
+           ('public.get_eval_case_review_v1(uuid, uuid)'::regprocedure),
+           ('public.eval_case_source_state(uuid)'::regprocedure),
            -- T-302b PR-1 (`20261126120000_knowledge_submissions.sql`): F15 submit / review / withdraw.
            ('public.submit_employee_knowledge_v1(uuid, uuid, text, text, text, uuid[], uuid, timestamptz)'::regprocedure),
            ('public.review_knowledge_submission_v1(uuid, uuid, text, text)'::regprocedure),
            ('public.withdraw_knowledge_submission_v1(uuid, uuid)'::regprocedure),
+           -- T-302b (`20261223131000_list_knowledge_submissions.sql`, #307, ADR-0017): own list and reviewer
+           -- queue. SECURITY INVOKER, `p_organisation_id` first, scope set inside; 088.
+           ('public.list_knowledge_submissions_v1(uuid, text)'::regprocedure),
            -- T-302 (`20261203216000_submission_audience_containment.sql`): FAQ-0018 audience read for
            -- the save form. SECURITY INVOKER, `p_organisation_id` first, scope set inside.
            -- `20261203219000_submission_derived_citations.sql` (FAQ-0025) replaced it with this
            -- signature, which takes the run id the submit derives citations from.
            ('public.knowledge_submission_audiences_v1(uuid, uuid[], uuid)'::regprocedure),
+           -- T-302, #307 (`20261223132000_audience_read_data_class.sql`): the class rule shared by the
+           -- submit and that read. SECURITY INVOKER, so it answers only from rows the caller can see.
+           ('public.submission_data_class(text, uuid, uuid[])'::regprocedure),
            -- T-213 PR-3 (`20261126130000_review_reclass.sql`): atomic data-class raise (#21).
            ('public.review_reclass_v1(uuid, uuid, text)'::regprocedure),
            -- T-312 PR-5 (`20261126140000_eval_run_writers.sql`): append-only F35 run writer.
