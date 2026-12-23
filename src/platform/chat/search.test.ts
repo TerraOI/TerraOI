@@ -1,12 +1,14 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ChatRequest } from "@/contracts/chat";
 import type { DataClass } from "@/contracts/data-class";
 import { ServiceKey } from "@/contracts/keys";
+import { EmbeddingIndex } from "@/contracts/provider-route";
 import { answered, fakeAdapter } from "@/platform/gateway/gateway-fixtures";
+import type { SearchCorpusCall, SearchCorpusResult } from "@/platform/retrieval/search-corpus";
 
 import { buildChatHttpDeps } from "./adapters";
 import {
@@ -38,6 +40,31 @@ import { CORPUS_AUTHORITY, createChatCorpusSearch } from "./search";
  * crossed the socket, so a filter the adapter failed to send is a foreign chunk in the result. RLS and
  * the SQL itself are proven by pgTAP 037 and 070, not here. Every value is synthetic (AGENTS.md §4.7).
  */
+
+/**
+ * The adapter sends no index (D-10), so no reply over the socket can make the search client answer
+ * `index_unavailable`. A test that sets `vectorArgs` adds them to the call; the client stays the real one.
+ */
+const seam = vi.hoisted(() => ({
+  vectorArgs: null as Partial<SearchCorpusCall> | null,
+  results: [] as SearchCorpusResult[],
+}));
+vi.mock("@/platform/retrieval/search-corpus", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/platform/retrieval/search-corpus")>();
+  return {
+    ...real,
+    createSearchCorpusClient: (deps: Parameters<typeof real.createSearchCorpusClient>[0]) => {
+      const client = real.createSearchCorpusClient(deps);
+      return {
+        search: async (call: SearchCorpusCall) => {
+          const result = await client.search({ ...call, ...seam.vectorArgs });
+          seam.results.push(result);
+          return result;
+        },
+      };
+    },
+  };
+});
 
 const SERVICE = ServiceKey.parse("uav-compliance");
 const OTHER_SERVICE = "gpr-survey";
@@ -227,6 +254,8 @@ beforeEach(() => {
   scripted = {};
   ignoreFilters = false;
   generation = 3;
+  seam.vectorArgs = null;
+  seam.results = [];
 });
 
 function adapter(accessToken: string | null = USER_ACCESS_TOKEN): CorpusSearch {
@@ -529,6 +558,44 @@ describe("a refusal is a closed diagnostic, never an empty ok", () => {
     const outcome = await adapter().search(input());
     expect(outcome.diagnostics).toBe("ok");
     expect(outcome.packs).toHaveLength(2);
+  });
+});
+
+describe("an unavailable embedding index is a closed diagnostic, never an empty ok", () => {
+  const active = EmbeddingIndex.parse({
+    indexKey: "m1-bge-m3",
+    providerKey: "workers_ai",
+    model: "@cf/baai/bge-m3",
+    dimensions: 1024,
+    metric: "cosine",
+    generation: 2,
+    status: "active",
+    clearedFor: ["public", "internal"],
+  });
+  const embeddingIndexId = "8c000000-0000-4000-8000-000000000001";
+  const cases: [string, Partial<SearchCorpusCall>][] = [
+    [
+      "index_not_active",
+      { embeddingIndexId, embeddingIndex: { ...active, status: "retired" }, queryEmbedding: new Array<number>(1024).fill(0.1) },
+    ],
+    ["dimension_mismatch", { embeddingIndexId, embeddingIndex: active, queryEmbedding: new Array<number>(1536).fill(0.1) }],
+  ];
+
+  it.each(cases)("%s maps to index_unavailable, although the corpus holds matching chunks", async (reason, vectorArgs) => {
+    seam.vectorArgs = vectorArgs;
+    const outcome = await adapter().search(input());
+    expect(seam.results).toMatchObject([{ ok: false, status: "index_unavailable", refusal: { reason } }]);
+    expect(outcome).toEqual({ packs: [], corpusGenerations: [], mode: "lexical_only", diagnostics: "index_unavailable" });
+  });
+
+  it.each(cases)("%s through runChat persists unavailable, never no_evidence, and dials no model", async (_reason, vectorArgs) => {
+    seam.vectorArgs = vectorArgs;
+    const run = await turn({ collectionIds: [BOUND] });
+    expect(seam.results).toMatchObject([{ status: "index_unavailable" }]);
+    expect(run.outcome).toMatchObject({ kind: "delivered", status: "unavailable" });
+    expect(run.store.completed).toEqual([expect.objectContaining({ status: "unavailable", refusalKey: "unavailable", claims: [] })]);
+    expect(run.provider.calls).toHaveLength(0);
+    expect(JSON.stringify(run.frames)).not.toContain("no_evidence");
   });
 });
 
