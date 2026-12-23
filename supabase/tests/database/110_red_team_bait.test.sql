@@ -35,6 +35,9 @@
 --     scoped elsewhere in 038 #35, superseded, revoked and unpublished versions in 038 #32-33, #45 and
 --     #54-55.
 --
+-- 62-68 sweep the catalog: a function granted to authenticated later that takes p_organisation_id and does
+-- not open with set_tenant_scope (FAQ-0011) turns 62 red. That is a finding, or a reviewed new exception.
+--
 -- Fixtures: the synthetic seed (supabase/seed.sql), plus bait rows inserted inside this transaction,
 -- every one of them marked 'RED-TEAM BAIT (synthetic)' or keyed in the f1100000-… namespace, except three
 -- storage.objects rows, which must carry the keys the seed's versions name. All of it is
@@ -51,7 +54,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(61);
+select plan(68);
 
 -- ---------------------------------------------------------------- helpers (pg_temp, security invoker)
 -- One attack = one request. A PostgREST request is one transaction and arrives unscoped (FAQ-0011), so
@@ -848,6 +851,150 @@ select is(
 
 select is(pg_temp.write_snapshot(), (select result from t_out where case_name = 'cite_snap'),
   '61 …and the citation attempts 55-58, refused or answered, wrote no row in any table 53 counts');
+
+-- ================================================================ 62-68 the whole surface, not a sample
+-- 12-22 and 41-48 attack named RPCs and tables. These enumerate the catalog instead, so an RPC or a table
+-- added later is attacked the day it is granted: every function in public that authenticated can execute and
+-- that takes p_organisation_id is called with that tenant and null for everything else, and every relation in
+-- public whose organisation_id authenticated can select is counted. FAQ-0011 makes the scope the first
+-- statement, so a null argument never gets to answer first.
+reset role;
+
+-- Every swept RPC that did not answer 28000, as 'name=answer', in name order. An id is shown as '(id)'.
+create function pg_temp.sweep_rpcs(p_organisation_id uuid) returns text
+language plpgsql security invoker as $fn$
+declare
+  r record;
+  v_result text;
+  v_swept integer := 0;
+  v_out text := '';
+begin
+  for r in
+    select p.proname::text as name,
+           format('select * from public.%I(%s)', p.proname,
+                  string_agg(format('%I => %L::%s', p.proargnames[a.ord],
+                                    case when p.proargnames[a.ord] = 'p_organisation_id'
+                                         then p_organisation_id::text end,
+                                    format_type(a.type_oid, null)), ', ' order by a.ord)) as call
+      from pg_proc p
+     cross join lateral unnest(p.proargtypes::oid[]) with ordinality as a(type_oid, ord)
+     where p.pronamespace = 'public'::regnamespace
+       and p.prokind = 'f'
+       and 'p_organisation_id' = any (p.proargnames)
+       and has_function_privilege('authenticated', p.oid, 'execute')
+     group by p.oid, p.proname
+     order by p.proname::text collate "C", p.oid
+  loop
+    v_swept := v_swept + 1;
+    v_result := pg_temp.try_sql(r.call);
+    if v_result <> 'error:28000' then
+      v_out := v_out || ' ' || r.name || '='
+               || case when v_result ~ '^[0-9a-f]{8}-[0-9a-f-]{27}$' then '(id)' else v_result end;
+    end if;
+  end loop;
+  -- A sweep that found almost nothing to call is a broken sweep, not a clean one.
+  return case when v_swept < 40 then 'only ' || v_swept || ' RPCs swept:' else '' end || ltrim(v_out);
+end;
+$fn$;
+
+-- Every swept relation that shows the caller a row of the tenant, as 'name=rows', with that tenant's id
+-- already in the scope setting: the best case for an attacker, since a request cannot set it unchecked.
+create function pg_temp.sweep_tables(p_organisation_id uuid) returns text
+language plpgsql security invoker as $fn$
+declare
+  r record;
+  v_result text;
+  v_out text := '';
+begin
+  perform set_config('app.organisation_id', p_organisation_id::text, true);
+  for r in
+    select c.relname::text as name
+      from pg_class c
+      join pg_attribute a on a.attrelid = c.oid and a.attname = 'organisation_id' and not a.attisdropped
+     where c.relnamespace = 'public'::regnamespace
+       and c.relkind in ('r', 'p', 'v', 'm')
+       and has_column_privilege('authenticated', c.oid, a.attnum, 'select')
+     order by c.relname::text collate "C"
+  loop
+    begin
+      execute format('select count(*)::text from public.%I where organisation_id = $1', r.name)
+         into v_result using p_organisation_id;
+    exception when others then
+      v_result := 'error:' || sqlstate;
+    end;
+    if v_result <> '0' then
+      v_out := v_out || ' ' || r.name || '=' || v_result;
+    end if;
+  end loop;
+  perform set_config('app.organisation_id', '', true);
+  return ltrim(v_out);
+end;
+$fn$;
+
+-- The four that are not scoped RPCs, each by ruling: current_membership_v1 is the own-row read sign-in makes
+-- before a scope exists (017 #11, #15, #17), is_active_member and member_has_evals_review are the predicates
+-- RLS calls, and redeem_invitation_v1 is called by someone who is not a member yet (001, #179 B5).
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+
+select is(pg_temp.sweep_rpcs('22222222-2222-4222-8222-222222222222'),
+  'current_membership_v1=(null) is_active_member=false member_has_evals_review=false '
+  || 'redeem_invitation_v1=not_found',
+  '62 every RPC a signed-in caller can name a tenant to refuses a foreign one with 28000, never an empty '
+  || 'success; the four that do not scope say no in their own words');
+
+select is(pg_temp.sweep_tables('22222222-2222-4222-8222-222222222222'), '',
+  '63 …and going round the RPCs, no table shows a company1 admin one company2 row, even with company2''s id '
+  || 'forced into the scope setting');
+
+set local request.jwt.claim.sub = '';
+
+select is(pg_temp.sweep_rpcs('11111111-1111-4111-8111-111111111111'),
+  'current_membership_v1=(null) is_active_member=false member_has_evals_review=false',
+  '64 with no subject the same sweep is refused too, the invitation claim included');
+
+-- a4 has been suspended in company1 since 40, and owns history, a run, a rating and a submission there.
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a4';
+
+select is(pg_temp.sweep_rpcs('11111111-1111-4111-8111-111111111111'),
+  'current_membership_v1=(id) is_active_member=false member_has_evals_review=false '
+  || 'redeem_invitation_v1=not_found',
+  '65 membership revoked: every scoped RPC stops resolving for a4, not only the ones 41-47 name; what is left '
+  || 'is their own membership row, which sign-in reads to say why (017 #17)');
+
+select is(pg_temp.sweep_tables('11111111-1111-4111-8111-111111111111'), 'organisation_memberships=1',
+  '66 …and no table shows a4 a company1 row but that one, their own artefacts included');
+
+-- Controls: a sweep that could not fail would prove nothing.
+reset role;
+create function public.rt110_unscoped_v1(p_organisation_id uuid, p_limit integer) returns text
+language sql security definer set search_path = public, pg_temp as $fn$
+  select 'answered'::text;
+$fn$;
+grant execute on function public.rt110_unscoped_v1(uuid, integer) to authenticated;
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+
+select is(pg_temp.sweep_rpcs('22222222-2222-4222-8222-222222222222'),
+  'current_membership_v1=(null) is_active_member=false member_has_evals_review=false '
+  || 'redeem_invitation_v1=not_found rt110_unscoped_v1=answered',
+  '67 control: an RPC that forgets the scope is named by the sweep as soon as it is granted');
+
+reset role;
+
+select is(
+  (select string_agg(t.org || '.' || t.name, ' ' order by t.ord)
+     from (values (1, 'c1', 'agent_runs'), (2, 'c1', 'chat_feedback'), (3, 'c1', 'conversations'),
+                  (4, 'c1', 'knowledge_chunks'), (5, 'c1', 'knowledge_submissions'), (6, 'c1', 'messages'),
+                  (7, 'c2', 'conversations'), (8, 'c2', 'eval_cases'), (9, 'c2', 'knowledge_chunks'))
+            as t(ord, org, name)
+     join (values ('c1', pg_temp.sweep_tables('11111111-1111-4111-8111-111111111111')),
+                  ('c2', pg_temp.sweep_tables('22222222-2222-4222-8222-222222222222'))) as s(org, seen)
+       on s.org = t.org and position(' ' || t.name || '=' in ' ' || s.seen) > 0),
+  'c1.agent_runs c1.chat_feedback c1.conversations c1.knowledge_chunks c1.knowledge_submissions c1.messages '
+  || 'c2.conversations c2.eval_cases c2.knowledge_chunks',
+  '68 control: the same table sweep read as the owner does find those rows in both tenants, so 63 and 66 are '
+  || 'row security and not empty tables');
 
 select * from finish();
 rollback;
