@@ -73,5 +73,5 @@ jobs:
         uses: trufflesecurity/trufflehog@1b6c76a75e7c73c7b84fab503cc15fe4d3b1a821 # v3.100.2
         with:
           # The action runs its `latest` image unless told. Same release as the pin above; bump both.
-          version: 3.99.8
+          version: 3.100.2
           extra_args: --results=verified,unknown
