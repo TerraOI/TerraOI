@@ -21,6 +21,7 @@ import {
   callModelGateway,
   type AttemptRecord,
   type GatewayDeps,
+  type GatewayRunAuditMeta,
 } from "@/platform/gateway/call";
 import { selectModelRoute, type RouteDecision } from "@/platform/gateway/route";
 import {
@@ -97,6 +98,11 @@ export interface ComposeRunInput {
   instruction: string;
   tenantPolicy?: Partial<ClearanceMatrix>;
   asOf?: string;
+  /**
+   * The run's audit stamps, passed on every compose call (#297 D-9). Required when `deps.runAudit`
+   * is bound: without it the gateway refuses the call and the answer is `unavailable`.
+   */
+  runAuditMeta?: GatewayRunAuditMeta;
 }
 
 export type SemanticStatus =
@@ -576,6 +582,7 @@ export async function composeAnswer(
         // The retry walks a shorter chain whose positions restart at 1: tag it so its attempt ids
         // (and budget reservations) never collide with the first pass's (§12.3).
         ...(composePass > 1 ? { passTag: "retry" } : {}),
+        runAuditMeta: input.runAuditMeta,
       },
       deps,
     );

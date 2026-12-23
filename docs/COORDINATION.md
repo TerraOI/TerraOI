@@ -159,6 +159,7 @@ One file per packet under `supabase/tests/database/`. Claim a new number in the 
 | 050 | `050_review_publish` | T-213 |
 | 051 | `051_review_reclass` | T-213 (#21 cascade) |
 | 052 | `052_embedding_index_for_lease` | T-113 (index read and release for the embedding step, [#552](https://github.com/TerraOI/TerraOI/issues/552)) |
+| 053 | `053_knowledge_page_reads` | T-213 ([#554](https://github.com/TerraOI/TerraOI/issues/554); upload destinations and the review queue, ADR-0019) |
 | 060 | `060_project_acl` | T-214 |
 | 070 | `070_exact_lookup` | T-216 |
 | 075 | `075_experts_and_prompts` | T-311 |
@@ -166,12 +167,14 @@ One file per packet under `supabase/tests/database/`. Claim a new number in the 
 | 080 | `080_forms` | T-301 |
 | 085 | `085_chat_feedback` | T-302 |
 | 087 | `087_knowledge_submissions` | T-302b |
+| 088 | `088_list_knowledge_submissions` | T-302b ([#307](https://github.com/TerraOI/TerraOI/issues/307); own list and reviewer queue, ADR-0017) |
 | 090 | `090_eval_cases_and_runs` | T-312 |
 | 091 | `091_eval_case_review_read` | T-312 ([#306](https://github.com/TerraOI/TerraOI/issues/306), for T-303; ADR-0016) |
 | 092 | `092_eval_evidence_binding` | T-312 ([#674](https://github.com/TerraOI/TerraOI/issues/674); ADR-0018) |
 | 093 | `093_eval_evidence_reads` | T-312 ([#674](https://github.com/TerraOI/TerraOI/issues/674); ADR-0018 slice 2) |
 | 095 | `095_budgets_and_run_audit` | T-313 |
 | 096 | `096_run_audit_store` | T-313 (durable run audit, [#297 ruling](https://github.com/TerraOI/TerraOI/issues/297#issuecomment-7963903218) D-9) |
+| 097 | `097_budget_concurrent_reserve` | T-313 ([#723](https://github.com/TerraOI/TerraOI/issues/723): `reserve_v1` called from several sessions at once through `dblink`; commits three synthetic tenants and deletes them again) |
 | 100 | `100_lifecycle_switches` | T-304 |
 | 105 | `105_provider_health` | T-314 |
 | 110 | `110_red_team_bait` | T-402 |

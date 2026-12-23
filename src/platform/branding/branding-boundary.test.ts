@@ -615,7 +615,8 @@ describe("the module exists", () => {
   it("has implementation files and a test file per rule group", () => {
     expect(brandingCode.length).toBeGreaterThanOrEqual(4);
     // 11 branding test files on main since #341 (brand-modes.test.ts was the 11th); #345 adds none;
-    // #473 adds brand-metadata.test.ts as the 12th.
-    expect(brandingFiles.filter((p) => p.includes(".test."))).toHaveLength(12);
+    // #473 adds brand-metadata.test.ts as the 12th; the stored reply-to reader (#771 N2) adds its unit
+    // and loopback tests as the 13th and 14th.
+    expect(brandingFiles.filter((p) => p.includes(".test."))).toHaveLength(14);
   });
 });
