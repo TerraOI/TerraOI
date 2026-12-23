@@ -13,10 +13,20 @@ export const ProviderKey = z
   .regex(/^[a-z0-9][a-z0-9_-]{0,63}$/, "providerKey must be a lowercase key like 'workers_ai'");
 export type ProviderKey = z.infer<typeof ProviderKey>;
 
-export const ServiceKey = z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/);
+/**
+ * What a tenant is entitled to: `service_definitions.service_key`, `tenant_services`,
+ * `knowledge_collections.service_key` (e.g. `uav-compliance`, `gpr`). Ruling #83 and ADR-0015: it
+ * shares `ExpertKey`'s shape but is a different type, so passing one for the other does not compile.
+ * Get one by parsing; the brand exists in the type only and adds no run-time check.
+ */
+export const ServiceKey = z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/).brand<"ServiceKey">();
 export type ServiceKey = z.infer<typeof ServiceKey>;
 
-export const ExpertKey = z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/);
+/**
+ * What runs: `expert_definitions.expert_key`, `evals/<expert-key>/`, a case file's `expertKey`
+ * (e.g. `uav-expert`, `gpr-expert`). Ruling #83 and ADR-0015: not a `ServiceKey`.
+ */
+export const ExpertKey = z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/).brand<"ExpertKey">();
 export type ExpertKey = z.infer<typeof ExpertKey>;
 
 export const ToolKey = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/);
