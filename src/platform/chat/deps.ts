@@ -6,6 +6,7 @@ import type { GatewayDeps, MeterPort } from "@/platform/gateway/call";
 import type { HealthWriter } from "@/platform/gateway/circuit";
 import type { HealthReader } from "@/platform/gateway/route";
 import type { EvidencePackEntry } from "@/platform/agents/compose";
+import type { RunAuditStore } from "@/platform/audit/run-audit";
 
 /**
  * The seams `run-chat.ts` dials. Chat needs three things other packets own: a persistence store
@@ -81,6 +82,12 @@ export interface GatewayBundle {
   meter: MeterPort;
   /** #297 D-14: the provider kill switch, read by the gateway on every call (plan §17.1). */
   providerSwitches: GatewayDeps["providerSwitches"];
+  /**
+   * #297 D-9: the run audit. The gateway appends each call's attempts to it, and chat makes the one
+   * commit before the answer is stored. Production binds the durable store (T-313), never the
+   * in-memory one.
+   */
+  runAudit: RunAuditStore;
 }
 
 /** The closed set of refusal reasons the chat surface may render. No free-text reason travels. */
