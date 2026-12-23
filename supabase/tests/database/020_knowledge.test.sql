@@ -946,7 +946,7 @@ select is((select string_agg(m.lit[1], ',' order by m.ord)
              from pg_constraint con
              join pg_class c on c.oid = con.conrelid
              join pg_namespace n on n.oid = c.relnamespace
-            cross join lateral regexp_matches(pg_get_constraintdef(con.oid), $re([a-z_]+)'::text$re$, 'g')
+            cross join lateral regexp_matches(pg_get_constraintdef(con.oid), '''([a-z_]+)''::text', 'g')
                                with ordinality as m(lit, ord)
             where n.nspname = 'public' and c.relname = 'source_versions'
               and con.contype = 'c' and con.conname = 'source_versions_state_check'),
