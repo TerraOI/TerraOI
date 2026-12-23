@@ -1,6 +1,6 @@
 # T-203 Chat UX: expert picker, evidence panel, citation open, history
 
-Lane: 1 · Week: 2 · Protected: no · Depends on: T-103, T-104, T-114, T-115 · Status: in progress (wyu610; open: the [#659](https://github.com/TerraOI/TerraOI/issues/659) items 1–2 fix, history refresh after an answer; [#679](https://github.com/TerraOI/TerraOI/issues/679) reader half done, SQL half is T-104) — slice: history/resume and evidence panel; expert picker blocked on #297, citation open waits on T-214's `cite_source_object_v1` ([#296](https://github.com/TerraOI/TerraOI/issues/296) ruled 2026-12-05)
+Lane: 1 · Week: 2 · Protected: no · Depends on: T-103, T-104, T-114, T-115 · Status: in progress (wyuinline, handed over from wyu610 by the owner on 2026-12-22; open: the [#682](https://github.com/TerraOI/TerraOI/issues/682) fix, no rating on an unsaved refusal, sent as a `withheld` event; [#659](https://github.com/TerraOI/TerraOI/issues/659) merged as #664 and #665; both halves of [#679](https://github.com/TerraOI/TerraOI/issues/679) merged as #742 and #722) — slice: history/resume and evidence panel; expert picker blocked on #297, citation open waits on T-214's `cite_source_object_v1` ([#296](https://github.com/TerraOI/TerraOI/issues/296) ruled 2026-12-05)
 Plan refs: §9.1, §9.3, §4.4, §6.2, §8.2, §16 (chat and white-label rows); F17, F23, F24, F29 (picker half)
 
 ## Supervisor rulings to apply (2026-12-22)

@@ -18,8 +18,8 @@
  * `facts.columnsByTable`, and `facts.writtenColumns` for a column nobody writes yet), because a
  * hard-coded "these tables exist as of today" rots the moment a migration merges. The definitions,
  * the units, the tenant scoping and the alert rules are the deliverable; the SQL that fills them in
- * is read-only views over the owning packets' tables, read **server-only** (`READ_PATH`), which is a
- * migration and therefore waits on a pgTAP slot claimed in the daily sync (COORDINATION §6b).
+ * is read-only views and functions over the owning packets' tables, read **server-only**
+ * (`READ_PATH`): the `ops_metrics` schema, with pgTAP slot 111.
  */
 
 export const LATENCY_CLASSES = [
@@ -73,8 +73,12 @@ const PLATFORM = {
   note: "provider- or switch-level rows with no tenant column and no per-tenant breakdown; read server-only (READ_PATH)",
 };
 
-/** Not started per the T-313 packet's Status line: "F22 SQL over agent_runs is not started". */
-const F22 = "T-313 F22, the run/attempt audit ledger (its SQL is not started per the T-313 packet; the table name is T-313's to choose)";
+/**
+ * The durable run audit (T-313, 20261223071000_run_audit_store.sql) records attempts, commits and
+ * delivery outcomes. Three things about it keep metrics owed, each named where it applies.
+ */
+const RUN_AUDIT = "T-313 F22, the run audit (20261223071000_run_audit_store.sql)";
+const RUN_AUDIT_WRITER = `${RUN_AUDIT} and the chat path: the store and its writer functions are merged, but the migration grants them to nobody (#134 names one role per server path, and none is ruled for this one) and the chat path does not call them, so both tables stay empty`;
 
 const m = (spec) => ({
   scoping: ORGANISATION,
@@ -332,12 +336,16 @@ export const METRICS = [
     label: "Authorization decisions that look wrong",
     unit: "count",
     kind: "count",
-    source: { table: "public.audit_events", query: "count(*) where outcome in ('denied','scope_mismatch') over the owner-set window" },
-    sourceColumns: ["organisation_id", "outcome"],
+    source: {
+      table: "public.run_audit_commits",
+      query:
+        "count(*) where refusal_marker = 'permission_denied' and committed_at within the owner-set window, per organisation; anomaly_class is the marker",
+    },
+    sourceColumns: ["organisation_id", "refusal_marker", "committed_at"],
     columns: ["organisation_id", "anomaly_class", "anomaly_count"],
-    owningPacket: "T-313 (run/attempt audit, F22)",
-    owedBy: `${F22}; agent_runs.refusal_reason allows 'permission_denied', but nothing writes it`,
-    owedFor: ["table:public.audit_events"],
+    owningPacket: "T-313 (the run-audit commit and its closed refusal markers, F22)",
+    owedBy: RUN_AUDIT_WRITER,
+    owedFor: ["writer:public.run_audit_commits.refusal_marker"],
   }),
   m({
     id: "audit_write_failure_count",
@@ -348,7 +356,7 @@ export const METRICS = [
     sourceColumns: ["organisation_id"],
     columns: ["organisation_id", "failed_write_count"],
     owningPacket: "T-313 (the audit writer, F22)",
-    owedBy: F22,
+    owedBy: `${RUN_AUDIT}: a write that failed leaves nothing behind in it, and which packet records one is undecided`,
     owedFor: ["table:public.audit_write_failures"],
   }),
   m({
@@ -370,15 +378,14 @@ export const METRICS = [
     unit: "count",
     kind: "count",
     source: {
-      table: "public.agent_runs",
-      query: "count(*) where refusal_reason = 'budget_exhausted' and started_at within the owner-set window",
+      table: "public.run_audit_commits",
+      query: "count(*) where refusal_marker = 'budget_exhausted' and committed_at within the owner-set window, per organisation",
     },
-    sourceColumns: ["organisation_id", "refusal_reason", "started_at"],
+    sourceColumns: ["organisation_id", "refusal_marker", "committed_at"],
     columns: ["organisation_id", "refused_count"],
-    owningPacket: "T-313 (budget authority, §12.3) + T-104 (the run row)",
-    owedBy:
-      "T-313 and the chat path: budget_ledger.reserve_v1 refuses by raising P0001 and writes no row, and nothing writes agent_runs.refusal_reason yet (its own column comment says so)",
-    owedFor: ["writer:public.agent_runs.refusal_reason"],
+    owningPacket: "T-313 (budget authority, §12.3, and the run-audit commit that records the refusal)",
+    owedBy: `${RUN_AUDIT_WRITER}; budget_ledger.reserve_v1 refuses by raising P0001 and writes no row of its own`,
+    owedFor: ["writer:public.run_audit_commits.refusal_marker"],
   }),
   // ---- model-chain metrics (§17.1 v1.3, per provider × task class) -------------------
   m({
@@ -418,36 +425,44 @@ export const METRICS = [
     unit: "seconds",
     kind: "latency",
     latencyClass: "interactive",
-    source: { table: "public.audit_attempts", query: "percentile_cont(0.95) of call duration per provider_key x task_class" },
-    sourceColumns: ["organisation_id", "provider_key", "task_class"],
+    source: { table: "public.run_audit_attempts", query: "percentile_cont(0.95) of call duration per provider_key x task" },
+    sourceColumns: ["organisation_id", "provider_key", "task", "duration_ms"],
     columns: ["organisation_id", "provider_key", "task_class", "p95_seconds"],
     owningPacket: "T-313 (attempt records, F22)",
-    owedBy: `${F22}; provider_health.latency_ms is probe latency, not call latency, so it is not substituted`,
-    owedFor: ["table:public.audit_attempts"],
+    owedBy: `a needs-contract request against ${RUN_AUDIT}: an attempt row records neither its task nor how long the call took (recorded_at is one instant), and the column names are T-313's to choose; provider_health.latency_ms is probe latency, not call latency, so it is not substituted`,
+    owedFor: ["column:public.run_audit_attempts.task", "column:public.run_audit_attempts.duration_ms"],
   }),
   m({
     id: "fallback_rate",
-    label: "How often the chain fell back, by the reason F40 already records",
+    label: "How often the chain fell back, by the attempt outcome F40 already records",
     unit: "ratio",
     kind: "ratio",
-    source: { table: "public.audit_attempts", query: "count(*) filter (where fallback_reason is not null) / count(*), grouped by fallback_reason" },
-    sourceColumns: ["organisation_id", "task_class", "fallback_reason"],
-    columns: ["organisation_id", "task_class", "fallback_reason", "fallback_ratio"],
-    owningPacket: "T-313; the reason vocabulary is F40's and already closed",
-    owedBy: F22,
-    owedFor: ["table:public.audit_attempts"],
+    source: {
+      table: "public.run_audit_attempts",
+      query:
+        "count(*) / the organisation's count(*) over attempts with created_at within the owner-set window, group by outcome; the fallback rate is the sum over every outcome but 'answered', so an 'answered' row at 1 is a real 0",
+    },
+    sourceColumns: ["organisation_id", "outcome", "created_at"],
+    columns: ["organisation_id", "outcome", "outcome_ratio", "outcome_count", "attempt_count"],
+    owningPacket: "T-313 (attempt records); the outcome vocabulary is F40's and already closed",
+    owedBy: `${RUN_AUDIT_WRITER}. The breakdown by task class is a separate needs-contract request: an attempt row has no task column`,
+    owedFor: ["writer:public.run_audit_attempts.outcome"],
   }),
   m({
     id: "verification_pass_rate",
     label: "Verifier pass rate per tier",
     unit: "ratio",
     kind: "ratio",
-    source: { table: "public.audit_runs", query: "count(*) filter (where verifier_outcome = 'pass') / count(*) per tier" },
-    sourceColumns: ["organisation_id", "tier", "verifier_outcome"],
+    source: {
+      table: "public.run_audit_commits",
+      query:
+        "count(*) filter (where verifier_outcome = 'pass') / count(*) per tier, the tier being run_audit_attempts.capability_tier of the run's answering attempt",
+    },
+    sourceColumns: ["organisation_id", "verifier_outcome"],
     columns: ["organisation_id", "tier", "pass_ratio", "run_count"],
     owningPacket: "T-313 (the verifier outcome is traced per run, F22)",
-    owedBy: `${F22}; agent_runs (T-104) records status and answer_status but no verifier outcome and no chain tier per run`,
-    owedFor: ["table:public.audit_runs"],
+    owedBy: `a needs-contract request against ${RUN_AUDIT}: a commit records answer_status and the verifier's route (F40) but not what the verifier decided, and the column name is T-313's to choose`,
+    owedFor: ["column:public.run_audit_commits.verifier_outcome"],
   }),
   m({
     id: "eval_score_by_tier",
@@ -583,7 +598,7 @@ export const ALERT_RULES = [
     definition: "anomaly count over the window exceeds the owner-set ceiling",
     predicate: ({ values, thresholds }) => values.authz_anomaly_count > thresholds.authz_anomaly_count_max,
     dryRun: {
-      condition: "one organisation records 5 scope-mismatch denials in the window, ceiling 3",
+      condition: "one organisation records 5 permission refusals in the window, ceiling 3",
       values: { authz_anomaly_count: 5 },
       thresholds: { authz_anomaly_count_max: 3 },
     },

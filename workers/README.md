@@ -10,6 +10,7 @@ The extraction deployment: Cloudflare Workers that run ingestion jobs in the clo
 | `ocr-pull.ts` | Cloud executor for `cloud_worker` extraction jobs (plan §7.2, §13) |
 | `cloud-extractor.ts` | The cloud extractor port over the pure extractors; sends images and weak PDF text to the local box |
 | `index-pull.ts` | Index stage: lease, chunk, embed, write chunks |
+| `index-embed.ts` | The index stage's embed port: chooses the organization's pinned index under the lease, then calls the gateway's embedder |
 | `publish-pull.ts` | Publish stage: lease and call `job_api.publish_version_v1` (review rules stay in SQL, T-213) |
 | `job-db.ts`, `job-adapters.ts`, `job-api-http.ts` | The `toi_job_api` port over the `JOB_DB` Hyperdrive binding, and the box-facing handlers behind `src/app/api/jobs/` ([FAQ-0005](../docs/FAQ.md)) |
 | `object-url-entrypoint.ts`, `mint-object-url.ts`, `object-signing.ts` | The service-binding entrypoint and the one place a private object URL is minted ([ADR-0011](../docs/decisions/0011-object-bytes-for-the-extraction-workers.md)) |

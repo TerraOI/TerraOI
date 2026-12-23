@@ -1,6 +1,6 @@
 # T-211 Local-box OCR pull worker and job API (F32)
 
-Lane: 2 · Week: 2 · Protected: yes (`workers/`, `localbox/`, `supabase/migrations/`, `src/app/api/jobs/`) · Depends on: T-111 (merged as #12), T-112 (merged as #32 + #54), T-115 (a–d on `main`, see its packet) · Status: in progress (wyu610, handed over from wyuinline by the owner on 2026-12-03; open: [#398](https://github.com/TerraOI/TerraOI/pull/398), [#399](https://github.com/TerraOI/TerraOI/pull/399), [#400](https://github.com/TerraOI/TerraOI/pull/400), [#402](https://github.com/TerraOI/TerraOI/pull/402); #314, #359, #375, #376 and #381 merged; earlier work by wyuinline) — PR-1 [#149](https://github.com/TerraOI/TerraOI/pull/149) and PR-2 [#158](https://github.com/TerraOI/TerraOI/pull/158) on `main`. **PR-3 Cut A** [#225](https://github.com/TerraOI/TerraOI/pull/225): JOB_DB + `/api/jobs/{lease,renew,complete,abort}`. **PR-3 Cut B** [#228](https://github.com/TerraOI/TerraOI/pull/228): object-url + `ObjectUrlMint`. **PR-3 Cut C** [#230](https://github.com/TerraOI/TerraOI/pull/230): cron `scheduled()` + localbox runbook. **PR-3 Cut D** [#231](https://github.com/TerraOI/TerraOI/pull/231): outbox dispatch. **PR-3 Cut E** [#238](https://github.com/TerraOI/TerraOI/pull/238): `resolveCloudExtractor` → T-212 (stacks on #231, merges #224). **PR-3 Cut F** [#281](https://github.com/TerraOI/TerraOI/pull/281): local-box `BoxExtractorPort` (`localbox/box-extractor.ts`) — unavailable / `OCR_COMMAND` shell adapter / test double. **PR-3 Cut G** [#283](https://github.com/TerraOI/TerraOI/pull/283): `localbox/cli.ts` OWNER entry for the OCR pull loop. Staging evidence owed (T-004 §20.8). Design: [ADR-0005](../decisions/0005-ocr-job-api-and-artifact-home.md), [ADR-0011](../decisions/0011-object-bytes-for-the-extraction-workers.md).
+Lane: 2 · Week: 2 · Protected: yes (`workers/`, `localbox/`, `supabase/migrations/`, `src/app/api/jobs/`) · Depends on: T-111 (merged as #12), T-112 (merged as #32 + #54), T-115 (a–d on `main`, see its packet) · Status: in progress (wyuinline, handed back from wyu610 by the owner on 2026-12-22; wyu610 held it from 2026-12-03; open: [#398](https://github.com/TerraOI/TerraOI/pull/398), [#399](https://github.com/TerraOI/TerraOI/pull/399), [#400](https://github.com/TerraOI/TerraOI/pull/400), [#402](https://github.com/TerraOI/TerraOI/pull/402); #314, #359, #375, #376 and #381 merged; work before the wyu610 period also by wyuinline) — PR-1 [#149](https://github.com/TerraOI/TerraOI/pull/149) and PR-2 [#158](https://github.com/TerraOI/TerraOI/pull/158) on `main`. **PR-3 Cut A** [#225](https://github.com/TerraOI/TerraOI/pull/225): JOB_DB + `/api/jobs/{lease,renew,complete,abort}`. **PR-3 Cut B** [#228](https://github.com/TerraOI/TerraOI/pull/228): object-url + `ObjectUrlMint`. **PR-3 Cut C** [#230](https://github.com/TerraOI/TerraOI/pull/230): cron `scheduled()` + localbox runbook. **PR-3 Cut D** [#231](https://github.com/TerraOI/TerraOI/pull/231): outbox dispatch. **PR-3 Cut E** [#238](https://github.com/TerraOI/TerraOI/pull/238): `resolveCloudExtractor` → T-212 (stacks on #231, merges #224). **PR-3 Cut F** [#281](https://github.com/TerraOI/TerraOI/pull/281): local-box `BoxExtractorPort` (`localbox/box-extractor.ts`) — unavailable / `OCR_COMMAND` shell adapter / test double. **PR-3 Cut G** [#283](https://github.com/TerraOI/TerraOI/pull/283): `localbox/cli.ts` OWNER entry for the OCR pull loop. Staging evidence owed (T-004 §20.8). Design: [ADR-0005](../decisions/0005-ocr-job-api-and-artifact-home.md), [ADR-0011](../decisions/0011-object-bytes-for-the-extraction-workers.md).
 Plan refs: §7.2 (extraction executors), §13 (local box in the topology), §7.5, §16 (Forms/OCR row); F12, F32
 
 ## Supervisor rulings to apply (2026-12-05)
@@ -69,8 +69,8 @@ Rulings that bind this packet (2026-11-08):
 
 ## Acceptance tests (write first)
 Evidence added 2026-12-22. `NNN` is `supabase/tests/database/NNN_*.test.sql`, then the pgTAP test number
-and its line. pgTAP runs only in CI's `database` job, green on main `9dc6fbca` ([run
-51184794397](https://github.com/TerraOI/TerraOI/actions/runs/51184794397)). An open box names what is
+and its line. pgTAP runs only in CI's `database` job, green on main `c39211aa` ([run
+51222486206](https://github.com/TerraOI/TerraOI/actions/runs/51222486206)). An open box names what is
 still unproven.
 
 - [x] positive: `supabase/tests/database/045_ingestion_jobs.test.sql` — one job is leased at a time with
@@ -95,12 +95,13 @@ still unproven.
       (`:669`), duplicate 66-68 (`:600`-`:607`); `workers/ocr-pull.test.ts:567`, `:587`, `:611`
 - [ ] failure: the source is revoked mid-job → the next worker call aborts, the queued artifact is
       deleted and no chunk is written; box offline → the version waits in `extracting` as "queued for
-      OCR" and is **never** re-routed to a third-party OCR service — not ticked: no
-      test covers the offline "queued for OCR" wait, which is checked only by
-      `docs/runbooks/box-offline-drill.md`, on staging. The artifact of a revoked source is hidden, not
-      deleted, as ADR-0005 §10c settles.
-      Also, no function moves a version to `extracting`: a real waiting scan stays in `received`, and 045: 184
-      (`:1752`) inserts its version as `extracting`. Proven: abort with no artifact `workers/ocr-pull.test.ts:633`; 045: 145-149 (`:1196`-`:1211`)
+      OCR" and is **never** re-routed to a third-party OCR service — not ticked: a real
+      waiting scan stays in `received`, because no function moves a version to `extracting`; whether the
+      wording or the code changes is [#781](https://github.com/TerraOI/TerraOI/issues/781). The drill in
+      `docs/runbooks/box-offline-drill.md` is still owed on staging. The artifact of a revoked source is
+      hidden, not deleted, as ADR-0005 §10c settles. Proven: "Queued for OCR" shown to the uploader
+      `upload-session.test.ts:1226`; 043: waiting in either state 5-6 (`:179`, `:181`), never given to a
+      cloud credential and unchanged 23-24 (`:242`, `:247`); abort with no artifact `workers/ocr-pull.test.ts:633`; 045: 145-149 (`:1196`-`:1211`)
 - [x] negative (#66, #134): `retarget_extract_job_v1` refuses another tenant's job, a job leased by another
       credential or with a stale fence, a non-`extract` stage and any target other than `local_box` —
       045: a leased non-`extract` job 187 (`:1798`), other tenant

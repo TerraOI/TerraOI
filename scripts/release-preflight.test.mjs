@@ -609,20 +609,30 @@ describe("the extraction Worker (workers/wrangler.jsonc)", () => {
   const lines = (result) => result.findings.map((f) => `${f.rule}: ${f.detail}`);
 
   /**
-   * The real config with the owner's one production placeholder filled in, then `edit` applied. Staging's
+   * The real config with the owner's production placeholders filled in, then `edit` applied. Staging's
    * own Hyperdrive is left out: the owner adds it later (T-004), and these cases must not change then.
    */
   function filled(edit = () => {}) {
     const c = structuredClone(real);
     delete c.env.staging.hyperdrive;
-    c.env.production.hyperdrive = [{ binding: "JOB_DB", id: "hd-prod-job" }];
+    c.env.production.hyperdrive = [
+      { binding: "JOB_DB", id: "hd-prod-job" },
+      { binding: "CONFIG_DB", id: "hd-prod-config" },
+      { binding: "BUDGET_DB", id: "hd-prod-budget" },
+    ];
+    c.env.production.vars.TOI_WORKERS_AI_ACCOUNT_ID = "synthetic-account";
     edit(c.env.production, c.env.staging, c);
     return c;
   }
 
-  it("is checked against its own list: staging passes, production owes only the JOB_DB id", () => {
+  it("is checked against its own list: staging passes, production owes only the owner's values", () => {
     expect(checkReleaseConfig(real, "staging").findings).toEqual([]);
-    expect(lines(checkReleaseConfig(real, "production"))).toEqual(["placeholder-in-target: id is still <PROD_JOB_DB_HYPERDRIVE_ID>"]);
+    expect(lines(checkReleaseConfig(real, "production"))).toEqual([
+      "placeholder-in-target: TOI_WORKERS_AI_ACCOUNT_ID is still <PROD_WORKERS_AI_ACCOUNT_ID>",
+      "placeholder-in-target: id is still <PROD_JOB_DB_HYPERDRIVE_ID>",
+      "placeholder-in-target: id is still <PROD_CONFIG_DB_HYPERDRIVE_ID>",
+      "placeholder-in-target: id is still <PROD_BUDGET_DB_HYPERDRIVE_ID>",
+    ]);
   });
 
   it("passes staging once the owner binds its JOB_DB", () => {
@@ -631,14 +641,15 @@ describe("the extraction Worker (workers/wrangler.jsonc)", () => {
     expect(checkReleaseConfig(c, "staging").findings).toEqual([]);
   });
 
-  it("passes production once that id is filled", () => {
+  it("passes production once those are filled", () => {
     expect(checkReleaseConfig(filled(), "production").findings).toEqual([]);
   });
 
-  it("requires exactly the names its code reads; the two secrets are the owner's `wrangler secret put`", () => {
-    const secrets = ["TOI_STORAGE_SERVICE_ROLE_KEY", "TOI_WORKER_TOKEN"];
+  it("requires exactly the names its code reads; the three secrets are the owner's `wrangler secret put`", () => {
+    const secrets = ["TOI_STORAGE_SERVICE_ROLE_KEY", "TOI_WORKER_TOKEN", "TOI_WORKERS_AI_TOKEN"];
     const read = new Set();
-    for (const file of readdirSync(workersDir)) {
+    // The index stage hands its `env` to the gateway's embedder, which reads the embedding names (#552).
+    for (const file of [...readdirSync(workersDir), "../src/platform/gateway/embed.ts"]) {
       // job-adapters.ts is imported by the app Worker's /api/jobs routes only, never by this Worker.
       if (!file.endsWith(".ts") || file.endsWith(".test.ts") || file === "job-adapters.ts") continue;
       for (const m of readFileSync(workersDir + file, "utf8").matchAll(/\benv\??\.([A-Z][A-Z0-9_]*)/g)) read.add(m[1]);
@@ -648,7 +659,13 @@ describe("the extraction Worker (workers/wrangler.jsonc)", () => {
   });
 
   it("refuses production without JOB_DB or without a var it reads", () => {
-    expect(lines(checkReleaseConfig(filled((p) => delete p.hyperdrive), "production"))).toEqual(["missing-binding: JOB_DB"]);
+    const without = (name) => filled((p) => { p.hyperdrive = p.hyperdrive.filter((h) => h.binding !== name); });
+    expect(lines(checkReleaseConfig(without("JOB_DB"), "production"))).toEqual(["missing-binding: JOB_DB"]);
+    expect(lines(checkReleaseConfig(without("CONFIG_DB"), "production"))).toEqual(["missing-binding: CONFIG_DB"]);
+    expect(lines(checkReleaseConfig(without("BUDGET_DB"), "production"))).toEqual(["missing-binding: BUDGET_DB"]);
+    expect(lines(checkReleaseConfig(filled((p) => delete p.vars.TOI_WORKERS_AI_ACCOUNT_ID), "production"))).toEqual([
+      "missing-var: TOI_WORKERS_AI_ACCOUNT_ID",
+    ]);
     const r = checkReleaseConfig(filled((p, s) => { delete p.vars.TOI_SUPABASE_URL; delete s.vars.TOI_SUPABASE_URL; }), "production");
     expect(lines(r)).toEqual(["missing-var: TOI_SUPABASE_URL"]);
   });
