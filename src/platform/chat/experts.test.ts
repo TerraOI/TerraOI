@@ -223,6 +223,9 @@ describe("the definition comes from the published release (T-117 PR-3c, #297 D-3
     expect(policy.limits).toEqual({ evidenceChunks: 5, maxOutputTokens: 700, stageDeadlineMs: 12_000 });
     expect(policy.refusalTemplates).toEqual(RELEASED.refusalTemplates);
     expect(policy.version).toBe("2.1.0");
+    expect(policy.key).toBe(KEY);
+    expect(policy.modelChains.verify).toEqual(["claude"]);
+    expect(policy.modelChains.compose).toEqual(RELEASED.modelChains.compose);
     expect(db.opens()).toBe(1);
   });
 
@@ -309,8 +312,23 @@ describe("the definition comes from the published release (T-117 PR-3c, #297 D-3
     expect(String((error as Error).message)).not.toContain("planted");
   });
 
-  it("a refusal carries no prompt body, model chain or collection id", async () => {
-    const text = JSON.stringify(await check({ context: contextFor({ permittedServiceKeys: [] }) }).access);
+  it("no refusal or error carries the prompt body, a model chain or a collection id", async () => {
+    // The release under every case really holds the sentinels this test looks for.
+    const row = releaseRowFor(RELEASED, ORG_COMPANY1, { prompt_body: BODY });
+    expect(JSON.stringify(row)).toMatch(/SYNTHETIC_RELEASED_PROMPT_BODY/);
+    expect(JSON.stringify(row)).toMatch(/51000000/);
+    const input = { expertKey: KEY, projectId: null, catalog: grant, loadRelease: released([row]).loadRelease };
+    const service = await resolveExpertAccess({ ...input, context: contextFor({ permittedServiceKeys: [] }) });
+    const project = await resolveExpertAccess({ ...input, context: contextFor({ permittedProjectIds: [] }), projectId: PROJECT_SITE_A });
+    // The one path that refuses with the release already in hand: it was loaded, but for another pin.
+    const loaded = await released([row]).loadRelease(contextFor(), { expertKey: KEY, expertVersion: "2.1.0", serviceKey: "uav-compliance", status: "published" });
+    expect(loaded.ok).toBe(true);
+    const error = await resolveExpertAccess({ ...input, context: contextFor(), catalog: catalogWith({ ...GRANT, expertVersion: "1.0.0" }), loadRelease: async () => loaded }).then(
+      () => null,
+      (thrown: unknown) => thrown as Error,
+    );
+    expect(error).toBeInstanceOf(ExpertCatalogUnavailable);
+    const text = JSON.stringify([service, project, { ...error, message: error?.message, stack: error?.stack }]);
     expect(text).not.toMatch(/SYNTHETIC|local_box|workers_ai|51000000/);
   });
 
