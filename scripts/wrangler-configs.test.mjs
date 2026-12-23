@@ -153,6 +153,17 @@ describe("every scripted or documented wrangler deploy names its environment", (
   });
 });
 
+// #547: both sign-in limits are declared in every web Worker environment, with the ruled email limit
+// and the proposed per-IP limit.
+describe("the web Worker declares both sign-in rate limits (#547)", () => {
+  it.each(["top level", "staging", "production"])("wrangler.jsonc %s declares the email and IP sign-in limits", (env) => {
+    const block = env === "top level" ? parsed.web : parsed.web.env[env];
+    const limits = block.ratelimits ?? [];
+    expect(limits.find((entry) => entry.name === "IDENTITY_RATE_LIMITER")?.simple).toEqual({ limit: 5, period: 60 });
+    expect(limits.find((entry) => entry.name === "IDENTITY_IP_RATE_LIMITER")?.simple).toEqual({ limit: 120, period: 60 });
+  });
+});
+
 // #467: the release preflight checks one Worker per run (the config it is given), so a workflow that
 // deploys both Workers needs both runs, each before the first deploy line it covers.
 const DEPLOY = /\bwrangler\s+(?:versions\s+)?deploy\b/;

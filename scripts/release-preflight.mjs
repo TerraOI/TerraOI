@@ -97,12 +97,14 @@ const EXTRACTION_VARS = ["TOI_SUPABASE_URL", "TOI_STORAGE_BUCKET"];
 const WORKERS = {
   "terraoi-web": {
     bindings: {
-      staging: ["ASSETS", "WORKER_SELF_REFERENCE", "OBJECT_URL_MINT", "INQUIRY_RATE_LIMITER"],
+      staging: ["ASSETS", "WORKER_SELF_REFERENCE", "OBJECT_URL_MINT", "INQUIRY_RATE_LIMITER", "IDENTITY_RATE_LIMITER", "IDENTITY_IP_RATE_LIMITER"],
       production: [
         "ASSETS",
         "WORKER_SELF_REFERENCE",
         "OBJECT_URL_MINT",
         "INQUIRY_RATE_LIMITER",
+        "IDENTITY_RATE_LIMITER",
+        "IDENTITY_IP_RATE_LIMITER",
         "SESSION_DB",
         "CONFIG_DB",
         "JOB_DB",

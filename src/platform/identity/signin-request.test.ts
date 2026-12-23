@@ -26,14 +26,14 @@ const BASE = "https://synthetic-project.supabase.co";
 const CLIENT_IP = "203.0.113.77";
 
 describe("limitMaterial", () => {
-  it("scopes address-bearing methods by method|email and Entra by entra-start|ip", () => {
+  it("scopes address-bearing methods by method|email|ip and Entra by entra-start|ip", () => {
     const req = new Request(`https://${HOST}/auth/entra`, {
       headers: { "cf-connecting-ip": CLIENT_IP },
     });
-    expect(limitMaterial("magic-link", "owner1@company1.test", req)).toBe("magic-link|owner1@company1.test");
-    expect(limitMaterial("magic-link", null, req)).toBe("magic-link|invalid-address");
-    expect(limitMaterial("password", null, req)).toBe("password|invalid-address");
-    expect(limitMaterial("password-reset", null, req)).toBe("password-reset|invalid-address");
+    expect(limitMaterial("magic-link", "owner1@company1.test", req)).toBe(`magic-link|owner1@company1.test|${CLIENT_IP}`);
+    expect(limitMaterial("magic-link", null, req)).toBe(`magic-link|invalid-address|${CLIENT_IP}`);
+    expect(limitMaterial("password", null, req)).toBe(`password|invalid-address|${CLIENT_IP}`);
+    expect(limitMaterial("password-reset", null, req)).toBe(`password-reset|invalid-address|${CLIENT_IP}`);
     expect(limitMaterial("entra-start", null, req)).toBe(`entra-start|${CLIENT_IP}`);
     expect(limitMaterial("entra-start", "ignored@example.test", req)).toBe(`entra-start|${CLIENT_IP}`);
   });
@@ -59,6 +59,7 @@ describe("malformed magic-link posts do not spend the Entra budget (B2)", () => 
         limiterKeys.push(input);
         return `${input.host}|${input.material}`;
       },
+      allowIpRequest: async () => true,
       allowRequest: async (key: string) => {
         // One allowance per distinct key: a shared bucket would make the Entra start fail after the
         // malformed flood; separate material keeps Entra's key unused until it runs.
@@ -89,7 +90,7 @@ describe("malformed magic-link posts do not spend the Entra budget (B2)", () => 
         }),
         ports: magicPorts,
       });
-      // First malformed post spends magic-link|invalid-address; later ones are rate-limited on that
+      // First malformed post spends magic-link|invalid-address|<ip>; later ones are rate-limited on that
       // bucket alone — Entra's key is still free.
       if (i === 0) {
         expect(response.status).toBe(303);
@@ -99,7 +100,9 @@ describe("malformed magic-link posts do not spend the Entra budget (B2)", () => 
       }
     }
 
-    expect(limiterKeys.every((entry) => entry.material === "magic-link|invalid-address")).toBe(true);
+    const emailKeys = limiterKeys.filter((entry) => !entry.material.startsWith("signin-ip|"));
+    expect(emailKeys.every((entry) => entry.material === `magic-link|invalid-address|${CLIENT_IP}`)).toBe(true);
+    expect(limiterKeys.some((entry) => entry.material === `signin-ip|${CLIENT_IP}`)).toBe(true);
     expect(limiterKeys.some((entry) => entry.material.startsWith("entra-start|"))).toBe(false);
 
     const entraPorts: EntraStartPorts = {
@@ -158,6 +161,7 @@ describe("unbound bindings fail closed on every guarded sign-in endpoint (T-102,
         if (broken === "rateLimitKey") throw new Error(LIMITER_ERROR);
         return `${input.host}|${input.material}`;
       },
+      allowIpRequest: async () => true,
       allowRequest: async () => {
         if (broken === "allowRequest") throw new Error(LIMITER_ERROR);
         return true;
@@ -322,6 +326,10 @@ describe("a registered host whose organisation is not active gets a bare 404 (T-
       rateLimitKey: async (input: { host: string; material: string }) => {
         calls.limiter.push("rateLimitKey");
         return `${input.host}|${input.material}`;
+      },
+      allowIpRequest: async () => {
+        calls.limiter.push("allowIpRequest");
+        return true;
       },
       allowRequest: async () => {
         calls.limiter.push("allowRequest");

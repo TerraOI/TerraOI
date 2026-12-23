@@ -36,6 +36,7 @@ function harness(): Harness {
       // A real adapter returns an HMAC; a fixed marker keeps the assertions about *what reaches it*.
       return `key-${input.host.length}-${input.material.length}`;
     },
+    allowIpRequest: async () => true,
     allowRequest: async (key) => {
       state.requestKeys.push(key);
       return state.allowed;
@@ -277,9 +278,12 @@ describe("handleMagicLinkRequest (POST /auth/magic-link)", () => {
       });
     }
     expect(state.limiterKeys.map((entry) => entry.material)).toEqual([
-      "magic-link|user@example.test",
-      "magic-link|user@example.test",
-      "magic-link|user@example.test",
+      "signin-ip|missing-ip",
+      "magic-link|user@example.test|missing-ip",
+      "signin-ip|missing-ip",
+      "magic-link|user@example.test|missing-ip",
+      "signin-ip|missing-ip",
+      "magic-link|user@example.test|missing-ip",
     ]);
     expect(state.limiterKeys.every((entry) => entry.host === HOST)).toBe(true);
     expect(state.requestKeys.every((key) => !key.includes("@"))).toBe(true);
@@ -340,7 +344,10 @@ describe("handleMagicLinkRequest (POST /auth/magic-link)", () => {
     const response = await handleMagicLinkRequest({ request, ports: state.ports });
 
     expect(response.status).toBe(303);
-    expect(state.limiterKeys).toEqual([{ host: HOST, material: "magic-link|owner1@company1.test" }]);
+    expect(state.limiterKeys).toEqual([
+      { host: HOST, material: "signin-ip|missing-ip" },
+      { host: HOST, material: "magic-link|owner1@company1.test|missing-ip" },
+    ]);
     expect(state.sent[0]?.redirectTo.startsWith(`https://${HOST}/auth/callback`)).toBe(true);
     // The hostile headers are not echoed into any decision the handler makes or returns.
     expect(response.headers.get("location")).not.toContain("company2");

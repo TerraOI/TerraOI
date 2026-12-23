@@ -73,6 +73,7 @@ const ports: MagicLinkRequestPorts & MagicLinkCallbackPorts & LoginViewPorts = {
   sessionStore: () => store,
   tokenCipher: () => CIPHER,
   rateLimitKey: async ({ host, material }) => `${host}|${material}`,
+  allowIpRequest: async () => true,
   allowRequest: async () => true,
   findHost: async (host) =>
     host === HOST ? { organisationId: C1, organisationStatus: "active" } : host === OTHER_HOST ? { organisationId: C2, organisationStatus: "active" } : null,

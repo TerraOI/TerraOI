@@ -32,6 +32,7 @@ const env = {
   SUPABASE_URL: BASE,
   SUPABASE_ANON_KEY: ANON,
   IDENTITY_RATE_LIMITER: { limit: async ({ key }: { key: string }) => ({ success: key.startsWith("key") }) },
+  IDENTITY_IP_RATE_LIMITER: { limit: async ({ key }: { key: string }) => ({ success: key.startsWith("key") }) },
 };
 
 async function sha256Url(value: string): Promise<string> {
@@ -301,6 +302,14 @@ describe("buildIdentityPorts — limiter, secrets and the #37 seam", () => {
     const wired = buildIdentityPorts(env);
     expect(await wired.allowRequest("key-abc")).toBe(true);
     expect(await wired.allowRequest("other")).toBe(false);
+  });
+
+  it("refuses to rate limit by IP without the IP limiter binding (#547)", async () => {
+    const ports = buildIdentityPorts({ ...env, IDENTITY_IP_RATE_LIMITER: undefined });
+    await expect(ports.allowIpRequest("key-abc")).rejects.toThrow(/IDENTITY_IP_RATE_LIMITER/);
+    const wired = buildIdentityPorts(env);
+    expect(await wired.allowIpRequest("key-abc")).toBe(true);
+    expect(await wired.allowIpRequest("other")).toBe(false);
   });
 
   it("reports no signing secret when the binding is absent", () => {

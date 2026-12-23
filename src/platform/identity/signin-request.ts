@@ -36,9 +36,19 @@ export interface HostLookupPorts {
  * Which state-changing sign-in endpoint is asking for a rate-limit key. Each method gets its own
  * material dimension so a flood on one cannot lock the others out for the whole tenant (B2 / N4 on
  * #181): Entra starts are keyed on the client IP, and address-bearing forms are keyed on
- * `method|<canonical-email-or-invalid-address>`. Used for limiting only — never for tenancy.
+ * `method|<canonical-email-or-invalid-address>|<CF-Connecting-IP>`. The client IP is part of the email
+ * key (#547) so one outsider repeating a colleague's address spends only that outsider IP's share of
+ * the email key. Used for limiting only — never for tenancy.
  */
 export type SignInLimitMethod = "magic-link" | "password" | "password-reset" | "entra-start";
+
+/** #547: 5 sign-in requests per 60 seconds per email key. Declared in `wrangler.jsonc`. */
+export const SIGNIN_EMAIL_LIMIT = { limit: 5, period: 60 } as const;
+/**
+ * #547: the per-IP sign-in limit, checked before the email key. 120 per 60 seconds leaves an office
+ * behind one address room to sign in, and still bounds how many email-key increments one IP can make.
+ */
+export const SIGNIN_IP_LIMIT = { limit: 120, period: 60 } as const;
 
 export interface SignInRequestPorts extends HostLookupPorts {
   signingSecret(): string | null;
@@ -48,6 +58,11 @@ export interface SignInRequestPorts extends HostLookupPorts {
    */
   rateLimitKey(input: { host: string; material: string }): Promise<string>;
   allowRequest(key: string): Promise<boolean>;
+  /**
+   * The per-IP sign-in limit (#547). Checked before `allowRequest`, so a request the IP limit refuses
+   * never increments the email key. A missing binding throws, and the caller refuses sign-in.
+   */
+  allowIpRequest(key: string): Promise<boolean>;
 }
 
 export type GuardedFormRequest =
@@ -107,6 +122,10 @@ export async function readGuardedFormRequest(input: {
   // a second identity. The limiter dimension is method-scoped (see `limitMaterial`) so address-less
   // and per-method budgets do not collapse onto HMAC(host|"invalid-address").
   const email = canonicalEmail(form.get("email"));
+  // #547: the per-IP limit is checked first. A request it refuses never reaches the email key.
+  const ipLimit = await checkIpRateLimit({ host, request: input.request, ports });
+  if (ipLimit === "limited") return { ok: false, response: loginRedirect(host, "rate_limited", []) };
+  if (ipLimit === "unavailable") return { ok: false, response: loginRedirect(host, "unavailable", []) };
   const material = limitMaterial(input.limitMethod, email, input.request);
   // A limiter that cannot answer is not a "rate_limited" answer about this address (T-102, AUD-001).
   const limit = await checkRateLimit({ host, material, ports });
@@ -183,12 +202,34 @@ export async function checkRateLimit(input: {
   }
 }
 
+/**
+ * The per-IP half of #547. The key is the edge's `CF-Connecting-IP` only. `limited` is the same
+ * refusal the email limit gives; `unavailable` is a missing or failing IP limiter.
+ */
+export async function checkIpRateLimit(input: {
+  host: string;
+  request: Request;
+  ports: Pick<SignInRequestPorts, "rateLimitKey" | "allowIpRequest">;
+}): Promise<"allowed" | "limited" | "unavailable"> {
+  let step = "rateLimitKey";
+  try {
+    const key = await input.ports.rateLimitKey({ host: input.host, material: `signin-ip|${connectingIp(input.request)}` });
+    step = "allowIpRequest";
+    if (typeof input.ports.allowIpRequest !== "function") throw new Error("IDENTITY_IP_RATE_LIMITER binding missing");
+    return (await input.ports.allowIpRequest(key)) ? "allowed" : "limited";
+  } catch {
+    logIdentityBackendFault(input.host, step);
+    return "unavailable";
+  }
+}
+
 /** Limiting material only — never fed into tenancy, membership or provider calls. */
 export function limitMaterial(method: SignInLimitMethod, email: string | null, request: Request): string {
   if (method === "entra-start") {
     return `entra-start|${connectingIp(request)}`;
   }
-  return `${method}|${email ?? "invalid-address"}`;
+  // #547: the email key is scoped to the client IP, so one IP cannot spend another IP's share of it.
+  return `${method}|${email ?? "invalid-address"}|${connectingIp(request)}`;
 }
 
 /**

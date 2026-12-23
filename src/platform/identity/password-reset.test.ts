@@ -101,6 +101,7 @@ function requestHarness(overrides: Partial<RequestHarness> = {}): RequestHarness
     findHost: async (host) =>
       host === HOST_A ? { organisationId: C1, organisationStatus: "active" } : host === HOST_B ? { organisationId: "22222222-2222-4222-8222-222222222222", organisationStatus: "active" } : null,
     rateLimitKey: async ({ host, material }) => `${host}|${material}`,
+    allowIpRequest: async () => true,
     allowRequest: async () => state.allowRequest,
     sendPasswordRecovery: async (input) => {
       if (state.boom) throw new Error("provider unavailable");
