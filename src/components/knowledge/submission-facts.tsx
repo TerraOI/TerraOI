@@ -5,7 +5,8 @@ import styles from "./submission-queue.module.css";
 
 const KIND_LABEL: Record<KnowledgeSubmissionItem["kind"], string> = {
   note: "Note",
-  answer: "Saved answer",
+  // The browser chose this kind and wrote the text; the server does not compare it with the run (#747 N1).
+  answer: "Saved from chat",
   correction: "Correction",
 };
 

@@ -72,6 +72,12 @@ describe("SubmissionQueue: what a reviewer sees", () => {
     expect(card(/Library/).getByText("None")).toBeTruthy();
   });
 
+  it("labels a note saved from chat as text from the chat, not as a checked answer (#747 N1)", () => {
+    render(<SubmissionQueue owner="member-a" load={ready(item({ kind: "answer" }))} />);
+    expect(screen.getByText("Saved from chat")).toBeTruthy();
+    expect(screen.queryByText("Saved answer")).toBeNull();
+  });
+
   it("lists a source version cited twice once", () => {
     render(<SubmissionQueue owner="member-a" load={ready(item({ citedSourceVersionIds: [VERSION, VERSION] }))} />);
     expect(screen.getAllByText(VERSION)).toHaveLength(1);
