@@ -9,7 +9,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(32);
+select plan(36);
 
 -- ---------------------------------------------------------------- helpers
 -- The answer in returned order, '' for no rows, or the SQLSTATE of a refusal. No scope is carried in.
@@ -214,12 +214,44 @@ select is(pg_temp.queue('11111111-1111-4111-8111-111111111111'), '02,01',
   '29 a reviewer who left Site A no longer sees its documents');
 reset role;
 
--- ---------------------------------------------------------------- 30-32 archived project, and the cut
+-- ---------------------------------------------------------------- 30-33 a bound source, a rejected version, the cap
+-- 09 waits in the tenant-wide collection, but its source is bound to Site A. 0a was rejected in review.
+select pg_temp.mk('09', '51000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-0000000000a2', 'awaiting_review', 50, 1);
+insert into public.source_acl_bindings (organisation_id, source_id, project_id) values
+  ('11111111-1111-4111-8111-111111111111', '61000000-0000-4000-8000-000000053009', '41000000-0000-4000-8000-000000000001');
+select pg_temp.mk('0a', '51000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-0000000000a2', 'failed', 51, 1);
+-- 0b: one passage longer than the excerpt may be. 0c: two passages that together pass the cap.
+select pg_temp.mk('0b', '51000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-0000000000a2', 'awaiting_review', 52, 0);
+select pg_temp.mk('0c', '51000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-0000000000a2', 'awaiting_review', 53, 0);
+insert into public.knowledge_chunks (organisation_id, source_version_id, chunk_index, locator, body_text, data_class)
+select v.organisation_id, v.id, 0, '{"page": 1}', repeat('x', 4500), v.data_class
+  from public.source_versions v where v.id = '71000000-0000-4000-8000-00000005300b';
+insert into public.knowledge_chunks (organisation_id, source_version_id, chunk_index, locator, body_text, data_class)
+select v.organisation_id, v.id, g.i, '{"page": 1}', repeat('y', 3000), v.data_class
+  from public.source_versions v, generate_series(0, 1) as g(i)
+ where v.id = '71000000-0000-4000-8000-00000005300c';
+set local role authenticated;
+select is(pg_temp.queue('11111111-1111-4111-8111-111111111111'), '02,01,0b,0c',
+  '30 a source bound to Site A inside a tenant-wide collection stays hidden from a reviewer outside Site A');
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+select is(pg_temp.queue('11111111-1111-4111-8111-111111111111'), '02,01,03,04,09,0b,0c',
+  '31 a Site A member sees that bound source, and a rejected (failed) version is not in the queue');
+select is((select char_length(l.excerpt)::text || '|' || (l.excerpt = repeat('x', 4000))::text
+             from public.list_knowledge_review_queue_v1('11111111-1111-4111-8111-111111111111') l
+            where l.source_version_id = '71000000-0000-4000-8000-00000005300b'), '4000|true',
+  '32 the excerpt is cut at 4,000 characters');
+select is((select char_length(l.excerpt)::text || '|' || (l.excerpt = repeat('y', 3000) || E'\n\n' || repeat('y', 998))::text
+             from public.list_knowledge_review_queue_v1('11111111-1111-4111-8111-111111111111') l
+            where l.source_version_id = '71000000-0000-4000-8000-00000005300c'), '4000|true',
+  '33 and the cap counts the joined passages, separators included');
+reset role;
+
+-- ---------------------------------------------------------------- 34-36 archived project, and the cut
 update public.projects set status = 'archived' where id = '41000000-0000-4000-8000-000000000001';
 set local role authenticated;
 set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
 select is(pg_temp.uploads('11111111-1111-4111-8111-111111111111'), '5101',
-  '30 an archived project''s collection takes no more uploads from the page');
+  '34 an archived project''s collection takes no more uploads from the page');
 reset role;
 select pg_temp.mk(g.n::text, '51000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-0000000000a2',
                   'awaiting_review', 100 + g.n, 0)
@@ -227,11 +259,11 @@ select pg_temp.mk(g.n::text, '51000000-0000-4000-8000-000000000001', '00000000-0
 set local role authenticated;
 select is((select count(*)::text || bool_and(l.has_more)::text
              from public.list_knowledge_review_queue_v1('11111111-1111-4111-8111-111111111111') l), '50true',
-  '31 51 waiting versions come back as 50, and every row says there are more');
+  '35 51 waiting versions come back as 50, and every row says there are more');
 select is((select passage_count || coalesce(excerpt, '-')
              from public.list_knowledge_review_queue_v1('11111111-1111-4111-8111-111111111111') l
             where l.source_version_id = '71000000-0000-4000-8000-000000053010'), '0-',
-  '32 a version with no passages is listed with none');
+  '36 a version with no passages is listed with none');
 reset role;
 
 select * from finish();
