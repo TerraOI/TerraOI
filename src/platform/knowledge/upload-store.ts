@@ -3,11 +3,13 @@ import { z } from "zod";
 import type { TenantContext } from "@/contracts/tenant-context";
 import { withTenantRpc, type TenantRpcConfig } from "@/platform/tenancy/tenant-rpc";
 
-import type {
-  BeginSessionResult,
-  RegisterResult,
-  UploadSession,
-  UploadStore,
+import {
+  UPLOAD_VERSION_STATES,
+  type BeginSessionResult,
+  type RegisterResult,
+  type UploadSession,
+  type UploadStatus,
+  type UploadStore,
 } from "./upload-session";
 /**
  * Postgres `UploadStore` over the capture RPCs (#37(b), FAQ-0011, #163).
@@ -48,6 +50,11 @@ const RegisterRow = z.strictObject({
   o_source_version_id: z.uuid(),
   o_state: z.string().min(1),
   o_already_uploaded: z.boolean(),
+});
+
+const StatusRow = z.strictObject({
+  o_version_state: z.enum(UPLOAD_VERSION_STATES),
+  o_waiting_for_box: z.boolean(),
 });
 
 function asRows(data: unknown): unknown[] {
@@ -174,6 +181,25 @@ export function createPostgresUploadStore(deps: PostgresUploadStoreDeps): Upload
     },
 
     findSession,
+
+    async findStatus(cmd): Promise<UploadStatus | null> {
+      const outcome = await withTenantRpc(
+        deps.context,
+        "knowledge_upload_status_v1",
+        { p_upload_session_id: cmd.uploadId },
+        deps.accessToken,
+        deps.rpc,
+      );
+      if (!outcome.ok) {
+        if (outcome.kind === "tenancy") return null;
+        throw new Error("knowledge_upload_status_v1 unavailable");
+      }
+      const rows = asRows(outcome.data);
+      if (rows.length === 0) return null;
+      const parsed = StatusRow.safeParse(rows[0]);
+      if (!parsed.success) throw new Error("knowledge_upload_status_v1 shape mismatch");
+      return { versionState: parsed.data.o_version_state, waitingForBox: parsed.data.o_waiting_for_box };
+    },
 
     async registerVersion(cmd): Promise<RegisterResult> {
       const outcome = await withTenantRpc(

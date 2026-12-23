@@ -1622,6 +1622,11 @@ isOneToOne: false
               "allowed": boolean,"collection_id": string,"collection_name": string,"project_id": string,"refused_reason": string
             }[]
                            },
+"knowledge_upload_status_v1":
+{ Args: { "p_organisation_id": string,"p_upload_session_id": string }; Returns: {
+              "o_version_state": string,"o_waiting_for_box": boolean
+            }[]
+                           },
 "list_authorized_experts_v1":
 { Args: { "p_organisation_id": string }; Returns: {
               "expert_key": string,"expert_version": string,"service_key": string,"status": string
