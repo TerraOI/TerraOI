@@ -197,7 +197,9 @@ export function ChatPanel({ experts, notice, initial, onAnswerDelivered }: ChatP
         setTurns((current) => {
           const next = [...current];
           const last = next[next.length - 1];
-          if (last !== undefined && last.role === "assistant") next[next.length - 1] = { role: "assistant", answer: frame.answer, progress: last.progress };
+          if (last !== undefined && last.role === "assistant") {
+            next[next.length - 1] = { role: "assistant", answer: frame.answer, progress: last.progress, ...(frame.persisted ? {} : { unsaved: true as const }) };
+          }
           return next;
         });
         onAnswerDelivered?.();
@@ -291,11 +293,11 @@ export function ChatPanel({ experts, notice, initial, onAnswerDelivered }: ChatP
                     <p className={styles.meta} role="note">
                       {turn.notice === "withheld"
                         ? "This answer is no longer available to you because its sources are no longer readable to you."
-                        : "This answer is not available."}
+                        : "No answer is available yet. Reload this page later, or ask again."}
                     </p>
                   </div>
                 )}
-                {turn.answer !== null && <AnswerBlock answer={turn.answer} reducedSearch={reducedSearch(turn.progress)} />}
+                {turn.answer !== null && <AnswerBlock answer={turn.answer} reducedSearch={reducedSearch(turn.progress)} saved={turn.unsaved !== true} />}
               </>
             )}
           </li>
@@ -319,8 +321,9 @@ export function ChatPanel({ experts, notice, initial, onAnswerDelivered }: ChatP
  * never reaches this block. A resumed turn starts unrated: no read of the stored rating exists yet.
  * "Save as knowledge" stays absent until its audience picker exists (#307, D-53).
  */
-function AnswerBlock({ answer, reducedSearch: reduced }: { answer: Answer; reducedSearch: boolean }) {
-  const rateable = answer.status !== "unavailable";
+function AnswerBlock({ answer, reducedSearch: reduced, saved }: { answer: Answer; reducedSearch: boolean; saved: boolean }) {
+  // rate_answer_v1 rates only a finished, saved run, and never an outage (#446, #682).
+  const rateable = saved && answer.status !== "unavailable";
   return (
     <div className={styles.answer} data-status={answer.status}>
       <p className={styles.summary}>{answer.summary}</p>

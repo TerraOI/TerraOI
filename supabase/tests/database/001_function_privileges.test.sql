@@ -191,6 +191,9 @@ select is_empty($$
            -- querying role (it answers only about the caller's own open session).
            ('public.find_upload_session_v1(uuid, uuid)'::regprocedure),
            ('public.user_may_access_knowledge_object(text)'::regprocedure),
+           -- T-211 (`20261223110000_upload_status_read.sql`): the uploader's own status read (SECURITY
+           -- INVOKER, `p_organisation_id` first). 043.
+           ('public.knowledge_upload_status_v1(uuid, uuid)'::regprocedure),
            ('public.create_collection_v1(uuid, text, text, text, uuid, text)'::regprocedure),
            ('public.update_collection_v1(uuid, uuid, text)'::regprocedure),
            ('public.load_public_brand(text)'::regprocedure),
@@ -266,7 +269,7 @@ select is_empty($$
            ('public.submit_employee_knowledge_v1(uuid, uuid, text, text, text, uuid[], uuid, timestamptz)'::regprocedure),
            ('public.review_knowledge_submission_v1(uuid, uuid, text, text)'::regprocedure),
            ('public.withdraw_knowledge_submission_v1(uuid, uuid)'::regprocedure),
-           -- T-302b (`20261223074000_list_knowledge_submissions.sql`, #307, ADR-0017): own list and reviewer
+           -- T-302b (`20261223131000_list_knowledge_submissions.sql`, #307, ADR-0017): own list and reviewer
            -- queue. SECURITY INVOKER, `p_organisation_id` first, scope set inside; 088.
            ('public.list_knowledge_submissions_v1(uuid, text)'::regprocedure),
            -- T-302 (`20261203216000_submission_audience_containment.sql`): FAQ-0018 audience read for
