@@ -820,8 +820,8 @@ select matches(pg_temp.try_submit('11111111-1111-4111-8111-111111111111',
   '93 a note with text inside the whitespace is accepted (control for 89-91)');
 reset role;
 
--- ================================================================ 94-106 the read applies the class rule (#307)
--- `20261223080000_audience_read_data_class.sql`. The read marks a collection not allowed when its
+-- ================================================================ 94-108 the read applies the class rule (#307)
+-- `20261223132000_audience_read_data_class.sql`. The read marks a collection not allowed when its
 -- class is below the class the submit would compute (submission_data_class). Fixtures (as the
 -- migration owner, after 44-45 so their collection counts hold): an `internal` Field-notes collection
 -- and a client_confidential Field-notes version, so class can refuse where containment allows. The

@@ -274,7 +274,7 @@ select is_empty($$
            -- `20261203219000_submission_derived_citations.sql` (FAQ-0025) replaced it with this
            -- signature, which takes the run id the submit derives citations from.
            ('public.knowledge_submission_audiences_v1(uuid, uuid[], uuid)'::regprocedure),
-           -- T-302, #307 (`20261223080000_audience_read_data_class.sql`): the class rule shared by the
+           -- T-302, #307 (`20261223132000_audience_read_data_class.sql`): the class rule shared by the
            -- submit and that read. SECURITY INVOKER, so it answers only from rows the caller can see.
            ('public.submission_data_class(text, uuid, uuid[])'::regprocedure),
            -- T-213 PR-3 (`20261126130000_review_reclass.sql`): atomic data-class raise (#21).

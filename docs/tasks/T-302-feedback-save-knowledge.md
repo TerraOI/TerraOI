@@ -43,11 +43,11 @@ normal versioned source. Chat text never becomes company fact by itself (§7.4).
   FAQ-0025 cases it adds to `087`, and its FAQ-0025 edits to T-302b's `087` tests 7, 15 and 21 (#349;
   review N1 calls 15 by its section header, 12). The D-62 migration `20261203223000_submission_run_class_floor.sql`
   ([#365](https://github.com/TerraOI/TerraOI/pull/365)) is wyuinline's and is not claimed here
-- one migration `supabase/migrations/20261223080000_audience_read_data_class.sql` (owner approval
-  2026-12-22, [#307](https://github.com/TerraOI/TerraOI/issues/307)): the audience read applies the
+- one migration `supabase/migrations/20261223132000_audience_read_data_class.sql` (owner approval:
+  [#307 ruling](https://github.com/TerraOI/TerraOI/issues/307#issuecomment-7998559543), row 6): the audience read applies the
   submit's data-class rule through the shared `submission_data_class`. It restates
   `submit_employee_knowledge_v1` with only its class block changed. Plus the helper's row in
-  `001_function_privileges.test.sql` and `087` tests 94-106
+  `001_function_privileges.test.sql` and `087` tests 94-108
 - in `src/platform/knowledge/` ([FAQ-0026](../FAQ.md)), shared with T-302b:
   - the `knowledge_submission_audiences_v1` client and the `audience_refused` DETAIL classifier in
     `submission-rpc.ts`;
