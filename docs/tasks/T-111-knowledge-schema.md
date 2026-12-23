@@ -34,22 +34,45 @@ and E1 is decided for every tenant, so each index is `cleared_for = {public, int
 client_confidential}`. The seeded rows carry that value; fixtures stay synthetic.
 
 ## Acceptance tests (write first, pgTAP)
-- [ ] guardrails 000 still pass (RLS everywhere, `search_path` pinned in every SECURITY DEFINER function)
-- [ ] composite `(id, organisation_id)` unique keys everywhere; a chunk pointing at another tenant's
+Evidence added 2026-12-22. `NNN` is `supabase/tests/database/NNN_*.test.sql`, then the pgTAP test number
+and its line. pgTAP runs only in CI's `database` job, green on main `c39211aa` ([run
+51222486206](https://github.com/TerraOI/TerraOI/actions/runs/51222486206)). An open box names what is still unproven.
+
+- [x] guardrails 000 still pass (RLS everywhere, `search_path` pinned in every SECURITY DEFINER function)
+      — 000: both assertions (`:15` RLS on every public table, `:28` every SECURITY DEFINER function pins
+      `search_path`)
+- [x] composite `(id, organisation_id)` unique keys everywhere; a chunk pointing at another tenant's
       source version fails with an FK violation (`23503`)
+      — 020: 3-4 (`:337`, `:352`, the eight knowledge tables), 59 (`:656`, `23503`)
 - [ ] negative: `authenticated` has no `insert`, `update` or `delete` on any knowledge table (`42501`),
       while the scoped RPCs succeed for a permitted member (#13(1))
-- [ ] negative: a company1 member cannot select company2 collections/sources/chunks, and a member whose
+      — not ticked: no test covers every knowledge table: `chunk_embeddings`, `embedding_indexes`,
+      `ingestion_jobs` and `outbox_events` have no insert or update check, and delete is checked on two
+      tables. Proven: 020: 6-7 (`:361`, `:370`), `42501` at run time 23-29 (`:471`-`:483`), 33 (`:503`);
+      the RPCs succeed for an admin 025: 15-16 (`:305`, `:307`), 33 (`:432`)
+- [x] negative: a company1 member cannot select company2 collections/sources/chunks, and a member whose
       membership is suspended sees nothing
-- [ ] negative: `data_class = 'restricted'` cannot be created in M1 (check or trigger mirroring
+      — 020: 18 (`:459`), 20 (`:464`), 22 (`:469`), 37 (`:522`); suspended 43-44 (`:571`, `:573`)
+- [x] negative: `data_class = 'restricted'` cannot be created in M1 (check or trigger mirroring
       `isIngestibleInM1`); a `client_confidential` collection without a project is rejected
+      — 020: 53-54 (`:644`, `:646`); through the RPC too 025: 24-25 (`:360`, `:363`)
 - [ ] negative: source version rows are immutable (an UPDATE of payload/hash/text is refused;
       corrections are new versions)
+      — not ticked: no test tries to rewrite a version's `payload`. Proven: 020: text 60 (`:673`), hash
+      61 (`:675`)
 - [ ] negative: a vector for a class outside the index's `cleared_for` is refused, and `restricted` is
       never embedded (#6, ADR-0007)
+      — not ticked: the `restricted` half has no direct test: no vector is attempted for a `restricted`
+      chunk, and nothing shows `cleared_for` refusing `restricted`. Proven: 020: 72 (`:729`, a class
+      outside `cleared_for`); `restricted` cannot be created or queued 53 (`:644`), 78 (`:741`), nor
+      written as a chunk 036: 23 (`:720`)
 - [ ] the state set matches `received → validating → extracting → indexing → awaiting_review → published`
       plus `quarantined/failed/superseded/revoked/deleting/deleted`; an out-of-set value is rejected
-- [ ] outbox: one source version inserts exactly one outbox event; a rolled-back transaction inserts none
+      — not ticked: no test compares the allowed set with this list, or accepts each listed state.
+      Proven: 020: an out-of-set value is rejected 67 (`:694`); published to superseded 68 (`:696`);
+      revoked is not republished 70 (`:700`)
+- [x] outbox: one source version inserts exactly one outbox event; a rolled-back transaction inserts none
+      — 020: 45 (`:591`), 48 (`:606`); a later state update adds no second event 47 (`:601`)
 
 ## Done evidence
 `pnpm db:reset && pnpm db:test` (or the CI `database` job when the machine has no Docker),

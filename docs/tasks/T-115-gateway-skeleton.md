@@ -54,23 +54,42 @@ on it) but never reorders what remains: each task class has its own order in
 clearance is never relaxed to find a verifier.
 
 ## Acceptance tests (write first)
-- [ ] positive: `public` compose walks local box → Workers AI and reports which tier answered
-- [ ] negative: a `client_confidential` payload never reaches DeepSeek or OpenRouter, and never
+Evidence added 2026-12-22: `file:line` of the test, under `src/platform/gateway/` unless a path is given; these run in
+CI's `verify` job, green on main `c39211aa` ([run
+51222486206](https://github.com/TerraOI/TerraOI/actions/runs/51222486206)). An open box names what is still unproven.
+
+- [x] positive: `public` compose walks local box → Workers AI and reports which tier answered
+      — `call.test.ts:137`
+- [x] negative: a `client_confidential` payload never reaches DeepSeek or OpenRouter, and never
       reaches Workers AI unless the tenant explicitly added it (which `narrowClearance` cannot do)
-- [ ] negative: a `restricted` payload with the local box offline returns `unavailable` — it does
+      — `call.test.ts:400` (zero calls to Workers AI, DeepSeek and OpenRouter, under a tenant policy that
+      lists them); `route.test.ts:109`, `:122`
+- [x] negative: a `restricted` payload with the local box offline returns `unavailable` — it does
       not fall through to any cloud provider
-- [ ] negative: for `verify` the first eligible provider is **Claude**, and no local-box verifier is
+      — `call.test.ts:449`; `box-offline-drill.test.ts:132`
+- [x] negative: for `verify` the first eligible provider is **Claude**, and no local-box verifier is
       selected before an F35-passing second model is configured on the box (#9)
-- [ ] negative: `verify` never selects the provider that composed the answer, and never a tier
+      — `route.test.ts:329`, `:348`
+- [x] negative: `verify` never selects the provider that composed the answer, and never a tier
       below `minVerifierTier`; with no eligible verifier, `requirement` claims are withheld and the
       answer degrades to `partial`
-- [ ] advance on connection failure, timeout, 429, 5xx, context overflow and invalid structured
+      — `route.test.ts:377`, `:394`; withheld and `partial`: `src/platform/agents/compose.test.ts:777`,
+      `:932`
+- [x] advance on connection failure, timeout, 429, 5xx, context overflow and invalid structured
       output; a circuit opens after repeated failures and closes after a successful health check
-- [ ] every attempt is metered in units even on free tiers, and each attempt has a reservation
+      — `call.test.ts:174` (one case per kind); `circuit.test.ts:14`, `:43`; `route.test.ts:443`
+- [x] every attempt is metered in units even on free tiers, and each attempt has a reservation
       before the call and a reconciliation after (ambiguous timeout counts as potentially billed)
+      — `call.test.ts:504` (the free local box included), `:533`
 - [ ] failure: no secrets in logs; provider names are absent from employee-visible output
-- [ ] pass 1: a claim citing a chunk id that was not retrieved in this run, a span that does not
+      — not ticked: "no secrets in logs" is proven for the health pass only (`health.test.ts:205`); no
+      test reads the console across a gateway call. Proven: provider names `call.test.ts:1136`, `:1226`;
+      no key in what an adapter returns `adapters.test.ts:136`, `claude-adapter.test.ts:197`, `:211`
+- [x] pass 1: a claim citing a chunk id that was not retrieved in this run, a span that does not
       exist in that chunk version, or a quoted text that is not verbatim → rejected
+      — `verify-binding.test.ts:156`, `:166`, `:174`, `:182`. Since ADR-0008 the span is derived from the
+      quote and a model cannot send one (`:78`, `:93`), so a span that does not exist is a quote that is
+      not found
 
 ## Done evidence
 `pnpm verify`; staging: kill the local box (or point the tunnel at nothing) and show the chain

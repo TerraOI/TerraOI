@@ -1,6 +1,6 @@
 ﻿# T-114 `search_corpus_v1`: hybrid retrieval under RLS
 
-Lane: 2 (shared path) · Week: 1 · Protected: yes (`supabase/migrations/`) · Depends on: T-111, T-113 · Status: in progress (wyuinline) — **code complete; staging evidence owed** (COORDINATION §6a; [#396](https://github.com/TerraOI/TerraOI/issues/396)). On `main`: SQL [#160](https://github.com/TerraOI/TerraOI/pull/160), typed client [#162](https://github.com/TerraOI/TerraOI/pull/162), Recall@10 scorer harness [#209](https://github.com/TerraOI/TerraOI/pull/209); R-1 ([#298](https://github.com/TerraOI/TerraOI/issues/298)) closed by [#496](https://github.com/TerraOI/TerraOI/pull/496), merged 2026-12-16. Open: [#495](https://github.com/TerraOI/TerraOI/pull/495) (conflicting authorities, [#455](https://github.com/TerraOI/TerraOI/issues/455)). Owed: a **real-database** Recall@10 baseline (seeded corpus + `search_corpus_v1` for both lanes; owner a T-114 follow-up or T-403, see Out of scope / N2) and staging cross-tenant query evidence (T-004 §20.8). No acceptance box naming a measurement or staging run is ticked.
+Lane: 2 (shared path) · Week: 1 · Protected: yes (`supabase/migrations/`) · Depends on: T-111, T-113 · Status: in progress (wyuinline) — **code complete; staging evidence owed** (COORDINATION §6a; [#396](https://github.com/TerraOI/TerraOI/issues/396)). On `main`: SQL [#160](https://github.com/TerraOI/TerraOI/pull/160), typed client [#162](https://github.com/TerraOI/TerraOI/pull/162), Recall@10 scorer harness [#209](https://github.com/TerraOI/TerraOI/pull/209); R-1 ([#298](https://github.com/TerraOI/TerraOI/issues/298)) closed by [#496](https://github.com/TerraOI/TerraOI/pull/496), merged 2026-12-16. Conflicting authorities [#495](https://github.com/TerraOI/TerraOI/pull/495) ([#455](https://github.com/TerraOI/TerraOI/issues/455)), merged 2026-12-18. No open PR. Owed: a **real-database** Recall@10 baseline (seeded corpus + `search_corpus_v1` for both lanes; owner a T-114 follow-up or T-403, see Out of scope / N2) and staging cross-tenant query evidence (T-004 §20.8). No acceptance box naming a measurement or staging run is ticked.
 Plan refs: §8.1–§8.3, §6.2; F16, F08
 
 ## Supervisor rulings to apply (2026-12-05)
@@ -36,18 +36,40 @@ and plan §8.2: `p_organisation_id` (host-derived), `p_service_keys`, `p_project
 [`EvidenceRef`](../../src/contracts/answer.ts).
 
 ## Acceptance tests (write first, pgTAP + unit)
-- [ ] positive: an exact equipment model / provision number query returns the right chunk with its
+Evidence added 2026-12-22. `NNN` is `supabase/tests/database/NNN_*.test.sql`, then the pgTAP test number
+and its line. pgTAP runs only in CI's `database` job, green on main `c39211aa` ([run
+51222486206](https://github.com/TerraOI/TerraOI/actions/runs/51222486206)). All are in 037. An open box names what is still unproven.
+
+- [x] positive: an exact equipment model / provision number query returns the right chunk with its
       page locator before any vector search
-- [ ] negative: the same question from another tenant returns zero rows; a project-restricted
+      — 037: 8-11 (`:266`-`:279`: the exact hit is first, from the text lane alone, ahead of the vector
+      lane's first, with page 18)
+- [x] negative: the same question from another tenant returns zero rows; a project-restricted
       source is absent for a non-member and present for a member
+      — 037: 20-22 (`:341`-`:349`); project audience 25-26 (`:394`, `:398`)
 - [ ] negative: with no transaction scope set the RPC raises rather than searching the whole tenant
-- [ ] negative: passing a `p_collection_ids` value the user may not read narrows to nothing — it
+      — not ticked: the [#163](https://github.com/TerraOI/TerraOI/issues/163) ruling above replaced this
+      behaviour, and the box still has its first wording: with no scope set the RPC now scopes itself
+      instead of raising. Proven under the ruling: 037: it scopes itself and reads only that tenant 30
+      (`:425`), 73 (`:801`); a missing organisation is `22023` 31 (`:428`); a foreign one is `28000` 32
+      (`:431`), 74 (`:804`); a different scope already in force is refused 76 (`:829`)
+- [x] negative: passing a `p_collection_ids` value the user may not read narrows to nothing — it
       never widens, and an invalid `p_project_id` is an error, not a silently dropped filter
-- [ ] negative: an index id that does not match the pinned model/dimension/metric is rejected
-- [ ] failure: embedding route unavailable → `lexical_only` results labeled as degraded, still
+      — 037: 29 (`:409`), 24 (`:356`); project ids 35-37 (`:493`-`:499`, `42501`)
+- [x] negative: an index id that does not match the pinned model/dimension/metric is rejected
+      — 037: 40 (`:508`, dimensions), 41 (`:511`, a vector with no index), 42 (`:514`, another tenant's
+      index), 43 (`:517`, a retired generation), with 39 (`:505`) as the accepted control. Model and
+      metric belong to the index row, so the call can differ from them only through the index id or the
+      dimensions
+- [x] failure: embedding route unavailable → `lexical_only` results labeled as degraded, still
       fully authorized; a database error is distinguishable from a legitimate empty result
-- [ ] revoked source stops returning results immediately (no re-index needed)
+      — 037: 15-18 (`:295`-`:308`); error against empty 60 (`:671`), 21 (`:345`)
+- [x] revoked source stops returning results immediately (no re-index needed)
+      — 037: 46-48 (`:559`-`:568`)
 - [ ] recall on the synthetic fixture set is measured and printed (Recall@10 baseline, plan §8.3)
+      — not ticked: only the scorer harness exists ([#209](https://github.com/TerraOI/TerraOI/pull/209)).
+      The baseline needs a seeded corpus, which is T-315's, and a run against a real database (see the
+      Status line)
 
 ## Done evidence
 `pnpm db:test`; `pnpm verify`; staging: the same query on company1 returns evidence rows and on
