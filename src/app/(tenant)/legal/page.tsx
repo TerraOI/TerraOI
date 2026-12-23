@@ -27,8 +27,7 @@ export const dynamic = "force-dynamic";
  * island only. It is not the terraoi.app privacy notice (`/privacy`, T-130), which tenant hosts do
  * not serve.
  *
- * DRAFT: the owner approves the disclosure sentence before a customer sees it. The note shows in
- * every build until then.
+ * The owner approved both disclosure sentences on 2026-12-22 (#776). Changing either needs a new approval.
  */
 
 function identityEnv(): Partial<IdentityEnv> {
@@ -90,9 +89,6 @@ export default async function LegalPage() {
   return (
     <AuthShell brand={toSignInBrand(resolved.brand)} host={contract.hostDisplay}>
       <h1 className={styles.heading}>Legal information</h1>
-      <p className={styles.body} role="note">
-        Draft: this page is awaiting owner approval and may change.
-      </p>
       {contract.providerNameRequired && (
         <p className={styles.body}>
           <BrandFact kind="legal">

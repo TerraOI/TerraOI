@@ -116,10 +116,10 @@ describe("/legal on a tenant host (T-204, #65 category 3)", () => {
     expect(islands("legal")).toEqual([sentence("Company1")]);
   });
 
-  it("shows a draft note that does not name the provider", async () => {
+  it("carries no draft note: the owner approved the wording", async () => {
     await renderFor({ [ROUTED_HOST_HEADER]: HOST });
-    const note = screen.getByRole("note").textContent;
-    expect(note).toBe("Draft: this page is awaiting owner approval and may change.");
+    expect(screen.queryByRole("note")).toBeNull();
+    expect(screen.queryByText(/draft|awaiting/i)).toBeNull();
   });
 
   it("is one page without the workspace shell, so a signed-out visitor sees no sign-out or menu", async () => {
