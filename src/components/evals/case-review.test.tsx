@@ -146,6 +146,78 @@ describe("CaseReview (T-303)", () => {
     expect(alert.textContent).toContain("could not be saved");
   });
 
+  describe("focus after a failed decision (#836)", () => {
+    /** A decision that has not answered yet. Disabled controls lose focus at the next frame, as in a browser. */
+    function heldDecision() {
+      let answer: (outcome: CaseReviewOutcome) => void = () => undefined;
+      let fail: (reason: unknown) => void = () => undefined;
+      const onDecide = vi.fn(
+        () =>
+          new Promise<CaseReviewOutcome>((resolve, reject) => {
+            answer = resolve;
+            fail = reject;
+          }),
+      );
+      setup(onDecide);
+      return { onDecide, answer: (o: CaseReviewOutcome) => answer(o), fail: (r: unknown) => fail(r) };
+    }
+    const button = (name: string) => screen.getByRole("button", { name }) as HTMLButtonElement;
+    const focusLost = () => waitFor(() => expect(document.activeElement).toBe(document.body));
+
+    it("gives focus back to Approve when the decision is refused", async () => {
+      const decision = heldDecision();
+      button("Approve").focus();
+      fireEvent.click(button("Approve"));
+      await focusLost();
+      decision.answer({ ok: false, message: "Not now." });
+      await screen.findByRole("alert");
+      await waitFor(() => expect(document.activeElement).toBe(button("Approve")));
+    });
+
+    it("gives focus back to Reject when the decision fails, with the reason kept", async () => {
+      const decision = heldDecision();
+      const reason = screen.getByLabelText("Reason for rejecting") as HTMLInputElement;
+      fireEvent.change(reason, { target: { value: "Wrong section cited" } });
+      button("Reject").focus();
+      fireEvent.click(button("Reject"));
+      await focusLost();
+      decision.fail(new Error("offline"));
+      await screen.findByRole("alert");
+      await waitFor(() => expect(document.activeElement).toBe(button("Reject")));
+      expect(reason.value).toBe("Wrong section cited");
+    });
+
+    it("gives focus back to the reason field when it held focus as the decision began", async () => {
+      const decision = heldDecision();
+      const reason = screen.getByLabelText("Reason for rejecting") as HTMLInputElement;
+      fireEvent.change(reason, { target: { value: "Wrong section cited" } });
+      reason.focus();
+      fireEvent.click(button("Reject"));
+      await focusLost();
+      decision.answer({ ok: false, message: "Not now." });
+      await screen.findByRole("alert");
+      await waitFor(() => expect(document.activeElement).toBe(reason));
+    });
+
+    it("never takes focus from where the reviewer moved it during a decision", async () => {
+      const decision = heldDecision();
+      const elsewhere = document.body.appendChild(document.createElement("input"));
+      try {
+        button("Approve").focus();
+        fireEvent.click(button("Approve"));
+        await focusLost();
+        elsewhere.focus();
+        decision.answer({ ok: false, message: "Not now." });
+        await screen.findByRole("alert");
+        await waitFor(() => expect(button("Approve").disabled).toBe(false));
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(document.activeElement).toBe(elsewhere);
+      } finally {
+        elsewhere.remove();
+      }
+    });
+  });
+
   it("shows an empty state when there is nothing to review", () => {
     render(<CaseReview cases={[]} onDecide={ok} />);
     expect(screen.getByText(/No cases are waiting/)).toBeTruthy();
