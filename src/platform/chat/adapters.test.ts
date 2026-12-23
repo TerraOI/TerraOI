@@ -11,6 +11,7 @@ import {
   buildSessionReader,
   chatHttpDepsForRequest,
   chatPostgrestBase,
+  readChatPageState,
   type ChatSessionPorts,
 } from "./adapters";
 import { CONVERSATION_ID, ORG_COMPANY1, ORG_COMPANY2, RUN_ID, USER_A2, USER_ACCESS_TOKEN, contextFor } from "./chat-fixtures";
@@ -346,6 +347,36 @@ describe("buildSessionReader — the host comes from request.url only", () => {
     const read = buildSessionReader({});
     const request = new Request("https://company1.terraoi.app/api/chat", { method: "POST", headers: { cookie } });
     await expect(read(request)).resolves.toEqual({ ok: false, reason: "no_session" });
+  });
+
+  // T-117 PR-8: the picker filters by `permittedServiceKeys`, so the page's context must carry the
+  // same access read a chat turn gets (FAQ-0022), not the membership's empty lists.
+  it("readChatPageState fills the page context from the one access read, for the routed host only", async () => {
+    const { ports, cookie, hostsLookedUp, tokensUsed } = await harness();
+    const state = await readChatPageState(new Headers({ cookie, "x-toi-routed-host": "company1.terraoi.app" }), {}, {}, ports);
+
+    expect(state.kind).toBe("ready");
+    if (state.kind !== "ready") return;
+    expect(state.context.organisationId).toBe(ORG_COMPANY1);
+    expect(state.context.permittedServiceKeys).toEqual(["uav-compliance"]);
+    expect(state.context.policyRevision).toBe(4);
+    expect(state.accessToken).toBe(USER_ACCESS_TOKEN);
+    expect(hostsLookedUp).toEqual(["company1.terraoi.app"]);
+    expect(tokensUsed).toEqual([USER_ACCESS_TOKEN]);
+  });
+
+  it("readChatPageState blocks the page when the access read fails, rather than rendering with empty lists", async () => {
+    const { ports, cookie } = await harness();
+    const failing: ChatSessionPorts = {
+      ...ports,
+      currentAccess: async () => {
+        throw new Error("synthetic-backend-detail");
+      },
+    };
+    const state = await readChatPageState(new Headers({ cookie, "x-toi-routed-host": "company1.terraoi.app" }), {}, {}, failing);
+
+    expect(state.kind).toBe("blocked");
+    expect(JSON.stringify(state)).not.toContain("synthetic-backend-detail");
   });
 });
 

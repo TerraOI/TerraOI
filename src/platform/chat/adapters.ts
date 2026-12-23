@@ -171,12 +171,14 @@ export async function readChatPageState(
   pageHeaders: Headers,
   env: Partial<ChatEnv> = chatEnv(),
   hostOptions: HostAdapterOptions = DEV_HOST_OPTIONS,
+  // Test-only seam, as in `buildSessionReader`: it replaces where the ports come from, never where the
+  // host comes from.
+  ports: ChatSessionPorts = buildIdentityPorts(env),
 ): Promise<ChatPageState> {
   const routedHost = pageRoutedHost(pageHeaders);
   const host = requestHost({ url: routedHost === null ? "invalid:" : `https://${routedHost}/` }, hostOptions);
   if (host === null) return { kind: "blocked", reason: "missing_host", message: SAFE_FAILURE_MESSAGE.missing_host };
 
-  const ports = buildIdentityPorts(env);
   const sessionStore = ports.sessionStore();
   const cookieHeader = pageHeaders.get("cookie");
 
@@ -204,6 +206,12 @@ export async function readChatPageState(
     policyRevision: (organisationId) => {
       if (accessToken === null) throw new Error("chat tenancy read requires the session access token");
       return ports.policyRevision(organisationId, accessToken);
+    },
+    // FAQ-0022: the page's context carries the same access read a chat turn gets, so the expert
+    // picker (T-117 PR-8) can make the `permittedServiceKeys` check. A failed read blocks the page.
+    currentAccess: (organisationId) => {
+      if (accessToken === null) throw new Error("chat tenancy read requires the session access token");
+      return ports.currentAccess(organisationId, accessToken);
     },
   };
 

@@ -3,6 +3,7 @@ import { redirect } from "next/navigation";
 
 import { chatEnv, DEV_HOST_OPTIONS, readChatPageState } from "@/platform/chat/adapters";
 import { chatHistoryStore, readChatHistory } from "@/platform/chat/conversation-list";
+import { chatPickerCatalog, readExpertPicker } from "@/platform/chat/expert-picker";
 import { LOGIN_PATH } from "@/platform/identity/http-response";
 import { transcriptTurns } from "@/platform/chat/transcript";
 
@@ -52,10 +53,9 @@ export default async function ChatPage({
     );
   }
 
-  // Round-1 B5: no production expert catalog until T-117 PR-3a (#297); who builds the picker's data
-  // is pending D-11 (T-117 PR-8 or T-203). The panel renders with an empty list rather than a
-  // provisional key that contradicts ruling #83.
-  const experts: Array<{ key: string; label: string }> = [];
+  // T-117 PR-8 (#297 D-11(a)): the experts this employee may choose, read with their own token and
+  // checked against this page's context. A list that cannot be read is an empty picker.
+  const experts = await readExpertPicker(chatPickerCatalog(state.accessToken, env), state.context);
 
   // F17 (T-203): the caller's own history and, if asked for, one transcript, read with the user's own
   // token through the same store the chat route writes with. Nothing here is built in the browser.
