@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
+import type { z } from "zod";
 
-import { Answer } from "./answer";
+import { Answer, Claim, FormFieldEvidence, RecordEvidence } from "./answer";
 
 // Plan §12.1 answer/evidence contract. Every displayed claim must be bound to evidence that was
 // actually retrieved in this run.
@@ -278,5 +279,71 @@ describe("Answer (plan §12.1)", () => {
         claims: [claimWith({ verificationStatus: "probably_right" as never })],
       }),
     ).toThrow();
+  });
+});
+
+/** Every issue the parser raised; `toMatchObject` on the list also pins that there is no other one. */
+const issuesOf = (schema: z.ZodType, value: unknown) => schema.safeParse(value).error?.issues ?? [];
+
+describe("each guard on its own (T-002 audit: these removals used to survive)", () => {
+  // `limitations` is filled and the status is `partial`, so neither the inference rule nor the
+  // `answered` rule can be what rejects the value: only the evidence rule is left.
+  it.each(["source_fact", "requirement", "record_fact"])(
+    "a %s claim without evidence fails the evidence rule, even with a limitation stated",
+    (type) => {
+      const answerWith = (evidence: unknown[]) => ({
+        ...validAnswer(),
+        status: "partial",
+        claims: [claimWith({ type, limitations: ["x"], evidence })],
+      });
+      expect(issuesOf(Answer, answerWith([chunkEvidence()]))).toEqual([]);
+      expect(issuesOf(Answer, answerWith([]))).toMatchObject([
+        {
+          path: ["claims", 0, "evidence"],
+          message: `a ${type} claim needs at least one evidence reference (§12.1)`,
+        },
+      ]);
+    },
+  );
+
+  it("an inference that carries chunk evidence still cannot make an answer 'answered'", () => {
+    const answerWith = (type: string) => ({ ...validAnswer(), claims: [claimWith({ type })] });
+    expect(issuesOf(Answer, answerWith("source_fact"))).toEqual([]);
+    expect(issuesOf(Answer, answerWith("inference"))).toMatchObject([
+      {
+        path: ["claims"],
+        message: "status 'answered' requires at least one non-inference claim with evidence (§12.1)",
+      },
+    ]);
+  });
+
+  const recordEvidence = {
+    kind: "record",
+    toolCallId: "tool_01",
+    recordType: "gpr_unit",
+    recordId: "unit-114",
+    recordVersion: 4,
+    observedAt: "2026-11-04T12:00:02Z",
+  };
+  const formFieldEvidence = {
+    kind: "form_field",
+    submissionId: "88888888-8888-4888-8888-888888888888",
+    fieldPath: "antenna_model",
+    templateVersion: "2026-10-01",
+  };
+  // `EvidenceSpan` is not exported, so its case goes through a claim's chunk evidence.
+  const claimWithSpan = (extra: object) =>
+    claimWith({ evidence: [{ ...chunkEvidence(), span: { ...chunkEvidence().span, ...extra } }] });
+
+  it.each<[string, z.ZodType, (extra: object) => unknown, (string | number)[]]>([
+    ["Claim", Claim, (extra) => claimWith({ ...extra }), []],
+    ["RecordEvidence", RecordEvidence, (extra) => ({ ...recordEvidence, ...extra }), []],
+    ["FormFieldEvidence", FormFieldEvidence, (extra) => ({ ...formFieldEvidence, ...extra }), []],
+    ["EvidenceSpan", Claim, claimWithSpan, ["evidence", 0, "span"]],
+  ])("%s rejects an unknown key", (_name, schema, build, path) => {
+    expect(issuesOf(schema, build({}))).toEqual([]);
+    expect(issuesOf(schema, build({ providerName: "claude" }))).toMatchObject([
+      { code: "unrecognized_keys", keys: ["providerName"], path },
+    ]);
   });
 });

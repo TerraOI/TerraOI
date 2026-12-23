@@ -34,8 +34,8 @@ callers (`src/platform/knowledge/`, `src/platform/retrieval/`), which switch to 
 
 ## Acceptance tests (write first)
 Evidence added 2026-12-22: lines in `src/platform/tenancy/tenant-rpc.test.ts` (U) and
-`tenant-rpc.loopback.test.ts` (L), which run in CI's `verify` job, green on main `4bf6b55c` ([run
-51153270463](https://github.com/TerraOI/TerraOI/actions/runs/51153270463)).
+`tenant-rpc.loopback.test.ts` (L), which run in CI's `verify` job, green on main `c39211aa` ([run
+51222486206](https://github.com/TerraOI/TerraOI/actions/runs/51222486206)).
 
 - [x] positive: the request body carries `p_organisation_id` equal to `ctx.organisationId`, and the other
       arguments unchanged — U `:101` (exact body), U `:116` (caller's args untouched), L `:172`

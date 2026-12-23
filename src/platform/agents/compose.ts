@@ -567,6 +567,8 @@ export async function composeAnswer(
         messages,
         maxOutputUnits: input.expert.limits.maxOutputTokens,
         callTimeoutMs: input.expert.limits.stageDeadlineMs,
+        // Half the stage while another provider can still be tried, so a hung one leaves it time (#635).
+        failoverTimeoutMs: Math.max(1, Math.floor(input.expert.limits.stageDeadlineMs / 2)),
         stageDeadlineMs: input.expert.limits.stageDeadlineMs,
         tenantPolicy: input.tenantPolicy,
         chain: composeChain,
