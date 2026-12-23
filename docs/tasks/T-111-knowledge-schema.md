@@ -34,22 +34,40 @@ and E1 is decided for every tenant, so each index is `cleared_for = {public, int
 client_confidential}`. The seeded rows carry that value; fixtures stay synthetic.
 
 ## Acceptance tests (write first, pgTAP)
-- [ ] guardrails 000 still pass (RLS everywhere, `search_path` pinned in every SECURITY DEFINER function)
-- [ ] composite `(id, organisation_id)` unique keys everywhere; a chunk pointing at another tenant's
+Evidence added 2026-12-22. `NNN` is `supabase/tests/database/NNN_*.test.sql`, then the pgTAP test number
+and its line. pgTAP runs only in CI's `database` job, green on main `c39211aa` ([run
+51222486206](https://github.com/TerraOI/TerraOI/actions/runs/51222486206)). An open box names what is still unproven.
+
+- [x] guardrails 000 still pass (RLS everywhere, `search_path` pinned in every SECURITY DEFINER function)
+      — 000: both assertions (`:15` RLS on every public table, `:28` every SECURITY DEFINER function in
+      `public` pins `search_path`)
+- [x] composite `(id, organisation_id)` unique keys everywhere; a chunk pointing at another tenant's
       source version fails with an FK violation (`23503`)
-- [ ] negative: `authenticated` has no `insert`, `update` or `delete` on any knowledge table (`42501`),
+      — 020: 3-4 (`:337`, `:352`, the eight knowledge tables), 59 (`:656`, `23503`)
+- [x] negative: `authenticated` has no `insert`, `update` or `delete` on any knowledge table (`42501`),
       while the scoped RPCs succeed for a permitted member (#13(1))
-- [ ] negative: a company1 member cannot select company2 collections/sources/chunks, and a member whose
+      — 020: privileges on all eight tables 80-81 (`:835`, `:845`), `42501` at run time for insert, update
+      and delete on each 84-86 (`:865`-`:871`); the RPCs succeed for an admin 025: 15-16 (`:305`, `:307`),
+      33 (`:432`). 80 and up are from #799, green on main `9ca4bfad` ([run 51394894517](https://github.com/TerraOI/TerraOI/actions/runs/51394894517))
+- [x] negative: a company1 member cannot select company2 collections/sources/chunks, and a member whose
       membership is suspended sees nothing
-- [ ] negative: `data_class = 'restricted'` cannot be created in M1 (check or trigger mirroring
+      — 020: 18 (`:459`), 20 (`:464`), 22 (`:469`), 37 (`:522`); suspended 43-44 (`:571`, `:573`)
+- [x] negative: `data_class = 'restricted'` cannot be created in M1 (check or trigger mirroring
       `isIngestibleInM1`); a `client_confidential` collection without a project is rejected
-- [ ] negative: source version rows are immutable (an UPDATE of payload/hash/text is refused;
+      — 020: 53-54 (`:644`, `:646`); through the RPC too 025: 24-25 (`:360`, `:363`)
+- [x] negative: source version rows are immutable (an UPDATE of payload/hash/text is refused;
       corrections are new versions)
-- [ ] negative: a vector for a class outside the index's `cleared_for` is refused, and `restricted` is
+      — 020: payload 87, 89, 90 (`:892`, `:896`, `:898`; #799), text 60 (`:673`), hash 61 (`:675`)
+- [x] negative: a vector for a class outside the index's `cleared_for` is refused, and `restricted` is
       never embedded (#6, ADR-0007)
-- [ ] the state set matches `received → validating → extracting → indexing → awaiting_review → published`
+      — 020: a class outside `cleared_for` 72 (`:729`); `restricted` 95-99 (`:928`-`:940`; #799): even under an
+      index cleared for it, no chunk or version can hold the class, so there is nothing to embed
+- [x] the state set matches `received → validating → extracting → indexing → awaiting_review → published`
       plus `quarantined/failed/superseded/revoked/deleting/deleted`; an out-of-set value is rejected
-- [ ] outbox: one source version inserts exactly one outbox event; a rolled-back transaction inserts none
+      — 020: the CHECK holds exactly these twelve 100 (`:954`), the default is `received` 101 (`:961`), an
+      out-of-set value is rejected 67 (`:694`), 102 (`:970`; 100-102 from #799)
+- [x] outbox: one source version inserts exactly one outbox event; a rolled-back transaction inserts none
+      — 020: 45 (`:591`), 48 (`:606`); a later state update adds no second event 47 (`:601`)
 
 ## Done evidence
 `pnpm db:reset && pnpm db:test` (or the CI `database` job when the machine has no Docker),

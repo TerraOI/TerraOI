@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { BrandMode } from "@/contracts/tenant-brand";
+import { CONTRAST_MIN_RATIO, contrastRatio } from "@/platform/branding/brand-rules";
 import { platformBrandForHost, PLATFORM_BRAND_HOST } from "@/platform/branding/kit-brand";
 import { parseTenantBrand, type BrandSource, type LoadedBrand } from "@/platform/branding/tenant-brand";
 
@@ -256,6 +257,31 @@ describe("links come only from the brand origin plus a fixed path per surface", 
       primary: "red;background:url(https://evil.example/x)",
     };
     expect(() => renderEmail("invite", fields, {})).toThrow(EmailTemplateError);
+  });
+});
+
+describe("an email is readable at phone width (#454)", () => {
+  const cases = MODES.flatMap((mode) => EMAIL_SURFACES.map((surface) => ({ mode, surface })));
+
+  it.each(cases)("$mode $surface: every text colour clears 4.5:1 on its background", ({ mode, surface }) => {
+    const { html } = renderEmail(surface, fieldsFor(mode, surface));
+    const styles = [...html.matchAll(/style="([^"]*)"/g)].map((m) => m[1] as string);
+    const pairs = styles.flatMap((style) => {
+      const text = /(?:^|;)color:([^;]+);/.exec(style)?.[1];
+      return text === undefined ? [] : [{ text, background: /(?:^|;)background:([^;]+);/.exec(style)?.[1] ?? "#FFFFFF" }];
+    });
+    // The body text and the button at least: a scan that found no colour would prove nothing.
+    expect(pairs.length).toBeGreaterThanOrEqual(2);
+    for (const { text, background } of pairs) {
+      expect(contrastRatio(text, background), `${text} on ${background}`).toBeGreaterThanOrEqual(CONTRAST_MIN_RATIO);
+    }
+  });
+
+  it.each(cases)("$mode $surface: the printed link may wrap, and the page is laid out at the device's width", ({ mode, surface }) => {
+    const { html } = renderEmail(surface, fieldsFor(mode, surface));
+    const printed = html.split("\n").find((line) => line.includes("copy this address"));
+    expect(printed).toContain("overflow-wrap:anywhere;word-break:break-word;");
+    expect(html).toContain('<meta name="viewport" content="width=device-width, initial-scale=1">');
   });
 });
 

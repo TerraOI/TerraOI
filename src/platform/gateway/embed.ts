@@ -5,6 +5,7 @@ import { isBudgetRefusal, type BudgetLedgerExec } from "@/platform/budgets/meter
 import {
   planEmbeddings,
   type ChunkToEmbed,
+  type EmbeddingRefusalReason,
   type EmbeddingRoute,
 } from "@/platform/retrieval/embeddings";
 
@@ -124,7 +125,11 @@ export type PinnedEmbedResult =
   /** `lexicalOnly`: chunk ids the index is not cleared for; they were not sent. */
   | { outcome: "embedded"; vectors: ReadonlyMap<string, readonly number[]>; lexicalOnly: readonly string[] }
   /** The index is cleared for none of the chunks, so a write without vectors is legitimate. */
-  | { outcome: "lexical_only"; lexicalOnly: readonly string[] }
+  | {
+      outcome: "lexical_only";
+      reason: Extract<EmbeddingRefusalReason, "class_not_cleared_for_index">;
+      lexicalOnly: readonly string[];
+    }
   /** The document itself cannot be embedded: another attempt gives the same answer. */
   | { outcome: "refused"; reason: "class_not_ingestible_in_m1" | "input_too_long" }
   /**
@@ -315,7 +320,10 @@ export async function embedPinned(
     return { outcome: "refused", reason: "class_not_ingestible_in_m1" };
   }
   const lexicalOnly = byClass.filter((d) => d.kind === "refused").map((d) => d.chunkId);
-  if (lexicalOnly.length === chunks.length) return { outcome: "lexical_only", lexicalOnly };
+  if (lexicalOnly.length === chunks.length) {
+    // The plan above is judged against the pin itself, so the class is the only reason it can give here.
+    return { outcome: "lexical_only", reason: "class_not_cleared_for_index", lexicalOnly };
+  }
 
   const adapter = deps.adapters.get(index.providerKey);
   if (adapter === undefined) return unavailable("no_adapter");
