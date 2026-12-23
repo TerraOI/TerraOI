@@ -78,12 +78,14 @@ points may be committed **at all** (§4.7 + §6.2) is a decision owed, not made 
 - [ ] failure: a scanned PDF with the box offline stays in `extracting` as "queued for OCR" (T-211) and the
       runbook records that as expected, not as a failed load; an unsupported type is refused with a message,
       never half-ingested; an unapproved draft never enters a scored run
+- [x] positive: `evals/uav-expert/documents.test.ts`: every UAV fixture a citation-required draft names has
+      a synthetic document whose locators resolve through the real extractor and chunker, or a listed gap
 
 ## Done evidence
 Staging: the corpus manifest with per-file final state, chunk counts and corpus generation; the drafted
 count per expert against §14.1's thresholds (≥40 approved, ≥10 must-refuse/clarify, ≥5 cross-tenant or
-project bait) reported as **drafted**, since approval is the leads' weeks 3–4 work; `pnpm verify` for the
-validators (no pgTAP of its own); the company2 zero-row check pasted with its query.
+project bait; cases bound to synthetic documents are never counted) reported as **drafted**, since
+approval is the leads' weeks 3–4 work; `pnpm verify` for the validators (no pgTAP of its own); the company2 zero-row check pasted with its query.
 
 ## Out of scope
 Approving cases (the named leads, plan §20.8 — §18.3 still has no names), the harness and scoring (T-312),
