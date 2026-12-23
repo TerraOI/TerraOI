@@ -26,12 +26,15 @@ describe("createRunAuditStoreFromSql", () => {
     expect(createRunAuditStoreFromSql({ binding: null })).toBeNull();
   });
 
-  it("calls run_audit functions only, with every value bound, and closes each client", async () => {
+  it("calls run_audit functions only, as toi_run_audit, with every value bound, and closes each client", async () => {
     const { db, store } = setup();
     await commitRunResult(store, commitInput());
     await store.listAttempts(ORG, RUN);
     await recordRunOutcome(store, ORG, RUN, "delivered");
+    const statements = db.calls.map((call) => call.sql);
+    expect(statements.filter((sql) => sql === "set local role toi_run_audit").length).toBe(db.state.opened);
     for (const call of db.calls) {
+      if (["begin", "set local role toi_run_audit", "commit", "rollback"].includes(call.sql)) continue;
       expect(call.sql).toMatch(/run_audit\.[a-z_]+_v1\(/);
       expect(call.sql).not.toMatch(/public\.|insert |update |delete /i);
       expect(call.sql).not.toContain(ORG);
