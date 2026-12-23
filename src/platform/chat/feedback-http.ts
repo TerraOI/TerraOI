@@ -56,18 +56,18 @@ export function feedbackHttpDeps(
   };
 }
 
-function json(status: number, body: Record<string, unknown>): Response {
+export function json(status: number, body: Record<string, unknown>): Response {
   return new Response(JSON.stringify(body), {
     status,
     headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },
   });
 }
 
-function fail(status: number, error: string, message: string): Response {
+export function fail(status: number, error: string, message: string): Response {
   return json(status, { ok: false, error, message });
 }
 
-function originMismatch(request: Request): boolean {
+export function originMismatch(request: Request): boolean {
   const origin = request.headers.get("origin");
   if (origin === null) return true;
   try {
@@ -77,7 +77,7 @@ function originMismatch(request: Request): boolean {
   }
 }
 
-function sessionFailure(reason: TenantFailureReason): Response {
+export function sessionFailure(reason: TenantFailureReason): Response {
   const status = reason === "no_session" ? 401 : reason === "backend_failure" ? 503 : 403;
   return fail(status, reason, SAFE_FAILURE_MESSAGE[reason]);
 }
