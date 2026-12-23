@@ -65,6 +65,7 @@ function fakeDatabases(overrides: Record<string, Answer> = {}) {
     ],
     provider_switch_state_v1: ([keys]) => (keys as string[]).map((key) => ({ provider_key: key, state: "on" })),
     reserve_v1: () => [{ id: "5d0f7a52-6c1e-4f0a-9a55-0c7a2f0e9b11" }],
+    is_committed_v1: () => [{ committed: false }],
     commit_run_v1: () => [
       { result: "committed", audit_id: "0e6f1c5a-93f3-4a7e-8f0e-51f0b0a3c9d2", committed_at: "2026-12-23T00:00:00Z" },
     ],
@@ -93,7 +94,7 @@ function fakeDatabases(overrides: Record<string, Answer> = {}) {
 
 const chatReply = { choices: [{ message: { content: "ok" }, finish_reason: "stop" }] };
 const REPLIES: Record<string, unknown> = {
-  [HOSTS.workers_ai]: { success: true, result: { response: "ok" } },
+  [HOSTS.workers_ai]: { success: true, result: { response: "ok", usage: { prompt_tokens: 5, completion_tokens: 1 } } },
   [HOSTS.claude]: { content: [{ type: "text", text: "ok" }], stop_reason: "end_turn" },
 };
 
@@ -374,6 +375,7 @@ describe("createProductionGatewayBundle: nothing secret travels (AGENTS.md §4.6
     const bundle = present(await build());
     const result = await ask(bundle, { dataClass: "public" });
     expect(result).toMatchObject({ ok: false, reason: "audit_persist_failed" });
+    expect(logged).toHaveBeenCalledWith("run audit call failed", { step: "append_attempt", code: "unknown" });
     const seen = [inspect(bundle, { depth: 10 }), JSON.stringify(result), JSON.stringify(logged.mock.calls)].join("\n");
     expect(seen).not.toMatch(/sentinel|postgres|\.invalid|synthetic-account/);
   });
