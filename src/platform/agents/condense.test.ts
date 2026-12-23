@@ -269,6 +269,33 @@ describe("condenseQuery (F30)", () => {
       expect(result.status).toBe("skipped");
     });
 
+    it("counts an older restricted turn when the last history turn is public", async () => {
+      const context = syntheticContext();
+      const localBox = fakeAdapter("local_box", [failed("connection")]);
+      const workersAi = fakeAdapter("workers_ai", [answered("must not be asked", "wai-model")]);
+      const result = await condenseQuery(
+        {
+          context,
+          runId: RUN_ID,
+          followUp: FOLLOW_UP,
+          authorizedHistory: history(
+            [
+              { role: "assistant", text: "Restricted answer text.", dataClass: "restricted" },
+              { role: "user", text: PRIOR_QUESTION, dataClass: "public" },
+            ],
+            context.userId,
+          ),
+          expert: EXPERT,
+          dataClass: "internal",
+        },
+        deps([localBox, workersAi]),
+      );
+
+      expect(localBox.calls.map((call) => call.dataClass)).toEqual(["restricted"]);
+      expect(workersAi.calls).toHaveLength(0);
+      expect(result.status).toBe("skipped");
+    });
+
     it("skips as unavailable with the fallback query when no provider is cleared for the class", async () => {
       const context = syntheticContext();
       // No local box at all: only providers that are not cleared for restricted.
@@ -378,6 +405,28 @@ describe("condenseQuery (F30)", () => {
       expect(result.status).toBe("skipped");
       expect(result.searchedQuery).toBe(FALLBACK);
       // Only the previous user turn is in the fallback text, not the older or assistant turns.
+      expect(result.searchedQueryDataClass).toBe("client_confidential");
+    });
+
+    it("reports the follow-up's class on a fallback when the previous user turn is lower", async () => {
+      const context = syntheticContext();
+      const result = await condenseQuery(
+        {
+          context,
+          runId: RUN_ID,
+          followUp: FOLLOW_UP,
+          authorizedHistory: history(
+            [{ role: "user", text: PRIOR_QUESTION, dataClass: "public" }],
+            context.userId,
+          ),
+          expert: EXPERT,
+          dataClass: "client_confidential",
+        },
+        deps([fakeAdapter("local_box", [answered("   ", "box-model")])]),
+      );
+
+      expect(result.status).toBe("skipped");
+      expect(result.searchedQuery).toBe(FALLBACK);
       expect(result.searchedQueryDataClass).toBe("client_confidential");
     });
 
