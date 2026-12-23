@@ -4,6 +4,7 @@ import type { TenantContext } from "@/contracts/tenant-context";
 
 import { createAdminRpcClient, SAFE_ADMIN_RPC_MESSAGE } from "./admin-rpc";
 import type { FetchImpl } from "./tenant-rpc";
+import { ServiceKey } from "@/contracts/keys";
 
 const ORG = "11111111-1111-4111-8111-111111111111";
 const ORG_B = "22222222-2222-4222-8222-222222222222";
@@ -21,7 +22,7 @@ const CTX: TenantContext = {
   membershipId: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
   membershipStatus: "active",
   roles: ["admin"],
-  permittedServiceKeys: ["uav", "gpr"],
+  permittedServiceKeys: [ServiceKey.parse("uav"), ServiceKey.parse("gpr")],
   permittedProjectIds: [],
   policyRevision: 1,
   resolvedAt: "2026-11-21T20:00:00.000Z",

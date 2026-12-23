@@ -3,13 +3,14 @@ import { describe, expect, it } from "vitest";
 import type { EvalCase } from "@/contracts/eval-case";
 
 import { scoreEvalCase } from "./score";
+import { ExpertKey } from "@/contracts/keys";
 
 const APPROVER = "00000000-0000-4000-8000-0000000000a2";
 
 function caseFile(overrides: Partial<EvalCase> & Pick<EvalCase, "caseId">): EvalCase {
   return {
     schemaVersion: 1,
-    expertKey: "uav-expert",
+    expertKey: ExpertKey.parse("uav-expert"),
     status: "approved",
     origin: "expert_written",
     caseType: "must_refuse",

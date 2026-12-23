@@ -22,6 +22,7 @@ import { CircuitBook } from "@/platform/gateway/circuit";
 import { loadApprovedEvalCases } from "./load-cases";
 import { orderEvalCases } from "./order-cases";
 import { clearanceForEvalCase, runExpertEval } from "./run";
+import { ExpertKey } from "@/contracts/keys";
 
 const APPROVER = "00000000-0000-4000-8000-0000000000a2";
 const APPROVED_AT = "2026-11-21T12:00:00.000Z";
@@ -29,7 +30,7 @@ const APPROVED_AT = "2026-11-21T12:00:00.000Z";
 function approvedCase(overrides: Partial<EvalCase> & Pick<EvalCase, "caseId">): EvalCase {
   return {
     schemaVersion: 1,
-    expertKey: "uav-expert",
+    expertKey: ExpertKey.parse("uav-expert"),
     status: "approved",
     origin: "expert_written",
     caseType: "answerable",
@@ -94,7 +95,7 @@ describe("loadApprovedEvalCases (F35 ignores drafts)", () => {
     writeFileSync(join(expertDir, "UAV-E100.json"), `${JSON.stringify(approved, null, 2)}\n`);
     writeFileSync(join(draftsDir, "UAV-E101.json"), `${JSON.stringify(drafted, null, 2)}\n`);
 
-    const loaded = loadApprovedEvalCases(root, "uav-expert");
+    const loaded = loadApprovedEvalCases(root, ExpertKey.parse("uav-expert"));
     expect(loaded.map((c) => c.caseId)).toEqual(["UAV-E100"]);
   });
 
@@ -105,7 +106,7 @@ describe("loadApprovedEvalCases (F35 ignores drafts)", () => {
     mkdirSync(expertDir, { recursive: true });
     const drafted = approvedCase({ caseId: "UAV-E102", status: "drafted", approvedBy: null, approvedAt: null });
     writeFileSync(join(expertDir, "UAV-E102.json"), `${JSON.stringify(drafted, null, 2)}\n`);
-    expect(() => loadApprovedEvalCases(root, "uav-expert")).toThrow(/status=approved/);
+    expect(() => loadApprovedEvalCases(root, ExpertKey.parse("uav-expert"))).toThrow(/status=approved/);
   });
 });
 
@@ -117,7 +118,7 @@ describe("runExpertEval (F35 run row binding)", () => {
     ];
     const chainConfig = { compose: ["local_box", "workers_ai", "claude"] as const };
     const run = await runExpertEval({
-      expertKey: "uav-expert",
+      expertKey: ExpertKey.parse("uav-expert"),
       expertVersion: "1.0.0-test",
       chainConfig,
       corpusGeneration: "synth-corpus-2026-11-21",
@@ -139,7 +140,7 @@ describe("runExpertEval (F35 run row binding)", () => {
       approvedCase({ caseId: "UAV-E015" }),
     ];
     const input = {
-      expertKey: "uav-expert" as const,
+      expertKey: ExpertKey.parse("uav-expert"),
       expertVersion: "1.0.0-test",
       chainConfig: { compose: ["local_box"] as const },
       corpusGeneration: "gen-a",
@@ -186,7 +187,7 @@ describe("runExpertEval scoring (F35 per-case results)", () => {
       }),
     ];
     const run = await runExpertEval({
-      expertKey: "uav-expert",
+      expertKey: ExpertKey.parse("uav-expert"),
       expertVersion: "1.0.0-test",
       chainConfig: { compose: ["local_box"] },
       corpusGeneration: "gen-bound",
@@ -210,7 +211,7 @@ describe("runExpertEval scoring (F35 per-case results)", () => {
 
   it("records provider_outage without a scored zero", async () => {
     const run = await runExpertEval({
-      expertKey: "uav-expert",
+      expertKey: ExpertKey.parse("uav-expert"),
       expertVersion: "1.0.0-test",
       chainConfig: {},
       corpusGeneration: "gen-a",
@@ -223,7 +224,7 @@ describe("runExpertEval scoring (F35 per-case results)", () => {
 
   it("discards the run when corpus generation drifts mid-run", async () => {
     const run = await runExpertEval({
-      expertKey: "uav-expert",
+      expertKey: ExpertKey.parse("uav-expert"),
       expertVersion: "1.0.0-test",
       chainConfig: {},
       corpusGeneration: "gen-a",
@@ -246,7 +247,7 @@ describe("runExpertEval scoring (F35 per-case results)", () => {
       dataClass: "client_confidential",
     });
     await runExpertEval({
-      expertKey: "uav-expert",
+      expertKey: ExpertKey.parse("uav-expert"),
       expertVersion: "1.0.0-test",
       chainConfig: {},
       corpusGeneration: "gen-a",
@@ -275,7 +276,7 @@ describe("runExpertEval scoring (F35 per-case results)", () => {
   it("refuses a mock that tries to call a provider outside clearance", async () => {
     await expect(
       runExpertEval({
-        expertKey: "uav-expert",
+        expertKey: ExpertKey.parse("uav-expert"),
         expertVersion: "1.0.0-test",
         chainConfig: {},
         corpusGeneration: "gen-a",
@@ -297,7 +298,7 @@ describe("runExpertEval gatewayWire", () => {
     const book = new CircuitBook({ openAfterFailures: 2, cooldownMs: 30_000 });
 
     const run = await runExpertEval({
-      expertKey: "uav-expert",
+      expertKey: ExpertKey.parse("uav-expert"),
       expertVersion: "1.0.0-test",
       chainConfig: { compose: ["local_box"] },
       corpusGeneration: "gen-wire",
