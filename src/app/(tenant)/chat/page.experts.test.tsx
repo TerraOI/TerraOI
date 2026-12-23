@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
 
+import { ServiceKey } from "@/contracts/keys";
 import type { TenantContext } from "@/contracts/tenant-context";
 import type { ExpertGrant } from "@/platform/chat/deps";
 
@@ -28,7 +29,7 @@ function contextWith(permittedServiceKeys: string[]): TenantContext {
     membershipId: "6a000000-0000-4000-8000-000000000001",
     membershipStatus: "active",
     roles: ["member"],
-    permittedServiceKeys,
+    permittedServiceKeys: permittedServiceKeys.map((key) => ServiceKey.parse(key)),
     permittedProjectIds: [],
     policyRevision: 1,
     resolvedAt: "2026-11-20T12:00:00.000Z",

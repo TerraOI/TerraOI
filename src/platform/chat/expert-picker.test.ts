@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 
+import { ServiceKey } from "@/contracts/keys";
+
 import { ORG_COMPANY1, ORG_COMPANY2, USER_ACCESS_TOKEN, USER_B1, catalogWith, contextFor } from "./chat-fixtures";
 import type { ExpertCatalog } from "./deps";
 import { ExpertCatalogUnavailable } from "./expert-catalog";
@@ -38,13 +40,13 @@ const row = (expertKey: string, serviceKey: string, status = "published") => ({
 
 describe("readExpertPicker", () => {
   it("lists a granted expert whose service the context permits, as a key and a label only", async () => {
-    const experts = await readExpertPicker(catalogWith(UAV), contextFor({ permittedServiceKeys: ["uav-compliance"] }));
+    const experts = await readExpertPicker(catalogWith(UAV), contextFor({ permittedServiceKeys: [ServiceKey.parse("uav-compliance")] }));
     expect(experts).toEqual([{ key: "uav-expert", label: expertLabel("uav-expert") }]);
     expect(Object.keys(experts[0] ?? {}).sort()).toEqual(["key", "label"]);
   });
 
   it("drops a granted expert whose service the context does not permit (FAQ-0022)", async () => {
-    const context = contextFor({ permittedServiceKeys: ["uav-compliance"] });
+    const context = contextFor({ permittedServiceKeys: [ServiceKey.parse("uav-compliance")] });
     expect(await readExpertPicker(catalogWith(UAV, GPR), context)).toEqual([{ key: "uav-expert", label: expertLabel("uav-expert") }]);
   });
 
@@ -53,7 +55,7 @@ describe("readExpertPicker", () => {
   });
 
   it("lists each expert once, in label order", async () => {
-    const context = contextFor({ permittedServiceKeys: ["uav-compliance", "gpr"] });
+    const context = contextFor({ permittedServiceKeys: [ServiceKey.parse("uav-compliance"), ServiceKey.parse("gpr")] });
     const experts = await readExpertPicker(catalogWith(UAV, GPR, UAV), context);
     expect(experts.map((expert) => expert.key)).toEqual(["gpr-expert", "uav-expert"]);
   });
@@ -92,7 +94,7 @@ describe("chatPickerCatalog — the page-side factory over the registry catalog"
 
   it("reads with the page's token, for the context's organisation only, and lists published grants", async () => {
     const backend = postgrest((org) => (org === ORG_COMPANY1 ? [row("uav-expert", "uav-compliance"), row("gpr-expert", "gpr", "registered")] : []));
-    const context = contextFor({ permittedServiceKeys: ["uav-compliance", "gpr"] });
+    const context = contextFor({ permittedServiceKeys: [ServiceKey.parse("uav-compliance"), ServiceKey.parse("gpr")] });
     const experts = await readExpertPicker(chatPickerCatalog(USER_ACCESS_TOKEN, env, backend.fetchImpl), context);
 
     expect(experts).toEqual([{ key: "uav-expert", label: "UAV compliance and operations" }]);
@@ -104,7 +106,7 @@ describe("chatPickerCatalog — the page-side factory over the registry catalog"
 
   it("a company2 context lists none of company1's experts, and no bindings or model chains reach the page", async () => {
     const backend = postgrest((org) => (org === ORG_COMPANY1 ? [row("uav-expert", "uav-compliance")] : [row("gpr-expert", "gpr")]));
-    const company2 = contextFor({ organisationId: ORG_COMPANY2, host: "company2.terraoi.app", userId: USER_B1, permittedServiceKeys: ["gpr"] });
+    const company2 = contextFor({ organisationId: ORG_COMPANY2, host: "company2.terraoi.app", userId: USER_B1, permittedServiceKeys: [ServiceKey.parse("gpr")] });
     const experts = await readExpertPicker(chatPickerCatalog("synthetic-company2-user-token", env, backend.fetchImpl), company2);
 
     expect(experts).toEqual([{ key: "gpr-expert", label: "Ground-penetrating radar (GPR)" }]);
