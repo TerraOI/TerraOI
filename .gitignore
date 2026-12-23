@@ -64,3 +64,7 @@ supabase/.branches/
 # preview launch config stay on the machine that made them.
 .claude/*
 !.claude/commands/
+
+# --- Git worktrees (CLAUDE.md, "Git worktrees and workspace cleanup") ---
+# Whole checkouts of other branches. Anchored to the root like the build output above.
+/.worktrees/
