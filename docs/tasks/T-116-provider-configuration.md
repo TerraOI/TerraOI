@@ -1,7 +1,7 @@
 # T-116 Provider and clearance configuration
 
 Lane: 2 (shared path) · Week: 3 · Protected: yes (`supabase/migrations/`, `src/platform/gateway/` chain and clearance) · Depends on: T-003, T-115 (must be merged before claiming)
-Status: in progress (wyuinline, handed back from wyu610 by the owner on 2026-12-22; wyu610 held it from 2026-12-03; open: none; work before the wyu610 period also by wyuinline) — [#143](https://github.com/TerraOI/TerraOI/pull/143) merged at `10a3499` with Round-4 CHANGES_REQUESTED still open, so the merged migration stays untouched (AGENTS.md §6). Follow-up migration `20261120210000_provider_configuration_round4.sql` applies B7 (deferrable INITIALLY IMMEDIATE one-revision constraint + BEFORE bump on ceiling/enabled; mixed-revision path uses SET CONSTRAINTS DEFERRED then IMMEDIATE inside try_*), B8 (drop member SELECT grant and policy), B9 (JWT seed-user negatives in `046`), N6 (drop unused `tenant_provider_policy_v1()`), N8 (`route_position` column comment). Evidence owed: CI `database` (`046` `plan(75)`) and `supabase db lint` — no Docker locally (FAQ-0009). Typed-repository half still waits on T-004 §20.8.
+Status: in progress (wyuinline, handed back from wyu610 by the owner on 2026-12-22; wyu610 held it from 2026-12-03; open: draft [#825](https://github.com/TerraOI/TerraOI/pull/825) (PR-5b, the production gateway bundle); work before the wyu610 period also by wyuinline) — [#143](https://github.com/TerraOI/TerraOI/pull/143) merged at `10a3499` with Round-4 CHANGES_REQUESTED still open, so the merged migration stays untouched (AGENTS.md §6). Follow-up migration `20261120210000_provider_configuration_round4.sql` applies B7 (deferrable INITIALLY IMMEDIATE one-revision constraint + BEFORE bump on ceiling/enabled; mixed-revision path uses SET CONSTRAINTS DEFERRED then IMMEDIATE inside try_*), B8 (drop member SELECT grant and policy), B9 (JWT seed-user negatives in `046`), N6 (drop unused `tenant_provider_policy_v1()`), N8 (`route_position` column comment). PR-4a ([#706](https://github.com/TerraOI/TerraOI/pull/706), `046` now `plan(113)`) merged 2026-12-22 and PR-5a, the typed repository ([#791](https://github.com/TerraOI/TerraOI/pull/791)), 2026-12-23. CI `database` (`046` and `supabase db lint`) is green on main `450c0a6c`. Running against a real CONFIG_DB still waits on T-004 §20.8.
 Plan refs: §6.1, §12.4, §20.3 week 3, F37, F38; decision [#45](https://github.com/TerraOI/TerraOI/issues/45)
 
 ## Supervisor rulings to apply (2026-11-09)
@@ -40,13 +40,35 @@ The model-chain configuration that the gateway receives today as reviewed, injec
 - `provider_health` is written by T-314's passive health checks. This packet owns the table, not the writer.
 
 ## Acceptance tests (write first)
-- [ ] positive: a seeded configuration loads into the same parsed type, and the existing gateway tests pass against it unchanged
-- [ ] negative: company2 cannot read company1's `tenant_provider_policy`; a deactivated member reads nothing
-- [ ] negative: `authenticated` cannot insert or update any of the four tables; `has_function_privilege` is false for `anon` on every new function
-- [ ] negative: a policy row permitting a data class the platform route does not clear is refused (the tenant can narrow, never widen, §12.4)
+Evidence added 2026-12-23: `file:line` of the test, under `src/platform/gateway/` (CI's `verify` job).
+`046` is `supabase/tests/database/046_provider_configuration.test.sql`, then the pgTAP test number and
+its line (CI's `database` job). Both green on main `450c0a6c` ([run
+51401715312](https://github.com/TerraOI/TerraOI/actions/runs/51401715312)).
+An open box names what is still unproven.
+
+- [x] positive: a seeded configuration loads into the same parsed type, and the existing gateway tests pass against it unchanged
+      — `config-repository.test.ts:90`: the loaded value equals `testConfiguration()`, the configuration the
+      existing gateway tests run on, and those tests are unchanged and green. The row shape is the database's:
+      046: 92-95 (`:497`-`:529`), parsed in `config.test.ts:135`
+- [x] negative: company2 cannot read company1's `tenant_provider_policy`; a deactivated member reads nothing
+      — 046: 73 (`:345`, company2), 74 (`:347`, a suspended member), both `42501`; the server-path read gives
+      company2 only its own policy 107 (`:610`)
+- [x] negative: `authenticated` cannot insert or update any of the four tables; `has_function_privilege` is false for `anon` on every new function
+      — 046: insert and update on the four tables 15-16 (`:178`, `:180`), 18-19 (`:184`, `:186`), 21-22 (`:190`,
+      `:192`), 24-25 (`:196`, `:198`); `anon` holds no EXECUTE on the three trigger functions 31 (`:214`) or the
+      two reads 82 (`:437`)
+- [x] negative: a policy row permitting a data class the platform route does not clear is refused (the tenant can narrow, never widen, §12.4)
+      — 046: 62-63 (`:300`, `:302`), both `23514`; a policy that stays inside the platform matrix is accepted
+      59-60 (`:293`, `:295`)
 - [ ] failure: a malformed or missing configuration row makes the gateway fail closed (no provider selected), never fall back to a default chain
+      — not ticked: waits on PR-5b ([#825](https://github.com/TerraOI/TerraOI/pull/825), draft). Proven so far:
+      the database read raises 046: 91 (`:476`), 97-105 (`:548`-`:594`), and the repository gives no
+      configuration `config-repository.test.ts:203`, `:229`, `:246`. Nothing on `main` hands that result to the
+      gateway yet, so "no provider selected" is not shown
 - [ ] positive: in a configured environment the builder yields a `GatewayDeps` the existing gateway tests accept
+      — not ticked: the builder is PR-5b ([#825](https://github.com/TerraOI/TerraOI/pull/825), draft)
 - [ ] failure: a missing binding, a malformed configuration or a failed read each make the builder yield no bundle, and the consumer answers `unavailable`
+      — not ticked: the builder is PR-5b ([#825](https://github.com/TerraOI/TerraOI/pull/825), draft)
 
 ## Done evidence
 CI `database` job output (assertion count), `pnpm verify` output, `supabase db lint --level error`.

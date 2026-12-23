@@ -24,6 +24,16 @@ afterEach(() => {
 
 const TENANT_HOST = CUSTOMER_HOST;
 
+describe("tagline contrast (#454)", () => {
+  // The brand check holds onPrimary on primary to 4.5:1 (#116). Opacity would take the tagline below what it checked.
+  it.each(["tenant-shell/tenant-shell.module.css", "auth/sign-in.module.css"])("%s does not fade the tagline", (file) => {
+    const css = readFileSync(join(process.cwd(), "src/components", file), "utf8");
+    const rules = [...css.matchAll(/\.tagline\s*\{([^}]*)\}/g)].map((m) => m[1] as string);
+    expect(rules.length).toBeGreaterThan(0);
+    for (const rule of rules) expect(rule).not.toMatch(/opacity|color/);
+  });
+});
+
 describe("TenantShell customer mode (#65 remove-then-scan, ADR-0004 §7)", () => {
   it("names no provider outside the islands and shows the real host as the routing island", () => {
     const { container } = render(

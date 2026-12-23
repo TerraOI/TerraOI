@@ -75,7 +75,11 @@ describe("createPinnedIndexEmbed", () => {
   it("uses the version's class now, not the one the job was queued with", async () => {
     const narrow: LeasedEmbeddingIndex = { ...INDEX, clearedFor: ["public", "internal"] };
     const h = run(found([narrow], "client_confidential"));
-    expect(await h.result).toEqual({ outcome: "lexical_only", dataClass: "client_confidential" });
+    expect(await h.result).toEqual({
+      outcome: "lexical_only",
+      reason: "class_not_cleared_for_index",
+      dataClass: "client_confidential",
+    });
     expect(h.embed).not.toHaveBeenCalled();
   });
 
@@ -92,7 +96,11 @@ describe("createPinnedIndexEmbed", () => {
   });
 
   it("writes lexical-only when the organisation has no active index", async () => {
-    expect(await run(found([])).result).toEqual({ outcome: "lexical_only", dataClass: "internal" });
+    expect(await run(found([])).result).toEqual({
+      outcome: "lexical_only",
+      reason: "index_not_active",
+      dataClass: "internal",
+    });
   });
 
   it("waits when the cleared index is at another generation than the job", async () => {
@@ -120,7 +128,10 @@ describe("createPinnedIndexEmbed", () => {
   });
 
   it.each<[PinnedEmbedResult, unknown]>([
-    [{ outcome: "lexical_only", lexicalOnly: ["chunk-1"] }, { outcome: "lexical_only", dataClass: "internal" }],
+    [
+      { outcome: "lexical_only", reason: "class_not_cleared_for_index", lexicalOnly: ["chunk-1"] },
+      { outcome: "lexical_only", reason: "class_not_cleared_for_index", dataClass: "internal" },
+    ],
     [{ outcome: "refused", reason: "input_too_long" }, { outcome: "refused", reason: "quality_failed" }],
     [{ outcome: "refused", reason: "class_not_ingestible_in_m1" }, { outcome: "refused", reason: "clearance_refused" }],
     [

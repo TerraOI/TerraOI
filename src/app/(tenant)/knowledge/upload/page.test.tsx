@@ -17,6 +17,17 @@ vi.mock("@/platform/chat/adapters", () => ({
   readChatPageState: (...args: unknown[]) => readChatPageState(...args),
 }));
 
+const clientProps = vi.fn();
+vi.mock("@/components/knowledge/document-upload", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/components/knowledge/document-upload")>();
+  return {
+    DocumentUpload: (props: Parameters<typeof actual.DocumentUpload>[0]) => {
+      clientProps(props);
+      return actual.DocumentUpload(props);
+    },
+  };
+});
+
 import DocumentUploadPage from "./page";
 
 const ORG = "10000000-0000-4000-8000-000000000001";
@@ -30,6 +41,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   fetchMock.mockReset();
+  clientProps.mockReset();
   vi.unstubAllGlobals();
 });
 
@@ -46,6 +58,15 @@ describe("document upload page", () => {
     expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Add a document");
     expect(screen.getByRole("option", { name: "UAV reference" })).toBeTruthy();
     expect(text()).not.toContain("user-token");
+    // The client component gets the collections and nothing else, so no token can ride along as a prop.
+    expect(clientProps).toHaveBeenCalled();
+    for (const [props] of clientProps.mock.calls) {
+      expect(props).toEqual({
+        collections: [
+          { id: "51000000-0000-4000-8000-000000000001", name: "UAV reference", dataClass: "public", projectName: null },
+        ],
+      });
+    }
   });
 
   it("shows no form to a member with nowhere to upload", async () => {

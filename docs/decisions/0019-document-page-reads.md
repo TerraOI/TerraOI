@@ -1,6 +1,6 @@
 # ADR-0019 Scoped reads for the document pages
 
-Status: proposed · Date: 2026-12-23 · Deciders: the repository owner; Lane 2 (T-213)
+Status: **accepted** · Date: 2026-12-23, accepted 2026-12-23 · Deciders: the repository owner ([ruling on #554](https://github.com/TerraOI/TerraOI/issues/554#issuecomment-8004799000)); Lane 2 (T-213)
 Plan refs: §4.3, §6.2, §7.2 steps 1 and 7, §17; F09, F13; [FAQ-0010](../FAQ.md), FAQ-0011, FAQ-0015, FAQ-0029
 Related: [#554](https://github.com/TerraOI/TerraOI/issues/554), [#445](https://github.com/TerraOI/TerraOI/issues/445)
 
@@ -8,7 +8,7 @@ Related: [#554](https://github.com/TerraOI/TerraOI/issues/554), [#445](https://g
 
 The upload and review routes exist, and no page calls them. A page cannot be built on them alone: nothing tells it which collections a member may upload into, or which documents wait for review.
 
-#554 asks who builds this. The owner took its option 1 in the builder's session on 2026-12-23: a scoped list read under T-213, and the two pages as Lane 1 work ([T-205](../tasks/T-205-document-pages.md)).
+#554 asks who builds this. The owner took its option 1 on 2026-12-23 ([ruling on #554](https://github.com/TerraOI/TerraOI/issues/554#issuecomment-8004799000)): a scoped list read under T-213, and the two pages as Lane 1 work ([T-205](../tasks/T-205-document-pages.md)).
 
 ## Decision
 
@@ -31,7 +31,7 @@ The upload and review routes exist, and no page calls them. A page cannot be bui
 
 ## Consequences
 
-- A reviewer of a long document decides on its beginning. Reading the whole text or opening the file before approval needs a follow-up.
+- A reviewer of a long document decides on its beginning. The owner accepted that for now; reading the whole text before approval is [#848](https://github.com/TerraOI/TerraOI/issues/848), needed before real customers use the review page. Opening the uploaded file is still a separate decision.
 - The uploader is not named, because no read returns a member's name to a reviewer.
 - `restricted` cannot appear: M1 does not ingest it.
 
