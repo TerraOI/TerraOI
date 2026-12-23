@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import type { DataClass } from "@/contracts/data-class";
 import { DEFAULT_TASK_CHAIN_ORDER } from "@/contracts/provider-route";
 
 import {
@@ -35,13 +36,16 @@ const EXPERT: CondenseExpertPolicy = {
 };
 
 function history(
-  turns: Array<Pick<AuthorizedHistoryTurn, "role" | "text"> & { userId?: string }>,
+  turns: Array<
+    Pick<AuthorizedHistoryTurn, "role" | "text"> & { userId?: string; dataClass?: DataClass }
+  >,
   askerId: string,
 ): AuthorizedHistoryTurn[] {
   return turns.map((turn) => ({
     role: turn.role,
     text: turn.text,
     conversationUserId: turn.userId ?? askerId,
+    dataClass: turn.dataClass ?? "internal",
   }));
 }
 
@@ -229,5 +233,201 @@ describe("condenseQuery (F30)", () => {
     expect(result.status).toBe("skipped");
     if (result.status !== "skipped") return;
     expect(result.reason).toBe("invented_entity");
+  });
+  // #616 ruling part 1 (2026-12-22): the condense call and its result carry the highest class of
+  // the follow-up and every history turn (plan §6.2, §12.4).
+  describe("data class of the inputs (#616 part 1)", () => {
+    const PRIOR_QUESTION = "What is the short baseline clearance?";
+    const FOLLOW_UP = "and the 120 m one?";
+    const FALLBACK = `${PRIOR_QUESTION}\n${FOLLOW_UP}`;
+
+    it("keeps the call off a provider cleared only for internal when an assistant turn is restricted", async () => {
+      const context = syntheticContext();
+      const localBox = fakeAdapter("local_box", [failed("connection")]);
+      const workersAi = fakeAdapter("workers_ai", [answered("must not be asked", "wai-model")]);
+      const result = await condenseQuery(
+        {
+          context,
+          runId: RUN_ID,
+          followUp: FOLLOW_UP,
+          authorizedHistory: history(
+            [
+              { role: "user", text: PRIOR_QUESTION },
+              { role: "assistant", text: "Restricted answer text.", dataClass: "restricted" },
+            ],
+            context.userId,
+          ),
+          expert: EXPERT,
+          dataClass: "internal",
+        },
+        deps([localBox, workersAi]),
+      );
+
+      // The local box (cleared for restricted) was tried; Workers AI received nothing.
+      expect(localBox.calls).toHaveLength(1);
+      expect(workersAi.calls).toHaveLength(0);
+      expect(result.status).toBe("skipped");
+    });
+
+    it("skips as unavailable with the fallback query when no provider is cleared for the class", async () => {
+      const context = syntheticContext();
+      // No local box at all: only providers that are not cleared for restricted.
+      const workersAi = fakeAdapter("workers_ai", [answered("must not be asked", "wai-model")]);
+      const deepseek = fakeAdapter("deepseek", [answered("must not be asked", "ds-model")]);
+      const result = await condenseQuery(
+        {
+          context,
+          runId: RUN_ID,
+          followUp: FOLLOW_UP,
+          authorizedHistory: history(
+            [
+              { role: "user", text: PRIOR_QUESTION },
+              { role: "assistant", text: "Restricted answer text.", dataClass: "restricted" },
+            ],
+            context.userId,
+          ),
+          expert: EXPERT,
+          dataClass: "internal",
+        },
+        deps([workersAi, deepseek]),
+      );
+
+      expect(workersAi.calls).toHaveLength(0);
+      expect(deepseek.calls).toHaveLength(0);
+      expect(result).toEqual({
+        status: "skipped",
+        reason: "unavailable",
+        originalQuery: FOLLOW_UP,
+        searchedQuery: FALLBACK,
+        // Fallback = follow-up (internal) + previous user turn (internal); the restricted
+        // assistant turn is not in the searched text.
+        searchedQueryDataClass: "internal",
+      });
+    });
+
+    it("reports the highest class of follow-up and all turns on a condensed result", async () => {
+      const context = syntheticContext();
+      const result = await condenseQuery(
+        {
+          context,
+          runId: RUN_ID,
+          followUp: FOLLOW_UP,
+          authorizedHistory: history(
+            [
+              { role: "user", text: PRIOR_QUESTION, dataClass: "public" },
+              {
+                role: "assistant",
+                text: "The short baseline uses 60 m.",
+                dataClass: "client_confidential",
+              },
+            ],
+            context.userId,
+          ),
+          expert: EXPERT,
+          dataClass: "internal",
+        },
+        deps([fakeAdapter("local_box", [answered("What is the 120 m baseline clearance?", "box-model")])]),
+      );
+
+      expect(result.status).toBe("condensed");
+      expect(result.searchedQueryDataClass).toBe("client_confidential");
+    });
+
+    it("reports the follow-up's class when it is the highest input of a condensed result", async () => {
+      const context = syntheticContext();
+      const result = await condenseQuery(
+        {
+          context,
+          runId: RUN_ID,
+          followUp: FOLLOW_UP,
+          authorizedHistory: history(
+            [{ role: "user", text: PRIOR_QUESTION, dataClass: "public" }],
+            context.userId,
+          ),
+          expert: EXPERT,
+          dataClass: "restricted",
+        },
+        deps([fakeAdapter("local_box", [answered("What is the 120 m baseline clearance?", "box-model")])]),
+      );
+
+      expect(result.status).toBe("condensed");
+      expect(result.searchedQueryDataClass).toBe("restricted");
+    });
+
+    it("reports the maximum of the follow-up and the previous user turn on a fallback", async () => {
+      const context = syntheticContext();
+      const result = await condenseQuery(
+        {
+          context,
+          runId: RUN_ID,
+          followUp: FOLLOW_UP,
+          authorizedHistory: history(
+            [
+              { role: "user", text: "An older question.", dataClass: "restricted" },
+              { role: "user", text: PRIOR_QUESTION, dataClass: "client_confidential" },
+              { role: "assistant", text: "Restricted answer text.", dataClass: "restricted" },
+            ],
+            context.userId,
+          ),
+          expert: EXPERT,
+          dataClass: "internal",
+        },
+        deps([fakeAdapter("local_box", [answered("   ", "box-model")])]),
+      );
+
+      expect(result.status).toBe("skipped");
+      expect(result.searchedQuery).toBe(FALLBACK);
+      // Only the previous user turn is in the fallback text, not the older or assistant turns.
+      expect(result.searchedQueryDataClass).toBe("client_confidential");
+    });
+
+    it("reports the follow-up's class when the follow-up is searched alone", async () => {
+      const context = syntheticContext();
+      const adapters = [fakeAdapter("local_box", [failed("connection"), failed("connection")])];
+
+      const noUserTurn = await condenseQuery(
+        {
+          context,
+          runId: RUN_ID,
+          followUp: FOLLOW_UP,
+          authorizedHistory: history(
+            [{ role: "assistant", text: "Restricted answer text.", dataClass: "restricted" }],
+            context.userId,
+          ),
+          expert: EXPERT,
+          dataClass: "internal",
+        },
+        deps(adapters),
+      );
+      expect(noUserTurn.status).toBe("skipped");
+      expect(noUserTurn.searchedQuery).toBe(FOLLOW_UP);
+      expect(noUserTurn.searchedQueryDataClass).toBe("internal");
+
+      const refused = await condenseQuery(
+        {
+          context,
+          runId: RUN_ID,
+          followUp: FOLLOW_UP,
+          authorizedHistory: history(
+            [
+              {
+                role: "user",
+                text: "secret other-user turn",
+                userId: OTHER_USER,
+                dataClass: "restricted",
+              },
+            ],
+            context.userId,
+          ),
+          expert: EXPERT,
+          dataClass: "internal",
+        },
+        deps(adapters),
+      );
+      expect(refused.status).toBe("skipped");
+      if (refused.status === "skipped") expect(refused.reason).toBe("unauthorized_history");
+      expect(refused.searchedQuery).toBe(FOLLOW_UP);
+      expect(refused.searchedQueryDataClass).toBe("internal");
+    });
   });
 });
