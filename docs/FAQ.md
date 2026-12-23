@@ -38,6 +38,10 @@ Source: PR #1 · Date: 2026-11-04 · Applies to: Lane 1
 
 ## Repository and assets
 
+### FAQ-0034: Who calls the embedding model for indexing, and through what?
+**Answer:** The extraction Worker's index loop calls it through the gateway. `resolveIndexEmbed()` in `workers/scheduled.ts` builds a port over the gateway's pinned embedder (`createProductionPinnedEmbedder`). It is a separate gateway entry point, not a new `TaskClass`, and it never falls back to another model. Index-time embedding calls are reserved and metered on the budget ledger's `ingest` task. Query embedding stays lexical-only until #297 D-10 is ruled. **Why:** every model call goes through the gateway (AGENTS.md §4.3), embeddings are pinned rather than chained (plan §12.4, TOI-ADR-13), and ingestion spend fails closed (plan §7.2 step 6, §12.3, F19).
+Source: #552 · Date: 2026-12-18, amended 2026-12-22 · Applies to: Lane 2 T-113, T-115, T-313
+
 ### FAQ-0032: A red-team finding can only be proved in T-402's loopback test. May the fix PR edit that file?
 **Answer:** Only the tests a supervisor ruling names, under [FAQ-0007](#faq-0007-i-need-a-small-change-in-another-packets-merged-files-what-do-i-do): the fix PR tightens those named tests (adding the held-out assertions, retitling, no loosening), adds a unit assertion in its own suite, and touches nothing else in T-402's files. A finding that SQL can show still goes into its own suite with a copy in `110_red_team_bait.test.sql` (T-402 S7). **Why:** S7 named only `110`, but #457 and #458 live in TypeScript compose and #459 in how the chat route answers a store refusal, so their proof has to cross a socket (COORDINATION §6a), and the #459 fix turns a pinned assertion in `forged-history.loopback.test.ts` red.
 Source: #457, #458, #459 · Date: 2026-12-06 · Applies to: T-402 and the packets that fix its findings (T-104, T-115, T-215)
