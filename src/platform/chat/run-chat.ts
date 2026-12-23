@@ -68,7 +68,12 @@ export interface ChatRunDeps {
   grants: (context: TenantContext) => Promise<readonly ExpertGrant[]>;
   /** Read just before the answer is persisted as delivered: policy revision and tenant switch (T-214, T-304). */
   recheck: PreDeliveryRecheck;
+  /** How long one run-audit call may take; `AUDIT_CALL_TIMEOUT_MS` unless a test says otherwise. */
+  auditTimeoutMs?: number;
 }
+
+/** A run-audit call that has not answered by then has failed: a hung store must not hold the stream open. */
+const AUDIT_CALL_TIMEOUT_MS = 5_000;
 
 export type ChatRunOutcome =
   /** A frame was delivered; `persisted` says the durable write behind it succeeded. */
@@ -78,8 +83,9 @@ export type ChatRunOutcome =
   /**
    * The run audit could not be written, so nothing was stored or delivered but a claim-free template
    * (#297 D-9). The run stays unfinished, and a replay of it executes nothing (#605).
+   * `compose_failed`: compose threw, so its attempts are not known and the ledger may lack a row.
    */
-  | { kind: "audit_failure"; reason: Exclude<CommitRunResult, { ok: true }>["reason"]; runId: string }
+  | { kind: "audit_failure"; reason: Exclude<CommitRunResult, { ok: true }>["reason"] | "compose_failed"; runId: string }
   /** The employee may not use this expert, or narrowed to a project they may not use. */
   | { kind: "not_permitted"; key: Extract<ChatRefusalKey, "expert_not_permitted" | "out_of_scope"> };
 
@@ -166,6 +172,32 @@ function refusalMarkerFor(answer: AnswerValue): RunRefusalMarker | null {
   if (answer.refusalKey === "no_evidence") return "no_evidence";
   if (answer.refusalKey === "unavailable") return "provider_unavailable";
   return null;
+}
+
+/**
+ * `store` with a time limit on every call, for chat and for the gateway alike. A call past the limit
+ * rejects, which each caller already treats as a failed write. The call itself is not cancelled, so a
+ * late write can still land.
+ */
+function boundedAudit(store: RunAuditStore, timeoutMs: number): RunAuditStore {
+  const within = async <T>(work: Promise<T>): Promise<T> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const limit = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => reject(new Error("run audit call timed out")), timeoutMs);
+    });
+    try {
+      return await Promise.race([work, limit]);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  return {
+    appendAttempt: (...args) => within(store.appendAttempt(...args)),
+    listAttempts: (...args) => within(store.listAttempts(...args)),
+    commit: (...args) => within(store.commit(...args)),
+    isCommitted: (...args) => within(store.isCommitted(...args)),
+    recordOutcome: (...args) => within(store.recordOutcome(...args)),
+  };
 }
 
 /** The search did not run to an end, so it says nothing about the corpus (ADR-0009 rule 2). */
@@ -381,7 +413,10 @@ export async function streamChat(input: ChatInput, prepared: PreparedChat, deps:
   let audit: ComposeAudit | null = null;
   // #297 D-9: the run audit lives on the gateway bundle. With no bundle no model can be called, and
   // the claim-free template of that path is stored as before.
-  const runAudit: RunAuditStore | null = deps.gateway?.runAudit ?? null;
+  const runAudit: RunAuditStore | null =
+    deps.gateway === null ? null : boundedAudit(deps.gateway.runAudit, deps.auditTimeoutMs ?? AUDIT_CALL_TIMEOUT_MS);
+  // Set when the ledger may lack a row for this run: then nothing may be committed or stored (7b).
+  let ledgerFault: "compose_failed" | "persist_failed" | null = null;
   const expertVersions = [`${expert.key}@${expert.version}`];
   const runAuditMeta: GatewayRunAuditMeta = {
     expertKey: expert.key,
@@ -445,7 +480,7 @@ export async function streamChat(input: ChatInput, prepared: PreparedChat, deps:
           meter: deps.gateway.meter,
           providerSwitches: deps.gateway.providerSwitches,
           // Every call of the run appends its attempts here; the one commit is made below.
-          runAudit: deps.gateway.runAudit,
+          runAudit: runAudit ?? undefined,
           // The gateway's chain events become the employee's `tier_changed` frames; the gateway
           // already excludes provider and model identity from them (contracts/chat.ts:59-78).
           onProgress: (event: ProgressEvent) => deps.emit({ kind: "progress", event }),
@@ -455,7 +490,10 @@ export async function streamChat(input: ChatInput, prepared: PreparedChat, deps:
       audit = composed.audit;
     } catch {
       // A throw out of the pipeline is a fault in our own code or in the meter, never a licence to
-      // deliver whatever was in flight: the composed candidate stays undelivered (F22).
+      // deliver whatever was in flight: the composed candidate stays undelivered (F22). Its attempts
+      // are lost with it, and one may have spent a reservation, so the run ends as a failed audit (7b)
+      // rather than being committed over a ledger that may lack a row (#810 B2).
+      ledgerFault = "compose_failed";
       answer = templateAnswer(
         expert.key,
         expert.version,
@@ -473,7 +511,6 @@ export async function streamChat(input: ChatInput, prepared: PreparedChat, deps:
   // 6a. Failed and ambiguous attempts go in the ledger too, so every spent reservation has a row
   //     (#297 D-9). The gateway appends only for a call that answered; the store is idempotent on
   //     `attemptId`, so the rows it already wrote are not written twice.
-  let ledgerWritten = true;
   if (runAudit !== null && audit !== null && audit.matrixRevision !== null) {
     try {
       const attempts = [...audit.composeAttempts, ...audit.verifyAttempts];
@@ -481,7 +518,7 @@ export async function streamChat(input: ChatInput, prepared: PreparedChat, deps:
         await runAudit.appendAttempt(context.organisationId, run, row);
       }
     } catch {
-      ledgerWritten = false;
+      ledgerFault = "persist_failed";
     }
   }
 
@@ -518,8 +555,9 @@ export async function streamChat(input: ChatInput, prepared: PreparedChat, deps:
   //     is stored (#297 D-9, plan §9.3). If it fails, nothing is stored: a stored answer would be
   //     re-delivered on resume with no audit behind it. The run stays `running` for the sweep.
   if (runAudit !== null) {
-    const commit: CommitRunResult = ledgerWritten
-      ? await commitVerifiedRun(runAudit, {
+    const commit = ledgerFault !== null
+      ? ({ ok: false, reason: ledgerFault } as const)
+      : await commitVerifiedRun(runAudit, {
           organisationId: context.organisationId,
           runId: run,
           conversationId,
@@ -536,9 +574,13 @@ export async function streamChat(input: ChatInput, prepared: PreparedChat, deps:
           refusalMarker: refusalMarkerFor(answer),
           composeSkipped: audit?.composeSkipped ?? null,
           verifierRoute: audit?.verifierRoute ?? null,
-        })
-      : { ok: false, reason: "persist_failed" };
+        });
     if (!commit.ok) {
+      // The commit may have been written and only its reply lost, which would leave the audit saying
+      // `answered` with no outcome. When it was not written, the store refuses this as `not_committed`.
+      if (ledgerFault === null && commit.reason === "persist_failed") {
+        await recordRunOutcome(runAudit, context.organisationId, run, "withheld");
+      }
       const unaudited = templateAnswer(
         expert.key,
         expert.version,
