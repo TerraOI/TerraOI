@@ -10,7 +10,14 @@ import type { ConversationHistory } from "./store";
  */
 export type Turn =
   | { role: "user"; text: string }
-  | { role: "assistant"; answer: Answer | null; progress: ProgressEvent[]; notice?: "withheld" | "unavailable" };
+  | {
+      role: "assistant";
+      answer: Answer | null;
+      progress: ProgressEvent[];
+      notice?: "withheld" | "unavailable";
+      /** A live refusal the server could not save (#682): shown, but its run cannot be rated. */
+      unsaved?: true;
+    };
 
 type Message = ConversationHistory["messages"][number];
 type AssistantTurn = Extract<Turn, { role: "assistant" }>;
