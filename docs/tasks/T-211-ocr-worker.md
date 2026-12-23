@@ -69,8 +69,8 @@ Rulings that bind this packet (2026-11-08):
 
 ## Acceptance tests (write first)
 Evidence added 2026-12-22. `NNN` is `supabase/tests/database/NNN_*.test.sql`, then the pgTAP test number
-and its line. pgTAP runs only in CI's `database` job, green on main `9dc6fbca` ([run
-51184794397](https://github.com/TerraOI/TerraOI/actions/runs/51184794397)). An open box names what is
+and its line. pgTAP runs only in CI's `database` job, green on main `c39211aa` ([run
+51222486206](https://github.com/TerraOI/TerraOI/actions/runs/51222486206)). An open box names what is
 still unproven.
 
 - [x] positive: `supabase/tests/database/045_ingestion_jobs.test.sql` — one job is leased at a time with
@@ -95,12 +95,13 @@ still unproven.
       (`:669`), duplicate 66-68 (`:600`-`:607`); `workers/ocr-pull.test.ts:567`, `:587`, `:611`
 - [ ] failure: the source is revoked mid-job → the next worker call aborts, the queued artifact is
       deleted and no chunk is written; box offline → the version waits in `extracting` as "queued for
-      OCR" and is **never** re-routed to a third-party OCR service — not ticked: no
-      test covers the offline "queued for OCR" wait, which is checked only by
-      `docs/runbooks/box-offline-drill.md`, on staging. The artifact of a revoked source is hidden, not
-      deleted, as ADR-0005 §10c settles.
-      Also, no function moves a version to `extracting`: a real waiting scan stays in `received`, and 045: 184
-      (`:1752`) inserts its version as `extracting`. Proven: abort with no artifact `workers/ocr-pull.test.ts:633`; 045: 145-149 (`:1196`-`:1211`)
+      OCR" and is **never** re-routed to a third-party OCR service — not ticked: a real
+      waiting scan stays in `received`, because no function moves a version to `extracting`; whether the
+      wording or the code changes is [#781](https://github.com/TerraOI/TerraOI/issues/781). The drill in
+      `docs/runbooks/box-offline-drill.md` is still owed on staging. The artifact of a revoked source is
+      hidden, not deleted, as ADR-0005 §10c settles. Proven: "Queued for OCR" shown to the uploader
+      `upload-session.test.ts:1226`; 043: waiting in either state 5-6 (`:179`, `:181`), never given to a
+      cloud credential and unchanged 23-24 (`:242`, `:247`); abort with no artifact `workers/ocr-pull.test.ts:633`; 045: 145-149 (`:1196`-`:1211`)
 - [x] negative (#66, #134): `retarget_extract_job_v1` refuses another tenant's job, a job leased by another
       credential or with a stale fence, a non-`extract` stage and any target other than `local_box` —
       045: a leased non-`extract` job 187 (`:1798`), other tenant
