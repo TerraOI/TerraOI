@@ -174,6 +174,7 @@ One file per packet under `supabase/tests/database/`. Claim a new number in the 
 | 105 | `105_provider_health` | T-314 |
 | 110 | `110_red_team_bait` | T-402 |
 | 111 | `111_ops_metrics` | T-405 |
+| 124 | `124_knowledge_review_text` | T-213 ([#848](https://github.com/TerraOI/TerraOI/issues/848); the full extracted text of a waiting document, ADR-0022) |
 
 Two pgTAP traps that each cost [#149](https://github.com/TerraOI/TerraOI/pull/149) a full CI round, written down so they stop being tribal knowledge:
 

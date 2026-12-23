@@ -144,6 +144,13 @@ function depsForResolution(
   };
 }
 
+/** The publishable-key RPC configuration for the review reads (#848). */
+export function reviewTextConfig(env: Partial<ReviewEnv> = reviewEnv()): TenantRpcConfig | null {
+  const supabaseUrl = typeof env.SUPABASE_URL === "string" ? env.SUPABASE_URL.trim() : "";
+  if (supabaseUrl.length === 0) return null;
+  return postgrestConfig(supabaseUrl, env.SUPABASE_ANON_KEY);
+}
+
 export function reviewUnavailableResponse(): Response {
   return new Response(
     JSON.stringify({
