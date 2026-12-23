@@ -212,6 +212,12 @@ export async function readChatPageState(
       if (accessToken === null) throw new Error("chat tenancy read requires the session access token");
       return ports.policyRevision(organisationId, accessToken);
     },
+    // FAQ-0022: the page's context carries the same access read a chat turn gets, so the expert
+    // picker (T-117 PR-8) can make the `permittedServiceKeys` check. A failed read blocks the page.
+    currentAccess: (organisationId) => {
+      if (accessToken === null) throw new Error("chat tenancy read requires the session access token");
+      return ports.currentAccess(organisationId, accessToken);
+    },
   };
 
   const resolution = await resolvePageTenantContext({ headers: pageHeaders, userId, store, hostOptions });
