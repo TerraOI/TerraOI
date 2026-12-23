@@ -39,8 +39,8 @@ parameter.
 
 ## Acceptance tests (write first)
 Evidence added 2026-12-22. `NNN` is `supabase/tests/database/NNN_*.test.sql`, then the pgTAP test number
-and its line. pgTAP runs only in CI's `database` job, green on main `17203d91` ([run
-51221548271](https://github.com/TerraOI/TerraOI/actions/runs/51221548271)). An open box names what is
+and its line. pgTAP runs only in CI's `database` job, green on main `c39211aa` ([run
+51222486206](https://github.com/TerraOI/TerraOI/actions/runs/51222486206)). An open box names what is
 still unproven.
 
 - [x] positive: `src/platform/branding/brand-modes.test.ts` — each mode renders its surface set:
@@ -63,11 +63,13 @@ still unproven.
       `src/app/(tenant)/layout.test.tsx:264` (headers, query), `manifest.webmanifest/route.test.ts:153`
       (query, headers, cookie); another tenant's row `load-tenant-brand.test.ts:111`, cached `:188`; 026:
       20 (`:274`)
-- [ ] negative: `customer` mode still shows the real `company1.terraoi.app` host and keeps required legal
+- [x] negative: `customer` mode still shows the real `company1.terraoi.app` host and keeps required legal
       disclosures; an SVG/HTML upload, unverified sender, non-https support URL, invalid color, failed
-      contrast pair and unresolved `{{company}}` are each rejected — not ticked: required legal
-      disclosures are only a contract flag (`brand-modes.test.ts:125`) that no page reads. Proven: real
-      host `:113`; SVG/HTML `brand-rules.test.ts:129`, `:142`; sender
+      contrast pair and unresolved `{{company}}` are each rejected — legal
+      disclosure in customer mode `src/app/(tenant)/legal/page.test.tsx:87`, required by the contract
+      `brand-modes.test.ts:125`, linked from the sign-in pages `src/components/auth/brand-modes.test.tsx:85`
+      (the owner approved the wording in #776, with no legal review; a tenant privacy notice is
+      [#782](https://github.com/TerraOI/TerraOI/issues/782)); real host `brand-modes.test.ts:113`; SVG/HTML `brand-rules.test.ts:129`, `:142`; sender
       `src/platform/notifications/email.test.ts:142`; URL, color, contrast and placeholder
       `src/platform/branding/tenant-brand.test.ts:70`-`:87`
 - [x] failure: a missing or partially invalid brand row yields the reviewed platform fallback plus an

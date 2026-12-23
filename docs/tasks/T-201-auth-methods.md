@@ -37,8 +37,8 @@ edited); additive `supabase/seed.sql` fixtures only in the same PR as a new migr
 
 ## Acceptance tests (write first)
 Evidence added 2026-12-22. `NNN` is `supabase/tests/database/NNN_*.test.sql`, then the pgTAP test number
-and its line. pgTAP runs only in CI's `database` job, green on main `17203d91` ([run
-51221548271](https://github.com/TerraOI/TerraOI/actions/runs/51221548271)). An open box names what is
+and its line. pgTAP runs only in CI's `database` job, green on main `c39211aa` ([run
+51222486206](https://github.com/TerraOI/TerraOI/actions/runs/51222486206)). An open box names what is
 still unproven.
 
 - [x] positive: `src/platform/identity/password-signin.test.ts` — seeded `owner1@company1.test` signs

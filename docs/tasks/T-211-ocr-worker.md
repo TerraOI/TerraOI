@@ -69,8 +69,8 @@ Rulings that bind this packet (2026-11-08):
 
 ## Acceptance tests (write first)
 Evidence added 2026-12-22. `NNN` is `supabase/tests/database/NNN_*.test.sql`, then the pgTAP test number
-and its line. pgTAP runs only in CI's `database` job, green on main `17203d91` ([run
-51221548271](https://github.com/TerraOI/TerraOI/actions/runs/51221548271)). An open box names what is
+and its line. pgTAP runs only in CI's `database` job, green on main `c39211aa` ([run
+51222486206](https://github.com/TerraOI/TerraOI/actions/runs/51222486206)). An open box names what is
 still unproven.
 
 - [x] positive: `supabase/tests/database/045_ingestion_jobs.test.sql` — one job is leased at a time with
