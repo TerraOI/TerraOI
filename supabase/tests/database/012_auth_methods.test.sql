@@ -50,6 +50,24 @@
 -- unknown host, an inactive one, a suspended organisation and a tenant with no issuers, `authenticated`
 -- only, and a table no request role can reach.
 --
+-- 73–82 are the yes/no read behind the Microsoft button, `entra_sign_in_available_v1`
+-- (`20261223030000_entra_sign_in_available.sql`, #557, ADR-0003 §3b): asked by `anon` before sign-in,
+-- keyed on the routed host, the same `false` for the four cases above, and never an issuer id.
+--
+-- 83–88 are the claim by an identity that already has a profile and works in another tenant: the profile
+-- is reused as it stands, and only the inviting tenant gains a membership. 20–27 redeem for an identity
+-- with no profile, and 37–39 are refusals, so neither covers it.
+--
+-- 89–93 are T-102's acceptance box 5, first clause: an invitation bound to `user@example.test` offered
+-- to an identity whose verified address differs only in case. Plan §4.2 binds an invite to a
+-- *normalized* email, and `src/platform/identity/email.ts` states the rule: the two spellings "have to
+-- be the same claim or neither is one". 21–22 already make that claim (the new hire's `auth.users`
+-- address is mixed-case); 89 pins the fixture so that stays true, 90 that an invitation cannot itself
+-- hold a mixed-case address, and 91–93 are the teeth: with the one normalization line taken out of
+-- `redeem_invitation_v1` inside this transaction the same claim finds nothing, and with the function
+-- restored it redeems into a canonical profile. So case is settled by that line and by nothing else:
+-- there is no raw comparison for a spelling to slip past.
+--
 -- pgTAP cannot run on a builder machine (FAQ-0009): CI's `database` job is the venue for every number
 -- below, and the plan count here is a claim CI checks, not local evidence. Fixtures are synthetic and
 -- live inside this transaction, which rolls back; `supabase/seed.sql` is untouched (AGENTS.md §4.7).
@@ -58,7 +76,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(72);
+select plan(93);
 
 -- ---------------------------------------------------------------- fixtures, in this transaction only
 -- `removed` is a status the merged check constraint allows and no seeded row holds, so it is created
@@ -809,12 +827,271 @@ select ok(
     select 1 from unnest(array['anon', 'authenticated', 'service_role']) as r(role_name)
      where has_table_privilege(r.role_name::name, 'public.tenant_entra_issuers',
                                'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')),
-  '71 and no request role holds any privilege on it, so the function is the only read and there is no write');
+  '71 and no request role holds any privilege on it, so the definer functions are the only reads and there is no write');
 select throws_ok(
   $$ insert into public.tenant_entra_issuers (organisation_id, issuer_tenant_id)
      values ('44444444-4444-4444-8444-444444444444', '6F1E0000-0000-4000-8000-0000000000AA') $$,
   '23514', null,
   '72 an upper-case issuer id cannot be stored: the gate compares exactly, so it would match nobody');
+
+-- ------------------------- 73–82: the Microsoft button's yes/no read, entra_sign_in_available_v1 (#557)
+-- Same hosts and issuer rows as 58–72: company1, company2 and the suspended organisation have issuers.
+create function pg_temp.try_available(p_host text) returns text
+language plpgsql security invoker set search_path = pg_temp as $fn$
+declare
+  r text;
+begin
+  begin
+    execute 'select public.entra_sign_in_available_v1($1)::text' into r using p_host;
+    return coalesce(r, 'null');
+  exception when others then
+    return sqlstate::text;
+  end;
+end;
+$fn$;
+
+create temp table t_available (case_name text primary key, result text);
+grant insert on t_available to authenticated, anon;
+
+-- The login page's own role: the publishable key, nobody signed in.
+set local request.jwt.claim.sub = '';
+set local role anon;
+insert into t_available values
+  ('c1_host', pg_temp.try_available('company1.terraoi.app')),
+  ('c1_staging', pg_temp.try_available('company1-staging.terraoi.app')),
+  ('c2_host', pg_temp.try_available('company2.terraoi.app')),
+  ('no_issuers', pg_temp.try_available('t201-no-issuers.terraoi.app')),
+  ('unknown', pg_temp.try_available('nowhere.terraoi.app')),
+  ('suspended', pg_temp.try_available('t201-suspended.terraoi.app')),
+  ('retired', pg_temp.try_available('t201-retired.terraoi.app')),
+  ('c1_org_id', pg_temp.try_available('11111111-1111-4111-8111-111111111111')),
+  ('c1_slug', pg_temp.try_available('company1')),
+  ('malformed', pg_temp.try_available('Company1.terraoi.app:443')),
+  ('padded', pg_temp.try_available(' company1.terraoi.app')),
+  ('null_host', pg_temp.try_available(null));
+reset role;
+
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+insert into t_available values ('signed_in', pg_temp.try_available('company1.terraoi.app'));
+reset role;
+
+select is(
+  (select string_agg(result, ' ' order by case_name) from t_available where case_name in ('c1_host', 'c1_staging', 'c2_host')),
+  'true true true',
+  '73 before sign-in, every active host of a tenant with an issuer answers yes (#557)');
+select is((select result from t_available where case_name = 'no_issuers'), 'false',
+  '74 an active tenant with no issuers answers no');
+select is((select result from t_available where case_name = 'unknown'),
+  (select result from t_available where case_name = 'no_issuers'),
+  '75 an unknown host answers exactly what a tenant with no issuers answers (#557)');
+select is((select result from t_available where case_name = 'suspended'), 'false',
+  '76 a suspended organisation''s active host answers no, though it has an issuer row');
+select is((select result from t_available where case_name = 'retired'), 'false',
+  '77 an inactive host of company1 answers no, though company1 has issuers');
+select is(
+  (select string_agg(result, ' ' order by case_name) from t_available where case_name in ('c1_org_id', 'c1_slug')),
+  'false false',
+  '78 naming company1 by its organisation id or its slug answers no: only a host is a key');
+select is(
+  (select string_agg(result, ' ' order by case_name) from t_available where case_name in ('malformed', 'padded', 'null_host')),
+  '22023 22023 22023',
+  '79 a host that is not a normalized bare hostname raises 22023, the resolve_tenant_host guard');
+select is(
+  (select string_agg(pg_get_function_identity_arguments(p.oid) || ' -> ' || pg_get_function_result(p.oid), ' | ')
+     from pg_proc p
+     join pg_namespace n on n.oid = p.pronamespace
+    where n.nspname = 'public' and p.proname = 'entra_sign_in_available_v1'),
+  'p_host text -> boolean',
+  '80 there is one signature: it takes only the host and returns only a boolean, so no issuer id can leave it');
+select is((select result from t_available where case_name = 'signed_in'), '42501',
+  '81 a signed-in user cannot execute it at runtime: the login page asks with the publishable key');
+select ok(
+  has_function_privilege('anon', 'public.entra_sign_in_available_v1(text)', 'execute')
+  and not has_function_privilege('authenticated', 'public.entra_sign_in_available_v1(text)', 'execute')
+  and not has_function_privilege('service_role', 'public.entra_sign_in_available_v1(text)', 'execute'),
+  '82 anon alone holds EXECUTE: not authenticated, not service_role (FAQ-0010)');
+
+-- ----------------------------------- 83–88: redeem_invitation_v1 for an identity that already has a profile
+-- …e7 is an active company1 contributor with a profile, invited to company2 as a member. The profile's
+-- display name and dates are fixed values the claim would not write, so an overwrite is visible.
+insert into auth.users (
+  id, instance_id, aud, role, email, encrypted_password, email_confirmed_at,
+  created_at, updated_at, raw_app_meta_data, raw_user_meta_data
+) values
+  ('00000000-0000-4000-8000-0000000000e7', '00000000-0000-4000-8000-000000000000',
+   'authenticated', 'authenticated', 'HasProfile@Company1.test',
+   extensions.crypt('local-seed-only', extensions.gen_salt('bf', 8)), now(), now(), now(),
+   '{"provider":"email","providers":["email"]}'::jsonb, '{"name":"Synthetic Provider Name"}'::jsonb);
+insert into public.profiles (id, email, display_name, created_at) values
+  ('00000000-0000-4000-8000-0000000000e7', 'hasprofile@company1.test', 'Synthetic Existing Profile',
+   timestamptz '2026-01-02 03:04:05+00');
+insert into public.organisation_memberships (id, organisation_id, user_id, status, invited_at, joined_at) values
+  ('e7000000-0000-4000-8000-000000000001', '11111111-1111-4111-8111-111111111111',
+   '00000000-0000-4000-8000-0000000000e7', 'active',
+   timestamptz '2026-01-02 03:04:05+00', timestamptz '2026-01-03 03:04:05+00');
+insert into public.membership_roles (organisation_id, membership_id, role_id) values
+  ('11111111-1111-4111-8111-111111111111', 'e7000000-0000-4000-8000-000000000001',
+   '31000000-0000-4000-8000-000000000004');
+insert into public.tenant_invitations (id, organisation_id, email, role_id, status, invited_by, expires_at) values
+  ('e0000000-0000-4000-8000-000000000009', '22222222-2222-4222-8222-222222222222', 'hasprofile@company1.test',
+   '32000000-0000-4000-8000-000000000001', 'pending', '00000000-0000-4000-8000-0000000000b1', now() + interval '7 days');
+
+-- Every profile row for this person, by identity or by address, whole: a second row or a changed column shows.
+create function pg_temp.profile_rows() returns text
+language sql security invoker set search_path = pg_temp as $fn$
+  select string_agg(to_jsonb(p)::text, ' ' order by p.id) from public.profiles p
+   where p.id = '00000000-0000-4000-8000-0000000000e7' or p.email = 'hasprofile@company1.test';
+$fn$;
+
+-- Everything they hold outside company2, whole rows: memberships, then the roles on them.
+create function pg_temp.held_elsewhere() returns text
+language sql security invoker set search_path = pg_temp as $fn$
+  select (select string_agg(to_jsonb(m)::text, ' ' order by m.id) from public.organisation_memberships m
+           where m.user_id = '00000000-0000-4000-8000-0000000000e7'
+             and m.organisation_id <> '22222222-2222-4222-8222-222222222222')
+    || ' | ' ||
+         (select string_agg(to_jsonb(mr)::text, ' ' order by mr.id) from public.membership_roles mr
+            join public.organisation_memberships m on m.id = mr.membership_id
+           where m.user_id = '00000000-0000-4000-8000-0000000000e7'
+             and m.organisation_id <> '22222222-2222-4222-8222-222222222222');
+$fn$;
+
+insert into t_claim values
+  ('link_profile_before', pg_temp.profile_rows()),
+  ('link_elsewhere_before', pg_temp.held_elsewhere());
+insert into t_counts select 'before_link', 'profiles', count(*)::int from public.profiles;
+insert into t_counts select 'before_link', 'users', count(*)::int from auth.users;
+
+select is(
+  pg_temp.footprint('00000000-0000-4000-8000-0000000000e7') || ' '
+  || ((select result from t_claim where case_name = 'link_profile_before') is not null
+      and (select result from t_claim where case_name = 'link_elsewhere_before') is not null)::text,
+  '1/1/1 true',
+  '83 (fixture) the invitee already has one profile, one company1 membership and one role, and both snapshots hold rows');
+
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000e7';
+insert into t_claim values ('link_claim', pg_temp.try_redeem('22222222-2222-4222-8222-222222222222'));
+reset role;
+
+select is(
+  (select result from t_claim where case_name = 'link_claim') || ' '
+  || pg_temp.invite_status('e0000000-0000-4000-8000-000000000009'),
+  'redeemed accepted',
+  '84 an identity that already has a profile redeems company2''s invitation');
+select is(pg_temp.profile_rows(), (select result from t_claim where case_name = 'link_profile_before'),
+  '85 the existing profile row is reused unchanged, and no second row exists for the identity or the address');
+select is(
+  (select count(*)::int from public.profiles)::text || '/' || (select count(*)::int from auth.users)::text,
+  (select n from t_counts where phase = 'before_link' and what = 'profiles')::text || '/'
+  || (select n from t_counts where phase = 'before_link' and what = 'users')::text,
+  '86 the claim added no profile and no identity anywhere');
+select is(
+  pg_temp.footprint('00000000-0000-4000-8000-0000000000e7') || ' '
+  || (select string_agg(m.status || ':' || (m.joined_at is not null)::text || ':' || mr.role_id::text, ',')
+        from public.organisation_memberships m
+        left join public.membership_roles mr on mr.membership_id = m.id
+       where m.user_id = '00000000-0000-4000-8000-0000000000e7'
+         and m.organisation_id = '22222222-2222-4222-8222-222222222222'),
+  '1/2/2 active:true:32000000-0000-4000-8000-000000000001',
+  '87 exactly one membership was added: company2, active and joined, with the invited role');
+select is(pg_temp.held_elsewhere(), (select result from t_claim where case_name = 'link_elsewhere_before'),
+  '88 the company1 membership and its role are exactly as they were');
+
+-- ================================================================ 89–93: an address that differs only in case (T-102 box 5)
+-- 21–22 above are already this claim: …e1's verified address is `NewHire@Company1.test` and invitation
+-- …001 is bound to `newhire@company1.test`. Pinned here so an edit to either fixture cannot quietly turn
+-- 21–22 into a same-spelling claim.
+select is(
+  (select u.email from auth.users u where u.id = '00000000-0000-4000-8000-0000000000e1') || ' '
+  || (select i.email from public.tenant_invitations i where i.id = 'e0000000-0000-4000-8000-000000000001'),
+  'NewHire@Company1.test newhire@company1.test',
+  '89 (fixture) the identity that redeemed in 21 holds a mixed-case verified address and its invitation the lower-case one: they differ only in case');
+
+-- An invitation cannot itself be bound to a mixed-case address, so no spelling of an invitation exists
+-- for a raw comparison to match.
+create temp table t_case (case_name text primary key, result text);
+do $do$
+begin
+  begin
+    insert into public.tenant_invitations (id, organisation_id, email, role_id, status, invited_by, expires_at)
+    values ('e0000000-0000-4000-8000-00000000000c', '11111111-1111-4111-8111-111111111111', 'Case.Hire@Company1.TEST',
+            '31000000-0000-4000-8000-000000000001', 'pending', '00000000-0000-4000-8000-0000000000a1', now() + interval '7 days');
+    insert into t_case values ('mixed_invitation', 'stored');
+  exception when others then
+    insert into t_case values ('mixed_invitation', sqlstate::text);
+  end;
+end;
+$do$;
+
+select is((select result from t_case where case_name = 'mixed_invitation'), '23514',
+  '90 an invitation cannot be bound to a mixed-case address (tenant_invitations CHECK): the bound address is always the canonical one');
+
+-- Teeth. A second identity, verified, never signed in, whose address differs from its invitation only
+-- in case. Ids …e8 and …00a are new to this file.
+insert into auth.users (
+  id, instance_id, aud, role, email, encrypted_password, email_confirmed_at,
+  created_at, updated_at, raw_app_meta_data, raw_user_meta_data
+) values
+  ('00000000-0000-4000-8000-0000000000e8', '00000000-0000-4000-8000-000000000000',
+   'authenticated', 'authenticated', 'Case.Hire@Company1.TEST',
+   extensions.crypt('local-seed-only', extensions.gen_salt('bf', 8)), now(), now(), now(),
+   '{"provider":"email","providers":["email"]}'::jsonb, '{"name":"Synthetic Case Variant Invitee"}'::jsonb);
+
+insert into public.tenant_invitations (id, organisation_id, email, role_id, status, invited_by, expires_at) values
+  ('e0000000-0000-4000-8000-00000000000a', '11111111-1111-4111-8111-111111111111', 'case.hire@company1.test',
+   '31000000-0000-4000-8000-000000000001', 'pending', '00000000-0000-4000-8000-0000000000a1', now() + interval '7 days');
+
+-- Take the normalization line out of the function, in this transaction only. The definition is kept so
+-- it can be put back; `create or replace` keeps the grants and the owner.
+create temp table t_definition (original text, occurrences integer);
+insert into t_definition
+  select d.def,
+         (length(d.def) - length(replace(d.def, 'v_email := lower(btrim(v_email));', '')))
+           / length('v_email := lower(btrim(v_email));')
+    from (select pg_get_functiondef('public.redeem_invitation_v1(uuid)'::regprocedure) as def) d;
+
+select is((select occurrences from t_definition), 1::int,
+  '91 (teeth, fixture) redeem_invitation_v1 normalizes the verified address in exactly one line, the line removed next');
+
+do $do$
+begin
+  execute replace((select original from t_definition), 'v_email := lower(btrim(v_email));', '');
+end;
+$do$;
+
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000e8';
+insert into t_claim values ('case_raw', pg_temp.try_redeem_uncached('11111111-1111-4111-8111-111111111111'));
+reset role;
+
+select is(
+  (select result from t_claim where case_name = 'case_raw') || ' '
+  || pg_temp.invite_status('e0000000-0000-4000-8000-00000000000a') || ' '
+  || pg_temp.footprint('00000000-0000-4000-8000-0000000000e8'),
+  'not_found pending 0/0/0',
+  '92 (teeth) without that line the mixed-case identity finds no invitation and nothing is written: a raw comparison is not how case is handled');
+
+do $do$
+begin
+  execute (select original from t_definition);
+end;
+$do$;
+
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000e8';
+insert into t_claim values ('case_normalized', pg_temp.try_redeem_uncached('11111111-1111-4111-8111-111111111111'));
+reset role;
+
+select is(
+  (select result from t_claim where case_name = 'case_normalized') || ' '
+  || pg_temp.invite_status('e0000000-0000-4000-8000-00000000000a') || ' '
+  || pg_temp.footprint('00000000-0000-4000-8000-0000000000e8') || ' '
+  || (select string_agg(p.email, ',') from public.profiles p where p.id = '00000000-0000-4000-8000-0000000000e8') || ' '
+  || (select count(*)::int from public.profiles p where lower(p.email) = 'case.hire@company1.test')::text,
+  'redeemed accepted 1/1/1 case.hire@company1.test 1',
+  '93 with the function as merged, the same identity makes the one claim there is: redeemed once, and its only profile holds the canonical address, never the mixed-case one');
 
 select * from finish();
 rollback;

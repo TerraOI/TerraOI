@@ -11,7 +11,7 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { checkReleaseConfig, parseJsonc, requiredBindings, requiredVars } from "./release-preflight.mjs";
+import { checkReleaseConfig, parseJsonc, requiredBindings, requiredVars, stagingHyperdrive } from "./release-preflight.mjs";
 
 /**
  * The shape of `wrangler.jsonc`: the top level is the production config and `env.<name>` overrides it.
@@ -548,6 +548,32 @@ describe("the real wrangler.jsonc", () => {
     );
   });
 
+  // T-004 step 4: the owner binds all five in one pull request. These run on the real file with synthetic
+  // ids, so that pull request is known to pass before anyone creates a resource.
+  describe("with the owner's staging Hyperdrive bindings", () => {
+    const names = ["SESSION_DB", "JOB_DB", "CONFIG_DB", "BUDGET_DB", "INQUIRY_DB"];
+    const bound = (keep) => {
+      const c = structuredClone(real);
+      c.env.staging.hyperdrive = keep.map((binding) => ({ binding, id: `hd-synthetic-${binding.toLowerCase()}` }));
+      return c;
+    };
+
+    it("passes with none of them, and with all of them", () => {
+      expect([...stagingHyperdrive()].sort()).toEqual([...names].sort());
+      expect(checkReleaseConfig(bound([]), "staging").findings).toEqual([]);
+      expect(checkReleaseConfig(bound(names), "staging").findings).toEqual([]);
+    });
+
+    it.each(names)("refuses staging when only %s is left out", (missing) => {
+      const r = checkReleaseConfig(bound(names.filter((n) => n !== missing)), "staging");
+      expect(r.findings).toEqual([{ rule: "missing-binding", env: "staging", detail: missing }]);
+    });
+
+    it("requires each of them in production, whatever staging declares", () => {
+      expect(requiredBindings("production")).toEqual(expect.arrayContaining(names));
+    });
+  });
+
   it("keeps REQUIRED in step with every binding the real env.staging declares", () => {
     const staging = real.env.staging;
     const declared = [
@@ -557,7 +583,7 @@ describe("the real wrangler.jsonc", () => {
       ...(staging.hyperdrive ?? []).map((h) => h.binding),
     ].filter(Boolean);
     for (const name of declared) {
-      expect(requiredBindings("staging"), name).toContain(name);
+      expect([...requiredBindings("staging"), ...stagingHyperdrive()], name).toContain(name);
       expect(requiredBindings("production"), name).toContain(name);
     }
   });
@@ -582,27 +608,48 @@ describe("the extraction Worker (workers/wrangler.jsonc)", () => {
   const real = parseJsonc(readFileSync(`${workersDir}wrangler.jsonc`, "utf8"));
   const lines = (result) => result.findings.map((f) => `${f.rule}: ${f.detail}`);
 
-  /** The real config with the owner's one production placeholder filled in, then `edit` applied. */
+  /**
+   * The real config with the owner's production placeholders filled in, then `edit` applied. Staging's
+   * own Hyperdrive is left out: the owner adds it later (T-004), and these cases must not change then.
+   */
   function filled(edit = () => {}) {
     const c = structuredClone(real);
-    c.env.production.hyperdrive = [{ binding: "JOB_DB", id: "hd-prod-job" }];
+    delete c.env.staging.hyperdrive;
+    c.env.production.hyperdrive = [
+      { binding: "JOB_DB", id: "hd-prod-job" },
+      { binding: "CONFIG_DB", id: "hd-prod-config" },
+      { binding: "BUDGET_DB", id: "hd-prod-budget" },
+    ];
+    c.env.production.vars.TOI_WORKERS_AI_ACCOUNT_ID = "synthetic-account";
     edit(c.env.production, c.env.staging, c);
     return c;
   }
 
-  it("is checked against its own list: staging passes, production owes only the JOB_DB id", () => {
+  it("is checked against its own list: staging passes, production owes only the owner's values", () => {
     expect(checkReleaseConfig(real, "staging").findings).toEqual([]);
-    expect(lines(checkReleaseConfig(real, "production"))).toEqual(["placeholder-in-target: id is still <PROD_JOB_DB_HYPERDRIVE_ID>"]);
+    expect(lines(checkReleaseConfig(real, "production"))).toEqual([
+      "placeholder-in-target: TOI_WORKERS_AI_ACCOUNT_ID is still <PROD_WORKERS_AI_ACCOUNT_ID>",
+      "placeholder-in-target: id is still <PROD_JOB_DB_HYPERDRIVE_ID>",
+      "placeholder-in-target: id is still <PROD_CONFIG_DB_HYPERDRIVE_ID>",
+      "placeholder-in-target: id is still <PROD_BUDGET_DB_HYPERDRIVE_ID>",
+    ]);
   });
 
-  it("passes production once that id is filled", () => {
+  it("passes staging once the owner binds its JOB_DB", () => {
+    const c = structuredClone(real);
+    c.env.staging.hyperdrive = [{ binding: "JOB_DB", id: "hd-synthetic-job" }];
+    expect(checkReleaseConfig(c, "staging").findings).toEqual([]);
+  });
+
+  it("passes production once those are filled", () => {
     expect(checkReleaseConfig(filled(), "production").findings).toEqual([]);
   });
 
-  it("requires exactly the names its code reads; the two secrets are the owner's `wrangler secret put`", () => {
-    const secrets = ["TOI_STORAGE_SERVICE_ROLE_KEY", "TOI_WORKER_TOKEN"];
+  it("requires exactly the names its code reads; the three secrets are the owner's `wrangler secret put`", () => {
+    const secrets = ["TOI_STORAGE_SERVICE_ROLE_KEY", "TOI_WORKER_TOKEN", "TOI_WORKERS_AI_TOKEN"];
     const read = new Set();
-    for (const file of readdirSync(workersDir)) {
+    // The index stage hands its `env` to the gateway's embedder, which reads the embedding names (#552).
+    for (const file of [...readdirSync(workersDir), "../src/platform/gateway/embed.ts"]) {
       // job-adapters.ts is imported by the app Worker's /api/jobs routes only, never by this Worker.
       if (!file.endsWith(".ts") || file.endsWith(".test.ts") || file === "job-adapters.ts") continue;
       for (const m of readFileSync(workersDir + file, "utf8").matchAll(/\benv\??\.([A-Z][A-Z0-9_]*)/g)) read.add(m[1]);
@@ -612,7 +659,13 @@ describe("the extraction Worker (workers/wrangler.jsonc)", () => {
   });
 
   it("refuses production without JOB_DB or without a var it reads", () => {
-    expect(lines(checkReleaseConfig(filled((p) => delete p.hyperdrive), "production"))).toEqual(["missing-binding: JOB_DB"]);
+    const without = (name) => filled((p) => { p.hyperdrive = p.hyperdrive.filter((h) => h.binding !== name); });
+    expect(lines(checkReleaseConfig(without("JOB_DB"), "production"))).toEqual(["missing-binding: JOB_DB"]);
+    expect(lines(checkReleaseConfig(without("CONFIG_DB"), "production"))).toEqual(["missing-binding: CONFIG_DB"]);
+    expect(lines(checkReleaseConfig(without("BUDGET_DB"), "production"))).toEqual(["missing-binding: BUDGET_DB"]);
+    expect(lines(checkReleaseConfig(filled((p) => delete p.vars.TOI_WORKERS_AI_ACCOUNT_ID), "production"))).toEqual([
+      "missing-var: TOI_WORKERS_AI_ACCOUNT_ID",
+    ]);
     const r = checkReleaseConfig(filled((p, s) => { delete p.vars.TOI_SUPABASE_URL; delete s.vars.TOI_SUPABASE_URL; }), "production");
     expect(lines(r)).toEqual(["missing-var: TOI_SUPABASE_URL"]);
   });

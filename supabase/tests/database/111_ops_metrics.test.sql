@@ -1,14 +1,15 @@
 -- T-405 (plan §17.1): the server-only ops metric read path. Slot 111 (COORDINATION §6b).
 -- Ruling S6 (2026-11-18) and the 2026-12-06 packet ruling: the dashboard product's own NOLOGIN role
 -- reads aggregate, content-free rows; anon, authenticated and service_role get 42501 on every object.
--- Written first: red until 20261217224000_ops_metrics.sql lands.
+-- Written first: red until 20261217224000_ops_metrics.sql lands. 56-60 and the three run-audit
+-- functions are 20261223121000_ops_metrics_run_audit.sql.
 --
 -- All fixtures are synthetic. now() is fixed for the transaction, so ages are exact. Every content
 -- field a metric could leak carries the marker `opsleak`, which tests 50 and 51 look for.
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(52);
+select plan(60);
 
 -- ---------------------------------------------------------------- helpers
 -- Lets this suite SET ROLE to the reader (the 105 idiom). Rolled back with the file.
@@ -50,7 +51,10 @@ insert into t_object values
   ('budget_reservation_failure', 'ops_metrics.budget_reservation_failure(interval ''30 days'')'),
   ('provider_availability', 'ops_metrics.provider_availability(interval ''30 days'')'),
   ('free_allowance_burn', 'ops_metrics.free_allowance_burn(''workers_ai'', 1000)'),
-  ('paid_tier_share', 'ops_metrics.paid_tier_share(array[''workers_ai''])');
+  ('paid_tier_share', 'ops_metrics.paid_tier_share(array[''workers_ai''])'),
+  ('fallback_rate', 'ops_metrics.fallback_rate(interval ''30 days'')'),
+  ('budget_refused_runs', 'ops_metrics.budget_refused_runs(interval ''30 days'')'),
+  ('authz_anomaly_count', 'ops_metrics.authz_anomaly_count(interval ''30 days'')');
 
 -- ---------------------------------------------------------------- 1-7 shape
 select has_schema('ops_metrics', '1 the ops_metrics schema exists');
@@ -64,8 +68,8 @@ select is(
   (select count(*)::int from pg_auth_members where member = 'toi_ops_metrics'::regrole), 0,
   '3 toi_ops_metrics is a member of no other role, so it inherits nothing');
 
--- The explicit column list per object. Nine of the 35 metrics in scripts/ops-metrics.mjs have no
--- source on main, and per_tenant_fairness is not part of this migration, so none of those ten may
+-- The explicit column list per object. Six of the 35 metrics in scripts/ops-metrics.mjs have no
+-- table or no column on main, and per_tenant_fairness has no object yet, so none of those seven may
 -- appear here: adding one means adding its row to 4 or 5 and its fixture below.
 select set_eq($have$
   select c.relname::text || ': ' || string_agg(a.attname::text, ', ' order by a.attnum)
@@ -105,14 +109,17 @@ $have$, $want$
          ('budget_reservation_failure(p_window interval): TABLE(organisation_id uuid, ambiguous_count bigint)'),
          ('provider_availability(p_window interval): TABLE(provider_key text, availability_ratio numeric, check_count bigint)'),
          ('free_allowance_burn(p_provider_key text, p_allowance_units bigint): TABLE(provider_key text, period text, burn_ratio numeric, allowance_basis bigint)'),
-         ('paid_tier_share(p_paid_provider_keys text[]): TABLE(organisation_id uuid, paid_share_ratio numeric, run_count bigint)')
-$want$, '5 the functions in ops_metrics are exactly these 7: every owner-set value is a required argument');
+         ('paid_tier_share(p_paid_provider_keys text[]): TABLE(organisation_id uuid, paid_share_ratio numeric, run_count bigint)'),
+         ('fallback_rate(p_window interval): TABLE(organisation_id uuid, outcome text, outcome_ratio numeric, outcome_count bigint, attempt_count bigint)'),
+         ('budget_refused_runs(p_window interval): TABLE(organisation_id uuid, refused_count bigint)'),
+         ('authz_anomaly_count(p_window interval): TABLE(organisation_id uuid, anomaly_class text, anomaly_count bigint)')
+$want$, '5 the functions in ops_metrics are exactly these 10: every owner-set value is a required argument');
 select is(
   (select count(*)::int from pg_proc p
     where p.pronamespace = 'ops_metrics'::regnamespace
       and p.prosecdef
-      and p.proconfig = array['search_path=pg_catalog, pg_temp']), 7,
-  '6 all 7 functions are SECURITY DEFINER with a pinned search_path (000 checks only public)');
+      and p.proconfig = array['search_path=pg_catalog, pg_temp']), 10,
+  '6 all 10 functions are SECURITY DEFINER with a pinned search_path (000 checks only public)');
 select is(
   (select count(*)::int from pg_class c
     where c.relnamespace = 'ops_metrics'::regnamespace
@@ -143,15 +150,15 @@ select is_empty($$
 $$, '10 no request role can execute a function (PUBLIC''s default EXECUTE is revoked)');
 select is(
   (select count(*) filter (where pg_temp.read_as('anon', 'select count(*)::text from ' || call) = '42501')
-          || '/' || count(*) from t_object), '25/25',
+          || '/' || count(*) from t_object), '28/28',
   '11 anon gets 42501 on every view and function');
 select is(
   (select count(*) filter (where pg_temp.read_as('authenticated', 'select count(*)::text from ' || call) = '42501')
-          || '/' || count(*) from t_object), '25/25',
+          || '/' || count(*) from t_object), '28/28',
   '12 authenticated gets 42501 on every view and function');
 select is(
   (select count(*) filter (where pg_temp.read_as('service_role', 'select count(*)::text from ' || call) = '42501')
-          || '/' || count(*) from t_object), '25/25',
+          || '/' || count(*) from t_object), '28/28',
   '13 service_role gets 42501 on every view and function');
 select is(
   (select string_agg(name || '=' || got, ' ' order by name)
@@ -176,15 +183,16 @@ select is_empty($$
     from pg_proc p
     join pg_namespace n on n.oid = p.pronamespace
    where n.nspname in ('public', 'job_api', 'toi_identity', 'toi_control', 'intake', 'budget_ledger',
-                       'gateway_config')
+                       'gateway_config', 'run_audit')
      and has_function_privilege('toi_ops_metrics', p.oid, 'EXECUTE')
 $$, '16 the reader role executes no function outside ops_metrics');
 select is(
   (select string_agg(pg_temp.read_as('toi_ops_metrics', 'select count(*)::text from ' || rel), ' ')
      from unnest(array['public.ingestion_jobs', 'public.agent_runs', 'public.source_versions',
                        'public.budget_reservations', 'public.eval_cases',
-                       'job_api.reconciler_findings', 'toi_control.lifecycle_switches']) as rel),
-  '42501 42501 42501 42501 42501 42501 42501',
+                       'job_api.reconciler_findings', 'toi_control.lifecycle_switches',
+                       'public.run_audit_attempts', 'public.run_audit_commits']) as rel),
+  '42501 42501 42501 42501 42501 42501 42501 42501 42501',
   '17 the reader role gets 42501 on the sources themselves, so it can read aggregates and no row');
 
 -- ---------------------------------------------------------------- fixtures: two synthetic tenants
@@ -278,6 +286,35 @@ select (b.t || '1110000-0000-4000-8000-000000000001')::uuid, b.run::uuid, 'ops-'
     (8, 'b', 'b1110000-0000-4000-8000-000000000021', 'compose', 'local_box', 'settled', '2026-12', interval '1 hour', 8),
     (9, 'b', 'b1110000-0000-4000-8000-000000000021', 'verify', 'workers_ai', 'settled', '2026-12', interval '1 hour', 25)
   ) as b(n, t, run, task, provider, state, month, ago, used);
+
+-- The run audit (T-313). A's attempts in the last day: 2 answered, 1 timeout, 1 skipped_circuit; one
+-- more timeout ten days ago. A's commits: one answered, one budget refusal an hour ago and one ten days
+-- ago, one permission refusal an hour ago. B: one answered attempt and its commit.
+insert into public.run_audit_attempts (organisation_id, run_id, attempt_id, provider_key, chain_position,
+                                       capability_tier, outcome, model, matrix_revision, reserved_input_units,
+                                       reserved_output_units, recorded_at, created_at)
+select (a.t || '1110000-0000-4000-8000-000000000001')::uuid, a.run::uuid, 'opsleak-attempt-' || a.n, a.provider,
+       a.pos, 'medium', a.outcome, 'opsleak-model', 'opsleak-rev', 0, 0, now() - a.ago, now() - a.ago
+  from (values
+    (1, 'a', 'a1110000-0000-4000-8000-000000000021', 'local_box', 0, 'timeout', interval '1 hour'),
+    (2, 'a', 'a1110000-0000-4000-8000-000000000021', 'workers_ai', 1, 'answered', interval '1 hour'),
+    (3, 'a', 'a1110000-0000-4000-8000-000000000022', 'local_box', 0, 'skipped_circuit', interval '1 hour'),
+    (4, 'a', 'a1110000-0000-4000-8000-000000000022', 'workers_ai', 1, 'answered', interval '1 hour'),
+    (5, 'a', 'a1110000-0000-4000-8000-000000000024', 'local_box', 0, 'timeout', interval '10 days'),
+    (6, 'b', 'b1110000-0000-4000-8000-000000000021', 'local_box', 0, 'answered', interval '1 hour')
+  ) as a(n, t, run, provider, pos, outcome, ago);
+insert into public.run_audit_commits (organisation_id, run_id, expert_key, expert_versions, corpus_generations,
+                                      policy_revision_started, policy_revision_delivered, data_class,
+                                      answer_status, answer_fingerprint, attempt_count, refusal_marker, committed_at)
+select (c.t || '1110000-0000-4000-8000-000000000001')::uuid, c.run::uuid, 'gpr-expert', array['opsleak-version'],
+       array[1], 1, 1, 'public', c.status, 'opsleak-fingerprint-' || c.n, c.attempts, c.marker, now() - c.ago
+  from (values
+    (1, 'a', 'a1110000-0000-4000-8000-000000000021', 'answered', 2, null::text, interval '1 hour'),
+    (2, 'a', 'a1110000-0000-4000-8000-000000000022', 'refused', 2, 'budget_exhausted', interval '1 hour'),
+    (3, 'a', 'a1110000-0000-4000-8000-000000000023', 'refused', 0, 'permission_denied', interval '1 hour'),
+    (4, 'a', 'a1110000-0000-4000-8000-000000000024', 'refused', 1, 'budget_exhausted', interval '10 days'),
+    (5, 'b', 'b1110000-0000-4000-8000-000000000021', 'answered', 1, null, interval '1 hour')
+  ) as c(n, t, run, status, attempts, marker, ago);
 
 insert into public.model_providers (provider_key, capability_tier, cost_rank, max_cleared_class, clearance_revision) values
   ('local_box', 'medium', 1, 'client_confidential', 1),
@@ -412,8 +449,9 @@ select is(
        'interactive_latency_p95(null)', 'interactive_latency_p95(interval ''0'')',
        'budget_reservation_failure(null)', 'provider_availability(null)',
        'free_allowance_burn(null, 1000)', 'free_allowance_burn(''workers_ai'', null)',
-       'free_allowance_burn(''workers_ai'', 0)', 'paid_tier_share(null)', 'paid_tier_share(array[null]::text[])']) as c),
-  '22023 22023 22023 22023 22023 22023 22023 22023 22023',
+       'free_allowance_burn(''workers_ai'', 0)', 'paid_tier_share(null)', 'paid_tier_share(array[null]::text[])',
+       'fallback_rate(null)', 'budget_refused_runs(interval ''0'')', 'authz_anomaly_count(null)']) as c),
+  '22023 22023 22023 22023 22023 22023 22023 22023 22023 22023 22023 22023',
   '48 a missing owner-set value is refused, never read as an empty or zero answer');
 
 -- ---------------------------------------------------------------- 49-52 content
@@ -430,20 +468,58 @@ select is_empty($$
            where p.pronamespace = 'ops_metrics'::regnamespace) o
    where o.field ~* '(prompt|_text|body|question|query|url|object|hash|token|provider_(name|slug|display|label)|model|email|address|phone|user|requested_by|reason|last_error|display_name|title)'
 $$, '49 no output column has the shape of content, a credential, a person or a provider''s display name');
--- The whole output of all 25 objects, as the reader sees it.
+-- The whole output of all 28 objects, as the reader sees it.
 create temporary table t_dump on commit drop as
   select name, pg_temp.read_as('toi_ops_metrics', 'select string_agg(row_to_json(x)::text, '' '') from ' || call || ' x') as body
     from t_object;
 select is((select string_agg(name, ' ' order by name) from t_dump where body ~* 'opsleak|@'), null,
-  '50 no row of any object carries the marker planted in names, text, questions, errors, reasons and tokens');
-select is((select count(*)::int from t_dump where length(body) > 20), 25,
-  '51 all 25 objects returned rows for 50 to search, so 50 is not vacuous');
+  '50 no row of any object carries the marker planted in names, text, questions, errors, reasons, tokens and audit ids');
+select is((select count(*)::int from t_dump where length(body) > 20), 28,
+  '51 all 28 objects returned rows for 50 to search, so 50 is not vacuous');
 select is(
   (select string_agg(r || '=' || has_table_privilege(r, rel, 'SELECT')::text, ' ' order by rel, r)
      from unnest(array['anon', 'authenticated', 'service_role']) as r
     cross join unnest(array['public.budget_reservations', 'job_api.reconciler_findings']) as rel),
   'anon=false authenticated=false service_role=false anon=false authenticated=false service_role=false',
   '52 the sources closed to request roles before this migration are still closed');
+
+-- ---------------------------------------------------------------- 53-55 swept chat runs (#562, T-104)
+-- A run closed by chat_maintenance.close_stale_chat_runs() is `unavailable` with a null answer_status.
+insert into public.agent_runs (id, organisation_id, conversation_id, requested_by, idempotency_key, expert_key,
+                               status, data_class, policy_revision, started_at) values
+  ('a1110000-0000-4000-8000-000000000025', 'a1110000-0000-4000-8000-000000000001', 'a1110000-0000-4000-8000-000000000020',
+   '00000000-0000-4000-8000-0000000000a1', 'ops-swept', 'gpr-expert', 'running', 'public', 1, now() - interval '2 hours');
+select is(chat_maintenance.close_stale_chat_runs(), 1,
+  '53 the sweep closes the 2-hour-old run, so 54 reads a swept run and not a running one');
+select is(pg_temp.rows_of('(select organisation_id, expert_key, round(p95_seconds::numeric, 1) as s, run_count from ops_metrics.interactive_latency_p95(interval ''1 day''))', 'a'),
+  'gpr-expert 3.9 2', '54 a swept run does not change the latency metric: the reading is 35''s');
+insert into public.agent_runs (id, organisation_id, conversation_id, requested_by, idempotency_key, expert_key,
+                               status, data_class, policy_revision, answer_json, answer_status, started_at, completed_at) values
+  ('a1110000-0000-4000-8000-000000000026', 'a1110000-0000-4000-8000-000000000001', 'a1110000-0000-4000-8000-000000000020',
+   '00000000-0000-4000-8000-0000000000a1', 'ops-unavailable', 'gpr-expert', 'unavailable', 'public', 1,
+   '{"text": "Synthetic"}', 'unavailable', now() - interval '1 hour', now() - interval '1 hour' + interval '3 seconds');
+select is(pg_temp.rows_of('(select organisation_id, expert_key, round(p95_seconds::numeric, 1) as s, run_count from ops_metrics.interactive_latency_p95(interval ''1 day''))', 'a'),
+  'gpr-expert 3.9 3', '55 a delivered `unavailable` answer is still counted: only swept runs are left out');
+
+-- ---------------------------------------------------------------- 56-60 the run audit (T-313's store)
+select is(pg_temp.rows_of('(select organisation_id, outcome, round(outcome_ratio, 3) as r, outcome_count, attempt_count from ops_metrics.fallback_rate(interval ''1 day''))', 'a'),
+  'answered 0.500 2 4; skipped_circuit 0.250 1 4; timeout 0.250 1 4',
+  '56 each attempt outcome in the window is a share of the tenant''s attempts: the fallback rate is every row but answered');
+select is(pg_temp.rows_of('(select organisation_id, outcome, round(outcome_ratio, 3) as r, outcome_count, attempt_count from ops_metrics.fallback_rate(interval ''30 days''))', 'a') || ' / '
+          || pg_temp.rows_of('(select organisation_id, outcome, round(outcome_ratio, 3) as r, outcome_count, attempt_count from ops_metrics.fallback_rate(interval ''1 day''))', 'b'),
+  'answered 0.400 2 5; skipped_circuit 0.200 1 5; timeout 0.400 2 5 / answered 1.000 1 1',
+  '57 the caller''s window decides what is read, and a tenant that never fell back reads answered at 1, a real 0');
+select is(pg_temp.rows_of('ops_metrics.fallback_rate(interval ''30 minutes'')', 'a'), '(null)',
+  '58 a tenant with no attempt in the window has no row rather than a 0');
+select is(pg_temp.rows_of('ops_metrics.budget_refused_runs(interval ''1 day'')', 'a') || ' / '
+          || pg_temp.rows_of('ops_metrics.budget_refused_runs(interval ''30 days'')', 'a') || ' / '
+          || pg_temp.rows_of('ops_metrics.budget_refused_runs(interval ''1 day'')', 'b'),
+  '1 / 2 / 0', '59 budget refusals committed inside the window are counted per tenant, and B''s 0 is a real 0');
+select is(pg_temp.rows_of('ops_metrics.authz_anomaly_count(interval ''1 day'')', 'a') || ' / '
+          || pg_temp.rows_of('ops_metrics.authz_anomaly_count(interval ''30 minutes'')', 'a') || ' / '
+          || pg_temp.rows_of('ops_metrics.authz_anomaly_count(interval ''1 day'')', 'b'),
+  'permission_denied 1 / permission_denied 0 / permission_denied 0',
+  '60 permission refusals are counted inside the window: a budget refusal is not an authorization anomaly');
 
 select * from finish();
 rollback;

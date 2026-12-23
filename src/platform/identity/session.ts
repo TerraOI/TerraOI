@@ -60,8 +60,34 @@ export type SessionRejection =
   | "host_mismatch"
   | "store_failure";
 
-/** The token half adds two failures that only exist once the row is known to be live. */
-export type SessionTokenRejection = SessionRejection | "undecryptable" | "refresh_failed";
+/**
+ * The token half adds three failures that only exist once the row is known to be live. #641: the
+ * provider refusing the refresh token (`refresh_refused`) ends the sign-in for good, and every other
+ * way a refresh does not happen (`refresh_failed`) is a temporary fault.
+ */
+export type SessionTokenRejection = SessionRejection | "undecryptable" | "refresh_failed" | "refresh_refused";
+
+/**
+ * #641 rule 5: the one mapping from a token read that served no token to the tenancy reason. Every
+ * surface uses it, so a refusal asks for a sign-in (401 or a redirect) and a fault says temporarily
+ * unavailable (503) wherever the request arrived.
+ */
+export function tenantFailureForTokenRejection(reason: SessionTokenRejection): "no_session" | "backend_failure" {
+  switch (reason) {
+    case "refresh_failed":
+    case "store_failure":
+    case "undecryptable":
+      return "backend_failure";
+    case "refresh_refused":
+    case "missing":
+    case "malformed":
+    case "unknown_session":
+    case "revoked":
+    case "expired":
+    case "host_mismatch":
+      return "no_session";
+  }
+}
 
 export type SessionRead =
   | { ok: true; userId: string; sessionId: string; expiresAt: number }
@@ -71,9 +97,12 @@ export type SessionTokensRead =
   | { ok: true; userId: string; sessionId: string; tokens: SupabaseTokens }
   | { ok: false; reason: SessionTokenRejection };
 
-/** A provider half, so the refresh rule is testable without a network: return null to refuse. */
+/**
+ * A provider half, so the refresh rule is testable without a network. #641: `"refused"` means the
+ * provider refused the refresh token itself. `null` or a throw is a fault: no usable answer came back.
+ */
 export interface TokenRefreshProvider {
-  refresh(input: { refreshToken: string; now: number }): Promise<SupabaseTokens | null>;
+  refresh(input: { refreshToken: string; now: number }): Promise<SupabaseTokens | "refused" | null>;
 }
 
 export interface IssueSessionInput {
@@ -304,7 +333,11 @@ async function openPair(row: StoredSession, cipher: TokenCipher): Promise<Supaba
  * A write-back that loses to a concurrent revocation is reported as `revoked`, not silently retried:
  * the rotated pair must never be restored under a revoked row.
  */
-export async function rotateSessionTokens(input: {
+export async function rotateSessionTokens(input: RotateInput): Promise<SessionTokensRead> {
+  return (await rotate(input)).read;
+}
+
+interface RotateInput {
   cookieHeader: string | null | undefined;
   host: string;
   now: number;
@@ -313,31 +346,45 @@ export async function rotateSessionTokens(input: {
   provider: TokenRefreshProvider;
   /** Refresh this many seconds before the access token's own expiry. */
   skewSeconds?: number;
-}): Promise<SessionTokensRead> {
+}
+
+/**
+ * `rotateSessionTokens`, plus whether the row is worth reading again (#641 rule 3): only after a
+ * refused refresh, a failed refresh or a save that threw. A first read that failed, a pair that does
+ * not decrypt and a save that lost to a revocation are final.
+ */
+async function rotate(input: RotateInput): Promise<{ read: SessionTokensRead; reread: boolean }> {
+  const final = (read: SessionTokensRead) => ({ read, reread: false });
+  const rereadable = (reason: "refresh_refused" | "refresh_failed" | "store_failure") => ({
+    read: { ok: false as const, reason },
+    reread: true,
+  });
+
   if (typeof input.cipher?.open !== "function" || typeof input.cipher.seal !== "function") {
-    return { ok: false, reason: "store_failure" };
+    return final({ ok: false, reason: "store_failure" });
   }
-  if (typeof input.provider?.refresh !== "function") return { ok: false, reason: "refresh_failed" };
+  if (typeof input.provider?.refresh !== "function") return rereadable("refresh_failed");
   const found = await lookupRow(input);
-  if (!found.ok) return found;
+  if (!found.ok) return final(found);
 
   const current = await openPair(found.row, input.cipher);
-  if (current === null) return { ok: false, reason: "undecryptable" };
+  if (current === null) return final({ ok: false, reason: "undecryptable" });
 
   const skew = input.skewSeconds ?? REFRESH_SKEW_SECONDS;
   if (found.row.tokenExpiresAt > input.now + skew) {
-    return { ok: true, userId: found.row.userId, sessionId: found.sessionId, tokens: current };
+    return final({ ok: true, userId: found.row.userId, sessionId: found.sessionId, tokens: current });
   }
 
-  let rotated: SupabaseTokens | null;
+  let rotated: SupabaseTokens | "refused" | null;
   try {
     rotated = await input.provider.refresh({ refreshToken: current.refreshToken, now: input.now });
   } catch {
     // The provider's error text can name the failure or carry the response body; none of it may
     // travel, and nothing here returns or logs the material it was holding.
-    return { ok: false, reason: "refresh_failed" };
+    return rereadable("refresh_failed");
   }
-  if (rotated === null || !isUsableTokenPair(rotated, input.now)) return { ok: false, reason: "refresh_failed" };
+  if (rotated === "refused") return rereadable("refresh_refused");
+  if (rotated === null || !isUsableTokenPair(rotated, input.now)) return rereadable("refresh_failed");
 
   const accessCiphertext = await input.cipher.seal(rotated.accessToken);
   const refreshCiphertext = await input.cipher.seal(rotated.refreshToken);
@@ -354,11 +401,13 @@ export async function rotateSessionTokens(input: {
       input.now,
     );
   } catch {
-    return { ok: false, reason: "store_failure" };
+    // #772: the rotated pair is lost, and the save is not retried. The provider accepts the used
+    // refresh token again while it is the parent of the active one, so the next refresh recovers.
+    return rereadable("store_failure");
   }
-  if (!replaced) return { ok: false, reason: "revoked" };
+  if (!replaced) return final({ ok: false, reason: "revoked" });
 
-  return { ok: true, userId: found.row.userId, sessionId: found.sessionId, tokens: rotated };
+  return final({ ok: true, userId: found.row.userId, sessionId: found.sessionId, tokens: rotated });
 }
 
 /** Long enough to avoid a provider call on every request, short enough to never use an expired token. */
@@ -367,17 +416,26 @@ export const REFRESH_SKEW_SECONDS = 60;
 /**
  * #529: the one read every server path uses to carry the user's identity into Postgres or Auth.
  * It is `rotateSessionTokens` (ADR-0003 §5: refresh inside the skew, rotate in place, a revocation
- * wins) plus one rule for a refresh that did not happen:
+ * wins) plus one rule (#641, #772) for a refresh that was refused, a refresh that failed, and a new
+ * pair whose save threw:
  *
  * the row is read again, and whatever pair it holds is served if that access token has not expired.
  *
- * That covers two cases with one read, and widens nothing: every session guard runs again (host,
+ * That covers these cases with one read, and widens nothing: every session guard runs again (host,
  * revoked, expired), and an expired access token is never handed out.
  * - A provider blip inside the skew window: the stored token is still valid for a few seconds.
  * - Two requests holding one refresh token. Supabase rotates on use; inside
  *   `refresh_token_reuse_interval` both get a valid pair, and outside it the second is refused. The
  *   refused one then picks up the first one's write-back from the row. If the re-read comes before
- *   that write lands, that one request answers `refresh_failed`, and the next request is served.
+ *   that write lands, that one request answers `refresh_refused`, and the next request is served.
+ * - A save that threw: the stored pair is served while it lasts. The save is never retried.
+ *
+ * When the re-read serves nothing, the answer is the first reason, or the re-read's own when a session
+ * guard refused it or the store is down. A save that returned `false` lost to a revocation: it is
+ * `revoked`, and the row is not read again.
+ *
+ * A caller whose work outlasts the default skew passes a longer `skewSeconds` (#684: chat). It only
+ * makes the refresh earlier; the rule above is the same.
  */
 export async function readLiveSessionTokens(input: {
   cookieHeader: string | null | undefined;
@@ -386,12 +444,15 @@ export async function readLiveSessionTokens(input: {
   store: SessionStore;
   cipher: TokenCipher;
   provider: TokenRefreshProvider;
+  /** Refresh this many seconds before expiry; `REFRESH_SKEW_SECONDS` when absent. */
+  skewSeconds?: number;
 }): Promise<SessionTokensRead> {
-  const rotated = await rotateSessionTokens(input);
-  if (rotated.ok || rotated.reason !== "refresh_failed") return rotated;
+  const rotated = await rotate(input);
+  if (rotated.read.ok || !rotated.reread) return rotated.read;
 
   const current = await readSessionTokens(input);
-  if (!current.ok) return current;
+  // A pair that no longer decrypts is not a session guard: the first reason stands.
+  if (!current.ok) return current.reason === "undecryptable" ? rotated.read : current;
   if (current.tokens.expiresAt > input.now) return current;
-  return { ok: false, reason: "refresh_failed" };
+  return rotated.read;
 }

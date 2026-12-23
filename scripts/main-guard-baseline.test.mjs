@@ -5,7 +5,10 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+
+// Almost every case starts node or bash, and one polls 40 times: over the 5 s default on a busy Windows machine.
+vi.setConfig({ testTimeout: 60_000 });
 
 const workflow = readFileSync(".github/workflows/main-guard.yml", "utf8").replace(/\r\n/g, "\n");
 const deploy = readFileSync(".github/workflows/deploy-staging.yml", "utf8").replace(/\r\n/g, "\n");

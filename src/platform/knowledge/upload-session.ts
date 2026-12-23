@@ -16,10 +16,14 @@ import {
 /**
  * Upload session and completion (plan §7.2 steps 1–2, §9.2.1; F09, F10; #13(1)/(2), FAQ-0004).
  *
- * Two calls, one employee session, one tenant host:
+ * Two writes, one employee session, one tenant host:
  *
  *   POST /api/knowledge/uploads                      → a session, and the object key **we** issue
  *   POST /api/knowledge/uploads/:uploadId/complete    → verify the bytes, then capture them
+ *
+ * and one read for the member who began it:
+ *
+ *   GET  /api/knowledge/uploads/:uploadId             → where the captured version is now
  *
  * The tenant and the uploader come from the verified request context (`resolveContext` runs the
  * host resolver and the membership check, and the scoped RPC takes `auth.uid()` from the database
@@ -101,6 +105,28 @@ export type RegisterResult =
     }
   | { status: "refused"; reason: RegisterRefusalReason };
 
+/** The version states a caller can be shown. A withdrawn version (revoked, deleting, deleted) is never one. */
+export const UPLOAD_VERSION_STATES = [
+  "received",
+  "validating",
+  "extracting",
+  "indexing",
+  "awaiting_review",
+  "published",
+  "superseded",
+  "quarantined",
+  "failed",
+] as const;
+
+export interface UploadStatus {
+  versionState: (typeof UPLOAD_VERSION_STATES)[number];
+  /** The extract job is queued for the local box. It does not say whether the box is running. */
+  waitingForBox: boolean;
+}
+
+/** Plan §7.2 (F12): what an uploader reads while a scan waits for the box. */
+export const QUEUED_FOR_OCR_LABEL = "Queued for OCR";
+
 /**
  * The narrow write path. `beginSession` issues the key; `registerVersion` writes the source, the
  * version, the outbox event and the stage row in one transaction and derives the index generation
@@ -122,6 +148,11 @@ export interface UploadStore {
     maxOpenSessionsPerUser: number;
   }): Promise<BeginSessionResult>;
   findSession(cmd: { uploadId: string; organisationId: string; userId: string }): Promise<UploadSession | null>;
+  /**
+   * Status of the caller's own completed upload. Null for every reason to withhold it: unknown, not
+   * completed, another member's, another tenant's, or no longer readable.
+   */
+  findStatus(cmd: { uploadId: string; organisationId: string }): Promise<UploadStatus | null>;
   registerVersion(cmd: {
     uploadId: string;
     organisationId: string;
@@ -246,6 +277,12 @@ function reply(status: number, code: string, extra?: Record<string, unknown>): R
     status,
     headers: { "content-type": "application/json", "cache-control": "no-store" },
   });
+}
+
+function registerRefusal(reason: RegisterRefusalReason): Response {
+  // `duplicate_unreadable` deliberately answers `not_publishable`: a copy someone may not read is
+  // never signalled as existing (#13(2)).
+  return reply(REGISTER_STATUS[reason], reason === "duplicate_unreadable" ? "not_publishable" : reason);
 }
 
 function contextFailure(reason: TenantFailureReason): Response {
@@ -410,7 +447,7 @@ export async function handleCreateUpload(request: Request, deps: UploadDeps): Pr
  * The session id comes from the **routed URL**, which is the resource the client addressed: it is
  * never read from the body, and a body that carries an `uploadId` is a strict-schema rejection.
  */
-function uploadIdFromUrl(request: Request): string | null {
+function uploadIdFromUrl(request: Request, action?: "complete"): string | null {
   let pathname: string;
   try {
     pathname = new URL(request.url).pathname;
@@ -419,7 +456,7 @@ function uploadIdFromUrl(request: Request): string | null {
   }
   const segments = pathname.split("/").filter((segment) => segment !== "");
   const at = segments.indexOf("uploads");
-  if (at < 0 || segments[at + 2] !== "complete") return null;
+  if (at < 0 || segments[at + 2] !== action) return null;
   return segments[at + 1] ?? null;
 }
 
@@ -427,7 +464,7 @@ export async function handleCompleteUpload(request: Request, deps: UploadDeps): 
   const resolution = await deps.resolveContext(request);
   if (!resolution.ok) return contextFailure(resolution.reason);
   if (originMismatch(request)) return reply(403, "origin_mismatch");
-  const uploadId = uploadIdFromUrl(request);
+  const uploadId = uploadIdFromUrl(request, "complete");
   if (uploadId === null || !z.uuid().safeParse(uploadId).success) return reply(404, "session_not_found");
 
   const body = await readJsonBody(request);
@@ -450,11 +487,28 @@ export async function handleCompleteUpload(request: Request, deps: UploadDeps): 
   if (session === null) return reply(404, "session_not_found");
 
   if (session.state === "completed" && session.sourceVersionId !== null) {
-    // Replay: the same answer as the first time, with no write of any kind.
+    // Replay. The session row proves who captured, not who may still see it, so the write path is
+    // asked again: its completed branch re-checks readability and writes nothing (#96, #644). It
+    // returns before the size check; 0 is a size it can never capture, should that ever change.
+    let replayed: RegisterResult;
+    try {
+      replayed = await deps.store.registerVersion({
+        uploadId,
+        organisationId,
+        userId,
+        contentHash: parsed.data.sha256,
+        sizeBytes: 0,
+        mediaType: "application/pdf",
+      });
+    } catch (error) {
+      logFailure("replayVersion", error);
+      return reply(503, "storage_unavailable");
+    }
+    if (replayed.status === "refused") return registerRefusal(replayed.reason);
     return reply(200, "received", {
-      sourceId: session.sourceId,
-      sourceVersionId: session.sourceVersionId,
-      state: "received",
+      sourceId: replayed.sourceId,
+      sourceVersionId: replayed.sourceVersionId,
+      state: replayed.state,
       alreadyUploaded: true,
     });
   }
@@ -522,16 +576,36 @@ export async function handleCompleteUpload(request: Request, deps: UploadDeps): 
     return reply(503, "storage_unavailable");
   }
 
-  if (registered.status === "refused") {
-    // `duplicate_unreadable` deliberately answers `not_publishable`: a copy someone may not read is
-    // never signalled as existing (#13(2)).
-    const code = registered.reason === "duplicate_unreadable" ? "not_publishable" : registered.reason;
-    return reply(REGISTER_STATUS[registered.reason], code);
-  }
+  if (registered.status === "refused") return registerRefusal(registered.reason);
   return reply(200, "received", {
     sourceId: registered.sourceId,
     sourceVersionId: registered.sourceVersionId,
     state: registered.state,
     alreadyUploaded: registered.alreadyUploaded,
+  });
+}
+
+/**
+ * `GET /api/knowledge/uploads/:uploadId`. No Origin check: a same-origin GET sends no Origin header,
+ * and this changes nothing.
+ */
+export async function handleUploadStatus(request: Request, deps: UploadDeps): Promise<Response> {
+  const resolution = await deps.resolveContext(request);
+  if (!resolution.ok) return contextFailure(resolution.reason);
+  const uploadId = uploadIdFromUrl(request);
+  if (uploadId === null || !z.uuid().safeParse(uploadId).success) return reply(404, "session_not_found");
+
+  let status: UploadStatus | null;
+  try {
+    status = await deps.store.findStatus({ uploadId, organisationId: resolution.context.organisationId });
+  } catch (error) {
+    logFailure("findStatus", error);
+    return reply(503, "storage_unavailable");
+  }
+  if (status === null) return reply(404, "session_not_found");
+  return reply(200, "status", {
+    uploadId,
+    state: status.versionState,
+    label: status.waitingForBox ? QUEUED_FOR_OCR_LABEL : null,
   });
 }
