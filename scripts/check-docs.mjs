@@ -13,9 +13,9 @@ import { brokenLinks } from "./doc-links.mjs";
 import { escapeNonAscii, findMojibake, looksBinary } from "./encoding.mjs";
 
 const SKIP = new Set(["node_modules", ".git", ".next", ".open-next", ".wrangler", "archive"]);
-// .agents/ and .superpowers/ at the repository root are untracked agent worktrees: whole, stale
-// repository copies. Only the root ones are skipped, so a tracked docs/.agents/ is still checked.
-const ROOT_ONLY_SKIP = new Set([".agents", ".superpowers"]);
+// .agents/, .superpowers/ and .worktrees/ at the repository root are untracked worktrees: whole,
+// stale repository copies. Only the root ones are skipped, so a tracked docs/.agents/ is still checked.
+const ROOT_ONLY_SKIP = new Set([".agents", ".superpowers", ".worktrees"]);
 // Local agent state under .claude/ (session worktrees, drafts, scratch) is untracked and can hold
 // whole repository copies; only the tracked .claude/commands/ is checked (housekeeping 2026-W49 H9).
 const CLAUDE_KEEP = new Set(["commands"]);
