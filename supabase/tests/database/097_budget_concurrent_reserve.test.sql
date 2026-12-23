@@ -8,9 +8,11 @@
 --   * Scenario 1: session A reserves inside an open transaction. Session B's reserve is then sent
 --     without waiting for it (dblink_send_query). This session polls pg_blocking_pids() until B is
 --     waiting on a lock A holds, and only then lets A commit. B's call therefore started before A's
---     reservation was committed. Without the account lock B would not wait: tests 5, 7 and 8 fail.
+--     reservation was committed.
 --   * Scenarios 2 and 3: a gate session holds the account row. Four reserves are sent and all four are
 --     seen waiting behind the gate before it is released, so they contend from the same point.
+--   * Without reserve_v1's `for update` on the account, tests 7, 8, 11, 12 and 15 fail. Test 5 stays
+--     green: B still waits, on the later `update` of the account, but it has already read the old balance.
 --
 -- What is committed, and how it is removed:
 --   * This session runs one transaction and rolls it back, like every other file. The dblink
@@ -28,7 +30,8 @@
 --
 -- The link password is the Supabase CLI's documented local default, not a secret. dblink refuses a
 -- connection without a password for a role that is not a superuser, so the address this session was
--- reached on is tried first: the local stack asks for the password there.
+-- reached on is tried first: the local stack asks for the password there. Every attempt names a host and
+-- this server's own port: libpq's defaults could reach another Postgres and commit the fixtures there.
 begin;
 create extension if not exists pgtap with schema extensions;
 create extension if not exists dblink with schema extensions;
@@ -44,8 +47,7 @@ declare
   v_tries text[] := array[
     case when inet_server_addr() is not null
          then format('host=%s port=%s', host(inet_server_addr()), v_port) || v_tail end,
-    format('host=127.0.0.1 port=%s', v_port) || v_tail,
-    btrim(v_tail)
+    format('host=127.0.0.1 port=%s', v_port) || v_tail
   ];
   v_try text;
   v_errors text := '';
