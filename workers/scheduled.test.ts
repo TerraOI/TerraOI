@@ -99,7 +99,7 @@ describe("createDefaultIndexChunker (T-113, F12 locators from extraction_artifac
 });
 
 const idleEmbed: IndexEmbedPort = {
-  embed: async () => ({ outcome: "lexical_only" }),
+  embed: async () => ({ outcome: "lexical_only", reason: "index_not_active" }),
 };
 
 describe("runScheduledCloudPull (#170 cron)", () => {
