@@ -1,5 +1,5 @@
 -- T-113, #552: job_api.embedding_indexes_for_lease_v1 and job_api.release_index_job_v1
--- (supabase/migrations/20261223090000_embedding_index_for_lease.sql).
+-- (supabase/migrations/20261223120000_embedding_index_for_lease.sql).
 -- Same idiom as 047: privileged calls run as the test role; request-role negatives switch role.
 -- Synthetic fixtures only; the two organisations' indexes come from supabase/seed.sql.
 
