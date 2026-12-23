@@ -49,7 +49,7 @@ function memoryStore(): SessionStore {
 
 async function viewWith(
   listInvitations: ListInvitations,
-  options: { signedIn?: boolean; member?: boolean } = {},
+  options: { signedIn?: boolean; member?: boolean; now?: number; refresh?: () => Promise<"refused" | null> } = {},
 ) {
   const store = memoryStore();
   const issued = await issueSession({
@@ -66,11 +66,11 @@ async function viewWith(
     },
   });
   const ports: AdminPorts = {
-    now: () => NOW,
+    now: () => options.now ?? NOW,
     signingSecret: () => "synthetic-signing-secret-0123456789abcdef",
     sessionStore: () => store,
     tokenCipher: () => CIPHER,
-    tokenRefresher: () => ({ refresh: async () => null }),
+    tokenRefresher: () => ({ refresh: options.refresh ?? (async () => null) }),
     findHost: async (host) =>
       host === HOST ? { organisationId: ORG, organisationStatus: "active" } : null,
     findMembership: async () =>
@@ -105,6 +105,23 @@ function invitation(id: string, expiresAtSeconds: number) {
     expiresAt: new Date(expiresAtSeconds * 1000).toISOString(),
   };
 }
+
+// #641 rule 5: the access token expired a second ago and the refresh did not produce a new one.
+describe("buildAdminMembersView with an expired access token (#641)", () => {
+  it("a refused refresh sends the visitor to sign in, and reads nothing", async () => {
+    const list = vi.fn<ListInvitations>(async () => ({ ok: true, invitations: [] }));
+    const view = await viewWith(list, { now: NOW + 3601, refresh: async () => "refused" });
+    expect(view).toEqual({ kind: "redirect", location: "/login" });
+    expect(list).not.toHaveBeenCalled();
+  });
+
+  it("a failed refresh is unavailable, not a redirect to sign in", async () => {
+    const list = vi.fn<ListInvitations>(async () => ({ ok: true, invitations: [] }));
+    const view = await viewWith(list, { now: NOW + 3601, refresh: async () => null });
+    expect(view.kind).toBe("unavailable");
+    expect(list).not.toHaveBeenCalled();
+  });
+});
 
 describe("buildAdminMembersView invitations (T-202, #179 ruling)", () => {
   it("lists for the host's organisation as the signed-in user and marks passed expiries", async () => {

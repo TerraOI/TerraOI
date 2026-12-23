@@ -51,8 +51,8 @@ collections are project-scoped (§6.2 of
 
 ## Acceptance tests (write first)
 Evidence added 2026-12-22. `NNN` is `supabase/tests/database/NNN_*.test.sql`, then the pgTAP test number
-and its line. pgTAP runs only in CI's `database` job, green on main `9dc6fbca` ([run
-51184794397](https://github.com/TerraOI/TerraOI/actions/runs/51184794397)). An open box names what is
+and its line. pgTAP runs only in CI's `database` job, green on main `c39211aa` ([run
+51222486206](https://github.com/TerraOI/TerraOI/actions/runs/51222486206)). An open box names what is
 still unproven. 013 repeats some numbers, so go by the line.
 
 - [x] positive: `supabase/tests/database/013_tenant_admin.test.sql` — an admin invites an address, a

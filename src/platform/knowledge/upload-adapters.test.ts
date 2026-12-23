@@ -142,7 +142,7 @@ function cipher(): TokenCipher {
   return createTokenCipher({ currentVersion: "v1", keys: { v1: TOKEN_KEY } });
 }
 
-function ports(store: SessionStore): UploadIdentityPorts {
+function ports(store: SessionStore, overrides?: Partial<UploadIdentityPorts>): UploadIdentityPorts {
   return {
     sessionStore: () => store,
     tokenCipher: () => cipher(),
@@ -158,6 +158,7 @@ function ports(store: SessionStore): UploadIdentityPorts {
       permittedProjectIds: [],
     }),
     policyRevision: async () => 1,
+    ...overrides,
   };
 }
 
@@ -211,6 +212,36 @@ describe("uploadDepsForRequest — unbound", () => {
     );
     expect(deps).not.toBeNull();
     expect(await deps!.resolveContext(request())).toEqual({ ok: false, reason: "no_session" });
+    expect(deps!.objects).toBeNull();
+    expect(seen).toHaveLength(0);
+  });
+});
+
+// #641 rule 5: the access token expired a second ago and the refresh did not produce a new one.
+describe("uploadDepsForRequest — a refresh that is refused or fails (#641)", () => {
+  it.each([
+    ["a refused refresh", "no_session", "refused"],
+    ["a failed refresh", "backend_failure", null],
+  ] as const)("with an expired access token, %s resolves to %s, and nothing is dialled", async (_label, reason, answer) => {
+    const store = memoryStore();
+    const issued = await issueSession({
+      userId: USER,
+      host: HOST,
+      now: NOW,
+      secureTransport: true,
+      store,
+      cipher: cipher(),
+      tokens: { accessToken: ACCESS, refreshToken: REFRESH, expiresAt: NOW + 3600 },
+    });
+    const cookieHeader = `${cookieName(SESSION_COOKIE_BASE, true)}=${issued.sessionId}`;
+    const deps = await uploadDepsForRequest(
+      request(cookieHeader),
+      { SUPABASE_URL, SUPABASE_ANON_KEY: SYNTHETIC_ANON_KEY },
+      {},
+      ports(store, { now: () => NOW + 3601, tokenRefresher: () => ({ refresh: async () => answer }) }),
+    );
+    expect(deps).not.toBeNull();
+    expect(await deps!.resolveContext(request(cookieHeader))).toEqual({ ok: false, reason });
     expect(deps!.objects).toBeNull();
     expect(seen).toHaveLength(0);
   });

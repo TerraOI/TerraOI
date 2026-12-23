@@ -58,6 +58,16 @@
 -- is reused as it stands, and only the inviting tenant gains a membership. 20–27 redeem for an identity
 -- with no profile, and 37–39 are refusals, so neither covers it.
 --
+-- 89–93 are T-102's acceptance box 5, first clause: an invitation bound to `user@example.test` offered
+-- to an identity whose verified address differs only in case. Plan §4.2 binds an invite to a
+-- *normalized* email, and `src/platform/identity/email.ts` states the rule: the two spellings "have to
+-- be the same claim or neither is one". 21–22 already make that claim (the new hire's `auth.users`
+-- address is mixed-case); 89 pins the fixture so that stays true, 90 that an invitation cannot itself
+-- hold a mixed-case address, and 91–93 are the teeth: with the one normalization line taken out of
+-- `redeem_invitation_v1` inside this transaction the same claim finds nothing, and with the function
+-- restored it redeems into a canonical profile. So case is settled by that line and by nothing else:
+-- there is no raw comparison for a spelling to slip past.
+--
 -- pgTAP cannot run on a builder machine (FAQ-0009): CI's `database` job is the venue for every number
 -- below, and the plan count here is a claim CI checks, not local evidence. Fixtures are synthetic and
 -- live inside this transaction, which rolls back; `supabase/seed.sql` is untouched (AGENTS.md §4.7).
@@ -66,7 +76,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(88);
+select plan(93);
 
 -- ---------------------------------------------------------------- fixtures, in this transaction only
 -- `removed` is a status the merged check constraint allows and no seeded row holds, so it is created
@@ -988,6 +998,100 @@ select is(
   '87 exactly one membership was added: company2, active and joined, with the invited role');
 select is(pg_temp.held_elsewhere(), (select result from t_claim where case_name = 'link_elsewhere_before'),
   '88 the company1 membership and its role are exactly as they were');
+
+-- ================================================================ 89–93: an address that differs only in case (T-102 box 5)
+-- 21–22 above are already this claim: …e1's verified address is `NewHire@Company1.test` and invitation
+-- …001 is bound to `newhire@company1.test`. Pinned here so an edit to either fixture cannot quietly turn
+-- 21–22 into a same-spelling claim.
+select is(
+  (select u.email from auth.users u where u.id = '00000000-0000-4000-8000-0000000000e1') || ' '
+  || (select i.email from public.tenant_invitations i where i.id = 'e0000000-0000-4000-8000-000000000001'),
+  'NewHire@Company1.test newhire@company1.test',
+  '89 (fixture) the identity that redeemed in 21 holds a mixed-case verified address and its invitation the lower-case one: they differ only in case');
+
+-- An invitation cannot itself be bound to a mixed-case address, so no spelling of an invitation exists
+-- for a raw comparison to match.
+create temp table t_case (case_name text primary key, result text);
+do $do$
+begin
+  begin
+    insert into public.tenant_invitations (id, organisation_id, email, role_id, status, invited_by, expires_at)
+    values ('e0000000-0000-4000-8000-00000000000c', '11111111-1111-4111-8111-111111111111', 'Case.Hire@Company1.TEST',
+            '31000000-0000-4000-8000-000000000001', 'pending', '00000000-0000-4000-8000-0000000000a1', now() + interval '7 days');
+    insert into t_case values ('mixed_invitation', 'stored');
+  exception when others then
+    insert into t_case values ('mixed_invitation', sqlstate::text);
+  end;
+end;
+$do$;
+
+select is((select result from t_case where case_name = 'mixed_invitation'), '23514',
+  '90 an invitation cannot be bound to a mixed-case address (tenant_invitations CHECK): the bound address is always the canonical one');
+
+-- Teeth. A second identity, verified, never signed in, whose address differs from its invitation only
+-- in case. Ids …e8 and …00a are new to this file.
+insert into auth.users (
+  id, instance_id, aud, role, email, encrypted_password, email_confirmed_at,
+  created_at, updated_at, raw_app_meta_data, raw_user_meta_data
+) values
+  ('00000000-0000-4000-8000-0000000000e8', '00000000-0000-4000-8000-000000000000',
+   'authenticated', 'authenticated', 'Case.Hire@Company1.TEST',
+   extensions.crypt('local-seed-only', extensions.gen_salt('bf', 8)), now(), now(), now(),
+   '{"provider":"email","providers":["email"]}'::jsonb, '{"name":"Synthetic Case Variant Invitee"}'::jsonb);
+
+insert into public.tenant_invitations (id, organisation_id, email, role_id, status, invited_by, expires_at) values
+  ('e0000000-0000-4000-8000-00000000000a', '11111111-1111-4111-8111-111111111111', 'case.hire@company1.test',
+   '31000000-0000-4000-8000-000000000001', 'pending', '00000000-0000-4000-8000-0000000000a1', now() + interval '7 days');
+
+-- Take the normalization line out of the function, in this transaction only. The definition is kept so
+-- it can be put back; `create or replace` keeps the grants and the owner.
+create temp table t_definition (original text, occurrences integer);
+insert into t_definition
+  select d.def,
+         (length(d.def) - length(replace(d.def, 'v_email := lower(btrim(v_email));', '')))
+           / length('v_email := lower(btrim(v_email));')
+    from (select pg_get_functiondef('public.redeem_invitation_v1(uuid)'::regprocedure) as def) d;
+
+select is((select occurrences from t_definition), 1::int,
+  '91 (teeth, fixture) redeem_invitation_v1 normalizes the verified address in exactly one line, the line removed next');
+
+do $do$
+begin
+  execute replace((select original from t_definition), 'v_email := lower(btrim(v_email));', '');
+end;
+$do$;
+
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000e8';
+insert into t_claim values ('case_raw', pg_temp.try_redeem_uncached('11111111-1111-4111-8111-111111111111'));
+reset role;
+
+select is(
+  (select result from t_claim where case_name = 'case_raw') || ' '
+  || pg_temp.invite_status('e0000000-0000-4000-8000-00000000000a') || ' '
+  || pg_temp.footprint('00000000-0000-4000-8000-0000000000e8'),
+  'not_found pending 0/0/0',
+  '92 (teeth) without that line the mixed-case identity finds no invitation and nothing is written: a raw comparison is not how case is handled');
+
+do $do$
+begin
+  execute (select original from t_definition);
+end;
+$do$;
+
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000e8';
+insert into t_claim values ('case_normalized', pg_temp.try_redeem_uncached('11111111-1111-4111-8111-111111111111'));
+reset role;
+
+select is(
+  (select result from t_claim where case_name = 'case_normalized') || ' '
+  || pg_temp.invite_status('e0000000-0000-4000-8000-00000000000a') || ' '
+  || pg_temp.footprint('00000000-0000-4000-8000-0000000000e8') || ' '
+  || (select string_agg(p.email, ',') from public.profiles p where p.id = '00000000-0000-4000-8000-0000000000e8') || ' '
+  || (select count(*)::int from public.profiles p where lower(p.email) = 'case.hire@company1.test')::text,
+  'redeemed accepted 1/1/1 case.hire@company1.test 1',
+  '93 with the function as merged, the same identity makes the one claim there is: redeemed once, and its only profile holds the canonical address, never the mixed-case one');
 
 select * from finish();
 rollback;
