@@ -78,12 +78,12 @@ line; pgTAP runs only in CI's `database` job. Both green on main `c39211aa` ([ru
 - [x] negative: a `POST` without a matching `Origin` and valid CSRF token is rejected
       — `request-magic-link.test.ts:144` (no `Origin`), `:157` (another origin), `:178` (missing, forged,
       foreign-host or expired CSRF token)
-- [ ] negative: an invite bound to `user@example.test` cannot be claimed by `User@Example.test`
+- [x] negative: an invite bound to `user@example.test` cannot be claimed by `User@Example.test`
       bypassing normalization, and cannot be redeemed on another tenant
-      — not ticked: no test offers the claim an identity whose address differs from the invitation only
-      in case. Proven: another address cannot claim 012: 28-29 (`:497`, `:500`); a mixed-case address
-      cannot be stored on a profile 011: 2 (`:114`); not on another tenant 012: 35-36 (`:543`, `:550`),
-      `complete-magic-link.test.ts:441`
+      — 012: 89-93 (`:1010`-`:1094`): an address that differs only in case reaches the claim through the
+      normalization alone, and without that line it finds no invitation (92); another address cannot claim
+      28-29 (`:497`, `:500`); not on another tenant 35-36 (`:543`, `:550`),
+      `complete-magic-link.test.ts:441`. 89-93 are from #804, green on main `9ca4bfad` ([run 51394894517](https://github.com/TerraOI/TerraOI/actions/runs/51394894517))
 - [x] failure: expired / already-used magic link → safe error, no session, no tenant data;
       rate-limited request does not leak whether the address is invited
       — `complete-magic-link.test.ts:274` (no session, no membership read), `:297` (expired, used,

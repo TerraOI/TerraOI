@@ -66,10 +66,9 @@ CI's `verify` job, green on main `c39211aa` ([run
 - [x] negative: `customer` brand: `container.innerHTML` contains no "terraoi" (case-insensitive)
       — `hardening.test.tsx:73`. When the page shows its host, the #65 / ADR-0004 §7 rule applies
       instead: nothing outside the marked routing island names the provider, `brand-modes.test.tsx:59`
-- [ ] negative: only `magic_link` enabled → no Microsoft button, no divider, no password option; `password` listed without `passwordAction` → not rendered
-      — not ticked: with only `magic_link` enabled, no test asserts that the password option is absent.
-      Proven: no Microsoft button and no divider `sign-in-page.test.tsx:46`; `password` without
-      `passwordAction` `:53`
+- [x] negative: only `magic_link` enabled → no Microsoft button, no divider, no password option; `password` listed without `passwordAction` → not rendered
+      — `sign-in-page.test.tsx`: "offers no password option when only magic link is enabled" (#797); no
+      Microsoft button and no divider `:46`; `password` without `passwordAction` `:72`
 - [x] negative: `link_sent` renders identical text for two different submitted emails
       — `forms.test.tsx:50`
 - [x] failure: `rate_limited` and `unavailable` render their generic messages in the `aria-live` region; no raw error text is accepted as a prop

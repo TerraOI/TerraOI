@@ -84,10 +84,10 @@ CI's `verify` job, green on main `c39211aa` ([run
       before the call and a reconciliation after (ambiguous timeout counts as potentially billed)
       — `call.test.ts:504` (the free local box included), `:533`; the reservation comes first: `:722`
       (when it throws, no provider is called)
-- [ ] failure: no secrets in logs; provider names are absent from employee-visible output
-      — not ticked: "no secrets in logs" is proven for the health pass only (`health.test.ts:205`); no
-      test reads the console across a gateway call. Proven: provider names `call.test.ts:1136`, `:1226`;
-      no key in what an adapter returns `adapters.test.ts:136`, `claude-adapter.test.ts:197`, `:211`
+- [x] failure: no secrets in logs; provider names are absent from employee-visible output
+      — `failure-secrets.test.ts:279` (every adapter), `:301`-`:401` (the gateway call and each of its ports;
+      #801, green on main `9ca4bfad` ([run 51394894517](https://github.com/TerraOI/TerraOI/actions/runs/51394894517)));
+      provider names `call.test.ts:1136`, `:1226`
 - [x] pass 1: a claim citing a chunk id that was not retrieved in this run, a span that does not
       exist in that chunk version, or a quoted text that is not verbatim → rejected
       — `verify-binding.test.ts:156`, `:166`, `:174`, `:182`. Since ADR-0008 the span is derived from the
