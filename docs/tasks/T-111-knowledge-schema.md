@@ -39,8 +39,8 @@ and its line. pgTAP runs only in CI's `database` job, green on main `c39211aa` (
 51222486206](https://github.com/TerraOI/TerraOI/actions/runs/51222486206)). An open box names what is still unproven.
 
 - [x] guardrails 000 still pass (RLS everywhere, `search_path` pinned in every SECURITY DEFINER function)
-      — 000: both assertions (`:15` RLS on every public table, `:28` every SECURITY DEFINER function pins
-      `search_path`)
+      — 000: both assertions (`:15` RLS on every public table, `:28` every SECURITY DEFINER function in
+      `public` pins `search_path`)
 - [x] composite `(id, organisation_id)` unique keys everywhere; a chunk pointing at another tenant's
       source version fails with an FK violation (`23503`)
       — 020: 3-4 (`:337`, `:352`, the eight knowledge tables), 59 (`:656`, `23503`)

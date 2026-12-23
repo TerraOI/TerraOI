@@ -40,10 +40,12 @@ Evidence added 2026-12-22. `NNN` is `supabase/tests/database/NNN_*.test.sql`, th
 and its line. pgTAP runs only in CI's `database` job, green on main `c39211aa` ([run
 51222486206](https://github.com/TerraOI/TerraOI/actions/runs/51222486206)). All are in 037. An open box names what is still unproven.
 
-- [x] positive: an exact equipment model / provision number query returns the right chunk with its
+- [ ] positive: an exact equipment model / provision number query returns the right chunk with its
       page locator before any vector search
-      — 037: 8-11 (`:266`-`:279`: the exact hit is first, from the text lane alone, ahead of the vector
-      lane's first, with page 18)
+      — not ticked: 037: 8-11 (`:266`-`:279`) prove it for the provision number `SQ-118` only (first,
+      from the text lane alone, ahead of the vector lane's first, with page 18); no test queries an
+      equipment model. Both lanes run in the same call, so "before any vector search" is proven as
+      ranking only, and that wording needs the supervisor
 - [x] negative: the same question from another tenant returns zero rows; a project-restricted
       source is absent for a non-member and present for a member
       — 037: 20-22 (`:341`-`:349`); project audience 25-26 (`:394`, `:398`)

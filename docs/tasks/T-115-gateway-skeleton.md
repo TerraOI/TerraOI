@@ -70,17 +70,20 @@ CI's `verify` job, green on main `c39211aa` ([run
 - [x] negative: for `verify` the first eligible provider is **Claude**, and no local-box verifier is
       selected before an F35-passing second model is configured on the box (#9)
       — `route.test.ts:329`, `:348`
-- [x] negative: `verify` never selects the provider that composed the answer, and never a tier
+- [ ] negative: `verify` never selects the provider that composed the answer, and never a tier
       below `minVerifierTier`; with no eligible verifier, `requirement` claims are withheld and the
       answer degrades to `partial`
-      — `route.test.ts:377`, `:394`; withheld and `partial`: `src/platform/agents/compose.test.ts:777`,
+      — not ticked: the wording is out of date. Plan §12.4 (e) and the code (`route.ts:217`) exclude the
+      *model* that composed the answer, not its provider. Proven: that rule and the tier floor
+      `route.test.ts:377`, `:394`; withheld and `partial` `src/platform/agents/compose.test.ts:777`,
       `:932`
 - [x] advance on connection failure, timeout, 429, 5xx, context overflow and invalid structured
       output; a circuit opens after repeated failures and closes after a successful health check
       — `call.test.ts:174` (one case per kind); `circuit.test.ts:14`, `:43`; `route.test.ts:443`
 - [x] every attempt is metered in units even on free tiers, and each attempt has a reservation
       before the call and a reconciliation after (ambiguous timeout counts as potentially billed)
-      — `call.test.ts:504` (the free local box included), `:533`
+      — `call.test.ts:504` (the free local box included), `:533`; the reservation comes first: `:722`
+      (when it throws, no provider is called)
 - [ ] failure: no secrets in logs; provider names are absent from employee-visible output
       — not ticked: "no secrets in logs" is proven for the health pass only (`health.test.ts:205`); no
       test reads the console across a gateway call. Proven: provider names `call.test.ts:1136`, `:1226`;
