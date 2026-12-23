@@ -2,6 +2,7 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 
+import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
 /**
@@ -18,6 +19,9 @@ import { describe, expect, it } from "vitest";
  * retrieval when routing asks. That belongs to the caller that wires `routeExpert` into a run, and
  * needs its own test there (a counting retrieval port and an `ask_employee` result).
  *
+ * Nor does it see a direct call of the search RPC (`withTenantRpc(…, "search_corpus_v1")`), which needs
+ * no import from the retrieval folder, or a retrieval function handed in through a new port.
+ *
  * A static scan, in the idiom of `src/platform/gateway/provider-boundary.test.ts`: the violation is
  * an import someone adds, and a runtime test of `routeExpert` cannot see it.
  */
@@ -32,42 +36,50 @@ const ROUTING_MODULES = [
   "src/platform/agents/list-authorized-experts.ts",
 ];
 
+/** Stands in for a dynamic `import()` or a `require` whose target is not a plain string. Never allowed. */
+const NON_LITERAL = "<non-literal module specifier>";
+
 /**
- * Specifiers a file can load **at runtime**. A type-only import is left out on purpose: it is erased
- * at build, so it cannot run a search. A clause with any untyped specifier counts in full.
+ * Specifiers a file can load **at runtime**, read from the TypeScript syntax tree as `moduleReferences`
+ * in `src/platform/branding/branding-boundary.test.ts` does, so a comment, a line break or a
+ * neighbouring statement cannot hide one. A type-only import is left out on purpose: it is erased at
+ * build, so it cannot run a search. A clause with any untyped specifier counts in full.
  */
 function runtimeImports(text: string): string[] {
   const found: string[] = [];
-  for (const match of text.matchAll(/(?:^|[\n;])\s*(?:import|export)\b([\s\S]*?)\bfrom\s*["']([^"']+)["']/g)) {
-    const clause = (match[1] ?? "").trim();
-    const specifier = match[2];
-    if (specifier === undefined) continue;
-    if (/^type\s/.test(clause)) continue;
-    const inside = /^\{([\s\S]*)\}$/.exec(clause)?.[1];
-    if (inside !== undefined) {
-      const names = inside
-        .split(",")
-        .map((part) => part.trim())
-        .filter(Boolean);
-      if (names.length > 0 && names.every((part) => /^type\s/.test(part))) continue;
+  const literal = (node: ts.Node | undefined): string =>
+    node !== undefined && ts.isStringLiteralLike(node) ? node.text : NON_LITERAL;
+  const allTypeNames = (named: ts.Node | undefined): boolean =>
+    named !== undefined &&
+    (ts.isNamedImports(named) || ts.isNamedExports(named)) &&
+    named.elements.length > 0 &&
+    [...named.elements].every((element) => element.isTypeOnly);
+  const visit = (node: ts.Node): void => {
+    if (ts.isImportDeclaration(node)) {
+      const clause = node.importClause;
+      const typeOnly =
+        clause !== undefined && (clause.isTypeOnly || (clause.name === undefined && allTypeNames(clause.namedBindings)));
+      if (!typeOnly) found.push(literal(node.moduleSpecifier));
+    } else if (ts.isExportDeclaration(node) && node.moduleSpecifier !== undefined) {
+      if (!node.isTypeOnly && !allTypeNames(node.exportClause)) found.push(literal(node.moduleSpecifier));
+    } else if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) {
+      if (!node.isTypeOnly) found.push(literal(node.moduleReference.expression));
+    } else if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+      found.push(literal(node.arguments[0]));
+    } else if (ts.isIdentifier(node) && node.text === "require") {
+      // Any use but a plain `require("x")`, such as an alias, could load anything.
+      const call = node.parent;
+      found.push(ts.isCallExpression(call) && call.expression === node ? literal(call.arguments[0]) : NON_LITERAL);
     }
-    found.push(specifier);
-  }
-  const loads = [
-    /(?:^|[\n;])\s*import\s+["']([^"']+)["']/g,
-    /\brequire\s*\(\s*["']([^"']+)["']\s*\)/g,
-    /\bimport\s*\(\s*["']([^"']+)["']\s*\)/g,
-  ];
-  for (const pattern of loads) {
-    for (const match of text.matchAll(pattern)) {
-      if (match[1] !== undefined) found.push(match[1]);
-    }
-  }
+    ts.forEachChild(node, visit);
+  };
+  visit(ts.createSourceFile("file.ts", text, ts.ScriptTarget.Latest, true));
   return found;
 }
 
 /** Repo path of a project specifier (`@/…` or relative), or `undefined` for a package. */
 function resolveSpecifier(fromFile: string, specifier: string): string | undefined {
+  if (specifier === NON_LITERAL) return NON_LITERAL;
   let target: string;
   if (specifier.startsWith("@/")) target = join("src", specifier.slice(2));
   else if (specifier.startsWith(".")) target = join(dirname(fromFile), specifier);
@@ -98,7 +110,7 @@ function runtimeClosure(entry: string): string[] {
 
 describe("F29 routing cannot run retrieval (T-311: below the threshold it asks, and nothing is retrieved)", () => {
   it.each(ROUTING_MODULES)("%s loads no retrieval module, directly or through its imports", (entry) => {
-    const reached = runtimeClosure(entry).filter((file) => file.startsWith(RETRIEVAL));
+    const reached = runtimeClosure(entry).filter((file) => file.startsWith(RETRIEVAL) || file === NON_LITERAL);
     expect(reached).toEqual([]);
   });
 
@@ -122,7 +134,7 @@ describe("F29 routing cannot run retrieval (T-311: below the threshold it asks, 
     const reaches = (source: string) =>
       runtimeImports(source)
         .map((specifier) => resolveSpecifier(from, specifier))
-        .some((file) => file !== undefined && file.startsWith(RETRIEVAL));
+        .some((file) => file !== undefined && (file.startsWith(RETRIEVAL) || file === NON_LITERAL));
 
     const counted = [
       'import { searchCorpus } from "@/platform/retrieval/search-corpus";',
@@ -133,6 +145,18 @@ describe("F29 routing cannot run retrieval (T-311: below the threshold it asks, 
       'import "@/platform/retrieval/search-corpus";',
       'const { searchCorpus } = await import("@/platform/retrieval/search-corpus");',
       'const retrieval = require("../retrieval/recall");',
+      // #816 B1: `list-authorized-experts.ts` has a type export with no `from`, which hid what followed it.
+      'export type { FetchImpl };\n\nexport { createSearchCorpusClient } from "@/platform/retrieval/search-corpus";',
+      'export type { FetchImpl };\nexport * from "@/platform/retrieval/search-corpus";',
+      'export type { FetchImpl };\nimport { searchCorpus } from "@/platform/retrieval/search-corpus";',
+      // #816 N1: a template string, and comments where the path is.
+      "const retrieval = await import(`@/platform/retrieval/search-corpus`);",
+      'const retrieval = await import(/* lazy */ "@/platform/retrieval/search-corpus");',
+      'import { searchCorpus } from /* note */ "@/platform/retrieval/search-corpus";',
+      'import retrieval = require("../retrieval/recall");',
+      // A target the scan cannot read is reported, not passed.
+      "const retrieval = await import(path);",
+      "const load = require;",
       // One type-only import must not make the rest of the file innocent.
       'import type { SearchScope } from "@/platform/retrieval/search-corpus";\nimport { searchCorpus } from "@/platform/retrieval/search-corpus";',
     ];
@@ -141,6 +165,8 @@ describe("F29 routing cannot run retrieval (T-311: below the threshold it asks, 
     const left = [
       'import type { SearchScope } from "@/platform/retrieval/search-corpus";',
       'import { type SearchScope, type SearchHit } from "@/platform/retrieval/search-corpus";',
+      'export type { SearchScope } from "@/platform/retrieval/search-corpus";',
+      'export type { FetchImpl };\nimport { callModelGateway } from "@/platform/gateway/call";',
       'import { callModelGateway } from "@/platform/gateway/call";',
       "// this module never runs retrieval",
     ];
