@@ -209,6 +209,62 @@ describe("TenantShell collapsible nav (T-203, plan §9.3 'navigation collapses')
   });
 });
 
+describe("TenantShell workspace links (#658, plan §9.1)", () => {
+  const LINKS = [
+    ["Assistant", "/chat"],
+    ["Forms", "/forms"],
+    ["Add a document", "/knowledge/upload"],
+    ["Review documents", "/knowledge/review"],
+    ["Admin", "/admin"],
+  ];
+  const shell = () => (
+    <TenantShell brand={company1Customer}>
+      <p>Workspace body</p>
+    </TenantShell>
+  );
+  const current = () =>
+    screen
+      .getAllByRole("link")
+      .filter((link) => link.hasAttribute("aria-current"))
+      .map((link) => [link.textContent, link.getAttribute("aria-current")]);
+
+  it("links to every area of the workspace, inside the collapsible menu", () => {
+    render(shell());
+    const region = navRegion(screen.getByRole("button", { name: "Workspace menu" }));
+    const links = Array.from(region.querySelectorAll("a"), (link) => [link.textContent, link.getAttribute("href")]);
+    expect(links).toEqual(LINKS);
+  });
+
+  it.each(LINKS)("marks %s as the current page on %s, and only that one", (label, href) => {
+    pathname = href!;
+    render(shell());
+    expect(current()).toEqual([[label, "page"]]);
+  });
+
+  it.each([
+    ["/admin/members", [["Admin", "true"]]],
+    ["/forms/some-template", [["Forms", "true"]]],
+    ["/administrator", []],
+    ["/knowledge/submissions", []],
+  ])("on %s marks the area it belongs to, if any", (path, expected) => {
+    pathname = path;
+    render(shell());
+    expect(current()).toEqual(expected);
+  });
+
+  it("closes the phone menu once a link has led to another page", () => {
+    pathname = "/chat";
+    const { rerender } = render(shell());
+    const toggle = screen.getByRole("button", { name: "Workspace menu" });
+    fireEvent.click(toggle);
+    rerender(shell());
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    pathname = "/forms";
+    rerender(shell());
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  });
+});
+
 describe("TenantFrame", () => {
   it("leaves the login page without workspace chrome", () => {
     pathname = "/login";

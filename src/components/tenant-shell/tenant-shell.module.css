@@ -92,6 +92,31 @@
   gap: 16px;
 }
 
+.links {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.link {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 12px;
+  border-radius: 6px;
+  color: var(--graphite);
+  text-decoration: none;
+}
+
+.link:hover {
+  text-decoration: underline;
+}
+
+.link[aria-current] {
+  background: var(--mist);
+  font-weight: 600;
+}
+
 .section {
   margin: 0 0 4px;
   font-size: 0.75rem;
