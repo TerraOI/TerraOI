@@ -363,6 +363,32 @@ describe("buildLoginView (the surface F02 chooses, plan §4.1 step 4, §4.2)", (
   // completion, `signInCarrierReady`) refuses with `unavailable` when the store or the cipher is not
   // wired. A form here would send a link whose callback is known to fail, so the gate withholds the
   // token and says `unavailable`, whatever the query string asked for.
+  // #641 rule 6: the access token expired a second ago. The provider refused the refresh token, so
+  // the visitor is signed out and sees the form they would see with no cookie at all.
+  it("after a refused refresh the page offers its normal form, with no unavailable notice", async () => {
+    const store = memoryStore();
+    const cookie = await sessionCookieFor(store, OWNER1);
+    const view = await buildLoginView({
+      request: makeRequest("company1.terraoi.app", cookie),
+      ports: ports({
+        sessionStore: () => store,
+        now: () => NOW + 3601,
+        tokenRefresher: () => ({ refresh: async () => "refused" }),
+      }),
+    });
+    expect(view).toEqual({ kind: "sign_in", csrfToken: expect.any(String), outcome: null, microsoft: false });
+  });
+
+  it("after a failed refresh the page keeps its form and says unavailable", async () => {
+    const store = memoryStore();
+    const cookie = await sessionCookieFor(store, OWNER1);
+    const view = await buildLoginView({
+      request: makeRequest("company1.terraoi.app", cookie),
+      ports: ports({ sessionStore: () => store, now: () => NOW + 3601, tokenRefresher: () => ({ refresh: async () => null }) }),
+    });
+    expect(view).toMatchObject({ kind: "sign_in", csrfToken: expect.any(String), outcome: "unavailable" });
+  });
+
   it("with no session store wired, a signed-out visitor gets no CSRF token and an unavailable outcome", async () => {
     for (const outcome of [undefined, "rate_limited", "link_sent"]) {
       const view = await buildLoginView({

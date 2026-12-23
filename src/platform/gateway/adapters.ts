@@ -20,8 +20,8 @@ import type { EmbeddingAdapter } from "./embed";
  *    carries at most the HTTP status code; nothing else travels out, so nothing can leak into a
  *    run record, a log line or an employee-visible message.
  * 2. **`possiblyBilled` is decided by the one party that knows whether the request was sent.** A
- *    connection failure that never left the process is free; a timeout or a 5xx after the request
- *    was sent may already be spent (§12.3, "ambiguous timeouts count as potentially billed").
+ *    connection that was certainly never made is free; any other connection error, a timeout or a
+ *    5xx may already be spent (§12.3, "ambiguous timeouts count as potentially billed"; #703 E3).
  */
 
 export type ProviderFailureKind =
@@ -163,7 +163,26 @@ function classifyThrown(error: unknown): { kind: ProviderFailureKind; possiblyBi
     // The request left the process, so the provider may have generated and billed it (§12.3).
     return { kind: "timeout", possiblyBilled: true };
   }
-  return { kind: "connection", possiblyBilled: false };
+  // Owner, 2026-12-22 (#703 E3): free only when it is certain that no connection was made. An error
+  // that does not say, which is every one the Workers runtime throws, counts as possibly billed.
+  return { kind: "connection", possiblyBilled: !neverConnected(error) };
+}
+
+/** What Node reports when the address was not found or refused the connection: nothing was sent. */
+const NEVER_CONNECTED_CODES: ReadonlySet<unknown> = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN"]);
+
+/**
+ * True only when the cause `fetch` attached names one of those codes. Where several addresses were
+ * tried, every one of them must: a reset on one may have come after the request was sent.
+ */
+function neverConnected(error: unknown): boolean {
+  const cause = error instanceof Error ? error.cause : undefined;
+  if (typeof cause !== "object" || cause === null) return false;
+  const tried: unknown = (cause as { errors?: unknown }).errors;
+  const causes: readonly unknown[] = Array.isArray(tried) && tried.length > 0 ? tried : [cause];
+  return causes.every(
+    (one) => typeof one === "object" && one !== null && NEVER_CONNECTED_CODES.has((one as { code?: unknown }).code),
+  );
 }
 
 async function readOutcomeText(response: Response): Promise<string> {
@@ -413,6 +432,7 @@ export function createWorkersAiEmbeddingAdapter(options: WorkersAiEmbeddingAdapt
 
       if (!response.ok) {
         const { kind, possiblyBilled } = classifyStatus(response.status, await readOutcomeText(response));
+        if (response.status === 404) return { ok: false, kind: "route_not_found", possiblyBilled };
         const refusedKey = response.status === 401 || response.status === 403;
         return { ok: false, kind: kind === "provider_denied" && !refusedKey ? "request_rejected" : kind, possiblyBilled };
       }

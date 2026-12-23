@@ -486,14 +486,34 @@ describe("buildIdentityPorts — token refresh (#529)", () => {
     expect(refreshed).toEqual({ accessToken: answer.access_token, refreshToken: answer.refresh_token, expiresAt: NOW + 3600 });
   });
 
+  // #641 rule 1: only a 400 means the provider refused the refresh token.
+  it("answers refused for a 400, and carries nothing from the body", async () => {
+    const { fetchImpl } = recorder({ ok: false, status: 400, json: async () => ({ error: "invalid_grant", error_description: "synthetic-detail" }) });
+    const ports = buildIdentityPorts(env, { fetchImpl });
+    expect(await ports.tokenRefresher().refresh({ refreshToken: "synthetic-refresh", now: NOW })).toBe("refused");
+  });
+
+  it.each([401, 403, 409, 429, 500, 503])("a %i is a fault (null), not a refusal", async (status) => {
+    const { fetchImpl } = recorder({ ok: false, status, json: async () => ({ error: "invalid_grant" }) });
+    const ports = buildIdentityPorts(env, { fetchImpl });
+    expect(await ports.tokenRefresher().refresh({ refreshToken: "synthetic-refresh", now: NOW })).toBeNull();
+  });
+
+  it("a timeout is a fault: the call rejects, and is never a refusal", async () => {
+    const fetchImpl: FetchImpl = async () => {
+      throw new DOMException("The operation timed out.", "TimeoutError");
+    };
+    const ports = buildIdentityPorts(env, { fetchImpl });
+    await expect(ports.tokenRefresher().refresh({ refreshToken: "synthetic-refresh", now: NOW })).rejects.toThrow();
+  });
+
   it.each([
-    ["a refused grant", { ok: false, status: 400, json: async () => ({ error: "invalid_grant" }) }],
     ["a body that is not JSON", { ok: true, status: 200, json: async () => Promise.reject(new SyntaxError("x")) }],
     ["no access token", { ok: true, status: 200, json: async () => ({ refresh_token: "r", expires_in: 3600 }) }],
     ["no refresh token", { ok: true, status: 200, json: async () => ({ access_token: "a", expires_in: 3600 }) }],
     ["a non-positive lifetime", { ok: true, status: 200, json: async () => ({ access_token: "a", refresh_token: "r", expires_in: 0 }) }],
     ["a fractional lifetime", { ok: true, status: 200, json: async () => ({ access_token: "a", refresh_token: "r", expires_in: 1.5 }) }],
-  ])("answers null for %s", async (_label, response) => {
+  ])("a 200 with %s is a fault (null)", async (_label, response) => {
     const { fetchImpl } = recorder(response);
     const ports = buildIdentityPorts(env, { fetchImpl });
     expect(await ports.tokenRefresher().refresh({ refreshToken: "synthetic-refresh", now: NOW })).toBeNull();
