@@ -23,6 +23,31 @@ describe("sharesPassageText", () => {
     expect(sharesPassageText([text], [PASSAGE])).toBe(true);
   });
 
+  it.each([
+    ["a hyphen", "-\n"],
+    ["a hyphen and a Windows line end", "- \r\n  "],
+    ["a typographic hyphen", "\u2010\n"],
+    ["a soft hyphen", "\u00AD\n"],
+  ])("joins a word that %s splits across a line end, on either side", (_what, split) => {
+    const broken = (text: string) => text.replace("calibration", `cali${split}bration`);
+    expect(sharesPassageText([TWELVE], [broken(PASSAGE)])).toBe(true);
+    expect(sharesPassageText([broken(TWELVE)], [PASSAGE])).toBe(true);
+    // Joined, it is one word and not two, so eleven words stay eleven.
+    expect(sharesPassageText([broken(ELEVEN)], [broken(PASSAGE)])).toBe(false);
+  });
+
+  it("finds a compound whose own hyphen is at a line end, however the other text writes it", () => {
+    const passage = "The pilot keeps the pre-\nflight note as a record of the check and nothing else.";
+    for (const word of ["pre-flight", "pre flight", "preflight"]) {
+      const copy = `the pilot keeps the ${word} note as a record of the check`;
+      expect(sharesPassageText([copy], [passage])).toBe(true);
+    }
+  });
+
+  it("does not take a run of letters inside longer words for a shared word", () => {
+    expect(sharesPassageText([`x${TWELVE}`], [`${TWELVE}.`])).toBe(false);
+  });
+
   it("treats typographic and plain apostrophes, and hyphens and spaces, alike", () => {
     const passage = "The pilot\u2019s pre-flight note is a record of the check, not a permit to fly.";
     expect(sharesPassageText(["the pilot's pre flight note is a record of the check, not"], [passage])).toBe(true);

@@ -50,7 +50,7 @@ const row = (index: number, overrides: Record<string, unknown> = {}) => ({
 
 describe("readEvalSourceChunks", () => {
   it("sends every argument, the tenant from the context only, and maps the rows", async () => {
-    const { sent, deps } = transport(200, [row(4), row(5, { o_locator: {} })]);
+    const { sent, deps } = transport(200, [row(4), row(5, { o_locator: { table: "Sheet2!B7 under header Payload" } })]);
     const outcome = await readEvalSourceChunks(CTX, TOKEN, { sourceVersionId: VERSION, start: { page: 3 }, limit: 2 }, deps);
     expect(sent[0]?.url).toMatch(/\/rpc\/read_eval_source_chunks_v1$/);
     expect(sent[0]?.body).toEqual({
@@ -67,8 +67,8 @@ describe("readEvalSourceChunks", () => {
         fileName: "synthetic-manual.pdf",
         versionNumber: 2,
         chunks: [
-          { chunkId: row(4).o_chunk_id, chunkIndex: 4, page: 3, section: "Pre-flight", text: "Synthetic passage 4.", dataClass: "public" },
-          { chunkId: row(5).o_chunk_id, chunkIndex: 5, page: null, section: null, text: "Synthetic passage 5.", dataClass: "public" },
+          { chunkId: row(4).o_chunk_id, chunkIndex: 4, page: 3, section: "Pre-flight", table: null, text: "Synthetic passage 4.", dataClass: "public" },
+          { chunkId: row(5).o_chunk_id, chunkIndex: 5, page: null, section: null, table: "Sheet2!B7 under header Payload", text: "Synthetic passage 5.", dataClass: "public" },
         ],
         nextIndex: 6,
       },

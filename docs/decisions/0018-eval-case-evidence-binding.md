@@ -222,7 +222,7 @@ Slices 1 to 5 need question 1 and the ADR-0016 change on #732. They do not need 
 | **5. Approve from the page** | 1, T-303 | `review-http.ts`, `review-view.ts`, `case-decision.tsx` | Handler tests: a forged span, class or reviewer is a 422; quote not found; stale case approved again | ~300 |
 | **6. Synthetic documents and draft loader** (needs question 3) | 2, T-315 | Generated documents under `evals/`, one PR per expert, and a loader that adds source markers | Every fixture id has a document, and every locator resolves | 3 PRs, each ≤ 400 |
 
-`092` stays separate from `090`, which #709 extended. `withTenantRpc` reports every `22023` as one generic failure. Slice 5 therefore checks the quote against the chunk before calling, so it can say "this text is not in the passage"; the database check still decides.
+`092` stays separate from `090`, which #709 extended. `withTenantRpc` reports every `22023` as one generic failure. So `approveEvalCaseWithEvidence` (slice 3) first reads each quoted passage as the reviewer and checks the quote and the copied text, and can say "this text is not in the passage"; the database check still decides.
 
 ## Alternatives considered
 

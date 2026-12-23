@@ -57,6 +57,8 @@ export interface EvalSourceChunk {
   /** Null when the document gives none. */
   page: number | null;
   section: string | null;
+  /** For a workbook, the sheet and cell, such as "Sheet2!B7 under header Payload". Text from the document. */
+  table: string | null;
   /** The whole chunk. A quote must be an exact piece of this string. */
   text: string;
   dataClass: DataClass;
@@ -158,6 +160,7 @@ export async function readEvalSourceChunks(
         chunkIndex: row.o_chunk_index,
         page: typeof row.o_locator.page === "number" ? row.o_locator.page : null,
         section: typeof row.o_locator.section === "string" ? row.o_locator.section : null,
+        table: typeof row.o_locator.table === "string" ? row.o_locator.table : null,
         text: row.o_body_text,
         dataClass: row.o_data_class,
       })),

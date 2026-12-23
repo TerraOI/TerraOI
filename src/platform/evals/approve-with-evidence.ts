@@ -11,14 +11,15 @@ import {
 
 import type { EvalCaseReview } from "./eval-case-review";
 import { sharesPassageText } from "./shared-text";
+import { readEvalSourceChunks } from "./source-chunks";
 
 /**
  * Approving a case with the evidence that supports it (`approve_eval_case_with_evidence_v1`, ADR-0018).
  * The database decides: it checks every passage and quote, and derives the span, data class, project scope,
  * reviewer and time. Nothing here can assert one of those.
  *
- * Only the SQLSTATE comes back, and most refusals share one. So the handler calls `evidenceProblem` first,
- * which can name the two faults a reviewer can fix.
+ * Only the SQLSTATE comes back, and most refusals share one. So the quoted passages are read and checked
+ * first, which can name the faults a reviewer can fix, and is the only check for copied text.
  */
 
 export interface ApproveWithEvidenceDeps {
@@ -67,7 +68,9 @@ export type ApproveWithEvidenceOutcome =
        */
       reason: keyof typeof APPROVE_WITH_EVIDENCE_MESSAGE | TenantRpcFailure["kind"];
       employeeMessage: string;
-    };
+    }
+  /** Found before the approval was sent. */
+  | ({ ok: false } & EvidenceProblem);
 
 const refused = (reason: keyof typeof APPROVE_WITH_EVIDENCE_MESSAGE): ApproveWithEvidenceOutcome => ({
   ok: false,
@@ -75,21 +78,45 @@ const refused = (reason: keyof typeof APPROVE_WITH_EVIDENCE_MESSAGE): ApproveWit
   employeeMessage: APPROVE_WITH_EVIDENCE_MESSAGE[reason],
 });
 
+/**
+ * Read the quoted passages as this reviewer, check the quotes and the case's own text, and approve.
+ * `evalCase` is the case as the server just read it (`getEvalCaseReview`), never as the browser sent it.
+ */
 export async function approveEvalCaseWithEvidence(
   context: TenantContext,
   accessToken: string,
-  input: { caseId: string; evidence: ReadonlyArray<EvidenceQuote> },
+  input: { evalCase: Pick<EvalCaseReview, "id" | "question" | "payload">; evidence: ReadonlyArray<EvidenceQuote> },
   deps: ApproveWithEvidenceDeps,
 ): Promise<ApproveWithEvidenceOutcome> {
   const evidence = EvidenceQuotes.safeParse(input.evidence);
   if (!evidence.success) return refused("evidence_invalid");
   // The answer SQL gives for an id that names no case.
-  if (!z.uuid().safeParse(input.caseId).success) return refused("not_permitted");
+  if (!z.uuid().safeParse(input.evalCase.id).success) return refused("not_permitted");
+
+  const reads = await Promise.all(
+    evidence.data.map(async ({ sourceVersionId, chunkId }) => ({
+      sourceVersionId,
+      chunkId,
+      read: await readEvalSourceChunks(context, accessToken, { sourceVersionId, start: { chunkId }, limit: 1 }, deps),
+    })),
+  );
+  const passages: { sourceVersionId: string; chunkId: string; text: string }[] = [];
+  for (const { sourceVersionId, chunkId, read } of reads) {
+    if (!read.ok) {
+      // The position is ours, not the reviewer's, so a refusal of it is a fault here.
+      const reason = read.reason === "position_invalid" ? "backend_failure" : read.reason;
+      return { ok: false, reason, employeeMessage: SAFE_TENANT_RPC_MESSAGE[reason] };
+    }
+    const text = read.source?.chunks[0]?.text;
+    if (text !== undefined) passages.push({ sourceVersionId, chunkId, text });
+  }
+  const problem = evidenceProblem(input.evalCase, evidence.data, passages);
+  if (problem !== null) return { ok: false, ...problem };
 
   const outcome = await withTenantRpc(
     context,
     "approve_eval_case_with_evidence_v1",
-    { p_case_id: input.caseId, p_evidence: evidence.data },
+    { p_case_id: input.evalCase.id, p_evidence: evidence.data },
     accessToken,
     { postgrestBaseUrl: deps.postgrestBaseUrl, publishableKey: deps.publishableKey, fetchImpl: deps.fetchImpl },
   );
@@ -122,8 +149,8 @@ export interface EvidenceProblem {
 }
 
 /**
- * What can be said before approving, or null. `passages` are the quoted chunks as the server just read them
- * for this reviewer (`readEvalSourceChunks`), never text the browser sent.
+ * What can be said before approving, or null. `approveEvalCaseWithEvidence` runs it. `passages` are the
+ * quoted chunks as the server just read them for this reviewer, never text the browser sent.
  */
 export function evidenceProblem(
   evalCase: Pick<EvalCaseReview, "question" | "payload">,
