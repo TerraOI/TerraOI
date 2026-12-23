@@ -7,6 +7,7 @@ import type { ChatFrame } from "@/platform/chat/envelope";
 import { createFrameChannel, sseResponse } from "@/platform/chat/stream";
 
 import { ChatPanel } from "./chat-panel";
+import { ExpertKey } from "@/contracts/keys";
 
 /**
  * The client half of F21, tested where it can actually go wrong: in what the browser **sends**, and in
@@ -142,7 +143,7 @@ describe("what the panel shows before an answer exists", () => {
     askFor(view.container, QUESTION);
 
     const base = { runId: RUN_ID, conversationId: "4a000000-0000-4000-8000-000000000001", emittedAt: "2026-11-13T09:00:00.000Z" };
-    feed?.push({ kind: "progress", event: { ...base, type: "routing", expertKey: "gpr-field-officer", confidence: 1 } });
+    feed?.push({ kind: "progress", event: { ...base, type: "routing", expertKey: ExpertKey.parse("gpr-field-officer"), confidence: 1 } });
     feed?.push({ kind: "progress", event: { ...base, type: "searching", retrievalMode: "lexical_only" } });
     feed?.push({ kind: "progress", event: { ...base, type: "verifying" } });
 

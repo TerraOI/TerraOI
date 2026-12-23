@@ -29,6 +29,7 @@ import type {
 } from "./adapters";
 import type { GatewayConfiguration } from "./config";
 import type { HealthWriter } from "./circuit";
+import { hasRepeatedKey } from "./json-keys";
 import type { ProviderSwitchReader, ProviderSwitchState } from "./provider-switch";
 import {
   selectModelRoute,
@@ -116,6 +117,12 @@ interface GatewayCallInputBase<T> {
   messages: readonly ModelMessage[];
   maxOutputUnits: number;
   callTimeoutMs: number;
+  /**
+   * A shorter limit for an attempt that is not the last one possible, so a hung provider leaves time
+   * for the next (issue #635). The last provider that can be tried keeps `callTimeoutMs`.
+   * It is a fixed limit: with half the stage, two hung providers still use all of it.
+   */
+  failoverTimeoutMs?: number;
   stageDeadlineMs: number;
   /** The tenant's recorded narrowing, resolved server-side — never from a request (§12.4). */
   tenantPolicy?: Partial<ClearanceMatrix>;
@@ -271,12 +278,17 @@ const FAILURE_TO_PROGRESS_REASON: Record<
   possibly_truncated: "output_rejected",
 };
 
-/** JSON the model was asked to produce, tolerating a code fence around it. */
+/**
+ * JSON the model was asked to produce, tolerating a code fence around it. A reply that repeats a key
+ * is no reply: `JSON.parse` alone would pick one of two contradicting values (issue #634).
+ */
 function extractStructured(text: string): unknown {
   const trimmed = text.trim();
   const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(trimmed);
   try {
-    return JSON.parse(fenced?.[1] ?? trimmed);
+    const body = fenced?.[1] ?? trimmed;
+    const value: unknown = JSON.parse(body);
+    return hasRepeatedKey(body) ? undefined : value;
   } catch {
     return undefined;
   }
@@ -584,6 +596,20 @@ export async function callModelGateway<T>(
       return fail("budget_authority_unavailable");
     }
 
+    const laterProviderRemains = decision.eligible.some(
+      (later) =>
+        later.chainPosition > entry.chainPosition &&
+        deps.adapters.has(later.providerKey) &&
+        // A free provider without the allowance for this call is skipped by the walk above.
+        (deps.freeAllowances === undefined ||
+          !isFreeTierProvider(later.providerKey) ||
+          deps.freeAllowances.predict(later.providerKey, maxUnits, []).status ===
+            "within_allowance"),
+    );
+    const attemptTimeoutMs =
+      laterProviderRemains && input.failoverTimeoutMs !== undefined
+        ? Math.min(input.callTimeoutMs, input.failoverTimeoutMs)
+        : input.callTimeoutMs;
     const remainingMs = Math.max(1, deadlineAtMs - clock());
     let outcome: AdapterCallOutcome;
     try {
@@ -597,7 +623,7 @@ export async function callModelGateway<T>(
         dataClass: input.dataClass,
         messages: input.messages,
         maxOutputUnits: input.maxOutputUnits,
-        timeoutMs: Math.min(input.callTimeoutMs, remainingMs),
+        timeoutMs: Math.min(attemptTimeoutMs, remainingMs),
       });
     } catch {
       // The request may have reached the provider. The error is dropped: it can carry provider text.

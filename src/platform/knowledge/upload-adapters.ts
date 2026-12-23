@@ -1,7 +1,7 @@
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 
 import { buildIdentityPorts, type IdentityEnv } from "@/platform/identity/adapters";
-import { readLiveSessionTokens, readSession } from "@/platform/identity/session";
+import { readLiveSessionTokens, readSession, tenantFailureForTokenRejection } from "@/platform/identity/session";
 import type { HostAdapterOptions } from "@/platform/tenancy/host";
 import { requestHost } from "@/platform/tenancy/host";
 import {
@@ -116,7 +116,8 @@ export async function uploadDepsForRequest(
 
   const tokens = await readLiveSessionTokens({ cookieHeader, host, now, store: sessionStore, cipher, provider: ports.tokenRefresher() });
   if (!tokens.ok) {
-    return depsForResolution({ ok: false, reason: "no_session" });
+    // #641 rule 5: a refusal is no_session (401), a fault is backend_failure (503).
+    return depsForResolution({ ok: false, reason: tenantFailureForTokenRejection(tokens.reason) });
   }
 
   const resolution = await resolveTenantContext({
@@ -163,6 +164,7 @@ function depsForResolution(resolution: TenantResolution): UploadDeps {
         throw new Error("upload store unreachable");
       },
       findSession: async () => null,
+      findStatus: async () => null,
       registerVersion: async () => ({ status: "refused", reason: "session_not_found" }),
       recordOutcome: async () => {
         throw new Error("upload store unreachable");

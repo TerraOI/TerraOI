@@ -4,6 +4,7 @@ import type { EvalCase } from "@/contracts/eval-case";
 
 import type { EvalCaseScore } from "./score";
 import { evaluatePublishGate, PILOT_ENTRY_THRESHOLDS } from "./thresholds";
+import { ExpertKey } from "@/contracts/keys";
 
 const APPROVER = "00000000-0000-4000-8000-0000000000a2";
 const APPROVED_AT = "2026-11-21T12:00:00.000Z";
@@ -11,7 +12,7 @@ const APPROVED_AT = "2026-11-21T12:00:00.000Z";
 function approved(overrides: Partial<EvalCase> & Pick<EvalCase, "caseId">): EvalCase {
   return {
     schemaVersion: 1,
-    expertKey: "uav-expert",
+    expertKey: ExpertKey.parse("uav-expert"),
     status: "approved",
     origin: "expert_written",
     caseType: "answerable",

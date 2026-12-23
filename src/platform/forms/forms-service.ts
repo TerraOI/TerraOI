@@ -5,7 +5,7 @@ import { VersionTag } from "@/contracts/keys";
 import type { TenantContext } from "@/contracts/tenant-context";
 import { issueCsrfToken, verifyCsrfToken } from "@/platform/identity/csrf";
 import { readCappedBody } from "@/platform/identity/http-response";
-import { readLiveSessionTokens, type TokenRefreshProvider } from "@/platform/identity/session";
+import { readLiveSessionTokens, tenantFailureForTokenRejection, type TokenRefreshProvider } from "@/platform/identity/session";
 import type { SessionStore, TokenCipher } from "@/platform/identity/session-store";
 import { hasUsableSecret } from "@/platform/identity/signed-token";
 import { parseHost, requestHost, type HostAdapterOptions } from "@/platform/tenancy/host";
@@ -132,7 +132,8 @@ async function resolveAuthenticatedContext(input: {
   const userId = tokens.ok ? tokens.userId : null;
   const accessToken = tokens.ok ? tokens.tokens.accessToken : null;
 
-  if (!tokens.ok && (tokens.reason === "store_failure" || tokens.reason === "undecryptable")) {
+  // #641 rule 5: a fault is unavailable. A refusal falls through to the sign-in redirect below.
+  if (!tokens.ok && tenantFailureForTokenRejection(tokens.reason) === "backend_failure") {
     return { ok: false, kind: "unavailable", message: SAFE_FAILURE_MESSAGE.backend_failure };
   }
 
