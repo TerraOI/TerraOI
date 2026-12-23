@@ -40,7 +40,7 @@ These supersede anything below that disagrees.
 - [ ] Gateway configuration database path ([#134](https://github.com/TerraOI/TerraOI/issues/134), T-116): login role `IN ROLE toi_gateway_config`, Hyperdrive config `CONFIG_DB` bound in `wrangler.jsonc` `env.staging`
 - [ ] Worker credentials ([#134](https://github.com/TerraOI/TerraOI/issues/134)): one token per executor from `scripts/worker-credential.mjs`; the cloud token is `TOI_WORKER_TOKEN` on the extraction Worker, the box token stays on the box
 - [ ] Extraction Worker storage key ([#146](https://github.com/TerraOI/TerraOI/issues/146)): secret `TOI_STORAGE_SERVICE_ROLE_KEY` on `terraoi-extraction-staging` only
-- [ ] Extraction Worker Supabase URL: `TOI_SUPABASE_URL`, declared empty today. **Blocked** on the ruling in [#656](https://github.com/TerraOI/TerraOI/issues/656); no upload can be read without it
+- [ ] Extraction Worker Supabase URL ([#656](https://github.com/TerraOI/TerraOI/issues/656)): the owner runs `wrangler secret put TOI_SUPABASE_URL --config workers/wrangler.jsonc --env staging` and `--env production`. It is a Worker secret, no longer a var. Set it only after the deploy that removes the var has finished; no upload can be read without it
 - [ ] Index embeddings on the extraction Worker ([#552](https://github.com/TerraOI/TerraOI/issues/552), [#694](https://github.com/TerraOI/TerraOI/pull/694) is merged): `CONFIG_DB` and `BUDGET_DB` bound in `workers/wrangler.jsonc` `env.staging`, `TOI_WORKERS_AI_ACCOUNT_ID`, and the secret `TOI_WORKERS_AI_TOKEN`, limited to Workers AI on one account
 
 ## Done evidence

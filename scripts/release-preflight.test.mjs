@@ -653,8 +653,16 @@ describe("the extraction Worker (workers/wrangler.jsonc)", () => {
     expect(checkReleaseConfig(filled(), "production").findings).toEqual([]);
   });
 
-  it("requires exactly the names its code reads; the three secrets are the owner's `wrangler secret put`", () => {
-    const secrets = ["TOI_STORAGE_SERVICE_ROLE_KEY", "TOI_WORKER_TOKEN", "TOI_WORKERS_AI_TOKEN"];
+  it("does not declare TOI_SUPABASE_URL as a var: it is a Worker secret (#656)", () => {
+    for (const block of [real, real.env.staging, real.env.production]) {
+      expect(Object.keys(block.vars ?? {})).not.toContain("TOI_SUPABASE_URL");
+    }
+    expect(requiredVars("staging", "terraoi-extraction")).not.toContain("TOI_SUPABASE_URL");
+    expect(requiredVars("production", "terraoi-extraction")).not.toContain("TOI_SUPABASE_URL");
+  });
+
+  it("requires exactly the names its code reads; the four secrets are the owner's `wrangler secret put`", () => {
+    const secrets = ["TOI_SUPABASE_URL", "TOI_STORAGE_SERVICE_ROLE_KEY", "TOI_WORKER_TOKEN", "TOI_WORKERS_AI_TOKEN"];
     const read = new Set();
     // The index stage hands its `env` to the gateway's embedder, which reads the embedding names (#552).
     for (const file of [...readdirSync(workersDir), "../src/platform/gateway/embed.ts"]) {
@@ -674,15 +682,15 @@ describe("the extraction Worker (workers/wrangler.jsonc)", () => {
     expect(lines(checkReleaseConfig(filled((p) => delete p.vars.TOI_WORKERS_AI_ACCOUNT_ID), "production"))).toEqual([
       "missing-var: TOI_WORKERS_AI_ACCOUNT_ID",
     ]);
-    const r = checkReleaseConfig(filled((p, s) => { delete p.vars.TOI_SUPABASE_URL; delete s.vars.TOI_SUPABASE_URL; }), "production");
-    expect(lines(r)).toEqual(["missing-var: TOI_SUPABASE_URL"]);
+    expect(lines(checkReleaseConfig(filled((p, s) => { delete p.vars.TOI_STORAGE_BUCKET; delete s.vars.TOI_STORAGE_BUCKET; }), "production"))).toEqual([
+      "missing-var: TOI_STORAGE_BUCKET",
+    ]);
   });
 
   it.each([
     ["its Worker name", (p) => { p.name = "terraoi-extraction-staging"; }, "production-uses-staging-worker-name"],
     ["its Hyperdrive id", (p, s) => { s.hyperdrive = [{ binding: "JOB_DB", id: "hd-prod-job" }]; }, "production-reuses-staging-resource-id"],
     ["a staging-named bucket", (p) => { p.vars.TOI_STORAGE_BUCKET = "knowledge-staging"; }, "staging-value-in-production"],
-    ["its Supabase URL", (p, s) => { p.vars.TOI_SUPABASE_URL = s.vars.TOI_SUPABASE_URL = "https://db.example.test"; }, "production-reuses-staging-var"],
   ])("refuses a staging value in its production block: %s", (_what, edit, rule) => {
     const r = checkReleaseConfig(filled(edit), "production");
     expect(r.ok).toBe(false);
