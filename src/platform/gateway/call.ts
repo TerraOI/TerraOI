@@ -14,6 +14,7 @@ import {
   type RunAttemptAudit,
   type RunAuditStore,
 } from "@/platform/audit/run-audit";
+import { isBudgetRefusal } from "@/platform/budgets/meter";
 import {
   isFreeTierProvider,
   planFreeTierAttempt,
@@ -216,6 +217,8 @@ export type GatewayUnavailableReason =
   | "all_attempts_failed"
   | "deadline"
   | "budget_authority_unavailable"
+  /** The budget ledger answered no for this tenant (#810 E2). Nothing is called. */
+  | "budget_refused"
   /**
    * F22: the provider answered but the audit write failed. The reservation is retained; nothing
    * unaudited is returned to the caller for delivery (§12.3).
@@ -581,10 +584,11 @@ export async function callModelGateway<T>(
         maxOutputUnits: input.maxOutputUnits,
       });
       reservationId = reservation.reservationId;
-    } catch {
-      // §12.3: "Fail closed if reservation authority is unavailable." Nothing is called.
+    } catch (error) {
+      // §12.3: "Fail closed if reservation authority is unavailable." Nothing is called. A ledger
+      // refusal is kept apart from an outage so the run audit can record it (#810 E2).
       finishFree(0);
-      return fail("budget_authority_unavailable");
+      return fail(isBudgetRefusal(error) ? "budget_refused" : "budget_authority_unavailable");
     }
 
     const laterProviderRemains = decision.eligible.some(

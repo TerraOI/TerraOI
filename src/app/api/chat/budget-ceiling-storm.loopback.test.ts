@@ -23,6 +23,7 @@ import {
   catalogWith,
   composeCandidate,
   packOf,
+  provisionalReleases,
   searchReturning,
 } from "@/platform/chat/chat-fixtures";
 import type { GatewayBundle } from "@/platform/chat/deps";
@@ -318,6 +319,7 @@ beforeAll(async () => {
     ...production,
     session: buildSessionReader(env, {}, ports),
     catalogFor: () => catalogWith({ expertKey: EXPERT_KEY, serviceKey: SERVICE_KEY }),
+    loadRelease: provisionalReleases().loadRelease,
     // The store and the re-check stay production's; only the search and the gateway are swapped in.
     runDeps: (context, accessToken) => ({ ...production.runDeps(context, accessToken), search, gateway: bundle }),
   };

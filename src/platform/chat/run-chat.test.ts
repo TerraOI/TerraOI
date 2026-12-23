@@ -19,6 +19,8 @@ import {
   progressTypes,
   RecordingStore,
   searchReturning,
+  PROVISIONAL_VERSION,
+  provisionalReleases,
 } from "./chat-fixtures";
 import type { ChatFrame } from "./envelope";
 import type { PreDeliveryState, RetrievalOutcome } from "./deps";
@@ -162,9 +164,11 @@ function harness(
       }),
     search,
     gateway: gateway?.bundle ?? null,
+    runAudit: audit.store,
     emit: (frame) => frames.push(frame),
     now: () => new Date("2026-11-13T09:00:00.000Z"),
-    grants: async () => (options.withGrant === false ? [] : [{ expertKey: KEY, serviceKey: ServiceKey.parse("uav-compliance"), projectIds: [] }]),
+    grants: async () => (options.withGrant === false ? [] : [{ expertKey: KEY, expertVersion: PROVISIONAL_VERSION, serviceKey: ServiceKey.parse("uav-compliance"), projectIds: [] }]),
+    loadRelease: provisionalReleases().loadRelease,
   };
   return {
     deps,
@@ -985,17 +989,71 @@ describe("the run audit: chat commits once, after verification and before the an
     expect(JSON.stringify(h.frames)).not.toContain(COMPOSED_PHRASE);
   });
 
-  it("an answer withheld by the pre-delivery re-check is not committed as answered", async () => {
+  it.each([
+    ["a policy revision bump", { policyRevision: 2, tenantOn: true }, "refused", 2],
+    ["a tenant switched off", { policyRevision: 1, tenantOn: false }, "unavailable", 1],
+    ["an unreadable re-check", null, "unavailable", 1],
+  ] as const)("a run withheld by the final access check (%s) is committed as permission_denied, then withheld (#810 E1)", async (_label, state, status, delivered) => {
     const h = harness({
       packs: evidencePack(),
       scripts: composing(),
-      recheck: async () => ({ policyRevision: 2, tenantOn: true }),
+      recheck: async () => {
+        if (state === null) throw new Error("synthetic re-check outage");
+        return state;
+      },
     });
     await h.run();
 
-    expect(h.audit.inner.commits()).toEqual([]);
-    expect(h.audit.of("outcome")).toEqual([]);
+    expect(h.audit.inner.commits()).toEqual([
+      expect.objectContaining({ answerStatus: status, refusalMarker: "permission_denied", policyRevisionDelivered: delivered }),
+    ]);
+    expect(h.audit.of("commit")[0]?.answerFrames).toBe(0);
+    expect(h.audit.of("outcome").map((write) => write.detail)).toEqual(["withheld"]);
+    expect(h.audit.of("outcome")[0]?.answerFrames).toBe(0);
     expect(h.store.completed).toEqual([]);
+    expect(claimsOnWire(h.frames)).toEqual([]);
+  });
+
+  it("a budget refusal is committed as budget_exhausted, and a ledger outage stays provider_unavailable (#810 E2)", async () => {
+    const refused = harness({ packs: evidencePack() });
+    const refusedGateway = gatewayBundle(composing(), refused.audit.store);
+    refusedGateway.meter.reserveRefuses = true;
+    await runChat({ context: contextFor(), request: request() }, { ...refused.deps, gateway: refusedGateway.bundle });
+    expect(refusedGateway.adapterCalls()).toBe(0);
+    expect(refused.audit.inner.commits()).toEqual([
+      expect.objectContaining({ answerStatus: "unavailable", refusalMarker: "budget_exhausted" }),
+    ]);
+
+    const outage = harness({ packs: evidencePack() });
+    const outageGateway = gatewayBundle(composing(), outage.audit.store);
+    outageGateway.meter.reserveThrows = true;
+    await runChat({ context: contextFor(), request: request() }, { ...outage.deps, gateway: outageGateway.bundle });
+    expect(outage.audit.inner.commits()).toEqual([
+      expect.objectContaining({ answerStatus: "unavailable", refusalMarker: "provider_unavailable" }),
+    ]);
+  });
+
+  it("a run refused because no gateway is set up is committed too (#810 E3)", async () => {
+    const h = harness({ packs: evidencePack() });
+    const outcome = await h.run();
+
+    expect(outcome).toMatchObject({ kind: "delivered", status: "unavailable", persisted: true });
+    expect(h.audit.of("commit")[0]?.storeCalls).not.toContain("completeRun");
+    expect(h.audit.inner.commits()).toEqual([
+      expect.objectContaining({ answerStatus: "unavailable", refusalMarker: "provider_unavailable", attempts: [] }),
+    ]);
+    expect(h.audit.of("outcome").map((write) => write.detail)).toEqual(["delivered"]);
+  });
+
+  it("no outcome is recorded when the reply to saving the answer is lost (#810 E4)", async () => {
+    const store = new RecordingStore();
+    store.answers.completeRun = { ok: false, kind: "backend", detail: "chat_complete_run_v1:08006" };
+    const h = harness({ packs: evidencePack(), store, scripts: composing() });
+    const outcome = await h.run();
+
+    expect(outcome).toMatchObject({ kind: "store_failure", stage: "complete", failure: "backend" });
+    expect(h.audit.inner.commits()).toHaveLength(1);
+    expect(h.audit.of("outcome")).toEqual([]);
     expect(claimsOnWire(h.frames)).toEqual([]);
   });
 });

@@ -26,7 +26,8 @@ import type {
   RetrievalOutcome,
 } from "./deps";
 import { QUESTION_DATA_CLASS } from "./deps";
-import { composePolicy, instructionFor, resolveExpertAccess, type ExpertAccess } from "./experts";
+import type { LoadExpertRelease } from "@/platform/agents/expert-release-db";
+import { composePolicy, resolveExpertAccess, type ExpertAccess } from "./experts";
 import { CHAT_RPCS, type ChatStore, type StoreFailure, type StoredRun } from "./store";
 
 /**
@@ -60,12 +61,19 @@ export interface ChatRunDeps {
   store: ChatStore;
   search: CorpusSearch;
   gateway: GatewayBundle | null;
+  /**
+   * The run-audit store when no gateway is bound, so a run refused for want of a gateway is still
+   * committed (#810 E3). A bound gateway's own store is used instead, so attempts and commit share it.
+   */
+  runAudit?: RunAuditStore | null;
   /** Emission is push-based so a progress frame reaches the client while the run is still working. */
   emit: (frame: ChatFrame) => void;
   /** Injectable so a test and the audit agree on when something happened. */
   now?: () => Date;
   /** The catalog read (T-102c's `expert_grants` when it exists). */
   grants: (context: TenantContext) => Promise<readonly ExpertGrant[]>;
+  /** The published-release read over CONFIG_DB (#297 D-3); `null` when unbound, and the turn is unavailable. */
+  loadRelease: LoadExpertRelease | null;
   /** Read just before the answer is persisted as delivered: policy revision and tenant switch (T-214, T-304). */
   recheck: PreDeliveryRecheck;
   /** How long one run-audit call may take; `AUDIT_CALL_TIMEOUT_MS` unless a test says otherwise. */
@@ -150,16 +158,22 @@ function progress(
 async function withholdReason(
   context: TenantContext,
   recheck: PreDeliveryRecheck,
-): Promise<"policy_changed" | "tenant_off" | "unreadable" | null> {
+): Promise<{ reason: "policy_changed" | "tenant_off" | "unreadable"; deliveredRevision: number } | null> {
   let state: Awaited<ReturnType<PreDeliveryRecheck>>;
   try {
     state = await recheck(context);
   } catch {
-    return "unreadable";
+    return { reason: "unreadable", deliveredRevision: context.policyRevision };
   }
-  if (!Number.isInteger(state.policyRevision) || typeof state.tenantOn !== "boolean") return "unreadable";
-  if (state.policyRevision !== context.policyRevision) return "policy_changed";
-  if (!state.tenantOn) return "tenant_off";
+  if (!Number.isInteger(state.policyRevision) || typeof state.tenantOn !== "boolean") {
+    return { reason: "unreadable", deliveredRevision: context.policyRevision };
+  }
+  if (state.policyRevision !== context.policyRevision) {
+    // The audit commit needs a positive revision; a non-positive one is recorded as the run's own.
+    const deliveredRevision = state.policyRevision > 0 ? state.policyRevision : context.policyRevision;
+    return { reason: "policy_changed", deliveredRevision };
+  }
+  if (!state.tenantOn) return { reason: "tenant_off", deliveredRevision: state.policyRevision };
   return null;
 }
 
@@ -167,8 +181,9 @@ async function withholdReason(
  * The marker a run that made no model call is committed with (#297 D-9). It is also given when a
  * `no_evidence` or `unavailable` run did make calls; both stores accept that, and only need it for none.
  */
-function refusalMarkerFor(answer: AnswerValue): RunRefusalMarker | null {
+function refusalMarkerFor(answer: AnswerValue, budgetRefused: boolean): RunRefusalMarker | null {
   if (answer.status !== "refused" && answer.status !== "unavailable") return null;
+  if (budgetRefused) return "budget_exhausted";
   if (answer.refusalKey === "no_evidence") return "no_evidence";
   if (answer.refusalKey === "unavailable") return "provider_unavailable";
   return null;
@@ -209,6 +224,8 @@ export type ChatInput = { context: TenantContext; request: ChatRequest };
 export interface PreparedChat {
   expert: Extract<ExpertAccess, { ok: true }>["expert"];
   policy: ReturnType<typeof composePolicy>;
+  /** The release's prompt body, for the compose prompt only. */
+  instruction: string;
   serviceKey: Extract<ExpertAccess, { ok: true }>["serviceKey"];
   projectId: string | null;
   conversationId: string;
@@ -231,7 +248,7 @@ export type ChatPreparation =
  */
 export async function prepareChat(
   input: ChatInput,
-  deps: Pick<ChatRunDeps, "store" | "grants">,
+  deps: Pick<ChatRunDeps, "store" | "grants" | "loadRelease">,
 ): Promise<ChatPreparation> {
   const { context, request } = input;
   const questionDataClass: DataClass = QUESTION_DATA_CLASS;
@@ -242,9 +259,10 @@ export async function prepareChat(
     expertKey: request.expertKey,
     projectId: request.projectId ?? null,
     catalog: { grants: deps.grants },
+    loadRelease: deps.loadRelease,
   });
   if (!access.ok) return { ok: false, outcome: { kind: "not_permitted", key: access.key }, notice: access.notice };
-  const { expert, serviceKey, projectId } = access;
+  const { expert, instruction, serviceKey, projectId } = access;
   const policy = composePolicy(expert);
 
   // 2. The conversation row. A new id is the caller's, and the RPC pins it to this tenant and this
@@ -298,6 +316,7 @@ export async function prepareChat(
     prepared: {
       expert,
       policy,
+      instruction,
       serviceKey,
       projectId,
       conversationId,
@@ -332,7 +351,7 @@ export async function streamChat(input: ChatInput, prepared: PreparedChat, deps:
   const { context, request } = input;
   const now = deps.now ?? (() => new Date());
   const questionDataClass: DataClass = QUESTION_DATA_CLASS;
-  const { expert, policy, serviceKey, projectId, conversationId, run, existing, replayed } = prepared;
+  const { expert, policy, instruction, serviceKey, projectId, conversationId, run, existing, replayed } = prepared;
 
   if (existing.withheld) {
     // Round-1 B2 / F24: a cited source is no longer readable — do not re-emit quotes from storage.
@@ -411,10 +430,11 @@ export async function streamChat(input: ChatInput, prepared: PreparedChat, deps:
 
   let answer: AnswerValue;
   let audit: ComposeAudit | null = null;
-  // #297 D-9: the run audit lives on the gateway bundle. With no bundle no model can be called, and
-  // the claim-free template of that path is stored as before.
+  // #297 D-9: the run audit lives on the gateway bundle. With no bundle, the independent store still
+  // commits the run (#810 E3). With neither, the claim-free template is stored as before.
+  const auditStore = deps.gateway === null ? (deps.runAudit ?? null) : deps.gateway.runAudit;
   const runAudit: RunAuditStore | null =
-    deps.gateway === null ? null : boundedAudit(deps.gateway.runAudit, deps.auditTimeoutMs ?? AUDIT_CALL_TIMEOUT_MS);
+    auditStore === null ? null : boundedAudit(auditStore, deps.auditTimeoutMs ?? AUDIT_CALL_TIMEOUT_MS);
   // Set when the ledger may lack a row for this run: then nothing may be committed or stored (7b).
   let ledgerFault: "compose_failed" | "persist_failed" | null = null;
   const expertVersions = [`${expert.key}@${expert.version}`];
@@ -469,7 +489,7 @@ export async function streamChat(input: ChatInput, prepared: PreparedChat, deps:
           evidence: packs,
           expert: policy,
           corpusGenerations,
-          instruction: instructionFor(expert),
+          instruction,
           asOf: iso(now),
           runAuditMeta,
         },
@@ -527,9 +547,38 @@ export async function streamChat(input: ChatInput, prepared: PreparedChat, deps:
   //     switched off means the composed answer must not be persisted as delivered or shown. A read we
   //     cannot complete is treated as a change: fail closed. The run stays `running` for the sweep, as
   //     on the `completeRun` refusal below.
+  const commitAudit = (committed: AnswerValue, refusalMarker: RunRefusalMarker | null, policyRevisionDelivered: number) =>
+    runAudit === null
+      ? Promise.resolve({ ok: true } as const)
+      : ledgerFault !== null
+        ? Promise.resolve({ ok: false, reason: ledgerFault } as const)
+        : commitVerifiedRun(runAudit, {
+            organisationId: context.organisationId,
+            runId: run,
+            conversationId,
+            expertKey: expert.key,
+            expertVersions,
+            corpusGenerations,
+            policyRevision: context.policyRevision,
+            policyRevisionDelivered,
+            dataClass: committed.dataClass,
+            answerStatus: committed.status,
+            answerFingerprint: answerFingerprint(JSON.stringify(committed)),
+            matrixRevision: audit === null || audit.matrixRevision === null ? null : String(audit.matrixRevision),
+            refusalMarker,
+            composeSkipped: audit?.composeSkipped ?? null,
+            verifierRoute: audit?.verifierRoute ?? null,
+          });
+  // The audit commit and the answer write are separate, so what the employee got is recorded after
+  // the write (D-9). A record that cannot be written changes nothing the employee sees: the answer is
+  // already stored, and a resume would deliver it.
+  const recordOutcome = async (outcome: RunDeliveryOutcome): Promise<void> => {
+    if (runAudit !== null) await recordRunOutcome(runAudit, context.organisationId, run, outcome);
+  };
+
   const withheldBy = await withholdReason(context, deps.recheck);
   if (withheldBy !== null) {
-    const bumped = withheldBy === "policy_changed";
+    const bumped = withheldBy.reason === "policy_changed";
     const withheld = templateAnswer(
       expert.key,
       expert.version,
@@ -541,6 +590,13 @@ export async function streamChat(input: ChatInput, prepared: PreparedChat, deps:
       corpusGenerations,
       iso(now),
     );
+    // #810 E1: the withheld run is committed with `permission_denied`, then recorded as withheld.
+    if (runAudit !== null) {
+      const commit = await commitAudit(withheld, "permission_denied", withheldBy.deliveredRevision);
+      if (commit.ok || (ledgerFault === null && commit.reason === "persist_failed")) {
+        await recordOutcome("withheld");
+      }
+    }
     deps.emit({ kind: "answer", answer: withheld, persisted: false });
     return { kind: "delivered", runId: run, status: withheld.status, persisted: false, audit };
   }
@@ -555,26 +611,8 @@ export async function streamChat(input: ChatInput, prepared: PreparedChat, deps:
   //     is stored (#297 D-9, plan §9.3). If it fails, nothing is stored: a stored answer would be
   //     re-delivered on resume with no audit behind it. The run stays `running` for the sweep.
   if (runAudit !== null) {
-    const commit = ledgerFault !== null
-      ? ({ ok: false, reason: ledgerFault } as const)
-      : await commitVerifiedRun(runAudit, {
-          organisationId: context.organisationId,
-          runId: run,
-          conversationId,
-          expertKey: expert.key,
-          expertVersions,
-          corpusGenerations,
-          policyRevision: context.policyRevision,
-          // The re-check above just read the same revision the run started under.
-          policyRevisionDelivered: context.policyRevision,
-          dataClass: answer.dataClass,
-          answerStatus: answer.status,
-          answerFingerprint: answerFingerprint(JSON.stringify(answer)),
-          matrixRevision: audit === null || audit.matrixRevision === null ? null : String(audit.matrixRevision),
-          refusalMarker: refusalMarkerFor(answer),
-          composeSkipped: audit?.composeSkipped ?? null,
-          verifierRoute: audit?.verifierRoute ?? null,
-        });
+    // The re-check above just read the same revision the run started under.
+    const commit = await commitAudit(answer, refusalMarkerFor(answer, audit?.budgetRefused === true), context.policyRevision);
     if (!commit.ok) {
       // The commit may have been written and only its reply lost, which would leave the audit saying
       // `answered` with no outcome. When it was not written, the store refuses this as `not_committed`.
@@ -596,16 +634,10 @@ export async function streamChat(input: ChatInput, prepared: PreparedChat, deps:
       return { kind: "audit_failure", reason: commit.reason, runId: run };
     }
   }
-  // The audit commit and the answer write are separate, so what the employee got is recorded after
-  // the write (D-9). A record that cannot be written changes nothing the employee sees: the answer is
-  // already stored, and a resume would deliver it.
-  const recordOutcome = async (outcome: RunDeliveryOutcome): Promise<void> => {
-    if (runAudit !== null) await recordRunOutcome(runAudit, context.organisationId, run, outcome);
-  };
-
   const completed = await deps.store.completeRun(context, { runId: run, answer });
   if (!completed.ok) {
-    await recordOutcome("withheld");
+    // #810 E4: a lost reply may hide a write that landed, so no outcome is recorded for it.
+    if (completed.kind !== "backend") await recordOutcome("withheld");
     // Withheld. The composed text never reaches the employee; what is emitted is a claim-free
     // template answer, and the run stays `running` in the database for a later sweep (T-214).
     const withheld = templateAnswer(

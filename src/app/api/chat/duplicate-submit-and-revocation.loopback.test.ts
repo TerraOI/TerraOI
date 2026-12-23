@@ -2,8 +2,9 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from "node:net";
 import { inspect } from "node:util";
 
-import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { renderToStaticMarkup } from "react-dom/server";import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
+import ChatPage from "@/app/(tenant)/chat/page";
 import type { Answer } from "@/contracts/answer";
 import { buildChatHttpDeps, buildSessionReader, type ChatEnv, type ChatSessionPorts } from "@/platform/chat/adapters";
 import {
@@ -17,10 +18,11 @@ import {
   composeCandidate,
   packOf,
   searchReturning,
+  provisionalExpert,
+  provisionalReleases,
 } from "@/platform/chat/chat-fixtures";
 import { createInMemoryRunAuditStore, type RunAuditStore } from "@/platform/audit/run-audit";
 import type { GatewayBundle } from "@/platform/chat/deps";
-import { findExpert } from "@/platform/chat/experts";
 import { chatRequest, type ChatHandled, type ChatHttpDeps } from "@/platform/chat/http";
 import { CHAT_RPCS } from "@/platform/chat/store";
 import type { ProviderAdapter } from "@/platform/gateway/adapters";
@@ -29,6 +31,7 @@ import { CircuitBook } from "@/platform/gateway/circuit";
 import { allProvidersOn, M1_ENDPOINTS, recordingMeter, registryOf, testConfiguration } from "@/platform/gateway/gateway-fixtures";
 import { issueSession } from "@/platform/identity/session";
 import { createTokenCipher, type SessionStore, type StoredSession } from "@/platform/identity/session-store";
+import { ROUTED_HOST_HEADER } from "@/platform/tenancy/page-host";
 
 /**
  * T-402 red-team pass, two chat legs over real sockets (COORDINATION §6a): every listener is
@@ -40,8 +43,11 @@ import { createTokenCipher, type SessionStore, type StoredSession } from "@/plat
  *   (part of the "membership revoked mid-session" row).
  *
  * And one T-104 leg on the same listeners (#718): **the browser disconnects mid-run, then sends the
- * same request again.** The panel uses a fresh key for every question, so an employee who reloads the
- * page sees the stored run through the chat history instead, which this file does not exercise.
+ * same request again, or reloads the page.** The panel uses a fresh key for every question, so an
+ * employee who reloads sees the stored run through the chat history. A `GET` on the chat listener is
+ * that reload: it renders the real `/chat` page on the server, over the same database listener. Only
+ * what Next and the Worker supply is stood in for: the request headers, the router, the environment
+ * and the session ports. The browser's own script does not run.
  *
  * And one T-313 / T-117 leg (#719): **the run audit cannot be written** (plan §9.3, #297 D-9). The
  * audit store is the in-memory one behind a wrapper that can fail a write; the SQL store is not used.
@@ -76,7 +82,34 @@ const CHUNK_TEXT = "SYNTH-COMPOSED-6d2f: grid four of the sample site was survey
 const PROGRESS_TYPES = ["routing", "searching", "reading_records", "verifying", "tier_changed"];
 const STARTING_REVISION = 3;
 
+// ---------------------------------------------------------------- what the page gets from Next and the Worker
+const page = vi.hoisted(() => ({
+  headers: new Headers(),
+  env: {} as Partial<ChatEnv>,
+  ports: undefined as ChatSessionPorts | undefined,
+}));
+vi.mock("next/headers", () => ({ headers: async () => page.headers }));
+vi.mock("next/navigation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("next/navigation")>()),
+  useRouter: () => ({ refresh: () => undefined }),
+}));
+vi.mock("@/platform/chat/adapters", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/platform/chat/adapters")>();
+  const readChatPageState: typeof actual.readChatPageState = (headers, env, options) => actual.readChatPageState(headers, env, options, page.ports);
+  return { ...actual, chatEnv: () => page.env, readChatPageState };
+});
+
 // ---------------------------------------------------------------- the scripted database listener
+const USER_MESSAGE_ID = "4a010000-0000-4000-8000-000000000001";
+const ASSISTANT_MESSAGE_ID = "4a020000-0000-4000-8000-000000000001";
+const STORED_CONVERSATION = {
+  id: CONVERSATION_ID,
+  expertKey: EXPERT_KEY,
+  projectId: null,
+  status: "open",
+  createdAt: "2026-12-17 09:00:00+00",
+  lastActivityAt: "2026-12-17 09:00:00+00",
+};
 interface RunRow {
   id: string;
   status: string;
@@ -105,7 +138,7 @@ function databaseReply(rpc: string, args: Record<string, unknown>): { status: nu
     case CHAT_RPCS.ensureConversation:
       return { status: 200, body: args.p_conversation_id };
     case CHAT_RPCS.appendUserMessage:
-      return { status: 200, body: "4a010000-0000-4000-8000-000000000001" };
+      return { status: 200, body: USER_MESSAGE_ID };
     case CHAT_RPCS.startRun: {
       const key = String(args.p_idempotency_key);
       if (!db.runs.has(key)) db.runs.set(key, { id: String(args.p_run_id), status: "running", answer: null });
@@ -144,10 +177,48 @@ function databaseReply(rpc: string, args: Record<string, unknown>): { status: nu
         body: {
           runId: run.id,
           conversationId: CONVERSATION_ID,
-          messageId: "4a020000-0000-4000-8000-000000000001",
+          messageId: ASSISTANT_MESSAGE_ID,
           status: run.status,
           dataClass: run.answer.dataClass,
           completedAt: "2026-12-17 09:00:01+00",
+        },
+      };
+    }
+    case CHAT_RPCS.listConversations:
+      return { status: 200, body: { conversations: [STORED_CONVERSATION] } };
+    case CHAT_RPCS.loadConversation: {
+      // As the SQL keeps them: the question from the start, an assistant row only once its run is complete.
+      const row = { dataClass: "internal", createdAt: "2026-12-17 09:00:00+00" };
+      const question = rpcCalls(CHAT_RPCS.appendUserMessage)[0]?.args.p_body_text;
+      const answered = [...db.runs.values()].filter((stored) => stored.answer !== null);
+      return {
+        status: 200,
+        body: {
+          conversation: STORED_CONVERSATION,
+          messages: [
+            { ...row, id: USER_MESSAGE_ID, seq: 1, role: "user", bodyText: question, runId: null, run: null },
+            ...answered.map((stored, index) => ({
+              ...row,
+              id: ASSISTANT_MESSAGE_ID,
+              seq: 2 + index,
+              role: "assistant",
+              bodyText: stored.answer?.summary,
+              runId: stored.id,
+              run: {
+                id: stored.id,
+                userMessageId: USER_MESSAGE_ID,
+                status: stored.status,
+                answerStatus: stored.status,
+                dataClass: stored.answer?.dataClass,
+                policyRevision: STARTING_REVISION,
+                expertVersions: stored.answer?.expertVersions,
+                corpusGenerations: stored.answer?.corpusGenerations,
+                asOf: "2026-12-17 09:00:00+00",
+                withheld: false,
+                answer: stored.answer,
+              },
+            })),
+          ],
         },
       };
     }
@@ -259,6 +330,20 @@ async function serveChat(req: IncomingMessage, res: ServerResponse): Promise<voi
   res.end();
 }
 
+/** Stands in for Next rendering `/chat`: the proxy's routed-host header, the browser's cookie, the real page. */
+async function servePage(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  try {
+    page.headers = new Headers({ cookie: req.headers.cookie ?? "", [ROUTED_HOST_HEADER]: new URL(TENANT_ORIGIN).host });
+    const query = Object.fromEntries(new URL(req.url ?? "/", TENANT_ORIGIN).searchParams);
+    const html = renderToStaticMarkup(await ChatPage({ searchParams: Promise.resolve(query) }));
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+    res.end(html);
+  } catch (error) {
+    res.writeHead(500);
+    res.end(String(error));
+  }
+}
+
 async function listen(server: Server): Promise<string> {
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -286,7 +371,7 @@ beforeAll(async () => {
       });
     });
   });
-  chatServer = createServer((req, res) => void serveChat(req, res));
+  chatServer = createServer((req, res) => void (req.method === "GET" ? servePage(req, res) : serveChat(req, res)));
   const databaseBase = await listen(databaseServer);
   providerBase = await listen(providerServer);
   chatBase = await listen(chatServer);
@@ -326,6 +411,8 @@ beforeAll(async () => {
     currentAccess: async () => ({ permittedServiceKeys: [SERVICE_KEY], permittedProjectIds: [], policyRevision: db.policyRevision }),
   };
   const env: Partial<ChatEnv> = { SUPABASE_URL: databaseBase, SUPABASE_ANON_KEY: "synthetic-publishable-key-not-a-real-key" };
+  page.env = env;
+  page.ports = ports;
   const production = buildChatHttpDeps(env, { hostOptions: {} });
   const config = testConfiguration({ endpoints: M1_ENDPOINTS });
   const adapters = registryOf(loopbackAdapter(() => providerBase));
@@ -334,6 +421,7 @@ beforeAll(async () => {
     ...production,
     session: buildSessionReader(env, {}, ports),
     catalogFor: () => catalogWith({ expertKey: EXPERT_KEY, serviceKey: SERVICE_KEY }),
+    loadRelease: provisionalReleases().loadRelease,
     waitUntil: (task) => void keptAlive.push(task),
     // The store and the re-check stay production's; only the search and the gateway are swapped in.
     runDeps: (context, accessToken) => ({ ...production.runDeps(context, accessToken), search, gateway: bundle }),
@@ -463,7 +551,7 @@ describe(`T-402 duplicate submit with one idempotency key, one after the other �
 });
 
 describe(`T-402 access removed or policy revision moved after the run starts, before delivery — ${LABEL}`, () => {
-  const expert = findExpert(EXPERT_KEY);
+  const expert = provisionalExpert(EXPERT_KEY);
 
   /** The template the employee gets instead: no claim, and nothing that names or counts a source. */
   function expectWithheld(turn: Turn, status: "refused" | "unavailable"): void {
@@ -668,6 +756,41 @@ describe(`T-104 the browser disconnects while the model composes, then sends the
     expect(repeat.frames).toHaveLength(1);
     expect(repeat.answer).toEqual(stored?.answer);
     expect(repeat.answer.runId).toBe(stored?.id);
+    expectRanOnce();
+  });
+
+  /** The page the browser gets for this conversation's address: no key and no question, only the cookie. */
+  async function reload(): Promise<string> {
+    const response = await fetch(`${chatBase}/chat?c=${CONVERSATION_ID}`, { headers: { cookie }, signal: AbortSignal.timeout(4_000) });
+    const html = await response.text();
+    expect(response.status, html).toBe(200);
+    expect(html).toContain(QUESTION);
+    return html;
+  }
+
+  it("a page reload shows the question while the model works, then the stored answer, and starts nothing", async () => {
+    const { finishModel } = await disconnectMidRun("idem-gone-0003");
+
+    const early = await reload();
+    expect(early).toContain('data-status="unavailable"');
+    expect(early).not.toContain(CHUNK_TEXT);
+
+    finishModel();
+    await expect(keptAlive[0]).resolves.toMatchObject({ kind: "delivered", status: "answered", persisted: true });
+    const late = await reload();
+    const answer = [...db.runs.values()][0]?.answer as unknown as Answer;
+    expect(late).toContain('data-status="answered"');
+    expect(late).not.toContain('data-status="unavailable"');
+    // The stored answer itself: its summary, and its one claim under Evidence with the quoted passage.
+    expect(late).toContain(`>${answer.summary}</p>`);
+    expect(answer.claims).toHaveLength(1);
+    expect(late).toContain(`<p>${answer.claims[0]?.text}</p>`);
+    expect(late).toContain(`“${CHUNK_TEXT}”`);
+
+    // Two reloads, each one read of the stored conversation; neither asked for a run.
+    expect(rpcCalls(CHAT_RPCS.loadConversation).map((call) => call.status)).toEqual([200, 200]);
+    expect(rpcCalls(CHAT_RPCS.startRun)).toHaveLength(1);
+    expect(outcomes).toHaveLength(1);
     expectRanOnce();
   });
 

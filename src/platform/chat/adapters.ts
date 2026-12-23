@@ -12,6 +12,9 @@ import {
   type TenancyStore,
 } from "@/platform/tenancy/resolve-tenant-context";
 import type { TenantContext } from "@/contracts/tenant-context";
+import { createExpertReleaseReaderFromSql } from "@/platform/agents/expert-release-db";
+import { createRunAuditStoreFromSql, type RunAuditDbBinding } from "@/platform/audit/run-audit-sql";
+import type { ConfigDbBinding } from "@/platform/gateway/health-config-db";
 
 import type { GatewayBundle } from "./deps";
 import { createChatExpertCatalog } from "./expert-catalog";
@@ -23,30 +26,32 @@ import { chatPostgrestBase } from "./postgrest-base";
 
 /**
  * Production wiring for `/api/chat`: bindings in, `ChatHttpDeps` out. No decisions here — every rule
- * lives in `http.ts`, `run-chat.ts`, `store.ts` and the migration — but three absences are recorded
+ * lives in `http.ts`, `run-chat.ts`, `store.ts` and the migration — but two absences are recorded
  * here, because a reader of the wiring has to be able to see what this deployment cannot do yet:
  *
- * 1. **No collections to search**: corpus search is wired (`search.ts`, T-117 PR-2), but the in-code
- *    expert has no collection bindings until T-117 PR-3c reads the release. Until then every search is
- *    refused before it is dialled, labelled `not_wired`, and the turn ends `unavailable`.
- * 2. **No gateway bundle** (`chatGatewayBundle` returns `null`): the provider factories belong to the
+ * 1. **No gateway bundle** (`chatGatewayBundle` returns `null`): the provider factories belong to the
  *    gateway packet and its own boundary test forbids importing them anywhere else
  *    (`provider-boundary.test.ts`), so chat cannot assemble one. The production `GatewayDeps` builder
- *    is T-116's (#178 ruling; T-117 PR-5b), and when it ships this is the one line that changes.
- * 3. **No expert definitions from the registry**: grants come from `list_authorized_experts_v1`
- *    (`expert-catalog.ts`, T-117 PR-3a), but definitions still come from the provisional list in
- *    `experts.ts` until PR-3c. The registry's seeded experts are not in that list, so they are refused
- *    even when they are granted.
+ *    is T-116's (#178 ruling; T-117 PR-5b), and when it ships this is the one line that changes. Until
+ *    then no model is called and only template text is delivered.
+ * 2. **No release without CONFIG_DB**: grants come from `list_authorized_experts_v1`
+ *    (`expert-catalog.ts`, T-117 PR-3a) and the definition from `load_expert_release_v1` (T-117 PR-3c).
+ *    Without the `CONFIG_DB` binding the release reader is `null` and a granted turn is a 503. There is
+ *    no in-code definition to fall back to.
  *
- * So today's honest production behaviour is that every turn for a seeded expert is refused at the
- * expert gate, before anything is stored or a model is called. `adapters.test.ts` pins the
- * fail-closed root (T-117 PR-1).
+ * So a turn is served only for an expert the registry both grants and publishes to this tenant.
+ * `adapters.test.ts` pins the fail-closed root (T-117 PR-1).
  */
 
 export type ChatEnv = Pick<
   IdentityEnv,
   "SUPABASE_URL" | "SUPABASE_ANON_KEY" | "IDENTITY_SESSION_KEY" | "SESSION_TOKEN_KEY" | "SESSION_TOKEN_KEY_PREVIOUS" | "SESSION_DB"
->;
+> & {
+  /** Hyperdrive to the config database, read as `toi_gateway_config` for the expert release (#297 D-3). */
+  CONFIG_DB: ConfigDbBinding;
+  /** Hyperdrive to the run-audit store, used when no gateway is bound (#810 E3, #831). */
+  RUN_AUDIT_DB?: RunAuditDbBinding | null;
+};
 
 export { chatPostgrestBase };
 
@@ -239,8 +244,10 @@ export function buildChatHttpDeps(
     session,
     catalogFor: (_context, accessToken) =>
       createChatExpertCatalog({ accessToken }, { postgrestBaseUrl, publishableKey: env.SUPABASE_ANON_KEY }),
+    // One short-lived CONFIG_DB client per read; `null` without the binding, and the turn is a 503.
+    loadRelease: createExpertReleaseReaderFromSql({ binding: env.CONFIG_DB ?? null }),
     ...(options.waitUntil === undefined ? {} : { waitUntil: options.waitUntil }),
-    runDeps: (context: TenantContext, accessToken: string | null): Omit<ChatRunDeps, "emit" | "grants"> => ({
+    runDeps: (context: TenantContext, accessToken: string | null): Omit<ChatRunDeps, "emit" | "grants" | "loadRelease"> => ({
       // `current_policy_revision_v1` opens with `set_tenant_scope`, so a suspended tenant makes it
       // throw (fail closed in `runChat`); success therefore means the tenant switch is on.
       recheck: async (ctx) => {
@@ -252,6 +259,7 @@ export function buildChatHttpDeps(
       store: createChatStore({ accessToken }, { postgrestBaseUrl, publishableKey: env.SUPABASE_ANON_KEY }),
       search: createChatCorpusSearch({ accessToken }, { postgrestBaseUrl, publishableKey: env.SUPABASE_ANON_KEY }),
       gateway,
+      runAudit: createRunAuditStoreFromSql({ binding: env.RUN_AUDIT_DB ?? null }),
     }),
   };
 }

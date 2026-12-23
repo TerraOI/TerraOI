@@ -21,7 +21,7 @@ Plan refs: §8.1 (collection bindings), §9.3 (no unverified tokens streamed), �
 - **D-0 Packet id.** **Ruled 2026-12-06: the id is T-117.** "T-104b" is already reserved for the AI SDK `useChat` transport (Round-1 D1; [`docs/contracts/chat-persistence.md`](../contracts/chat-persistence.md):12-13, [T-104](./T-104-chat-skeleton.md):37-40). Options: (a) rename this packet (for example to T-104c or T-117) and rename the file to match; (b) re-scope T-104b and give the transport a new id. *Recommend (a)*, because two merged docs already reference the transport.
 - **D-1 Ownership overlap with T-116.** **Ruled 2026-12-03: (a) plus a split** ([#297 ruling](https://github.com/TerraOI/TerraOI/issues/297#issuecomment-7384587735), FAQ-0020). T-116 keeps the builder (PR-5b), the configuration repository (PR-5a) and the platform-configuration and tenant-policy reads (PR-4a). PR-4 is split: PR-4b, `load_expert_release_v1`, is its own migration owned by T-311 (pgTAP `075`). Moving that scope into T-117 is rejected. The owner handed T-116 and T-311 (and T-102, for D-4) over to wyu610 on 2026-12-03. No interim builder, in-code configuration, no-op meter or in-memory `RunAuditStore` ships. *Options as drafted:* T-116 owns the production `GatewayDeps` builder, the CONFIG_DB configuration repository and the tenant-policy read ([T-116](./T-116-provider-configuration.md):12, 16, 20-21, 40-41). The TOI-016 proposal's PR-a and PR-b duplicate that scope. Options: (a) T-116 delivers PR-4, PR-5a and PR-5b; this packet keeps the chat slices and consumes T-116 through a `Consumes:` line (FAQ-0012); (b) PR-4 and PR-5 are reassigned here under a FAQ-0007-style scoped authorization. *Recommend (a)*: one owner for the gateway builder, as the #178 ruling already says. The pgTAP slots are ruled: PR-4a extends `046` and PR-4b extends `075`.
 - **D-2 Catalog seam shape.** **Ruled 2026-12-22: (a), a per-request factory called after `session()`** ([#297 ruling](https://github.com/TerraOI/TerraOI/issues/297#issuecomment-7963903218)). `ExpertCatalog.grants(context)` takes no token ([`deps.ts`](../../src/platform/chat/deps.ts):66-68). `ChatHttpDeps.catalog` is a static field built before the session resolves ([`http.ts`](../../src/platform/chat/http.ts):57; [`adapters.ts`](../../src/platform/chat/adapters.ts):205). The catalog is read at `http.ts`:204-214 and again, through `http.ts`:219, at `run-chat.ts`:125-131. Options: (a) replace `catalog` with a per-request factory on `ChatHttpDeps` (new, for example `catalogFor(context, accessToken)`) that `http.ts` calls after `session()`; (b) widen the port to `grants(context, accessToken)`; (c) move the catalog into `runDeps(context, accessToken)`. *Recommend (a)*. The token stays bound in the composition root, the `ExpertCatalog` port is unchanged, and the pre-flight read and the in-run read use the same instance. Coordinate with #322, which edits `adapters.ts`, `deps.ts` and `run-chat.ts` (not `http.ts`) and adds a required `recheck(context)` to `ChatRunDeps`.
-- **D-3 Server-path source of expert definitions and prompt bodies.** **Ruled 2026-12-03: (a), tightened** ([#297 ruling](https://github.com/TerraOI/TerraOI/issues/297#issuecomment-7384587735), FAQ-0021). The function re-derives scope and entitlement itself. It returns at most one row: active org, enabled service, an enabled binding pinned to exactly that version, a `published` release and prompt, and no expert switch `off`. The row carries the stored `organisation_id`. EXECUTE goes to `toi_gateway_config` only, with no table grants and revokes from `public, anon, authenticated, service_role`. Options (b) and (c) are rejected, and no new ADR is needed. *Options as drafted:* `expert_definitions` (which carries the `model_chains` column) and `prompt_templates` are closed to every request role (#143 B8, #221 N1; [`20261120218000_experts_and_prompts.sql`](../../supabase/migrations/20261120218000_experts_and_prompts.sql):349, 370, 1017-1033). `list_authorized_experts_v1` returns only key, version, service and status, and it deliberately withholds `collection_bindings` from members ([`20261126180000_list_authorized_experts.sql`](../../supabase/migrations/20261126180000_list_authorized_experts.sql):4-9, 13-51). Options: (a) a new SECURITY DEFINER `gateway_config.load_expert_release_v1(p_org uuid, p_expert_key text, p_expert_version text)` (new) for `toi_gateway_config` over CONFIG_DB, following the #134 pattern and FAQ-0010; (b) a separate NOLOGIN role for expert reads; (c) keep in-code definitions for M1 and let the catalog decide grants only. *Recommend (a) or (b)*, chosen by the supervisor. Option (c) keeps the `gpr-field-officer`/`uav-compliance` pairing that conflicts with ruling #83 ([`experts.ts`](../../src/platform/chat/experts.ts):40-81). Its `INSTRUCTION_BODIES` keys also do not match the seeded experts `uav-expert`/`gpr-expert` or their prompt ids `uav-expert-system`/`gpr-expert-system` (`experts.ts`:90-96). Under the ruled option (a), these binding rules apply:
+- **D-3 Server-path source of expert definitions and prompt bodies.** **Ruled 2026-12-03: (a), tightened** ([#297 ruling](https://github.com/TerraOI/TerraOI/issues/297#issuecomment-7384587735), FAQ-0021). The function re-derives scope and entitlement itself. It returns at most one row: active org, enabled service, an enabled binding pinned to exactly that version, a `published` release and prompt, and no expert switch `off`. The row carries the stored `organisation_id`. EXECUTE goes to `toi_gateway_config` only, with no table grants and revokes from `public, anon, authenticated, service_role`. Options (b) and (c) are rejected, and no new ADR is needed. PR-3c meets this without a status on `ExpertGrant`: chat always passes `published`, and both the catalog filter (only `published` pins become grants) and the SQL function check it. *Options as drafted:* `expert_definitions` (which carries the `model_chains` column) and `prompt_templates` are closed to every request role (#143 B8, #221 N1; [`20261120218000_experts_and_prompts.sql`](../../supabase/migrations/20261120218000_experts_and_prompts.sql):349, 370, 1017-1033). `list_authorized_experts_v1` returns only key, version, service and status, and it deliberately withholds `collection_bindings` from members ([`20261126180000_list_authorized_experts.sql`](../../supabase/migrations/20261126180000_list_authorized_experts.sql):4-9, 13-51). Options: (a) a new SECURITY DEFINER `gateway_config.load_expert_release_v1(p_org uuid, p_expert_key text, p_expert_version text)` (new) for `toi_gateway_config` over CONFIG_DB, following the #134 pattern and FAQ-0010; (b) a separate NOLOGIN role for expert reads; (c) keep in-code definitions for M1 and let the catalog decide grants only. *Recommend (a) or (b)*, chosen by the supervisor. Option (c) keeps the `gpr-field-officer`/`uav-compliance` pairing that conflicts with ruling #83 ([`experts.ts`](../../src/platform/chat/experts.ts):40-81). Its `INSTRUCTION_BODIES` keys also do not match the seeded experts `uav-expert`/`gpr-expert` or their prompt ids `uav-expert-system`/`gpr-expert-system` (`experts.ts`:90-96). Under the ruled option (a), these binding rules apply:
   - *(Ruled wording.)* The privileged loader runs outside FAQ-0011's `auth.uid()` check, so scope and entitlement are re-derived **inside the function**. Only membership rests on the preceding user-token read. The loader is called only after that read and the `permittedServiceKeys` check (D-4) pass. `version_withdrawn` and `version_not_published` come from the grant row's status. A missing binding, an error or zero rows refuses before the stream opens, never with an in-code fallback. The row type stays in `src/platform/agents/`.
   - The loader is called only after the user-token `list_authorized_experts_v1` read has returned the grant.
   - `p_organisation_id` comes only from `TenantContext.organisationId`. `p_expert_key` and `p_expert_version` come from the user-token `list_authorized_experts_v1` row.
@@ -142,37 +142,73 @@ A signed-in Company1 employee on `company1.terraoi.app` asks a question of a gra
 - **Decided:** every decision above is ruled. D-1, D-3 and D-4: FAQ-0020, FAQ-0021 and FAQ-0022. The rest: [#297](https://github.com/TerraOI/TerraOI/issues/297).
 
 ## Acceptance tests (write first)
+Evidence added 2026-12-23, for merged slices only: `file:line` of the test, under `src/platform/chat/`
+unless a path is given (CI's `verify` job). `NNN` is `supabase/tests/database/NNN_*.test.sql`, then the
+pgTAP test number and its line (CI's `database` job). Both green on main `450c0a6c` ([run
+51401715312](https://github.com/TerraOI/TerraOI/actions/runs/51401715312)).
+A box left open without a note belongs to a slice that is not merged: PR-3c ([#796](https://github.com/TerraOI/TerraOI/pull/796)), PR-5b ([#825](https://github.com/TerraOI/TerraOI/pull/825)),
+PR-6a/6b (not started), PR-7 ([#808](https://github.com/TerraOI/TerraOI/pull/808), [#810](https://github.com/TerraOI/TerraOI/pull/810)) or PR-8 ([#795](https://github.com/TerraOI/TerraOI/pull/795)).
+
 Security claims use the loopback harness: 127.0.0.1, `listen(0)`, one listener per provider base URL (COORDINATION.md:107). Fixtures come from `chat-fixtures.ts`: `contextFor` (:51), `RecordingStore` (:161), `searchReturning` (:252) and `gatewayBundle` (:279).
 
 **PR-1 (characterises today's fail-closed root)**
-- [ ] positive: `buildChatHttpDeps({})` builds without throwing, and `runDeps(ctx, null)` yields a store that returns `not_configured` with nothing dialled (`store.ts`:210-228)
-- [ ] negative: with every binding absent, a well-formed POST is refused before the stream opens, and no model, search or store request reaches any loopback listener
-- [ ] negative: a body carrying `organisationId`, `userId`, `role`, `host` or `model` gets a 400 (`envelope.ts`:33-53)
-- [ ] negative: through `buildSessionReader` with injected identity ports, the resolved host comes from `request.url` and never from `x-toi-routed-host` or the body
+- [x] positive: `buildChatHttpDeps({})` builds without throwing, and `runDeps(ctx, null)` yields a store that returns `not_configured` with nothing dialled (`store.ts`:210-228)
+      — `adapters.test.ts:135`, `:145`, `:163`
+- [x] negative: with every binding absent, a well-formed POST is refused before the stream opens, and no model, search or store request reaches any loopback listener
+      — `adapters.test.ts:223`, `:231` (401 as JSON, nothing on the listener); the root wires no gateway `:145`
+- [x] negative: a body carrying `organisationId`, `userId`, `role`, `host` or `model` gets a 400 (`envelope.ts`:33-53)
+      — `adapters.test.ts:238` (all five keys)
+- [x] negative: through `buildSessionReader` with injected identity ports, the resolved host comes from `request.url` and never from `x-toi-routed-host` or the body
+      — `adapters.test.ts:311`, `:334`
 
 **PR-2 (search)**
-- [ ] positive: a lexical hit maps to `RetrievalOutcome` with `mode: 'lexical_only'`, `corpusGenerations` from `indexGeneration`, each pack's `dataClass` carried unchanged, and `authority` equal to the D-6 value
-- [ ] positive: the RPC request carries the caller's own token and `p_organisation_id` from `TenantContext`, never a service-role key, and dials `<root>/rest/v1`
-- [ ] negative (other tenant): a company2 context with company1's question returns no company1 chunk, and a forged `p_organisation_id` cannot be supplied
-- [ ] negative (other project): a `projectId` outside `context.permittedProjectIds` returns no pack from that project
-- [ ] negative (other service or collection, D-13): a chunk with another `service_key`, or in an unbound collection of the same service, is never returned or composed over. A call with empty `serviceKeys` is refused locally.
-- [ ] negative (deactivated member, unit level): a `tenancy` or `unauthenticated` refusal from `search_corpus_v1` maps to a closed non-`ok` `RetrievalDiagnostics` with zero packs
+- [x] positive: a lexical hit maps to `RetrievalOutcome` with `mode: 'lexical_only'`, `corpusGenerations` from `indexGeneration`, each pack's `dataClass` carried unchanged, and `authority` equal to the D-6 value
+      — `search.test.ts:246`; `authority` is `unclassified` `:280`
+- [x] positive: the RPC request carries the caller's own token and `p_organisation_id` from `TenantContext`, never a service-role key, and dials `<root>/rest/v1`
+      — `search.test.ts:300`, `:317` (through the production root)
+- [x] negative (other tenant): a company2 context with company1's question returns no company1 chunk, and a forged `p_organisation_id` cannot be supplied
+      — `search.test.ts:331`, `:338`; the SQL itself 037: 20-22 (`:340`-`:347`)
+- [x] negative (other project): a `projectId` outside `context.permittedProjectIds` returns no pack from that project
+      — `search.test.ts:347` (refused before anything is dialled), `:353`; the SQL itself 037: 25 (`:391`)
+- [x] negative (other service or collection, D-13): a chunk with another `service_key`, or in an unbound collection of the same service, is never returned or composed over. A call with empty `serviceKeys` is refused locally.
+      — `search.test.ts:361` (neither lane returns one), `:378`, `:392`, `:450` (none in the compose prompt),
+      `:368` (an empty service key is refused locally)
+- [x] negative (deactivated member, unit level): a `tenancy` or `unauthenticated` refusal from `search_corpus_v1` maps to a closed non-`ok` `RetrievalDiagnostics` with zero packs
+      — `search.test.ts:485` (28000 from `search_corpus_v1`), `:498` (no usable token)
 - [ ] failure: `backend_failure`, `index_unavailable` and the hard plan refusals (`tenancy`, `scope_claim`, `unauthenticated`: `query-plan.ts`:106-132) each map to a closed `RetrievalDiagnostics` value, never to an empty `ok`. In `runChat`, each persists `unavailable/unavailable`, never `refused/no_evidence`.
+      — not ticked: no test shows the adapter mapping `index_unavailable` from the search client (`search.ts`);
+      the lexical-only lane (D-10) sends no index, so it cannot occur today. The rest is proven:
+      `backend_failure` and the hard refusals `search.test.ts:485`, `:498`; `unavailable/unavailable` in
+      `runChat` for each `run-chat.test.ts:196`, `search.test.ts:466`
 
 **PR-3a/3b/3c (catalog and definitions)**
 - [ ] positive: a granted, `published` expert resolves through `resolveAuthorizedExpert`, with the definition, compose policy and instruction from the D-3 source, not `PROVISIONAL_EXPERTS`
 - [ ] negative (expert not granted): a key absent from `list_authorized_experts_v1` gets 403 `expert_not_permitted` before the stream opens. The same happens inside `runChat` if the grant disappears between the two reads. In both cases the injected CONFIG_DB `openSql` is called zero times.
 - [ ] negative (other tenant): company1's enabled expert is refused for a company2 session on the company2 host, and the loader's org argument equals `context.organisationId` even when the body or headers carry another org
-- [ ] negative (deactivated member): `set_tenant_scope` raises 28000, and the catalog yields zero grants (a refusal, not an error)
+- [x] negative (deactivated member): `set_tenant_scope` raises 28000, and the catalog yields zero grants (a refusal, not an error)
+      — 076: 12 (`:187`, 28000); `expert-catalog.loopback.test.ts:222` (zero grants), `:367` (a 403, not an
+      error)
 - [ ] negative: a `registered` release is refused per D-5. A `withdrawn` release is always refused, and a grant pinned to a withdrawn v1 while v2 is published is never served v2. A service outside `permittedServiceKeys` is refused `out_of_scope`, and the injected CONFIG_DB `openSql` is called zero times. An expert switched off (D-14) is refused before the stream opens.
-- [ ] negative: the member-token response never contains `model_chains`, `collection_bindings` or a prompt body (`list-authorized-experts.ts`:95-107)
+- [x] negative: the member-token response never contains `model_chains`, `collection_bindings` or a prompt body (`list-authorized-experts.ts`:95-107)
+      — 076: 5-6 (`:72`, `:87`, exactly four columns), 14 (`:196`);
+      `src/platform/agents/list-authorized-experts.test.ts:76`; `expert-catalog.loopback.test.ts:218`, `:330`
 
 **PR-4a and PR-4b (SQL, pgTAP; PR-4b's full negative list is in the PR-4b slice above and in T-311)**
 - [ ] positive (pgTAP): as `toi_gateway_config`, each new function returns exactly the declared column names and types
-- [ ] positive (Vitest): a fixture row of exactly that shape is accepted by `parseGatewayConfiguration` and by `parseExpertDefinitionRow(row, collectionBindings)` (`registry.ts`:91-94)
-- [ ] negative: `has_function_privilege` is false for `public`, `anon`, `authenticated` and `service_role` on every new function, and `toi_gateway_config` has no table SELECT
-- [ ] negative (other tenant): `load_expert_release_v1(company2, key, version)` never returns company1's binding or `collection_bindings`. An expert not enabled for the org, a version other than the pinned one, or a switched-off expert returns nothing.
-- [ ] failure: a malformed provider row makes the loader raise, never return a partial configuration
+      — not ticked: 075: 88 (`:1197`) pins the column names of `load_expert_release_v1` but no pgTAP test pins
+      their types. The two PR-4a reads are proven: 046: 79-80 (`:416`, `:420`), 95 (`:529`), 106 (`:604`)
+- [x] positive (Vitest): a fixture row of exactly that shape is accepted by `parseGatewayConfiguration` and by `parseExpertDefinitionRow(row, collectionBindings)` (`registry.ts`:91-94)
+      — `src/platform/gateway/config.test.ts:135`; `src/platform/agents/expert-release-db.test.ts:176` (the row
+      has the function's 24 columns), `:220` (accepted through `resolveAuthorizedExpert`, which calls
+      `parseExpertDefinitionRow`); `src/platform/agents/registry.test.ts:113`
+- [x] negative: `has_function_privilege` is false for `public`, `anon`, `authenticated` and `service_role` on every new function, and `toi_gateway_config` has no table SELECT
+      — 046: 81-82 (`:425`, `:437`), no table privilege 89 (`:463`); 075: 90-93 (`:1218`-`:1233`), no SELECT 94
+      (`:1235`). The SELECT checks cover every table these functions read
+- [x] negative (other tenant): `load_expert_release_v1(company2, key, version)` never returns company1's binding or `collection_bindings`. An expert not enabled for the org, a version other than the pinned one, or a switched-off expert returns nothing.
+      — 075: 97 (`:1316`), 110 (`:1469`, company2 gets only its own row and bindings); not enabled 104-105
+      (`:1387`, `:1397`); not the pinned version 98 (`:1324`); switched off 102 (`:1367`)
+- [x] failure: a malformed provider row makes the loader raise, never return a partial configuration
+      — 046: 91 (`:476`), 97-99 (`:548`-`:559`)
 
 **PR-5a/5b (gateway bundle)**
 - [ ] positive: with every binding faked, the bundle passes the existing gateway tests unchanged
@@ -199,7 +235,8 @@ Security claims use the loopback harness: 127.0.0.1, `listen(0)`, one listener p
 - [ ] failure: with a failing audit commit (`createInMemoryRunAuditStore({ failCommit: true })`), the first request delivers no claims, `chat_complete_run_v1` is not called, and the reservation is kept. A resubmit with the same `idempotencyKey` and `conversationId` still delivers no claims and no stored answer text.
 - [ ] failure: an all-503 chain leaves one ledger row per spent reservation
 - [ ] failure: a no-evidence refusal produces a committed audit with a refusal marker
-- [ ] failure: when `chat_complete_run_v1` fails after the audit commit, the run gets a `withheld` outcome record and no claims are delivered; a delivered run gets exactly one `delivered` record
+- [ ] failure: when `chat_complete_run_v1` refuses after the audit commit, the run gets a `withheld` outcome record and no claims are delivered; a delivered run gets exactly one `delivered` record. A lost reply (`backend`) records no outcome (#810 E4).
+- [ ] failure: a run withheld by the final access check is committed with `permission_denied`, then recorded `withheld` (#810 E1); a budget refusal is committed as `budget_exhausted` (#810 E2); a run with no gateway is committed through the independent `RUN_AUDIT_DB` store (#810 E3)
 - [ ] failure: a missing `runAuditMeta` with `runAudit` bound is `misconfigured_call` (`call.ts`:378-386), and nothing is delivered
 
 **PR-8 (picker factory)**
