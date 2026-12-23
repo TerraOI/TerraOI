@@ -1,6 +1,6 @@
 # T-216 Query condensation (F30) and deterministic exact lookup before hybrid search
 
-Lane: 2 · Week: 2 · Protected: no (the lookup RPC migration is protected) · Depends on: T-104, T-111, T-114, T-115 · Status: done — merged as **PR-1** [#247](https://github.com/TerraOI/TerraOI/pull/247) `exact_lookup_v1` SQL, **PR-2** [#258](https://github.com/TerraOI/TerraOI/pull/258) query-plan and **PR-3** [#266](https://github.com/TerraOI/TerraOI/pull/266) F30 `condenseQuery` (all 2026-11-26); every acceptance box below is ticked. **One follow-up PR is ready to build:** the 2026-12-22 ruling below.
+Lane: 2 · Week: 2 · Protected: no (the lookup RPC migration is protected) · Depends on: T-104, T-111, T-114, T-115 · Status: done — merged as **PR-1** [#247](https://github.com/TerraOI/TerraOI/pull/247) `exact_lookup_v1` SQL, **PR-2** [#258](https://github.com/TerraOI/TerraOI/pull/258) query-plan and **PR-3** [#266](https://github.com/TerraOI/TerraOI/pull/266) F30 `condenseQuery` (all 2026-11-26); every acceptance box below is ticked. **One follow-up PR is in review:** the 2026-12-22 ruling below, claimed by [#794](https://github.com/TerraOI/TerraOI/pull/794).
 Plan refs: §8.1 steps 4–5, §8.2, §12.4 (per-task chains), §16 (retrieval row); F16, F17, F30
 
 ## Supervisor rulings to apply (2026-12-22)
