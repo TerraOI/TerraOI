@@ -17,9 +17,10 @@ import {
   composeCandidate,
   packOf,
   searchReturning,
+  provisionalExpert,
+  provisionalReleases,
 } from "@/platform/chat/chat-fixtures";
 import type { GatewayBundle } from "@/platform/chat/deps";
-import { findExpert } from "@/platform/chat/experts";
 import { chatRequest, type ChatHandled, type ChatHttpDeps } from "@/platform/chat/http";
 import { CHAT_RPCS } from "@/platform/chat/store";
 import type { AdapterCallOutcome, ProviderAdapter } from "@/platform/gateway/adapters";
@@ -73,7 +74,7 @@ const CANDIDATE = composeCandidate(CHUNK_TEXT, CHUNK_ONE, SOURCE_VERSION_PUBLIC)
 const PARTIAL = CANDIDATE.slice(0, CANDIDATE.indexOf(CHUNK_TEXT) + CHUNK_TEXT.length + 2);
 const ABORT_DETAIL = "SYNTH-INTERNAL-ABORT-DETAIL";
 const PROGRESS_TYPES = ["routing", "searching", "reading_records", "verifying", "tier_changed"];
-const expert = findExpert(EXPERT_KEY);
+const expert = provisionalExpert(EXPERT_KEY);
 const STAGE_MS = expert?.limits.stageDeadlineMs ?? 0;
 
 // ---------------------------------------------------------------- the injected clock
@@ -318,6 +319,7 @@ beforeAll(async () => {
     ...production,
     session: buildSessionReader(env, {}, ports),
     catalogFor: () => catalogWith({ expertKey: EXPERT_KEY, serviceKey: SERVICE_KEY }),
+    loadRelease: provisionalReleases().loadRelease,
     // The store and the re-check stay production's; only the search and the gateway are swapped in.
     runDeps: (context, accessToken) => ({ ...production.runDeps(context, accessToken), search, gateway: bundle() }),
   };

@@ -21,7 +21,7 @@ source, publication activates a complete version atomically, and a revoke stops 
 ## Owns (may edit)
 - `src/platform/knowledge/` (publication policy, review queue, publish, revoke, invalidation)
 - `src/app/api/knowledge/review/` — Lane 2 owns this route folder ([FAQ-0005](../../docs/FAQ.md)), so
-  this is ordinary Lane 2 work; the queue **page** is Lane 1 (`src/components/knowledge/`, T-202/T-302)
+  this is ordinary Lane 2 work; the queue **page** is Lane 1 (`src/components/knowledge/`, [T-205](T-205-document-pages.md))
 - one migration `supabase/migrations/YYYYMMDDHHMMSS_review_publish.sql`: collection publication-policy
   columns including `review_independent`, and the review-queue table — timestamp agreed in the daily
   sync; migrations are protected, merged migrations are never edited
@@ -90,5 +90,5 @@ routes are bound through `reviewDepsForRequest`; they answer 503 only while `SUP
 the session token cipher is unbound.
 
 ## Out of scope
-Reviewer UI polish (T-202/T-302), retention and legal hold, export purge (no exports in M1, §20.5),
+Reviewer UI polish ([T-205](T-205-document-pages.md)), retention and legal hold, export purge (no exports in M1, §20.5),
 connector deletion handling, revalidation **jobs** for saved answers (plan §15.0 "Deferred after M1").
