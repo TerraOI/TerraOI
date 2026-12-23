@@ -240,6 +240,7 @@ describe("POST /evals/decide", () => {
     ["a refusal that does not say whether it needs a citation", { payload: { ...refusal, citationRequired: undefined } }, "invalid_when_approved"],
     ["a case whose source was revoked", { source_state: "revoked" }, "source_not_current"],
     ["a case whose source was replaced", { source_state: "superseded" }, "source_not_current"],
+    ["a case whose evidence no longer holds", { source_state: "evidence_outdated" }, "source_not_current"],
     ["a pilot draft whose named source was revoked", { origin: "pilot", payload: pilot, source_state: "revoked" }, "source_not_current"],
     ["empty content", { payload: {}, expected_source_version_ids: [] }, "answer_points_missing"],
   ])("refuses approval of %s and saves nothing; rejecting stays possible", async (_label, overrides, code) => {
@@ -264,7 +265,7 @@ describe("POST /evals/decide", () => {
     expect(h.decided()).toHaveLength(1);
   });
 
-  it.each(["revoked", "superseded"])("lets an approved case whose source is %s be rejected, not approved", async (source_state) => {
+  it.each(["revoked", "superseded", "evidence_outdated"])("lets an approved case whose source state is %s be rejected, not approved", async (source_state) => {
     const h = await setup({ read: { body: [detailRow({ ...EARLIER_APPROVAL, source_state })] } });
     const refused = await h.post(APPROVE);
     expect([refused.status, refused.body.error]).toEqual([422, "source_not_current"]);
@@ -273,7 +274,7 @@ describe("POST /evals/decide", () => {
     expect(h.decided()).toHaveLength(1);
   });
 
-  it.each(["revoked", "superseded"])("lets a case with an unapplied edit be rejected, not approved, once its source is %s", async (source_state) => {
+  it.each(["revoked", "superseded", "evidence_outdated"])("lets a case with an unapplied edit be rejected, not approved, once its source state is %s", async (source_state) => {
     const h = await setup({ read: { body: [detailRow({ ...EARLIER_APPROVAL, last_review_decision: "edit", source_state })] } });
     const refused = await h.post(APPROVE);
     expect([refused.status, refused.body.error]).toEqual([422, "source_not_current"]);
@@ -287,6 +288,7 @@ describe("POST /evals/decide", () => {
     const cases = [
       { ...rejected, source_state: "revoked" },
       { ...rejected, source_state: "superseded" },
+      { ...rejected, source_state: "evidence_outdated" },
       { ...rejected, source_state: "current" },
       { ...EARLIER_APPROVAL, source_state: "current" },
       { ...EARLIER_APPROVAL, source_state: "none" },
@@ -303,7 +305,7 @@ describe("POST /evals/decide", () => {
     const h = await setup({ decide: { status: 400, body: { code: "23514", message: "relation eval_cases" } } });
     const refused = await h.post(APPROVE);
     expect([refused.status, refused.body.error]).toEqual([422, "source_not_current"]);
-    expect(refused.body.message).toMatch(/revoked or replaced.*nothing was saved/i);
+    expect(refused.body.message).toMatch(/revoked or replaced.*evidence.*nothing was saved/i);
     expect(refused.body.message).not.toMatch(/temporarily|eval_cases/);
   });
 
