@@ -2,9 +2,9 @@
 
 All project instructions live in [AGENTS.md](AGENTS.md). Read and follow it before doing anything else.
 
-Roles: GitHub login `wyu610` is the supervisor (the repository owner) and `wyuinline` is the builder ([docs/COORDINATION.md, Roles](docs/COORDINATION.md)). A session has the role of the login it acts as (`gh api user --jq .login`).
+Roles: GitHub login `wyu610` is the supervisor (repository owner); `wyuinline` is a builder. Check yours with `gh api user --jq .login`.
 
-Supervisor commands (`wyu610` only): `/terraoi-review <PR number>` for PR reviews, `/terraoi-inbox` to answer the builder's questions, and `/terraoi-housekeeping` for the weekly organization review (see `.claude/commands/`). Agents acting as `wyuinline` do not run these.
+Supervisor commands (`wyu610` only): `/terraoi-review <PR number>` for PR reviews, `/terraoi-inbox` to answer builders' questions, and `/terraoi-housekeeping` for the weekly organization review (see `.claude/commands/`). Builders' agents, including any session signed in as `wyuinline`, do not run these.
 
 ## Git worktrees and workspace cleanup (Claude Code sessions and subagents)
 

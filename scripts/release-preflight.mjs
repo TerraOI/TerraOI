@@ -76,9 +76,10 @@ export function parseJsonc(text) {
 /**
  * Bindings each environment must declare before a deploy of that environment is allowed.
  *
- * Staging: what is bound on the staging Worker today (Hyperdrive for SESSION_DB / INQUIRY_DB is still
- * an owner T-004 step, so requiring those names here would fail every staging deploy for a reason that
- * is not a mistake). OBJECT_URL_MINT is the app Worker's RPC binding to the extraction Worker's
+ * Staging: what is bound on the staging Worker today. Its Hyperdrive bindings are still an owner T-004
+ * step, so `bindings` cannot require them: every staging deploy would fail for a reason that is not a
+ * mistake. `stagingHyperdrive` lists them instead: declaring none passes, and once one is declared all are
+ * required, so a half-finished or later damaged list is refused. OBJECT_URL_MINT is the app Worker's RPC binding to the extraction Worker's
  * `ObjectUrlMint` entrypoint (#228, ADR-0011), declared in both environments on main. Production: the
  * same names plus the T-404 checklist of Hyperdrive binding names the owner creates before traffic.
  * SESSION_DB, INQUIRY_DB, CONFIG_DB, JOB_DB and BUDGET_DB are all read by code on main. BUDGET_DB is the
@@ -108,6 +109,7 @@ const WORKERS = {
         "BUDGET_DB",
       ],
     },
+    stagingHyperdrive: ["SESSION_DB", "CONFIG_DB", "JOB_DB", "INQUIRY_DB", "BUDGET_DB"],
     vars: {},
     isolatedVars: [],
     closed: false,
@@ -124,6 +126,11 @@ const WORKERS = {
 
 export function requiredBindings(envName, worker = "terraoi-web") {
   return WORKERS[worker]?.bindings[envName] ?? [];
+}
+
+/** The Hyperdrive bindings the owner adds to staging together (T-004): all of them, or none yet. */
+export function stagingHyperdrive(worker = "terraoi-web") {
+  return WORKERS[worker]?.stagingHyperdrive ?? [];
 }
 
 export function requiredVars(envName, worker = "terraoi-web") {
@@ -357,7 +364,9 @@ export function checkReleaseConfig(config, envName) {
   }
 
   const declared = collectBindings(merged);
-  for (const binding of requiredBindings(envName, worker)) {
+  const together = envName === "staging" ? stagingHyperdrive(worker) : [];
+  const expected = [...requiredBindings(envName, worker), ...(together.some((name) => declared.has(name)) ? together : [])];
+  for (const binding of expected) {
     if (!declared.has(binding)) add("missing-binding", binding);
   }
   for (const name of requiredVars(envName, worker)) {

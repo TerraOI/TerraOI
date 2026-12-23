@@ -25,6 +25,7 @@ These supersede anything below that disagrees.
   - Rows are taken with `for update skip locked`: `reconcile_v1` locks the reservation before the account, and `reserve_v1` holds the account first.
   - A late reconcile of a settled row stays a no-op. A release with a stage deadline above today's 30 s must revisit the 10 minutes.
 - **Tests first:** stale rows stop counting toward the run cap and the burst limit; a row under 10 minutes still counts; another tenant's rows are untouched; a stale row from a past day changes no current-day counter; a replayed settled attempt is refused.
+- **Embedding spend** ([#703](https://github.com/TerraOI/TerraOI/issues/703#issuecomment-7969514346), decided by the owner). Every index-time embedding request is reserved under task `ingest`, with the ingestion job as the run, and closed after it. The extraction Worker gets its own `BUDGET_DB` binding. A company over its budget waits without using an attempt; an unreachable ledger stops all sending. The gateway half is in `src/platform/gateway/embed.ts` (T-115); [#694](https://github.com/TerraOI/TerraOI/pull/694) wires the Worker.
 
 ## Goal
 Spend becomes enforced and auditable instead of estimated. Before **every** billable phase — compose, each
