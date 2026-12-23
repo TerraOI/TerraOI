@@ -57,6 +57,8 @@ describe("DocumentReview", () => {
   it("marks a document the OCR engine was not sure about (#445)", () => {
     show(item({ lowOcrConfidence: true }));
     expect(text()).toContain("Low OCR confidence");
+    expect(text()).toContain("Part of this document is a scan that was hard to read.");
+    expect(text()).toContain("compare the text before you approve it");
   });
 
   it("renders a file name and extracted text as text", () => {
@@ -151,11 +153,28 @@ describe("DocumentReview", () => {
     await waitFor(() => expect(refresh).toHaveBeenCalled());
   });
 
+  it.each(["rejected", "constraint", "tenancy", "forbidden"])(
+    "keeps a %s refusal and the keyboard focus on the page after the document leaves the queue",
+    async (code) => {
+      fetchMock.mockResolvedValueOnce(refused(409, code));
+      const view = show(item(), item({ sourceVersionId: B, filename: "other.pdf" }));
+      press(/^Approve and publish: synthetic.pdf/);
+      const alert = await screen.findByRole("alert");
+      expect(within(screen.getAllByRole("listitem")[0]!).queryByRole("alert")).toBeNull();
+      expect(alert.textContent).toContain("synthetic.pdf: ");
+      view.rerender(<DocumentReview items={[item({ sourceVersionId: B, filename: "other.pdf" })]} hasMore={false} />);
+      expect(screen.queryByRole("heading", { name: "synthetic.pdf" })).toBeNull();
+      expect(screen.getByRole("alert").textContent).toBe(alert.textContent);
+      expect(document.activeElement?.contains(screen.getByRole("alert"))).toBe(true);
+    },
+  );
+
   it("says when nothing waits, and when the list was cut", () => {
     show();
     expect(text()).toContain("Nothing is waiting for review.");
     cleanup();
     render(<DocumentReview items={[item()]} hasMore />);
-    expect(text()).toContain("More documents are waiting");
+    expect(text()).toContain("More documents are waiting than this list shows.");
+    expect(text()).not.toContain("They appear as you decide");
   });
 });

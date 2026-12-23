@@ -65,13 +65,27 @@ export function DocumentReview({ items, hasMore }: { items: readonly ReviewQueue
   const router = useRouter();
   const status = useRef<HTMLDivElement>(null);
   const [done, setDone] = useState<readonly string[]>([]);
-  const [notice, setNotice] = useState("");
+  const [notice, setNotice] = useState<{ text: string; refused: boolean } | null>(null);
   const open = items.filter((item) => !done.includes(item.sourceVersionId));
+  const tell = (message: string, refused: boolean) => {
+    setNotice({ text: message, refused });
+    // The card and its focused button may go away.
+    status.current?.focus();
+    router.refresh();
+  };
 
   return (
     <>
       <div ref={status} tabIndex={-1}>
-        <LiveStatus>{notice ? <p className={formStyles.statusBanner}>{notice}</p> : null}</LiveStatus>
+        <LiveStatus>
+          {notice === null ? null : notice.refused ? (
+            <p className={formStyles.statusBanner} role="alert">
+              {notice.text}
+            </p>
+          ) : (
+            <p className={formStyles.statusBanner}>{notice.text}</p>
+          )}
+        </LiveStatus>
       </div>
       {open.length === 0 ? <p className={formStyles.empty}>Nothing is waiting for review.</p> : null}
       <ul className={formStyles.list}>
@@ -79,19 +93,19 @@ export function DocumentReview({ items, hasMore }: { items: readonly ReviewQueue
           <ReviewCard
             key={item.sourceVersionId}
             item={item}
-            onStale={() => router.refresh()}
+            onStart={() => setNotice(null)}
+            onStale={(message) => tell(message, true)}
             onDone={(message) => {
               setDone((all) => [...all, item.sourceVersionId]);
-              setNotice(message);
-              // The card and its focused button go away.
-              status.current?.focus();
-              router.refresh();
+              tell(message, false);
             }}
           />
         ))}
       </ul>
       {hasMore ? (
-        <p className={styles.message}>More documents are waiting. They appear as you decide the ones shown.</p>
+        <p className={styles.message}>
+          More documents are waiting than this list shows. It holds the oldest ones, including documents you added.
+        </p>
       ) : null}
     </>
   );
@@ -99,12 +113,14 @@ export function DocumentReview({ items, hasMore }: { items: readonly ReviewQueue
 
 function ReviewCard({
   item,
+  onStart,
   onDone,
   onStale,
 }: {
   item: ReviewQueueItem;
+  onStart: () => void;
   onDone: (message: string) => void;
-  onStale: () => void;
+  onStale: (message: string) => void;
 }) {
   const id = useId();
   const name = nameOf(item);
@@ -127,6 +143,7 @@ function ReviewCard({
       return;
     }
     busy.current = true;
+    onStart();
     setPending(true);
     setFailure(null);
     const target = { sourceVersionId: item.sourceVersionId };
@@ -146,8 +163,13 @@ function ReviewCard({
       return;
     }
     const why = FAILURE_BY_CODE[code] ?? OUTAGE;
-    setFailure(isApproved ? `The document is approved, but it is not published yet. ${why}` : why);
-    if (HANDLED.includes(code)) onStale();
+    const message = isApproved ? `The document is approved, but it is not published yet. ${why}` : why;
+    if (HANDLED.includes(code)) {
+      // The refresh may take this card away, so the reason goes where the page keeps it (#842 N1).
+      onStale(`${name}: ${message}`);
+      return;
+    }
+    setFailure(message);
   }
 
   const button = (action: Action, label: string, primary: boolean) => (
