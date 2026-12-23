@@ -99,18 +99,18 @@ describe("DocumentReview", () => {
 
   it("offers only Publish for one that was approved earlier, even to its uploader", () => {
     show(item({ approved: true, mayDecide: false }));
-    expect(screen.getAllByRole("button").map((b) => b.textContent)).toEqual(["Publish"]);
+    expect(screen.getAllByRole("button").map((b) => b.textContent)).toEqual(["Read the full text", "Publish"]);
   });
 
   it("offers the uploader of an independently reviewed document no decision (#8)", () => {
     show(item({ mayDecide: false }));
-    expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.getAllByRole("button").map((b) => b.textContent)).toEqual(["Read the full text"]);
     expect(text()).toContain("another reviewer");
   });
 
   it("offers no approval for a document with no text, which could never be published", () => {
     show(item({ passageCount: 0, excerpt: null }));
-    expect(screen.getAllByRole("button").map((b) => b.textContent)).toEqual(["Reject"]);
+    expect(screen.getAllByRole("button").map((b) => b.textContent)).toEqual(["Read the full text", "Reject"]);
     expect(text()).toContain("No text was extracted");
   });
 

@@ -9,6 +9,7 @@ import type { ReviewQueueItem } from "@/platform/knowledge/document-lists";
 import formStyles from "../forms/forms.module.css";
 import { DATA_CLASS_LABEL } from "./document-labels";
 import styles from "./document-pages.module.css";
+import { DocumentReviewText } from "./document-review-text";
 
 /**
  * T-205 review queue (plan §7.2 steps 7–8, F13). It shows the rows the server returned; the server
@@ -199,6 +200,7 @@ function ReviewCard({
       ) : (
         <p className={styles.message}>No text was extracted, so this document cannot be published.</p>
       )}
+      <DocumentReviewText sourceVersionId={item.sourceVersionId} name={name} />
 
       {approved ? (
         <div className={formStyles.actions}>{button("publish", "Publish", true)}</div>

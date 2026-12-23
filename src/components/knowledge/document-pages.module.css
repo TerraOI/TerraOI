@@ -10,3 +10,6 @@
 .facts dd { margin: 0; overflow-wrap: anywhere; }
 .text { max-height: 20rem; margin: 6px 0 0; padding: 10px 12px; overflow: auto; border: 1px solid var(--border, #dce3e6); border-radius: 6px; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; }
 .reason { margin-top: 14px; }
+.reader { margin-top: 12px; }
+.unit + .unit { margin-top: 10px; }
+.unitText { margin: 0; }
