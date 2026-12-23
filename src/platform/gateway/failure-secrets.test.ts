@@ -398,11 +398,12 @@ describe("T-115 box 8: a failing gateway call puts no credential in its result, 
     expect(consoleOutput()).not.toContain(SENTINEL);
   });
 
-  it("an audit commit that fails with a credential in its error delivers nothing and repeats none of it", async () => {
+  it("an audit append that fails with a credential in its error delivers nothing and repeats none of it", async () => {
     const adapter = fakeAdapter("local_box", [answered("the answer", "open-weights-alpha")]);
     const runAudit: RunAuditStore = {
       ...createInMemoryRunAuditStore(),
-      commit: async () => Promise.reject(leakingError()),
+      // The gateway only appends (#616 ruling part 2); chat makes the commit.
+      appendAttempt: async () => Promise.reject(leakingError()),
     };
     const { deps, meter, events, book } = gatewayDeps([adapter], { runAudit });
 

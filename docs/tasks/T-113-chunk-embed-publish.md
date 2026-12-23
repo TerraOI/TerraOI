@@ -1,6 +1,6 @@
 # T-113 Chunk, embed with the pinned model, and auto-publish for the skeleton
 
-Lane: 2 · Week: 1 · Protected: yes (`src/platform/gateway/` route config) · Depends on: T-111, T-112, T-115, T-211 (its `job_api` migration) · Status: in progress (wyuinline) — **code complete; staging evidence owed** (COORDINATION §6a; [#396](https://github.com/TerraOI/TerraOI/issues/396); rulings [#38](https://github.com/TerraOI/TerraOI/issues/38) and [#6](https://github.com/TerraOI/TerraOI/issues/6) are closed). On `main`: chunker and embedding gate [#80](https://github.com/TerraOI/TerraOI/pull/80); write/publish RPCs [#219](https://github.com/TerraOI/TerraOI/pull/219) (`20261120217000_chunk_publish.sql`); index-stage consumer [#282](https://github.com/TerraOI/TerraOI/pull/282) (`20261126190000_index_stage_lease.sql`); publish handoff [#285](https://github.com/TerraOI/TerraOI/pull/285) (`20261126200000_publish_stage_lease.sql`); chunk locator fidelity [#507](https://github.com/TerraOI/TerraOI/pull/507), merged 2026-12-16. Open: index-time embedding [#694](https://github.com/TerraOI/TerraOI/pull/694) ([#552](https://github.com/TerraOI/TerraOI/issues/552)). T-213 owns review/revoke policy.
+Lane: 2 · Week: 1 · Protected: yes (`src/platform/gateway/` route config) · Depends on: T-111, T-112, T-115, T-211 (its `job_api` migration) · Status: in progress (wyuinline) — **code complete; staging evidence owed** (COORDINATION §6a; [#396](https://github.com/TerraOI/TerraOI/issues/396); rulings [#38](https://github.com/TerraOI/TerraOI/issues/38) and [#6](https://github.com/TerraOI/TerraOI/issues/6) are closed). On `main`: chunker and embedding gate [#80](https://github.com/TerraOI/TerraOI/pull/80); write/publish RPCs [#219](https://github.com/TerraOI/TerraOI/pull/219) (`20261120217000_chunk_publish.sql`); index-stage consumer [#282](https://github.com/TerraOI/TerraOI/pull/282) (`20261126190000_index_stage_lease.sql`); publish handoff [#285](https://github.com/TerraOI/TerraOI/pull/285) (`20261126200000_publish_stage_lease.sql`); chunk locator fidelity [#507](https://github.com/TerraOI/TerraOI/pull/507), merged 2026-12-16; index-time embedding [#694](https://github.com/TerraOI/TerraOI/pull/694) ([#552](https://github.com/TerraOI/TerraOI/issues/552)), merged 2026-12-23. No open PR. T-213 owns review/revoke policy.
 Plan refs: §7.2 steps 4–8, §12.4 (pinned embeddings and embedding clearance), §8.3; F12, F13
 
 ## Supervisor rulings to apply (2026-11-09)
@@ -47,22 +47,56 @@ the queue with `embedding_route_unavailable` ([#99](https://github.com/TerraOI/T
 pointer movement.
 
 ## Acceptance tests (write first)
-- [ ] positive: chunking keeps headings and table headers with the rows, and a chunk id is stable
+Evidence added 2026-12-23: `file:line` of the test (CI's `verify` job). `NNN` is
+`supabase/tests/database/NNN_*.test.sql`, then the pgTAP test number and its line; pgTAP runs only in
+CI's `database` job. Both green on main `450c0a6c` ([run
+51401715312](https://github.com/TerraOI/TerraOI/actions/runs/51401715312)).
+An open box names what is still unproven.
+
+- [x] positive: chunking keeps headings and table headers with the rows, and a chunk id is stable
       for the same (source version, parser generation)
-- [ ] negative: an embedding call for an index whose pinned model/dimension does not match the
+      — `src/platform/knowledge/chunker.test.ts:31`, `:41` (every piece of a split section keeps its heading),
+      `:50` (the table header is in every continuation chunk), `:105` (stable ids), `:113`, `:120` (a new parser
+      generation or source version gives new ids). Bound: a table header over half the packing target stays
+      once, with the first rows, and is not repeated (`:66`, `:76`)
+- [x] negative: an embedding call for an index whose pinned model/dimension does not match the
       configured route is refused before any provider call (incomparable vectors)
+      — `src/platform/gateway/embed.test.ts:152` (model, dimensions or metric differs: `index_route_mismatch`,
+      and nothing is sent); `src/platform/retrieval/embeddings.test.ts:47`, `:56`
 - [ ] negative: a vector insert is refused when the chunk's `data_class` is **not** in that index's
       `cleared_for` — the chunk stays unembedded with a visible reason, and the class is never
       lowered to fit the index (#13(4))
-- [ ] negative: every chunk carries the **highest** data class among its inputs; a chunk derived
+      — not ticked: only the visible reason is unproven. The insert is refused: 036: 17 (`:565`), 23 (`:715`);
+      the chunk stays unembedded: 036: 71 (`:1218`), `workers/index-embed.test.ts:75`; the class is not lowered:
+      036: 26 (`:745`), `embeddings.test.ts:116`. The planner names `class_not_cleared_for_index`
+      (`embeddings.test.ts:103`), but the index path drops it: `embedPinned` and `workers/index-embed.ts` answer
+      `lexical_only` with no reason, and none is stored or logged
+- [x] negative: every chunk carries the **highest** data class among its inputs; a chunk derived
       from a `client_confidential` source can never be labeled `internal`
-- [ ] negative: chunks are written only for the tenant that owns the source; a cross-tenant
+      — `chunker.test.ts:188`, `:196`, `:204`; in the database 036: 16 (`:556`), 23 (`:715`, a lowered class is
+      `23514`), 26 (`:745`), 65 (`:1125`)
+- [x] negative: chunks are written only for the tenant that owns the source; a cross-tenant
       version id is rejected by the FK
+      — 036: 15 (`:547`, `23503`), 20 (`:664`, another tenant's credential is refused), 29 (`:785`); 020: 59
+      (`:733`)
 - [ ] failure: the pinned embedding route is down → the source waits in `indexing` with a visible
       reason, and search falls back to the labeled lexical-only lane; **no** partial publication
+      — not ticked: since [#694](https://github.com/TerraOI/TerraOI/pull/694) the job goes back to the queue
+      instead of being aborted. Proven on that path: the job is queued with its reason 052: 29-30 (`:195`,
+      `:197`), and nothing is written `workers/index-pull.test.ts:423`. The lexical lane is labelled 037: 15-17
+      (`:294`-`:301`). Not proven: that the version waits in `indexing`. 036: 39 (`:869`) shows it only after
+      the old abort, for a version its fixture had already put there, and on `main` only `write_chunks_v1` sets
+      `indexing` (`20261120217000_chunk_publish.sql:381`), which this path never calls. Same question as
+      [#781](https://github.com/TerraOI/TerraOI/issues/781)
 - [ ] publish is atomic: an interrupted embed leaves the previous published version active; the
       pointer switch is one transaction; `pnpm verify` and a re-run of the same stage are no-ops
+      — not ticked: the wording needs the supervisor, since `pnpm verify` is not a stage that can be a no-op.
+      Every database clause is proven: an interrupted embed leaves the previous version active 036: 35 (`:859`),
+      40-41 (`:873`, `:877`), 70 (`:1213`), 72 (`:1253`); one call switches the pointer and both states 47-52
+      (`:960`-`:976`); re-runs are no-ops 33 (`:828`), 55-56 (`:1016`, `:1019`), 58 (`:1026`)
 - [ ] metadata-only ACL change flips visibility immediately without re-embedding
+      — not ticked: struck by the 2026-11-09 ruling above. It is a read-path property, asserted in T-214 (`060`)
+      and T-114
 
 ## Done evidence
 `pnpm verify`; staging: publish one synthetic Company1 `public` PDF, then in the company2 workspace

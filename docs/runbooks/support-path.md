@@ -24,7 +24,7 @@ When a server-side diagnostic read over T-313's run audit exists, the diagnostic
 3. corpus generation pinned for that answer;
 4. whether a kill switch was already on.
 
-`public.agent_runs` (T-104) already holds a run's status, data class and corpus generations, but `chat_get_run_v1` returns only the caller's own run, and no durable attempt ledger records the tier or provider yet. Until both exist, the agent records **not run** for this half — never invents a shadow table to make a chart ([T-405](../tasks/T-405-dashboards-and-alerts.md) honesty rule).
+`public.agent_runs` (T-104) already holds a run's status, data class and corpus generations, but `chat_get_run_v1` returns only the caller's own run. The run audit that records the tier and provider is on `main` ([#717](https://github.com/TerraOI/TerraOI/pull/717)), but no role may read it ([#134](https://github.com/TerraOI/TerraOI/issues/134)) and chat does not write to it. Until both change, the agent records **not run** for this half — never invents a shadow table to make a chart ([T-405](../tasks/T-405-dashboards-and-alerts.md) honesty rule).
 
 ## Kill switches — use, do not redefine
 

@@ -36,10 +36,12 @@
 --   seed 82…0001 company2, published now, "couplant", vector spike 5 (company2's index)
 --   81…0107 / 81…0108 tenant-wide, published now, both "SQ-131" with different values (30 vs 50
 --            metres), NO vector — added just before 84-87 (#455), after every earlier case has run
+--   81…0109 tenant-wide, published now, model "ZQX-4820M", vector spike 6 — added just before 88-95
+--   81…0110 tenant-wide, published now, model "ZQX-4820K", NO vector — added just before 88-95
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(87);
+select plan(95);
 
 -- ---------------------------------------------------------------- helpers
 create function pg_temp.syn_hash(p_seed text) returns text
@@ -984,6 +986,136 @@ select is((select string_agg(diagnostics -> 'filters' ->> 'authority_filters_app
             where case_name = 'conflict_pair' and evidence_kind = 'chunk'),
   'false,false',
   '87 and no authority filter chose between them: there is no authority column to filter on yet (#161 (A)), so resolving the conflict stays with compose (#455)');
+
+-- ---------------------------------------------------------------- 88-95 an exact equipment model
+-- Acceptance box 1 names "equipment model / provision number"; 8-11 query only a provision number.
+-- Two invented models one character apart, ZQX-4820K and ZQX-4820M, each in its own source. K has no
+-- vector and M holds spike 6, so a query for K whose vector is spike 6 has the *wrong* model as its
+-- nearest neighbour. M also has the lower chunk id, so the last tie-break would favour it. Added here,
+-- after every earlier case has run, for the same reason as 84-87.
+insert into t_out values ('clear_scope_4', pg_temp.try_clear_scope());
+
+insert into public.knowledge_sources (id, organisation_id, collection_id, kind, external_id, owner_user_id) values
+  ('61000000-0000-4000-8000-000000000108', '11111111-1111-4111-8111-111111111111', '51000000-0000-4000-8000-000000000001', 'upload', 'synth-search-model-4820m', '00000000-0000-4000-8000-0000000000a1'),
+  ('61000000-0000-4000-8000-000000000109', '11111111-1111-4111-8111-111111111111', '51000000-0000-4000-8000-000000000001', 'upload', 'synth-search-model-4820k', '00000000-0000-4000-8000-0000000000a1');
+
+insert into public.source_versions (id, organisation_id, source_id, collection_id, version_number,
+                                    uploaded_by, data_class, content_hash, object_ref, state,
+                                    parser_generation, body_text, published_at) values
+  ('71000000-0000-4000-8000-000000000108', '11111111-1111-4111-8111-111111111111', '61000000-0000-4000-8000-000000000108', '51000000-0000-4000-8000-000000000001', 1,
+   '00000000-0000-4000-8000-0000000000a1', 'public', pg_temp.syn_hash('model-4820m'),
+   'knowledge/11111111-1111-4111-8111-111111111111/61000000-0000-4000-8000-000000000108/v1.pdf',
+   'published', 'v1', 'Synthetic equipment model ZQX-4820M uses the long antenna mount.', now()),
+  ('71000000-0000-4000-8000-000000000109', '11111111-1111-4111-8111-111111111111', '61000000-0000-4000-8000-000000000109', '51000000-0000-4000-8000-000000000001', 1,
+   '00000000-0000-4000-8000-0000000000a1', 'public', pg_temp.syn_hash('model-4820k'),
+   'knowledge/11111111-1111-4111-8111-111111111111/61000000-0000-4000-8000-000000000109/v1.pdf',
+   'published', 'v1', 'Synthetic equipment model ZQX-4820K uses the short antenna mount.', now());
+
+insert into public.knowledge_chunks (id, organisation_id, source_version_id, chunk_index, locator, body_text, data_class) values
+  ('81000000-0000-4000-8000-000000000109', '11111111-1111-4111-8111-111111111111', '71000000-0000-4000-8000-000000000108', 0,
+   '{"page": 43, "section": "Equipment"}', 'Synthetic equipment model ZQX-4820M uses the long antenna mount.', 'public'),
+  ('81000000-0000-4000-8000-000000000110', '11111111-1111-4111-8111-111111111111', '71000000-0000-4000-8000-000000000109', 0,
+   '{"page": 42, "section": "Equipment"}', 'Synthetic equipment model ZQX-4820K uses the short antenna mount.', 'public');
+
+insert into public.chunk_embeddings (organisation_id, index_id, chunk_id, index_generation, embedding) values
+  ('11111111-1111-4111-8111-111111111111', '91000000-0000-4000-8000-000000000001', '81000000-0000-4000-8000-000000000109', 1, pg_temp.spike_vector(6)::extensions.vector);
+
+-- One call shape for every case below, run as the calling role.
+create function pg_temp.model_search(p_case text, p_organisation_id uuid, p_query_text text,
+                                     p_vector text, p_embedding_index_id uuid) returns void
+language sql security invoker as $fn$
+  insert into t_rows
+  select p_case, o_result_status, o_evidence_kind, o_chunk_id, o_collection_id, o_organisation_id,
+         o_data_class, o_lane, o_rank, o_lexical_rank, o_vector_rank, o_exact_match, o_locator, o_rrf_score, o_diagnostics
+    from public.search_corpus_v1(p_organisation_id, array[]::text[], null, null,
+         p_query_text, p_vector::extensions.vector, p_embedding_index_id, null, null, 10);
+$fn$;
+
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+do $do$ begin
+  perform pg_temp.model_search('model_hybrid', '11111111-1111-4111-8111-111111111111', 'ZQX-4820K',
+    pg_temp.spike_vector(6), '91000000-0000-4000-8000-000000000001');
+  perform pg_temp.model_search('model_lexical', '11111111-1111-4111-8111-111111111111', 'ZQX-4820K', null, null);
+  -- ZQX-4820X is in no chunk: one character away from both models.
+  perform pg_temp.model_search('near_miss_lexical', '11111111-1111-4111-8111-111111111111', 'ZQX-4820X', null, null);
+  perform pg_temp.model_search('near_miss_hybrid', '11111111-1111-4111-8111-111111111111', 'ZQX-4820X',
+    pg_temp.spike_vector(6), '91000000-0000-4000-8000-000000000001');
+end $do$;
+reset role;
+
+insert into t_out values ('clear_scope_5', pg_temp.try_clear_scope());
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000b1';
+do $do$ begin
+  perform pg_temp.model_search('b1_model_lexical', '22222222-2222-4222-8222-222222222222', 'ZQX-4820K', null, null);
+  perform pg_temp.model_search('b1_model_hybrid', '22222222-2222-4222-8222-222222222222', 'ZQX-4820K',
+    pg_temp.spike_vector(6), '92000000-0000-4000-8000-000000000001');
+end $do$;
+reset role;
+
+select is((select chunk_id from t_rows where case_name = 'model_hybrid' and rank = 1),
+  '81000000-0000-4000-8000-000000000110',
+  '88 an equipment-model query returns the chunk naming that exact model first, ahead of the vector lane''s nearest neighbour (§8.1 step 4)');
+
+select is((select locator from t_rows where case_name = 'model_hybrid' and rank = 1),
+  '{"page": 42, "section": "Equipment"}'::jsonb,
+  '89 and it arrives with its own locator, page and section, not its sibling''s (F12, F21)');
+
+select is((select string_agg(chunk_id || '/' || lane || '/' || coalesce(vector_rank::text, 'none') || '/' || exact_match, ',' order by rank)
+             from t_rows where case_name = 'model_hybrid' and rank <= 2),
+  '81000000-0000-4000-8000-000000000110/lexical/none/true,81000000-0000-4000-8000-000000000109/vector/1/false',
+  '90 the text lane alone found it, while the model one character away was the vector lane''s first candidate, ranks second and is not marked exact (§8.1 step 6, §8.2)');
+
+select is((select string_agg(chunk_id || '/' || lane || '/' || exact_match || '/' || (locator ->> 'page'), ',' order by rank)
+             from t_rows where case_name = 'model_lexical' and evidence_kind = 'chunk'),
+  '81000000-0000-4000-8000-000000000110/lexical/true/42',
+  '91 with no query vector the same question returns that one chunk and nothing else, so the exact hit does not depend on a vector search');
+
+select is((select string_agg(evidence_kind || '/' || result_status, ',') from t_rows where case_name = 'near_miss_lexical'),
+  'diagnostics/no_accessible_evidence',
+  '92 a model one character away from two stored ones matches neither in the text lane (§8.2)');
+
+select is((select bool_or(chunk_id = '81000000-0000-4000-8000-000000000109' and vector_rank = 1)::text || '/' ||
+                  count(*) filter (where exact_match)::text || '/' ||
+                  count(*) filter (where lane <> 'vector')::text
+             from t_rows where case_name = 'near_miss_hybrid' and evidence_kind = 'chunk'),
+  'true/0/0',
+  '93 with a vector the nearest model does come back for that near miss, but only as a vector neighbour: no row is marked an exact match (§8.2 ranking diagnostics)');
+
+select is((select string_agg(evidence_kind || '/' || result_status, ',') from t_rows where case_name = 'b1_model_lexical') || ' ' ||
+          (select string_agg(chunk_id || '/' || lane || '/' || exact_match, ',' order by rank)
+             from t_rows where case_name = 'b1_model_hybrid'),
+  'diagnostics/no_accessible_evidence 82000000-0000-4000-8000-000000000001/vector/false',
+  '94 the same model query from company2 returns none of it: nothing in the text lane, and only company2''s own chunk through the vector lane (§4.2)');
+
+-- 95 is the mutation proof for 88-90: with the text lane's match predicate switched off, the same call
+-- puts the wrong model first. The original definition is put back at once, and the file rolls back.
+create temp table t_original_fn as
+  select pg_get_functiondef('public.search_corpus_v1(uuid, text[], uuid, uuid[], text, extensions.vector, uuid, date, text[], integer)'::regprocedure) as def;
+do $do$
+declare
+  v_def text := (select def from t_original_fn);
+  v_mutant text := replace(v_def, 'where search_vector @@ v_query', 'where false');
+begin
+  if v_mutant = v_def then
+    raise exception '037:95 the text lane predicate was not found, so the mutation changed nothing';
+  end if;
+  execute v_mutant;
+end $do$;
+insert into t_out values ('clear_scope_6', pg_temp.try_clear_scope());
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+do $do$ begin
+  perform pg_temp.model_search('model_mutant', '11111111-1111-4111-8111-111111111111', 'ZQX-4820K',
+    pg_temp.spike_vector(6), '91000000-0000-4000-8000-000000000001');
+end $do$;
+reset role;
+do $do$ begin execute (select def from t_original_fn); end $do$;
+
+select is((select chunk_id || '/' || lane || '/' || exact_match from t_rows where case_name = 'model_mutant' and rank = 1),
+  '81000000-0000-4000-8000-000000000109/vector/false',
+  '95 without the text lane the wrong model comes first, so 88-90 measure the exact lookup and not the fixture order');
 
 select * from finish();
 rollback;

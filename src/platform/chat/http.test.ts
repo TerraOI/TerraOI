@@ -7,6 +7,7 @@ import {
   catalogWith,
   contextFor,
   searchReturning,
+  provisionalReleases,
 } from "./chat-fixtures";
 import type { TenantFailureReason } from "@/platform/tenancy/resolve-tenant-context";
 import type { ChatHttpDeps, ChatSessionRead } from "./http";
@@ -111,6 +112,7 @@ function httpHarness(
       catalogs.push({ organisationId: context.organisationId, accessToken });
       return options.catalog ?? catalogWith(GRANT);
     },
+    loadRelease: provisionalReleases().loadRelease,
     runDeps: () => {
       built += 1;
       return {
