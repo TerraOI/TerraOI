@@ -176,6 +176,7 @@ One file per packet under `supabase/tests/database/`. Claim a new number in the 
 | 105 | `105_provider_health` | T-314 |
 | 110 | `110_red_team_bait` | T-402 |
 | 111 | `111_ops_metrics` | T-405 |
+| 128 | `128_submission_retry` | T-302b ([#835](https://github.com/TerraOI/TerraOI/issues/835): a retried knowledge submission returns the stored submission, ADR-0020) |
 
 Two pgTAP traps that each cost [#149](https://github.com/TerraOI/TerraOI/pull/149) a full CI round, written down so they stop being tribal knowledge:
 

@@ -271,7 +271,9 @@ select is_empty($$
            ('public.get_eval_case_review_v1(uuid, uuid)'::regprocedure),
            ('public.eval_case_source_state(uuid)'::regprocedure),
            -- T-302b PR-1 (`20261126120000_knowledge_submissions.sql`): F15 submit / review / withdraw.
-           ('public.submit_employee_knowledge_v1(uuid, uuid, text, text, text, uuid[], uuid, timestamptz)'::regprocedure),
+           -- T-302b / #835 (`20261223210000_submission_retry.sql`, ADR-0020): replaced by this signature,
+           -- which takes the optional retry id.
+           ('public.submit_employee_knowledge_v1(uuid, uuid, text, text, text, uuid[], uuid, timestamptz, uuid)'::regprocedure),
            ('public.review_knowledge_submission_v1(uuid, uuid, text, text)'::regprocedure),
            ('public.withdraw_knowledge_submission_v1(uuid, uuid)'::regprocedure),
            -- T-302b (`20261223131000_list_knowledge_submissions.sql`, #307, ADR-0017): own list and reviewer
