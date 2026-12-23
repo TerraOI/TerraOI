@@ -120,6 +120,33 @@ describe("submissionDeps / submissionDepsForRequest", () => {
     expect(await deps!.accessToken(request())).toBeNull();
   });
 
+  // #641 rule 5: the access token expired a second ago and the refresh did not produce a new one.
+  it.each([
+    ["a refused refresh", "no_session", "refused"],
+    ["a failed refresh", "backend_failure", null],
+  ] as const)("with an expired access token, %s resolves to %s, with no token", async (_label, reason, answer) => {
+    const store = memoryStore();
+    const issued = await issueSession({
+      userId: USER,
+      host: HOST,
+      now: NOW,
+      secureTransport: true,
+      store,
+      cipher: cipher(),
+      tokens: { accessToken: ACCESS, refreshToken: REFRESH, expiresAt: NOW + 3600 },
+    });
+    const cookieHeader = `${cookieName(SESSION_COOKIE_BASE, true)}=${issued.sessionId}`;
+    const deps = await submissionDepsForRequest(
+      request(cookieHeader),
+      { SUPABASE_URL },
+      {},
+      ports(store, { now: () => NOW + 3601, tokenRefresher: () => ({ refresh: async () => answer }) }),
+    );
+    expect(deps).not.toBeNull();
+    expect(await deps!.resolveContext(request(cookieHeader))).toEqual({ ok: false, reason });
+    expect(await deps!.accessToken(request(cookieHeader))).toBeNull();
+  });
+
   it("bound with opaque session: seals TenantContext and access token", async () => {
     const store = memoryStore();
     const issued = await issueSession({

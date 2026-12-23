@@ -70,11 +70,42 @@ describe("the two configs agree with each other", () => {
     expect(self?.service).toBe(parsed.web.name);
   });
 
-  it("the extraction Worker's env.production declares JOB_DB as binding + placeholder id, and the vars it reads", () => {
+  it("the extraction Worker's env.production declares JOB_DB, CONFIG_DB and BUDGET_DB as binding + placeholder id, and the vars it reads", () => {
     const prod = parsed.extraction.env.production;
-    expect(prod.hyperdrive).toEqual([{ binding: "JOB_DB", id: expect.stringMatching(/^<[^<>]+>$/) }]);
+    expect(prod.hyperdrive).toEqual([
+      { binding: "JOB_DB", id: expect.stringMatching(/^<[^<>]+>$/) },
+      { binding: "CONFIG_DB", id: expect.stringMatching(/^<[^<>]+>$/) },
+      { binding: "BUDGET_DB", id: expect.stringMatching(/^<[^<>]+>$/) },
+    ]);
     // vars are not inherited by a named environment, so production repeats the names (values stay owner settings).
     expect(Object.keys(prod.vars ?? {}).sort()).toEqual(Object.keys(parsed.extraction.vars).sort());
+  });
+});
+
+// T-211 "Deployment" rulings (#152, #170): `workers/` exposes no public route in any environment, and
+// only the web app's config declares the binding that reaches its `ObjectUrlMint`.
+const environments = (config) => [["top level", config], ...Object.entries(config.env ?? {})];
+const mintBindings = (block) => (block.services ?? []).filter((s) => s.binding === "OBJECT_URL_MINT");
+
+describe("the extraction Worker is reachable only over the web Worker's binding (T-211)", () => {
+  it("covers the top level, staging and production of both configs (not a vacuous pass)", () => {
+    for (const config of Object.values(parsed)) {
+      expect(environments(config).map(([env]) => env)).toEqual(expect.arrayContaining(["top level", "staging", "production"]));
+    }
+  });
+
+  it.each(environments(parsed.extraction))("workers/wrangler.jsonc %s: no route, and workers_dev is false", (_env, block) => {
+    expect(block).not.toHaveProperty("routes");
+    expect(block).not.toHaveProperty("route");
+    expect(block.workers_dev).toBe(false);
+  });
+
+  it.each(environments(parsed.web))("wrangler.jsonc %s: declares OBJECT_URL_MINT", (_env, block) => {
+    expect(mintBindings(block)).toHaveLength(1);
+  });
+
+  it.each(environments(parsed.extraction))("workers/wrangler.jsonc %s: does not declare OBJECT_URL_MINT", (_env, block) => {
+    expect(mintBindings(block)).toEqual([]);
   });
 });
 

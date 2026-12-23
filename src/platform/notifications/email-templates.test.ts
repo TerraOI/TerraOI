@@ -15,8 +15,9 @@ import { EMAIL_LINK_PATHS, EmailTemplateError, renderEmail } from "./email-templ
  * here against the real port (`sendEmail`) and its fake transport, so "the link is on the tenant
  * host" and "the sender name is the tenant's" are the transport's own verdicts, not a re-statement.
  *
- * Not covered: the verified sender address and reply-to (T-105 transport configuration, #64) and any
- * caller (invites are T-201; reset and magic-link mail is still sent by GoTrue).
+ * The reply-to and the composed `EmailMessage` are covered in `email-branding.test.ts`. Not covered:
+ * that the From domain is really verified (T-004's human step, #64) and any caller (invites are T-201;
+ * reset and magic-link mail is still sent by GoTrue).
  */
 
 const TENANT_HOST = "company1.terraoi.app";

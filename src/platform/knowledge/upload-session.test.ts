@@ -5,15 +5,18 @@ import type { TenantResolution } from "@/platform/tenancy/resolve-tenant-context
 
 import { buildSyntheticPdf, sha256Hex, syntheticExecutableBytes } from "./fixtures";
 import type { ObjectStore } from "./object-store";
+import { buildStoredZip } from "./ooxml-zip";
 import {
   handleCompleteUpload,
   handleCreateUpload,
+  handleUploadStatus,
   MAX_REQUEST_BODY_BYTES,
   type BeginSessionResult,
   type RegisterResult,
   type UploadDeps,
   type UploadSession,
   type UploadSessionState,
+  type UploadStatus,
   type UploadStore,
 } from "./upload-session";
 
@@ -102,6 +105,8 @@ function makeFakeStore(options: FakeOptions = {}) {
   const outbox: { organisationId: string; eventType: string; aggregateId: string }[] = [];
   const reads: string[] = [];
   const removes: string[] = [];
+  /** version id → what the status RPC would say about it; absent = received and not waiting. */
+  const statuses = new Map<string, UploadStatus>();
   // The store's caller identity is the verified token, never a command argument (#163): this is the
   // fake's stand-in for auth.uid(), and makeDeps sets it to whoever the route actually resolved.
   const ident = { user: OWNER1 };
@@ -150,12 +155,22 @@ function makeFakeStore(options: FakeOptions = {}) {
       return session;
     },
 
+    async findStatus(cmd) {
+      const session = sessions.get(cmd.uploadId);
+      // One null for every reason to withhold, exactly as the RPC returns no row.
+      if (!session || session.organisationId !== cmd.organisationId || session.createdBy !== ident.user) return null;
+      if (session.sourceVersionId === null || !mayRead.has(key(session.collectionId, ident.user))) return null;
+      return statuses.get(session.sourceVersionId) ?? { versionState: "received", waitingForBox: false };
+    },
+
     async registerVersion(cmd) {
       const session = sessions.get(cmd.uploadId);
       if (!session || session.organisationId !== cmd.organisationId || session.createdBy !== cmd.userId) {
         return { status: "refused", reason: "session_not_found" };
       }
       if (session.state === "completed") {
+        // The replay is re-authorized and writes nothing (#96 clause 1, capture_scope.sql).
+        if (!mayRead.has(key(session.collectionId, cmd.userId))) return { status: "refused", reason: "not_publishable" };
         const existing = versions.find((v) => v.id === session.sourceVersionId);
         return { status: "ok", sourceId: existing?.sourceId ?? "", sourceVersionId: session.sourceVersionId ?? "", state: "received", alreadyUploaded: true };
       }
@@ -220,7 +235,7 @@ function makeFakeStore(options: FakeOptions = {}) {
     },
   };
 
-  return { store, sessions, versions, jobs, outbox, reads, removes, mayPublish, mayRead, token: ident };
+  return { store, sessions, versions, jobs, outbox, reads, removes, statuses, mayPublish, mayRead, token: ident };
 }
 
 function makeObjects(
@@ -666,6 +681,100 @@ describe("POST /api/knowledge/uploads/:id/complete", () => {
     expect(fake.outbox).toHaveLength(1);
   });
 
+  describe("a repeated completion is answered by the write path, not the session row (#644)", () => {
+    /** Captures once, so the next completion of the same session is a replay. */
+    async function captured() {
+      const bytes = await buildSyntheticPdf({ pages: [{ lines: ["Synthetic replayed manual."] }] });
+      const fake = makeFakeStore();
+      const objects = new Map<string, Uint8Array>();
+      const deps = makeDeps({ fake, objects }) as UploadDeps;
+      const { uploadId, objectRef } = await begin(deps, { collectionId: PROJECT_C1 });
+      objects.set(objectRef, bytes);
+      expect((await finish(deps, uploadId, bytes)).status).toBe(200);
+      const session = fake.sessions.get(uploadId) as UploadSession;
+      fake.reads.length = 0;
+      return { bytes, fake, deps, uploadId, session };
+    }
+
+    function expectNoIds(text: string, session: UploadSession): void {
+      expect(session.sourceId).toBeTruthy();
+      expect(session.sourceVersionId).toBeTruthy();
+      expect(text).not.toContain(session.sourceId);
+      expect(text).not.toContain(session.sourceVersionId);
+      expect(text).not.toContain("sourceId");
+      expect(text).not.toContain("sourceVersionId");
+    }
+
+    it("answers 403 with no ids once the caller can no longer read the source", async () => {
+      const { bytes, fake, deps, uploadId, session } = await captured();
+      fake.mayRead.delete(key(PROJECT_C1, OWNER1));
+      const response = await finish(deps, uploadId, bytes);
+      expect(response.status).toBe(403);
+      const text = await response.text();
+      expect(JSON.parse(text)).toMatchObject({ error: { code: "not_publishable" } });
+      expectNoIds(text, session);
+      expect(session.state).toBe("completed");
+    });
+
+    it("never names an unreadable duplicate in a replay refusal (#13(2))", async () => {
+      const { bytes, fake, deps, uploadId } = await captured();
+      const refusing: UploadDeps = {
+        ...deps,
+        store: { ...fake.store, registerVersion: async (): Promise<RegisterResult> => ({ status: "refused", reason: "duplicate_unreadable" }) },
+      };
+      const response = await finish(refusing, uploadId, bytes);
+      expect(response.status).toBe(403);
+      expect(await errorCode(response)).toBe("not_publishable");
+    });
+
+    it("answers 503 with no ids when the store cannot be asked", async () => {
+      const { bytes, fake, deps, uploadId, session } = await captured();
+      const broken: UploadDeps = {
+        ...deps,
+        store: {
+          ...fake.store,
+          registerVersion: async (): Promise<never> => {
+            throw new Error("register_source_version_v1 unavailable");
+          },
+        },
+      };
+      const response = await finish(broken, uploadId, bytes);
+      expect(response.status).toBe(503);
+      const text = await response.text();
+      expect(JSON.parse(text)).toMatchObject({ error: { code: "storage_unavailable" } });
+      expectNoIds(text, session);
+    });
+
+    it("still gives a readable replay its ids, past expiry, without touching the object", async () => {
+      const { bytes, fake, deps, uploadId, session } = await captured();
+      session.expiresAt = new Date(Date.now() - 1000).toISOString();
+      const asked: number[] = [];
+      const watched: UploadDeps = {
+        ...deps,
+        objects: null,
+        store: {
+          ...fake.store,
+          registerVersion: async (cmd) => {
+            asked.push(cmd.sizeBytes);
+            return fake.store.registerVersion(cmd);
+          },
+        },
+      };
+      const response = await finish(watched, uploadId, bytes);
+      expect(response.status).toBe(200);
+      expect(await bodyOf(response)).toEqual({
+        sourceId: session.sourceId,
+        sourceVersionId: session.sourceVersionId,
+        state: "received",
+        alreadyUploaded: true,
+      });
+      // A size the write path can never capture: a replay has measured nothing.
+      expect(asked).toEqual([0]);
+      expect(fake.reads).toEqual([]);
+      expect(fake.versions).toHaveLength(1);
+    });
+  });
+
   it("re-uploading the same bytes into the same collection hints at the copy this uploader can read", async () => {
     const bytes = await buildSyntheticPdf({ pages: [{ lines: ["Synthetic duplicate."] }] });
     const hash = await sha256Hex(bytes);
@@ -789,6 +898,20 @@ describe("POST /api/knowledge/uploads/:id/complete", () => {
       expect(fake.removes, testCase.label).toEqual([objectRef]);
       expect(objects.has(objectRef), testCase.label).toBe(false);
     }
+  });
+
+  it("an unsupported file type gets the exact safe answer and nothing is half-ingested (T-212)", async () => {
+    // A well-formed ZIP that is not an Office document: a real type the pipeline does not take.
+    const bytes = buildStoredZip([{ name: "synthetic-notes.txt", body: "Synthetic unsupported payload." }]);
+    const { response, body, fake, objectRef } = await capture(bytes);
+    expect(response.status).toBe(415);
+    expect(body).toEqual({ error: { code: "unsupported_type", message: "That file type cannot be added yet." } });
+    expect(fake.versions).toHaveLength(0);
+    expect(fake.jobs).toHaveLength(0);
+    expect(fake.outbox).toHaveLength(0);
+    const session = fake.sessions.values().next().value;
+    expect(session).toMatchObject({ state: "quarantined", reasonCode: "unsupported_type", sourceId: null, sourceVersionId: null });
+    expect(fake.removes).toEqual([objectRef]);
   });
 
   it("a refused object is gone; an accepted one stays in place (#40 item 5)", async () => {
@@ -1078,5 +1201,105 @@ describe("upload request bodies are capped while streaming (audit)", () => {
     expect(response.status).toBe(400);
     expect(await errorCode(response)).toBe("invalid_request");
     expect(fake.sessions.size).toBe(0);
+  });
+});
+
+// T-211 failure box: a scan that waits for the local box is shown as "Queued for OCR".
+describe("GET /api/knowledge/uploads/:id (status)", () => {
+  function statusRequest(uploadId: string, host = "company1.terraoi.app"): Request {
+    // A same-origin GET carries no Origin header, and this route changes nothing.
+    return new Request(`https://${host}/api/knowledge/uploads/${uploadId}`);
+  }
+
+  async function uploaded(status?: UploadStatus) {
+    const fake = makeFakeStore();
+    const objects = new Map<string, Uint8Array>();
+    const deps = makeDeps({ fake, objects }) as UploadDeps;
+    const { uploadId, objectRef } = await begin(deps);
+    const bytes = await buildSyntheticPdf({});
+    objects.set(objectRef, bytes);
+    expect((await finish(deps, uploadId, bytes)).status).toBe(200);
+    if (status) fake.statuses.set(fake.versions[0]!.id, status);
+    return { fake, deps, uploadId };
+  }
+
+  it("says \"Queued for OCR\" while the extract job waits for the box, and nothing else about it", async () => {
+    const { deps, uploadId } = await uploaded({ versionState: "extracting", waitingForBox: true });
+    const response = await handleUploadStatus(statusRequest(uploadId), deps);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    // Exact: no object key, source id, reason, attempt or lease reaches the browser.
+    expect(await bodyOf(response)).toEqual({ uploadId, state: "extracting", label: "Queued for OCR" });
+  });
+
+  it("gives the state and no label when nothing waits for the box", async () => {
+    const { deps, uploadId } = await uploaded({ versionState: "published", waitingForBox: false });
+    const response = await handleUploadStatus(statusRequest(uploadId), deps);
+    expect(response.status).toBe(200);
+    expect(await bodyOf(response)).toEqual({ uploadId, state: "published", label: null });
+  });
+
+  it("answers unknown, unfinished, another member's, another tenant's and unreadable uploads identically", async () => {
+    const { fake, deps, uploadId } = await uploaded({ versionState: "extracting", waitingForBox: true });
+    const open = await begin(deps);
+    const answers: string[] = [];
+    const ask = async (id: string, by: UploadDeps) => {
+      const response = await handleUploadStatus(statusRequest(id), by);
+      answers.push(`${response.status} ${response.headers.get("cache-control")} ${await response.text()}`);
+    };
+    await ask(crypto.randomUUID(), deps);
+    await ask("not-a-uuid", deps);
+    await ask(open.uploadId, deps);
+    await ask(uploadId, makeDeps({ fake, objects: new Map(), ctx: { ok: true, context: context(COMPANY1, FIELD2, "company1.terraoi.app") } }) as UploadDeps);
+    await ask(uploadId, makeDeps({ fake, objects: new Map(), ctx: { ok: true, context: context(COMPANY2, OWNER2, "company2.terraoi.app") } }) as UploadDeps);
+    const owner = makeDeps({ fake, objects: new Map() }) as UploadDeps;
+    fake.mayRead.clear();
+    await ask(uploadId, owner);
+    expect(answers).toHaveLength(6);
+    expect(new Set(answers).size).toBe(1);
+    expect(answers[0]).toMatch(/^404 no-store /);
+    expect(answers[0]).toContain("session_not_found");
+  });
+
+  it("refuses a signed-out caller, and a member who is no longer active, before the store is asked", async () => {
+    const { fake, uploadId } = await uploaded({ versionState: "extracting", waitingForBox: true });
+    const store: UploadStore = {
+      ...fake.store,
+      findStatus: async () => {
+        throw new Error("the store must not be asked");
+      },
+    };
+    const signedOut = await handleUploadStatus(statusRequest(uploadId), {
+      store,
+      objects: null,
+      resolveContext: async () => ({ ok: false, reason: "no_session" }),
+    });
+    expect(signedOut.status).toBe(401);
+    expect(await errorCode(signedOut)).toBe("unauthorized");
+    const suspended = await handleUploadStatus(statusRequest(uploadId), {
+      store,
+      objects: null,
+      resolveContext: async () => ({ ok: false, reason: "membership_not_active" }),
+    });
+    expect(suspended.status).toBe(403);
+    expect(await errorCode(suspended)).toBe("forbidden");
+  });
+
+  it("a failed read is 503 with a safe body, never \"not found\" and never a state", async () => {
+    const { fake, uploadId } = await uploaded();
+    const response = await handleUploadStatus(statusRequest(uploadId), {
+      store: {
+        ...fake.store,
+        findStatus: async () => {
+          throw new Error("synthetic database text");
+        },
+      },
+      objects: null,
+      resolveContext: async () => ({ ok: true, context: context(COMPANY1, OWNER1, "company1.terraoi.app") }),
+    });
+    expect(response.status).toBe(503);
+    const text = await response.text();
+    expect(text).toContain("storage_unavailable");
+    expect(text).not.toContain("synthetic database text");
   });
 });

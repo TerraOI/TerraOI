@@ -19,8 +19,9 @@ create extension if not exists pgtap with schema extensions;
 select plan(41);
 
 -- ---------------------------------------------------------------- 1-15 anon executes nothing here
--- §12.4/§4.1: knowledge is behind sign-in. The tenancy host resolver is the only `public` function
--- anon may reach, and `010_tenancy.test.sql` pins what it can do with it.
+-- §12.4/§4.1: knowledge is behind sign-in. The few `public` functions anon may reach are the
+-- pre-sign-in reads on 31's allow-list; the tenancy host resolver is one, and `010_tenancy.test.sql`
+-- pins what it can do with it.
 select is(has_function_privilege('anon', 'public.data_class_is_valid(text)', 'execute'), false,
   '1 anon cannot execute data_class_is_valid');
 select is(has_function_privilege('anon', 'public.data_class_rank(text)', 'execute'), false,
@@ -96,8 +97,11 @@ select is(has_function_privilege('authenticated', 'public.source_versions_outbox
 -- `tenancy_core.sql:356` because sign-in must resolve the tenant before anyone is authenticated, and
 -- the two brand readers `20261116210000_brand_config.sql` adds for the same reason — the sign-in
 -- surface must render a tenant's own brand and logo before anyone is signed in (FAQ-0008, ADR-0004
--- §4). Both return a projection for one exact host, never a row set. Anything else in `public` that
--- anon can execute is a finding, whoever added it and whenever.
+-- §4). Both return a projection for one exact host, never a row set. The fourth is
+-- `entra_sign_in_available_v1(text)` (`20261223030000_entra_sign_in_available.sql`, T-201, #557,
+-- ADR-0003 §3b): one yes or no for one exact host, so the sign-in page knows whether to offer Microsoft;
+-- 012 tests 73-82. Anything else in `public` that anon can execute is a finding, whoever added it and
+-- whenever.
 select is_empty($$
   select p.pronamespace::regnamespace || '.' || p.proname || '(' ||
          pg_get_function_identity_arguments(p.oid) || ')' as function
@@ -111,7 +115,8 @@ select is_empty($$
          from (values
            ('public.resolve_tenant_host(text)'::regprocedure),
            ('public.load_public_brand(text)'::regprocedure),
-           ('public.load_public_brand_asset(text, bigint, text)'::regprocedure)
+           ('public.load_public_brand_asset(text, bigint, text)'::regprocedure),
+           ('public.entra_sign_in_available_v1(text)'::regprocedure)
          ) as allowed(proc)
      )
 $$, '31 no function in public is executable by anon except the named allow-list (§4.1, #60)');
@@ -186,6 +191,9 @@ select is_empty($$
            -- querying role (it answers only about the caller's own open session).
            ('public.find_upload_session_v1(uuid, uuid)'::regprocedure),
            ('public.user_may_access_knowledge_object(text)'::regprocedure),
+           -- T-211 (`20261223110000_upload_status_read.sql`): the uploader's own status read (SECURITY
+           -- INVOKER, `p_organisation_id` first). 043.
+           ('public.knowledge_upload_status_v1(uuid, uuid)'::regprocedure),
            ('public.create_collection_v1(uuid, text, text, text, uuid, text)'::regprocedure),
            ('public.update_collection_v1(uuid, uuid, text)'::regprocedure),
            ('public.load_public_brand(text)'::regprocedure),
@@ -295,17 +303,17 @@ $$, '32 no function in public is executable by authenticated beyond the named al
 -- API, granted only to `toi_job_api` — the extension #134 asked for, added here rather than asserted
 -- only inside 045 because this suite is the one that carries function privileges; 045 pins the
 -- behaviour and the worker role's own reach), `toi_control` (T-304 / #193; includes
--- provider_switch_state_v1 per #199), and `gateway_config` (T-314 F37 health writer for
--- `toi_gateway_config` over CONFIG_DB, #134).
+-- provider_switch_state_v1 per #199), `gateway_config` (T-314 F37 health writer for
+-- `toi_gateway_config` over CONFIG_DB, #134), and `chat_maintenance` (the T-104 stale-run sweep, #562).
 select is_empty($$
   select n.nspname || '.' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')' as function
     from pg_proc p
     join pg_namespace n on n.oid = p.pronamespace
-   where n.nspname in ('toi_identity', 'intake', 'job_api', 'toi_control', 'budget_ledger', 'gateway_config')
+   where n.nspname in ('toi_identity', 'intake', 'job_api', 'toi_control', 'budget_ledger', 'gateway_config', 'chat_maintenance')
      and p.prokind = 'f'
      and (has_function_privilege('anon', p.oid, 'EXECUTE')
           or has_function_privilege('authenticated', p.oid, 'EXECUTE'))
-$$, '33 neither anon nor authenticated can execute anything in toi_identity, intake, job_api, toi_control, budget_ledger or gateway_config (§4.3, #134)');
+$$, '33 neither anon nor authenticated can execute anything in toi_identity, intake, job_api, toi_control, budget_ledger, gateway_config or chat_maintenance (§4.3, #134)');
 
 -- ---------------------------------------------------------------- 34-38 Addition 1: measured, not assumed
 -- The ruling asked for a source-level closure: `alter default privileges … revoke execute on
@@ -385,7 +393,8 @@ select is((
      and p.oid not in (select allowed.proc::oid from (values
         ('public.resolve_tenant_host(text)'::regprocedure),
         ('public.load_public_brand(text)'::regprocedure),
-        ('public.load_public_brand_asset(text, bigint, text)'::regprocedure)) as allowed(proc))
+        ('public.load_public_brand_asset(text, bigint, text)'::regprocedure),
+        ('public.entra_sign_in_available_v1(text)'::regprocedure)) as allowed(proc))
 ), 'public.probe_001_default_privileges()',
   '38 the anon allow-list rule of 31 is not vacuous: with exactly one default-granted function live it '
   || 'names that function and nothing else, whoever the creating role was');

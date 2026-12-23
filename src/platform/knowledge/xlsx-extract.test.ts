@@ -79,6 +79,25 @@ describe("extractXlsx (T-212)", () => {
     }
   });
 
+  it("records macros as data: cells still extract and nothing of the macro reaches the output", async () => {
+    const sheet = `<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>
+    <row r="1"><c r="A1" t="inlineStr"><is><t>Mass</t></is></c></row>
+    <row r="2"><c r="A2"><v>5</v></c></row>
+  </sheetData></worksheet>`;
+    const bytes = buildStoredZip([
+      { name: "[Content_Types].xml", body: "<Types/>" },
+      { name: "xl/worksheets/sheet1.xml", body: sheet },
+      { name: "xl/vbaProject.bin", body: 'Sub AutoOpen(): Shell "synthetic-macro-marker": End Sub' },
+    ]);
+    const result = await extractXlsx(bytes);
+    expect(result.outcome).toBe("extracted");
+    expect(result.notes).toContain("macro_package_present_as_data");
+    expect(result.cells.map((c) => c.value)).toEqual(["Mass", "5"]);
+    const surfaced = JSON.stringify(result);
+    expect(surfaced).not.toContain("synthetic-macro-marker");
+    expect(surfaced).not.toContain("AutoOpen");
+  });
+
   function sheetZip(sheetData: string): Uint8Array {
     const sheet = `<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${sheetData}</sheetData></worksheet>`;
     return buildStoredZip([

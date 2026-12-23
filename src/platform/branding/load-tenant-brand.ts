@@ -1,4 +1,5 @@
 import { parseHost } from "@/platform/tenancy/host";
+import { logBrandFallback, type DegradedBrandReason } from "./brand-fallback-log";
 import { platformBrandForHost } from "./kit-brand";
 import { parseTenantBrand, ResolvedBrandSchema, type BrandFallbackReason, type ResolvedBrand } from "./tenant-brand";
 import { brandCache, type BrandCacheOptions } from "./brand-cache";
@@ -42,6 +43,12 @@ function fallback(reason: BrandFallbackReason, host: string): ResolvedBrand {
   return { brand: platformBrandForHost(host), origin: "platform", fallback: { reason, note: FALLBACK_NOTES[reason] } };
 }
 
+/** A tenant host whose own brand could not be shown: the same answer, plus the `brand.fallback` event. */
+function degraded(reason: DegradedBrandReason, host: string): ResolvedBrand {
+  logBrandFallback(host, reason);
+  return fallback(reason, host);
+}
+
 function resolveCache(options: LoadBrandOptions["cache"]): ReturnType<typeof brandCache> | null {
   if (options === undefined || options === false) return null;
   return brandCache(typeof options === "object" ? options : {});
@@ -76,13 +83,13 @@ export async function loadTenantBrand(options: LoadBrandOptions): Promise<Resolv
   } catch {
     // The thrown value is deliberately unread: an error from the store can quote a connection
     // string, and this value is handed to a page.
-    return finish(cache, fallback("source_error", hostParse.host));
+    return finish(cache, degraded("source_error", hostParse.host));
   }
 
-  if (source === undefined || source === null) return finish(cache, fallback("no_brand_row", hostParse.host));
+  if (source === undefined || source === null) return finish(cache, degraded("no_brand_row", hostParse.host));
 
   const parsed = parseTenantBrand(hostParse.host, source);
-  if (!parsed.ok) return finish(cache, fallback("invalid_brand", hostParse.host));
+  if (!parsed.ok) return finish(cache, degraded("invalid_brand", hostParse.host));
 
   return finish(cache, { brand: parsed.brand, origin: "tenant", fallback: null });
 }

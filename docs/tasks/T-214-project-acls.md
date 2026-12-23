@@ -1,6 +1,6 @@
 # T-214 Project-scoped ACLs through retrieval, citations and history
 
-Lane: 2 · Week: 2 · Protected: yes (`supabase/migrations/`) · Depends on: T-111, T-114, T-213, T-104 · Status: in progress (wyu610, handed over from wyuinline by the owner on 2026-12-03; open: none; #322 pre-delivery recheck merged; earlier work by wyuinline) — **PR-1** (this branch) `source_acl_bindings` + `authorize_source_access_v1` + pgTAP `060` (citation/history/staging deferred: T-104 / T-203)
+Lane: 2 · Week: 2 · Protected: yes (`supabase/migrations/`) · Depends on: T-111, T-114, T-213, T-104 · Status: in progress (wyuinline, handed back from wyu610 by the owner on 2026-12-22; wyu610 held it from 2026-12-03; open: none; #322 pre-delivery recheck merged; work before the wyu610 period also by wyuinline) — **PR-1** (this branch) `source_acl_bindings` + `authorize_source_access_v1` + pgTAP `060` (citation/history/staging deferred: T-104 / T-203)
 Plan refs: §6.2 (read predicate, derived outputs), §8.2, §16 (tenant/source ACL row), §20.4 item 5; F08, F16, F17, F24
 
 ## Supervisor rulings to apply (2026-12-05)
@@ -52,19 +52,37 @@ once as `authorize_source_access_v1(uuid)` and reused by citation access (F24, c
 `supabase/migrations/20261105060000_tenancy_core.sql` (lands with T-003).
 
 ## Acceptance tests (write first)
-- [ ] positive: `supabase/tests/database/060_project_acl.test.sql` — a Site A member retrieves the
-      project-restricted chunk; a company1 member outside Site A gets zero rows for the same query
-- [ ] negative: same file — a company2 member never sees the row whatever ids they pass, and a member
-      whose project membership was removed sees it in no lane on their next request
-- [ ] negative: passing another tenant's or a nonexistent `p_project_id` raises; a `p_collection_ids`
-      value the caller may not read narrows to nothing and never widens the search
-- [ ] negative: a `client_confidential` collection without a project cannot be created or published, and
-      a source shared into two projects stays invisible to a member of neither
-- [ ] negative: citation and history call the same function — evidence for a project the user no longer
-      belongs to is withheld from a saved answer instead of the answer being quietly rewritten
-- [ ] failure: archiving a project stops returning its sources; a `policyRevision` bump mid-run
+Evidence added 2026-12-22. `NNN` is `supabase/tests/database/NNN_*.test.sql`, then the pgTAP test number
+and its line. pgTAP runs only in CI's `database` job, green on main `c39211aa` ([run
+51222486206](https://github.com/TerraOI/TerraOI/actions/runs/51222486206)). An open box names what is
+still unproven.
+
+- [x] positive: `supabase/tests/database/060_project_acl.test.sql` — a Site A member retrieves the
+      project-restricted chunk; a company1 member outside Site A gets zero rows for the same query —
+      060: 5 (`:138`) and 6 (`:140`), the same query
+- [x] negative: same file — a company2 member never sees the row whatever ids they pass, and a member
+      whose project membership was removed sees it in no lane on their next request — company2 060: 7-9
+      (`:150`-`:156`), 037: 22 (`:349`, both lanes) and 24 (`:356`, a company1 collection id); removed
+      member 060: 10 (`:186`), 43-47 (`:202`-`:210`); a non-member gets nothing from the vector or exact
+      lane 037: 25 (`:394`), 070: 30 (`:294`)
+- [x] negative: passing another tenant's or a nonexistent `p_project_id` raises; a `p_collection_ids`
+      value the caller may not read narrows to nothing and never widens the search — 037: 35-37
+      (`:493`-`:499`, not a member, other tenant, nonexistent), 29 (`:409`), 24 (`:356`)
+- [x] negative: a `client_confidential` collection without a project cannot be created or published, and
+      a source shared into two projects stays invisible to a member of neither — create 020: 54
+      (`:646`), 025: 24 (`:360`); raising a tenant-wide collection into one 051: 5 (`:142`), so none
+      exists to publish into; two projects 060: 11 (`:239`)
+- [x] negative: citation and history call the same function — evidence for a project the user no longer
+      belongs to is withheld from a saved answer instead of the answer being quietly rewritten — 060:
+      replacing `source_is_readable` changes cite and both history reads together 59-62 (`:634`-`:644`); cite 45 (`:206`), saved answer withheld 47 (`:210`) and returned again once
+      access is back 48 (`:225`); 035: 77-78 (`:1100`, `:1112`)
+- [x] failure: archiving a project stops returning its sources; a `policyRevision` bump mid-run
       (membership removed while the run is in flight) re-checks before delivery and withholds; a cached
-      or already-embedded result for a de-projected source is refused
+      or already-embedded result for a de-projected source is refused — vector lane and saved
+      answers 060: after an archive 51-53 (`:540`-`:544`), after an unbind 56-58 (`:571`-`:575`), with
+      controls before each 49-50 and 54-55 (`:526`-`:557`); archive 060: 13-14 (`:260`, `:266`); mid-run change
+      `duplicate-submit-and-revocation.loopback.test.ts:454`, `:466`; project removal moves
+      `policyRevision` 013: 111 (`:887`)
 
 ## Done evidence
 `pnpm db:test`, `pnpm verify`; staging: publish a `client_confidential` Site A document, answer a

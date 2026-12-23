@@ -7,7 +7,13 @@ import type { SignInBrand } from "@/components/auth/types";
 
 import { TenantShell } from "./tenant-shell";
 
-/** Login keeps its own screen. Every other route under the tenant group gets the shell. */
+/**
+ * Login keeps its own screen, and so does the legal page: signed-out visitors read it, and the shell's
+ * sign-out and workspace menu would be wrong for them. Every other route in the tenant group gets the
+ * shell.
+ */
+const STANDALONE_PATHS: readonly string[] = ["/login", "/legal"];
+
 export function TenantFrame({
   brand,
   host,
@@ -20,7 +26,7 @@ export function TenantFrame({
   children: ReactNode;
 }) {
   const pathname = usePathname();
-  if (pathname === "/login") return children;
+  if (STANDALONE_PATHS.includes(pathname)) return children;
   return (
     <TenantShell brand={brand} host={host} csrfToken={csrfToken}>
       {children}
