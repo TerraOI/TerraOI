@@ -82,6 +82,11 @@ describe("brand modes", () => {
     expect(screen.getByRole("link", { name: "Legal information" }).getAttribute("href")).toBe("/legal");
   });
 
+  it.each(customerPages)("%s page links to the legal page once", (_name, page) => {
+    render(page(TENANT_HOST));
+    expect(screen.getAllByRole("link", { name: "Legal information" }).map((link) => link.getAttribute("href"))).toEqual(["/legal"]);
+  });
+
   it("logo has the brand name as alt text", () => {
     render(signIn(company1Powered));
     expect(screen.getByRole("img", { name: "Company1" }).getAttribute("src")).toBe(company1Powered.logoUrl);
