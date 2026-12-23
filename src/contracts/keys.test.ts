@@ -15,13 +15,15 @@ describe("ServiceKey and ExpertKey", () => {
     const asExpert: ExpertKey = service;
     // @ts-expect-error an expert key is not a service key
     const asService: ServiceKey = expert;
-    // @ts-expect-error a bare string is neither; it must be parsed
-    const fromString: ExpertKey = "uav-expert";
+    // @ts-expect-error a bare string is not an expert key; it must be parsed
+    const expertFromString: ExpertKey = "uav-expert";
+    // @ts-expect-error a bare string is not a service key either
+    const serviceFromString: ServiceKey = "uav-compliance";
 
     expectTypeOf<ServiceKey>().not.toEqualTypeOf<ExpertKey>();
     expectTypeOf<ServiceKey>().toExtend<string>();
     expectTypeOf<ExpertKey>().toExtend<string>();
-    expect([asExpert, asService, fromString]).toEqual(["uav-compliance", "uav-expert", "uav-expert"]);
+    expect([asExpert, asService, expertFromString, serviceFromString]).toEqual(["uav-compliance", "uav-expert", "uav-expert", "uav-compliance"]);
   });
 
   it("keep the shared shape at run time: the brand adds no check and changes no value", () => {

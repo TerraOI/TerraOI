@@ -164,10 +164,10 @@ own question issue (COORDINATION.md §6).
 [#83](https://github.com/TerraOI/TerraOI/issues/83) and by T-311's merged migration. The expert-key /
 service-key split is stated once, in [the contracts README's Keys section](README.md#keys). For this
 format: the folder names and `expertKey` are expert keys, `evals/uav-expert/` and `evals/gpr-expert/`,
-which is what this layout already used, so no file moves. Since ADR-0015 code cannot pass a service key
-as an `expertKey` without a type error; a case *file* is parsed at run time, where both forms still pass
-the shape check, so the §2 rule that `expertKey` matches the folder name is what catches a file that uses
-the service key.
+which is what this layout already used, so no file moves. Since ADR-0015, code that types a field or
+parameter as `ExpertKey` rejects a service key at compile time; one still typed as a plain string does
+not. A case *file* is parsed at run time, where both forms still pass the shape check, so the §2 rule
+that `expertKey` matches the folder name is what catches a file that uses the service key.
 
 **Blank 2 — who is an eligible reviewer.** Partly resolved by
 [#82](https://github.com/TerraOI/TerraOI/issues/82): the `evals.review` area exists.

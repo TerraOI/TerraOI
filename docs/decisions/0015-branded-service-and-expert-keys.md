@@ -32,14 +32,17 @@ The split was also restated in `docs/contracts/eval-case-format.md` (Blank 1) in
 4. **One Keys section.** `docs/contracts/README.md` states the split once. `eval-case-format.md` links to
    it.
 5. **A type test.** `src/contracts/keys.test.ts` uses `@ts-expect-error` for each wrong assignment
-   (service to expert, expert to service, string to either), so `pnpm typecheck` fails if the types
+   (service to expert, expert to service, string to each), so `pnpm typecheck` fails if the types
    collapse again.
 
 ## Consequences
 
-- Fixtures and tests that wrote a key as a string literal parse it instead: about 40 lines in 15 files, most
-  of them Lane 2 tests (`src/platform/evals/`, `src/platform/chat/`) plus two Lane 1 tests and two fixture
-  files. That is the cross-lane touch #444 expected; no production logic changes in either lane.
+- Fixtures and tests that wrote a key as a string literal parse it instead: about 45 lines in 17 files.
+  Seven are Lane 2 eval tests (`src/platform/evals/`); ten are Lane 1 test and fixture files (chat, forms,
+  tenancy). That is the cross-lane touch #444 expected; no production logic changes in either lane.
+- A test that needs a malformed key on purpose cannot parse it, so it casts at that line. There is one
+  such test, the empty and blank service keys in `src/platform/chat/search.test.ts`. Production code has
+  no cast.
 - A future field that holds one of these keys should use the branded schema, not `z.string()`. Fields that
   still read a key as a plain string (for example `StoredConversation.expertKey` in
   `src/platform/chat/store.ts`) keep working; tightening them is additive and needs no new ADR.
