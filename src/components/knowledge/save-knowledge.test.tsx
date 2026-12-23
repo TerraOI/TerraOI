@@ -487,7 +487,9 @@ describe("a suggested correction", () => {
   async function correct(value: string) {
     fireEvent.click(screen.getByRole("button", { name: "Suggest correction" }));
     fireEvent.change(screen.getByLabelText("Your correction"), { target: { value } });
-    fireEvent.click(screen.getByRole("button", { name: "Send correction" }));
+    const send = screen.getByRole("button", { name: "Send correction" });
+    send.focus();
+    fireEvent.click(send);
     await screen.findByText("Thanks, your feedback was saved.");
   }
 
