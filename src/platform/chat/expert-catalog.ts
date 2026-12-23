@@ -62,7 +62,7 @@ export function createChatExpertCatalog(
         }
         if (row.status !== "published") continue;
         // The registry entitles a tenant, not a project, so a grant narrows to no project.
-        grants.push({ expertKey: expertKey.data, serviceKey: serviceKey.data, projectIds: [] });
+        grants.push({ expertKey: expertKey.data, expertVersion: row.expertVersion, serviceKey: serviceKey.data, projectIds: [] });
       }
       return grants;
     },

@@ -4,7 +4,7 @@ import { createTenantContext } from "@/contracts/tenant-context";
 
 import { SAFE_TENANT_RPC_MESSAGE, type FetchImpl } from "@/platform/tenancy/tenant-rpc";
 
-import { reviewEvalCase } from "./review-eval-case";
+import { reviewEvalCase, SOURCE_NOT_CURRENT_MESSAGE } from "./review-eval-case";
 
 const ORG = "11111111-1111-4111-8111-111111111111";
 const OTHER_ORG = "22222222-2222-4222-8222-222222222222";
@@ -134,6 +134,29 @@ describe("reviewEvalCase", () => {
     expect(outcome.reason).toBe("tenancy");
     expect(outcome.employeeMessage).toBe(SAFE_TENANT_RPC_MESSAGE.tenancy);
     expect(JSON.stringify(outcome)).not.toContain("not permitted");
+  });
+
+  it.each<["approve" | "reject", string, string, string]>([
+    ["approve", "23514", "source_not_current", SOURCE_NOT_CURRENT_MESSAGE],
+    ["reject", "23514", "backend_failure", SAFE_TENANT_RPC_MESSAGE.backend_failure],
+    ["approve", "23503", "backend_failure", SAFE_TENANT_RPC_MESSAGE.backend_failure],
+  ])("maps a refused %s with SQLSTATE %s to %s", async (decision, code, reason, employeeMessage) => {
+    const { fetchImpl } = transport(
+      () =>
+        new Response(JSON.stringify({ code, message: "the source of this case is no longer current" }), {
+          status: 400,
+          headers: { "content-type": "application/json" },
+        }),
+    );
+
+    const outcome = await reviewEvalCase(
+      CTX,
+      TOKEN,
+      { caseId: CASE_ID, decision },
+      { postgrestBaseUrl: "http://127.0.0.1:1", publishableKey: PUBLISHABLE_KEY, fetchImpl },
+    );
+
+    expect(outcome).toEqual({ ok: false, reason, employeeMessage });
   });
 
   it("treats a non-null void RPC payload as backend_failure", async () => {

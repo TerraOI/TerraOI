@@ -109,6 +109,19 @@ describe("DocumentUpload", () => {
     await screen.findByText(/already in this collection/);
   });
 
+  it.each(["failed", "quarantined"] as const)(
+    "does not say the collection holds a %s copy that was not added",
+    async (state) => {
+      uploadDocument.mockResolvedValue({ ok: true, uploadId: "u1", alreadyUploaded: true });
+      readUploadState.mockResolvedValue({ kind: "state", state, label: null });
+      render(<DocumentUpload collections={[OPEN]} />);
+      choose();
+      press("Upload");
+      await screen.findByText(/^Not added\./);
+      expect(text()).not.toContain("already in this collection");
+    },
+  );
+
   it("asks again while the document moves, shows the OCR wait, and stops once it settles", async () => {
     vi.useFakeTimers();
     readUploadState

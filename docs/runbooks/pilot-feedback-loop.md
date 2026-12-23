@@ -12,12 +12,12 @@
 | 2 | `rate_answer_v1` writes a `chat_feedback` rating row, not a published source (a knowledge submission is a separate, explicit save) | `AGENT` (the path T-302/T-302b owns) | [T-302b](../tasks/T-302b-knowledge-submissions.md) |
 | 3 | The feedback client (`src/platform/chat/feedback.ts`) then drafts a `pilot` case with `draft_eval_case_from_feedback_v1`: the run's own question, the rated run and message ids, and any correction text. It writes **no** `expectedEvidence` locator | `AGENT` | [#102](https://github.com/TerraOI/TerraOI/issues/102): pilot cases count toward the **exit** report, not the §14.1 entry threshold |
 | 4 | Eligible reviewer approves or rejects | `OWNER`-named UAV/GPR reviewer (plan §18.3) | [T-303](../tasks/T-303-eval-review-view.md); approval is a domain-expert act (§14.1, §20.8) |
-| 5 | Approved pilot cases go to the **exit** report, not to F35 | `AGENT` (T-312 harness) | [T-312](../tasks/T-312-eval-harness.md); on `main`, `export_approved_eval_cases_v1` omits `origin='pilot'` cases even after approval (pgTAP `090_eval_cases_and_runs` tests 52-53; `export-approved-cases.test.ts` "refuses origin === pilot even if a row is present (#102)"), so F35 never scores them (#102) |
+| 5 | Approved pilot cases go to the **exit** report, not to F35 | `AGENT` (T-312 harness) | [T-312](../tasks/T-312-eval-harness.md); on `main`, `export_approved_eval_cases_v1` omits `origin='pilot'` cases even after approval (pgTAP `090_eval_cases_and_runs` tests 20-21; `export-approved-cases.test.ts` "refuses origin === pilot even if a row is present (#102)"), so F35 never scores them (#102) |
 
 ## What "done" looks like for one rehearsal cycle
 
 1. One "Suggest correction" on a **synthetic** staging tenant produces a `draft` case.
-2. The case carries a locator (collection / source version / chunk id shape as the contract requires) and **zero** quoted client sentences. On `main` the draft function writes no locator (step 3), and it stores the question and correction text as typed, so record the locator half as **not met**; the rehearsal uses synthetic text only.
+2. The case carries a locator (collection / source version / chunk id shape as the contract requires, in `expectedEvidence`; the only UUID allowed in `expectedSource` is a source version id) and **zero** quoted client sentences. On `main` the draft function writes no locator (step 3), and it stores the question and correction text as typed, so record the locator half as **not met**; the rehearsal uses synthetic text only.
 3. The next F35 run's result set does not contain that case, before or after an eligible reviewer sets `approvedBy` / `approvedAt` (pilot cases are omitted from export, #102).
 4. The register row cites the run ids and labels the cycle Observed or Planned with the named blocker.
 
