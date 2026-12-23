@@ -53,18 +53,24 @@ export function AnswerFeedback({
   const [text, setText] = useState("");
   const fieldId = useId();
   const toggle = useRef<HTMLButtonElement>(null);
-  // Set only when a correction was saved, so closing the editor by hand never moves focus.
-  const returnFocus = useRef(false);
-
-  // A saved correction unmounts the editor, and with it the button that had focus: hand focus back
-  // to the toggle that opened it. Done after the render, because the toggle is disabled while saving.
-  useEffect(() => {
-    if (!returnFocus.current) return;
-    returnFocus.current = false;
-    toggle.current?.focus();
-  }, [editing]);
+  const root = useRef<HTMLDivElement>(null);
+  // The control that had focus when a save began. Set only by a save, so closing the editor by hand
+  // never moves focus.
+  const heldFocus = useRef<HTMLElement | null>(null);
 
   const pending = status === "pending";
+
+  // Saving disables the controls, and a browser takes focus away from a disabled one. Give it back
+  // once they are enabled again, or to the toggle when a saved correction removed the editor. Focus
+  // the employee has moved elsewhere in the meantime is never taken.
+  useEffect(() => {
+    if (pending || heldFocus.current === null) return;
+    const held = heldFocus.current;
+    heldFocus.current = null;
+    if (document.activeElement !== null && document.activeElement !== document.body) return;
+    (held.isConnected ? held : toggle.current)?.focus();
+  }, [pending]);
+
   const locked = disabled || pending;
   const trimmed = text.trim();
   const tooLong = trimmed.length > CORRECTION_MAX;
@@ -72,6 +78,8 @@ export function AnswerFeedback({
 
   async function send(kind: FeedbackKind, correctionText?: string): Promise<void> {
     if (locked) return;
+    const active = document.activeElement;
+    heldFocus.current = active instanceof HTMLElement && root.current?.contains(active) ? active : null;
     setStatus("pending");
     try {
       const response = await fetch(endpoint, {
@@ -87,7 +95,6 @@ export function AnswerFeedback({
       setCurrent(kind);
       setStatus("saved");
       if (kind === "suggest_correction") {
-        returnFocus.current = true;
         setEditing(false);
         setText("");
       }
@@ -109,7 +116,7 @@ export function AnswerFeedback({
   );
 
   return (
-    <div className={styles.root} aria-label="Rate this answer" role="group">
+    <div ref={root} className={styles.root} aria-label="Rate this answer" role="group">
       <div className={styles.row}>
         {refused ? null : rateButton("useful")}
         {rateButton("incorrect")}

@@ -102,7 +102,7 @@ export function classifySubmitAudienceRefusal(failure: {
   };
 }
 
-function mapTenantRpcFailure(failure: TenantRpcFailure): SubmissionRpcFailure {
+export function mapTenantRpcFailure(failure: TenantRpcFailure): SubmissionRpcFailure {
   switch (failure.kind) {
     case "tenancy":
       return { ok: false, kind: "tenancy", message: SAFE_SUBMISSION_RPC_MESSAGE.tenancy };
