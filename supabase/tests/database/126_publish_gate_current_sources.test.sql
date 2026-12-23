@@ -1,5 +1,5 @@
 -- #817 part 1 (T-312): the publication gate counts a case only while eval_case_sources_current holds for it.
--- Migration: 20261223200000_publish_gate_current_synthetic_sources.sql. Written first.
+-- Migration: 20261223221000_publish_gate_current_synthetic_sources.sql. Written first.
 -- Fixture: a synthetic expert whose 40 approved cases each name a published version of one of this file's
 -- own sources. a2 is company1's reviewer. All text is synthetic (AGENTS.md §4.7).
 begin;

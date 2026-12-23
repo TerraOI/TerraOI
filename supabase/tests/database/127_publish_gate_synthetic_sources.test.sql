@@ -1,5 +1,5 @@
 -- #817 part 2 (T-312, ADR-0023): a source recorded as synthetic does not count toward pilot-entry numbers.
--- Migration: 20261223200000_publish_gate_current_synthetic_sources.sql. Written first.
+-- Migration: 20261223221000_publish_gate_current_synthetic_sources.sql. Written first.
 -- Fixture: a synthetic expert. Cases 1-5 name source 1, 6-10 name source 1 by fixture label only, 11-40 name
 -- source 2. a2 is company1's reviewer. All text is synthetic (AGENTS.md §4.7).
 begin;
