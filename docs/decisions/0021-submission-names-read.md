@@ -18,7 +18,7 @@ There is no `GET /api/evidence/[id]` route. Where the audit record for opening a
 
 2. **Author name.** A reviewer who may review an open submission by someone else receives that author's `profiles.display_name`. The value comes from `submission_author_name(uuid)`, a `SECURITY DEFINER` helper, because `profiles_read_own` admits only the caller's own profile. The helper returns null unless the caller may review that open submission in the scoped organisation and the author is an active member of it. It never returns an email. The `own` scope names no author. `profiles` itself stays closed.
 
-   This is a new disclosure of a co-worker's display name. #824 asks the review queue to show the author's name. The helper is limited to authors of submissions the caller may already review.
+   This is a new disclosure of a co-worker's display name. #824 asks the review queue to show the author's name. The helper is limited to authors of submissions the caller may already review. Confirmation is asked in [#855](https://github.com/TerraOI/TerraOI/issues/855).
 
 3. **Project name.** The project's `name`, read under `projects_scoped_read`. A project the caller may not read returns null.
 
