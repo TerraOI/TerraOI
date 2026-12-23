@@ -19,8 +19,10 @@ import type { ChatFrame } from "./envelope";
  * ```
  *
  * or, in place of `answer`, `event: withheld` with the same `Answer` shape: a refusal template that was
- * **not** saved (#682). The run behind it stays `running` (access changed mid-run, or the completion
- * write refused), so it cannot be rated; the event name is how the browser knows.
+ * **not** saved (#682). Either the run behind it is still `running` (access changed mid-run, the
+ * completion write was refused, or the request is a replay of an unfinished run), or the run finished
+ * and its stored answer is no longer readable to this employee. Neither offers a rating; the event name
+ * is how the browser knows.
  *
  * Two things the format is chosen to make hard:
  *

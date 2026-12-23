@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 
+import { Answer } from "@/contracts/answer";
+
 import { RUN_ID, answeredFixture, CONVERSATION_ID, refusedAnswer } from "./chat-fixtures";
 import type { ChatFrame } from "./envelope";
 import { ANSWER_EVENT_NAME, PROGRESS_EVENT_NAME, WITHHELD_EVENT_NAME, createFrameChannel, encodeFrame, readChatStream, sseResponse } from "./stream";
@@ -24,6 +26,12 @@ const progressFrame: ChatFrame = {
 
 function answerFrame(persisted: boolean): ChatFrame {
   return { kind: "answer", answer: answeredFixture(RUN_ID), persisted };
+}
+
+/** Allowed by the `Answer` contract, but not a refusal template: only its status says it refuses. */
+function refusalWithClaims(status: "refused" | "unavailable"): Answer {
+  const refusalKey = status === "refused" ? "no_evidence" : "unavailable";
+  return Answer.parse({ ...refusedAnswer(RUN_ID, "Synthetic refusal."), status, refusalKey, claims: answeredFixture(RUN_ID, "internal").claims });
 }
 
 describe("encodeFrame", () => {
@@ -69,6 +77,13 @@ describe("encodeFrame", () => {
     const partial = { ...answeredFixture(RUN_ID), status: "partial" as const, claims: [] };
     expect(encodeFrame({ kind: "answer", answer: partial, persisted: false })).toEqual({ ok: false, reason: "answer_not_persisted" });
     expect(encodeFrame({ kind: "answer", answer: partial, persisted: true }).ok).toBe(true);
+  });
+
+  // The status alone does not make a template: a refusal that carries claims carries unverified text.
+  it.each(["refused", "unavailable"] as const)("refuses an unpersisted %s answer that carries claims (#682)", (status) => {
+    const answer = refusalWithClaims(status);
+    expect(encodeFrame({ kind: "answer", answer, persisted: false })).toEqual({ ok: false, reason: "answer_not_persisted" });
+    expect(encodeFrame({ kind: "answer", answer: { ...answer, claims: [] }, persisted: false }).ok).toBe(true);
   });
 
   it("validates against the merged contracts on the way out", () => {
@@ -162,6 +177,20 @@ describe("the stream an employee's browser sees", () => {
     const frames = [];
     for await (const frame of read.frames) frames.push(frame);
     expect(frames).toEqual([]);
+  });
+
+  it.each(["refused", "unavailable"] as const)("stops the read at a withheld %s answer that carries claims (#682)", async (status) => {
+    const readBack = async (answer: Answer) => {
+      const body = `event: ${WITHHELD_EVENT_NAME}\ndata: ${JSON.stringify(answer)}\n\n`;
+      const read = readChatStream(new Response(body, { headers: { "content-type": "text/event-stream" } }));
+      if (!read.ok) throw new Error("expected a stream");
+      const frames = [];
+      for await (const frame of read.frames) frames.push(frame);
+      return frames;
+    };
+    const answer = refusalWithClaims(status);
+    expect(await readBack(answer)).toEqual([]);
+    expect(await readBack({ ...answer, claims: [] })).toHaveLength(1);
   });
 
   it("an unreadable frame stops the read rather than being skipped", async () => {

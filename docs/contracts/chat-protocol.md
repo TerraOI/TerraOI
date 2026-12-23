@@ -41,10 +41,15 @@ prove a provider call was cancelled or unbilled.
 **The final frame's event name says whether it was saved** ([#682](https://github.com/TerraOI/TerraOI/issues/682), owner ruling
 2026-12-22). A saved answer goes out as `answer`. One that was not saved goes out as `withheld`, with
 the same `Answer` shape. The only answer the server may send unsaved is a claim-free `refused` or
-`unavailable` template, for example when access changes mid-run and the run stays `running`
-([`stream.ts`](../../src/platform/chat/stream.ts)). The browser shows a `withheld` answer but offers
-no rating, because `rate_answer_v1` rates only a finished run. A `withheld` frame that is not such a
-template stops the read.
+`unavailable` template ([`stream.ts`](../../src/platform/chat/stream.ts)). It is sent when:
+
+- access changes mid-run, or the completion write is refused, and the run stays `running`;
+- a request replays a run that has not finished ([#605](https://github.com/TerraOI/TerraOI/issues/605));
+- a finished run's stored answer cites sources this employee can no longer read.
+
+The browser shows a `withheld` answer but offers no rating: `rate_answer_v1` rates only a finished
+run, and in the last case the employee has not been shown the stored answer. A `withheld` frame that is
+not such a template stops the read.
 
 ## Answer and evidence
 
