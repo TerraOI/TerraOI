@@ -22,6 +22,7 @@ Next.js (App Router) + React + TypeScript on Cloudflare Workers through OpenNext
 | Dev server | `pnpm dev` |
 | **Full local check (run before every PR)** | `pnpm verify` |
 | Unit tests | `pnpm test` |
+| Eval subset (also part of `pnpm test`) | `pnpm eval:ci` |
 | Local database (needs Docker) | `pnpm db:start`, then `pnpm db:reset` |
 | Database tests (pgTAP) | `pnpm db:test` |
 | Regenerate DB types after a migration | `pnpm db:types` (commit the result) |
