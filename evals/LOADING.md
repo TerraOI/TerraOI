@@ -36,11 +36,14 @@ Replace `<staging-*>` UUIDs when the owner provisions company1-staging. Keys bel
 
 ### 3a. Synthetic documents (what staging loads first)
 
-The owner approved these on 2026-12-22. They are invented documents that make the citation-required
+The owner approved these on 2026-12-22 and
+[confirmed it on #674](https://github.com/TerraOI/TerraOI/issues/674#issuecomment-7998560430). They are invented documents that make the citation-required
 drafts bindable on staging, plus `SYNTH-UAV-NOTE-2026-0007-SYNTH`, which clarification drafts need.
 
 **Approvals based on them do not count toward the pilot-entry numbers** (plan §14.1). They test the
-platform. The pilot-entry numbers need cases bound to approved company documents (§3b).
+platform. The pilot-entry numbers need cases bound to approved company documents (§3b). No code enforces
+this yet: `countsTowardPilotEntry` in the manifests is only a note. Settle
+[#817](https://github.com/TerraOI/TerraOI/issues/817) before loading them.
 
 | Expert | Sources | Class and project of each file |
 |---|---|---|
