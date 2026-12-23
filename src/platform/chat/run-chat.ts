@@ -81,7 +81,7 @@ export interface ChatRunDeps {
 }
 
 /** A run-audit call that has not answered by then has failed: a hung store must not hold the stream open. */
-const AUDIT_CALL_TIMEOUT_MS = 5_000;
+export const AUDIT_CALL_TIMEOUT_MS = 5_000;
 
 export type ChatRunOutcome =
   /** A frame was delivered; `persisted` says the durable write behind it succeeded. */

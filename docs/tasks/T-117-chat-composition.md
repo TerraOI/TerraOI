@@ -235,7 +235,7 @@ Security claims use the loopback harness: 127.0.0.1, `listen(0)`, one listener p
 - [ ] failure: with a failing audit commit (`createInMemoryRunAuditStore({ failCommit: true })`), the first request delivers no claims, `chat_complete_run_v1` is not called, and the reservation is kept. A resubmit with the same `idempotencyKey` and `conversationId` still delivers no claims and no stored answer text.
 - [ ] failure: an all-503 chain leaves one ledger row per spent reservation
 - [ ] failure: a no-evidence refusal produces a committed audit with a refusal marker
-- [ ] failure: when `chat_complete_run_v1` refuses after the audit commit, the run gets a `withheld` outcome record and no claims are delivered; a delivered run gets exactly one `delivered` record. A lost reply (`backend`) records no outcome (#810 E4).
+- [ ] failure: when `chat_complete_run_v1` refuses after the audit commit, the run gets a `withheld` outcome record and no claims are delivered; a delivered run gets exactly one `delivered` record. A lost reply (`backend`) records no outcome (#810 E4). A commit with no outcome is told apart by the run row: a lost save reply may leave it completed, while a commit that landed after the time limit leaves it `running` (#810 N4).
 - [ ] failure: a run withheld by the final access check is committed with `permission_denied`, then recorded `withheld` (#810 E1); a budget refusal is committed as `budget_exhausted` (#810 E2); a run with no gateway is committed through the independent `RUN_AUDIT_DB` store (#810 E3)
 - [ ] failure: a missing `runAuditMeta` with `runAudit` bound is `misconfigured_call` (`call.ts`:378-386), and nothing is delivered
 
