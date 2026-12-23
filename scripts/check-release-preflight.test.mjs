@@ -40,6 +40,13 @@ describe("check-release-preflight --secrets", () => {
     expect(r.out).toContain("none missing");
   });
 
+  it("reads stdin for --secrets=- as for --secrets - (#838 N1)", () => {
+    const r = run(["--env", "staging", "--secrets=-"], list(all));
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("none missing");
+    expect(r.out).not.toContain("no --secrets list given");
+  });
+
   it("checks the extraction Worker against its own list", () => {
     const r = run(["--env", "staging", "--config", "workers/wrangler.jsonc", "--secrets", "-"], "[]");
     expect(r.code).toBe(0);

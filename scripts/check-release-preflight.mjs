@@ -30,7 +30,9 @@ import {
 const argv = process.argv.slice(2);
 const flag = (name) => {
   const i = argv.indexOf(`--${name}`);
-  return i >= 0 ? argv[i + 1] : undefined;
+  if (i >= 0) return argv[i + 1];
+  const joined = argv.find((arg) => arg.startsWith(`--${name}=`));
+  return joined === undefined ? undefined : joined.slice(name.length + 3);
 };
 
 const env = flag("env") ?? process.env.DEPLOY_ENV;
