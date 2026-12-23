@@ -14,6 +14,7 @@ vi.mock("./job-db", async (importOriginal) => {
 import {
   createDefaultIndexChunker,
   resolveCloudExtractor,
+  resolveIndexEmbed,
   runScheduledCloudPull,
   runScheduledIndexPull,
   runScheduledPublishPull,
@@ -98,7 +99,7 @@ describe("createDefaultIndexChunker (T-113, F12 locators from extraction_artifac
 });
 
 const idleEmbed: IndexEmbedPort = {
-  embed: async () => ({ outcome: "lexical_only" }),
+  embed: async () => ({ outcome: "lexical_only", reason: "index_not_active" }),
 };
 
 describe("runScheduledCloudPull (#170 cron)", () => {
@@ -248,6 +249,31 @@ describe("runScheduledIndexPull (T-113 index consumer)", () => {
     expect(log).toHaveBeenCalledWith({ kind: "scheduled_skip", reason: "index_embed_unwired" });
   });
 
+  it("leases nothing while the embedding provider is switched off, so the jobs stay queued", async () => {
+    const log = vi.fn();
+    const result = await runScheduledIndexPull(
+      { JOB_DB: { connectionString: "postgres://x" }, TOI_WORKER_TOKEN: "tok" },
+      { indexEmbed: { ...idleEmbed, routeOpen: async () => false }, log },
+    );
+    expect(result).toEqual({ skipped: "index_embed_route_closed" });
+    expect(log).toHaveBeenCalledWith({ kind: "scheduled_skip", reason: "index_embed_route_closed" });
+    expect(createIndexJobApi).not.toHaveBeenCalled();
+  });
+
+  it("wires the embed port only when every binding it needs is present", () => {
+    const env = {
+      JOB_DB: { connectionString: "postgres://x" },
+      CONFIG_DB: { connectionString: "postgres://y" },
+      BUDGET_DB: { connectionString: "postgres://z" },
+      TOI_WORKERS_AI_ACCOUNT_ID: "synthetic-account",
+      TOI_WORKERS_AI_TOKEN: "synthetic-token",
+    };
+    expect(resolveIndexEmbed(env)).not.toBeNull();
+    for (const name of Object.keys(env)) {
+      expect(resolveIndexEmbed({ ...env, [name]: undefined }), name).toBeNull();
+    }
+  });
+
   it("skips when JOB_DB is unbound", async () => {
     const result = await runScheduledIndexPull(
       { TOI_WORKER_TOKEN: "tok" },
@@ -334,6 +360,7 @@ describe("runScheduledTick isolates each pull", () => {
       lease: vi.fn(async () => null),
       renew: vi.fn(refuse),
       abort: vi.fn(refuse),
+      release: vi.fn(refuse),
       artifactsForLease: vi.fn(refuse),
       writeChunks: vi.fn(refuse),
     };
@@ -480,6 +507,7 @@ describe("the pulls report through the tick's log", () => {
       lease: vi.fn<IndexJobApiPort["lease"]>().mockResolvedValueOnce(leased("index")).mockResolvedValue(null),
       renew: vi.fn(renewed),
       abort: vi.fn(aborted),
+      release: vi.fn(unexpected),
       artifactsForLease: vi.fn(async () => ({ found: false as const })),
       writeChunks: vi.fn(unexpected),
     };
@@ -573,6 +601,7 @@ describe("the pulls report through the tick's log", () => {
       lease: vi.fn(idle),
       renew: vi.fn(unexpected),
       abort: vi.fn(unexpected),
+      release: vi.fn(unexpected),
       artifactsForLease: vi.fn(unexpected),
       writeChunks: vi.fn(unexpected),
     });

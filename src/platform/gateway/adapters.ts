@@ -3,6 +3,7 @@ import type { ProviderKey } from "@/contracts/keys";
 import type { TaskClass } from "@/contracts/provider-route";
 
 import type { ProviderEndpoint } from "./config";
+import type { EmbeddingAdapter } from "./embed";
 
 /**
  * The M1 provider adapters (plan §12.4 rows 1–2 "Local box contract", plus the `verify` provider of
@@ -19,8 +20,8 @@ import type { ProviderEndpoint } from "./config";
  *    carries at most the HTTP status code; nothing else travels out, so nothing can leak into a
  *    run record, a log line or an employee-visible message.
  * 2. **`possiblyBilled` is decided by the one party that knows whether the request was sent.** A
- *    connection failure that never left the process is free; a timeout or a 5xx after the request
- *    was sent may already be spent (§12.3, "ambiguous timeouts count as potentially billed").
+ *    connection that was certainly never made is free; any other connection error, a timeout or a
+ *    5xx may already be spent (§12.3, "ambiguous timeouts count as potentially billed"; #703 E3).
  */
 
 export type ProviderFailureKind =
@@ -162,7 +163,26 @@ function classifyThrown(error: unknown): { kind: ProviderFailureKind; possiblyBi
     // The request left the process, so the provider may have generated and billed it (§12.3).
     return { kind: "timeout", possiblyBilled: true };
   }
-  return { kind: "connection", possiblyBilled: false };
+  // Owner, 2026-12-22 (#703 E3): free only when it is certain that no connection was made. An error
+  // that does not say, which is every one the Workers runtime throws, counts as possibly billed.
+  return { kind: "connection", possiblyBilled: !neverConnected(error) };
+}
+
+/** What Node reports when the address was not found or refused the connection: nothing was sent. */
+const NEVER_CONNECTED_CODES: ReadonlySet<unknown> = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN"]);
+
+/**
+ * True only when the cause `fetch` attached names one of those codes. Where several addresses were
+ * tried, every one of them must: a reset on one may have come after the request was sent.
+ */
+function neverConnected(error: unknown): boolean {
+  const cause = error instanceof Error ? error.cause : undefined;
+  if (typeof cause !== "object" || cause === null) return false;
+  const tried: unknown = (cause as { errors?: unknown }).errors;
+  const causes: readonly unknown[] = Array.isArray(tried) && tried.length > 0 ? tried : [cause];
+  return causes.every(
+    (one) => typeof one === "object" && one !== null && NEVER_CONNECTED_CODES.has((one as { code?: unknown }).code),
+  );
 }
 
 async function readOutcomeText(response: Response): Promise<string> {
@@ -355,6 +375,82 @@ export function createWorkersAiAdapter(options: WorkersAiAdapterOptions): Provid
         finishReason: "unknown",
         ...(usage === undefined ? {} : { usage }),
       };
+    },
+  };
+}
+
+export interface WorkersAiEmbeddingAdapterOptions {
+  accountId: string;
+  /** Read per call, as in `createWorkersAiAdapter`; absent means "do not send anything". */
+  apiToken: () => string | undefined;
+  /** The one model this deployment embeds with; the gateway compares it with the index's pin. */
+  route: EmbeddingAdapter["route"];
+  fetchImpl?: FetchImpl;
+}
+
+/** `count` finite, non-zero vectors of exactly `dimensions` values, or undefined. */
+function vectorsOf(reported: unknown, count: number, dimensions: number): number[][] | undefined {
+  if (!Array.isArray(reported) || reported.length !== count) return undefined;
+  const usable = reported.every(
+    (vector) =>
+      Array.isArray(vector) &&
+      vector.length === dimensions &&
+      vector.every((value) => typeof value === "number" && Number.isFinite(value)) &&
+      vector.some((value) => value !== 0),
+  );
+  return usable ? (reported as number[][]) : undefined;
+}
+
+/**
+ * Workers AI text embeddings: `{ text: [...] }` in, `result.data` out, one vector per text. The
+ * documented reply does not name the model, so the pin is held by the model in the URL and by the
+ * vector length. The documented path keeps the model's slashes literal, so only its segments are
+ * encoded. Not yet proven against a recorded staging reply (#396).
+ */
+export function createWorkersAiEmbeddingAdapter(options: WorkersAiEmbeddingAdapterOptions): EmbeddingAdapter {
+  const fetchImpl = options.fetchImpl ?? globalThis.fetch;
+  const { route } = options;
+  const model = route.model.split("/").map((part) => encodeURIComponent(part).replace(/^%40/, "@")).join("/");
+  const url = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(options.accountId)}/ai/run/${model}`;
+
+  return {
+    route,
+    async embed({ texts, timeoutMs }) {
+      const token = options.apiToken();
+      if (token === undefined || token.length === 0) return { ok: false, kind: "provider_denied", possiblyBilled: false };
+      const response = await post(
+        url,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+          body: JSON.stringify({ text: texts }),
+        },
+        timeoutMs,
+        fetchImpl,
+      );
+      if ("failure" in response) return { ok: false, ...response.failure };
+
+      if (!response.ok) {
+        const { kind, possiblyBilled } = classifyStatus(response.status, await readOutcomeText(response));
+        if (response.status === 404) return { ok: false, kind: "route_not_found", possiblyBilled };
+        const refusedKey = response.status === 401 || response.status === 403;
+        return { ok: false, kind: kind === "provider_denied" && !refusedKey ? "request_rejected" : kind, possiblyBilled };
+      }
+      let body: string;
+      try {
+        body = await response.text();
+      } catch (error) {
+        // The timeout covers the body too: a slow reply may be this document's, a cut socket is not.
+        // Either way the provider had answered 200, so the work may be billed.
+        return { ok: false, kind: classifyThrown(error).kind, possiblyBilled: true };
+      }
+      if (body.length === 0) return { ok: false, kind: "empty_reply", possiblyBilled: true };
+      const envelope = asRecord(parseJson(body));
+      const vectors =
+        envelope?.["success"] === true
+          ? vectorsOf(asRecord(envelope["result"])?.["data"], texts.length, route.dimensions)
+          : undefined;
+      return vectors === undefined ? { ok: false, kind: "invalid_output", possiblyBilled: true } : { ok: true, vectors };
     },
   };
 }

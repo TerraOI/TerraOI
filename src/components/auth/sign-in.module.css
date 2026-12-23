@@ -56,7 +56,6 @@
 .tagline {
   margin: 0;
   max-width: 32ch;
-  opacity: 0.85;
 }
 
 @media (max-width: 767px) {
@@ -247,6 +246,15 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
+}
+
+.legalLink {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  min-height: 44px;
+  color: var(--slate);
+  font-size: 0.875rem;
 }
 
 .host {

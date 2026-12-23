@@ -1,3 +1,4 @@
+import Link from "next/link";
 import type { CSSProperties, ReactNode } from "react";
 
 import { PoweredBy } from "@/components/auth/powered-by";
@@ -6,6 +7,7 @@ import { BrandFact } from "@/components/brand/brand-fact";
 
 import { NavDisclosure } from "./nav-disclosure";
 import styles from "./tenant-shell.module.css";
+import { WorkspaceLinks } from "./workspace-links";
 
 const HEX_COLOR = /^#[0-9a-fA-F]{6}$/;
 const FALLBACK = { primary: "#17252B", onPrimary: "#FFFFFF", accent: "#52636B" } as const;
@@ -65,6 +67,7 @@ export function TenantShell({
       </header>
       <nav className={styles.nav} aria-label="Workspace">
         <NavDisclosure>
+          <WorkspaceLinks />
           <section>
             <h2 className={styles.section}>Services</h2>
             <p className={styles.empty}>No services are available.</p>
@@ -74,7 +77,10 @@ export function TenantShell({
             <p className={styles.empty}>No projects are available.</p>
           </section>
         </NavDisclosure>
-        {/* Outside the disclosure: powered-mode attribution stays visible while the nav is closed. */}
+        {/* Outside the disclosure: the legal link and powered-mode attribution stay visible while the nav is closed. */}
+        <Link className={styles.legalLink} href="/legal" prefetch={false}>
+          Legal information
+        </Link>
         {brand.showPoweredBy ? <PoweredBy /> : null}
       </nav>
       <main className={styles.main}>{children}</main>

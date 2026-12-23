@@ -1,6 +1,6 @@
 # T-101c `withTenantRpc`: one call, one transaction, the tenant from `TenantContext` (F03)
 
-Lane: 1 · Week: 2 · Protected: yes (`src/platform/tenancy/`) · Depends on: T-101 (merged), T-102 (the user's access token) · Status: in progress (wyuinline) — **code merged** as [PR #167](https://github.com/TerraOI/TerraOI/pull/167) (2026-11-13), with the publishable key added by #384 (FAQ-0027). Not `done`: the staging read below is owed (T-004 §20.8) and staging deploys are blocked by [#396](https://github.com/TerraOI/TerraOI/issues/396); the acceptance boxes are not yet ticked.
+Lane: 1 · Week: 2 · Protected: yes (`src/platform/tenancy/`) · Depends on: T-101 (merged), T-102 (the user's access token) · Status: in progress (wyuinline) — **code merged** as [PR #167](https://github.com/TerraOI/TerraOI/pull/167) (2026-11-13), with the publishable key added by #384 (FAQ-0027). Not `done`: the staging read below is owed (T-004 §20.8) and staging deploys are blocked by [#396](https://github.com/TerraOI/TerraOI/issues/396); the acceptance boxes are ticked.
 Plan refs: §4.1, §4.3 (lines 245-249), §11 F03; ADR-0003 §7; FAQ-0011; decided in [#163](https://github.com/TerraOI/TerraOI/issues/163)
 
 ## Goal
@@ -33,15 +33,25 @@ callers (`src/platform/knowledge/`, `src/platform/retrieval/`), which switch to 
   keeps a per-process or per-connection scope.
 
 ## Acceptance tests (write first)
-- [ ] positive: the request body carries `p_organisation_id` equal to `ctx.organisationId`, and the other
-      arguments unchanged
-- [ ] negative: an `args` with `p_organisation_id` does not type-check (a `// @ts-expect-error` test)
-- [ ] negative (loopback): the `Authorization` header that crosses the socket is the user's token, and
-      no service-role-shaped value appears in any header or body
-- [ ] negative: `28000` and `42501` map to `tenancy`, never to an empty or `no_accessible_evidence` result
-- [ ] concurrency (F03): two contexts for two tenants, interleaved, each request carries its own
-      organisation, and nothing is shared between them
-- [ ] failure: a network error or 5xx becomes `backend_failure`, with no response text leaked
+Evidence added 2026-12-22: lines in `src/platform/tenancy/tenant-rpc.test.ts` (U) and
+`tenant-rpc.loopback.test.ts` (L), which run in CI's `verify` job, green on main `c39211aa` ([run
+51222486206](https://github.com/TerraOI/TerraOI/actions/runs/51222486206)).
+
+- [x] positive: the request body carries `p_organisation_id` equal to `ctx.organisationId`, and the other
+      arguments unchanged — U `:101` (exact body), U `:116` (caller's args untouched), L `:172`
+- [x] negative: an `args` with `p_organisation_id` does not type-check (a `// @ts-expect-error` test) —
+      U `:142`, with the `@ts-expect-error` at `:147`; U `:155` (a cast past the compiler still cannot
+      pick the tenant)
+- [x] negative (loopback): the `Authorization` header that crosses the socket is the user's token, and
+      no service-role-shaped value appears in any header or body — L `:172` (the header is the user's
+      token), L `:199` (a planted privileged key is in no header or body)
+- [x] negative: `28000` and `42501` map to `tenancy`, never to an empty or `no_accessible_evidence` result
+      — U `:296`, `:306`, `:313` (never an empty page); L `:256`, `:263`
+- [x] concurrency (F03): two contexts for two tenants, interleaved, each request carries its own
+      organisation, and nothing is shared between them — U `:394`, L `:214`; U `:429` (no module-level
+      mutable)
+- [x] failure: a network error or 5xx becomes `backend_failure`, with no response text leaked — U `:346`
+      (500), U `:354` (connection), L `:269` (both, over a socket)
 
 ## Done evidence
 `pnpm verify`; the loopback test output. Staging: one scoped read on `company1-staging.terraoi.app`

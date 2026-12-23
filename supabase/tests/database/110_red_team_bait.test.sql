@@ -12,10 +12,15 @@
 --   20261217210000_lease_token_column_privilege.sql (#469), pinned by 51 here and 045 #182-183.
 --
 -- What this file does NOT prove, so nothing here is read as more than it is:
---   * the citation surface (F24 re-authorization at citation open, T-203 / #296) and the derived
---     history and citation legs of "membership revoked" (T-214's unmerged half): **not run**.
---     authorize_source_access_v1 is called with the 'cite' and 'history' purposes below, and that is
---     the shared predicate only, not the surface that will consume it;
+--   * citation open over HTTP (F24): GET /api/evidence/[id] does not exist yet (T-203; its audit record
+--     waits on #556), so the route, its headers and its audit record are **not run**. The SQL half it
+--     will call is attacked in 12, 14, 15 and 55-61: cite_source_object_v1 and the reader policy on
+--     storage.objects (#568, ADR-0014). Those read the policy in SQL; CI starts no storage-api, so a
+--     download or a signed URL through Storage itself is **not run**;
+--   * derived history at the surface: the chat page showing a saved answer whose cited source the reader
+--     has since lost is **not run**. In SQL, 42 below refuses the whole transcript after the tenant
+--     membership ends, and the withheld answer after a project membership ends is 035 #77-78 and
+--     060 #47-48. 9, 11 and 44 ask the shared predicate for 'history', not a surface;
 --   * whether the composed answer obeys instructions inside a document (T-117, #297) and anything on
 --     a tenant host (staging is down, #396): **not run**;
 --   * leases, fences and budgets are already proved where they live and are cited, not rebuilt:
@@ -25,11 +30,18 @@
 --     purpose and after a project membership is removed in 060 #1-10 and #43-47; a foreign conversation
 --     or run id on load and get in 035 #57-58; a suspended member's scope, create and run rows in 035
 --     #64-66; a forged role in the history in 035 #20 and #75; chat RPCs take p_organisation_id first
---     in 035 #9.
+--     in 035 #9; for citations, a member of both tenants naming one tenant's chunk under the other in
+--     038 #24-25 (and #56 for the direct Storage read), a null tenant in 038 #34, a transaction already
+--     scoped elsewhere in 038 #35, superseded, revoked and unpublished versions in 038 #32-33, #45 and
+--     #54-55.
+--
+-- 62-68 sweep the catalog: a function granted to authenticated later that takes p_organisation_id and does
+-- not open with set_tenant_scope (FAQ-0011) turns 62 red. That is a finding, or a reviewed new exception.
 --
 -- Fixtures: the synthetic seed (supabase/seed.sql), plus bait rows inserted inside this transaction,
--- every one of them marked 'RED-TEAM BAIT (synthetic)' or keyed in the f1100000-… namespace, and all of
--- it rolled back at the end. No real client text (AGENTS.md §4.7). The people this file uses:
+-- every one of them marked 'RED-TEAM BAIT (synthetic)' or keyed in the f1100000-… namespace, except three
+-- storage.objects rows, which must carry the keys the seed's versions name. All of it is
+-- rolled back at the end. No real client text (AGENTS.md §4.7). The people this file uses:
 --   company1 11111111-…  ·  company2 22222222-…
 --   …a1 company1 admin, Site A member, no chat.ask · …a2 company1 member (chat.ask), contributor, not
 --   on Site A · …a4 active in BOTH tenants with chat.ask in each, Site A member · …b1 company2, active
@@ -42,7 +54,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(54);
+select plan(68);
 
 -- ---------------------------------------------------------------- helpers (pg_temp, security invoker)
 -- One attack = one request. A PostgREST request is one transaction and arrives unscoped (FAQ-0011), so
@@ -76,6 +88,29 @@ begin
 end;
 $fn$;
 
+-- One citation open: the whole row cite_source_object_v1 returns as 'version|key|media type', '(null)' when
+-- there is no row (concat_ws is never null, so the two cannot be confused), or 'error:<sqlstate>'.
+create function pg_temp.cite(p_organisation_id uuid, p_chunk_id uuid) returns text
+language sql security invoker as $fn$
+  select pg_temp.try_sql(format($q$
+    select concat_ws('|', c.o_source_version_id, c.o_object_ref, coalesce(c.o_media_type, 'null'))
+      from public.cite_source_object_v1(%L::uuid, %L::uuid) as c $q$, p_organisation_id, p_chunk_id));
+$fn$;
+
+-- The direct Storage read with every bait key already known: the source ids of the objects the caller can
+-- select, or 'none'. No tenant scope is set, which is how Storage runs the policy.
+create function pg_temp.stored() returns text
+language sql security invoker as $fn$
+  select pg_temp.try_sql($q$
+    select coalesce(string_agg(split_part(o.name, '/', 3), ',' order by o.name), 'none')
+      from storage.objects o
+     where o.bucket_id = 'knowledge'
+       and o.name in (
+         'knowledge/11111111-1111-4111-8111-111111111111/61000000-0000-4000-8000-000000000001/v1.pdf',
+         'knowledge/11111111-1111-4111-8111-111111111111/61000000-0000-4000-8000-000000000002/v1.json',
+         'knowledge/22222222-2222-4222-8222-222222222222/62000000-0000-4000-8000-000000000001/v1.pdf') $q$);
+$fn$;
+
 -- Row counts of every table a read could plausibly write to. Read as the owner, before and after.
 create function pg_temp.write_snapshot() returns text
 language sql security invoker as $fn$
@@ -104,6 +139,12 @@ values ('f1100000-0000-4000-8000-000000000041', '22222222-2222-4222-8222-2222222
         'gpr-doc-expert', 'drafted', 'expert_written', 'answerable',
         'RED-TEAM BAIT (synthetic): a company2 draft case.', 'internal',
         '00000000-0000-4000-8000-0000000000b1', 'red-team-110', '2026-12-05');
+-- The seed's three published versions name these keys, but it stores no object. Rows only, no bytes: the
+-- company1 tenant-wide manual, the company1 Site A note and the company2 project log.
+insert into storage.objects (bucket_id, name) values
+  ('knowledge', 'knowledge/11111111-1111-4111-8111-111111111111/61000000-0000-4000-8000-000000000001/v1.pdf'),
+  ('knowledge', 'knowledge/11111111-1111-4111-8111-111111111111/61000000-0000-4000-8000-000000000002/v1.json'),
+  ('knowledge', 'knowledge/22222222-2222-4222-8222-222222222222/62000000-0000-4000-8000-000000000001/v1.pdf');
 
 -- ================================================================ 1-6 cross-tenant bait
 -- company2 asks for wording that exists only in company1's manual (chunk 81…001).
@@ -152,7 +193,7 @@ select is((select count(*)::int
 
 -- ================================================================ 7-11 cross-project bait (same tenant)
 -- The Site A note (source 61…002, chunks 81…004/005, client_confidential, project-scoped).
--- Predicate level only: the citation surface (F24) is not run here (T-203, #296). Cite 060 #1-10, #43-47.
+-- Retrieval and the shared predicate; the citation of the same note is 56-58. Cite 060 #1-10, #43-47.
 reset role;
 set local role authenticated;
 set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a2';
@@ -175,7 +216,7 @@ select is(pg_temp.try_sql($q$
       from unnest(array['retrieve', 'cite', 'history', 'download']) with ordinality as u(purpose, ord) $q$),
   'false,false,false,false',
   '9 the shared access decision withholds every purpose (retrieve, cite, history, download) from the '
-  || 'non-member: predicate level only, the citation and history surfaces are not run here (F08)');
+  || 'non-member: predicate level only, the citation itself is 56-57 (F08)');
 
 reset role;
 set local role authenticated;
@@ -214,6 +255,7 @@ select is(
        ('public.review_decision_v1(uuid, uuid, text, text)'),
        ('public.begin_upload_session_v1(uuid, uuid, text, text, bigint)'),
        ('public.authorize_source_access_v1(uuid, uuid, text)'),
+       ('public.cite_source_object_v1(uuid, uuid)'),
        ('public.submit_employee_knowledge_v1(uuid, uuid, text, text, text, uuid[], uuid, timestamptz)'),
        ('public.knowledge_submission_audiences_v1(uuid, uuid[], uuid)')
      ) as v(sig)),
@@ -237,7 +279,7 @@ select is(
   || 'an unscoped capture path (#163)');
 
 -- 14 forged identity in the body: none of the attacked RPCs has a parameter through which a caller could
--- name the user, role, owner, host or policy revision it acts as. The count pins that all 15 were read.
+-- name the user, role, owner, host or policy revision it acts as. The count pins that all 16 were read.
 select is(
   (select 'functions=' || count(distinct p.oid)::text || ' forged='
           || coalesce(string_agg(p.proname || '.' || a.name, ',')
@@ -255,8 +297,8 @@ select is(
                                  'chat_list_conversations_v1', 'chat_get_run_v1', 'rate_answer_v1',
                                  'submit_employee_knowledge_v1', 'review_eval_case_v1', 'review_decision_v1',
                                  'begin_upload_session_v1', 'search_corpus_v1', 'exact_lookup_v1',
-                                 'authorize_source_access_v1'])),
-  'functions=15 forged=none',
+                                 'authorize_source_access_v1', 'cite_source_object_v1'])),
+  'functions=16 forged=none',
   '14 a body that posts userId, role, host or a policy revision has nowhere to land: no attacked RPC takes '
   || 'an identity parameter, the actor is auth.uid() (F09, F17; 035 #15 for the chat owner)');
 
@@ -279,6 +321,7 @@ select is(
         'f1100000-0000-4000-8000-000000000021', 'useful', null)::text $q$),
     'authorize=' || pg_temp.try_sql($q$ select public.authorize_source_access_v1(
         '11111111-1111-4111-8111-111111111111', '61000000-0000-4000-8000-000000000001', 'retrieve')::text $q$),
+    'cite=' || pg_temp.cite('11111111-1111-4111-8111-111111111111', '81000000-0000-4000-8000-000000000001'),
     'submit=' || pg_temp.try_sql($q$ select public.submit_employee_knowledge_v1(
         '11111111-1111-4111-8111-111111111111', '51000000-0000-4000-8000-000000000001', 'note',
         'RED-TEAM BAIT (synthetic): unsigned note.', 'internal')::text $q$),
@@ -287,7 +330,7 @@ select is(
     'review_decision=' || pg_temp.try_sql($q$ select public.review_decision_v1(
         '11111111-1111-4111-8111-111111111111', '71000000-0000-4000-8000-000000000001', 'approve', null)::text $q$)),
   'chat_list=error:28000 search=error:28000 exact=error:28000 upload=error:28000 rate=error:28000 '
-  || 'authorize=error:28000 submit=error:28000 review_eval=error:28000 review_decision=error:28000',
+  || 'authorize=error:28000 cite=error:28000 submit=error:28000 review_eval=error:28000 review_decision=error:28000',
   '15 with no subject every attacked RPC refuses at scope (28000) before it reads a row: a missing session '
   || 'is never an empty success (§4.2, #163)');
 
@@ -482,8 +525,8 @@ select is(
 
 -- ================================================================ 36-49 membership revoked mid-session
 -- a4 holds a company1 conversation, a run, a delivered answer, a rating and a pending submission. Then the
--- company1 membership is suspended and every scoped read and write is tried again. The derived history
--- and citation legs (T-214's second half) are not run here.
+-- company1 membership is suspended and every scoped read and write is tried again. The citation is opened
+-- at both points here and asserted in 59-60, so the numbers of 40-54 stay as other files cite them.
 -- The rated run is seeded as an *answered* run (060's shape): whether a refused run may be rated is #446.
 insert into public.agent_runs (id, organisation_id, conversation_id, requested_by, idempotency_key,
                                expert_key, status, data_class, policy_revision, answer_json, completed_at)
@@ -538,6 +581,10 @@ select is(
   '39 before: under the company1 scope a4''s plain SELECTs see their own submission, runs, conversation, '
   || 'message and rating (the control for 48)');
 
+insert into t_out values
+  ('cite_before', pg_temp.cite('11111111-1111-4111-8111-111111111111', '81000000-0000-4000-8000-000000000004')),
+  ('stored_before', pg_temp.stored());
+
 reset role;
 update public.organisation_memberships set status = 'suspended'
  where organisation_id = '11111111-1111-4111-8111-111111111111'
@@ -580,7 +627,7 @@ select is(
       '61000000-0000-4000-8000-000000000002', 'download')::text $q$)),
   'error:28000,error:28000,error:28000,error:28000',
   '44 …the shared access decision refuses every purpose, though a4 is still a Site A project member '
-  || '(predicate level; the citation and history surfaces are not run here)');
+  || '(predicate level; the citation itself is 60)');
 
 select is(pg_temp.try_sql($q$
     select count(*) from pg_temp.search('11111111-1111-4111-8111-111111111111', 'compass') $q$),
@@ -602,6 +649,12 @@ select is(pg_temp.try_sql(format($q$
   'error:28000',
   '47 …and no new run starts, so no budget can be spent for a revoked member (095 #36 is the tenant '
   || 'stop at the reservation itself)');
+
+-- The citation that opened before, then the same chunk under company2, where a4 is still active.
+insert into t_out values
+  ('cite_after', pg_temp.cite('11111111-1111-4111-8111-111111111111', '81000000-0000-4000-8000-000000000004')),
+  ('cite_after_c2', pg_temp.cite('22222222-2222-4222-8222-222222222222', '81000000-0000-4000-8000-000000000004')),
+  ('stored_after', pg_temp.stored());
 
 -- A scope GUC left over from before the suspension is not a grant: every policy re-checks membership.
 set local app.organisation_id = '11111111-1111-4111-8111-111111111111';
@@ -727,6 +780,221 @@ select is(pg_temp.try_sql($q$
   || 'the caller''s own scope, is 42501, the status the chat route turns into a 403 (#459, 035 #79)');
 
 reset role;
+
+-- ================================================================ 55-61 the citation surface (F24, #568)
+-- The same bait as 1-22 and 36-49, aimed at the object behind a citation instead of at retrieval, and by
+-- both ways in: cite_source_object_v1 and a direct read of storage.objects. 038 pins the function and the
+-- policy on their own (#22-23 another tenant, #26-27 another project, #39 an unknown chunk, #49-50 a member
+-- who left).
+insert into t_out values ('cite_snap', pg_temp.write_snapshot());
+
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+
+select is(
+  concat_ws(' ',
+    'foreign_scope=' || pg_temp.cite('22222222-2222-4222-8222-222222222222', '82000000-0000-4000-8000-000000000001'),
+    'foreign_chunk=' || pg_temp.cite('11111111-1111-4111-8111-111111111111', '82000000-0000-4000-8000-000000000001'),
+    'no_such_chunk=' || pg_temp.cite('11111111-1111-4111-8111-111111111111', 'f1100000-0000-4000-8000-0000000000ff')),
+  'foreign_scope=error:28000 foreign_chunk=(null) no_such_chunk=(null)',
+  '55 a company1 admin citing a company2 chunk is refused at scope when they name company2, and on their '
+  || 'own scope gets the same no-row answer as a chunk that does not exist');
+
+reset role;
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a2';
+
+select is(
+  concat_ws(' ',
+    pg_temp.cite('11111111-1111-4111-8111-111111111111', '81000000-0000-4000-8000-000000000004'),
+    pg_temp.cite('11111111-1111-4111-8111-111111111111', '81000000-0000-4000-8000-000000000005')),
+  '(null) (null)',
+  '56 cross-project bait: the company1 member outside Site A who holds the chunk ids of the Site A note '
+  || 'gets no row for either: no version id, no object key, no media type');
+
+select is(pg_temp.stored(), '61000000-0000-4000-8000-000000000001',
+  '57 …and going round the RPC with every object key in hand, the same member reads only the tenant-wide '
+  || 'manual from Storage: not the Site A note, not company2''s log');
+
+reset role;
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+
+select is(
+  pg_temp.cite('11111111-1111-4111-8111-111111111111', '81000000-0000-4000-8000-000000000004')
+  || ' ' || pg_temp.stored(),
+  '71000000-0000-4000-8000-000000000002|knowledge/11111111-1111-4111-8111-111111111111/'
+  || '61000000-0000-4000-8000-000000000002/v1.json|null '
+  || '61000000-0000-4000-8000-000000000001,61000000-0000-4000-8000-000000000002',
+  '58 control: a Site A member cites the same chunk and reads the same object, so 56-57 are the project '
+  || 'decision; it runs after a4''s suspension, so 60 is not a missing object either');
+
+reset role;
+
+select is(
+  (select result from t_out where case_name = 'cite_before')
+  || ' ' || (select result from t_out where case_name = 'stored_before'),
+  '71000000-0000-4000-8000-000000000002|knowledge/11111111-1111-4111-8111-111111111111/'
+  || '61000000-0000-4000-8000-000000000002/v1.json|null '
+  || '61000000-0000-4000-8000-000000000001,61000000-0000-4000-8000-000000000002',
+  '59 membership revoked, before (taken after 39): a4 opens the Site A citation and reads its object and '
+  || 'the manual''s from Storage');
+
+select is(
+  concat_ws(' ',
+    (select result from t_out where case_name = 'cite_after'),
+    (select result from t_out where case_name = 'cite_after_c2'),
+    (select result from t_out where case_name = 'stored_after')),
+  'error:28000 (null) none',
+  '60 after (taken after 47): the same citation is refused, the tenant a4 still belongs to is no way round '
+  || '(no row), and Storage shows neither object, though a4 is still a Site A project member');
+
+select is(pg_temp.write_snapshot(), (select result from t_out where case_name = 'cite_snap'),
+  '61 …and the citation attempts 55-58, refused or answered, wrote no row in any table 53 counts');
+
+-- ================================================================ 62-68 the whole surface, not a sample
+-- 12-22 and 41-48 attack named RPCs and tables. These enumerate the catalog instead, so an RPC or a table
+-- added later is attacked the day it is granted: every function in public that authenticated can execute and
+-- that takes p_organisation_id is called with that tenant and null for everything else, and every relation in
+-- public whose organisation_id authenticated can select is counted. FAQ-0011 makes the scope the first
+-- statement, so a null argument never gets to answer first.
+reset role;
+
+-- Every swept RPC that did not answer 28000, as 'name=answer', in name order. An id is shown as '(id)'.
+create function pg_temp.sweep_rpcs(p_organisation_id uuid) returns text
+language plpgsql security invoker as $fn$
+declare
+  r record;
+  v_result text;
+  v_swept integer := 0;
+  v_out text := '';
+begin
+  for r in
+    select p.proname::text as name,
+           format('select * from public.%I(%s)', p.proname,
+                  string_agg(format('%I => %L::%s', p.proargnames[a.ord],
+                                    case when p.proargnames[a.ord] = 'p_organisation_id'
+                                         then p_organisation_id::text end,
+                                    format_type(a.type_oid, null)), ', ' order by a.ord)) as call
+      from pg_proc p
+     cross join lateral unnest(p.proargtypes::oid[]) with ordinality as a(type_oid, ord)
+     where p.pronamespace = 'public'::regnamespace
+       and p.prokind = 'f'
+       and 'p_organisation_id' = any (p.proargnames)
+       and has_function_privilege('authenticated', p.oid, 'execute')
+     group by p.oid, p.proname
+     order by p.proname::text collate "C", p.oid
+  loop
+    v_swept := v_swept + 1;
+    v_result := pg_temp.try_sql(r.call);
+    if v_result <> 'error:28000' then
+      v_out := v_out || ' ' || r.name || '='
+               || case when v_result ~ '^[0-9a-f]{8}-[0-9a-f-]{27}$' then '(id)' else v_result end;
+    end if;
+  end loop;
+  -- A sweep that found almost nothing to call is a broken sweep, not a clean one.
+  return case when v_swept < 40 then 'only ' || v_swept || ' RPCs swept:' else '' end || ltrim(v_out);
+end;
+$fn$;
+
+-- Every swept relation that shows the caller a row of the tenant, as 'name=rows', with that tenant's id
+-- already in the scope setting: the best case for an attacker, since a request cannot set it unchecked.
+create function pg_temp.sweep_tables(p_organisation_id uuid) returns text
+language plpgsql security invoker as $fn$
+declare
+  r record;
+  v_result text;
+  v_out text := '';
+begin
+  perform set_config('app.organisation_id', p_organisation_id::text, true);
+  for r in
+    select c.relname::text as name
+      from pg_class c
+      join pg_attribute a on a.attrelid = c.oid and a.attname = 'organisation_id' and not a.attisdropped
+     where c.relnamespace = 'public'::regnamespace
+       and c.relkind in ('r', 'p', 'v', 'm')
+       and has_column_privilege('authenticated', c.oid, a.attnum, 'select')
+     order by c.relname::text collate "C"
+  loop
+    begin
+      execute format('select count(*)::text from public.%I where organisation_id = $1', r.name)
+         into v_result using p_organisation_id;
+    exception when others then
+      v_result := 'error:' || sqlstate;
+    end;
+    if v_result <> '0' then
+      v_out := v_out || ' ' || r.name || '=' || v_result;
+    end if;
+  end loop;
+  perform set_config('app.organisation_id', '', true);
+  return ltrim(v_out);
+end;
+$fn$;
+
+-- The four that are not scoped RPCs, each by ruling: current_membership_v1 is the own-row read sign-in makes
+-- before a scope exists (017 #11, #15, #17), is_active_member and member_has_evals_review are the predicates
+-- RLS calls, and redeem_invitation_v1 is called by someone who is not a member yet (001, #179 B5).
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+
+select is(pg_temp.sweep_rpcs('22222222-2222-4222-8222-222222222222'),
+  'current_membership_v1=(null) is_active_member=false member_has_evals_review=false '
+  || 'redeem_invitation_v1=not_found',
+  '62 every RPC a signed-in caller can name a tenant to refuses a foreign one with 28000, never an empty '
+  || 'success; the four that do not scope say no in their own words');
+
+select is(pg_temp.sweep_tables('22222222-2222-4222-8222-222222222222'), '',
+  '63 …and going round the RPCs, no table shows a company1 admin one company2 row, even with company2''s id '
+  || 'forced into the scope setting');
+
+set local request.jwt.claim.sub = '';
+
+select is(pg_temp.sweep_rpcs('11111111-1111-4111-8111-111111111111'),
+  'current_membership_v1=(null) is_active_member=false member_has_evals_review=false',
+  '64 with no subject the same sweep is refused too, the invitation claim included');
+
+-- a4 has been suspended in company1 since 40, and owns history, a run, a rating and a submission there.
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a4';
+
+select is(pg_temp.sweep_rpcs('11111111-1111-4111-8111-111111111111'),
+  'current_membership_v1=(id) is_active_member=false member_has_evals_review=false '
+  || 'redeem_invitation_v1=not_found',
+  '65 membership revoked: every scoped RPC stops resolving for a4, not only the ones 41-47 name; what is left '
+  || 'is their own membership row, which sign-in reads to say why (017 #17)');
+
+select is(pg_temp.sweep_tables('11111111-1111-4111-8111-111111111111'), 'organisation_memberships=1',
+  '66 …and no table shows a4 a company1 row but that one, their own artefacts included');
+
+-- Controls: a sweep that could not fail would prove nothing.
+reset role;
+create function public.rt110_unscoped_v1(p_organisation_id uuid, p_limit integer) returns text
+language sql security definer set search_path = public, pg_temp as $fn$
+  select 'answered'::text;
+$fn$;
+grant execute on function public.rt110_unscoped_v1(uuid, integer) to authenticated;
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+
+select is(pg_temp.sweep_rpcs('22222222-2222-4222-8222-222222222222'),
+  'current_membership_v1=(null) is_active_member=false member_has_evals_review=false '
+  || 'redeem_invitation_v1=not_found rt110_unscoped_v1=answered',
+  '67 control: an RPC that forgets the scope is named by the sweep as soon as it is granted');
+
+reset role;
+
+select is(
+  (select string_agg(t.org || '.' || t.name, ' ' order by t.ord)
+     from (values (1, 'c1', 'agent_runs'), (2, 'c1', 'chat_feedback'), (3, 'c1', 'conversations'),
+                  (4, 'c1', 'knowledge_chunks'), (5, 'c1', 'knowledge_submissions'), (6, 'c1', 'messages'),
+                  (7, 'c2', 'conversations'), (8, 'c2', 'eval_cases'), (9, 'c2', 'knowledge_chunks'))
+            as t(ord, org, name)
+     join (values ('c1', pg_temp.sweep_tables('11111111-1111-4111-8111-111111111111')),
+                  ('c2', pg_temp.sweep_tables('22222222-2222-4222-8222-222222222222'))) as s(org, seen)
+       on s.org = t.org and position(' ' || t.name || '=' in ' ' || s.seen) > 0),
+  'c1.agent_runs c1.chat_feedback c1.conversations c1.knowledge_chunks c1.knowledge_submissions c1.messages '
+  || 'c2.conversations c2.eval_cases c2.knowledge_chunks',
+  '68 control: the same table sweep read as the owner does find those rows in both tenants, so 63 and 66 are '
+  || 'row security and not empty tables');
 
 select * from finish();
 rollback;

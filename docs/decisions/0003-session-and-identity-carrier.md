@@ -1,6 +1,6 @@
 # ADR-0003 The session and the identity carrier (#37, T-102)
 
-Status: **accepted** — the supervisor's decision, given in chat on 2026-11-13; B1 of the [#171 review](https://github.com/TerraOI/TerraOI/pull/171#issuecomment-6840937458) asked for this acceptance before that PR merged, and it reaches `main` through [#175](https://github.com/TerraOI/TerraOI/pull/175). Accepted as amended, **including §3b**: the own-row membership read sets no tenant scope, and that exception is now approved rather than proposed. · Date: 2026-11-06 · Amended: 2026-11-12 (#75); 2026-11-13 (§3b, the two pre-activation reads, from the #171 review); 2026-11-20 (§3a the sixth function, §3b the host-keyed Entra issuer read, §4 reset revocation: #182, #184, #185) · Deciders: supervisor ([#37](https://github.com/TerraOI/TerraOI/issues/37), comment `6693315053`, 2026-11-06T19:17:09Z; [#75](https://github.com/TerraOI/TerraOI/issues/75), 2026-11-08T23:16:53Z; acceptance given in chat, 2026-11-13); Lane 1 authored
+Status: **accepted** — the supervisor's decision, given in chat on 2026-11-13; B1 of the [#171 review](https://github.com/TerraOI/TerraOI/pull/171#issuecomment-6840937458) asked for this acceptance before that PR merged, and it reaches `main` through [#175](https://github.com/TerraOI/TerraOI/pull/175). Accepted as amended, **including §3b**: the own-row membership read sets no tenant scope, and that exception is now approved rather than proposed. · Date: 2026-11-06 · Amended: 2026-11-12 (#75); 2026-11-13 (§3b, the two pre-activation reads, from the #171 review); 2026-11-20 (§3a the sixth function, §3b the host-keyed Entra issuer read, §4 reset revocation: #182, #184, #185); 2026-12-22 (§3b, the yes/no read behind the Microsoft button: #557, decided 2026-12-18); 2026-12-22 (§5, a refused or failed token refresh and a save that throws: #641, #772) · Deciders: supervisor ([#37](https://github.com/TerraOI/TerraOI/issues/37), comment `6693315053`, 2026-11-06T19:17:09Z; [#75](https://github.com/TerraOI/TerraOI/issues/75), 2026-11-08T23:16:53Z; acceptance given in chat, 2026-11-13); Lane 1 authored
 Plan refs: §4.1 (host resolution), §4.2 (authn, cookies, CSRF, cross-host replay), §4.3 (RLS and scoped access), §6.1 (identity/access), §20.8 (human steps); F02, F05; TOI-ADR-15
 Depends on: ADR-0001 (contracts), ADR-0002 (the unexposed-schema + least-privilege-login precedent)
 Amendment: [#75](https://github.com/TerraOI/TerraOI/issues/75) — **how the Worker reaches the session row** (answered: Hyperdrive + `toi_session_worker`; see §3a)
@@ -125,6 +125,17 @@ The Worker passes the host from `request.url`. The grant is `authenticated` only
 is not distinguishable from a tenant with no issuers. What stays visible is what a visitor of that
 host could learn by starting a sign-in there.
 
+**A pre-sign-in companion ([#557](https://github.com/TerraOI/TerraOI/issues/557), decided 2026-12-18):
+whether Microsoft sign-in is offered on the routed host.** `entra_sign_in_available_v1(p_host text)`
+returns one boolean: whether the tenant behind the host has at least one allowed Entra issuer. The
+issuer list is the one source of truth for whether Microsoft sign-in can work, so it also decides
+whether the login page shows the button, and the button stays hidden until provisioning adds an issuer.
+The read has the guards of the issuer read above and is keyed on the host alone. An unknown host, an
+inactive one, a suspended organisation and a tenant with no issuers all answer `false`. It never
+returns an issuer id, and the issuer read stays closed to `anon`. The grant is `anon` only: the login
+page asks before sign-in with the publishable key, even when the browser holds a session, so
+`authenticated` has no caller.
+
 This is deliberately narrow. When the page path wires its `TenancyStore` for real, that store's
 `findMembership(organisationId, userId)` should lose its user argument too, and any new read that
 runs *after* a context exists goes through `withTenantRpc`, not here.
@@ -151,21 +162,49 @@ means "the revocation ran", including when zero rows were revoked
 
 - The access token is used while live; inside a 60-second skew before `token_expires_at` the Worker refreshes
   it with the stored refresh token (`grant_type=refresh_token`, anon/publishable key only).
+- Chat uses a 10-minute (600 s) skew instead ([#684](https://github.com/TerraOI/TerraOI/issues/684)). A run
+  reads one token and uses it again for the check before delivery and for saving the answer, and from the
+  configured limits (not measured) it can take about 4 minutes. The chat session reader passes the margin,
+  so chat requests and answer ratings both get it; every other caller keeps 60 seconds. The fallback
+  rule below applies, so a run that starts on the stored token may still end as `unavailable`. A
+  sign-out during a run is not noticed by this change. A release that raises the stage deadline or adds
+  model stages must revisit the margin.
 - Supabase rotates the refresh token on use, so the new pair **overwrites** the old one in the same row
   (`rotate_session_tokens_v1` updates only a row that is still live and returns whether it did). The session
   id, the row key and the cookie never change, so a live browser is not signed out by a rotation.
 - A rotation that loses a race with a sign-out is reported as revoked and is not written back.
 - Every server path that carries the user's identity reads the pair through `readLiveSessionTokens`
-  ([#529](https://github.com/TerraOI/TerraOI/issues/529)). When a refresh is refused or fails, it reads the
-  row again and serves that pair only if its access token has not expired. This covers a provider blip
-  inside the skew, and two requests racing on one refresh token: the refused one picks up the other's
-  write-back. If the re-read comes before that write lands, that one request answers `refresh_failed`.
-  An expired access token is never handed out, and every session guard runs again on the re-read.
+  ([#529](https://github.com/TerraOI/TerraOI/issues/529)). The rule for a refresh that does not produce a
+  saved pair is the [#641 ruling](https://github.com/TerraOI/TerraOI/issues/641#issuecomment-7974969635),
+  which also settles [#772](https://github.com/TerraOI/TerraOI/issues/772#issuecomment-7974970065):
+  - **Refused or failed.** Only a 400 from the refresh call means Supabase refused the refresh token:
+    `refresh_refused`. A timeout or transport error, a rejected API key (401 or 403), 409, 429, 5xx and a
+    malformed or cut-off reply are temporary faults: `refresh_failed`.
+  - **One fallback.** After a refused refresh, a failed refresh or a save that throws, the row is read
+    again and its pair is served only if that access token has not expired. Otherwise the answer is the
+    original reason, or the reason the re-read gives when a session guard refuses it; a store that is
+    still down is `store_failure`. This covers a provider blip inside the skew, and two requests racing
+    on one refresh token: the refused one picks up the other's write-back. An expired access token is
+    never handed out, and every session guard runs again on the re-read.
+  - **A save that returns `false` stays `revoked`**, with no fallback. The save is never retried:
+    Supabase accepts a used refresh token while it is the parent of the active one and returns the active
+    one, so the next refresh recovers ([docs](https://supabase.com/docs/guides/auth/sessions)).
+  - **One mapping for every surface**, `tenantFailureForTokenRejection` in `session.ts`: chat, answer
+    ratings, the chat page, forms, admin and the three knowledge adapters use it. `refresh_refused`, and
+    every rejection that means there is no live session, is `no_session` (401 or a redirect to sign in).
+    `refresh_failed`, `store_failure` and `undecryptable` are `backend_failure` (503). So in a provider
+    outage these surfaces say "temporarily unavailable" instead of sending people to sign in, which would
+    fail too (accepted in the ruling).
+  - **The login page** treats `refresh_refused` as signed out: the normal form, with no "unavailable"
+    notice. The set-password pages are unchanged.
+  - **Not verified:** the 400 is read from Supabase's current public source. The hosted project may run
+    another version or settings, so staging checks a refused refresh once.
 - The session's own lifetime is fixed at issue: refreshing tokens does **not** extend `expires_at`. 8 hours is
   the theft window; a longer stay means a new sign-in, not a sliding cookie.
 - Retention: expired rows and rows revoked more than the grace interval ago are deleted by
-  `prune_expired_sessions_v1`; wiring it to `pg_cron` is a §20.8 human step, mirroring
-  `intake.prune_pilot_inquiries()`.
+  `prune_expired_sessions_v1`. `pg_cron` runs it daily at 03:37 UTC with the default 7-day grace
+  interval, scheduled by `20261223010000_session_prune_cron.sql`
+  ([#562](https://github.com/TerraOI/TerraOI/issues/562)); no manual step is needed.
 
 ### 6. The encryption key: binding and lifetime
 

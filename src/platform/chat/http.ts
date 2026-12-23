@@ -1,13 +1,16 @@
+import { ChatRequest } from "@/contracts/chat";
 import type { TenantContext } from "@/contracts/tenant-context";
+import type { LoadExpertRelease } from "@/platform/agents/expert-release-db";
 import { readCappedBody } from "@/platform/identity/http-response";
 import { SAFE_FAILURE_MESSAGE, type TenantFailureReason } from "@/platform/tenancy/resolve-tenant-context";
 
-import type { ChatRunDeps, ChatRunOutcome } from "./run-chat";
+import type { ChatPreparation, ChatRunDeps, ChatRunOutcome } from "./run-chat";
 import { prepareChat, streamChat } from "./run-chat";
 import { readChatEnvelope, type EnvelopeRejection } from "./envelope";
 import { createFrameChannel, sseResponse } from "./stream";
-import { resolveExpertAccess } from "./experts";
+import { resolveExpertAccess, type ExpertAccess } from "./experts";
 import type { ExpertCatalog, RefusalNotice } from "./deps";
+import { ExpertCatalogUnavailable } from "./expert-catalog";
 import { STORE_MESSAGE, type StoreFailure } from "./store";
 
 /**
@@ -31,7 +34,8 @@ import { STORE_MESSAGE, type StoreFailure } from "./store";
  *    an unpermitted expert, or a conversation, question, run or resume step the store refuses, gets a
  *    status code rather than a 200 that ends with nothing in it (#459). `prepareChat` checks the expert
  *    again, because it is the place the run is actually made — that duplicate is deliberate, not an
- *    accident of layering. A store refusal maps through `STORE_STATUS` with `STORE_MESSAGE`'s sentence.
+ *    accident of layering. Grants that cannot be read are a 503, never a 403. A store refusal maps
+ *    through `STORE_STATUS` with `STORE_MESSAGE`'s sentence.
  * 5. **Status codes stop mattering once bytes flow.** After the SSE response is returned, everything
  *    is reported in frames and the run's outcome for logs; a store failure after the first frame ends
  *    in a claim-free `unavailable` template frame, it does not rewrite the status.
@@ -46,8 +50,16 @@ export const CHAT_ENVELOPE_MESSAGE: Record<EnvelopeRejection, string> = {
   invalid_question: "That question cannot be used as sent.",
 };
 
-/** A request body bigger than a chat turn can need. Checked before it is parsed. */
-export const MAX_CHAT_BODY_BYTES = 64 * 1024;
+/** The contract's own question limit. Were it ever removed, 0 keeps the cap closed, not unbounded. */
+const MAX_QUESTION_CHARS = ChatRequest.shape.message.shape.text.maxLength ?? 0;
+
+/**
+ * A request body bigger than a chat turn can need, checked before it is parsed. Derived from the
+ * question limit so every valid question fits, as `MAX_FEEDBACK_BODY_BYTES` is (PR #309 Round 1 B1):
+ * at most 4 UTF-8 bytes per character, doubled as headroom for JSON escaping (a control character
+ * escapes to six bytes, `\uXXXX`, which is still under 4 × 2), plus 1 KiB for the ids and keys.
+ */
+export const MAX_CHAT_BODY_BYTES = MAX_QUESTION_CHARS * 4 * 2 + 1024;
 
 export type ChatSessionRead =
   | { ok: true; context: TenantContext; accessToken: string | null }
@@ -57,8 +69,17 @@ export interface ChatHttpDeps {
   /** Routed host + verified session + membership, in the merged `resolveTenantContext` order. */
   session(request: Request): Promise<ChatSessionRead>;
   /** Built per verified context, so the access token in scope is the caller's and nobody else's. */
-  runDeps(context: TenantContext, accessToken: string | null): Omit<ChatRunDeps, "emit" | "grants">;
-  catalog: ExpertCatalog;
+  runDeps(context: TenantContext, accessToken: string | null): Omit<ChatRunDeps, "emit" | "grants" | "loadRelease">;
+  /**
+   * Called once per request, after `session()` (#297 D-2). Both grant reads of a turn use the one
+   * catalog it returns, which reads as this caller.
+   */
+  catalogFor(context: TenantContext, accessToken: string | null): ExpertCatalog;
+  /**
+   * The published-release read over CONFIG_DB (#297 D-3), or `null` when it is unbound. It holds no
+   * token: it is called only for a grant the caller's own read returned, with the context's tenant.
+   */
+  loadRelease: LoadExpertRelease | null;
   /** Keeps a Worker run alive after the handler returns (Cloudflare `ctx.waitUntil`). */
   waitUntil?: (task: Promise<unknown>) => void;
   maxBodyBytes?: number;
@@ -203,13 +224,21 @@ export async function chatRequest(request: Request, deps: ChatHttpDeps): Promise
   }
   const { context, accessToken } = session;
 
+  const catalog = deps.catalogFor(context, accessToken);
+
   // Pre-flight expert check, before any bytes are committed to a stream.
-  const access = await resolveExpertAccess({
-    context,
-    expertKey: envelope.request.expertKey,
-    projectId: envelope.request.projectId ?? null,
-    catalog: deps.catalog,
-  });
+  let access: ExpertAccess;
+  try {
+    access = await resolveExpertAccess({
+      context,
+      expertKey: envelope.request.expertKey,
+      projectId: envelope.request.projectId ?? null,
+      catalog,
+      loadRelease: deps.loadRelease,
+    });
+  } catch (error) {
+    return catalogUnavailable(error);
+  }
   if (!access.ok) {
     const notice: RefusalNotice = access.notice;
     return refused(json(403, { error: notice.key, message: notice.message }), notice.key);
@@ -219,9 +248,15 @@ export async function chatRequest(request: Request, deps: ChatHttpDeps): Promise
   const input = { context, request: envelope.request };
   const baseDeps = {
     ...deps.runDeps(context, accessToken),
-    grants: (ctx: TenantContext) => deps.catalog.grants(ctx),
+    grants: (ctx: TenantContext) => catalog.grants(ctx),
+    loadRelease: deps.loadRelease,
   };
-  const preparation = await prepareChat(input, baseDeps);
+  let preparation: ChatPreparation;
+  try {
+    preparation = await prepareChat(input, baseDeps);
+  } catch (error) {
+    return catalogUnavailable(error);
+  }
   if (!preparation.ok) {
     if ("notice" in preparation) {
       const { notice } = preparation;
@@ -245,6 +280,12 @@ export async function chatRequest(request: Request, deps: ChatHttpDeps): Promise
 
   const sse = sseResponse(channel);
   return { response: sse.response, outcome, refusedFrames: () => sse.refused.length };
+}
+
+/** Grants or the release that could not be read: a 503 before the stream opens. Any other error is not ours to answer. */
+function catalogUnavailable(error: unknown): ChatHandled {
+  if (!(error instanceof ExpertCatalogUnavailable)) throw error;
+  return refused(sessionFailure("backend_failure"), `expert_catalog_${error.kind}`);
 }
 
 function refused(response: Response, reason: string): ChatHandled {

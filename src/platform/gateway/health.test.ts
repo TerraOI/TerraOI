@@ -296,14 +296,14 @@ describe("F37 circuit open/close (plan §12.4 (b))", () => {
     });
     const up = fakeProbe("workers_ai", { healthy: true });
 
-    book.recordFailure("workers_ai", T0);
-    book.recordFailure("workers_ai", T0 + 1);
+    book.recordFailure("workers_ai", T0, "server_error");
+    book.recordFailure("workers_ai", T0 + 1, "server_error");
     expect(book.availability("workers_ai", T0 + 2)).toBe("circuit_open");
 
     // Cooldown alone is half-open: one more failure re-opens; a successful scheduled check clears it.
     // Opened at T0+1 with cooldown 10_000 → half-open at T0+1+10_000.
     expect(book.availability("workers_ai", T0 + 1 + 10_000)).toBe("available");
-    book.recordFailure("workers_ai", T0 + 1 + 10_001);
+    book.recordFailure("workers_ai", T0 + 1 + 10_001, "server_error");
     expect(book.availability("workers_ai", T0 + 1 + 10_002)).toBe(
       "circuit_open",
     );
@@ -327,9 +327,9 @@ describe("F37 circuit open/close (plan §12.4 (b))", () => {
     const sink = new InMemoryHealthObservationSink();
     const probe = fakeProbe("local_box", { healthy: false });
 
-    book.recordFailure("local_box", T0);
-    book.recordFailure("local_box", T0);
-    book.recordFailure("local_box", T0);
+    book.recordFailure("local_box", T0, "server_error");
+    book.recordFailure("local_box", T0, "server_error");
+    book.recordFailure("local_box", T0, "server_error");
     expect(book.snapshot("local_box").state).toBe("open");
 
     // The pass lands exactly when the cooldown has elapsed; the provider is still down.
@@ -389,9 +389,9 @@ describe("F37 circuit open/close (plan §12.4 (b))", () => {
     const sink = new InMemoryHealthObservationSink();
     const probe = fakeProbe("local_box", { healthy: false });
 
-    book.recordFailure("local_box", T0);
-    book.recordFailure("local_box", T0);
-    book.recordFailure("local_box", T0);
+    book.recordFailure("local_box", T0, "server_error");
+    book.recordFailure("local_box", T0, "server_error");
+    book.recordFailure("local_box", T0, "server_error");
     await runScheduledHealthChecks({
       providerKeys: ["local_box"],
       probes: registryOf(probe),
@@ -430,7 +430,7 @@ describe("F37 circuit open/close (plan §12.4 (b))", () => {
       cooldownMs: 60_000,
       checkIntervalMs: INTERVAL,
     });
-    book.recordFailure("local_box", T0);
+    book.recordFailure("local_box", T0, "server_error");
 
     const company1 = selectModelRoute(
       {
@@ -506,7 +506,7 @@ describe("F37 circuit open/close (plan §12.4 (b))", () => {
       cooldownMs: 60_000,
       checkIntervalMs: INTERVAL,
     });
-    book.recordFailure("local_box", T0);
+    book.recordFailure("local_box", T0, "server_error");
     const adapters = registryOf(
       fakeAdapter("local_box", [failed("connection")]),
       fakeAdapter("workers_ai", [answered("ok", "hosted-beta")]),
@@ -551,9 +551,9 @@ describe("F37 circuit open/close (plan §12.4 (b))", () => {
       cooldownMs: 30_000,
       checkIntervalMs: INTERVAL,
     });
-    book.recordFailure("deepseek", T0);
+    book.recordFailure("deepseek", T0, "server_error");
     expect(book.availability("deepseek", T0 + 1)).toBe("available");
-    book.recordFailure("deepseek", T0 + 2);
+    book.recordFailure("deepseek", T0 + 2, "server_error");
     expect(book.availability("deepseek", T0 + 3)).toBe("circuit_open");
     const snap = readHealthSnapshot(book, "deepseek", T0 + 3);
     expect(snap.circuitOpen).toBe(true);

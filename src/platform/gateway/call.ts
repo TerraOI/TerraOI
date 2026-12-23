@@ -10,7 +10,6 @@ import type { ProviderKey } from "@/contracts/keys";
 import type { TenantContext } from "@/contracts/tenant-context";
 
 import {
-  commitRunResult,
   type AttemptOutcome,
   type RunAttemptAudit,
   type RunAuditStore,
@@ -29,6 +28,7 @@ import type {
 } from "./adapters";
 import type { GatewayConfiguration } from "./config";
 import type { HealthWriter } from "./circuit";
+import { hasRepeatedKey } from "./json-keys";
 import type { ProviderSwitchReader, ProviderSwitchState } from "./provider-switch";
 import {
   selectModelRoute,
@@ -88,8 +88,12 @@ export interface OutputSchema<T> {
 }
 
 /**
- * Expert / policy stamps the F22 commit needs. Required whenever `GatewayDeps.runAudit` is set —
- * otherwise the gateway would invent an audit row without knowing which expert answered (§9.4).
+ * Expert / policy stamps of the run a call belongs to. Required whenever `GatewayDeps.runAudit` is
+ * set: a call that cannot say which run it serves is refused `misconfigured_call` before routing.
+ *
+ * The gateway never commits a run result (#616 ruling part 2). Each call only appends its attempts;
+ * chat makes the one commit, after verification (#297 D-9). There is deliberately no setting here
+ * that could make a call record `answered` before the verifier's verdict.
  */
 export interface GatewayRunAuditMeta {
   expertKey: string;
@@ -97,13 +101,6 @@ export interface GatewayRunAuditMeta {
   corpusGenerations: readonly number[];
   policyRevision: number;
   policyRevisionDelivered: number;
-  /**
-   * Whether this call's answer is the run's final one (default true). A run calls the gateway more
-   * than once (compose, then verify / pass 2 under the same `runId`), and a run is committed once:
-   * a non-final call only appends its attempts to the ledger — still before it returns — and the
-   * final call commits the run. Supervisor round 1 on #261.
-   */
-  finalForRun?: boolean;
 }
 
 interface GatewayCallInputBase<T> {
@@ -116,6 +113,12 @@ interface GatewayCallInputBase<T> {
   messages: readonly ModelMessage[];
   maxOutputUnits: number;
   callTimeoutMs: number;
+  /**
+   * A shorter limit for an attempt that is not the last one possible, so a hung provider leaves time
+   * for the next (issue #635). The last provider that can be tried keeps `callTimeoutMs`.
+   * It is a fixed limit: with half the stage, two hung providers still use all of it.
+   */
+  failoverTimeoutMs?: number;
   stageDeadlineMs: number;
   /** The tenant's recorded narrowing, resolved server-side — never from a request (§12.4). */
   tenantPolicy?: Partial<ClearanceMatrix>;
@@ -180,9 +183,9 @@ export interface GatewayDeps {
    */
   freeAllowances?: FreeAllowanceBook;
   /**
-   * Optional F22 audit store (T-313). When set, a successful answer is committed to the attempt
-   * ledger **before** it is returned — a persist failure yields `audit_persist_failed` and nothing
-   * is delivered (§9.3, §12.3).
+   * Optional F22 audit store (T-313). When set, a successful call appends its attempts to the ledger
+   * **before** it returns: a persist failure yields `audit_persist_failed` and no text is returned
+   * (§9.3, §12.3). The run itself is committed by chat, never here (#616 ruling part 2).
    */
   runAudit?: RunAuditStore;
   onProgress?: (event: ProgressEvent) => void;
@@ -271,12 +274,17 @@ const FAILURE_TO_PROGRESS_REASON: Record<
   possibly_truncated: "output_rejected",
 };
 
-/** JSON the model was asked to produce, tolerating a code fence around it. */
+/**
+ * JSON the model was asked to produce, tolerating a code fence around it. A reply that repeats a key
+ * is no reply: `JSON.parse` alone would pick one of two contradicting values (issue #634).
+ */
 function extractStructured(text: string): unknown {
   const trimmed = text.trim();
   const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(trimmed);
   try {
-    return JSON.parse(fenced?.[1] ?? trimmed);
+    const body = fenced?.[1] ?? trimmed;
+    const value: unknown = JSON.parse(body);
+    return hasRepeatedKey(body) ? undefined : value;
   } catch {
     return undefined;
   }
@@ -290,9 +298,10 @@ function attemptIdOf(
 ): string {
   // A (run, chain position) pair is not a call. One position can hold a compose **and** a per-claim
   // verify, and their reservations must not satisfy or double-book each other (§12.3), so the id names
-  // the call. A replay of the same call still deduplicates, which is the property the pair alone
-  // appeared to provide. There is no fallback tag: a verify that cannot say which pass it is gets
-  // refused before anything is reserved (see `callModelGateway`).
+  // the call. A replay of the same call still deduplicates while its reservation is open (a closed
+  // one is to be refused, #605), which is the property the pair alone appeared to provide. There is
+  // no fallback tag: a verify that cannot say which pass it is gets refused before anything is
+  // reserved (see `callModelGateway`).
   const role =
     task === "verify"
       ? `verify:${passTag}`
@@ -312,15 +321,6 @@ function parseWith<T>(
   } catch {
     return undefined;
   }
-}
-
-/** Opaque fingerprint — not a security hash; keeps answer bodies out of the audit store. */
-function answerFingerprintOf(text: string): string {
-  let mix = text.length;
-  for (let i = 0; i < text.length; i += 1) {
-    mix = (mix * 33 + text.charCodeAt(i)) >>> 0;
-  }
-  return `fp:${text.length.toString(16)}:${mix.toString(16)}`;
 }
 
 function toAttemptOutcome(outcome: AttemptRecord["outcome"]): AttemptOutcome {
@@ -354,7 +354,11 @@ function toAttemptOutcome(outcome: AttemptRecord["outcome"]): AttemptOutcome {
   }
 }
 
-function toRunAttemptAudits(
+/**
+ * The audit rows for a call's attempts. Exported for chat, which records the attempts of calls that
+ * failed before its one commit (#297 D-9): the gateway appends only on its success path.
+ */
+export function toRunAttemptAudits(
   attempts: readonly AttemptRecord[],
   matrixRevision: number,
   recordedAt: string,
@@ -583,19 +587,39 @@ export async function callModelGateway<T>(
       return fail("budget_authority_unavailable");
     }
 
+    const laterProviderRemains = decision.eligible.some(
+      (later) =>
+        later.chainPosition > entry.chainPosition &&
+        deps.adapters.has(later.providerKey) &&
+        // A free provider without the allowance for this call is skipped by the walk above.
+        (deps.freeAllowances === undefined ||
+          !isFreeTierProvider(later.providerKey) ||
+          deps.freeAllowances.predict(later.providerKey, maxUnits, []).status ===
+            "within_allowance"),
+    );
+    const attemptTimeoutMs =
+      laterProviderRemains && input.failoverTimeoutMs !== undefined
+        ? Math.min(input.callTimeoutMs, input.failoverTimeoutMs)
+        : input.callTimeoutMs;
     const remainingMs = Math.max(1, deadlineAtMs - clock());
-    const outcome = await adapter.complete({
-      attemptId,
-      // Rule (e) is only real if the selected model is the one the provider is asked for: the route
-      // layer resolved it (the evaluated verifier model for a `verify` task), and the adapter is
-      // forbidden from substituting its endpoint default.
-      model: entry.model,
-      task: input.task,
-      dataClass: input.dataClass,
-      messages: input.messages,
-      maxOutputUnits: input.maxOutputUnits,
-      timeoutMs: Math.min(input.callTimeoutMs, remainingMs),
-    });
+    let outcome: AdapterCallOutcome;
+    try {
+      outcome = await adapter.complete({
+        attemptId,
+        // Rule (e) is only real if the selected model is the one the provider is asked for: the
+        // route layer resolved it (the evaluated verifier model for a `verify` task), and the
+        // adapter is forbidden from substituting its endpoint default.
+        model: entry.model,
+        task: input.task,
+        dataClass: input.dataClass,
+        messages: input.messages,
+        maxOutputUnits: input.maxOutputUnits,
+        timeoutMs: Math.min(attemptTimeoutMs, remainingMs),
+      });
+    } catch {
+      // The request may have reached the provider. The error is dropped: it can carry provider text.
+      outcome = { ok: false, kind: "connection", possiblyBilled: true };
+    }
 
     const attempt: AttemptRecord = {
       attemptId,
@@ -635,19 +659,20 @@ export async function callModelGateway<T>(
           : unknownFinish
             ? "possibly_truncated"
             : "invalid_output";
-        await reconcile(deps, attempt, reservationId, outcome, "ambiguous");
+        const metered = await reconcile(deps, attempt, reservationId, outcome, "ambiguous");
         // The model ran: the free units it burned count, and without usage the whole hold does.
         finishFree(
           outcome.usage === undefined
             ? null
             : outcome.usage.inputUnits + outcome.usage.outputUnits,
         );
-        deps.health.recordFailure(entry.providerKey, clock());
+        deps.health.recordFailure(entry.providerKey, clock(), attempt.outcome);
+        if (!metered) return fail("budget_authority_unavailable");
         previousPosition = entry.chainPosition;
         advanceReason = FAILURE_TO_PROGRESS_REASON[attempt.outcome];
         continue;
       }
-      await reconcile(deps, attempt, reservationId, outcome, "settled");
+      const metered = await reconcile(deps, attempt, reservationId, outcome, "settled");
       // Missing usage keeps the whole hold as used rather than metering the call as free of units.
       finishFree(
         outcome.usage === undefined
@@ -655,8 +680,9 @@ export async function callModelGateway<T>(
           : outcome.usage.inputUnits + outcome.usage.outputUnits,
       );
       deps.health.recordSuccess(entry.providerKey, clock());
+      if (!metered) return fail("budget_authority_unavailable");
 
-      // F22: persist audit before returning anything the chat layer could deliver (§9.3 / §12.3).
+      // F22: record the attempts before returning anything the chat layer could deliver (§9.3 / §12.3).
       if (deps.runAudit !== undefined) {
         const meta = input.runAuditMeta;
         if (meta === undefined) {
@@ -668,40 +694,17 @@ export async function callModelGateway<T>(
           decision.matrixRevision,
           recordedAt,
         );
-        if (meta.finalForRun === false) {
-          try {
-            for (const audit of audits) {
-              await deps.runAudit.appendAttempt(
-                input.context.organisationId,
-                input.runId,
-                audit,
-              );
-            }
-          } catch {
-            return fail("audit_persist_failed");
+        // Append only, whatever the call: the run is committed once, by chat (#616 ruling part 2).
+        try {
+          for (const audit of audits) {
+            await deps.runAudit.appendAttempt(
+              input.context.organisationId,
+              input.runId,
+              audit,
+            );
           }
-        } else {
-          const commit = await commitRunResult(deps.runAudit, {
-            organisationId: input.context.organisationId,
-            runId: input.runId,
-            conversationId: input.conversationId ?? null,
-            expertKey: meta.expertKey,
-            expertVersions: meta.expertVersions,
-            corpusGenerations: meta.corpusGenerations,
-            policyRevision: meta.policyRevision,
-            policyRevisionDelivered: meta.policyRevisionDelivered,
-            dataClass: input.dataClass,
-            answerStatus: "answered",
-            answerFingerprint: answerFingerprintOf(outcome.text),
-            matrixRevision: String(decision.matrixRevision),
-            attempts: audits,
-          }).catch(() => ({
-            ok: false as const,
-            reason: "persist_failed" as const,
-          }));
-          if (!commit.ok) {
-            return fail("audit_persist_failed");
-          }
+        } catch {
+          return fail("audit_persist_failed");
         }
       }
 
@@ -727,12 +730,12 @@ export async function callModelGateway<T>(
       // the provider is not scored — the fault is in a request this gateway built. The walk stops
       // instead of failing over: the next provider would be handed the same broken request, and three
       // such calls would open a circuit that is not unhealthy (§12.4).
-      await reconcile(deps, attempt, reservationId, outcome, "released");
+      const metered = await reconcile(deps, attempt, reservationId, outcome, "released");
       finishFree(0);
-      return fail("misconfigured_call");
+      return fail(metered ? "misconfigured_call" : "budget_authority_unavailable");
     }
     // §12.3: an ambiguous attempt keeps its liability; a clean failure releases the reservation.
-    await reconcile(
+    const metered = await reconcile(
       deps,
       attempt,
       reservationId,
@@ -740,9 +743,10 @@ export async function callModelGateway<T>(
       outcome.possiblyBilled ? "ambiguous" : "released",
     );
     finishFree(outcome.possiblyBilled ? null : 0);
-    deps.health.recordFailure(entry.providerKey, clock());
+    deps.health.recordFailure(entry.providerKey, clock(), kind);
     if (kind === "rate_limited")
       deps.health.noteQuotaExhausted(entry.providerKey, true);
+    if (!metered) return fail("budget_authority_unavailable");
     previousPosition = entry.chainPosition;
     advanceReason = FAILURE_TO_PROGRESS_REASON[kind];
   }
@@ -750,25 +754,34 @@ export async function callModelGateway<T>(
   return fail("all_attempts_failed");
 }
 
+/**
+ * False when the budget authority rejected the reconcile: the caller closes its own books as usual
+ * and then stops the walk, because nothing more may be spent or delivered unmetered (§12.3).
+ */
 async function reconcile(
   deps: GatewayDeps,
   attempt: AttemptRecord,
   reservationId: string,
   outcome: AdapterCallOutcome,
   whenUnknown: "settled" | "released" | "ambiguous",
-): Promise<void> {
+): Promise<boolean> {
   const usage = outcome.ok ? outcome.usage : undefined;
   const outcomeKind = usage === undefined ? whenUnknown : "settled";
-  await deps.meter.reconcile({
-    attemptId: attempt.attemptId,
-    reservationId,
-    outcome: outcomeKind,
-    ...(usage === undefined
-      ? {}
-      : {
-          usedInputUnits: usage.inputUnits,
-          usedOutputUnits: usage.outputUnits,
-        }),
-  });
+  try {
+    await deps.meter.reconcile({
+      attemptId: attempt.attemptId,
+      reservationId,
+      outcome: outcomeKind,
+      ...(usage === undefined
+        ? {}
+        : {
+            usedInputUnits: usage.inputUnits,
+            usedOutputUnits: usage.outputUnits,
+          }),
+    });
+  } catch {
+    return false;
+  }
   attempt.reconciled = outcomeKind;
+  return true;
 }

@@ -1,6 +1,6 @@
 # T-201 Password sign-in, Microsoft SSO, invites and identity linking
 
-Lane: 1 · Week: 2 · Protected: yes (`src/platform/identity/`) · Depends on: T-002, T-003, T-101, T-102; the invite claim also on T-202 PR-1b (`tenant_invitations`, [#179 ruling](https://github.com/TerraOI/TerraOI/pull/179#issuecomment-6985900913)) · Status: in progress (wyuinline) — **PR-1** merged as [#181](https://github.com/TerraOI/TerraOI/pull/181) (2026-11-20). **PR-2** [#186](https://github.com/TerraOI/TerraOI/pull/186) was closed unmerged on 2026-11-20 after the #182–#185 rulings and split: the invite claim merged as [#510](https://github.com/TerraOI/TerraOI/pull/510) and the login page password method as [#512](https://github.com/TerraOI/TerraOI/pull/512) (2026-12-16); the reset session revocation (`revoke_user_sessions_v1`, #182–#184) merged as [#522](https://github.com/TerraOI/TerraOI/pull/522) and set-password failing closed on a malformed host stamp as part of [#516](https://github.com/TerraOI/TerraOI/pull/516) (2026-12-17). The Entra issuer allow-list by routed host (#185) merged as [#575](https://github.com/TerraOI/TerraOI/pull/575), and the 10 s bound on sign-in calls (with T-102) as [#589](https://github.com/TerraOI/TerraOI/pull/589), both 2026-12-20; bounded token refresh, and no session row when the cookie check refuses, [#619](https://github.com/TerraOI/TerraOI/pull/619), merged 2026-12-22. No open PR. Staging evidence is owed and is blocked by [#396](https://github.com/TerraOI/TerraOI/issues/396) (T-004 §20.8). Note for T-004 staging: password grants leave from the Worker egress IPs, so GoTrue per-IP sign-in limits apply across tenants at once (#181 N5).
+Lane: 1 · Week: 2 · Protected: yes (`src/platform/identity/`) · Depends on: T-002, T-003, T-101, T-102; the invite claim also on T-202 PR-1b (`tenant_invitations`, [#179 ruling](https://github.com/TerraOI/TerraOI/pull/179#issuecomment-6985900913)) · Status: in progress (wyuinline) — **PR-1** merged as [#181](https://github.com/TerraOI/TerraOI/pull/181) (2026-11-20). **PR-2** [#186](https://github.com/TerraOI/TerraOI/pull/186) was closed unmerged on 2026-11-20 after the #182–#185 rulings and split: the invite claim merged as [#510](https://github.com/TerraOI/TerraOI/pull/510) and the login page password method as [#512](https://github.com/TerraOI/TerraOI/pull/512) (2026-12-16); the reset session revocation (`revoke_user_sessions_v1`, #182–#184) merged as [#522](https://github.com/TerraOI/TerraOI/pull/522) and set-password failing closed on a malformed host stamp as part of [#516](https://github.com/TerraOI/TerraOI/pull/516) (2026-12-17). The Entra issuer allow-list by routed host (#185) merged as [#575](https://github.com/TerraOI/TerraOI/pull/575), and the 10 s bound on sign-in calls (with T-102) as [#589](https://github.com/TerraOI/TerraOI/pull/589), both 2026-12-20; bounded token refresh, and no session row when the cookie check refuses, [#619](https://github.com/TerraOI/TerraOI/pull/619), merged 2026-12-22. The Microsoft button ([#557](https://github.com/TerraOI/TerraOI/issues/557), option 1) is in review as two stacked PRs: the yes/no issuer read, then the POST form. Staging evidence is owed and is blocked by [#396](https://github.com/TerraOI/TerraOI/issues/396) (T-004 §20.8). Note for T-004 staging: password grants leave from the Worker egress IPs, so GoTrue per-IP sign-in limits apply across tenants at once (#181 N5).
 Plan refs: §4.2 (TOI-ADR-15), §4.1 step 6, §16 (host/session row); F02, F05 (callback registration)
 
 ## Supervisor rulings to apply (2026-11-18)
@@ -36,23 +36,40 @@ edited); additive `supabase/seed.sql` fixtures only in the same PR as a new migr
 [docs/contracts/tenancy-and-context.md](../../docs/contracts/tenancy-and-context.md).
 
 ## Acceptance tests (write first)
-- [ ] positive: `src/platform/identity/password-signin.test.ts` — seeded `owner1@company1.test` signs
+Evidence added 2026-12-22. `NNN` is `supabase/tests/database/NNN_*.test.sql`, then the pgTAP test number
+and its line. pgTAP runs only in CI's `database` job, green on main `c39211aa` ([run
+51222486206](https://github.com/TerraOI/TerraOI/actions/runs/51222486206)). An open box names what is
+still unproven.
+
+- [x] positive: `src/platform/identity/password-signin.test.ts` — seeded `owner1@company1.test` signs
       in with a password on `company1.terraoi.app` and gets a session whose cookie is host-only,
-      `Secure`, `HttpOnly`, `SameSite=Lax`
+      `Secure`, `HttpOnly`, `SameSite=Lax` — `password-signin.test.ts:228` (exact cookie attributes, no
+      `Domain`) and `:242`
 - [ ] positive: `src/platform/identity/entra-linking.test.ts` — Entra sign-in with a
       **provider-verified** email matching a pending invitation links to the existing profile: one
-      profile row, one membership, no duplicate identity
-- [ ] negative: same file — an unverified provider email is never auto-linked; a Microsoft account
+      profile row, one membership, no duplicate identity — not ticked: Supabase
+      attaches the Entra identity to an existing user before our code runs, and only a staging sign-in
+      can show it. Proven: first sign-in `entra-linking.test.ts:291`; 012: 21-23 (`:459`-`:468`); a
+      claim by someone who already has a profile reuses it and adds one membership 84-88
+      (`:972`-`:990`)
+- [x] negative: same file — an unverified provider email is never auto-linked; a Microsoft account
       with no membership row sees only the no-access page; a tenant allow-listed to one Entra tenant
-      ID refuses an outside account
-- [ ] negative: `supabase/tests/database/012_auth_methods.test.sql` — a `suspended` or `removed`
+      ID refuses an outside account — `entra-linking.test.ts:312`, `:325`, `:342`
+- [x] negative: `supabase/tests/database/012_auth_methods.test.sql` — a `suspended` or `removed`
       membership cannot scope to the tenant (`28000`) even with a valid session and the right
-      organization id; a link or invite replayed against company2 creates nothing
-- [ ] negative: an invite bound to `field2@company1.test` cannot be claimed by another address, and a
-      reset link opened on the wrong host yields no session
+      organization id; a link or invite replayed against company2 creates nothing — 012: 3 (`:204`,
+      suspended) and 7 (`:225`, removed), each with a live session (1 `:186`, 6 `:214`); replay on
+      company2 11-15 (`:271`-`:298`), 35-36 (`:543`, `:550`); `entra-linking.test.ts:469`
+- [x] negative: an invite bound to `field2@company1.test` cannot be claimed by another address, and a
+      reset link opened on the wrong host yields no session — 012: 28-29 (`:497`, `:500`);
+      `password-reset.test.ts:398` (wrong host)
 - [ ] failure: `src/platform/identity/password-reset.test.ts` — reset revokes other sessions; an
       expired, already-used or rate-limited request returns one indistinguishable safe error (no
-      address enumeration); an Entra outage gives a generic failure and no partial session
+      address enumeration); an Entra outage gives a generic failure and no partial session — not ticked:
+      a rate-limited request answers `rate_limited`, not the same error as an expired or used link
+      ([#764](https://github.com/TerraOI/TerraOI/issues/764))
+      (`password-reset.test.ts:184`, `:424`). Proven: other sessions revoked `:329`, no address
+      enumeration `:168`, Entra outage `entra-linking.test.ts:402`
 
 ## Done evidence
 `pnpm verify`; `pnpm db:test` when the migration lands; staging: sign in as the seeded owner by

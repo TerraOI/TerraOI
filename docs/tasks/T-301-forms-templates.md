@@ -1,6 +1,6 @@
 # T-301 TerraOI forms: two seeded templates, submissions become knowledge
 
-Lane: 1 · Week: 3 · Protected: yes (`supabase/migrations/`) · Depends on: T-111 (merged), T-112 (a and b merged as #32/#54), T-102 (code halves a–d merged as #30/#50/#52/#57; staging evidence owed), T-103 (the brand validation half merged as #119; brand rows #150 and the shell #173 merged), T-113 (the chunker and embedding gate merged as #80; publish is not on `main`) · Status: in progress (wyu610, handed over from wyuinline by the owner on 2026-12-03; open: the [#640](https://github.com/TerraOI/TerraOI/issues/640) fix, a named draft submitted only when it matches the post; #320 merged; earlier work by wyuinline) — PR-1 #197 (SQL slice) merged on main; PR-2 #220 (Forms UI and `seeded-templates.test.ts`) code complete; draft reopening and correction prefill (#220 N1, N2) merged as #419 (migration `20261204110000_forms_draft_read.sql`), with the draft-id pin and pgTAP 138's company2 row added for #471; staging evidence owed (T-004 §20.8).
+Lane: 1 · Week: 3 · Protected: yes (`supabase/migrations/`) · Depends on: T-111 (merged), T-112 (a and b merged as #32/#54), T-102 (code halves a–d merged as #30/#50/#52/#57; staging evidence owed), T-103 (the brand validation half merged as #119; brand rows #150 and the shell #173 merged), T-113 (the chunker and embedding gate merged as #80; publish is not on `main`) · Status: in progress (wyuinline, handed back from wyu610 by the owner on 2026-12-22; wyu610 held it from 2026-12-03; open: the [#640](https://github.com/TerraOI/TerraOI/issues/640) fix, a named draft submitted only when it matches the post; #320 merged; work before the wyu610 period also by wyuinline) — PR-1 #197 (SQL slice) merged on main; PR-2 #220 (Forms UI and `seeded-templates.test.ts`) code complete; draft reopening and correction prefill (#220 N1, N2) merged as #419 (migration `20261204110000_forms_draft_read.sql`), with the draft-id pin and pgTAP 138's company2 row added for #471; staging evidence owed (T-004 §20.8).
 Gated by decisions: all three closed with rulings, checked 2026-11-17 — [#51](https://github.com/TerraOI/TerraOI/issues/51) option 1 (extracted `body_text` is written at capture for text-like payloads, which is what this packet already assumes), [#39](https://github.com/TerraOI/TerraOI/issues/39) the merged capture predicate stands and a seeded `contributor` role is wanted (still absent from `supabase/seed.sql`, so a form submitter with `knowledge.write` is built in-transaction in pgTAP), [#64](https://github.com/TerraOI/TerraOI/issues/64) option 2 — the app sends email, transport owned by T-105 (open as #139), so no notification ships in this SQL slice.
 Plan refs: §7.6, §6.1 (Forms group), §6.2, §16 (Forms/OCR row), §15.0 ("2–3 seeded forms"), §20.3; F33 over [T-112](./T-112-uploads-extract.md)/[T-113](./T-113-chunk-embed-publish.md)'s capture and publish path
 
@@ -42,13 +42,21 @@ Rules: [docs/contracts/knowledge-and-jobs.md](../../docs/contracts/knowledge-and
 its RPC and its grants change before this packet is claimed.
 
 ## Acceptance tests (write first)
+Evidence added 2026-12-22. `NNN` is `supabase/tests/database/NNN_*.test.sql`, then the pgTAP test number
+and the line of its label.
+pgTAP runs only in CI's `database` job and Vitest in its `verify` job, both green on main `8b47f449`
+([run 51223772264](https://github.com/TerraOI/TerraOI/actions/runs/51223772264)).
+A box left open is not yet proven in full.
+
 - [ ] positive: `supabase/tests/database/080_forms.test.sql` — `submit_form_v1` writes exactly one
       submission, one `source_version` with structured values plus rendered text, and one outbox event in one
       transaction, and the stored template version is the one validated
 - [ ] positive: `src/platform/forms/seeded-templates.test.ts` — at least two templates parse, one per seeded
       service key (`uav-compliance`, `gpr`) as §7.6 requires, each bound to a publishable collection
-- [ ] positive: drafts are private to their author, and a correction creates a linked new submission instead
-      of an in-place edit (§7.6 step 4)
+- [x] positive: drafts are private to their author, and a correction creates a linked new submission instead
+      of an in-place edit (§7.6 step 4) —
+      080 `50` `:396`, `51` `:401`, `139` `:1023` (private), `55` `:441`, `56` `:455`, `58` `:460`, `59` `:465`,
+      `60` `:469` (correction)
 - [ ] negative: same pgTAP file — a company1 submission naming a company2 template or collection is refused
       by the composite FK (`23503`) and a company2 member sees no company1 row; a `client_confidential` Site A
       template refuses a submitter outside Site A (T-214's predicate), and a `suspended` membership creates no

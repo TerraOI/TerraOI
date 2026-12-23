@@ -7,6 +7,7 @@ import {
   catalogWith,
   contextFor,
   searchReturning,
+  provisionalReleases,
 } from "./chat-fixtures";
 import type { TenantFailureReason } from "@/platform/tenancy/resolve-tenant-context";
 import type { ChatHttpDeps, ChatSessionRead } from "./http";
@@ -29,6 +30,8 @@ import { STORE_MESSAGE } from "./store";
 const KEY = "gpr-field-officer";
 const GRANT = { expertKey: KEY, serviceKey: "uav-compliance" };
 const QUESTION = "Was grid four surveyed twice?";
+/** `ChatRequest.message.text`'s limit, written out so a change to the contract is noticed here. */
+const MAX_QUESTION_CHARS = 32_000;
 
 function body(overrides: Record<string, unknown> = {}) {
   return {
@@ -82,6 +85,8 @@ interface HttpHarness {
   ) => Promise<AskResult>;
   /** How many times `session` was dialled — origin/content-type refusals must leave this at 0. */
   sessionCalls: () => number;
+  /** Whom each per-request catalog was built for. */
+  catalogs: { organisationId: string; accessToken: string | null }[];
 }
 
 function httpHarness(
@@ -94,6 +99,7 @@ function httpHarness(
   const store = options.store ?? new RecordingStore();
   let built = 0;
   let sessions = 0;
+  const catalogs: { organisationId: string; accessToken: string | null }[] = [];
   const sessionImpl: ChatHttpDeps["session"] =
     options.session ??
     (async () => ({ ok: true as const, context: contextFor(), accessToken: USER_ACCESS_TOKEN }));
@@ -102,7 +108,11 @@ function httpHarness(
       sessions += 1;
       return sessionImpl(request);
     },
-    catalog: options.catalog ?? catalogWith(GRANT),
+    catalogFor: (context, accessToken) => {
+      catalogs.push({ organisationId: context.organisationId, accessToken });
+      return options.catalog ?? catalogWith(GRANT);
+    },
+    loadRelease: provisionalReleases().loadRelease,
     runDeps: () => {
       built += 1;
       return {
@@ -119,6 +129,7 @@ function httpHarness(
     store,
     runDepsCalls: () => built,
     sessionCalls: () => sessions,
+    catalogs,
     ask: async (payload: unknown, init) => {
       const handled = await chatRequest(post(payload, init), deps);
       const text = await handled.response.text();
@@ -210,6 +221,33 @@ describe("a posted identity is refused before anything happens", () => {
     expect(oversized.runDepsCalls()).toBe(0);
   });
 
+  // The contract counts characters and the cap counts bytes, so each case fills every character the
+  // contract allows with one that costs more than a byte on the wire.
+  it.each([
+    ["a three-byte script", "\u6d4b", 3],
+    ["characters JSON escapes to two bytes", '"', 2],
+    ["characters JSON escapes to six bytes", "\u0001", 6],
+  ])("accepts the longest valid question in %s", async (_label, character, bytesEach) => {
+    const question = character.repeat(MAX_QUESTION_CHARS);
+    const payload = body({ messages: [{ role: "user", parts: [{ type: "text", text: question }] }] });
+    expect(new TextEncoder().encode(JSON.stringify(payload)).length).toBeGreaterThan(MAX_QUESTION_CHARS * bytesEach);
+
+    const h = httpHarness();
+    const result = await h.ask(payload);
+    expect(result.status).toBe(200);
+    expect(result.runDepsCalls()).toBe(1);
+  });
+
+  it("413s a body one byte over the cap, and accepts one exactly at it", async () => {
+    const atCap = JSON.stringify(body()).padEnd(MAX_CHAT_BODY_BYTES, " ");
+    const h = httpHarness();
+    const over = await h.ask(`${atCap} `);
+    expect(over.status).toBe(413);
+    expect(h.sessionCalls()).toBe(0);
+    expect(over.runDepsCalls()).toBe(0);
+    expect((await h.ask(atCap)).status).toBe(200);
+  });
+
   it("400s a question containing U+0000 as invalid input, and writes nothing for it", async () => {
     const h = httpHarness();
     const result = await h.ask(body({ messages: [{ role: "user", parts: [{ type: "text", text: "Which grid\u0000 was surveyed twice?" }] }] }));
@@ -217,6 +255,16 @@ describe("a posted identity is refused before anything happens", () => {
     expect(result.json.error).toBe("invalid_question");
     expect(result.runDepsCalls()).toBe(0);
     expect(h.store.calls).toEqual([]);
+  });
+
+  it("400s a question sent with an attachment, before any session, run or write", async () => {
+    const harness = httpHarness();
+    const result = await harness.ask(body({ attachmentIds: ["att-do-not-echo-0001"] }));
+    expect(result.status).toBe(400);
+    expect(result.json.error).toBe("invalid_question");
+    expect(result.text).not.toContain("att-do-not-echo");
+    expect(harness.sessionCalls()).toBe(0);
+    expect(result.runDepsCalls()).toBe(0);
   });
 
   it("400s a body with no question in it", async () => {
@@ -252,6 +300,27 @@ describe("tenancy and session come from the request, not the body", () => {
     const result = await h.ask(body());
     expect(result.status).toBe(401);
     expect(h.store.calls).toEqual([]);
+  });
+});
+
+describe("the per-request catalog (#297 D-2)", () => {
+  it("is built once per request, after the session, with that session's context and token", async () => {
+    const h = httpHarness();
+    expect((await h.ask(body())).status).toBe(200);
+    expect(h.catalogs).toEqual([{ organisationId: contextFor().organisationId, accessToken: USER_ACCESS_TOKEN }]);
+  });
+
+  it("is never built for a request without a session or a readable envelope", async () => {
+    const signedOut = httpHarness({ session: async () => ({ ok: false, reason: "no_session" }) });
+    await signedOut.ask(body());
+    const malformed = httpHarness();
+    await malformed.ask(body({ organisationId: "11111111-1111-4111-8111-111111111111" }));
+    expect([...signedOut.catalogs, ...malformed.catalogs]).toEqual([]);
+  });
+
+  it("an error that is not a catalog failure is not turned into a 503", async () => {
+    const h = httpHarness({ catalog: { grants: async () => Promise.reject(new Error("synthetic bug")) } });
+    await expect(h.ask(body())).rejects.toThrow("synthetic bug");
   });
 });
 

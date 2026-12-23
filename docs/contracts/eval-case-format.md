@@ -48,7 +48,7 @@ listed here is required; **unknown keys are an error** (the same convention as `
 |---|---|---|---|
 | `schemaVersion` | integer | required | `1` for the shape in this file |
 | `caseId` | string | required | unique across the whole `evals/` tree; matches the file name |
-| `expertKey` | string | required | `ExpertKey` shape, `keys.ts:19-20`; matches the folder name (see **Blank 1**) |
+| `expertKey` | string | required | an `ExpertKey` ([Keys](README.md#keys)); matches the folder name (see **Blank 1**) |
 | `status` | `"drafted"` \| `"approved"` | required | file-lifecycle marker; `drafts/` files must say `drafted` |
 | `origin` | `"agent_drafted"` \| `"expert_written"` \| `"pilot"` | required | plan §6.1 line 336 (F34 marks every draft `agent_drafted`) |
 | `caseType` | see [Enums](#enums) | required | plan §14.1 step 1 |
@@ -94,7 +94,11 @@ a field of a case file. It describes what a run produced, and belongs to F35's p
 ## 3. The locator rule
 
 `expectedSource` is a **review aid**: page, section and sheet-cell strings exist so a lead can find the
-passage. They are never a citation and F35 must not score against them.
+passage. They are never a citation and F35 must not score against them. The review reads do take source
+version ids from it: every UUID in `expectedSource` counts as one, and a `sourceVersionId:` label (in any
+spelling) followed by anything else, such as "none", withholds the case from everyone. So does the
+UUID of anything else, such as a chunk, a collection or an object key: put only source version ids there,
+directly after the label, and leave the label out when there is no id ([ADR-0016](../decisions/0016-eval-case-source-readability.md)).
 
 An **approved** case is bound to what the platform can prove. Each entry of `expectedEvidence` must be
 expressible as the `chunk` member of `EvidenceRef`
@@ -104,7 +108,7 @@ expressible as the `chunk` member of `EvidenceRef`
 |---|---|---|
 | `kind` | `"chunk"` | the only member a document-eval case can use; `record` and `form_field` belong to other evidence classes |
 | `sourceVersionId` | UUID | a **published** source version the reviewing expert is authorized to read; a revoked version makes the case invalid (plan §14.1, T-213) |
-| `chunkId` | `OpaqueId` | `^[A-Za-z0-9_-]{1,128}$` ([`keys.ts:45`](../../src/contracts/keys.ts)) |
+| `chunkId` | `OpaqueId` | `^[A-Za-z0-9_-]{1,128}$` ([`keys.ts:55`](../../src/contracts/keys.ts)) |
 | `span.startChar` / `span.endChar` | non-negative integers | `endChar >= startChar`; **UTF-16 code units** from the start of that chunk version's `body_text`, the same span F21 checks verbatim quotes against ([ADR-0008](../decisions/0008-citation-span-unit-and-origin.md)) |
 
 - Drafts carry `[]` here, because a draft names a synthetic fixture that does not exist in any tenant.
@@ -153,7 +157,8 @@ Committed case files are fixtures, and fixtures use synthetic or explicitly appr
    the request body (AGENTS.md §4.1). The case is then written to `evals/<expert-key>/<case_id>.json` with
    `status: "approved"`, `approvedBy`, `approvedAt`, and non-empty `expectedEvidence` per §3.
 4. **Run.** F35 scores the approved set in deterministic order, bound to a corpus generation. A case whose
-   source has since been revoked re-queues for review instead of scoring zero.
+   source has since been revoked re-queues for review instead of scoring zero: it reads as `drafted` again, to
+   reviewers in that source's audience only, and cannot be approved or exported (ADR-0016).
 
 ## 6. Blanks: decisions this layout does not make
 
@@ -161,18 +166,13 @@ These are quoted as evidence, not resolved. Anything here that blocks a merge go
 own question issue (COORDINATION.md §6).
 
 **Blank 1 — which expert key is canonical.** Resolved by
-[#83](https://github.com/TerraOI/TerraOI/issues/83) and by T-311's merged migration. Two kinds of key are
-in use, and they name different things:
-
-| Key | Values | Names | Where it is on `main` |
-|---|---|---|---|
-| expert key | `uav-expert`, `gpr-expert` | what runs: `expert_definitions.expert_key`, `evals/<expert-key>/`, `expertKey` in each case file | [`20261120218000_experts_and_prompts.sql:956`](../../supabase/migrations/20261120218000_experts_and_prompts.sql) (`'uav-expert', '1.0.0', 'uav-compliance'`) and `:986` (`'gpr-expert', '1.0.0', 'gpr'`) |
-| service key | `uav-compliance`, `gpr` | what a tenant is entitled to: `service_definitions.service_key`, `tenant_services`, `knowledge_collections.service_key` | the same rows' `service_key` column; the migration header (`:7-8`) cites #83 for the split |
-
-Each expert definition links to its service through `expert_definitions.service_key`. The folder names
-and `expertKey` are therefore the expert keys, `evals/uav-expert/` and `evals/gpr-expert/`, which is what
-this layout already used, so no file moves. Both forms satisfy `ExpertKey` (`keys.ts:19-20`), so the
-shape check alone does not tell them apart; the §2 rule that `expertKey` matches the folder name does.
+[#83](https://github.com/TerraOI/TerraOI/issues/83) and by T-311's merged migration. The expert-key /
+service-key split is stated once, in [the contracts README's Keys section](README.md#keys). For this
+format: the folder names and `expertKey` are expert keys, `evals/uav-expert/` and `evals/gpr-expert/`,
+which is what this layout already used, so no file moves. Since ADR-0015, code that types a field or
+parameter as `ExpertKey` rejects a service key at compile time; one still typed as a plain string does
+not. A case *file* is parsed at run time, where both forms still pass the shape check, so the §2 rule
+that `expertKey` matches the folder name is what catches a file that uses the service key.
 
 **Blank 2 — who is an eligible reviewer.** Partly resolved by
 [#82](https://github.com/TerraOI/TerraOI/issues/82): the `evals.review` area exists.

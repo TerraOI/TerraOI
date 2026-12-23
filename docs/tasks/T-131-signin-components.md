@@ -1,7 +1,7 @@
 # T-131 White-label sign-in components (presentational)
 
 Lane: 1 · Week: 2 · Protected: no · Depends on: T-002
-Status: in progress (wyu610) — **code complete**; no staging step, so this closes on local evidence. Merged as [#20](https://github.com/TerraOI/TerraOI/pull/20) (with the forms in `855d345`): every file in Owns is on `main`, with `brand-modes`, `forms`, `sign-in-page` and `hardening` tests and the `/dev/sign-in` production guard. Owed: the desktop and mobile screenshots in all three modes, and the `link_invalid` status and string form actions that [#44](https://github.com/TerraOI/TerraOI/issues/44) authorized T-102's claimant to add (`copy.ts` still has four statuses), so a dead link still shows `unavailable`
+Status: in progress (wyuinline, handed over from wyu610 by the owner on 2026-12-22) — **code complete**; no staging step, so this closes on local evidence. Merged as [#20](https://github.com/TerraOI/TerraOI/pull/20) (with the forms in `855d345`): every file in Owns is on `main`, with `brand-modes`, `forms`, `sign-in-page` and `hardening` tests and the `/dev/sign-in` production guard. Owed: the desktop and mobile screenshots in all three modes, and the `link_invalid` status and string form actions that [#44](https://github.com/TerraOI/TerraOI/issues/44) authorized T-102's claimant to add (`copy.ts` still has four statuses), so a dead link still shows `unavailable`
 Plan refs: §4.1 step 3, §4.2 (TOI-ADR-15), §5.1; F02 (presentation only), F04
 
 ## Goal
@@ -55,14 +55,29 @@ export type SignInPageProps = {
 - **Responsive.** Split layout at ≥768 px; below that, the brand panel collapses to a header strip.
 
 ## Acceptance tests (write first)
-- [ ] positive: with all three methods, Microsoft, the divider, the email form and the password option render in order
-- [ ] positive: `powered` brand renders "Powered by TerraOI"; `terraoi` brand renders the TerraOI name and no attribution line
-- [ ] negative: `customer` brand: `container.innerHTML` contains no "terraoi" (case-insensitive)
-- [ ] negative: only `magic_link` enabled → no Microsoft button, no divider, no password option; `password` listed without `passwordAction` → not rendered
-- [ ] negative: `link_sent` renders identical text for two different submitted emails
-- [ ] failure: `rate_limited` and `unavailable` render their generic messages in the `aria-live` region; no raw error text is accepted as a prop
-- [ ] a11y: every input is reachable by its label (`getByLabelText`); the status region has `aria-live="polite"`
-- [ ] the `/dev/sign-in` page calls `notFound()` when `NODE_ENV` is `production`
+Evidence added 2026-12-22: `file:line` of the test, under `src/components/auth/` unless a path is given; these run in
+CI's `verify` job, green on main `c39211aa` ([run
+51222486206](https://github.com/TerraOI/TerraOI/actions/runs/51222486206)). An open box names what is still unproven.
+
+- [x] positive: with all three methods, Microsoft, the divider, the email form and the password option render in order
+      — `sign-in-page.test.tsx:35`
+- [x] positive: `powered` brand renders "Powered by TerraOI"; `terraoi` brand renders the TerraOI name and no attribution line
+      — `brand-modes.test.tsx:40`, `:45`
+- [x] negative: `customer` brand: `container.innerHTML` contains no "terraoi" (case-insensitive)
+      — `hardening.test.tsx:73`. When the page shows its host, the #65 / ADR-0004 §7 rule applies
+      instead: nothing outside the marked routing island names the provider, `brand-modes.test.tsx:59`
+- [x] negative: only `magic_link` enabled → no Microsoft button, no divider, no password option; `password` listed without `passwordAction` → not rendered
+      — `sign-in-page.test.tsx`: "offers no password option when only magic link is enabled" (#797); no
+      Microsoft button and no divider `:46`; `password` without `passwordAction` `:72`
+- [x] negative: `link_sent` renders identical text for two different submitted emails
+      — `forms.test.tsx:50`
+- [x] failure: `rate_limited` and `unavailable` render their generic messages in the `aria-live` region; no raw error text is accepted as a prop
+      — `forms.test.tsx:69`, `:62`; a status outside the closed set renders nothing
+      `hardening.test.tsx:41`
+- [x] a11y: every input is reachable by its label (`getByLabelText`); the status region has `aria-live="polite"`
+      — `forms.test.tsx:79`, `:62`
+- [x] the `/dev/sign-in` page calls `notFound()` when `NODE_ENV` is `production`
+      — `src/app/dev/sign-in/page.test.tsx:22`
 
 ## Done evidence
 `pnpm verify`; the failing test run before the components exist; screenshots of `/dev/sign-in` in all three modes at desktop and mobile widths.

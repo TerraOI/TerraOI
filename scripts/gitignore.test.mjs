@@ -24,6 +24,7 @@ function ignoredBy(path) {
 describe("the root .gitignore", () => {
   it.each([
     "src/app/(tenant)/admin/logs/page.tsx",
+    "src/app/(tenant)/admin/coverage/page.tsx",
     "src/app/api/build/route.ts",
     "src/app/api/out/route.ts",
     "src/components/dist/panel.tsx",
@@ -62,6 +63,7 @@ describe("the root .gitignore", () => {
     "dist/x.js",
     "build/x.js",
     "out/x.js",
+    "coverage/index.html",
     "logs/x.txt",
     "node_modules/x/index.js",
     "workers/node_modules/x/index.js",

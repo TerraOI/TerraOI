@@ -76,6 +76,8 @@ function rpcReply(name: string): unknown {
       ];
     case "register_source_version_v1":
       return [{ o_source_id: SOURCE, o_source_version_id: VERSION, o_state: "received", o_already_uploaded: false }];
+    case "knowledge_upload_status_v1":
+      return [{ o_version_state: "extracting", o_waiting_for_box: true }];
     default:
       return null;
   }
@@ -140,7 +142,7 @@ function cipher(): TokenCipher {
   return createTokenCipher({ currentVersion: "v1", keys: { v1: TOKEN_KEY } });
 }
 
-function ports(store: SessionStore): UploadIdentityPorts {
+function ports(store: SessionStore, overrides?: Partial<UploadIdentityPorts>): UploadIdentityPorts {
   return {
     sessionStore: () => store,
     tokenCipher: () => cipher(),
@@ -156,6 +158,7 @@ function ports(store: SessionStore): UploadIdentityPorts {
       permittedProjectIds: [],
     }),
     policyRevision: async () => 1,
+    ...overrides,
   };
 }
 
@@ -214,6 +217,36 @@ describe("uploadDepsForRequest — unbound", () => {
   });
 });
 
+// #641 rule 5: the access token expired a second ago and the refresh did not produce a new one.
+describe("uploadDepsForRequest — a refresh that is refused or fails (#641)", () => {
+  it.each([
+    ["a refused refresh", "no_session", "refused"],
+    ["a failed refresh", "backend_failure", null],
+  ] as const)("with an expired access token, %s resolves to %s, and nothing is dialled", async (_label, reason, answer) => {
+    const store = memoryStore();
+    const issued = await issueSession({
+      userId: USER,
+      host: HOST,
+      now: NOW,
+      secureTransport: true,
+      store,
+      cipher: cipher(),
+      tokens: { accessToken: ACCESS, refreshToken: REFRESH, expiresAt: NOW + 3600 },
+    });
+    const cookieHeader = `${cookieName(SESSION_COOKIE_BASE, true)}=${issued.sessionId}`;
+    const deps = await uploadDepsForRequest(
+      request(cookieHeader),
+      { SUPABASE_URL, SUPABASE_ANON_KEY: SYNTHETIC_ANON_KEY },
+      {},
+      ports(store, { now: () => NOW + 3601, tokenRefresher: () => ({ refresh: async () => answer }) }),
+    );
+    expect(deps).not.toBeNull();
+    expect(await deps!.resolveContext(request(cookieHeader))).toEqual({ ok: false, reason });
+    expect(deps!.objects).toBeNull();
+    expect(seen).toHaveLength(0);
+  });
+});
+
 describe("uploadDepsForRequest — the anon key rides only as apikey (#385 N3, FAQ-0027)", () => {
   it("every capture RPC carries apikey = the bound key and the caller's Bearer, and the key nowhere else", async () => {
     const deps = await boundDeps();
@@ -246,6 +279,19 @@ describe("uploadDepsForRequest — the anon key rides only as apikey (#385 N3, F
       expect(entry.headers.authorization).toBe(`Bearer ${ACCESS}`);
       expect(JSON.stringify(withoutHeader(entry, "apikey"))).not.toContain(SYNTHETIC_ANON_KEY);
     }
+  });
+
+  it("the status read travels the same way, and names the tenant from the context", async () => {
+    const deps = await boundDeps();
+    expect(await deps.store.findStatus({ uploadId: UPLOAD, organisationId: ORG })).toEqual({
+      versionState: "extracting",
+      waitingForBox: true,
+    });
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.url).toBe(`${SUPABASE_URL}/rest/v1/rpc/knowledge_upload_status_v1`);
+    expect(seen[0]?.headers.apikey).toBe(SYNTHETIC_ANON_KEY);
+    expect(seen[0]?.headers.authorization).toBe(`Bearer ${ACCESS}`);
+    expect(JSON.parse(seen[0]?.body ?? "")).toEqual({ p_upload_session_id: UPLOAD, p_organisation_id: ORG });
   });
 
   it("Storage reads and signed-upload mints carry only the Bearer: the anon key appears nowhere (#366)", async () => {

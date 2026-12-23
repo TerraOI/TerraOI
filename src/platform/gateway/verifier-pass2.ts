@@ -13,7 +13,7 @@ import type {
 } from "@/platform/agents/compose";
 
 import type { ModelMessage } from "./adapters";
-import { callModelGateway, type GatewayDeps } from "./call";
+import { callModelGateway, type GatewayDeps, type GatewayRunAuditMeta } from "./call";
 import type { RunEvidence } from "./verify-binding";
 
 /**
@@ -146,11 +146,18 @@ export interface CreateSemanticVerifierInput {
   maxOutputUnits: number;
   callTimeoutMs: number;
   stageDeadlineMs: number;
+  /**
+   * The run's audit stamps, passed on every verify call (#297 D-9). Required when the gateway has
+   * `runAudit` bound: without it each verify call is refused and every claim fails closed.
+   */
+  runAuditMeta?: GatewayRunAuditMeta;
 }
 
 /**
  * Gateway-backed SemanticVerifierPort. Missing, repeated or malformed verdicts fail closed as
  * `unsupported` so a requirement claim cannot pass after a verifier outage or a self-contradicting reply.
+ * One fault is not a verdict: when the budget authority does not reconcile an attempt, `verify()`
+ * rejects, so the run ends as unavailable (#605).
  */
 export function createSemanticVerifier(
   gateway: GatewayDeps,
@@ -238,9 +245,20 @@ export function createSemanticVerifier(
           // A second compose pass re-runs pass 2: tag it so its attempt ids are its own (§12.3).
           passTag: (input.composePass ?? 1) > 1 ? `pass2-c${input.composePass}` : "pass2",
           outputSchema: Pass2Output,
+          runAuditMeta: meta.runAuditMeta,
         },
         gateway,
       );
+
+      // Throwing keeps compose from reading a ledger fault as "the documents do not support this". The
+      // unreconciled attempt sets it apart from a refused reserve, which fails closed below (#549).
+      if (
+        !result.ok &&
+        result.reason === "budget_authority_unavailable" &&
+        result.attempts.some((attempt) => attempt.reconciled === null)
+      ) {
+        throw new Error("verifier pass 2: the budget authority did not reconcile an attempt");
+      }
 
       // Every attempt goes back to the caller, failed ones included: an off-schema reply is an
       // `invalid_output` attempt the gateway already advanced past (§12.4), and the run audit keeps it.

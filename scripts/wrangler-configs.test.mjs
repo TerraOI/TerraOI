@@ -5,7 +5,10 @@
 // Hyperdrive, the local rate-limit namespace). So both configs keep a non-production `-dev` name at the
 // top level, declare production only under `env.production`, and every scripted or documented deploy
 // passes `--env`. These tests read the real files; nothing here talks to Cloudflare.
-import { readFileSync, readdirSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { parseJsonc } from "./release-preflight.mjs";
@@ -70,11 +73,42 @@ describe("the two configs agree with each other", () => {
     expect(self?.service).toBe(parsed.web.name);
   });
 
-  it("the extraction Worker's env.production declares JOB_DB as binding + placeholder id, and the vars it reads", () => {
+  it("the extraction Worker's env.production declares JOB_DB, CONFIG_DB and BUDGET_DB as binding + placeholder id, and the vars it reads", () => {
     const prod = parsed.extraction.env.production;
-    expect(prod.hyperdrive).toEqual([{ binding: "JOB_DB", id: expect.stringMatching(/^<[^<>]+>$/) }]);
+    expect(prod.hyperdrive).toEqual([
+      { binding: "JOB_DB", id: expect.stringMatching(/^<[^<>]+>$/) },
+      { binding: "CONFIG_DB", id: expect.stringMatching(/^<[^<>]+>$/) },
+      { binding: "BUDGET_DB", id: expect.stringMatching(/^<[^<>]+>$/) },
+    ]);
     // vars are not inherited by a named environment, so production repeats the names (values stay owner settings).
     expect(Object.keys(prod.vars ?? {}).sort()).toEqual(Object.keys(parsed.extraction.vars).sort());
+  });
+});
+
+// T-211 "Deployment" rulings (#152, #170): `workers/` exposes no public route in any environment, and
+// only the web app's config declares the binding that reaches its `ObjectUrlMint`.
+const environments = (config) => [["top level", config], ...Object.entries(config.env ?? {})];
+const mintBindings = (block) => (block.services ?? []).filter((s) => s.binding === "OBJECT_URL_MINT");
+
+describe("the extraction Worker is reachable only over the web Worker's binding (T-211)", () => {
+  it("covers the top level, staging and production of both configs (not a vacuous pass)", () => {
+    for (const config of Object.values(parsed)) {
+      expect(environments(config).map(([env]) => env)).toEqual(expect.arrayContaining(["top level", "staging", "production"]));
+    }
+  });
+
+  it.each(environments(parsed.extraction))("workers/wrangler.jsonc %s: no route, and workers_dev is false", (_env, block) => {
+    expect(block).not.toHaveProperty("routes");
+    expect(block).not.toHaveProperty("route");
+    expect(block.workers_dev).toBe(false);
+  });
+
+  it.each(environments(parsed.web))("wrangler.jsonc %s: declares OBJECT_URL_MINT", (_env, block) => {
+    expect(mintBindings(block)).toHaveLength(1);
+  });
+
+  it.each(environments(parsed.extraction))("workers/wrangler.jsonc %s: does not declare OBJECT_URL_MINT", (_env, block) => {
+    expect(mintBindings(block)).toEqual([]);
   });
 });
 
@@ -174,5 +208,56 @@ describe("every workflow deploy is preceded by the release preflight for the sam
 
   it.each(workflows)("%s runs the preflight before each deploy", (path) => {
     expect(deploysWithoutPreflight(read(path)), path).toEqual([]);
+  });
+});
+
+// T-404: a refusal must stop the job. A finding exits 1, and in the staging job nothing that changes
+// staging (schema push or deploy) comes before the two preflight steps, and nothing lets a failed step pass.
+describe("a preflight refusal stops the staging deploy job", () => {
+  const cli = repo("scripts/check-release-preflight.mjs");
+  const run = (config, env) => spawnSync(process.execPath, [cli, "--env", env, "--config", config], { encoding: "utf8" });
+  const withConfig = (config, check) => {
+    const dir = mkdtempSync(join(tmpdir(), "toi-preflight-"));
+    try {
+      writeFileSync(join(dir, "wrangler.json"), JSON.stringify(config));
+      check(join(dir, "wrangler.json"));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  it("exits 0 for the real staging config, and 1 when a production id is put under staging", () => {
+    expect(run(repo("wrangler.jsonc"), "staging").status).toBe(0);
+    const tampered = structuredClone(parsed.web);
+    tampered.env.production.ratelimits[0].namespace_id = "synthetic-prod-ns";
+    tampered.env.staging.ratelimits[0].namespace_id = "synthetic-prod-ns";
+    withConfig(tampered, (path) => {
+      const r = run(path, "staging");
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain("staging-reuses-production-resource-id");
+    });
+  });
+
+  it("exits 1 when a staging id is put under production", () => {
+    const tampered = structuredClone(parsed.web);
+    tampered.env.production.ratelimits[0].namespace_id = tampered.env.staging.ratelimits[0].namespace_id;
+    withConfig(tampered, (path) => {
+      const r = run(path, "production");
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain("production-reuses-staging-resource-id");
+    });
+  });
+
+  it("runs both preflights before the schema push and both deploys, and no step may fail quietly", () => {
+    const lines = read(".github/workflows/deploy-staging.yml").split("\n").map((l) => l.trim()).filter((l) => !l.startsWith("#"));
+    const job = lines.slice(lines.indexOf("deploy:"));
+    const at = (pattern) => job.flatMap((l, i) => (pattern.test(l) ? [i] : []));
+    const preflights = at(PREFLIGHT);
+    const changes = at(/\bsupabase db push\b|\bwrangler\s+(?:versions\s+)?deploy\b/);
+    expect(preflights).toHaveLength(2);
+    expect(changes).toHaveLength(3);
+    expect(Math.max(...preflights)).toBeLessThan(Math.min(...changes));
+    for (const i of preflights) expect(job[i]).toMatch(/^run: node scripts\/check-release-preflight\.mjs [\w ./-]+$/);
+    expect(job.filter((l) => /continue-on-error|\b(?:always|failure|cancelled)\(\)/.test(l))).toEqual([]);
   });
 });

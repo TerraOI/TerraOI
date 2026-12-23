@@ -1,7 +1,7 @@
 # T-130 Platform landing page and pilot-inquiry form
 
 Lane: 1 (plus shared `supabase/` and new platform module `site`) · Week: 2 · Protected: yes (`supabase/migrations/`, `docs/decisions/`, new module) · Depends on: T-002, T-101 (with the `requestHost` fix from the #5 review)
-Status: in progress (wyu610) — **code complete; staging evidence owed** ([COORDINATION.md §6a](../COORDINATION.md)). Merged as [#26](https://github.com/TerraOI/TerraOI/pull/26) (landing, workspace finder, intake), [#34](https://github.com/TerraOI/TerraOI/pull/34) (platform-host gating) and [#36](https://github.com/TerraOI/TerraOI/pull/36) (intake ACLs): `src/platform/site/`, `src/app/api/pilot-inquiry/route.ts`, migration `20261105080000_pilot_inquiries.sql` and pgTAP `030` (`plan(37)`). Owed: the human steps below (T-004 "Pilot inquiry writer"), without which the intake path is unreachable in deployment; then the staging check and screenshots in Done evidence. [ADR-0002](../decisions/0002-pilot-inquiry-intake.md) is accepted (2026-11-18)
+Status: in progress (wyuinline, handed over from wyu610 by the owner on 2026-12-22) — **code complete; staging evidence owed** ([COORDINATION.md §6a](../COORDINATION.md)). Merged as [#26](https://github.com/TerraOI/TerraOI/pull/26) (landing, workspace finder, intake), [#34](https://github.com/TerraOI/TerraOI/pull/34) (platform-host gating) and [#36](https://github.com/TerraOI/TerraOI/pull/36) (intake ACLs): `src/platform/site/`, `src/app/api/pilot-inquiry/route.ts`, migration `20261105080000_pilot_inquiries.sql` and pgTAP `030` (`plan(37)`). Owed: the human steps below (T-004 "Pilot inquiry writer"), without which the intake path is unreachable in deployment; then the staging check and screenshots in Done evidence. [ADR-0002](../decisions/0002-pilot-inquiry-intake.md) is accepted (2026-11-18)
 Plan refs: §1.1, §3.2, §4.1 (domain map, front-door intake row), §4.3, §5.1, §6.2, §20.8; F01
 
 ## Goal
@@ -65,16 +65,37 @@ The raw IP is never stored or logged. Only the HMAC goes to the database.
 **ADR-0002** records: why storage was chosen over email, no anonymous database path, a least-privilege role over Hyperdrive rather than the service-role key (which bypasses RLS on every tenant table and would sit in the public web Worker), IP HMAC, and 12-month retention.
 
 ## Acceptance tests (write first)
-- [ ] positive: a valid inquiry parses; the route returns `201` and calls the DB adapter exactly once with an `ip_hash` of 64 hex chars and no raw IP anywhere in the arguments
-- [ ] positive: the landing page renders on `terraoi.app` and `www.terraoi.app`; the workspace finder turns `company1` into `https://company1.terraoi.app/`
+Evidence added 2026-12-22: `file:line` of the test, under `src/platform/site/` unless a path is given (CI's
+`verify` job). `NNN` is `supabase/tests/database/NNN_*.test.sql`, then the pgTAP test number and its
+line; pgTAP runs only in CI's `database` job. 030 has no test numbers, so its lines are given. Both green on main `c39211aa` ([run
+51222486206](https://github.com/TerraOI/TerraOI/actions/runs/51222486206)). An open box names what is still unproven.
+
+- [x] positive: a valid inquiry parses; the route returns `201` and calls the DB adapter exactly once with an `ip_hash` of 64 hex chars and no raw IP anywhere in the arguments
+      — `pilot-inquiry.test.ts:17`; `handle-pilot-inquiry.test.ts:158`
+- [x] positive: the landing page renders on `terraoi.app` and `www.terraoi.app`; the workspace finder turns `company1` into `https://company1.terraoi.app/`
+      — `src/app/page.test.tsx:48`; `workspace.test.ts:5`;
+      `src/components/site/workspace-finder.test.tsx:17`
 - [ ] negative: the landing page on `company1.terraoi.app`, `admin.terraoi.app` or an unknown host renders the generic not-recognized page; the route on those hosts returns `404`
-- [ ] negative: wrong `Origin` → `403`; body over 8 KB → `413`; unknown key, over-length field, bad email, empty `services`, unacknowledged privacy, filled honeypot → `400` each
-- [ ] negative: the workspace finder rejects `Company1`, `a.b`, `-x` and a 64-char slug, and never issues a network request
-- [ ] failure: Turnstile rejects → `400`; rate limit exceeded → `429`; DB adapter throws → `503` with the generic message and no error detail in the body
-- [ ] SQL: as `anon` and as `authenticated`, `select` / `insert` on `intake.pilot_inquiries` and `execute` on the function are all denied
-- [ ] SQL: as `inquiry_writer`, `execute` succeeds; `select`, `update` and `delete` on the table are denied; an over-length name or a bad email is refused by the function (`23514`)
-- [ ] SQL: `intake.prune_pilot_inquiries()` deletes a row dated 13 months ago, keeps one dated 11 months ago and returns `1`; the `pg_cron` job exists and calls it
-- [ ] SQL: RLS is enabled on the table, and `000_guardrails.test.sql` still passes (the function pins `search_path`)
+      — not ticked: since #530, `/` on a live tenant host redirects to `/chat`
+      (`src/app/page.test.tsx:74`), so the `company1.terraoi.app` clause no longer holds as written.
+      Proven: the admin host, an unknown host and a host with no tenant get the not-recognized page
+      `src/app/page.test.tsx:54`, `:82`; the route is `404` off the platform hosts
+      `handle-pilot-inquiry.test.ts:49`, `:171`
+- [x] negative: wrong `Origin` → `403`; body over 8 KB → `413`; unknown key, over-length field, bad email, empty `services`, unacknowledged privacy, filled honeypot → `400` each
+      — `handle-pilot-inquiry.test.ts:54`, `:69`, `:74`, `:92` (a parse failure is `400`); each named
+      input fails the parse `pilot-inquiry.test.ts:41`
+- [x] negative: the workspace finder rejects `Company1`, `a.b`, `-x` and a 64-char slug, and never issues a network request
+      — `workspace.test.ts:15`; `src/components/site/workspace-finder.test.tsx:17` (no fetch), `:26`
+- [x] failure: Turnstile rejects → `400`; rate limit exceeded → `429`; DB adapter throws → `503` with the generic message and no error detail in the body
+      — `handle-pilot-inquiry.test.ts:108`, `:114`, `:122`
+- [x] SQL: as `anon` and as `authenticated`, `select` / `insert` on `intake.pilot_inquiries` and `execute` on the function are all denied
+      — 030: `:56`-`:63` (anon), `:68`-`:75` (authenticated)
+- [x] SQL: as `inquiry_writer`, `execute` succeeds; `select`, `update` and `delete` on the table are denied; an over-length name or a bad email is refused by the function (`23514`)
+      — 030: `:88`, `:93`-`:95`, `:98`, `:101`
+- [x] SQL: `intake.prune_pilot_inquiries()` deletes a row dated 13 months ago, keeps one dated 11 months ago and returns `1`; the `pg_cron` job exists and calls it
+      — 030: `:122`, `:125`, `:130`
+- [x] SQL: RLS is enabled on the table, and `000_guardrails.test.sql` still passes (the function pins `search_path`)
+      — 030: `:12`, `:28` (the intake functions); 000: both assertions
 
 ## Done evidence
 `pnpm verify`; `pnpm db:test` (from CI if no local Docker); the failing run before the code exists; screenshots of the landing page and the form's success and error states from `next dev`; a staging check that `terraoi.app` shows the landing page and `company1-staging.terraoi.app` doesn't.

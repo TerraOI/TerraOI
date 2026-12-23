@@ -1,7 +1,7 @@
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 
 import { buildIdentityPorts, type IdentityEnv, type IdentityPorts } from "@/platform/identity/adapters";
-import { readLiveSessionTokens, readSession } from "@/platform/identity/session";
+import { readLiveSessionTokens, readSession, tenantFailureForTokenRejection } from "@/platform/identity/session";
 import type { HostAdapterOptions } from "@/platform/tenancy/host";
 import { requestHost } from "@/platform/tenancy/host";
 import { pageRoutedHost, resolvePageTenantContext } from "@/platform/tenancy/page-host";
@@ -12,42 +12,43 @@ import {
   type TenancyStore,
 } from "@/platform/tenancy/resolve-tenant-context";
 import type { TenantContext } from "@/contracts/tenant-context";
+import { createExpertReleaseReaderFromSql } from "@/platform/agents/expert-release-db";
+import type { ConfigDbBinding } from "@/platform/gateway/health-config-db";
 
-import { NOT_WIRED_CATALOG, NOT_WIRED_SEARCH, type CorpusSearch, type GatewayBundle } from "./deps";
+import type { GatewayBundle } from "./deps";
+import { createChatExpertCatalog } from "./expert-catalog";
 import type { ChatHttpDeps, ChatSessionRead } from "./http";
 import type { ChatRunDeps } from "./run-chat";
+import { createChatCorpusSearch } from "./search";
 import { createChatStore } from "./store";
 import { chatPostgrestBase } from "./postgrest-base";
 
 /**
  * Production wiring for `/api/chat`: bindings in, `ChatHttpDeps` out. No decisions here — every rule
- * lives in `http.ts`, `run-chat.ts`, `store.ts` and the migration — but three absences are recorded
+ * lives in `http.ts`, `run-chat.ts`, `store.ts` and the migration — but two absences are recorded
  * here, because a reader of the wiring has to be able to see what this deployment cannot do yet:
  *
- * 1. **No corpus search** (`NOT_WIRED_SEARCH`): T-114's `search_corpus_v1` and its client
- *    (`src/platform/retrieval/search-corpus.ts`) are merged, but chat does not call them yet — that is
- *    T-117 PR-2, blocked on D-6 and D-13. Until then every turn resolves to no packs. Fail closed,
- *    labelled `not_wired`.
- * 2. **No gateway bundle** (`chatGatewayBundle` returns `null`): the provider factories belong to the
+ * 1. **No gateway bundle** (`chatGatewayBundle` returns `null`): the provider factories belong to the
  *    gateway packet and its own boundary test forbids importing them anywhere else
  *    (`provider-boundary.test.ts`), so chat cannot assemble one. The production `GatewayDeps` builder
- *    is T-116's (#178 ruling; T-117 PR-5b), and when it ships this is the one line that changes.
- * 3. **No expert registry** (`NOT_WIRED_CATALOG`): the registry reads are merged —
- *    `list_authorized_experts_v1`, `load_expert_release_v1` and its reader
- *    `src/platform/agents/expert-release-db.ts` — but chat does not use them yet (T-117 PR-3a and
- *    PR-3c, blocked on D-2, D-5 and D-12), so production refuses every expert key. The provisional
- *    in-code list in `experts.ts` is test-only (Round-1 B5 / ruling #83).
+ *    is T-116's (#178 ruling; T-117 PR-5b), and when it ships this is the one line that changes. Until
+ *    then no model is called and only template text is delivered.
+ * 2. **No release without CONFIG_DB**: grants come from `list_authorized_experts_v1`
+ *    (`expert-catalog.ts`, T-117 PR-3a) and the definition from `load_expert_release_v1` (T-117 PR-3c).
+ *    Without the `CONFIG_DB` binding the release reader is `null` and a granted turn is a 503. There is
+ *    no in-code definition to fall back to.
  *
- * So today's honest production behaviour is: an authorized employee's question can be stored only
- * after an expert is granted — and with the catalog unwired, every turn refuses at the expert gate
- * before a model call. Retrieval and gateway remain unwired the same way. `adapters.test.ts` pins
- * this fail-closed root (T-117 PR-1).
+ * So a turn is served only for an expert the registry both grants and publishes to this tenant.
+ * `adapters.test.ts` pins the fail-closed root (T-117 PR-1).
  */
 
 export type ChatEnv = Pick<
   IdentityEnv,
   "SUPABASE_URL" | "SUPABASE_ANON_KEY" | "IDENTITY_SESSION_KEY" | "SESSION_TOKEN_KEY" | "SESSION_TOKEN_KEY_PREVIOUS" | "SESSION_DB"
->;
+> & {
+  /** Hyperdrive to the config database, read as `toi_gateway_config` for the expert release (#297 D-3). */
+  CONFIG_DB: ConfigDbBinding;
+};
 
 export { chatPostgrestBase };
 
@@ -78,10 +79,17 @@ export const DEV_HOST_OPTIONS: HostAdapterOptions = {
     : {}),
 };
 
+/**
+ * #684 (ADR-0003 §5): a chat run reads one token and still uses it to re-check and save after the model
+ * work, so it starts with more than this left on it. Answer ratings share the reader and the margin.
+ * Revisit it when the stage deadline rises or model stages are added.
+ */
+const CHAT_TOKEN_MARGIN_SECONDS = 600;
+
 /** The identity ports the session read uses, and no others. */
 export type ChatSessionPorts = Pick<
   IdentityPorts,
-  "sessionStore" | "tokenCipher" | "tokenRefresher" | "now" | "findHost" | "findMembership" | "policyRevision"
+  "sessionStore" | "tokenCipher" | "tokenRefresher" | "now" | "findHost" | "findMembership" | "policyRevision" | "currentAccess"
 >;
 
 /**
@@ -112,8 +120,18 @@ export function buildSessionReader(
     const cipher = ports.tokenCipher();
     let accessToken: string | null = null;
     if (cipher !== null) {
-      const tokens = await readLiveSessionTokens({ cookieHeader, host, now, store: sessionStore, cipher, provider: ports.tokenRefresher() });
-      if (tokens.ok) accessToken = tokens.tokens.accessToken;
+      const tokens = await readLiveSessionTokens({
+        cookieHeader,
+        host,
+        now,
+        store: sessionStore,
+        cipher,
+        provider: ports.tokenRefresher(),
+        skewSeconds: CHAT_TOKEN_MARGIN_SECONDS,
+      });
+      // #641 rule 5: a refusal asks for a sign-in (401), a fault says temporarily unavailable (503).
+      if (!tokens.ok) return { ok: false, reason: tenantFailureForTokenRejection(tokens.reason) };
+      accessToken = tokens.tokens.accessToken;
     }
 
     const store: TenancyStore = {
@@ -129,6 +147,11 @@ export function buildSessionReader(
       policyRevision: (organisationId) => {
         if (accessToken === null) throw new Error("chat tenancy read requires the session access token");
         return ports.policyRevision(organisationId, accessToken);
+      },
+      // FAQ-0022: the permitted services and projects, and the revision they were read under.
+      currentAccess: (organisationId) => {
+        if (accessToken === null) throw new Error("chat tenancy read requires the session access token");
+        return ports.currentAccess(organisationId, accessToken);
       },
     };
 
@@ -152,12 +175,13 @@ export async function readChatPageState(
   pageHeaders: Headers,
   env: Partial<ChatEnv> = chatEnv(),
   hostOptions: HostAdapterOptions = DEV_HOST_OPTIONS,
+  // Test-only seam, as in `buildSessionReader`: production passes nothing.
+  ports: ChatSessionPorts = buildIdentityPorts(env),
 ): Promise<ChatPageState> {
   const routedHost = pageRoutedHost(pageHeaders);
   const host = requestHost({ url: routedHost === null ? "invalid:" : `https://${routedHost}/` }, hostOptions);
   if (host === null) return { kind: "blocked", reason: "missing_host", message: SAFE_FAILURE_MESSAGE.missing_host };
 
-  const ports = buildIdentityPorts(env);
   const sessionStore = ports.sessionStore();
   const cookieHeader = pageHeaders.get("cookie");
 
@@ -171,6 +195,8 @@ export async function readChatPageState(
       if (cipher !== null) {
         const tokens = await readLiveSessionTokens({ cookieHeader, host, now: ports.now(), store: sessionStore, cipher, provider: ports.tokenRefresher() });
         if (tokens.ok) accessToken = tokens.tokens.accessToken;
+        // #641 rule 5: a refusal is signed out (no_session). A fault stays backend_failure below.
+        else if (tenantFailureForTokenRejection(tokens.reason) === "no_session") userId = null;
       }
     }
   }
@@ -202,10 +228,6 @@ export function chatGatewayBundle(): GatewayBundle | null {
   return null;
 }
 
-export function chatSearch(): CorpusSearch {
-  return NOT_WIRED_SEARCH;
-}
-
 export function buildChatHttpDeps(
   env: Partial<ChatEnv>,
   options: { hostOptions?: HostAdapterOptions; waitUntil?: (task: Promise<unknown>) => void } = {},
@@ -217,11 +239,12 @@ export function buildChatHttpDeps(
 
   return {
     session,
-    // Round-1 B5: the registry reads are merged but not wired into chat (T-117 PR-3a) — refuse every
-    // expert key rather than ship a provisional #83-inconsistent catalog. Tests inject provisionalCatalog().
-    catalog: NOT_WIRED_CATALOG,
+    catalogFor: (_context, accessToken) =>
+      createChatExpertCatalog({ accessToken }, { postgrestBaseUrl, publishableKey: env.SUPABASE_ANON_KEY }),
+    // One short-lived CONFIG_DB client per read; `null` without the binding, and the turn is a 503.
+    loadRelease: createExpertReleaseReaderFromSql({ binding: env.CONFIG_DB ?? null }),
     ...(options.waitUntil === undefined ? {} : { waitUntil: options.waitUntil }),
-    runDeps: (context: TenantContext, accessToken: string | null): Omit<ChatRunDeps, "emit" | "grants"> => ({
+    runDeps: (context: TenantContext, accessToken: string | null): Omit<ChatRunDeps, "emit" | "grants" | "loadRelease"> => ({
       // `current_policy_revision_v1` opens with `set_tenant_scope`, so a suspended tenant makes it
       // throw (fail closed in `runChat`); success therefore means the tenant switch is on.
       recheck: async (ctx) => {
@@ -231,7 +254,7 @@ export function buildChatHttpDeps(
       // Per request, per context: the only user credential that can reach Postgres is this caller's own;
       // the publishable key beside it is the gateway's, not an identity (#366 ruling, FAQ-0027).
       store: createChatStore({ accessToken }, { postgrestBaseUrl, publishableKey: env.SUPABASE_ANON_KEY }),
-      search: chatSearch(),
+      search: createChatCorpusSearch({ accessToken }, { postgrestBaseUrl, publishableKey: env.SUPABASE_ANON_KEY }),
       gateway,
     }),
   };

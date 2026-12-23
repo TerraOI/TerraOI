@@ -1,6 +1,6 @@
 # T-314 DeepSeek and OpenRouter adapters, provider health checks (F37) and circuit breakers
 
-Lane: 2 · Week: 3 · Protected: yes (`src/platform/gateway/`) · Depends on: T-115 (a–d merged as #31/#53/#56/#58; b is the fetch adapters plus chain walking), T-115f (merged as #145; the Claude adapter, per the #46 ruling), T-215 (in progress, wyuinline), T-311 (same week: `route` chains that reach these tiers; in progress, wyu610), T-313 (same week: quota-window signal; in progress, wyu610) · Status: in progress (wyu610, handed over from wyuinline by the owner on 2026-12-03; open: none; #311, #358 and #372 merged; earlier work by wyuinline) — **PR-1** [#248](https://github.com/TerraOI/TerraOI/pull/248); **PR-2** [#249](https://github.com/TerraOI/TerraOI/pull/249); **PR-3** [#251](https://github.com/TerraOI/TerraOI/pull/251); **PR-4** [#253](https://github.com/TerraOI/TerraOI/pull/253); **PR-5** [#275](https://github.com/TerraOI/TerraOI/pull/275) CONFIG_DB health sink wired into the gateway bundle; **PR-6** [#276](https://github.com/TerraOI/TerraOI/pull/276) scheduled F37 health caller; staging drill remains OWNER
+Lane: 2 · Week: 3 · Protected: yes (`src/platform/gateway/`) · Depends on: T-115 (a–d merged as #31/#53/#56/#58; b is the fetch adapters plus chain walking), T-115f (merged as #145; the Claude adapter, per the #46 ruling), T-215 (in progress, wyuinline), T-311 (same week: `route` chains that reach these tiers; in progress, wyu610), T-313 (same week: quota-window signal; in progress, wyu610) · Status: in progress (wyuinline, handed back from wyu610 by the owner on 2026-12-22; wyu610 held it from 2026-12-03; open: none; #311, #358 and #372 merged; work before the wyu610 period also by wyuinline) — **PR-1** [#248](https://github.com/TerraOI/TerraOI/pull/248); **PR-2** [#249](https://github.com/TerraOI/TerraOI/pull/249); **PR-3** [#251](https://github.com/TerraOI/TerraOI/pull/251); **PR-4** [#253](https://github.com/TerraOI/TerraOI/pull/253); **PR-5** [#275](https://github.com/TerraOI/TerraOI/pull/275) CONFIG_DB health sink wired into the gateway bundle; **PR-6** [#276](https://github.com/TerraOI/TerraOI/pull/276) scheduled F37 health caller; staging drill remains OWNER
 Decided (rulings below): [#45](https://github.com/TerraOI/TerraOI/issues/45), [#46](https://github.com/TerraOI/TerraOI/issues/46), [#74](https://github.com/TerraOI/TerraOI/issues/74) (nobody owns the week-3 box-offline drill this packet's Done evidence is), plus the model-selection finding posted on PR #53 (not an issue)
 Plan refs: §12.4 (chain rows 4–5 and the clearance matrix), §16 (Model chain row), §17.1 (chain observability; box offline within one check interval), §13 (local-box contract), §15.0, §18.2 ("Client data reaches an uncleared provider"); F37, F31, F38, F20
 
@@ -56,6 +56,11 @@ selected model is not the one contacted. The rule-(e) fix is **assigned to PR #5
 chain), where it must be proven at the adapter call boundary — this packet does not touch chain selection.
 
 ## Acceptance tests (write first)
+Evidence added 2026-12-22: Vitest lines (`G/` is `src/platform/gateway/`), which run in CI's `verify`
+job, green on main `8b47f449`
+([run 51223772264](https://github.com/TerraOI/TerraOI/actions/runs/51223772264)).
+A box left open is not yet proven in full.
+
 - [x] positive: `src/platform/gateway/adapters-external.test.ts` — `deepseek` and `openrouter` answer a
       `public` payload at their chain positions, each attempt reserved (F19 seam) and audited with the tier
       that answered (**PR-1**)
@@ -69,9 +74,12 @@ chain), where it must be proven at the adapter call boundary — this packet doe
       (**PR-1** pin check; wider-than-matrix refusal already in gateway config parse)
 - [ ] negative: an open circuit skips that provider for every tenant until it recovers, and no tenant setting,
       header or expert chain re-opens a provider the platform took out
-- [ ] failure: 200-with-garbage advances as `output_rejected` rather than crashing; an exhausted allowance
+- [x] failure: 200-with-garbage advances as `output_rejected` rather than crashing; an exhausted allowance
       reads as `quota_exhausted` before a 429 arrives; a health endpoint that fails authentication reads as
-      offline; no employee-visible string names a provider or model, and no secret appears in a health log
+      offline; no employee-visible string names a provider or model, and no secret appears in a health log —
+      `G/call.test.ts:1207` (`output_rejected`), `:641` (`quota_exhausted` before any call), `:1136`, `:1226`
+      (no provider or model name); `G/health.test.ts:123` (offline), `:205` (a 401 reads as down; no secret
+      in the result, the sink or the console)
 
 ## Done evidence
 `pnpm verify`; the staging drill §20.3 puts in week 3: take the tunnel down, show F37 marking the box

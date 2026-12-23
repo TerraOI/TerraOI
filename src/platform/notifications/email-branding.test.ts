@@ -1,19 +1,21 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { BrandMode } from "@/contracts/tenant-brand";
+import { TenantBrand, type BrandMode } from "@/contracts/tenant-brand";
 import { BRAND_KIT_VERSION, PLATFORM_BRAND_HOST, platformBrand } from "@/platform/branding/kit-brand";
 import { loadTenantBrand } from "@/platform/branding/load-tenant-brand";
 import { parseTenantBrand, type BrandSource, type LoadedBrand } from "@/platform/branding/tenant-brand";
 
-import { tenantEmailLink } from "./email";
-import { EMAIL_SURFACES, POWERED_BY_TEXT, emailBrandFields, type EmailSurface } from "./email-branding";
-import { renderEmail } from "./email-templates";
+import { replyToIsSendable, sendEmail, tenantEmailLink } from "./email";
+import { EMAIL_SURFACES, POWERED_BY_TEXT, emailBrandFields, type EmailSurface, type StoredReplyTo } from "./email-branding";
+import { fakeEmailTransportWith } from "./email-fixtures";
+import { EMAIL_LINK_PATHS, composeEmail, renderEmail } from "./email-templates";
 
 /**
  * T-204 email slice: invite, reset, magic-link and knowledge emails carry the tenant's display name,
  * colours, logo and the per-mode attribution, and a brand that is not valid yields the platform brand
- * with nothing of the tenant left in it. The verified sender address and reply-to are T-105's
- * transport configuration, not tested here.
+ * with nothing of the tenant left in it. The last blocks send through the real port (`sendEmail`) and
+ * its fake transport, and assert the sender, the tenant's stored reply-to and the link host on what the
+ * transport received. That the From domain is really verified is T-004's human step, not proven here.
  *
  * The caller passes the host the email is sent for (the same F01-resolved host the transport's link
  * scan uses, #64), so a fallback stays on that host's origin and never on a global site URL.
@@ -260,5 +262,191 @@ describe("fail closed: an invalid brand yields the platform brand, whole, on the
     ["a host with a path", "company1.terraoi.app/evil"],
   ])("refuses to build an email for %s rather than invent an origin", (_name, host) => {
     expect(() => emailBrandFields(good, "invite", host)).toThrow(/host/);
+  });
+});
+
+const FROM = "no-reply@mail.terraoi.app";
+const SENDING_DOMAIN = "mail.terraoi.app";
+const REPLY_TO = "workspace-help@company1.example";
+const RECIPIENT = "member@company1.example";
+const NOTIFICATIONS = ["invite", "reset", "knowledge"] as const satisfies readonly EmailSurface[];
+
+function stored(address: string | null, host = TENANT_HOST): StoredReplyTo {
+  return { host, address };
+}
+
+/** Builds, composes and sends one email the way a caller would; returns what the transport received. */
+async function deliver(surface: EmailSurface, candidate: unknown, replyTo?: unknown) {
+  const fake = fakeEmailTransportWith({
+    fromAddress: FROM,
+    sendingDomain: SENDING_DOMAIN,
+    tenantHost: TENANT_HOST,
+    credential: "synthetic-provider-token",
+  });
+  // `unknown` on purpose: a stored value of the wrong shape must be refused, not trusted by type.
+  const fields = emailBrandFields(candidate, surface, TENANT_HOST, replyTo as StoredReplyTo);
+  const message = composeEmail(surface, fields, RECIPIENT);
+  const result = await sendEmail(message, fake);
+  expect(result.status).toBe("sent");
+  expect(fake.sent).toHaveLength(1);
+  return { fields, message, request: fake.sent[0]! };
+}
+
+describe("what the transport receives: tenant name, verified sender, reply-to and tenant link", () => {
+  let errorSpy: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => {
+    errorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  });
+  afterEach(() => {
+    errorSpy.mockRestore();
+  });
+
+  const TENANT_TABLE = (["powered", "customer"] as const).flatMap((mode) => NOTIFICATIONS.map((surface) => [mode, surface] as const));
+
+  it.each(TENANT_TABLE)("%s mode, %s email", async (mode, surface) => {
+    const { fields, request } = await deliver(surface, tenantBrand(mode), stored(REPLY_TO));
+    expect(fields.fallback).toBe(false);
+    expect(request.to).toBe(RECIPIENT);
+    // The tenant's name in front of the one configured address, on the sending domain.
+    expect(request.from).toBe(`"Company1 Workspace" <${FROM}>`);
+    expect(request.from.endsWith(`@${SENDING_DOMAIN}>`)).toBe(true);
+    for (const part of [request.subject, request.text, request.html]) expect(part).toContain("Company1");
+    expect(request.replyTo).toBe(REPLY_TO);
+    // Every URL in the email, not only the action link, is on the tenant's own host.
+    const urls = `${request.text}\n${request.html}`.match(/https?:\/\/[^\s"<]+/g) ?? [];
+    expect(urls).toContain(`https://${TENANT_HOST}${EMAIL_LINK_PATHS[surface]}`);
+    for (const url of urls) expect(new URL(url).host).toBe(TENANT_HOST);
+  });
+
+  it.each(NOTIFICATIONS)("%s: no stored reply-to means no replyTo key at all", async (surface) => {
+    for (const none of [undefined, null, stored(null)]) {
+      const { fields, message, request } = await deliver(surface, tenantBrand("customer"), none);
+      expect(fields.fallback).toBe(false);
+      expect(fields.replyTo).toBeNull();
+      expect(message).not.toHaveProperty("replyTo");
+      expect(request).not.toHaveProperty("replyTo");
+    }
+  });
+
+  it.each(NOTIFICATIONS)("%s: a platform brand carries no tenant reply-to", async (surface) => {
+    const absent = (await loadTenantBrand({ host: TENANT_HOST })).brand;
+    for (const candidate of [absent, null, { ...tenantBrand("customer"), primary: "red" }]) {
+      const { fields, message, request } = await deliver(surface, candidate, stored(REPLY_TO));
+      expect(fields.fallback).toBe(true);
+      expect(message).not.toHaveProperty("replyTo");
+      expect(JSON.stringify(request)).not.toContain(REPLY_TO);
+    }
+    const own = emailBrandFields(platformBrand(), surface, PLATFORM_BRAND_HOST, stored(REPLY_TO, PLATFORM_BRAND_HOST));
+    expect(own.fallback).toBe(false);
+    expect(own.replyTo).toBeNull();
+  });
+
+  // Refused like every other bad brand value: the whole platform brand, never the tenant brand with
+  // one field dropped. The email still goes out, and nothing of the refused value is in it.
+  const REFUSED: readonly (readonly [string, unknown])[] = [
+    ["another tenant's reply-to", stored("evil@company2.example", "company2.terraoi.app")],
+    ["another tenant's empty reply-to", stored(null, "company2.terraoi.app")],
+    ["no host stamp", { address: "evil@company1.example" }],
+    ["a bare address", "evil@company1.example"],
+    ["an unknown extra key", { ...stored(REPLY_TO), bcc: "evil@company1.example" }],
+    ["an empty string", stored("")],
+    ["not an address", stored("evil")],
+    ["CRLF and a Bcc header", stored("ops@company1.example\r\nBcc: evil@other.example")],
+    ["a leading CRLF", stored("\r\nevil@other.example")],
+    ["a trailing CRLF", stored("evil@company1.example\r\n")],
+    ["a trailing LF", stored("evil@company1.example\n")],
+    ["a NUL in the local part", stored("evil\u0000x@company1.example")],
+    ["a display name with an address", stored("Ops<evil@other.example>")],
+    ["two addresses", stored("evil@company1.example,other@other.example")],
+    ["an over-long address", stored(`evil${"x".repeat(250)}@company1.example`)],
+  ];
+
+  it.each(REFUSED)("%s is refused whole and never reaches the transport", async (_name, replyTo) => {
+    for (const surface of NOTIFICATIONS) {
+      const { fields, message, request } = await deliver(surface, tenantBrand("customer"), replyTo);
+      expect(fields.fallback).toBe(true);
+      expect(fields.displayName).toBe(platformBrand().displayName);
+      expect(fields.replyTo).toBeNull();
+      expect(message).not.toHaveProperty("replyTo");
+      expect(request).not.toHaveProperty("replyTo");
+      expect(JSON.stringify(request)).not.toMatch(/evil|bcc/i);
+    }
+  });
+
+  // #771 N1: the brand contract and the transport must agree on which stored addresses can be sent.
+  const storedShape = TenantBrand.shape.emailReplyTo;
+
+  it.each([
+    ["an apostrophe in the local part", "o'brien@co.example", "o'brien@co.example"],
+    ["only apostrophes before the @", "''@co.example", "''@co.example"],
+    ["mixed case", "D'Arcy.Ops@Co.Example", "d'arcy.ops@co.example"],
+  ])("a stored address the contract accepts is sent: %s", async (_name, address, onTheWire) => {
+    expect(storedShape.safeParse(address).success).toBe(true);
+    for (const surface of NOTIFICATIONS) {
+      const { fields, request } = await deliver(surface, tenantBrand("customer"), stored(address));
+      expect(fields.fallback).toBe(false);
+      expect(fields.displayName).toBe("Company1");
+      expect(fields.replyTo).toBe(address);
+      expect(request.replyTo).toBe(onTheWire);
+    }
+  });
+
+  // What is left of the disagreement, on purpose: the contract (and the column CHECK) accept these, and
+  // the transport refuses them because each can re-open a header field or names a domain that does not
+  // normalize the same way everywhere. Closing this gap means narrowing the contract, which needs an ADR.
+  it.each([
+    ["a comma", "evil,x@company1.example"],
+    ["a semicolon", "evil;x@company1.example"],
+    ["a quoted local part", "\"evil\"@company1.example"],
+    ["a colon", "evil:x@company1.example"],
+    ["a backslash", "evil\\x@company1.example"],
+    ["angle brackets", "evil<x>@company1.example"],
+    ["an apostrophe in the domain", "evil@comp'any1.example"],
+    ["a non-ASCII domain", "evil@compañy1.example"],
+    ["an underscore in the domain", "evil@company_1.example"],
+  ])("a stored address the contract accepts but a header cannot carry is still refused whole: %s", async (_name, address) => {
+    expect(storedShape.safeParse(address).success).toBe(true);
+    const { fields, request } = await deliver("invite", tenantBrand("customer"), stored(address));
+    expect(fields.fallback).toBe(true);
+    expect(fields.replyTo).toBeNull();
+    expect(JSON.stringify(request)).not.toMatch(/evil/);
+  });
+
+  // The other direction: the port alone would take these, but a stored value must also be a contract value.
+  it.each([
+    ["a one-letter last label", "evil@company1.x"],
+    ["padding the port would trim", " evil@company1.example "],
+  ])("an address only the transport accepts is not a stored reply-to: %s", async (_name, address) => {
+    expect(replyToIsSendable(address)).toBe(true);
+    expect(storedShape.safeParse(address).success).toBe(false);
+    const { fields, request } = await deliver("invite", tenantBrand("customer"), stored(address));
+    expect(fields.fallback).toBe(true);
+    expect(JSON.stringify(request)).not.toMatch(/evil/);
+  });
+
+  it("a support address is never used as a reply-to, and a caller cannot add one while composing", async () => {
+    const brand = { ...tenantBrand("customer"), supportLabel: "support@company1.example", supportUrl: "https://company1.example/support" };
+    const { fields, request } = await deliver("invite", brand);
+    expect(fields.fallback).toBe(false);
+    expect(request.text).toContain("support@company1.example");
+    expect(request).not.toHaveProperty("replyTo");
+
+    const extra: object = { replyTo: "support@company1.example" };
+    expect(composeEmail("invite", fields, RECIPIENT, extra)).not.toHaveProperty("replyTo");
+  });
+
+  it("an unresolved placeholder in the reply-to is refused at render", () => {
+    const fields = emailBrandFields(tenantBrand("customer"), "invite", TENANT_HOST, stored("{{support}}@company1.example"));
+    expect(() => composeEmail("invite", fields, RECIPIENT)).toThrow("email template refused (placeholder)");
+  });
+
+  it.each([
+    ["CRLF", "ops@company1.example\r\nBcc: evil@other.example"],
+    ["a NUL", "ops\u0000x@company1.example"],
+  ])("the port refuses %s in hand-built fields too, before the transport", async (_name, replyTo) => {
+    const fake = fakeEmailTransportWith({ fromAddress: FROM, sendingDomain: SENDING_DOMAIN, tenantHost: TENANT_HOST, credential: "synthetic-provider-token" });
+    const fields = { ...emailBrandFields(tenantBrand("customer"), "invite", TENANT_HOST), replyTo };
+    expect(await sendEmail(composeEmail("invite", fields, RECIPIENT), fake)).toEqual({ status: "rejected", reason: "recipient" });
+    expect(fake.sent).toHaveLength(0);
   });
 });

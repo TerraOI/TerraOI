@@ -6,6 +6,7 @@ import { FormTemplate } from "@/contracts/form-template";
 
 import { SEEDED_FORM_TEMPLATE_ROWS } from "./seeded-template-fixtures";
 import { mapFormTemplateRow } from "./template-schema";
+import { ServiceKey } from "@/contracts/keys";
 
 const COMPANY1_ORG_ID = "11111111-1111-4111-8111-111111111111";
 const COMPANY2_ORG_ID = "22222222-2222-4222-8222-222222222222";
@@ -31,8 +32,8 @@ describe("seeded form templates (T-301 acceptance)", () => {
     }
 
     const serviceKeys = new Set(parsed.map((t) => t.serviceKey));
-    expect(serviceKeys.has("uav-compliance")).toBe(true);
-    expect(serviceKeys.has("gpr")).toBe(true);
+    expect(serviceKeys.has(ServiceKey.parse("uav-compliance"))).toBe(true);
+    expect(serviceKeys.has(ServiceKey.parse("gpr"))).toBe(true);
 
     // Every seeded row must bind to a publishable collection owned by the same organisation
     // and with the matching project audience.

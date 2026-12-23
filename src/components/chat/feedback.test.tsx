@@ -186,29 +186,63 @@ describe("AnswerFeedback (T-302 PR-2)", () => {
     fireEvent.click(send);
 
     await waitFor(() => expect(screen.queryByLabelText("Your correction")).toBeNull());
-    expect(document.activeElement).toBe(button("Suggest correction"));
+    // The effect that moves focus runs after the commit that removes the editor.
+    await waitFor(() => expect(document.activeElement).toBe(button("Suggest correction")));
     expect(button("Suggest correction").getAttribute("aria-pressed")).toBe("true");
   });
 
-  it("leaves focus alone when the correction fails, and when another rating is saved", async () => {
-    let fail = true;
-    stubFetch(() => (fail ? Response.json({ ok: false }, { status: 503 }) : saved()));
+  /** A save that has not answered yet. Disabled controls lose focus at the next frame, as in a browser. */
+  function heldSave() {
+    let answer: (response: Response) => void = () => {};
+    stubFetch(() => new Promise<Response>((resolve) => { answer = resolve; }));
+    return { answer: (response: Response) => answer(response) };
+  }
+  const focusLost = () => waitFor(() => expect(document.activeElement).toBe(document.body));
+
+  it("gives focus back to the rating that was pressed, after the save disabled it", async () => {
+    const save = heldSave();
+    renderWithAnswer();
+    button("Incorrect").focus();
+    fireEvent.click(button("Incorrect"));
+    await focusLost();
+    save.answer(saved());
+    await waitFor(() => expect(button("Incorrect").getAttribute("aria-pressed")).toBe("true"));
+    await waitFor(() => expect(document.activeElement).toBe(button("Incorrect")));
+  });
+
+  it("gives focus back to the correction when it fails, with the text kept", async () => {
+    const save = heldSave();
     renderWithAnswer();
     fireEvent.click(button("Suggest correction"));
-    const field = screen.getByLabelText("Your correction");
+    const field = screen.getByLabelText("Your correction") as HTMLTextAreaElement;
     fireEvent.change(field, { target: { value: "It is 10 m/s." } });
     field.focus();
     fireEvent.click(button("Send correction"));
+    await focusLost();
+    save.answer(Response.json({ ok: false }, { status: 503 }));
     await screen.findByRole("alert");
-    // The editor stays open with the text, so there is nothing to hand focus back from.
-    expect((screen.getByLabelText("Your correction") as HTMLTextAreaElement).value).toBe("It is 10 m/s.");
-    expect(document.activeElement).not.toBe(button("Suggest correction"));
+    await waitFor(() => expect(document.activeElement).toBe(field));
+    expect(field.value).toBe("It is 10 m/s.");
+  });
 
-    fail = false;
-    button("Incorrect").focus();
-    fireEvent.click(button("Incorrect"));
-    await waitFor(() => expect(button("Incorrect").getAttribute("aria-pressed")).toBe("true"));
-    expect(document.activeElement).toBe(button("Incorrect"));
+  it("never takes focus from where the employee moved it during a save", async () => {
+    const save = heldSave();
+    renderWithAnswer();
+    const elsewhere = document.body.appendChild(document.createElement("input"));
+    try {
+      fireEvent.click(button("Suggest correction"));
+      fireEvent.change(screen.getByLabelText("Your correction"), { target: { value: "It is 10 m/s." } });
+      button("Send correction").focus();
+      fireEvent.click(button("Send correction"));
+      await focusLost();
+      elsewhere.focus();
+      save.answer(saved());
+      await waitFor(() => expect(screen.queryByLabelText("Your correction")).toBeNull());
+      await screen.findByText("Thanks, your feedback was saved.");
+      expect(document.activeElement).toBe(elsewhere);
+    } finally {
+      elsewhere.remove();
+    }
   });
 
   it("offers no Save as knowledge control yet", () => {

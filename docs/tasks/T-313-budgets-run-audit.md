@@ -1,6 +1,6 @@
 # T-313 Budgets and rate limits (F19) and the run audit (F22)
 
-Lane: 2 · Week: 3 · Protected: yes (`supabase/migrations/`, `src/platform/gateway/` reservation seam) · Depends on: T-115 (a–d merged as #31/#53/#56/#58; b carries the F19 metering), T-104 (merged as #178; its migration `20261120216000_chat_persistence.sql` creates `agent_runs`), T-215 (in progress, wyuinline), T-111 (merged) · Status: in progress (wyu610, handed over from wyuinline by the owner on 2026-12-03; open: none; #317, #357 and #364 merged; staging evidence owed (T-004 §20.8); earlier work by wyuinline) — **PR-1–8** #255–#263; **PR-9** [#264](https://github.com/TerraOI/TerraOI/pull/264) `createMeterPortFromBudgetDb`; **PR-10** [#278](https://github.com/TerraOI/TerraOI/pull/278) `BUDGET_DB` → `MeterPort` seam; the durable F22 `RunAuditStore` is not started and is ready (ruled 2026-12-22); OWNER Hyperdrive still owed
+Lane: 2 · Week: 3 · Protected: yes (`supabase/migrations/`, `src/platform/gateway/` reservation seam) · Depends on: T-115 (a–d merged as #31/#53/#56/#58; b carries the F19 metering), T-104 (merged as #178; its migration `20261120216000_chat_persistence.sql` creates `agent_runs`), T-215 (in progress, wyuinline), T-111 (merged) · Status: in progress (wyuinline, handed back from wyu610 by the owner on 2026-12-22; wyu610 held it from 2026-12-03; open: none; #317, #357 and #364 merged; staging evidence owed (T-004 §20.8); work before the wyu610 period also by wyuinline) — **PR-1–8** #255–#263; **PR-9** [#264](https://github.com/TerraOI/TerraOI/pull/264) `createMeterPortFromBudgetDb`; **PR-10** [#278](https://github.com/TerraOI/TerraOI/pull/278) `BUDGET_DB` → `MeterPort` seam; the durable F22 `RunAuditStore` is built in [#717](https://github.com/TerraOI/TerraOI/pull/717) but not usable in production: its database role and Hyperdrive binding are not ruled ([#134](https://github.com/TerraOI/TerraOI/issues/134)), so no role is granted; OWNER Hyperdrive still owed
 Decided (rulings below): [#45](https://github.com/TerraOI/TerraOI/issues/45), [#68](https://github.com/TerraOI/TerraOI/issues/68) (the stage idempotency key the contract names does not exist), [#46](https://github.com/TerraOI/TerraOI/issues/46) (no `verify` adapter, so verify spend is unreachable today)
 Plan refs: §12.3 (budget authority and M1 scope), §17.1 (audit, chain observability), §16 (Budget/provider row), §14 ("no admitted budget reservations exceeding the ceiling"), §9.4, §15.0, §18.3; F19, F22 (callers F20 = F31 + F38)
 
@@ -25,6 +25,7 @@ These supersede anything below that disagrees.
   - Rows are taken with `for update skip locked`: `reconcile_v1` locks the reservation before the account, and `reserve_v1` holds the account first.
   - A late reconcile of a settled row stays a no-op. A release with a stage deadline above today's 30 s must revisit the 10 minutes.
 - **Tests first:** stale rows stop counting toward the run cap and the burst limit; a row under 10 minutes still counts; another tenant's rows are untouched; a stale row from a past day changes no current-day counter; a replayed settled attempt is refused.
+- **Embedding spend** ([#703](https://github.com/TerraOI/TerraOI/issues/703#issuecomment-7969514346), decided by the owner). Every index-time embedding request is reserved under task `ingest`, with the ingestion job as the run, and closed after it. The extraction Worker gets its own `BUDGET_DB` binding. A company over its budget waits without using an attempt; an unreachable ledger stops all sending. The gateway half is in `src/platform/gateway/embed.ts` (T-115); [#694](https://github.com/TerraOI/TerraOI/pull/694) wires the Worker.
 
 ## Goal
 Spend becomes enforced and auditable instead of estimated. Before **every** billable phase — compose, each
@@ -70,19 +71,32 @@ requirement is labelled **F40** in
 `(run, task)` would double- or under-book — the key here must be (run, task, claim or pass, attempt).
 
 ## Acceptance tests (write first)
-- [ ] positive: `supabase/tests/database/095_budgets_and_run_audit.test.sql` — the reservation for the
+Evidence added 2026-12-22. `NNN` is `supabase/tests/database/NNN_*.test.sql`, then the pgTAP test number
+and the line of its label. `G/` is `src/platform/gateway/`, `B/` is `src/platform/budgets/`.
+pgTAP runs only in CI's `database` job and Vitest in its `verify` job, both green on main `8b47f449`
+([run 51223772264](https://github.com/TerraOI/TerraOI/actions/runs/51223772264)).
+A box left open is not yet proven in full.
+
+- [x] positive: `supabase/tests/database/095_budgets_and_run_audit.test.sql` — the reservation for the
       conservative maximum (input + output + retry + fallback) precedes the call, usage reconciles against
-      it, and the unused amount is released only when no in-flight liability remains
+      it, and the unused amount is released only when no in-flight liability remains —
+      095 `11` `:127`, `12` `:133` (reserved before reconcile), `14` `:163`, `15` `:169` (released), `20` `:245`,
+      `21` `:247` (usage settles), `22` `:255`, `23` `:257` (ambiguous stays billed at the full maximum). The
+      maximum is input plus output per attempt, and each retry or fallback attempt takes its own reservation
+      before its call: `G/call.test.ts:504`, `:533`, `B/meter.test.ts:12`, `:128`. No reservation, no call:
+      `G/call.test.ts:722`
 - [ ] positive: the audit row is written **before** the final frame — asserted through
       [T-104](./T-104-chat-skeleton.md)'s stream test, not internals — with expert and prompt versions, corpus
       generation, chain positions, tier answered and the matrix revision
-- [ ] positive: free tiers are metered in units at zero cash cost, and exhausting an allowance reserves the next
-      paid tier **before** calling it
+- [x] positive: free tiers are metered in units at zero cash cost, and exhausting an allowance reserves the next
+      paid tier **before** calling it —
+      `B/free-allowance.test.ts:10` (units, zero cash cost), `:26`, `:45`; `G/call.test.ts:641` (paid tier
+      reserved, free providers not called), `:722` (no reservation, no call)
 - [ ] negative: N concurrent runs at the ceiling admit exactly the allowed number and no admitted reservation
       exceeds it (§14); tenant A's exhaustion never books, blocks or reads tenant B's account; another tenant or
       a `suspended` membership reads no budget or audit row; a spend view shows amounts, chain positions and
       failure classes but never prompt bodies, document text or signed URLs (§6.2)
-- [ ] negative: a retry after an ambiguous timeout keeps the first reservation billed and books the retry as its
+- [x] negative: a retry after an ambiguous timeout keeps the first reservation billed and books the retry as its
       own attempt, and duplicate outbox events do not double-book — the live stage key is `ingestion_jobs`'
       unique key at [`20261105070000_knowledge_core.sql:398`](../../supabase/migrations/20261105070000_knowledge_core.sql),
       not the `ingestion_stage_runs` constraint [#68](https://github.com/TerraOI/TerraOI/issues/68) cites.
@@ -91,7 +105,10 @@ requirement is labelled **F40** in
       form the merged enqueue uses at `20261106100000_knowledge_uploads.sql:477` — and never a constraint name.
       Retry and lease state already live on the job row: `attempt` (`:373`), `lease_token` (`:374`),
       `lease_expires_at` (`:375`) and the `ingestion_jobs_lease_pair` CHECK (`:392-393`), so attempt
-      accounting reads those instead of opening a second place for the same fact
+      accounting reads those instead of opening a second place for the same fact —
+      095 `31` `:326`, `32` `:356` (first attempt billed, retry its own attempt), `33` `:382`, `34` `:389`
+      (duplicate reserve books nothing), `35` `:417` (`unique_violation` matched by column list);
+      `B/meter.test.ts:128`
 - [ ] failure: no reservation authority → `unavailable`, fail closed; a failed audit write after a provider call
       retains the reservation, recovers the run and delivers nothing unaudited; a crashed worker's reservation
       expires per the documented rule

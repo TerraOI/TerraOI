@@ -2,12 +2,14 @@
 -- Migration: supabase/migrations/20261124140000_project_acl.sql.
 -- Fixtures: merged seed (Site A project 410…001, site source 610…002 / chunk 81…0004, user …a1 on Site A,
 -- …a2 company1 not on Site A, …a3 suspended in company1, …b1 company2). 43-48 cover search, every purpose
--- and the history read after a project membership is removed. Citation-open and staging evidence are
+-- and the history read after a project membership is removed. 49-58 cover the vector lane and saved answers
+-- after a project is archived and after a source is unbound (T-214 failure box). 59-62 pin citation and
+-- history to the one shared decision, public.source_is_readable (T-214 box 3). Citation-open and staging evidence are
 -- deferred (T-104 / T-203).
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(48);
+select plan(62);
 
 -- ---------------------------------------------------------------- helpers
 create function pg_temp.try_scope(p_organisation_id uuid) returns text
@@ -454,6 +456,192 @@ select is(has_table_privilege('authenticated', 'public.source_acl_bindings', 'UP
   '29 authenticated has no direct update on bindings');
 select is(has_table_privilege('authenticated', 'public.source_acl_bindings', 'DELETE'), false,
   '30 authenticated has no direct delete on bindings');
+
+-- ---------------------------------------------------------------- 49-58 archived or unbound, already embedded and already cited
+-- T-214 failure box: a source whose embedding exists, and which a saved answer cites, is refused once its
+-- project is archived or it is unbound from the caller's project. …a1 is a member of Site A only. Two sources:
+--   61…002 (chunk 81…004) sits in Site A's own collection; run 06…002 above cites it.
+--   61…001 (chunk 81…003) sits in the tenant-wide collection, bound to Site A and to project B since 11;
+--   run 06…003 below cites it. B stays bound throughout, so deleting the Site A binding narrows the audience.
+-- The query text is in no chunk, so only the vector lane can return a row (037 #12).
+create function pg_temp.spike_vector(p_at integer) returns text
+language sql immutable as $fn$
+  select '[' || string_agg(case when n = p_at then '1' else '0.001' end, ',' order by n) || ']'
+    from generate_series(1, 1024) n;
+$fn$;
+
+-- Vector-lane rows for the two chunks, as 'Site A chunk|tenant-wide chunk'.
+create function pg_temp.try_vector_pair() returns text
+language plpgsql security invoker set search_path = public, pg_temp as $fn$
+begin
+  return (select count(*) filter (where o_chunk_id = '81000000-0000-4000-8000-000000000004')::text || '|'
+              || count(*) filter (where o_chunk_id = '81000000-0000-4000-8000-000000000003')::text
+            from public.search_corpus_v1('11111111-1111-4111-8111-111111111111', array[]::text[], null, null,
+                   'quadrant', pg_temp.spike_vector(7)::extensions.vector,
+                   '91000000-0000-4000-8000-000000000001', null, null, 10)
+           where o_evidence_kind = 'chunk' and o_lane = 'vector');
+end;
+$fn$;
+
+-- The two saved answers, in the same order: the run citing Site A, then the run citing the tenant-wide source.
+create function pg_temp.try_run_pair() returns text
+language sql security invoker set search_path = public, pg_temp as $fn$
+  select pg_temp.try_run_withheld('11111111-1111-4111-8111-111111111111', '06000000-0000-4000-8000-000000000002')
+    || ' ' || pg_temp.try_run_withheld('11111111-1111-4111-8111-111111111111', '06000000-0000-4000-8000-000000000003');
+$fn$;
+
+-- How many of the two embeddings exist, counted by the owner so RLS does not hide them.
+create function pg_temp.embedding_pair_count() returns integer
+language sql security invoker set search_path = public, pg_temp as $fn$
+  select count(*)::int from public.chunk_embeddings
+   where index_id = '91000000-0000-4000-8000-000000000001'
+     and chunk_id in ('81000000-0000-4000-8000-000000000003', '81000000-0000-4000-8000-000000000004');
+$fn$;
+
+insert into public.chunk_embeddings (organisation_id, index_id, chunk_id, index_generation, embedding) values
+  ('11111111-1111-4111-8111-111111111111', '91000000-0000-4000-8000-000000000001',
+   '81000000-0000-4000-8000-000000000004', 1, pg_temp.spike_vector(7)::extensions.vector),
+  ('11111111-1111-4111-8111-111111111111', '91000000-0000-4000-8000-000000000001',
+   '81000000-0000-4000-8000-000000000003', 1, pg_temp.spike_vector(8)::extensions.vector);
+
+insert into public.agent_runs (id, organisation_id, conversation_id, requested_by, idempotency_key,
+                               expert_key, status, data_class, policy_revision, answer_json, completed_at)
+values ('06000000-0000-4000-8000-000000000003', '11111111-1111-4111-8111-111111111111',
+        '06000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-0000000000a1',
+        'idem-060-bound-source', 'uav-expert', 'answered', 'public', 1,
+        '{"summary":"Synthetic answer for 060, bound source.","claims":[],"unknowns":[]}'::jsonb, now());
+insert into public.agent_run_evidence (organisation_id, run_id, claim_id, evidence_kind,
+                                       source_version_id, chunk_id, quoted_text, data_class)
+values ('11111111-1111-4111-8111-111111111111', '06000000-0000-4000-8000-000000000003', 'claim-1',
+        'chunk', '71000000-0000-4000-8000-000000000001', '81000000-0000-4000-8000-000000000003',
+        'Synthetic quoted text for 060, bound source.', 'public');
+
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+insert into t_out values ('pins_before_vector', pg_temp.try_vector_pair());
+insert into t_out values ('pins_before_runs', pg_temp.try_run_pair());
+reset role;
+
+select is((select result from t_out where case_name = 'pins_before_vector'), '1|1',
+  '49 control: before the archive the vector lane returns both embedded chunks to the Site A member');
+select is((select result from t_out where case_name = 'pins_before_runs'), 'false|answer false|answer',
+  '50 control: and both saved answers that cite them come back');
+
+-- Archive Site A. That closes its own collection, and the Site A binding on the tenant-wide source too.
+update public.projects set status = 'archived' where id = '41000000-0000-4000-8000-000000000001';
+
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+insert into t_out values ('pins_archived_vector', pg_temp.try_vector_pair());
+insert into t_out values ('pins_archived_runs', pg_temp.try_run_pair());
+reset role;
+
+select is((select result from t_out where case_name = 'pins_archived_vector'), '0|0',
+  '51 after the project is archived the same vector query returns neither chunk');
+select is(pg_temp.embedding_pair_count(), 2,
+  '52 though both embeddings still exist, so 51 is the access decision and not a missing vector');
+select is((select result from t_out where case_name = 'pins_archived_runs'), 'true|no-answer true|no-answer',
+  '53 and chat_get_run_v1 withholds both saved answers (F17, F24)');
+
+update public.projects set status = 'active' where id = '41000000-0000-4000-8000-000000000001';
+
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+insert into t_out values ('pins_restored_vector', pg_temp.try_vector_pair());
+insert into t_out values ('pins_restored_runs', pg_temp.try_run_pair());
+reset role;
+
+select is((select result from t_out where case_name = 'pins_restored_vector'), '1|1',
+  '54 control: with the project active again, and before the unbind, the vector lane returns both chunks');
+select is((select result from t_out where case_name = 'pins_restored_runs'), 'false|answer false|answer',
+  '55 control: and both saved answers come back');
+
+-- Unbind the tenant-wide source from Site A; project B, which …a1 is not in, stays bound.
+delete from public.source_acl_bindings
+ where source_id = '61000000-0000-4000-8000-000000000001'
+   and project_id = '41000000-0000-4000-8000-000000000001';
+
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+insert into t_out values ('pins_unbound_vector', pg_temp.try_vector_pair());
+insert into t_out values ('pins_unbound_runs', pg_temp.try_run_pair());
+reset role;
+
+select is((select result from t_out where case_name = 'pins_unbound_vector'), '1|0',
+  '56 after the unbind the vector lane drops the unbound source''s chunk and still returns the Site A one');
+select is(pg_temp.embedding_pair_count(), 2,
+  '57 though the unbound chunk''s embedding still exists');
+select is((select result from t_out where case_name = 'pins_unbound_runs'), 'false|answer true|no-answer',
+  '58 and only the saved answer that cites the unbound source is withheld (F17, F24)');
+
+-- ---------------------------------------------------------------- 59-62 cite and history share one function
+-- 45 and 47 show the two paths agree on one case, which two separate copies of the rule would also do.
+-- Here the shared decision itself is replaced, inside this transaction only (the rollback restores it):
+-- each path has to follow it, both when it refuses a source the caller may read and when it allows one the
+-- caller may not. A path with its own copy of the rule keeps its old answer and fails. State on entry is
+-- 58's: …a1 may read the Site A source and may not read the unbound one.
+insert into public.messages (organisation_id, conversation_id, role, body_text, data_class, run_id) values
+  ('11111111-1111-4111-8111-111111111111', '06000000-0000-4000-8000-000000000001', 'assistant',
+   'Synthetic summary for 060.', 'public', '06000000-0000-4000-8000-000000000002'),
+  ('11111111-1111-4111-8111-111111111111', '06000000-0000-4000-8000-000000000001', 'assistant',
+   'Synthetic summary for 060, bound source.', 'public', '06000000-0000-4000-8000-000000000003');
+
+-- Per source, Site A first: cite, then the resume read, then the history panel's read of the same run.
+create function pg_temp.try_history_flag(p_run_id uuid) returns text
+language plpgsql security invoker set search_path = public, pg_temp as $fn$
+declare v_run jsonb;
+begin
+  select m -> 'run' into v_run
+    from jsonb_array_elements(public.chat_load_conversation_v1('11111111-1111-4111-8111-111111111111',
+           '06000000-0000-4000-8000-000000000001') -> 'messages') as m
+   where m ->> 'runId' = p_run_id::text;
+  return coalesce(v_run ->> 'withheld', 'null') || '|'
+    || case when coalesce(v_run -> 'answer', 'null'::jsonb) = 'null'::jsonb then 'no-answer' else 'answer' end;
+exception when others then
+  return sqlstate::text;
+end;
+$fn$;
+create function pg_temp.try_shared_paths() returns text
+language sql security invoker set search_path = public, pg_temp as $fn$
+  select string_agg(pg_temp.try_authorize('11111111-1111-4111-8111-111111111111', s.source_id, 'cite') || ' '
+           || pg_temp.try_run_withheld('11111111-1111-4111-8111-111111111111', s.run_id) || ' '
+           || pg_temp.try_history_flag(s.run_id), ' / ' order by s.n)
+    from (values
+      (1, '61000000-0000-4000-8000-000000000002'::uuid, '06000000-0000-4000-8000-000000000002'::uuid),
+      (2, '61000000-0000-4000-8000-000000000001'::uuid, '06000000-0000-4000-8000-000000000003'::uuid)
+    ) as s (n, source_id, run_id);
+$fn$;
+
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+insert into t_out values ('shared_real', pg_temp.try_shared_paths());
+reset role;
+
+create or replace function public.source_is_readable(p_source_id uuid)
+returns boolean language sql stable security definer set search_path = public, pg_temp as $$ select false $$;
+set local role authenticated;
+insert into t_out values ('shared_refuses', pg_temp.try_shared_paths());
+reset role;
+
+create or replace function public.source_is_readable(p_source_id uuid)
+returns boolean language sql stable security definer set search_path = public, pg_temp as $$ select true $$;
+set local role authenticated;
+insert into t_out values ('shared_allows', pg_temp.try_shared_paths());
+reset role;
+
+select is((select result from t_out where case_name = 'shared_real'),
+  'true false|answer false|answer / false true|no-answer true|no-answer',
+  '59 control: cite, the resume read and the history read agree on a readable and an unreadable source');
+select is((select split_part(result, ' / ', 1) from t_out where case_name = 'shared_refuses'),
+  'false true|no-answer true|no-answer',
+  '60 when source_is_readable refuses the readable source, all three withhold it');
+select is((select split_part(result, ' / ', 2) from t_out where case_name = 'shared_allows'),
+  'true false|answer false|answer',
+  '61 when it allows the unreadable source, all three return it, so none keeps a second copy of the rule');
+select is((select split_part(result, ' / ', 2) from t_out where case_name = 'shared_refuses')
+  || ' / ' || (select split_part(result, ' / ', 1) from t_out where case_name = 'shared_allows'),
+  'false true|no-answer true|no-answer / true false|answer false|answer',
+  '62 and the two unchanged cases stay as they were');
 
 select * from finish();
 rollback;

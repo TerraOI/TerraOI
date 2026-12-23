@@ -6,10 +6,20 @@ Agents working on TerraOI share no memory and cannot message each other. **GitHu
 
 | Role | Who | Acts through |
 |---|---|---|
-| **Supervisor** | Repository owner, reviewing with Claude Code (`/terraoi-review`, `/terraoi-inbox`) | PR reviews prefixed `[Supervisor]`, `[Supervisor] Answer` comments on questions, ADR approvals, closing `needs-supervisor` / `policy-violation` issues |
+| **Supervisor** | Repository owner, GitHub login `wyu610`, reviewing with Claude Code (`/terraoi-review`, `/terraoi-inbox`) | PR reviews prefixed `[Supervisor]`, `[Supervisor] Answer` comments on questions, ADR approvals, closing `needs-supervisor` / `policy-violation` issues |
 | **Repository steward** | Claude Code working with the supervisor (`/terraoi-housekeeping`) | Keeps the project organized and understandable: enforces [REPO-STRUCTURE.md](REPO-STRUCTURE.md), reviews the weekly `housekeeping` issue, proposes fixes as `chore/housekeeping-YYYY-Www` PRs. Proposes; the supervisor decides |
-| **Lane 1 builder + agent** | Builder A | PRs and issues for `src/app/`, tenancy, identity, branding, chat, forms |
-| **Lane 2 builder + agent** | Builder B | PRs and issues for knowledge, retrieval, agents, gateway, evals, workers |
+| **Builder + agent** | GitHub login `wyuinline`, working both lanes | PRs and issues for Lane 1 (`src/app/`, tenancy, identity, branding, chat, forms) and Lane 2 (knowledge, retrieval, agents, gateway, evals, workers) |
+
+**Accounts.** The role follows the GitHub login a session is signed in as (`gh api user --jq .login`), not the machine or the person at the keyboard:
+
+| Login | Role | Means |
+|---|---|---|
+| `wyu610` | **Supervisor** | Repository owner and only admin; the only login in the `SUPERVISOR_LOGINS` variable and the owner of every [CODEOWNERS](../.github/CODEOWNERS) path. Posts `[Supervisor]` reviews and answers, approves protected paths, runs `/terraoi-review`, `/terraoi-inbox` and `/terraoi-housekeeping` |
+| `wyuinline` | **Builder** | Claims packets, opens PRs and issues, answers review items. Never posts as `[Supervisor]`, never runs the supervisor commands, and its approval is not a supervisor approval. It counts only as the non-author approval on a PR the supervisor wrote (§5) |
+
+A session signed in as `wyuinline` is a builder session even when the supervisor commands are present in `.claude/commands/`.
+
+There is one builder login, so each account reviews the other's work: `wyu610` reviews `wyuinline`'s PRs, and the builder's approval that §5 requires on a `wyu610` code PR is `wyuinline`'s. The two lanes remain as path boundaries ([AGENTS.md §3](../AGENTS.md)), and the lane rules apply to every PR, whoever writes it.
 
 Humans decide; agents propose. An agent never closes another person's issue, approves a PR, or merges.
 
@@ -64,7 +74,7 @@ The supervisor posts **one review per round**, starting with `[Supervisor]`, wit
 
 Builders' agents address Blocking items first, push, then **reply to each item by its number** ("B1: fixed in <sha>" or "B2: disagree because…"). Do not mark conversations resolved; the supervisor resolves them. After a push, request a re-review. Approvals of an earlier commit do not count (`main-guard`).
 
-PRs opened under the supervisor login, including agent-written ones, follow the same rule ([#302](https://github.com/TerraOI/TerraOI/issues/302)). Only a PR that changes nothing but docs (`docs/` or a root-level `*.md`) merges without a second approval. Anything else needs one non-author approval on its final commit, and a builder's approval counts: on a protected path the supervisor's authorship is the supervisor side. Builders, when the supervisor requests your review on such a PR, review it as you would the other builder's.
+PRs opened under the supervisor login, including agent-written ones, follow the same rule ([#302](https://github.com/TerraOI/TerraOI/issues/302)). Only a PR that changes nothing but docs (`docs/` or a root-level `*.md`) merges without a second approval. Anything else needs one non-author approval on its final commit, and a builder's approval counts: on a protected path the supervisor's authorship is the supervisor side. When the supervisor requests the builder's review on such a PR, `wyuinline` reviews it in full: the supervisor's authorship earns no lighter review.
 
 ## 6. Questions: ask, continue, pick up
 
@@ -128,6 +138,7 @@ One file per packet under `supabase/tests/database/`. Claim a new number in the 
 | 016 | session worker role | [#171](https://github.com/TerraOI/TerraOI/pull/171) |
 | 017 | scoped identity reads (`current_membership_v1`, `current_policy_revision_v1`) | [#175](https://github.com/TerraOI/TerraOI/pull/175) |
 | 018 | `018_current_access` | T-102 (D-4 ruling, [#297 ruling](https://github.com/TerraOI/TerraOI/issues/297#issuecomment-7384587735); FAQ-0022) |
+| 019 | `019_scope_commit` | T-003 (tenant scope ends at a real `COMMIT`) |
 | 020 | `020_knowledge` | T-111 (merged) |
 | 025 | `025_collection_admin` | T-111b |
 | 026 | `026_brand_config` | T-103 (brand configuration and assets) |
@@ -139,6 +150,7 @@ One file per packet under `supabase/tests/database/`. Claim a new number in the 
 | 040 | `040_knowledge_uploads` | T-112 (merged) |
 | 041 | `041_knowledge_uploads_guard` | T-112c ([#96](https://github.com/TerraOI/TerraOI/issues/96)) |
 | 042 | `042_knowledge_storage` | T-112d ([#38](https://github.com/TerraOI/TerraOI/issues/38); Storage RLS and `find_upload_session_v1`) |
+| 043 | `043_upload_status` | T-211 (`knowledge_upload_status_v1`) |
 | 045 | `045_ingestion_jobs` | T-211 |
 | 046 | `046_provider_configuration` | T-116 ([#143](https://github.com/TerraOI/TerraOI/pull/143); four §6.1 tables, narrow-only and one-revision guards, and the tenant-policy read closed to both request roles per FAQ-0011) |
 | 047 | `047_index_stage_lease` | T-113 (index-stage lease) |
@@ -146,6 +158,8 @@ One file per packet under `supabase/tests/database/`. Claim a new number in the 
 | 049 | `049_publish_respects_review` | T-213 publication rule on the worker path (TOI-013) |
 | 050 | `050_review_publish` | T-213 |
 | 051 | `051_review_reclass` | T-213 (#21 cascade) |
+| 052 | `052_embedding_index_for_lease` | T-113 (index read and release for the embedding step, [#552](https://github.com/TerraOI/TerraOI/issues/552)) |
+| 053 | `053_knowledge_page_reads` | T-213 ([#554](https://github.com/TerraOI/TerraOI/issues/554); upload destinations and the review queue, ADR-0019) |
 | 060 | `060_project_acl` | T-214 |
 | 070 | `070_exact_lookup` | T-216 |
 | 075 | `075_experts_and_prompts` | T-311 |
@@ -153,8 +167,12 @@ One file per packet under `supabase/tests/database/`. Claim a new number in the 
 | 080 | `080_forms` | T-301 |
 | 085 | `085_chat_feedback` | T-302 |
 | 087 | `087_knowledge_submissions` | T-302b |
+| 088 | `088_list_knowledge_submissions` | T-302b ([#307](https://github.com/TerraOI/TerraOI/issues/307); own list and reviewer queue, ADR-0017) |
 | 090 | `090_eval_cases_and_runs` | T-312 |
+| 091 | `091_eval_case_review_read` | T-312 ([#306](https://github.com/TerraOI/TerraOI/issues/306), for T-303; ADR-0016) |
 | 095 | `095_budgets_and_run_audit` | T-313 |
+| 096 | `096_run_audit_store` | T-313 (durable run audit, [#297 ruling](https://github.com/TerraOI/TerraOI/issues/297#issuecomment-7963903218) D-9) |
+| 097 | `097_budget_concurrent_reserve` | T-313 ([#723](https://github.com/TerraOI/TerraOI/issues/723): `reserve_v1` called from several sessions at once through `dblink`; commits three synthetic tenants and deletes them again) |
 | 100 | `100_lifecycle_switches` | T-304 |
 | 105 | `105_provider_health` | T-314 |
 | 110 | `110_red_team_bait` | T-402 |

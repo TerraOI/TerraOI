@@ -7,7 +7,8 @@ Plan §9.2–§9.4, §10.1, §12.1 · Functions F17, F21–F24, F29
 
 `ChatRequest` is TerraOI's **logical** contract. The route normalizes the pinned AI SDK envelope
 into it, then validates. It has no organization, user, role, host or data-class field: those come
-from the verified session and host only. `idempotencyKey` identifies the logical run, so a retry
+from the verified session and host only. Attachments are not read yet, so a request with a non-empty
+`attachmentIds` is refused (400 `invalid_question`) before any run; absent or `[]` is accepted. `idempotencyKey` identifies the logical run, so a retry
 or a reconnect reuses it and a deliberate new question gets a fresh one (plan §9.2).
 
 `projectId` is a **filter, not a grant** (issue #16 N5). The route must reject a value that is not
@@ -36,6 +37,19 @@ object; history is reloaded from authorized server state (F17), never from the t
 Unverified candidate text never reaches the browser (AGENTS.md §4.5, TOI-ADR-07). The final
 `Answer` is persisted with audit and usage **before** delivery (F22); a client disconnect does not
 prove a provider call was cancelled or unbilled.
+
+**The final frame's event name says whether it was saved** ([#682](https://github.com/TerraOI/TerraOI/issues/682), owner ruling
+2026-12-22). A saved answer goes out as `answer`. One that was not saved goes out as `withheld`, with
+the same `Answer` shape. The only answer the server may send unsaved is a claim-free `refused` or
+`unavailable` template ([`stream.ts`](../../src/platform/chat/stream.ts)). It is sent when:
+
+- access changes mid-run, or the completion write is refused, and the run stays `running`;
+- a request replays a run that has not finished ([#605](https://github.com/TerraOI/TerraOI/issues/605));
+- a finished run's stored answer cites sources this employee can no longer read.
+
+The browser shows a `withheld` answer but offers no rating: `rate_answer_v1` rates only a finished
+run, and in the last case the employee has not been shown the stored answer. A `withheld` frame that is
+not such a template stops the read.
 
 ## Answer and evidence
 

@@ -32,7 +32,15 @@
 .tagline {
   margin: 4px 0 0;
   font-size: 0.875rem;
-  opacity: 0.9;
+}
+
+.legalLink {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  min-height: 44px;
+  color: var(--slate);
+  font-size: 0.875rem;
 }
 
 .host {
@@ -81,6 +89,31 @@
   display: flex;
   flex-direction: column;
   gap: 16px;
+}
+
+.links {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.link {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 12px;
+  border-radius: 6px;
+  color: var(--graphite);
+  text-decoration: none;
+}
+
+.link:hover {
+  text-decoration: underline;
+}
+
+.link[aria-current] {
+  background: var(--mist);
+  font-weight: 600;
 }
 
 .section {

@@ -1,6 +1,6 @@
 # T-304 Kill-switch settings and the tenant provisioning script (F05)
 
-Lane: 1 · Week: 3 · Protected: yes (`supabase/migrations/`, `src/platform/tenancy/`; `scripts/` is shared) · Depends on: T-003, T-101 (both merged), T-102 (code halves a–d merged as #30/#50/#52/#57; staging evidence owed), T-115 (a–d merged as #31/#53/#56/#58, for the provider switch), T-311 (same week, for the expert switch; in progress, wyu610) · Status: in progress (wyu610, handed over from wyuinline by the owner on 2026-12-03; open: [#403](https://github.com/TerraOI/TerraOI/pull/403), [#408](https://github.com/TerraOI/TerraOI/pull/408); #316, #322, #355, #363, #369 and #370 merged; staging evidence owed (T-004 §20.8); earlier work by wyuinline) — claimed 2026-11-16 by `t-304-lifecycle-switches` / [#193](https://github.com/TerraOI/TerraOI/pull/193). Round 1 B1–B4 + #199 SQL half + N3/N5/N8; E1–E3: ADR-0012 (`docs/decisions/0012-control-plane-role.md`) + `check:structure` refuses `CONTROL_PLANE_DB` in wrangler; E2 one host per call; E3 entitlements were deferred to T-311, then wired by #355 through `toi_control.entitle_tenant_service_v1` (`scripts/provision-tenant.mjs`). Migration `20261120214000_lifecycle_switches.sql` (after `20261120165000` on main). pgTAP slot `100`, now plan(130). N8: #179 may turn the `policy_revision` pin red.
+Lane: 1 · Week: 3 · Protected: yes (`supabase/migrations/`, `src/platform/tenancy/`; `scripts/` is shared) · Depends on: T-003, T-101 (both merged), T-102 (code halves a–d merged as #30/#50/#52/#57; staging evidence owed), T-115 (a–d merged as #31/#53/#56/#58, for the provider switch), T-311 (same week, for the expert switch; in progress, wyu610) · Status: in progress (wyuinline, handed back from wyu610 by the owner on 2026-12-22; wyu610 held it from 2026-12-03; open: [#403](https://github.com/TerraOI/TerraOI/pull/403), [#408](https://github.com/TerraOI/TerraOI/pull/408); #316, #322, #355, #363, #369 and #370 merged; staging evidence owed (T-004 §20.8); work before the wyu610 period also by wyuinline) — claimed 2026-11-16 by `t-304-lifecycle-switches` / [#193](https://github.com/TerraOI/TerraOI/pull/193). Round 1 B1–B4 + #199 SQL half + N3/N5/N8; E1–E3: ADR-0012 (`docs/decisions/0012-control-plane-role.md`) + `check:structure` refuses `CONTROL_PLANE_DB` in wrangler; E2 one host per call; E3 entitlements were deferred to T-311, then wired by #355 through `toi_control.entitle_tenant_service_v1` (`scripts/provision-tenant.mjs`). Migration `20261120214000_lifecycle_switches.sql` (after `20261120165000` on main). pgTAP slot `100`, now plan(130). N8: #179 may turn the `policy_revision` pin red.
 Decided (rulings below): [#45](https://github.com/TerraOI/TerraOI/issues/45), [#62](https://github.com/TerraOI/TerraOI/issues/62) (no tenant brand configuration exists), [#67](https://github.com/TerraOI/TerraOI/issues/67) (`organisations.locale` rejected `en-GB`; widened by #356, adopted by provisioning in #369)
 Plan refs: §17.1 (kill switches as settings), §15.0 ("Tenant provisioning by script (F05), not an admin UI"; "Kill switches (tenant, expert, provider) as settings"), §15.2 (M1-PILOT: kill switches verified), §16 (Operations row), §13, §4.1–§4.2; F05, F28 (F06 for the expert switch)
 
@@ -72,23 +72,41 @@ those CHECKs (pgTAP `100` 71-71h; `provision-tenant.test.mjs` 9, 9b, 9c). The sc
 around a constraint.
 
 ## Acceptance tests (write first)
-- [ ] positive: `supabase/tests/database/100_lifecycle_switches.test.sql` — one provisioning call creates the
+Evidence added 2026-12-22. `NNN` is `supabase/tests/database/NNN_*.test.sql`, then the pgTAP test number
+and the line of its label.
+pgTAP runs only in CI's `database` job and Vitest in its `verify` job, both green on main `8b47f449`
+([run 51223772264](https://github.com/TerraOI/TerraOI/actions/runs/51223772264)).
+A box left open is not yet proven in full.
+
+- [x] positive: `supabase/tests/database/100_lifecycle_switches.test.sql` — one provisioning call creates the
       organization, one domain row for the given host and the default roles, and stays `provisioning`
       until the run completes; a second call with another host adds that host to the same organization;
       re-running the same slug **resumes** it — no duplicate rows or domain set — and every switch flip
       records actor and reason. Entitlements join this box in the follow-up slice after T-311 (E3): that half is pgTAP `79`
       (provisioning writes no entitlement) and `79b`–`79i` (provision, then `entitle_tenant_service_v1` as
-      `toi_control_plane`, idempotent on replay, tenant stays `provisioning`, no membership)
-- [ ] negative: a reserved slug (`admin`, `www`, `terraoi`) and a host already registered to another
+      `toi_control_plane`, idempotent on replay, tenant stays `provisioning`, no membership) —
+      100 `60` `:582`, `61` `:584`, `62` `:590`, `63` `:594` (one call), `76b` `:657`, `76c` `:659`, `76d` `:664`,
+      `76e` `:668` (second host), `73` `:642`, `74` `:644`, `76` `:651` (resume), `11` `:305`, `12` `:309`, `25`
+      `:343`, `27e` `:417` (actor and reason), `79` `:684`, `79b`–`79i` `:710`–`:744`
+- [x] negative: a reserved slug (`admin`, `www`, `terraoi`) and a host already registered to another
       organization are refused, and provisioning as a platform admin creates **no**
-      `organisation_memberships` row, so that admin gets no tenant context and reads no tenant data
-- [ ] negative: same file — another tenant sees no switch or lifecycle row, a `suspended` membership flips
-      nothing, and a tenant admin cannot flip a platform or provider switch
-- [ ] negative: with the tenant switch off, `resolve_tenant_host` returns nothing, `set_tenant_scope` grants
+      `organisation_memberships` row, so that admin gets no tenant context and reads no tenant data —
+      100 `66` `:605`, `67` `:607`, `68` `:611` (reserved slugs), `77` `:672`, `78` `:674` (host taken), `58`
+      `:578`, `65` `:603`, `79g` `:733` (no membership). That the admin gets no context and reads no tenant
+      data is inferred from the missing row: no cited test tries it signed in as that admin
+- [x] negative: same file — another tenant sees no switch or lifecycle row, a `suspended` membership flips
+      nothing, and a tenant admin cannot flip a platform or provider switch —
+      100 `5` `:284`, `89` `:793`, `90` `:795` (no read), `91` `:808`, `92` `:810`, `93` `:812` (suspended), `8`
+      `:299`, `16` `:320`, `49` `:525` (no request role flips)
+- [x] negative: with the tenant switch off, `resolve_tenant_host` returns nothing, `set_tenant_scope` grants
       nothing, uploads, downloads and runs refuse — while existing rows stay intact (the deterministic record
-      system is never disabled, §17.1)
-- [ ] negative: a provider switched off is absent from the eligible chain for **every** tenant (asserted
-      through T-115's route selection, not a page), and an expert switched off is not selectable
+      system is never disabled, §17.1) —
+      100 `96` `:860`, `95` `:846`, `95b` `:848`, `95c` `:850`, `95d` `:852`, `95e` `:858`, `97` `:864`, `98`
+      `:868`
+- [x] negative: a provider switched off is absent from the eligible chain for **every** tenant (asserted
+      through T-115's route selection, not a page), and an expert switched off is not selectable —
+      `src/platform/gateway/provider-switch.test.ts:119`, `:132`, `:178`, `:317`; 100 `20` `:331` (a provider
+      switch names no tenant), `32` `:424`; expert 100 `27b`–`27d` `:408`–`:412`, 075 `102`
 - [ ] failure: the script interrupted mid-run leaves `provisioning` and is resumable — never an `active`
       tenant with a domain but no roles; a switch flipped mid-run is re-checked before delivery
       (`persistFinalAndAuditBeforeDelivery`, §9.4) and the answer is withheld, with the incident note

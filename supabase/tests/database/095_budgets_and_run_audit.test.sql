@@ -4,7 +4,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(51);
+select plan(66);
 
 select has_schema('budget_ledger', '1 budget_ledger schema exists');
 select has_role('toi_budget_ledger', '2 toi_budget_ledger NOLOGIN role exists');
@@ -544,6 +544,105 @@ select is((select result from t_budget_reads where case_name = 'suspended_reserv
 update public.organisation_memberships set status = 'active'
  where organisation_id = '11111111-1111-4111-8111-111111111111'
    and user_id = '00000000-0000-4000-8000-0000000000a2';
+
+-- 52-66 (#605 ruling): reserve_v1 settles the tenant's `reserved` rows older than 10 minutes as
+-- ambiguous, and refuses a replay of an attempt that is already closed. now() is the transaction's, so a
+-- row is made old by moving its created_at. compose:timeout:2 (test 32) is the one row company1 still
+-- holds open: release it, leaving day (0,160) and month (0,590) as (reserved, settled). Company2's c2-a1
+-- (test 16, 50 units) is made stale too and must stay as it is through every company1 reserve below.
+select pg_temp.rec('compose:timeout:2', 'released', null) is not null as done;
+update public.budget_reservations set created_at = now() - interval '11 minutes'
+ where organisation_id = '22222222-2222-4222-8222-222222222222' and attempt_id = 'c2-a1';
+
+-- Run cap: two open runs at a cap of 2, first 9 minutes old, then 11.
+update public.budget_accounts set concurrent_run_cap = 2 where organisation_id = '11111111-1111-4111-8111-111111111111';
+select pg_temp.res('00000000-0000-4000-8000-00000000f101', 'st-1', null, 10) is not null as done;
+select pg_temp.res('00000000-0000-4000-8000-00000000f102', 'st-2', null, 10) is not null as done;
+update public.budget_reservations set created_at = now() - interval '9 minutes'
+ where organisation_id = '11111111-1111-4111-8111-111111111111' and attempt_id in ('st-1', 'st-2');
+select is(pg_temp.res('00000000-0000-4000-8000-00000000f103', 'st-3', null, 5), 'P0001',
+  '52 rows 9 minutes old still count toward the run cap');
+update public.budget_reservations set created_at = now() - interval '11 minutes'
+ where organisation_id = '11111111-1111-4111-8111-111111111111' and attempt_id in ('st-1', 'st-2');
+select ok(pg_temp.res('00000000-0000-4000-8000-00000000f103', 'st-3', null, 5) ~ '^[0-9a-f-]{36}$',
+  '53 rows older than 10 minutes stop counting toward the run cap');
+select is((select count(*) from public.budget_reservations
+            where organisation_id = '11111111-1111-4111-8111-111111111111' and attempt_id in ('st-1', 'st-2')
+              and state = 'ambiguous' and used_units = max_units and reconciled_at is not null), 2::bigint,
+  '54 a stale row is settled as ambiguous, billed at its full max_units');
+select is(((pg_temp.acct()).day_reserved_units, (pg_temp.acct()).day_settled_units,
+           (pg_temp.acct()).month_reserved_units, (pg_temp.acct()).month_settled_units)::text, '(5,180,5,610)',
+  '55 …and exactly its units move from reserved to settled, for the day and the month');
+select pg_temp.rec('st-3', 'released', null) is not null as done;
+update public.budget_accounts set concurrent_run_cap = 10 where organisation_id = '11111111-1111-4111-8111-111111111111';
+
+-- Burst limit: a2 holds two open rows at burst_per_user 2.
+select pg_temp.res('00000000-0000-4000-8000-00000000f201', 'u-1', '00000000-0000-4000-8000-0000000000a2', 10) is not null as done;
+select pg_temp.res('00000000-0000-4000-8000-00000000f202', 'u-2', '00000000-0000-4000-8000-0000000000a2', 10) is not null as done;
+update public.budget_reservations set created_at = now() - interval '9 minutes'
+ where organisation_id = '11111111-1111-4111-8111-111111111111' and attempt_id in ('u-1', 'u-2');
+select is(pg_temp.res('00000000-0000-4000-8000-00000000f203', 'u-3', '00000000-0000-4000-8000-0000000000a2', 10),
+  'P0001', '56 rows 9 minutes old still count toward the burst limit');
+update public.budget_reservations set created_at = now() - interval '11 minutes'
+ where organisation_id = '11111111-1111-4111-8111-111111111111' and attempt_id in ('u-1', 'u-2');
+select ok(pg_temp.res('00000000-0000-4000-8000-00000000f203', 'u-3', '00000000-0000-4000-8000-0000000000a2', 10)
+          ~ '^[0-9a-f-]{36}$',
+  '57 rows older than 10 minutes stop counting toward the burst limit');
+select pg_temp.rec('u-3', 'released', null) is not null as done;
+
+-- Cross-period: p-1 is booked on a past day of the current month, p-2 in a past month. The account
+-- keeps today's keys, so any change to a counter of another period would show.
+select pg_temp.res('00000000-0000-4000-8000-00000000f301', 'p-1', null, 30) is not null as done;
+select pg_temp.res('00000000-0000-4000-8000-00000000f302', 'p-2', null, 40) is not null as done;
+update public.budget_reservations set created_at = now() - interval '11 minutes', day_key = day_key - 1
+ where organisation_id = '11111111-1111-4111-8111-111111111111' and attempt_id = 'p-1';
+update public.budget_reservations
+   set created_at = now() - interval '11 minutes', day_key = date '2000-01-15', month_key = '2000-01'
+ where organisation_id = '11111111-1111-4111-8111-111111111111' and attempt_id = 'p-2';
+select pg_temp.res('00000000-0000-4000-8000-00000000f303', 'q-1', null, 5) is not null as done;
+select is((select string_agg((attempt_id, state, used_units)::text, ' ' order by attempt_id)
+             from public.budget_reservations
+            where organisation_id = '11111111-1111-4111-8111-111111111111' and attempt_id in ('p-1', 'p-2')),
+  '(p-1,ambiguous,30) (p-2,ambiguous,40)',
+  '58 stale rows booked in a past period are settled too');
+select is(((pg_temp.acct()).day_reserved_units, (pg_temp.acct()).day_settled_units,
+           (pg_temp.acct()).month_reserved_units, (pg_temp.acct()).month_settled_units)::text, '(75,200,45,660)',
+  '59 …changing no current-day counter, and month counters only for the row of the current month (p-1)');
+
+-- A late reconcile of a row the ledger settled itself is a no-op.
+select is(pg_temp.rec('p-1', 'settled', 5), 'ok', '60 a late reconcile of a stale-settled row succeeds');
+select ok(
+  (select (state, used_units)::text from public.budget_reservations
+    where organisation_id = '11111111-1111-4111-8111-111111111111' and attempt_id = 'p-1') = '(ambiguous,30)'
+  and ((pg_temp.acct()).day_reserved_units, (pg_temp.acct()).day_settled_units,
+       (pg_temp.acct()).month_reserved_units, (pg_temp.acct()).month_settled_units)::text = '(75,200,45,660)',
+  '61 …and changes neither the row nor the account');
+
+-- A closed attempt is spent: a replay is refused (23505), in every closed state.
+create temporary table t_before_replay on commit drop as
+  select pg_temp.acct() as acct,
+         (select count(*) from public.budget_reservations
+           where organisation_id = '11111111-1111-4111-8111-111111111111') as n_rows;
+select is(pg_temp.res('00000000-0000-4000-8000-00000000e002', 'y-1', null, 100), '23505',
+  '62 a replay of a settled attempt is refused');
+select is(pg_temp.res('00000000-0000-4000-8000-00000000f301', 'p-1', null, 30), '23505',
+  '63 a replay of an ambiguous attempt is refused');
+select is(pg_temp.res('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1', 'attempt-1', null, 200), '23505',
+  '64 a replay of a released attempt is refused');
+select ok(
+  (select acct from t_before_replay)::text = (pg_temp.acct())::text
+  and (select count(*) from public.budget_reservations
+        where organisation_id = '11111111-1111-4111-8111-111111111111') = (select n_rows from t_before_replay),
+  '65 …and the refused replays book nothing: no row, no counter');
+
+select is(
+  (select (r.state, r.used_units, a.day_reserved_units, a.day_settled_units,
+           a.month_reserved_units, a.month_settled_units)::text
+     from public.budget_reservations r
+     join public.budget_accounts a on a.organisation_id = r.organisation_id
+    where r.organisation_id = '22222222-2222-4222-8222-222222222222' and r.attempt_id = 'c2-a1'),
+  '(reserved,,50,0,50,0)',
+  '66 another tenant''s stale row and account are untouched');
 
 select * from finish();
 rollback;

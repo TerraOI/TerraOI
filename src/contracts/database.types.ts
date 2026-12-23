@@ -1089,6 +1089,66 @@ isOneToOne: false
       referencedColumns: ["id","organisation_id"]
     }
                   ]
+                },"run_audit_attempts": {
+                  Row: {
+                    "attempt_id": string,"capability_tier": string,"chain_position": number,"created_at": string,"id": number,"matrix_revision": string,"model": string | null,"organisation_id": string,"outcome": string,"provider_key": string,"reconciled": string | null,"recorded_at": string,"reserved_input_units": number,"reserved_output_units": number,"run_id": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "attempt_id": string,"capability_tier": string,"chain_position": number,"created_at"?: string,"id"?: never,"matrix_revision": string,"model"?: string | null,"organisation_id": string,"outcome": string,"provider_key": string,"reconciled"?: string | null,"recorded_at": string,"reserved_input_units": number,"reserved_output_units": number,"run_id": string
+                  }
+                  Update: {
+                    "attempt_id"?: string,"capability_tier"?: string,"chain_position"?: number,"created_at"?: string,"id"?: never,"matrix_revision"?: string,"model"?: string | null,"organisation_id"?: string,"outcome"?: string,"provider_key"?: string,"reconciled"?: string | null,"recorded_at"?: string,"reserved_input_units"?: number,"reserved_output_units"?: number,"run_id"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "run_audit_attempts_run_fk"
+      columns: ["run_id","organisation_id"]
+isOneToOne: false
+      referencedRelation: "agent_runs"
+      referencedColumns: ["id","organisation_id"]
+    }
+                  ]
+                },"run_audit_commits": {
+                  Row: {
+                    "answer_fingerprint": string,"answer_status": string,"attempt_count": number,"committed_at": string,"compose_skipped": Json | null,"corpus_generations": (number)[],"data_class": string,"expert_key": string,"expert_versions": (string)[],"id": string,"matrix_revision": string | null,"organisation_id": string,"policy_revision_delivered": number,"policy_revision_started": number,"refusal_marker": string | null,"run_id": string,"verifier_route": Json | null
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "answer_fingerprint": string,"answer_status": string,"attempt_count": number,"committed_at"?: string,"compose_skipped"?: Json | null,"corpus_generations": (number)[],"data_class": string,"expert_key": string,"expert_versions": (string)[],"id"?: string,"matrix_revision"?: string | null,"organisation_id": string,"policy_revision_delivered": number,"policy_revision_started": number,"refusal_marker"?: string | null,"run_id": string,"verifier_route"?: Json | null
+                  }
+                  Update: {
+                    "answer_fingerprint"?: string,"answer_status"?: string,"attempt_count"?: number,"committed_at"?: string,"compose_skipped"?: Json | null,"corpus_generations"?: (number)[],"data_class"?: string,"expert_key"?: string,"expert_versions"?: (string)[],"id"?: string,"matrix_revision"?: string | null,"organisation_id"?: string,"policy_revision_delivered"?: number,"policy_revision_started"?: number,"refusal_marker"?: string | null,"run_id"?: string,"verifier_route"?: Json | null
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "run_audit_commits_run_fk"
+      columns: ["run_id","organisation_id"]
+isOneToOne: false
+      referencedRelation: "agent_runs"
+      referencedColumns: ["id","organisation_id"]
+    }
+                  ]
+                },"run_audit_outcomes": {
+                  Row: {
+                    "id": number,"organisation_id": string,"outcome": string,"recorded_at": string,"run_id": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "id"?: never,"organisation_id": string,"outcome": string,"recorded_at"?: string,"run_id": string
+                  }
+                  Update: {
+                    "id"?: never,"organisation_id"?: string,"outcome"?: string,"recorded_at"?: string,"run_id"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "run_audit_outcomes_commit_fk"
+      columns: ["organisation_id","run_id"]
+isOneToOne: true
+      referencedRelation: "run_audit_commits"
+      referencedColumns: ["organisation_id","run_id"]
+    }
+                  ]
                 },"service_definitions": {
                   Row: {
                     "created_at": string,"description": string,"display_name": string,"manifest_version": string,"service_key": string,"status": string,"updated_at": string
@@ -1488,6 +1548,15 @@ isOneToOne: false
 "entra_allowed_issuers_v1":
 { Args: { "p_host": string }; Returns: (string)[]
                            },
+"entra_sign_in_available_v1":
+{ Args: { "p_host": string }; Returns: boolean
+                           },
+"eval_case_source_refs":
+{ Args: { "p_payload": Json }; Returns: (string)[]
+                           },
+"eval_case_source_state":
+{ Args: { "p_case_id": string }; Returns: string
+                           },
 "exact_lookup_v1":
 { Args: { "p_collection_ids": (string)[],"p_identifier": string,"p_limit": number,"p_organisation_id": string,"p_project_id": string,"p_service_keys": (string)[] }; Returns: {
               "o_body_text": string,"o_chunk_id": string,"o_chunk_index": number,"o_collection_id": string,"o_content_hash": string,"o_data_class": string,"o_locator": Json,"o_match_kind": string,"o_organisation_id": string,"o_project_id": string,"o_published_at": string,"o_rank": number,"o_service_key": string,"o_source_id": string,"o_source_version_id": string
@@ -1527,6 +1596,11 @@ isOneToOne: false
 "form_values_reject_reason":
 { Args: { "p_json_schema": Json,"p_values": Json }; Returns: string
                            },
+"get_eval_case_review_v1":
+{ Args: { "p_case_id": string,"p_organisation_id": string }; Returns: {
+              "approved_at": string,"approved_by": string,"case_key": string,"case_type": string,"created_by": string,"data_class": string,"expected_source_version_ids": (string)[],"expert_key": string,"id": string,"last_review_decision": string,"last_review_edits": Json,"last_reviewed_at": string,"last_reviewer_id": string,"origin": string,"payload": Json,"question": string,"source_state": string,"status": string
+            }[]
+                           },
 "get_form_submission_values_v1":
 { Args: { "p_organisation_id": string,"p_submission_id": string }; Returns: {
               "id": string,"template_id": string,"template_version": string,"values_json": Json
@@ -1559,6 +1633,11 @@ isOneToOne: false
               "allowed": boolean,"collection_id": string,"collection_name": string,"project_id": string,"refused_reason": string
             }[]
                            },
+"knowledge_upload_status_v1":
+{ Args: { "p_organisation_id": string,"p_upload_session_id": string }; Returns: {
+              "o_version_state": string,"o_waiting_for_box": boolean
+            }[]
+                           },
 "list_authorized_experts_v1":
 { Args: { "p_organisation_id": string }; Returns: {
               "expert_key": string,"expert_version": string,"service_key": string,"status": string
@@ -1566,7 +1645,7 @@ isOneToOne: false
                            },
 "list_eval_cases_v1":
 { Args: { "p_organisation_id": string,"p_status": string }; Returns: {
-              "approved_at": string,"approved_by": string,"case_key": string,"case_type": string,"created_by": string,"data_class": string,"expert_key": string,"id": string,"origin": string,"question": string,"status": string
+              "approved_at": string,"approved_by": string,"case_key": string,"case_type": string,"created_by": string,"data_class": string,"expert_key": string,"id": string,"origin": string,"question": string,"source_state": string,"status": string
             }[]
                            },
 "list_form_drafts_v1":
@@ -1582,6 +1661,21 @@ isOneToOne: false
 "list_invitations_v1":
 { Args: { "p_organisation_id": string }; Returns: {
               "created_at": string,"email": string,"expires_at": string,"id": string,"role_id": string,"status": string
+            }[]
+                           },
+"list_knowledge_review_queue_v1":
+{ Args: { "p_organisation_id": string }; Returns: {
+              "approved": boolean,"collection_name": string,"created_at": string,"data_class": string,"excerpt": string,"filename": string,"has_more": boolean,"kind": string,"low_ocr_confidence": boolean,"may_decide": boolean,"passage_count": number,"project_name": string,"source_version_id": string
+            }[]
+                           },
+"list_knowledge_submissions_v1":
+{ Args: { "p_organisation_id": string,"p_scope": string }; Returns: {
+              "author_user_id": string,"cited_source_version_ids": (string)[],"collection_id": string,"collection_name": string,"created_at": string,"data_class": string,"has_more": boolean,"id": string,"kind": string,"project_id": string,"proposed_text": string,"review_reason": string,"state": string
+            }[]
+                           },
+"list_upload_collections_v1":
+{ Args: { "p_organisation_id": string }; Returns: {
+              "data_class": string,"id": string,"name": string,"project_name": string
             }[]
                            },
 "load_public_brand":
@@ -1667,6 +1761,9 @@ isOneToOne: false
                            },
 "source_version_is_readable":
 { Args: { "p_source_version_id": string }; Returns: boolean
+                           },
+"submission_data_class":
+{ Args: { "p_agent_run_id": string,"p_cited_source_version_ids": (string)[],"p_context_data_class": string }; Returns: string
                            },
 "submit_employee_knowledge_v1":
 { Args: { "p_agent_run_id"?: string,"p_cited_source_version_ids"?: (string)[],"p_collection_id": string,"p_context_data_class": string,"p_kind": string,"p_organisation_id": string,"p_proposed_text": string,"p_review_by"?: string }; Returns: string

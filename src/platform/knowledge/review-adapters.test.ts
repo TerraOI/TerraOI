@@ -198,6 +198,25 @@ describe("reviewDeps / reviewDepsForRequest", () => {
     expect(deps!.client).toBeDefined();
   });
 
+  // #641 rule 5: the access token expired a second ago and the refresh did not produce a new one.
+  it.each([
+    ["a refused refresh", "no_session", "refused"],
+    ["a failed refresh", "backend_failure", null],
+  ] as const)("with an expired access token, %s resolves to %s, with no token", async (_label, reason, answer) => {
+    const store = memoryStore();
+    const cookieHeader = await signedInCookie(store);
+    const req = request("/api/knowledge/review/publish", { cookieHeader });
+    const deps = await reviewDepsForRequest(
+      req,
+      { SUPABASE_URL },
+      {},
+      ports(store, { now: () => NOW + 3601, tokenRefresher: () => ({ refresh: async () => answer }) }),
+    );
+    expect(deps).not.toBeNull();
+    expect(await deps!.resolveContext(req)).toEqual({ ok: false, reason });
+    expect(await deps!.accessToken(req)).toBeNull();
+  });
+
   it("a refused membership seals no access token", async () => {
     const store = memoryStore();
     const cookieHeader = await signedInCookie(store);
@@ -302,7 +321,8 @@ describe("reviewDeps / reviewDepsForRequest", () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
-  it("a live session whose sealed tokens cannot be opened resolves to no_session with no token", async () => {
+  // #641 rule 5: `undecryptable` is a fault of this deployment, not a signed-out visitor, so it is 503.
+  it("a live session whose sealed tokens cannot be opened resolves to backend_failure with no token", async () => {
     const store = memoryStore();
     const cookieHeader = await signedInCookie(store);
     const fetchSpy = vi.fn();
@@ -324,12 +344,12 @@ describe("reviewDeps / reviewDepsForRequest", () => {
       ports(store, { tokenCipher: () => foreignCipher, findMembership: membershipReads }),
     );
     expect(deps).not.toBeNull();
-    expect(await deps!.resolveContext(req)).toEqual({ ok: false, reason: "no_session" });
+    expect(await deps!.resolveContext(req)).toEqual({ ok: false, reason: "backend_failure" });
     expect(await deps!.accessToken(req)).toBeNull();
     expect(membershipReads).not.toHaveBeenCalled();
 
     const response = await handlePublishKnowledgeVersion(req, deps!);
-    expect(response.status).toBe(401);
+    expect(response.status).toBe(503);
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 });

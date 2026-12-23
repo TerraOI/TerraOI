@@ -51,7 +51,14 @@ about one call path.
 
 `refused` and `unavailable` are persisted and audited like any other outcome. A run whose write was
 refused is not delivered; what the employee sees instead is the expert's own template sentence with no
-claims, and the run stays `running` for the stale-run sweep (T-214), which is stated rather than hidden.
+claims, and the run stays `running` for the stale-run sweep (T-104), which is stated rather than hidden.
+
+The sweep is `chat_maintenance.close_stale_chat_runs()`
+([`20261223020000_stale_chat_run_sweep.sql`](../../supabase/migrations/20261223020000_stale_chat_run_sweep.sql),
+[#562](https://github.com/TerraOI/TerraOI/issues/562)). `pg_cron` runs it hourly, and no request role can. It
+closes a run still `running` after 1 hour: `status = 'unavailable'` and `completed_at` set, with
+`answer_json` and `answer_status` left null and no `messages` row. That null `answer_status` marks a swept
+run. A completion that arrives later is refused like any second completion (035 82-90).
 
 ## What must never be in these rows
 
@@ -70,13 +77,21 @@ later "was this answer produced under the policy we think?" question has an answ
 `chat_load_conversation_v1` returns a conversation and its whole history to its owner, and
 `chat_list_conversations_v1` returns the caller's own conversations newest-first. This is the server
 state the surface rebuilds from after a reload or a disconnect; the transcript a browser posts is never
-history (F17). Reading one's own history is not gated on the `chat.ask` permission area — withdrawing
-the right to ask must not hide what was already answered. There is no admin view of other employees'
-conversations: plan §13.1 is its own packet.
+history (F17). Each run in that history carries `userMessageId`, the id of the question it was started
+for (`agent_runs.user_message_id`, nullable), because `seq` is completion order and two overlapping
+questions can finish out of turn
+([`20261223070000_chat_history_question_id.sql`](../../supabase/migrations/20261223070000_chat_history_question_id.sql),
+[#679](https://github.com/TerraOI/TerraOI/issues/679); 035 80-81). Reading one's own history is not
+gated on the `chat.ask` permission area — withdrawing the right to ask must not hide what was already
+answered. There is no admin view of other employees' conversations: plan §13.1 is its own packet.
 
 ## Deliberately absent in T-104
 
 `answer_run_outcomes` (T-214), the §13.1 admin surface, feedback and draft columns, and any expert
-registry table (T-102c's `expert_grants`, T-113's `expert_versions`). Production wires
-`NOT_WIRED_CATALOG` (Round-1 B5 / #83); tests inject a provisional catalog from
-[`experts.ts`](../../src/platform/chat/experts.ts) only.
+registry table (T-102c's `expert_grants`, T-113's `expert_versions`). Since T-117 PR-3a, grants come from
+T-311's registry through `list_authorized_experts_v1`, read with the employee's token
+([`expert-catalog.ts`](../../src/platform/chat/expert-catalog.ts)): only `published` releases are grants,
+and a read that fails is a 503, never an empty list. Since T-117 PR-3c, the definition
+and prompt of the granted release come from `gateway_config.load_expert_release_v1` over `CONFIG_DB`
+([`experts.ts`](../../src/platform/chat/experts.ts)), read only after the grant and service checks pass.
+No definition is held in code: without the binding, or when the read fails, the turn is a 503.

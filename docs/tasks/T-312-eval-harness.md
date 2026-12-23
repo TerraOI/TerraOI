@@ -1,6 +1,6 @@
 # T-312 Eval harness (F34–F36): CI subset on PRs, full set nightly on staging
 
-Lane: 2 · Week: 3 · Protected: yes (`supabase/migrations/`; `.github/workflows/eval-nightly.yml`, which this packet owns and which is on `main`) · Depends on: T-111 (merged), T-113 (the chunker and embedding gate merged as #80; publish is not on `main`; the pin is decided by the #6 engineering decision), T-114 (merged as #160 and #162), T-104 (merged as #178), T-311 (same week: an expert version to run; in progress, wyu610) · Status: in progress (wyu610, handed over from wyuinline by the owner on 2026-12-03; open: [#406](https://github.com/TerraOI/TerraOI/pull/406); #313, #354, #362, #377 and #392 merged; staging evidence owed (T-004 §20.8); earlier work by wyuinline) — **PR-1** [#222](https://github.com/TerraOI/TerraOI/pull/222); **PR-2** [#240](https://github.com/TerraOI/TerraOI/pull/240); **PR-3–4** [#241](https://github.com/TerraOI/TerraOI/pull/241)/[#242](https://github.com/TerraOI/TerraOI/pull/242); **PR-5** [#243](https://github.com/TerraOI/TerraOI/pull/243) `record_eval_run_v1`; **PR-10** F35 gateway asker + persist; **PR-11** [#277](https://github.com/TerraOI/TerraOI/pull/277) `list_eval_cases_v1` client; **PR-12** [#286](https://github.com/TerraOI/TerraOI/pull/286) `export_approved_eval_cases_v1` client; **PR-13** [#287](https://github.com/TerraOI/TerraOI/pull/287) `create_eval_case_draft_v1` + `review_eval_case_v1` clients
+Lane: 2 · Week: 3 · Protected: yes (`supabase/migrations/`; `.github/workflows/eval-nightly.yml`, which this packet owns and which is on `main`) · Depends on: T-111 (merged), T-113 (the chunker and embedding gate merged as #80; publish is not on `main`; the pin is decided by the #6 engineering decision), T-114 (merged as #160 and #162), T-104 (merged as #178), T-311 (same week: an expert version to run; in progress, wyu610) · Status: in progress (wyuinline, handed back from wyu610 by the owner on 2026-12-22; wyu610 held it from 2026-12-03; open: [#406](https://github.com/TerraOI/TerraOI/pull/406); #313, #354, #362, #377 and #392 merged; staging evidence owed (T-004 §20.8); work before the wyu610 period also by wyuinline) — **PR-1** [#222](https://github.com/TerraOI/TerraOI/pull/222); **PR-2** [#240](https://github.com/TerraOI/TerraOI/pull/240); **PR-3–4** [#241](https://github.com/TerraOI/TerraOI/pull/241)/[#242](https://github.com/TerraOI/TerraOI/pull/242); **PR-5** [#243](https://github.com/TerraOI/TerraOI/pull/243) `record_eval_run_v1`; **PR-10** F35 gateway asker + persist; **PR-11** [#277](https://github.com/TerraOI/TerraOI/pull/277) `list_eval_cases_v1` client; **PR-12** [#286](https://github.com/TerraOI/TerraOI/pull/286) `export_approved_eval_cases_v1` client; **PR-13** [#287](https://github.com/TerraOI/TerraOI/pull/287) `create_eval_case_draft_v1` + `review_eval_case_v1` clients
 Plan refs: §14.1 (workflow + pilot-entry thresholds), §14 (measure table), §6.1 (Evaluation group), §15.2 (M1-PILOT gate), §16 (Retrieval/Model chain rows), §20.3; F34, F35, F36 (TOI-ADR-17)
 
 ## Supervisor rulings to apply (2026-11-09)
@@ -70,14 +70,28 @@ Every eval run is a **real** gateway call: same clearance, same reservation, no 
 not *published*, until this packet's F36 gate can pass (except a recorded staging-only trial, ruled 2026-12-22).
 
 ## Acceptance tests (write first)
-- [ ] positive: `src/platform/evals/run.test.ts` — the same inputs produce the same case order, and the run row
-      names the expert version, chain configuration and corpus generation it was measured against
-- [ ] positive: `supabase/tests/database/090_eval_cases_and_runs.test.sql` — one run row per execution with one
-      result per case carrying a failure class; a rerun writes a new run and never edits the old one
-- [ ] positive: F34 drafts land as `agent_drafted` with expected source version and locator, excluded from
-      scoring until an eligible reviewer approves them
-- [ ] negative: a `client_confidential` case produces **zero** DeepSeek/OpenRouter calls in the mock (§16), and
-      an eval run never widens `narrowClearance` to make a case runnable
+Evidence added 2026-12-22. `NNN` is `supabase/tests/database/NNN_*.test.sql`, then the pgTAP test number
+and the line of its label. `E/` is `src/platform/evals/`.
+pgTAP runs only in CI's `database` job and Vitest in its `verify` job, both green on main `8b47f449`
+([run 51223772264](https://github.com/TerraOI/TerraOI/actions/runs/51223772264)).
+A box left open is not yet proven in full.
+
+- [x] positive: `src/platform/evals/run.test.ts` — the same inputs produce the same case order, and the run row
+      names the expert version, chain configuration and corpus generation it was measured against —
+      `E/run.test.ts:64`, `:135` (order), `:113` (run row)
+- [x] positive: `supabase/tests/database/090_eval_cases_and_runs.test.sql` — one run row per execution with one
+      result per case carrying a failure class; a rerun writes a new run and never edits the old one —
+      090 `24` `:203`, `25` `:209`, `35` `:344`, `54` `:651`, `56` `:672` (one result per case, failure class),
+      `36` `:368`, `37` `:376`, `38` `:383` (rerun)
+- [x] positive: F34 drafts land as `agent_drafted` with expected source version and locator, excluded from
+      scoring until an eligible reviewer approves them —
+      `E/draft.test.ts:45` (`agent_drafted`, source version and locator), `:107` (not scored, not loaded);
+      approval 090 `13` `:109`, `14` `:119`, `15` `:128`, `16` `:133`, tried on an `expert_written` case, not
+      an `agent_drafted` one
+- [x] negative: a `client_confidential` case produces **zero** DeepSeek/OpenRouter calls in the mock (§16), and
+      an eval run never widens `narrowClearance` to make a case runnable —
+      `E/run.test.ts:242`, `:275`, `E/ask-case-gateway.test.ts:245` (zero calls); `E/run.test.ts:155`, `:325`,
+      `E/ask-case-gateway.test.ts:223` (never widened)
 - [ ] negative: cases drafted from a collection the reviewing expert may not read do not exist for them; a
       company1 case never appears in company2's set and an id from another tenant returns no row; an approval
       by a `suspended` membership or by someone not entitled to the expert's collections is not valid, and its
