@@ -20,7 +20,7 @@
 
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(174);
+select plan(184);
 
 -- ---------------------------------------------------------------- probes: SQLSTATE or a value
 create function pg_temp.try_draft(
@@ -288,6 +288,21 @@ select is((select count(*) from public.form_submissions
 
 
 -- --------------------------------------------------------------- 35..46 submit becomes knowledge
+-- 36 and 37 follow the ids the submission names, so they could not see a second row. 171..176 count
+-- the tables before and after the one call instead, over every tenant, as the migration role.
+reset role;
+create function pg_temp.capture_counts()
+returns table (submissions bigint, submitted bigint, sources bigint, versions bigint, events bigint)
+language sql as $fn$
+  select (select count(*) from public.form_submissions),
+         (select count(*) from public.form_submissions where state = 'submitted'),
+         (select count(*) from public.knowledge_sources),
+         (select count(*) from public.source_versions),
+         (select count(*) from public.outbox_events
+           where event_type = 'knowledge.source_version.received');
+$fn$;
+create temp table counts_before as select * from pg_temp.capture_counts();
+
 -- Back to company1's admin, whose draft 'a1_uav' is still open. Assert the capture by this
 -- submission's own source / version / outbox row as the migration superuser: tenant-wide count
 -- deltas are fragile against seed rows, and outbox_events RLS is not the knowledge one (551ae7e).
@@ -301,6 +316,22 @@ select is(pg_temp.try_submit('11111111-1111-4111-8111-111111111111',
   '35 submit_form_v1 returns the submission it captured, so the caller can cite it immediately');
 
 reset role;
+create temp table counts_after as select * from pg_temp.capture_counts();
+select is((select a.submitted - b.submitted from counts_after a, counts_before b), 1::bigint,
+  '171 the call submitted exactly one submission');
+select is((select a.submissions - b.submissions from counts_after a, counts_before b), 0::bigint,
+  '172 and that is the draft itself: no second submission row was written, in any tenant');
+select is((select a.sources - b.sources from counts_after a, counts_before b), 1::bigint,
+  '173 the call wrote exactly one knowledge source');
+select is((select a.versions - b.versions from counts_after a, counts_before b), 1::bigint,
+  '174 the call wrote exactly one source version, linked or not');
+select is((select count(*) from public.source_versions v
+             join public.form_submissions s
+               on s.source_id = v.source_id and s.organisation_id = v.organisation_id
+            where s.id = (select result::uuid from pg_temp.drafts where tag = 'a1_uav')), 1::bigint,
+  '175 counted by organisation and source, the submission''s source has one version');
+select is((select a.events - b.events from counts_after a, counts_before b), 1::bigint,
+  '176 the call raised exactly one received event');
 select is((select count(*) from public.knowledge_sources
             where id = (select source_id from public.form_submissions
                          where id = (select result::uuid from pg_temp.drafts where tag = 'a1_uav'))),
@@ -360,6 +391,9 @@ select set_tenant_scope('11111111-1111-4111-8111-111111111111');
 select is(pg_temp.try_submit('11111111-1111-4111-8111-111111111111',
           (select result::uuid from pg_temp.drafts where tag = 'a1_uav')), '22023',
   '46 a replayed submit is refused: one submission, one source version, even on retry');
+reset role;
+select is((select c::text from pg_temp.capture_counts() as c), (select a::text from counts_after a),
+  '177 the refused replay wrote nothing: every count is what the first submit left');
 
 -- ---------------------------------------------------------- 47..54 who may draft and who may submit
 -- …a2 holds seeded `contributor` (#39) so it may submit; the submit-refusal case uses …a4.
@@ -1266,6 +1300,75 @@ select is(pg_temp.try_submit('11111111-1111-4111-8111-111111111111'::uuid,
           (select result from pg_temp.drafts where tag = 'a2_susp'),
   '170 reactivated, the same draft submits: the suspension alone is what refused 163');
 
+-- ------------------------------- 178..180 every seeded template is bound to a publishable collection
+-- "Publishable" is the packet's own predicate, user_may_publish_into(uuid) (#39): an active tenant, the
+-- caller in the collection's audience, and knowledge.write or knowledge.admin. It is asked about the
+-- collection each supabase/seed.sql template really names. No request role may call it, so it is read as
+-- the migration role with the member's claim and scope set. seed.sql gives company2 no write role, so
+-- ...b1 gets the transaction-local `publisher` that 040 uses.
 reset role;
+insert into public.organisation_roles (id, organisation_id, key, name) values
+  ('32000000-0000-4000-8000-000000000002', '22222222-2222-4222-8222-222222222222', 'publisher',
+   'Knowledge publisher');
+insert into public.role_permissions (organisation_id, role_id, area, level) values
+  ('22222222-2222-4222-8222-222222222222', '32000000-0000-4000-8000-000000000002', 'knowledge.write',
+   'write');
+insert into public.membership_roles (organisation_id, membership_id, role_id)
+select m.organisation_id, m.id, '32000000-0000-4000-8000-000000000002'
+  from public.organisation_memberships m
+ where m.organisation_id = '22222222-2222-4222-8222-222222222222'
+   and m.user_id = '00000000-0000-4000-8000-0000000000b1';
+
+create temp table seeded_bindings as
+  select t.id as template_id, t.organisation_id, t.default_collection_id as collection_id,
+         null::boolean as writer_may, null::boolean as reader_may
+    from public.form_templates t
+   where t.id in ('80000000-0000-4000-8000-000000000001', '80000000-0000-4000-8000-000000000002',
+                  '80000000-0000-4000-8000-000000000003');
+
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+select set_tenant_scope('11111111-1111-4111-8111-111111111111');
+update seeded_bindings set writer_may = public.user_may_publish_into(collection_id)
+ where organisation_id = '11111111-1111-4111-8111-111111111111';
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000b1';
+select set_tenant_scope('22222222-2222-4222-8222-222222222222');
+update seeded_bindings set writer_may = public.user_may_publish_into(collection_id)
+ where organisation_id = '22222222-2222-4222-8222-222222222222';
+-- ...a4 is in every one of these audiences (both tenants, Site A) and holds no write permission.
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a4';
+select set_tenant_scope('11111111-1111-4111-8111-111111111111');
+update seeded_bindings set reader_may = public.user_may_publish_into(collection_id)
+ where organisation_id = '11111111-1111-4111-8111-111111111111';
+select set_tenant_scope('22222222-2222-4222-8222-222222222222');
+update seeded_bindings set reader_may = public.user_may_publish_into(collection_id)
+ where organisation_id = '22222222-2222-4222-8222-222222222222';
+
+select is((select string_agg(right(template_id::text, 1) || ':' || writer_may::text, ',' order by template_id)
+             from seeded_bindings), '1:true,2:true,3:true',
+  '178 a writer of its tenant may publish into the collection each of the three seeded templates names');
+select is((select string_agg(right(template_id::text, 1) || ':' || reader_may::text, ',' order by template_id)
+             from seeded_bindings), '1:false,2:false,3:false',
+  '179 a reader in the same audience may not, so 178 is not true for everyone');
+
+-- 35 submitted on template 1 and the re-version block on template 2; template 3 is submitted here.
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000b1';
+insert into pg_temp.drafts (tag, result) values
+  ('b1_gpr', pg_temp.try_draft('22222222-2222-4222-8222-222222222222'::uuid,
+                               '80000000-0000-4000-8000-000000000003'::uuid, 'v1',
+                               '{"line_id": "L-01", "passes": 3}'::jsonb));
+insert into pg_temp.drafts (tag, result) values
+  ('b1_gpr_submit', pg_temp.try_submit('22222222-2222-4222-8222-222222222222'::uuid,
+                                       (select result::uuid from pg_temp.drafts where tag = 'b1_gpr')));
+reset role;
+select is((select string_agg(right(b.template_id::text, 1), ',' order by b.template_id)
+             from seeded_bindings b
+            where exists (select 1 from public.form_submissions s
+                            join public.source_versions v
+                              on v.id = s.source_version_id and v.organisation_id = s.organisation_id
+                           where s.template_id = b.template_id
+                             and v.collection_id = b.collection_id)), '1,2,3',
+  '180 and a submission on each seeded template was captured into the collection it names');
+
 select * from finish();
 rollback;
