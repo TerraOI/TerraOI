@@ -12,6 +12,7 @@ import {
   provisionalCatalog,
   resolveExpertAccess,
 } from "./experts";
+import { ServiceKey } from "@/contracts/keys";
 
 /**
  * Who may run which expert, and under what policy (plan §10.1, §9.4 F08). The durable registry is
@@ -20,7 +21,7 @@ import {
  */
 
 const KEY = "gpr-field-officer";
-const GRANT = { expertKey: KEY, serviceKey: "uav-compliance" };
+const GRANT = { expertKey: KEY, serviceKey: ServiceKey.parse("uav-compliance") };
 
 describe("the provisional definition", () => {
   it("validates against the merged expert contract, so the stand-in cannot drift", () => {

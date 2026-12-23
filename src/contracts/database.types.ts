@@ -1089,6 +1089,66 @@ isOneToOne: false
       referencedColumns: ["id","organisation_id"]
     }
                   ]
+                },"run_audit_attempts": {
+                  Row: {
+                    "attempt_id": string,"capability_tier": string,"chain_position": number,"created_at": string,"id": number,"matrix_revision": string,"model": string | null,"organisation_id": string,"outcome": string,"provider_key": string,"reconciled": string | null,"recorded_at": string,"reserved_input_units": number,"reserved_output_units": number,"run_id": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "attempt_id": string,"capability_tier": string,"chain_position": number,"created_at"?: string,"id"?: never,"matrix_revision": string,"model"?: string | null,"organisation_id": string,"outcome": string,"provider_key": string,"reconciled"?: string | null,"recorded_at": string,"reserved_input_units": number,"reserved_output_units": number,"run_id": string
+                  }
+                  Update: {
+                    "attempt_id"?: string,"capability_tier"?: string,"chain_position"?: number,"created_at"?: string,"id"?: never,"matrix_revision"?: string,"model"?: string | null,"organisation_id"?: string,"outcome"?: string,"provider_key"?: string,"reconciled"?: string | null,"recorded_at"?: string,"reserved_input_units"?: number,"reserved_output_units"?: number,"run_id"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "run_audit_attempts_run_fk"
+      columns: ["run_id","organisation_id"]
+isOneToOne: false
+      referencedRelation: "agent_runs"
+      referencedColumns: ["id","organisation_id"]
+    }
+                  ]
+                },"run_audit_commits": {
+                  Row: {
+                    "answer_fingerprint": string,"answer_status": string,"attempt_count": number,"committed_at": string,"compose_skipped": Json | null,"corpus_generations": (number)[],"data_class": string,"expert_key": string,"expert_versions": (string)[],"id": string,"matrix_revision": string | null,"organisation_id": string,"policy_revision_delivered": number,"policy_revision_started": number,"refusal_marker": string | null,"run_id": string,"verifier_route": Json | null
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "answer_fingerprint": string,"answer_status": string,"attempt_count": number,"committed_at"?: string,"compose_skipped"?: Json | null,"corpus_generations": (number)[],"data_class": string,"expert_key": string,"expert_versions": (string)[],"id"?: string,"matrix_revision"?: string | null,"organisation_id": string,"policy_revision_delivered": number,"policy_revision_started": number,"refusal_marker"?: string | null,"run_id": string,"verifier_route"?: Json | null
+                  }
+                  Update: {
+                    "answer_fingerprint"?: string,"answer_status"?: string,"attempt_count"?: number,"committed_at"?: string,"compose_skipped"?: Json | null,"corpus_generations"?: (number)[],"data_class"?: string,"expert_key"?: string,"expert_versions"?: (string)[],"id"?: string,"matrix_revision"?: string | null,"organisation_id"?: string,"policy_revision_delivered"?: number,"policy_revision_started"?: number,"refusal_marker"?: string | null,"run_id"?: string,"verifier_route"?: Json | null
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "run_audit_commits_run_fk"
+      columns: ["run_id","organisation_id"]
+isOneToOne: false
+      referencedRelation: "agent_runs"
+      referencedColumns: ["id","organisation_id"]
+    }
+                  ]
+                },"run_audit_outcomes": {
+                  Row: {
+                    "id": number,"organisation_id": string,"outcome": string,"recorded_at": string,"run_id": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "id"?: never,"organisation_id": string,"outcome": string,"recorded_at"?: string,"run_id": string
+                  }
+                  Update: {
+                    "id"?: never,"organisation_id"?: string,"outcome"?: string,"recorded_at"?: string,"run_id"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "run_audit_outcomes_commit_fk"
+      columns: ["organisation_id","run_id"]
+isOneToOne: true
+      referencedRelation: "run_audit_commits"
+      referencedColumns: ["organisation_id","run_id"]
+    }
+                  ]
                 },"service_definitions": {
                   Row: {
                     "created_at": string,"description": string,"display_name": string,"manifest_version": string,"service_key": string,"status": string,"updated_at": string
@@ -1560,6 +1620,11 @@ isOneToOne: false
 "knowledge_submission_audiences_v1":
 { Args: { "p_agent_run_id"?: string,"p_cited_source_version_ids"?: (string)[],"p_organisation_id": string }; Returns: {
               "allowed": boolean,"collection_id": string,"collection_name": string,"project_id": string,"refused_reason": string
+            }[]
+                           },
+"knowledge_upload_status_v1":
+{ Args: { "p_organisation_id": string,"p_upload_session_id": string }; Returns: {
+              "o_version_state": string,"o_waiting_for_box": boolean
             }[]
                            },
 "list_authorized_experts_v1":

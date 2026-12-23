@@ -21,8 +21,9 @@ import { BANNER, loadDocuments, manifestJson, type SyntheticDocument } from "./d
  * upload, extracted and chunked by the production code (`workers/`), and every locator of every draft is
  * then looked up in what came out, never in the Markdown source.
  *
- * The passage check is "contains these words". It does not prove that a passage supports an answer, or
- * that nothing else on the page contradicts it: that takes a person reading the draft beside the text.
+ * The passage check is "contains these whole words, values and units". It does not prove that a passage
+ * supports an answer, or that nothing else on the page contradicts it: that takes a person reading the
+ * draft beside the text.
  */
 
 const EVALS_DIR = fileURLToPath(new URL(".", import.meta.url));
@@ -61,6 +62,12 @@ function locatorsOf(caseFile: EvalCase): Locator[] {
 }
 
 const words = (text: string): string => text.replace(/\s+/g, " ").trim();
+
+/** Holds the phrase as whole words: "0.24 m" is not found in "0.24 mm", "0.24 m/s" or "10.24 m". */
+export function says(passage: string, phrase: string): boolean {
+  const literal = phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?<![\\w.])${literal}(?![\\w/]|\\.\\d)`).test(passage);
+}
 
 /** The extractor sniffs the bytes and reads nothing from its payload; the ids are made up. */
 const PAYLOAD = IngestionJobPayload.parse({
@@ -188,7 +195,7 @@ export function checkSyntheticDocuments(expertKey: string, expected: DocumentExp
         const locator = all.get(key);
         const result = locator && processed.get(locator.id);
         const passage = result && resolve(await result, locator);
-        for (const phrase of needed) expect(passage, key).toContain(phrase);
+        for (const phrase of needed) expect(says(passage ?? "", phrase), `${key} must say '${phrase}', and says '${passage}'`).toBe(true);
       }
     });
 
@@ -223,7 +230,8 @@ export function checkSyntheticDocuments(expertKey: string, expected: DocumentExp
       }
     });
 
-    it("no document names a client, or shares 12 words in a row with a draft (ADR-0018 refuses such a binding)", async () => {
+    // Not a client-name check: the name list is an owner-held CI secret that does not exist yet (FAQ-0019, #333).
+    it("no document holds an email address, storage path or key, or shares 12 words in a row with a draft (ADR-0018 refuses such a binding)", async () => {
       const tokens = (text: string): string[] => text.toLowerCase().match(/[a-z0-9]+/g) ?? [];
       const runs = (list: string[]): string[] => list.slice(11).map((_, i) => list.slice(i, i + 12).join(" "));
       const inDrafts = new Set(
