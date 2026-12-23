@@ -96,9 +96,9 @@ export const METRICS = [
     latencyClass: "interactive",
     source: {
       table: "public.agent_runs",
-      query: "percentile_cont(0.95) of (completed_at - started_at) where status <> 'running', per organisation and expert_key over the owner-set window",
+      query: "percentile_cont(0.95) of (completed_at - started_at) where status <> 'running' and not (status = 'unavailable' and answer_status is null), per organisation and expert_key over the owner-set window",
     },
-    sourceColumns: ["organisation_id", "expert_key", "status", "started_at", "completed_at"],
+    sourceColumns: ["organisation_id", "expert_key", "status", "answer_status", "started_at", "completed_at"],
     columns: ["organisation_id", "expert_key", "p95_seconds", "run_count"],
     owningPacket: "T-104 (agent_runs, merged as #178; started_at and completed_at are written once per run)",
   }),

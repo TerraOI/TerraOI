@@ -1,13 +1,14 @@
 import { describe, expect, it } from "vitest";
+import type { z } from "zod";
 
 import {
   DEFAULT_PLATFORM_CHAIN,
+  ClearanceMatrix,
   EmbeddingIndex,
   PlatformProvider,
   PLATFORM_DEFAULT_CLEARANCE,
   TaskClass,
   narrowClearance,
-  type ClearanceMatrix,
 } from "./provider-route";
 
 // Plan §12.4: cost-ordered chain, clearance filtered by data class, pinned embeddings.
@@ -117,5 +118,17 @@ describe("clearance matrix (plan §12.4)", () => {
     const matrix = { ...PLATFORM_DEFAULT_CLEARANCE } as ClearanceMatrix;
     expect(matrix.restricted).toEqual(["local_box"]);
     expect(() => narrowClearance({ secret: ["local_box"] } as never)).toThrow();
+  });
+});
+
+/** Every issue the parser raised; `toMatchObject` on the list also pins that there is no other one. */
+const issuesOf = (schema: z.ZodType, value: unknown) => schema.safeParse(value).error?.issues ?? [];
+
+describe("each guard on its own (T-002 audit: these removals used to survive)", () => {
+  it("ClearanceMatrix rejects an unknown data class", () => {
+    expect(issuesOf(ClearanceMatrix, PLATFORM_DEFAULT_CLEARANCE)).toEqual([]);
+    expect(issuesOf(ClearanceMatrix, { ...PLATFORM_DEFAULT_CLEARANCE, secret: ["local_box"] })).toMatchObject([
+      { code: "unrecognized_keys", keys: ["secret"], path: [] },
+    ]);
   });
 });

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { Answer, type ClaimType } from "@/contracts/answer";
+import { Answer, ClaimType } from "@/contracts/answer";
 import type { DataClass } from "@/contracts/data-class";
 import {
   DEFAULT_TASK_CHAIN_ORDER,
@@ -22,11 +22,13 @@ import {
   allProvidersOn,
 } from "@/platform/gateway/gateway-fixtures";
 import { CircuitBook } from "@/platform/gateway/circuit";
+import { createSemanticVerifier } from "@/platform/gateway/verifier-pass2";
 import type { AdapterCallOutcome } from "@/platform/gateway/adapters";
 import type { UnboundClaim } from "@/platform/gateway/verify-binding";
 
 import {
   composeAnswer,
+  ComposeCandidate,
   type ComposeDeps,
   type ComposeOutcome,
   type ComposeRunInput,
@@ -384,6 +386,142 @@ describe("compose on the gateway (plan §12.4, §12.1)", () => {
   });
 });
 
+describe("a hung provider leaves time for the next one (issue #635)", () => {
+  const good = candidate([
+    claimOf("c1", "source_fact", "Calibrate the antenna", [
+      ref("chk-0001", VERSION_A, "Calibrate the antenna"),
+    ]),
+  ]);
+
+  it("a hung first provider is cut off at half the stage, and the second answers in what is left", async () => {
+    let now = T0;
+    const seen: number[] = [];
+    const h = depsOf({ local_box: [], workers_ai: [answered(good, "hosted-beta")] });
+    adapterFor(h, "local_box").complete = async (request) => {
+      seen.push(request.timeoutMs);
+      now += request.timeoutMs;
+      return failed("timeout", true);
+    };
+    const { answer, audit } = await composeAnswer(input(), {
+      ...h.deps,
+      clock: () => now,
+    });
+    expect(seen).toEqual([10_000]);
+    expect(adapterFor(h, "workers_ai").calls.map((c) => c.timeoutMs)).toEqual([10_000]);
+    expect(audit.answeredBy).toMatchObject({ providerKey: "workers_ai" });
+    expect(answer.status).toBe("answered");
+  });
+
+  it("the only provider that can answer has the whole stage: a valid answer after 12 s is delivered", async () => {
+    let now = T0;
+    const h = depsOf({ local_box: [] });
+    adapterFor(h, "local_box").complete = async (request) => {
+      const needed = 12_000;
+      now += Math.min(needed, request.timeoutMs);
+      return needed <= request.timeoutMs
+        ? answered(good, "open-weights-alpha")
+        : failed("timeout", true);
+    };
+    const { answer } = await composeAnswer(input(), { ...h.deps, clock: () => now });
+    expect(answer.status).toBe("answered");
+  });
+
+  it("a one-millisecond stage still passes a positive timeout to a provider that is not the last", async () => {
+    const h = depsOf({ local_box: [answered(good, "open-weights-alpha")], workers_ai: [] });
+    await composeAnswer(
+      input({ expert: { ...EXPERT, limits: { ...EXPERT.limits, stageDeadlineMs: 1 } } }),
+      { ...h.deps, clock: () => T0 },
+    );
+    expect(adapterFor(h, "local_box").calls[0]?.timeoutMs).toBe(1);
+  });
+});
+
+describe("the prompt states the reply's shape", () => {
+  type Shape = {
+    claims: [{ evidence: [Record<string, unknown>] } & Record<string, unknown>];
+  } & Record<string, unknown>;
+
+  async function systemPrompt(): Promise<string> {
+    const h = depsOf({ local_box: [answered(candidate([]), "open-weights-alpha")] });
+    await composeAnswer(input(), h.deps);
+    const messages = adapterFor(h, "local_box").calls[0]?.messages ?? [];
+    return messages.find((message) => message.role === "system")?.text ?? "";
+  }
+
+  /** The shape line of the prompt itself, so what is checked is what the model reads. */
+  function shapeIn(prompt: string): Shape {
+    const line = prompt.split("\n").find((text) => text.startsWith("{"));
+    if (line === undefined) throw new Error("the prompt shows no output shape");
+    return JSON.parse(line) as Shape;
+  }
+
+  const claimSchema = ComposeCandidate.shape.claims.element;
+  const evidenceOptions = claimSchema.shape.evidence.unwrap().element.options;
+  const chunkSchema = evidenceOptions[0];
+
+  it("shows exactly the schema's keys at every level, so a new field fails here", async () => {
+    const shape = shapeIn(await systemPrompt());
+    const claim = shape.claims[0];
+    expect(Object.keys(shape).sort()).toEqual(Object.keys(ComposeCandidate.shape).sort());
+    expect(Object.keys(claim).sort()).toEqual(Object.keys(claimSchema.shape).sort());
+    expect(Object.keys(claim.evidence[0]).sort()).toEqual(Object.keys(chunkSchema.shape).sort());
+    expect(claim.evidence[0].kind).toBe("chunk");
+  });
+
+  it("explains every key, names every claim type and asks for JSON alone", async () => {
+    const prompt = await systemPrompt();
+    const shapeLine = prompt.split("\n").find((text) => text.startsWith("{")) ?? "";
+    const prose = prompt.slice(prompt.indexOf(shapeLine) + shapeLine.length);
+    for (const key of [
+      ...Object.keys(ComposeCandidate.shape),
+      ...Object.keys(claimSchema.shape),
+      ...Object.keys(chunkSchema.shape),
+    ]) {
+      expect(prose, key).toMatch(new RegExp(`\\b${key}\\b`));
+    }
+    expect(prose).toContain(ClaimType.options.join(", "));
+    expect(prompt).toMatch(/one JSON object only/);
+    expect(prompt).toMatch(/no code fence/);
+  });
+
+  it("says in words that conflicts holds pairs of claim ids and no text, and that listed text is not shown (#633)", async () => {
+    const prompt = await systemPrompt();
+    expect(prompt).toContain("conflicts is an array of pairs of claim ids, one pair for each two claims whose sources disagree");
+    expect(prompt).toContain("it holds no other text");
+    expect(prompt).toMatch(/unknowns \([^)]*\) and limitations \([^)]*\) are arrays of strings/);
+    expect(prompt).toContain("The reader is told only that something is listed there, never its text.");
+  });
+
+  it("a reply filled in from that shape parses, binds and is answered", async () => {
+    const shape = shapeIn(await systemPrompt());
+    const claim = shape.claims[0];
+    const reply = {
+      ...shape,
+      claims: [
+        {
+          ...claim,
+          id: "c1",
+          text: "Calibrate the antenna",
+          type: "source_fact",
+          evidence: [
+            {
+              ...claim.evidence[0],
+              chunkId: CALIBRATION_CHUNK.chunkId,
+              sourceVersionId: CALIBRATION_CHUNK.sourceVersionId,
+              quotedText: "Calibrate the antenna",
+            },
+          ],
+          authority: CALIBRATION_CHUNK.authority,
+        },
+      ],
+    };
+    expect(ComposeCandidate.safeParse(reply).error).toBeUndefined();
+    const h = depsOf({ local_box: [answered(JSON.stringify(reply), "open-weights-alpha")] });
+    const { answer } = await composeAnswer(input(), h.deps);
+    expect(answer.status).toBe("answered");
+  });
+});
+
 describe("pass 1 rejects citations that do not exist in this run (plan §12.1)", () => {
   it("a claim citing a chunk that was not retrieved is dropped and the answer degrades to partial", async () => {
     const real = claimOf("c1", "source_fact", "Calibrate the antenna", [
@@ -590,7 +728,7 @@ describe("pass 1 rejects citations that do not exist in this run (plan §12.1)",
 
   it("a restricted payload with the box offline is unavailable with zero cloud calls", async () => {
     const book = new CircuitBook({ openAfterFailures: 1, cooldownMs: 60_000 });
-    book.recordFailure("local_box", T0);
+    book.recordFailure("local_box", T0, "server_error");
     const restricted = chunk(
       "chk-0004",
       VERSION_A,
@@ -988,7 +1126,7 @@ describe("the refusal vocabulary (ADR-0009, #97)", () => {
         answered(
           candidate([invented], {
             unknowns: [distinctiveUnknown],
-            conflicts: [distinctiveConflict],
+            conflicts: [["c1", distinctiveConflict]],
           }),
           "open-weights-alpha",
         ),
@@ -1128,8 +1266,8 @@ describe("the refusal vocabulary (ADR-0009, #97)", () => {
  * Conflicting authorities (plan §8.1 step 8, §12.1 `conflicts[]`; issue #455, T-401 row "Retrieval,
  * conflicting authorities"). Two readable sources state different values for the same provision. What
  * compose does today, pinned here: both sources reach the model fenced with their own source version
- * and authority, each claim keeps the source it cites, and a conflict the composer reports reaches the
- * answer beside the claims on an `answered` or `partial` result. The refusal half (a conflict note is
+ * and authority, each claim keeps the source it cites, and a conflict the composer reports between two
+ * surviving claims is stated in the platform's words (#633) beside the claims on an `answered` or `partial` result. The refusal half (a conflict note is
  * discarded when nothing survived) is pinned above in "the refusal vocabulary".
  *
  * Not pinned, because it does not exist yet and choosing it is a §8.1 step 8 decision rather than a
@@ -1154,8 +1292,8 @@ describe("conflicting authorities on one provision (plan §8.1 step 8, #455)", (
     authority: "company-procedure",
   };
   const CONFLICT_PACK = [MANUAL_CHUNK, PROCEDURE_CHUNK];
-  const CONFLICT_NOTE =
-    "The vendor manual says 30 metres and the company procedure says 50 metres for provision SQ-131.";
+  // The platform's words, not the composer's: the composer only names the two claims (#633).
+  const CONFLICT_SENTENCE = "Sources cited in this answer may disagree with each other.";
 
   function sideOf(
     id: string,
@@ -1198,7 +1336,7 @@ describe("conflicting authorities on one provision (plan §8.1 step 8, #455)", (
       local_box: [
         answered(
           candidate([manualSide, procedureSide], {
-            conflicts: [CONFLICT_NOTE],
+            conflicts: [["c-manual", "c-procedure"]],
           }),
           "open-weights-alpha",
         ),
@@ -1226,7 +1364,7 @@ describe("conflicting authorities on one provision (plan §8.1 step 8, #455)", (
       local_box: [
         answered(
           candidate([manualSide, procedureSide], {
-            conflicts: [CONFLICT_NOTE],
+            conflicts: [["c-manual", "c-procedure"]],
           }),
           "open-weights-alpha",
         ),
@@ -1235,7 +1373,7 @@ describe("conflicting authorities on one provision (plan §8.1 step 8, #455)", (
     const { answer } = await composeAnswer(conflictInput(), h.deps);
     expect(Answer.parse(answer)).toBeTruthy();
     expect(answer.status).toBe("answered");
-    expect(answer.conflicts).toEqual([CONFLICT_NOTE]);
+    expect(answer.conflicts).toEqual([CONFLICT_SENTENCE]);
     // Not silently one source: each side keeps its own citation, authority and pass-1 status.
     expect(
       answer.claims.map((claim) => [
@@ -1275,7 +1413,7 @@ describe("conflicting authorities on one provision (plan §8.1 step 8, #455)", (
       local_box: [
         answered(
           candidate([manualSide, procedureSide, requirement], {
-            conflicts: [CONFLICT_NOTE],
+            conflicts: [["c-manual", "c-procedure"]],
           }),
           "open-weights-alpha",
         ),
@@ -1285,13 +1423,123 @@ describe("conflicting authorities on one provision (plan §8.1 step 8, #455)", (
     expect(audit.withheldRequirementClaims).toBe(1);
     expect(answer.status).toBe("partial");
     expect(answer.refusalKey).toBeUndefined();
-    expect(answer.conflicts).toEqual([CONFLICT_NOTE]);
+    expect(answer.conflicts).toEqual([CONFLICT_SENTENCE]);
     expect(answer.claims.map((claim) => claim.id)).toEqual([
       "c-manual",
       "c-procedure",
     ]);
     assertNothingInternalLeaks(answer, "conflict surfaced on a partial result");
   });
+});
+
+/**
+ * #633 ruling: on an `answered` or `partial` result, text the compose model writes in `unknowns`,
+ * `conflicts` and claim `limitations` never reaches the user, whether or not pass 2 ran. The platform
+ * writes those fields. #210 ruled the same for refusals (pinned in "the refusal vocabulary").
+ */
+describe("composer prose in unknowns, conflicts and limitations never reaches the answer (#633)", () => {
+  const MARKER = "COMPOSER_PROSE_MARKER_4d8e21";
+  const UNKNOWN_SENTENCE = "The documents used may not cover every part of this question.";
+  const LIMITATION_SENTENCE = "This point may have limits that are not described here.";
+  const CONFLICT_SENTENCE = "Sources cited in this answer may disagree with each other.";
+
+  const fact = (id: string, quote: string, limitations: string[] = []): UnboundClaim => ({
+    ...claimOf(id, "source_fact", quote, [ref("chk-0001", VERSION_A, quote)]),
+    limitations,
+  });
+  const requirement = claimOf("c-req", "requirement", "Calibration is required.", [
+    ref("chk-0001", VERSION_A, "Calibrate the antenna"),
+  ]);
+  const verifierSaying = (statuses: Record<string, "supported" | "unsupported">): SemanticVerifierPort => ({
+    async verify() {
+      return verification(
+        Object.entries(statuses).map(([claimId, status]) => ({ claimId, status, reason: "Scripted." })),
+        { summaryVerdict: { status: "supported", reason: "Scripted." } },
+      );
+    },
+  });
+  async function composed(reply: string, semanticVerifier?: SemanticVerifierPort) {
+    const h = depsOf(
+      { local_box: [answered(reply, "open-weights-alpha")], claude: [failed("connection")] },
+      { semanticVerifier },
+    );
+    return composeAnswer(input(), h.deps);
+  }
+
+  const SITUATIONS = [
+    { when: "an answered result, pass 2 not run", status: "answered", semantic: "not_configured", extra: [], verifier: undefined },
+    { when: "an answered result, pass 2 supporting every claim", status: "answered", semantic: "ran", extra: [], verifier: verifierSaying({ c1: "supported" }) },
+    { when: "a partial result", status: "partial", semantic: "not_configured", extra: [requirement], verifier: undefined },
+  ] as const;
+
+  for (const situation of SITUATIONS) {
+    it(`${situation.when}: unknowns text is replaced by one fixed platform sentence`, async () => {
+      const { answer, audit } = await composed(
+        candidate([fact("c1", "Calibrate the antenna"), ...situation.extra], { unknowns: [MARKER, `${MARKER} again`] }),
+        situation.verifier,
+      );
+      expect(audit.semanticVerification).toBe(situation.semantic);
+      expect(answer.status).toBe(situation.status);
+      expect(JSON.stringify(answer)).not.toContain(MARKER);
+      expect(answer.unknowns).toEqual([UNKNOWN_SENTENCE]);
+    });
+
+    it(`${situation.when}: limitations text is replaced by one fixed platform sentence per claim`, async () => {
+      const { answer, audit } = await composed(
+        candidate([fact("c1", "Calibrate the antenna", [MARKER, `${MARKER} again`]), ...situation.extra]),
+        situation.verifier,
+      );
+      expect(audit.semanticVerification).toBe(situation.semantic);
+      expect(answer.status).toBe(situation.status);
+      expect(JSON.stringify(answer)).not.toContain(MARKER);
+      expect(answer.claims.map((claim) => claim.limitations)).toEqual([[LIMITATION_SENTENCE]]);
+    });
+
+    it(`${situation.when}: conflicts written as text are invalid output, never shown`, async () => {
+      const { answer, audit } = await composed(
+        candidate([fact("c1", "Calibrate the antenna"), ...situation.extra], { conflicts: [MARKER] }),
+        situation.verifier,
+      );
+      expect(JSON.stringify(answer)).not.toContain(MARKER);
+      expect(answer.status).toBe("unavailable");
+      expect(audit.answeredBy).toBeNull();
+    });
+  }
+
+  it("a composer that lists nothing gets nothing written for it", async () => {
+    const { answer } = await composed(candidate([fact("c1", "Calibrate the antenna")]));
+    expect(answer.unknowns).toEqual([]);
+    expect(answer.conflicts).toEqual([]);
+    expect(answer.claims[0]?.limitations).toEqual([]);
+  });
+
+  it("conflicts between surviving claims are stated once, in the platform's words", async () => {
+    const { answer } = await composed(
+      candidate([fact("c1", "Calibrate the antenna"), fact("c2", "Calibrate"), fact("c3", "the antenna")], {
+        conflicts: [["c1", "c2"], ["c2", "c3"]],
+      }),
+    );
+    expect(answer.status).toBe("answered");
+    expect(answer.conflicts).toEqual([CONFLICT_SENTENCE]);
+  });
+
+  const NOT_SHOWN = [
+    { what: "a claim pass 1 dropped", other: { ...fact("c2", "Calibrate"), text: "Not the quote." }, pair: ["c1", "c2"], verifier: undefined },
+    { what: "a claim the verifier dropped", other: fact("c2", "Calibrate"), pair: ["c1", "c2"], verifier: verifierSaying({ c1: "supported", c2: "unsupported" }) },
+    { what: "a withheld requirement claim", other: requirement, pair: ["c-req", "c1"], verifier: undefined },
+    { what: "a claim id not in the reply", other: fact("c2", "Calibrate"), pair: ["c1", "c9"], verifier: undefined },
+    { what: "the same claim twice", other: fact("c2", "Calibrate"), pair: ["c1", "c1"], verifier: undefined },
+  ];
+  for (const { what, other, pair, verifier } of NOT_SHOWN) {
+    it(`a conflict that names ${what} is not shown`, async () => {
+      const { answer } = await composed(
+        candidate([fact("c1", "Calibrate the antenna"), other], { conflicts: [pair] }),
+        verifier,
+      );
+      expect(answer.claims.map((claim) => claim.id)).toContain("c1");
+      expect(answer.conflicts).toEqual([]);
+    });
+  }
 });
 
 describe("pass 2 judges the summary; the audit records who verified (#457 ruling §1.2, T-215)", () => {
@@ -1642,4 +1890,40 @@ describe("the #457 / #458 rulings (2026-12-06): what pass 1 lets through, and wh
       expect(Answer.parse(answer)).toBeTruthy();
     },
   );
+});
+
+describe("a ledger fault during verification ends the run (issue #605)", () => {
+  it("composeAnswer rejects after one compose call instead of refusing as insufficient_support", async () => {
+    const payload = candidate([
+      claimOf("c1", "requirement", "Calibration is required before every survey.", [
+        ref("chk-0001", VERSION_A, "Calibrate the antenna"),
+      ]),
+    ]);
+    const h = depsOf({
+      local_box: [answered(payload, "open-weights-alpha")],
+      workers_ai: [answered(payload, "hosted-beta")],
+      claude: [answered(JSON.stringify({ verdicts: [{ claimId: "c1", status: "supported" }] }), "hosted-gamma")],
+    });
+    const reconcile = h.deps.meter.reconcile;
+    h.deps.meter.reconcile = (call) =>
+      call.attemptId.includes(":verify:")
+        ? Promise.reject(new Error("synthetic ledger text"))
+        : reconcile(call);
+    const semanticVerifier = createSemanticVerifier(h.deps, {
+      context: syntheticContext(),
+      runId: RUN_ID,
+      verifyChain: EXPERT.modelChains.verify,
+      minVerifierTier: EXPERT.minVerifierTier,
+      composedWith: { providerKey: "local_box", model: "open-weights-alpha" },
+      maxOutputUnits: 800,
+      callTimeoutMs: 5_000,
+      stageDeadlineMs: 20_000,
+    });
+
+    await expect(composeAnswer(input(), { ...h.deps, semanticVerifier })).rejects.toThrow();
+    expect(adapterFor(h, "local_box").calls).toHaveLength(1);
+    expect(adapterFor(h, "workers_ai").calls).toHaveLength(0);
+    // The one call to Claude is the verification, not a second compose.
+    expect(adapterFor(h, "claude").calls.map((call) => call.task)).toEqual(["verify"]);
+  });
 });

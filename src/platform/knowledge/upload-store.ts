@@ -3,11 +3,13 @@ import { z } from "zod";
 import type { TenantContext } from "@/contracts/tenant-context";
 import { withTenantRpc, type TenantRpcConfig } from "@/platform/tenancy/tenant-rpc";
 
-import type {
-  BeginSessionResult,
-  RegisterResult,
-  UploadSession,
-  UploadStore,
+import {
+  UPLOAD_VERSION_STATES,
+  type BeginSessionResult,
+  type RegisterResult,
+  type UploadSession,
+  type UploadStatus,
+  type UploadStore,
 } from "./upload-session";
 /**
  * Postgres `UploadStore` over the capture RPCs (#37(b), FAQ-0011, #163).
@@ -50,6 +52,11 @@ const RegisterRow = z.strictObject({
   o_already_uploaded: z.boolean(),
 });
 
+const StatusRow = z.strictObject({
+  o_version_state: z.enum(UPLOAD_VERSION_STATES),
+  o_waiting_for_box: z.boolean(),
+});
+
 function asRows(data: unknown): unknown[] {
   if (Array.isArray(data)) return data;
   if (data === null || data === undefined) return [];
@@ -83,6 +90,29 @@ export interface PostgresUploadStoreDeps {
 }
 
 export function createPostgresUploadStore(deps: PostgresUploadStoreDeps): UploadStore {
+  async function findSession(cmd: Parameters<UploadStore["findSession"]>[0]): Promise<UploadSession | null> {
+    const outcome = await withTenantRpc(
+      deps.context,
+      "find_upload_session_v1",
+      { p_upload_session_id: cmd.uploadId },
+      deps.accessToken,
+      deps.rpc,
+    );
+    if (!outcome.ok) {
+      if (outcome.kind === "tenancy") return null;
+      throw new Error("find_upload_session_v1 unavailable");
+    }
+    const rows = asRows(outcome.data);
+    if (rows.length === 0) return null;
+    const parsed = SessionRow.safeParse(rows[0]);
+    if (!parsed.success) throw new Error("find_upload_session_v1 shape mismatch");
+    const session = mapSession(parsed.data);
+    if (session.organisationId !== cmd.organisationId || session.createdBy !== cmd.userId) {
+      return null;
+    }
+    return session;
+  }
+
   return {
     async beginSession(cmd): Promise<BeginSessionResult> {
       const outcome = await withTenantRpc(
@@ -116,6 +146,20 @@ export function createPostgresUploadStore(deps: PostgresUploadStoreDeps): Upload
       const row = parsed.data;
       // SQLSTATE refusals were handled above (collection as tenancy, quota as 53100); a successful
       // row is always ok.
+      if (row.o_reused) {
+        // The RPC matches a retry on organisation, user and key only, so the earlier session may
+        // belong to another collection, with another audience. Read the real one; an unreadable
+        // session throws, because success would name a destination nobody checked.
+        const session = await findSession({
+          uploadId: row.o_session_id,
+          organisationId: cmd.organisationId,
+          userId: deps.context.userId,
+        });
+        if (session === null) throw new Error("find_upload_session_v1 returned no session");
+        // Postgres prints uuids in lower case; the request may not.
+        if (session.collectionId !== cmd.collectionId.toLowerCase()) return { status: "idempotency_key_reused" };
+        return { status: "ok", session };
+      }
       return {
         status: "ok",
         session: {
@@ -136,27 +180,25 @@ export function createPostgresUploadStore(deps: PostgresUploadStoreDeps): Upload
       };
     },
 
-    async findSession(cmd): Promise<UploadSession | null> {
+    findSession,
+
+    async findStatus(cmd): Promise<UploadStatus | null> {
       const outcome = await withTenantRpc(
         deps.context,
-        "find_upload_session_v1",
+        "knowledge_upload_status_v1",
         { p_upload_session_id: cmd.uploadId },
         deps.accessToken,
         deps.rpc,
       );
       if (!outcome.ok) {
         if (outcome.kind === "tenancy") return null;
-        throw new Error("find_upload_session_v1 unavailable");
+        throw new Error("knowledge_upload_status_v1 unavailable");
       }
       const rows = asRows(outcome.data);
       if (rows.length === 0) return null;
-      const parsed = SessionRow.safeParse(rows[0]);
-      if (!parsed.success) throw new Error("find_upload_session_v1 shape mismatch");
-      const session = mapSession(parsed.data);
-      if (session.organisationId !== cmd.organisationId || session.createdBy !== cmd.userId) {
-        return null;
-      }
-      return session;
+      const parsed = StatusRow.safeParse(rows[0]);
+      if (!parsed.success) throw new Error("knowledge_upload_status_v1 shape mismatch");
+      return { versionState: parsed.data.o_version_state, waitingForBox: parsed.data.o_waiting_for_box };
     },
 
     async registerVersion(cmd): Promise<RegisterResult> {

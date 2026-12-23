@@ -2,17 +2,17 @@
 
 **Status of this runbook: prepared; the ≥2-week §14 clock has not started.** That clock begins at the M1-PILOT gate, not at this rehearsal ([T-406](../tasks/T-406-pilot-onboarding.md) Out of scope). What follows is what to **read** on days 1–7 of a synthetic staging pilot (and, later, of the real pilot), and how to keep the measures from collapsing into a single misleading number.
 
-Metric queries and alert rules live in [T-405](../tasks/T-405-dashboards-and-alerts.md) ([observability.md](observability.md), merged in [#441](https://github.com/TerraOI/TerraOI/pull/441)). Until the SQL views behind them exist, every cell that needs them is **not_available** and names what is missing — never a shadow table.
+Metric queries and alert rules live in [T-405](../tasks/T-405-dashboards-and-alerts.md) ([observability.md](observability.md), merged in [#441](https://github.com/TerraOI/TerraOI/pull/441)). The SQL views are on `main` ([#573](https://github.com/TerraOI/TerraOI/pull/573), `20261217224000_ops_metrics.sql`), but only the `toi_ops_metrics` role reads them and its login is an owner step, so until then every cell that needs them is **not_available**. So is a metric [observability.md](observability.md) lists as still owed — never a shadow table.
 
 ## What to read, days 1–7
 
 | Day | Read | Why §14 / §17.1 cares | Source when available |
 |---|---|---|---|
-| 1 | Sign-in success on the exact host; generic no-access for `invited`/`removed` | F02: identity ≠ membership | T-102 / T-201 staging captures |
+| 1 | Sign-in success on the exact host; a pending invitation claimed at sign-in; generic no-access for `removed` or an unclaimed `invited` | F02: identity ≠ membership | T-102 / T-201 staging captures |
 | 1 | Isolation smoke: tenant A refuses tenant B's corpus | §16 Host/Tenant rows; week-1 smoke re-run | Chat + `search_corpus_v1` (#178/#160 merged) once a staging corpus (T-315) and a chat answer (T-117, #297) exist |
 | 2 | Refusal / partial / unavailable counts **separately** | §14: refusing quickly is not a successful answer | T-405 / chat audit |
-| 2–3 | Four latency classes kept apart (route, retrieve, compose, verify) | §17.1 | T-405 model-chain metrics |
-| 3–4 | Which tier answered, per expert | §14.1: a cheap tier with poor quality must be visible | T-313 run audit (not claimable until `agent_runs`) |
+| 2–3 | Four latency classes kept apart (interactive, ingestion queue, extraction/index, manual review) | §17.1 | [observability.md](observability.md) "The four latency classes stay four numbers" |
+| 3–4 | Which tier answered, per expert | §14.1: a cheap tier with poor quality must be visible | T-313 run audit (not claimable: `agent_runs` holds no tier, and the durable attempt ledger is not on `main`) |
 | 4–5 | Kill-switch drill recorded (tenant suspension / expert / provider; no platform switch in M1) | §15.2 gate item; T-304 owns the drill | T-304 + [incident-notes.md](incident-notes.md) (T-404) |
 | 5–6 | Feedback → draft case count (locators only) | §14.1 step 5; #102 exit vs entry | [pilot-feedback-loop.md](pilot-feedback-loop.md) |
 | 7 | Outstanding owner steps still open | §20.8 honesty | Tables below + the T-406 rows in [docs/status/](../status/2026-W50.md) |

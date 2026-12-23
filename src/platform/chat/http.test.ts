@@ -84,6 +84,8 @@ interface HttpHarness {
   ) => Promise<AskResult>;
   /** How many times `session` was dialled — origin/content-type refusals must leave this at 0. */
   sessionCalls: () => number;
+  /** Whom each per-request catalog was built for. */
+  catalogs: { organisationId: string; accessToken: string | null }[];
 }
 
 function httpHarness(
@@ -96,6 +98,7 @@ function httpHarness(
   const store = options.store ?? new RecordingStore();
   let built = 0;
   let sessions = 0;
+  const catalogs: { organisationId: string; accessToken: string | null }[] = [];
   const sessionImpl: ChatHttpDeps["session"] =
     options.session ??
     (async () => ({ ok: true as const, context: contextFor(), accessToken: USER_ACCESS_TOKEN }));
@@ -104,7 +107,10 @@ function httpHarness(
       sessions += 1;
       return sessionImpl(request);
     },
-    catalog: options.catalog ?? catalogWith(GRANT),
+    catalogFor: (context, accessToken) => {
+      catalogs.push({ organisationId: context.organisationId, accessToken });
+      return options.catalog ?? catalogWith(GRANT);
+    },
     runDeps: () => {
       built += 1;
       return {
@@ -121,6 +127,7 @@ function httpHarness(
     store,
     runDepsCalls: () => built,
     sessionCalls: () => sessions,
+    catalogs,
     ask: async (payload: unknown, init) => {
       const handled = await chatRequest(post(payload, init), deps);
       const text = await handled.response.text();
@@ -248,6 +255,16 @@ describe("a posted identity is refused before anything happens", () => {
     expect(h.store.calls).toEqual([]);
   });
 
+  it("400s a question sent with an attachment, before any session, run or write", async () => {
+    const harness = httpHarness();
+    const result = await harness.ask(body({ attachmentIds: ["att-do-not-echo-0001"] }));
+    expect(result.status).toBe(400);
+    expect(result.json.error).toBe("invalid_question");
+    expect(result.text).not.toContain("att-do-not-echo");
+    expect(harness.sessionCalls()).toBe(0);
+    expect(result.runDepsCalls()).toBe(0);
+  });
+
   it("400s a body with no question in it", async () => {
     const h = httpHarness();
     const result = await h.ask(body({ messages: [{ role: "assistant", parts: [{ type: "text", text: "talking for the user" }] }] }));
@@ -281,6 +298,27 @@ describe("tenancy and session come from the request, not the body", () => {
     const result = await h.ask(body());
     expect(result.status).toBe(401);
     expect(h.store.calls).toEqual([]);
+  });
+});
+
+describe("the per-request catalog (#297 D-2)", () => {
+  it("is built once per request, after the session, with that session's context and token", async () => {
+    const h = httpHarness();
+    expect((await h.ask(body())).status).toBe(200);
+    expect(h.catalogs).toEqual([{ organisationId: contextFor().organisationId, accessToken: USER_ACCESS_TOKEN }]);
+  });
+
+  it("is never built for a request without a session or a readable envelope", async () => {
+    const signedOut = httpHarness({ session: async () => ({ ok: false, reason: "no_session" }) });
+    await signedOut.ask(body());
+    const malformed = httpHarness();
+    await malformed.ask(body({ organisationId: "11111111-1111-4111-8111-111111111111" }));
+    expect([...signedOut.catalogs, ...malformed.catalogs]).toEqual([]);
+  });
+
+  it("an error that is not a catalog failure is not turned into a 503", async () => {
+    const h = httpHarness({ catalog: { grants: async () => Promise.reject(new Error("synthetic bug")) } });
+    await expect(h.ask(body())).rejects.toThrow("synthetic bug");
   });
 });
 

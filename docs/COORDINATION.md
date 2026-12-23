@@ -128,6 +128,7 @@ One file per packet under `supabase/tests/database/`. Claim a new number in the 
 | 016 | session worker role | [#171](https://github.com/TerraOI/TerraOI/pull/171) |
 | 017 | scoped identity reads (`current_membership_v1`, `current_policy_revision_v1`) | [#175](https://github.com/TerraOI/TerraOI/pull/175) |
 | 018 | `018_current_access` | T-102 (D-4 ruling, [#297 ruling](https://github.com/TerraOI/TerraOI/issues/297#issuecomment-7384587735); FAQ-0022) |
+| 019 | `019_scope_commit` | T-003 (tenant scope ends at a real `COMMIT`) |
 | 020 | `020_knowledge` | T-111 (merged) |
 | 025 | `025_collection_admin` | T-111b |
 | 026 | `026_brand_config` | T-103 (brand configuration and assets) |
@@ -139,6 +140,7 @@ One file per packet under `supabase/tests/database/`. Claim a new number in the 
 | 040 | `040_knowledge_uploads` | T-112 (merged) |
 | 041 | `041_knowledge_uploads_guard` | T-112c ([#96](https://github.com/TerraOI/TerraOI/issues/96)) |
 | 042 | `042_knowledge_storage` | T-112d ([#38](https://github.com/TerraOI/TerraOI/issues/38); Storage RLS and `find_upload_session_v1`) |
+| 043 | `043_upload_status` | T-211 (`knowledge_upload_status_v1`) |
 | 045 | `045_ingestion_jobs` | T-211 |
 | 046 | `046_provider_configuration` | T-116 ([#143](https://github.com/TerraOI/TerraOI/pull/143); four §6.1 tables, narrow-only and one-revision guards, and the tenant-policy read closed to both request roles per FAQ-0011) |
 | 047 | `047_index_stage_lease` | T-113 (index-stage lease) |
@@ -155,6 +157,7 @@ One file per packet under `supabase/tests/database/`. Claim a new number in the 
 | 087 | `087_knowledge_submissions` | T-302b |
 | 090 | `090_eval_cases_and_runs` | T-312 |
 | 095 | `095_budgets_and_run_audit` | T-313 |
+| 096 | `096_run_audit_store` | T-313 (durable run audit, [#297 ruling](https://github.com/TerraOI/TerraOI/issues/297#issuecomment-7963903218) D-9) |
 | 100 | `100_lifecycle_switches` | T-304 |
 | 105 | `105_provider_health` | T-314 |
 | 110 | `110_red_team_bait` | T-402 |

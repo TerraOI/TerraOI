@@ -1,4 +1,5 @@
 import { AuthShell } from "./auth-shell";
+import { LegalLink } from "./legal-link";
 import styles from "./sign-in.module.css";
 import type { SignInBrand } from "./types";
 
@@ -11,6 +12,7 @@ export function NoAccessPage({ brand, host }: { brand: SignInBrand; host?: strin
     <AuthShell brand={brand} host={host}>
       <h1 className={styles.heading}>No access</h1>
       <p className={styles.body}>{NO_ACCESS_COPY}</p>
+      <LegalLink />
     </AuthShell>
   );
 }

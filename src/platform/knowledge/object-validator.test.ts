@@ -31,7 +31,7 @@ import {
   type CaptureOutcome,
   type UploadFailureReason,
 } from "./object-validator";
-import { readStream, scanObjects } from "./pdf-format";
+import { inflateLenient, readStream, scanObjects } from "./pdf-format";
 import { extractPdfTextLayer } from "./pdf-text-extract";
 
 // T-112 capture verification (plan §7.2 steps 1–2, §9.2.1): the bytes decide everything. A file
@@ -255,6 +255,20 @@ describe("verifyCapturedObject", () => {
 
   it("an encrypted PDF is quarantined rather than decrypted or indexed", async () => {
     const bytes = await buildSyntheticPdf({ encrypted: true, pages: [{ lines: ["Sealed synthetic text."] }] });
+    const { reason, outcome } = await expectRefusal({
+      read: { status: "ok", bytes },
+      maxBytes: MAX_UPLOAD_BYTES,
+      expectedSha256: await sha256Hex(bytes),
+    });
+    expect(reason).toBe("encrypted_pdf");
+    expect(outcome).toBe("quarantined");
+  });
+
+  it("an encrypted PDF whose /Encrypt is spelled with a #xx escape is still quarantined (#653)", async () => {
+    const plain = await buildSyntheticPdf({ encrypted: true, pages: [{ lines: ["Sealed synthetic text."] }] });
+    const latin1 = Array.from(plain, (b) => String.fromCharCode(b)).join("");
+    expect(latin1).toContain("/Encrypt");
+    const bytes = Uint8Array.from(latin1.replaceAll("/Encrypt", "/Encr#79pt"), (ch) => ch.charCodeAt(0));
     const { reason, outcome } = await expectRefusal({
       read: { status: "ok", bytes },
       maxBytes: MAX_UPLOAD_BYTES,
@@ -1988,6 +2002,78 @@ describe("verifyCapturedObject on a stream the scan has to delimit: no endstream
     // with `/Foo >>` is a reader's call, and the scan never cuts in front of a stream.
     const bytes = pdf(`4 0 obj\n<< /Filter /FlateDecode >>\n99 0 obj\n<< /Length ${bomb.length} >>\nstream\n${bomb}\nendstream\nendobj\n`);
     expect(await verify(bytes)).toMatchObject({ outcome: "quarantined", reason: "decompression_bomb" });
+  });
+
+  it("the bytes stream in a string give no false note, and hide no stream after them", async () => {
+    // Read up to the next endstream, the title was a stream with an unreadable dictionary.
+    const strings = "4 0 obj\n<< /Title (Upstream hydrology report) >>\nendobj\n5 0 obj\n<< /Contents (the stream and endstream) >>\nendobj\n";
+    const plain = "6 0 obj\n<< /Length 5 >>\nstream\nHello\nendstream\nendobj\n";
+    expect(await verify(pdf(strings + plain))).toMatchObject({ ok: true, outcome: "verified", notes: [] });
+    const hidden = `6 0 obj\n<< /Filter /FlateDecode /Length ${bomb.length} >>\nstream\n${bomb}\nendstream\nendobj\n`;
+    expect(await verify(pdf(strings + hidden))).toMatchObject({ outcome: "quarantined", reason: "decompression_bomb" });
+  });
+
+  it("still meters a zlib stream after stream bytes that are no keyword, in an object with no stream", async () => {
+    // Metered before only because the object ran on to an endstream past its endobj.
+    const bytes = pdf(`4 0 obj\n<< /Filter /FlateDecode\nendstream\n${bomb} /T 1 >>\nendobj\n6 0 obj\n<< /Length 5 >>\nstream\nHello\nendstream\nendobj\n`);
+    expect(await verify(bytes)).toMatchObject({ outcome: "quarantined", reason: "decompression_bomb" });
+  });
+
+  // A zlib stream only zlib reads whole: `more` bytes to it, 257 in all to the lenient reading.
+  const zlibOnly = async (more: number): Promise<string> => {
+    // The empty last block and the checksum of `misreadStoredZlib` give way to more blocks.
+    const head = misreadStoredZlib(Uint8Array.of(3, 0));
+    const rest = new Uint8Array(more).fill(65);
+    const whole = concatBytes([new Uint8Array(inflateSync(head)), rest]);
+    const z = concatBytes([head.subarray(0, head.length - 6), new Uint8Array(deflateRawSync(rest)), (await deflateZlib(whole)).slice(-4)]);
+    expect(inflateSync(z).length).toBe(whole.length);
+    expect(inflateLenient(z, 2, 1e9).data.length).toBe(257);
+    return latin1(z);
+  };
+
+  it.each([
+    ["an endobj in a string ends the object, and the next one is the bomb's", (z: string) => `4 0 obj\n(endobj x\n5 0 obj\n<< /Filter /FlateDecode /Length ${z.length} >>\nstream\n${z}\nendstream\n) endobj\n`],
+    ["it follows stream bytes in a string of an object with no stream", (z: string) => `4 0 obj\n<< /Filter /FlateDecode /T (stream\n${z}) >>\nendobj\n6 0 obj\n<< /Length 5 >>\nstream\nHello\nendstream\nendobj\n`],
+    ["the same, placed by a /Length", (z: string) => `4 0 obj\n<< /Filter /FlateDecode /Length ${z.length} /T (stream\n${z}) >>\nendobj\n`],
+    // Read as text, `(Upstream)` frees object 5, which then runs on over the bomb it was ahead of.
+    ["it is in an object of its own only where a title saying Upstream is a stream", (z: string) => `4 0 obj\n<< /T (Upstream) >>\nendobj\n5 0 obj\n<<\nendstream\nendobj\n6 0 obj\n<< /Filter /FlateDecode /Length ${z.length} >>\nstream\n${z}\nendstream\nendobj\n`],
+    // Metered at the first `stream` bytes only, the stream itself went unmeasured by zlib.
+    ["it is the stream of an object with stream in a string before it", (z: string) => `4 0 obj\n<< /T (stream) /Filter /FlateDecode /Length ${z.length} >>\nstream\n${z}\nendstream\nendobj\n`],
+    ["it is the stream of an object with stream in a name before it", (z: string) => `4 0 obj\n<< /Upstream 1 /Filter /FlateDecode /Length ${z.length} >>\nstream\n${z}\nendstream\nendobj\n`],
+  ])("a bomb only zlib inflates, 257 bytes to the lenient reading, is quarantined: %s", async (_label, build) => {
+    expect(await verify(pdf(build(await zlibOnly(10 * LIMIT))))).toMatchObject({ outcome: "quarantined", reason: "decompression_bomb" });
+  });
+
+  it("a sound stream with stream bytes in its dictionary after /Filter is verified and read, a corrupt one is malformed", async () => {
+    // The bytes after `/Upstream` were inflated as its data. By the first `stream` bytes the title takes
+    // this object into its own, which passed; alone, the object stays malformed (above).
+    const build = (data: string): Uint8Array =>
+      pdf("5 0 obj\n<< /T (Upstream) >>\nendobj\n", `4 0 obj\n<< /Filter /FlateDecode /Length ${data.length} /Upstream 1 >>\nstream\n${data}\nendstream\nendobj\n`);
+    expect(await verify(build(small))).toMatchObject({ ok: true, outcome: "verified", notes: [] });
+    expect(await extractPdfTextLayer(build(small))).toMatchObject({ outcome: "extracted", text: "Small." });
+    const corrupt = `${small.slice(0, -1)}${small.endsWith("x") ? "y" : "x"}`;
+    expect(await verify(build(corrupt))).toMatchObject({ outcome: "quarantined", reason: "malformed_pdf" });
+  });
+
+  it("a second reading of the objects cut short at the object cap is no pass", async () => {
+    // Object 6 is one stream to a reader; by its first `stream` bytes it ends early, and its data is
+    // more objects than the cap, the bomb after them.
+    const z = await zlibOnly(10 * LIMIT);
+    const data = `${"7 0 obj 1 endobj\n".repeat(MAX_STREAMS_INSPECTED)}9 0 obj\n<< /Filter /FlateDecode /Length ${z.length} >>\nstream\n${z}\nendstream\nendobj\n`;
+    const bytes = pdf(`5 0 obj\n<< /T (Upstream) >>\nendobj\n6 0 obj\n<< /T (endstream) /Length ${data.length} >>\nstream\n${data}\nendstream\nendobj\n`);
+    expect(scanObjects(bytes, MAX_STREAMS_INSPECTED).truncated).toBe(false);
+    expect(await verify(bytes)).toMatchObject({ outcome: "quarantined", reason: "scan_truncated" });
+  });
+
+  it.each([
+    ["in objects with no stream", (z: string) => `4 0 obj\n<< /Filter /FlateDecode /T (stream\n${z}) >>\nendobj\n6 0 obj\n<< /Length 5 >>\nstream\nHello\nendstream\nendobj\n`],
+    ["before the stream of their objects", (z: string) => `5 0 obj\n<< /T (Upstream) >>\nendobj\n4 0 obj\n<< /Filter /FlateDecode /T (stream\n${z}\nendstream) >>\nstream\n${small}\nendstream\nendobj\n`],
+  ])("what zlib puts out before it finds a stream corrupt counts against the budget: two in strings, %s, are refused, one is not", async (_label, build) => {
+    // Each puts out 0.8 of the budget, then fails its checksum; the lenient reading sees 257 bytes.
+    const z = await zlibOnly(0.8 * LIMIT - 65_537);
+    const bad = `${z.slice(0, -1)}${z.endsWith("x") ? "y" : "x"}`;
+    expect(await verify(pdf(build(bad)))).toMatchObject({ ok: true, outcome: "verified" });
+    expect(await verify(pdf(build(bad), build(bad)))).toMatchObject({ outcome: "quarantined", reason: "decompression_bomb" });
   });
 
   it("stays fast on many stream objects that never write endstream", async () => {
