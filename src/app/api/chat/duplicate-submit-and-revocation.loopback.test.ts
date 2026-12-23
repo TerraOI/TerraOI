@@ -574,8 +574,9 @@ describe(`T-313 the run audit cannot be written: no composed text crosses the so
   });
 
   it.each([
-    { name: "the commit is refused", arrange: () => void (audit.refuseCommit = true), writes: ["append", "append", "commit"] },
-    { name: "the commit rejects with a credential in its error", arrange: () => void (audit.before = (write) => void (write === "commit" && outage())), writes: ["append", "append", "commit"] },
+    // After a failed commit chat tries a `withheld` record, in case only the reply was lost (#810 N3).
+    { name: "the commit is refused", arrange: () => void (audit.refuseCommit = true), writes: ["append", "append", "commit", "outcome"] },
+    { name: "the commit rejects with a credential in its error", arrange: () => void (audit.before = (write) => void (write === "commit" && outage())), writes: ["append", "append", "commit", "outcome"] },
     // The gateway's own append fails, so it withholds the text from compose; chat's append fails too.
     { name: "no attempt can be appended", arrange: () => void (audit.before = outage), writes: ["append", "append"] },
     // The gateway's append works, so chat holds the composed answer when its own append fails.
