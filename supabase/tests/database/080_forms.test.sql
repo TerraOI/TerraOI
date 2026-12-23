@@ -20,7 +20,7 @@
 
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(184);
+select plan(186);
 
 -- ---------------------------------------------------------------- probes: SQLSTATE or a value
 create function pg_temp.try_draft(
@@ -1230,6 +1230,19 @@ select is(pg_temp.try_raw_captured_submission('11111111-1111-4111-8111-111111111
                                               '61000000-0000-4000-8000-000000000001',
                                               '71000000-0000-4000-8000-000000000001'), 'ok',
   '161 the same row naming a company1 source and version is storable, so 160 tests the pairing');
+-- 160 breaks both keys at once, so either one alone would still refuse it. 181 and 182 break one each.
+select is(pg_temp.try_raw_captured_submission('11111111-1111-4111-8111-111111111111',
+                                              '80000000-0000-4000-8000-0000000000c1',
+                                              '00000000-0000-4000-8000-0000000000a1',
+                                              '62000000-0000-4000-8000-000000000001',
+                                              '71000000-0000-4000-8000-000000000001'), '23503',
+  '181 a company2 source with a company1 version is refused: form_submissions_source_fk holds alone');
+select is(pg_temp.try_raw_captured_submission('11111111-1111-4111-8111-111111111111',
+                                              '80000000-0000-4000-8000-0000000000c1',
+                                              '00000000-0000-4000-8000-0000000000a1',
+                                              '61000000-0000-4000-8000-000000000001',
+                                              '72000000-0000-4000-8000-000000000001'), '23503',
+  '182 a company1 source with a company2 version is refused: form_submissions_source_version_fk holds alone');
 
 -- ----------------------------- 162..170 a member suspended after drafting cannot submit (T-301 negative)
 -- 53 covers a membership that was already suspended when it tried to draft. This is the other half:
