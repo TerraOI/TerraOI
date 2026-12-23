@@ -1,0 +1,242 @@
+"use client";
+
+import { useRouter } from "next/navigation";
+import { useId, useRef, useState } from "react";
+
+import { LiveStatus } from "@/components/a11y/live-status";
+import type { ReviewQueueItem } from "@/platform/knowledge/document-lists";
+
+import formStyles from "../forms/forms.module.css";
+import { DATA_CLASS_LABEL } from "./document-labels";
+import styles from "./document-pages.module.css";
+
+/**
+ * T-205 review queue (plan §7.2 steps 7–8, F13). It shows the rows the server returned; the server
+ * decides again on every click. Approving and publishing are two calls, and nothing retries the second,
+ * so a document whose publish failed stays here with that one step left.
+ */
+
+/** `MAX_REVIEW_REASON_CHARS`, kept out of the server module's bundle; a test holds the two together. */
+export const MAX_REASON = 500;
+
+type Action = "approve" | "publish" | "reject";
+
+const FAILURE_BY_CODE: Record<string, string> = {
+  unauthorized: "Your session has ended. Sign in again in another tab, then try again here.",
+  forbidden: "You do not have permission to review this document.",
+  tenancy: "You do not have permission to review this document.",
+  origin_mismatch: "This request could not be verified. Reload the page and try again.",
+  validation: "The request was not accepted. Check the reason and try again.",
+  invalid_request: "The request was not accepted. Check the reason and try again.",
+  rejected: "This was not applied. The document may already have been decided, published or withdrawn.",
+  constraint: "This was not applied. The document may already have been decided, published or withdrawn.",
+};
+const OUTAGE = "This could not be confirmed because the service is unavailable. Please try again.";
+const HANDLED = ["rejected", "constraint", "tenancy", "forbidden"];
+
+/** `null` when it was applied, else the failure's code. */
+async function post(step: "decision" | "publish", body: Record<string, string>): Promise<string | null> {
+  try {
+    const response = await fetch(`/api/knowledge/review/${step}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (response.ok) return null;
+    const answer = (await response.json()) as { error?: { code?: unknown } } | null;
+    return String(answer?.error?.code);
+  } catch {
+    return "outage";
+  }
+}
+
+const KIND_LABEL: Record<ReviewQueueItem["kind"], string> = {
+  upload: "Uploaded file",
+  note: "Note",
+  form_submission: "Submitted form",
+  connector: "Connected source",
+};
+const nameOf = (item: ReviewQueueItem) => item.filename ?? KIND_LABEL[item.kind];
+
+/** One date for every reader: the server and the browser must render the same text. */
+const DATE = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+
+export function DocumentReview({ items, hasMore }: { items: readonly ReviewQueueItem[]; hasMore: boolean }) {
+  const router = useRouter();
+  const status = useRef<HTMLDivElement>(null);
+  const [done, setDone] = useState<readonly string[]>([]);
+  const [notice, setNotice] = useState("");
+  const open = items.filter((item) => !done.includes(item.sourceVersionId));
+
+  return (
+    <>
+      <div ref={status} tabIndex={-1}>
+        <LiveStatus>{notice ? <p className={formStyles.statusBanner}>{notice}</p> : null}</LiveStatus>
+      </div>
+      {open.length === 0 ? <p className={formStyles.empty}>Nothing is waiting for review.</p> : null}
+      <ul className={formStyles.list}>
+        {open.map((item) => (
+          <ReviewCard
+            key={item.sourceVersionId}
+            item={item}
+            onStale={() => router.refresh()}
+            onDone={(message) => {
+              setDone((all) => [...all, item.sourceVersionId]);
+              setNotice(message);
+              // The card and its focused button go away.
+              status.current?.focus();
+              router.refresh();
+            }}
+          />
+        ))}
+      </ul>
+      {hasMore ? (
+        <p className={styles.message}>More documents are waiting. They appear as you decide the ones shown.</p>
+      ) : null}
+    </>
+  );
+}
+
+function ReviewCard({
+  item,
+  onDone,
+  onStale,
+}: {
+  item: ReviewQueueItem;
+  onDone: (message: string) => void;
+  onStale: () => void;
+}) {
+  const id = useId();
+  const name = nameOf(item);
+  const field = useRef<HTMLTextAreaElement>(null);
+  const [reason, setReason] = useState("");
+  const [approvedHere, setApprovedHere] = useState(false);
+  const [pending, setPending] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+  // State lags a second click in the same tick; the ref does not.
+  const busy = useRef(false);
+
+  const approved = item.approved || approvedHere;
+  const hasText = item.passageCount > 0;
+
+  async function run(action: Action): Promise<void> {
+    if (busy.current) return;
+    if (action === "reject" && reason.trim() === "") {
+      setFailure("Give a reason before rejecting this document.");
+      field.current?.focus();
+      return;
+    }
+    busy.current = true;
+    setPending(true);
+    setFailure(null);
+    const target = { sourceVersionId: item.sourceVersionId };
+    let code: string | null = null;
+    let isApproved = approved;
+    if (action === "reject") code = await post("decision", { ...target, decision: "reject", reason: reason.trim() });
+    if (action === "approve") {
+      code = await post("decision", { ...target, decision: "approve" });
+      isApproved = code === null;
+      if (isApproved) setApprovedHere(true);
+    }
+    if (action !== "reject" && code === null) code = await post("publish", target);
+    busy.current = false;
+    setPending(false);
+    if (code === null) {
+      onDone(action === "reject" ? `${name} was rejected.` : `${name} was published. Answers can use it now.`);
+      return;
+    }
+    const why = FAILURE_BY_CODE[code] ?? OUTAGE;
+    setFailure(isApproved ? `The document is approved, but it is not published yet. ${why}` : why);
+    if (HANDLED.includes(code)) onStale();
+  }
+
+  const button = (action: Action, label: string, primary: boolean) => (
+    // `aria-disabled`, not `disabled`: a disabled button drops the keyboard focus.
+    <button
+      type="button"
+      className={primary ? formStyles.primaryButton : formStyles.secondaryButton}
+      aria-disabled={pending}
+      aria-label={`${label}: ${name}`}
+      onClick={() => void run(action)}
+    >
+      {label}
+    </button>
+  );
+
+  return (
+    <li className={formStyles.card}>
+      <h2 className={`${formStyles.cardTitle} ${styles.name}`}>{name}</h2>
+      <div className={formStyles.metaRow}>
+        {item.lowOcrConfidence ? <span className={styles.warning}>Low OCR confidence</span> : null}
+        {approved ? <span className={formStyles.badge}>Approved, not published</span> : null}
+        <span className={formStyles.badge}>{DATA_CLASS_LABEL[item.dataClass]}</span>
+      </div>
+      <dl className={styles.facts}>
+        <dt>Collection</dt>
+        <dd>{item.collectionName}</dd>
+        <dt>Can be read by</dt>
+        <dd>{item.projectName === null ? "Everyone in this workspace" : `Members of ${item.projectName}`}</dd>
+        <dt>Added</dt>
+        <dd>{DATE.format(new Date(item.createdAt))}</dd>
+      </dl>
+      {item.lowOcrConfidence ? (
+        <p className={styles.message}>
+          Part of this document is a scan that was hard to read. Compare the text with the original before you approve it.
+        </p>
+      ) : null}
+      {hasText && item.excerpt !== null ? (
+        <>
+          <p id={`${id}-text`} className={formStyles.helpText}>
+            The start of the extracted text. The document has {item.passageCount}{" "}
+            {item.passageCount === 1 ? "passage" : "passages"}.
+          </p>
+          {/* Focusable so a keyboard can scroll it. */}
+          <div className={styles.text} role="region" aria-labelledby={`${id}-text`} tabIndex={0}>
+            {item.excerpt}
+          </div>
+        </>
+      ) : (
+        <p className={styles.message}>No text was extracted, so this document cannot be published.</p>
+      )}
+
+      {approved ? (
+        <div className={formStyles.actions}>{button("publish", "Publish", true)}</div>
+      ) : item.mayDecide ? (
+        <>
+          <div className={`${formStyles.field} ${styles.reason}`}>
+            <label className={formStyles.label} htmlFor={`${id}-reason`}>
+              Reason for rejecting
+            </label>
+            <textarea
+              id={`${id}-reason`}
+              ref={field}
+              className={formStyles.input}
+              rows={2}
+              maxLength={MAX_REASON}
+              value={reason}
+              readOnly={pending}
+              aria-describedby={`${id}-hint`}
+              onChange={(event) => setReason(event.target.value)}
+            />
+            <p id={`${id}-hint`} className={formStyles.helpText}>
+              Needed only to reject. A decision cannot be changed, and a rejected file cannot be added to this
+              collection again.
+            </p>
+          </div>
+          <div className={formStyles.actions}>
+            {hasText ? button("approve", "Approve and publish", true) : null}
+            {button("reject", "Reject", false)}
+          </div>
+        </>
+      ) : (
+        <p className={styles.message}>You added this document, so another reviewer has to decide.</p>
+      )}
+      <LiveStatus>{pending ? <p className={styles.message}>Saving…</p> : null}</LiveStatus>
+      {failure === null ? null : (
+        <p className={styles.error} role="alert">
+          {failure}
+        </p>
+      )}
+    </li>
+  );
+}

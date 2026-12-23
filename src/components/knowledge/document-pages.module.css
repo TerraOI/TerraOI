@@ -4,3 +4,9 @@
 .name { overflow-wrap: anywhere; }
 .message { margin: 10px 0; line-height: 1.45; }
 .error { composes: message; color: #7a1f1f; }
+.warning { display: inline-block; padding: 2px 8px; border: 1px solid #d9b36c; border-radius: 999px; background: #fdf6e7; color: #6b4a00; font-size: 0.75rem; font-weight: 600; }
+.facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 14px; margin: 12px 0; font-size: 0.875rem; }
+.facts dt { color: var(--slate, #52636b); }
+.facts dd { margin: 0; overflow-wrap: anywhere; }
+.text { max-height: 20rem; margin: 6px 0 0; padding: 10px 12px; overflow: auto; border: 1px solid var(--border, #dce3e6); border-radius: 6px; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; }
+.reason { margin-top: 14px; }
