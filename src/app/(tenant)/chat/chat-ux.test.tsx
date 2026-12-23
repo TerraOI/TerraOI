@@ -2,9 +2,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
-import { answeredFixture, refusedAnswer, RUN_ID } from "@/platform/chat/chat-fixtures";
+import { answeredFixture, CHUNK_FOUR, refusedAnswer, RUN_ID, SOURCE_VERSION_CONFIDENTIAL } from "@/platform/chat/chat-fixtures";
 import type { Answer } from "@/contracts/answer";
 import type { ChatFrame } from "@/platform/chat/envelope";
+import { M1_ENDPOINTS } from "@/platform/gateway/gateway-fixtures";
 import type { ConversationHistory as History, StoredConversation } from "@/platform/chat/store";
 import { createFrameChannel, sseResponse } from "@/platform/chat/stream";
 import { transcriptTurns } from "@/platform/chat/transcript";
@@ -150,10 +151,7 @@ describe("evidence panel (T-203)", () => {
     expect(screen.getByText(/as of \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC/)).toBeTruthy();
     expect(screen.getByText("[1.1]")).toBeTruthy();
     expect(screen.getAllByText(/characters \d+–\d+/).length).toBeGreaterThan(0);
-    const text = document.body.textContent ?? "";
-    for (const forbidden of ["claude", "deepseek", "openrouter", "workers_ai", "local_box", "anthropic", RUN_ID]) {
-      expect(text.toLowerCase()).not.toContain(forbidden);
-    }
+    expectNoIdsOrProviders();
     // Citation open is a later slice (#296): no link, and no storage path or token, reaches the DOM.
     expect(document.querySelectorAll("a")).toHaveLength(0);
     expect(document.body.innerHTML).not.toMatch(/storage\/v1|token=|knowledge\//);
@@ -216,6 +214,89 @@ describe("evidence panel (T-203)", () => {
   });
 });
 
+/** Every id an answer, its evidence or its stored history carries. */
+const HIDDEN_IDS = {
+  run: RUN_ID,
+  conversation: CONVERSATION,
+  chunk: CHUNK_FOUR,
+  sourceVersion: SOURCE_VERSION_CONFIDENTIAL,
+  record: "record-7f3a",
+  toolCall: "toolcall-7f3a",
+  submission: "8a000000-0000-4000-8000-000000000001",
+  message: "4c000000-0000-4000-8000-000000000002",
+  claim: "claim-1",
+};
+const PROVIDER_NAMES = [...new Set<string>([...M1_ENDPOINTS.map((endpoint) => endpoint.providerKey), "claude", "deepseek", "openrouter", "workers_ai", "local_box", "anthropic"])];
+const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+
+/** Reads the serialized page, so an id in an attribute (data-*, id, href, value) fails like one in text. */
+function expectNoIdsOrProviders() {
+  const html = document.documentElement.outerHTML.toLowerCase();
+  for (const [name, id] of Object.entries(HIDDEN_IDS)) expect(html, `${name} id`).not.toContain(id.toLowerCase());
+  for (const provider of PROVIDER_NAMES) expect(html, "provider name").not.toContain(provider);
+  expect(html).not.toMatch(UUID);
+}
+
+describe("no provider name or record id in the rendered HTML, attributes included (T-203)", () => {
+  const base = { runId: RUN_ID, conversationId: CONVERSATION, emittedAt: "2026-11-25T09:00:00.000Z" };
+
+  /** An answer that rests on all three kinds of evidence, each with its own ids. */
+  function answerWithEveryEvidence(): Answer {
+    const answer = answeredFixture(RUN_ID);
+    const claim = answer.claims[0]!;
+    return {
+      ...answer,
+      claims: [
+        {
+          ...claim,
+          evidence: [
+            ...claim.evidence,
+            { kind: "record", toolCallId: HIDDEN_IDS.toolCall, recordType: "flight_log", recordId: HIDDEN_IDS.record, recordVersion: 2, observedAt: "2026-11-25T09:00:00.000Z" },
+            { kind: "form_field", submissionId: HIDDEN_IDS.submission, fieldPath: "battery_pct", templateVersion: "v1" },
+          ],
+          limitations: ["This point may have limits that are not described here."],
+        },
+      ],
+    };
+  }
+
+  it("holds while a live run reports progress, when its answer arrives and with the correction box open", async () => {
+    const channel = createFrameChannel();
+    vi.stubGlobal("fetch", async () => sseResponse(channel).response);
+    const view = render(<ChatPanel experts={EXPERTS} />);
+    fireEvent.change(view.container.querySelector("textarea") as HTMLTextAreaElement, { target: { value: "q?" } });
+    fireEvent.click(view.container.querySelector('button[type="submit"]') as HTMLButtonElement);
+    const steps: Array<Record<string, unknown>> = [
+      { type: "routing", expertKey: "gpr-field-officer", confidence: 0.9 },
+      { type: "searching", retrievalMode: "lexical_only" },
+      { type: "tier_changed", fromTier: 1, toTier: 2, reason: "provider_unavailable" },
+    ];
+    for (const step of steps) channel.push({ kind: "progress", event: { ...base, ...step } } as ChatFrame);
+    await waitFor(() => expect(view.container.querySelectorAll('ul[aria-label="Progress"] li')).toHaveLength(steps.length));
+    expectNoIdsOrProviders();
+
+    channel.push({ kind: "answer", answer: answerWithEveryEvidence(), persisted: true });
+    channel.close();
+    await screen.findByRole("region", { name: "Evidence" });
+    // The three citations are on the page, so their ids had the chance to be.
+    expect(screen.getByText(/Record flight_log v2/)).toBeTruthy();
+    expect(screen.getByText(/Form field battery_pct/)).toBeTruthy();
+    expectNoIdsOrProviders();
+    fireEvent.click(screen.getByRole("button", { name: "Suggest correction" }));
+    expect(screen.getByRole("textbox", { name: "Your correction" })).toBeTruthy();
+    expectNoIdsOrProviders();
+  });
+
+  it("holds for a conversation resumed from stored rows, readable or withheld", () => {
+    for (const withheld of [false, true]) {
+      render(<ChatPanel experts={EXPERTS} initial={{ conversationId: CONVERSATION, expertKey: "gpr-field-officer", turns: transcriptTurns(storedHistory(withheld)) }} />);
+      expect(screen.getByText("Was grid four surveyed twice?")).toBeTruthy();
+      expectNoIdsOrProviders();
+      cleanup();
+    }
+  });
+});
+
 describe("history list", () => {
   const conversation: StoredConversation = {
     id: CONVERSATION,
@@ -231,6 +312,9 @@ describe("history list", () => {
     const link = screen.getByRole("link", { name: /gpr-field-officer/ });
     expect(link.getAttribute("href")).toBe(`/chat?c=${CONVERSATION}`);
     expect(link.getAttribute("aria-current")).toBe("page");
+    // The address needs the conversation id, so that link is the one place it may appear.
+    link.removeAttribute("href");
+    expect(document.body.innerHTML).not.toContain(CONVERSATION);
   });
 
   it("shows an empty state for someone with no history", () => {

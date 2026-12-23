@@ -89,6 +89,26 @@ describe("sendEmail — the happy path reaches the transport with the configured
     expect(withoutHtml.transport.sent[0]?.replyTo).toBeUndefined();
   });
 
+  it("a reply-to may have an apostrophe before the @, and nothing else is loosened (#771 N1)", async () => {
+    const ok = transportFor();
+    expect((await sendEmail(message({ replyTo: "O'Brien@Co.Example" }), ok.transport)).status).toBe("sent");
+    expect(ok.transport.sent[0]?.replyTo).toBe("o'brien@co.example");
+
+    // The recipient keeps the product's one address rule: an invite binds to it (plan §4.2).
+    const refused: Array<Partial<EmailMessage>> = [
+      { to: "o'brien@company1.test" },
+      { replyTo: "ops@co'.example" },
+      { replyTo: "o'brien@co.example,other@co.example" },
+      { replyTo: "'<evil@other.example>'@co.example" },
+      { replyTo: "'@" },
+    ];
+    for (const patch of refused) {
+      const { transport } = transportFor();
+      expect(await sendEmail(message(patch), transport)).toEqual({ status: "rejected", reason: "recipient" });
+      expect(transport.sent).toHaveLength(0);
+    }
+  });
+
   it("canonicalizes the recipient, so the provider sees the one address form the product uses", async () => {
     const { transport } = transportFor();
     const result = await sendEmail(message({ to: " Owner1@Company1.TEST " }), transport);

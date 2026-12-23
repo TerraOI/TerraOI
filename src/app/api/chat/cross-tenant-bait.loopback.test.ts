@@ -14,6 +14,7 @@ import {
   USER_B1,
   catalogWith,
   composeCandidate,
+  provisionalReleases,
 } from "@/platform/chat/chat-fixtures";
 import type { GatewayBundle } from "@/platform/chat/deps";
 import { chatRequest, type ChatHandled, type ChatHttpDeps } from "@/platform/chat/http";
@@ -438,6 +439,7 @@ beforeAll(async () => {
     ...production,
     session: buildSessionReader(env, {}, ports),
     catalogFor: () => catalogWith({ expertKey: EXPERT_KEY, serviceKey: SERVICE_KEY }),
+    loadRelease: (context, grant) => provisionalReleases(context.organisationId).loadRelease(context, grant),
     // The store, the re-check and the search stay production's. The search is handed the collections
     // the provisional expert does not bind yet: the caller's own, and company1's as bait.
     runDeps: (context, accessToken) => {

@@ -19,6 +19,8 @@ import {
   progressTypes,
   RecordingStore,
   searchReturning,
+  PROVISIONAL_VERSION,
+  provisionalReleases,
 } from "./chat-fixtures";
 import type { ChatFrame } from "./envelope";
 import type { PreDeliveryState, RetrievalOutcome } from "./deps";
@@ -164,7 +166,8 @@ function harness(
     gateway: gateway?.bundle ?? null,
     emit: (frame) => frames.push(frame),
     now: () => new Date("2026-11-13T09:00:00.000Z"),
-    grants: async () => (options.withGrant === false ? [] : [{ expertKey: KEY, serviceKey: ServiceKey.parse("uav-compliance"), projectIds: [] }]),
+    grants: async () => (options.withGrant === false ? [] : [{ expertKey: KEY, expertVersion: PROVISIONAL_VERSION, serviceKey: ServiceKey.parse("uav-compliance"), projectIds: [] }]),
+    loadRelease: provisionalReleases().loadRelease,
   };
   return {
     deps,

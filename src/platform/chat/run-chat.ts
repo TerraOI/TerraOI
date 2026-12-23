@@ -26,7 +26,8 @@ import type {
   RetrievalOutcome,
 } from "./deps";
 import { QUESTION_DATA_CLASS } from "./deps";
-import { composePolicy, instructionFor, resolveExpertAccess, type ExpertAccess } from "./experts";
+import type { LoadExpertRelease } from "@/platform/agents/expert-release-db";
+import { composePolicy, resolveExpertAccess, type ExpertAccess } from "./experts";
 import { CHAT_RPCS, type ChatStore, type StoreFailure, type StoredRun } from "./store";
 
 /**
@@ -66,6 +67,8 @@ export interface ChatRunDeps {
   now?: () => Date;
   /** The catalog read (T-102c's `expert_grants` when it exists). */
   grants: (context: TenantContext) => Promise<readonly ExpertGrant[]>;
+  /** The published-release read over CONFIG_DB (#297 D-3); `null` when unbound, and the turn is unavailable. */
+  loadRelease: LoadExpertRelease | null;
   /** Read just before the answer is persisted as delivered: policy revision and tenant switch (T-214, T-304). */
   recheck: PreDeliveryRecheck;
   /** How long one run-audit call may take; `AUDIT_CALL_TIMEOUT_MS` unless a test says otherwise. */
@@ -209,6 +212,8 @@ export type ChatInput = { context: TenantContext; request: ChatRequest };
 export interface PreparedChat {
   expert: Extract<ExpertAccess, { ok: true }>["expert"];
   policy: ReturnType<typeof composePolicy>;
+  /** The release's prompt body, for the compose prompt only. */
+  instruction: string;
   serviceKey: Extract<ExpertAccess, { ok: true }>["serviceKey"];
   projectId: string | null;
   conversationId: string;
@@ -231,7 +236,7 @@ export type ChatPreparation =
  */
 export async function prepareChat(
   input: ChatInput,
-  deps: Pick<ChatRunDeps, "store" | "grants">,
+  deps: Pick<ChatRunDeps, "store" | "grants" | "loadRelease">,
 ): Promise<ChatPreparation> {
   const { context, request } = input;
   const questionDataClass: DataClass = QUESTION_DATA_CLASS;
@@ -242,9 +247,10 @@ export async function prepareChat(
     expertKey: request.expertKey,
     projectId: request.projectId ?? null,
     catalog: { grants: deps.grants },
+    loadRelease: deps.loadRelease,
   });
   if (!access.ok) return { ok: false, outcome: { kind: "not_permitted", key: access.key }, notice: access.notice };
-  const { expert, serviceKey, projectId } = access;
+  const { expert, instruction, serviceKey, projectId } = access;
   const policy = composePolicy(expert);
 
   // 2. The conversation row. A new id is the caller's, and the RPC pins it to this tenant and this
@@ -298,6 +304,7 @@ export async function prepareChat(
     prepared: {
       expert,
       policy,
+      instruction,
       serviceKey,
       projectId,
       conversationId,
@@ -332,7 +339,7 @@ export async function streamChat(input: ChatInput, prepared: PreparedChat, deps:
   const { context, request } = input;
   const now = deps.now ?? (() => new Date());
   const questionDataClass: DataClass = QUESTION_DATA_CLASS;
-  const { expert, policy, serviceKey, projectId, conversationId, run, existing, replayed } = prepared;
+  const { expert, policy, instruction, serviceKey, projectId, conversationId, run, existing, replayed } = prepared;
 
   if (existing.withheld) {
     // Round-1 B2 / F24: a cited source is no longer readable — do not re-emit quotes from storage.
@@ -469,7 +476,7 @@ export async function streamChat(input: ChatInput, prepared: PreparedChat, deps:
           evidence: packs,
           expert: policy,
           corpusGenerations,
-          instruction: instructionFor(expert),
+          instruction,
           asOf: iso(now),
           runAuditMeta,
         },

@@ -54,23 +54,45 @@ on it) but never reorders what remains: each task class has its own order in
 clearance is never relaxed to find a verifier.
 
 ## Acceptance tests (write first)
-- [ ] positive: `public` compose walks local box → Workers AI and reports which tier answered
-- [ ] negative: a `client_confidential` payload never reaches DeepSeek or OpenRouter, and never
+Evidence added 2026-12-22: `file:line` of the test, under `src/platform/gateway/` unless a path is given; these run in
+CI's `verify` job, green on main `c39211aa` ([run
+51222486206](https://github.com/TerraOI/TerraOI/actions/runs/51222486206)). An open box names what is still unproven.
+
+- [x] positive: `public` compose walks local box → Workers AI and reports which tier answered
+      — `call.test.ts:137`
+- [x] negative: a `client_confidential` payload never reaches DeepSeek or OpenRouter, and never
       reaches Workers AI unless the tenant explicitly added it (which `narrowClearance` cannot do)
-- [ ] negative: a `restricted` payload with the local box offline returns `unavailable` — it does
+      — `call.test.ts:400` (zero calls to Workers AI, DeepSeek and OpenRouter, under a tenant policy that
+      lists them); `route.test.ts:109`, `:122`
+- [x] negative: a `restricted` payload with the local box offline returns `unavailable` — it does
       not fall through to any cloud provider
-- [ ] negative: for `verify` the first eligible provider is **Claude**, and no local-box verifier is
+      — `call.test.ts:449`; `box-offline-drill.test.ts:132`
+- [x] negative: for `verify` the first eligible provider is **Claude**, and no local-box verifier is
       selected before an F35-passing second model is configured on the box (#9)
+      — `route.test.ts:329`, `:348`
 - [ ] negative: `verify` never selects the provider that composed the answer, and never a tier
       below `minVerifierTier`; with no eligible verifier, `requirement` claims are withheld and the
       answer degrades to `partial`
-- [ ] advance on connection failure, timeout, 429, 5xx, context overflow and invalid structured
+      — not ticked: the wording is out of date. Plan §12.4 (e) and the code (`route.ts:217`) exclude the
+      *model* that composed the answer, not its provider. Proven: that rule and the tier floor
+      `route.test.ts:377`, `:394`; withheld and `partial` `src/platform/agents/compose.test.ts:777`,
+      `:932`
+- [x] advance on connection failure, timeout, 429, 5xx, context overflow and invalid structured
       output; a circuit opens after repeated failures and closes after a successful health check
-- [ ] every attempt is metered in units even on free tiers, and each attempt has a reservation
+      — `call.test.ts:174` (one case per kind); `circuit.test.ts:14`, `:43`; `route.test.ts:443`
+- [x] every attempt is metered in units even on free tiers, and each attempt has a reservation
       before the call and a reconciliation after (ambiguous timeout counts as potentially billed)
-- [ ] failure: no secrets in logs; provider names are absent from employee-visible output
-- [ ] pass 1: a claim citing a chunk id that was not retrieved in this run, a span that does not
+      — `call.test.ts:504` (the free local box included), `:533`; the reservation comes first: `:722`
+      (when it throws, no provider is called)
+- [x] failure: no secrets in logs; provider names are absent from employee-visible output
+      — `failure-secrets.test.ts:279` (every adapter), `:301`-`:401` (the gateway call and each of its ports;
+      #801, green on main `9ca4bfad` ([run 51394894517](https://github.com/TerraOI/TerraOI/actions/runs/51394894517)));
+      provider names `call.test.ts:1136`, `:1226`
+- [x] pass 1: a claim citing a chunk id that was not retrieved in this run, a span that does not
       exist in that chunk version, or a quoted text that is not verbatim → rejected
+      — `verify-binding.test.ts:156`, `:166`, `:174`, `:182`. Since ADR-0008 the span is derived from the
+      quote and a model cannot send one (`:78`, `:93`), so a span that does not exist is a quote that is
+      not found
 
 ## Done evidence
 `pnpm verify`; staging: kill the local box (or point the tunnel at nothing) and show the chain

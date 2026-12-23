@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import type { TenantContext } from "@/contracts/tenant-context";
 import { createTenantContext } from "@/contracts/tenant-context";
 import type { Answer, RefusalKey } from "@/contracts/answer";
@@ -5,6 +7,10 @@ import type { DataClass } from "@/contracts/data-class";
 import type { GatewayConfiguration } from "@/platform/gateway/config";
 import type { MeterPort } from "@/platform/gateway/call";
 import { ServiceKey, type ProviderKey } from "@/contracts/keys";
+import { ExpertDefinition, type ExpertDefinition as ExpertDefinitionValue } from "@/contracts/expert-definition";
+import { DEFAULT_PLATFORM_CHAIN } from "@/contracts/provider-route";
+import { createExpertReleaseReaderFromSql, type LoadExpertRelease } from "@/platform/agents/expert-release-db";
+import type { ConfigSql } from "@/platform/gateway/health-config-db";
 import type { ProviderAdapter } from "@/platform/gateway/adapters";
 import { CircuitBook } from "@/platform/gateway/circuit";
 import {
@@ -240,12 +246,160 @@ export class RecordingStore implements ChatStore {
   }
 }
 
-export function catalogWith(...grants: { expertKey: string; serviceKey: string; projectIds?: string[] }[]): ExpertCatalog {
+/**
+ * The provisional M1 skeleton expert, **for tests only** (T-117 PR-3c moved it here from `experts.ts`;
+ * production chat reads the published release through `load_expert_release_v1`): knowledge-class, no tools, no collection bindings of its own
+ * (a retrieval profile belongs to T-114), and a verify chain that names only Claude — the one
+ * endpoint with a recorded, evaluated verifier model in `gateway-fixtures.ts:95-105`.
+ */
+export const PROVISIONAL_EXPERTS: readonly ExpertDefinitionValue[] = [
+  ExpertDefinition.parse({
+    key: "gpr-field-officer",
+    version: "provisional-v0-unevaluated",
+    serviceKey: "uav-compliance",
+    instructionTemplateVersion: "v1",
+    retrievalProfileVersion: "unbound-v0",
+    collectionBindings: [],
+    toolKeys: [],
+    workflowKeys: [],
+    answerSchemaVersion: "v1",
+    // Honest label, not a placeholder to fill in: no eval set has run for this definition (F36), and
+    // a release that has not passed one cannot be offered to a real tenant.
+    evaluationSetVersion: "unevaluated",
+    riskClass: "knowledge",
+    promptTemplateRef: { id: "gpr-field-officer/instruction", version: "v1" },
+    modelChains: {
+      route: ["local_box", "workers_ai"],
+      condense: ["local_box", "workers_ai"],
+      compose: [...DEFAULT_PLATFORM_CHAIN],
+      verify: ["claude"],
+    },
+    embeddingIndexKey: "unbound-v0",
+    limits: {
+      retrievalPasses: 1,
+      toolCalls: 0,
+      evidenceChunks: 8,
+      maxOutputTokens: 1200,
+      stageDeadlineMs: 30_000,
+    },
+    clarificationPolicy: "never",
+    refusalTemplates: {
+      no_evidence: "Nothing in the documents you are allowed to read answers this question.",
+      // ADR-0009 / #151: evidence was found and nothing built from it held up — distinct from no_evidence.
+      insufficient_support:
+        "The documents you can access do not support a reliable answer to this question.",
+      out_of_scope: "That question is outside what this expert covers.",
+      unavailable: "The assistant could not answer just now. Please try again shortly.",
+    },
+    minVerifierTier: "medium",
+  }),
+];
+
+export const PROVISIONAL_VERSION = "provisional-v0-unevaluated";
+
+/** Synthetic prompt body for the provisional release; it names no provider. */
+export const PROVISIONAL_PROMPT_BODY =
+  "You are TerraOI's field-compliance assistant for general visual-observation flight rules. " +
+  "Answer the operator's question for the site they are working on, in plain language, and state " +
+  "which document each statement rests on. If the evidence does not cover part of the question, " +
+  "say so instead of reasoning around it.";
+
+export function provisionalExpert(expertKey: string): ExpertDefinitionValue | null {
+  return PROVISIONAL_EXPERTS.find((expert) => expert.key === expertKey) ?? null;
+}
+
+export function provisionalCatalog(): ExpertCatalog {
+  return catalogWith(...PROVISIONAL_EXPERTS.map((expert) => ({ expertKey: expert.key, serviceKey: expert.serviceKey })));
+}
+
+/** A grant's version defaults to the provisional release's, so existing callers name only key and service. */
+export function catalogWith(
+  ...grants: { expertKey: string; serviceKey: string; expertVersion?: string; projectIds?: string[] }[]
+): ExpertCatalog {
   return {
     async grants() {
-      return grants.map((g) => ({ ...g, serviceKey: ServiceKey.parse(g.serviceKey), projectIds: g.projectIds ?? [] }));
+      return grants.map((g) => ({ ...g, serviceKey: ServiceKey.parse(g.serviceKey), expertVersion: g.expertVersion ?? PROVISIONAL_VERSION, projectIds: g.projectIds ?? [] }));
     },
   };
+}
+
+export type ReleaseRow = Record<string, unknown>;
+
+/** One `load_expert_release_v1` row (the 24 columns of `20261203120000_expert_release_read.sql`). */
+export function releaseRowFor(
+  expert: ExpertDefinitionValue,
+  organisationId: string = ORG_COMPANY1,
+  overrides: ReleaseRow = {},
+): ReleaseRow {
+  const promptBody = typeof overrides.prompt_body === "string" ? overrides.prompt_body : PROVISIONAL_PROMPT_BODY;
+  return {
+    organisation_id: organisationId,
+    service_key: expert.serviceKey,
+    expert_key: expert.key,
+    version: expert.version,
+    instruction_template_version: expert.instructionTemplateVersion,
+    retrieval_profile_version: expert.retrievalProfileVersion,
+    tool_keys: expert.toolKeys,
+    workflow_keys: expert.workflowKeys,
+    answer_schema_version: expert.answerSchemaVersion,
+    evaluation_set_version: expert.evaluationSetVersion,
+    risk_class: expert.riskClass,
+    prompt_template_id: expert.promptTemplateRef.id,
+    prompt_template_version: expert.promptTemplateRef.version,
+    model_chains: expert.modelChains,
+    embedding_index_key: expert.embeddingIndexKey,
+    limits: expert.limits,
+    clarification_policy: expert.clarificationPolicy,
+    refusal_templates: expert.refusalTemplates,
+    min_verifier_tier: expert.minVerifierTier,
+    status: "published",
+    collection_bindings: expert.collectionBindings,
+    vocabulary_override: {},
+    prompt_body_hash: createHash("sha256").update(promptBody, "utf8").digest("hex"),
+    ...overrides,
+    prompt_body: promptBody,
+  };
+}
+
+export interface RecordingConfigDb {
+  /** The real PR-3b reader over the scripted CONFIG_DB below. */
+  loadRelease: LoadExpertRelease;
+  /** How many times CONFIG_DB was opened. */
+  opens: () => number;
+  /** The `[organisation, expert key, version]` arguments of each `load_expert_release_v1` call. */
+  loads: unknown[][];
+}
+
+/**
+ * A scripted CONFIG_DB behind the real release reader, so chat's tests go through
+ * `createExpertReleaseReaderFromSql` and `resolveAuthorizedExpert` and not a sketch of them. `rowsFor`
+ * stands in for the SQL function (pgTAP 075 pins the real one) and may throw to fail the read.
+ */
+export function configDbReturning(rowsFor: (organisationId: string, expertKey: string, version: string) => ReleaseRow[]): RecordingConfigDb {
+  let opened = 0;
+  const loads: unknown[][] = [];
+  const openSql = (): ConfigSql => {
+    opened += 1;
+    const sql = (async (strings: TemplateStringsArray, ...values: unknown[]) => {
+      if (!strings.join("").includes("load_expert_release_v1")) return [];
+      loads.push(values);
+      return rowsFor(String(values[0]), String(values[1]), String(values[2]));
+    }) as ConfigSql;
+    sql.end = async () => {};
+    return sql;
+  };
+  const loadRelease = createExpertReleaseReaderFromSql({ openSql });
+  if (loadRelease === null) throw new Error("the scripted CONFIG_DB reader should build");
+  return { loadRelease, opens: () => opened, loads };
+}
+
+/** Company1's published releases are the provisional definitions, each at its own version. */
+export function provisionalReleases(organisationId: string = ORG_COMPANY1): RecordingConfigDb {
+  return configDbReturning((org, key, version) =>
+    PROVISIONAL_EXPERTS.filter((expert) => org === organisationId && expert.key === key && expert.version === version).map(
+      (expert) => releaseRowFor(expert, organisationId),
+    ),
+  );
 }
 
 export const CLOSED_CATALOG: ExpertCatalog = {
