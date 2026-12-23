@@ -2,6 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 
+import { ServiceKey } from "@/contracts/keys";
 import { buildIdentityPorts, type IdentityEnv } from "@/platform/identity/adapters";
 import { issueSession } from "@/platform/identity/session";
 import { createTokenCipher, type SessionStore, type StoredSession } from "@/platform/identity/session-store";
@@ -146,7 +147,7 @@ describe("buildChatHttpDeps — the production root fails closed with nothing bo
     const search = await run.search.search({
       context,
       question: "Was grid four surveyed twice?",
-      serviceKey: "uav-compliance",
+      serviceKey: ServiceKey.parse("uav-compliance"),
       projectId: null,
       collectionIds: ["2c000000-0000-4000-8000-000000000001"],
     });
