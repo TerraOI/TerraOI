@@ -96,7 +96,6 @@ describe("the reply-to is read from the tenant's stored brand row", () => {
     ["the column's empty string", [row("")]],
     ["a null column", [row(null)]],
     ["no brand row at all", []],
-    ["an empty answer", null],
   ])("%s means no reply-to is stored", async (_name, payload) => {
     expect((await read(payload)).outcome).toEqual({ ok: true, replyTo: { host: HOST_A, address: null } });
   });
@@ -120,6 +119,16 @@ describe("the reply-to is read from the tenant's stored brand row", () => {
     const { outcome } = await read(payload);
     expect(outcome).toEqual({ ok: false, reason: "invalid_row" });
     expect(JSON.stringify(outcome)).not.toMatch(/evil/);
+  });
+
+  it.each([
+    ["an empty body", ""],
+    ["a blank body", " \n"],
+    ["a null body", "null"],
+  ])("a successful response with %s is an invalid row, not 'none stored'", async (_name, body) => {
+    const { config } = backend(200, null);
+    const outcome = await readStoredReplyTo(CTX_A, TOKEN, { ...config, fetchImpl: async () => new Response(body, { status: 200 }) });
+    expect(outcome).toEqual({ ok: false, reason: "invalid_row" });
   });
 
   it.each([

@@ -18,9 +18,10 @@ import { withTenantRpc, type TenantRpcConfig, type TenantRpcFailure } from "@/pl
  *   not sent to the database and selects nothing.
  * - **Only the address leaves the row.** `legal_name`, `config_version` and every other column are
  *   dropped here. The address itself is server-side only and must never reach a browser.
- * - **A failed read is never "none stored".** No row, `null` and the column's `''` mean no reply-to. A
- *   refusal, an outage, a row for another organisation or a value the brand contract refuses is a
- *   named failure, so a caller cannot send a tenant email that quietly lost its reply-to.
+ * - **A failed read is never "none stored".** No row (`[]`), a `null` column and the column's `''` mean
+ *   no reply-to. A refusal, an outage, a successful response with an empty or `null` body, a row for
+ *   another organisation or a value the brand contract refuses is a named failure, so a caller cannot
+ *   send a tenant email that quietly lost its reply-to.
  *
  * Limits. It needs the signed-in user's access token, so it serves emails sent on behalf of a signed-in
  * member (invite, knowledge). It cannot serve reset or magic-link emails, which have no session. It
@@ -40,7 +41,7 @@ export type StoredReplyToFailure = TenantRpcFailure["kind"] | "invalid_row";
 
 export type StoredReplyToOutcome = { ok: true; replyTo: TenantStoredReplyTo } | { ok: false; reason: StoredReplyToFailure };
 
-/** The RPC returns a table: no row or one row. Only these two columns are read; the rest is dropped. */
+/** The RPC returns a table: `[]` or one row, never an empty body. Only these two columns are read; the rest is dropped. */
 const BrandRows = z
   .array(z.looseObject({ organisation_id: z.string(), email_reply_to: z.string().nullable() }))
   .max(1);
@@ -61,7 +62,7 @@ export async function readStoredReplyTo(
   const outcome = await withTenantRpc(ctx, TENANT_BRAND_READ_RPC, {}, token, config);
   if (!outcome.ok) return { ok: false, reason: outcome.kind };
 
-  const rows = BrandRows.safeParse(outcome.data ?? []);
+  const rows = BrandRows.safeParse(outcome.data);
   if (!rows.success) return { ok: false, reason: "invalid_row" };
   const row = rows.data[0];
   if (row === undefined) return { ok: true, replyTo: { host, address: null } };

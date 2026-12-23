@@ -395,6 +395,7 @@ describe("what the transport receives: tenant name, verified sender, reply-to an
   // the transport refuses them because each can re-open a header field or names a domain that does not
   // normalize the same way everywhere. Closing this gap means narrowing the contract, which needs an ADR.
   it.each([
+    ["a comma", "evil,x@company1.example"],
     ["a semicolon", "evil;x@company1.example"],
     ["a quoted local part", "\"evil\"@company1.example"],
     ["a colon", "evil:x@company1.example"],
