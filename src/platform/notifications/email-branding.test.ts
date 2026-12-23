@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { BrandMode } from "@/contracts/tenant-brand";
+import { TenantBrand, type BrandMode } from "@/contracts/tenant-brand";
 import { BRAND_KIT_VERSION, PLATFORM_BRAND_HOST, platformBrand } from "@/platform/branding/kit-brand";
 import { loadTenantBrand } from "@/platform/branding/load-tenant-brand";
 import { parseTenantBrand, type BrandSource, type LoadedBrand } from "@/platform/branding/tenant-brand";
 
-import { sendEmail, tenantEmailLink } from "./email";
+import { replyToIsSendable, sendEmail, tenantEmailLink } from "./email";
 import { EMAIL_SURFACES, POWERED_BY_TEXT, emailBrandFields, type EmailSurface, type StoredReplyTo } from "./email-branding";
 import { fakeEmailTransportWith } from "./email-fixtures";
 import { EMAIL_LINK_PATHS, composeEmail, renderEmail } from "./email-templates";
@@ -371,6 +371,56 @@ describe("what the transport receives: tenant name, verified sender, reply-to an
       expect(request).not.toHaveProperty("replyTo");
       expect(JSON.stringify(request)).not.toMatch(/evil|bcc/i);
     }
+  });
+
+  // #771 N1: the brand contract and the transport must agree on which stored addresses can be sent.
+  const storedShape = TenantBrand.shape.emailReplyTo;
+
+  it.each([
+    ["an apostrophe in the local part", "o'brien@co.example", "o'brien@co.example"],
+    ["only apostrophes before the @", "''@co.example", "''@co.example"],
+    ["mixed case", "D'Arcy.Ops@Co.Example", "d'arcy.ops@co.example"],
+  ])("a stored address the contract accepts is sent: %s", async (_name, address, onTheWire) => {
+    expect(storedShape.safeParse(address).success).toBe(true);
+    for (const surface of NOTIFICATIONS) {
+      const { fields, request } = await deliver(surface, tenantBrand("customer"), stored(address));
+      expect(fields.fallback).toBe(false);
+      expect(fields.displayName).toBe("Company1");
+      expect(fields.replyTo).toBe(address);
+      expect(request.replyTo).toBe(onTheWire);
+    }
+  });
+
+  // What is left of the disagreement, on purpose: the contract (and the column CHECK) accept these, and
+  // the transport refuses them because each can re-open a header field or names a domain that does not
+  // normalize the same way everywhere. Closing this gap means narrowing the contract, which needs an ADR.
+  it.each([
+    ["a semicolon", "evil;x@company1.example"],
+    ["a quoted local part", "\"evil\"@company1.example"],
+    ["a colon", "evil:x@company1.example"],
+    ["a backslash", "evil\\x@company1.example"],
+    ["angle brackets", "evil<x>@company1.example"],
+    ["an apostrophe in the domain", "evil@comp'any1.example"],
+    ["a non-ASCII domain", "evil@compañy1.example"],
+    ["an underscore in the domain", "evil@company_1.example"],
+  ])("a stored address the contract accepts but a header cannot carry is still refused whole: %s", async (_name, address) => {
+    expect(storedShape.safeParse(address).success).toBe(true);
+    const { fields, request } = await deliver("invite", tenantBrand("customer"), stored(address));
+    expect(fields.fallback).toBe(true);
+    expect(fields.replyTo).toBeNull();
+    expect(JSON.stringify(request)).not.toMatch(/evil/);
+  });
+
+  // The other direction: the port alone would take these, but a stored value must also be a contract value.
+  it.each([
+    ["a one-letter last label", "evil@company1.x"],
+    ["padding the port would trim", " evil@company1.example "],
+  ])("an address only the transport accepts is not a stored reply-to: %s", async (_name, address) => {
+    expect(replyToIsSendable(address)).toBe(true);
+    expect(storedShape.safeParse(address).success).toBe(false);
+    const { fields, request } = await deliver("invite", tenantBrand("customer"), stored(address));
+    expect(fields.fallback).toBe(true);
+    expect(JSON.stringify(request)).not.toMatch(/evil/);
   });
 
   it("a support address is never used as a reply-to, and a caller cannot add one while composing", async () => {
