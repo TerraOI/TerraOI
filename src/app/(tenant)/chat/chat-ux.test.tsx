@@ -125,7 +125,7 @@ describe("resume from server history (F17)", () => {
     );
     const stored = messages.find((m) => m.role === "assistant")?.bodyText ?? "";
     render(<ChatPanel experts={EXPERTS} initial={{ conversationId: CONVERSATION, expertKey: "gpr-field-officer", turns: transcriptTurns({ ...history, messages }) }} />);
-    expect(screen.getByRole("note").textContent).toContain("not available");
+    expect(screen.getByRole("note").textContent).toBe("No answer is available yet. Reload this page later, or ask again.");
     expect(document.body.textContent).not.toContain(stored);
   });
 });
@@ -165,6 +165,54 @@ describe("evidence panel (T-203)", () => {
     const answer = { ...answeredFixture(RUN_ID), conflicts: [conflict] };
     render(<ChatPanel experts={EXPERTS} initial={{ conversationId: CONVERSATION, expertKey: "gpr-field-officer", turns: [{ role: "assistant", answer, progress: [] }] }} />);
     expect(screen.getByText(/may disagree with each other/).textContent).toBe(`Possible conflict: ${conflict}`);
+  });
+
+  describe("limitations sit under the claim they qualify (#705 N1)", () => {
+    const LIMITATION = "This point may have limits that are not described here.";
+
+    /** One claim per entry, each carrying that entry's limitations. */
+    function renderClaims(limitationsPerClaim: string[][], rest: Partial<Answer> = {}) {
+      const base = answeredFixture(RUN_ID);
+      const claims = limitationsPerClaim.map((limitations, index) => ({
+        ...base.claims[0]!,
+        id: `claim-${index + 1}`,
+        text: `Synthetic claim ${index + 1}.`,
+        limitations,
+      }));
+      const answer: Answer = { ...base, claims, ...rest };
+      render(<ChatPanel experts={EXPERTS} initial={{ conversationId: CONVERSATION, expertKey: "gpr-field-officer", turns: [{ role: "assistant", answer, progress: [] }] }} />);
+    }
+
+    function claimItem(index: number): HTMLElement {
+      return screen.getByText(`Synthetic claim ${index}.`).closest("li") as HTMLElement;
+    }
+
+    it("shows the same sentence once under each claim that carries it, and under no other", () => {
+      renderClaims([[LIMITATION], [], [LIMITATION]]);
+      expect(within(claimItem(1)).getAllByText(`Limitation: ${LIMITATION}`)).toHaveLength(1);
+      expect(within(claimItem(2)).queryByText(/^Limitation:/)).toBeNull();
+      expect(within(claimItem(3)).getAllByText(`Limitation: ${LIMITATION}`)).toHaveLength(1);
+      expect(screen.getAllByText(/^Limitation:/)).toHaveLength(2);
+    });
+
+    it("shows every limitation of a claim that has several", () => {
+      renderClaims([["First limit.", "Second limit."]]);
+      expect(within(claimItem(1)).getByText("Limitation: First limit.")).toBeTruthy();
+      expect(within(claimItem(1)).getByText("Limitation: Second limit.")).toBeTruthy();
+    });
+
+    it("does not open the list of what the answer does not cover for limitations alone", () => {
+      renderClaims([[LIMITATION]]);
+      expect(screen.queryByText("What this answer does not cover")).toBeNull();
+    });
+
+    it("keeps limitations out of that list when it is shown for another reason", () => {
+      renderClaims([[LIMITATION]], { unknowns: ["The documents used may not cover every part of this question."] });
+      const list = screen.getByText("What this answer does not cover").closest("details") as HTMLElement;
+      expect(within(list).getAllByRole("listitem", { hidden: true }).map((item) => item.textContent)).toEqual([
+        "The documents used may not cover every part of this question.",
+      ]);
+    });
   });
 });
 
@@ -262,13 +310,13 @@ describe("rating controls under a delivered answer (T-302, plan §7.4)", () => {
   const RATE = { name: "Rate this answer" } as const;
 
   /** Streams one answer through the panel, as a live turn does, and waits for its summary. */
-  async function deliver(answer: Answer) {
+  async function deliver(answer: Answer, persisted = true) {
     const channel = createFrameChannel();
     vi.stubGlobal("fetch", async () => sseResponse(channel).response);
     const view = render(<ChatPanel experts={EXPERTS} />);
     fireEvent.change(view.container.querySelector("textarea") as HTMLTextAreaElement, { target: { value: "q?" } });
     fireEvent.click(view.container.querySelector('button[type="submit"]') as HTMLButtonElement);
-    channel.push({ kind: "answer", answer, persisted: true });
+    channel.push({ kind: "answer", answer, persisted });
     channel.close();
     await screen.findByText(answer.summary);
     return view;
@@ -322,6 +370,18 @@ describe("rating controls under a delivered answer (T-302, plan §7.4)", () => {
     expect(document.body.textContent).not.toContain(RUN_ID);
   });
 
+  // #682: a refusal sent after access changed mid-run is not saved (the run stays running), and
+  // rate_answer_v1 accepts only a finished run, so every rating of it would fail.
+  it("shows no controls on a refusal the server could not save, and still shows the refusal", async () => {
+    const refusal = refusedAnswer(RUN_ID, "The documents you may read do not cover this.");
+    await deliver(refusal, false);
+    expect(screen.getByText(refusal.summary)).toBeTruthy();
+    expect(screen.queryByRole("group", RATE)).toBeNull();
+    cleanup();
+    await deliver(refusal, true);
+    expect(screen.getByRole("group", RATE)).toBeTruthy();
+  });
+
   it("shows no controls on a withheld turn", () => {
     render(<ChatPanel experts={EXPERTS} initial={{ conversationId: CONVERSATION, expertKey: "gpr-field-officer", turns: transcriptTurns(storedHistory(true)) }} />);
     expect(screen.getByRole("note")).toBeTruthy();
@@ -331,7 +391,8 @@ describe("rating controls under a delivered answer (T-302, plan §7.4)", () => {
 
   it("shows no controls on an unavailable turn", () => {
     render(<ChatPanel experts={EXPERTS} initial={{ conversationId: CONVERSATION, expertKey: "gpr-field-officer", turns: [{ role: "assistant", answer: null, progress: [], notice: "unavailable" }] }} />);
-    expect(screen.getByRole("note").textContent).toContain("not available");
+    // #682 / #666: also the notice for a question still being answered when the page was reloaded.
+    expect(screen.getByRole("note").textContent).toBe("No answer is available yet. Reload this page later, or ask again.");
     expect(screen.queryByRole("group", RATE)).toBeNull();
   });
 

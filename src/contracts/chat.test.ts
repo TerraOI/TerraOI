@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { z } from "zod";
 
 import { ChatRequest, ProgressEvent } from "./chat";
 
@@ -167,5 +168,46 @@ describe("ProgressEvent (plan §9.3: progress only, never unverified factual tex
     expect(() =>
       ProgressEvent.parse({ ...base, type: "routing", expertKey: "gpr-expert", confidence: 0.9 }),
     ).not.toThrow();
+  });
+});
+
+/** Every issue the parser raised; `toMatchObject` on the list also pins that there is no other one. */
+const issuesOf = (schema: z.ZodType, value: unknown) => schema.safeParse(value).error?.issues ?? [];
+
+describe("each guard on its own (T-002 audit: these removals used to survive)", () => {
+  // Plan §9.3: a progress event with room for `text` is a channel for unverified answer text.
+  it.each([
+    { type: "routing", expertKey: "gpr-expert", confidence: 0.82 },
+    { type: "reading_records", toolKeys: ["equipment_status"] },
+    { type: "verifying" },
+  ])("a $type event rejects a text field", (fields) => {
+    const event = {
+      runId: "66666666-6666-4666-8666-666666666666",
+      conversationId: "conv_01HTZ",
+      emittedAt: "2026-11-04T12:00:01Z",
+      ...fields,
+    };
+    expect(issuesOf(ProgressEvent, event)).toEqual([]);
+    expect(issuesOf(ProgressEvent, { ...event, text: "The checks are A, B and C." })).toMatchObject([
+      { code: "unrecognized_keys", keys: ["text"], path: [] },
+    ]);
+  });
+
+  it("rejects a projectId that is not a uuid", () => {
+    expect(issuesOf(ChatRequest, validRequest())).toEqual([]);
+    expect(issuesOf(ChatRequest, { ...validRequest(), projectId: "project-1" })).toMatchObject([
+      { code: "invalid_format", format: "uuid", path: ["projectId"] },
+    ]);
+  });
+
+  it("accepts ten attachment ids, and rejects an eleventh or a malformed one", () => {
+    const ids = (count: number) => Array.from({ length: count }, (_, i) => `att_${i}`);
+    expect(issuesOf(ChatRequest, { ...validRequest(), attachmentIds: ids(10) })).toEqual([]);
+    expect(issuesOf(ChatRequest, { ...validRequest(), attachmentIds: ids(11) })).toMatchObject([
+      { code: "too_big", maximum: 10, path: ["attachmentIds"] },
+    ]);
+    expect(issuesOf(ChatRequest, { ...validRequest(), attachmentIds: ["../att_0"] })).toMatchObject([
+      { code: "invalid_format", path: ["attachmentIds", 0] },
+    ]);
   });
 });

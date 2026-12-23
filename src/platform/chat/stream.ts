@@ -18,6 +18,12 @@ import type { ChatFrame } from "./envelope";
  * data: { …one Answer… }
  * ```
  *
+ * or, in place of `answer`, `event: withheld` with the same `Answer` shape: a refusal template that was
+ * **not** saved (#682). Either the run behind it is still `running` (access changed mid-run, the
+ * completion write was refused, or the request is a replay of an unfinished run), or the run finished
+ * and its stored answer is no longer readable to this employee. Neither offers a rating; the event name
+ * is how the browser knows.
+ *
  * Two things the format is chosen to make hard:
  *
  * - **A stream that starts before the answer exists must say nothing factual.** Progress frames carry
@@ -27,7 +33,8 @@ import type { ChatFrame } from "./envelope";
  *   `persisted: true` (see `envelope.ts`) unless it is a claim-free `refused` or `unavailable`
  *   template, so a future caller that forgets the order cannot leak an unverified or unwritten
  *   answer. The template is allowed unpersisted because its only text is the expert's own published
- *   refusal sentence.
+ *   refusal sentence. It goes out as `withheld`, never as `answer`, and the reader accepts a
+ *   `withheld` frame only if it is such a template.
  *
  * Both event names are validated against the merged contracts on the way out and on the way back in,
  * so a malformed frame is a loud failure in our own code rather than a partially-rendered answer in
@@ -36,6 +43,13 @@ import type { ChatFrame } from "./envelope";
 
 export const PROGRESS_EVENT_NAME = "progress";
 export const ANSWER_EVENT_NAME = "answer";
+/** An unsaved refusal template (#682): shown like an answer, but the run behind it cannot be rated. */
+export const WITHHELD_EVENT_NAME = "withheld";
+
+/** The only answer that may go out unsaved: no claims, and a refusal or an outage. */
+function isRefusalTemplate(answer: Answer): boolean {
+  return answer.claims.length === 0 && (answer.status === "refused" || answer.status === "unavailable");
+}
 
 /** No caching anywhere between the Worker and the employee: a run's frames are per-user, per-run. */
 export const SSE_HEADERS: Readonly<Record<string, string>> = {
@@ -60,10 +74,10 @@ export function encodeFrame(frame: ChatFrame): FrameEncoding {
     return { ok: true, text: sseRecord(PROGRESS_EVENT_NAME, ProgressEvent.parse(frame.event)) };
   }
   const answer = Answer.parse(frame.answer);
+  if (frame.persisted) return { ok: true, text: sseRecord(ANSWER_EVENT_NAME, answer) };
   // Unpersisted, only a claim-free refusal template passes: `partial` may carry free text with no claims.
-  const template = answer.claims.length === 0 && (answer.status === "refused" || answer.status === "unavailable");
-  if (!frame.persisted && !template) return { ok: false, reason: "answer_not_persisted" };
-  return { ok: true, text: sseRecord(ANSWER_EVENT_NAME, answer) };
+  if (!isRefusalTemplate(answer)) return { ok: false, reason: "answer_not_persisted" };
+  return { ok: true, text: sseRecord(WITHHELD_EVENT_NAME, answer) };
 }
 
 export interface FrameChannel {
@@ -178,6 +192,12 @@ function parseEventBlock(block: string): ChatFrame | null {
     // it as persisted; the gate that matters is the server's (`encodeFrame`), and the browser is not
     // the thing that decides what was written.
     return parsed.success ? { kind: "answer", answer: parsed.data, persisted: true } : null;
+  }
+  if (event === WITHHELD_EVENT_NAME) {
+    // The server sends only a claim-free refusal template unsaved. Anything else under this name is a
+    // bug or a tampered stream, so the read stops (fail closed) instead of showing it.
+    const parsed = Answer.safeParse(payload);
+    return parsed.success && isRefusalTemplate(parsed.data) ? { kind: "answer", answer: parsed.data, persisted: false } : null;
   }
   return null;
 }
