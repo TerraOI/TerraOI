@@ -1,4 +1,4 @@
--- T-302b, contract request #307 (ADR-0017, proposed): the scoped list read for knowledge submissions,
+-- T-302b, contract request #307 (ADR-0017): the scoped list read for knowledge submissions,
 -- so T-302 can build the reviewer queue and a member's "my submissions" page.
 --
 -- SECURITY INVOKER (precedent: list_invitations_v1). The merged policies
@@ -15,6 +15,8 @@
 -- There is no per-user data-class clearance in this schema, so none is applied or invented here. The
 -- reader's boundary is the collection: submit refuses a class the collection does not clear, and
 -- knowledge_collections_guard never lets a collection's class drop (ADR-0017 decision 4).
+-- The cited sources are not re-checked: a reviewer who can no longer open one still sees the note, as
+-- on approve (ADR-0017 decision 7, #673).
 --
 -- Size: at most 100 rows and 2 MiB of proposed text, cut in list order. One proposal is at most
 -- 200000 characters (800000 bytes), so the first row always fits. `has_more` says the list was cut.
