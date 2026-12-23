@@ -56,24 +56,43 @@ Company1 answers; and `evaluationSetVersion` names a set only [T-312](./T-312-ev
 **v1 is registered here, not published** — F36 refuses publication without a passing run.
 
 ## Acceptance tests (write first)
-- [ ] positive: `supabase/tests/database/075_experts_and_prompts.test.sql` — both v1 definitions parse, each
+Evidence added 2026-12-22. `NNN` is `supabase/tests/database/NNN_*.test.sql`, then the pgTAP test number
+and the line of its label. `A/` is `src/platform/agents/`.
+pgTAP runs only in CI's `database` job and Vitest in its `verify` job, both green on main `8b47f449`
+([run 51223772264](https://github.com/TerraOI/TerraOI/actions/runs/51223772264)).
+A box left open is not yet proven in full.
+
+- [x] positive: `supabase/tests/database/075_experts_and_prompts.test.sql` — both v1 definitions parse, each
       chain is a subsequence of its own task order, `verify` starts at Claude, and each prompt row stores a
-      body hash, an owner and a status
+      body hash, an owner and a status —
+      075 `18` `:227`, `19` `:236` (hash, owner, status), `22` `:261` (verify starts at Claude), `24` `:280`
+      (subsequence); the two rows parse against the contract `A/registry.test.ts:113`
 - [ ] positive: `src/platform/agents/route-expert.test.ts` — a UAV-worded question suggests `uav-compliance`
       and a GPR field-setup question suggests `gpr`, each with a confidence; below the threshold the result is
       "ask the employee" and no retrieval ran
-- [ ] positive: routing uses the `route` chain (no Claude in that order) and records which provider answered,
-      or that keyword rules routed
-- [ ] negative: `routeExpert` never returns an expert outside the list it was given — a forged `expertKey` is
+- [x] positive: routing uses the `route` chain (no Claude in that order) and records which provider answered,
+      or that keyword rules routed —
+      `A/route-classify.test.ts:69` (task `route`, provider recorded), `:158` (`via: route_model` with the
+      provider), `A/route-expert.test.ts:63` (`via: keywords`); no Claude in a route chain 075 `23` `:271`,
+      `34` `:412`
+- [x] negative: `routeExpert` never returns an expert outside the list it was given — a forged `expertKey` is
       refused and a service the tenant has not enabled is not a candidate (no hidden-service enumeration,
       §8.1); another tenant's `tenant_experts` row never resolves here, and a `suspended` membership resolves
-      no expert at all
-- [ ] negative: on insert, a definition is refused when its chain reorders that task's order, its
+      no expert at all —
+      `A/route-expert.test.ts:98`, `:125` (forged key refused), `:153`; `A/route-classify.test.ts:139`;
+      `A/registry.test.ts:229` (other tenant's row, unentitled service); 075 `66` `:967`, `67` `:969`, `68`
+      `:974`, `69` `:977` (suspended), `97` `:1321`
+- [x] negative: on insert, a definition is refused when its chain reorders that task's order, its
       `minVerifierTier` is below what its `riskClass` allows, or its `promptTemplateRef` points at a draft
-      prompt; a tenant override touches vocabulary and style only and cannot widen bindings or lower clearance
-- [ ] failure: no cleared, healthy `route` provider → keyword rules or an explicit question, never a silent
+      prompt; a tenant override touches vocabulary and style only and cannot widen bindings or lower clearance —
+      075 `33` `:402`, `48` `:610` (reorder), `36` `:433`, `37` `:443` (tier), `41` `:497` (draft prompt), `59`
+      `:833`, `60` `:855`, `61` `:866`, `62` `:877` (override)
+- [x] failure: no cleared, healthy `route` provider → keyword rules or an explicit question, never a silent
       guess, with the fallback recorded; a published prompt cannot be edited in place, and a run naming a
-      withdrawn expert version is refused rather than quietly using the newest
+      withdrawn expert version is refused rather than quietly using the newest —
+      `A/route-classify.test.ts:96`, `:108`, `:184`, `A/route-expert.test.ts:63`, `:164`, `:186` (keywords
+      or a question, `via` recorded); 075 `42` `:508`, `43` `:518` (published prompt); `A/registry.test.ts:247`,
+      075 `58` `:809`, `100` `:1352` (withdrawn version)
 
 ## Done evidence
 `pnpm verify`; `pnpm db:test` for the registry (CI `database` job — no Docker here); staging: ask one

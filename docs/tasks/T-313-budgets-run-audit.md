@@ -71,19 +71,31 @@ requirement is labelled **F40** in
 `(run, task)` would double- or under-book — the key here must be (run, task, claim or pass, attempt).
 
 ## Acceptance tests (write first)
-- [ ] positive: `supabase/tests/database/095_budgets_and_run_audit.test.sql` — the reservation for the
+Evidence added 2026-12-22. `NNN` is `supabase/tests/database/NNN_*.test.sql`, then the pgTAP test number
+and the line of its label. `G/` is `src/platform/gateway/`, `B/` is `src/platform/budgets/`.
+pgTAP runs only in CI's `database` job and Vitest in its `verify` job, both green on main `8b47f449`
+([run 51223772264](https://github.com/TerraOI/TerraOI/actions/runs/51223772264)).
+A box left open is not yet proven in full.
+
+- [x] positive: `supabase/tests/database/095_budgets_and_run_audit.test.sql` — the reservation for the
       conservative maximum (input + output + retry + fallback) precedes the call, usage reconciles against
-      it, and the unused amount is released only when no in-flight liability remains
+      it, and the unused amount is released only when no in-flight liability remains —
+      095 `11` `:127`, `12` `:133` (reserved before reconcile), `14` `:163`, `15` `:169` (released), `20` `:245`,
+      `21` `:247` (usage settles), `22` `:255`, `23` `:257` (ambiguous stays billed at the full maximum). The
+      maximum is input plus output per attempt, and each retry or fallback attempt takes its own reservation
+      before its call: `G/call.test.ts:504`, `:533`, `B/meter.test.ts:12`, `:128`
 - [ ] positive: the audit row is written **before** the final frame — asserted through
       [T-104](./T-104-chat-skeleton.md)'s stream test, not internals — with expert and prompt versions, corpus
       generation, chain positions, tier answered and the matrix revision
-- [ ] positive: free tiers are metered in units at zero cash cost, and exhausting an allowance reserves the next
-      paid tier **before** calling it
+- [x] positive: free tiers are metered in units at zero cash cost, and exhausting an allowance reserves the next
+      paid tier **before** calling it —
+      `B/free-allowance.test.ts:10` (units, zero cash cost), `:26`, `:45`; `G/call.test.ts:641` (paid tier
+      reserved, free providers not called)
 - [ ] negative: N concurrent runs at the ceiling admit exactly the allowed number and no admitted reservation
       exceeds it (§14); tenant A's exhaustion never books, blocks or reads tenant B's account; another tenant or
       a `suspended` membership reads no budget or audit row; a spend view shows amounts, chain positions and
       failure classes but never prompt bodies, document text or signed URLs (§6.2)
-- [ ] negative: a retry after an ambiguous timeout keeps the first reservation billed and books the retry as its
+- [x] negative: a retry after an ambiguous timeout keeps the first reservation billed and books the retry as its
       own attempt, and duplicate outbox events do not double-book — the live stage key is `ingestion_jobs`'
       unique key at [`20261105070000_knowledge_core.sql:398`](../../supabase/migrations/20261105070000_knowledge_core.sql),
       not the `ingestion_stage_runs` constraint [#68](https://github.com/TerraOI/TerraOI/issues/68) cites.
@@ -92,7 +104,10 @@ requirement is labelled **F40** in
       form the merged enqueue uses at `20261106100000_knowledge_uploads.sql:477` — and never a constraint name.
       Retry and lease state already live on the job row: `attempt` (`:373`), `lease_token` (`:374`),
       `lease_expires_at` (`:375`) and the `ingestion_jobs_lease_pair` CHECK (`:392-393`), so attempt
-      accounting reads those instead of opening a second place for the same fact
+      accounting reads those instead of opening a second place for the same fact —
+      095 `31` `:326`, `32` `:356` (first attempt billed, retry its own attempt), `33` `:382`, `34` `:389`
+      (duplicate reserve books nothing), `35` `:417` (`unique_violation` matched by column list);
+      `B/meter.test.ts:128`
 - [ ] failure: no reservation authority → `unavailable`, fail closed; a failed audit write after a provider call
       retains the reservation, recovers the run and delivers nothing unaudited; a crashed worker's reservation
       expires per the documented rule

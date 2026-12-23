@@ -56,6 +56,11 @@ selected model is not the one contacted. The rule-(e) fix is **assigned to PR #5
 chain), where it must be proven at the adapter call boundary — this packet does not touch chain selection.
 
 ## Acceptance tests (write first)
+Evidence added 2026-12-22: Vitest lines (`G/` is `src/platform/gateway/`), which run in CI's `verify`
+job, green on main `8b47f449`
+([run 51223772264](https://github.com/TerraOI/TerraOI/actions/runs/51223772264)).
+A box left open is not yet proven in full.
+
 - [x] positive: `src/platform/gateway/adapters-external.test.ts` — `deepseek` and `openrouter` answer a
       `public` payload at their chain positions, each attempt reserved (F19 seam) and audited with the tier
       that answered (**PR-1**)
@@ -69,9 +74,12 @@ chain), where it must be proven at the adapter call boundary — this packet doe
       (**PR-1** pin check; wider-than-matrix refusal already in gateway config parse)
 - [ ] negative: an open circuit skips that provider for every tenant until it recovers, and no tenant setting,
       header or expert chain re-opens a provider the platform took out
-- [ ] failure: 200-with-garbage advances as `output_rejected` rather than crashing; an exhausted allowance
+- [x] failure: 200-with-garbage advances as `output_rejected` rather than crashing; an exhausted allowance
       reads as `quota_exhausted` before a 429 arrives; a health endpoint that fails authentication reads as
-      offline; no employee-visible string names a provider or model, and no secret appears in a health log
+      offline; no employee-visible string names a provider or model, and no secret appears in a health log —
+      `G/call.test.ts:1207` (`output_rejected`), `:641` (`quota_exhausted` before any call), `:1136`, `:1226`
+      (no provider or model name); `G/health.test.ts:123` (offline), `:205` (a 401 reads as down; no secret
+      in the result, the sink or the console)
 
 ## Done evidence
 `pnpm verify`; the staging drill §20.3 puts in week 3: take the tunnel down, show F37 marking the box
