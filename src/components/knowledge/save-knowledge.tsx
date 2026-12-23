@@ -63,16 +63,15 @@ const NOT_COVERED_LABEL = "What this answer does not cover";
  * limitations straight after it, then everything the answer says it does not cover. A reviewer cannot
  * open the run, so a caveat left out here, or cut loose from its claim, is lost to them.
  *
- * A claim the summary already contains is left out only when it has no limitation: a limitation always
- * follows the claim it belongs to. Nothing is deduplicated, since limited claims share one sentence and
- * each must keep its own. It is never cut to fit: the form refuses text that is too long.
+ * Every claim is written, even when its words also appear in the summary: the summary may be denying
+ * them ("It is not true that ..."). Nothing is deduplicated, since limited claims share one sentence
+ * and each must keep its own. It is never cut to fit: the form refuses text that is too long.
  */
 export function submissionDraft(answer: Answer): string {
-  const claims = answer.claims.flatMap((claim) =>
-    claim.limitations.length === 0 && answer.summary.includes(claim.text)
-      ? []
-      : [claim.text, ...claim.limitations.map((limitation) => `Limitation: ${limitation}`)],
-  );
+  const claims = answer.claims.flatMap((claim) => [
+    claim.text,
+    ...claim.limitations.map((limitation) => `Limitation: ${limitation}`),
+  ]);
   // Never compared with the summary: the same words there may say what the answer does cover.
   const notCovered = [
     ...answer.unknowns,

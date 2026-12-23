@@ -147,12 +147,16 @@ describe("the draft keeps what the answer says about itself", () => {
     expect(lines.filter((line) => line === `Limitation: ${same}`)).toHaveLength(2);
   });
 
-  it("leaves out a claim the summary already holds only when it has no limitation", () => {
-    const plain = { ...answer, summary: `Intro. ${claim.text}` };
-    expect(submissionDraft(plain)).toBe(plain.summary);
-    expect(submissionDraft({ ...plain, claims: [{ ...claim, limitations: ["One site only."] }] })).toBe(
-      `${plain.summary}\n${claim.text}\nLimitation: One site only.`,
-    );
+  it("writes every claim, even when the summary holds the same words", () => {
+    // The summary may be denying them, and the chat still shows the claim.
+    const denied: Answer = {
+      ...answer,
+      summary: "It is not true that night flights are allowed.",
+      claims: [{ ...claim, text: "night flights are allowed", limitations: [] }],
+    };
+    expect(submissionDraft(denied)).toBe(`${denied.summary}\nnight flights are allowed`);
+    const repeated = { ...answer, summary: `Intro. ${claim.text}` };
+    expect(submissionDraft(repeated)).toBe(`${repeated.summary}\n${claim.text}`);
   });
 
   it("keeps a limitation when no other caveat exists, without the not-covered heading the chat does not show", () => {
