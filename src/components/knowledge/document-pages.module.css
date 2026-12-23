@@ -1,0 +1,6 @@
+.section { margin-top: 32px; }
+.heading { margin: 0 0 6px; font-size: 1.25rem; font-weight: 600; color: var(--graphite, #17252b); }
+.list { margin-top: 14px; }
+.name { overflow-wrap: anywhere; }
+.message { margin: 10px 0; line-height: 1.45; }
+.error { composes: message; color: #7a1f1f; }
