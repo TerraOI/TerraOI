@@ -142,37 +142,73 @@ A signed-in Company1 employee on `company1.terraoi.app` asks a question of a gra
 - **Decided:** every decision above is ruled. D-1, D-3 and D-4: FAQ-0020, FAQ-0021 and FAQ-0022. The rest: [#297](https://github.com/TerraOI/TerraOI/issues/297).
 
 ## Acceptance tests (write first)
+Evidence added 2026-12-23, for merged slices only: `file:line` of the test, under `src/platform/chat/`
+unless a path is given (CI's `verify` job). `NNN` is `supabase/tests/database/NNN_*.test.sql`, then the
+pgTAP test number and its line (CI's `database` job). Both green on main `450c0a6c` ([run
+51401715312](https://github.com/TerraOI/TerraOI/actions/runs/51401715312)).
+A box left open without a note belongs to a slice that is not merged: PR-3c ([#796](https://github.com/TerraOI/TerraOI/pull/796)), PR-5b ([#825](https://github.com/TerraOI/TerraOI/pull/825)),
+PR-6a/6b (not started), PR-7 ([#808](https://github.com/TerraOI/TerraOI/pull/808), [#810](https://github.com/TerraOI/TerraOI/pull/810)) or PR-8 ([#795](https://github.com/TerraOI/TerraOI/pull/795)).
+
 Security claims use the loopback harness: 127.0.0.1, `listen(0)`, one listener per provider base URL (COORDINATION.md:107). Fixtures come from `chat-fixtures.ts`: `contextFor` (:51), `RecordingStore` (:161), `searchReturning` (:252) and `gatewayBundle` (:279).
 
 **PR-1 (characterises today's fail-closed root)**
-- [ ] positive: `buildChatHttpDeps({})` builds without throwing, and `runDeps(ctx, null)` yields a store that returns `not_configured` with nothing dialled (`store.ts`:210-228)
-- [ ] negative: with every binding absent, a well-formed POST is refused before the stream opens, and no model, search or store request reaches any loopback listener
-- [ ] negative: a body carrying `organisationId`, `userId`, `role`, `host` or `model` gets a 400 (`envelope.ts`:33-53)
-- [ ] negative: through `buildSessionReader` with injected identity ports, the resolved host comes from `request.url` and never from `x-toi-routed-host` or the body
+- [x] positive: `buildChatHttpDeps({})` builds without throwing, and `runDeps(ctx, null)` yields a store that returns `not_configured` with nothing dialled (`store.ts`:210-228)
+      — `adapters.test.ts:135`, `:145`, `:163`
+- [x] negative: with every binding absent, a well-formed POST is refused before the stream opens, and no model, search or store request reaches any loopback listener
+      — `adapters.test.ts:223`, `:231` (401 as JSON, nothing on the listener); the root wires no gateway `:145`
+- [x] negative: a body carrying `organisationId`, `userId`, `role`, `host` or `model` gets a 400 (`envelope.ts`:33-53)
+      — `adapters.test.ts:238` (all five keys)
+- [x] negative: through `buildSessionReader` with injected identity ports, the resolved host comes from `request.url` and never from `x-toi-routed-host` or the body
+      — `adapters.test.ts:311`, `:334`
 
 **PR-2 (search)**
-- [ ] positive: a lexical hit maps to `RetrievalOutcome` with `mode: 'lexical_only'`, `corpusGenerations` from `indexGeneration`, each pack's `dataClass` carried unchanged, and `authority` equal to the D-6 value
-- [ ] positive: the RPC request carries the caller's own token and `p_organisation_id` from `TenantContext`, never a service-role key, and dials `<root>/rest/v1`
-- [ ] negative (other tenant): a company2 context with company1's question returns no company1 chunk, and a forged `p_organisation_id` cannot be supplied
-- [ ] negative (other project): a `projectId` outside `context.permittedProjectIds` returns no pack from that project
-- [ ] negative (other service or collection, D-13): a chunk with another `service_key`, or in an unbound collection of the same service, is never returned or composed over. A call with empty `serviceKeys` is refused locally.
-- [ ] negative (deactivated member, unit level): a `tenancy` or `unauthenticated` refusal from `search_corpus_v1` maps to a closed non-`ok` `RetrievalDiagnostics` with zero packs
+- [x] positive: a lexical hit maps to `RetrievalOutcome` with `mode: 'lexical_only'`, `corpusGenerations` from `indexGeneration`, each pack's `dataClass` carried unchanged, and `authority` equal to the D-6 value
+      — `search.test.ts:246`; `authority` is `unclassified` `:280`
+- [x] positive: the RPC request carries the caller's own token and `p_organisation_id` from `TenantContext`, never a service-role key, and dials `<root>/rest/v1`
+      — `search.test.ts:300`, `:317` (through the production root)
+- [x] negative (other tenant): a company2 context with company1's question returns no company1 chunk, and a forged `p_organisation_id` cannot be supplied
+      — `search.test.ts:331`, `:338`; the SQL itself 037: 20-22 (`:340`-`:347`)
+- [x] negative (other project): a `projectId` outside `context.permittedProjectIds` returns no pack from that project
+      — `search.test.ts:347` (refused before anything is dialled), `:353`; the SQL itself 037: 25 (`:391`)
+- [x] negative (other service or collection, D-13): a chunk with another `service_key`, or in an unbound collection of the same service, is never returned or composed over. A call with empty `serviceKeys` is refused locally.
+      — `search.test.ts:361` (neither lane returns one), `:378`, `:392`, `:450` (none in the compose prompt),
+      `:368` (an empty service key is refused locally)
+- [x] negative (deactivated member, unit level): a `tenancy` or `unauthenticated` refusal from `search_corpus_v1` maps to a closed non-`ok` `RetrievalDiagnostics` with zero packs
+      — `search.test.ts:485` (28000 from `search_corpus_v1`), `:498` (no usable token)
 - [ ] failure: `backend_failure`, `index_unavailable` and the hard plan refusals (`tenancy`, `scope_claim`, `unauthenticated`: `query-plan.ts`:106-132) each map to a closed `RetrievalDiagnostics` value, never to an empty `ok`. In `runChat`, each persists `unavailable/unavailable`, never `refused/no_evidence`.
+      — not ticked: no test shows the adapter mapping `index_unavailable` from the search client (`search.ts`);
+      the lexical-only lane (D-10) sends no index, so it cannot occur today. The rest is proven:
+      `backend_failure` and the hard refusals `search.test.ts:485`, `:498`; `unavailable/unavailable` in
+      `runChat` for each `run-chat.test.ts:196`, `search.test.ts:466`
 
 **PR-3a/3b/3c (catalog and definitions)**
 - [ ] positive: a granted, `published` expert resolves through `resolveAuthorizedExpert`, with the definition, compose policy and instruction from the D-3 source, not `PROVISIONAL_EXPERTS`
 - [ ] negative (expert not granted): a key absent from `list_authorized_experts_v1` gets 403 `expert_not_permitted` before the stream opens. The same happens inside `runChat` if the grant disappears between the two reads. In both cases the injected CONFIG_DB `openSql` is called zero times.
 - [ ] negative (other tenant): company1's enabled expert is refused for a company2 session on the company2 host, and the loader's org argument equals `context.organisationId` even when the body or headers carry another org
-- [ ] negative (deactivated member): `set_tenant_scope` raises 28000, and the catalog yields zero grants (a refusal, not an error)
+- [x] negative (deactivated member): `set_tenant_scope` raises 28000, and the catalog yields zero grants (a refusal, not an error)
+      — 076: 12 (`:187`, 28000); `expert-catalog.loopback.test.ts:222` (zero grants), `:367` (a 403, not an
+      error)
 - [ ] negative: a `registered` release is refused per D-5. A `withdrawn` release is always refused, and a grant pinned to a withdrawn v1 while v2 is published is never served v2. A service outside `permittedServiceKeys` is refused `out_of_scope`, and the injected CONFIG_DB `openSql` is called zero times. An expert switched off (D-14) is refused before the stream opens.
-- [ ] negative: the member-token response never contains `model_chains`, `collection_bindings` or a prompt body (`list-authorized-experts.ts`:95-107)
+- [x] negative: the member-token response never contains `model_chains`, `collection_bindings` or a prompt body (`list-authorized-experts.ts`:95-107)
+      — 076: 5-6 (`:72`, `:87`, exactly four columns), 14 (`:196`);
+      `src/platform/agents/list-authorized-experts.test.ts:76`; `expert-catalog.loopback.test.ts:218`, `:330`
 
 **PR-4a and PR-4b (SQL, pgTAP; PR-4b's full negative list is in the PR-4b slice above and in T-311)**
 - [ ] positive (pgTAP): as `toi_gateway_config`, each new function returns exactly the declared column names and types
-- [ ] positive (Vitest): a fixture row of exactly that shape is accepted by `parseGatewayConfiguration` and by `parseExpertDefinitionRow(row, collectionBindings)` (`registry.ts`:91-94)
-- [ ] negative: `has_function_privilege` is false for `public`, `anon`, `authenticated` and `service_role` on every new function, and `toi_gateway_config` has no table SELECT
-- [ ] negative (other tenant): `load_expert_release_v1(company2, key, version)` never returns company1's binding or `collection_bindings`. An expert not enabled for the org, a version other than the pinned one, or a switched-off expert returns nothing.
-- [ ] failure: a malformed provider row makes the loader raise, never return a partial configuration
+      — not ticked: 075: 88 (`:1197`) pins the column names of `load_expert_release_v1` but no pgTAP test pins
+      their types. The two PR-4a reads are proven: 046: 79-80 (`:416`, `:420`), 95 (`:529`), 106 (`:604`)
+- [x] positive (Vitest): a fixture row of exactly that shape is accepted by `parseGatewayConfiguration` and by `parseExpertDefinitionRow(row, collectionBindings)` (`registry.ts`:91-94)
+      — `src/platform/gateway/config.test.ts:135`; `src/platform/agents/expert-release-db.test.ts:176` (the row
+      has the function's 24 columns), `:220` (accepted through `resolveAuthorizedExpert`, which calls
+      `parseExpertDefinitionRow`); `src/platform/agents/registry.test.ts:113`
+- [x] negative: `has_function_privilege` is false for `public`, `anon`, `authenticated` and `service_role` on every new function, and `toi_gateway_config` has no table SELECT
+      — 046: 81-82 (`:425`, `:437`), no table privilege 89 (`:463`); 075: 90-93 (`:1218`-`:1233`), no SELECT 94
+      (`:1235`). The SELECT checks cover every table these functions read
+- [x] negative (other tenant): `load_expert_release_v1(company2, key, version)` never returns company1's binding or `collection_bindings`. An expert not enabled for the org, a version other than the pinned one, or a switched-off expert returns nothing.
+      — 075: 97 (`:1316`), 110 (`:1469`, company2 gets only its own row and bindings); not enabled 104-105
+      (`:1387`, `:1397`); not the pinned version 98 (`:1324`); switched off 102 (`:1367`)
+- [x] failure: a malformed provider row makes the loader raise, never return a partial configuration
+      — 046: 91 (`:476`), 97-99 (`:548`-`:559`)
 
 **PR-5a/5b (gateway bundle)**
 - [ ] positive: with every binding faked, the bundle passes the existing gateway tests unchanged
