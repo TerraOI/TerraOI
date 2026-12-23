@@ -8,7 +8,7 @@ import type { ChatFrame } from "@/platform/chat/envelope";
 import { M1_ENDPOINTS } from "@/platform/gateway/gateway-fixtures";
 import type { ConversationHistory as History, StoredConversation } from "@/platform/chat/store";
 import { createFrameChannel, sseResponse } from "@/platform/chat/stream";
-import { transcriptTurns } from "@/platform/chat/transcript";
+import { transcriptTurns, type Turn } from "@/platform/chat/transcript";
 
 vi.mock("next/link", () => ({
   default: ({ href, children, ...rest }: { href: string; children: React.ReactNode }) => (
@@ -406,14 +406,15 @@ describe("rating controls under a delivered answer (T-302, plan §7.4)", () => {
     return view;
   }
 
-  it("shows Useful, Incorrect and Suggest correction on an answered answer, and no Save as knowledge", async () => {
+  it("shows Useful, Incorrect and Suggest correction on an answered answer, and Save as knowledge beside them", async () => {
     await deliver(answeredFixture(RUN_ID));
     const group = screen.getByRole("group", RATE);
     for (const label of ["Useful", "Incorrect", "Suggest correction"]) {
       expect(within(group).getByRole("button", { name: label })).toBeTruthy();
     }
-    // #307 / D-53: the save control waits for its audience picker.
-    expect(screen.queryByRole("button", { name: /save as knowledge/i })).toBeNull();
+    // Not a rating, so it is outside the rating group.
+    expect(within(group).queryByRole("button", { name: /save as knowledge/i })).toBeNull();
+    expect(screen.getByRole("button", { name: "Save as knowledge" })).toBeTruthy();
   });
 
   it("shows the controls on a partial answer", async () => {
@@ -464,6 +465,29 @@ describe("rating controls under a delivered answer (T-302, plan §7.4)", () => {
     cleanup();
     await deliver(refusal, true);
     expect(screen.getByRole("group", RATE)).toBeTruthy();
+  });
+
+  // The save route reads the stored run, so a turn the server did not store has nothing to save. The
+  // stream carries only refusals unsaved, so an unsaved answer is given to the panel as a turn here.
+  it("offers Save as knowledge only on an answer the server stored", async () => {
+    const save = { name: /save as knowledge/i };
+    const show = (turns: readonly Turn[]) => render(<ChatPanel experts={EXPERTS} initial={{ conversationId: CONVERSATION, expertKey: "gpr-field-officer", turns }} />);
+    for (const status of ["answered", "partial"] as const) {
+      const turn = { role: "assistant" as const, answer: { ...answeredFixture(RUN_ID), status }, progress: [] };
+      show([{ ...turn, unsaved: true }]);
+      expect(screen.getByText(turn.answer.summary)).toBeTruthy();
+      expect(screen.queryByRole("button", save)).toBeNull();
+      cleanup();
+      show([turn]);
+      expect(screen.getByRole("button", save)).toBeTruthy();
+      cleanup();
+    }
+    await deliver(refusedAnswer(RUN_ID, "The documents you may read do not cover this."), false);
+    expect(screen.queryByRole("button", save)).toBeNull();
+    cleanup();
+    show(transcriptTurns(storedHistory(true)));
+    expect(screen.getByRole("note")).toBeTruthy();
+    expect(screen.queryByRole("button", save)).toBeNull();
   });
 
   it("shows no controls on a withheld turn", () => {
