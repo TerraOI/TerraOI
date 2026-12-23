@@ -16,11 +16,13 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  ACTIVATION_EMAIL_RULE,
   ENTITLEMENT_RULES,
   HOST_MAX_DOTS,
   RESERVED_SLUGS,
   RULES,
   TIMEZONE_MAX_LENGTH,
+  activateTenant,
   connectFromEnv,
   connectWithPostgres,
   entitleTenant,
@@ -1051,5 +1053,168 @@ describe("run when the client fails to close", () => {
     expect(printed).toMatch(/re-running the same command resumes it/);
     expect(closeWarnings(out)).toHaveLength(1);
     expect(printed).not.toMatch(/secret-dsn-detail|toi_provisioner|db\.internal/);
+  });
+});
+
+// ---------------------------------------------------------------- #460: activation by the owner (ADR-0025)
+// Activation is a separate, owner-run mode of the same script. It calls toi_control.activate_tenant_v1
+// and nothing else, and it never provisions.
+const activationMigrationPath = path.join(
+  migrationsDir,
+  readdirSync(migrationsDir)
+    .filter((f) => f.endsWith(".sql"))
+    .sort()
+    .filter((f) => readFileSync(path.join(migrationsDir, f), "utf8")
+      .includes("create or replace function toi_control.activate_tenant_v1("))
+    .at(-1) ?? "missing_activate_tenant.sql",
+);
+
+const ACTIVATE_ARGV = ["--activate", "--slug", "act-one", "--admin-email", "  First-Admin@Act-One.test ",
+  "--reason", "owner activates the provisioned tenant", "--requested-by", "ops@terraoi.test"];
+
+const ACTIVATE_REQUEST = { slug: "act-one", adminEmail: "  First-Admin@Act-One.test ",
+  reason: "owner activates the provisioned tenant", requestedBy: "ops@terraoi.test" };
+
+const activateRow = (overrides = {}) => [{
+  organisation_id: "9b8d0000-0000-4000-8000-000000000132",
+  status: "active",
+  invitation_id: "9b8d0000-0000-4000-8000-000000000232",
+  admin_email: "first-admin@act-one.test",
+  invitation_status: "pending",
+  invitation_expires_at: "2026-12-31T00:00:00.000Z",
+  members: 0,
+  outcome: "activated",
+  ...overrides,
+}];
+
+describe("activation mode (#460, ADR-0025)", () => {
+  const env = { CONTROL_PLANE_DB: dsnWith("supersecretvalue") };
+
+  it("60 --activate takes a slug, the named admin address, a reason and a requested-by, and nothing else", () => {
+    const parsed = parseArgs(ACTIVATE_ARGV);
+    expect(parsed.ok).toBe(true);
+    expect(parsed.mode).toBe("activate");
+    expect(parsed.request).toEqual(ACTIVATE_REQUEST);
+  });
+
+  it("61 --activate refuses provisioning flags, and --admin-email without --activate is refused", () => {
+    const mixed = parseArgs([...ACTIVATE_ARGV, "--host", "act-one.terraoi.app"]);
+    expect(mixed.ok).toBe(false);
+    expect(mixed.errors.join(" ")).toMatch(/--host/);
+    const stray = parseArgs([...BASE_ARGV, "--admin-email", "first-admin@act-one.test"]);
+    expect(stray.ok).toBe(false);
+    expect(stray.errors.join(" ")).toMatch(/--admin-email/);
+    const missing = parseArgs(["--activate", "--slug", "act-one", "--reason", "r", "--requested-by", "ops@terraoi.test"]);
+    expect(missing.ok).toBe(false);
+    expect(missing.errors.join(" ")).toMatch(/--admin-email/);
+  });
+
+  it("62 the admin-address rule in this script is the one in the activation migration", () => {
+    const sql = readFileSync(activationMigrationPath, "utf8");
+    const m = sql.match(/v_email !~ '(.*?)'/);
+    expect(m, "activate_tenant_v1's address rule was not found").not.toBeNull();
+    expect(ACTIVATION_EMAIL_RULE.source).toBe(m[1]);
+    const invite = readFileSync(path.join(migrationsDir,
+      readdirSync(migrationsDir).filter((f) => f.endsWith("_tenant_invitations.sql")).sort().at(-1)), "utf8");
+    const inviteRule = invite.match(/v_email !~ '(.*?)'/);
+    expect(m[1], "the activation address rule is invite_member_v1's").toBe(inviteRule[1]);
+  });
+
+  it("63 activateTenant calls toi_control.activate_tenant_v1 once, with the slug and the address, and no SELECT", async () => {
+    const query = vi.fn(async () => activateRow());
+    const r = await activateTenant({ request: ACTIVATE_REQUEST, query });
+    expect(r.ok).toBe(true);
+    expect(query).toHaveBeenCalledTimes(1);
+    const [sqlText, params] = query.mock.calls[0];
+    expect(sqlText).toMatch(/toi_control\.activate_tenant_v1\(/);
+    expect(sqlText).not.toMatch(/from public\./i);
+    expect(sqlText).not.toMatch(/resume_tenant_v1|provision_tenant_v1/);
+    expect(params).toEqual(["act-one", "  First-Admin@Act-One.test ",
+      "owner activates the provisioned tenant", "ops@terraoi.test"]);
+    expect(r.readBack).toEqual({
+      organisationId: "9b8d0000-0000-4000-8000-000000000132",
+      status: "active",
+      invitationId: "9b8d0000-0000-4000-8000-000000000232",
+      adminEmail: "first-admin@act-one.test",
+      invitationStatus: "pending",
+      invitationExpiresAt: "2026-12-31T00:00:00.000Z",
+      members: 0,
+      outcome: "activated",
+    });
+  });
+
+  it("64 a read-back that is not an active tenant with a pending admin invitation and no member is a failure", async () => {
+    for (const bad of [
+      { status: "provisioning" },
+      { members: 1 },
+      { invitation_status: "accepted" },
+      { admin_email: "someone-else@act-one.test" },
+      { invitation_id: null },
+      { outcome: "something-else" },
+    ]) {
+      const r = await activateTenant({ request: ACTIVATE_REQUEST, query: vi.fn(async () => activateRow(bad)) });
+      expect(r.ok, JSON.stringify(bad)).toBe(false);
+    }
+    const none = await activateTenant({ request: ACTIVATE_REQUEST, query: vi.fn(async () => []) });
+    expect(none.ok).toBe(false);
+  });
+
+  it("65 a database refusal keeps its SQLSTATE and loses its text", async () => {
+    const query = vi.fn(async () => {
+      throw sqlError("22023", "only a tenant in provisioning is activated here Detail: secret");
+    });
+    const r = await activateTenant({ request: ACTIVATE_REQUEST, query });
+    expect(r.ok).toBe(false);
+    expect(r.sqlState).toBe("22023");
+    expect(r.problem).not.toMatch(/Detail: secret/);
+  });
+
+  it("66 run --activate dials only activate_tenant_v1 and reports the pending invitation", async () => {
+    const query = vi.fn(async () => activateRow());
+    const out = [];
+    const code = await run({
+      argv: ACTIVATE_ARGV,
+      env,
+      connect: () => ({ query, end: vi.fn() }),
+      log: (l) => out.push(l),
+    });
+    expect(code).toBe(0);
+    expect(query).toHaveBeenCalledTimes(1);
+    expect(query.mock.calls[0][0]).toMatch(/toi_control\.activate_tenant_v1\(/);
+    const printed = out.join("\n");
+    expect(printed).toMatch(/activated tenant 9b8d0000-0000-4000-8000-000000000132/);
+    expect(printed).toMatch(/pending admin invitation for first-admin@act-one\.test/);
+    expect(printed).toMatch(/no email/i);
+    expect(printed).not.toContain("supersecretvalue");
+  });
+
+  it("67 a malformed admin address exits 2 without dialling", async () => {
+    const connect = vi.fn();
+    const out = [];
+    const code = await run({
+      argv: ["--activate", "--slug", "act-one", "--admin-email", "not-an-address",
+        "--reason", "owner activates", "--requested-by", "ops@terraoi.test"],
+      env,
+      connect,
+      log: (l) => out.push(l),
+    });
+    expect(code).toBe(2);
+    expect(connect).not.toHaveBeenCalled();
+    expect(out.join("\n")).toMatch(/admin-email/);
+  });
+
+  it("68 a plain provisioning run still only provisions and points the owner at --activate", async () => {
+    const query = vi.fn(async () => provisionRow({ organisation_id: ORG }));
+    const out = [];
+    const code = await run({
+      argv: BASE_ARGV,
+      env,
+      connect: () => ({ query, end: vi.fn() }),
+      log: (l) => out.push(l),
+    });
+    expect(code).toBe(0);
+    expect(query).toHaveBeenCalledTimes(1);
+    expect(query.mock.calls[0][0]).toMatch(/toi_control\.provision_tenant_v1\(/);
+    expect(out.join("\n")).toMatch(/--activate/);
   });
 });
