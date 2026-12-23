@@ -92,7 +92,8 @@ A box left open is not yet proven in full.
       organization are refused, and provisioning as a platform admin creates **no**
       `organisation_memberships` row, so that admin gets no tenant context and reads no tenant data —
       100 `66` `:605`, `67` `:607`, `68` `:611` (reserved slugs), `77` `:672`, `78` `:674` (host taken), `58`
-      `:578`, `65` `:603`, `79g` `:733` (no membership)
+      `:578`, `65` `:603`, `79g` `:733` (no membership). That the admin gets no context and reads no tenant
+      data is inferred from the missing row: no cited test tries it signed in as that admin
 - [x] negative: same file — another tenant sees no switch or lifecycle row, a `suspended` membership flips
       nothing, and a tenant admin cannot flip a platform or provider switch —
       100 `5` `:284`, `89` `:793`, `90` `:795` (no read), `91` `:808`, `92` `:810`, `93` `:812` (suspended), `8`

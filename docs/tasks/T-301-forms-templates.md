@@ -48,16 +48,14 @@ pgTAP runs only in CI's `database` job and Vitest in its `verify` job, both gree
 ([run 51223772264](https://github.com/TerraOI/TerraOI/actions/runs/51223772264)).
 A box left open is not yet proven in full.
 
-- [x] positive: `supabase/tests/database/080_forms.test.sql` — `submit_form_v1` writes exactly one
+- [ ] positive: `supabase/tests/database/080_forms.test.sql` — `submit_form_v1` writes exactly one
       submission, one `source_version` with structured values plus rendered text, and one outbox event in one
-      transaction, and the stored template version is the one validated —
-      080 `35` `:301`, `36` `:308`, `37` `:313`, `38` `:319`, `41` `:334`, `45` `:355`
-- [x] positive: `src/platform/forms/seeded-templates.test.ts` — at least two templates parse, one per seeded
-      service key (`uav-compliance`, `gpr`) as §7.6 requires, each bound to a publishable collection —
-      `seeded-templates.test.ts:21`, `:47`
+      transaction, and the stored template version is the one validated
+- [ ] positive: `src/platform/forms/seeded-templates.test.ts` — at least two templates parse, one per seeded
+      service key (`uav-compliance`, `gpr`) as §7.6 requires, each bound to a publishable collection
 - [x] positive: drafts are private to their author, and a correction creates a linked new submission instead
       of an in-place edit (§7.6 step 4) —
-      080 `50` `:395`, `51` `:400`, `139` `:1023` (private), `55` `:441`, `56` `:455`, `58` `:460`, `59` `:465`,
+      080 `50` `:396`, `51` `:401`, `139` `:1023` (private), `55` `:441`, `56` `:455`, `58` `:460`, `59` `:465`,
       `60` `:469` (correction)
 - [ ] negative: same pgTAP file — a company1 submission naming a company2 template or collection is refused
       by the composite FK (`23503`) and a company2 member sees no company1 row; a `client_confidential` Site A

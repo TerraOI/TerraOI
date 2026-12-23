@@ -83,14 +83,15 @@ A box left open is not yet proven in full.
       095 `11` `:127`, `12` `:133` (reserved before reconcile), `14` `:163`, `15` `:169` (released), `20` `:245`,
       `21` `:247` (usage settles), `22` `:255`, `23` `:257` (ambiguous stays billed at the full maximum). The
       maximum is input plus output per attempt, and each retry or fallback attempt takes its own reservation
-      before its call: `G/call.test.ts:504`, `:533`, `B/meter.test.ts:12`, `:128`
+      before its call: `G/call.test.ts:504`, `:533`, `B/meter.test.ts:12`, `:128`. No reservation, no call:
+      `G/call.test.ts:722`
 - [ ] positive: the audit row is written **before** the final frame — asserted through
       [T-104](./T-104-chat-skeleton.md)'s stream test, not internals — with expert and prompt versions, corpus
       generation, chain positions, tier answered and the matrix revision
 - [x] positive: free tiers are metered in units at zero cash cost, and exhausting an allowance reserves the next
       paid tier **before** calling it —
       `B/free-allowance.test.ts:10` (units, zero cash cost), `:26`, `:45`; `G/call.test.ts:641` (paid tier
-      reserved, free providers not called)
+      reserved, free providers not called), `:722` (no reservation, no call)
 - [ ] negative: N concurrent runs at the ceiling admit exactly the allowed number and no admitted reservation
       exceeds it (§14); tenant A's exhaustion never books, blocks or reads tenant B's account; another tenant or
       a `suspended` membership reads no budget or audit row; a spend view shows amounts, chain positions and

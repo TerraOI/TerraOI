@@ -41,10 +41,6 @@ ever created, and an `Answer` cannot represent one, so nothing durable is stored
 Protocol: [docs/contracts/chat-protocol.md](../../docs/contracts/chat-protocol.md).
 
 ## Acceptance tests (write first)
-Evidence added 2026-12-22: Vitest lines, which run in CI's `verify` job, green on main `8b47f449`
-([run 51223772264](https://github.com/TerraOI/TerraOI/actions/runs/51223772264)).
-A box left open is not yet proven in full.
-
 - [ ] positive: `src/platform/chat/conversation-list.test.ts` — history lists only the signed-in user's
       own conversations on this host; a second user on the same tenant sees none of them (§6.2)
 - [ ] positive: `src/app/api/evidence/[id]/route.test.ts` — opening citation [1] re-checks source
@@ -55,9 +51,8 @@ A box left open is not yet proven in full.
       `expertKey` is refused
 - [ ] negative: a citation whose source was revoked (T-213) or whose project membership was removed
       (T-214) is refused when opened: the answer text stays, the evidence link does not
-- [x] negative: `searching` with `retrievalMode: lexical_only` is shown as reduced search quality and
-      `tier_changed` shows chain-position wording only — no provider name or record id reaches the DOM —
-      `src/app/(tenant)/chat/chat-ux.test.tsx:257`, `:265`, `:134`
+- [ ] negative: `searching` with `retrievalMode: lexical_only` is shown as reduced search quality and
+      `tier_changed` shows chain-position wording only — no provider name or record id reaches the DOM
 - [ ] failure: a superseded version (quote and locators only), a forged evidence id, and an attachment still
       in `processing` each produce a safe state; the answer never claims an unread attachment was read
 

@@ -86,7 +86,8 @@ A box left open is not yet proven in full.
 - [x] positive: F34 drafts land as `agent_drafted` with expected source version and locator, excluded from
       scoring until an eligible reviewer approves them —
       `E/draft.test.ts:45` (`agent_drafted`, source version and locator), `:107` (not scored, not loaded);
-      approval 090 `13` `:109`, `14` `:119`, `15` `:128`, `16` `:133`
+      approval 090 `13` `:109`, `14` `:119`, `15` `:128`, `16` `:133`, tried on an `expert_written` case, not
+      an `agent_drafted` one
 - [x] negative: a `client_confidential` case produces **zero** DeepSeek/OpenRouter calls in the mock (§16), and
       an eval run never widens `narrowClearance` to make a case runnable —
       `E/run.test.ts:242`, `:275`, `E/ask-case-gateway.test.ts:245` (zero calls); `E/run.test.ts:155`, `:325`,
