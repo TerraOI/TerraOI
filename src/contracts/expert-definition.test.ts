@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { z } from "zod";
 
 import {
   DEFAULT_PLATFORM_CHAIN,
@@ -214,5 +215,32 @@ describe("chain order (plan §12.4: experts may shorten, never reorder)", () => 
         modelChains: { ...validExpert().modelChains, route: ["local_box", "claude"] },
       }),
     ).toThrow(/route chain/);
+  });
+});
+
+/** Every issue the parser raised; `toMatchObject` on the list also pins that there is no other one. */
+const issuesOf = (schema: z.ZodType, value: unknown) => schema.safeParse(value).error?.issues ?? [];
+
+describe("each guard on its own (T-002 audit: these removals used to survive)", () => {
+  it.each(["operational", "commercial"])("a %s expert needs at least a medium verifier (§12.1)", (riskClass) => {
+    expect(issuesOf(ExpertDefinition, { ...validExpert(), riskClass })).toEqual([]);
+    expect(issuesOf(ExpertDefinition, { ...validExpert(), riskClass, minVerifierTier: "small" })).toMatchObject([
+      {
+        path: ["minVerifierTier"],
+        message: "operational and commercial experts need at least a medium verifier tier (§12.1)",
+      },
+    ]);
+  });
+
+  it("a knowledge expert may state a small verifier tier", () => {
+    expect(ExpertDefinition.parse({ ...validExpert(), minVerifierTier: "small" }).minVerifierTier).toBe("small");
+  });
+
+  it.each(["limits", "promptTemplateRef", "modelChains"] as const)("%s rejects an unknown key", (field) => {
+    expect(issuesOf(ExpertDefinition, validExpert())).toEqual([]);
+    const value = { ...validExpert(), [field]: { ...validExpert()[field], extra: "x" } };
+    expect(issuesOf(ExpertDefinition, value)).toMatchObject([
+      { code: "unrecognized_keys", keys: ["extra"], path: [field] },
+    ]);
   });
 });

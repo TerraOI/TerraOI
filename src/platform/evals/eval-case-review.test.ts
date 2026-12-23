@@ -138,7 +138,7 @@ describe("getEvalCaseReview", () => {
     expect(sent[0]?.body).toEqual({ p_organisation_id: ORG, p_case_id: CASE_ID });
   });
 
-  it.each(["none", "revoked", "superseded"])("says when the case's source is %s", async (state) => {
+  it.each(["none", "revoked", "superseded", "evidence_outdated"])("says when the case's source state is %s", async (state) => {
     const { deps } = transport([{ ...DETAIL_ROW, source_state: state }]);
     const outcome = await getEvalCaseReview(CTX, TOKEN, CASE_ID, deps);
     expect(outcome.ok && outcome.case?.sourceState).toBe(state);
@@ -165,6 +165,12 @@ describe("getEvalCaseReview", () => {
       rating: "suggest_correction",
       correction: "Synthetic correction.",
     });
+  });
+
+  it("accepts the id in upper case, as a link may carry it: the row comes back in lower case", async () => {
+    const { deps } = transport([DETAIL_ROW]);
+    const outcome = await getEvalCaseReview(CTX, TOKEN, CASE_ID.toUpperCase(), deps);
+    expect(outcome.ok && outcome.case?.id).toBe(CASE_ID);
   });
 
   it("answers null for no row, the one answer for absent and withheld cases", async () => {
@@ -258,6 +264,11 @@ describe("listEvalCasesForReview", () => {
 
   it("fails closed when any row is malformed, rather than dropping it", async () => {
     const { deps } = transport([LIST_ROW, { ...LIST_ROW, question: null }]);
+    expect(await listEvalCasesForReview(CTX, TOKEN, null, deps)).toEqual(BACKEND_FAILURE);
+  });
+
+  it("fails closed when a row carries a column it does not know", async () => {
+    const { deps } = transport([{ ...LIST_ROW, organisation_id: ORG }]);
     expect(await listEvalCasesForReview(CTX, TOKEN, null, deps)).toEqual(BACKEND_FAILURE);
   });
 

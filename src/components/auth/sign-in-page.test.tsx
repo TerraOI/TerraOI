@@ -50,6 +50,25 @@ describe("SignInPage methods", () => {
     expect(screen.getByLabelText("Work email")).toBeTruthy();
   });
 
+  // T-131 box 4: the password wiring is passed in, so only `enabledMethods` can keep the option out.
+  it.each([
+    ["a function action", noop],
+    ["a string action", "/auth/password"],
+  ] as const)("offers no password option when only magic link is enabled, even with %s wired", (_label, passwordAction) => {
+    const { container } = render(
+      <SignInPage {...props({ enabledMethods: ["magic_link"], passwordAction, csrfToken: "csrf-abc" })} />,
+    );
+    expect(screen.queryByText("Use a password instead")).toBeNull();
+    expect(screen.queryByLabelText("Password")).toBeNull();
+    expect(container.querySelector('input[type="password"]')).toBeNull();
+    expect(container.querySelector('form[action="/auth/password"]')).toBeNull();
+    // The magic-link form is the only form on the page: no Microsoft form, no password form.
+    expect(container.querySelectorAll("form")).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "Sign in with Microsoft" })).toBeNull();
+    expect(screen.queryByText("or")).toBeNull();
+    expect(screen.getByLabelText("Work email")).toBeTruthy();
+  });
+
   it("does not render a method whose action is missing", () => {
     render(<SignInPage {...props({ enabledMethods: ["magic_link", "password"], passwordAction: undefined })} />);
     expect(screen.queryByText("Use a password instead")).toBeNull();

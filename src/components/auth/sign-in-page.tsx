@@ -1,5 +1,6 @@
 import { AuthShell } from "./auth-shell";
 import { isUsableAction } from "./form-action";
+import { LegalLink } from "./legal-link";
 import { MagicLinkForm } from "./magic-link-form";
 import { MicrosoftButton } from "./method-buttons";
 import { PasswordForm } from "./password-form";
@@ -45,6 +46,8 @@ export function SignInPage({
       )}
 
       <StatusMessage status={status} />
+
+      <LegalLink />
     </AuthShell>
   );
 }

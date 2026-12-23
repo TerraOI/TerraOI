@@ -1,7 +1,7 @@
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 
 import { buildIdentityPorts, type IdentityEnv, type IdentityPorts } from "@/platform/identity/adapters";
-import { readLiveSessionTokens, readSession } from "@/platform/identity/session";
+import { readLiveSessionTokens, readSession, tenantFailureForTokenRejection } from "@/platform/identity/session";
 import type { HostAdapterOptions } from "@/platform/tenancy/host";
 import { requestHost } from "@/platform/tenancy/host";
 import { pageRoutedHost, resolvePageTenantContext } from "@/platform/tenancy/page-host";
@@ -13,10 +13,11 @@ import {
 } from "@/platform/tenancy/resolve-tenant-context";
 import type { TenantContext } from "@/contracts/tenant-context";
 
-import { NOT_WIRED_SEARCH, type CorpusSearch, type GatewayBundle } from "./deps";
+import type { GatewayBundle } from "./deps";
 import { createChatExpertCatalog } from "./expert-catalog";
 import type { ChatHttpDeps, ChatSessionRead } from "./http";
 import type { ChatRunDeps } from "./run-chat";
+import { createChatCorpusSearch } from "./search";
 import { createChatStore } from "./store";
 import { chatPostgrestBase } from "./postgrest-base";
 
@@ -25,10 +26,9 @@ import { chatPostgrestBase } from "./postgrest-base";
  * lives in `http.ts`, `run-chat.ts`, `store.ts` and the migration — but three absences are recorded
  * here, because a reader of the wiring has to be able to see what this deployment cannot do yet:
  *
- * 1. **No corpus search** (`NOT_WIRED_SEARCH`): T-114's `search_corpus_v1` and its client
- *    (`src/platform/retrieval/search-corpus.ts`) are merged, but chat does not call them yet — that is
- *    T-117 PR-2, blocked on D-6 and D-13. Until then every turn resolves to no packs. Fail closed,
- *    labelled `not_wired`.
+ * 1. **No collections to search**: corpus search is wired (`search.ts`, T-117 PR-2), but the in-code
+ *    expert has no collection bindings until T-117 PR-3c reads the release. Until then every search is
+ *    refused before it is dialled, labelled `not_wired`, and the turn ends `unavailable`.
  * 2. **No gateway bundle** (`chatGatewayBundle` returns `null`): the provider factories belong to the
  *    gateway packet and its own boundary test forbids importing them anywhere else
  *    (`provider-boundary.test.ts`), so chat cannot assemble one. The production `GatewayDeps` builder
@@ -127,7 +127,9 @@ export function buildSessionReader(
         provider: ports.tokenRefresher(),
         skewSeconds: CHAT_TOKEN_MARGIN_SECONDS,
       });
-      if (tokens.ok) accessToken = tokens.tokens.accessToken;
+      // #641 rule 5: a refusal asks for a sign-in (401), a fault says temporarily unavailable (503).
+      if (!tokens.ok) return { ok: false, reason: tenantFailureForTokenRejection(tokens.reason) };
+      accessToken = tokens.tokens.accessToken;
     }
 
     const store: TenancyStore = {
@@ -171,12 +173,13 @@ export async function readChatPageState(
   pageHeaders: Headers,
   env: Partial<ChatEnv> = chatEnv(),
   hostOptions: HostAdapterOptions = DEV_HOST_OPTIONS,
+  // Test-only seam, as in `buildSessionReader`: production passes nothing.
+  ports: ChatSessionPorts = buildIdentityPorts(env),
 ): Promise<ChatPageState> {
   const routedHost = pageRoutedHost(pageHeaders);
   const host = requestHost({ url: routedHost === null ? "invalid:" : `https://${routedHost}/` }, hostOptions);
   if (host === null) return { kind: "blocked", reason: "missing_host", message: SAFE_FAILURE_MESSAGE.missing_host };
 
-  const ports = buildIdentityPorts(env);
   const sessionStore = ports.sessionStore();
   const cookieHeader = pageHeaders.get("cookie");
 
@@ -190,6 +193,8 @@ export async function readChatPageState(
       if (cipher !== null) {
         const tokens = await readLiveSessionTokens({ cookieHeader, host, now: ports.now(), store: sessionStore, cipher, provider: ports.tokenRefresher() });
         if (tokens.ok) accessToken = tokens.tokens.accessToken;
+        // #641 rule 5: a refusal is signed out (no_session). A fault stays backend_failure below.
+        else if (tenantFailureForTokenRejection(tokens.reason) === "no_session") userId = null;
       }
     }
   }
@@ -221,10 +226,6 @@ export function chatGatewayBundle(): GatewayBundle | null {
   return null;
 }
 
-export function chatSearch(): CorpusSearch {
-  return NOT_WIRED_SEARCH;
-}
-
 export function buildChatHttpDeps(
   env: Partial<ChatEnv>,
   options: { hostOptions?: HostAdapterOptions; waitUntil?: (task: Promise<unknown>) => void } = {},
@@ -249,7 +250,7 @@ export function buildChatHttpDeps(
       // Per request, per context: the only user credential that can reach Postgres is this caller's own;
       // the publishable key beside it is the gateway's, not an identity (#366 ruling, FAQ-0027).
       store: createChatStore({ accessToken }, { postgrestBaseUrl, publishableKey: env.SUPABASE_ANON_KEY }),
-      search: chatSearch(),
+      search: createChatCorpusSearch({ accessToken }, { postgrestBaseUrl, publishableKey: env.SUPABASE_ANON_KEY }),
       gateway,
     }),
   };

@@ -21,13 +21,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Nothing below uses git credentials, and pnpm install runs lifecycle scripts: do not
           # leave the token in .git/config for them.
           persist-credentials: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
           cache: pnpm
@@ -40,6 +40,12 @@ jobs:
       - run: pnpm build
       - name: Workers build (OpenNext)
         run: pnpm cf:build
+      # The staging deploy pushes the schema before it bundles this Worker, so a bundling error must
+      # fail here first. --dry-run bundles and stops: no login, no secret, no upload.
+      - name: Release preflight (extraction Worker, staging env)
+        run: node scripts/check-release-preflight.mjs --env staging --config workers/wrangler.jsonc
+      - name: Extraction Worker bundle (dry run)
+        run: pnpm exec wrangler deploy --dry-run --config workers/wrangler.jsonc --env staging
 
   # #538: a PR's `migrations` check compares it with main as it was when the PR last ran. This job
   # re-checks what each push to main added against main before the push, so an out-of-order merge
@@ -50,13 +56,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           # Nothing below uses git credentials (the migration check only reads local history): do
           # not leave the token in .git/config.
           persist-credentials: false
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
       - name: Migrations this push added sort after everything main already had
@@ -70,13 +76,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Nothing below uses git credentials, and pnpm install runs lifecycle scripts: do not
           # leave the token in .git/config for them.
           persist-credentials: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
           cache: pnpm
@@ -109,7 +115,7 @@ jobs:
       # CI never commits; the builder (or, for the first copy, the supervisor) does.
       - name: Upload regenerated database types
         if: always() && (steps.types.outcome == 'failure' || steps.types.outputs.bootstrap == 'true')
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: database-types
           path: src/contracts/database.types.ts

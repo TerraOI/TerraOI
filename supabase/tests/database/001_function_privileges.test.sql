@@ -191,6 +191,9 @@ select is_empty($$
            -- querying role (it answers only about the caller's own open session).
            ('public.find_upload_session_v1(uuid, uuid)'::regprocedure),
            ('public.user_may_access_knowledge_object(text)'::regprocedure),
+           -- T-211 (`20261223110000_upload_status_read.sql`): the uploader's own status read (SECURITY
+           -- INVOKER, `p_organisation_id` first). 043.
+           ('public.knowledge_upload_status_v1(uuid, uuid)'::regprocedure),
            ('public.create_collection_v1(uuid, text, text, text, uuid, text)'::regprocedure),
            ('public.update_collection_v1(uuid, uuid, text)'::regprocedure),
            ('public.load_public_brand(text)'::regprocedure),
@@ -262,7 +265,7 @@ select is_empty($$
            ('public.review_eval_case_v1(uuid, uuid, text, jsonb)'::regprocedure),
            ('public.list_eval_cases_v1(uuid, text)'::regprocedure),
            ('public.export_approved_eval_cases_v1(uuid)'::regprocedure),
-           -- T-312 for T-303 (`20261223073000_eval_case_source_readability.sql`, #306, ADR-0016): the scoped
+           -- T-312 for T-303 (`20261223130000_eval_case_source_readability.sql`, #306, ADR-0016): the scoped
            -- case detail read (`p_organisation_id` first), and the source predicate, which RLS executes as
            -- the querying role (it answers only about the caller's own access). 091.
            ('public.get_eval_case_review_v1(uuid, uuid)'::regprocedure),

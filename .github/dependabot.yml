@@ -1,0 +1,23 @@
+# Update PRs for the SHA-pinned actions in .github/workflows (#657). GitHub Actions only: npm
+# packages are not covered. Dependabot rewrites the SHA and the version comment beside it;
+# scripts/workflow-pins.test.mjs fails if either goes missing.
+# Every PR it opens touches .github/, a protected path, so it merges only with a supervisor's
+# approval on its final commit (AGENTS.md section 3). A rebase after approval needs a new approval.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: / # Dependabot reads .github/workflows from here.
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 3
+    # The repository's labels are listed in labels.json, and none of them fits an update PR.
+    labels: []
+    # Minor and patch updates share one PR; a major update gets its own.
+    groups:
+      actions:
+        patterns:
+          - "*"
+        update-types:
+          - minor
+          - patch

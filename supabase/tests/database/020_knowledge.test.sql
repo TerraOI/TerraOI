@@ -16,7 +16,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(79);
+select plan(102);
 
 -- ---------------------------------------------------------------- helpers
 create function pg_temp.try_scope(p_organisation_id uuid) returns text
@@ -289,6 +289,83 @@ begin
 end;
 $fn$;
 
+-- One statement per verb against any knowledge table. The write verbs touch no row and read at most
+-- `id`, which every member may select, so a 42501 from them is the missing write privilege and
+-- nothing else. 'select' is the control that the helper and the caller's scope work at all.
+create function pg_temp.try_write(p_table text, p_verb text) returns text
+language plpgsql security invoker as $fn$
+begin
+  begin
+    case p_verb
+      when 'select' then execute format('select count(*) from public.%I', p_table);
+      when 'insert' then execute format('insert into public.%I default values', p_table);
+      when 'update' then execute format('update public.%I set id = id where false', p_table);
+      when 'delete' then execute format('delete from public.%I where false', p_table);
+      else raise exception 'unknown verb %', p_verb;
+    end case;
+    return 'ok';
+  exception when others then
+    return sqlstate::text;
+  end;
+end;
+$fn$;
+
+create function pg_temp.try_version_payload(p_source_version_id uuid, p_payload jsonb) returns text
+language plpgsql security invoker as $fn$
+begin
+  begin
+    update public.source_versions set payload = p_payload where id = p_source_version_id;
+    return 'ok';
+  exception when others then
+    return sqlstate::text;
+  end;
+end;
+$fn$;
+
+-- A capture that names its payload and its starting state, which try_version_insert leaves to defaults.
+create function pg_temp.try_version_insert_full(p_id uuid, p_organisation_id uuid, p_source_id uuid,
+                                                p_collection_id uuid, p_version_number int,
+                                                p_uploaded_by uuid, p_content_hash text,
+                                                p_data_class text, p_state text, p_payload jsonb) returns text
+language plpgsql security invoker as $fn$
+begin
+  begin
+    insert into public.source_versions (id, organisation_id, source_id, collection_id, version_number,
+                                        uploaded_by, data_class, content_hash, object_ref, state, payload)
+      values (p_id, p_organisation_id, p_source_id, p_collection_id, p_version_number,
+              p_uploaded_by, p_data_class, p_content_hash,
+              'knowledge/fixture/probe-source/v' || p_version_number || '.json', p_state, p_payload);
+    return 'ok';
+  exception when others then
+    return sqlstate::text;
+  end;
+end;
+$fn$;
+
+create function pg_temp.try_chunk_class(p_chunk_id uuid, p_data_class text) returns text
+language plpgsql security invoker as $fn$
+begin
+  begin
+    update public.knowledge_chunks set data_class = p_data_class where id = p_chunk_id;
+    return 'ok';
+  exception when others then
+    return sqlstate::text;
+  end;
+end;
+$fn$;
+
+create function pg_temp.try_index_cleared_for(p_index_id uuid, p_cleared_for text[]) returns text
+language plpgsql security invoker as $fn$
+begin
+  begin
+    update public.embedding_indexes set cleared_for = p_cleared_for where id = p_index_id;
+    return 'ok';
+  exception when others then
+    return sqlstate::text;
+  end;
+end;
+$fn$;
+
 -- A 1024-component vector, matching the dimensions the fixture index pins (§12.4).
 create function pg_temp.pinned_vector() returns text language plpgsql security invoker as $fn$
 begin
@@ -303,6 +380,7 @@ create temp table t_src (case_name text, id uuid, organisation_id uuid);
 create temp table t_chunk (case_name text, id uuid, organisation_id uuid);
 create temp table t_out (case_name text, result text);
 create temp table t_count (case_name text, n int);
+create temp table t_write (tbl text, verb text, result text);
 reset role;
 
 -- ---------------------------------------------------------------- 1-10 schema shape and guardrails
@@ -741,6 +819,155 @@ select is((select result from t_out where case_name = 'job_restricted'), '23514'
   '78 restricted content cannot be enqueued for ingestion in M1, in SQL as well as in the payload schema (§12.4)');
 select is((select result from t_out where case_name = 'job_duplicate_stage'), '23505',
   '79 a duplicate delivery of the same stage cannot create a second job row: the idempotency key absorbs it (§7.5)');
+
+-- ---------------------------------------------------------------- 80-86 no write privilege on any of the eight tables
+-- Tests 6 and 7 name seven table and privilege pairs. These cover all eight tables and every write
+-- privilege, in the catalog and by attempt (T-111 box 3, #13(1), FAQ-0004). The caller is company1's
+-- owner, the highest tenant role, inside the company1 scope: no role level opens a table write.
+select is((select string_agg(r.rolname || ':' || t.tbl || ':' || p.priv, ' ' order by r.rolname, t.tbl, p.priv)
+             from (values ('anon'), ('authenticated')) r(rolname)
+            cross join (values ('knowledge_collections'), ('knowledge_sources'), ('source_versions'),
+                               ('knowledge_chunks'), ('embedding_indexes'), ('chunk_embeddings'),
+                               ('ingestion_jobs'), ('outbox_events')) t(tbl)
+            cross join (values ('insert'), ('update'), ('delete'), ('truncate')) p(priv)
+            where has_table_privilege(r.rolname::name, 'public.' || t.tbl, p.priv)),
+  null::text,
+  '80 neither request role holds INSERT, UPDATE, DELETE or TRUNCATE on any of the eight knowledge tables (#13(1), FAQ-0004)');
+
+select is((select string_agg(r.rolname || ':' || t.tbl || ':' || p.priv, ' ' order by r.rolname, t.tbl, p.priv)
+             from (values ('anon'), ('authenticated')) r(rolname)
+            cross join (values ('knowledge_collections'), ('knowledge_sources'), ('source_versions'),
+                               ('knowledge_chunks'), ('embedding_indexes'), ('chunk_embeddings'),
+                               ('ingestion_jobs'), ('outbox_events')) t(tbl)
+            cross join (values ('insert'), ('update')) p(priv)
+            where has_any_column_privilege(r.rolname::name, 'public.' || t.tbl, p.priv)),
+  null::text,
+  '81 and no column-level INSERT or UPDATE either, so the column grants on embedding_indexes and ingestion_jobs stay read-only');
+
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+insert into t_out values ('scope_writer', pg_temp.try_scope('11111111-1111-4111-8111-111111111111'));
+insert into t_write
+  select t.tbl, v.verb, pg_temp.try_write(t.tbl, v.verb)
+    from (values ('knowledge_collections'), ('knowledge_sources'), ('source_versions'),
+                 ('knowledge_chunks'), ('embedding_indexes'), ('chunk_embeddings'),
+                 ('ingestion_jobs'), ('outbox_events')) t(tbl)
+   cross join (values ('select'), ('insert'), ('update'), ('delete')) v(verb);
+reset role;
+
+select is((select result from t_out where case_name = 'scope_writer'), 'ok',
+  '82 control: the caller is an active company1 owner inside the company1 scope');
+select is((select string_agg(tbl || '=' || result, ' ' order by tbl) from t_write where verb = 'select'),
+  'chunk_embeddings=ok embedding_indexes=ok ingestion_jobs=ok knowledge_chunks=ok knowledge_collections=ok knowledge_sources=ok outbox_events=ok source_versions=ok',
+  '83 control: that member reads all eight tables through the same helper, so a 42501 below is the write privilege');
+select is((select string_agg(tbl || '=' || result, ' ' order by tbl) from t_write where verb = 'insert'),
+  'chunk_embeddings=42501 embedding_indexes=42501 ingestion_jobs=42501 knowledge_chunks=42501 knowledge_collections=42501 knowledge_sources=42501 outbox_events=42501 source_versions=42501',
+  '84 an INSERT by a member is refused with 42501 on each of the eight knowledge tables');
+select is((select string_agg(tbl || '=' || result, ' ' order by tbl) from t_write where verb = 'update'),
+  'chunk_embeddings=42501 embedding_indexes=42501 ingestion_jobs=42501 knowledge_chunks=42501 knowledge_collections=42501 knowledge_sources=42501 outbox_events=42501 source_versions=42501',
+  '85 an UPDATE by a member is refused with 42501 on each of the eight knowledge tables');
+select is((select string_agg(tbl || '=' || result, ' ' order by tbl) from t_write where verb = 'delete'),
+  'chunk_embeddings=42501 embedding_indexes=42501 ingestion_jobs=42501 knowledge_chunks=42501 knowledge_collections=42501 knowledge_sources=42501 outbox_events=42501 source_versions=42501',
+  '86 a DELETE by a member is refused with 42501 on each of the eight knowledge tables');
+
+-- ---------------------------------------------------------------- 87-92 a version's payload is immutable
+-- Tests 60 and 61 cover text and hash; payload is the third column T-111 box 6 names. As the
+-- migration owner, so the trigger is what refuses (a member is already stopped by test 85).
+-- The seeded versions carry no payload, so one probe version is captured with one.
+insert into t_out values
+  ('payload_set', pg_temp.try_version_payload('71000000-0000-4000-8000-000000000002',
+      '{"ocr_confidence": 0.42}'::jsonb)),
+  ('payload_capture', pg_temp.try_version_insert_full('79000000-0000-4000-8000-000000000002',
+      '11111111-1111-4111-8111-111111111111', '61000000-0000-4000-8000-000000000002',
+      '51000000-0000-4000-8000-000000000002', 2, '00000000-0000-4000-8000-0000000000a1',
+      '5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c', 'client_confidential',
+      'received', '{"ocr_confidence": 0.91}'::jsonb));
+insert into t_out values
+  ('payload_rewrite', pg_temp.try_version_payload('79000000-0000-4000-8000-000000000002',
+      '{"ocr_confidence": 0.99}'::jsonb)),
+  ('payload_clear', pg_temp.try_version_payload('79000000-0000-4000-8000-000000000002', null)),
+  ('payload_kept_state_moves', pg_temp.try_version_state('79000000-0000-4000-8000-000000000002', 'validating'));
+
+select is((select result from t_out where case_name = 'payload_set'), '23514',
+  '87 a payload cannot be added to a captured version afterwards (§7.2)');
+select is((select result from t_out where case_name = 'payload_capture'), 'ok',
+  '88 control: a version may carry a payload from capture');
+select is((select result from t_out where case_name = 'payload_rewrite'), '23514',
+  '89 rewriting a source version''s payload is refused: corrections are new versions (§7.2)');
+select is((select result from t_out where case_name = 'payload_clear'), '23514',
+  '90 clearing the payload is refused too');
+select is((select result from t_out where case_name = 'payload_kept_state_moves'), 'ok',
+  '91 control: the same row still accepts a state change, so 89 and 90 are the payload rule and not a frozen row');
+select is((select payload from public.source_versions where id = '79000000-0000-4000-8000-000000000002'),
+  '{"ocr_confidence": 0.91}'::jsonb,
+  '92 and the payload it was captured with is the payload it still has');
+
+-- ---------------------------------------------------------------- 93-99 restricted is never embedded
+-- chunk_embeddings_guard checks a chunk's class against the generation's cleared_for (test 72) and
+-- has no rule of its own for restricted. What keeps restricted out of an index is that no chunk can
+-- carry the class. To show that, the generation is first cleared for all four classes, restricted
+-- included: every refusal below then comes from the class rule, none from the clearance gate
+-- (T-111 box 7, #6, ADR-0007, §12.4).
+insert into t_out values
+  ('index_cleared_all', pg_temp.try_index_cleared_for('91000000-0000-4000-8000-000000000001',
+      array['public', 'internal', 'client_confidential', 'restricted']::text[]));
+insert into t_out values
+  ('embed_confidential_cleared', pg_temp.try_embedding('11111111-1111-4111-8111-111111111111',
+      '91000000-0000-4000-8000-000000000001', '81000000-0000-4000-8000-000000000004', 1, pg_temp.pinned_vector())),
+  ('chunk_restricted_new', pg_temp.try_chunk('11111111-1111-4111-8111-111111111111',
+      '71000000-0000-4000-8000-000000000002', 'restricted', 907, '{"page": 1}'::jsonb)),
+  ('chunk_restricted_raise', pg_temp.try_chunk_class('81000000-0000-4000-8000-000000000005', 'restricted')),
+  ('chunk_restricted_raise_embedded', pg_temp.try_chunk_class('81000000-0000-4000-8000-000000000004', 'restricted')),
+  ('version_restricted_raise', pg_temp.try_version_class('71000000-0000-4000-8000-000000000002', 'restricted'));
+
+select is((select result from t_out where case_name = 'index_cleared_all'), 'ok',
+  '93 control: an index row can be cleared for all four classes, so nothing below is refused by the clearance gate');
+select is((select result from t_out where case_name = 'embed_confidential_cleared'), 'ok',
+  '94 control: the client_confidential chunk refused in 72 now embeds, so the wider clearance is in force');
+select is((select result from t_out where case_name = 'chunk_restricted_new'), '23514',
+  '95 a restricted chunk cannot be written even under an index cleared for restricted, so there is nothing to embed (§12.4, §15.0)');
+select is((select result from t_out where case_name = 'chunk_restricted_raise'), '23514',
+  '96 a chunk cannot be raised to restricted: raising is allowed, but only up to client_confidential');
+select is((select result from t_out where case_name = 'chunk_restricted_raise_embedded'), '23514',
+  '97 a chunk that already has a vector cannot be raised to restricted, so no stored vector becomes a restricted one');
+select is((select result from t_out where case_name = 'version_restricted_raise'), '23514',
+  '98 nor can its source version be raised to restricted');
+select is((select count(*)::int from public.knowledge_chunks where data_class = 'restricted')
+          + (select count(*)::int
+               from public.chunk_embeddings e
+               join public.knowledge_chunks c on c.id = e.chunk_id and c.organisation_id = e.organisation_id
+              where c.data_class = 'restricted'), 0::int,
+  '99 after all of that no tenant holds a restricted chunk or a vector for one');
+
+-- ---------------------------------------------------------------- 100-102 the state set, value by value
+-- Test 67 shows one made-up state is refused. This reads the CHECK itself and compares it, in order,
+-- with the list in T-111 box 8, plan §7.2 and docs/contracts/knowledge-and-jobs.md.
+select is((select string_agg(m.lit[1], ',' order by m.ord)
+             from pg_constraint con
+             join pg_class c on c.oid = con.conrelid
+             join pg_namespace n on n.oid = c.relnamespace
+            cross join lateral regexp_matches(pg_get_constraintdef(con.oid), '''([a-z_]+)''::text', 'g')
+                               with ordinality as m(lit, ord)
+            where n.nspname = 'public' and c.relname = 'source_versions'
+              and con.contype = 'c' and con.conname = 'source_versions_state_check'),
+  'received,validating,extracting,indexing,awaiting_review,published,quarantined,failed,superseded,revoked,deleting,deleted',
+  '100 the state CHECK holds exactly the twelve documented states: the six of the main path in order, then the six exits (§7.2)');
+
+select is((select pg_get_expr(d.adbin, d.adrelid)
+             from pg_attrdef d
+             join pg_attribute a on a.attrelid = d.adrelid and a.attnum = d.adnum
+            where d.adrelid = 'public.source_versions'::regclass and a.attname = 'state'),
+  '''received''::text',
+  '101 a version with no state given starts at received, the head of the path');
+
+insert into t_out values
+  ('state_out_of_set_insert', pg_temp.try_version_insert_full('79000000-0000-4000-8000-000000000003',
+      '11111111-1111-4111-8111-111111111111', '61000000-0000-4000-8000-000000000002',
+      '51000000-0000-4000-8000-000000000002', 3, '00000000-0000-4000-8000-0000000000a1',
+      '6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d', 'client_confidential',
+      'processed', null));
+select is((select result from t_out where case_name = 'state_out_of_set_insert'), '23514',
+  '102 an out-of-set state is refused at capture as well as on update (67)');
 
 select * from finish();
 rollback;

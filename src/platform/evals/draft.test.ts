@@ -12,6 +12,7 @@ import {
 } from "./draft";
 import { loadApprovedEvalCases } from "./load-cases";
 import { runExpertEval } from "./run";
+import { ExpertKey } from "@/contracts/keys";
 
 /**
  * T-312 F34: draftEvalCases from published collection versions (plan §14.1 step 1).
@@ -44,7 +45,7 @@ function published(overrides: Partial<PublishedSourceVersion> = {}): PublishedSo
 describe("draftEvalCases (F34)", () => {
   it("drafts agent_drafted cases with expected source version/locator from readable collections only", () => {
     const drafts = draftEvalCases({
-      expertKey: "uav-expert",
+      expertKey: ExpertKey.parse("uav-expert"),
       readableCollectionIds: new Set([COLLECTION_A]),
       publishedVersions: [
         published(),
@@ -82,7 +83,7 @@ describe("draftEvalCases (F34)", () => {
 
   it("produces zero drafts when the expert cannot read any published collection", () => {
     const drafts = draftEvalCases({
-      expertKey: "gpr-expert",
+      expertKey: ExpertKey.parse("gpr-expert"),
       readableCollectionIds: new Set(),
       publishedVersions: [published()],
       draftedBy: "agent (T-312 F34)",
@@ -93,7 +94,7 @@ describe("draftEvalCases (F34)", () => {
 
   it("never invents a case for a collection outside the readable set (cross-tenant / ACL)", () => {
     const drafts = draftEvalCases({
-      expertKey: "uav-expert",
+      expertKey: ExpertKey.parse("uav-expert"),
       readableCollectionIds: new Set([COLLECTION_A]),
       publishedVersions: [
         published({ collectionId: COLLECTION_B, fixtureId: "SYNTH-COMPANY2-DOC" }),
@@ -106,7 +107,7 @@ describe("draftEvalCases (F34)", () => {
 
   it("F35 ignores F34 drafts until an eligible reviewer approves them", async () => {
     const drafts = draftEvalCases({
-      expertKey: "uav-expert",
+      expertKey: ExpertKey.parse("uav-expert"),
       readableCollectionIds: new Set([COLLECTION_A]),
       publishedVersions: [published()],
       draftedBy: "agent (T-312 F34)",
@@ -117,7 +118,7 @@ describe("draftEvalCases (F34)", () => {
     // runExpertEval is async since #242; the refusal is a rejected promise.
     await expect(
       runExpertEval({
-        expertKey: "uav-expert",
+        expertKey: ExpertKey.parse("uav-expert"),
         expertVersion: "ev-0001",
         chainConfig: { compose: ["local_box"] },
         corpusGeneration: "cg-0001",
@@ -133,7 +134,7 @@ describe("draftEvalCases (F34)", () => {
       for (const draft of drafts) {
         writeFileSync(join(draftsDir, `${draft.caseId}.json`), `${JSON.stringify(draft, null, 2)}\n`);
       }
-      expect(loadApprovedEvalCases(root, "uav-expert")).toEqual([]);
+      expect(loadApprovedEvalCases(root, ExpertKey.parse("uav-expert"))).toEqual([]);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -142,7 +143,7 @@ describe("draftEvalCases (F34)", () => {
   it("refuses a published version whose fixture id is not SYNTH-shaped (AGENTS.md §4.7)", () => {
     expect(() =>
       draftEvalCases({
-        expertKey: "uav-expert",
+        expertKey: ExpertKey.parse("uav-expert"),
         readableCollectionIds: new Set([COLLECTION_A]),
         publishedVersions: [published({ fixtureId: "REAL-CLIENT-DOC" })],
         draftedBy: "agent (T-312 F34)",
