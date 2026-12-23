@@ -1,7 +1,7 @@
 import type { CaseReviewCase, CaseReviewDetail } from "@/components/evals/case-review";
 import { SOURCE_STATE_LABEL } from "@/components/evals/labels";
 import { EvalCase } from "@/contracts/eval-case";
-import type { EvalCaseReview, ReviewedEvalCasePayload } from "@/platform/evals/eval-case-review";
+import type { EvalCaseReview, EvalCaseSourceState, ReviewedEvalCasePayload } from "@/platform/evals/eval-case-review";
 import { exportedCaseToEvalCaseJson } from "@/platform/evals/export-approved-cases";
 
 /**
@@ -21,11 +21,31 @@ export interface DecisionBlock {
   message: string;
 }
 
-/** SQL returned the case for review because a source it names was revoked or superseded (ADR-0016). */
-const sourceNotCurrent = ({ sourceState }: EvalCaseReview) => sourceState === "revoked" || sourceState === "superseded";
+const SOURCE_CHANGED = "the source of the case has changed since";
 
 /**
- * Why this member may not decide this case, or null. Once the source is not current, only an earlier
+ * The states in which SQL returns a case for review and `review_eval_case_v1` refuses to approve it
+ * (ADR-0016, ADR-0018): why it cannot be approved, and why an earlier approval no longer counts. The
+ * evidence may never have held on a draft, so its sentences do not say what changed.
+ */
+const RETURNED: Record<Exclude<EvalCaseSourceState, "none" | "current">, { refusal: string; lapsed: string }> = {
+  revoked: { refusal: "The source of this case was revoked, so it cannot be approved.", lapsed: SOURCE_CHANGED },
+  superseded: {
+    refusal: "The source of this case was replaced by a newer version, so it cannot be approved.",
+    lapsed: SOURCE_CHANGED,
+  },
+  evidence_outdated: {
+    refusal:
+      "The evidence attached to this case does not hold now, so it cannot be approved here. The data class of its source may have been raised.",
+    lapsed: "the evidence attached to the case does not hold now",
+  },
+};
+
+const returnedForReview = ({ sourceState }: EvalCaseReview) =>
+  sourceState === "none" || sourceState === "current" ? null : RETURNED[sourceState];
+
+/**
+ * Why this member may not decide this case, or null. Once SQL has returned the case, only an earlier
  * rejection blocks: the case can still be rejected, and `approvalBlock` refuses the approval. Otherwise
  * any earlier decision blocks a second one, the strict reading of the packet while #674 is open:
  * `review_eval_case_v1` itself would overwrite it.
@@ -34,7 +54,7 @@ export function decisionBlock(evalCase: EvalCaseReview, userId: string): Decisio
   if (evalCase.createdBy === userId) {
     return { code: "own_draft", message: "You drafted this case, so you cannot decide it." };
   }
-  if (sourceNotCurrent(evalCase) && evalCase.latestReview?.decision !== "reject") return null;
+  if (returnedForReview(evalCase) !== null && evalCase.latestReview?.decision !== "reject") return null;
   if (evalCase.status !== "approved" && evalCase.latestReview?.decision === "edit") {
     return {
       code: "edit_not_applied",
@@ -127,18 +147,13 @@ const isKnownField = (field: string): field is keyof typeof FIELD_WORDS => Objec
  * Approving a case the contract refuses would only lock it. The contract decides for every case that
  * can be exported. A pilot draft never is, and has no answer points, source or evidence by design
  * (#102), so neither the contract nor the evidence rule applies to it (owner's ruling, 2026-12-22).
- * The checks before that still do: a source that is not current, answer points without a source, and a
+ * The checks before that still do: a returned case, answer points without a source, and a
  * citation mark on a refusal. Only a hand-made pilot payload can fail those.
  */
 export function approvalBlock(evalCase: EvalCaseReview): ApprovalBlock | null {
-  const { payload, sourceState } = evalCase;
-  if (sourceNotCurrent(evalCase)) {
-    const change = sourceState === "revoked" ? "revoked" : "replaced by a newer version";
-    return {
-      code: "source_not_current",
-      message: `The source of this case was ${change}, so it cannot be approved.`,
-    };
-  }
+  const { payload } = evalCase;
+  const returned = returnedForReview(evalCase);
+  if (returned !== null) return { code: "source_not_current", message: returned.refusal };
   const pilot = evalCase.origin === "pilot";
   const hasPoints = (payload.expectedAnswerPoints ?? []).length > 0;
   if (!pilot && !hasPoints) {
@@ -226,12 +241,12 @@ function latestReview(evalCase: EvalCaseReview, userId: string): CaseReviewCase[
   const { latestReview: review } = evalCase;
   if (review === null) return null;
   const { reason } = review.edits;
-  const lapsed = sourceNotCurrent(evalCase) && review.decision === "approve";
+  const lapsed = review.decision === "approve" ? returnedForReview(evalCase)?.lapsed : undefined;
   return {
     summary: `${DECISION_LABEL[review.decision]} by ${review.reviewerId === userId ? "you" : "another reviewer"}`,
     reviewedAt: new Date(review.reviewedAt).toISOString(),
     ...(typeof reason === "string" ? { reason } : {}),
-    ...(lapsed ? { note: "This approval no longer counts, because the source of the case has changed since." } : {}),
+    ...(lapsed === undefined ? {} : { note: `This approval no longer counts, because ${lapsed}.` }),
   };
 }
 

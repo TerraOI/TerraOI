@@ -1,5 +1,5 @@
 -- T-312 (#674, ADR-0018 slice 1): evidence is attached to an eval case at the moment of approval.
--- Migration: 20261223100000_eval_evidence_binding.sql.
+-- Migration: 20261223133000_eval_evidence_binding.sql.
 -- Seed: 71…001 is company1's public, tenant-wide version (chunk 81…001); 71…002 is Site A's
 -- client_confidential one (chunk 81…004). a1 is in Site A with evals.review admin; a2 is a reviewer
 -- outside Site A; a3 is suspended; a4 is in Site A without evals.review and drafted these cases; b1 is
@@ -7,7 +7,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(66);
+select plan(71);
 
 -- ---------------------------------------------------------------- helpers
 create function pg_temp.as_user(p_sub uuid) returns void language plpgsql as $$
@@ -174,7 +174,9 @@ select pg_temp.k(v.n), '11111111-1111-4111-8111-111111111111', 'T092-' || v.n, '
          "chunkId": "Synthetic drafter text", "quotedText": "Synthetic drafter text",
          "span": {"startChar": "Synthetic drafter text", "endChar": 5}}]}'),
     ('18', 'agent_drafted', 'answerable', 'public', 'a4', '{"citationRequired": true}'),
-    ('19', 'agent_drafted', 'answerable', 'public', 'a4', '{"citationRequired": true}')
+    ('19', 'agent_drafted', 'answerable', 'public', 'a4', '{"citationRequired": true}'),
+    ('20', 'agent_drafted', 'answerable', 'public', 'a4', '{"citationRequired": true}'),
+    ('21', 'agent_drafted', 'answerable', 'public', 'a4', '{"citationRequired": true}')
   ) as v(n, origin, case_type, data_class, author, payload);
 insert into public.eval_reviews (organisation_id, case_id, reviewer_id, decision)
 values ('11111111-1111-4111-8111-111111111111', pg_temp.k('08'), '00000000-0000-4000-8000-0000000000a2', 'edit');
@@ -543,6 +545,41 @@ select is(
     'replacedSourceVersionIds', '["71000000-0000-4000-8000-000000000001"]'::jsonb,
     'replacedDataClass', 'public', 'replacedProjectScope', null)::text,
   '66 it keeps the higher class its content stated, and none of the drafter''s text reaches the review row');
+
+-- ---------------------------------------------------------------- 67-71 whose projects count, and what "current" checks
+-- 924 is bound to both projects, and 64 shows the lowest id is taken when both count.
+delete from public.project_memberships
+ where project_id = '41000000-0000-4000-8000-000000000001' and user_id = '00000000-0000-4000-8000-0000000000a1';
+select pg_temp.as_user('00000000-0000-4000-8000-0000000000a1');
+select is(
+  pg_temp.bind(pg_temp.k('20'), pg_temp.ev('924', '924', 'Synthetic cafe')) || ' '
+  || (select d.payload ->> 'projectScope'
+        from public.get_eval_case_review_v1('11111111-1111-4111-8111-111111111111', pg_temp.k('20')) as d),
+  'ok 41000000-0000-4000-8000-000000000002', '67 a bound project the reviewer is not in does not count');
+reset role;
+insert into public.project_memberships (organisation_id, project_id, user_id)
+values ('11111111-1111-4111-8111-111111111111', '41000000-0000-4000-8000-000000000001',
+        '00000000-0000-4000-8000-0000000000a1');
+update public.projects set status = 'archived' where id = '41000000-0000-4000-8000-000000000001';
+select pg_temp.as_user('00000000-0000-4000-8000-0000000000a1');
+select is(
+  pg_temp.bind(pg_temp.k('21'), pg_temp.ev('924', '924', 'Synthetic cafe')) || ' '
+  || (select d.payload ->> 'projectScope'
+        from public.get_eval_case_review_v1('11111111-1111-4111-8111-111111111111', pg_temp.k('21')) as d),
+  'ok 41000000-0000-4000-8000-000000000002', '68 nor does an archived one');
+reset role;
+select ok(public.eval_case_sources_current(pg_temp.k('20')) and public.eval_case_sources_current(pg_temp.k('21')),
+  '69 control: both are current');
+update public.eval_cases
+   set payload = jsonb_set(payload, '{expectedEvidence,0,chunkId}', '"81000000-0000-4000-8000-000000000922"')
+ where id = pg_temp.k('21');
+select ok(not public.eval_case_sources_current(pg_temp.k('21')),
+  '70 a real passage of another version does not support the version named');
+update public.knowledge_sources set lifecycle_state = 'revoked' where id = '61000000-0000-4000-8000-000000000924';
+select is(
+  (select v.state || '/' || public.eval_case_sources_current(pg_temp.k('20'))
+     from public.source_versions v where v.id = '71000000-0000-4000-8000-000000000924'),
+  'published/false', '71 a source that is not active is not current, whatever its version says');
 
 select * from finish();
 rollback;

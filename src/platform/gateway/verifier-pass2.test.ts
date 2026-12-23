@@ -512,6 +512,34 @@ describe("malformed or off-schema verifier output advances to the next verify pr
   });
 });
 
+describe("a verdict that contradicts itself verifies nothing (issue #634)", () => {
+  it.each([
+    ["unsupported then supported", "unsupported", "supported"],
+    ["supported then unsupported", "supported", "unsupported"],
+  ])("status given twice, %s, leaves the claim unsupported", async (_order, first, second) => {
+    const h = harness({
+      claude: [
+        answered(
+          `{"verdicts":[{"claimId":"c1","status":"${first}","status":"${second}"}]}`,
+          "hosted-gamma",
+        ),
+      ],
+    });
+    const port = createSemanticVerifier(h.deps, { ...META_BASE, verifyChain: ["claude"] });
+    const result = await port.verify({
+      claims: [chunkClaim("c1", "Calibration is required.", "Calibrate the antenna")],
+      evidence: EVIDENCE,
+      route: INTERNAL_ROUTE,
+      tenantPolicy: undefined,
+      composedWith: META_BASE.composedWith,
+    });
+    expect(result.verdicts).toEqual([
+      { claimId: "c1", status: "unsupported", reason: "verifier_unavailable" },
+    ]);
+    expect(result.attempts[0]?.outcome).toBe("invalid_output");
+  });
+});
+
 describe("pass 2 calls only what the run's verifier route made eligible (#532)", () => {
   const TWO_VERIFIERS: FixtureOptions = {
     endpoints: [

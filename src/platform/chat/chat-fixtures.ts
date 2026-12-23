@@ -4,7 +4,7 @@ import type { Answer, RefusalKey } from "@/contracts/answer";
 import type { DataClass } from "@/contracts/data-class";
 import type { GatewayConfiguration } from "@/platform/gateway/config";
 import type { MeterPort } from "@/platform/gateway/call";
-import type { ProviderKey } from "@/contracts/keys";
+import { ServiceKey, type ProviderKey } from "@/contracts/keys";
 import type { ProviderAdapter } from "@/platform/gateway/adapters";
 import { CircuitBook } from "@/platform/gateway/circuit";
 import {
@@ -241,7 +241,7 @@ export class RecordingStore implements ChatStore {
 export function catalogWith(...grants: { expertKey: string; serviceKey: string; projectIds?: string[] }[]): ExpertCatalog {
   return {
     async grants() {
-      return grants.map((g) => ({ ...g, projectIds: g.projectIds ?? [] }));
+      return grants.map((g) => ({ ...g, serviceKey: ServiceKey.parse(g.serviceKey), projectIds: g.projectIds ?? [] }));
     },
   };
 }
@@ -262,7 +262,7 @@ export function searchReturning(outcome: Partial<RetrievalOutcome> = {}): Corpus
         packs: [],
         corpusGenerations: [],
         mode: "lexical_only",
-        diagnostics: "not_wired",
+        diagnostics: "no_accessible_evidence",
         ...outcome,
       };
     },
