@@ -11,6 +11,7 @@ import { safeOutcome, type SigninOutcome } from "./outcomes";
 import { readLiveSessionTokens, readSession, type TokenRefreshProvider } from "./session";
 import type { SessionStore, TokenCipher } from "./session-store";
 import { hasUsableSecret } from "./signed-token";
+import { logIdentityBackendFault } from "./signin-request";
 
 /**
  * Which surface a tenant origin shows for `/login` (plan §4.1 steps 1–4, §4.2, F02).
@@ -40,12 +41,15 @@ export interface LoginViewPorts {
   findHost(host: string): Promise<HostRecord | null>;
   findMembership(organisationId: string, accessToken: string): Promise<MembershipRecord | null>;
   policyRevision(organisationId: string, accessToken: string): Promise<number>;
+  /** #557: whether the tenant behind the routed host permits any Entra issuer. A throw means "no". */
+  entraSignInAvailable(host: string): Promise<boolean>;
 }
 
 export type LoginView =
   | { kind: "unknown_address" }
   | { kind: "tenant_not_live" }
-  | { kind: "sign_in"; csrfToken: string | null; outcome: SigninOutcome | null }
+  /** `microsoft` is present only beside a CSRF token; absent means the button is not offered. */
+  | { kind: "sign_in"; csrfToken: string | null; outcome: SigninOutcome | null; microsoft?: boolean }
   | { kind: "no_access"; reason: "not_a_member" | "membership_not_active" }
   | { kind: "signed_in" };
 
@@ -129,6 +133,20 @@ export async function buildLoginView(input: BuildLoginViewInput): Promise<LoginV
       ? await issueCsrfToken({ host, secret: secret as string, now: ports.now() })
       : null;
 
+  // A sign-in view that may post. Microsoft is asked about only when a token exists, because without one
+  // its form could not post. The button is optional and the page is not, so a read that fails hides it.
+  const signInView = async (outcome: SigninOutcome | null): Promise<LoginView> => {
+    const csrfToken = await signInToken();
+    if (host === null || csrfToken === null) return { kind: "sign_in", csrfToken: null, outcome };
+    let microsoft = false;
+    try {
+      microsoft = await ports.entraSignInAvailable(host);
+    } catch {
+      logIdentityBackendFault(host, "entraSignInAvailable");
+    }
+    return { kind: "sign_in", csrfToken, outcome, microsoft };
+  };
+
   // A sign-in only ends in a session through the carrier: every completion refuses with
   // `unavailable` when the store or the cipher is not wired (`signInCarrierReady`), so a form here
   // would only send a link whose callback is known to fail. Same answer as a failed host read: no
@@ -159,16 +177,13 @@ export async function buildLoginView(input: BuildLoginViewInput): Promise<LoginV
       // that is expired) never touches the POST path: withholding the form there would lock a stale
       // session out of signing in again until the session ends, so it keeps the token, unless the
       // carrier itself is missing and signing in again would fail the same way.
-      return {
-        kind: "sign_in",
-        csrfToken: hostReadFailed || !carrierReady ? null : await signInToken(),
-        outcome: "unavailable",
-      };
+      if (hostReadFailed || !carrierReady) return { kind: "sign_in", csrfToken: null, outcome: "unavailable" };
+      return signInView("unavailable");
     case "no_session":
       if (!carrierReady) return { kind: "sign_in", csrfToken: null, outcome: "unavailable" };
       // A whitelisted query value is still query input. `not_a_member` here is never a membership
       // decision: that is `kind: "no_access"` above, from a live session plus the membership read.
-      return { kind: "sign_in", csrfToken: await signInToken(), outcome: safeOutcome(input.outcome) };
+      return signInView(safeOutcome(input.outcome));
     default:
       // Unknown, malformed, reserved, preview alias, IP literal: one generic page, and it never
       // says which of them it was, so the surface cannot be used to probe which workspaces exist.

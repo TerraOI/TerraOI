@@ -1,6 +1,9 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
 import { describe, expect, it } from "vitest";
 
-import { PLATFORM_DEFAULT_CLEARANCE } from "@/contracts/provider-route";
+import { ClearanceMatrix, PLATFORM_DEFAULT_CLEARANCE } from "@/contracts/provider-route";
 
 import { M1_ENDPOINTS, PROVIDER_ROWS, testConfiguration } from "./gateway-fixtures";
 import { effectiveClearance, parseGatewayConfiguration } from "./config";
@@ -87,5 +90,86 @@ describe("gateway configuration parsing (fail closed)", () => {
     expect(widened.restricted).toEqual(["local_box"]);
     // An omitted class keeps the platform default; it is never treated as "anything goes".
     expect(effectiveClearance(config, undefined).client_confidential).toEqual(["local_box", "claude"]);
+  });
+});
+
+/**
+ * T-116 PR-4a: the row `gateway_config.load_gateway_configuration_v1()` returns goes to
+ * `parseGatewayConfiguration` unmapped. The JSON is read from the pgTAP file that asserts the
+ * function returns exactly it, and the column names from the migration, so neither side can drift.
+ */
+describe("gateway_config reads (T-116 PR-4a row shape)", () => {
+  const migration = readFileSync(
+    join(process.cwd(), "supabase/migrations/20261223031000_gateway_config_reads.sql"),
+    "utf8",
+  );
+  const pgTap = readFileSync(
+    join(process.cwd(), "supabase/tests/database/046_provider_configuration.test.sql"),
+    "utf8",
+  );
+
+  function returnedColumns(functionName: string): string[] {
+    const start = migration.indexOf(`create or replace function gateway_config.${functionName}(`);
+    const table = /returns table \(([^)]*)\)/.exec(migration.slice(start))?.[1];
+    if (start < 0 || !table) throw new Error(`${functionName}: returns table not found`);
+    return table.split(",").map((column) => (column.trim().split(/\s+/)[0] ?? "").replaceAll('"', ""));
+  }
+
+  function pgTapJson(tag: string): unknown {
+    const parts = pgTap.split(`$${tag}$`);
+    // One mention in the comment that names the blocks, then the opening and closing tags.
+    if (parts.length !== 4) throw new Error(`expected one $${tag}$ block in 046`);
+    return JSON.parse(parts[2] ?? "");
+  }
+
+  function loadedRow(): Record<string, unknown> {
+    return {
+      providers: pgTapJson("providers"),
+      endpoints: pgTapJson("endpoints"),
+      clearance: pgTapJson("clearance"),
+      matrixRevision: 9,
+      circuit: {},
+    };
+  }
+
+  it("a row of exactly the returned shape is accepted, and nothing in it is dropped", () => {
+    const row = loadedRow();
+    expect(Object.keys(row)).toEqual(returnedColumns("load_gateway_configuration_v1"));
+
+    const config = parseGatewayConfiguration(row);
+    expect(config).toMatchObject(row);
+    expect(config.providers).toHaveLength(5);
+    expect(config.clearance).toEqual(PLATFORM_DEFAULT_CLEARANCE);
+  });
+
+  it("a row missing any one column is refused, never parsed as a partial configuration", () => {
+    for (const column of returnedColumns("load_gateway_configuration_v1")) {
+      const row = loadedRow();
+      delete row[column];
+      expect(() => parseGatewayConfiguration(row), column).toThrow();
+    }
+  });
+
+  it("a recorded tenant policy narrows, and the policy returned for no rows clears no provider", () => {
+    expect(returnedColumns("load_tenant_provider_policy_v1")).toEqual([
+      "organisation_id",
+      "policy_recorded",
+      "policy",
+    ]);
+    const config = parseGatewayConfiguration(loadedRow());
+
+    const recorded = ClearanceMatrix.partial().parse(pgTapJson("policy"));
+    expect(effectiveClearance(config, recorded)).toMatchObject({
+      internal: ["workers_ai"],
+      client_confidential: ["claude"],
+    });
+
+    const absent = ClearanceMatrix.parse(pgTapJson("deny_all"));
+    expect(effectiveClearance(config, absent)).toEqual({
+      public: [],
+      internal: [],
+      client_confidential: [],
+      restricted: [],
+    });
   });
 });

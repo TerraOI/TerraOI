@@ -1,3 +1,4 @@
+import Link from "next/link";
 import type { CSSProperties, ReactNode } from "react";
 
 import { PoweredBy } from "@/components/auth/powered-by";
@@ -74,7 +75,10 @@ export function TenantShell({
             <p className={styles.empty}>No projects are available.</p>
           </section>
         </NavDisclosure>
-        {/* Outside the disclosure: powered-mode attribution stays visible while the nav is closed. */}
+        {/* Outside the disclosure: the legal link and powered-mode attribution stay visible while the nav is closed. */}
+        <Link className={styles.legalLink} href="/legal" prefetch={false}>
+          Legal information
+        </Link>
         {brand.showPoweredBy ? <PoweredBy /> : null}
       </nav>
       <main className={styles.main}>{children}</main>

@@ -12,6 +12,7 @@ import type {
   RefusalNotice,
   GatewayBundle,
   PreDeliveryRecheck,
+  RetrievalDiagnostics,
   RetrievalOutcome,
 } from "./deps";
 import { QUESTION_DATA_CLASS } from "./deps";
@@ -141,6 +142,9 @@ async function withholdReason(
   return null;
 }
 
+/** The search did not run to an end, so it says nothing about the corpus (ADR-0009 rule 2). */
+const SEARCH_FAILED: readonly RetrievalDiagnostics[] = ["backend_failure", "index_unavailable", "not_wired"];
+
 export type ChatInput = { context: TenantContext; request: ChatRequest };
 
 /** Everything the pre-stream phase established, which the streaming phase runs from. */
@@ -153,6 +157,8 @@ export interface PreparedChat {
   userMessageId: string;
   run: string;
   existing: StoredRun;
+  /** The run was created by an earlier request with the same idempotency key. */
+  replayed: boolean;
 }
 
 export type ChatPreparation =
@@ -209,8 +215,8 @@ export async function prepareChat(
   const userMessageId = question.value;
 
   // 4. Start (or find) the run. The id is generated here, but `unique (organisation_id,
-  //    idempotency_key)` means a duplicate submit hands back the **existing** run id, and the read
-  //    that follows is what makes "the same expensive question was not run twice" an assertion.
+  //    idempotency_key)` means a duplicate submit hands back the **existing** run id. A different id
+  //    is therefore a replay, which `streamChat` answers without executing (#605).
   const runId = crypto.randomUUID();
   const started = await deps.store.startRun(context, {
     runId,
@@ -231,7 +237,17 @@ export async function prepareChat(
   }
   return {
     ok: true,
-    prepared: { expert, policy, serviceKey, projectId, conversationId, userMessageId, run, existing: existing.value },
+    prepared: {
+      expert,
+      policy,
+      serviceKey,
+      projectId,
+      conversationId,
+      userMessageId,
+      run,
+      existing: existing.value,
+      replayed: run !== runId,
+    },
   };
 }
 
@@ -258,7 +274,7 @@ export async function streamChat(input: ChatInput, prepared: PreparedChat, deps:
   const { context, request } = input;
   const now = deps.now ?? (() => new Date());
   const questionDataClass: DataClass = QUESTION_DATA_CLASS;
-  const { expert, policy, serviceKey, projectId, conversationId, run, existing } = prepared;
+  const { expert, policy, serviceKey, projectId, conversationId, run, existing, replayed } = prepared;
 
   if (existing.withheld) {
     // Round-1 B2 / F24: a cited source is no longer readable — do not re-emit quotes from storage.
@@ -287,32 +303,58 @@ export async function streamChat(input: ChatInput, prepared: PreparedChat, deps:
     deps.emit({ kind: "answer", answer: existing.answer, persisted: true });
     return { kind: "delivered", runId: run, status: existing.answer.status, persisted: true, audit: null };
   }
+  if (replayed) {
+    // Only the request that created the run executes it (#605). There is no "still working" frame: a
+    // stream that ends without an answer frame reads as a lost connection in the panel.
+    const unfinished = templateAnswer(
+      expert.key,
+      expert.version,
+      run,
+      "unavailable",
+      "unavailable",
+      policy.refusalTemplates.unavailable,
+      existing.dataClass,
+      existing.corpusGenerations,
+      iso(now),
+    );
+    deps.emit({ kind: "answer", answer: unfinished, persisted: false });
+    return { kind: "delivered", runId: run, status: "unavailable", persisted: false, audit: null };
+  }
 
   // 5. Progress, and only progress. The employee picked this expert, so the routing suggestion the
   //    contract allows is reported at certainty rather than guessed (F29, contracts/chat.ts:50-56).
   deps.emit(progress("routing", context, run, conversationId, iso(now), { expertKey: expert.key, confidence: 1 }));
   deps.emit(progress("searching", context, run, conversationId, iso(now)));
 
-  // 6. Retrieval through T-114's seam. An un-wired seam returns no packs (deps.ts), which lands in
-  //    the same `refused` outcome as a corpus that genuinely cannot answer — a degraded lane is
-  //    labelled, never quietly taken (§8.1).
-  const retrieval: RetrievalOutcome = await deps.search.search({
-    context,
-    question: request.message.text,
-    serviceKey,
-    projectId,
-  });
-  const packs: readonly EvidencePackEntry[] = retrieval.packs;
+  // 6. Retrieval through T-114's seam, narrowed to the expert's service and collections (D-13). A
+  //    search that did not run ends `unavailable`, never as a corpus that cannot answer (ADR-0009).
+  let retrieval: RetrievalOutcome | null;
+  try {
+    retrieval = await deps.search.search({
+      context,
+      question: request.message.text,
+      serviceKey,
+      projectId,
+      collectionIds: expert.collectionBindings,
+    });
+  } catch {
+    // A search that failed says nothing about the corpus, so it must not end as `no_evidence` (#605).
+    // The error is not logged or emitted.
+    retrieval = null;
+  }
+  const searchFailed = retrieval === null || SEARCH_FAILED.includes(retrieval.diagnostics);
+  const packs: readonly EvidencePackEntry[] = retrieval?.packs ?? [];
+  const corpusGenerations = retrieval?.corpusGenerations ?? [];
   // The lexical-only lane is labelled whether or not it found evidence: an answer composed from it
   // is of reduced search quality, and the protocol states that rather than hiding it.
-  if (retrieval.mode === "lexical_only" || (packs.length === 0 && retrieval.diagnostics !== "ok")) {
+  if (retrieval !== null && (retrieval.mode === "lexical_only" || (packs.length === 0 && retrieval.diagnostics !== "ok"))) {
     deps.emit(progress("searching", context, run, conversationId, iso(now), { retrievalMode: "lexical_only" }));
   }
 
   let answer: AnswerValue;
   let audit: ComposeAudit | null = null;
 
-  if (packs.length === 0) {
+  if (!searchFailed && packs.length === 0) {
     // No evidence: no model is dialled at all. `composeAnswer` makes exactly this choice
     // (compose.ts:247-258) and uses the expert's own `no_evidence` template; the text is therefore
     // the expert's in both cases, and this branch exists so an unwired gateway is never needed to
@@ -325,13 +367,13 @@ export async function streamChat(input: ChatInput, prepared: PreparedChat, deps:
       "no_evidence",
       policy.refusalTemplates.no_evidence,
       questionDataClass,
-      retrieval.corpusGenerations,
+      corpusGenerations,
       iso(now),
     );
-  } else if (deps.gateway === null) {
-    // Evidence exists but no gateway is bound. Calling a provider from here is forbidden outright
-    // (AGENTS.md §4.3), so the honest answer is that the assistant is unavailable — with the
-    // retrieval facts kept in the run row.
+  } else if (searchFailed || deps.gateway === null) {
+    // The search failed, or evidence exists but no gateway is bound. Calling a provider from here is
+    // forbidden outright (AGENTS.md §4.3), so the honest answer is that the assistant is unavailable
+    // — with whatever retrieval facts there are kept in the run row.
     answer = templateAnswer(
       expert.key,
       expert.version,
@@ -340,7 +382,7 @@ export async function streamChat(input: ChatInput, prepared: PreparedChat, deps:
       "unavailable",
       policy.refusalTemplates.unavailable,
       questionDataClass,
-      retrieval.corpusGenerations,
+      corpusGenerations,
       iso(now),
     );
   } else {
@@ -354,7 +396,7 @@ export async function streamChat(input: ChatInput, prepared: PreparedChat, deps:
           questionDataClass,
           evidence: packs,
           expert: policy,
-          corpusGenerations: retrieval.corpusGenerations,
+          corpusGenerations,
           instruction: instructionFor(expert),
           asOf: iso(now),
         },
@@ -382,7 +424,7 @@ export async function streamChat(input: ChatInput, prepared: PreparedChat, deps:
         "unavailable",
         policy.refusalTemplates.unavailable,
         questionDataClass,
-        retrieval.corpusGenerations,
+        corpusGenerations,
         iso(now),
       );
     }
@@ -404,7 +446,7 @@ export async function streamChat(input: ChatInput, prepared: PreparedChat, deps:
       bumped ? "no_evidence" : "unavailable",
       bumped ? policy.refusalTemplates.no_evidence : policy.refusalTemplates.unavailable,
       answer.dataClass,
-      retrieval.corpusGenerations,
+      corpusGenerations,
       iso(now),
     );
     deps.emit({ kind: "answer", answer: withheld, persisted: false });
@@ -428,7 +470,7 @@ export async function streamChat(input: ChatInput, prepared: PreparedChat, deps:
       "unavailable",
       policy.refusalTemplates.unavailable,
       answer.dataClass,
-      retrieval.corpusGenerations,
+      corpusGenerations,
       iso(now),
     );
     deps.emit({ kind: "answer", answer: withheld, persisted: false });

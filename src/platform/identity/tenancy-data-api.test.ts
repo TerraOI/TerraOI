@@ -268,6 +268,36 @@ describe("the Entra issuer read is keyed on the routed host (#185, ADR-0003 §3b
   });
 });
 
+describe("the yes/no read behind the Microsoft button (#557, ADR-0003 §3b)", () => {
+  const HOST = "company1.terraoi.app";
+
+  it("dials entra_sign_in_available_v1 with the publishable key, and a body of exactly the host", async () => {
+    for (const answer of [true, false]) {
+      const { api, calls } = harness(json(true, 200, JSON.stringify(answer)));
+      await expect(api.entraSignInAvailable(HOST)).resolves.toBe(answer);
+      expect(calls).toHaveLength(1);
+      expect(calls[0]?.url).toBe(`${BASE}/rest/v1/rpc/entra_sign_in_available_v1`);
+      expect(calls[0]?.headers.authorization).toBe(`Bearer ${ANON}`);
+      expect(calls[0]?.headers.apikey).toBe(ANON);
+      expect(JSON.parse(String(calls[0]?.body))).toEqual({ p_host: HOST });
+    }
+  });
+
+  it("anything but a bare boolean is backend_failure, never a yes", async () => {
+    for (const body of ["", "null", "1", JSON.stringify("true"), "[true]", JSON.stringify({ available: true }), "<html>gateway</html>"]) {
+      const { api } = harness(json(true, 200, body));
+      await expect(api.entraSignInAvailable(HOST), body).rejects.toMatchObject({ kind: "backend_failure" });
+    }
+  });
+
+  it("a refusal and an outage both reject", async () => {
+    const denied = harness(json(false, 401, JSON.stringify({ code: "42501" })));
+    await expect(denied.api.entraSignInAvailable(HOST)).rejects.toMatchObject({ kind: "tenancy" });
+    const down = harness(json(false, 503, "upstream"));
+    await expect(down.api.entraSignInAvailable(HOST)).rejects.toMatchObject({ kind: "backend_failure" });
+  });
+});
+
 describe("the host read stays on its anon RPC", () => {
   it("resolves through resolve_tenant_host and validates the row", async () => {
     const { api, calls } = harness(json(true, 200, JSON.stringify([
@@ -362,6 +392,7 @@ describe("a privileged key in the binding is refused before any request (#385 ru
           api.currentAccess(ORG, TOKEN),
           api.redeemInvitation(ORG, TOKEN),
           api.allowedEntraIssuers("company1.terraoi.app", TOKEN),
+          api.entraSignInAvailable("company1.terraoi.app"),
         ];
         for (const read of reads) {
           const error = await read.then(
