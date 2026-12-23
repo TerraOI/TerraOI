@@ -167,15 +167,18 @@ export function renderEmail(surface: EmailSurface, fields: EmailBrandFields, inp
       : `<img src="${escapeHtml(fields.logoUrl)}" alt="${name}" height="40" style="display:block;margin:0 0 16px;">`;
   const html = [
     "<!DOCTYPE html>",
-    '<html><body style="margin:0;padding:24px;font-family:Arial,Helvetica,sans-serif;color:#1F2937;background:#FFFFFF;">',
+    // Without the viewport a phone lays the page out about 980 px wide.
+    '<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"></head>',
+    '<body style="margin:0;padding:24px;font-family:Arial,Helvetica,sans-serif;color:#1F2937;background:#FFFFFF;">',
     '<div style="max-width:560px;margin:0 auto;">',
     logo,
     `<p style="margin:0 0 16px;font-size:18px;font-weight:bold;">${name}</p>`,
     `<p style="margin:0 0 16px;">${escapeHtml(copy.intro)}</p>`,
     `<p style="margin:0 0 16px;"><a href="${href}" style="display:inline-block;padding:12px 20px;background:${primary};color:${onPrimary};text-decoration:none;border-radius:4px;">${escapeHtml(copy.action)}</a></p>`,
-    `<p style="margin:0 0 16px;font-size:13px;">If the button does not work, copy this address into your browser: ${href}</p>`,
+    `<p style="margin:0 0 16px;font-size:13px;overflow-wrap:anywhere;word-break:break-word;">If the button does not work, copy this address into your browser: ${href}</p>`,
     `<p style="margin:0 0 16px;font-size:13px;">${escapeHtml(copy.outro)}</p>`,
-    `<p style="margin:24px 0 0;font-size:12px;color:${accent};">From ${escapeHtml(fields.senderDisplayName)}. ${escapeHtml(fields.supportLabel)}</p>`,
+    // The accent is held to 3:1, enough for a rule but not for text (#116), so it draws the line only.
+    `<p style="margin:24px 0 0;padding:12px 0 0;border-top:2px solid ${accent};font-size:12px;">From ${escapeHtml(fields.senderDisplayName)}. ${escapeHtml(fields.supportLabel)}</p>`,
     // The attribution is rendered from its text, escaped like the rest: `attributionHtml` is not
     // interpolated, so no field of this object is ever trusted as markup.
     fields.attributionText === "" ? "" : `<p style="margin:8px 0 0;font-size:12px;">${escapeHtml(fields.attributionText)}</p>`,
