@@ -10,7 +10,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(25);
+select plan(26);
 
 -- ---------------------------------------------------------------- helpers
 -- 'state/waiting', 'no-row', or the SQLSTATE. No tenant scope is carried in.
@@ -247,6 +247,35 @@ select ok(
   '24 whose job and version are unchanged, column for column');
 select ok('95000000-0000-4000-8000-000000000432'::uuid = any (pg_temp.lease_all(pg_temp.digest('box'))),
   '25 and the box takes it when it next asks');
+
+-- ---------------------------------------------------------------- 26 the uploader leaves the project (§6.2)
+-- …a1's upload onto the seed's Site A version, read before and after …a1 leaves Site A. The upload, the
+-- version and the tenant membership stay, so losing the project is the only difference.
+insert into public.knowledge_upload_sessions (
+  id, organisation_id, collection_id, created_by, idempotency_key, filename, object_ref,
+  max_size_bytes, state, source_id, source_version_id, expires_at
+) values
+  ('93000000-0000-4000-8000-00000000043a', '11111111-1111-4111-8111-111111111111',
+   '51000000-0000-4000-8000-000000000002', '00000000-0000-4000-8000-0000000000a1',
+   'status-043-site-a', 'synthetic.pdf',
+   'knowledge/11111111-1111-4111-8111-111111111111/uploads/43000000-0000-4000-8000-00000000010a/object',
+   1024, 'completed', '61000000-0000-4000-8000-000000000002', '71000000-0000-4000-8000-000000000002',
+   now() + interval '1 hour');
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+insert into t_out values
+  ('a1_in_project', pg_temp.status('11111111-1111-4111-8111-111111111111', '93000000-0000-4000-8000-00000000043a'));
+reset role;
+delete from public.project_memberships
+ where project_id = '41000000-0000-4000-8000-000000000001'
+   and user_id = '00000000-0000-4000-8000-0000000000a1';
+set local role authenticated;
+insert into t_out values
+  ('a1_left_project', pg_temp.status('11111111-1111-4111-8111-111111111111', '93000000-0000-4000-8000-00000000043a'));
+reset role;
+select is((select result from t_out where case_name = 'a1_in_project') || '|'
+          || (select result from t_out where case_name = 'a1_left_project'), 'published/false|no-row',
+  '26 an uploader who has left the project gets the not-found answer for their own upload');
 
 select * from finish();
 rollback;
