@@ -27,7 +27,7 @@ Placeholders are `<LIKE_THIS>`. Real refs, ids, passwords, keys and connection s
 | [9](#step-9-worker-credentials-and-the-storage-key) | Worker credentials and storage key | 4, 8 | Ready |
 | [10](#step-10-extraction-worker-supabase-url-blocked) | Extraction Worker Supabase URL | ruling | **Blocked** ([#656](https://github.com/TerraOI/TerraOI/issues/656)) |
 | [11](#step-11-microsoft-entra) | Microsoft Entra | 2 | Ready |
-| [12](#step-12-email) | Email | see step | Part ready, part **needs a ruling** |
+| [12](#step-12-email) | Email | 1 | Ready; the app's own transport waits for code |
 | [13](#step-13-local-box) | Local box | 4, 9 | Part ready |
 | [14](#step-14-claude-key) | Claude key | code | Account ready; secret name not fixed yet |
 | [15](#step-15-github-protections) | GitHub protections | – | Ready, independent |
@@ -154,7 +154,7 @@ If `create role` is refused for lack of privilege, stop and record the error. Do
    pnpm exec wrangler hyperdrive get <HYPERDRIVE_ID>
    ```
 
-3. **First, [#784](https://github.com/TerraOI/TerraOI/pull/784) must be merged.** Without it, this pull request fails two preflight tests. Then bind them in a pull request, all five at once: the preflight refuses a partial list for the app Worker. Both files are read by the preflight, which accepts real staging ids. An id is not a credential, but **this repository is public**, so the ids will be too.
+3. **First, [#784](https://github.com/TerraOI/TerraOI/pull/784) must be merged.** Without it, this pull request fails two preflight tests. Then bind them in a pull request, all five at once: the preflight refuses a partial list for the app Worker. Both files are read by the preflight, which accepts real staging ids. The owner accepted on 2026-12-22 that the ids are committed: an id is not a credential. **This repository is public**, so the ids will be too.
 
    ```jsonc
    // wrangler.jsonc → env.staging
@@ -173,6 +173,8 @@ If `create role` is refused for lack of privilege, stop and record the error. Do
    node scripts/check-release-preflight.mjs --env staging
    node scripts/check-release-preflight.mjs --env staging --config workers/wrangler.jsonc
    ```
+
+   **After that merge,** ask an agent for a follow-up that moves the five names into staging's required list in `scripts/release-preflight.mjs`. Until then, deleting the whole list would still pass the preflight and deploy a Worker with no database.
 
 **Check.** After the merge, the deploy log lists each binding. This answers `401` when `JOB_DB` is bound and `503` when it is not:
 
@@ -322,7 +324,9 @@ pnpm exec wrangler tail --config workers/wrangler.jsonc --env staging
 
 **Ready now:** choose the sending domain, verify it with the provider, and publish SPF, DKIM and DMARC records in the `terraoi.app` zone. The merged adapter is for Postmark. Keep its server token in the password manager. **Do not set a Worker secret yet:** no code reads one. The name `POSTMARK_SERVER_TOKEN` appears only in comments.
 
-**Needs a ruling:** [#64](https://github.com/TerraOI/TerraOI/issues/64) says the app sends every email and Supabase Auth sends none. The merged code asks Supabase Auth to send the sign-in link and the password reset (`/auth/v1/otp`, `/auth/v1/recover`). Supabase's built-in sender reaches only members of the project's team, two messages an hour, so anyone else needs custom SMTP in Supabase. Decide which holds before you configure it.
+**Who sends sign-in email (owner, 2026-12-22):** for now, Supabase Auth sends the sign-in link and the password reset, through your own SMTP. The merged code already asks it to (`/auth/v1/otp`, `/auth/v1/recover`). This is an interim exception to the [#64](https://github.com/TerraOI/TerraOI/issues/64) ruling that the app sends every email.
+
+**Then set up SMTP:** in Supabase, open the **Authentication** email settings, enable custom SMTP, and enter the provider's SMTP host, port and credentials and a sender address on the verified domain. Type them into the dashboard only. Without custom SMTP, Supabase's built-in sender reaches only members of the project's team, two messages an hour.
 
 **Check.** The domain shows as verified at the provider. One link to a team address is enough for the delivery check in [#528](https://github.com/TerraOI/TerraOI/issues/528), once steps 6 and 8 allow a sign-in request.
 
