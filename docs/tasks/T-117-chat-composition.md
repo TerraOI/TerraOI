@@ -92,6 +92,7 @@ A signed-in Company1 employee on `company1.terraoi.app` asks a question of a gra
   - It returns `null` if any part is absent or fails, including when no durable (non-in-memory) `RunAuditStore` is bound.
 - **PR-6a (Lane 1; blocked on PR-5b, PR-7 and the #605 fixes; the #684 token margin merged as #725 and the #633 compose fix as #705; about 350 lines).**
   - Wire `withDefaultSemanticVerifier(deps, meta)` ([`compose-deps.ts`](../../src/platform/agents/compose-deps.ts):52-58; today imported only by its own test) in `run-chat.ts`, in the same PR that wires the gateway. The `meta` is built from the release's verify chain, `minVerifierTier` and limits (`verifier-pass2.ts`:101-115).
+  - Give the pass 2 call a `failoverTimeoutMs` as well ([`call.ts`](../../src/platform/gateway/call.ts); compose already passes half its stage), through a new field on `CreateSemanticVerifierInput` that `verifier-pass2.ts` (protected) passes on, or a hung first verifier can use the whole verify stage ([#635](https://github.com/TerraOI/TerraOI/issues/635)). Test that a second verifier is still tried.
   - `chatGatewayBundle()` (`adapters.ts`:185-187) receives PR-5b's bundle by injection, through the D-12 seam (the async `gatewayFor(context)` factory on `ChatHttpDeps`).
   - `ChatEnv` (`adapters.ts`:41-44) widens to the binding names D-7 fixes.
   - Thread `tenantPolicy` (D-8) into `composeAnswer` (`run-chat.ts`:265-277) and a per-request `userIdForRun` into the meter.
