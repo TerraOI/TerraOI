@@ -19,6 +19,10 @@ const state = {
   grants: [] as ExpertGrant[] | Error,
   catalogBuiltWith: [] as unknown[],
   grantsReadFor: [] as TenantContext[],
+  history: { conversations: [] as unknown[], active: null as unknown, notice: null as string | null },
+  started: [] as string[],
+  release: null as (() => void) | null,
+  gate: null as Promise<void> | null,
 };
 
 function contextWith(permittedServiceKeys: string[]): TenantContext {
@@ -49,7 +53,11 @@ vi.mock("@/platform/chat/adapters", () => ({
 }));
 vi.mock("@/platform/chat/conversation-list", () => ({
   chatHistoryStore: () => ({}),
-  readChatHistory: async () => ({ conversations: [], active: null, notice: null }),
+  readChatHistory: async () => {
+    state.started.push("history");
+    if (state.gate !== null) await state.gate;
+    return state.history;
+  },
 }));
 vi.mock("@/platform/chat/expert-picker", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/platform/chat/expert-picker")>()),
@@ -58,6 +66,8 @@ vi.mock("@/platform/chat/expert-picker", async (importOriginal) => ({
     return {
       async grants(context: TenantContext) {
         state.grantsReadFor.push(context);
+        state.started.push("experts");
+        if (state.gate !== null) await state.gate;
         if (state.grants instanceof Error) throw state.grants;
         return state.grants;
       },
@@ -81,6 +91,11 @@ afterEach(() => {
   state.grants = [];
   state.catalogBuiltWith = [];
   state.grantsReadFor = [];
+  state.history = { conversations: [], active: null, notice: null };
+  state.started = [];
+  state.release?.();
+  state.release = null;
+  state.gate = null;
 });
 
 describe("/chat expert picker", () => {
@@ -114,5 +129,34 @@ describe("/chat expert picker", () => {
 
     expect(options()).toEqual([]);
     expect(view.container.textContent).not.toMatch(/PGRST|synthetic-backend-detail|list_authorized/);
+  });
+
+  it("reads the experts and the history at the same time (#795 N2)", async () => {
+    state.context = contextWith(["uav-compliance"]);
+    state.grants = [UAV];
+    state.gate = new Promise<void>((resolve) => {
+      state.release = resolve;
+    });
+
+    const page = ChatPage();
+    await vi.waitFor(() => expect([...state.started].sort()).toEqual(["experts", "history"]));
+    state.release?.();
+    render(await page);
+
+    expect(options()).toEqual([{ value: "uav-expert", text: "UAV compliance and operations" }]);
+  });
+
+  it("access revoked after the page state was read offers no expert and no history (#795 N3)", async () => {
+    state.context = contextWith(["uav-compliance", "gpr"]);
+    // The catalog and the history store both read as this caller, so a revocation between the reads
+    // leaves both empty.
+    state.grants = [];
+    state.history = { conversations: [], active: null, notice: "This conversation is not available." };
+
+    const view = render(await ChatPage());
+
+    expect(options()).toEqual([]);
+    expect((screen.getByRole("button", { name: "Ask" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(view.container.textContent).not.toMatch(/uav-expert|gpr-expert|UAV compliance/);
   });
 });

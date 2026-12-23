@@ -55,15 +55,13 @@ export default async function ChatPage({
 
   // T-117 PR-8 (#297 D-11(a)): the experts this employee may choose, read with their own token and
   // checked against this page's context. A list that cannot be read is an empty picker.
-  const experts = await readExpertPicker(chatPickerCatalog(state.accessToken, env), state.context);
-
   // F17 (T-203): the caller's own history and, if asked for, one transcript, read with the user's own
   // token through the same store the chat route writes with. Nothing here is built in the browser.
-  const history = await readChatHistory(
-    chatHistoryStore(state.accessToken, env),
-    state.context,
-    { conversationId: requested },
-  );
+  // The two reads do not depend on each other, so they run together (#795 N2).
+  const [experts, history] = await Promise.all([
+    readExpertPicker(chatPickerCatalog(state.accessToken, env), state.context),
+    readChatHistory(chatHistoryStore(state.accessToken, env), state.context, { conversationId: requested }),
+  ]);
   const initial =
     history.active === null
       ? undefined

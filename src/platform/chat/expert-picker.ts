@@ -26,9 +26,9 @@ export interface ExpertPickerItem {
 }
 
 /**
- * PROVISIONAL (#793): `list_authorized_experts_v1` returns no display name and no ruling names a
- * source for one, so the two seeded experts are named here and any other key is shown as it is.
- * Replace this map with the ruled source; nothing else reads it.
+ * #793 option (a): for M1 the two seeded experts are named here, and any other key is shown as it is.
+ * A name on the release is for before any tenant has an expert that is not seeded. Nothing else reads
+ * this map.
  */
 const SEEDED_EXPERT_LABELS: ReadonlyMap<string, string> = new Map([
   ["uav-expert", "UAV compliance and operations"],
