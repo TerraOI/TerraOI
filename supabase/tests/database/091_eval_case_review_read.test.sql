@@ -1,13 +1,13 @@
 -- T-312 for T-303 (#306, ADR-0016): an eval case is read, listed, exported and reviewed only by someone
 -- who may read the source it names. A case whose source was revoked or superseded stays with the people
--- who had access to it, marked, and cannot be approved or exported. Migration: 20261223073000_eval_case_source_readability.sql.
+-- who had access to it, marked, and cannot be approved or exported. Migration: 20261223130000_eval_case_source_readability.sql.
 -- Seed: 71…001 is company1's public, tenant-wide version; 71…002 is Site A's client_confidential one.
 -- a1 is in Site A with evals.review admin; a2 is a reviewer outside Site A; a3 is suspended; a4 is in
 -- Site A without evals.review; b1 is company2's reviewer. All text is synthetic (AGENTS.md §4.7).
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(58);
+select plan(59);
 
 -- ---------------------------------------------------------------- helpers
 create function pg_temp.as_user(p_sub uuid) returns void language plpgsql as $$
@@ -417,12 +417,41 @@ reset role;
 select is((select t.result from t_rejected t) || '/' || (select c.status from public.eval_cases c where c.id = 'e3060000-0000-4000-8000-000000000001'),
   'ok/drafted', '54 rejecting it is allowed, and clears the stored approval');
 
--- ---------------------------------------------------------------- 55-58 revoked, then deleted, Site A source
+-- ---------------------------------------------------------------- 55-59 revoked, then deleted, Site A source
+-- 24 names an earlier, already superseded version of the Site A source. revoke_source_v1 leaves such a
+-- version superseded, so in 59 only the source's own lifecycle state can say revoked.
+insert into public.source_versions (id, organisation_id, source_id, collection_id, version_number, uploaded_by,
+                                    data_class, content_hash, object_ref, state, parser_generation, published_at)
+values ('e3062000-0000-4000-8000-000000000001', '11111111-1111-4111-8111-111111111111',
+        '61000000-0000-4000-8000-000000000002', '51000000-0000-4000-8000-000000000002', 2,
+        '00000000-0000-4000-8000-0000000000a1', 'client_confidential', md5('091-v2') || md5('091-v2-tail'),
+        'knowledge/11111111-1111-4111-8111-111111111111/61000000-0000-4000-8000-000000000002/v2.json',
+        'superseded', 'v1', now());
+insert into public.eval_cases (id, organisation_id, case_key, expert_key, origin, case_type, question,
+                               data_class, payload, created_by, drafted_by, drafted_on)
+values ('e3060000-0000-4000-8000-000000000024', '11111111-1111-4111-8111-111111111111', 'T091-24', 'uav-expert',
+        'agent_drafted', 'answerable', 'Synthetic question 24.', 'client_confidential',
+        '{"expectedSource": "SYNTH-UAV-0002 sourceVersionId:e3062000-0000-4000-8000-000000000001"}',
+        '00000000-0000-4000-8000-0000000000a4', 'builder-agent', '2026-12-22');
 insert into public.project_memberships (organisation_id, project_id, user_id)
 values ('11111111-1111-4111-8111-111111111111', '41000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-0000000000a1');
 select pg_temp.as_user('00000000-0000-4000-8000-0000000000a1');
+create temp table t_before_revoke on commit drop as
+  select d.source_state from public.get_eval_case_review_v1(
+    '11111111-1111-4111-8111-111111111111', 'e3060000-0000-4000-8000-000000000024') as d;
 select public.revoke_source_v1('11111111-1111-4111-8111-111111111111',
   '61000000-0000-4000-8000-000000000002', 'synthetic Site A revocation for 091');
+create temp table t_after_revoke on commit drop as
+  select d.source_state from public.get_eval_case_review_v1(
+    '11111111-1111-4111-8111-111111111111', 'e3060000-0000-4000-8000-000000000024') as d;
+reset role;
+select is(
+  (select b.source_state from t_before_revoke b) || '/'
+  || (select v.state from public.source_versions v where v.id = 'e3062000-0000-4000-8000-000000000001') || '/'
+  || (select a.source_state from t_after_revoke a),
+  'superseded/superseded/revoked',
+  '59 a case naming an already superseded version reads revoked once its source is revoked: revoked wins');
+select pg_temp.as_user('00000000-0000-4000-8000-0000000000a1');
 select is(
   (select d.status || '/' || d.source_state
      from public.get_eval_case_review_v1('11111111-1111-4111-8111-111111111111', 'e3060000-0000-4000-8000-000000000011') as d)
