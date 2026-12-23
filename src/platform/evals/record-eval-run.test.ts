@@ -6,6 +6,7 @@ import type { FetchImpl } from "@/platform/tenancy/tenant-rpc";
 
 import { buildRecordEvalRunBodies, recordEvalRun } from "./record-eval-run";
 import type { EvalRunRow } from "./run";
+import { ExpertKey } from "@/contracts/keys";
 
 const ORG = "11111111-1111-4111-8111-111111111111";
 const TOKEN =
@@ -28,7 +29,7 @@ const CTX = createTenantContext({
 
 const CASE_A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const RUN_ROW: EvalRunRow = {
-  expertKey: "uav-expert",
+  expertKey: ExpertKey.parse("uav-expert"),
   expertVersion: "1.0.0-test",
   chainConfig: { compose: ["local_box"] },
   corpusGeneration: "gen-a",

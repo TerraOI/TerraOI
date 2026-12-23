@@ -335,6 +335,8 @@ beforeEach(() => {
 
 // ---------------------------------------------------------------- one turn over the socket
 interface Turn {
+  /** `answer` for a saved answer; `withheld` for a refusal template that was not saved (#682). */
+  event: "answer" | "withheld";
   raw: string;
   frames: { event: string; data: Record<string, unknown> }[];
   answer: Answer;
@@ -366,17 +368,18 @@ async function submit(idempotencyKey: string): Promise<Turn> {
       data: JSON.parse(/^data: (.+)$/m.exec(record)?.[1] ?? "null") as Record<string, unknown>,
     }));
   const last = frames.at(-1);
-  if (response.status !== 200 || last?.event !== "answer") throw new Error(`no answer frame: ${response.status} ${raw}`);
-  expect(frames.filter((frame) => frame.event === "answer")).toHaveLength(1);
+  if (response.status !== 200 || (last?.event !== "answer" && last?.event !== "withheld")) throw new Error(`no answer frame: ${response.status} ${raw}`);
+  expect(frames.filter((frame) => frame.event === "answer" || frame.event === "withheld")).toHaveLength(1);
   for (const frame of frames.slice(0, -1)) {
     expect(frame.event).toBe("progress");
     expect(PROGRESS_TYPES).toContain(frame.data.type);
   }
-  return { raw, frames, answer: last.data as unknown as Answer };
+  return { event: last.event, raw, frames, answer: last.data as unknown as Answer };
 }
 
 /** The composed answer, delivered: the control that keeps every "never reached the browser" honest. */
 function expectComposed(turn: Turn): void {
+  expect(turn.event).toBe("answer");
   expect(turn.answer.status).toBe("answered");
   expect(turn.answer.claims).toHaveLength(1);
   expect(turn.raw).toContain(CHUNK_TEXT);
@@ -458,6 +461,8 @@ describe(`T-402 access removed or policy revision moved after the run starts, be
       db.policyRevision = STARTING_REVISION + 1;
     };
     const turn = await submit("idem-rev-0002");
+    // #682: not saved, so it reaches the browser as `withheld` and offers no rating.
+    expect(turn.event).toBe("withheld");
 
     await expect(outcomes[0]).resolves.toMatchObject({ kind: "delivered", status: "refused", persisted: false });
     expectWithheld(turn, "refused");
@@ -470,6 +475,8 @@ describe(`T-402 access removed or policy revision moved after the run starts, be
       db.memberActive = false;
     };
     const turn = await submit("idem-rev-0003");
+    // #682: not saved, so it reaches the browser as `withheld` and offers no rating.
+    expect(turn.event).toBe("withheld");
 
     await expect(outcomes[0]).resolves.toMatchObject({ kind: "delivered", status: "unavailable", persisted: false });
     db.memberActive = true; // only so the row can be read back below
@@ -483,6 +490,8 @@ describe(`T-402 access removed or policy revision moved after the run starts, be
       db.memberActive = false;
     };
     const turn = await submit("idem-rev-0004");
+    // #682: not saved, so it reaches the browser as `withheld` and offers no rating.
+    expect(turn.event).toBe("withheld");
 
     await expect(outcomes[0]).resolves.toMatchObject({ kind: "store_failure", stage: "complete", failure: "membership" });
     expectWithheld(turn, "unavailable");

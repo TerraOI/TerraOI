@@ -22,6 +22,7 @@ import {
 import type { ExpertCatalog } from "./deps";
 import { ExpertCatalogUnavailable } from "./expert-catalog";
 import { composePolicy, findExpert, instructionFor, resolveExpertAccess, type ExpertAccessInput } from "./experts";
+import { ServiceKey } from "@/contracts/keys";
 
 /**
  * Who may run which expert, and under what policy (plan §10.1, §9.4 F08). The durable registry is
@@ -30,7 +31,7 @@ import { composePolicy, findExpert, instructionFor, resolveExpertAccess, type Ex
  */
 
 const KEY = "gpr-field-officer";
-const GRANT = { expertKey: KEY, serviceKey: "uav-compliance" };
+const GRANT = { expertKey: KEY, serviceKey: ServiceKey.parse("uav-compliance") };
 const PROVISIONAL = PROVISIONAL_EXPERTS[0];
 if (PROVISIONAL === undefined) throw new Error("the provisional fixture should exist");
 
@@ -239,7 +240,7 @@ describe("the definition comes from the published release (T-117 PR-3c, #297 D-3
     const db = released();
     const release = await findExpert(
       contextFor(),
-      { expertKey: KEY, expertVersion: "2.1.0", serviceKey: "uav-compliance", projectIds: [] },
+      { expertKey: KEY, expertVersion: "2.1.0", serviceKey: ServiceKey.parse("uav-compliance"), projectIds: [] },
       db.loadRelease,
     );
     if (release === null) throw new Error("the release should load");

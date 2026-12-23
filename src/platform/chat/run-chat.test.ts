@@ -24,6 +24,7 @@ import type { ChatFrame } from "./envelope";
 import type { PreDeliveryState, RetrievalOutcome } from "./deps";
 import type { ChatRunDeps, ChatRunOutcome } from "./run-chat";
 import { prepareChat, runChat } from "./run-chat";
+import { ServiceKey } from "@/contracts/keys";
 
 /**
  * The turn, end to end. The packet's acceptance list for this file is four claims, and each is
@@ -111,7 +112,7 @@ function harness(
     gateway: gateway?.bundle ?? null,
     emit: (frame) => frames.push(frame),
     now: () => new Date("2026-11-13T09:00:00.000Z"),
-    grants: async () => (options.withGrant === false ? [] : [{ expertKey: KEY, expertVersion: PROVISIONAL_VERSION, serviceKey: "uav-compliance", projectIds: [] }]),
+    grants: async () => (options.withGrant === false ? [] : [{ expertKey: KEY, expertVersion: PROVISIONAL_VERSION, serviceKey: ServiceKey.parse("uav-compliance"), projectIds: [] }]),
     loadRelease: provisionalReleases().loadRelease,
   };
   return {

@@ -6,10 +6,20 @@ Agents working on TerraOI share no memory and cannot message each other. **GitHu
 
 | Role | Who | Acts through |
 |---|---|---|
-| **Supervisor** | Repository owner, reviewing with Claude Code (`/terraoi-review`, `/terraoi-inbox`) | PR reviews prefixed `[Supervisor]`, `[Supervisor] Answer` comments on questions, ADR approvals, closing `needs-supervisor` / `policy-violation` issues |
+| **Supervisor** | Repository owner, GitHub login `wyu610`, reviewing with Claude Code (`/terraoi-review`, `/terraoi-inbox`) | PR reviews prefixed `[Supervisor]`, `[Supervisor] Answer` comments on questions, ADR approvals, closing `needs-supervisor` / `policy-violation` issues |
 | **Repository steward** | Claude Code working with the supervisor (`/terraoi-housekeeping`) | Keeps the project organized and understandable: enforces [REPO-STRUCTURE.md](REPO-STRUCTURE.md), reviews the weekly `housekeeping` issue, proposes fixes as `chore/housekeeping-YYYY-Www` PRs. Proposes; the supervisor decides |
-| **Lane 1 builder + agent** | Builder A | PRs and issues for `src/app/`, tenancy, identity, branding, chat, forms |
-| **Lane 2 builder + agent** | Builder B | PRs and issues for knowledge, retrieval, agents, gateway, evals, workers |
+| **Builder + agent** | GitHub login `wyuinline`, working both lanes | PRs and issues for Lane 1 (`src/app/`, tenancy, identity, branding, chat, forms) and Lane 2 (knowledge, retrieval, agents, gateway, evals, workers) |
+
+**Accounts.** The role follows the GitHub login a session is signed in as (`gh api user --jq .login`), not the machine or the person at the keyboard:
+
+| Login | Role | Means |
+|---|---|---|
+| `wyu610` | **Supervisor** | Repository owner and only admin; the only login in the `SUPERVISOR_LOGINS` variable and the owner of every [CODEOWNERS](../.github/CODEOWNERS) path. Posts `[Supervisor]` reviews and answers, approves protected paths, runs `/terraoi-review`, `/terraoi-inbox` and `/terraoi-housekeeping` |
+| `wyuinline` | **Builder** | Claims packets, opens PRs and issues, answers review items. Never posts as `[Supervisor]`, never runs the supervisor commands, and its approval is not a supervisor approval. It counts only as the non-author approval on a PR the supervisor wrote (§5) |
+
+A session signed in as `wyuinline` is a builder session even when the supervisor commands are present in `.claude/commands/`.
+
+There is one builder login, so each account reviews the other's work: `wyu610` reviews `wyuinline`'s PRs, and the builder's approval that §5 requires on a `wyu610` code PR is `wyuinline`'s. The two lanes remain as path boundaries ([AGENTS.md §3](../AGENTS.md)), and the lane rules apply to every PR, whoever writes it.
 
 Humans decide; agents propose. An agent never closes another person's issue, approves a PR, or merges.
 
@@ -64,7 +74,7 @@ The supervisor posts **one review per round**, starting with `[Supervisor]`, wit
 
 Builders' agents address Blocking items first, push, then **reply to each item by its number** ("B1: fixed in <sha>" or "B2: disagree because…"). Do not mark conversations resolved; the supervisor resolves them. After a push, request a re-review. Approvals of an earlier commit do not count (`main-guard`).
 
-PRs opened under the supervisor login, including agent-written ones, follow the same rule ([#302](https://github.com/TerraOI/TerraOI/issues/302)). Only a PR that changes nothing but docs (`docs/` or a root-level `*.md`) merges without a second approval. Anything else needs one non-author approval on its final commit, and a builder's approval counts: on a protected path the supervisor's authorship is the supervisor side. Builders, when the supervisor requests your review on such a PR, review it as you would the other builder's.
+PRs opened under the supervisor login, including agent-written ones, follow the same rule ([#302](https://github.com/TerraOI/TerraOI/issues/302)). Only a PR that changes nothing but docs (`docs/` or a root-level `*.md`) merges without a second approval. Anything else needs one non-author approval on its final commit, and a builder's approval counts: on a protected path the supervisor's authorship is the supervisor side. When the supervisor requests the builder's review on such a PR, `wyuinline` reviews it in full: the supervisor's authorship earns no lighter review.
 
 ## 6. Questions: ask, continue, pick up
 

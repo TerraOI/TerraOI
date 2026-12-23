@@ -6,7 +6,7 @@ import type { Answer, RefusalKey } from "@/contracts/answer";
 import type { DataClass } from "@/contracts/data-class";
 import type { GatewayConfiguration } from "@/platform/gateway/config";
 import type { MeterPort } from "@/platform/gateway/call";
-import type { ProviderKey } from "@/contracts/keys";
+import { ServiceKey, type ProviderKey } from "@/contracts/keys";
 import { ExpertDefinition, type ExpertDefinition as ExpertDefinitionValue } from "@/contracts/expert-definition";
 import { DEFAULT_PLATFORM_CHAIN } from "@/contracts/provider-route";
 import { createExpertReleaseReaderFromSql, type LoadExpertRelease } from "@/platform/agents/expert-release-db";
@@ -316,7 +316,7 @@ export function catalogWith(
 ): ExpertCatalog {
   return {
     async grants() {
-      return grants.map((g) => ({ ...g, expertVersion: g.expertVersion ?? PROVISIONAL_VERSION, projectIds: g.projectIds ?? [] }));
+      return grants.map((g) => ({ ...g, serviceKey: ServiceKey.parse(g.serviceKey), expertVersion: g.expertVersion ?? PROVISIONAL_VERSION, projectIds: g.projectIds ?? [] }));
     },
   };
 }
