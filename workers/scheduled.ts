@@ -1,5 +1,5 @@
 import { createProductionPinnedEmbedder, type EmbeddingEnv } from "@/platform/gateway/embed";
-import { chunkExtractedText, DEFAULT_MAX_CHUNK_CHARS, type PageText } from "@/platform/knowledge/chunker";
+import { chunkExtractedText, type PageText } from "@/platform/knowledge/chunker";
 
 import {
   createEmbeddingIndexReader,
@@ -115,8 +115,6 @@ export function resolveIndexEmbed(
 
 /** Chunks one version may hold (`write_chunks_v1`); more are refused and the document fails. */
 const MAX_CHUNKS = 2000;
-/** How far a document with too many chunks is packed more coarsely instead (#534). */
-const MAX_LARGE_DOCUMENT_CHUNK_CHARS = 8 * DEFAULT_MAX_CHUNK_CHARS;
 
 /**
  * Default chunker: in-process `chunkExtractedText` over the extract artifacts, in artifact order.
@@ -140,21 +138,13 @@ export function createDefaultIndexChunker(): IndexChunkerPort {
           };
         });
       if (pages.length === 0) return [];
-      const chunk = (maxChars: number) =>
-        chunkExtractedText({
-          sourceVersionId: input.sourceVersionId,
-          parserGeneration: input.parserGeneration,
-          dataClass: input.dataClass,
-          pages,
-          maxChars,
-        });
-      let maxChars = DEFAULT_MAX_CHUNK_CHARS;
-      let chunks = await chunk(maxChars);
-      while (chunks.length > MAX_CHUNKS && maxChars < MAX_LARGE_DOCUMENT_CHUNK_CHARS) {
-        maxChars *= 2;
-        chunks = await chunk(maxChars);
-      }
-      return chunks;
+      return chunkExtractedText({
+        sourceVersionId: input.sourceVersionId,
+        parserGeneration: input.parserGeneration,
+        dataClass: input.dataClass,
+        pages,
+        maxChunks: MAX_CHUNKS,
+      });
     },
   };
 }

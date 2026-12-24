@@ -60,6 +60,8 @@ export interface ChunkerInput {
   inputClasses?: readonly DataClass[];
   /** Packing target, not a hard word count; see the module header for why it is configurable. */
   maxChars?: number;
+  /** Over this many chunks, the text is packed again with a larger target, up to 8 times `maxChars` (#534). */
+  maxChunks?: number;
   /** Whole-document text (page attribution unknown). */
   text?: string;
   /** Preferred when the extractor returned pages, because it keeps the F12 page locator. */
@@ -325,6 +327,23 @@ export async function chunkExtractedText(input: ChunkerInput): Promise<Chunk[]> 
   }
 
   const dataClass = maxDataClass([input.dataClass, ...(input.inputClasses ?? [])]);
+  let chunks = packBlocks(blocks, maxChars, dataClass);
+  for (let factor = 2; factor <= 8 && chunks.length > (input.maxChunks ?? Infinity); factor *= 2) {
+    chunks = packBlocks(blocks, Math.min(maxChars * factor, SCHEMA_BODY_TEXT_MAX_CHARS), dataClass);
+  }
+
+  const out: Chunk[] = [];
+  for (const chunk of chunks) {
+    out.push({
+      chunkId: await deterministicChunkId(sourceVersionId, input.parserGeneration, chunk.ordinal, chunk.text),
+      ...chunk,
+    });
+  }
+  return out;
+}
+
+/** Packs blocks into chunks of about `maxChars`, in document order. */
+function packBlocks(blocks: readonly Block[], maxChars: number, dataClass: DataClass): Omit<Chunk, "chunkId">[] {
   const chunks: Omit<Chunk, "chunkId">[] = [];
   let draft: Draft | null = null;
   const trail: { level: number; title: string }[] = [];
@@ -391,13 +410,5 @@ export async function chunkExtractedText(input: ChunkerInput): Promise<Chunk[]> 
     draft.size += blockText.length + 1;
   }
   flush();
-
-  const out: Chunk[] = [];
-  for (const chunk of chunks) {
-    out.push({
-      chunkId: await deterministicChunkId(sourceVersionId, input.parserGeneration, chunk.ordinal, chunk.text),
-      ...chunk,
-    });
-  }
-  return out;
+  return chunks;
 }
