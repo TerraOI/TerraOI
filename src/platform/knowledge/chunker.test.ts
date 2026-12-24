@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { chunkExtractedText, parseAtxHeading } from "./chunker";
+import { chunkExtractedText, DEFAULT_MAX_CHUNK_CHARS, parseAtxHeading } from "./chunker";
 
 /**
  * T-113 acceptance, written first (packet "Acceptance tests"; plan §7.2 steps 4–5, §6.2).
@@ -279,6 +279,26 @@ describe("a chunk never carries a locator its text did not come from (F12, plan 
       expect(chunk.table).toBe("Sheet1!A1 under header Line");
       expect(chunk).not.toHaveProperty("page");
     }
+  });
+
+  it("keeps a row-range artifact whole and alone, so its header and its range stay true (#534)", async () => {
+    // A header over half the target is not repeated into the pieces of an ordinary table.
+    const row = `| Depth | ${"h".repeat(DEFAULT_MAX_CHUNK_CHARS)} |\n| --- | --- |\n| 1.4 m | note |`;
+    const chunks = await chunkExtractedText({
+      ...base,
+      pages: [
+        { table: "Sheet1!A2:B2", text: "| Depth |\n| --- |\n| 1.2 m |" },
+        { table: "Sheet1!A3:B3", text: row },
+        { table: "Sheet1!A4:B4", text: "| # not a heading |" },
+        { table: "Sheet1!C5", text: "cell" },
+      ],
+    });
+    expect(chunks.map((chunk) => [chunk.table, chunk.text])).toEqual([
+      ["Sheet1!A2:B2", "| Depth |\n| --- |\n| 1.2 m |"],
+      ["Sheet1!A3:B3", row],
+      ["Sheet1!A4:B4", "| # not a heading |"],
+      ["Sheet1!C5", "cell"],
+    ]);
   });
 
   it("invents no page, section or table when the input had none", async () => {

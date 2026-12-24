@@ -315,14 +315,15 @@ beforeAll(async () => {
   const production = buildChatHttpDeps(env, { hostOptions: {} });
   const config = testConfiguration({ endpoints: M1_ENDPOINTS });
   const adapters = registryOf(loopbackAdapter("local_box", () => providerBase), loopbackAdapter("workers_ai", () => providerBase));
-  const bundle = (): GatewayBundle => ({ config, adapters, health, meter: meter as unknown as MeterPort, providerSwitches: allProvidersOn(), runAudit: createInMemoryRunAuditStore() });
+  const bundle = (): GatewayBundle => ({ config, adapters, health, meter: meter as unknown as MeterPort, providerSwitches: allProvidersOn(), tenantPolicy: config.clearance, runAudit: createInMemoryRunAuditStore() });
   deps = {
     ...production,
     session: buildSessionReader(env, {}, ports),
     catalogFor: () => catalogWith({ expertKey: EXPERT_KEY, serviceKey: SERVICE_KEY }),
     loadRelease: provisionalReleases().loadRelease,
     // The store and the re-check stay production's; only the search and the gateway are swapped in.
-    runDeps: (context, accessToken) => ({ ...production.runDeps(context, accessToken), search, gateway: bundle() }),
+    runDeps: (context, accessToken) => ({ ...production.runDeps(context, accessToken), search }),
+    gatewayFor: async () => bundle(),
   };
   const pack = [packOf(CHUNK_ONE, SOURCE_VERSION_PUBLIC, CHUNK_TEXT, "internal")];
   search.search = async () => ({ packs: pack, corpusGenerations: [1], mode: "hybrid", diagnostics: "ok" });

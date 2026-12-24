@@ -852,3 +852,54 @@ describe("an outage is not a verdict (#549 ruling)", () => {
     expect(result.summaryVerdict).toEqual({ status: "unsupported", reason: "missing_verdict" });
   });
 });
+
+describe("a hung verifier leaves time for the next one (T-117 PR-6a, #635)", () => {
+  const TWO_VERIFIERS: FixtureOptions = {
+    endpoints: M1_ENDPOINTS.map((endpoint) =>
+      endpoint.providerKey === "workers_ai"
+        ? { ...endpoint, verifierModel: { model: "hosted-beta-v", evalSetVersion: "ev-0001" } }
+        : endpoint,
+    ),
+  };
+  const STAGE_MS = 20_000;
+
+  async function verifyWithHungClaude(limits: { failoverTimeoutMs?: number }) {
+    const h = harness(
+      { claude: [], workers_ai: [answered(JSON.stringify({ verdicts: [{ claimId: "c1", status: "supported" }] }), "hosted-beta-v")] },
+      TWO_VERIFIERS,
+    );
+    let now = 1_700_000_000_000;
+    const given: number[] = [];
+    h.adapters.get("claude")!.complete = async (request) => {
+      given.push(request.timeoutMs);
+      now += request.timeoutMs;
+      return failed("timeout", true);
+    };
+    const port = createSemanticVerifier(
+      { ...h.deps, clock: () => now },
+      { ...META_BASE, minVerifierTier: "medium", verifyChain: ["claude", "workers_ai"], callTimeoutMs: STAGE_MS, stageDeadlineMs: STAGE_MS, ...limits },
+    );
+    const result = await port.verify({
+      claims: [chunkClaim("c1", "Calibration is required.", "Calibrate the antenna")],
+      evidence: EVIDENCE,
+      route: INTERNAL_ROUTE,
+      tenantPolicy: undefined,
+      composedWith: META_BASE.composedWith,
+    });
+    return { given, result, second: h.adapters.get("workers_ai")!.calls };
+  }
+
+  it("with a failover limit the second verifier is tried, and its verdict is used", async () => {
+    const { given, result, second } = await verifyWithHungClaude({ failoverTimeoutMs: STAGE_MS / 2 });
+    expect(given).toEqual([STAGE_MS / 2]);
+    expect(second.map((call) => call.timeoutMs)).toEqual([STAGE_MS / 2]);
+    expect(result).toMatchObject({ verdicts: [{ claimId: "c1", status: "supported" }], verifiedBy: { providerKey: "workers_ai" } });
+  });
+
+  it("control: without one the hung verifier uses the whole stage and pass 2 does not run", async () => {
+    const { given, result, second } = await verifyWithHungClaude({});
+    expect(given).toEqual([STAGE_MS]);
+    expect(second).toHaveLength(0);
+    expect(result.notRun).toBe("verifier_unavailable");
+  });
+});

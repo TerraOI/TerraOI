@@ -1529,6 +1529,9 @@ isOneToOne: false
 "chat_start_run_v1":
 { Args: { "p_conversation_id": string,"p_data_class": string,"p_expert_key": string,"p_idempotency_key": string,"p_organisation_id": string,"p_run_id": string,"p_user_message_id": string }; Returns: string
                            },
+"chunk_content_is_readable":
+{ Args: { "p_chunk_id": string }; Returns: boolean
+                           },
 "chunk_is_readable":
 { Args: { "p_chunk_id": string }; Returns: boolean
                            },
@@ -1746,6 +1749,11 @@ isOneToOne: false
 "rate_answer_v1":
 { Args: { "p_correction_text"?: string,"p_kind": string,"p_organisation_id": string,"p_run_id": string }; Returns: string
                            },
+"read_eval_source_chunks_v1":
+{ Args: { "p_chunk_id": string,"p_from_index": number,"p_limit": number,"p_organisation_id": string,"p_page": number,"p_source_version_id": string }; Returns: {
+              "o_body_text": string,"o_chunk_id": string,"o_chunk_index": number,"o_data_class": string,"o_file_name": string,"o_locator": Json,"o_version_number": number
+            }[]
+                           },
 "read_knowledge_review_text_v1":
 { Args: { "p_organisation_id": string,"p_reading_page": number,"p_source_version_id": string }; Returns: {
               "body_text": string,"data_class": string,"low_confidence_pages": Json,"low_ocr_confidence": boolean,"page": number,"reading_page": number,"reading_page_count": number,"section": string,"table_ref": string,"text_source": string,"unit_index": number
@@ -1810,7 +1818,13 @@ isOneToOne: false
 "source_is_readable":
 { Args: { "p_source_id": string }; Returns: boolean
                            },
+"source_version_content_is_readable":
+{ Args: { "p_source_version_id": string }; Returns: boolean
+                           },
 "source_version_is_readable":
+{ Args: { "p_source_version_id": string }; Returns: boolean
+                           },
+"source_version_status_is_readable":
 { Args: { "p_source_version_id": string }; Returns: boolean
                            },
 "submission_author_name":

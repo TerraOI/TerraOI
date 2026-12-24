@@ -63,7 +63,7 @@ function seqOrderTurns(messages: Message[]): Turn[] {
   return turns;
 }
 
-function userTurn(message: Message): Turn {
+function userTurn(message: Extract<Message, { role: "user" }>): Turn {
   return { role: "user", text: message.bodyText };
 }
 

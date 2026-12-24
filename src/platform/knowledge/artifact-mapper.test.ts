@@ -1,12 +1,15 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  isTableRange,
+  MAX_ARTIFACTS,
   MAX_BODY_TEXT_CHARS,
   MAX_LOCATOR_HEADER_CHARS,
   mapDocxBlocksToArtifacts,
   mapPdfPagesToArtifacts,
   mapXlsxCellsToArtifacts,
 } from "./artifact-mapper";
+import type { XlsxCell } from "./xlsx-extract";
 
 describe("artifact mapper (#135)", () => {
   it("maps DOCX blocks to section locators", () => {
@@ -177,5 +180,149 @@ describe("artifact mapper keeps U+0000 out of every artifact (audit: jsonb rejec
   it("still cuts at the cap after replacing, without changing length", () => {
     const [artifact] = mapPdfPagesToArtifacts([{ pageNumber: 1, text: "\u0000".repeat(MAX_BODY_TEXT_CHARS + 5) }]);
     expect(artifact?.body_text).toBe("\uFFFD".repeat(MAX_BODY_TEXT_CHARS));
+  });
+});
+
+describe("grouping above the artifact limit (#534)", () => {
+  const cell = (row: number, column: string, value: string, header: string | null = null, sheet = "S"): XlsxCell => ({
+    sheet,
+    row,
+    column,
+    header,
+    value,
+  });
+  /** Enough one-cell rows on a last sheet to pass the limit. */
+  const filler = (count = MAX_ARTIFACTS): XlsxCell[] =>
+    Array.from({ length: count }, (_, i) => cell(i + 2, "A", "f", null, "Filler"));
+  const tables = (cells: XlsxCell[]) => mapXlsxCellsToArtifacts(cells).map((a) => a.locator.table);
+
+  it("gives a row its headers, a range locator and a note, and row 1 no header", () => {
+    const cells = [
+      cell(1, "A", "Drone", "Drone"),
+      cell(1, "B", "Payload", "Payload"),
+      cell(7, "A", "UAV-1", "Drone"),
+      cell(7, "B", "80\nkg", "Payload"),
+      cell(7, "J", "no header"),
+      ...filler(MAX_ARTIFACTS - 4),
+    ];
+    const artifacts = mapXlsxCellsToArtifacts(cells, ["doc_note"]);
+    expect(artifacts.slice(0, 2)).toEqual([
+      {
+        artifact_index: 0,
+        locator: { table: "S!A1:B1" },
+        body_text: "| Drone | Payload |",
+        confidence: null,
+        notes: ["doc_note", "cells_grouped_by_row"],
+      },
+      {
+        artifact_index: 1,
+        locator: { table: "S!A7:J7" },
+        body_text: "| Drone | Payload |  |\n| --- | --- | --- |\n| UAV-1 | 80 kg | no header |",
+        confidence: null,
+        notes: ["doc_note", "cells_grouped_by_row"],
+      },
+    ]);
+    expect(artifacts.map((a) => a.artifact_index)).toEqual(artifacts.map((_, i) => i));
+  });
+
+  it("groups consecutive rows only when one artifact per row is still too many", () => {
+    const rows = (count: number) => Array.from({ length: count }, (_, i) => cell(i + 2, "A", `r${i + 2}`, "H"));
+    const perRow = mapXlsxCellsToArtifacts([...rows(MAX_ARTIFACTS), cell(MAX_ARTIFACTS + 1, "B", "x", "H2")]);
+    expect(perRow).toHaveLength(MAX_ARTIFACTS);
+    expect(perRow.flatMap((a) => a.notes)).not.toContain("rows_grouped");
+
+    const grouped = mapXlsxCellsToArtifacts(rows(MAX_ARTIFACTS + 1));
+    expect(grouped.length).toBeLessThanOrEqual(MAX_ARTIFACTS);
+    expect(grouped[0]).toMatchObject({
+      locator: { table: "S!A2:A3" },
+      body_text: "| H |\n| --- |\n| r2 |\n| r3 |",
+      notes: ["cells_grouped_by_row", "rows_grouped"],
+    });
+  });
+
+  it("never puts two sheets, row 1 and a data row, or a row out of order in one group", () => {
+    const cells = [
+      cell(1, "A", "H", "H"),
+      cell(2, "A", "a", "H"),
+      cell(3, "A", "b", "H"),
+      cell(4, "A", "other sheet", null, "R"),
+      cell(5, "A", "one more sheet", null, "Q"),
+      cell(1, "A", "H2", "H2", "T"),
+      cell(9, "A", "c", "H2", "T"),
+      cell(4, "A", "d", "H2", "T"),
+      ...filler(MAX_ARTIFACTS + 1),
+    ];
+    expect(tables(cells).slice(0, 7)).toEqual([
+      "S!A1:A1",
+      "S!A2:A3",
+      "R!A4:A4",
+      "Q!A5:A5",
+      "T!A1:A1",
+      "T!A9:A9",
+      "T!A4:A4",
+    ]);
+  });
+
+  it("splits a very wide row into column ranges, in Excel's column order", () => {
+    const wide = [cell(2, "Y", "y".repeat(5000)), cell(2, "Z", "z".repeat(5000)), cell(2, "AA", "last")];
+    expect(tables([...wide, ...filler()]).slice(0, 2)).toEqual(["S!Y2:Y2", "S!Z2:AA2"]);
+  });
+
+  it("cuts a long header and a long value with their notes", () => {
+    const long = cell(2, "A", "v".repeat(MAX_BODY_TEXT_CHARS + 1), "H".repeat(MAX_LOCATOR_HEADER_CHARS + 1));
+    const [artifact] = mapXlsxCellsToArtifacts([long, ...filler()]);
+    expect(artifact?.body_text).toHaveLength(MAX_BODY_TEXT_CHARS);
+    expect(artifact?.body_text.split("\n")[0]).toBe(`| ${"H".repeat(MAX_LOCATOR_HEADER_CHARS)} |`);
+    expect(artifact?.notes).toEqual(["header_truncated", "cells_grouped_by_row", "body_text_truncated"]);
+  });
+
+  it("repeats long headers less often when they would pass the set's text limit", () => {
+    // 1,900 rows of ten 200-character headers are 3.8 million characters at one artifact per row.
+    const cells = Array.from({ length: 19_000 }, (_, i) => {
+      const column = "ABCDEFGHIJ"[i % 10] ?? "";
+      return cell(Math.floor(i / 10) + 2, column, "v", column.repeat(200));
+    });
+    const artifacts = mapXlsxCellsToArtifacts(cells);
+    expect(artifacts.reduce((sum, a) => sum + a.body_text.length, 0)).toBeLessThanOrEqual(2_000_000);
+    for (const a of artifacts) expect(a.body_text).toContain("J".repeat(200));
+  });
+
+  it("falls back to one artifact per cell, which is refused, when no grouping fits", () => {
+    const cells = Array.from({ length: MAX_ARTIFACTS + 1 }, () => cell(2, "A", "same place"));
+    expect(mapXlsxCellsToArtifacts(cells)).toHaveLength(MAX_ARTIFACTS + 1);
+  });
+
+  it("groups DOCX paragraphs within a section, with a note, and never across two sections of one name", () => {
+    const blocks = [
+      { sectionPath: "Notes", text: "Notes" },
+      { sectionPath: "Notes", text: "first" },
+      { sectionPath: "Notes", text: "Notes" },
+      { sectionPath: "Notes", text: "second" },
+      { sectionPath: "Notes / Alone", text: "Alone" },
+      ...Array.from({ length: MAX_ARTIFACTS }, () => ({ sectionPath: "", text: "p" })),
+    ];
+    const artifacts = mapDocxBlocksToArtifacts(blocks, ["doc_note"]);
+    expect(artifacts.slice(0, 3)).toEqual([
+      { artifact_index: 0, locator: { section: "Notes" }, body_text: "Notes\n\nfirst", confidence: null, notes: ["doc_note", "paragraphs_grouped"] },
+      { artifact_index: 1, locator: { section: "Notes" }, body_text: "Notes\n\nsecond", confidence: null, notes: ["doc_note", "paragraphs_grouped"] },
+      { artifact_index: 2, locator: { section: "Notes / Alone" }, body_text: "Alone", confidence: null, notes: ["doc_note"] },
+    ]);
+    expect(artifacts[3]?.locator).toEqual({});
+  });
+
+  it("starts a new DOCX artifact instead of cutting a group at the body_text cap", () => {
+    const text = "x".repeat(60);
+    const blocks = Array.from({ length: MAX_ARTIFACTS + 1 }, () => ({ sectionPath: "1", text }));
+    const artifacts = mapDocxBlocksToArtifacts(blocks);
+    expect(artifacts.map((a) => a.body_text).join("\n\n")).toBe(blocks.map((b) => b.text).join("\n\n"));
+    expect(artifacts.length).toBe(2);
+    expect(artifacts.flatMap((a) => a.notes)).not.toContain("body_text_truncated");
+  });
+
+  it("tells a range locator from a cell locator", () => {
+    expect(["S!A7:J7", "Flight & Payload!AA2:AB10"].map(isTableRange)).toEqual([true, true]);
+    expect(["S!A7", "S!A7 under header Range", "S!A7 under header T!A1:B2", undefined].map(isTableRange)).toEqual([
+      false, false, false, false,
+    ]);
   });
 });

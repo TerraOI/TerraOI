@@ -880,9 +880,10 @@ describe("the run audit: chat commits once, after verification and before the an
         answerFingerprint: answerFingerprint(JSON.stringify(h.store.completed[0])),
       }),
     ]);
-    // The gateway appended the attempt before it returned the text, and chat stated it again.
+    // The gateway appended the compose attempt before it returned the text, and chat stated it again.
+    // The verifier's reply was no verdict, so only chat recorded that attempt.
     const attemptId = `${outcome.runId}:1:compose`;
-    expect(h.audit.of("append").map((write) => write.detail)).toEqual([attemptId, attemptId]);
+    expect(h.audit.of("append").map((write) => write.detail)).toEqual([attemptId, attemptId, `${outcome.runId}:1:verify:pass2`]);
   });
 
   it("a commit whose reply is lost is followed by a withheld record, so the audit does not end at answered", async () => {
