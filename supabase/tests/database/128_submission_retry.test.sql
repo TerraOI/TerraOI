@@ -11,7 +11,7 @@ begin;
 create extension if not exists pgtap with schema extensions;
 create extension if not exists dblink with schema extensions;
 
-select plan(29);
+select plan(36);
 
 -- ---------------------------------------------------------------- helpers
 create temporary table t_obs (k text primary key, v text) on commit drop;
@@ -393,6 +393,53 @@ select is(pg_temp.obs('site-fresh'), '42501',
   '28 a fresh save is refused after the author leaves the audience');
 select is(pg_temp.obs('site-retry'), pg_temp.obs('site-first'),
   '29 the same retry still returns the stored submission after the audience changed');
+
+-- ---------------------------------------------------------------- 30-36 every argument is part of the save
+-- One stored save, then the same retry id with one argument changed at a time.
+create function pg_temp.vary(
+  p_collection_id uuid default '51000000-0000-4000-8000-000000000001',
+  p_kind text default 'note',
+  p_cited uuid[] default '{}'::uuid[],
+  p_run uuid default null,
+  p_review_by timestamptz default null
+) returns text
+language plpgsql security invoker as $fn$
+declare
+  v_detail text;
+begin
+  return public.submit_employee_knowledge_v1(
+    p_organisation_id => '11111111-1111-4111-8111-111111111111', p_collection_id => p_collection_id,
+    p_kind => p_kind, p_proposed_text => 'Synthetic varied note.', p_context_data_class => 'public',
+    p_cited_source_version_ids => p_cited, p_agent_run_id => p_run, p_review_by => p_review_by,
+    p_retry_id => 'a8350000-0000-4000-8000-000000000030')::text;
+exception when others then
+  get stacked diagnostics v_detail = pg_exception_detail;
+  return sqlstate::text || ':' || coalesce(v_detail, '');
+end;
+$fn$;
+grant execute on function pg_temp.vary(uuid, text, uuid[], uuid, timestamptz) to authenticated;
+
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+insert into t_obs select 'vary-first', pg_temp.vary();
+insert into t_obs select 'vary-same', pg_temp.vary();
+insert into t_obs select 'vary-collection', pg_temp.vary(p_collection_id => '51000000-0000-4000-8000-000000000002');
+insert into t_obs select 'vary-kind', pg_temp.vary(p_kind => 'correction');
+insert into t_obs select 'vary-cited', pg_temp.vary(p_cited => array['71000000-0000-4000-8000-000000000001']::uuid[]);
+insert into t_obs select 'vary-run', pg_temp.vary(p_run => 'a8350000-0000-4000-8000-0000000000b1');
+insert into t_obs select 'vary-review-by', pg_temp.vary(p_review_by => '2027-06-01T00:00:00Z');
+reset role;
+
+select ok(pg_temp.obs('vary-first') ~ '^[0-9a-f-]{36}$' and pg_temp.obs('vary-same') = pg_temp.obs('vary-first'),
+  '30 control: the unchanged save returns the stored submission');
+select is(pg_temp.obs('vary-collection'), '22023:retry_id_reused', '31 the same retry id with another collection is refused');
+select is(pg_temp.obs('vary-kind'), '22023:retry_id_reused', '32 the same retry id with another kind is refused');
+select is(pg_temp.obs('vary-cited'), '22023:retry_id_reused', '33 the same retry id with other cited versions is refused');
+select is(pg_temp.obs('vary-run'), '22023:retry_id_reused', '34 the same retry id with another run is refused');
+select is(pg_temp.obs('vary-review-by'), '22023:retry_id_reused', '35 the same retry id with another review date is refused');
+select is((select count(*)::int from public.knowledge_submissions
+            where retry_id = 'a8350000-0000-4000-8000-000000000030'),
+  1, '36 none of the refused saves stored a second submission');
 
 select * from finish();
 rollback;

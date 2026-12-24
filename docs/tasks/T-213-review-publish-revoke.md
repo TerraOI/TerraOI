@@ -26,6 +26,7 @@ source, publication activates a complete version atomically, and a revoke stops 
   columns including `review_independent`, and the review-queue table — timestamp agreed in the daily
   sync; migrations are protected, merged migrations are never edited
 - `supabase/tests/database/050_review_publish.test.sql`, `src/platform/knowledge/*.test.ts`
+- [#848](https://github.com/TerraOI/TerraOI/issues/848): a reviewer reads a waiting document's full extracted text. Migration `20261223180000_knowledge_review_text.sql`, pgTAP slot `124`, ADR-0022. The page is [T-205](T-205-document-pages.md) / [#862](https://github.com/TerraOI/TerraOI/pull/862). Opening the uploaded file stays undecided on #848.
 
 ## Must not edit
 `src/contracts/`, merged migrations, `src/platform/chat/` and the chat tables created by
@@ -81,6 +82,8 @@ Derived-output invalidation reads the `data_class` and source-version dependency
 - [x] positive: reclass HTTP client + handlers — `reclassCollection` / `review_reclass_v1` through
       `withTenantRpc`; restricted refused at the client with the SQL message; handlers refuse origin
       mismatch / missing session and never take org from the body (**PR-4**)
+- [ ] positive: a reviewer reads a waiting document's full extracted text, page by page, and the
+      uploaded file is not opened ([#848](https://github.com/TerraOI/TerraOI/issues/848), [#857](https://github.com/TerraOI/TerraOI/pull/857), slot `124`)
 
 ## Done evidence
 `pnpm db:test` (CI `database` job where the machine has no Docker), `pnpm verify`; staging: publish one

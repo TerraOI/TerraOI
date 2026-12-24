@@ -478,7 +478,10 @@ describe("submitting", () => {
     await open();
     fireEvent.change(text(), { target: { value: "My careful wording." } });
     chooseSite();
+    submitButton().focus();
     fireEvent.click(submitButton());
+    // jsdom keeps focus on the button after it is disabled; a browser drops it to the page body.
+    (document.activeElement as HTMLElement | null)?.blur();
     expect(await alertText()).toBe(message);
     expect(document.activeElement).toBe(screen.getByRole("alert"));
     expect(document.body.textContent).not.toContain("secret-detail");

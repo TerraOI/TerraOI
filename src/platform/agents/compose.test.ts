@@ -1271,8 +1271,8 @@ describe("the refusal vocabulary (ADR-0009, #97)", () => {
  * discarded when nothing survived) is pinned above in "the refusal vocabulary".
  *
  * Not pinned, because it does not exist yet and choosing it is a §8.1 step 8 decision rather than a
- * test: compose does not *detect* a disagreement the composer left unreported, and it does not check a
- * claim's `authority` against the pack entry it cites. Both gaps are recorded on #455.
+ * test: compose does not *detect* a disagreement the composer left unreported (#455). A claim's
+ * `authority` is taken from the pack entry it cites (#604, pinned below).
  */
 describe("conflicting authorities on one provision (plan §8.1 step 8, #455)", () => {
   const MANUAL_VERSION = "6e1a9a3c-1c2d-4a6b-9e5f-0a1b2c3d4e11";
@@ -1925,5 +1925,77 @@ describe("a ledger fault during verification ends the run (issue #605)", () => {
     expect(adapterFor(h, "workers_ai").calls).toHaveLength(0);
     // The one call to Claude is the verification, not a second compose.
     expect(adapterFor(h, "claude").calls.map((call) => call.task)).toEqual(["verify"]);
+  });
+});
+
+/**
+ * #604: a `record_fact` is its quote, under the `source_fact` rule, and a claim's `authority` is the
+ * cited chunk's, never the model's. The pack's authority is what binding carries; today every corpus
+ * chunk is `unclassified` (`CORPUS_AUTHORITY`).
+ */
+describe("record_fact quotes and chunk-sourced authority (#604)", () => {
+  const quote = "Calibrate the antenna";
+  const calibration = [ref("chk-0001", VERSION_A, quote)];
+
+  it("a paraphrase labelled record_fact that cites a real chunk is refused", async () => {
+    const reply = candidate([
+      claimOf("c1", "record_fact", "Calibration happens before anything else.", calibration),
+    ]);
+    const h = depsOf({ local_box: [answered(reply, "open-weights-alpha")] });
+    const { answer, audit } = await composeAnswer(input(), h.deps);
+    expect(answer.claims).toEqual([]);
+    expect(answer.status).toBe("refused");
+    expect(answer.refusalKey).toBe("insufficient_support");
+    expect(audit.bindingRejected).toEqual(["c1"]);
+    expect(JSON.stringify(answer)).not.toContain("Calibration happens before anything else.");
+  });
+
+  it("a record_fact that is its exact quote is delivered", async () => {
+    const reply = candidate([claimOf("c1", "record_fact", quote, calibration)]);
+    const h = depsOf({ local_box: [answered(reply, "open-weights-alpha")] });
+    const { answer, audit } = await composeAnswer(input(), h.deps);
+    expect(audit.bindingRejected).toEqual([]);
+    expect(answer.claims.map((claim) => [claim.id, claim.type, claim.text])).toEqual([
+      ["c1", "record_fact", quote],
+    ]);
+  });
+
+  it("a claim the model labels company_procedure that cites an unclassified chunk comes out unclassified", async () => {
+    const unclassifiedPack = EVIDENCE.map((chunk) => ({ ...chunk, authority: "unclassified" }));
+    const reply = candidate([
+      { ...claimOf("c1", "source_fact", quote, calibration), authority: "company_procedure" },
+      {
+        ...claimOf("c2", "inference", "So the antenna is ready for the first pass.", calibration),
+        authority: "company_procedure",
+      },
+    ]);
+    const h = depsOf({ local_box: [answered(reply, "open-weights-alpha")] });
+    const { answer } = await composeAnswer(input({ evidence: unclassifiedPack }), h.deps);
+    expect(Answer.parse(answer)).toBeTruthy();
+    expect(answer.claims.map((claim) => [claim.id, claim.authority])).toEqual([
+      ["c1", "unclassified"],
+      ["c2", "unclassified"],
+    ]);
+    expect(JSON.stringify(answer)).not.toContain("company_procedure");
+  });
+
+  it("a claim citing chunks with different authorities is rejected", async () => {
+    const mixedPack = [
+      { ...CALIBRATION_CHUNK, authority: "unclassified" },
+      { ...SURVEY_CHUNK, authority: "vendor-manual" },
+    ];
+    const both = [
+      ref("chk-0001", VERSION_A, quote),
+      ref("chk-0002", VERSION_B, "must record the operator"),
+    ];
+    const reply = candidate([
+      claimOf("c1", "inference", "Calibration precedes the log entry.", both),
+      claimOf("c2", "source_fact", quote, calibration),
+    ]);
+    const h = depsOf({ local_box: [answered(reply, "open-weights-alpha")] });
+    const { answer, audit } = await composeAnswer(input({ evidence: mixedPack }), h.deps);
+    expect(audit.bindingRejected).toEqual(["c1"]);
+    expect(answer.claims.map((claim) => [claim.id, claim.authority])).toEqual([["c2", "unclassified"]]);
+    expect(answer.status).toBe("partial");
   });
 });

@@ -255,6 +255,9 @@ select is_empty($$
            -- queue. SECURITY DEFINER, `p_organisation_id` first, scope and permission checked inside; 053.
            ('public.list_upload_collections_v1(uuid)'::regprocedure),
            ('public.list_knowledge_review_queue_v1(uuid)'::regprocedure),
+           -- #848 (`20261223180000_knowledge_review_text.sql`, ADR-0022): the full extracted text of a waiting
+           -- version for its reviewer. SECURITY DEFINER, `p_organisation_id` first; 124.
+           ('public.read_knowledge_review_text_v1(uuid, uuid, integer)'::regprocedure),
            -- T-214 PR-1 (`20261124140000_project_acl.sql`): shared source access decision (F08).
            ('public.authorize_source_access_v1(uuid, uuid, text)'::regprocedure),
            -- T-214 (`20261222151500_cite_source_object.sql`, #296, ADR-0014): the scoped citation-open
@@ -283,6 +286,11 @@ select is_empty($$
            -- T-302b (`20261223131000_list_knowledge_submissions.sql`, #307, ADR-0017): own list and reviewer
            -- queue. SECURITY INVOKER, `p_organisation_id` first, scope set inside; 088.
            ('public.list_knowledge_submissions_v1(uuid, text)'::regprocedure),
+           -- T-302b (`20261223190000_submission_names.sql`, #824, ADR-0021): names for that list.
+           -- The names read is SECURITY INVOKER. The author helper is SECURITY DEFINER and returns only
+           -- the display name of an author of a submission the caller may review. 125.
+           ('public.knowledge_submission_names_v1(uuid, text)'::regprocedure),
+           ('public.submission_author_name(uuid)'::regprocedure),
            -- T-302 (`20261203216000_submission_audience_containment.sql`): FAQ-0018 audience read for
            -- the save form. SECURITY INVOKER, `p_organisation_id` first, scope set inside.
            -- `20261203219000_submission_derived_citations.sql` (FAQ-0025) replaced it with this
