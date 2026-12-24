@@ -609,7 +609,10 @@ interface ShownText {
 interface LineCount {
   /** Lines that are not blank. */
   shown: number;
-  /** Of those, word pieces (`isWordPiece`) with a break beside them that was assumed, not read. */
+  /**
+   * Of those, word pieces: `isWordPiece`, with a break beside them that was assumed, not read, and next
+   * to another such line. A unit or a mark alone between longer lines or numbers is no piece.
+   */
   pieces: number;
 }
 
@@ -627,12 +630,14 @@ export function isWordPiece(line: string): boolean {
 const MIN_PIECE_SAMPLE = 20;
 
 /**
- * True when at least four lines in five are word pieces: some writers (a Mac's "Save as PDF") place every
+ * True when at least two lines in five are word pieces: some writers (a Mac's "Save as PDF") place every
  * run of a word under a `cm` of its own, so each became a line, no search finds the word and no quote of
- * it is verbatim (owner decision, #917). Prose broken so gives 83% and more; numbers in it lower the share.
+ * it is verbatim (owner decision, #917). Such files hold 52% to 64%: digits, full stops and longer runs
+ * are lines too. A readable table reaches it only where every cell has a `cm` of its own and columns of
+ * one or two letters (yes and no) stand side by side; that costs one OCR run (measured in #936).
  */
 function wordsInPieces({ shown, pieces }: LineCount): boolean {
-  return shown >= MIN_PIECE_SAMPLE && pieces * 5 >= shown * 4;
+  return shown >= MIN_PIECE_SAMPLE && pieces * 5 >= shown * 2;
 }
 
 /**
@@ -694,13 +699,20 @@ function contentText(content: string, encoding: SimpleEncoding | null): ShownTex
   const lines: LineCount = { shown: 0, pieces: 0 };
   /** The break before this line was assumed: the two positions could not be compared. */
   let startAssumed = false;
+  /** Candidate pieces in a row, up to this line. */
+  let run = 0;
 
   const endLine = (assumed = false): void => {
     gap = false;
     if (line.length === 0) return;
     const text = line.join("");
-    if (text.trim().length > 0) lines.shown += 1;
-    if ((startAssumed || assumed) && isWordPiece(text)) lines.pieces += 1;
+    // A blank line is dropped from the text, so it parts nothing.
+    if (text.trim().length > 0) {
+      lines.shown += 1;
+      run = (startAssumed || assumed) && isWordPiece(text) ? run + 1 : 0;
+      // The second in a row makes the first one count as well.
+      if (run > 1) lines.pieces += run === 2 ? 2 : 1;
+    }
     startAssumed = assumed;
     parts.push(text);
     line = [];

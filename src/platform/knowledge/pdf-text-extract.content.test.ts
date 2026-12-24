@@ -745,15 +745,32 @@ describe("a document whose words come out in pieces goes to the local box (#917)
     expect(await extractPdfTextLayer(await buildSyntheticPdf({ pages: [{ content }, { content, compressed: true }] }))).toEqual(ROUTED);
   });
 
-  it("four lines in five are pieces: routed; one fewer: kept", async () => {
-    expect(await onePage(placed([...repeat(80, ...PIECES), ...repeat(20, ...WORDS)]))).toEqual(ROUTED);
-    await expectKept(placed([...repeat(79, ...PIECES), ...repeat(21, ...WORDS)]), 100);
+  it("routes text cut the way a Mac's files are, with longer bits, digits and full stops between the pieces", async () => {
+    // The opening of a real one, as the review of #936 gives it: 11 of these 21 lines are pieces beside a piece.
+    const line = "\\251 2 0 2 6 Apple I nc . All rig h t s r e s e r v ed.".split(" ");
+    expect(line).toHaveLength(21);
+    expect(await onePage(placed(line))).toEqual(ROUTED);
+    expect(await onePage(placed(repeat(630, ...line)))).toEqual(ROUTED);
+  });
+
+  it("two lines in five are pieces: routed; one fewer: kept", async () => {
+    expect(await onePage(placed([...repeat(40, ...PIECES), ...repeat(60, ...WORDS)]))).toEqual(ROUTED);
+    await expectKept(placed([...repeat(39, ...PIECES), ...repeat(61, ...WORDS)]), 100);
+  });
+
+  it("a piece counts only beside another: pairs do, single ones between longer lines do not", async () => {
+    expect(await onePage(placed(repeat(200, "rig", "h", "t", "All", "Apple")))).toEqual(ROUTED);
+    await expectKept(placed(repeat(200, "rig", "h", "All", "t")), 200);
+  });
+
+  it("a blank string between two pieces does not part them", async () => {
+    expect(await onePage(placed(repeat(200, "h", " ", "t", "rig", " ")))).toEqual(ROUTED);
   });
 
   it("counts the lines of all pages together", async () => {
     const pages = (pieces: number) => [{ content: placed(repeat(pieces, ...PIECES)) }, { content: placed(repeat(100 - pieces, ...WORDS)) }];
-    expect(await extractPdfTextLayer(await buildSyntheticPdf({ pages: pages(80) }))).toEqual(ROUTED);
-    expect(await extractPdfTextLayer(await buildSyntheticPdf({ pages: pages(79) }))).toMatchObject({ outcome: "extracted", notes: [] });
+    expect(await extractPdfTextLayer(await buildSyntheticPdf({ pages: pages(40) }))).toEqual(ROUTED);
+    expect(await extractPdfTextLayer(await buildSyntheticPdf({ pages: pages(39) }))).toMatchObject({ outcome: "extracted", notes: [] });
   });
 
   it("20 lines are enough to judge by; 19 are not", async () => {
@@ -776,6 +793,7 @@ describe("a document whose words come out in pieces goes to the local box (#917)
     ["a table of short numbers", Array.from({ length: 200 }, (_, i) => String((i * 7) % 100))],
     ["short numbers with signs, units and short headers", [..."NESW", ...repeat(200, "-4", "12", ".5", "7%", "3m", "12", "8", "0")]],
     ["a table where every number has a short unit beside it", repeat(200, "12", "kg")],
+    ["a table with one yes/no column", repeat(200, "Check the aircraft", "Y", "Check the rotor", "N")],
     ["short codes that hold a digit", repeat(200, "A1", "B2", "C3")],
     ["ticks and dashes", repeat(200, "-", "*", "x-", "--")],
     ["a short document", ["To", "Al", "Re", "OK"]],
