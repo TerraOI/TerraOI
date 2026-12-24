@@ -346,6 +346,14 @@ describe("localbox/ocr-pull.ts — the tenant box (plan §13, F32, ADR-0011)", (
     expect(JSON.stringify(abort.body)).not.toContain(OBJECT_REF);
   });
 
+  it("a 503 from object-url leaves the lease to expire: no abort (#550)", async () => {
+    stubs["/api/jobs/object-url"] = { status: 503, body: { error: { code: "job_api_unavailable" } } };
+    const outcome = await runBoxPullIteration(depsOf());
+    expect(outcome).toEqual({ action: "job_api_unavailable" });
+    expect(seenJobApiCalls.map((call) => call.path)).toEqual(["/api/jobs/lease", "/api/jobs/object-url"]);
+    expect(seenObjectCalls).toHaveLength(0);
+  });
+
   it("the bytes are read under a bound and never written to disk", async () => {
     objectBody = "x".repeat(8192);
     const outcome = await runBoxPullIteration(depsOf({ maxObjectBytes: 1024 }));

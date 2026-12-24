@@ -12,6 +12,9 @@ Plan refs: §7.2 (extraction executors), §13 (local box in the topology), §7.5
 - **A lost lease does not stop the box** ([#676](https://github.com/TerraOI/TerraOI/issues/676)): the loop discards
   that job, waits the normal interval and goes on. It neither counts towards #646's three failures nor resets them.
   `--once` still exits 2.
+- **A Storage or database fault that may pass** ([#550](https://github.com/TerraOI/TerraOI/issues/550), ADR-0011
+  amendment of 2026-12-23): `/api/jobs/object-url` answers the generic 503, so the box leaves the lease to expire.
+  A permanent refusal keeps `{ found: false }`.
 
 ## Supervisor rulings to apply (2026-12-05)
 - **R-2, lease token** ([#299 ruling](https://github.com/TerraOI/TerraOI/issues/299), [FAQ-0028](../FAQ.md)): port #291's `20261125150000_lease_token_column_privilege.sql` under a **new** timestamp after every migration on `main` and in the open queue, adding an explicit `revoke select (lease_token)`; `lease_fence` stays readable. pgTAP `has_column_privilege` false in `045_ingestion_jobs.test.sql`. The port comes from this packet, never from a T-402 PR.
