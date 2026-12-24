@@ -108,10 +108,12 @@ export function SubmissionReview({
   const alert = useRef<HTMLParagraphElement>(null);
   const inFlight = useRef(false);
 
-  // The submit button is disabled while pending and loses focus, so a failure takes it, in the same
-  // commit that shows it.
+  // The submit button is disabled while pending and loses focus. The error takes that focus only
+  // when it is still on the page body, so someone who moved on keeps it (#836, #849 B1).
   useLayoutEffect(() => {
-    if (status === "failed") alert.current?.focus();
+    if (status !== "failed") return;
+    if (document.activeElement !== null && document.activeElement !== document.body) return;
+    alert.current?.focus();
   }, [status]);
 
   // Fail closed: a server refusal, no cited sources, or an `allowed` that is not exactly `true` refuses.

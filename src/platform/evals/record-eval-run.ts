@@ -48,13 +48,40 @@ export function buildRecordEvalRunBodies(
 ):
   | { ok: true; p_run: Record<string, unknown>; p_results: Record<string, unknown>[] }
   | { ok: false; reason: "case_uuid_unmapped" | "case_uuid_invalid"; caseId: string } {
-  const p_run = {
+  const p_run: Record<string, unknown> = {
     expert_key: run.expertKey,
     expert_version: run.expertVersion,
     chain_config: run.chainConfig,
     corpus_generation: run.corpusGeneration,
     status: run.status,
   };
+
+  if (run.auditAttempts !== undefined) {
+    const audit: Record<string, unknown>[] = [];
+    for (const attempt of run.auditAttempts) {
+      const mapped = caseIdToUuid[attempt.caseKey];
+      if (mapped === undefined) {
+        return { ok: false, reason: "case_uuid_unmapped", caseId: attempt.caseKey };
+      }
+      if (!CASE_UUID.test(mapped)) {
+        return { ok: false, reason: "case_uuid_invalid", caseId: attempt.caseKey };
+      }
+      audit.push({
+        case_id: mapped,
+        attempt_id: attempt.attemptId,
+        chain_position: attempt.chainPosition,
+        capability_tier: attempt.capabilityTier,
+        outcome: attempt.outcome,
+        data_class: attempt.dataClass,
+        matrix_revision: attempt.matrixRevision,
+        reserved_input_units: attempt.reservedInputUnits,
+        reserved_output_units: attempt.reservedOutputUnits,
+        reconciled: attempt.reconciled,
+        recorded_at: attempt.recordedAt,
+      });
+    }
+    p_run.audit_attempts = audit;
+  }
 
   const p_results: Record<string, unknown>[] = [];
   for (const row of run.results) {
@@ -77,6 +104,12 @@ function scoreRowToRpc(row: EvalCaseScore, caseUuid: string): Record<string, unk
     score: row.score,
     failure_class: row.failureClass,
     evidence: row.evidence,
+    ...(row.answeredChainPosition !== undefined && row.answeredCapabilityTier !== undefined
+      ? {
+          answered_chain_position: row.answeredChainPosition,
+          answered_capability_tier: row.answeredCapabilityTier,
+        }
+      : {}),
   };
 }
 

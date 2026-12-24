@@ -15,6 +15,7 @@ import {
 
 import styles from "./forms.module.css";
 import { LiveStatus } from "@/components/a11y/live-status";
+import { useRestoreFocus } from "@/components/a11y/use-restore-focus";
 
 interface ActionResponse {
   ok: boolean;
@@ -63,6 +64,9 @@ export function FormRenderer({
   // this with what it was at send time to know whether its draft still matches the screen.
   const edits = useRef(0);
   const confirmation = useRef<HTMLDivElement>(null);
+  const root = useRef<HTMLFormElement>(null);
+  // A save disables the buttons, and a browser takes focus away from a disabled one (#836).
+  const holdFocus = useRestoreFocus(root, pending !== null);
 
   // The confirmation replaces the form, and with it the button that had focus. A status region
   // mounted with its text already in it is not reliably announced (WCAG 4.1.3), so focus goes to it.
@@ -94,6 +98,7 @@ export function FormRenderer({
       return;
     }
 
+    holdFocus();
     setPending(action);
     // A submit that names a draft captures the stored draft and ignores the posted values, so a
     // draft id is adopted only while the values it was saved from are still the ones on screen.
@@ -221,7 +226,7 @@ export function FormRenderer({
         </p>
       ) : null}
 
-      <form className={styles.form} onSubmit={onSubmit} noValidate>
+      <form ref={root} className={styles.form} onSubmit={onSubmit} noValidate>
         <input type="hidden" name="templateVersion" value={template.version} />
 
         {fields.map((field, index) => {

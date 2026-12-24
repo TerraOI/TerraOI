@@ -10,6 +10,7 @@ import type { TenantContext } from "@/contracts/tenant-context";
 
 import type { GatewayDeps } from "@/platform/gateway/call";
 
+import { createEvalAuditSink, type EvalAuditAttempt, type EvalAuditSink } from "./eval-audit";
 import { orderEvalCases } from "./order-cases";
 import { scoreEvalCase, type EvalCaseObservation, type EvalCaseScore } from "./score";
 
@@ -25,6 +26,8 @@ export interface EvalRunRow {
   status: EvalRunStatus;
   /** Per-case scores bound to this run's corpus generation. Empty when discarded. */
   results: EvalCaseScore[];
+  /** #832: the eval run's own audit of its gateway attempts, recorded with this run. */
+  auditAttempts?: EvalAuditAttempt[];
 }
 
 export interface EvalCaseAskContext {
@@ -52,6 +55,7 @@ export interface EvalGatewayWire {
   context: TenantContext;
   runId: string;
   gatewayDeps: GatewayDeps;
+  evalAudit?: EvalAuditSink;
   composeChain?: readonly ProviderKey[];
   tenantPolicy?: Partial<ClearanceMatrix>;
   maxOutputUnits?: number;
@@ -105,11 +109,19 @@ export async function runExpertEval(input: RunExpertEvalInput): Promise<EvalRunR
   };
 
   let askCase = input.askCase;
+  let evalAudit = input.gatewayWire?.evalAudit;
   if (askCase === undefined && input.gatewayWire !== undefined) {
     // Dynamic import: `ask-case-gateway.ts` types reference `EvalCaseAsker` from this module.
     const { createEvalGatewayAsker } = await import("./ask-case-gateway");
-    askCase = createEvalGatewayAsker(input.gatewayWire);
+    evalAudit =
+      evalAudit ??
+      createEvalAuditSink({
+        organisationId: input.gatewayWire.context.organisationId,
+        evalRunId: input.gatewayWire.runId,
+      });
+    askCase = createEvalGatewayAsker({ ...input.gatewayWire, evalAudit });
   }
+  const audited = () => (evalAudit === undefined ? {} : { auditAttempts: [...evalAudit.attempts()] });
 
   if (!askCase) {
     return { ...base, status: "completed", results: [] };
@@ -133,7 +145,7 @@ export async function runExpertEval(input: RunExpertEvalInput): Promise<EvalRunR
       observation.observedCorpusGeneration !== undefined &&
       observation.observedCorpusGeneration !== input.corpusGeneration
     ) {
-      return { ...base, status: "discarded", results: [] };
+      return { ...base, status: "discarded", results: [], ...audited() };
     }
 
     assertProvidersWithinClearance(evalCase.dataClass, clearance, observation.providerKeysUsed);
@@ -141,7 +153,7 @@ export async function runExpertEval(input: RunExpertEvalInput): Promise<EvalRunR
     results.push(scoreEvalCase(evalCase, observation));
   }
 
-  return { ...base, status: "completed", results };
+  return { ...base, status: "completed", results, ...audited() };
 }
 
 /**
