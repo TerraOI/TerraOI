@@ -44,6 +44,28 @@ export interface PdfObjectSpan {
   noStream?: true;
 }
 
+/**
+ * How a FlateDecode stream's stored bytes may end, for capture (`StreamMeter.meterStrict`) and the
+ * reader (`inflateStream`) alike: the one place that says which writer faults both take (#690). Four,
+ * and nothing else: spaces after `stream` (`streamLine`), and here
+ *
+ * - an empty stream (`empty`), which puts out nothing;
+ * - one line ending (LF, CR or CR LF) too many after the zlib stream: counted by a direct `/Length`
+ *   that `endstream` follows, or beside the one before `endstream` with no direct `/Length`;
+ * - no line ending before `endstream`, with no direct `/Length`: the zlib stream's last byte may look
+ *   like one, and `data` has dropped it.
+ *
+ * Only the decoder knows where the zlib stream ends, so `data` drops nothing and `inflateStrict`
+ * checks what is left after the checksum: `least` to `most` line endings. That takes one inflate, not
+ * one for each reading, so there is no second try to count.
+ */
+export interface FlateData {
+  data: Uint8Array;
+  empty: boolean;
+  least: number;
+  most: number;
+}
+
 export interface PdfStreamData {
   /** The object dictionary, as latin1 text (structure only — its content is untrusted data). */
   dict: string;
@@ -66,9 +88,11 @@ export interface PdfStreamData {
   /**
    * Set only when `data` was read up to `endstream` (no usable `/Length`) and ended in CR LF: the
    * same bytes with that CR kept. Either the EOL was CR LF or it was a lone LF after a data byte of
-   * 0x0D (§7.3.8.1 allows both), and only the decoder can tell; `inflateStream` tries both.
+   * 0x0D (§7.3.8.1 allows both), and only the decoder can tell (`flate`).
    */
   dataWithCr?: Uint8Array;
+  /** What a FlateDecode decoder is given: the same bytes, with nothing dropped, and what may follow the zlib stream in them. */
+  flate: FlateData;
   /**
    * Set when `data` was read by a direct `/Length` and no `endstream` follows its end: the length is
    * wrong, or the keyword is missing, so `data` may be cut short or run past the stream.
@@ -388,6 +412,21 @@ function readObject(bytes: Uint8Array, from: number, end: number): ObjectReading
 const isStreamKeyword = (bytes: Uint8Array, at: number): boolean =>
   startsWithAscii(bytes, at, "stream") && NAME_END[bytes[at + "stream".length] ?? 0x20] === 1;
 
+/**
+ * Where the data of the stream whose keyword is at `streamAt` starts: past one line ending (CR, LF or
+ * CR LF, §7.3.8.1), and past spaces between the keyword and it, which a writer should not leave there
+ * and readers skip. Spaces with no line ending after them are data. The one answer for the scan and
+ * for `readStream`, so the two never place the same data differently.
+ */
+function streamLine(bytes: Uint8Array, streamAt: number): number {
+  const after = streamAt + "stream".length;
+  let at = after;
+  while (bytes[at] === 0x20) at += 1;
+  if (bytes[at] !== 0x0d && bytes[at] !== 0x0a) return after;
+  if (bytes[at] === 0x0d) at += 1;
+  return bytes[at] === 0x0a ? at + 1 : at;
+}
+
 export function scanObjects(bytes: Uint8Array, maxObjects: number, firstKeyword = false): PdfObjectScan {
   const objects: PdfObjectSpan[] = [];
   const findObj = forwardSearch(bytes, "obj");
@@ -463,9 +502,7 @@ export function scanObjects(bytes: Uint8Array, maxObjects: number, firstKeyword 
     } else if (hasStream) {
       const dict = sliceLatin1(bytes, bodyStart, streamAt);
       const lengthMatch = LENGTH_ENTRY.exec(dict);
-      let dataStart = streamAt + "stream".length;
-      if (bytes[dataStart] === 0x0d) dataStart += 1;
-      if (bytes[dataStart] === 0x0a) dataStart += 1;
+      const dataStart = streamLine(bytes, streamAt);
       const declared = lengthMatch ? Number(lengthMatch[1]) : Number.NaN;
       const fits = Number.isFinite(declared) && dataStart + declared <= bytes.length;
       // A direct `/Length` that fits places `endstream`, which must follow its declared end; with no
@@ -1138,14 +1175,18 @@ export function readStream(bytes: Uint8Array, span: PdfObjectSpan, firstKeyword 
     if (work.spent > work.limit) return null;
   }
   const dict = sliceLatin1(bytes, span.bodyStart, streamAt);
-  let dataStart = streamAt + "stream".length;
-  if (bytes[dataStart] === 0x0d) dataStart += 1;
-  if (bytes[dataStart] === 0x0a) dataStart += 1;
+  const dataStart = streamLine(bytes, streamAt);
+  if (work) {
+    // The spaces skipped after `stream`: what is past the keyword and a CR LF.
+    work.spent += Math.max(0, dataStart - streamAt - "stream\r\n".length);
+    if (work.spent > work.limit) return null;
+  }
   const lengthMatch = LENGTH_ENTRY.exec(dict);
   const declared = lengthMatch ? Number(lengthMatch[1]) : Number.NaN;
   const measured = Number.isFinite(declared) && dataStart + declared <= span.bodyEnd + 64;
   let dataEnd = measured ? Math.min(dataStart + declared, span.bodyEnd) : indexOfAscii(bytes, "endstream", dataStart);
   if (dataEnd < 0 || dataEnd < dataStart) return null;
+  const stored = bytes.subarray(dataStart, dataEnd);
   // Read up to `endstream`, the EOL before it is not data (§7.3.8.1), and a zlib stream with even
   // one byte after its end fails to inflate: a FlateDecode stream with an indirect `/Length`. A CR
   // before the LF may be the EOL's or the data's last byte, so both readings are kept.
@@ -1161,26 +1202,39 @@ export function readStream(bytes: Uint8Array, span: PdfObjectSpan, firstKeyword 
   const { filters, strict } = filterChains(dict, values);
   const single = filters.length === 1 && filters[0] !== UNREADABLE_FILTER ? (filters[0] as string) : null;
   const data = bytes.subarray(dataStart, dataEnd);
-  const stream: PdfStreamData = { dict, data, filter: single, filters, strictFilters: strict };
-  if (dataWithCr) stream.dataWithCr = dataWithCr;
+  let noEndstream = false;
   if (measured) {
     // Any white space, not only the 64 bytes `scanObjects` allows: the data is whole all the same.
     let next = dataEnd;
     while (next < bytes.length && PDF_SPACE[bytes[next] as number] === 1) next += 1;
-    if (!startsWithAscii(bytes, next, "endstream")) stream.noEndstream = true;
+    noEndstream = !startsWithAscii(bytes, next, "endstream");
   }
+  // A direct `/Length` that does not fit is a wrong one, not one of the four faults: its stream ends as
+  // it always had to, with the line ending taken off above and no other, and is never an empty one.
+  const misfit = lengthMatch !== null && !measured;
+  const flate: FlateData = {
+    data: stored,
+    empty: data.length === 0 && !noEndstream && !misfit,
+    least: misfit && data.length < stored.length ? 1 : 0,
+    most: noEndstream ? 0 : measured || misfit ? 1 : 2,
+  };
+  const stream: PdfStreamData = { dict, data, flate, filter: single, filters, strictFilters: strict };
+  if (dataWithCr) stream.dataWithCr = dataWithCr;
+  if (noEndstream) stream.noEndstream = true;
   return stream;
 }
 
 /**
- * `inflateBounded` on a stream's stored bytes, and once more with the CR `readStream` dropped when
- * that reading was ambiguous (`dataWithCr`) and the first one is not a zlib stream. At most two
- * inflates of the same stored bytes, each under the same budget.
+ * A FlateDecode stream's stored bytes inflated under `budgetBytes`, in one inflate. Where only a zlib
+ * stream that ends with the bytes can be sound, that is `inflateBounded`. Where line endings may follow
+ * it, or it may be empty (`FlateData`), it is the very decoder and reading capture's metering decides on.
  */
-export async function inflateStream(stream: PdfStreamData, budgetBytes: number): Promise<InflateResult> {
-  const first = await inflateBounded(stream.data, budgetBytes);
-  if (first.ok || first.reason === "budget" || !stream.dataWithCr) return first;
-  return inflateBounded(stream.dataWithCr, budgetBytes);
+export async function inflateStream({ flate }: PdfStreamData, budgetBytes: number): Promise<InflateResult> {
+  const last = flate.data[flate.data.length - 1];
+  if (!flate.empty && last !== 0x0a && last !== 0x0d) return inflateBounded(flate.data, budgetBytes);
+  const inflated = inflateStrict(flate.data, budgetBytes, Number.POSITIVE_INFINITY, flate);
+  if (inflated.end === "ok") return { ok: true, data: inflated.data };
+  return { ok: false, reason: inflated.end === "over" ? "budget" : "corrupt" };
 }
 
 export type InflateResult = { ok: true; data: Uint8Array } | { ok: false; reason: "budget" | "corrupt" };
@@ -1702,6 +1756,17 @@ export interface StrictInflate {
   parts: InflateResume | null;
 }
 
+/** Whether `input` from `at` on is `least` to `most` line endings (LF, CR or CR LF, which is one) and nothing else. */
+function endsInLineEndings(input: Uint8Array, at: number, least: number, most: number): boolean {
+  let count = 0;
+  while (at < input.length) {
+    if (count === most || (input[at] !== 0x0a && input[at] !== 0x0d)) return false;
+    at += input[at] === 0x0d && input[at + 1] === 0x0a ? 2 : 1;
+    count += 1;
+  }
+  return count >= least;
+}
+
 /** What is left of the code space after the last table `flateTable` built: 0 complete, below 0 over-subscribed. */
 const codeSpaceLeft = (): number => {
   let left = 1;
@@ -1764,7 +1829,8 @@ function adler32(data: Uint8Array, length: number): number {
  * code-length code that is not complete; a repeat of no previous length, or past the lengths; no end
  * code; an over-subscribed code, or an incomplete one but a lone 1-bit code (or no distance codes);
  * a code that is not in it (codes 286, 287, 30 and 31 in fixed blocks); a distance before the output's
- * start; data that ends early; a wrong Adler-32; and any byte after it. It also refuses a distance past
+ * start; data that ends early; a wrong Adler-32; and any byte after it, but for what `ending` allows a
+ * PDF stream (`FlateData`; nothing without it). It also refuses a distance past
  * the window the header names, which zlib takes or not as its output buffers fall (encoders write
  * none). Work is counted as `inflateLenient`'s is, and checked at the same places, so it stops at
  * `workLimit` the same way; and the Adler-32, a unit every `2^ADLER_WORK_SHIFT` bytes it sums.
@@ -1777,7 +1843,7 @@ function adler32(data: Uint8Array, length: number): number {
  * `parts` is null `inflateLenient` from the same header puts out `data` exactly; otherwise it does up
  * to `parts` and may not after it.
  */
-export function inflateStrict(input: Uint8Array, limit: number, workLimit = Number.POSITIVE_INFINITY): StrictInflate {
+export function inflateStrict(input: Uint8Array, limit: number, workLimit = Number.POSITIVE_INFINITY, ending?: Omit<FlateData, "data">): StrictInflate {
   const most = Math.max(limit, 0);
   const inputLength = input.length;
   let pos = 2;
@@ -1792,6 +1858,7 @@ export function inflateStrict(input: Uint8Array, limit: number, workLimit = Numb
   const finish = (end: StrictInflate["end"]): StrictInflate => ({ data: out.subarray(0, n), end, work: work + pos + n, parts });
   // `inflateBounded` refuses a budget already spent, whatever the data.
   if (limit <= 0) return finish("over");
+  if (ending?.empty) return finish("ok");
   const cmf = input[0] as number;
   const flg = input[1] as number;
   if (inputLength < 2 || (cmf & 0x0f) !== 8 || cmf >> 4 > 7 || ((cmf << 8) | flg) % 31 !== 0 || flg & 0x20) return finish("corrupt");
@@ -2029,11 +2096,11 @@ export function inflateStrict(input: Uint8Array, limit: number, workLimit = Numb
     }
     if (header & 1) break;
   }
-  // The Adler-32, from the byte after the last block's bits, and nothing after it: a unit for every
-  // `ADLER_WORK_SHIFT` bytes it sums.
+  // The Adler-32, from the byte after the last block's bits, and nothing after it but `ending`: a unit
+  // for every `ADLER_WORK_SHIFT` bytes it sums.
   pos -= size >> 3;
   size = 0;
-  if (pos + 4 !== inputLength) return finish("corrupt");
+  if (pos + 4 > inputLength || !endsInLineEndings(input, pos + 4, ending?.least ?? 0, ending?.most ?? 0)) return finish("corrupt");
   work += n >> ADLER_WORK_SHIFT;
   if (work + pos + n > workLimit) return finish("work");
   const expected = (input[pos] as number) * 0x1000000 + (((input[pos + 1] as number) << 16) | ((input[pos + 2] as number) << 8) | (input[pos + 3] as number));

@@ -62,8 +62,7 @@ export interface ExtractionLimits {
    * Total inflated bytes across all streams of one document, give or take the decoder chunk that
    * crosses a limit. An object stream whose inflate fails before the pages is charged what it was
    * allowed (it may have decoded that much first). A failed inflate after that (a page's, or an
-   * object stream's retried after the pages) ends the document's inflating, so it is not charged; one
-   * retried with the CR before `endstream` (`inflateStream`) may decode its allowance twice.
+   * object stream's retried after the pages) ends the document's inflating, so it is not charged.
    */
   maxDecompressedBytes: number;
 }
@@ -93,7 +92,7 @@ const MAX_OBJECT_STREAM_HEADER = 1024 * 1024;
  * quarter of it (16 MiB at the default), and what they spend (what they inflated, and the share a
  * failed inflate was allowed) is taken off what the page content may inflate, so a document inflates
  * no more than `maxDecompressedBytes` in total, give or take what `ExtractionLimits` allows (the
- * decoder chunk that crosses a limit, a CR retry). Writers' object streams are small (the local
+ * decoder chunk that crosses a limit). Writers' object streams are small (the local
  * corpus: 10 KB at most per file); past the share a stream is unindexed, so a tree in it routes, and
  * `objectStreamNote` inflates it once more against what the pages left, as it did before the index. A
  * page that runs out of budget after object streams spent part of it routes
@@ -784,8 +783,7 @@ function firstOf(stream: PdfStreamData): number | null {
  * metered against `budgetBytes`.
  *
  * A failed inflate uses the share up, and is charged it (`spent`): it may have decoded all of it
- * before failing (a zip bomb, or damage near the end, decoded twice when the CR before `endstream` is
- * ambiguous), so without that 256 such streams cost 256 shares, and the pages could inflate the whole
+ * before failing (a zip bomb, or damage near the end), so without that 256 such streams cost 256 shares, and the pages could inflate the whole
  * budget after it. Every later stream is left for `objectStreamNote`, which stops at the first that
  * fails, as the font check always did.
  */
@@ -824,7 +822,8 @@ async function readObjectStreams(
     const inflated = budgetLeft > 0 ? await inflateStream(stream, budgetLeft) : null;
     if (!inflated?.ok) {
       // Corrupt, it is unread for good; out of budget, it is retried after the pages. Either way it
-      // may have decoded what it was allowed, twice when the CR reading was tried as well.
+      // may have decoded what it was allowed. One whose CR before `endstream` is ambiguous is charged
+      // twice, as when each reading was an inflate of its own: more than it spent, the safe side.
       streams.push(unreadStream(inflated?.reason === "corrupt" ? null : stream));
       if (inflated) spent += budgetLeft * (inflated.reason === "corrupt" && stream.dataWithCr ? 2 : 1);
       budgetLeft = 0;

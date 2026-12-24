@@ -22,7 +22,6 @@ import {
   type LayerReader,
   type MeteredFilter,
   type PdfStreamData,
-  type StrictInflate,
   type TextLayer,
   type WorkCounter,
 } from "./pdf-format";
@@ -267,8 +266,8 @@ type MeterRefusal = "decompression_bomb" | "scan_truncated";
  *   decoder does (`inflateLenient`).
  * - **Every strict FlateDecode start too** (`meterStrict`): zlib's inflate there decides
  *   `malformed_pdf`, as it always has, but as capture's own `inflateStrict` (zlib's semantics: its
- *   header, block and code checks, the header's window, the Adler-32, nothing after it), metered as
- *   work like any inflate; `DecompressionStream` ran outside the work cap. A reader inflates the same
+ *   header, block and code checks, the header's window, the Adler-32, nothing after it but the line
+ *   endings `FlateData` allows the reader too), metered as work like any inflate; `DecompressionStream` ran outside the work cap. A reader inflates the same
  *   bytes its own way, and on data zlib accepts the two differ only at a stored block whose header
  *   xpdf reads with a whole byte or more read ahead (after a dynamic block), one or two bytes late,
  *   which can hide another, bigger stream in its payload. `inflateStrict` says exactly where that is
@@ -343,24 +342,19 @@ class StreamMeter {
   /**
    * Meters the strict start of `stream`, whose strict chain's outermost filter is FlateDecode: zlib's
    * inflate as `inflateStrict` does it, as work, decides `malformed_pdf` and `decompression_bomb` as
-   * zlib's `inflateStream` always has (the stored bytes, then with the CR `readStream` dropped), and its
-   * output is charged; where xpdf's reading parts from it (`parts`), `inflateLenient` goes on from
-   * there in step with it, as work, and where it puts out otherwise its output is held and charged
-   * too; then every candidate chain, a FlateDecode-first one from each output.
+   * the reader's `inflateStream` does (the stored bytes and the line endings `FlateData` allows after
+   * them, in one inflate), and its output is charged; where xpdf's reading parts from it (`parts`),
+   * `inflateLenient` goes on from there in step with it, as work, and where it puts out otherwise its
+   * output is held and charged too; then every candidate chain, a FlateDecode-first one from each output.
    */
   meterStrict(stream: PdfStreamData): MeterRefusal | "malformed_pdf" | null {
     const at = stream.data.byteOffset - this.file.byteOffset;
     this.inflated.add(at);
     this.uncharged = 0;
-    const read = (data: Uint8Array): StrictInflate | null => {
-      if (this.spend(INFLATE_CALL_WORK)) return null;
-      const inflated = inflateStrict(data, Math.max(this.budget, 0), this.left());
-      if (inflated.end === "corrupt") this.uncharged += inflated.data.length;
-      return this.spend(inflated.work) || inflated.end === "work" ? null : inflated;
-    };
-    let strict = read(stream.data);
-    if (strict?.end === "corrupt" && stream.dataWithCr) strict = read(stream.dataWithCr);
-    if (!strict) return "scan_truncated";
+    if (this.spend(INFLATE_CALL_WORK)) return "scan_truncated";
+    const strict = inflateStrict(stream.flate.data, Math.max(this.budget, 0), this.left(), stream.flate);
+    if (this.spend(strict.work) || strict.end === "work") return "scan_truncated";
+    if (strict.end === "corrupt") this.uncharged = strict.data.length;
     if (strict.end !== "ok") return strict.end === "over" ? "decompression_bomb" : "malformed_pdf";
     const refused = this.charge(strict.data.length);
     if (refused) return refused;
