@@ -144,9 +144,9 @@ export async function completeSignIn(input: {
   const tokenCipher = ports.tokenCipher();
   if (sessionStore === null || tokenCipher === null) return loginRedirect(host, "unavailable", input.attach);
 
-  // A reset has to take the user's other sessions down on this host *before* the new one exists, so
-  // there is no window in which a changed password leaves an old cookie live. No port means no
-  // revocation, and a reset that cannot revoke is not completed.
+  // A reset has to take the user's other sessions down *before* the new one exists. The old password
+  // still signs in until the new one is saved, so `handleSetPassword` revokes again after the save
+  // (#626). No port means no revocation, and a reset that cannot revoke is not completed.
   if (input.recovery) {
     if (typeof ports.revokeUserSessions !== "function") {
       console.error(`${logContext} refused`, { host, step: "session_revocation", reason: "unwired" });
