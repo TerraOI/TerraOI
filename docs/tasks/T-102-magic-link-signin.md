@@ -40,6 +40,11 @@ Plan refs: §4.2, §4.4; F02, F05 (invite part)
 - **"No access" page:** shows the sign-out form when there is a session.
 - A new signed-in action uses `issueSessionCsrfToken` and `verifySessionCsrfToken`, never the sign-in pair.
 
+[#627 ruling](https://github.com/TerraOI/TerraOI/issues/627) (owner decision).
+- **Sign-in forms:** tokens stay bound to the host for 30 minutes, with no CSRF cookie. `readGuardedFormRequest` also answers 403 when `Sec-Fetch-Site` is present and not `same-origin`. A missing header passes, because the exact `Origin` check still applies.
+- **Set-password** uses the session-bound token of #551 (on `main` already).
+- **Tests first:** on each of the four sign-in methods, `cross-site` and `same-site` are refused with a valid token and `Origin`; `same-origin` and a missing header pass; a wrong `Origin` is refused.
+
 ## Supervisor rulings to apply (2026-11-09)
 These supersede anything below that disagrees.
 - **Staging evidence is owed, not waived** ([#94](https://github.com/TerraOI/TerraOI/issues/94), COORDINATION.md §6a): status reads "code complete; staging evidence owed" until T-105 ([#64](https://github.com/TerraOI/TerraOI/issues/64)) and `SESSION_DB` ([#75](https://github.com/TerraOI/TerraOI/issues/75)) land and the run is recorded. Until then `unresolvedSessionStore()` answering "unavailable" is correct behaviour.
