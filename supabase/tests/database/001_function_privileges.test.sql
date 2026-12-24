@@ -183,6 +183,11 @@ select is_empty($$
            ('public.source_is_readable(uuid)'::regprocedure),
            ('public.source_version_is_readable(uuid)'::regprocedure),
            ('public.chunk_is_readable(uuid)'::regprocedure),
+           -- T-213 / #601 (`20261224030000_published_knowledge_reads.sql`): the published-only read
+           -- predicates the five knowledge read policies call (FAQ-0010). 130.
+           ('public.source_version_content_is_readable(uuid)'::regprocedure),
+           ('public.chunk_content_is_readable(uuid)'::regprocedure),
+           ('public.source_version_status_is_readable(uuid)'::regprocedure),
            ('public.begin_upload_session_v1(uuid, uuid, text, text, bigint)'::regprocedure),
            ('public.register_source_version_v1(uuid, uuid, text, bigint, text)'::regprocedure),
            ('public.record_upload_outcome_v1(uuid, uuid, text, text)'::regprocedure),
