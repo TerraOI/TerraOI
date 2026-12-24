@@ -7,7 +7,8 @@
 // in the same sentence, and it is the direction that turns a mis-set route into a tenant reading the
 // wrong database, so it is checked here too rather than left to the release engineer.
 //
-// What this module does NOT do: reach the network, read a secret, or talk to Cloudflare. It takes a
+// What this module does NOT do: reach the network, read a secret, or talk to Cloudflare. The one hosted
+// fact it judges (`checkHostedAuth`, #624) comes through a `fetch` the caller passes in. It takes a
 // parsed `wrangler.jsonc` and a target environment name and reports findings, so the rule set is
 // testable without an account (and without a `wrangler` login, which AGENTS §6 / plan §20.8 keep away
 // from a development machine for production anyway).
@@ -536,4 +537,59 @@ export function checkReleaseConfig(config, envName) {
   }
 
   return { ok: findings.length === 0, findings };
+}
+
+const HOSTED_PROJECT_URL = /^https:\/\/[a-z]{20}\.supabase\.co\/?$/;
+
+/** The rule every reader of SUPABASE_ANON_KEY applies (FAQ-0027): no secret key, no JWT but an anon one. */
+function isPublishableKey(key) {
+  if (!/^[\x21-\x7e]+$/.test(key) || key.startsWith("sb_secret_")) return false;
+  if (!key.includes(".")) return true;
+  const parts = key.split(".");
+  if (parts.length !== 3 || parts.includes("")) return false;
+  try {
+    return JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8"))?.role === "anon";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether the hosted project confirms an email address without mailing it (#624). An invitation claim
+ * trusts `auth.users.email_confirmed_at` (ADR-0003 §3c), so it is safe only while this is off.
+ *
+ * Supabase Auth reports it as `mailer_autoconfirm` on its public settings endpoint:
+ * https://github.com/supabase/auth/blob/master/internal/api/settings.go and `/settings` in that
+ * repository's openapi.yaml, which asks for the `apikey` header. The publishable key is enough.
+ *
+ * The caller supplies `fetchImpl`, so this module still opens no connection of its own. Returns
+ * `{ checked: true, autoConfirms }`, or `{ checked: false, reason }` for anything but a clear yes or no.
+ * A reason never repeats the URL, the key, the reply or an error's text.
+ */
+export async function checkHostedAuth({ url, key, fetchImpl, timeoutMs = 10_000 }) {
+  const unread = (reason) => ({ checked: false, reason });
+  const project = url?.trim() ?? "";
+  const apikey = key?.trim() ?? "";
+  if (!HOSTED_PROJECT_URL.test(project)) return unread("SUPABASE_URL is not set to a hosted project root (https://<ref>.supabase.co)");
+  if (!isPublishableKey(apikey)) return unread("SUPABASE_ANON_KEY is not set to a publishable (anon) key");
+  let body;
+  try {
+    const response = await fetchImpl(`${project.replace(/\/$/, "")}/auth/v1/settings`, {
+      headers: { apikey },
+      redirect: "error",
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (response.status !== 200) return unread(`the Auth settings endpoint answered HTTP ${response.status}`);
+    body = await response.text();
+  } catch {
+    return unread("the Auth settings endpoint did not answer");
+  }
+  let autoConfirms;
+  try {
+    autoConfirms = JSON.parse(body)?.mailer_autoconfirm;
+  } catch {
+    return unread("the Auth settings reply is not JSON");
+  }
+  if (typeof autoConfirms !== "boolean") return unread("the Auth settings reply has no true or false mailer_autoconfirm");
+  return { checked: true, autoConfirms };
 }

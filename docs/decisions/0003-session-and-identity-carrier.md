@@ -1,6 +1,6 @@
 # ADR-0003 The session and the identity carrier (#37, T-102)
 
-Status: **accepted** — the supervisor's decision, given in chat on 2026-11-13; B1 of the [#171 review](https://github.com/TerraOI/TerraOI/pull/171#issuecomment-6840937458) asked for this acceptance before that PR merged, and it reaches `main` through [#175](https://github.com/TerraOI/TerraOI/pull/175). Accepted as amended, **including §3b**: the own-row membership read sets no tenant scope, and that exception is now approved rather than proposed. · Date: 2026-11-06 · Amended: 2026-11-12 (#75); 2026-11-13 (§3b, the two pre-activation reads, from the #171 review); 2026-11-20 (§3a the sixth function, §3b the host-keyed Entra issuer read, §4 reset revocation: #182, #184, #185); 2026-12-22 (§3b, the yes/no read behind the Microsoft button: #557, decided 2026-12-18); 2026-12-22 (§5, a refused or failed token refresh and a save that throws: #641, #772) · Deciders: supervisor ([#37](https://github.com/TerraOI/TerraOI/issues/37), comment `6693315053`, 2026-11-06T19:17:09Z; [#75](https://github.com/TerraOI/TerraOI/issues/75), 2026-11-08T23:16:53Z; acceptance given in chat, 2026-11-13); Lane 1 authored
+Status: **accepted** — the supervisor's decision, given in chat on 2026-11-13; B1 of the [#171 review](https://github.com/TerraOI/TerraOI/pull/171#issuecomment-6840937458) asked for this acceptance before that PR merged, and it reaches `main` through [#175](https://github.com/TerraOI/TerraOI/pull/175). Accepted as amended, **including §3b**: the own-row membership read sets no tenant scope, and that exception is now approved rather than proposed. · Date: 2026-11-06 · Amended: 2026-11-12 (#75); 2026-11-13 (§3b, the two pre-activation reads, from the #171 review); 2026-11-20 (§3a the sixth function, §3b the host-keyed Entra issuer read, §4 reset revocation: #182, #184, #185); 2026-12-22 (§3b, the yes/no read behind the Microsoft button: #557, decided 2026-12-18); 2026-12-22 (§5, a refused or failed token refresh and a save that throws: #641, #772); 2026-12-23 (§3c, the invitation claim depends on email confirmation: #624) · Deciders: supervisor ([#37](https://github.com/TerraOI/TerraOI/issues/37), comment `6693315053`, 2026-11-06T19:17:09Z; [#75](https://github.com/TerraOI/TerraOI/issues/75), 2026-11-08T23:16:53Z; acceptance given in chat, 2026-11-13); Lane 1 authored
 Plan refs: §4.1 (host resolution), §4.2 (authn, cookies, CSRF, cross-host replay), §4.3 (RLS and scoped access), §6.1 (identity/access), §20.8 (human steps); F02, F05; TOI-ADR-15
 Depends on: ADR-0001 (contracts), ADR-0002 (the unexposed-schema + least-privilege-login precedent)
 Amendment: [#75](https://github.com/TerraOI/TerraOI/issues/75) — **how the Worker reaches the session row** (answered: Hyperdrive + `toi_session_worker`; see §3a)
@@ -139,6 +139,28 @@ page asks before sign-in with the publishable key, even when the browser holds a
 This is deliberately narrow. When the page path wires its `TenancyStore` for real, that store's
 `findMembership(organisationId, userId)` should lose its user argument too, and any new read that
 runs *after* a context exists goes through `withTenantRpc`, not here.
+
+### 3c. The invitation claim depends on hosted email confirmation (#624)
+
+**Decided by the owner ([#624](https://github.com/TerraOI/TerraOI/issues/624), 2026-12-23).**
+`redeem_invitation_v1` finds a pending invitation by the caller's `auth.users` email, and
+`email_confirmed_at is not null` is its only proof that the caller owns that address. That proof holds
+only while the Supabase project requires email confirmation. With it off, Supabase Auth marks a
+self-registered address as confirmed without mailing it, so whoever first registers an invited address
+receives the invitation and its role, which may be an admin role.
+
+- **Now: the setting is pinned.** "Confirm email" must be on in staging and production (owner step,
+  [T-004](../tasks/T-004-infrastructure.md)), and `supabase/config.toml` sets the same for the local stack.
+  `check-release-preflight.mjs --hosted-auth` stops the release when the project reports
+  `mailer_autoconfirm: true` or when the setting cannot be read. It is a check at deploy time: a setting
+  turned off afterwards is seen only by the next deploy.
+- **With [#558](https://github.com/TerraOI/TerraOI/issues/558): the claim also needs a secret.** The
+  invitation email carries a one-time token, only its hash is stored, and `redeem_invitation_v1`
+  requires it. A confirmed address without the right token then gets nothing, whatever the setting is.
+  **Not built yet**; until then the claim rests on the setting alone.
+- **Not verified:** the endpoint (`/auth/v1/settings`) is read from
+  [Supabase Auth's public source](https://github.com/supabase/auth/blob/master/internal/api/settings.go).
+  The first staging run confirms it.
 
 ### 4. Revocation and sign-out
 
