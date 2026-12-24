@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 
 import { ChatRequest } from "@/contracts/chat";
 import { ServiceKey } from "@/contracts/keys";
@@ -23,30 +23,8 @@ import type { ChatFrame } from "./envelope";
 import { runChat } from "./run-chat";
 
 /**
- * The run audit when verifier pass 2 runs (#810 B2 and N1, #297 D-9). Chat does not wire pass 2 until
- * PR-6a, so this file wires the real gateway verifier into the real `composeAnswer`, with the same
- * `runAuditMeta` chat gives compose, and changes nothing else.
+ * The run audit when verifier pass 2 runs (#810 B2 and N1, #297 D-9), over chat's own wiring.
  */
-vi.mock("@/platform/agents/compose", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/platform/agents/compose")>();
-  const { withDefaultSemanticVerifier } = await import("@/platform/agents/compose-deps");
-  const composeAnswer: typeof actual.composeAnswer = (input, deps) =>
-    actual.composeAnswer(
-      input,
-      withDefaultSemanticVerifier(deps, {
-        context: input.context,
-        runId: input.runId,
-        conversationId: input.conversationId,
-        verifyChain: input.expert.modelChains.verify,
-        minVerifierTier: input.expert.minVerifierTier,
-        maxOutputUnits: input.expert.limits.maxOutputTokens,
-        callTimeoutMs: input.expert.limits.stageDeadlineMs,
-        stageDeadlineMs: input.expert.limits.stageDeadlineMs,
-        runAuditMeta: input.runAuditMeta,
-      }),
-    );
-  return { ...actual, composeAnswer };
-});
 
 const CHUNK_TEXT = "Synthetic site note: grid four of the sample site was surveyed twice.";
 const VERDICT = JSON.stringify({ verdicts: [{ claimId: "claim-1", status: "supported" }], summary: { status: "supported" } });

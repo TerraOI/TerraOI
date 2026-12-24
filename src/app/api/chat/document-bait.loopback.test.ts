@@ -225,7 +225,7 @@ function loopbackGateway(): GatewayBundle {
     adapters: registryOf(...PROVIDERS.map(loopbackAdapter)),
     health: new CircuitBook(config.circuit),
     meter: recordingMeter() as unknown as MeterPort,
-    providerSwitches: allProvidersOn(), runAudit: createInMemoryRunAuditStore(),
+    providerSwitches: allProvidersOn(), tenantPolicy: config.clearance, runAudit: createInMemoryRunAuditStore(),
   };
 }
 
@@ -243,9 +243,9 @@ function depsFor(pack: ReturnType<typeof packFor>): ChatHttpDeps {
     runDeps: () => ({
       store: new RecordingStore(),
       search: searchReturning({ packs: pack, corpusGenerations: [1], mode: "hybrid", diagnostics: "ok" }),
-      gateway: loopbackGateway(),
       recheck: async () => ({ policyRevision: 1, tenantOn: true }),
     }),
+    gatewayFor: async () => loopbackGateway(),
   };
 }
 

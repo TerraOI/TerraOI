@@ -4,6 +4,7 @@ import type { ProviderKey } from "@/contracts/keys";
 import type { ChatRequest, ProgressEvent } from "@/contracts/chat";
 import type { TenantContext } from "@/contracts/tenant-context";
 import { composeAnswer, type ComposeAudit, type EvidencePackEntry } from "@/platform/agents/compose";
+import { withDefaultSemanticVerifier } from "@/platform/agents/compose-deps";
 import {
   answerFingerprint,
   commitVerifiedRun,
@@ -164,7 +165,7 @@ function progress(
 }
 
 /** `work`, or a rejection once `timeoutMs` has passed. The work itself is not cancelled. */
-async function within<T>(work: Promise<T>, timeoutMs: number, timedOut: string): Promise<T> {
+export async function within<T>(work: Promise<T>, timeoutMs: number, timedOut: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const limit = new Promise<never>((_resolve, reject) => {
     timer = setTimeout(() => reject(new Error(timedOut)), timeoutMs);
@@ -529,6 +530,7 @@ export async function streamChat(input: ChatInput, prepared: PreparedChat, deps:
     );
   } else {
     try {
+      const { stageDeadlineMs, maxOutputTokens } = policy.limits;
       const composed = await composeAnswer(
         {
           context,
@@ -540,21 +542,39 @@ export async function streamChat(input: ChatInput, prepared: PreparedChat, deps:
           expert: policy,
           corpusGenerations,
           instruction,
+          tenantPolicy: deps.gateway.tenantPolicy,
           asOf: iso(now),
           runAuditMeta,
         },
-        {
-          config: deps.gateway.config,
-          adapters: deps.gateway.adapters,
-          health: deps.gateway.health,
-          meter: deps.gateway.meter,
-          providerSwitches: deps.gateway.providerSwitches,
-          // Every call of the run appends its attempts here; the one commit is made below.
-          runAudit: runAudit ?? undefined,
-          // The gateway's chain events become the employee's `tier_changed` frames; the gateway
-          // already excludes provider and model identity from them (contracts/chat.ts:59-78).
-          onProgress: (event: ProgressEvent) => deps.emit({ kind: "progress", event }),
-        },
+        // A bound gateway always comes with pass 2 (#458 ruling): without it, an answer that obeys an
+        // instruction planted in a document could be delivered.
+        withDefaultSemanticVerifier(
+          {
+            config: deps.gateway.config,
+            adapters: deps.gateway.adapters,
+            health: deps.gateway.health,
+            meter: deps.gateway.meter,
+            providerSwitches: deps.gateway.providerSwitches,
+            // Every call of the run appends its attempts here; the one commit is made below.
+            runAudit: runAudit ?? undefined,
+            // The gateway's chain events become the employee's `tier_changed` frames; the gateway
+            // already excludes provider and model identity from them (contracts/chat.ts:59-78).
+            onProgress: (event: ProgressEvent) => deps.emit({ kind: "progress", event }),
+          },
+          {
+            context,
+            runId: run,
+            conversationId,
+            verifyChain: policy.modelChains.verify,
+            minVerifierTier: policy.minVerifierTier,
+            maxOutputUnits: maxOutputTokens,
+            callTimeoutMs: stageDeadlineMs,
+            // Half the stage while another verifier can still be tried, as compose does (#635).
+            failoverTimeoutMs: Math.max(1, Math.floor(stageDeadlineMs / 2)),
+            stageDeadlineMs,
+            runAuditMeta,
+          },
+        ),
       );
       answer = composed.answer;
       audit = composed.audit;

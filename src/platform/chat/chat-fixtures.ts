@@ -458,6 +458,7 @@ export function gatewayBundle(
       health,
       meter: meter as unknown as MeterPort,
       providerSwitches: allProvidersOn(),
+      tenantPolicy: config.clearance,
       runAudit,
     },
     adapterCalls: () => Object.values(scripts).reduce((total, adapter) => total + (adapter?.calls.length ?? 0), 0),

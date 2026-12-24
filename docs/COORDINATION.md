@@ -171,6 +171,7 @@ One file per packet under `supabase/tests/database/`. Claim a new number in the 
 | 090 | `090_eval_cases_and_runs` | T-312 |
 | 091 | `091_eval_case_review_read` | T-312 ([#306](https://github.com/TerraOI/TerraOI/issues/306), for T-303; ADR-0016) |
 | 092 | `092_eval_evidence_binding` | T-312 ([#674](https://github.com/TerraOI/TerraOI/issues/674); ADR-0018) |
+| 093 | `093_eval_evidence_reads` | T-312 ([#674](https://github.com/TerraOI/TerraOI/issues/674); ADR-0018 slice 2) |
 | 095 | `095_budgets_and_run_audit` | T-313 |
 | 096 | `096_run_audit_store` | T-313 (durable run audit, [#297 ruling](https://github.com/TerraOI/TerraOI/issues/297#issuecomment-7963903218) D-9) |
 | 097 | `097_budget_concurrent_reserve` | T-313 ([#723](https://github.com/TerraOI/TerraOI/issues/723): `reserve_v1` called from several sessions at once through `dblink`; commits three synthetic tenants and deletes them again) |
@@ -184,6 +185,12 @@ One file per packet under `supabase/tests/database/`. Claim a new number in the 
 | 126 | `126_publish_gate_current_sources` | T-312 ([#817](https://github.com/TerraOI/TerraOI/issues/817)) |
 | 127 | `127_publish_gate_synthetic_sources` | T-312 ([#817](https://github.com/TerraOI/TerraOI/issues/817); ADR-0023) |
 | 128 | `128_submission_retry` | T-302b ([#835](https://github.com/TerraOI/TerraOI/issues/835): a retried knowledge submission returns the stored submission, ADR-0020) |
+| 129 | `129_withhold_revoked_answer` | T-213 ([#555](https://github.com/TerraOI/TerraOI/issues/555); an answer is withheld whole once a cited source is unreadable) |
+| 130 | `130_published_knowledge_reads` | T-213 ([#601](https://github.com/TerraOI/TerraOI/issues/601); members read published knowledge only) |
+| 131 | `131_review_decision_reads` | T-213 ([#602](https://github.com/TerraOI/TerraOI/issues/602); review decisions follow their version, outbox closed to members) |
+| 132 | `132_activate_tenant` | T-304 ([#460](https://github.com/TerraOI/TerraOI/issues/460); activating a provisioned tenant and inviting its first admin, ADR-0025) |
+| 133 | `133_invitation_token` | T-202 ([#558](https://github.com/TerraOI/TerraOI/issues/558), [#624](https://github.com/TerraOI/TerraOI/issues/624); the one-time token an invitation needs, ADR-0003) |
+| 134 | `134_activate_tenant_locks` | T-304 ([#460](https://github.com/TerraOI/TerraOI/issues/460); two sessions at once: activation against a redemption and a suspension) |
 
 Five pgTAP traps, the first two of which each cost [#149](https://github.com/TerraOI/TerraOI/pull/149) a full CI round, written down so they stop being tribal knowledge:
 

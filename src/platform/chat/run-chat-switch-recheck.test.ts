@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 
 import { ChatRequest } from "@/contracts/chat";
 import { ServiceKey } from "@/contracts/keys";
@@ -25,28 +25,8 @@ import { RECHECK_TIMEOUT_MS, prepareChat, streamChat, type ChatRunDeps } from ".
 
 /**
  * T-304 box 6 (#811): an expert or a provider switched off after the run's last model call withholds
- * the answer. Pass 2 is wired as in `run-chat-pass2-audit.test.ts`, so there is a verifier to switch off.
+ * the answer. Chat wires pass 2 itself, so there is a verifier to switch off.
  */
-vi.mock("@/platform/agents/compose", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/platform/agents/compose")>();
-  const { withDefaultSemanticVerifier } = await import("@/platform/agents/compose-deps");
-  const composeAnswer: typeof actual.composeAnswer = (input, deps) =>
-    actual.composeAnswer(
-      input,
-      withDefaultSemanticVerifier(deps, {
-        context: input.context,
-        runId: input.runId,
-        conversationId: input.conversationId,
-        verifyChain: input.expert.modelChains.verify,
-        minVerifierTier: input.expert.minVerifierTier,
-        maxOutputUnits: input.expert.limits.maxOutputTokens,
-        callTimeoutMs: input.expert.limits.stageDeadlineMs,
-        stageDeadlineMs: input.expert.limits.stageDeadlineMs,
-        runAuditMeta: input.runAuditMeta,
-      }),
-    );
-  return { ...actual, composeAnswer };
-});
 
 const KEY = "gpr-field-officer";
 const CHUNK_TEXT = "Synthetic site note: grid four of the sample site was surveyed twice.";

@@ -145,6 +145,8 @@ export interface CreateSemanticVerifierInput {
   composedWith: { providerKey: ProviderKey; model: string };
   maxOutputUnits: number;
   callTimeoutMs: number;
+  /** The shorter limit while another verifier can still be tried (#635); see `GatewayCallInput`. */
+  failoverTimeoutMs?: number;
   stageDeadlineMs: number;
   /**
    * The run's audit stamps, passed on every verify call (#297 D-9). Required when the gateway has
@@ -233,6 +235,7 @@ export function createSemanticVerifier(
           messages: buildPass2Messages(pass2Claims, summary),
           maxOutputUnits: meta.maxOutputUnits,
           callTimeoutMs: meta.callTimeoutMs,
+          failoverTimeoutMs: meta.failoverTimeoutMs,
           stageDeadlineMs: meta.stageDeadlineMs,
           tenantPolicy: input.tenantPolicy,
           // A sub-chain keeps platform order, so the gateway accepts it; positions count within it.
