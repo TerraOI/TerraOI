@@ -1,6 +1,7 @@
 import { type DataClass, maxDataClass } from "@/contracts/data-class";
 
 import { isTableRange } from "./artifact-mapper";
+import { pathHeading } from "./docx-extract";
 
 /**
  * T-113 step 4 of plan §7.2: extracted text becomes stable, located chunks.
@@ -75,7 +76,7 @@ export interface Chunk {
   ordinal: number;
   /** Verbatim source text: a quoted span must match the document, so nothing is prepended here. */
   text: string;
-  /** Heading trail from the document root down to this chunk's section. */
+  /** Heading trail from the document root down to this chunk's section, each title cut by `pathHeading`. */
   headings: string[];
   dataClass: DataClass;
   /** Absent when the input was flat text with no page boundaries. */
@@ -370,7 +371,8 @@ function packBlocks(blocks: readonly Block[], maxChars: number, dataClass: DataC
       while (trail.length > 0 && (trail[trail.length - 1 as number] as { level: number }).level >= block.level) {
         trail.pop();
       }
-      trail.push({ level: block.level, title: block.title });
+      // Every chunk below copies the title, so an uncut one would multiply (#652). Its own line stays whole.
+      trail.push({ level: block.level, title: pathHeading(block.title) });
       flush();
     }
     const blockChars = block.lines.reduce((total, line) => total + line.length + 1, 0);

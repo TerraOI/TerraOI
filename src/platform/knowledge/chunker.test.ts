@@ -340,15 +340,48 @@ describe("heading detection is linear on hostile extracted text (audit: ReDoS)",
     }
   });
 
-  it("chunks a heading line padded with 50,000 spaces and keeps its title", async () => {
+  it("chunks a heading line padded with 50,000 spaces and keeps its title, cut in the trail (#652)", async () => {
     const title = `a${" ".repeat(50_000)}b`;
+    expect(parseAtxHeading(`# ${title}`)).toEqual({ level: 1, title });
     const chunks = await chunked(`# ${title}\n\nBody.`);
-    expect(chunks.some((chunk) => chunk.headings.includes(title))).toBe(true);
+    // The cut falls inside the spaces, which are then trimmed as in a DOCX section path.
+    expect(chunks.map((chunk) => chunk.headings)).toEqual([["a"], ["a"]]);
   });
 
   it("chunks a heading line holding a ~100,000-character run of # (just under the line cap)", async () => {
     const title = `a${"#".repeat(99_990)}b`;
+    expect(parseAtxHeading(`# ${title}`)).toEqual({ level: 1, title });
     const chunks = await chunked(`# ${title}\n\nBody.`);
-    expect(chunks.some((chunk) => chunk.headings.includes(title))).toBe(true);
+    const cut = `a${"#".repeat(255)}`;
+    expect(chunks.map((chunk) => chunk.headings)).toEqual([[cut], [cut]]);
+  });
+});
+
+describe("a long heading is cut in the trail, not in the text (#652)", () => {
+  it("keeps one 90,000-character heading over 2,000 short ones under 2 million characters in total", async () => {
+    // Uncut, the long title was copied into each of the 2,001 chunks: about 180 million characters.
+    const long = `# ${"h".repeat(90_000)}`;
+    const short = Array.from({ length: 2_000 }, (_unused, i) => `## Part ${i}`);
+    const chunks = await chunked([long, ...short].join("\n"));
+    expect(chunks).toHaveLength(2_001);
+    expect(chunks.reduce((total, chunk) => total + JSON.stringify(chunk).length, 0)).toBeLessThan(2_000_000);
+    expect(chunks[0]?.text === long).toBe(true);
+    expect(chunks[2_000]?.headings).toEqual(["h".repeat(256), "Part 1999"]);
+  });
+
+  it("leaves a title of exactly 256 characters unchanged, and cuts one of 257", async () => {
+    const title = "h".repeat(255);
+    const exact = await chunked(`# ${title}x\n\nBody.`);
+    expect(exact.map((chunk) => chunk.headings)).toEqual([[`${title}x`]]);
+    const over = await chunked(`# ${title}xy\n\nBody.`);
+    expect(over.map((chunk) => chunk.headings)).toEqual([[`${title}x`]]);
+    expect(over[0]?.text).toBe(`# ${title}xy\nBody.`);
+  });
+
+  it("does not split a surrogate pair at the limit", async () => {
+    const kept = "h".repeat(255);
+    const chunks = await chunked(`# ${kept}\u{1F681} tail\n\nBody.`);
+    expect(chunks.map((chunk) => chunk.headings)).toEqual([[kept]]);
+    expect(chunks[0]?.text).toBe(`# ${kept}\u{1F681} tail\nBody.`);
   });
 });
