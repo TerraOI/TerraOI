@@ -1391,14 +1391,14 @@ isOneToOne: false
                   ]
                 },"tenant_invitations": {
                   Row: {
-                    "created_at": string,"email": string,"expires_at": string,"id": string,"invited_by": string,"organisation_id": string,"role_id": string,"status": string
+                    "created_at": string,"email": string,"expires_at": string,"id": string,"invited_by": string | null,"organisation_id": string,"role_id": string,"status": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "created_at"?: string,"email": string,"expires_at": string,"id"?: string,"invited_by": string,"organisation_id": string,"role_id": string,"status"?: string
+                    "created_at"?: string,"email": string,"expires_at": string,"id"?: string,"invited_by"?: string | null,"organisation_id": string,"role_id": string,"status"?: string
                   }
                   Update: {
-                    "created_at"?: string,"email"?: string,"expires_at"?: string,"id"?: string,"invited_by"?: string,"organisation_id"?: string,"role_id"?: string,"status"?: string
+                    "created_at"?: string,"email"?: string,"expires_at"?: string,"id"?: string,"invited_by"?: string | null,"organisation_id"?: string,"role_id"?: string,"status"?: string
                   }
                   Relationships: [
                     {
