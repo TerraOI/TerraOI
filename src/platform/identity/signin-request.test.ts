@@ -44,6 +44,24 @@ describe("limitMaterial", () => {
   });
 });
 
+describe("IPv6 clients are grouped by /64 in IP-based limiter material (#547)", () => {
+  const material = (ip: string) =>
+    limitMaterial("entra-start", null, new Request(`https://${HOST}/auth/entra`, { headers: { "cf-connecting-ip": ip } }));
+
+  it.each([
+    ["2001:db8:1:2::1", "2001:db8:1:2::/64"],
+    ["2001:0DB8:0001:0002:aaaa:bbbb:cccc:dddd", "2001:db8:1:2::/64"],
+    ["2001:db8::1", "2001:db8:0:0::/64"],
+    ["::1", "0:0:0:0::/64"],
+    ["203.0.113.10", "203.0.113.10"],
+    // An IPv4 client written as IPv6 is still one IPv4 client, not a share of ::/64.
+    ["::ffff:203.0.113.10", "203.0.113.10"],
+    ["not:an:address", "not:an:address"],
+  ])("%s is keyed as %s", (ip, key) => {
+    expect(material(ip)).toBe(`entra-start|${key}`);
+  });
+});
+
 describe("malformed magic-link posts do not spend the Entra budget (B2)", () => {
   it("records distinct limiter material for a flood of bad addresses vs an Entra start", async () => {
     const limiterKeys: Array<{ host: string; material: string }> = [];
@@ -60,6 +78,7 @@ describe("malformed magic-link posts do not spend the Entra budget (B2)", () => 
         return `${input.host}|${input.material}`;
       },
       allowIpRequest: async () => true,
+      allowEmailRequest: async () => true,
       allowRequest: async (key: string) => {
         // One allowance per distinct key: a shared bucket would make the Entra start fail after the
         // malformed flood; separate material keeps Entra's key unused until it runs.
@@ -100,9 +119,12 @@ describe("malformed magic-link posts do not spend the Entra budget (B2)", () => 
       }
     }
 
-    const emailKeys = limiterKeys.filter((entry) => !entry.material.startsWith("signin-ip|"));
+    const emailKeys = limiterKeys.filter((entry) => entry.material.startsWith("magic-link|"));
     expect(emailKeys.every((entry) => entry.material === `magic-link|invalid-address|${CLIENT_IP}`)).toBe(true);
     expect(limiterKeys.some((entry) => entry.material === `signin-ip|${CLIENT_IP}`)).toBe(true);
+    // No usable address: the all-addresses key falls back to the client, never to one shared bucket.
+    expect(limiterKeys.some((entry) => entry.material === `signin-no-email|${CLIENT_IP}`)).toBe(true);
+    expect(emailKeys.length).toBeGreaterThan(0);
     expect(limiterKeys.some((entry) => entry.material.startsWith("entra-start|"))).toBe(false);
 
     const entraPorts: EntraStartPorts = {
@@ -162,6 +184,7 @@ describe("unbound bindings fail closed on every guarded sign-in endpoint (T-102,
         return `${input.host}|${input.material}`;
       },
       allowIpRequest: async () => true,
+      allowEmailRequest: async () => true,
       allowRequest: async () => {
         if (broken === "allowRequest") throw new Error(LIMITER_ERROR);
         return true;
@@ -329,6 +352,10 @@ describe("a registered host whose organisation is not active gets a bare 404 (T-
       },
       allowIpRequest: async () => {
         calls.limiter.push("allowIpRequest");
+        return true;
+      },
+      allowEmailRequest: async () => {
+        calls.limiter.push("allowEmailRequest");
         return true;
       },
       allowRequest: async () => {

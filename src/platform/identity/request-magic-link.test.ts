@@ -37,6 +37,7 @@ function harness(): Harness {
       return `key-${input.host.length}-${input.material.length}`;
     },
     allowIpRequest: async () => true,
+    allowEmailRequest: async () => true,
     allowRequest: async (key) => {
       state.requestKeys.push(key);
       return state.allowed;
@@ -280,10 +281,13 @@ describe("handleMagicLinkRequest (POST /auth/magic-link)", () => {
     expect(state.limiterKeys.map((entry) => entry.material)).toEqual([
       "signin-ip|missing-ip",
       "magic-link|user@example.test|missing-ip",
+      "signin-email|user@example.test",
       "signin-ip|missing-ip",
       "magic-link|user@example.test|missing-ip",
+      "signin-email|user@example.test",
       "signin-ip|missing-ip",
       "magic-link|user@example.test|missing-ip",
+      "signin-email|user@example.test",
     ]);
     expect(state.limiterKeys.every((entry) => entry.host === HOST)).toBe(true);
     expect(state.requestKeys.every((key) => !key.includes("@"))).toBe(true);
@@ -347,6 +351,7 @@ describe("handleMagicLinkRequest (POST /auth/magic-link)", () => {
     expect(state.limiterKeys).toEqual([
       { host: HOST, material: "signin-ip|missing-ip" },
       { host: HOST, material: "magic-link|owner1@company1.test|missing-ip" },
+      { host: HOST, material: "signin-email|owner1@company1.test" },
     ]);
     expect(state.sent[0]?.redirectTo.startsWith(`https://${HOST}/auth/callback`)).toBe(true);
     // The hostile headers are not echoed into any decision the handler makes or returns.

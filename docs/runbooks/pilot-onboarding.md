@@ -44,7 +44,7 @@ Re-read `node scripts/provision-tenant.mjs --help` before running it: [#434](htt
 | `company3` DNS + route, together | T-004 DNS line (owner) + a supervisor route PR (S8) | `company3-staging.terraoi.app` resolves and routes to the staging Worker |
 | Provisioning credential | T-004 "Control-plane login" line | The owner can run step 2 |
 | Verified sender + SPF/DKIM/DMARC | T-004 "Email transport ([#64](https://github.com/TerraOI/TerraOI/issues/64), T-105)" line | T-105 can send; nothing calls it for invitations yet (#558), and bounce handling is not built ([support-path.md](support-path.md#failure-outcomes)) |
-| Sign-in rate limit and its bindings | [#547](https://github.com/TerraOI/TerraOI/issues/547) | `wrangler.jsonc` declares `IDENTITY_RATE_LIMITER` (5 per 60 s per email key) and `IDENTITY_IP_RATE_LIMITER` (120 per 60 s per `CF-Connecting-IP`); the owner confirms the namespace ids |
+| Sign-in rate limit and its bindings | [#547](https://github.com/TerraOI/TerraOI/issues/547) | `wrangler.jsonc` declares `IDENTITY_IP_RATE_LIMITER` (120 per 60 s per client IP), `IDENTITY_RATE_LIMITER` (5 per 60 s per email from one client IP) and `IDENTITY_EMAIL_RATE_LIMITER` (30 per 60 s per email across all IPs); the owner confirms the namespace ids |
 | Staging deploy usable again | [#396](https://github.com/TerraOI/TerraOI/issues/396) (open) | A green `deploy-staging` run of this tree |
 | Production tenant (never this rehearsal) | AGENTS §6; plan §20.8; packet "What this packet never does" | Out of this runbook's scope; listed so nobody confuses the two |
 

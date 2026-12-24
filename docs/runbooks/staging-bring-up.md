@@ -223,9 +223,15 @@ The second command answers `303` while the host lookup fails (value missing, wro
 
 ## Step 6: sign-in rate limiter
 
-Ruled in [#547](https://github.com/TerraOI/TerraOI/issues/547). `wrangler.jsonc` declares both bindings in the top level, `env.staging` and `env.production`. `IDENTITY_IP_RATE_LIMITER` allows 120 sign-in requests per 60 seconds per `CF-Connecting-IP` and is checked first. `IDENTITY_RATE_LIMITER` allows 5 sign-in requests per 60 seconds per email key, and that email key includes the client IP. Every sign-in request is refused without either binding.
+Ruled in [#547](https://github.com/TerraOI/TerraOI/issues/547). `wrangler.jsonc` declares three bindings in the top level, `env.staging` and `env.production`. Each counts sign-in requests per 60 seconds, and they are checked in this order:
 
-The owner confirms the namespace ids. A `namespace_id` is an integer you choose, unique in the account. `1001` and `1002` are the inquiry limiter's. The proposed sign-in ids are `1101` and `1102` at the top level, and `1103` and `1104` in `env.staging`. Production's two ids are placeholders until the owner fills them.
+1. `IDENTITY_IP_RATE_LIMITER`: 120 per client IP (`CF-Connecting-IP`).
+2. `IDENTITY_RATE_LIMITER`: 5 per email and sign-in method from one client IP.
+3. `IDENTITY_EMAIL_RATE_LIMITER`: 30 per email across all client IPs and sign-in methods.
+
+IPv6 clients are grouped by their /64 network. A request that one limit refuses is not counted by the next. Someone using many addresses can block one person's sign-in for a short time; the owner accepted that. Every sign-in request is refused while any of the three is missing.
+
+The owner confirms the namespace ids. A `namespace_id` is an integer you choose, unique in the account. `1001` and `1002` are the inquiry limiter's. The proposed sign-in ids are `1101`, `1102` and `1105` at the top level, and `1103`, `1104` and `1106` in `env.staging`. Production's three ids are placeholders until the owner fills them.
 
 **Closes** T-004 "Sign-in rate-limit namespace ids".
 
@@ -405,8 +411,9 @@ Every name that non-test code in `src/`, `workers/` and `localbox/` reads. `scri
 | `SESSION_TOKEN_KEY` | App | Secret, ≥ 32 characters | Yes | [identity/adapters.ts](../../src/platform/identity/adapters.ts) | No token cipher: the login page shows `unavailable` and no form |
 | `SESSION_TOKEN_KEY_PREVIOUS` | App | Secret, ≥ 32 characters | No, rotation only | [identity/adapters.ts](../../src/platform/identity/adapters.ts) | Normal. During a rotation, sessions sealed with the old key cannot be read |
 | `SESSION_DB` | App | Hyperdrive | Yes | [identity/adapters.ts](../../src/platform/identity/adapters.ts) | No session store: nobody is signed in, and the login page shows `unavailable` |
-| `IDENTITY_RATE_LIMITER` | App | Rate limiter, declared: 5 per 60 s per email key ([#547](https://github.com/TerraOI/TerraOI/issues/547)) | Yes | [identity/adapters.ts](../../src/platform/identity/adapters.ts) | The limiter call throws and every sign-in request is `unavailable` |
+| `IDENTITY_RATE_LIMITER` | App | Rate limiter, declared: 5 per 60 s per email from one client IP ([#547](https://github.com/TerraOI/TerraOI/issues/547)) | Yes | [identity/adapters.ts](../../src/platform/identity/adapters.ts) | The limiter call throws and every sign-in request is `unavailable` |
 | `IDENTITY_IP_RATE_LIMITER` | App | Rate limiter, declared: 120 per 60 s per `CF-Connecting-IP`, checked first ([#547](https://github.com/TerraOI/TerraOI/issues/547)) | Yes | [identity/adapters.ts](../../src/platform/identity/adapters.ts) | The limiter call throws and every sign-in request is `unavailable` |
+| `IDENTITY_EMAIL_RATE_LIMITER` | App | Rate limiter, declared: 30 per 60 s per email across all client IPs, checked last ([#547](https://github.com/TerraOI/TerraOI/issues/547)) | Yes | [identity/adapters.ts](../../src/platform/identity/adapters.ts) | The limiter call throws and every sign-in request is `unavailable` |
 | `POSTGREST_BASE_URL` | App | Var | No, leave unset | [admin-adapters.ts](../../src/platform/tenancy/admin-adapters.ts), [forms/adapters.ts](../../src/platform/forms/adapters.ts) | Admin and forms use `SUPABASE_URL` + `/rest/v1`. When set, it receives users' access tokens |
 | `JOB_DB` | App and extraction | Hyperdrive | Yes | [job-adapters.ts](../../workers/job-adapters.ts), [mint-object-url.ts](../../workers/mint-object-url.ts), [scheduled.ts](../../workers/scheduled.ts) | App: `/api/jobs/*` answers 503. Extraction: the cron skips with `job_db_unbound`, and no object URL is minted |
 | `OBJECT_URL_MINT` | App | Service binding, declared | Yes | [job-adapters.ts](../../workers/job-adapters.ts) | `/api/jobs/object-url` answers 503, so the box cannot fetch a document |

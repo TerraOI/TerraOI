@@ -100,6 +100,7 @@ function portsFor(store: SessionStore, providerHalf: { sent: string[]; fetchImpl
       SUPABASE_ANON_KEY: "synthetic-anon-key",
       IDENTITY_RATE_LIMITER: { limit: async () => ({ success: true }) },
       IDENTITY_IP_RATE_LIMITER: { limit: async () => ({ success: true }) },
+      IDENTITY_EMAIL_RATE_LIMITER: { limit: async () => ({ success: true }) },
     },
     { fetchImpl: providerHalf.fetchImpl },
   );

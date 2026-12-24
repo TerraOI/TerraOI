@@ -5,9 +5,10 @@ Plan refs: §4.2, §4.4; F02, F05 (invite part)
 
 ## Supervisor rulings to apply (2026-12-23)
 [#547 ruling](https://github.com/TerraOI/TerraOI/issues/547). **In progress** (wyuinline, slice #547).
-- **5 sign-in requests per 60 seconds per email key, plus a per-IP limit that is checked first.** Both apply to staging and production, and the bindings may be declared in `wrangler.jsonc`.
-- **The per-IP check uses `CF-Connecting-IP`** and runs before the email key is counted, so one outsider cannot use up an employee's limit. The release preflight lists the bindings as required.
-- **Tests first:** one IP repeating a colleague's address cannot block that colleague from another IP; both limits refuse with the same answer; a missing binding still refuses sign-in.
+- **Three sign-in limits, each per 60 seconds, checked in this order:** 120 per IP address, 5 per email from one IP address, 30 per email across all addresses. They apply to staging and production, and the bindings may be declared in `wrangler.jsonc`.
+- **The IP is `CF-Connecting-IP`,** with IPv6 clients grouped by their /64 network. A request that one limit refuses is not counted by the next, so one address cannot use up an employee's limit. The release preflight lists the three bindings as required.
+- **Accepted cost:** someone using many addresses can block one person's sign-in for a short time.
+- **Tests first:** one IP repeating a colleague's address cannot block that colleague from another IP; many addresses together cannot pass 30 for one email; one address cannot use up the 30; two IPv6 addresses in one /64 share a key, and two in different /64 networks do not; all three limits refuse with the same answer; a missing binding for any of them refuses sign-in.
 - **Owner step:** the rate-limit namespace ids (T-004).
 
 ## Supervisor rulings to apply (2026-12-22)

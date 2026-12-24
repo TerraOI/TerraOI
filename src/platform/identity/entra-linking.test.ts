@@ -495,6 +495,7 @@ describe("handleEntraSignInRequest (POST /auth/entra)", () => {
         host === HOST_A ? { organisationId: C1, organisationStatus: "active" } : host === HOST_B ? { organisationId: C2, organisationStatus: "active" } : null,
       rateLimitKey: async ({ host, material }) => `${host}|${material}`,
       allowIpRequest: async () => true,
+      allowEmailRequest: async () => true,
       allowRequest: async () => true,
       supabaseBaseUrl: () => BASE,
       // Present here so the *guard* and *redirect-building* tests exercise a wired deployment; the

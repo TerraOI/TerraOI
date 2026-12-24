@@ -52,10 +52,12 @@ export type IdentityEnv = {
   SESSION_DB?: { connectionString: string };
   SUPABASE_URL?: string;
   SUPABASE_ANON_KEY?: string;
-  /** The same Durable-Object shape the pilot-intake limiter uses. #547: 5 per 60 s per email key. */
+  /** The same Durable-Object shape the pilot-intake limiter uses. #547: 5 per 60 s per email from one client. */
   IDENTITY_RATE_LIMITER?: { limit(options: { key: string }): Promise<{ success: boolean }> };
   /** #547: the per-IP sign-in limit, checked before IDENTITY_RATE_LIMITER. */
   IDENTITY_IP_RATE_LIMITER?: { limit(options: { key: string }): Promise<{ success: boolean }> };
+  /** #547: 30 per 60 s per email across all clients, checked last. */
+  IDENTITY_EMAIL_RATE_LIMITER?: { limit(options: { key: string }): Promise<{ success: boolean }> };
 };
 
 export interface IdentityPorts
@@ -358,6 +360,13 @@ export function buildIdentityPorts(
     allowIpRequest: async (key) => {
       const limiter = env.IDENTITY_IP_RATE_LIMITER;
       if (!limiter) throw new Error("IDENTITY_IP_RATE_LIMITER binding missing");
+      const { success } = await limiter.limit({ key });
+      return success;
+    },
+
+    allowEmailRequest: async (key) => {
+      const limiter = env.IDENTITY_EMAIL_RATE_LIMITER;
+      if (!limiter) throw new Error("IDENTITY_EMAIL_RATE_LIMITER binding missing");
       const { success } = await limiter.limit({ key });
       return success;
     },

@@ -77,6 +77,7 @@ const env = (): Partial<IdentityEnv> => ({
   SESSION_TOKEN_KEY: TOKEN_KEY,
   IDENTITY_RATE_LIMITER: { limit: async () => ({ success: true }) },
   IDENTITY_IP_RATE_LIMITER: { limit: async () => ({ success: true }) },
+  IDENTITY_EMAIL_RATE_LIMITER: { limit: async () => ({ success: true }) },
 });
 
 const ports = () => buildIdentityPorts(env(), { timeoutMs: TIMEOUT_MS });

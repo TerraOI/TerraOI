@@ -144,6 +144,7 @@ function harness(overrides: Partial<Harness> = {}): Harness {
           : null,
     rateLimitKey: async ({ host, material }) => `${host}|${material}`,
     allowIpRequest: async () => true,
+    allowEmailRequest: async () => true,
     allowRequest: async () => state.allowRequest,
     exchangePasswordCredentials: async (input) => {
       if (state.boom) throw new Error("auth provider unavailable");
