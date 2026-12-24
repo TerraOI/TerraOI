@@ -1,10 +1,12 @@
 "use client";
 
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { z } from "zod";
 
 import { DataClass } from "@/contracts/data-class";
 import type { ReviewText } from "@/platform/knowledge/review-text";
+
+import { LiveStatus } from "@/components/a11y/live-status";
 
 import formStyles from "../forms/forms.module.css";
 import styles from "./document-pages.module.css";
@@ -57,13 +59,39 @@ function lowSummary(text: ReviewText): string | null {
   return `Low OCR confidence on ${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}.`;
 }
 
+type LocatedLowPage = { readingPage: number; page: number | null };
+
+function uniqueLowPages(pages: ReviewText["lowConfidencePages"]): LocatedLowPage[] {
+  const seen = new Set<string>();
+  const located: LocatedLowPage[] = [];
+  for (const page of pages) {
+    if (page.readingPage === null) continue;
+    const key = `${page.readingPage}:${page.page ?? ""}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    located.push({ readingPage: page.readingPage, page: page.page });
+  }
+  return located;
+}
+
 export function DocumentReviewText({ sourceVersionId, name }: { sourceVersionId: string; name: string }) {
   const id = useId();
   const busy = useRef(false);
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const openButton = useRef<HTMLButtonElement>(null);
+  const wasOpen = useRef(false);
   const [open, setOpen] = useState(false);
   const [pending, setPending] = useState(false);
   const [shown, setShown] = useState<ReviewText | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
+
+  // Opening removes the button that had focus, and closing removes the reader. Put focus on the
+  // heading, then back on "Read the full text" (#862 B1).
+  useEffect(() => {
+    if (open) headingRef.current?.focus();
+    else if (wasOpen.current) openButton.current?.focus();
+    wasOpen.current = open;
+  }, [open]);
 
   async function load(readingPage: number): Promise<void> {
     if (busy.current) return;
@@ -101,6 +129,7 @@ export function DocumentReviewText({ sourceVersionId, name }: { sourceVersionId:
     return (
       <div className={styles.reader}>
         <button
+          ref={openButton}
           type="button"
           className={formStyles.secondaryButton}
           aria-disabled={pending}
@@ -124,12 +153,14 @@ export function DocumentReviewText({ sourceVersionId, name }: { sourceVersionId:
   const summary = lowSummary(shown);
   const heading = here === undefined ? "Full text" : `Full text, ${labelOf(here.page, shown.readingPage)}`;
   const lowHere = shown.units.some((unit) => unit.lowOcrConfidence);
+  const lowPages = uniqueLowPages(shown.lowConfidencePages);
 
   const step = (label: string, target: number, disabled: boolean) => (
     <button
       type="button"
       className={formStyles.secondaryButton}
       aria-disabled={pending || disabled}
+      aria-label={`${label}: ${name}`}
       onClick={() => {
         if (!disabled) void load(target);
       }}
@@ -140,27 +171,30 @@ export function DocumentReviewText({ sourceVersionId, name }: { sourceVersionId:
 
   return (
     <section className={styles.reader} aria-labelledby={`${id}-heading`}>
-      <h3 id={`${id}-heading`} className={formStyles.helpText}>
+      <h3 ref={headingRef} id={`${id}-heading`} className={formStyles.helpText} tabIndex={-1}>
         {heading} ({shown.readingPage + 1} of {shown.readingPageCount})
       </h3>
+      <LiveStatus>
+        <p className={styles.message}>
+          {heading} ({shown.readingPage + 1} of {shown.readingPageCount})
+        </p>
+      </LiveStatus>
       {summary === null ? null : <p className={styles.message}>{summary}</p>}
-      {shown.lowConfidencePages.some((p) => p.readingPage !== null) ? (
+      {lowPages.length > 0 ? (
         <div className={formStyles.actions}>
-          {shown.lowConfidencePages.map((p, i) =>
-            p.readingPage === null ? null : (
-              <button
-                key={`${p.readingPage}-${i}`}
-                type="button"
-                className={formStyles.secondaryButton}
-                aria-disabled={pending}
-                onClick={() => {
-                  if (p.readingPage !== null) void load(p.readingPage);
-                }}
-              >
-                {p.page === null ? `Part ${p.readingPage + 1}` : `Page ${p.page}`}
-              </button>
-            ),
-          )}
+          {lowPages.map((p) => (
+            <button
+              key={`${p.readingPage}-${p.page ?? ""}`}
+              type="button"
+              className={formStyles.secondaryButton}
+              aria-disabled={pending}
+              onClick={() => {
+                if (p.readingPage !== null) void load(p.readingPage);
+              }}
+            >
+              {p.page === null ? `Part ${p.readingPage + 1}` : `Page ${p.page}`}
+            </button>
+          ))}
         </div>
       ) : null}
       {lowHere ? <p className={styles.warning}>This page had low OCR confidence.</p> : null}
@@ -181,7 +215,12 @@ export function DocumentReviewText({ sourceVersionId, name }: { sourceVersionId:
       <div className={formStyles.actions}>
         {step("Previous page", shown.readingPage - 1, shown.readingPage === 0)}
         {step("Next page", shown.readingPage + 1, shown.readingPage >= last)}
-        <button type="button" className={formStyles.secondaryButton} onClick={() => setOpen(false)}>
+        <button
+          type="button"
+          className={formStyles.secondaryButton}
+          aria-label={`Close the full text: ${name}`}
+          onClick={() => setOpen(false)}
+        >
           Close the full text
         </button>
       </div>

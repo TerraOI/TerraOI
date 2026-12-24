@@ -116,6 +116,17 @@ describe("DocumentReview full text (#848)", () => {
     expect(text()).toContain("the file cannot be opened here");
   });
 
+  it("moves focus to the reader heading, and back to Read the full text when it closes", async () => {
+    render(<DocumentReview items={[item]} hasMore={false} />);
+    const opener = screen.getByRole("button", { name: /^Read the full text: synthetic\.pdf/ });
+    opener.focus();
+    press(/^Read the full text: synthetic\.pdf/);
+    const heading = await screen.findByRole("heading", { name: /Full text, page 1/ });
+    await waitFor(() => expect(document.activeElement).toBe(heading));
+    press(/^Close the full text/);
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: /^Read the full text: synthetic\.pdf/ })));
+  });
+
   it("says so when the full text cannot be read", async () => {
     fetchMock.mockResolvedValue(Response.json({ error: { code: "forbidden", message: "server text" } }, { status: 403 }));
     render(<DocumentReview items={[item]} hasMore={false} />);
