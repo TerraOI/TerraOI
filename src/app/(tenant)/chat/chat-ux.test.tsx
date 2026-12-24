@@ -731,3 +731,66 @@ describe("a failed ask keeps the typed question (audit 2026-12-21)", () => {
     expect(box.value).toBe("");
   });
 });
+
+describe("a question longer than search accepts (#681)", () => {
+  const LIMIT = 2000;
+  const MESSAGE = "Your question is too long. Shorten it to 2,000 characters or fewer.";
+
+  function panel() {
+    const fetched = vi.fn(async () => sseResponse(createFrameChannel()).response);
+    vi.stubGlobal("fetch", fetched);
+    const view = render(<ChatPanel experts={EXPERTS} maxQuestionChars={LIMIT} />);
+    const box = screen.getByRole("textbox", { name: "Question" }) as HTMLTextAreaElement;
+    const button = screen.getByRole("button", { name: "Ask" }) as HTMLButtonElement;
+    const form = view.container.querySelector("form") as HTMLFormElement;
+    return { fetched, box, button, form, type: (value: string) => fireEvent.change(box, { target: { value } }) };
+  }
+
+  it("shows no count and asks a question of exactly the limit, not counting space around it", async () => {
+    const { fetched, box, button, type } = panel();
+    type(` ${"x".repeat(LIMIT)}\n`);
+    expect(screen.queryByText(/of 2,000 characters/)).toBeNull();
+    expect(screen.getByRole("status").textContent).toBe("");
+    expect(box.getAttribute("aria-invalid")).toBeNull();
+    expect(button.disabled).toBe(false);
+    fireEvent.click(button);
+    await waitFor(() => expect(fetched).toHaveBeenCalledTimes(1));
+  });
+
+  it("keeps the whole pasted text, shows the count and turns Ask off", () => {
+    const { box, button, type } = panel();
+    const pasted = `${"x".repeat(40_000)} end`;
+    type(pasted);
+    expect(box.value).toBe(pasted);
+    // The browser applies `maxlength` to a paste by cutting it, and jsdom does not, so pin its absence.
+    expect(box.hasAttribute("maxlength")).toBe(false);
+    expect(screen.getByText("40,004 of 2,000 characters")).toBeTruthy();
+    expect(button.disabled).toBe(true);
+  });
+
+  it("sends nothing when the form is submitted without the button", () => {
+    const { fetched, box, form, type } = panel();
+    type("x".repeat(LIMIT + 1));
+    fireEvent.submit(form);
+    expect(fetched).not.toHaveBeenCalled();
+    expect(box.value).toHaveLength(LIMIT + 1);
+  });
+
+  it("announces the limit in fixed words, not a new count for each key, and ties both to the box", () => {
+    const { box, button, type } = panel();
+    type("x".repeat(LIMIT + 1));
+    expect(screen.getByRole("status").textContent).toBe(MESSAGE);
+    type("x".repeat(LIMIT + 2));
+    expect(screen.getByRole("status").textContent).toBe(MESSAGE);
+    const count = screen.getByText("2,002 of 2,000 characters");
+    expect(count.closest('[role="status"], [aria-live]')).toBeNull();
+    expect(box.getAttribute("aria-invalid")).toBe("true");
+    const described = (box.getAttribute("aria-describedby") ?? "").split(" ").map((id) => document.getElementById(id)?.textContent);
+    expect(described).toEqual([MESSAGE, "2,002 of 2,000 characters"]);
+
+    type("x".repeat(LIMIT));
+    expect(screen.getByRole("status").textContent).toBe("");
+    expect(box.hasAttribute("aria-describedby")).toBe(false);
+    expect(button.disabled).toBe(false);
+  });
+});

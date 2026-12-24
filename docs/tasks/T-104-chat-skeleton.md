@@ -41,6 +41,13 @@ These supersede anything below that disagrees. From the T-402 finding [#459](htt
 - **This departs from the plan,** which lists `useChat` under T-104.
 - **The SDK-envelope box moved to T-104b** (below). The forged-key refusals already on `main` stay required here.
 
+## Supervisor rulings to apply (2026-12-24)
+[#681 ruling](https://github.com/TerraOI/TerraOI/issues/681#issuecomment-8039000759), option 1, decided by the owner. It adds the separate question check that the #581 ruling above had not chosen. The screen half is in [T-203](./T-203-chat-ux.md).
+- **A question over 2,000 characters is refused before anything is stored or run:** 400 `question_too_long`, "Your question is too long. Shorten it to 2,000 characters or fewer." The limit is the search module's `MAX_QUERY_CHARS`.
+- **The contract does not change.** `ChatRequest` keeps 32,000, and `MAX_CHAT_BODY_BYTES` stays derived from it (#581).
+- **Query condensing is not connected yet.** The rule for its search text is recorded in [T-216](./T-216-condense-exact-lookup.md) for the packet that connects it.
+- **Tests first** (`http.test.ts`): 2,000 characters are accepted; 2,001 are refused and no conversation, message or run is stored.
+
 ## Goal
 An employee picks an expert, asks a question on the tenant origin, sees typed progress events, and
 receives only a **verified, audited** answer with citations — the walking-skeleton end of the loop,

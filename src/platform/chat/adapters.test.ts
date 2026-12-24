@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 
@@ -142,9 +142,10 @@ describe("buildChatHttpDeps — the production root fails closed with nothing bo
     expect(buildChatHttpDeps({}, { waitUntil }).waitUntil).toBe(waitUntil);
   });
 
-  it("runDeps wires no gateway, and a null token gives a store and a search that dial nothing", async () => {
+  it("with no gateway databases bound there is no gateway, and a null token gives a store and a search that dial nothing", async () => {
     const context = contextFor();
-    const run = buildChatHttpDeps(loopbackEnv()).runDeps(context, null);
+    const root = buildChatHttpDeps(loopbackEnv());
+    const run = root.runDeps(context, null);
     const search = await run.search.search({
       context,
       question: "Was grid four surveyed twice?",
@@ -153,13 +154,15 @@ describe("buildChatHttpDeps — the production root fails closed with nothing bo
       collectionIds: ["2c000000-0000-4000-8000-000000000001"],
     });
     expect(search).toMatchObject({ packs: [], diagnostics: "backend_failure" });
-    expect(run.gateway).toBeNull();
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    await expect(root.gatewayFor(context)).resolves.toBeNull();
+    expect(logged.mock.calls).toEqual([["gateway bundle unavailable", { reason: "config_db_unbound" }]]);
+    logged.mockRestore();
     expect(run.runAudit).toBeNull();
     const audited = buildChatHttpDeps({
       ...loopbackEnv(),
       RUN_AUDIT_DB: { connectionString: "postgres://audit.invalid/audit" },
     }).runDeps(context, null);
-    expect(audited.gateway).toBeNull();
     expect(audited.runAudit).not.toBeNull();
 
     const result = await run.store.getRun(context, { runId: RUN_ID });

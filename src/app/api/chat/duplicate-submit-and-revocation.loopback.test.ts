@@ -417,7 +417,7 @@ beforeAll(async () => {
   const production = buildChatHttpDeps(env, { hostOptions: {} });
   const config = testConfiguration({ endpoints: M1_ENDPOINTS });
   const adapters = registryOf(loopbackAdapter(() => providerBase));
-  const bundle: GatewayBundle = { config, adapters, health: new CircuitBook(config.circuit), meter: meter as unknown as MeterPort, providerSwitches: allProvidersOn(), runAudit };
+  const bundle: GatewayBundle = { config, adapters, health: new CircuitBook(config.circuit), meter: meter as unknown as MeterPort, providerSwitches: allProvidersOn(), tenantPolicy: config.clearance, runAudit };
   deps = {
     ...production,
     session: buildSessionReader(env, {}, ports),
@@ -425,7 +425,8 @@ beforeAll(async () => {
     loadRelease: provisionalReleases().loadRelease,
     waitUntil: (task) => void keptAlive.push(task),
     // The store and the re-check stay production's; only the search and the gateway are swapped in.
-    runDeps: (context, accessToken) => ({ ...production.runDeps(context, accessToken), search, gateway: bundle }),
+    runDeps: (context, accessToken) => ({ ...production.runDeps(context, accessToken), search }),
+    gatewayFor: async () => bundle,
   };
   const pack = [packOf(CHUNK_ONE, SOURCE_VERSION_PUBLIC, CHUNK_TEXT, "internal")];
   search.search = async (input) => {

@@ -1,18 +1,19 @@
 import type { HostAdapterOptions } from "@/platform/tenancy/host";
-import type { HostRecord, MembershipRecord } from "@/platform/tenancy/resolve-tenant-context";
+import type { HostRecord } from "@/platform/tenancy/resolve-tenant-context";
 
-import { isHttpsUrl } from "./cookie";
+import { clearedCookie, isHttpsUrl } from "./cookie";
 import { issueSessionCsrfToken, verifySessionCsrfToken } from "./csrf";
-import { loginRedirect, redirectSameHost, readCappedBody, statusOnly } from "./http-response";
+import { LOGIN_PATH, loginRedirect, redirectSameHost, readCappedBody, statusOnly } from "./http-response";
 import { MAX_PASSWORD_CHARS } from "./password-signin";
 import { MAX_BODY_BYTES } from "./request-magic-link";
-import { readLiveSessionTokens, type TokenRefreshProvider } from "./session";
+import { readLiveSessionTokens, SESSION_COOKIE_BASE, type TokenRefreshProvider } from "./session";
 import {
   clearSetPasswordGrant,
   verifySetPasswordGrant,
   type SetPasswordGrantRejection,
 } from "./set-password-grant";
 import type { SessionStore, TokenCipher } from "./session-store";
+import type { SignInCompletionPorts } from "./signin-completion";
 import { checkIpRateLimit, checkRateLimit, resolveActiveTenantHost } from "./signin-request";
 import { hasUsableSecret } from "./signed-token";
 
@@ -27,6 +28,10 @@ import { hasUsableSecret } from "./signed-token";
  * host. An ordinary signed-in session without the grant is refused (Round-2 on #181). This surface
  * never accepts a password-reset token in the URL or a user id from the form. The organization still
  * comes only from the routed host.
+ *
+ * Until the new password is saved the old one still signs in, so the revocation done when the link was
+ * opened is not enough. Saving it revokes every session of the user again, this one included, and the
+ * user signs in with the new password (#626, ADR-0003 §4).
  */
 
 /** Where a completed recovery redirects; owned by this packet (`src/app/(tenant)/account/…`). */
@@ -37,7 +42,8 @@ export const MIN_PASSWORD_LENGTH = 10;
 
 export type SetPasswordOutcome = "unavailable" | "rejected";
 
-export interface SetPasswordPorts {
+/** `revokeUserSessions` is absent when `SESSION_DB` is unbound: the password is then not changed (#626). */
+export interface SetPasswordPorts extends Pick<SignInCompletionPorts, "revokeUserSessions"> {
   now(): number;
   signingSecret(): string | null;
   sessionStore(): SessionStore | null;
@@ -45,7 +51,6 @@ export interface SetPasswordPorts {
   /** #529: refreshes the pair inside the ADR-0003 §5 skew. */
   tokenRefresher(): TokenRefreshProvider;
   findHost(host: string): Promise<HostRecord | null>;
-  findMembership(organisationId: string, accessToken: string): Promise<MembershipRecord | null>;
   /**
    * GoTrue `PUT /auth/v1/user` with the session's access token. The password never appears in a log
    * line this module writes.
@@ -129,8 +134,8 @@ export async function buildSetPasswordView(input: {
 }
 
 /**
- * `POST /auth/set-password` — CSRF + session-bound GoTrue password update, then the same post-sign-in
- * choice between the workspace and the no-access surface.
+ * `POST /auth/set-password` — CSRF + session-bound GoTrue password update, then every session of the
+ * user is revoked and the browser goes to login (#626).
  */
 export async function handleSetPassword(input: {
   request: Request;
@@ -142,7 +147,7 @@ export async function handleSetPassword(input: {
 
   const tenant = await resolveActiveTenantHost({ request: input.request, hostOptions: input.hostOptions, ports });
   if (!tenant.ok) return tenant.response;
-  const { host, organisation } = tenant;
+  const { host } = tenant;
 
   if (input.request.headers.get("origin") !== `https://${host}`) return statusOnly(403);
 
@@ -196,6 +201,13 @@ export async function handleSetPassword(input: {
     return loginRedirect(host, "unavailable", []);
   }
 
+  // A password that is saved without ending the user's sessions is not a reset, so this is refused before
+  // the save. Not login: it would send this live session on to "/", as if the password had changed.
+  if (typeof ports.revokeUserSessions !== "function") {
+    console.error("set-password refused", { host, step: "session_revocation", reason: "unwired" });
+    return redirectSameHost(host, `${SET_PASSWORD_PATH}?outcome=unavailable`, []);
+  }
+
   // Per-user budget on this host: not shared with Entra start or malformed-address posts (B2/N4). A
   // limiter that cannot answer (unbound binding) refuses the same way, before GoTrue (T-102).
   const ipLimit = await checkIpRateLimit({ host, request: input.request, ports });
@@ -231,21 +243,28 @@ export async function handleSetPassword(input: {
   }
 
   const secureTransport = isHttpsUrl(input.request.url);
-  const clearGrant = [clearSetPasswordGrant(secureTransport)];
-
-  // Membership decides where they land after the credential exists again — same rule as completion.
-  try {
-    const membership = await ports.findMembership(organisation.organisationId, tokens.tokens.accessToken);
-    if (membership !== null && membership.status === "active") {
-      return redirectSameHost(host, "/", clearGrant);
-    }
-    return loginRedirect(host, "not_a_member", clearGrant);
-  } catch {
-    // The password is already saved, so the set-password form would wrongly ask for it again. Login
-    // says only that the service is unavailable, and reads membership itself before routing anyone in.
-    console.error("set-password failed", { host, step: "membership" });
-    return loginRedirect(host, "unavailable", clearGrant);
+  // The session cookie goes either way. Its row is revoked, or, if the revocation failed, may still be
+  // live, and login would send a live session on to "/" as if the reset had succeeded.
+  const signedOut = [clearedCookie(SESSION_COOKIE_BASE, secureTransport), clearSetPasswordGrant(secureTransport)];
+  // The password is already saved, so the form would wrongly ask for it again: login says only that the
+  // service is unavailable.
+  if (!(await revokeAfterSave(ports, { userId: tokens.userId, host }))) {
+    console.error("set-password failed", { host, step: "session_revocation" });
+    return loginRedirect(host, "unavailable", signedOut);
   }
+  return redirectSameHost(host, LOGIN_PATH, signedOut);
+}
+
+/** One retry (#626). `false` means that neither attempt ran the revocation. */
+async function revokeAfterSave(ports: SetPasswordPorts, input: { userId: string; host: string }): Promise<boolean> {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      if ((await ports.revokeUserSessions?.({ ...input, now: ports.now() })) === true) return true;
+    } catch {
+      // Tried again, then logged by the caller without the error: it may name the user.
+    }
+  }
+  return false;
 }
 
 /** A browser drops an expired grant cookie, so a grant that ran out usually arrives as a missing one. */

@@ -1,6 +1,7 @@
 import type { TenantContext } from "@/contracts/tenant-context";
 
 import {
+  DEFAULT_EXACT_LIMIT,
   MAX_IDENTIFIER_CHARS,
   type ExactHit,
   type ExactLookupCall,
@@ -20,10 +21,16 @@ import type {
  *
  * Both the original question and the searched query are recorded on every result so audit / eval
  * can see what ran. Exact hits short-circuit hybrid; a miss or a soft exact failure falls through.
+ * A full page of exact hits falls through too (#639): a real identifier matches a few chunks, a common
+ * word fills the page. A file-name match still answers alone, and the exact hits are kept for when
+ * hybrid finds nothing or fails.
  * A query with a `hybrid.effectiveOn` date goes to hybrid only: the exact lane has no date bound.
  */
 
 export type RetrievalLane = "exact" | "hybrid";
+
+/** Why hybrid ran although the exact lookup had hits (#639). */
+export type HybridReason = "exact_page_full";
 
 export interface QueryPlanInput {
   context: TenantContext;
@@ -56,6 +63,10 @@ export type QueryPlanResult =
       hits: ExactHit[];
       evidence: RetrievedChunk[];
       exactSkipped: false;
+      /** Set when the page was full, so hybrid ran first and gave no evidence. */
+      hybridReason?: HybridReason;
+      /** What hybrid answered in that case: it found nothing, or it failed. */
+      hybrid?: SearchCorpusResult;
     }
   | {
       ok: true;
@@ -66,6 +77,7 @@ export type QueryPlanResult =
       hybrid: SearchCorpusResult;
       exactSkipped: boolean;
       exactSkipReason?: string;
+      hybridReason?: HybridReason;
     }
   | {
       ok: false;
@@ -137,10 +149,55 @@ function shouldFallThrough(
   }
 }
 
+/** Fewer hits than the limit, or a file-name match, answer without hybrid (#639). */
+function exactAnswersAlone(hits: readonly ExactHit[], limit: number): boolean {
+  return hits.length < limit || hits.some((hit) => hit.matchKind === "filename");
+}
+
+/**
+ * Whether the exact hits may stand in for this hybrid result: hybrid found nothing, or it failed.
+ *
+ * A refusal of the caller or of the call itself is not a failure to work around, so it stays the
+ * answer. `database` is on that side because a rejected request (HTTP 4xx) arrives as `database`
+ * and an expired session is one of those (`tenant-rpc.ts`): the two cannot be told apart here.
+ */
+function exactMayStandIn(hybrid: SearchCorpusResult): boolean {
+  if (hybrid.ok) return hybrid.evidence.length === 0;
+  // No refusal: the search ran and found nothing.
+  if (!("refusal" in hybrid)) return true;
+  switch (hybrid.refusal.reason) {
+    case "unwired":
+    case "retryable":
+    case "transport":
+    case "response_shape":
+    case "index":
+    case "index_not_active":
+    case "dimension_mismatch":
+      return true;
+    case "tenancy":
+    case "scope_claim":
+    case "unauthenticated":
+    case "database":
+    case "query_blank":
+    case "query_too_long":
+    case "limit_out_of_range":
+    case "authority_filters_unsupported":
+    case "index_identity_missing":
+    case "argument_shape":
+    case "argument":
+      return false;
+    default: {
+      const _exhaustive: never = hybrid.refusal.reason;
+      void _exhaustive;
+      return false;
+    }
+  }
+}
+
 type QueryScope = Pick<ExactLookupCall, "serviceKeys" | "collectionIds" | "projectId" | "limit">;
 
 /**
- * The one scope both lanes search under. An exact hit ends the plan before hybrid runs, so a
+ * The one scope both lanes search under. An exact hit can end the plan before hybrid runs, so a
  * narrowing the exact lane did not apply would be dropped without a trace.
  *
  * The top-level scope always wins: a `hybrid` carrying an explicit `collectionIds: undefined` must
@@ -193,7 +250,7 @@ export async function planCorpusQuery(
   });
 
   if (exact.ok && exact.hits.length > 0) {
-    return {
+    const answer = {
       ok: true,
       lane: "exact",
       originalQuery,
@@ -201,7 +258,14 @@ export async function planCorpusQuery(
       hits: exact.hits,
       evidence: exactHitsToEvidence(exact.hits),
       exactSkipped: false,
-    };
+    } as const;
+    if (exactAnswersAlone(exact.hits, scope.limit ?? DEFAULT_EXACT_LIMIT)) return answer;
+
+    const hybridReason: HybridReason = "exact_page_full";
+    const plan = await runHybrid(input, deps, scope, originalQuery, searchedQuery, undefined);
+    return exactMayStandIn(plan.hybrid)
+      ? { ...answer, hybridReason, hybrid: plan.hybrid }
+      : { ...plan, hybridReason };
   }
 
   if (!exact.ok && !shouldFallThrough(exact)) {
@@ -231,7 +295,7 @@ async function runHybrid(
   originalQuery: string,
   searchedQuery: string,
   exactSkipReason: string | undefined,
-): Promise<QueryPlanResult> {
+): Promise<Extract<QueryPlanResult, { lane: "hybrid" }>> {
   const exactSkipped = exactSkipReason !== undefined;
   // `hybrid` is spread first and the resolved scope last, so a raw scope key on `hybrid` never stands.
   const hybrid = await deps.hybrid.search({

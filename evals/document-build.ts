@@ -49,7 +49,8 @@ export function loadDocuments(dir: string): SyntheticDocument[] {
 
 /**
  * The committed `manifest.json`: everything a loader needs except the bytes, which it rebuilds.
- * `countsTowardPilotEntry` is a note to people: no code reads it, so the publish gate does not enforce it (#817).
+ * `countsTowardPilotEntry` is a note to people. The publish gate enforces it another way: any case that names a
+ * `SYNTH-*` label or a source marked synthetic is not counted (ADR-0023).
  */
 export function manifestJson(documents: readonly SyntheticDocument[]): string {
   const rows = documents.map(({ bytes, ...row }) => ({

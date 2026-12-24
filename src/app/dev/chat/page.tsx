@@ -9,6 +9,7 @@ import { TenantShell } from "@/components/tenant-shell/tenant-shell";
 import { answeredFixture, RUN_ID } from "@/platform/chat/chat-fixtures";
 import type { ConversationHistory, StoredConversation } from "@/platform/chat/store";
 import { transcriptTurns } from "@/platform/chat/transcript";
+import { MAX_QUERY_CHARS } from "@/platform/retrieval/search-corpus";
 
 // Design preview of the tenant chat page in one brand mode, `?mode=terraoi|powered|customer` (#454),
 // for captures at phone and desktop widths. `/chat` itself needs a signed-in tenant and a database;
@@ -107,6 +108,7 @@ export default async function DevChatPage({
           conversations={CONVERSATIONS}
           experts={[{ key: EXPERT, label: EXPERT }]}
           notice={null}
+          maxQuestionChars={MAX_QUERY_CHARS}
           initial={{ conversationId: CONVERSATION, expertKey: EXPERT, turns: transcriptTurns(history()) }}
         />
       </section>

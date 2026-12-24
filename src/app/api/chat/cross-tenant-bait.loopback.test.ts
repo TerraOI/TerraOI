@@ -433,6 +433,7 @@ beforeAll(async () => {
     health: new CircuitBook(config.circuit),
     meter: meter as unknown as MeterPort,
     providerSwitches: allProvidersOn(),
+    tenantPolicy: config.clearance,
     runAudit: createInMemoryRunAuditStore(),
   };
   deps = {
@@ -447,9 +448,9 @@ beforeAll(async () => {
       return {
         ...real,
         search: { search: (input) => real.search.search({ ...input, collectionIds: [C1_COLLECTION, C2_COLLECTION] }) },
-        gateway: bundle,
       };
     },
+    gatewayFor: async () => bundle,
   };
 });
 

@@ -1,8 +1,10 @@
 import { Answer, type Answer as AnswerValue, type RefusalKey } from "@/contracts/answer";
 import type { DataClass } from "@/contracts/data-class";
+import type { ProviderKey } from "@/contracts/keys";
 import type { ChatRequest, ProgressEvent } from "@/contracts/chat";
 import type { TenantContext } from "@/contracts/tenant-context";
 import { composeAnswer, type ComposeAudit, type EvidencePackEntry } from "@/platform/agents/compose";
+import { withDefaultSemanticVerifier } from "@/platform/agents/compose-deps";
 import {
   answerFingerprint,
   commitVerifiedRun,
@@ -27,7 +29,7 @@ import type {
 } from "./deps";
 import { QUESTION_DATA_CLASS } from "./deps";
 import type { LoadExpertRelease } from "@/platform/agents/expert-release-db";
-import { composePolicy, resolveExpertAccess, type ExpertAccess } from "./experts";
+import { composePolicy, findExpert, resolveExpertAccess, type ExpertAccess } from "./experts";
 import { CHAT_RPCS, type ChatStore, type StoreFailure, type StoredRun } from "./store";
 
 /**
@@ -72,16 +74,24 @@ export interface ChatRunDeps {
   now?: () => Date;
   /** The catalog read (T-102c's `expert_grants` when it exists). */
   grants: (context: TenantContext) => Promise<readonly ExpertGrant[]>;
-  /** The published-release read over CONFIG_DB (#297 D-3); `null` when unbound, and the turn is unavailable. */
+  /**
+   * The published-release read over CONFIG_DB (#297 D-3); `null` when unbound, and the turn is
+   * unavailable. It is read again before an answer with claims is delivered (#811).
+   */
   loadRelease: LoadExpertRelease | null;
   /** Read just before the answer is persisted as delivered: policy revision and tenant switch (T-214, T-304). */
   recheck: PreDeliveryRecheck;
+  /** The one limit on every read made before delivery; `RECHECK_TIMEOUT_MS` unless a test says otherwise. */
+  recheckTimeoutMs?: number;
   /** How long one run-audit call may take; `AUDIT_CALL_TIMEOUT_MS` unless a test says otherwise. */
   auditTimeoutMs?: number;
 }
 
 /** A run-audit call that has not answered by then has failed: a hung store must not hold the stream open. */
 export const AUDIT_CALL_TIMEOUT_MS = 5_000;
+
+/** The reads before delivery start together, and one that has not answered by then has failed (#811). */
+export const RECHECK_TIMEOUT_MS = 5_000;
 
 export type ChatRunOutcome =
   /** A frame was delivered; `persisted` says the durable write behind it succeeded. */
@@ -154,17 +164,65 @@ function progress(
   return { kind: "progress", event: { type, runId, conversationId, emittedAt, ...extra } as ProgressEvent };
 }
 
-/** Why the pre-delivery re-check withholds the answer, or `null` when nothing changed. */
+/** `work`, or a rejection once `timeoutMs` has passed. The work itself is not cancelled. */
+export async function within<T>(work: Promise<T>, timeoutMs: number, timedOut: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const limit = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error(timedOut)), timeoutMs);
+  });
+  try {
+    return await Promise.race([work, limit]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * The providers that answered a compose or verify call of the run, each once. One that was tried and
+ * failed gave the answer nothing. A composer whose claims the verifier then dropped did answer.
+ */
+function answeredProviders(audit: ComposeAudit | null): ProviderKey[] {
+  const attempts = audit === null ? [] : [...audit.composeAttempts, ...audit.verifyAttempts];
+  return [...new Set(attempts.filter((a) => a.outcome === "answered").map((a) => a.providerKey))];
+}
+
+/**
+ * Whether the expert and every provider behind an answer with claims are still switched on (T-304 box
+ * 6, #811). Rejects when either cannot be read, a missing port included. Both ports ask the database on
+ * each call and keep nothing. The release is read at the run's own version, so a newer one published
+ * mid-run changes nothing.
+ */
+async function sourcesStillOn(
+  context: TenantContext,
+  prepared: Pick<PreparedChat, "expert" | "serviceKey">,
+  audit: ComposeAudit | null,
+  deps: Pick<ChatRunDeps, "gateway" | "loadRelease">,
+): Promise<boolean> {
+  const { expert, serviceKey } = prepared;
+  const providers = answeredProviders(audit);
+  if (deps.gateway === null || providers.length === 0) throw new Error("claims with no provider behind them");
+  const [release, switches] = await Promise.all([
+    findExpert(context, { expertKey: expert.key, expertVersion: expert.version, serviceKey, projectIds: [] }, deps.loadRelease),
+    deps.gateway.providerSwitches.states(providers),
+  ]);
+  return release !== null && providers.every((key) => switches.get(key) === "on");
+}
+
+/**
+ * Why the pre-delivery re-check withholds the answer, or `null` when nothing changed. `sources` is
+ * `null` for an answer with no claims, which rests on no expert or provider. Both reads run at the same
+ * time, inside one limit.
+ */
 async function withholdReason(
   context: TenantContext,
   recheck: PreDeliveryRecheck,
-): Promise<{ reason: "policy_changed" | "tenant_off" | "unreadable"; deliveredRevision: number } | null> {
-  let state: Awaited<ReturnType<PreDeliveryRecheck>>;
-  try {
-    state = await recheck(context);
-  } catch {
-    return { reason: "unreadable", deliveredRevision: context.policyRevision };
-  }
+  sources: (() => Promise<boolean>) | null,
+  timeoutMs: number,
+): Promise<{ reason: "policy_changed" | "tenant_off" | "source_off" | "unreadable"; deliveredRevision: number } | null> {
+  const read = <T>(start: () => Promise<T>) =>
+    within((async () => start())(), timeoutMs, "pre-delivery read timed out").catch(() => null);
+  const [state, sourcesOn] = await Promise.all([read(() => recheck(context)), sources === null ? true : read(sources)]);
+  if (state === null) return { reason: "unreadable", deliveredRevision: context.policyRevision };
   if (!Number.isInteger(state.policyRevision) || typeof state.tenantOn !== "boolean") {
     return { reason: "unreadable", deliveredRevision: context.policyRevision };
   }
@@ -174,6 +232,9 @@ async function withholdReason(
     return { reason: "policy_changed", deliveredRevision };
   }
   if (!state.tenantOn) return { reason: "tenant_off", deliveredRevision: state.policyRevision };
+  if (sourcesOn !== true) {
+    return { reason: sourcesOn === null ? "unreadable" : "source_off", deliveredRevision: state.policyRevision };
+  }
   return null;
 }
 
@@ -195,23 +256,13 @@ function refusalMarkerFor(answer: AnswerValue, budgetRefused: boolean): RunRefus
  * late write can still land.
  */
 function boundedAudit(store: RunAuditStore, timeoutMs: number): RunAuditStore {
-  const within = async <T>(work: Promise<T>): Promise<T> => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const limit = new Promise<never>((_resolve, reject) => {
-      timer = setTimeout(() => reject(new Error("run audit call timed out")), timeoutMs);
-    });
-    try {
-      return await Promise.race([work, limit]);
-    } finally {
-      clearTimeout(timer);
-    }
-  };
+  const bounded = <T>(work: Promise<T>) => within(work, timeoutMs, "run audit call timed out");
   return {
-    appendAttempt: (...args) => within(store.appendAttempt(...args)),
-    listAttempts: (...args) => within(store.listAttempts(...args)),
-    commit: (...args) => within(store.commit(...args)),
-    isCommitted: (...args) => within(store.isCommitted(...args)),
-    recordOutcome: (...args) => within(store.recordOutcome(...args)),
+    appendAttempt: (...args) => bounded(store.appendAttempt(...args)),
+    listAttempts: (...args) => bounded(store.listAttempts(...args)),
+    commit: (...args) => bounded(store.commit(...args)),
+    isCommitted: (...args) => bounded(store.isCommitted(...args)),
+    recordOutcome: (...args) => bounded(store.recordOutcome(...args)),
   };
 }
 
@@ -479,6 +530,7 @@ export async function streamChat(input: ChatInput, prepared: PreparedChat, deps:
     );
   } else {
     try {
+      const { stageDeadlineMs, maxOutputTokens } = policy.limits;
       const composed = await composeAnswer(
         {
           context,
@@ -490,21 +542,39 @@ export async function streamChat(input: ChatInput, prepared: PreparedChat, deps:
           expert: policy,
           corpusGenerations,
           instruction,
+          tenantPolicy: deps.gateway.tenantPolicy,
           asOf: iso(now),
           runAuditMeta,
         },
-        {
-          config: deps.gateway.config,
-          adapters: deps.gateway.adapters,
-          health: deps.gateway.health,
-          meter: deps.gateway.meter,
-          providerSwitches: deps.gateway.providerSwitches,
-          // Every call of the run appends its attempts here; the one commit is made below.
-          runAudit: runAudit ?? undefined,
-          // The gateway's chain events become the employee's `tier_changed` frames; the gateway
-          // already excludes provider and model identity from them (contracts/chat.ts:59-78).
-          onProgress: (event: ProgressEvent) => deps.emit({ kind: "progress", event }),
-        },
+        // A bound gateway always comes with pass 2 (#458 ruling): without it, an answer that obeys an
+        // instruction planted in a document could be delivered.
+        withDefaultSemanticVerifier(
+          {
+            config: deps.gateway.config,
+            adapters: deps.gateway.adapters,
+            health: deps.gateway.health,
+            meter: deps.gateway.meter,
+            providerSwitches: deps.gateway.providerSwitches,
+            // Every call of the run appends its attempts here; the one commit is made below.
+            runAudit: runAudit ?? undefined,
+            // The gateway's chain events become the employee's `tier_changed` frames; the gateway
+            // already excludes provider and model identity from them (contracts/chat.ts:59-78).
+            onProgress: (event: ProgressEvent) => deps.emit({ kind: "progress", event }),
+          },
+          {
+            context,
+            runId: run,
+            conversationId,
+            verifyChain: policy.modelChains.verify,
+            minVerifierTier: policy.minVerifierTier,
+            maxOutputUnits: maxOutputTokens,
+            callTimeoutMs: stageDeadlineMs,
+            // Half the stage while another verifier can still be tried, as compose does (#635).
+            failoverTimeoutMs: Math.max(1, Math.floor(stageDeadlineMs / 2)),
+            stageDeadlineMs,
+            runAuditMeta,
+          },
+        ),
       );
       answer = composed.answer;
       audit = composed.audit;
@@ -544,9 +614,10 @@ export async function streamChat(input: ChatInput, prepared: PreparedChat, deps:
 
   // 7a. Re-check before delivery (plan §9.4, T-214 / T-304). The run was authorized under
   //     `context.policyRevision`; a bump (membership or project access removed mid-run) or a tenant
-  //     switched off means the composed answer must not be persisted as delivered or shown. A read we
-  //     cannot complete is treated as a change: fail closed. The run stays `running` for the sweep, as
-  //     on the `completeRun` refusal below.
+  //     switched off means the composed answer must not be persisted as delivered or shown. An answer
+  //     with claims also needs its expert and every provider that answered to be still on (#811). A
+  //     read we cannot complete in time is treated as a change: fail closed. The run stays `running`
+  //     for the sweep, as on the `completeRun` refusal below.
   const commitAudit = (committed: AnswerValue, refusalMarker: RunRefusalMarker | null, policyRevisionDelivered: number) =>
     runAudit === null
       ? Promise.resolve({ ok: true } as const)
@@ -576,7 +647,12 @@ export async function streamChat(input: ChatInput, prepared: PreparedChat, deps:
     if (runAudit !== null) await recordRunOutcome(runAudit, context.organisationId, run, outcome);
   };
 
-  const withheldBy = await withholdReason(context, deps.recheck);
+  const withheldBy = await withholdReason(
+    context,
+    deps.recheck,
+    answer.claims.length === 0 ? null : () => sourcesStillOn(context, prepared, audit, deps),
+    deps.recheckTimeoutMs ?? RECHECK_TIMEOUT_MS,
+  );
   if (withheldBy !== null) {
     const bumped = withheldBy.reason === "policy_changed";
     const withheld = templateAnswer(

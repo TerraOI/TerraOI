@@ -208,6 +208,18 @@ refused, and the same user's sessions under a different organisation are not tou
 means "the revocation ran", including when zero rows were revoked
 ([#183](https://github.com/TerraOI/TerraOI/issues/183)). Session matching stays exact-host everywhere else.
 
+**A reset revokes twice ([#626](https://github.com/TerraOI/TerraOI/issues/626), owner decision,
+2026-12-23).** The first revocation runs when the recovery link is opened. The old password still signs in
+until the new one is saved, so the same revocation runs again after the save. It ends the session that
+saved the password too: its cookie and the set-password grant are cleared, and the user goes to `/login`
+to sign in with the new password.
+
+- Without the revocation port (`SESSION_DB` unbound) the password is not changed.
+- A rejected or failed password update revokes nothing further.
+- A revocation that fails after the save is tried once more. If that fails too, the server logs a fixed
+  `session_revocation` marker, and the user goes to `/login` with `unavailable`, never a success. The
+  password is changed by then, and the sessions that were not revoked last until they expire.
+
 
 ### 5. Token refresh and rotation
 

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 
 import { ServiceKey } from "@/contracts/keys";
 import type { TenantContext } from "@/contracts/tenant-context";
@@ -158,5 +158,21 @@ describe("/chat expert picker", () => {
     expect(options()).toEqual([]);
     expect((screen.getByRole("button", { name: "Ask" }) as HTMLButtonElement).disabled).toBe(true);
     expect(view.container.textContent).not.toMatch(/uav-expert|gpr-expert|UAV compliance/);
+  });
+});
+
+describe("/chat question limit (#681)", () => {
+  it("gives the question box the limit search has: 2,000 characters", async () => {
+    state.context = contextWith(["uav-compliance"]);
+    state.grants = [UAV];
+    render(await ChatPage());
+    const box = screen.getByRole("textbox", { name: "Question" });
+    const ask = screen.getByRole("button", { name: "Ask" }) as HTMLButtonElement;
+
+    fireEvent.change(box, { target: { value: "x".repeat(2000) } });
+    expect(ask.disabled).toBe(false);
+    fireEvent.change(box, { target: { value: "x".repeat(2001) } });
+    expect(ask.disabled).toBe(true);
+    expect(screen.getByText("2,001 of 2,000 characters")).toBeTruthy();
   });
 });
