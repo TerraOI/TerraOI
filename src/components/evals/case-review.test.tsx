@@ -226,7 +226,7 @@ describe("CaseReview (T-303)", () => {
 
 describe("CaseReview focus and blocked cases (T-303 page)", () => {
   it("moves focus to the outcome, and to the reason field when the reason is missing", async () => {
-    setup(async (decision) => {
+    setup(async () => {
       (document.activeElement as HTMLElement | null)?.blur();
       return ok();
     });
