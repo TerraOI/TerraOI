@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ROUTED_HOST_HEADER } from "@/platform/tenancy/page-host";
 
-import { issueCsrfToken } from "./csrf";
+import { issueCsrfToken, issueSessionCsrfToken } from "./csrf";
 import { issueSession } from "./session";
 import {
   buildSetPasswordView,
@@ -134,6 +134,7 @@ async function harness(overrides: Partial<Harness> = {}): Promise<Harness> {
       state.limiterKeys.push(input);
       return `${input.host}|${input.material}`;
     },
+    allowIpRequest: async () => true,
     allowRequest: async () => state.allowRequest,
   };
   return state;
@@ -148,12 +149,14 @@ async function post(input: {
   csrf?: string | null;
   origin?: string | null;
   cookie?: string | null;
+  now?: number;
   configure?: (h: Harness) => void;
 } = {}) {
   const h = await harness();
   if (input.configure) input.configure(h);
-  const csrf =
-    input.csrf === null ? undefined : (input.csrf ?? (await issueCsrfToken({ host: HOST_A, secret: SECRET, now: NOW })));
+  const cookieHeader = input.cookie ?? `${h.sessionCookie}; ${h.grantCookie}`;
+  const issued = await issueSessionCsrfToken({ host: HOST_A, secret: SECRET, now: input.now ?? NOW, cookieHeader });
+  const csrf = input.csrf === null ? undefined : (input.csrf ?? issued ?? undefined);
   const params = new URLSearchParams();
   if (input.password !== undefined) params.set("password", input.password);
   else params.set("password", NEW_PASSWORD);
@@ -165,7 +168,7 @@ async function post(input: {
   if (input.origin !== null) headers.set("origin", input.origin ?? `https://${HOST_A}`);
   headers.set("content-type", "application/x-www-form-urlencoded");
   if (input.cookie !== null) {
-    headers.set("cookie", input.cookie ?? `${h.sessionCookie}; ${h.grantCookie}`);
+    headers.set("cookie", cookieHeader);
   }
 
   const response = await handleSetPassword({
@@ -198,6 +201,7 @@ describe("buildSetPasswordView", () => {
     if (view.kind !== "form") return;
     expect(view.host).toBe(HOST_A);
     expect(view.csrfToken.length).toBeGreaterThan(20);
+    expect((await post({ csrf: view.csrfToken, cookie: `${h.sessionCookie}; ${h.grantCookie}`, configure: (s) => { s.store = h.store; } })).response.status).toBe(303);
     expect(view.outcome).toBeNull();
   });
 
@@ -244,7 +248,8 @@ describe("handleSetPassword (POST /auth/set-password)", () => {
   it("gives a host that is not a live tenant a bare 404 before any session, limiter or provider work", async () => {
     const h = await harness();
     const host = "nosuch.terraoi.app";
-    const csrf = await issueCsrfToken({ host, secret: SECRET, now: NOW });
+    const cookieHeader = `${h.sessionCookie}; ${h.grantCookie}`;
+    const csrf = (await issueSessionCsrfToken({ host, secret: SECRET, now: NOW, cookieHeader })) as string;
     const response = await handleSetPassword({
       request: new Request(`https://${host}/auth/set-password`, {
         method: "POST",
@@ -271,7 +276,10 @@ describe("handleSetPassword (POST /auth/set-password)", () => {
     expect(h.updates).toHaveLength(1);
     expect(h.updates[0]?.password).toBe(NEW_PASSWORD);
     expect(h.updates[0]?.accessToken).toMatch(/^eyJ/);
-    expect(h.limiterKeys).toEqual([{ host: HOST_A, material: `set-password|${OWNER1}` }]);
+    expect(h.limiterKeys).toEqual([
+      { host: HOST_A, material: "signin-ip|missing-ip" },
+      { host: HOST_A, material: `set-password|${OWNER1}` },
+    ]);
     const wire = `${await response.text()}${response.headers.getSetCookie().join("\n")}`;
     expect(wire).not.toMatch(JWT_IN_TEXT);
     expect(wire.toLowerCase()).not.toContain(NEW_PASSWORD);
@@ -328,6 +336,19 @@ describe("handleSetPassword (POST /auth/set-password)", () => {
   it("keeps the guard chain: origin, CSRF, session, recovery grant", async () => {
     expect((await post({ origin: "https://evil.example" })).response.status).toBe(403);
     expect((await post({ csrf: null })).response.status).toBe(403);
+    // #551: this is a signed-in action, so the token must belong to this session.
+    const otherSession = await issueSessionCsrfToken({
+      host: HOST_A,
+      secret: SECRET,
+      now: NOW,
+      cookieHeader: `__Host-toi_session=${"e".repeat(43)}`,
+    });
+    for (const csrf of [otherSession as string, await issueCsrfToken({ host: HOST_A, secret: SECRET, now: NOW })]) {
+      const refused = await post({ csrf });
+      expect(refused.response.status).toBe(403);
+      expect(refused.h.updates).toHaveLength(0);
+    }
+    expect((await post({ now: NOW - 9 * 3600 })).response.status).toBe(403);
     const noSession = await post({ cookie: null });
     expect(outcomeOf(noSession.response)).toBe("unavailable");
     expect(noSession.h.updates).toHaveLength(0);

@@ -179,6 +179,8 @@ One file per packet under `supabase/tests/database/`. Claim a new number in the 
 | 111 | `111_ops_metrics` | T-405 |
 | 122 | `122_eval_audit_sink` | T-312 ([#832](https://github.com/TerraOI/TerraOI/issues/832), [#475](https://github.com/TerraOI/TerraOI/issues/475)) |
 | 124 | `124_knowledge_review_text` | T-213 ([#848](https://github.com/TerraOI/TerraOI/issues/848); the full extracted text of a waiting document, ADR-0022) |
+| 125 | `125_submission_names` | T-302b ([#824](https://github.com/TerraOI/TerraOI/issues/824); names for the submission list, ADR-0021) |
+| 128 | `128_submission_retry` | T-302b ([#835](https://github.com/TerraOI/TerraOI/issues/835): a retried knowledge submission returns the stored submission, ADR-0020) |
 
 Five pgTAP traps, the first two of which each cost [#149](https://github.com/TerraOI/TerraOI/pull/149) a full CI round, written down so they stop being tribal knowledge:
 

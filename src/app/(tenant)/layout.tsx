@@ -9,8 +9,7 @@ import { brandSourceReader, type BrandSourceEnv } from "@/platform/branding/bran
 import { loadTenantBrand } from "@/platform/branding/load-tenant-brand";
 import { toSignInBrand } from "@/platform/branding/sign-in-brand";
 import { buildIdentityPorts, type IdentityEnv } from "@/platform/identity/adapters";
-import { issueCsrfToken } from "@/platform/identity/csrf";
-import { hasUsableSecret } from "@/platform/identity/signed-token";
+import { signOutToken } from "@/platform/identity/sign-out";
 import { pageRoutedHost } from "@/platform/tenancy/page-host";
 
 export const dynamic = "force-dynamic";
@@ -48,18 +47,6 @@ export function shellHost(headerList: Headers): string | null {
   return routed;
 }
 
-async function signOutToken(host: string | null): Promise<string | undefined> {
-  if (host === null || host.length === 0) return undefined;
-  try {
-    const secret = buildIdentityPorts(identityEnv()).signingSecret();
-    if (!hasUsableSecret(secret)) return undefined;
-    return await issueCsrfToken({ host, secret, now: Math.floor(Date.now() / 1000) });
-  } catch {
-    // A throw from bindings must not take down /login or any tenant page (supervisor N2).
-    return undefined;
-  }
-}
-
 /**
  * T-204 "layout metadata" (#65 category 1): the browser tab names the tenant's product, not the
  * provider, so a customer-mode workspace stops inheriting the root "TerraOI" title. The brand is the
@@ -85,7 +72,11 @@ export default async function TenantLayout({ children }: { children: ReactNode }
     host: host ?? "",
     readSource: brandSourceReader(brandEnv()),
   });
-  const csrfToken = await signOutToken(host);
+  const csrfToken = await signOutToken({
+    host,
+    cookieHeader: headerList.get("cookie"),
+    ports: () => buildIdentityPorts(identityEnv()),
+  });
   // The routing fact (#65 category 2): the host the brand was resolved for, beside the projection
   // rather than inside it (ADR-0004 §3). No stamp, or one `shellHost` refuses as non-bare (folded or
   // path-bearing), shows no island. A bare stamp the host parser refuses (an IP, a nested workers.dev

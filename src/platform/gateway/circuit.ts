@@ -1,7 +1,7 @@
 import type { ProviderKey } from "@/contracts/keys";
 
 import type { ProviderFailureKind } from "./adapters";
-import type { CircuitPolicy } from "./config";
+import { MAX_QUOTA_HOLD_MS, type CircuitPolicy } from "./config";
 import type { HealthReader } from "./route";
 
 /**
@@ -22,7 +22,8 @@ interface ProviderWindow {
   consecutiveFailures: number;
   openedAtMs: number | null;
   lastCheckedAtMs: number | null;
-  quotaExhausted: boolean;
+  /** Out of quota until this time (§12.4 (c), #533); `null` when not marked. */
+  quotaExhaustedUntilMs: number | null;
   /** Last scheduled probe outcome; `null` means never probed this isolate life. */
   lastProbeHealthy: boolean | null;
   /** True when the scheduled pass found no `health()` endpoint (unknown ≠ healthy). */
@@ -43,7 +44,8 @@ export interface HealthProbeRegistry {
 export interface HealthWriter {
   recordSuccess(providerKey: ProviderKey, nowMs: number): void;
   recordFailure(providerKey: ProviderKey, nowMs: number, kind: ProviderFailureKind): void;
-  noteQuotaExhausted(providerKey: ProviderKey, exhausted: boolean): void;
+  /** `holdMs` is the window the provider named; without one the configured cooldown applies. */
+  noteQuotaExhausted(providerKey: ProviderKey, nowMs: number, holdMs?: number): void;
 }
 
 /**
@@ -105,8 +107,9 @@ export class CircuitBook implements HealthReader, HealthWriter {
     return "available";
   }
 
-  quotaExhausted(providerKey: ProviderKey): boolean {
-    return this.window(providerKey).quotaExhausted;
+  quotaExhausted(providerKey: ProviderKey, nowMs: number): boolean {
+    const until = this.window(providerKey).quotaExhaustedUntilMs;
+    return until !== null && nowMs < until;
   }
 
   recordSuccess(providerKey: ProviderKey, nowMs: number): void {
@@ -114,6 +117,7 @@ export class CircuitBook implements HealthReader, HealthWriter {
     current.state = "closed";
     current.consecutiveFailures = 0;
     current.openedAtMs = null;
+    current.quotaExhaustedUntilMs = null;
     current.lastCheckedAtMs = nowMs;
     current.lastObservedBy = "passive";
   }
@@ -136,8 +140,11 @@ export class CircuitBook implements HealthReader, HealthWriter {
     }
   }
 
-  noteQuotaExhausted(providerKey: ProviderKey, exhausted: boolean): void {
-    this.window(providerKey).quotaExhausted = exhausted;
+  noteQuotaExhausted(providerKey: ProviderKey, nowMs: number, holdMs?: number): void {
+    const current = this.window(providerKey);
+    const until = nowMs + (holdMs === undefined ? this.policy.cooldownMs : Math.min(holdMs, MAX_QUOTA_HOLD_MS));
+    // Calls in flight together may name different windows; the longest one stands.
+    current.quotaExhaustedUntilMs = Math.max(current.quotaExhaustedUntilMs ?? until, until);
   }
 
   /** F37: a successful health check closes the circuit immediately, inside the cooldown. */
@@ -234,7 +241,7 @@ export class CircuitBook implements HealthReader, HealthWriter {
       consecutiveFailures: 0,
       openedAtMs: null,
       lastCheckedAtMs: null,
-      quotaExhausted: false,
+      quotaExhaustedUntilMs: null,
       lastProbeHealthy: null,
       probeMissing: false,
       lastObservedBy: null,

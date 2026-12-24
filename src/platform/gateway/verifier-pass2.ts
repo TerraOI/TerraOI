@@ -148,16 +148,16 @@ export interface CreateSemanticVerifierInput {
   stageDeadlineMs: number;
   /**
    * The run's audit stamps, passed on every verify call (#297 D-9). Required when the gateway has
-   * `runAudit` bound: without it each verify call is refused and every claim fails closed.
+   * `runAudit` bound: without it each verify call is refused and pass 2 reports `notRun`.
    */
   runAuditMeta?: GatewayRunAuditMeta;
 }
 
 /**
- * Gateway-backed SemanticVerifierPort. Missing, repeated or malformed verdicts fail closed as
- * `unsupported` so a requirement claim cannot pass after a verifier outage or a self-contradicting reply.
- * One fault is not a verdict: when the budget authority does not reconcile an attempt, `verify()`
- * rejects, so the run ends as unavailable (#605).
+ * Gateway-backed SemanticVerifierPort. In a usable reply, a missing or repeated verdict fails closed
+ * as `unsupported`. When no verifier produced a usable reply there is no verdict to report: the result
+ * says `notRun`, and compose shows only document quotes (#549). When the budget authority does not
+ * reconcile an attempt, `verify()` rejects, so the run ends as unavailable (#605).
  */
 export function createSemanticVerifier(
   gateway: GatewayDeps,
@@ -166,12 +166,12 @@ export function createSemanticVerifier(
   return {
     async verify(input) {
       const built = buildPass2Claims(input.claims, input.evidence);
-      const notRun = (verdicts: SemanticVerdict[]): SemanticVerification => ({
+      const withoutCall = (verdicts: SemanticVerdict[]): SemanticVerification => ({
         verdicts,
         verifiedBy: null,
         attempts: [],
       });
-      if (built.length === 0) return notRun([]);
+      if (built.length === 0) return withoutCall([]);
       // A claim whose cited spans resolve to nothing cannot be entailed by them: refuse it here
       // rather than trusting a model told to use only the spans.
       const spanless = new Set(built.filter((claim) => claim.spans.length === 0).map((c) => c.claimId));
@@ -181,7 +181,7 @@ export function createSemanticVerifier(
         status: "unsupported",
         reason: "no_cited_span",
       });
-      if (pass2Claims.length === 0) return notRun(built.map((claim) => spanlessVerdict(claim.claimId)));
+      if (pass2Claims.length === 0) return withoutCall(built.map((claim) => spanlessVerdict(claim.claimId)));
 
       // #457 §1.2: the summary rides in the same call as one more claim, over the union of the spans
       // of the claims sent here. No other text (question, pack, prior turns) joins it.
@@ -190,14 +190,13 @@ export function createSemanticVerifier(
           ? undefined
           : { text: input.summary, spans: unionOfSpans(pass2Claims) };
 
-      const failClosed = (reason: string, attempts: SemanticVerification["attempts"]): SemanticVerification => ({
-        verdicts: built.map(
-          (claim): SemanticVerdict =>
-            spanless.has(claim.claimId)
-              ? spanlessVerdict(claim.claimId)
-              : { claimId: claim.claimId, status: "unsupported", reason },
-        ),
-        ...(summary === undefined ? {} : { summaryVerdict: { status: "unsupported", reason } }),
+      // #549: an outage is not a verdict. The claims that were to be judged, and the summary, get none.
+      const notRun = (
+        reason: NonNullable<SemanticVerification["notRun"]>,
+        attempts: SemanticVerification["attempts"],
+      ): SemanticVerification => ({
+        notRun: reason,
+        verdicts: [...spanless].map(spanlessVerdict),
         verifiedBy: null,
         attempts,
       });
@@ -206,10 +205,10 @@ export function createSemanticVerifier(
       // built the route from the run's class) and the tenant policy comes with the call; nothing
       // fixed at wiring can loosen either. As a second guard the chain is cut to the providers the
       // route made eligible: one absent from `route.eligible` is never called, and if none is left
-      // every claim fails closed rather than falling back to the wired chain.
+      // pass 2 does not run, rather than falling back to the wired chain.
       const eligible = new Set(input.route.eligible.map((entry) => entry.providerKey));
       const chain = meta.verifyChain.filter((providerKey) => eligible.has(providerKey));
-      if (chain.length === 0) return failClosed("no_eligible_verifier", []);
+      if (chain.length === 0) return notRun("no_eligible_verifier", []);
 
       // The payload's class is never below that of a span it carries (§6.2): a route built for a
       // lower class than its cited evidence cannot clear a provider for that evidence.
@@ -250,8 +249,8 @@ export function createSemanticVerifier(
         gateway,
       );
 
-      // Throwing keeps compose from reading a ledger fault as "the documents do not support this". The
-      // unreconciled attempt sets it apart from a refused reserve, which fails closed below (#549).
+      // A ledger fault ends the run (#605): spending can no longer be accounted for. The unreconciled
+      // attempt sets it apart from a refused reserve, which is an outage below (#549).
       if (
         !result.ok &&
         result.reason === "budget_authority_unavailable" &&
@@ -263,8 +262,8 @@ export function createSemanticVerifier(
       // Every attempt goes back to the caller, failed ones included: an off-schema reply is an
       // `invalid_output` attempt the gateway already advanced past (§12.4), and the run audit keeps it.
       if (!result.ok || result.parsed === undefined) {
-        const closed = failClosed("verifier_unavailable", result.attempts);
-        return !result.ok && result.reason === "budget_refused" ? { ...closed, budgetRefused: true } : closed;
+        const outage = notRun("verifier_unavailable", result.attempts);
+        return !result.ok && result.reason === "budget_refused" ? { ...outage, budgetRefused: true } : outage;
       }
 
       // A reply that judges one claim twice has no single verdict for it. The verifier reads

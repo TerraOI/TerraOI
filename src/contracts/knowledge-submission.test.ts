@@ -61,6 +61,20 @@ describe("CreateKnowledgeSubmissionRequest", () => {
     expect(parsed.citedSourceVersionIds).toEqual([VERSION]);
     expect(parsed.agentRunId).toBe("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1");
   });
+
+  it("accepts an optional retry id and refuses one that is not a uuid (#835)", () => {
+    const body = {
+      collectionId: COLLECTION,
+      kind: "note",
+      proposedText: "Synthetic retry body.",
+      contextDataClass: "public",
+    };
+    const retryId = "a8350000-0000-4000-8000-000000000001";
+    expect(CreateKnowledgeSubmissionRequest.parse({ ...body, retryId }).retryId).toBe(retryId);
+    expect(CreateKnowledgeSubmissionRequest.parse(body).retryId).toBeUndefined();
+    expect(CreateKnowledgeSubmissionRequest.safeParse({ ...body, retryId: "not-a-uuid" }).success).toBe(false);
+    expect(CreateKnowledgeSubmissionRequest.safeParse({ ...body, retryId: null }).success).toBe(false);
+  });
 });
 
 describe("ReviewKnowledgeSubmissionRequest", () => {

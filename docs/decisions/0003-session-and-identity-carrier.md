@@ -1,6 +1,6 @@
 # ADR-0003 The session and the identity carrier (#37, T-102)
 
-Status: **accepted** — the supervisor's decision, given in chat on 2026-11-13; B1 of the [#171 review](https://github.com/TerraOI/TerraOI/pull/171#issuecomment-6840937458) asked for this acceptance before that PR merged, and it reaches `main` through [#175](https://github.com/TerraOI/TerraOI/pull/175). Accepted as amended, **including §3b**: the own-row membership read sets no tenant scope, and that exception is now approved rather than proposed. · Date: 2026-11-06 · Amended: 2026-11-12 (#75); 2026-11-13 (§3b, the two pre-activation reads, from the #171 review); 2026-11-20 (§3a the sixth function, §3b the host-keyed Entra issuer read, §4 reset revocation: #182, #184, #185); 2026-12-22 (§3b, the yes/no read behind the Microsoft button: #557, decided 2026-12-18); 2026-12-22 (§5, a refused or failed token refresh and a save that throws: #641, #772) · Deciders: supervisor ([#37](https://github.com/TerraOI/TerraOI/issues/37), comment `6693315053`, 2026-11-06T19:17:09Z; [#75](https://github.com/TerraOI/TerraOI/issues/75), 2026-11-08T23:16:53Z; acceptance given in chat, 2026-11-13); Lane 1 authored
+Status: **accepted** — the supervisor's decision, given in chat on 2026-11-13; B1 of the [#171 review](https://github.com/TerraOI/TerraOI/pull/171#issuecomment-6840937458) asked for this acceptance before that PR merged, and it reaches `main` through [#175](https://github.com/TerraOI/TerraOI/pull/175). Accepted as amended, **including §3b**: the own-row membership read sets no tenant scope, and that exception is now approved rather than proposed. · Date: 2026-11-06 · Amended: 2026-11-12 (#75); 2026-11-13 (§3b, the two pre-activation reads, from the #171 review); 2026-11-20 (§3a the sixth function, §3b the host-keyed Entra issuer read, §4 reset revocation: #182, #184, #185); 2026-12-22 (§3b, the yes/no read behind the Microsoft button: #557, decided 2026-12-18); 2026-12-22 (§5, a refused or failed token refresh and a save that throws: #641, #772); 2026-12-23 (§1, the PKCE verifier leaves the login state: #625) · Deciders: supervisor ([#37](https://github.com/TerraOI/TerraOI/issues/37), comment `6693315053`, 2026-11-06T19:17:09Z; [#75](https://github.com/TerraOI/TerraOI/issues/75), 2026-11-08T23:16:53Z; acceptance given in chat, 2026-11-13); Lane 1 authored
 Plan refs: §4.1 (host resolution), §4.2 (authn, cookies, CSRF, cross-host replay), §4.3 (RLS and scoped access), §6.1 (identity/access), §20.8 (human steps); F02, F05; TOI-ADR-15
 Depends on: ADR-0001 (contracts), ADR-0002 (the unexposed-schema + least-privilege-login precedent)
 Amendment: [#75](https://github.com/TerraOI/TerraOI/issues/75) — **how the Worker reaches the session row** (answered: Hyperdrive + `toi_session_worker`; see §3a)
@@ -35,8 +35,18 @@ is refused, and dropping the prefix is bound to `isDevelopmentRuntime()`, never 
 (PR #18 N1). Lifetime 8 hours, matching the row.
 
 The `signed-token.ts` envelope from #30 stays, and is used only for the **CSRF token** and the **login
-state** (which also carries the PKCE `code_verifier`). A session can never be replayed as either, or the
-reverse: each artifact carries a `typ` claim and the session value is not a signed token at all.
+state**. A session can never be replayed as either, or the reverse: each artifact carries a `typ` claim and
+the session value is not a signed token at all.
+
+The login state does **not** carry the PKCE `code_verifier`
+([#625](https://github.com/TerraOI/TerraOI/issues/625), owner decision 2026-12-23). The envelope is signed but
+readable, so a verifier inside it let the cookie's holder start a Microsoft sign-in of their own and complete it
+through a state issued for a magic link or a reset, where the Entra issuer allow-list is not consulted. The
+server derives the verifier each time it needs it, when it creates the state and again after it verifies it:
+`base64url(HMAC-SHA-256(IDENTITY_SESSION_KEY, JSON.stringify(["terraoi:login-state:pkce-verifier:v1", host, nonce])))`,
+which is 43 characters and a valid RFC 7636 verifier. `IDENTITY_SESSION_KEY` has no previous-key binding, so
+replacing it fails the sign-ins in progress at the signature check. They are started again, within the state's
+10-minute lifetime. The deploy that made this change has the same one-time effect.
 
 ### 2. The row
 
@@ -147,6 +157,14 @@ authenticates nowhere from that instant — this is the property the self-signed
 is why the row exists. Revocation is host-scoped (a company1 cookie cannot revoke a company2 row) and
 idempotent. If the store write fails the browser still gets its cookies cleared, but the server logs a fixed
 `session_store` marker: an operator is never told a revocation happened that did not.
+
+**CSRF tokens follow the session ([#551](https://github.com/TerraOI/TerraOI/issues/551), owner decision,
+2026-12-23).** A token on a signed-in page lasts 8 hours and carries an HMAC of the session cookie value.
+Every signed-in action compares it with the session on the request, so a token from a sign-in page or from
+another session is refused. Sign-in pages keep a 30-minute token bound to the host only
+([#627](https://github.com/TerraOI/TerraOI/issues/627) is open). Sign-out also accepts a genuine token for
+this host that has only expired, and one whose request no longer carries a session cookie, because the
+browser drops the cookie when the session ends. The exact `Origin` check applies to all of them.
 
 **Password reset is the exception to host scope ([#182](https://github.com/TerraOI/TerraOI/issues/182),
 2026-11-20).** A completed reset revokes every live session of that user on **every host of the same

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { issueCsrfToken } from "@/platform/identity/csrf";
+import { issueCsrfToken, issueSessionCsrfToken } from "@/platform/identity/csrf";
 import { issueSession } from "@/platform/identity/session";
 import { createTokenCipher, type SessionStore, type StoredSession } from "@/platform/identity/session-store";
 
@@ -53,7 +53,12 @@ async function setupFixture(overrides: Partial<FormsPorts> = {}) {
     secureTransport: true,
   });
   const cookieHeader = `${issued.cookie.name}=${issued.cookie.value}`;
-  const csrfToken = await issueCsrfToken({ host: "company1.terraoi.app", secret: SIGNING_SECRET, now: NOW });
+  const csrfToken = (await issueSessionCsrfToken({
+    host: "company1.terraoi.app",
+    secret: SIGNING_SECRET,
+    now: NOW,
+    cookieHeader,
+  })) as string;
 
   const listTemplates = vi.fn().mockResolvedValue({ ok: true, templates: [UAV_TEMPLATE] });
   const getTemplate = vi.fn().mockImplementation(async ({ templateId }: { templateId: string }) => ({
@@ -491,6 +496,55 @@ describe("handleFormAction (POST /forms/submit)", () => {
     });
     expect(forgedOrg.status).toBe(400);
     expect(saveDraft).not.toHaveBeenCalled();
+  });
+
+  describe("the page's token (#551)", () => {
+    const save = (ports: FormsPorts, cookieHeader: string, csrfToken: string) =>
+      handleFormAction({
+        request: new Request("https://company1.terraoi.app/forms/submit", {
+          method: "POST",
+          headers: { origin: "https://company1.terraoi.app", "content-type": "application/json", cookie: cookieHeader },
+          body: JSON.stringify({
+            action: "draft",
+            csrfToken,
+            templateId: UAV_TEMPLATE_ID,
+            templateVersion: "v1",
+            values: { airframe_check: "ok", battery_pct: 90, weather_notes: "clear" },
+          }),
+        }),
+        ports,
+      });
+
+    it("a form opened 31 minutes ago can still be saved", async () => {
+      const { ports, cookieHeader, saveDraft } = await setupFixture();
+      const view = await buildFormDetailView({
+        request: new Request(`https://company1.terraoi.app/forms/${UAV_TEMPLATE_ID}`, { headers: { cookie: cookieHeader } }),
+        templateId: UAV_TEMPLATE_ID,
+        ports,
+      });
+      if (view.kind !== "ready") throw new Error(`expected a form, got ${view.kind}`);
+      const later = await save({ ...ports, now: () => NOW + 31 * 60 }, cookieHeader, view.csrfToken);
+      expect(later.status).toBe(201);
+      expect(saveDraft).toHaveBeenCalledTimes(1);
+    });
+
+    it("refuses an expired token, another session's and a sign-in page's, saves nothing and says what to do", async () => {
+      const { ports, cookieHeader, saveDraft } = await setupFixture();
+      const base = { host: "company1.terraoi.app", secret: SIGNING_SECRET, now: NOW };
+      const tokens = [
+        await issueSessionCsrfToken({ ...base, now: NOW - 9 * 3600, cookieHeader }),
+        await issueSessionCsrfToken({ ...base, cookieHeader: `__Host-toi_session=${"e".repeat(43)}` }),
+        await issueCsrfToken(base),
+      ];
+      for (const token of tokens) {
+        const refused = await save(ports, cookieHeader, token as string);
+        expect(refused.status).toBe(403);
+        const body = (await refused.json()) as { code: string; message: string };
+        expect(body.code).toBe("csrf_invalid");
+        expect(body.message).toMatch(/nothing was saved.*copy.*reload.*sign in/i);
+      }
+      expect(saveDraft).not.toHaveBeenCalled();
+    });
   });
 
   it("saves a draft and submits a form using TenantContext and the user's access token", async () => {

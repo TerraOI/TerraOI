@@ -2,7 +2,7 @@ import type { HostAdapterOptions } from "@/platform/tenancy/host";
 import type { HostRecord } from "@/platform/tenancy/resolve-tenant-context";
 
 import { clearedCookie, isHttpsUrl } from "./cookie";
-import { verifyCsrfToken } from "./csrf";
+import { issueSessionCsrfToken, verifySessionCsrfToken } from "./csrf";
 import { LOGIN_PATH, redirectSameHost, readCappedBody, statusOnly } from "./http-response";
 import { LOGIN_STATE_COOKIE_BASE } from "./login-state";
 import { MAX_BODY_BYTES } from "./request-magic-link";
@@ -21,9 +21,10 @@ import { hasUsableSecret } from "./signed-token";
  * the handler says so in the log with a fixed step marker, so an operator is never told a revocation
  * happened that did not.
  *
- * The guards are unchanged from the other state-changing endpoints: exact Origin and a host-bound
- * CSRF token. A cross-site "sign out" is a nuisance attack (logging a user out repeatedly), and it is
- * still refused — and it must be, now that the call can end someone's session server-side.
+ * The guards are exact Origin and a CSRF token bound to this host and session. A cross-site "sign out"
+ * is a nuisance attack (logging a user out repeatedly), and it is still refused — and it must be, now
+ * that the call can end someone's session server-side. One thing is allowed here and nowhere else
+ * (#551): a genuine token that has only expired still signs the person out.
  */
 
 export interface SignOutPorts {
@@ -32,6 +33,28 @@ export interface SignOutPorts {
   /** Null where the session row is not reachable yet (#75): the cookie is still cleared, and the log says the server half did not run. */
   sessionStore(): SessionStore | null;
   findHost(host: string): Promise<HostRecord | null>;
+}
+
+/**
+ * The token for the sign-out form of a page this request opens, or undefined when there is no session
+ * to end (#551). Never throws: a missing binding must not take the page down with it.
+ */
+export async function signOutToken(input: {
+  host: string | null;
+  cookieHeader: string | null;
+  /** Built inside the guard below, because reading the bindings can throw too. */
+  ports: () => Pick<SignOutPorts, "now" | "signingSecret">;
+}): Promise<string | undefined> {
+  if (input.host === null) return undefined;
+  try {
+    const ports = input.ports();
+    const secret = ports.signingSecret();
+    if (!hasUsableSecret(secret)) return undefined;
+    const { host, cookieHeader } = input;
+    return (await issueSessionCsrfToken({ host, secret, now: ports.now(), cookieHeader })) ?? undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export async function handleSignOut(input: {
@@ -57,13 +80,16 @@ export async function handleSignOut(input: {
 
   const body = await readCappedBody(input.request, MAX_BODY_BYTES);
   if (body === null) return statusOnly(413);
-  const csrf = await verifyCsrfToken({
+  const csrf = await verifySessionCsrfToken({
     token: new URLSearchParams(body).get("csrf_token"),
     host,
     secret,
     now: ports.now(),
+    cookieHeader: input.request.headers.get("cookie"),
   });
-  if (!csrf.ok) return statusOnly(403);
+  // `no_session` is the usual form of an expired page: the browser drops the cookie when the session
+  // ends. The token is genuine and there is nothing left to revoke, so the answer is the login page.
+  if (!csrf.ok && csrf.reason !== "expired" && csrf.reason !== "no_session") return statusOnly(403);
 
   const secureTransport = isHttpsUrl(input.request.url);
 
