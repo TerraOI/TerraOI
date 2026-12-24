@@ -214,7 +214,7 @@ describe.each(STORES)("RunAuditStore behaviour: %s", (_name, open) => {
   });
 
   it.each([
-    ["answer text as the fingerprint", { answerFingerprint: "The survey altitude is 120 m." }],
+    ["answer text in place of the answer", { answer: "The survey altitude is 120 m." as never }],
     ["no expert version", { expertVersions: [] }],
     ["a URL as an expert version", { expertVersions: ["https://x.test/signed"] }],
     ["a zero corpus generation", { corpusGenerations: [0] }],

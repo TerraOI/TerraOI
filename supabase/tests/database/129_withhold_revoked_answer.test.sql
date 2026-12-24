@@ -159,6 +159,26 @@ begin
 end;
 $fn$;
 
+-- The server's audit commit, then the member's completion of the same answer (#628). The commit is made
+-- by a SECURITY DEFINER helper, because a member cannot make it.
+create function pg_temp.commit_answer(p_run uuid, p_answer jsonb) returns void
+language plpgsql security definer set search_path = '' as $fn$
+begin
+  perform run_audit.append_attempt_v1('11111111-1111-4111-8111-111111111111', p_run, p_run::text || ':1:compose',
+    'local_box', 1, 'small', 'answered', 'open-weights-alpha', '7', 40, 60, 'settled', now());
+  perform run_audit.commit_run_v1('11111111-1111-4111-8111-111111111111', p_run, null, 'uav-doc-expert',
+    array['synthetic-expert-v1'], array[1], 1, p_answer ->> 'dataClass', p_answer ->> 'status', p_answer, '7',
+    null, null, null, '{}');
+end;
+$fn$;
+create function pg_temp.complete_audited(p_run uuid, p_answer jsonb) returns text
+language plpgsql security invoker as $fn$
+begin
+  perform pg_temp.commit_answer(p_run, p_answer);
+  return public.chat_complete_run_v1('11111111-1111-4111-8111-111111111111', p_run, p_answer) ->> 'status';
+end;
+$fn$;
+
 -- One conversation of a4's in company1, with two answered runs:
 --   run …001 cites the Site A client_confidential version 7100…002
 --   run …002 cites the tenant-wide public version 7100…001
@@ -180,8 +200,7 @@ insert into t_setup values ('r1', pg_temp.try_sql(format($q$
     '129b0000-0000-4000-8000-000000000001', '129a0000-0000-4000-8000-000000000001', 'idem-129-1',
     'uav-doc-expert', %L::uuid, 'internal')::text $q$, (select result from t_setup where step = 'q1'))));
 insert into t_setup values ('a1', pg_temp.try_sql(format($q$
-  select public.chat_complete_run_v1('11111111-1111-4111-8111-111111111111',
-    '129b0000-0000-4000-8000-000000000001', %L::jsonb) ->> 'status' $q$,
+  select pg_temp.complete_audited('129b0000-0000-4000-8000-000000000001', %L::jsonb) $q$,
   pg_temp.answer('SYNTHETIC-SITE-A-SUMMARY', '71000000-0000-4000-8000-000000000002',
                  '81000000-0000-4000-8000-000000000004'))));
 insert into t_setup values ('q2', pg_temp.try_sql($q$
@@ -192,8 +211,7 @@ insert into t_setup values ('r2', pg_temp.try_sql(format($q$
     '129b0000-0000-4000-8000-000000000002', '129a0000-0000-4000-8000-000000000001', 'idem-129-2',
     'uav-doc-expert', %L::uuid, 'internal')::text $q$, (select result from t_setup where step = 'q2'))));
 insert into t_setup values ('a2', pg_temp.try_sql(format($q$
-  select public.chat_complete_run_v1('11111111-1111-4111-8111-111111111111',
-    '129b0000-0000-4000-8000-000000000002', %L::jsonb) ->> 'status' $q$,
+  select pg_temp.complete_audited('129b0000-0000-4000-8000-000000000002', %L::jsonb) $q$,
   pg_temp.answer('SYNTHETIC-PUBLIC-SUMMARY', '71000000-0000-4000-8000-000000000001',
                  '81000000-0000-4000-8000-000000000001'))));
 
@@ -204,8 +222,9 @@ select is((select string_agg(case when result like 'error:%' then step || '=' ||
   '1 fixture: a4 opens a conversation and completes two answers, one citing Site A and one citing the '
   || 'tenant-wide public source');
 
--- A second conversation, so the histories below stay as they are. Its answer cites both sources and one
--- record, which has no source version.
+-- A second conversation, so the histories below stay as they are. Its answer cites both sources. A
+-- record citation, which has no source version, is added below as the owner: chat_complete_run_v1 refuses
+-- that kind (#629), and the read rule must still hide such a row.
 create temp table t_mixed (step text primary key, result text);
 insert into t_mixed values ('conversation', pg_temp.try_sql($q$
   select public.chat_ensure_conversation_v1('11111111-1111-4111-8111-111111111111',
@@ -218,15 +237,11 @@ insert into t_mixed values ('r3', pg_temp.try_sql(format($q$
     '129b0000-0000-4000-8000-000000000003', '129a0000-0000-4000-8000-000000000002', 'idem-129-3',
     'uav-doc-expert', %L::uuid, 'internal')::text $q$, (select result from t_mixed where step = 'q3'))));
 insert into t_mixed values ('a3', pg_temp.try_sql(format($q$
-  select public.chat_complete_run_v1('11111111-1111-4111-8111-111111111111',
-    '129b0000-0000-4000-8000-000000000003', %L::jsonb) ->> 'status' $q$,
+  select pg_temp.complete_audited('129b0000-0000-4000-8000-000000000003', %L::jsonb) $q$,
   (select jsonb_set(pub.a, '{claims}', jsonb_build_array(
             jsonb_set(site.a #> '{claims,0}', '{evidence,0,quotedText}', '"SITE-A-QUOTE"'),
             jsonb_set(jsonb_set(pub.a #> '{claims,0}', '{id}', '"claim-2"'),
-                      '{evidence,0,quotedText}', '"PUBLIC-QUOTE"'),
-            jsonb_set(jsonb_set(pub.a #> '{claims,0}', '{id}', '"claim-3"'), '{evidence}',
-                      '[{"kind":"record","toolCallId":"call-1","recordType":"form","recordId":"rec-1",
-                         "recordVersion":1,"observedAt":"2026-11-13T00:00:00Z"}]')))
+                      '{evidence,0,quotedText}', '"PUBLIC-QUOTE"')))
      from (select pg_temp.answer('SYNTHETIC-MIXED-SUMMARY', '71000000-0000-4000-8000-000000000001',
                                  '81000000-0000-4000-8000-000000000001') as a) pub,
           (select pg_temp.answer('-', '71000000-0000-4000-8000-000000000002',
@@ -236,7 +251,12 @@ select is((select string_agg(case when result like 'error:%' then step || '=' ||
                              order by step)
              from t_mixed),
   'accepted,accepted,accepted,accepted',
-  '1a fixture: a4 completes a third answer that cites Site A, the public source and a record');
+  '1a fixture: a4 completes a third answer that cites Site A and the public source');
+reset role;
+insert into public.agent_run_evidence (organisation_id, run_id, claim_id, evidence_kind, tool_call_id,
+                                       record_type, record_id, record_version, observed_at, data_class)
+  values ('11111111-1111-4111-8111-111111111111', '129b0000-0000-4000-8000-000000000003', 'claim-3', 'record',
+          'call-1', 'form', 'rec-1', 1, '2026-11-13T00:00:00Z', 'internal');
 
 -- ================================================================ 2-4 column privileges (FAQ-0028)
 reset role;

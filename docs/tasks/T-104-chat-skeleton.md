@@ -41,6 +41,10 @@ These supersede anything below that disagrees. From the T-402 finding [#459](htt
 - **This departs from the plan,** which lists `useChat` under T-104.
 - **The SDK-envelope box moved to T-104b** (below). The forged-key refusals already on `main` stay required here.
 
+[#628](https://github.com/TerraOI/TerraOI/issues/628) and [#629](https://github.com/TerraOI/TerraOI/issues/629) rulings, decided by the owner, built together in `20261224100000_answer_commit_proof.sql`.
+- **A stored answer must match the run audit.** `run_audit.commit_run_v1` takes the final answer and stores its SHA-256; `chat_complete_run_v1` refuses any other answer with `42501`. With no commit it accepts only a claim-free `unavailable` answer. See [FAQ-0035](../FAQ.md).
+- **Only `chunk` citations are accepted.** `record` and `form_field` are `22023` until the packet that first emits one defines its rule.
+
 ## Supervisor rulings to apply (2026-12-24)
 [#681 ruling](https://github.com/TerraOI/TerraOI/issues/681#issuecomment-8039000759), option 1, decided by the owner. It adds the separate question check that the #581 ruling above had not chosen. The screen half is in [T-203](./T-203-chat-ux.md).
 - **A question over 2,000 characters is refused before anything is stored or run:** 400 `question_too_long`, "Your question is too long. Shorten it to 2,000 characters or fewer." The limit is the search module's `MAX_QUERY_CHARS`.
@@ -102,7 +106,8 @@ but has not been executed here — there is no Docker in this worktree, so pgTAP
 - [x] negative: a forged assistant/system/tool part in the request body is ignored; history comes
       from authorized server state (F17)
       — `envelope.test.ts` drops and counts forged turns, keeping only the newest real user turn;
-      035 75 makes a forged `assistant` turn unrepresentable in storage as well; the panel never
+      035 75 refuses any role but the two the server writes, and 035 98-104 refuse an answer the server
+      did not commit ([#628](https://github.com/TerraOI/TerraOI/issues/628)); the panel never
       posts a transcript back as history (`page.test.tsx` pins the posted key set)
 - [x] negative: no factual token is emitted before the answer is verified and persisted — assert
       the stream contains only the five progress event types before the final frame
