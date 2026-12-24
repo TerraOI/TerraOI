@@ -20,6 +20,8 @@ Plan refs: §7.2 steps 7–9, §7.5 (revocation within 60 s), §6.2, §16 (tenan
 - **"Marked for revalidation" is met at read time for M1.** Revoking a source writes no mark on derived rows; that can follow later. The withhold therefore has to cover every way to read the answer: `agent_runs.answer_json`, the `messages` policy, every `agent_run_evidence` row of the answer and `bodyText` in `chat_load_conversation_v1`.
 - **Deploy order of `20261224020000_withhold_revoked_answer.sql`** ([#890](https://github.com/TerraOI/TerraOI/pull/890)): the pipeline applies the migration first and deploys the Workers after it. The header of that file says the opposite, and a merged migration cannot be edited. Until the Workers are deployed, the old reader refuses to load any conversation that holds a withheld answer. It fails closed and shows no withheld text; the supervisor accepted this gap in the #890 review (N1).
 
+[#672 ruling](https://github.com/TerraOI/TerraOI/issues/672) (2026-12-23): `register_source_version_v1` and `submit_form_v1` read the collection `for share`, so a capture that meets `review_reclass_v1` waits and then stores the raised class. Approved notes take the submission's class and are [#537](https://github.com/TerraOI/TerraOI/issues/537).
+
 ## Supervisor rulings to apply (2026-12-05)
 - **Low OCR confidence** ([#445 ruling](https://github.com/TerraOI/TerraOI/issues/445), [FAQ-0029](../FAQ.md)): (a) the review queue shows "low OCR confidence" on a version with any `ocr_low_confidence` artifact; (b) such a version **never auto-publishes**, whatever the collection policy: it waits for a human reviewer. (b) is one migration in the review-publish path, timestamped after every migration on `main` and in the open queue, with pgTAP: a low-confidence version is held for review, and the same version without the note still auto-publishes where policy allows (plan §17, low-confidence publication tests).
 
@@ -99,6 +101,8 @@ Derived-output invalidation reads the `data_class` and source-version dependency
 - [x] positive: reclass HTTP client + handlers — `reclassCollection` / `review_reclass_v1` through
       `withTenantRpc`; restricted refused at the client with the SQL message; handlers refuse origin
       mismatch / missing session and never take org from the body (**PR-4**)
+- [ ] positive: `135_capture_class_race.test.sql`: with two database sessions, an upload and a form that meet a
+      raise wait for it and store the raised class, and the upload's job carries it (#672)
 - [ ] positive: a reviewer reads a waiting document's full extracted text, page by page, and the
       uploaded file is not opened ([#848](https://github.com/TerraOI/TerraOI/issues/848), [#857](https://github.com/TerraOI/TerraOI/pull/857), slot `124`)
 
