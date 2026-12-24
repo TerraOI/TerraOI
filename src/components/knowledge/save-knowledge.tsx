@@ -113,14 +113,18 @@ type AudienceRead = ({ ok: true } & Audiences) | { ok: false; reason: "lost" | "
 
 /**
  * Unconfirmed save attempts of one answer (#835, ADR-0020): the retry id of each save whose outcome
- * the form has not seen confirmed, keyed by the save itself. Kept in this tab's session storage so a
- * retry after a lost reply, including after the page is loaded again, is the same save. A confirmed
- * save drops its attempt, so a later deliberate save is a new attempt.
+ * the form has not seen confirmed, keyed by the save itself. Kept in memory only, so a retry on this
+ * page is the same save and the note is never written to browser storage. A confirmed save drops its
+ * attempt, so a later deliberate save is a new attempt.
  */
-const RETRY_STORAGE_PREFIX = "terraoi.submission-retry.";
-const UUID_TEXT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const pendingByRun = new Map<string, PendingAttempts>();
 
 type PendingAttempts = Record<string, string>;
+
+/** Drops every unconfirmed retry id. Tests call this so one case cannot reuse another's id. */
+export function clearPendingRetries(): void {
+  pendingByRun.clear();
+}
 
 function newRetryId(): string {
   if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
@@ -132,28 +136,12 @@ function newRetryId(): string {
 }
 
 function readPending(runId: string): PendingAttempts {
-  try {
-    const raw = sessionStorage.getItem(RETRY_STORAGE_PREFIX + runId);
-    if (raw === null) return {};
-    const parsed = JSON.parse(raw) as unknown;
-    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return {};
-    const pending: PendingAttempts = {};
-    for (const [payload, retryId] of Object.entries(parsed)) {
-      if (typeof retryId === "string" && UUID_TEXT.test(retryId)) pending[payload] = retryId;
-    }
-    return pending;
-  } catch {
-    return {};
-  }
+  return { ...(pendingByRun.get(runId) ?? {}) };
 }
 
 function writePending(runId: string, pending: PendingAttempts): void {
-  try {
-    if (Object.keys(pending).length === 0) sessionStorage.removeItem(RETRY_STORAGE_PREFIX + runId);
-    else sessionStorage.setItem(RETRY_STORAGE_PREFIX + runId, JSON.stringify(pending));
-  } catch {
-    // Storage may be unavailable; the in-memory copy still covers a retry on this page.
-  }
+  if (Object.keys(pending).length === 0) pendingByRun.delete(runId);
+  else pendingByRun.set(runId, { ...pending });
 }
 
 function post(url: string, body: Record<string, unknown>): Promise<Response> {
@@ -333,7 +321,7 @@ export function SaveKnowledge({ answer, draft, onDraftChange }: SaveKnowledgePro
   const canSave = refusal === undefined && sources.length > 0;
 
   return (
-    <div className={styles.root} data-save-knowledge="">
+    <div className={styles.root}>
       {offered ? (
         <button
           type="button"

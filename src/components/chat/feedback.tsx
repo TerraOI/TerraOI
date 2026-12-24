@@ -79,9 +79,7 @@ export function AnswerFeedback({
       // The editor is gone. Focus that fell to the body, or that is still on the save form, goes
       // back to the toggle that opened the editor.
       const active = document.activeElement;
-      const lost = active === null || active === document.body;
-      const onSaveForm = active instanceof HTMLElement && active.closest("[data-save-knowledge]") !== null;
-      if (lost || onSaveForm) {
+      if (active === null || active === document.body) {
         toggle.current?.focus();
         return;
       }

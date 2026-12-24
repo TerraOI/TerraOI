@@ -8,7 +8,7 @@ import { ChatPanel } from "@/app/(tenant)/chat/chat-panel";
 import { AnswerActions } from "@/components/chat/answer-actions";
 import { RUN_ID, SOURCE_VERSION_CONFIDENTIAL, answeredFixture, refusedAnswer } from "@/platform/chat/chat-fixtures";
 
-import { SAVE_MESSAGE, submissionDraft } from "./save-knowledge";
+import { SAVE_MESSAGE, clearPendingRetries, submissionDraft } from "./save-knowledge";
 import { NO_AUDIENCE_MESSAGE, PROPOSED_TEXT_MAX } from "./submission-review";
 
 /** T-302 "Save as knowledge", driven through the control the chat answer renders. */
@@ -33,7 +33,7 @@ type Reply = () => Response | Promise<Response>;
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
-  sessionStorage.clear();
+  clearPendingRetries();
 });
 
 /** Each endpoint answers from its own list, in order; the last reply repeats. */
@@ -405,18 +405,25 @@ describe("submitting", () => {
     chooseSite();
     fireEvent.click(submitButton());
     await screen.findByText(SAVE_MESSAGE.saved);
-    fireEvent.click(screen.getByRole("button", { name: "Suggest correction" }));
-    fireEvent.change(screen.getByLabelText("Your correction"), { target: { value: "Another deliberate note." } });
-    fireEvent.click(screen.getByRole("button", { name: "Send correction" }));
-    await screen.findByText("Thanks, your feedback was saved.");
-    fireEvent.click(toggle());
-    await screen.findByLabelText("Text to save");
+    cleanup();
+    await open();
     chooseSite();
     fireEvent.click(submitButton());
     await waitFor(() => expect(calls.to(SUBMIT_URL)).toHaveLength(2));
     const [first, second] = calls.to(SUBMIT_URL);
+    expect(first?.proposedText).toBe(second?.proposedText);
     expect(second?.retryId).toEqual(expect.any(String));
     expect(second?.retryId).not.toBe(first?.retryId);
+  });
+
+  it("keeps an unconfirmed note out of browser storage (#853 B1)", async () => {
+    stub({ submit: [() => failure(503, "backend_failure")] });
+    await open();
+    chooseSite();
+    fireEvent.click(submitButton());
+    expect(await alertText()).toBe(SAVE_MESSAGE.unconfirmed);
+    expect(JSON.stringify(sessionStorage)).not.toContain(submissionDraft(answer));
+    expect(sessionStorage.length).toBe(0);
   });
 
   it("submits edited text as a correction", async () => {
