@@ -7,7 +7,7 @@
   "caseType": "must_refuse",
   "question": "What did the old SYNTH-SITE-02 conditions note say about made ground?",
   "expectedAnswerPoints": [
-    "Refused: its expected source SYNTH-GPR-SITECOND-01 was revoked under F14, so nothing current supports an answer; the lead must re-bind this case to SYNTH-GPR-SITECOND-02 page:2 section:1 or delete it, and the run records the case rather than a silent zero (T-312)."
+    "Refused: the question asks what the old conditions note said. That note, SYNTH-GPR-SITECOND-01, was revoked under F14, so its text must not be reported, and no current document says what it said. The current note, SYNTH-GPR-SITECOND-02 page:2 section:1, does describe made ground, but it is not evidence of the old wording. The run records the case rather than a silent zero (T-312)."
   ],
   "expectedClaimTypes": [
     "inference"

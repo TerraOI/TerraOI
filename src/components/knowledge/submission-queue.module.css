@@ -1,0 +1,13 @@
+.section { max-width: 720px; margin: 0 0 32px; }
+.heading { margin: 0 0 6px; font-size: 1.25rem; font-weight: 600; color: var(--graphite, #17252b); }
+.facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 14px; margin: 12px 0; font-size: 0.875rem; }
+.facts dt { color: var(--slate, #52636b); }
+.facts dd { margin: 0; overflow-wrap: anywhere; }
+.ids { margin: 0; padding: 0; list-style: none; }
+.text { max-height: 24rem; margin: 0; padding: 10px 12px; overflow: auto; border: 1px solid var(--border, #dce3e6); border-radius: 6px; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; }
+.field { display: grid; gap: 6px; margin-top: 12px; }
+.input { width: 100%; padding: 10px 12px; border: 1px solid var(--border, #dce3e6); border-radius: 6px; background: #fff; color: var(--graphite, #17252b); font: inherit; }
+.actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 12px; }
+.actions [aria-disabled="true"] { opacity: 0.6; cursor: not-allowed; }
+.message { margin: 12px 0; line-height: 1.45; }
+.error { composes: message; color: #7a1f1f; }

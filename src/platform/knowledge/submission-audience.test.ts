@@ -175,6 +175,18 @@ describe("audiences (knowledge_submission_audiences_v1)", () => {
     expect(JSON.stringify(outcome)).not.toContain("answered run");
   });
 
+  it("a 4xx without the server's own refusal code is a failure to retry, not a refusal of the run", async () => {
+    for (const [status, body] of [
+      [404, { code: "PGRST202", message: "no function" }],
+      [401, { code: "PGRST301", message: "JWT expired" }],
+      [429, { message: "slow down" }],
+    ] as const) {
+      const t = recordingFetch(status, body);
+      const client = createSubmissionRpcClient({ postgrestBaseUrl: BASE, publishableKey: PUBLISHABLE_KEY, fetchImpl: t.fetchImpl });
+      expect(await client.audiences({ context: context(ORG_A), accessToken: TOKEN, agentRunId: RUN })).toEqual(BACKEND);
+    }
+  });
+
   it("ignores an organisation smuggled into the input", async () => {
     const t = recordingFetch(200, []);
     const client = createSubmissionRpcClient({ postgrestBaseUrl: BASE, publishableKey: PUBLISHABLE_KEY, fetchImpl: t.fetchImpl });

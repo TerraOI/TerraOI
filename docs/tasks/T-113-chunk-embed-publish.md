@@ -7,7 +7,7 @@ Plan refs: §7.2 steps 4–8, §12.4 (pinned embeddings and embedding clearance)
 These supersede anything below that disagrees.
 - **Database side** ([#136](https://github.com/TerraOI/TerraOI/issues/136)): this packet also owns one migration `supabase/migrations/YYYYMMDDHHMMSS_chunk_publish.sql` (timestamp from the daily sync, landing after T-211's) and `supabase/tests/database/036_chunk_publish.test.sql` ([COORDINATION.md §6b](../COORDINATION.md)).
 - **Write path is the job API, not a member RPC** ([#134](https://github.com/TerraOI/TerraOI/issues/134), [#136](https://github.com/TerraOI/TerraOI/issues/136)): `job_api.write_chunks_v1` writes chunks and vectors only for the version of the job the caller has leased (credential hash, lease token and fence checked as in T-211; tenant and version from the job row), and `job_api.publish_version_v1` switches the pointer in one statement, a re-run of the same stage key being a no-op. `EXECUTE` to `toi_job_api` only; nothing in `public` ([#142](https://github.com/TerraOI/TerraOI/issues/142)).
-- **Embedding route down** (changed by the owner on 2026-12-22, [#552](https://github.com/TerraOI/TerraOI/issues/552)): the worker returns the `index` job to the queue with a closed reason (`job_api.release_index_job_v1`), held for five minutes and without using up an attempt (a failure that may be the document's own does use one up, so it ends as `retries_exhausted`; so does a try that left spend booked, held 15 minutes to 12 hours, [#703](https://github.com/TerraOI/TerraOI/issues/703) E2); it was an abort under [#99](https://github.com/TerraOI/TerraOI/issues/99), which is final; the source stays visibly in `indexing` and no pointer moves. pgTAP proves no publication; the TypeScript test proves no provider call after a refusal.
+- **Embedding route down** (changed by the owner on 2026-12-22, [#552](https://github.com/TerraOI/TerraOI/issues/552)): the worker returns the `index` job to the queue with a closed reason (`job_api.release_index_job_v1`), held for five minutes and without using up an attempt (a failure that may be the document's own does use one up, so it ends as `retries_exhausted`; so does a try that left spend booked, held 15 minutes to 12 hours, [#703](https://github.com/TerraOI/TerraOI/issues/703) E2); it was an abort under [#99](https://github.com/TerraOI/TerraOI/issues/99), which is final; the `index` job waits `queued` with that reason, read from the job and not from the version ([#781](https://github.com/TerraOI/TerraOI/issues/781)), and no pointer moves. pgTAP proves no publication; the TypeScript test proves no provider call after a refusal.
 - **Struck:** "metadata-only ACL change flips visibility" is a read-path property, asserted in T-214 (`060`) and T-114, not here.
 - **This packet is the only writer** of chunk and vector rows and of the publish pointer; T-114 reads.
 
@@ -43,8 +43,9 @@ an E2/public-only index policy where `planEmbeddings` refuses every chunk for
 index is cleared for any chunk of the version and the pinned embedding route is unavailable, the
 worker must **not** omit `p_embedding_index_id` to skip embedding; it must return the `index` job to
 the queue with `embedding_route_unavailable` ([#99](https://github.com/TerraOI/TerraOI/issues/99),
-[#136](https://github.com/TerraOI/TerraOI/issues/136)) so the version waits in `indexing` with no
-pointer movement.
+[#136](https://github.com/TerraOI/TerraOI/issues/136)) so the `index` job waits `queued` with that
+reason, read from the job and not from the version
+([#781](https://github.com/TerraOI/TerraOI/issues/781)), with no pointer movement.
 
 ## Acceptance tests (write first)
 Evidence added 2026-12-23: `file:line` of the test (CI's `verify` job). `NNN` is
@@ -79,19 +80,18 @@ An open box names what is still unproven.
       version id is rejected by the FK
       — 036: 15 (`:547`, `23503`), 20 (`:664`, another tenant's credential is refused), 29 (`:785`); 020: 59
       (`:733`)
-- [ ] failure: the pinned embedding route is down → the source waits in `indexing` with a visible
-      reason, and search falls back to the labeled lexical-only lane; **no** partial publication
-      — not ticked: since [#694](https://github.com/TerraOI/TerraOI/pull/694) the job goes back to the queue
-      instead of being aborted. Proven on that path: the job is queued with its reason 052: 29-30 (`:195`,
-      `:197`), and nothing is written `workers/index-pull.test.ts:423`. The lexical lane is labelled 037: 15-17
-      (`:294`-`:301`). Not proven: that the version waits in `indexing`. 036: 39 (`:869`) shows it only after
-      the old abort, for a version its fixture had already put there, and on `main` only `write_chunks_v1` sets
-      `indexing` (`20261120217000_chunk_publish.sql:381`), which this path never calls. Same question as
-      [#781](https://github.com/TerraOI/TerraOI/issues/781)
-- [ ] publish is atomic: an interrupted embed leaves the previous published version active; the
-      pointer switch is one transaction; `pnpm verify` and a re-run of the same stage are no-ops
-      — not ticked: the wording needs the supervisor, since `pnpm verify` is not a stage that can be a no-op.
-      Every database clause is proven: an interrupted embed leaves the previous version active 036: 35 (`:859`),
+- [x] failure: the pinned embedding route is down → its `index` job waits `queued` with a visible
+      reason, read from the job and not from the version ([#781](https://github.com/TerraOI/TerraOI/issues/781)),
+      and search falls back to the labeled lexical-only lane; **no** partial publication
+      — the job is queued with its reason 052: 29-30 (`:195`, `:197`), and nothing is written
+      `workers/index-pull.test.ts:423`. The lexical lane is labelled 037: 15-17 (`:294`-`:301`). No partial
+      publication: 036: 35 (`:859`), 40-41 (`:873`, `:877`), 70 (`:1213`), 72 (`:1253`). The version keeps the
+      state it had: only `write_chunks_v1` sets `indexing` (`20261120217000_chunk_publish.sql:381`), which
+      this path never calls
+- [x] publish is atomic: an interrupted embed leaves the previous published version active; the
+      pointer switch is one transaction; a re-run of the same stage is a no-op
+      ([#818](https://github.com/TerraOI/TerraOI/issues/818))
+      — an interrupted embed leaves the previous version active 036: 35 (`:859`),
       40-41 (`:873`, `:877`), 70 (`:1213`), 72 (`:1253`); one call switches the pointer and both states 47-52
       (`:960`-`:976`); re-runs are no-ops 33 (`:828`), 55-56 (`:1016`, `:1019`), 58 (`:1026`)
 - [ ] metadata-only ACL change flips visibility immediately without re-embedding

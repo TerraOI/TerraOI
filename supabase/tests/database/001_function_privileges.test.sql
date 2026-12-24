@@ -255,6 +255,9 @@ select is_empty($$
            -- queue. SECURITY DEFINER, `p_organisation_id` first, scope and permission checked inside; 053.
            ('public.list_upload_collections_v1(uuid)'::regprocedure),
            ('public.list_knowledge_review_queue_v1(uuid)'::regprocedure),
+           -- #848 (`20261223180000_knowledge_review_text.sql`, ADR-0022): the full extracted text of a waiting
+           -- version for its reviewer. SECURITY DEFINER, `p_organisation_id` first; 124.
+           ('public.read_knowledge_review_text_v1(uuid, uuid, integer)'::regprocedure),
            -- T-214 PR-1 (`20261124140000_project_acl.sql`): shared source access decision (F08).
            ('public.authorize_source_access_v1(uuid, uuid, text)'::regprocedure),
            -- T-214 (`20261222151500_cite_source_object.sql`, #296, ADR-0014): the scoped citation-open
@@ -316,16 +319,18 @@ $$, '32 no function in public is executable by authenticated beyond the named al
 -- only inside 045 because this suite is the one that carries function privileges; 045 pins the
 -- behaviour and the worker role's own reach), `toi_control` (T-304 / #193; includes
 -- provider_switch_state_v1 per #199), `gateway_config` (T-314 F37 health writer for
--- `toi_gateway_config` over CONFIG_DB, #134), and `chat_maintenance` (the T-104 stale-run sweep, #562).
+-- `toi_gateway_config` over CONFIG_DB, #134), `chat_maintenance` (the T-104 stale-run sweep, #562), and
+-- `run_audit` (the durable run audit, granted only to `toi_run_audit` over RUN_AUDIT_DB, #831).
 select is_empty($$
   select n.nspname || '.' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')' as function
     from pg_proc p
     join pg_namespace n on n.oid = p.pronamespace
-   where n.nspname in ('toi_identity', 'intake', 'job_api', 'toi_control', 'budget_ledger', 'gateway_config', 'chat_maintenance')
+   where n.nspname in ('toi_identity', 'intake', 'job_api', 'toi_control', 'budget_ledger', 'gateway_config', 'chat_maintenance',
+                       'run_audit')
      and p.prokind = 'f'
      and (has_function_privilege('anon', p.oid, 'EXECUTE')
           or has_function_privilege('authenticated', p.oid, 'EXECUTE'))
-$$, '33 neither anon nor authenticated can execute anything in toi_identity, intake, job_api, toi_control, budget_ledger, gateway_config or chat_maintenance (§4.3, #134)');
+$$, '33 neither anon nor authenticated can execute anything in toi_identity, intake, job_api, toi_control, budget_ledger, gateway_config, chat_maintenance or run_audit (§4.3, #134)');
 
 -- ---------------------------------------------------------------- 34-38 Addition 1: measured, not assumed
 -- The ruling asked for a source-level closure: `alter default privileges … revoke execute on
