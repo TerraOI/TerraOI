@@ -180,8 +180,8 @@ export interface GatewayDeps {
   /**
    * Optional F19 free-tier unit book (T-313). When set, a free provider whose conservative max
    * would exhaust the allowance is skipped, and marked quota-exhausted for a window unless only
-   * calls in flight cause the shortfall (#533), so the next paid tier is
-   * reserved before it is called — never discovered by a 429 (§12.3).
+   * calls in flight cause the shortfall (#533), so the next paid tier is reserved before it is
+   * called — never discovered by a 429 (§12.3).
    */
   freeAllowances?: FreeAllowanceBook;
   /**

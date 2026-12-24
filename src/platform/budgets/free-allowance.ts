@@ -171,8 +171,8 @@ export function createFreeAllowanceBook(options: {
 /**
  * Before a free-tier attempt: if the conservative max would exhaust the allowance, mark quota
  * exhausted (unless only calls in flight cause the shortfall) and return the paid provider that must
- * be reserved next — without calling the free provider. When within allowance, the units are held (`heldUnits`) and the caller must close the
- * hold with `book.finish` whatever the attempt's outcome.
+ * be reserved next — without calling the free provider. When within allowance, the units are held
+ * (`heldUnits`) and the caller must close the hold with `book.finish` whatever the attempt's outcome.
  */
 export function planFreeTierAttempt(args: {
   book: FreeAllowanceBook;
