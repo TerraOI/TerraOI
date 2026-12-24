@@ -302,6 +302,34 @@ describe("handleSetPassword (POST /auth/set-password)", () => {
     expect(wire.toLowerCase()).not.toContain(NEW_PASSWORD);
   });
 
+  // #626: everyone signs in again after the save, and that sign-in reads the membership.
+  it("a non-active membership goes to login like everyone else after a successful update", async () => {
+    const findMembership = vi.fn(async () => null);
+    const { response, h } = await post({ configure: (s) => { Object.assign(s.ports, { findMembership }); } });
+    expect(h.updates).toHaveLength(1);
+    expect(response.headers.get("location")).toBe(`https://${HOST_A}/login`);
+    expectSignedOut(response);
+    expect(findMembership).not.toHaveBeenCalled();
+  });
+
+  it("a membership read that would fail after a successful update never says the password was not set", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const findMembership = vi.fn(async () => {
+        throw new Error("membership read failed");
+      });
+      const { response, h } = await post({ configure: (s) => { Object.assign(s.ports, { findMembership }); } });
+      expect(h.updates).toHaveLength(1);
+      expect(response.status).toBe(303);
+      expect(response.headers.get("location")).toBe(`https://${HOST_A}/login`);
+      expectSignedOut(response);
+      expect(findMembership).not.toHaveBeenCalled();
+      expect(errors).not.toHaveBeenCalled();
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
   it("a too-short or mismatched password never reaches the provider", async () => {
     const short = await post({ password: "x".repeat(MIN_PASSWORD_LENGTH - 1) });
     expect(locationOf(short.response).pathname).toBe(SET_PASSWORD_PATH);
