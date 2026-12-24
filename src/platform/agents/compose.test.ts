@@ -241,7 +241,7 @@ function adapterFor(
  * test pins both halves.
  */
 const INTERNAL_LEAKS =
-  /local_box|workers_ai|claude|deepseek|openrouter|open-weights|hosted-|no_endpoint|no_adapter|composer_unknown|composed_the_answer|verifier_not_evaluated|all_attempts_failed|no_eligible_provider|budget_authority_unavailable|below_tier|not_cleared|chain_order|circuit_open|quota_exhausted|task_unsupported|provider_unavailable|unhealthy/i;
+  /local_box|workers_ai|claude|deepseek|openrouter|open-weights|hosted-|no_endpoint|no_adapter|composer_unknown|composed_the_answer|verifier_not_evaluated|all_attempts_failed|no_eligible_provider|budget_authority_unavailable|budget_refused|below_tier|not_cleared|chain_order|circuit_open|quota_exhausted|task_unsupported|provider_unavailable|unhealthy/i;
 
 function assertNothingInternalLeaks(answer: Answer, where: string): void {
   expect(JSON.stringify(answer), where).not.toMatch(INTERNAL_LEAKS);

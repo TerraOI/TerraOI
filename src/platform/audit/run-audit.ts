@@ -245,6 +245,10 @@ export async function commitVerifiedRun(
  * Records what the employee got, after the completion attempt (#297 D-9). Never throws. The audit
  * commit and the answer write are separate, so without this the audit could say `answered` when the
  * employee saw `unavailable`.
+ *
+ * A commit with no outcome can mean two things (#810 N4). If the reply to saving the answer was lost,
+ * the run row may be completed. If the commit landed only after chat's time limit, chat never tried to
+ * save the answer, so the run row is still `running`. The run row tells the two apart.
  */
 export async function recordRunOutcome(
   store: RunAuditStore,

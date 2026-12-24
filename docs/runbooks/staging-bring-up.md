@@ -398,6 +398,7 @@ Every name that non-test code in `src/`, `workers/` and `localbox/` reads. `scri
 | `OBJECT_URL_MINT` | App | Service binding, declared | Yes | [job-adapters.ts](../../workers/job-adapters.ts) | `/api/jobs/object-url` answers 503, so the box cannot fetch a document |
 | `CONFIG_DB` | App and extraction | Hyperdrive | Extraction: for index embeddings (step 9). App: not yet, no route calls it | [gateway/bundle.ts](../../src/platform/gateway/bundle.ts) | Health observations are not stored. The provider-switch and expert-release readers, which take the same binding, refuse |
 | `BUDGET_DB` | App and extraction | Hyperdrive | Extraction: for index embeddings (step 9). App: not yet, no route calls it | [ledger-sql.ts](../../src/platform/budgets/ledger-sql.ts) | No meter: every metered model call is refused |
+| `RUN_AUDIT_DB` | App | Hyperdrive, not declared | No | [chat/adapters.ts](../../src/platform/chat/adapters.ts) | With no gateway bound, a chat run is stored without a run-audit commit (#810 E3) |
 | `INQUIRY_DB` | App | Hyperdrive | For the pilot form | [site/adapters.ts](../../src/platform/site/adapters.ts) | The form answers a generic 503 |
 | `INQUIRY_RATE_LIMITER` | App | Rate limiter, declared | For the pilot form | [site/adapters.ts](../../src/platform/site/adapters.ts) | The form answers a generic 503 |
 | `INQUIRY_IP_HMAC_KEY` | App | Secret, not empty | For the pilot form | [site/adapters.ts](../../src/platform/site/adapters.ts) | The form answers a generic 503 |
