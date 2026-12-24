@@ -5,7 +5,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(32);
+select plan(34);
 
 create function pg_temp.as_user(p_sub uuid) returns void language plpgsql as $$
 begin
@@ -289,16 +289,24 @@ select is(
   '23514',
   '30 an eval audit attempt cannot be updated');
 select is(
+  pg_temp.try_sql($$ delete from public.eval_audit_attempts where case_id::text like 'e8320000%' $$),
+  '23514',
+  '31 an eval audit attempt cannot be deleted');
+select is(
+  pg_temp.try_sql($$ truncate public.eval_audit_attempts $$),
+  '23514',
+  '32 an eval audit attempt cannot be truncated');
+select is(
   (select count(*) from public.agent_runs) - (select runs from t_before),
   0::bigint,
-  '31 recording eval runs creates no agent_runs row (#832)');
+  '33 recording eval runs creates no agent_runs row (#832)');
 select is(
   pg_temp.try_sql(format(
     $$ select run_audit.append_attempt_v1('11111111-1111-4111-8111-111111111111', %L::uuid, 'r122-prod', 'local_box',
          1, 'medium', 'answered', null, '7', 1, 1, 'settled', now()) $$,
     (select run_id from t_run))),
   'P0002',
-  '32 the production run-audit store still refuses an eval run, which has no agent_runs row (#832)');
+  '34 the production run-audit store still refuses an eval run, which has no agent_runs row (#832)');
 
 select * from finish();
 rollback;

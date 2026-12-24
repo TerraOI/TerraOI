@@ -207,10 +207,15 @@ begin
        and c.organisation_id = v_org
        and c.status = 'approved'
        and c.approved_by is not null
+       -- #243 N1 / T-312 acceptance: the same rule export_approved_eval_cases_v1 applies. An
+       -- approval is valid only while its approver is still an active member who still holds
+       -- evals.review at write or above; otherwise the case is not part of the scored set.
        and exists (
          select 1
            from public.organisation_memberships m
-           join public.membership_roles mr on mr.membership_id = m.id
+           join public.membership_roles mr
+             on mr.membership_id = m.id
+            and mr.organisation_id = m.organisation_id
            join public.role_permissions rp
              on rp.role_id = mr.role_id
             and rp.organisation_id = m.organisation_id

@@ -1,6 +1,6 @@
 # ADR-0024 Eval runs keep their own audit sink, and each eval result names the tier that answered
 
-Status: **accepted** by the owner ([ruling on #832](https://github.com/TerraOI/TerraOI/issues/832), option 1, 2026-12-23) · Date: 2026-12-23 · Deciders: the repository owner; Lane 2 (implementation, T-312)
+Status: **accepted** by the owner ([decision on #854](https://github.com/TerraOI/TerraOI/pull/854#issuecomment-8013726026), 2026-12-23), after the ruling on [#832](https://github.com/TerraOI/TerraOI/issues/832) option 1 · Date: 2026-12-23 · Deciders: the repository owner; Lane 2 (implementation, T-312)
 Plan refs: §6.2, §9.3, §12.3, §14.1; F22, F35, F36
 Related: [ADR-0016](0016-eval-case-source-readability.md) (who may read an eval case)
 
@@ -19,7 +19,7 @@ The durable run-audit store refuses any run that has no `agent_runs` row. Eval r
 
 ## Consequences
 
-- Eval traffic stays out of conversations, history and production metrics.
+- Eval traffic stays out of conversations and history. Only the run audit is swapped today. The budget meter and provider health still come from the caller, and `ops_metrics.budget_reservation_failure` counts every reservation. That must be settled before the live asker is connected (#474).
 - Per-tier quality and fallback share can be measured from `eval_results`.
 - The live nightly asker still waits on T-116 PR-5b's staging `GatewayDeps`; `LIVE_ASKER_WIRED` stays false.
 
