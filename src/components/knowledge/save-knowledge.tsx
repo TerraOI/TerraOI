@@ -55,7 +55,7 @@ export const SAVE_MESSAGE = {
  * The chat answer's own words for a partial answer and for what it does not cover (`chat-panel.tsx`).
  * A test compares them with the rendered answer, so a change there fails until it is made here too.
  */
-const PARTIAL_LABEL = "Partly answered — some of it was withheld";
+const PARTIAL_LABEL = "Partly answered: see the notes below";
 const NOT_COVERED_LABEL = "What this answer does not cover";
 
 /**
