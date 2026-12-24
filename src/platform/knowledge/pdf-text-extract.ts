@@ -57,7 +57,7 @@ import {
  * Shown bytes are decoded as WinAnsi or Mac Roman when that is the one encoding the document names
  * (`pdf-encoding.ts`). One that names another, or both, goes to the local box, and so does one that names
  * none and shows a byte outside printable ASCII (owner decision, #650). Text drawn through a Form XObject
- * is not followed: such a document goes there too (#651).
+ * is not followed: such a document goes there too (#651). So does one whose words come out in pieces (#917).
  */
 
 export interface ExtractionLimits {
@@ -603,6 +603,36 @@ interface ShownText {
   undecoded: boolean;
   /** A `Do` drew an XObject: an image, or a form that may show text of its own. */
   drawsXObject: boolean;
+  lines: LineCount;
+}
+
+interface LineCount {
+  /** Lines that are not blank. */
+  shown: number;
+  /** Of those, word pieces (`isWordPiece`) with a break beside them that was assumed, not read. */
+  pieces: number;
+}
+
+/**
+ * Whether a line is short enough to be a piece of a word: one or two characters, a Latin letter among
+ * them and no digit. So a table of numbers or of codes such as `A1` holds none, nor does a script
+ * written without spaces, where one character may be a word.
+ */
+export function isWordPiece(line: string): boolean {
+  const text = line.trim();
+  return text.length <= 2 && /\p{Script=Latin}/u.test(text) && !/\d/.test(text);
+}
+
+/** Fewer lines prove nothing; so short a page of pieces is under `MIN_CHARS_PER_PAGE` anyway. */
+const MIN_PIECE_SAMPLE = 20;
+
+/**
+ * True when at least four lines in five are word pieces: some writers (a Mac's "Save as PDF") place every
+ * run of a word under a `cm` of its own, so each became a line, no search finds the word and no quote of
+ * it is verbatim (owner decision, #917). Prose broken so gives 83% and more; numbers in it lower the share.
+ */
+function wordsInPieces({ shown, pieces }: LineCount): boolean {
+  return shown >= MIN_PIECE_SAMPLE && pieces * 5 >= shown * 4;
 }
 
 /**
@@ -661,11 +691,18 @@ function contentText(content: string, encoding: SimpleEncoding | null): ShownTex
   let shownCtm = 0;
   let undecoded = false;
   let drawsXObject = false;
+  const lines: LineCount = { shown: 0, pieces: 0 };
+  /** The break before this line was assumed: the two positions could not be compared. */
+  let startAssumed = false;
 
-  const endLine = (): void => {
+  const endLine = (assumed = false): void => {
     gap = false;
     if (line.length === 0) return;
-    parts.push(line.join(""));
+    const text = line.join("");
+    if (text.trim().length > 0) lines.shown += 1;
+    if ((startAssumed || assumed) && isWordPiece(text)) lines.pieces += 1;
+    startAssumed = assumed;
+    parts.push(text);
     line = [];
     parts.push("\n");
   };
@@ -683,7 +720,7 @@ function contentText(content: string, encoding: SimpleEncoding | null): ShownTex
         const baseline = a > 0 && b === 0 ? f : Number.NaN;
         const alongLine = Math.abs(baseline - shownBaseline) <= SAME_POSITION && Math.abs(e - shownStart) > SAME_POSITION;
         if (ctm === shownCtm && alongLine) gap = true;
-        else endLine();
+        else endLine(ctm !== shownCtm || Number.isNaN(baseline - shownBaseline));
         shownStart = e;
         shownBaseline = baseline;
         shownCtm = ctm;
@@ -787,7 +824,7 @@ function contentText(content: string, encoding: SimpleEncoding | null): ShownTex
     }
   }
   endLine();
-  return { text: tidyShownText(parts.join("")), imageUnclosed: inImage, undecoded, drawsXObject };
+  return { text: tidyShownText(parts.join("")), imageUnclosed: inImage, undecoded, drawsXObject, lines };
 }
 
 /** A sample smaller than this proves nothing: `(\001)` or a LaTeX minus `(\0001)` is one glyph. */
@@ -1379,6 +1416,7 @@ export async function extractPdfTextLayer(
   const pages: ExtractedPage[] = [];
   // Short pages are too small to judge alone, so the document is also judged as a whole.
   const documentGlyphs: GlyphCodeCount = { shown: 0, codes: 0 };
+  const documentLines: LineCount = { shown: 0, pieces: 0 };
   const refusedFilters: string[] = [];
   let contentMissing = false;
   let undecoded = false;
@@ -1467,6 +1505,8 @@ export async function extractPdfTextLayer(
     if (looksLikeGlyphCodes(pageGlyphs)) return wholeDocumentToLocalBox(featureNotesList, ...routedSoFar(), "undecoded_glyph_codes");
     documentGlyphs.shown += pageGlyphs.shown;
     documentGlyphs.codes += pageGlyphs.codes;
+    documentLines.shown += shown.lines.shown;
+    documentLines.pieces += shown.lines.pieces;
     textChars += text.length + (index === 0 ? 0 : 2);
     // As the page budget: a document cut short looks complete.
     if (textChars > budget.maxTextChars || text.length > budget.maxPageChars) return failed(["text_budget_exceeded", ...featureNotesList]);
@@ -1495,6 +1535,7 @@ export async function extractPdfTextLayer(
     if (undecoded) return wholeDocumentToLocalBox(featureNotesList, "undecoded_glyph_codes", "font_encoding_unverified");
   }
   if (drawsXObject && (await hasFormWithText(bytes, spans, byNumber, room))) return wholeDocumentToLocalBox(featureNotesList, "form_xobject_text");
+  if (wordsInPieces(documentLines)) return wholeDocumentToLocalBox(featureNotesList, "words_in_pieces");
 
   const notes = [...featureNotesList];
   const text = pages.map((page) => page.text).join("\n\n");

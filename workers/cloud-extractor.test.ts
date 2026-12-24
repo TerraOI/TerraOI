@@ -295,6 +295,13 @@ describe("createCloudExtractor (T-211 × T-212)", () => {
     expect(result).toEqual({ outcome: "needs_local_box", reason: "no_text_layer", notes: ["form_xobject_text", "no_text_layer"] });
   });
 
+  it("a PDF whose words come out in pieces goes to the local box, with no text (#917)", async () => {
+    const pieces = Array.from({ length: 100 }, (_, i) => ["Pa", "yl", "oa", "d"][i % 4]);
+    const content = pieces.map((text, i) => `q 1 0 0 1 ${72 + i * 4} 720 cm BT /F1 12 Tf (${text}) Tj ET Q`).join("\n");
+    const result = await extractor.extract({ payload: BASE_PAYLOAD, bytes: await buildSyntheticPdf({ pages: [{ content }] }) });
+    expect(result).toEqual({ outcome: "needs_local_box", reason: "no_text_layer", notes: ["words_in_pieces", "no_text_layer"] });
+  });
+
   // complete_parse_job_v1 and write_chunks_v1 each take 2,000 rows and 2,000,000 characters.
   it.each([
     ["lines that pack into chunks", 200, 70],
