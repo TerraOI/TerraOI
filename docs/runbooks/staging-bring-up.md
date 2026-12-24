@@ -354,6 +354,12 @@ The box has two separate jobs (plan §13).
 
 Create the Anthropic account with a spend limit, and a key for staging only. Keep it in the password manager. The app Worker reads it as `TOI_CLAUDE_API_KEY` ([D-7](../tasks/T-117-chat-composition.md)). No route uses it until T-117 PR-6a, so it can wait until then.
 
+**Check.** This names each expected provider secret the app Worker still lacks, from steps 13 and 14 and the other providers. It prints no value, and a missing one does not fail it ([production-release.md](production-release.md) step 2 explains the output).
+
+```bash
+pnpm exec wrangler secret list --env staging | node scripts/check-release-preflight.mjs --env staging --secrets -
+```
+
 **Part of** T-004 "Claude verifier"; the box stays open until the secret is set.
 
 ## Step 15: GitHub protections
