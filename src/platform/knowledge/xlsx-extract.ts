@@ -1,5 +1,5 @@
 import { MAX_DECOMPRESSED_BYTES } from "./object-validator";
-import { entryText, readZipEntries, type ZipEntry } from "./ooxml-zip";
+import { entryText, isOfficeTextPart, readZipEntries, type ZipEntry } from "./ooxml-zip";
 import { attr, decodeXmlText, elements, elementTexts, NAME_END, PREFIX, START_TAG, withoutElements } from "./xml-text";
 import { displayNumber, readNumberFormats, type XlsxNumberFormats } from "./xlsx-number-format";
 
@@ -283,19 +283,19 @@ export async function extractXlsx(
 ): Promise<XlsxExtractResult> {
   const budget: XlsxExtractionLimits = { ...DEFAULT_XLSX_LIMITS, ...limits };
   const notes: string[] = [];
-  const unzipped = await readZipEntries(bytes, MAX_DECOMPRESSED_BYTES);
+  const unzipped = await readZipEntries(bytes, MAX_DECOMPRESSED_BYTES, isOfficeTextPart);
   if (!unzipped.ok) {
     return {
       outcome: unzipped.reason === "bomb" ? "bomb" : "parse_failed",
       cells: [],
-      notes: [unzipped.reason === "bomb" ? "decompression_bomb" : "malformed_xlsx"],
+      notes: [unzipped.reason === "bomb" ? "decompression_bomb" : unzipped.reason === "text_too_large" ? "text_too_large" : "malformed_xlsx"],
     };
   }
 
-  if (unzipped.entries.some((e) => /vbaProject|macros/i.test(e.name))) {
+  if (unzipped.names.some((name) => /vbaProject|macros/i.test(name))) {
     notes.push("macro_package_present_as_data");
   }
-  if (unzipped.entries.some((e) => /externalLinks\//i.test(e.name))) {
+  if (unzipped.names.some((name) => /externalLinks\//i.test(name))) {
     notes.push("external_links_present_as_data");
   }
 

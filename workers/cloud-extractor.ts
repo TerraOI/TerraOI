@@ -13,7 +13,7 @@ import {
   XLSX_MEDIA,
   sniffSignature,
 } from "@/platform/knowledge/object-validator";
-import { entryText, readZipEntries } from "@/platform/knowledge/ooxml-zip";
+import { entryText, scanZipEntries } from "@/platform/knowledge/ooxml-zip";
 import { extractPdfTextLayer } from "@/platform/knowledge/pdf-text-extract";
 import { assessTextLayerQuality } from "@/platform/knowledge/text-layer-quality";
 import { extractXlsx } from "@/platform/knowledge/xlsx-extract";
@@ -49,7 +49,8 @@ function toArtifactInputs(mapped: readonly MappedArtifact[]): ArtifactInput[] {
 async function resolveZipMediaType(
   bytes: Uint8Array,
 ): Promise<{ mediaType: string; notes: string[] } | { failed: "bomb" | "unsupported"; notes: string[] }> {
-  const unzipped = await readZipEntries(bytes, MAX_DECOMPRESSED_BYTES);
+  // Only the part that names the type is kept; the extractor then reads the package itself.
+  const unzipped = await scanZipEntries(bytes, MAX_DECOMPRESSED_BYTES, (name) => name === "[Content_Types].xml");
   if (!unzipped.ok) {
     return {
       failed: unzipped.reason === "bomb" ? "bomb" : "unsupported",
@@ -57,19 +58,19 @@ async function resolveZipMediaType(
     };
   }
   const notes: string[] = [];
-  if (unzipped.entries.some((e) => /vbaProject|macros/i.test(e.name))) {
+  if (unzipped.names.some((name) => /vbaProject|macros/i.test(name))) {
     notes.push("macro_package_present_as_data");
   }
   const typesXml = entryText(unzipped.entries, "[Content_Types].xml") ?? "";
   if (
     /wordprocessingml\.document\.main\+xml/i.test(typesXml) ||
-    unzipped.entries.some((e) => e.name === "word/document.xml")
+    unzipped.names.includes("word/document.xml")
   ) {
     return { mediaType: DOCX_MEDIA, notes };
   }
   if (
     /spreadsheetml\.sheet\.main\+xml/i.test(typesXml) ||
-    unzipped.entries.some((e) => e.name.startsWith("xl/"))
+    unzipped.names.some((name) => name.startsWith("xl/"))
   ) {
     return { mediaType: XLSX_MEDIA, notes };
   }
