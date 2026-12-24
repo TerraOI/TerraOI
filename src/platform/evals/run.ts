@@ -12,6 +12,7 @@ import type { GatewayDeps } from "@/platform/gateway/call";
 
 import { createEvalAuditSink, type EvalAuditAttempt, type EvalAuditSink } from "./eval-audit";
 import { orderEvalCases } from "./order-cases";
+import type { RecordEvalRunOutcome } from "./record-eval-run";
 import { scoreEvalCase, type EvalCaseObservation, type EvalCaseScore } from "./score";
 
 export type EvalRunStatus = "completed" | "discarded" | "failed";
@@ -28,6 +29,23 @@ export interface EvalRunRow {
   results: EvalCaseScore[];
   /** #832: the eval run's own audit of its gateway attempts, recorded with this run. */
   auditAttempts?: EvalAuditAttempt[];
+}
+
+/**
+ * A provider outside the case's clearance was used. The run fails and has no scores. The error carries
+ * the failed run, so its recorded attempts can still be persisted for audit (#875).
+ */
+export class EvalClearanceError extends Error {
+  /** Set by `runExpertEvalAndPersist`: whether the failed run and its attempts were recorded. */
+  auditPersist?: RecordEvalRunOutcome;
+
+  constructor(
+    message: string,
+    public failedRun: EvalRunRow,
+  ) {
+    super(message);
+    this.name = "EvalClearanceError";
+  }
 }
 
 export interface EvalCaseAskContext {
@@ -148,7 +166,12 @@ export async function runExpertEval(input: RunExpertEvalInput): Promise<EvalRunR
       return { ...base, status: "discarded", results: [], ...audited() };
     }
 
-    assertProvidersWithinClearance(evalCase.dataClass, clearance, observation.providerKeysUsed);
+    assertProvidersWithinClearance(evalCase.dataClass, clearance, observation.providerKeysUsed, () => ({
+      ...base,
+      status: "failed",
+      results: [],
+      ...audited(),
+    }));
 
     results.push(scoreEvalCase(evalCase, observation));
   }
@@ -177,12 +200,14 @@ function assertProvidersWithinClearance(
   dataClass: DataClass,
   clearance: ClearanceMatrix,
   used: readonly ProviderKey[],
+  failedRun: () => EvalRunRow,
 ): void {
   const allowed = new Set(clearance[dataClass]);
   for (const key of used) {
     if (!allowed.has(key)) {
-      throw new Error(
+      throw new EvalClearanceError(
         `runExpertEval: provider '${key}' is not cleared for data class '${dataClass}' (never widen clearance)`,
+        failedRun(),
       );
     }
   }

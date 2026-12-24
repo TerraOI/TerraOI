@@ -26,6 +26,8 @@
 import { createHash, randomBytes } from "node:crypto";
 import { pathToFileURL } from "node:url";
 
+import { DatabaseCaError, verifiedTls } from "./owner-db.mjs";
+
 const LABEL_RE = /^[a-z0-9][a-z0-9-]{2,63}$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const EXECUTORS = ["local_box", "cloud_worker"];
@@ -97,10 +99,12 @@ export function revokeSql({ label }) {
   );
 }
 
-/** The owner connection. `postgres` is imported lazily so `revoke` and the no-URL path need no driver. */
-export async function connectWithPostgres(dsn) {
+/** The owner connection. `postgres` is imported lazily so `revoke` and the no-URL path need no driver.
+ *  The server's certificate and host name are always verified (#873, owner-db.mjs). */
+export async function connectWithPostgres(dsn, env) {
+  const ssl = verifiedTls(env);
   const { default: postgres } = await import("postgres");
-  const sql = postgres(dsn, { max: 1, ssl: "require" });
+  const sql = postgres(dsn, { max: 1, ssl });
   return {
     async insertCredential({ label, digest, executor, orgs }) {
       await sql`insert into job_api.worker_credentials
@@ -134,7 +138,14 @@ export async function runCli({ argv, env, connect = connectWithPostgres, log = c
     log(token);
     return 0;
   }
-  const client = await connect(env.OWNER_DB_URL);
+  let client;
+  try {
+    client = await connect(env.OWNER_DB_URL, env);
+  } catch (error) {
+    if (!(error instanceof DatabaseCaError)) throw error;
+    log(`error: ${error.message}.`);
+    return 2;
+  }
   try {
     await client.insertCredential({
       label: spec.label,

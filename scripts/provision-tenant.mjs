@@ -23,6 +23,8 @@
 import { pathToFileURL } from "node:url";
 import postgres from "postgres";
 
+import { DatabaseCaError, verifiedTls } from "./owner-db.mjs";
+
 // ---------------------------------------------------------------- the rules, mirrored from the SQL
 export const RULES = {
   slug: /^[a-z0-9][a-z0-9-]{1,62}$/,
@@ -59,6 +61,8 @@ const USAGE = [
   "entitlements are made only through toi_control.entitle_tenant_service_v1 (#193 E3), after provisioning,",
   "with the same --reason and --requested-by. With no --service the tenant has no service and chat refuses.",
   "reads CONTROL_PLANE_DB (a DSN for a login that is IN ROLE toi_control_plane); never prints it.",
+  "reads SUPABASE_DB_CA_FILE, the CA certificate file from the Supabase dashboard, and refuses to connect",
+  "to a server whose certificate or host name does not check out against it (#873).",
   "",
   "usage: node scripts/provision-tenant.mjs --activate \\",
   "     --slug <tenant-slug>       a tenant this script provisioned",
@@ -509,10 +513,11 @@ export function connectFromEnv(env) {
 
 /**
  * Default driver for the CLI path: short-lived `postgres` client (same shape as the intake /
- * session adapters). Tests inject `connect` and never dial a real DSN.
+ * session adapters). Tests inject `connect` and never dial a real DSN. The server's certificate and
+ * host name are always verified, whatever the DSN's sslmode says (#873, owner-db.mjs).
  */
-export function connectWithPostgres(dsn) {
-  const sql = postgres(dsn, { prepare: false, max: 1 });
+export function connectWithPostgres(dsn, env) {
+  const sql = postgres(dsn, { ssl: verifiedTls(env), prepare: false, max: 1 });
   return {
     async query(text, params = []) {
       return await sql.unsafe(text, params);
@@ -608,7 +613,14 @@ export async function run({ argv, env, connect = connectWithPostgres, log = cons
     return 2;
   }
 
-  const client = connect(binding.dsn);
+  let client;
+  try {
+    client = connect(binding.dsn, env);
+  } catch (error) {
+    if (!(error instanceof DatabaseCaError)) throw error;
+    log(`error: ${error.message}.`);
+    return 2;
+  }
   try {
     if (activating) return await runActivation({ request: parsed.request, client, log });
     const result = await provisionTenant({ request: parsed.request, query: client.query });

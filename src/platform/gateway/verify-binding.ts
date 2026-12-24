@@ -93,6 +93,18 @@ function normalizeWs(text: string): string {
   return text.replace(/\s+/g, " ").trim();
 }
 
+/**
+ * The cited document text a claim repeats, exactly as cited, or `undefined` when it repeats none.
+ * Pass 1 lets a `source_fact` differ from its quote in whitespace; this gives the document's own form.
+ */
+export function quoteRepeatedBy(claim: Claim): string | undefined {
+  const text = normalizeWs(claim.text);
+  for (const ref of claim.evidence) {
+    if (ref.kind === "chunk" && normalizeWs(ref.quotedText) === text) return ref.quotedText;
+  }
+  return undefined;
+}
+
 /** The claim types whose text must be one of their quotes, and the reason each fails with. */
 function quoteRuleReason(type: Claim["type"]): BindingRejectReason | undefined {
   switch (type) {

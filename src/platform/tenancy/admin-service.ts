@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 import type { TenantContext } from "@/contracts/tenant-context";
-import { issueCsrfToken, verifyCsrfToken } from "@/platform/identity/csrf";
+import { issueSessionCsrfToken, STALE_PAGE_MESSAGE, verifySessionCsrfToken } from "@/platform/identity/csrf";
 import { readCappedBody } from "@/platform/identity/http-response";
 import { readLiveSessionTokens, tenantFailureForTokenRejection, type TokenRefreshProvider } from "@/platform/identity/session";
 import type { SessionStore, TokenCipher } from "@/platform/identity/session-store";
@@ -155,7 +155,7 @@ async function buildAdminFormView(input: {
   ports: AdminPorts;
 }): Promise<AdminFormView> {
   const auth = await resolveAuthenticatedContext(input);
-  return auth.ok ? authenticatedFormView(input.ports, auth) : refusedFormView(auth);
+  return auth.ok ? authenticatedFormView(input, auth) : refusedFormView(auth);
 }
 
 function refusedFormView(
@@ -166,15 +166,18 @@ function refusedFormView(
 }
 
 async function authenticatedFormView(
-  ports: AdminPorts,
+  input: { request: Request; ports: AdminPorts },
   auth: Extract<AuthenticatedAdminContext, { ok: true }>,
 ): Promise<AdminFormView> {
+  const { ports } = input;
   const secret = ports.signingSecret();
   if (!hasUsableSecret(secret)) {
     return { kind: "unavailable", message: SAFE_FAILURE_MESSAGE.backend_failure };
   }
 
-  const csrfToken = await issueCsrfToken({ host: auth.host, secret, now: ports.now() });
+  const cookieHeader = input.request.headers.get("cookie");
+  const csrfToken = await issueSessionCsrfToken({ host: auth.host, secret, now: ports.now(), cookieHeader });
+  if (csrfToken === null) return { kind: "redirect", location: "/login" };
   return { kind: "ready", host: auth.host, csrfToken };
 }
 
@@ -201,7 +204,7 @@ export async function buildAdminMembersView(input: {
 }): Promise<AdminMembersView> {
   const auth = await resolveAuthenticatedContext(input);
   if (!auth.ok) return refusedFormView(auth);
-  const view = await authenticatedFormView(input.ports, auth);
+  const view = await authenticatedFormView(input, auth);
   if (view.kind !== "ready") return view;
   return { ...view, invitations: await loadInvitations(input.ports, auth) };
 }
@@ -380,14 +383,15 @@ async function guardAdminPost<T extends { csrfToken: string }>(
     return refuse(400, { ok: false, code: "invalid_request", message: invalidMessage });
   }
 
-  const csrf = await verifyCsrfToken({
+  const csrf = await verifySessionCsrfToken({
     token: body.data.csrfToken,
     host: auth.host,
     secret,
     now: ports.now(),
+    cookieHeader: request.headers.get("cookie"),
   });
   if (!csrf.ok) {
-    return refuse(403, { ok: false, code: "csrf_invalid", message: "Refresh the page and try again." });
+    return refuse(403, { ok: false, code: "csrf_invalid", message: STALE_PAGE_MESSAGE });
   }
 
   return { ok: true, auth, data: body.data };

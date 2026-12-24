@@ -85,4 +85,12 @@ incomparable, so:
 Every billable phase reserves against the tenant budget before the call, per chain attempt, and
 an ambiguous timeout counts as potentially billed (§12.3). Free tiers (local box, Workers AI
 allowance) are metered in units so exhaustion is predicted rather than discovered by a 429.
+A free provider without the units for a call is skipped; it is marked out of quota only when the
+allowance itself is short, not when calls still in flight hold the missing units.
+
+A provider that answers 429 is out of quota for a window, never for good
+([#533](https://github.com/TerraOI/TerraOI/issues/533)): its `Retry-After`, at most one hour, or the
+configured `cooldownMs` when it names none. A reached Claude spend limit, whether a 429 or one of the
+two documented 400s ([#636](https://github.com/TerraOI/TerraOI/issues/636)), is held for one hour at a
+time. A later success clears the mark. The mark lives in the isolate, like the circuit.
 Reservations, actual usage and which tier answered go to the run audit — never into `Answer`.

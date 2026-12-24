@@ -653,7 +653,7 @@ describe("run", () => {
     });
     expect(code).toBe(0);
     expect(connect).toHaveBeenCalledTimes(1);
-    expect(connect).toHaveBeenCalledWith(env.CONTROL_PLANE_DB);
+    expect(connect).toHaveBeenCalledWith(env.CONTROL_PLANE_DB, env);
     expect(query).toHaveBeenCalledTimes(1);
     expect(end).toHaveBeenCalledTimes(1);
   });

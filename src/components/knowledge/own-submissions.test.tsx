@@ -27,6 +27,33 @@ const text = (n: number) =>
   screen.getByRole("heading", { level: 3, name: new RegExp(`Collection ${n}`) }).closest("li")!.textContent;
 
 describe("OwnSubmissions", () => {
+  it("shows the project's name and a readable cited source's title (#824)", () => {
+    const project = "b0000000-0000-4000-8000-000000000001";
+    const version = "c0000000-0000-4000-8000-000000000001";
+    render(
+      <OwnSubmissions
+        load={{
+          ok: true,
+          hasMore: false,
+          submissions: [row(1, { projectId: project, citedSourceVersionIds: [version] })],
+        }}
+        names={[
+          {
+            submissionId: row(1, {}).id,
+            authorName: null,
+            projectName: "Site A survey",
+            citedSources: [
+              { sourceVersionId: version, readable: true, sourceTitle: "synthetic-manual.pdf", sourceKind: "upload", versionNumber: 1 },
+            ],
+          },
+        ]}
+      />,
+    );
+    expect(text(1)).toContain("Site A survey");
+    expect(text(1)).toContain("synthetic-manual.pdf, version 1");
+    expect(text(1)).not.toContain(project);
+  });
+
   it("shows each state, and the review reason when there is one", () => {
     render(
       <OwnSubmissions
