@@ -343,6 +343,21 @@ describe("failures: tenancy is a refusal, everything else is backend_failure, an
     }
   });
 
+  // An RPC that raises one SQLSTATE for several refusals names this one in DETAIL (#886, ADR-0020).
+  it("a listed refusal token travels as the detail of a backend_failure, and only the token does", async () => {
+    const t = transport(() => jsonResponse(400, { code: "22023", message: DB_MESSAGE, details: "retry_id_reused", hint: DB_MESSAGE }));
+    const outcome = await withTenantRpc(CTX_A, "submit_something_v1", {}, TOKEN_1, configFor(t.fetchImpl));
+    expect(outcome).toEqual({ ok: false, kind: "backend_failure", reason: "rejected", sqlstate: "22023", detail: "retry_id_reused" });
+  });
+
+  it("no other DETAIL travels", async () => {
+    for (const details of [DB_MESSAGE, "Retry_Id_Reused", "retry_id_reused ", `retry_id_reused ${DB_MESSAGE}`, "some_other_token", ["retry_id_reused"], null]) {
+      const t = transport(() => jsonResponse(400, { code: "22023", message: DB_MESSAGE, details }));
+      const outcome = await withTenantRpc(CTX_A, "submit_something_v1", {}, TOKEN_1, configFor(t.fetchImpl));
+      expect(outcome).toEqual({ ok: false, kind: "backend_failure", reason: "rejected", sqlstate: "22023" });
+    }
+  });
+
   it("a 500 becomes backend_failure with the response text held back", async () => {
     const t = transport(() => new Response(`Internal Server Error: ${DB_MESSAGE}`, { status: 500 }));
     const outcome = await withTenantRpc(CTX_A, "search_corpus_v1", { p_query: "x" }, TOKEN_1, configFor(t.fetchImpl));

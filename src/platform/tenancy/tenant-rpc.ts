@@ -33,8 +33,9 @@ import { isPrivilegedKey } from "./publishable-key";
  *    leaves the process. The key never appears in a log line, an error or an outcome. A privileged
  *    key is refused before any request by the shared check in `publishable-key.ts` (#385 ruling).
  * 4. **Repeat what the database said.** A PostgREST error body can name a role, a schema, a pooler
- *    host or a row. Its `code` classifies; the rest stops here, so it cannot reach a run record, a
- *    log line or an employee-visible message.
+ *    host or a row. Its `code` classifies, and so does a DETAIL that is exactly one of the tokens in
+ *    `REFUSAL_DETAILS`; the rest stops here, so it cannot reach a run record, a log line or an
+ *    employee-visible message.
  *
  * Failure vocabulary (the caller decides what an employee sees, from `SAFE_TENANT_RPC_MESSAGE` or
  * its own copy of it):
@@ -92,6 +93,13 @@ export interface TenantRpcConfig {
 const TENANCY_SQLSTATES = ["28000", "42501"] as const;
 export type TenancySqlState = (typeof TENANCY_SQLSTATES)[number];
 
+/**
+ * The DETAIL tokens let through, for an RPC that raises one SQLSTATE for several refusals. A closed
+ * list compared whole: any other DETAIL is database text and is dropped.
+ */
+const REFUSAL_DETAILS = ["retry_id_reused"] as const;
+export type RefusalDetail = (typeof REFUSAL_DETAILS)[number];
+
 export type BackendFailureReason = "transport" | "timeout" | "server_error" | "rejected" | "invalid_response";
 
 export type NotConfiguredReason =
@@ -116,6 +124,8 @@ export type TenantRpcFailure =
        * `P0002` (an RPC's "no such row").
        */
       sqlstate?: string;
+      /** Present only when PostgREST's `details` is exactly one of the listed tokens. */
+      detail?: RefusalDetail;
     }
   | { ok: false; kind: "not_configured"; reason: NotConfiguredReason };
 
@@ -264,9 +274,11 @@ export async function withTenantRpc(
   }
 
   if (!response.ok) {
-    // Only a failed answer is read as a diagnosis, and only for its SQLSTATE: an RPC row that happens
-    // to carry a `code` column equal to a SQLSTATE must not be mistaken for a refusal.
-    const code = asRecord(parseJson(text))?.["code"];
+    // Only a failed answer is read as a diagnosis, and only for its SQLSTATE and a listed DETAIL: an
+    // RPC row that happens to carry a `code` column equal to a SQLSTATE must not be mistaken for a
+    // refusal.
+    const failure = asRecord(parseJson(text));
+    const code = failure?.["code"];
     const refused = tenancySqlState(code);
     if (refused !== undefined) {
       // The SQLSTATE is the fact, and it outranks the status: a scope refusal must never be read as
@@ -279,11 +291,13 @@ export async function withTenantRpc(
     // code a missing target reads as an outage.
     const sqlstate =
       typeof code === "string" && (/^\d{5}$/.test(code) || code === "P0002") ? code : undefined;
+    const detail = REFUSAL_DETAILS.find((token) => token === failure?.["details"]);
     return {
       ok: false,
       kind: "backend_failure",
       reason: response.status >= 500 ? "server_error" : "rejected",
       ...(sqlstate === undefined ? {} : { sqlstate }),
+      ...(detail === undefined ? {} : { detail }),
     };
   }
   if (text.trim().length === 0) return { ok: true, data: null };

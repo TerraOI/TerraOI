@@ -416,6 +416,27 @@ describe("submitting", () => {
     expect(second?.retryId).not.toBe(first?.retryId);
   });
 
+  it("says a reused retry id was not saved, without blaming the audience, and sends a new id next (#886)", async () => {
+    const calls = stub({ submit: [() => failure(409, "retry_id_reused"), created] });
+    await open();
+    chooseSite();
+    const before = text().value;
+    fireEvent.click(submitButton());
+    const shown = await alertText();
+    expect(shown).toBe(SAVE_MESSAGE.retryIdReused);
+    expect(shown).toMatch(/not saved/);
+    expect(shown).not.toMatch(/audience|secret-detail/);
+    // The audience is not in question: it is not read again and stays chosen, and the text stays.
+    expect(calls.to(AUDIENCES_URL)).toHaveLength(1);
+    expect(text().value).toBe(before);
+    fireEvent.click(submitButton());
+    await screen.findByText(SAVE_MESSAGE.saved);
+    const [first, second] = calls.to(SUBMIT_URL);
+    expect(second?.retryId).toEqual(expect.any(String));
+    expect(second).toEqual({ ...first, retryId: second?.retryId });
+    expect(second?.retryId).not.toBe(first?.retryId);
+  });
+
   it("keeps an unconfirmed note out of browser storage (#853 B1)", async () => {
     stub({ submit: [() => failure(503, "backend_failure")] });
     await open();
