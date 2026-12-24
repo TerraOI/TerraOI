@@ -112,7 +112,7 @@ describe("what the panel sends", () => {
 
     feed?.push({ kind: "answer", answer: refusedAnswer(RUN_ID, "Nothing in the documents you are allowed to read answers this question."), persisted: true });
     feed?.close();
-    await waitFor(() => expect(screen.getByText(/No answer: the documents you may read do not cover this/)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(/No answer that could be verified/)).toBeTruthy());
 
     // The follow-up needs a live stream of its own; the conversation id must not change.
     const second = streamingResponse();
@@ -176,7 +176,7 @@ describe("what the panel shows before an answer exists", () => {
     feed?.push({ kind: "answer", answer: refusedAnswer(RUN_ID, "Nothing in the documents you are allowed to read answers this question."), persisted: true });
     feed?.close();
 
-    await waitFor(() => expect(screen.getByText("No answer: the documents you may read do not cover this")).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("No answer that could be verified")).toBeTruthy());
     expect(screen.getByText("Nothing in the documents you are allowed to read answers this question.")).toBeTruthy();
     expect(screen.getByText("What this answer does not cover")).toBeTruthy();
   });

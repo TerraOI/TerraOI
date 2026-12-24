@@ -81,6 +81,27 @@ function storedHistory(withheld: boolean): History {
   };
 }
 
+describe("the status line after a verifier outage (#896 N1)", () => {
+  const show = (answer: Answer) =>
+    render(<ChatPanel experts={EXPERTS} initial={{ conversationId: CONVERSATION, expertKey: "gpr-field-officer", turns: [{ role: "assistant", answer, progress: [] }] }} />);
+
+  it("a partial answer with nothing withheld does not say that something was, and points at the note below it", () => {
+    // The note compose writes when no verifier ran and every claim was an exact quote (#549).
+    const note = "Verification was unavailable for this answer, so only exact quotes from the documents are shown.";
+    show({ ...answeredFixture(RUN_ID), status: "partial", truncation: [note] });
+    const label = screen.getByText("Partly answered: see the notes below");
+    const shown = screen.getByText(`Left out: ${note}`);
+    expect(label.compareDocumentPosition(shown) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/some of it was withheld/);
+  });
+
+  it("a refusal says that no answer could be verified, not that the documents do not cover the question", () => {
+    show({ ...refusedAnswer(RUN_ID, "Related documents were found, but none could be verified."), refusalKey: "insufficient_support" });
+    expect(screen.getByText("No answer that could be verified")).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/do not cover this/);
+  });
+});
+
 describe("resume from server history (F17)", () => {
   it("renders the stored transcript in order and continues the same conversation id", async () => {
     const history = storedHistory(false);

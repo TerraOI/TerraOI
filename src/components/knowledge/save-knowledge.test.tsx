@@ -114,7 +114,7 @@ describe("the draft keeps what the answer says about itself", () => {
     const shown = within(heading.closest("details") as HTMLElement).getAllByRole("listitem", { hidden: true }).map((item) => item.textContent ?? "");
     expect(shown).toHaveLength(3);
     const status = screen.getByText(qualified.summary).nextElementSibling?.firstElementChild?.textContent ?? "";
-    expect(status).toMatch(/Partly answered/);
+    expect(status).toBe("Partly answered: see the notes below");
     const lines = submissionDraft(qualified).split("\n");
     expect(lines[0]).toBe(status);
     // The heading, then exactly the lines under it in the chat, in the chat's order.
