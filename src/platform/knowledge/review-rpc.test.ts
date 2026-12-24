@@ -3,8 +3,13 @@ import { describe, expect, it } from "vitest";
 import { createTenantContext, type TenantContext } from "@/contracts/tenant-context";
 import type { FetchImpl } from "@/platform/tenancy/tenant-rpc";
 
-import { handleReclassCollection } from "./review-handlers";
-import { createReviewRpcClient, RESTRICTED_RECLASS_MESSAGE, SAFE_REVIEW_RPC_MESSAGE } from "./review-rpc";
+import { handleReclassCollection, handleRevokeSource } from "./review-handlers";
+import {
+  createReviewRpcClient,
+  RESTRICTED_RECLASS_MESSAGE,
+  SAFE_REVIEW_RPC_MESSAGE,
+  SOURCE_NOT_REVOKED_MESSAGE,
+} from "./review-rpc";
 
 const ORG_A = "11111111-1111-4111-8111-111111111111";
 const ORG_B = "22222222-2222-4222-8222-222222222222";
@@ -266,6 +271,90 @@ describe("a target that is not in this workspace", () => {
         newDataClass: "internal",
       });
       expect(outcome).toMatchObject({ ok: false, kind: "backend_failure" });
+    }
+  });
+});
+
+// #688: a revoke that Postgres rolled back to end a deadlock is run once more, and only that failure.
+describe("a revoke that meets a deadlock", () => {
+  type Answer = { status: number; body: unknown } | "no answer";
+  const DEADLOCK: Answer = { status: 500, body: { code: "40P01", message: "deadlock detected" } };
+  const DONE: Answer = { status: 200, body: null };
+
+  /** Answers the nth request with the nth answer; one request too many fails the test. */
+  function revokeAgainst(...answers: Answer[]) {
+    const bodies: string[] = [];
+    const client = createReviewRpcClient({
+      postgrestBaseUrl: "https://postgrest.test",
+      publishableKey: PUBLISHABLE_KEY,
+      fetchImpl: async (_url, init) => {
+        const answer = answers[bodies.length];
+        bodies.push(String(init?.body));
+        if (answer === undefined) throw new Error("one request too many");
+        if (answer === "no answer") throw new TypeError("fetch failed");
+        return new Response(JSON.stringify(answer.body), { status: answer.status });
+      },
+    });
+    const input = { context: context(ORG_A), accessToken: TOKEN, sourceId: SOURCE, reason: "wrong doc" };
+    return { client, bodies, revoke: () => client.revokeSource(input) };
+  }
+
+  it("runs the same revoke once more, and reports success", async () => {
+    const t = revokeAgainst(DEADLOCK, DONE);
+    expect(await t.revoke()).toEqual({ ok: true });
+    expect(t.bodies).toHaveLength(2);
+    expect(t.bodies[1]).toBe(t.bodies[0]);
+  });
+
+  it("tells the reviewer that the source was not revoked when the retry deadlocks too", async () => {
+    const t = revokeAgainst(DEADLOCK, DEADLOCK);
+    const response = await handleRevokeSource(
+      new Request("https://company1.terraoi.test/api/knowledge/review/revoke", {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: "https://company1.terraoi.test" },
+        body: JSON.stringify({ sourceId: SOURCE }),
+      }),
+      { resolveContext: async () => ({ ok: true, context: context(ORG_A) }), accessToken: async () => TOKEN, client: t.client },
+    );
+    expect(t.bodies).toHaveLength(2);
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({
+      error: { code: "backend_failure", message: "The source was not revoked. Please try again." },
+    });
+  });
+
+  it("says the same when the database refuses the retry for another reason", async () => {
+    const t = revokeAgainst(DEADLOCK, { status: 500, body: { code: "57014", message: "canceling statement" } });
+    // 57014 is five digits, so withTenantRpc hands the code on: the database rolled the call back.
+    expect(await t.revoke()).toEqual({ ok: false, kind: "backend_failure", message: SOURCE_NOT_REVOKED_MESSAGE });
+  });
+
+  it("does not claim that when the retry has no answer, because the revoke may have been committed", async () => {
+    const t = revokeAgainst(DEADLOCK, "no answer");
+    expect(await t.revoke()).toEqual({
+      ok: false,
+      kind: "backend_failure",
+      message: SAFE_REVIEW_RPC_MESSAGE.backend_failure,
+    });
+  });
+
+  it("keeps the permission message when the retry is refused", async () => {
+    const t = revokeAgainst(DEADLOCK, { status: 403, body: { code: "42501", message: "not permitted" } });
+    expect(await t.revoke()).toEqual({ ok: false, kind: "tenancy", message: SAFE_REVIEW_RPC_MESSAGE.tenancy });
+  });
+
+  it("does not retry any other failure", async () => {
+    const others: Answer[] = [
+      { status: 500, body: { code: "40001" } },
+      { status: 500, body: { code: "57014" } },
+      { status: 503, body: { code: "PGRST001" } },
+      { status: 403, body: { code: "42501" } },
+      "no answer",
+    ];
+    for (const other of others) {
+      const t = revokeAgainst(other, DONE);
+      expect((await t.revoke()).ok).toBe(false);
+      expect(t.bodies).toHaveLength(1);
     }
   });
 });
