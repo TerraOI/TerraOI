@@ -29,12 +29,15 @@ export function ChatWorkspace({
   experts,
   notice,
   initial,
+  maxQuestionChars,
 }: {
   conversations: readonly StoredConversation[];
   experts: ChatPanelProps["experts"];
   /** One safe sentence when the list or the transcript could not be shown. */
   notice: string | null;
   initial?: ChatPanelProps["initial"];
+  /** The longest question the server takes; required here so a page cannot leave it out. */
+  maxQuestionChars: number;
 }) {
   const [started, setStarted] = useState(0);
   const activeId = initial?.conversationId ?? null;
@@ -57,6 +60,7 @@ export function ChatWorkspace({
           key={activeId ?? `new-${started}`}
           experts={experts}
           initial={initial}
+          maxQuestionChars={maxQuestionChars}
           onAnswerDelivered={refreshHistory}
         />
       </div>

@@ -437,19 +437,20 @@ select is_empty($$
   '12 every chat SECURITY DEFINER function pins search_path (000_guardrails covers it generally; '
   || 'this says which objects this migration is talking about — plan §4.3)');
 
--- 13 privileges (#60, FAQ-0010): exactly the seven scoped RPCs are reachable by `authenticated`, and
+-- 13 privileges (#60, FAQ-0010): exactly the seven scoped RPCs, and since #555 the withhold helper the
+-- messages policy evaluates (20261224020000), are reachable by `authenticated`, and
 -- `anon` reaches none of them. A guard or trigger function that appeared here would be a REST
 -- endpoint by accident — 001 rule 32 is the pair of this assertion.
 -- Why this assertion changed twice in CI, recorded so nobody rewrites it back:
 -- `pg_get_function_identity_arguments` on this Postgres prints the **parameter names**
 -- (`chat_get_run_v1(p_organisation_id uuid, p_run_id uuid)`), and `oid::regprocedure::text` prints a
 -- search-path-resident function **unqualified** with **no space after the commas**. Both are rendering
--- details of a version, not facts about a signature. So the comparison below is by identity: the seven
+-- details of a version, not facts about a signature. So the comparison below is by identity: the eight
 -- functions are named with the same regprocedure literals 001 rule 32 lists, resolved to oids, and the
 -- assertion counts matches rather than comparing printed text.
 -- `n/m` is the whole assertion: m counts every chat function authenticated can execute, n counts how
--- many of those are one of the seven named here (the same regprocedure literals 001 rule 32 lists). A
--- guard or trigger function gaining EXECUTE makes it 7/8; a lost grant makes it 6/7. Counting by oid
+-- many of those are one of the eight named here (the same regprocedure literals 001 rule 32 lists). A
+-- guard or trigger function gaining EXECUTE makes it 8/9; a lost grant makes it 7/8. Counting by oid
 -- rather than by the rendered signature text keeps it independent of how a version chooses to print
 -- argument names.
 select is(
@@ -469,6 +470,7 @@ select is(
                 'public.chat_get_run_v1(uuid, uuid)',
                 'public.chat_list_conversations_v1(uuid, integer)',
                 'public.chat_load_conversation_v1(uuid, uuid)',
+                'public.chat_run_answer_withheld(uuid)',
                 'public.chat_start_run_v1(uuid, uuid, uuid, text, text, uuid, text)'
               ]::regprocedure[]::oid[])
         and has_function_privilege('authenticated', p.oid, 'EXECUTE'))
@@ -478,9 +480,9 @@ select is(
        join pg_namespace n on n.oid = p.pronamespace
       where n.nspname = 'public' and p.proname like 'chat_%' and p.prokind = 'f'
         and has_function_privilege('anon', p.oid, 'EXECUTE')),
-  '7/7 anon:0',
-  '13 exactly the seven scoped RPCs are executable by authenticated and no guard or trigger function '
-  || 'is, and anon holds none of them. Those seven signatures are the rows added to '
+  '8/8 anon:0',
+  '13 exactly the seven scoped RPCs and the withhold helper are executable by authenticated and no guard or trigger function '
+  || 'is, and anon holds none of them. Those signatures are the rows added to '
   || '001_function_privileges.test.sql rule 32 in the same PR (#60, FAQ-0010)');
 
 -- ================================================================ the round trip: a company1 member
@@ -601,12 +603,15 @@ select is(
   '26 complete_run accepts an answer whose cited source the caller may read (a refusal answers '
   || 'error:<sqlstate>, so a failure here names the rule that refused it)');
 
+-- As the owner: a member holds no SELECT on answer_json since 20261224020000 (#555, 129 test 2).
+reset role;
 select is((select data_class || '|' || coalesce(answer_json->>'dataClass', '(none)')
              from public.agent_runs where id = '4b000000-0000-4000-8000-000000000001'),
   'internal|internal',
   '27 the persisted run and answer_json both carry the highest class among dependencies — the '
   || 'answer declared `public`, the employee message is `internal`, so both are `internal` '
   || '(Round-1 B3 / §6.2): a caller cannot under-declare its way out of retention and clearance');
+set local role authenticated;
 
 select is((select count(*)::text || '|' || coalesce(max(data_class), '(none)') || '|' ||
                   coalesce(string_agg(distinct source_version_id::text, ','
@@ -843,6 +848,8 @@ select ok(not pg_temp.is_error(pg_temp.complete_run(
   '52 an answer with no claims and no evidence is accepted when it is a refusal — a `refused` row is '
   || 'not treated as an empty answer and rejected (the packet''s no_evidence path)');
 
+-- As the owner: a member holds no SELECT on answer_json since 20261224020000 (#555, 129 test 2).
+reset role;
 select is((select status || '|' || coalesce(answer_status, '(none)') || '|' || data_class || '|' ||
                   (answer_json is not null)::text || '|' ||
                   coalesce(refusal_reason, '(none)')
@@ -854,6 +861,7 @@ select is((select status || '|' || coalesce(answer_status, '(none)') || '|' || d
   '53 the refusal is stored with its answer json and keeps the class of the question it refused; the '
   || 'refusal reason is the caller''s `refused` status rather than a free-text note, and no evidence '
   || 'row was invented for an answer that cites nothing (§9.4, §8.2)');
+set local role authenticated;
 
 -- ================================================================ 54-56 the second tenant, on its own host
 -- The company2 actor for the two writes is a4, not b1, and the reason is a seeded subtlety worth
@@ -1103,16 +1111,16 @@ select is(
   || 'client_confidential quote (Round-1 B2, F24, §4.4)');
 
 -- Scope left by get_run above. Run …002 cites one still-readable `public` source and one Site A
--- `client_confidential` source; the policy must hide only the unreadable citation (count 1|public),
--- not wipe every evidence row for the run.
+-- `client_confidential` source. The whole answer is withheld (#555), so the policy hides both rows: the
+-- public quote is part of the withheld answer too.
 select is((
   select count(*)::text || '|' || coalesce(string_agg(data_class, ',' order by data_class), '')
     from public.agent_run_evidence
    where run_id = '4b000000-0000-4000-8000-000000000002'
-), '1|public',
-  '78 the agent_run_evidence policy hides the Site A citation once it is unreadable, while the '
-  || 'still-readable public dependency remains — a plain SELECT cannot leak the withheld quote '
-  || '(Round-1 B2)');
+), '0|',
+  '78 the agent_run_evidence policy hides every citation of the answer once one of them is unreadable, '
+  || 'the still-readable public one too — a plain SELECT cannot leak part of a withheld answer '
+  || '(Round-1 B2, #555)');
 
 -- ================================================================ 79 #459: a foreign id is 42501
 -- a2 holds chat.ask in company1 and opened 4a…001 there (14), so a refusal here can only come from the
