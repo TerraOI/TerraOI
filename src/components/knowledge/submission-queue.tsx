@@ -91,8 +91,6 @@ function without<T>(record: Record<string, T>, id: string): Record<string, T> {
  * Typed reasons, failures and the notice belong to one member of one organisation. `owner` is an
  * opaque key for that pair, or `null` when an outage left it unknown: `null` keeps the state, and the
  * next known owner decides whether it stays. A different owner gets a new queue with nothing in it.
- */
-/**
  * `names` is what the names read returned. `undefined` means that read was not available, and the
  * facts keep their ids.
  */

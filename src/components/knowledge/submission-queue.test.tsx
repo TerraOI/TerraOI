@@ -138,6 +138,17 @@ describe("SubmissionQueue: what a reviewer sees", () => {
       expect(body()).not.toContain("synthetic-manual.pdf");
     });
 
+    it("keeps the author id when the names read succeeds without a name", () => {
+      render(<SubmissionQueue owner="member-a" load={ready(item())} names={[named({ authorName: null })]} />);
+      expect(card(/Site A notes/).getByText(`Name not available (user id ${AUTHOR})`)).toBeTruthy();
+      expect(body()).not.toContain("Name not recorded");
+    });
+
+    it("keeps the project id when the names read succeeds without a project name", () => {
+      render(<SubmissionQueue owner="member-a" load={ready(item())} names={[named({ projectName: null })]} />);
+      expect(card(/Site A notes/).getByText(`Project name unavailable (${PROJECT})`)).toBeTruthy();
+    });
+
     it("renders a hostile source title as plain text", () => {
       const hostile = '<img src=x onerror="alert(1)">';
       const { container } = render(

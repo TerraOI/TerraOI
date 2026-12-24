@@ -47,12 +47,12 @@ function CitedVersion({ id, cited }: { id: string; cited: CitedSourceName | unde
 function projectLabel(item: KnowledgeSubmissionItem, names: KnowledgeSubmissionNames | null | undefined): string {
   if (item.projectId === null) return "Whole workspace";
   if (names === undefined) return `Project id ${item.projectId}`;
-  return names?.projectName ?? "Project name unavailable";
+  return names?.projectName ?? `Project name unavailable (${item.projectId})`;
 }
 
 function authorLabel(authorUserId: string, names: KnowledgeSubmissionNames | null | undefined): string {
   if (names === undefined) return `User id ${authorUserId}`;
-  return names?.authorName ?? "Name not recorded";
+  return names?.authorName ?? `Name not available (user id ${authorUserId})`;
 }
 
 /**
