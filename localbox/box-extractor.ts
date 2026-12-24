@@ -59,9 +59,14 @@ export const DEFAULT_OCR_COMMAND_TIMEOUT_MS = 120_000;
 /** Reserved for a site's wrapper script to say "the engine is unavailable" on any system (EX_UNAVAILABLE). */
 export const OCR_ENGINE_UNAVAILABLE_EXIT_CODE = 69;
 
-/** The notes for a run that crashed (non-zero exit), or was stopped on a timeout or the output cap. */
+/**
+ * The notes for a run that crashed (non-zero exit), was stopped on a timeout or the output cap, or
+ * exited 0 with empty or unreadable output (#550). Each counts towards the stop after three failures.
+ */
 const ENGINE_FAILED_NOTE = "ocr_command_failed";
 const ENGINE_STOPPED_NOTE = "ocr_command_unavailable";
+const OUTPUT_MALFORMED_NOTE = "ocr_output_malformed";
+const ENGINE_FAILURE_NOTES: readonly string[] = [ENGINE_FAILED_NOTE, ENGINE_STOPPED_NOTE, OUTPUT_MALFORMED_NOTE];
 
 /** The command never started. Fixed text: the system's own message can carry the command line. */
 export class OcrCommandSpawnError extends Error {
@@ -190,7 +195,7 @@ function parseEngineStdout(stdout: string): BoxExtractResult {
   try {
     parsed = JSON.parse(stdout) as unknown;
   } catch {
-    return { ok: false, abortReason: "quality_failed", notes: ["ocr_output_malformed"] };
+    return { ok: false, abortReason: "quality_failed", notes: [OUTPUT_MALFORMED_NOTE] };
   }
 
   // Accept either `{ artifacts: [...] }` or a bare artifact array.
@@ -205,25 +210,25 @@ function parseEngineStdout(stdout: string): BoxExtractResult {
         const notes = record["notes"];
         if (notes === undefined) return { ok: false, abortReason: reason };
         if (!Array.isArray(notes) || !notes.every((n) => typeof n === "string")) {
-          return { ok: false, abortReason: "quality_failed", notes: ["ocr_output_malformed"] };
+          return { ok: false, abortReason: "quality_failed", notes: [OUTPUT_MALFORMED_NOTE] };
         }
         return { ok: false, abortReason: reason, notes: notes as string[] };
       }
-      return { ok: false, abortReason: "quality_failed", notes: ["ocr_output_malformed"] };
+      return { ok: false, abortReason: "quality_failed", notes: [OUTPUT_MALFORMED_NOTE] };
     }
     rows = record["artifacts"];
   } else {
-    return { ok: false, abortReason: "quality_failed", notes: ["ocr_output_malformed"] };
+    return { ok: false, abortReason: "quality_failed", notes: [OUTPUT_MALFORMED_NOTE] };
   }
 
   if (!Array.isArray(rows) || rows.length < 1) {
-    return { ok: false, abortReason: "quality_failed", notes: ["ocr_output_malformed"] };
+    return { ok: false, abortReason: "quality_failed", notes: [OUTPUT_MALFORMED_NOTE] };
   }
   const artifacts: ArtifactInput[] = [];
   for (const row of rows) {
     const artifact = parseArtifactRow(row);
     if (artifact === undefined) {
-      return { ok: false, abortReason: "quality_failed", notes: ["ocr_output_malformed"] };
+      return { ok: false, abortReason: "quality_failed", notes: [OUTPUT_MALFORMED_NOTE] };
     }
     artifacts.push(artifact);
   }
@@ -445,8 +450,7 @@ function mapEngineResult(result: BoxExtractResult): ExtractorResult {
   }
   const reason = result.abortReason;
   if (reason === undefined) return { outcome: "engine_unavailable" };
-  const engineFailed =
-    result.notes?.some((note) => note === ENGINE_FAILED_NOTE || note === ENGINE_STOPPED_NOTE) === true;
+  const engineFailed = result.notes?.some((note) => ENGINE_FAILURE_NOTES.includes(note)) === true;
   switch (reason) {
     case "abandoned_by_worker":
     case "source_revoked":
