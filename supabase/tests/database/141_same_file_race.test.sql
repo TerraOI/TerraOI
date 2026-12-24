@@ -79,12 +79,16 @@ create function pg_temp.link_result(p_conn text) returns text
 language plpgsql as $$
 declare
   v text;
+  v_error text;
 begin
   select r into v from extensions.dblink_get_result(p_conn, true) as t(r text);
   perform 1 from extensions.dblink_get_result(p_conn, true) as t(r text);
   return coalesce(v, 'no result');
 exception when others then
-  return 'error ' || sqlstate || ' ' || sqlerrm;
+  v_error := 'error ' || sqlstate || ' ' || sqlerrm;
+  -- Without this the link still counts as busy, and the next send on it fails.
+  perform 1 from extensions.dblink_get_result(p_conn, false) as t(r text);
+  return v_error;
 end;
 $$;
 
