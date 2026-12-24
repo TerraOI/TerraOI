@@ -5,7 +5,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(103);
+select plan(105);
 
 -- ---------------------------------------------------------------- 1-14 shape and privileges
 select has_schema('run_audit', '1 run_audit schema exists');
@@ -42,7 +42,7 @@ select is_empty($$
 $$, '9 no grantee but the owner is on the tables, PUBLIC included');
 select is((select count(*)::integer from pg_proc p
             join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'run_audit'),
-  9, '10 the schema holds nine functions, so 11-14 match live objects');
+  10, '10 the schema holds ten functions, so 11-14 match live objects');
 select is_empty($$
   select r.role_name || ' ' || p.oid::regprocedure::text
     from unnest(array['anon', 'authenticated', 'service_role']) as r(role_name)
@@ -75,8 +75,8 @@ select is_empty($$
     join pg_namespace n on n.oid = p.pronamespace
    where n.nspname = 'run_audit'
      and (not ('search_path=""' = any (coalesce(p.proconfig, '{}'::text[])))
-          or (not p.prosecdef and p.proname not in ('skips_are_valid_v1', 'route_is_valid_v1')))
-$$, '14 every function pins an empty search_path, and all but the two pure checks are SECURITY DEFINER');
+          or (not p.prosecdef and p.proname not in ('skips_are_valid_v1', 'route_is_valid_v1', 'answer_digest_v1')))
+$$, '14 every function pins an empty search_path, and all but the three pure functions are SECURITY DEFINER');
 
 -- ---------------------------------------------------------------- fixtures
 insert into public.conversations (id, organisation_id, user_id, expert_key) values
@@ -126,14 +126,14 @@ create function pg_temp.commit_run(
   p_skips jsonb default null, p_route jsonb default null,
   p_conversation uuid default null, p_expert text default 'uav-doc-expert',
   p_versions text[] default array['uav-doc-expert@1'], p_generations integer[] default array[2],
-  p_fingerprint text default 'fp:10:abc', p_delivered bigint default 4
+  p_answer jsonb default '{"summary":"Synthetic answer.","claims":[]}', p_delivered bigint default 4
 ) returns text language plpgsql as $$
 declare
   v_result text;
 begin
   select c.result into v_result
     from run_audit.commit_run_v1(p_org, p_run, p_conversation, p_expert, p_versions, p_generations,
-      p_delivered, p_class, p_status, p_fingerprint, p_matrix, p_marker, p_skips, p_route, p_ids) c;
+      p_delivered, p_class, p_status, p_answer, p_matrix, p_marker, p_skips, p_route, p_ids) c;
   return v_result;
 exception when others then
   return sqlstate;
@@ -223,8 +223,8 @@ select is(pg_temp.commit_run('96b00000-0000-4000-8000-000000000002', p_marker =>
   '23514', '39 a marker does not excuse an answered run');
 select is(pg_temp.commit_run('96b00000-0000-4000-8000-000000000002', p_status => 'refused', p_marker => 'because'),
   '23514', '40 the marker set is closed');
-select is(pg_temp.commit_run('96b00000-0000-4000-8000-000000000001', p_fingerprint => 'The altitude is 120 m.'),
-  '23514', '41 answer text is not a fingerprint');
+select is(pg_temp.commit_run('96b00000-0000-4000-8000-000000000001', p_answer => '"The altitude is 120 m."'),
+  '22023', '41 answer text is not an answer');
 select is(pg_temp.commit_run('96b00000-0000-4000-8000-000000000001', p_versions => array['https://x.test/signed']),
   '22023', '42 a URL is not an expert version');
 select is(pg_temp.commit_run('96b00000-0000-4000-8000-000000000001', p_class => 'secret'),
@@ -255,6 +255,15 @@ select is((select concat_ws('|', expert_key, attempt_count, policy_revision_star
 select is((select compose_skipped #>> '{0,reason}' || '|' || (verifier_route #>> '{eligible,0,model}')
              from public.run_audit_commits where run_id = '96b00000-0000-4000-8000-000000000001'),
   'switched_off|m-1', '50 composeSkipped and verifierRoute are stored (F40)');
+-- The digest is of the jsonb text: keys in jsonb order and the spacing jsonb prints. The expected value was
+-- computed outside the database (node: createHash('sha256')).
+select is((select c.answer_fingerprint from public.run_audit_commits c
+            where c.run_id = '96b00000-0000-4000-8000-000000000001'),
+  'sha256:fd7a5f0222974e3eae30c96a57090a46cec24978b2b106fa8ed4275dd4742e17',
+  '50a the commit stores the SHA-256 of the answer it was given (#628)');
+select ok((select position('Synthetic answer' in c::text) = 0 from public.run_audit_commits c
+            where c.run_id = '96b00000-0000-4000-8000-000000000001'),
+  '50b and none of the answer''s text');
 select is(pg_temp.commit_run('96b00000-0000-4000-8000-000000000001', p_status => 'refused'),
   'already_committed', '51 a second commit is refused');
 select is((select count(*)::text || ' ' || min(answer_status) from public.run_audit_commits
@@ -383,11 +392,11 @@ select is_empty($$
      and m.member <> (select nspowner from pg_namespace where nspname = 'run_audit')
 $$, '86 no role but the schema owner is a member of toi_run_audit before the owner creates its login');
 
--- The five store functions, and the four internals of the same schema.
+-- The five store functions. The other five of the schema are its internals.
 create temporary table t_store_fn (sig text primary key) on commit drop;
 insert into t_store_fn values
   ('run_audit.append_attempt_v1(uuid, uuid, text, text, integer, text, text, text, text, bigint, bigint, text, timestamptz)'),
-  ('run_audit.commit_run_v1(uuid, uuid, uuid, text, text[], integer[], bigint, text, text, text, text, text, jsonb, jsonb, text[])'),
+  ('run_audit.commit_run_v1(uuid, uuid, uuid, text, text[], integer[], bigint, text, text, jsonb, text, text, jsonb, jsonb, text[])'),
   ('run_audit.record_outcome_v1(uuid, uuid, text)'),
   ('run_audit.list_attempts_v1(uuid, uuid)'),
   ('run_audit.is_committed_v1(uuid, uuid)');
@@ -412,7 +421,7 @@ select is_empty($$
    where n.nspname = 'run_audit'
      and p.oid not in (select f.sig::regprocedure::oid from t_store_fn f)
      and has_function_privilege(to_regrole('toi_run_audit'), p.oid, 'execute')
-$$, '89 the four internals of run_audit stay closed to toi_run_audit');
+$$, '89 the five internals of run_audit stay closed to toi_run_audit');
 select is_empty($$
   select r.rolname || ' ' || f.sig
     from pg_roles r
@@ -519,7 +528,7 @@ $$), 'false', '97 toi_run_audit asks whether the run is committed');
 select is(pg_temp.as_audit($$
   select c.result from run_audit.commit_run_v1('11111111-1111-4111-8111-111111111111',
     '96b00000-0000-4000-8000-000000000008', null, 'uav-doc-expert', array['uav-doc-expert@1'], array[2], 4,
-    'internal', 'answered', 'fp:8:abc', '7', null, null, null, array['r8:1:compose']) c
+    'internal', 'answered', '{"summary":"Synthetic answer."}', '7', null, null, null, array['r8:1:compose']) c
 $$), 'committed', '98 toi_run_audit commits the run');
 select is(pg_temp.as_audit($$
   select o.result from run_audit.record_outcome_v1('11111111-1111-4111-8111-111111111111',
@@ -534,9 +543,10 @@ select is((
       'select count(*)::text from public.agent_runs',
       'select (run_audit.lock_run_v1(''11111111-1111-4111-8111-111111111111'', ''96b00000-0000-4000-8000-000000000008'')).id::text',
       'select run_audit.skips_are_valid_v1(''[]''::jsonb)::text',
-      'select run_audit.route_is_valid_v1(''{}''::jsonb)::text'
+      'select run_audit.route_is_valid_v1(''{}''::jsonb)::text',
+      'select run_audit.answer_digest_v1(''{}''::jsonb)'
     ]) with ordinality as q(q, ord)
-), '42501 42501 42501 42501 42501 42501 42501',
+), '42501 42501 42501 42501 42501 42501 42501 42501',
   '100 toi_run_audit reads no table and calls none of the internals');
 select is_empty($$
   select n.nspname || '.' || c.relname || ' ' || pr
@@ -556,7 +566,7 @@ select is((
                       'toi_ops_metrics']) with ordinality as r(role_name, ord)
    cross join unnest(array[
       'select run_audit.append_attempt_v1(''11111111-1111-4111-8111-111111111111'', ''96b00000-0000-4000-8000-000000000008'', ''x'', ''local_box'', 1, ''small'', ''answered'', null, ''7'', 1, 1, null, now())',
-      'select * from run_audit.commit_run_v1(''11111111-1111-4111-8111-111111111111'', ''96b00000-0000-4000-8000-000000000008'', null, ''uav-doc-expert'', array[''uav-doc-expert@1''], array[2], 4, ''internal'', ''refused'', ''fp:8:abc'', ''7'', null, null, null, array[''r8:1:compose''])',
+      'select * from run_audit.commit_run_v1(''11111111-1111-4111-8111-111111111111'', ''96b00000-0000-4000-8000-000000000008'', null, ''uav-doc-expert'', array[''uav-doc-expert@1''], array[2], 4, ''internal'', ''refused'', ''{"summary":"Synthetic answer."}'', ''7'', null, null, null, array[''r8:1:compose''])',
       'select * from run_audit.record_outcome_v1(''11111111-1111-4111-8111-111111111111'', ''96b00000-0000-4000-8000-000000000008'', ''withheld'')',
       'select * from run_audit.list_attempts_v1(''11111111-1111-4111-8111-111111111111'', ''96b00000-0000-4000-8000-000000000008'')',
       'select run_audit.is_committed_v1(''11111111-1111-4111-8111-111111111111'', ''96b00000-0000-4000-8000-000000000008'')'

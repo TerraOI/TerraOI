@@ -174,7 +174,8 @@ export type ExtractorResult =
   /**
    * The only failure the box may report: this document cannot be processed here, with a named code.
    * There is no arm that moves a job somewhere else, because that decision is not the box's (#134).
-   * `engineFailed` marks a run that crashed, timed out or wrote too much, which the loop counts.
+   * `engineFailed` marks a run that crashed, timed out, wrote too much or exited 0 with empty or
+   * unreadable output, which the loop counts.
    */
   | {
       outcome: "unsupported";

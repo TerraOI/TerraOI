@@ -9,3 +9,4 @@ Accepted by the owner on [#674](https://github.com/TerraOI/TerraOI/issues/674#is
 Accepted: [ADR-0023](0023-synthetic-source-marker.md) (synthetic sources and the publication gate, [#817](https://github.com/TerraOI/TerraOI/issues/817)).
 
 - [ADR-0021](0021-submission-names-read.md): names for the knowledge submission list (#824).
+- [ADR-0026](0026-extraction-memory-limits.md): what document extraction may hold in memory (#614).

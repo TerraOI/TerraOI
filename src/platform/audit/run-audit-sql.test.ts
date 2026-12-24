@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { commitRunResult, commitVerifiedRun, recordRunOutcome } from "./run-audit";
-import { attempt, commitInput, createFakeRunAuditDb, ORG, OTHER_ORG, RUN } from "./run-audit-fixtures";
+import { ANSWER, attempt, commitInput, createFakeRunAuditDb, ORG, OTHER_ORG, RUN } from "./run-audit-fixtures";
 import { createRunAuditStoreFromSql } from "./run-audit-sql";
 
 const DSN = "postgres://inner-host:5432/prod";
@@ -110,6 +110,15 @@ describe("createRunAuditStoreFromSql", () => {
       dataClass: "internal",
     });
     expect(JSON.stringify(values)).not.toContain("prompt text");
+  });
+
+  it("sends the final answer itself, as jsonb, for the database to digest (#628)", async () => {
+    const { db, store } = setup();
+    await commitRunResult(store, commitInput());
+    const commit = db.calls.find((call) => call.sql.includes("run_audit.commit_run_v1("))!;
+    expect(commit.sql).toContain("$10::text::jsonb");
+    // The same serialization the PostgREST body carries the answer in, so both sides hold one jsonb value.
+    expect(commit.values[9]).toBe(JSON.stringify(ANSWER));
   });
 
   it("stores null, not an empty list, when no route was recorded", async () => {
