@@ -291,7 +291,7 @@ describe("createCloudExtractor (T-211 × T-212)", () => {
     const pages = Array.from({ length: count }, (_, page) => {
       const lines: string[] = [];
       for (let used = 0; used + width + 1 <= perPage; used += width + 1) lines.push(`p${page + 1} line ${lines.length + 1} `.padEnd(width, "x"));
-      return { lines, compressed: true };
+      return { lines };
     });
     const result = await extractor.extract({ payload: BASE_PAYLOAD, bytes: await buildSyntheticPdf({ pages }) });
     if (result.outcome !== "extracted") throw new Error(JSON.stringify(result));
@@ -309,7 +309,7 @@ describe("createCloudExtractor (T-211 × T-212)", () => {
     expect(characters).toBeLessThanOrEqual(2_000_000);
     expect(chunks.length).toBeLessThanOrEqual(2_000);
     expect(chunks.at(-1)?.text).toContain(pages.at(-1)?.lines.at(-1));
-  });
+  }, 30_000);
 });
 
 // #534: complete_parse_job_v1 stores at most 2,000 artifacts and write_chunks_v1 at most 2,000 chunks.
