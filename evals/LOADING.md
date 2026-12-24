@@ -52,6 +52,14 @@ closes (T-314 F37 / #74 drill) before re-running OCR.
 
 **Unsupported type:** refuse with a safe message; never leave a half-ingested source version.
 
+## 3a. Mark synthetic documents before they can count
+
+An unregistered synthetic document counts as a real source, silently. After migration `20261223221000` is applied:
+
+1. Register every manifest hash **with its fixture label** (`toi_control.register_synthetic_content_v1`). A hash registered without a label cannot be given one later.
+2. Load the documents.
+3. Check that every synthetic document is marked in `toi_control.synthetic_sources`.
+
 ## 4. Timing (order-of-magnitude on staging)
 
 | Step | Expect |

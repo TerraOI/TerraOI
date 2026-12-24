@@ -2,7 +2,7 @@
 -- leaves out a case that depends on a synthetic source.
 --
 -- 1. toi_control.expert_publish_gate_v1 is re-created. A case is eligible only while
---    public.eval_case_sources_current (20261223133000) is true for it. A result for a stale case is
+--    public.eval_case_sources_current (20261223220000) is true for it. A result for a stale case is
 --    dropped by the existing `dropped` set.
 -- 2. Synthetic provenance is recorded in toi_control:
 --      * synthetic_contents: SHA-256 of synthetic documents, with an optional fixture label.
@@ -82,15 +82,9 @@ begin
     from toi_control.synthetic_contents c
    where c.content_hash = new.content_hash
   on conflict (source_id) do nothing;
-
-  -- A later version of a source already marked synthetic carries the marker on, and its own bytes
-  -- become registered synthetic content.
-  insert into toi_control.synthetic_contents (content_hash, fixture_label, reason, actor_role)
-  select new.content_hash, null, s.reason, session_user::text
-    from toi_control.synthetic_sources s
-   where s.source_id = new.source_id
-     and s.organisation_id = new.organisation_id
-  on conflict (content_hash) do nothing;
+  -- A later version of a source already marked synthetic stays synthetic because the source row
+  -- is already marked. Its new bytes are not registered, so the same hash in another tenant is
+  -- not marked by this load (#861 B2).
   return new;
 end;
 $$;
@@ -193,8 +187,9 @@ comment on function toi_control.mark_synthetic_source_v1(uuid, uuid, text, text)
 -- ---------------------------------------------------------------- does a case depend on a synthetic source?
 /**
  * True when the case depends on a synthetic source: its payload names a synthetic source, version or
- * chunk, or a registered synthetic fixture label; a result of the case cites one; or the run it was
- * derived from cited one. Unknown case: false, because the gate already requires the case to exist.
+ * chunk, or a registered synthetic fixture label; or the run it was derived from cited one.
+ * A result's evidence is not dependence: one wrong retrieval must not drop an approved case (#861 B1).
+ * Unknown case: false, because the gate already requires the case to exist.
  */
 create function toi_control.eval_case_depends_on_synthetic_v1(p_case_id uuid)
 returns boolean language sql stable security definer set search_path = pg_catalog, pg_temp as $$
@@ -205,12 +200,6 @@ returns boolean language sql stable security definer set search_path = pg_catalo
                  select lower(m.parts[1]) as ref
                    from regexp_matches(c.payload::text,
                           '([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})', 'gi') as m(parts)
-                 union
-                 select lower(m.parts[1])
-                   from public.eval_results r
-                  cross join lateral regexp_matches(r.evidence::text,
-                          '([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})', 'gi') as m(parts)
-                  where r.case_id = c.id and r.organisation_id = c.organisation_id
                  union
                  select e.source_version_id::text
                    from public.agent_run_evidence e

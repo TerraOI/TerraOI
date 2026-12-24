@@ -5,7 +5,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(24);
+select plan(25);
 
 create function pg_temp.gate(p_check text) returns numeric language sql as $$
   select g.actual from toi_control.expert_publish_gate_v1(
@@ -215,8 +215,8 @@ select is(pg_temp.gate_after($$ update public.eval_cases
   '29/11', '18 a case that names a synthetic fixture label only is left out too');
 select is(pg_temp.gate_after($$ update public.eval_results
      set evidence = jsonb_build_array(jsonb_build_object('sourceVersionId', '71270000-0000-4000-8000-000000000001'))
-   where case_id = 'c1270000-0000-4000-8000-000000000011' $$),
-  '29/11', '19 a result whose evidence cites a synthetic source is left out');
+   where case_id = 'c1270000-0000-4000-8000-000000000012' $$),
+  '29/11', '19 a result whose evidence cites a synthetic source does not drop the case');
 select is(pg_temp.gate_after($$ update public.eval_cases
      set payload = jsonb_set(payload, '{expectedSource}', '"SYNTH-127-ONEX page:1"')
    where expert_key = 'pub127-expert' and case_key = 'PG127-11' $$),
@@ -241,6 +241,23 @@ select ok(
      from pg_proc p
     where p.oid = 'toi_control.expert_publish_gate_v1(uuid, text, text, uuid)'::regprocedure),
   '24 the gate asks whether a case depends on a synthetic source');
+
+-- A later version of a synthetic source must not register its new hash, or the same bytes in
+-- another tenant would be marked (#861 B2). Source 1 already has version 2 with hash 1274.
+insert into public.knowledge_sources (id, organisation_id, collection_id, kind, external_id, owner_user_id)
+values ('62270000-0000-4000-8000-000000000001', '22222222-2222-4222-8222-222222222222',
+        '52000000-0000-4000-8000-000000000001', 'upload', 'synthetic-127-company2',
+        '00000000-0000-4000-8000-0000000000b1');
+insert into public.source_versions (id, organisation_id, source_id, collection_id, version_number, uploaded_by,
+                                    data_class, content_hash, object_ref, state, parser_generation, published_at)
+values ('72270000-0000-4000-8000-000000000001', '22222222-2222-4222-8222-222222222222',
+        '62270000-0000-4000-8000-000000000001', '52000000-0000-4000-8000-000000000001', 1,
+        '00000000-0000-4000-8000-0000000000b1', 'public', repeat('1274', 16), 'knowledge/synthetic-127/company2',
+        'published', 'v1', now());
+select is(
+  (select count(*)::int from toi_control.synthetic_sources
+    where source_id = '62270000-0000-4000-8000-000000000001'),
+  0, '25 a later version of a synthetic source does not mark the same bytes in another tenant');
 
 select * from finish();
 rollback;

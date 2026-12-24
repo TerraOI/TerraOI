@@ -16,7 +16,7 @@ The owner ruled on #674 that approvals based on the synthetic staging documents 
 2. **The content is registered in `toi_control.synthetic_contents`** by SHA-256. When a `source_versions` row is inserted and its `content_hash` is registered, a trigger marks the source synthetic in the same transaction. Registering a hash also marks sources already loaded with it.
 3. **An optional `fixture_label`** (`SYNTH-*`) on the registered content lets the gate recognise a case that names only that label. Committed drafts name fixture labels, and a must-refuse case may carry no source version id.
 4. **Only the database owner writes the marker.** The two operator functions, `toi_control.register_synthetic_content_v1` and `toi_control.mark_synthetic_source_v1`, are revoked from `public, anon, authenticated, service_role, toi_control_plane`. Reviewers and drafters cannot set or clear the marker.
-5. **The publication gate leaves out a case that depends on a synthetic source.** Dependence is any source, version or chunk id of a synthetic source in the case payload or in a result's evidence, a registered fixture label in the payload, or evidence of the run the case was derived from.
+5. **The publication gate leaves out a case that depends on a synthetic source.** Dependence is any source, version or chunk id of a synthetic source in the case payload, a registered fixture label in the payload, or evidence of the run the case was derived from. A result's evidence is not dependence.
 6. **The gate also counts a case only while `eval_case_sources_current` is true.** A stale case's result is dropped.
 
 The operator registers the manifest hashes before loading synthetic documents. The load trigger then marks each such source when the document is loaded.
@@ -24,7 +24,8 @@ The operator registers the manifest hashes before loading synthetic documents. T
 ## Consequences
 
 - Unmarked sources remain ordinary documents. If the operator does not register synthetic content before loading, those sources are unmarked.
-- A later version of a synthetic source is synthetic.
+- A later version of a synthetic source is synthetic, because the source is already marked. The later version's new hash is not registered, so the same bytes in another tenant stay unmarked.
+- The marker cannot be updated or deleted. A wrong mark is corrected only by a later migration written for that case.
 - The export of approved cases is unchanged. A run that scored a synthetic case leaves that result dropped, so the run must be repeated without it.
 - No role is granted execute on the publication gate, and its two unrecorded facts stay null.
 
