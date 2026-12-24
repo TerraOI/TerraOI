@@ -10,7 +10,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(40);
+select plan(41);
 
 -- ---------------------------------------------------------------- helpers
 create function pg_temp.try_scope(p_organisation_id uuid) returns text
@@ -339,6 +339,17 @@ select is((select string_agg(tablename || '=' || case
               and tablename in ('source_versions', 'knowledge_chunks', 'chunk_embeddings', 'extraction_artifacts', 'ingestion_jobs')),
   'chunk_embeddings=content,extraction_artifacts=content,ingestion_jobs=status,knowledge_chunks=content,source_versions=status',
   '33 content tables use the content predicate, and the two status tables use the status predicate');
+
+-- The narrower predicates already contain the audience rule. Calling it again in the policy doubled the
+-- access checks of every search. extraction_artifacts keeps both calls: 045 test 107 pins its text, and
+-- no search reads that table.
+select is((select string_agg(tablename, ',' order by tablename)
+             from pg_policies
+            where schemaname = 'public'
+              and tablename in ('source_versions', 'knowledge_chunks', 'chunk_embeddings', 'extraction_artifacts', 'ingestion_jobs')
+              and (qual like '%chunk_is_readable%' or qual like '%source_version_is_readable%')),
+  'extraction_artifacts',
+  '33a the search policies and the two status policies check access once per row, not twice');
 
 -- ---------------------------------------------------------------- 34-40 the helper predicates
 select is(has_function_privilege('anon', 'public.source_version_content_is_readable(uuid)', 'execute'), false,
