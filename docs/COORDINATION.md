@@ -170,6 +170,7 @@ One file per packet under `supabase/tests/database/`. Claim a new number in the 
 | 088 | `088_list_knowledge_submissions` | T-302b ([#307](https://github.com/TerraOI/TerraOI/issues/307); own list and reviewer queue, ADR-0017) |
 | 090 | `090_eval_cases_and_runs` | T-312 |
 | 091 | `091_eval_case_review_read` | T-312 ([#306](https://github.com/TerraOI/TerraOI/issues/306), for T-303; ADR-0016) |
+| 092 | `092_eval_evidence_binding` | T-312 ([#674](https://github.com/TerraOI/TerraOI/issues/674); ADR-0018) |
 | 095 | `095_budgets_and_run_audit` | T-313 |
 | 096 | `096_run_audit_store` | T-313 (durable run audit, [#297 ruling](https://github.com/TerraOI/TerraOI/issues/297#issuecomment-7963903218) D-9) |
 | 097 | `097_budget_concurrent_reserve` | T-313 ([#723](https://github.com/TerraOI/TerraOI/issues/723): `reserve_v1` called from several sessions at once through `dblink`; commits three synthetic tenants and deletes them again) |
