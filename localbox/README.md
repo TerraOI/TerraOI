@@ -38,6 +38,7 @@ This folder does **not** ship an OCR binary and does not add an npm OCR engine d
 2. Set `OCR_COMMAND` to a shell command that:
    - reads **document bytes on stdin**
    - writes **JSON on stdout** — either an artifact array, or `{ "artifacts": [ … ] }` matching `ArtifactInput` (`artifactIndex`, `bodyText`, optional `locator` / `confidence` / `notes`). The site wrapper maps its engine's score onto 0..1 so that 0.6 means "a reviewer should look".
+   - **leaves blank pages out.** One artifact with an empty `bodyText` fails the whole document, and three such documents in a row stop the box. Blank backs are common in two-sided scans. The `artifactIndex` values must differ but may have gaps. For a document with no text at all, print `{"ok":false,"abortReason":"quality_failed"}` and exit `0`: the job ends as `quality_failed` and does not count towards the three failures below.
    - exits with one of these codes:
 
      | Engine exit code | Meaning | What the box does |

@@ -374,15 +374,18 @@ select is((select count(*)::int from public.eval_results where case_id = 'e30600
           || (select count(*)::int from public.eval_reviews where case_id = 'e3060000-0000-4000-8000-000000000002')::text, '0/2',
   '47 its run evidence, which can quote the source, is hidden; its reviews are not');
 create temp table t_superseded_run on commit drop as
-  select pg_temp.record_result('e3060000-0000-4000-8000-000000000011', 'synth-corpus-091-superseded') as outcome;
+  select pg_temp.record_result('e3060000-0000-4000-8000-000000000011', 'synth-corpus-091-superseded') || '/'
+         || pg_temp.record_audit('e3060000-0000-4000-8000-000000000011', 'synth-corpus-091-superseded') as outcome;
 create temp table t_superseded_visible on commit drop as
   select count(*) as n from public.eval_results where case_id = 'e3060000-0000-4000-8000-000000000011';
 reset role;
 select is(
   (select t.outcome from t_superseded_run t) || '/' || (select v.n from t_superseded_visible v) || '/'
   || (select count(*) from public.eval_results x join public.eval_runs r on r.id = x.run_id
-       where r.corpus_generation = 'synth-corpus-091-superseded')::text,
-  'ok/0/1', '68 a run whose case was superseded meanwhile is saved, and its result is stored but hidden (#834)');
+       where r.corpus_generation = 'synth-corpus-091-superseded')::text
+  || '/' || (select count(*) from public.eval_audit_attempts x join public.eval_runs r on r.id = x.run_id
+              where r.corpus_generation = 'synth-corpus-091-superseded')::text,
+  'ok/ok/0/1/1', '68 a run whose case was superseded meanwhile is saved with its audit attempt, and its result is stored but hidden (#834)');
 select pg_temp.as_user('00000000-0000-4000-8000-0000000000a2');
 select is(pg_temp.listed() || '/' || pg_temp.selected() || '/' || pg_temp.details('e3060000-0000-4000-8000-000000000002')::text
           || pg_temp.details('e3060000-0000-4000-8000-000000000011')::text, '01,04,09,16/01,04,09,16/00',
@@ -538,15 +541,18 @@ select is(
   'drafted/revoked/23514: the source of this case is no longer current/none',
   '55 a Site A reviewer opens a case whose Site A source was revoked, and can neither approve nor export it');
 create temp table t_revoked_run on commit drop as
-  select pg_temp.record_result('e3060000-0000-4000-8000-000000000011', 'synth-corpus-091-revoked') as outcome;
+  select pg_temp.record_result('e3060000-0000-4000-8000-000000000011', 'synth-corpus-091-revoked') || '/'
+         || pg_temp.record_audit('e3060000-0000-4000-8000-000000000011', 'synth-corpus-091-revoked') as outcome;
 create temp table t_revoked_visible on commit drop as
   select count(*) as n from public.eval_results where case_id = 'e3060000-0000-4000-8000-000000000011';
 reset role;
 select is(
   (select t.outcome from t_revoked_run t) || '/' || (select v.n from t_revoked_visible v) || '/'
   || (select count(*) from public.eval_results x join public.eval_runs r on r.id = x.run_id
-       where r.corpus_generation = 'synth-corpus-091-revoked')::text,
-  'ok/0/1', '69 and so is one whose source was revoked');
+       where r.corpus_generation = 'synth-corpus-091-revoked')::text
+  || '/' || (select count(*) from public.eval_audit_attempts x join public.eval_runs r on r.id = x.run_id
+              where r.corpus_generation = 'synth-corpus-091-revoked')::text,
+  'ok/ok/0/1/1', '69 and so is one whose source was revoked');
 select pg_temp.as_user('00000000-0000-4000-8000-0000000000a2');
 select is(pg_temp.record_result('e3060000-0000-4000-8000-000000000011', 'synth-corpus-091-withheld'),
   pg_temp.record_result('e3069999-0000-4000-8000-000000000099', 'synth-corpus-091-withheld'),
