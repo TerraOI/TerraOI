@@ -49,9 +49,10 @@ export type RefusalKey = z.infer<typeof RefusalKey>;
  * JavaScript in the Worker, so a missed conversion helper cannot drift the locator, and a quote
  * crossing a non-BMP character (a surrogate pair) slices back to itself on both sides.
  *
- * SQL never computes one. A database function such as `search_corpus_v1` or `exact_lookup_v1`
- * returns text; the Worker fills this field (pass 1 derives it, see
- * `src/platform/gateway/verify-binding.ts`). A span the model authored is not representable here,
+ * SQL does not compute one for an answer. A database function such as `search_corpus_v1` or
+ * `exact_lookup_v1` returns text; the Worker fills this field (pass 1 derives it, see
+ * `src/platform/gateway/verify-binding.ts`). The one exception is `approve_eval_case_with_evidence_v1`,
+ * which derives the span of an approved eval case in the same unit (ADR-0018 amends ADR-0008). A span the model authored is not representable here,
  * because the compose candidate schema carries no span at all.
  */
 const EvidenceSpan = z

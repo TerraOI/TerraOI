@@ -2,7 +2,7 @@ import type { DataClass } from "@/contracts/data-class";
 import type { ProviderKey } from "@/contracts/keys";
 import type { TaskClass } from "@/contracts/provider-route";
 
-import type { ProviderEndpoint } from "./config";
+import { MAX_QUOTA_HOLD_MS, type ProviderEndpoint } from "./config";
 import type { EmbeddingAdapter } from "./embed";
 
 /**
@@ -84,7 +84,14 @@ export type AdapterCallOutcome =
       finishReason: "stop" | "length" | "unknown";
       usage?: { inputUnits: number; outputUnits: number };
     }
-  | { ok: false; kind: ProviderFailureKind; possiblyBilled: boolean; statusCode?: number };
+  | {
+      ok: false;
+      kind: ProviderFailureKind;
+      possiblyBilled: boolean;
+      statusCode?: number;
+      /** With `rate_limited`: how long the provider said to stay away; absent means it did not say. */
+      quotaHoldMs?: number;
+    };
 
 type FinishReason = Extract<AdapterCallOutcome, { ok: true }>["finishReason"];
 
@@ -155,6 +162,33 @@ export function classifyStatus(
   // A request this provider refuses (bad shape, unknown model, quota policy) is a provider-side
   // rejection: advance the chain, and assume nothing was generated.
   return { kind: "provider_denied", possiblyBilled: false };
+}
+
+/**
+ * The window a `Retry-After` header names, as seconds or as an HTTP date. Anything else is no answer:
+ * the configured window then applies. The circuit book caps it (#533).
+ */
+function retryAfterMs(response: Response): number | undefined {
+  const value = response.headers.get("retry-after")?.trim() ?? "";
+  if (/^\d+$/.test(value)) return Number(value) * 1_000;
+  const at = /^[A-Z][a-z]{2}, /.test(value) ? Date.parse(value) : Number.NaN;
+  return Number.isNaN(at) ? undefined : Math.max(0, at - Date.now());
+}
+
+type FailedOutcome = Extract<AdapterCallOutcome, { ok: false }>;
+
+/** The outcome of a refused HTTP reply: its class, its status and, for a 429, the window it named. */
+function httpFailure(
+  response: Response,
+  failure: Pick<FailedOutcome, "kind" | "possiblyBilled" | "quotaHoldMs">,
+): FailedOutcome {
+  const quotaHoldMs = failure.quotaHoldMs ?? (failure.kind === "rate_limited" ? retryAfterMs(response) : undefined);
+  return {
+    ok: false,
+    ...failure,
+    statusCode: response.status,
+    ...(quotaHoldMs === undefined ? {} : { quotaHoldMs }),
+  };
 }
 
 function classifyThrown(error: unknown): { kind: ProviderFailureKind; possiblyBilled: boolean } {
@@ -277,7 +311,7 @@ export function createLocalBoxAdapter(options: LocalBoxAdapterOptions): Provider
       if ("failure" in response) return { ok: false, ...response.failure };
 
       const body = await readOutcomeText(response);
-      if (!response.ok) return { ok: false, ...classifyStatus(response.status, body), statusCode: response.status };
+      if (!response.ok) return httpFailure(response, classifyStatus(response.status, body));
 
       const completion = asRecord(parseJson(body));
       const choice = asRecord(Array.isArray(completion?.["choices"]) ? completion["choices"][0] : undefined);
@@ -352,7 +386,7 @@ export function createWorkersAiAdapter(options: WorkersAiAdapterOptions): Provid
       if ("failure" in response) return { ok: false, ...response.failure };
 
       const body = await readOutcomeText(response);
-      if (!response.ok) return { ok: false, ...classifyStatus(response.status, body), statusCode: response.status };
+      if (!response.ok) return httpFailure(response, classifyStatus(response.status, body));
 
       const envelope = asRecord(parseJson(body));
       if (envelope === undefined) return { ok: false, kind: "invalid_output", possiblyBilled: true };
@@ -471,7 +505,7 @@ export function createWorkersAiEmbeddingAdapter(options: WorkersAiEmbeddingAdapt
  *   an adapter ignoring that and using its own default, so the value goes on the wire verbatim and a
  *   request naming no model sends nothing.
  * * **repeat the provider's error body.** An Anthropic error carries a `message` that can name a key,
- *   an internal host or a fragment of the prompt. Its `type` classifies; its `message` stops here.
+ *   an internal host or a fragment of the prompt. It is read only to classify, and stops here.
  *
  * It also registers **no `health()`**: a probe against a billed Messages endpoint spends the same
  * quota an answer needs, and passive F37 checks are T-314. `workers_ai` is registered without one for
@@ -499,16 +533,46 @@ export interface ClaudeAdapterOptions {
   fetchImpl?: FetchImpl;
 }
 
+/** The `error.details.error_code` of a 429 for the organization's monthly spend cap (#533). */
+const SPEND_CAP_ERROR_CODE = "enforced_spend_limit_reached";
+
+/**
+ * The openings of the 400s Anthropic documents as being about the account, not the request (#636;
+ * "Rate limits" page, read 2026-12-23). Matched only at the start of the message, so text quoted from
+ * a request cannot match. If the wording changes, the 400 is `invalid_request` again.
+ */
+const SPEND_LIMIT_MESSAGES = [
+  "You have reached your specified API usage limits",
+  "You have reached your specified workspace API usage limits",
+];
+const RETENTION_REQUIRED_MESSAGE =
+  "In order to access this model, your organization or workspace must have data retention enabled";
+
 /**
  * Anthropic's own error discriminator beats a bare status where they disagree: a 400 can mean our
- * request was malformed, our prompt was over the window, or the account is out of standing, and those
+ * request was malformed, our prompt was over the window, or the account cannot be served, and those
  * three need three different answers. An unrecognised type falls back to the shared status rule.
+ * `observedMessage` is untrusted provider output: classify, never return.
  */
 function claudeFailure(
   status: number,
   errorType: string | undefined,
+  errorCode: unknown,
   observedMessage: string,
-): { kind: ProviderFailureKind; possiblyBilled: boolean } {
+): Pick<FailedOutcome, "kind" | "possiblyBilled" | "quotaHoldMs"> {
+  const spendLimitReached =
+    (status === 429 && errorCode === SPEND_CAP_ERROR_CODE) ||
+    (status === 400 &&
+      errorType === "invalid_request_error" &&
+      SPEND_LIMIT_MESSAGES.some((opening) => observedMessage.startsWith(opening)));
+  if (spendLimitReached) return { kind: "rate_limited", possiblyBilled: false, quotaHoldMs: MAX_QUOTA_HOLD_MS };
+  if (
+    status === 400 &&
+    errorType === "invalid_request_error" &&
+    observedMessage.startsWith(RETENTION_REQUIRED_MESSAGE)
+  ) {
+    return { kind: "provider_denied", possiblyBilled: false };
+  }
   if (errorType === "rate_limit_error" || status === 429) return { kind: "rate_limited", possiblyBilled: false };
   if (errorType === "overloaded_error" || status >= 500) return { kind: "server_error", possiblyBilled: true };
   if (errorType === "authentication_error" || errorType === "permission_error" || status === 401 || status === 403) {
@@ -584,7 +648,8 @@ export function createClaudeAdapter(options: ClaudeAdapterOptions): ProviderAdap
         const error = asRecord(envelope?.["error"]);
         const errorType = typeof error?.["type"] === "string" ? (error["type"] as string) : undefined;
         const message = typeof error?.["message"] === "string" ? (error["message"] as string) : body;
-        return { ok: false, ...claudeFailure(response.status, errorType, message), statusCode: response.status };
+        const errorCode = asRecord(error?.["details"])?.["error_code"];
+        return httpFailure(response, claudeFailure(response.status, errorType, errorCode, message));
       }
 
       const completion = asRecord(parseJson(body));
@@ -691,7 +756,7 @@ async function completeOpenAiCompatibleChat(options: {
 
   const body = await readOutcomeText(response);
   if (!response.ok) {
-    return { ok: false, ...classifyStatus(response.status, body), statusCode: response.status };
+    return httpFailure(response, classifyStatus(response.status, body));
   }
 
   const completion = asRecord(parseJson(body));

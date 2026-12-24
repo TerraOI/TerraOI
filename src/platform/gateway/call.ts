@@ -29,6 +29,7 @@ import type {
 } from "./adapters";
 import type { GatewayConfiguration } from "./config";
 import type { HealthWriter } from "./circuit";
+import { estimateInputUnits } from "./input-estimate";
 import { hasRepeatedKey } from "./json-keys";
 import type { ProviderSwitchReader, ProviderSwitchState } from "./provider-switch";
 import {
@@ -53,15 +54,6 @@ import {
 /** Employee-visible. Names no provider, model, tenant or reason an employee could probe with (§9.3). */
 export const UNAVAILABLE_MESSAGE =
   "The assistant could not answer this question right now. Please try again shortly.";
-
-/** A conservative pre-call estimate in units, so free-tier exhaustion is predicted, not discovered (§12.3). */
-function estimateInputUnits(messages: readonly ModelMessage[]): number {
-  const chars = messages.reduce(
-    (total, message) => total + message.text.length,
-    0,
-  );
-  return Math.ceil((chars / 4) * 1.1);
-}
 
 export interface MeterPort {
   /** F19 reservation before the call. Throwing means the authority is unavailable → fail closed. */
@@ -179,8 +171,9 @@ export interface GatewayDeps {
   providerSwitches: ProviderSwitchReader;
   /**
    * Optional F19 free-tier unit book (T-313). When set, a free provider whose conservative max
-   * would exhaust the allowance is skipped and marked quota-exhausted so the next paid tier is
-   * reserved before it is called — never discovered by a 429 (§12.3).
+   * would exhaust the allowance is skipped, and marked quota-exhausted for a window unless only
+   * calls in flight cause the shortfall (#533), so the next paid tier is reserved before it is
+   * called — never discovered by a 429 (§12.3).
    */
   freeAllowances?: FreeAllowanceBook;
   /**
@@ -490,7 +483,7 @@ export async function callModelGateway<T>(
 
   if (decision.eligible.length === 0) return fail("no_eligible_provider");
 
-  const maxInputUnits = estimateInputUnits(input.messages);
+  const maxInputUnits = estimateInputUnits(input.messages.map((message) => message.text));
   let previousPosition: number | undefined;
   let advanceReason: TierChangeReason | undefined;
 
@@ -544,8 +537,8 @@ export async function callModelGateway<T>(
         providerKey: entry.providerKey,
         maxUnits,
         eligibleChainAfterCurrent: afterCurrent,
-        setQuotaExhausted: (providerKey, exhausted) => {
-          deps.health.noteQuotaExhausted(providerKey, exhausted);
+        setQuotaExhausted: (providerKey) => {
+          deps.health.noteQuotaExhausted(providerKey, clock());
         },
       });
       if (freePlan.skipFreeProvider) {
@@ -749,7 +742,7 @@ export async function callModelGateway<T>(
     finishFree(outcome.possiblyBilled ? null : 0);
     deps.health.recordFailure(entry.providerKey, clock(), kind);
     if (kind === "rate_limited")
-      deps.health.noteQuotaExhausted(entry.providerKey, true);
+      deps.health.noteQuotaExhausted(entry.providerKey, clock(), outcome.quotaHoldMs);
     if (!metered) return fail("budget_authority_unavailable");
     previousPosition = entry.chainPosition;
     advanceReason = FAILURE_TO_PROGRESS_REASON[kind];
@@ -771,6 +764,16 @@ async function reconcile(
 ): Promise<boolean> {
   const usage = outcome.ok ? outcome.usage : undefined;
   const outcomeKind = usage === undefined ? whenUnknown : "settled";
+  const reservedInputUnits = attempt.reservedUnits.maxInputUnits;
+  if (usage !== undefined && usage.inputUnits > reservedInputUnits) {
+    // #637: the estimate was too low for this text. Numbers and names only, never the text.
+    console.error("gateway input estimate too low", {
+      providerKey: attempt.providerKey,
+      model: attempt.model,
+      reservedInputUnits,
+      reportedInputUnits: usage.inputUnits,
+    });
+  }
   try {
     await deps.meter.reconcile({
       attemptId: attempt.attemptId,

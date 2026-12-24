@@ -7,6 +7,7 @@ import type { TenantContext } from "@/contracts/tenant-context";
 import { submissionUnavailableResponse } from "@/platform/knowledge/submission-adapters";
 import { handleReviewSubmission, type SubmissionDeps } from "@/platform/knowledge/submission-handlers";
 import type { KnowledgeSubmissionItem } from "@/platform/knowledge/submission-list";
+import type { KnowledgeSubmissionNames } from "@/platform/knowledge/submission-names";
 import type { SubmissionRpcFailureKind } from "@/platform/knowledge/submission-rpc";
 import type { TenantFailureReason } from "@/platform/tenancy/resolve-tenant-context";
 
@@ -70,6 +71,102 @@ describe("SubmissionQueue: what a reviewer sees", () => {
     }
     expect(card(/Library/).getByText("Whole workspace")).toBeTruthy();
     expect(card(/Library/).getByText("None")).toBeTruthy();
+  });
+
+  describe("names (#824)", () => {
+    const HIDDEN = "c0000000-0000-4000-8000-000000000002";
+    const named = (over: Partial<KnowledgeSubmissionNames> = {}): KnowledgeSubmissionNames => ({
+      submissionId: A,
+      authorName: "Company1 Field",
+      projectName: "Site A survey",
+      citedSources: [
+        { sourceVersionId: VERSION, readable: true, sourceTitle: "synthetic-manual.pdf", sourceKind: "upload", versionNumber: 2 },
+        { sourceVersionId: HIDDEN, readable: false, sourceTitle: null, sourceKind: null, versionNumber: null },
+      ],
+      ...over,
+    });
+
+    it("shows the author's and the project's names in the review queue", () => {
+      render(<SubmissionQueue owner="member-a" load={ready(item())} names={[named()]} />);
+      const scope = card(/Site A notes/);
+      expect(scope.getByText("Company1 Field")).toBeTruthy();
+      expect(scope.getByText("Site A survey")).toBeTruthy();
+      expect(body()).not.toContain(`User id ${AUTHOR}`);
+      expect(body()).not.toContain(`Project id ${PROJECT}`);
+    });
+
+    it("shows a readable cited version's source title, and no title for one the reviewer may not read", () => {
+      const { container } = render(
+        <SubmissionQueue
+          owner="member-a"
+          load={ready(item({ citedSourceVersionIds: [VERSION, HIDDEN] }))}
+          names={[named()]}
+        />,
+      );
+      const scope = card(/Site A notes/);
+      expect(scope.getByText(/synthetic-manual\.pdf/)).toBeTruthy();
+      expect(scope.getByText(/Source not available to you/)).toBeTruthy();
+      expect(container.querySelector("a")).toBeNull();
+    });
+
+    it("names a readable source that has no stored title by its kind", () => {
+      render(
+        <SubmissionQueue
+          owner="member-a"
+          load={ready(item())}
+          names={[
+            named({
+              citedSources: [
+                { sourceVersionId: VERSION, readable: true, sourceTitle: null, sourceKind: "note", versionNumber: 1 },
+              ],
+            }),
+          ]}
+        />,
+      );
+      expect(card(/Site A notes/).getByText("Note, version 1")).toBeTruthy();
+    });
+
+    it("does not show a title for a cited version the names read did not return", () => {
+      render(
+        <SubmissionQueue
+          owner="member-a"
+          load={ready(item({ citedSourceVersionIds: [HIDDEN] }))}
+          names={[named({ citedSources: [] })]}
+        />,
+      );
+      expect(card(/Site A notes/).getByText(/Source not available to you/)).toBeTruthy();
+      expect(body()).not.toContain("synthetic-manual.pdf");
+    });
+
+    it("keeps the author id when the names read succeeds without a name", () => {
+      render(<SubmissionQueue owner="member-a" load={ready(item())} names={[named({ authorName: null })]} />);
+      expect(card(/Site A notes/).getByText(`Name not available (user id ${AUTHOR})`)).toBeTruthy();
+      expect(body()).not.toContain("Name not recorded");
+    });
+
+    it("keeps the project id when the names read succeeds without a project name", () => {
+      render(<SubmissionQueue owner="member-a" load={ready(item())} names={[named({ projectName: null })]} />);
+      expect(card(/Site A notes/).getByText(`Project name unavailable (${PROJECT})`)).toBeTruthy();
+    });
+
+    it("renders a hostile source title as plain text", () => {
+      const hostile = '<img src=x onerror="alert(1)">';
+      const { container } = render(
+        <SubmissionQueue
+          owner="member-a"
+          load={ready(item())}
+          names={[
+            named({
+              citedSources: [
+                { sourceVersionId: VERSION, readable: true, sourceTitle: hostile, sourceKind: "upload", versionNumber: 1 },
+              ],
+            }),
+          ]}
+        />,
+      );
+      expect(body()).toContain(hostile);
+      expect(container.querySelector("img")).toBeNull();
+    });
   });
 
   it("labels a note saved from chat as text from the chat, not as a checked answer (#747 N1)", () => {

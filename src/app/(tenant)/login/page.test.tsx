@@ -34,6 +34,7 @@ vi.mock("@/platform/identity/adapters", () => ({
 
 import type { LoginViewPorts } from "@/platform/identity/login-view";
 import { issueSession } from "@/platform/identity/session";
+import { handleSignOut } from "@/platform/identity/sign-out";
 import { createTokenCipher, type SessionStore, type StoredSession } from "@/platform/identity/session-store";
 
 import LoginPage, { loginPageRequest, renderLoginSurface } from "./page";
@@ -386,7 +387,7 @@ describe("LoginPage → real buildLoginView composition", () => {
     expect(screen.getByLabelText("Work email").closest("form")?.getAttribute("action")).toBe("/auth/magic-link");
   });
 
-  it("a live session with no membership row is what reaches no-access", async () => {
+  it("a live session with no membership row is what reaches no-access, which offers only sign-out (#551)", async () => {
     const store = memoryStore();
     const session = await issueSession({
       userId: OUTSIDER,
@@ -403,7 +404,27 @@ describe("LoginPage → real buildLoginView composition", () => {
       cookie: `${session.cookie.name}=${session.cookie.value}`,
     });
     expect(screen.getByRole("heading", { name: "No access" })).toBeTruthy();
-    expectNoPostingSurface();
+    expect(screen.queryByLabelText("Work email")).toBeNull();
+    expect(screen.queryByLabelText("Password")).toBeNull();
+    expect(screen.queryByText("Sign in with Microsoft")).toBeNull();
+    expect([...document.querySelectorAll("form")].map((form) => form.getAttribute("action"))).toEqual(["/auth/sign-out"]);
+
+    // The page's own token ends the session, and the browser is sent back to sign in.
+    const csrf = (document.querySelector('input[name="csrf_token"]') as HTMLInputElement).value;
+    const response = await handleSignOut({
+      request: new Request("https://company1.terraoi.app/auth/sign-out", {
+        method: "POST",
+        headers: {
+          origin: "https://company1.terraoi.app",
+          "content-type": "application/x-www-form-urlencoded",
+          cookie: `${session.cookie.name}=${session.cookie.value}`,
+        },
+        body: new URLSearchParams({ csrf_token: csrf }).toString(),
+      }),
+      ports: fakePorts({ sessionStore: () => store }),
+    });
+    expect(response.status).toBe(303);
+    expect((await store.find({ sessionKey: session.sessionKey, host: "company1.terraoi.app", now: NOW }))?.revokedAt).toBe(NOW);
   });
 
   it("a host lookup failure renders unavailable with no form that would post into it", async () => {
