@@ -154,6 +154,37 @@ describe("DocumentReview full text (#848)", () => {
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: /^Read the full text: synthetic\.pdf/ })));
   });
 
+  it("shows an error, and keeps the page on screen, when the answer is for another reading page (#887)", async () => {
+    render(<DocumentReview items={[item]} hasMore={false} />);
+    press(/^Read the full text: synthetic\.pdf/);
+    await waitFor(() => expect(text()).toContain("Page one text."));
+    fetchMock.mockResolvedValueOnce(Response.json(pages[2]));
+    press(/^Next page/);
+    expect((await screen.findByRole("alert")).textContent).toMatch(/could not be read/);
+    expect(text()).toContain("Page one text.");
+    expect(text()).not.toContain("Page three text.");
+  });
+
+  it("asks for nothing before the first reading page (#887)", async () => {
+    render(<DocumentReview items={[item]} hasMore={false} />);
+    press(/^Read the full text: synthetic\.pdf/);
+    await waitFor(() => expect(text()).toContain("Page one text."));
+    expect(screen.getByRole("button", { name: /^Previous page/ }).getAttribute("aria-disabled")).toBe("true");
+    press(/^Previous page/);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks for nothing after the last reading page (#887)", async () => {
+    render(<DocumentReview items={[item]} hasMore={false} />);
+    press(/^Read the full text: synthetic\.pdf/);
+    await waitFor(() => expect(text()).toContain("Page one text."));
+    press(/^Page 3/);
+    await waitFor(() => expect(text()).toContain("Page three text."));
+    expect(screen.getByRole("button", { name: /^Next page/ }).getAttribute("aria-disabled")).toBe("true");
+    press(/^Next page/);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it("says so when the full text cannot be read", async () => {
     fetchMock.mockResolvedValue(Response.json({ error: { code: "forbidden", message: "server text" } }, { status: 403 }));
     render(<DocumentReview items={[item]} hasMore={false} />);
