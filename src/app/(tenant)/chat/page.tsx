@@ -6,6 +6,7 @@ import { chatHistoryStore, readChatHistory } from "@/platform/chat/conversation-
 import { chatPickerCatalog, readExpertPicker } from "@/platform/chat/expert-picker";
 import { LOGIN_PATH } from "@/platform/identity/http-response";
 import { transcriptTurns } from "@/platform/chat/transcript";
+import { MAX_QUERY_CHARS } from "@/platform/retrieval/search-corpus";
 
 import { ChatWorkspace } from "./chat-workspace";
 import styles from "./chat.module.css";
@@ -80,7 +81,13 @@ export default async function ChatPage({
         Ask about the documents your workspace has made available to you. Answers arrive only after
         they have been checked against those documents.
       </p>
-      <ChatWorkspace conversations={history.conversations} experts={experts} notice={history.notice} initial={initial} />
+      <ChatWorkspace
+        conversations={history.conversations}
+        experts={experts}
+        notice={history.notice}
+        initial={initial}
+        maxQuestionChars={MAX_QUERY_CHARS}
+      />
     </section>
   );
 }

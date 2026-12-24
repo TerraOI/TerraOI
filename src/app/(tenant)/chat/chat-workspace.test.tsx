@@ -37,6 +37,12 @@ function ask(view: { container: HTMLElement }) {
   fireEvent.click(view.container.querySelector('button[type="submit"]') as HTMLButtonElement);
 }
 
+it("gives the panel the question limit the server sent (#681)", () => {
+  const view = render(<ChatWorkspace conversations={[]} experts={EXPERTS} notice={null} maxQuestionChars={5} />);
+  fireEvent.change(view.container.querySelector("textarea") as HTMLTextAreaElement, { target: { value: "sixsix" } });
+  expect(screen.getByText("6 of 5 characters")).toBeTruthy();
+});
+
 describe("conversation history (#659 item 1)", () => {
   it("offers New conversation even when there is no history yet", () => {
     render(<ConversationHistory conversations={[]} activeId={null} />);
@@ -49,7 +55,7 @@ describe("conversation history (#659 item 1)", () => {
   it("refreshes the server-rendered list once, after an answer is delivered", async () => {
     const channel = createFrameChannel();
     vi.stubGlobal("fetch", async () => sseResponse(channel).response);
-    const view = render(<ChatWorkspace conversations={[]} experts={EXPERTS} notice={null} />);
+    const view = render(<ChatWorkspace conversations={[]} experts={EXPERTS} notice={null} maxQuestionChars={2000} />);
     ask(view);
     // The question is shown and the stream is open: nothing is stored as an answer yet.
     await screen.findByText("Was grid four surveyed twice?");
@@ -70,7 +76,7 @@ describe("conversation history (#659 item 1)", () => {
         headers: { "content-type": "application/json" },
       }),
     );
-    const view = render(<ChatWorkspace conversations={[]} experts={EXPERTS} notice={null} />);
+    const view = render(<ChatWorkspace conversations={[]} experts={EXPERTS} notice={null} maxQuestionChars={2000} />);
     ask(view);
     await screen.findByText("The assistant could not answer just now.");
     expect(refresh).not.toHaveBeenCalled();
@@ -79,7 +85,7 @@ describe("conversation history (#659 item 1)", () => {
   it("does not refresh when the stream ends without an answer", async () => {
     const channel = createFrameChannel();
     vi.stubGlobal("fetch", async () => sseResponse(channel).response);
-    const view = render(<ChatWorkspace conversations={[]} experts={EXPERTS} notice={null} />);
+    const view = render(<ChatWorkspace conversations={[]} experts={EXPERTS} notice={null} maxQuestionChars={2000} />);
     ask(view);
     channel.close();
     await screen.findByText(/The connection stopped/);

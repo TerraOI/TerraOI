@@ -14,6 +14,7 @@ import type { ChatHttpDeps, ChatSessionRead } from "./http";
 import { MAX_CHAT_BODY_BYTES, chatRequest } from "./http";
 import type { ExpertCatalog } from "./deps";
 import { STORE_MESSAGE } from "./store";
+import { MAX_QUERY_CHARS } from "@/platform/retrieval/search-corpus";
 
 /**
  * The HTTP surface (packet: "a client that posts `organisationId`, `userId`, `role` or `host` gets a
@@ -32,6 +33,10 @@ const GRANT = { expertKey: KEY, serviceKey: "uav-compliance" };
 const QUESTION = "Was grid four surveyed twice?";
 /** `ChatRequest.message.text`'s limit, written out so a change to the contract is noticed here. */
 const MAX_QUESTION_CHARS = 32_000;
+
+function asking(text: string) {
+  return body({ messages: [{ role: "user", parts: [{ type: "text", text }] }] });
+}
 
 function body(overrides: Record<string, unknown> = {}) {
   return {
@@ -222,20 +227,60 @@ describe("a posted identity is refused before anything happens", () => {
   });
 
   // The contract counts characters and the cap counts bytes, so each case fills every character the
-  // contract allows with one that costs more than a byte on the wire.
+  // contract allows with one that costs more than a byte on the wire. Search takes less than the
+  // contract does (#681), so such a question is refused for its length, never as an oversized body.
   it.each([
     ["a three-byte script", "\u6d4b", 3],
     ["characters JSON escapes to two bytes", '"', 2],
     ["characters JSON escapes to six bytes", "\u0001", 6],
-  ])("accepts the longest valid question in %s", async (_label, character, bytesEach) => {
+  ])("reads the contract's longest question in %s, and refuses it as too long for search", async (_label, character, bytesEach) => {
     const question = character.repeat(MAX_QUESTION_CHARS);
-    const payload = body({ messages: [{ role: "user", parts: [{ type: "text", text: question }] }] });
+    const payload = asking(question);
     expect(new TextEncoder().encode(JSON.stringify(payload)).length).toBeGreaterThan(MAX_QUESTION_CHARS * bytesEach);
 
     const h = httpHarness();
     const result = await h.ask(payload);
-    expect(result.status).toBe(200);
-    expect(result.runDepsCalls()).toBe(1);
+    expect(result.status).toBe(400);
+    expect(result.json.error).toBe("question_too_long");
+    expect(result.runDepsCalls()).toBe(0);
+    // The longest question search takes, in the same script, is asked.
+    const accepted = await h.ask(asking(character.repeat(MAX_QUERY_CHARS)));
+    expect(accepted.status).toBe(200);
+    expect(accepted.runDepsCalls()).toBe(1);
+  });
+
+  describe("a question longer than search accepts (#681)", () => {
+    it("asks one of exactly 2,000 characters, and stores it whole", async () => {
+      const h = httpHarness();
+      const question = "x".repeat(2000);
+      const result = await h.ask(asking(question));
+      expect(result.status).toBe(200);
+      expect(JSON.stringify(h.store.calls)).toContain(question);
+    });
+
+    it("400s one of 2,001 with the ruled message, before any session, conversation, message or run", async () => {
+      const h = httpHarness();
+      const result = await h.ask(asking("x".repeat(2001)));
+      expect(result.status).toBe(400);
+      expect(result.json).toEqual({
+        error: "question_too_long",
+        message: "Your question is too long. Shorten it to 2,000 characters or fewer.",
+      });
+      expect(h.sessionCalls()).toBe(0);
+      expect(result.runDepsCalls()).toBe(0);
+      expect(h.store.calls).toEqual([]);
+    });
+
+    it("counts as search does: the trimmed text, in UTF-16 units, over every text part", async () => {
+      const h = httpHarness();
+      expect((await h.ask(asking(` \n${"x".repeat(2000)}\n `))).status).toBe(200);
+      // An emoji is two units to search's own check, although the database counts it as one.
+      expect((await h.ask(asking("\u{1F600}".repeat(1000)))).status).toBe(200);
+      expect((await h.ask(asking("\u{1F600}".repeat(1001)))).json.error).toBe("question_too_long");
+      const halves = ["x".repeat(1000), "x".repeat(1000)].map((text) => ({ type: "text", text }));
+      // The two parts are joined with a line break, which makes 2,001.
+      expect((await h.ask(body({ messages: [{ role: "user", parts: halves }] }))).json.error).toBe("question_too_long");
+    });
   });
 
   it("413s a body one byte over the cap, and accepts one exactly at it", async () => {
