@@ -70,13 +70,12 @@ CI's `verify` job, green on main `c39211aa` ([run
 - [x] negative: for `verify` the first eligible provider is **Claude**, and no local-box verifier is
       selected before an F35-passing second model is configured on the box (#9)
       — `route.test.ts:329`, `:348`
-- [ ] negative: `verify` never selects the provider that composed the answer, and never a tier
+- [x] negative: `verify` never selects the model that composed the answer
+      ([#818](https://github.com/TerraOI/TerraOI/issues/818)), and never a tier
       below `minVerifierTier`; with no eligible verifier, `requirement` claims are withheld and the
       answer degrades to `partial`
-      — not ticked: the wording is out of date. Plan §12.4 (e) and the code (`route.ts:217`) exclude the
-      *model* that composed the answer, not its provider. Proven: that rule and the tier floor
-      `route.test.ts:377`, `:394`; withheld and `partial` `src/platform/agents/compose.test.ts:777`,
-      `:932`
+      — the composer-model rule and the tier floor `route.test.ts:377`, `:394`; withheld and `partial`
+      `src/platform/agents/compose.test.ts:777`, `:932`
 - [x] advance on connection failure, timeout, 429, 5xx, context overflow and invalid structured
       output; a circuit opens after repeated failures and closes after a successful health check
       — `call.test.ts:174` (one case per kind); `circuit.test.ts:14`, `:43`; `route.test.ts:443`
