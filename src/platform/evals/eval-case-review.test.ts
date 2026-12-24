@@ -138,7 +138,7 @@ describe("getEvalCaseReview", () => {
     expect(sent[0]?.body).toEqual({ p_organisation_id: ORG, p_case_id: CASE_ID });
   });
 
-  it.each(["none", "revoked", "superseded"])("says when the case's source is %s", async (state) => {
+  it.each(["none", "revoked", "superseded", "evidence_outdated"])("says when the case's source state is %s", async (state) => {
     const { deps } = transport([{ ...DETAIL_ROW, source_state: state }]);
     const outcome = await getEvalCaseReview(CTX, TOKEN, CASE_ID, deps);
     expect(outcome.ok && outcome.case?.sourceState).toBe(state);

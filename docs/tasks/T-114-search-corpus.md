@@ -38,23 +38,24 @@ and plan §8.2: `p_organisation_id` (host-derived), `p_service_keys`, `p_project
 ## Acceptance tests (write first, pgTAP + unit)
 Evidence added 2026-12-22. `NNN` is `supabase/tests/database/NNN_*.test.sql`, then the pgTAP test number
 and its line. pgTAP runs only in CI's `database` job, green on main `c39211aa` ([run
-51222486206](https://github.com/TerraOI/TerraOI/actions/runs/51222486206)). All are in 037. An open box names what is still unproven.
+51222486206](https://github.com/TerraOI/TerraOI/actions/runs/51222486206)), and on main `cd88eae0` ([run
+51413050687](https://github.com/TerraOI/TerraOI/actions/runs/51413050687)). All are in 037. An open box names what is still unproven.
 
-- [ ] positive: an exact equipment model / provision number query returns the right chunk with its
-      page locator before any vector search
-      — not ticked: 037: 8-11 (`:266`-`:279`) prove it for the provision number `SQ-118` only (first,
-      from the text lane alone, ahead of the vector lane's first, with page 18); no test queries an
-      equipment model. Both lanes run in the same call, so "before any vector search" is proven as
-      ranking only, and that wording needs the supervisor
+- [x] positive: an exact equipment model / provision number query returns the right chunk with its
+      page locator, ranked ahead of every vector-lane result ([#818](https://github.com/TerraOI/TerraOI/issues/818))
+      — the provision number `SQ-118` 037: 8-11 (`:266`-`:281`) (first, from the text lane alone, ahead of
+      the vector lane's first, with page 18); the equipment model `ZQX-4820K` 88-91 (`:1057`-`:1072`,
+      [#821](https://github.com/TerraOI/TerraOI/pull/821)) (first, from the text lane alone, ahead of the
+      vector lane's first, with page 42), with the mutation proof 95 (`:1116`)
 - [x] negative: the same question from another tenant returns zero rows; a project-restricted
       source is absent for a non-member and present for a member
       — 037: 20-22 (`:341`-`:349`); project audience 25-26 (`:394`, `:398`)
-- [ ] negative: with no transaction scope set the RPC raises rather than searching the whole tenant
-      — not ticked: the [#163](https://github.com/TerraOI/TerraOI/issues/163) ruling above replaced this
-      behaviour, and the box still has its first wording: with no scope set the RPC now scopes itself
-      instead of raising. Proven under the ruling: 037: it scopes itself and reads only that tenant 30
-      (`:425`), 73 (`:801`); a missing organisation is `22023` 31 (`:428`); a foreign one is `28000` 32
-      (`:431`), 74 (`:804`); a different scope already in force is refused 76 (`:829`)
+- [x] negative: a missing organisation, or one the caller does not belong to, is refused rather than
+      searched ([#818](https://github.com/TerraOI/TerraOI/issues/818))
+      — 037: a missing organisation is `22023` 31 (`:428`); a foreign one is `28000` 32 (`:431`), 74
+      (`:804`). Under the [#163](https://github.com/TerraOI/TerraOI/issues/163) ruling the RPC scopes itself
+      and reads only that tenant 30 (`:425`), 73 (`:801`); a different scope already in force is refused 76
+      (`:829`)
 - [x] negative: passing a `p_collection_ids` value the user may not read narrows to nothing — it
       never widens, and an invalid `p_project_id` is an error, not a silently dropped filter
       — 037: 29 (`:409`), 24 (`:356`); project ids 35-37 (`:493`-`:499`, `42501`)

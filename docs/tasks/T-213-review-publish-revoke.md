@@ -1,6 +1,6 @@
 # T-213 Review queue, publication policy, revoke and derived-output invalidation
 
-Lane: 2 · Week: 2 · Protected: yes (`supabase/migrations/`, `src/app/api/knowledge/`) · Depends on: T-104, T-111, T-112, T-113, T-114 · Status: in progress (wyuinline, handed back from wyu610 by the owner on 2026-12-22; wyu610 held it from 2026-12-03; open: [#400](https://github.com/TerraOI/TerraOI/pull/400); #318, #351 (review route wiring), #352, #361, #373 and #378 merged; staging evidence owed (T-004 §20.8); work before the wyu610 period also by wyuinline) — **PR-1** [#267](https://github.com/TerraOI/TerraOI/pull/267) SQL + `050`; **PR-2** [#268](https://github.com/TerraOI/TerraOI/pull/268) review API; **PR-3** [#271](https://github.com/TerraOI/TerraOI/pull/271) `review_reclass_v1` (#21); **PR-4** [#280](https://github.com/TerraOI/TerraOI/pull/280) reclass HTTP + `withTenantRpc` client (no derived-output invalidation; T-104's #178 has merged, and the invalidation slice is not started)
+Lane: 2 · Week: 2 · Protected: yes (`supabase/migrations/`, `src/app/api/knowledge/`) · Depends on: T-104, T-111, T-112, T-113, T-114 · Status: in progress (wyuinline, handed back from wyu610 by the owner on 2026-12-22; wyu610 held it from 2026-12-03; open: [#857](https://github.com/TerraOI/TerraOI/pull/857) (full text for reviewers, #848); #318, #351 (review route wiring), #352, #361, #373, #378, #400 and #839 merged; staging evidence owed (T-004 §20.8); work before the wyu610 period also by wyuinline) — **PR-1** [#267](https://github.com/TerraOI/TerraOI/pull/267) SQL + `050`; **PR-2** [#268](https://github.com/TerraOI/TerraOI/pull/268) review API; **PR-3** [#271](https://github.com/TerraOI/TerraOI/pull/271) `review_reclass_v1` (#21); **PR-4** [#280](https://github.com/TerraOI/TerraOI/pull/280) reclass HTTP + `withTenantRpc` client (no derived-output invalidation; T-104's #178 has merged, and the invalidation slice is not started)
 Plan refs: §7.2 steps 7–9, §7.5 (revocation within 60 s), §6.2, §16 (tenant/source ACL row); F13, F14, F27
 
 ## Supervisor rulings to apply (2026-12-05)
@@ -26,6 +26,7 @@ source, publication activates a complete version atomically, and a revoke stops 
   columns including `review_independent`, and the review-queue table — timestamp agreed in the daily
   sync; migrations are protected, merged migrations are never edited
 - `supabase/tests/database/050_review_publish.test.sql`, `src/platform/knowledge/*.test.ts`
+- [#848](https://github.com/TerraOI/TerraOI/issues/848): a reviewer reads a waiting document's full extracted text. Migration `20261223180000_knowledge_review_text.sql`, pgTAP slot `124`, ADR-0022. The page is [T-205](T-205-document-pages.md) / [#862](https://github.com/TerraOI/TerraOI/pull/862). Opening the uploaded file stays undecided on #848.
 
 ## Must not edit
 `src/contracts/`, merged migrations, `src/platform/chat/` and the chat tables created by
@@ -81,6 +82,8 @@ Derived-output invalidation reads the `data_class` and source-version dependency
 - [x] positive: reclass HTTP client + handlers — `reclassCollection` / `review_reclass_v1` through
       `withTenantRpc`; restricted refused at the client with the SQL message; handlers refuse origin
       mismatch / missing session and never take org from the body (**PR-4**)
+- [ ] positive: a reviewer reads a waiting document's full extracted text, page by page, and the
+      uploaded file is not opened ([#848](https://github.com/TerraOI/TerraOI/issues/848), [#857](https://github.com/TerraOI/TerraOI/pull/857), slot `124`)
 
 ## Done evidence
 `pnpm db:test` (CI `database` job where the machine has no Docker), `pnpm verify`; staging: publish one

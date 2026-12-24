@@ -79,7 +79,7 @@ reset role;
 
 set local role authenticated;
 set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
-perform public.set_tenant_scope('11111111-1111-4111-8111-111111111111');
+insert into t_out values ('a1_scope_again_' || (select count(*) from t_out), pg_temp.try_scope('11111111-1111-4111-8111-111111111111'));
 set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a3';
 insert into t_out values
   ('a3_decisions', pg_temp.decisions()),
@@ -128,7 +128,7 @@ select is(has_table_privilege('authenticated', 'public.knowledge_review_decision
 update public.source_versions set state = 'revoked' where id = '71000000-0000-4000-8000-000000000001';
 set local role authenticated;
 set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
-perform public.set_tenant_scope('11111111-1111-4111-8111-111111111111');
+insert into t_out values ('a1_scope_again_' || (select count(*) from t_out), pg_temp.try_scope('11111111-1111-4111-8111-111111111111'));
 insert into t_out values ('a1_after_revoke', pg_temp.decisions());
 reset role;
 select is((select result from t_out where case_name = 'a1_after_revoke'), '02',

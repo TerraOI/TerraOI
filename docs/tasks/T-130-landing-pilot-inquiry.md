@@ -75,12 +75,11 @@ line; pgTAP runs only in CI's `database` job. 030 has no test numbers, so its li
 - [x] positive: the landing page renders on `terraoi.app` and `www.terraoi.app`; the workspace finder turns `company1` into `https://company1.terraoi.app/`
       — `src/app/page.test.tsx:48`; `workspace.test.ts:5`;
       `src/components/site/workspace-finder.test.tsx:17`
-- [ ] negative: the landing page on `company1.terraoi.app`, `admin.terraoi.app` or an unknown host renders the generic not-recognized page; the route on those hosts returns `404`
-      — not ticked: since #530, `/` on a live tenant host redirects to `/chat`
-      (`src/app/page.test.tsx:74`), so the `company1.terraoi.app` clause no longer holds as written.
-      Proven: the admin host, an unknown host and a host with no tenant get the not-recognized page
+- [x] negative: the landing page on `admin.terraoi.app` or an unknown host renders the generic not-recognized page; the route on those hosts returns `404`; a live tenant host redirects to `/chat` ([#818](https://github.com/TerraOI/TerraOI/issues/818))
+      — the admin host, an unknown host and a host with no tenant get the not-recognized page
       `src/app/page.test.tsx:54`, `:82`; the route is `404` off the platform hosts
-      `handle-pilot-inquiry.test.ts:49`, `:171`
+      `handle-pilot-inquiry.test.ts:49`, `:171` (`platform-host.test.ts:7`: `admin.terraoi.app` and unknown
+      hosts are not platform hosts); a live tenant host redirects to `/chat` `src/app/page.test.tsx:74`
 - [x] negative: wrong `Origin` → `403`; body over 8 KB → `413`; unknown key, over-length field, bad email, empty `services`, unacknowledged privacy, filled honeypot → `400` each
       — `handle-pilot-inquiry.test.ts:54`, `:69`, `:74`, `:92` (a parse failure is `400`); each named
       input fails the parse `pilot-inquiry.test.ts:41`
