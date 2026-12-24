@@ -234,6 +234,9 @@ select is_empty($$
            ('public.chat_load_conversation_v1(uuid, uuid)'::regprocedure),
            ('public.chat_list_conversations_v1(uuid, integer)'::regprocedure),
            ('public.chat_get_run_v1(uuid, uuid)'::regprocedure),
+           -- T-213 (`20261224020000_withhold_revoked_answer.sql`, #555): the messages policy evaluates it as
+           -- the querying member. It answers only about the caller's own runs (129 tests 13, 14 and 21).
+           ('public.chat_run_answer_withheld(uuid)'::regprocedure),
            ('public.invite_member_v1(uuid, text, uuid)'::regprocedure),
            -- T-201 (`20261209210000_identity_methods.sql`, #179 B5, #186): the invite claim. Keys on
            -- `auth.uid()` and the caller's verified `auth.users` email; does not scope, because the
@@ -280,6 +283,8 @@ select is_empty($$
            -- T-312 (`20261223220000_eval_evidence_binding.sql`, #674, ADR-0018): approve a case with evidence
            -- (`p_organisation_id` first). Its three helpers are granted to nobody. 092.
            ('public.approve_eval_case_with_evidence_v1(uuid, uuid, jsonb)'::regprocedure),
+           -- `20261223230000_eval_evidence_reads.sql`: a published document's chunks, for picking a quote. 093.
+           ('public.read_eval_source_chunks_v1(uuid, uuid, integer, integer, uuid, integer)'::regprocedure),
            -- T-302b PR-1 (`20261126120000_knowledge_submissions.sql`): F15 submit / review / withdraw.
            -- T-302b / #835 (`20261223210000_submission_retry.sql`, ADR-0020): replaced by this signature,
            -- which takes the optional retry id.
