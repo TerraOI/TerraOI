@@ -671,9 +671,62 @@ describe("metering every attempt (plan §12.3, F19 reserve-only)", () => {
       expect.stringMatching(/^reserve:claude:/),
       expect.stringMatching(/^reconcile:settled:/),
     ]);
-    expect(h.book.quotaExhausted("local_box")).toBe(true);
-    expect(h.book.quotaExhausted("workers_ai")).toBe(true);
+    expect(h.book.quotaExhausted("local_box", Date.now())).toBe(true);
+    expect(h.book.quotaExhausted("workers_ai", Date.now())).toBe(true);
     expect(freeAllowances.snapshot("local_box").cashCost).toBe(0);
+  });
+
+  describe("a rate-limited provider comes back after its window (issue #533)", () => {
+    const OK = JSON.stringify({ answer: "ok" });
+    const limited = (quotaHoldMs?: number): AdapterCallOutcome => ({
+      ok: false,
+      kind: "rate_limited",
+      possiblyBilled: false,
+      statusCode: 429,
+      ...(quotaHoldMs === undefined ? {} : { quotaHoldMs }),
+    });
+
+    it.each([
+      ["the configured cooldown (30 s here) when no window is named", undefined, 30_000],
+      ["the window the provider named", 5_000, 5_000],
+      ["one hour at most", 86_400_000, 3_600_000],
+    ])("is skipped for %s, then called again", async (_name, quotaHoldMs, windowMs) => {
+      let now = T0;
+      const h = harness({
+        workers_ai: [limited(quotaHoldMs), answered(OK, "hosted-beta")],
+        claude: [answered(OK, "hosted-gamma")],
+      });
+      const ask = async (at: number) => {
+        now = at;
+        const result = await callModelGateway(
+          baseInput({ chain: ["workers_ai", "claude"], nowMs: at }),
+          { ...h.deps, clock: () => now },
+        );
+        if (!result.ok) throw new Error(`expected an answer, got ${result.reason}`);
+        return result;
+      };
+      expect((await ask(T0)).providerKey).toBe("claude");
+      const inside = await ask(T0 + windowMs - 1);
+      expect(inside.providerKey).toBe("claude");
+      expect(inside.skipped).toContainEqual({ providerKey: "workers_ai", reason: "quota_exhausted" });
+      expect(adapterFor(h, "workers_ai").calls).toHaveLength(1);
+      expect((await ask(T0 + windowMs)).providerKey).toBe("workers_ai");
+    });
+
+    it("units held by a call in flight skip the free provider for this call only", async () => {
+      const freeAllowances = createFreeAllowanceBook({ allowances: { workers_ai: 1_000 } });
+      const h = harness(
+        { workers_ai: [answered(OK, "hosted-beta")], claude: [answered(OK, "hosted-gamma")] },
+        { freeAllowances },
+      );
+      const ask = () =>
+        callModelGateway(baseInput({ chain: ["workers_ai", "claude"] }), { ...h.deps, clock: () => T0 });
+      freeAllowances.hold("workers_ai", 900, []);
+      expect(await ask()).toMatchObject({ ok: true, providerKey: "claude" });
+      expect(h.book.quotaExhausted("workers_ai", T0)).toBe(false);
+      freeAllowances.finish("workers_ai", 900, 0);
+      expect(await ask()).toMatchObject({ ok: true, providerKey: "workers_ai" });
+    });
   });
 
   it("a free attempt that fails cleanly gives its held units back; a success settles what it used", async () => {
@@ -1511,7 +1564,7 @@ describe("provider and ledger faults stay inside the gateway (issue #605 ruling 
           health: {
             state,
             consecutiveFailures,
-            quotaExhausted: h.book.quotaExhausted("local_box"),
+            quotaExhausted: h.book.quotaExhausted("local_box", Date.now()),
           },
         };
       };

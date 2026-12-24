@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { completeMagicLink, type MagicLinkCallbackPorts } from "./complete-magic-link";
-import { createLoginState, LOGIN_STATE_COOKIE_BASE } from "./login-state";
+import { createLoginState, LOGIN_STATE_COOKIE_BASE, verifyLoginState } from "./login-state";
 import {
   checkEntraIdentity,
   decideEntraLink,
@@ -494,6 +494,8 @@ describe("handleEntraSignInRequest (POST /auth/entra)", () => {
       findHost: async (host) =>
         host === HOST_A ? { organisationId: C1, organisationStatus: "active" } : host === HOST_B ? { organisationId: C2, organisationStatus: "active" } : null,
       rateLimitKey: async ({ host, material }) => `${host}|${material}`,
+      allowIpRequest: async () => true,
+      allowEmailRequest: async () => true,
       allowRequest: async () => true,
       supabaseBaseUrl: () => BASE,
       // Present here so the *guard* and *redirect-building* tests exercise a wired deployment; the
@@ -556,9 +558,33 @@ describe("handleEntraSignInRequest (POST /auth/entra)", () => {
     expect(claims?.provider).toBe("entra");
     // And the challenge the IdP is given is *this* attempt's verifier, hashed — not merely the same
     // shape. A challenge that drifted from the verifier is how a PKCE exchange stops meaning anything.
-    const pkce = claims?.pkce;
-    expect(typeof pkce).toBe("string");
-    expect(location.searchParams.get("code_challenge")).toBe(await sha256Base64Url(pkce as string));
+    // The verifier is the one the callback derives, and the cookie does not carry it (#625).
+    expect(claims?.pkce).toBeUndefined();
+    const check = await verifyLoginState({ cookieHeader: stateCookie.split(";")[0], presentedState: nonce, host: HOST_A, secret: SECRET, now: NOW });
+    expect(check.ok).toBe(true);
+    if (!check.ok) return;
+    expect(location.searchParams.get("code_challenge")).toBe(await sha256Base64Url(check.codeVerifier));
+  });
+
+  it("a Microsoft sign-in started here completes against a provider that checks the verifier", async () => {
+    const { response: started } = await start();
+    const authorize = new URL(started.headers.get("location") as string);
+    const h = harness();
+    const exchange = h.ports.exchangeLoginCode;
+    h.ports.exchangeLoginCode = async (input) =>
+      (await sha256Base64Url(input.codeVerifier)) === authorize.searchParams.get("code_challenge")
+        ? exchange(input)
+        : { ok: false, reason: "invalid_or_expired" };
+    const response = await completeMagicLink({
+      request: new Request(`${authorize.searchParams.get("redirect_to")}&code=synthetic-code`, {
+        headers: new Headers({ cookie: cookiesOf(started)[0]?.split(";")[0] ?? "" }),
+      }),
+      ports: h.ports,
+    });
+    expect(h.exchanges).toHaveLength(1);
+    expect(h.policyReads).toHaveLength(1);
+    expect(locationOf(response).pathname).toBe("/");
+    expect(sessionCookieOf(response)).not.toBe("");
   });
 
   it("with no issuer policy read there is no hand-off to Microsoft and no half-set state", async () => {

@@ -22,14 +22,16 @@ host=<STAGING_DB_HOST>
 port=<STAGING_DB_PORT>
 dbname=postgres
 user=<STAGING_DB_OWNER_USER>
-sslmode=require
+sslmode=verify-full
+sslrootcert=<STAGING_CA_FILE>
 
 [toi_rehearsal]
 host=<REHEARSAL_DB_HOST>
 port=<REHEARSAL_DB_PORT>
 dbname=postgres
 user=<REHEARSAL_DB_OWNER_USER>
-sslmode=require
+sslmode=verify-full
+sslrootcert=<REHEARSAL_CA_FILE>
 ```
 
 ```bash
@@ -38,6 +40,8 @@ export PGSERVICEFILE=<WORK>/pg_service.conf
 printf 'Staging owner DB password: ' >&2; IFS= read -rs STAGING_PW; echo
 printf 'Rehearsal DB password: ' >&2; IFS= read -rs REHEARSAL_PW; echo
 ```
+
+`<STAGING_CA_FILE>` and `<REHEARSAL_CA_FILE>` are the CA certificates of the two projects ([staging-bring-up.md](staging-bring-up.md) step 3 says where to get one). With `verify-full`, `psql` checks the server's certificate and host name before it sends the login. Do not lower it to `require` to get past an error.
 
 `toi_staging_owner` is the staging project's direct owner connection (not the Hyperdrive `SESSION_DB` login — `toi_session_worker` cannot dump the full schema); `toi_rehearsal` is the isolated project's owner connection. Both are owner connections, never Hyperdrive worker roles. The passwords live in the password manager, never in this file, a shell history file, `pg_service.conf`, or a log (AGENTS §4.6). A `PGPASSFILE` (mode `0600`, outside the repository, deleted after the run) is an acceptable alternative to the two variables. Run `unset STAGING_PW REHEARSAL_PW` when the rehearsal ends.
 
