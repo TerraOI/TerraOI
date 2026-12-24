@@ -75,15 +75,19 @@ points may be committed **at all** (§4.7 + §6.2) is a decision owed, not made 
       identifier or quoted document sentence in any `evals/` file (AGENTS.md §4.7). Client names come from
       the `EVAL_CLIENT_DENYLIST` CI secret, never the repo; quotes over 11 words fail; SharePoint site ids,
       tenant URLs and `-my.sharepoint.com` OneDrive URLs fail (owner ruling 2026-12-03, [FAQ-0019](../FAQ.md))
-- [ ] failure: a scanned PDF with the box offline stays in `extracting` as "queued for OCR" (T-211) and the
+- [ ] failure: a scanned PDF with the box offline has its `extract` job waiting `queued` for the box as
+      "queued for OCR", read from the job and not from the version (T-211,
+      [#781](https://github.com/TerraOI/TerraOI/issues/781)), and the
       runbook records that as expected, not as a failed load; an unsupported type is refused with a message,
       never half-ingested; an unapproved draft never enters a scored run
+- [x] positive: `evals/{uav,gpr}-expert/documents.test.ts`: every fixture a citation-required draft names has
+      a synthetic document whose locators resolve through the real extractor and chunker, or a listed gap
 
 ## Done evidence
 Staging: the corpus manifest with per-file final state, chunk counts and corpus generation; the drafted
 count per expert against §14.1's thresholds (≥40 approved, ≥10 must-refuse/clarify, ≥5 cross-tenant or
-project bait) reported as **drafted**, since approval is the leads' weeks 3–4 work; `pnpm verify` for the
-validators (no pgTAP of its own); the company2 zero-row check pasted with its query.
+project bait; cases bound to synthetic documents are never counted) reported as **drafted**, since
+approval is the leads' weeks 3–4 work; `pnpm verify` for the validators (no pgTAP of its own); the company2 zero-row check pasted with its query.
 
 ## Out of scope
 Approving cases (the named leads, plan §20.8 — §18.3 still has no names), the harness and scoring (T-312),
