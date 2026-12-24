@@ -138,7 +138,7 @@ A signed-in Company1 employee on `company1.terraoi.app` asks a question of a gra
   - A failed attempt is reconciled `released`, or `ambiguous` when possibly billed (`call.ts`:650-667).
 - **Data class.** Compose computes the answer class with `maxDataClass` ([`data-class.ts`](../../src/contracts/data-class.ts):28) at `compose.ts`:292-295.
 - **Budget.** `reserve_v1` raises `budget account unavailable` when there is no `budget_accounts` row (`20261124120000_budget_reserve.sql`:164-170). `ensure_account_v1` ceilings are a Company1 input (§20.8).
-- **Search.** Lexical-only per D-10. `search_corpus_v1` labels the result `lexical_only` when no embedding is sent ([`20261120211000_search_corpus.sql`](../../supabase/migrations/20261120211000_search_corpus.sql):50, 395). Retrieval is narrowed per D-13.
+- **Search.** Lexical-only per D-10. A passage needs one of the question's words, not all of them ([#899](https://github.com/TerraOI/TerraOI/issues/899); rules in [T-114](./T-114-search-corpus.md)). `search_corpus_v1` labels the result `lexical_only` when no embedding is sent ([`20261120211000_search_corpus.sql`](../../supabase/migrations/20261120211000_search_corpus.sql):50, 395). Retrieval is narrowed per D-13.
 - **Decided:** every decision above is ruled. D-1, D-3 and D-4: FAQ-0020, FAQ-0021 and FAQ-0022. The rest: [#297](https://github.com/TerraOI/TerraOI/issues/297).
 
 ## Acceptance tests (write first)
