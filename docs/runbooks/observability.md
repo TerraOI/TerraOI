@@ -118,6 +118,8 @@ A rule with no threshold reports `threshold_unset` and **stays enabled for the n
 
 The machine half is `FORBIDDEN_OUTPUT_FIELDS` in `scripts/ops-metrics.mjs`: a metric's declared output columns are refused if they carry a prompt body, a personal prompt, document text, chunk text, a query string, a signed URL, an object key, a provider display name (grouping is by the registry's `provider_key`), eval case text, or a contact field. The test asserts the list is non-vacuous. Every metric is scoped: `organisation` rows carry `organisation_id` and never mix two tenants; `platform` rows (provider health, free-allowance burn, switches) carry no tenant column at all. Both are read server-only.
 
+**The chat run line** (T-117 PR-6b, `src/platform/chat/run-log.ts`): each run writes one `chat run` line with its run id, outcome, failure reason, provider attempts by `provider_key`, and counts of rejected claims. It holds no question, answer, person or tenant. The run id leads to the run row and the run audit. A request refused before a run starts writes no line.
+
 The human half, restated from AGENTS §4.6/§4.7 and §17.1: no raw document in a log line, no credential in a message or a panel title, no alert body that quotes a user's prompt, and the content-rich audit views stay separate from ordinary operational counts. An operations metric must never become a way to read someone's corpus.
 
 ## What has to happen before this is more than definitions
