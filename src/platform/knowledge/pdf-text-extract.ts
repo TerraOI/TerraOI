@@ -1,3 +1,4 @@
+import { decodeShown, ENCODING_NAMES, encodingOf, type SimpleEncoding } from "./pdf-encoding";
 import {
   detectPdfFeatures,
   featureNotes,
@@ -8,6 +9,7 @@ import {
   isFlateOnlyChain,
   looksLikePdf,
   MAX_OBJECTS_SCANNED,
+  nameTokensIn,
   ownLevelText,
   ownReferences,
   parmsMayPredict,
@@ -51,13 +53,24 @@ import {
  * So is a FlateDecode stream with a `/Predictor` (`UNDONE_PREDICTOR`), whose inflated bytes are not the
  * content. There is no third option, because the alternative is appending bytes whose encoding was never
  * decoded to the text layer, and that text would be quoted to users.
+ *
+ * Shown bytes are decoded as WinAnsi or Mac Roman when that is the one encoding the document names
+ * (`pdf-encoding.ts`). One that names another, or both, goes to the local box, and so does one that names
+ * none and shows a byte outside printable ASCII (owner decision, #650). Text drawn through a Form XObject
+ * is not followed: such a document goes there too (#651).
  */
 
 export interface ExtractionLimits {
   /** Plan §7.5 meters the pilot goal at 100 pages; the parser refuses more rather than truncating. */
   maxPages: number;
-  /** Matches the `source_versions.body_text` ceiling in 20261105070000_knowledge_core.sql. */
+  /**
+   * Characters of all pages, the blank line between two counted. Past it the document fails rather than
+   * lose its last pages (owner decision, #865). Half of what `complete_parse_job_v1` and
+   * `write_chunks_v1` store (2,000,000 characters, 2,000 rows), so that its chunks fit too.
+   */
   maxTextChars: number;
+  /** Characters of one page: it is one artifact, whose `body_text` holds no more (`MAX_BODY_TEXT_CHARS`). */
+  maxPageChars: number;
   /**
    * Total inflated bytes across all streams of one document, give or take the decoder chunk that
    * crosses a limit. An object stream whose inflate fails before the pages is charged what it was
@@ -69,7 +82,8 @@ export interface ExtractionLimits {
 
 export const DEFAULT_EXTRACTION_LIMITS: ExtractionLimits = {
   maxPages: 200,
-  maxTextChars: 200_000,
+  maxTextChars: 1_000_000,
+  maxPageChars: 100_000,
   maxDecompressedBytes: 64 * 1024 * 1024,
 };
 
@@ -579,32 +593,105 @@ interface ShownText {
   text: string;
   /** An inline image never ended, so the rest of the content after its `BI` was not read. */
   imageUnclosed: boolean;
+  /** With no encoding to decode by: a shown string holds a byte outside 0x20-0x7E. */
+  undecoded: boolean;
+  /** A `Do` drew an XObject: an image, or a form that may show text of its own. */
+  drawsXObject: boolean;
 }
 
 /**
- * Text-showing operators only: `Tj`, `TJ`, `'`, `"` yield strings; `Td`, `TD`, `T*`, `Tm` and `ET`
- * move the line, so they become newlines. Numbers (kerning, matrices) and graphics operators are
- * structure, not content, and are dropped. That is a deliberate, documented subset: it keeps page
- * locators honest without a font engine, and it cannot be steered by anything in the file.
+ * A `TJ` offset at or below this, in thousandths of the font size, is a gap between words (owner
+ * decision, #649): kerning pairs stay within about 150, word gaps are some 220 to 333 and more.
+ */
+const WORD_GAP = -200;
+/** Positions this close are one: writers round them to a few decimals. */
+const SAME_POSITION = 0.001;
+/** Graphics states (`q`) kept; past it, what `Q` restores is unknown and compares with nothing. */
+const MAX_SAVED_STATES = 512;
+
+/**
+ * Text-showing operators only: `Tj`, `TJ`, `'`, `"` yield strings. Numbers are read for where the
+ * words are, never as content: without a font engine a glyph's width is unknown, but two gaps show
+ * without one (#649). A `TJ` offset of `WORD_GAP` or lower is a space, and so is a move along the
+ * baseline (`Td`, `TD`, `Tm`, or another text object), unless either side has one already. Text on
+ * another baseline starts a new line, as `T*`, `'` and `"` always do, and so does text that goes back to
+ * where the last one started: it is drawn over it, not moved along the line. Positions compare only
+ * under one `cm` matrix and unrotated; any other move ends the line. Graphics operators are structure
+ * and are dropped.
  *
  * An inline image (`BI` keys and values `ID` data `EI`, §8.9.7) is skipped whole. Its data is raw
  * pixel bytes: read as content, a `(` among them opened a string that took the rest of the page.
  * Its keys and values are tokenised as usual (an indexed colour space's lookup is a string) and
  * nothing among them is shown.
  */
-function contentText(content: string, maxChars: number): ShownText {
+function contentText(content: string, encoding: SimpleEncoding | null): ShownText {
   const parts: string[] = [];
   let line: string[] = [];
-  let operands: string[] = [];
+  /** The strings waiting for their operator; null is a word gap between two of them. */
+  const operands: (string | null)[] = [];
+  /** The last six numbers outside an array: as many as any operator read here takes. */
+  const numbers: number[] = [];
+  let inArray = false;
+  /** The array's offsets since its last string, added up. */
+  let offset = 0;
   let i = 0;
   // Between a `BI` and the `EI` that ends its image.
   let inImage = false;
 
+  // The text line matrix (§9.4.2), and the leading.
+  let [a, b, c, d, e, f] = [1, 0, 0, 1, 0, 0];
+  let leading = 0;
+  /** Which `cm` matrix is in force: a number for each, not its value. */
+  let ctm = 0;
+  let matrices = 0;
+  const saved: { ctm: number; leading: number }[] = [];
+  let unsaved = 0;
+  /** Since the last string: the position was set, or a word gap was read. */
+  let moved = false;
+  let gap = false;
+  /** Where the last string placed by a move starts; NaN compares with nothing. */
+  let shownStart = Number.NaN;
+  let shownBaseline = Number.NaN;
+  let shownCtm = 0;
+  let undecoded = false;
+  let drawsXObject = false;
+
   const endLine = (): void => {
+    gap = false;
     if (line.length === 0) return;
     parts.push(line.join(""));
     line = [];
     parts.push("\n");
+  };
+  const move = (tx: number, ty: number): void => {
+    e += tx * a + ty * c;
+    f += tx * b + ty * d;
+    moved = true;
+  };
+  const show = (): void => {
+    for (const piece of operands) {
+      if (piece === null) gap = true;
+      if (!piece) continue;
+      if (!encoding && !undecoded) undecoded = /[^\x20-\x7e]/.test(piece);
+      if (moved || ctm !== shownCtm) {
+        const baseline = a > 0 && b === 0 ? f : Number.NaN;
+        const alongLine = Math.abs(baseline - shownBaseline) <= SAME_POSITION && Math.abs(e - shownStart) > SAME_POSITION;
+        if (ctm === shownCtm && alongLine) gap = true;
+        else endLine();
+        shownStart = e;
+        shownBaseline = baseline;
+        shownCtm = ctm;
+        moved = false;
+      }
+      if (gap && line.length > 0 && !/\s$/.test((line.at(-1) as string).slice(-1)) && !/^\s/.test(piece)) line.push(" ");
+      gap = false;
+      line.push(piece);
+    }
+  };
+  const addString = (value: string): void => {
+    if (offset <= WORD_GAP) operands.push(null);
+    offset = 0;
+    operands.push(encoding ? decodeShown(value, encoding) : value);
   };
 
   while (i < content.length) {
@@ -615,27 +702,34 @@ function contentText(content: string, maxChars: number): ShownText {
       while (i < content.length && content[i] !== "\n" && content[i] !== "\r") i += 1;
     } else if (ch === "(") {
       const literal = readLiteral(content, i);
-      operands.push(literal.value);
+      addString(literal.value);
       i = literal.next;
     } else if (ch === "<" && content[i + 1] !== "<") {
       const hex = readHex(content, i);
-      operands.push(hex.value);
+      addString(hex.value);
       i = hex.next;
     } else if (ch === "<" && content[i + 1] === "<") {
       i += 2;
     } else if (ch === ">" && content[i - 1] !== ">") {
       i += 1;
     } else if (ch === "[" || ch === "]" || ch === "{" || ch === "}") {
+      inArray = ch === "[";
       i += 1;
     } else if (ch === "/") {
       i += 1;
       while (i < content.length && !isDelimiter(content[i] as string)) i += 1;
     } else if (/[-+.0-9]/.test(ch)) {
+      const start = i;
       while (i < content.length && /[-+.0-9eE]/.test(content[i] as string)) i += 1;
+      const value = Number.parseFloat(content.slice(start, i));
+      if (inArray) offset += value || 0;
+      else if (numbers.push(value) > 6) numbers.shift();
     } else if (/[A-Za-z'"*]/.test(ch)) {
       const start = i;
       while (i < content.length && /[A-Za-z0-9'"*]/.test(content[i] as string)) i += 1;
       const operator = content.slice(start, i);
+      /** The operator's numbers, counted from the last; NaN when it has too few. */
+      const operand = (fromLast: number): number => numbers.at(-fromLast) ?? Number.NaN;
       if (inImage) {
         if (operator === "ID") {
           const end = inlineImageEnd(content, i);
@@ -643,32 +737,51 @@ function contentText(content: string, maxChars: number): ShownText {
           i = end;
           inImage = false;
         }
-        operands = [];
       } else if (operator === "BI") {
         inImage = true;
-        operands = [];
       } else if (operator === "Tj" || operator === "TJ") {
-        if (operands.length > 0) line.push(operands.join(""));
-        operands = [];
-      } else if (operator === "'" || operator === '"') {
+        show();
+        if (offset <= WORD_GAP) gap = true;
+      } else if (operator === "'" || operator === '"' || operator === "T*") {
         endLine();
-        if (operands.length > 0) line.push(operands.join(""));
-        operands = [];
-      } else if (operator === "Td" || operator === "TD" || operator === "Tm" || operator === "T*" || operator === "ET") {
-        endLine();
-        operands = [];
+        move(0, -leading);
+        if (operator !== "T*") show();
+      } else if (operator === "Td" || operator === "TD") {
+        if (operator === "TD") leading = -operand(1);
+        move(operand(2), operand(1));
+      } else if (operator === "Tm") {
+        [a, b, c, d, e, f] = [operand(6), operand(5), operand(4), operand(3), operand(2), operand(1)];
+        moved = true;
       } else if (operator === "BT") {
-        operands = [];
-      } else {
-        operands = [];
+        [a, b, c, d, e, f] = [1, 0, 0, 1, 0, 0];
+        moved = true;
+      } else if (operator === "ET") {
+        moved = true;
+      } else if (operator === "TL") {
+        leading = operand(1);
+      } else if (operator === "cm") {
+        ctm = matrices += 1;
+      } else if (operator === "q") {
+        if (saved.length < MAX_SAVED_STATES) saved.push({ ctm, leading });
+        else unsaved += 1;
+      } else if (operator === "Q") {
+        const state = unsaved > 0 ? undefined : saved.pop();
+        if (unsaved > 0) unsaved -= 1;
+        ctm = state ? state.ctm : (matrices += 1);
+        if (state) leading = state.leading;
+      } else if (operator === "Do") {
+        drawsXObject = true;
       }
+      operands.length = 0;
+      numbers.length = 0;
+      inArray = false;
+      offset = 0;
     } else {
       i += 1;
     }
   }
   endLine();
-  const joined = tidyShownText(parts.join(""));
-  return { text: joined.length > maxChars ? joined.slice(0, maxChars) : joined, imageUnclosed: inImage };
+  return { text: tidyShownText(parts.join("")), imageUnclosed: inImage, undecoded, drawsXObject };
 }
 
 /** A sample smaller than this proves nothing: `(\001)` or a LaTeX minus `(\0001)` is one glyph. */
@@ -677,7 +790,7 @@ const MIN_GLYPH_SAMPLE = 8;
 interface GlyphCodeCount {
   /** Non-whitespace characters. */
   shown: number;
-  /** Of those, C0 controls and U+FFFD (a NUL). C1 (0x80-0x9F) is WinAnsi punctuation, not counted. */
+  /** Of those, C0 controls and U+FFFD (a NUL, or a byte the document's encoding leaves undefined). */
   codes: number;
 }
 
@@ -700,9 +813,9 @@ function countGlyphCodes(text: string): GlyphCodeCount {
  * they must not now be stored as garbage. Real text with a stray NUL stays far below half.
  *
  * Composite (`/Type0`) fonts are caught structurally by `objectStreamNote`, whatever their glyph
- * ids look like. What is left for this heuristic is a simple font with an odd `/Encoding` or
- * `/Differences` that maps its glyphs to control codes; a page of such codes mixed with enough real
- * text to stay under half still gets through.
+ * ids look like, and other simple-font encodings by their names (`encodingOf`). What is left for this
+ * heuristic is a font with an encoding of its own beside one that names WinAnsi or Mac Roman; a page of
+ * such codes mixed with enough real text to stay under half still gets through.
  */
 function looksLikeGlyphCodes({ shown, codes }: GlyphCodeCount): boolean {
   return shown >= MIN_GLYPH_SAMPLE && codes * 2 >= shown;
@@ -719,6 +832,9 @@ function looksLikeGlyphCodes({ shown, codes }: GlyphCodeCount): boolean {
 function wholeDocumentToLocalBox(featureNotesList: readonly string[], ...reasons: string[]): PdfExtraction {
   return { outcome: "no_text_layer", pages: [], text: "", notes: [...featureNotesList, ...reasons, "no_text_layer"] };
 }
+
+/** The names that say how a document's strings are encoded: a composite font, and the simple encodings. */
+const FONT_NAMES = ["Type0", ...ENCODING_NAMES];
 
 /**
  * One current object stream (§7.5.7), inflated once before the page walk. `inflated` is false when
@@ -740,8 +856,8 @@ interface ObjectStreamRead {
    * before the index), so an object stream the document never needed does not change its outcome.
    */
   retry: PdfStreamData | null;
-  /** A `/Type0` name anywhere in the inflated bytes (the composite-font check, on the one inflate). */
-  hasType0: boolean;
+  /** Which `FONT_NAMES` are anywhere in the inflated bytes (the font checks, on the one inflate). */
+  names: ReadonlySet<string>;
   /** `/First`, or null when there is none or it is past `MAX_OBJECT_STREAM_HEADER`. */
   first: number | null;
   /**
@@ -763,7 +879,7 @@ const unreadStream = (retry: PdfStreamData | null = null): ObjectStreamRead => (
   data: null,
   header: null,
   retry,
-  hasType0: false,
+  names: new Set(),
   first: null,
   entries: null,
 });
@@ -836,7 +952,7 @@ async function readObjectStreams(
     const countMatch = /\/N\s+(\d+)/.exec(stream.dict);
     // No `/N` reads as NaN, which no header matches.
     const entries = first === null ? null : parseObjectStreamHeader(data, first, Number(countMatch?.[1]));
-    streams.push({ inflated: true, data, header: null, retry: null, hasType0: hasNameToken(data, "Type0"), first, entries });
+    streams.push({ inflated: true, data, header: null, retry: null, names: nameTokensIn(data, FONT_NAMES), first, entries });
   }
   return { streams, spent };
 }
@@ -901,11 +1017,12 @@ function indexObjectStreams(
  * object stream this parser could not read may hold the font, so it counts as one too
  * (`composite_font_unverified`), and so does one with `/DecodeParms` or past `MAX_OBJECT_STREAMS`.
  * One that did not fit its share before the pages (`retry`) is inflated here, against what is left
- * of the decompression budget (`roomLeft`: the budget less what the object streams spent before the
+ * of the decompression budget (`room`, which it takes from: the budget less what the object streams spent before the
  * pages and less the pages): one that does not fit is unverified, as when object streams were
  * inflated last.
  * Its objects were unknown to the walk, so its header is read leniently, as an unparsed one is, and
- * its features are added to `features`, as those of the streams read before the pages were. The
+ * its features are added to `features` and its font names to `names`, as those of the streams read
+ * before the pages were. The
  * check stops at the first stream that decides it, so a stream after that one is never inflated and
  * its features never seen; the document routes either way.
  *
@@ -919,24 +1036,27 @@ function indexObjectStreams(
  * but names a read object.
  */
 async function objectStreamNote(
-  bytes: Uint8Array,
+  type0InFile: boolean,
   streams: readonly ObjectStreamRead[],
-  roomLeft: number,
+  room: { left: number },
   read: ReadonlySet<number>,
   ambiguous: ReadonlySet<number>,
   features: Set<PdfFeature>,
+  names: Set<string>,
 ): Promise<"composite_font_type0" | "composite_font_unverified" | "page_object_missing" | null> {
-  if (hasNameToken(bytes, "Type0")) return "composite_font_type0";
-  let left = roomLeft;
+  if (type0InFile) return "composite_font_type0";
   for (const stream of streams) {
-    let { inflated, hasType0, first, entries, header } = stream;
+    let { inflated, first, entries, header } = stream;
+    let hasType0 = stream.names.has("Type0");
     if (!inflated && stream.retry) {
-      const retried = await inflateStream(stream.retry, left);
+      const retried = await inflateStream(stream.retry, room.left);
       if (!retried.ok) return "composite_font_unverified";
-      left -= retried.data.byteLength;
+      room.left -= retried.data.byteLength;
       for (const feature of detectPdfFeatures(retried.data)) features.add(feature);
       inflated = true;
-      hasType0 = hasNameToken(retried.data, "Type0");
+      const found = nameTokensIn(retried.data, FONT_NAMES);
+      hasType0 = found.has("Type0");
+      for (const name of found) names.add(name);
       first = firstOf(stream.retry);
       entries = null;
       header = retried.data;
@@ -950,6 +1070,69 @@ async function objectStreamNote(
     if (stale) return "page_object_missing";
   }
   return null;
+}
+
+/**
+ * Form XObjects read for text; past it the rest are unread, which counts as text. As for
+ * `MAX_OBJECT_STREAMS`, each may cost an inflate's setup; drawings may use hundreds.
+ */
+const MAX_FORMS = 1024;
+
+/** An entry whose value is a reference (§7.3.10): its key, as written. */
+const INDIRECT_ENTRY = /(\/[^\0\t\n\f\r ()<>[\]{}/%]+)[\0\t\n\f\r ]+\d+[\0\t\n\f\r ]+\d+[\0\t\n\f\r ]+R/g;
+
+/**
+ * Whether a dictionary may be a form's: it names `/Form`, or gives `/Subtype` by reference, which is not
+ * looked up. A false yes only means that the stream is read as a form.
+ */
+function mayBeForm(dict: Uint8Array): boolean {
+  if (hasNameToken(dict, "Form")) return true;
+  for (const [, key = ""] of withoutComments(sliceLatin1(dict, 0, dict.length)).matchAll(INDIRECT_ENTRY)) {
+    if (hasNameToken(new TextEncoder().encode(key), "Subtype")) return true;
+  }
+  return false;
+}
+
+/**
+ * Whether the file holds a Form XObject (§8.10) that shows text, or whose data this parser cannot read
+ * (owner decision, #651). Not which form a page draws: `/Resources` are not resolved here, so an unused
+ * form with text routes too, and a miss would publish a page without its text. A form is a stream, so
+ * always a top-level object; an older revision is not read. Linear: one pass over each object's
+ * dictionary, and each form's data read once, inflated out of `room`.
+ */
+async function hasFormWithText(
+  bytes: Uint8Array,
+  spans: readonly PdfObjectSpan[],
+  byNumber: ReadonlyMap<number, PdfObjectSpan>,
+  room: { left: number },
+): Promise<boolean> {
+  let forms = 0;
+  for (const span of spans) {
+    if (byNumber.get(span.objectNumber) !== span) continue;
+    const close = dictionaryEnd(bytes, span.bodyStart, span.bodyEnd);
+    if (!mayBeForm(bytes.subarray(span.bodyStart, close < 0 ? span.bodyEnd : close))) continue;
+    const stream = readStream(bytes.subarray(0, span.bodyEnd), span);
+    if (!stream) {
+      // A `stream` keyword whose data cannot be found is a form that cannot be read; without one it is no
+      // form. The scan may end the object at the keyword (`noStream`), so the search reads over it.
+      if (indexOfAscii(bytes.subarray(close < 0 ? span.bodyStart : close, span.bodyEnd + "stream".length), "stream") >= 0) return true;
+      continue;
+    }
+    forms += 1;
+    if (forms > MAX_FORMS) return true;
+    let data = stream.data;
+    if (isFlateOnlyChain(stream.filters)) {
+      // The object streams are gone by now, so a reference to parameters counts as a predictor.
+      if (streamMayPredict(bytes, span.bodyStart, span.bodyStart + stream.dict.length, () => true)) return true;
+      const inflated = await inflateStream(stream, room.left);
+      if (!inflated.ok) return true;
+      room.left -= inflated.data.byteLength;
+      data = inflated.data;
+    } else if (stream.filters.length > 0 || stream.noEndstream) return true;
+    const shown = contentText(sliceLatin1(data, 0, data.length), null);
+    if (shown.text !== "" || shown.imageUnclosed) return true;
+  }
+  return false;
 }
 
 /**
@@ -1040,6 +1223,11 @@ export async function extractPdfTextLayer(
     if (stream.data) for (const feature of detectPdfFeatures(stream.data)) features.add(feature);
   }
   featureNotesList = featureNotes(features);
+  // How the shown bytes are encoded, by the names in the file and in the object streams read so far.
+  const fontNames = nameTokensIn(bytes, FONT_NAMES);
+  const type0InFile = fontNames.has("Type0");
+  for (const stream of objectStreams) for (const name of stream.names) fontNames.add(name);
+  const encoding = encodingOf(fontNames);
   const compressed = indexObjectStreams(objectStreams, byNumber, MAX_OBJECTS_SCANNED - spans.length);
   /**
    * The body an object number reads: the top-level definition (the last one) when there is one,
@@ -1180,14 +1368,15 @@ export async function extractPdfTextLayer(
   compressed.bodies.clear();
   compressed.inOrder.length = 0;
 
-  let inflateBudget = budget.maxDecompressedBytes - objectStreamBytes;
-  let charBudget = budget.maxTextChars;
-  let truncated = false;
+  const room = { left: budget.maxDecompressedBytes - objectStreamBytes };
+  let textChars = 0;
   const pages: ExtractedPage[] = [];
   // Short pages are too small to judge alone, so the document is also judged as a whole.
   const documentGlyphs: GlyphCodeCount = { shown: 0, codes: 0 };
   const refusedFilters: string[] = [];
   let contentMissing = false;
+  let undecoded = false;
+  let drawsXObject = false;
   /**
    * Every reason found so far to send the document to the local box: a route that ends the page loop
    * early keeps them, so a refused filter on page 1 is still named when page 2 is glyph codes.
@@ -1225,7 +1414,7 @@ export async function extractPdfTextLayer(
         continue;
       }
       if (isFlateOnlyChain(chain)) {
-        const inflated = await inflateStream(stream, inflateBudget);
+        const inflated = await inflateStream(stream, room.left);
         if (!inflated.ok) {
           // Out of budget after the object streams took part of it: with the whole budget the page
           // might have fit, as it did before they were read, so the document routes rather than
@@ -1235,7 +1424,7 @@ export async function extractPdfTextLayer(
           }
           return failed([inflated.reason === "budget" ? "decompression_budget_exceeded" : "stream_decode_failed", ...featureNotesList]);
         }
-        inflateBudget -= inflated.data.byteLength;
+        room.left -= inflated.data.byteLength;
         data = inflated.data;
       } else if (chain.length > 0) {
         // LZW/DCT/JPX and friends, a chain of several filters, or a `/Filter` value that could not
@@ -1256,19 +1445,20 @@ export async function extractPdfTextLayer(
       content += `${sliceLatin1(data, 0, data.length)}\n`;
     }
 
-    const available = Math.max(0, charBudget - (index === 0 ? 0 : 2));
-    const shown = contentText(content, Number.MAX_SAFE_INTEGER);
+    const shown = contentText(content, encoding === "unsupported" ? null : encoding);
     // The rest of the page is behind an image that never ends: content this parser cannot see, as a
     // stream it could not find is, so the document routes the same way.
     if (shown.imageUnclosed) contentMissing = true;
-    const full = shown.text;
-    const pageGlyphs = countGlyphCodes(full);
+    if (shown.undecoded) undecoded = true;
+    if (shown.drawsXObject) drawsXObject = true;
+    const { text } = shown;
+    const pageGlyphs = countGlyphCodes(text);
     if (looksLikeGlyphCodes(pageGlyphs)) return wholeDocumentToLocalBox(featureNotesList, ...routedSoFar(), "undecoded_glyph_codes");
     documentGlyphs.shown += pageGlyphs.shown;
     documentGlyphs.codes += pageGlyphs.codes;
-    const text = full.slice(0, available);
-    if (text.length < full.length) truncated = true;
-    charBudget -= text.length + (index === 0 ? 0 : 2);
+    textChars += text.length + (index === 0 ? 0 : 2);
+    // As the page budget: a document cut short looks complete.
+    if (textChars > budget.maxTextChars || text.length > budget.maxPageChars) return failed(["text_budget_exceeded", ...featureNotesList]);
     pages.push({ page: index + 1, text });
   }
 
@@ -1281,15 +1471,21 @@ export async function extractPdfTextLayer(
   if (catalog !== undefined) visited.add(catalog);
   const streamNote =
     documentGlyphs.shown > 0
-      ? await objectStreamNote(bytes, objectStreams, inflateBudget, visited, compressed.ambiguous, features)
+      ? await objectStreamNote(type0InFile, objectStreams, room, visited, compressed.ambiguous, features, fontNames)
       : null;
   // An object stream inflated there may have declared an action or an embedded file.
   featureNotesList = [...featureNotes(features), ...(pageTreeFallback ? ["page_tree_fallback"] : [])];
   if (streamNote === "page_object_missing") return wholeDocumentToLocalBox(featureNotesList, streamNote);
   if (streamNote) return wholeDocumentToLocalBox(featureNotesList, "undecoded_glyph_codes", streamNote);
+  if (documentGlyphs.shown > 0) {
+    // Asked again: an object stream inflated after the pages may have named another encoding. One it
+    // names first is too late to decode by, so only ASCII, the same in both, is published then.
+    if (encodingOf(fontNames) === "unsupported") return wholeDocumentToLocalBox(featureNotesList, "undecoded_glyph_codes", "font_encoding_unsupported");
+    if (undecoded) return wholeDocumentToLocalBox(featureNotesList, "undecoded_glyph_codes", "font_encoding_unverified");
+  }
+  if (drawsXObject && (await hasFormWithText(bytes, spans, byNumber, room))) return wholeDocumentToLocalBox(featureNotesList, "form_xobject_text");
 
   const notes = [...featureNotesList];
-  if (truncated) notes.push("text_budget_exceeded");
   const text = pages.map((page) => page.text).join("\n\n");
   // Every page blank, not just `text` empty: blank pages still join as "\n\n".
   if (pages.every((page) => page.text.length === 0)) {

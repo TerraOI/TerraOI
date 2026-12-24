@@ -951,6 +951,22 @@ export function hasNameToken(bytes: Uint8Array, name: string): boolean {
   return false;
 }
 
+/**
+ * Which of `names` `hasNameToken` would find in `bytes`, in one pass over them. Only a `/` before the
+ * first letter of a name, or before an escape, is looked at further.
+ */
+export function nameTokensIn(bytes: Uint8Array, names: readonly string[]): Set<string> {
+  const found = new Set<string>();
+  const starts = new Uint8Array(256);
+  starts[NAME_ESCAPE] = 1;
+  for (const name of names) starts[name.charCodeAt(0)] = 1;
+  for (let i = 0; i < bytes.length && found.size < names.length; i += 1) {
+    if (bytes[i] !== 0x2f || !starts[bytes[i + 1] ?? 0]) continue;
+    for (const name of names) if (!found.has(name) && isName(bytes, i, name)) found.add(name);
+  }
+  return found;
+}
+
 /** The only chain this codebase can fully decode today: exactly one filter, FlateDecode. */
 export function isFlateOnlyChain(filters: readonly string[]): boolean {
   return filters.length === 1 && filters[0] === FLATE_FILTER;
