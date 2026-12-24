@@ -10,7 +10,7 @@ import type { EmailBrandFields, EmailSurface } from "./email-branding";
  * decided there, by `brand-modes.ts`; this file only renders what the fields say.
  *
  * Pure: no I/O, no request state, no caller. Sending is `sendEmail` in `email.ts` (T-105); invites are
- * wired by T-201, and reset and magic-link mail is still sent by GoTrue.
+ * sent by `tenancy/invitation-email.ts` (T-202, #558), and reset and magic-link mail is still sent by GoTrue.
  *
  * Rules (each one has a test in `email-templates.test.ts`):
  *   * **Tenant text is escaped in HTML** (#319 review N1). Display name, sender name and support label
@@ -28,7 +28,7 @@ import type { EmailBrandFields, EmailSurface } from "./email-branding";
 
 /** The only path each surface's action link may take. `/auth/callback` is the sign-in completion route. */
 export const EMAIL_LINK_PATHS = {
-  invite: "/login",
+  invite: "/invitation",
   reset: "/auth/callback",
   magicLink: "/auth/callback",
   knowledge: "/chat",
@@ -42,7 +42,15 @@ const LINK_PARAM_NAMES: Readonly<Record<EmailSurface, readonly string[]>> = {
   knowledge: [],
 };
 
+/** An invitation token as `identity/invitation-token.ts` makes it. */
+const INVITATION_TOKEN_SHAPE = /^[A-Za-z0-9_-]{43}$/;
+
 export interface EmailTemplateInput {
+  /**
+   * The invitation's one-time token (#558): required for `invite`, refused for any other surface. It goes
+   * after the `#`, which browsers never send, so it cannot land in a request log.
+   */
+  invitationToken?: string;
   /** Query parameters for the surface's fixed link path; names from `LINK_PARAM_NAMES` only. */
   linkParams?: Readonly<Record<string, string>>;
 }
@@ -86,8 +94,8 @@ function copyFor(surface: EmailSurface, name: string): Copy {
     case "invite":
       return {
         subject: `You're invited to ${name}`,
-        intro: `You have been invited to the ${name} workspace. Sign in with this email address to accept the invitation.`,
-        action: "Sign in",
+        intro: `You have been invited to the ${name} workspace. Open this link and sign in with this email address to accept the invitation. The link works for 7 days.`,
+        action: "Accept invitation",
         outro: "If you were not expecting this invitation, you can ignore this email.",
       };
     case "reset":
@@ -121,14 +129,19 @@ function originHost(origin: string): string {
   return match[1] as string;
 }
 
-function actionLink(surface: EmailSurface, host: string, params: Readonly<Record<string, string>> | undefined): string {
+function actionLink(surface: EmailSurface, host: string, input: EmailTemplateInput): string {
   const allowed = LINK_PARAM_NAMES[surface];
   const query: string[] = [];
-  for (const [name, value] of Object.entries(params ?? {})) {
+  for (const [name, value] of Object.entries(input.linkParams ?? {})) {
     if (!allowed.includes(name) || typeof value !== "string") throw new EmailTemplateError("link");
     query.push(`${name}=${encodeURIComponent(value)}`);
   }
-  const path = `${EMAIL_LINK_PATHS[surface]}${query.length === 0 ? "" : `?${query.join("&")}`}`;
+  const token = input.invitationToken;
+  if (surface === "invite" ? token === undefined || !INVITATION_TOKEN_SHAPE.test(token) : token !== undefined) {
+    throw new EmailTemplateError("link");
+  }
+  const fragment = token === undefined ? "" : `#${token}`;
+  const path = `${EMAIL_LINK_PATHS[surface]}${query.length === 0 ? "" : `?${query.join("&")}`}${fragment}`;
   const link = tenantEmailLink(host, path);
   if (link === null) throw new EmailTemplateError("origin");
   return link;
@@ -148,7 +161,7 @@ export function renderEmail(surface: EmailSurface, fields: EmailBrandFields, inp
   }
 
   const host = originHost(fields.origin);
-  const link = actionLink(surface, host, input.linkParams);
+  const link = actionLink(surface, host, input);
   const primary = colour(fields.primary);
   const onPrimary = colour(fields.onPrimary);
   const accent = colour(fields.accent);

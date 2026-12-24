@@ -8,11 +8,11 @@ import type { SignInBrand } from "@/components/auth/types";
 import { TenantShell } from "./tenant-shell";
 
 /**
- * Login keeps its own screen, and so does the legal page: signed-out visitors read it, and the shell's
+ * Login keeps its own screen, and so do the legal and invitation pages: signed-out people read them, and the shell's
  * sign-out and workspace menu would be wrong for them. Every other route in the tenant group gets the
  * shell.
  */
-const STANDALONE_PATHS: readonly string[] = ["/login", "/legal"];
+const STANDALONE_PATHS: readonly string[] = ["/login", "/legal", "/invitation"];
 
 export function TenantFrame({
   brand,

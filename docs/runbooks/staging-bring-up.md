@@ -27,7 +27,7 @@ Placeholders are `<LIKE_THIS>`. Real refs, ids, passwords, keys and connection s
 | [9](#step-9-worker-credentials-and-the-storage-key) | Worker credentials and storage key | 4, 8 | Ready |
 | [10](#step-10-extraction-worker-supabase-url) | Extraction Worker Supabase URL | owner | Worker secret ([#656](https://github.com/TerraOI/TerraOI/issues/656)) |
 | [11](#step-11-microsoft-entra) | Microsoft Entra | 2 | Ready |
-| [12](#step-12-email) | Email | 1 | Ready; the app's own transport waits for code |
+| [12](#step-12-email) | Email | 1 | Ready; the app sends invitations once its three values are set |
 | [13](#step-13-local-box) | Local box | 4, 9 | Part ready |
 | [14](#step-14-claude-key) | Claude key | code | Account ready; secret name fixed, not read by a route yet |
 | [15](#step-15-github-protections) | GitHub protections | – | Ready, independent |
@@ -281,9 +281,7 @@ The string is `postgresql://control_plane_login:<PASSWORD>@<DB_HOST>:5432/postgr
 
 **Check.** Each provisioning run exits 0 and reports status `provisioning`. Each `--activate` run exits 0 and reports status `active`, a pending admin invitation and no members.
 
-**The first admin.** Use a synthetic address whose inbox you can open. The script sends no email ([#558](https://github.com/TerraOI/TerraOI/issues/558)). The person signs in on the tenant's host with exactly that address within 7 days, and that sign-in makes them the admin. If the address was wrong or the invitation expired, run `--activate` again. It refuses once anyone has joined the tenant.
-
-**No real customer** may be invited this way before the one-time invitation token ([#558](https://github.com/TerraOI/TerraOI/issues/558)) exists: until then, a confirmed address is the only proof.
+**The first admin.** Use a synthetic address whose inbox you can open. The script sends no email. It prints an invitation link once ([#558](https://github.com/TerraOI/TerraOI/issues/558)): do not paste it into a chat, an issue or a log. The person opens it within 7 days and signs in on that page's host, in the same browser, with exactly that address; that makes them the admin. If the link was lost, the address was wrong or the invitation expired, run `--activate` again: it prints a new link and the old one stops working. It refuses once anyone has joined the tenant.
 
 **After the first sign-in,** open the member list and check that it shows exactly the expected person, before anyone loads a document. If it does not, suspend the tenant.
 
@@ -350,9 +348,11 @@ pnpm exec wrangler secret put TOI_SUPABASE_URL --config workers/wrangler.jsonc -
 
 ## Step 12: email
 
-**Ready now:** choose the sending domain, verify it with the provider, and publish SPF, DKIM and DMARC records in the `terraoi.app` zone. The merged adapter is for Postmark. Keep its server token in the password manager. **Do not set a Worker secret yet:** no code reads one. The name `POSTMARK_SERVER_TOKEN` appears only in comments.
+**Ready now:** choose the sending domain, verify it with the provider, and publish SPF, DKIM and DMARC records in the `terraoi.app` zone. The merged adapter is for Postmark. Keep its server token in the password manager. The app Worker reads three values to send invitations ([#558](https://github.com/TerraOI/TerraOI/issues/558)): the secret `POSTMARK_SERVER_TOKEN`, and `EMAIL_FROM_ADDRESS` and `EMAIL_SENDING_DOMAIN`. The address must be on that domain. Set the token with `wrangler secret put` once the domain is verified. Until all three are set, an invitation is recorded and the page says that the email was not sent.
 
-**Who sends sign-in email (owner, 2026-12-22):** for now, Supabase Auth sends the sign-in link and the password reset, through your own SMTP. The merged code already asks it to (`/auth/v1/otp`, `/auth/v1/recover`). This is an interim exception to the [#64](https://github.com/TerraOI/TerraOI/issues/64) ruling that the app sends every email.
+**Inviting fails on staging until the new app Worker is deployed.** Migration `20261224060000_invitation_token.sql` replaces `invite_member_v1` with a version that needs the token hash, and a deploy applies migrations before it deploys the Workers. That Worker deploy is blocked by the missing zone ([#396](https://github.com/TerraOI/TerraOI/issues/396), [step 1](#step-1-restore-the-cloudflare-zone)). Until it succeeds, the old Worker cannot invite a member, and no invitation can be claimed. Signing in still works for existing members.
+
+**Who sends sign-in email (owner, 2026-12-22):** for now, Supabase Auth sends the sign-in link and the password reset, through your own SMTP. The merged code already asks it to (`/auth/v1/otp`, `/auth/v1/recover`). The app itself sends only invitations. This is an interim exception to the [#64](https://github.com/TerraOI/TerraOI/issues/64) ruling that the app sends every email.
 
 **Then set up SMTP:** in Supabase, open the **Authentication** email settings, enable custom SMTP, and enter the provider's SMTP host, port and credentials and a sender address on the verified domain. Type them into the dashboard only. Without custom SMTP, Supabase's built-in sender reaches only members of the project's team, two messages an hour.
 
@@ -430,6 +430,9 @@ Every name that non-test code in `src/`, `workers/` and `localbox/` reads. `scri
 | `IDENTITY_IP_RATE_LIMITER` | App | Rate limiter, declared: 120 per 60 s per `CF-Connecting-IP`, checked first ([#547](https://github.com/TerraOI/TerraOI/issues/547)) | Yes | [identity/adapters.ts](../../src/platform/identity/adapters.ts) | The limiter call throws and every sign-in request is `unavailable` |
 | `IDENTITY_EMAIL_RATE_LIMITER` | App | Rate limiter, declared: 30 per 60 s per email across all client IPs, checked last ([#547](https://github.com/TerraOI/TerraOI/issues/547)) | Yes | [identity/adapters.ts](../../src/platform/identity/adapters.ts) | The limiter call throws and every sign-in request is `unavailable` |
 | `POSTGREST_BASE_URL` | App | Var | No, leave unset | [admin-adapters.ts](../../src/platform/tenancy/admin-adapters.ts), [forms/adapters.ts](../../src/platform/forms/adapters.ts) | Admin and forms use `SUPABASE_URL` + `/rest/v1`. When set, it receives users' access tokens |
+| `POSTMARK_SERVER_TOKEN` | App | Secret (step 12) | To email invitations | [invitation-email.ts](../../src/platform/tenancy/invitation-email.ts) | An invitation is recorded and the admin sees that the email was not sent |
+| `EMAIL_FROM_ADDRESS` | App | Var, **not declared**; an address on the sending domain | To email invitations | [invitation-email.ts](../../src/platform/tenancy/invitation-email.ts) | As above |
+| `EMAIL_SENDING_DOMAIN` | App | Var, **not declared**; the domain verified with the provider | To email invitations | [invitation-email.ts](../../src/platform/tenancy/invitation-email.ts) | As above |
 | `JOB_DB` | App and extraction | Hyperdrive | Yes | [job-adapters.ts](../../workers/job-adapters.ts), [mint-object-url.ts](../../workers/mint-object-url.ts), [scheduled.ts](../../workers/scheduled.ts) | App: `/api/jobs/*` answers 503. Extraction: the cron skips with `job_db_unbound`, no object URL is minted, and `/api/jobs/object-url` answers 503 |
 | `OBJECT_URL_MINT` | App | Service binding, declared | Yes | [job-adapters.ts](../../workers/job-adapters.ts) | `/api/jobs/object-url` answers 503, so the box cannot fetch a document |
 | `CONFIG_DB` | App and extraction | Hyperdrive | Extraction: for index embeddings (step 9). App: not yet, no route calls it | [gateway/bundle.ts](../../src/platform/gateway/bundle.ts) | Health observations are not stored. The provider-switch and expert-release readers, which take the same binding, refuse |

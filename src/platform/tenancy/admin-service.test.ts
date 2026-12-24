@@ -32,6 +32,7 @@ function ports(
       renameCollection: vi.fn(),
       listInvitations: vi.fn(),
     },
+    sendInvitationEmail: vi.fn(),
   };
 }
 

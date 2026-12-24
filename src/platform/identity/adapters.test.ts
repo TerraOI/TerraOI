@@ -355,16 +355,20 @@ describe("buildIdentityPorts — limiter, secrets and the #37 seam", () => {
     const { calls, fetchImpl } = recorder({ ok: true, status: 200, json: async () => "redeemed" });
     const ports = buildIdentityPorts(env, { fetchImpl });
     await expect(
-      ports.redeemInvitation({ organisationId: "11111111-1111-4111-8111-111111111111", accessToken: "user-access-token" }),
+      ports.redeemInvitation({ organisationId: "11111111-1111-4111-8111-111111111111", accessToken: "user-access-token", invitationToken: "synthetic-invitation-token" }),
     ).resolves.toBe("redeemed");
     expect(calls).toHaveLength(1);
     expect(calls[0]?.url).toBe(`${BASE}/rest/v1/rpc/redeem_invitation_v1`);
     expect(calls[0]?.init.headers.authorization).toBe("Bearer user-access-token");
-    // Exactly the tenant: the database reads the caller and the verified address itself.
-    expect(JSON.parse(calls[0]?.init.body as string)).toEqual({ p_organisation_id: "11111111-1111-4111-8111-111111111111" });
+    // The tenant and the token: the database reads the caller and the verified address itself.
+    expect(calls[0]?.url).not.toContain("synthetic-invitation-token");
+    expect(JSON.parse(calls[0]?.init.body as string)).toEqual({
+      p_organisation_id: "11111111-1111-4111-8111-111111111111",
+      p_token: "synthetic-invitation-token",
+    });
 
     await expect(
-      buildIdentityPorts({}).redeemInvitation({ organisationId: "11111111-1111-4111-8111-111111111111", accessToken: "user-access-token" }),
+      buildIdentityPorts({}).redeemInvitation({ organisationId: "11111111-1111-4111-8111-111111111111", accessToken: "user-access-token", invitationToken: "synthetic-invitation-token" }),
     ).rejects.toThrow(/SUPABASE_URL/);
   });
 
@@ -372,7 +376,7 @@ describe("buildIdentityPorts — limiter, secrets and the #37 seam", () => {
     const { fetchImpl } = recorder({ ok: true, status: 200, json: async () => "accepted" });
     const ports = buildIdentityPorts(env, { fetchImpl });
     await expect(
-      ports.redeemInvitation({ organisationId: "11111111-1111-4111-8111-111111111111", accessToken: "user-access-token" }),
+      ports.redeemInvitation({ organisationId: "11111111-1111-4111-8111-111111111111", accessToken: "user-access-token", invitationToken: "synthetic-invitation-token" }),
     ).rejects.toMatchObject({ kind: "backend_failure" });
   });
 });

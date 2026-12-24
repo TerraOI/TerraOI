@@ -276,6 +276,17 @@ describe("TenantShell workspace links (#658, plan §9.1)", () => {
 });
 
 describe("TenantFrame", () => {
+  it("shows an invited person no workspace menu before they sign in (#558)", () => {
+    pathname = "/invitation";
+    render(
+      <TenantFrame brand={company1Customer} csrfToken="csrf-shell">
+        <p>invitation-body</p>
+      </TenantFrame>,
+    );
+    expect(screen.getByText("invitation-body")).toBeTruthy();
+    expect(screen.queryByRole("navigation")).toBeNull();
+  });
+
   it("leaves the login page without workspace chrome", () => {
     pathname = "/login";
     render(

@@ -142,7 +142,8 @@ insert into t_obs
            begin
              select a.outcome into r
                from toi_control.activate_tenant_v1(
-                 p_slug, p_admin_email, 'lock test', 'ops@terraoi.test') a;
+                 p_slug, p_admin_email, 'lock test', 'ops@terraoi.test',
+                 encode(sha256(convert_to('lock-token', 'UTF8')), 'hex')) a;
              return r;
            exception when others then
              return sqlstate::text;
@@ -193,7 +194,7 @@ insert into t_obs select 'a-wait', pg_temp.wait_blocked();
 insert into t_obs select 'a-claim', pg_temp.link_text('ctl',
   $q$ select set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-0000000134a1', true) $q$);
 insert into t_obs select 'a-redeem', pg_temp.link_text('ctl', $q$
-  select public.redeem_invitation_v1(o.id) from public.organisations o where o.slug = 'lock-redeem'
+  select public.redeem_invitation_v1(o.id, 'lock-token') from public.organisations o where o.slug = 'lock-redeem'
 $q$);
 insert into t_obs select 'a-commit', pg_temp.link_exec('ctl', 'commit');
 insert into t_obs select 'a-result', pg_temp.link_result('w1');

@@ -118,7 +118,7 @@ interface Harness {
   store: SessionStore & { rows: Map<string, StoredSession> };
   exchanges: Array<{ code: string; host: string }>;
   memberships: string[];
-  redeemed: Array<{ organisationId: string; accessToken: string }>;
+  redeemed: Array<{ organisationId: string; accessToken: string; invitationToken: string | null }>;
   /** Every argument the issuer read was given, whole: an organisation id appearing here is a failure. */
   policyReads: unknown[];
   identity: EntraExchange | { ok: false; reason: "invalid_or_expired" };
@@ -296,7 +296,7 @@ describe("the Entra leg of GET /auth/callback", () => {
 
     // The claim names the host's organization and carries the identity's own token: the database reads
     // the verified address itself (#186 note item 2). It links, it does not create.
-    expect(h.redeemed).toEqual([{ organisationId: C1, accessToken: entraIdentity().accessToken }]);
+    expect(h.redeemed).toEqual([{ organisationId: C1, accessToken: entraIdentity().accessToken, invitationToken: null }]);
 
     // One session row, for the identity the provider already had: no second profile, no second id.
     expect(h.store.rows.size).toBe(1);
@@ -333,7 +333,7 @@ describe("the Entra leg of GET /auth/callback", () => {
     expect(locationOf(response).pathname).toBe("/login");
     // No row is exactly what a claim is for, so one is asked of this host's tenant, and it finds no
     // invitation for this identity.
-    expect(h.redeemed).toEqual([{ organisationId: C1, accessToken: entraIdentity({ userId: NOBODY }).accessToken }]);
+    expect(h.redeemed).toEqual([{ organisationId: C1, accessToken: entraIdentity({ userId: NOBODY }).accessToken, invitationToken: null }]);
     // Identity proves who, membership decides whether: a live session row and no access.
     expect(h.store.rows.size).toBe(1);
     expect([...h.store.rows.values()][0]?.userId).toBe(NOBODY);

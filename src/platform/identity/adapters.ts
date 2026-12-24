@@ -337,9 +337,9 @@ export function buildIdentityPorts(
       return tenancy.currentAccess(organisationId, accessToken);
     },
     // T-201 (#186): `redeem_invitation_v1` as the user, so the database reads who and which address.
-    redeemInvitation: async ({ organisationId, accessToken }) => {
+    redeemInvitation: async ({ organisationId, accessToken, invitationToken }) => {
       if (tenancy === null) throw new Error("SUPABASE_URL and SUPABASE_ANON_KEY bindings are required");
-      return tenancy.redeemInvitation(organisationId, accessToken);
+      return tenancy.redeemInvitation(organisationId, accessToken, invitationToken);
     },
     sessionStore: () => sessionStore,
     ...(revokeUserSessions === null ? {} : { revokeUserSessions }),
