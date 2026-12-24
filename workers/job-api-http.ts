@@ -385,7 +385,8 @@ export async function handleJobAbort(
 
 /**
  * Box-facing object URL (#170). Hashes the Bearer token, sends only the digest + lease
- * identity over the binding, and returns `{ found, url?, expiresInSeconds? }`. The URL is
+ * identity over the binding, and returns `{ found, url?, expiresInSeconds? }`, or the generic 503
+ * when the mint says its refusal may pass. The URL is
  * never logged here — the handler test asserts it appears only in the response body.
  */
 export async function handleJobObjectUrl(
@@ -420,7 +421,10 @@ export async function handleJobObjectUrl(
         leaseToken,
         fence,
       });
-      if (!result.ok) return ok({ found: false });
+      if (!result.ok) {
+        // #550: one body for every fault that may pass. The cause is logged on the extraction Worker.
+        return result.temporary === true ? jobApiUnavailableResponse() : ok({ found: false });
+      }
       return ok({
         found: true,
         url: result.url,
