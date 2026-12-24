@@ -31,7 +31,8 @@ import { hasUsableSecret } from "./signed-token";
  *
  * Until the new password is saved the old one still signs in, so the revocation done when the link was
  * opened is not enough. Saving it revokes every session of the user again, this one included, and the
- * user signs in with the new password (#626, ADR-0003 §4).
+ * user signs in with the new password (#626, ADR-0003 §4). A save that ends without a clear answer may
+ * have gone through, so it revokes the same way (#916).
  */
 
 /** Where a completed recovery redirects; owned by this packet (`src/app/(tenant)/account/…`). */
@@ -41,6 +42,9 @@ export const SET_PASSWORD_PATH = "/account/set-password";
 export const MIN_PASSWORD_LENGTH = 10;
 
 export type SetPasswordOutcome = "unavailable" | "rejected";
+
+/** `rejected`: Supabase refused the password (400, 422). `refused`: any other clear answer that is not a success. */
+export type PasswordUpdateResult = "updated" | "rejected" | "refused";
 
 /** `revokeUserSessions` is absent when `SESSION_DB` is unbound: the password is then not changed (#626). */
 export interface SetPasswordPorts extends Pick<SignInCompletionPorts, "revokeUserSessions"> {
@@ -53,9 +57,10 @@ export interface SetPasswordPorts extends Pick<SignInCompletionPorts, "revokeUse
   findHost(host: string): Promise<HostRecord | null>;
   /**
    * GoTrue `PUT /auth/v1/user` with the session's access token. The password never appears in a log
-   * line this module writes.
+   * line this module writes. A throw means that nobody knows whether the password was saved: a timeout,
+   * a network error or a 5xx (#916).
    */
-  updatePassword(input: { accessToken: string; password: string }): Promise<"updated" | "rejected">;
+  updatePassword(input: { accessToken: string; password: string }): Promise<PasswordUpdateResult>;
   /** Limiter identity: adapter hashes `host|material` (same shape as `SignInRequestPorts`). */
   rateLimitKey(input: { host: string; material: string }): Promise<string>;
   allowRequest(key: string): Promise<boolean>;
@@ -231,27 +236,31 @@ export async function handleSetPassword(input: {
     return redirectSameHost(host, `${SET_PASSWORD_PATH}?outcome=rejected`, []);
   }
 
-  let result: "updated" | "rejected";
+  let result: PasswordUpdateResult | "unknown";
   try {
     result = await ports.updatePassword({ accessToken: tokens.tokens.accessToken, password });
   } catch {
-    console.error("set-password failed", { host, step: "updatePassword" });
-    return redirectSameHost(host, `${SET_PASSWORD_PATH}?outcome=unavailable`, []);
+    result = "unknown";
   }
-  if (result !== "updated") {
+  if (result === "rejected") {
     return redirectSameHost(host, `${SET_PASSWORD_PATH}?outcome=rejected`, []);
   }
+  if (result !== "updated") console.error("set-password failed", { host, step: "updatePassword" });
+  if (result === "refused") {
+    return redirectSameHost(host, `${SET_PASSWORD_PATH}?outcome=unavailable`, []);
+  }
+
+  // Before the cookies are built: building them can throw, and the password may be saved by now (#916).
+  const revoked = await revokeAfterSave(ports, { userId: tokens.userId, host });
+  if (!revoked) console.error("set-password failed", { host, step: "session_revocation" });
 
   const secureTransport = isHttpsUrl(input.request.url);
   // The session cookie goes either way. Its row is revoked, or, if the revocation failed, may still be
   // live, and login would send a live session on to "/" as if the reset had succeeded.
   const signedOut = [clearedCookie(SESSION_COOKIE_BASE, secureTransport), clearSetPasswordGrant(secureTransport)];
-  // The password is already saved, so the form would wrongly ask for it again: login says only that the
-  // service is unavailable.
-  if (!(await revokeAfterSave(ports, { userId: tokens.userId, host }))) {
-    console.error("set-password failed", { host, step: "session_revocation" });
-    return loginRedirect(host, "unavailable", signedOut);
-  }
+  // The password is, or may be, saved, so the form would wrongly ask for it again: login says only that
+  // the service is unavailable.
+  if (!revoked || result === "unknown") return loginRedirect(host, "unavailable", signedOut);
   return redirectSameHost(host, LOGIN_PATH, signedOut);
 }
 

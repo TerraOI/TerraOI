@@ -42,7 +42,11 @@ import {
 
 /** Plan §7.5: the pilot goal is an ordinary document up to 20 MB / 100 pages. */
 export const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
-/** Plan §7.2 step 2: a real PDF inflates; a bomb explodes. The budget is finite either way. */
+/**
+ * Plan §7.2 step 2: a real PDF inflates; a bomb explodes. The budget is finite either way. It is a total
+ * that is counted, not what is held in memory: that is `MAX_OFFICE_TEXT_BYTES` for an office file and
+ * `maxPageStreamBytes` for a PDF page stream (ADR-0026).
+ */
 export const MAX_DECOMPRESSED_BYTES = 64 * 1024 * 1024;
 /** Longest `ftyp` box read while typing a file: 252 compatible brands; real files list a handful. */
 export const MAX_FTYP_BYTES = 1024;
@@ -69,7 +73,9 @@ export type UploadFailureReason =
    * merely enormous one — and because "we checked 20,000 of them" must never be reported as "checked
    * all of them" (plan §7.2: a failure is visible).
    */
-  | "scan_truncated";
+  | "scan_truncated"
+  /** A Word or Excel file whose XML and relationship parts pass `MAX_OFFICE_TEXT_BYTES` (#614, ADR-0026). */
+  | "text_too_large";
 
 /**
  * What the caller does with the refusal: `quarantined` is "the bytes are hostile or unusable",
@@ -145,7 +151,7 @@ async function resolveOoxmlMediaType(
   budgetBytes: number,
 ): Promise<
   | { ok: true; mediaType: string; notes: string[] }
-  | { ok: false; reason: "bomb" | "unsupported"; notes: string[] }
+  | { ok: false; reason: UploadFailureReason; notes: string[] }
 > {
   // Every entry is inflated and metered against the budget (the bomb refusal), but only
   // [Content_Types].xml is kept: the sniff needs entry names and that one part, not the package.
@@ -153,7 +159,7 @@ async function resolveOoxmlMediaType(
   if (!unzipped.ok) {
     return {
       ok: false,
-      reason: unzipped.reason === "bomb" ? "bomb" : "unsupported",
+      reason: unzipped.reason === "bomb" ? "decompression_bomb" : "unsupported_type",
       notes: [unzipped.reason === "bomb" ? "decompression_bomb" : "malformed_zip"],
     };
   }
@@ -162,13 +168,17 @@ async function resolveOoxmlMediaType(
     notes.push("macro_package_present_as_data");
   }
   const typesXml = entryText(unzipped.entries, CONTENT_TYPES_PART) ?? "";
+  let mediaType: string;
   if (/wordprocessingml\.document\.main\+xml/i.test(typesXml) || unzipped.names.includes("word/document.xml")) {
-    return { ok: true, mediaType: DOCX_MEDIA, notes };
+    mediaType = DOCX_MEDIA;
+  } else if (/spreadsheetml\.sheet\.main\+xml/i.test(typesXml) || unzipped.names.some((name) => name.startsWith("xl/"))) {
+    mediaType = XLSX_MEDIA;
+  } else {
+    return { ok: false, reason: "unsupported_type", notes: [...notes, "zip_not_ooxml"] };
   }
-  if (/spreadsheetml\.sheet\.main\+xml/i.test(typesXml) || unzipped.names.some((name) => name.startsWith("xl/"))) {
-    return { ok: true, mediaType: XLSX_MEDIA, notes };
-  }
-  return { ok: false, reason: "unsupported", notes: [...notes, "zip_not_ooxml"] };
+  // The extractors refuse the same package by the same count (`readZipEntries`).
+  if (unzipped.textTooLarge) return { ok: false, reason: "text_too_large", notes: [...notes, "text_too_large"] };
+  return { ok: true, mediaType, notes };
 }
 
 export interface VerifyObjectInput {
@@ -563,8 +573,7 @@ export async function verifyCapturedObject(input: VerifyObjectInput): Promise<Ve
   if (guess.family === "zip") {
     const ooxml = await resolveOoxmlMediaType(bytes, input.limits?.maxDecompressedBytes ?? MAX_DECOMPRESSED_BYTES);
     if (!ooxml.ok) {
-      const reason: UploadFailureReason = ooxml.reason === "bomb" ? "decompression_bomb" : "unsupported_type";
-      return refusal("quarantined", reason, { sizeBytes: bytes.length, mediaType: guess.mediaType, notes: ooxml.notes });
+      return refusal("quarantined", ooxml.reason, { sizeBytes: bytes.length, mediaType: guess.mediaType, notes: ooxml.notes });
     }
     return {
       ok: true,

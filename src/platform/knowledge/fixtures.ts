@@ -330,8 +330,16 @@ async function deflateRaw(bytes: Uint8Array): Promise<Uint8Array> {
   return new Uint8Array(await new Response(stream).arrayBuffer());
 }
 
-/** One ZIP whose parts are all raw-DEFLATE compressed (method 8), with truthful size headers. */
-async function buildDeflatedZip(parts: ReadonlyArray<{ name: string; data: Uint8Array }>): Promise<Uint8Array> {
+/** A part of `buildDeflatedZip`'s package. */
+export interface DeflatedPart {
+  name: string;
+  data: Uint8Array;
+  /** The inflated size the directory record claims, when it is not the true one. */
+  declaredSize?: number;
+}
+
+/** One ZIP whose parts are all raw-DEFLATE compressed (method 8), with truthful size headers unless a part says otherwise. */
+export async function buildDeflatedZip(parts: readonly DeflatedPart[]): Promise<Uint8Array> {
   const encoder = new TextEncoder();
   const locals: Uint8Array[] = [];
   const centrals: Uint8Array[] = [];
@@ -355,7 +363,7 @@ async function buildDeflatedZip(parts: ReadonlyArray<{ name: string; data: Uint8
     cview.setUint32(0, 0x02014b50, true);
     cview.setUint16(10, 8, true);
     cview.setUint32(20, compressed.length, true);
-    cview.setUint32(24, part.data.length, true);
+    cview.setUint32(24, part.declaredSize ?? part.data.length, true);
     cview.setUint16(28, nameBytes.length, true);
     cview.setUint32(42, offset, true);
     central.set(nameBytes, 46);

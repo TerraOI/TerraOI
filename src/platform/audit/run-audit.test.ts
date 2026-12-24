@@ -6,6 +6,7 @@ import {
   type CommitRunResultInput,
   type RunAttemptAudit,
 } from "./run-audit";
+import { ANSWER } from "./run-audit-fixtures";
 
 const ORG = "11111111-1111-4111-8111-111111111111";
 const RUN = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1";
@@ -37,7 +38,7 @@ function commitInput(
     policyRevisionDelivered: 4,
     dataClass: "internal",
     answerStatus: "answered",
-    answerFingerprint: "sha256:synth",
+    answer: ANSWER,
     matrixRevision: "matrix-1",
     attempts: [ATTEMPT],
     ...overrides,

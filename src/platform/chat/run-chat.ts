@@ -6,7 +6,6 @@ import type { TenantContext } from "@/contracts/tenant-context";
 import { composeAnswer, type ComposeAudit, type EvidencePackEntry } from "@/platform/agents/compose";
 import { withDefaultSemanticVerifier } from "@/platform/agents/compose-deps";
 import {
-  answerFingerprint,
   commitVerifiedRun,
   recordRunOutcome,
   type CommitRunResult,
@@ -482,7 +481,7 @@ export async function streamChat(input: ChatInput, prepared: PreparedChat, deps:
   let answer: AnswerValue;
   let audit: ComposeAudit | null = null;
   // #297 D-9: the run audit lives on the gateway bundle. With no bundle, the independent store still
-  // commits the run (#810 E3). With neither, the claim-free template is stored as before.
+  // commits the run (#810 E3). With neither, only a claim-free `unavailable` can be stored (#628).
   const auditStore = deps.gateway === null ? (deps.runAudit ?? null) : deps.gateway.runAudit;
   const runAudit: RunAuditStore | null =
     auditStore === null ? null : boundedAudit(auditStore, deps.auditTimeoutMs ?? AUDIT_CALL_TIMEOUT_MS);
@@ -497,7 +496,7 @@ export async function streamChat(input: ChatInput, prepared: PreparedChat, deps:
     policyRevisionDelivered: context.policyRevision,
   };
 
-  if (!searchFailed && packs.length === 0) {
+  if (!searchFailed && packs.length === 0 && runAudit !== null) {
     // No evidence: no model is dialled at all. `composeAnswer` makes exactly this choice
     // (compose.ts:247-258) and uses the expert's own `no_evidence` template; the text is therefore
     // the expert's in both cases, and this branch exists so an unwired gateway is never needed to
@@ -514,7 +513,8 @@ export async function streamChat(input: ChatInput, prepared: PreparedChat, deps:
       iso(now),
     );
   } else if (searchFailed || deps.gateway === null) {
-    // The search failed, or evidence exists but no gateway is bound. Calling a provider from here is
+    // The search failed, or no gateway is bound: evidence exists, or no audit store is bound either and
+    // the database would refuse a `refused` answer with no commit (#628). Calling a provider from here is
     // forbidden outright (AGENTS.md §4.3), so the honest answer is that the assistant is unavailable
     // — with whatever retrieval facts there are kept in the run row.
     answer = templateAnswer(
@@ -634,7 +634,7 @@ export async function streamChat(input: ChatInput, prepared: PreparedChat, deps:
             policyRevisionDelivered,
             dataClass: committed.dataClass,
             answerStatus: committed.status,
-            answerFingerprint: answerFingerprint(JSON.stringify(committed)),
+            answer: committed,
             matrixRevision: audit === null || audit.matrixRevision === null ? null : String(audit.matrixRevision),
             refusalMarker,
             composeSkipped: audit?.composeSkipped ?? null,
@@ -683,8 +683,9 @@ export async function streamChat(input: ChatInput, prepared: PreparedChat, deps:
   //    (pgTAP 035 tests 14-48). A refusal there is a withheld answer, not a delivered one.
   deps.emit(progress("verifying", context, run, conversationId, iso(now)));
 
-  // 7b. The one audit commit of the run, with the verified status and fingerprint, before the answer
-  //     is stored (#297 D-9, plan §9.3). If it fails, nothing is stored: a stored answer would be
+  // 7b. The one audit commit of the run, with the verified status and the answer, before it is
+  //     stored (#297 D-9, plan §9.3). `completeRun` must get this same `answer`, unchanged: the database
+  //     compares the two (#628). If it fails, nothing is stored: a stored answer would be
   //     re-delivered on resume with no audit behind it. The run stays `running` for the sweep.
   if (runAudit !== null) {
     // The re-check above just read the same revision the run started under.
