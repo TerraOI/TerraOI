@@ -7,6 +7,7 @@ Plan refs: §5.1, §4.4 (public brand cache), §16 (white-label row), §20.5 (M1
 These supersede anything below that disagrees.
 - **Sender domain** ([#64](https://github.com/TerraOI/TerraOI/issues/64), [#98](https://github.com/TerraOI/TerraOI/issues/98)): the human step is T-004's "Email transport" line (T-105), which the sentence below points at.
 - **Brand-mode test** ([#65](https://github.com/TerraOI/TerraOI/issues/65)): rewrite `brand-modes.test.tsx:43-54` against the two marker values exported by `src/contracts/tenant-brand.ts` (scoped edit authorized, as in #44).
+- **Security headers** ([#539](https://github.com/TerraOI/TerraOI/issues/539), 2026-12-24; no packet owned them): the ruled set is in `next.config.ts`, and `nosniff` for static files is in `public/_headers`. Tests: `scripts/security-headers.loopback.test.mjs`. Owed on staging: one check that Cloudflare does not add a second, different value.
 
 ## Goal
 One validated brand object drives product identity everywhere an employee can see it — login, reset
