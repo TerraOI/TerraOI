@@ -220,7 +220,7 @@ function headingLevel(pXml: string): number | null {
   return level >= 1 && level <= 9 ? level : null;
 }
 
-/** Heading text as a path carries it: cut to the cap, never through a surrogate pair. */
+/** Heading text as a path, or a chunk's heading trail, carries it: cut to the cap, never through a surrogate pair. */
 export function pathHeading(text: string): string {
   if (text.length <= MAX_PATH_HEADING_CHARS) return text;
   const last = text.charCodeAt(MAX_PATH_HEADING_CHARS - 1);

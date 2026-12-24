@@ -37,6 +37,8 @@ vi.mock("@/platform/tenancy/admin-service", async () => ({
 import AdminMembersPage from "./page";
 
 const EMPTY_COPY = "No pending invitations.";
+/** The owner's wording on #558. It is fixed, so it says nothing about what happened to the email. */
+const RESEND_HINT = "If they haven't received it, check the address and send the invitation again.";
 
 type Ready = Extract<AdminMembersView, { kind: "ready" }>;
 
@@ -89,6 +91,20 @@ describe("AdminMembersPage invitations (T-202, #179 ruling)", () => {
     expect(section.queryAllByRole("button")).toHaveLength(0);
     expect(screen.getByRole("button", { name: "Send invitation" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Grant role" })).toBeTruthy();
+  });
+
+  it("shows the fixed resend hint on every pending invitation, and not on an expired one (#558)", async () => {
+    const section = await renderWith({
+      kind: "listed",
+      items: [
+        ROW,
+        { ...ROW, id: "ffffffff-ffff-4fff-8fff-ffffffffffff", email: "second@company1.test" },
+        { ...ROW, id: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", email: "old@company1.test", expired: true },
+      ],
+    });
+
+    const items = section.getAllByRole("listitem");
+    expect(items.map((item) => within(item).queryAllByText(RESEND_HINT).length)).toEqual([1, 1, 0]);
   });
 
   it("says there are none only when the read returned none", async () => {

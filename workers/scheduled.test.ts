@@ -110,6 +110,15 @@ describe("createDefaultIndexChunker (T-113, F12 locators from extraction_artifac
     expect(chunks[0]).not.toHaveProperty("section");
     expect(chunks[0]).not.toHaveProperty("table");
   });
+
+  it("marks no artifact as markdown, so a '#' line in a PDF is text and not a heading (#865 item 2)", async () => {
+    const bodyText = "Airframe summary.\n# of rotors: 4\nPayload 2 kg.";
+    const chunks = await createDefaultIndexChunker().chunk({
+      ...job,
+      artifacts: [{ artifactIndex: 0, bodyText, locator: { page: 1 } }],
+    });
+    expect(chunks.map((chunk) => [chunk.page, chunk.headings, chunk.text])).toEqual([[1, [], bodyText]]);
+  });
 });
 
 const idleEmbed: IndexEmbedPort = {

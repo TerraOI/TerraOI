@@ -1,6 +1,10 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
 import { describe, expect, it } from "vitest";
 
 import { buildIdentityPorts, unresolvedSessionStore, unresolvedTenancyStore, type FetchImpl, type IdentityEnv } from "./adapters";
+import { createTokenCipher, type TokenCipher } from "./session-store";
 import { bytesToBase64Url } from "./signed-token";
 
 const SECRET = "synthetic-test-secret-not-a-real-key-0000000000";
@@ -355,16 +359,20 @@ describe("buildIdentityPorts — limiter, secrets and the #37 seam", () => {
     const { calls, fetchImpl } = recorder({ ok: true, status: 200, json: async () => "redeemed" });
     const ports = buildIdentityPorts(env, { fetchImpl });
     await expect(
-      ports.redeemInvitation({ organisationId: "11111111-1111-4111-8111-111111111111", accessToken: "user-access-token" }),
+      ports.redeemInvitation({ organisationId: "11111111-1111-4111-8111-111111111111", accessToken: "user-access-token", invitationToken: "synthetic-invitation-token" }),
     ).resolves.toBe("redeemed");
     expect(calls).toHaveLength(1);
     expect(calls[0]?.url).toBe(`${BASE}/rest/v1/rpc/redeem_invitation_v1`);
     expect(calls[0]?.init.headers.authorization).toBe("Bearer user-access-token");
-    // Exactly the tenant: the database reads the caller and the verified address itself.
-    expect(JSON.parse(calls[0]?.init.body as string)).toEqual({ p_organisation_id: "11111111-1111-4111-8111-111111111111" });
+    // The tenant and the token: the database reads the caller and the verified address itself.
+    expect(calls[0]?.url).not.toContain("synthetic-invitation-token");
+    expect(JSON.parse(calls[0]?.init.body as string)).toEqual({
+      p_organisation_id: "11111111-1111-4111-8111-111111111111",
+      p_token: "synthetic-invitation-token",
+    });
 
     await expect(
-      buildIdentityPorts({}).redeemInvitation({ organisationId: "11111111-1111-4111-8111-111111111111", accessToken: "user-access-token" }),
+      buildIdentityPorts({}).redeemInvitation({ organisationId: "11111111-1111-4111-8111-111111111111", accessToken: "user-access-token", invitationToken: "synthetic-invitation-token" }),
     ).rejects.toThrow(/SUPABASE_URL/);
   });
 
@@ -372,7 +380,7 @@ describe("buildIdentityPorts — limiter, secrets and the #37 seam", () => {
     const { fetchImpl } = recorder({ ok: true, status: 200, json: async () => "accepted" });
     const ports = buildIdentityPorts(env, { fetchImpl });
     await expect(
-      ports.redeemInvitation({ organisationId: "11111111-1111-4111-8111-111111111111", accessToken: "user-access-token" }),
+      ports.redeemInvitation({ organisationId: "11111111-1111-4111-8111-111111111111", accessToken: "user-access-token", invitationToken: "synthetic-invitation-token" }),
     ).rejects.toMatchObject({ kind: "backend_failure" });
   });
 });
@@ -427,25 +435,61 @@ describe("buildIdentityPorts — the session store seam (#75) and the SESSION_TO
     const wired = buildIdentityPorts({ IDENTITY_SESSION_KEY: SECRET, SESSION_TOKEN_KEY: TOKEN_KEY });
     const cipher = wired.tokenCipher();
     expect(cipher).not.toBeNull();
-    expect(cipher?.keyVersion).toBe("v1");
   });
 
-  it("seals under the current key and still opens a value sealed under the previous one", async () => {
-    const ports = buildIdentityPorts({ SESSION_TOKEN_KEY: TOKEN_KEY_V2, SESSION_TOKEN_KEY_PREVIOUS: TOKEN_KEY });
-    const cipher = ports.tokenCipher() as NonNullable<ReturnType<typeof ports.tokenCipher>>;
-    expect(cipher.keyVersion).toBe("v2");
-    const sealed = await cipher.seal(fakeJwt("access"));
-    expect(await cipher.open(sealed)).toBe(fakeJwt("access"));
-    expect(sealed.startsWith("v2.")).toBe(true);
-    expect(sealed).not.toContain(TOKEN_KEY_V2);
+  // #531: the label names the key, not its position, so ending a rotation does not relabel a key.
+  function wiredCipher(current: string, previous?: string): TokenCipher {
+    const cipher = buildIdentityPorts({ SESSION_TOKEN_KEY: current, SESSION_TOKEN_KEY_PREVIOUS: previous }).tokenCipher();
+    if (cipher === null) throw new Error("the synthetic key was refused");
+    return cipher;
+  }
 
-    const old = buildIdentityPorts({ SESSION_TOKEN_KEY: TOKEN_KEY }).tokenCipher() as NonNullable<ReturnType<typeof ports.tokenCipher>>;
-    const legacy = await old.seal(fakeJwt("access"));
-    expect(await cipher.open(legacy)).toBe(fakeJwt("access"));
-    // Drop the previous version and its rows become undecryptable rather than readable: that is the
-    // retention lever ADR-0003 writes down.
-    const alone = buildIdentityPorts({ SESSION_TOKEN_KEY: TOKEN_KEY_V2 }).tokenCipher() as NonNullable<ReturnType<typeof ports.tokenCipher>>;
-    expect(await alone.open(legacy)).toBeNull();
+  it("a value sealed during a rotation still opens after the previous key is removed", async () => {
+    const sealed = await wiredCipher(TOKEN_KEY_V2, TOKEN_KEY).seal(fakeJwt("access"));
+    expect(await wiredCipher(TOKEN_KEY_V2).open(sealed)).toBe(fakeJwt("access"));
+  });
+
+  it("a value sealed with the old key opens during the rotation and not after", async () => {
+    const sealed = await wiredCipher(TOKEN_KEY).seal(fakeJwt("access"));
+    expect(await wiredCipher(TOKEN_KEY_V2, TOKEN_KEY).open(sealed)).toBe(fakeJwt("access"));
+    expect(await wiredCipher(TOKEN_KEY_V2).open(sealed)).toBeNull();
+  });
+
+  it("the label follows the key: two keys differ, and a rotation does not change either label", () => {
+    const old = wiredCipher(TOKEN_KEY).keyVersion;
+    const next = wiredCipher(TOKEN_KEY_V2).keyVersion;
+    expect(next).not.toBe(old);
+    expect(wiredCipher(TOKEN_KEY_V2, TOKEN_KEY).keyVersion).toBe(next);
+    expect(wiredCipher(TOKEN_KEY, TOKEN_KEY_V2).keyVersion).toBe(old);
+  });
+
+  it("the same key bound as both current and previous is one key", async () => {
+    const both = wiredCipher(TOKEN_KEY, TOKEN_KEY);
+    expect(await wiredCipher(TOKEN_KEY).open(await both.seal(fakeJwt("access")))).toBe(fakeJwt("access"));
+  });
+
+  it("the label and the sealed value pass the session table's own checks, and neither holds the key", async () => {
+    const sql = readFileSync(join(process.cwd(), "supabase/migrations/20261107024000_session_store.sql"), "utf8");
+    const check = (column: string) => {
+      const pattern = new RegExp(`check \\(\\s*${column} ~ '([^']+)'`).exec(sql)?.[1];
+      if (pattern === undefined) throw new Error(`no check found for ${column}`);
+      return new RegExp(pattern);
+    };
+    const cipher = wiredCipher(TOKEN_KEY_V2, TOKEN_KEY);
+    const sealed = await cipher.seal(fakeJwt("access"));
+    expect(cipher.keyVersion).toMatch(check("key_version"));
+    expect(sealed).toMatch(check("access_token_ciphertext"));
+    expect(sealed).toMatch(check("refresh_token_ciphertext"));
+    expect(sealed.startsWith(`${cipher.keyVersion}.`)).toBe(true);
+    expect(sealed).not.toContain(TOKEN_KEY_V2);
+  });
+
+  it("a value sealed under the old positional labels no longer opens, even with the right key bound", async () => {
+    for (const label of ["v1", "v2"]) {
+      const sealed = await createTokenCipher({ currentVersion: label, keys: { [label]: TOKEN_KEY } }).seal(fakeJwt("access"));
+      expect(await wiredCipher(TOKEN_KEY).open(sealed)).toBeNull();
+      expect(await wiredCipher(TOKEN_KEY_V2, TOKEN_KEY).open(sealed)).toBeNull();
+    }
   });
 
   it("revokeUserSessions is present iff SESSION_DB is bound (#182-#184)", () => {

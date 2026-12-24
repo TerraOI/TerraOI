@@ -1,7 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { ChatRequest } from "@/contracts/chat";
 import { ServiceKey, type ProviderKey } from "@/contracts/keys";
+import { withDefaultSemanticVerifier } from "@/platform/agents/compose-deps";
 import { answered, failed, fakeAdapter, M1_ENDPOINTS, testConfiguration } from "@/platform/gateway/gateway-fixtures";
 
 import {
@@ -21,6 +22,13 @@ import {
 } from "./chat-fixtures";
 import type { GatewayBundle } from "./deps";
 import { runChat } from "./run-chat";
+
+// The real wiring, watched: compose already drops a verifier below the tier, so a wrong tier handed to
+// pass 2 shows only in what chat passes.
+vi.mock("@/platform/agents/compose-deps", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/platform/agents/compose-deps")>();
+  return { ...actual, withDefaultSemanticVerifier: vi.fn(actual.withDefaultSemanticVerifier) };
+});
 
 /** T-117 PR-6a: what chat itself passes to compose and pass 2, over the real gateway and fake providers. */
 const KEY = "gpr-field-officer";
@@ -72,7 +80,13 @@ describe("chat over a bound gateway (T-117 PR-6a)", () => {
     const { outcome } = await turn({ local_box: composer(), claude });
 
     expect(outcome).toMatchObject({ kind: "delivered", status: "answered", audit: { semanticVerification: "ran" } });
-    const limits = provisionalExpert(KEY)?.limits;
+    const expert = provisionalExpert(KEY);
+    const limits = expert?.limits;
+    expect(vi.mocked(withDefaultSemanticVerifier).mock.lastCall?.[1]).toMatchObject({
+      verifyChain: ["claude"],
+      minVerifierTier: expert?.minVerifierTier,
+      stageDeadlineMs: limits?.stageDeadlineMs,
+    });
     expect(claude.calls.map((call) => [call.task, call.maxOutputUnits])).toEqual([["verify", limits?.maxOutputTokens]]);
   });
 

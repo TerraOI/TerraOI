@@ -9,6 +9,11 @@ Plan refs: §7.2 steps 7–9, §7.5 (revocation within 60 s), §6.2, §16 (tenan
 - `source_version_is_readable` stays unchanged, because chat citations depend on it.
 - An uploader still sees the status of their own upload.
 
+[#602 rulings](https://github.com/TerraOI/TerraOI/issues/602) (2026-12-23 and [2026-12-24](https://github.com/TerraOI/TerraOI/pull/894)): review decisions follow their version, and the outbox is closed.
+- A member reads a review decision only when they may read the content of its version. Decisions of projects they cannot read stay hidden.
+- **Ordinary members may not read why a document was rejected.** Only people who may review it see its decision and reason. The reason is also in `source_versions.failure_note`, so no request role can select that column. The uploader still sees that the upload failed.
+- Members may not read `outbox_events` at all.
+
 ## Supervisor rulings to apply (2026-12-23)
 [#555 ruling](https://github.com/TerraOI/TerraOI/issues/555). It supersedes anything below that disagrees.
 - **The whole answer is withheld** when a source it cites is revoked, or when the reader loses access to that source.

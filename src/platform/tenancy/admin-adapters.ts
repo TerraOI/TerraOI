@@ -3,12 +3,13 @@ import type { FetchImpl } from "@/platform/tenancy/tenant-rpc";
 
 import { createAdminRpcClient } from "./admin-rpc";
 import type { AdminPorts } from "./admin-service";
+import { invitationEmailSender, type InvitationEmailEnv } from "./invitation-email";
 
 /**
  * Deployment wiring for `/admin/*` pages and the create-project route (T-202 PR-2).
  */
 
-export type AdminEnv = Partial<IdentityEnv> & {
+export type AdminEnv = Partial<IdentityEnv> & InvitationEmailEnv & {
   POSTGREST_BASE_URL?: string;
 };
 
@@ -26,11 +27,12 @@ function resolvePostgrestBase(env: AdminEnv): string | undefined {
 
 export function buildAdminPorts(env: AdminEnv, options: AdminAdapterOptions = {}): AdminPorts {
   const identity = buildIdentityPorts(env);
-  const adminRpc = createAdminRpcClient({
+  const rpc = {
     postgrestBaseUrl: resolvePostgrestBase(env),
     publishableKey: env.SUPABASE_ANON_KEY,
     ...(options.fetchImpl === undefined ? {} : { fetchImpl: options.fetchImpl }),
-  });
+  };
+  const adminRpc = createAdminRpcClient(rpc);
 
   return {
     now: () => identity.now(),
@@ -42,5 +44,6 @@ export function buildAdminPorts(env: AdminEnv, options: AdminAdapterOptions = {}
     findMembership: (organisationId, accessToken) => identity.findMembership(organisationId, accessToken),
     policyRevision: (organisationId, accessToken) => identity.policyRevision(organisationId, accessToken),
     adminRpc,
+    sendInvitationEmail: invitationEmailSender(env, rpc, options.fetchImpl),
   };
 }

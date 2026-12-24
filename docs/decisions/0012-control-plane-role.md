@@ -23,7 +23,8 @@ refusal vocabulary (#97 / #137 / #151); ADR-0010 for T-312; ADR-0011 for #149 â€
 - `USAGE` on the non-exposed schema `toi_control` (not listed in `supabase/config.toml` `[api] schemas`)
 - `EXECUTE`, by full signature, on the six lifecycle / provisioning functions suite 52 counts
   (`set_lifecycle_switch_v1`, `lifecycle_switch_state_v1`, `lifecycle_switch_history_v1`,
-  `suspend_tenant_v1`, `resume_tenant_v1`, `provision_tenant_v1`) plus the T-311 entitlement definer
+  `suspend_tenant_v1`, `resume_tenant_v1`, `provision_tenant_v1`), the first-admin activation
+  `toi_control.activate_tenant_v1(text, text, text, text, text)` (#460, [ADR-0025](0025-tenant-activation-and-first-admin.md)), plus the T-311 entitlement definer
   added per `#193 E3`:
   `toi_control.entitle_tenant_service_v1(uuid, text, text, text, uuid[], text, text)`
 
@@ -52,9 +53,13 @@ A leaked control-plane credential can:
 - suspend or resume any tenant
 - flip expert and provider switches
 - entitle tenants to services and approved expert versions (`toi_control.entitle_tenant_service_v1`, T-311 / #193 E3)
+- activate a provisioned tenant and invite one address as its first admin, while nobody has joined the tenant
+  (`toi_control.activate_tenant_v1`, #460, [ADR-0025](0025-tenant-activation-and-first-admin.md)). Whoever holds that
+  address and the link the script printed can then redeem the invitation and become the admin
 
 It **cannot** read documents, chats, memberships or any tenant row, and it **cannot** grant a
-membership (F05; suite 100 tests 58, 65 and 79g). Both halves belong in this record so a later change that adds a table
+membership (F05; suite 100 tests 58, 65 and 79g; suite 132 tests 21, 25 and 48) or invite anyone to a tenant
+that already has a member (suite 132 test 33). Both halves belong in this record so a later change that adds a table
 grant or a membership seed is a deliberate ADR amendment, not a quiet script edit.
 
 ### 4. Credential handling

@@ -85,6 +85,8 @@ describe("/account/set-password surface", () => {
     expect(form?.getAttribute("action")).toBe("/auth/set-password");
     expect(form?.getAttribute("method")).toBe("post");
     expect((form?.querySelector('input[name="csrf_token"]') as HTMLInputElement | null)?.value).toBe("csrf-test-token");
+    // #626: saving signs this session out too, so the page says a sign-in follows.
+    expect(screen.getByText(/Set a new password, then sign in with it\./)).toBeTruthy();
     // TenantShell already renders the page's <main>; a second one is an invalid nested landmark.
     expect(document.querySelector("main")).toBeNull();
   });
@@ -135,7 +137,6 @@ describe("SetPasswordPage → real buildSetPasswordView composition", () => {
       tokenRefresher: () => ({ refresh: async () => null }),
       findHost: async (host) =>
         host === "company1.terraoi.app" ? { organisationId: C1, organisationStatus: "active" } : null,
-      findMembership: async () => null,
       updatePassword: async () => "rejected",
       rateLimitKey: async ({ host, material }) => `${host}|${material}`,
       allowIpRequest: async () => true,

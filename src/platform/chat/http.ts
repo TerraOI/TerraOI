@@ -7,6 +7,7 @@ import { SAFE_FAILURE_MESSAGE, type TenantFailureReason } from "@/platform/tenan
 
 import type { ChatPreparation, ChatRunDeps, ChatRunOutcome } from "./run-chat";
 import { prepareChat, streamChat, within } from "./run-chat";
+import { logChatRun, logChatRunFault } from "./run-log";
 import { readChatEnvelope, type EnvelopeRejection } from "./envelope";
 import { questionTooLongMessage } from "./question-limit";
 import { createFrameChannel, sseResponse } from "./stream";
@@ -289,6 +290,7 @@ export async function chatRequest(request: Request, deps: ChatHttpDeps): Promise
       return refused(json(403, { error: notice.key, message: notice.message }), notice.key);
     }
     const { failure } = preparation.outcome;
+    logChatRun(preparation.outcome);
     return refusedWith(json(STORE_STATUS[failure], { error: failure, message: STORE_MESSAGE[failure] }), preparation.outcome);
   }
 
@@ -306,7 +308,12 @@ export async function chatRequest(request: Request, deps: ChatHttpDeps): Promise
   });
   // A Worker may answer the request before the run finishes; without this the run could be cut off
   // between the retrieval and the durable write, which is the worst place to be interrupted (F22).
-  deps.waitUntil?.(outcome);
+  // The run's one log record is written inside the same task, so it is not cut off either.
+  const finished = outcome.then((result) => {
+    logChatRun(result);
+    return result;
+  }, logChatRunFault);
+  deps.waitUntil?.(finished);
 
   const sse = sseResponse(channel);
   return { response: sse.response, outcome, refusedFrames: () => sse.refused.length };

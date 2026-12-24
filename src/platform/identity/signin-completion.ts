@@ -5,6 +5,7 @@ import type { MembershipRecord } from "@/platform/tenancy/resolve-tenant-context
 import { canonicalEmail } from "./email";
 import { loginRedirect, redirectSameHost } from "./http-response";
 import type { CookieSpec } from "./cookie";
+import { clearInvitationCookie, readInvitationToken } from "./invitation-token";
 import { issueSession } from "./session";
 import { issueSetPasswordGrant } from "./set-password-grant";
 import { SET_PASSWORD_PATH } from "./set-password";
@@ -31,7 +32,8 @@ import { isUsableTokenPair, type SessionStore, type TokenCipher } from "./sessio
  *      `tenant_invitations` row and no membership — or a legacy `invited` row is offered to
  *      `redeem_invitation_v1`, which keys on `auth.uid()` and the provider-verified address in
  *      `auth.users`, so it gets the user's own token and no address. A suspended or removed row is
- *      never offered. The claim is not taken on trust — access follows the row as it is now, and a
+ *      never offered. The claim also carries the invitation's one-time token, from the cookie the
+ *      invitation link left on this host (#558, ADR-0003 §3d); without it the database refuses. The claim is not taken on trust — access follows the row as it is now, and a
  *      claim that throws is a failure like any other read here;
  *   5. one host-only session, then — for a recovery — the set-password surface (plan §4.2: a reset
  *      that never sets a new password is only a second magic link); otherwise the workspace or the
@@ -79,8 +81,13 @@ export interface SignInCompletionPorts {
   /**
    * `redeem_invitation_v1` as the signed-in user (T-201, #179 B5, #186 note): the database reads the
    * caller from the token and the verified address from `auth.users`, so neither is an argument here.
+   * `invitationToken` is the one from the invitation link (#558); null, like a wrong one, is `not_found`.
    */
-  redeemInvitation(input: { organisationId: string; accessToken: string }): Promise<"redeemed" | "not_found" | "email_mismatch">;
+  redeemInvitation(input: {
+    organisationId: string;
+    accessToken: string;
+    invitationToken: string | null;
+  }): Promise<"redeemed" | "not_found" | "email_mismatch">;
   /**
    * The revocation a completed password reset owes: every live session this user holds on **every
    * host of the routed host's organisation** ([#182](https://github.com/TerraOI/TerraOI/issues/182),
@@ -113,6 +120,8 @@ export async function completeSignIn(input: {
   identity: IdentityExchange;
   ports: SignInCompletionPorts;
   secureTransport: boolean;
+  /** The request's `Cookie` header, read only for the invitation token. */
+  cookieHeader: string | null;
   /** Cookies to attach to the answer (for the callback: the consumed login state). */
   attach: readonly CookieSpec[];
   /** True when the verified login state marked this completion a password recovery. */
@@ -144,9 +153,9 @@ export async function completeSignIn(input: {
   const tokenCipher = ports.tokenCipher();
   if (sessionStore === null || tokenCipher === null) return loginRedirect(host, "unavailable", input.attach);
 
-  // A reset has to take the user's other sessions down on this host *before* the new one exists, so
-  // there is no window in which a changed password leaves an old cookie live. No port means no
-  // revocation, and a reset that cannot revoke is not completed.
+  // A reset has to take the user's other sessions down *before* the new one exists. The old password
+  // still signs in until the new one is saved, so `handleSetPassword` revokes again after the save
+  // (#626). No port means no revocation, and a reset that cannot revoke is not completed.
   if (input.recovery) {
     if (typeof ports.revokeUserSessions !== "function") {
       console.error(`${logContext} refused`, { host, step: "session_revocation", reason: "unwired" });
@@ -167,15 +176,19 @@ export async function completeSignIn(input: {
     }
   }
 
+  const spentInvitation: CookieSpec[] = [];
   try {
     let membership = await ports.findMembership(input.organisationId, identity.accessToken);
     if (membership === null || membership.status === "invited") {
+      const invitationToken = readInvitationToken(input.cookieHeader);
       const claim = await ports.redeemInvitation({
         organisationId: input.organisationId,
         accessToken: identity.accessToken,
+        invitationToken,
       });
       // "redeemed" is not taken on trust: access follows the row as it is now.
       if (claim === "redeemed") {
+        if (invitationToken !== null) spentInvitation.push(clearInvitationCookie(input.secureTransport));
         membership = await ports.findMembership(input.organisationId, identity.accessToken);
       }
     }
@@ -198,7 +211,7 @@ export async function completeSignIn(input: {
       console.error(`${logContext} failed`, { host, step: "session_store" });
       return loginRedirect(host, "unavailable", input.attach);
     }
-    const cookies: CookieSpec[] = [session.cookie, ...input.attach];
+    const cookies: CookieSpec[] = [session.cookie, ...input.attach, ...spentInvitation];
 
     // A recovery that stops at "/" never changes the password: the forgotten credential still works
     // and "reset" was only a second magic link. The set-password surface runs GoTrue's user update

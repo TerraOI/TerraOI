@@ -54,4 +54,4 @@ CI's `verify` job, green on main `c39211aa` ([run
 ## Out of scope
 - Per-tenant sending domains and custom DKIM (post-M1)
 - Template content and branding (T-204)
-- Wiring into sign-in (T-102), invites and resets (T-201)
+- Wiring into sign-in (T-102) and resets (T-201); invitations are wired by T-202 (#558)

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { HostRecord } from "@/platform/tenancy/resolve-tenant-context";
 
@@ -11,6 +11,7 @@ import { handlePasswordSignIn, type PasswordSignInPorts } from "./password-signi
 import { handleMagicLinkRequest, type MagicLinkRequestPorts } from "./request-magic-link";
 import { buildSetPasswordView, handleSetPassword, SET_PASSWORD_PATH, type SetPasswordPorts } from "./set-password";
 import { handleSignOut, type SignOutPorts } from "./sign-out";
+import { createTokenCipher } from "./session-store";
 import { limitMaterial } from "./signin-request";
 
 /**
@@ -536,4 +537,103 @@ describe("a registered host whose organisation is not active gets a bare 404 (T-
     expect(calls.dialed).toEqual([]);
     expect(calls.limiter).toEqual([]);
   });
+});
+
+/**
+ * #627 (owner decision, 2026-12-23): anyone can fetch a sign-in page and its token, so on these forms the
+ * browser's own statement of where a post came from is checked too. `Sec-Fetch-Site` refuses every value
+ * but `same-origin`; a browser that does not send it is still held to the exact `Origin`.
+ */
+describe("sign-in posts from another site are refused on every sign-in method (#627)", () => {
+  const calls: string[] = [];
+  const record = async (name: string) => {
+    calls.push(name);
+    return true;
+  };
+  const ports: MagicLinkRequestPorts & PasswordSignInPorts & PasswordResetPorts & EntraStartPorts = {
+    now: () => NOW,
+    signingSecret: () => SECRET,
+    findHost: async (host) => (host === HOST ? { organisationId: C1, organisationStatus: "active" } : null),
+    rateLimitKey: async (input) => `${input.host}|${input.material}`,
+    allowIpRequest: () => record("allowIpRequest"),
+    allowRequest: () => record("allowRequest"),
+    allowEmailRequest: () => record("allowEmailRequest"),
+    sessionStore: () => ({
+      insert: async () => {},
+      find: async () => null,
+      revoke: async () => {},
+      replaceTokens: async () => false,
+    }),
+    tokenCipher: () => createTokenCipher({ currentVersion: "v1", keys: { v1: SECRET } }),
+    findMembership: async () => null,
+    redeemInvitation: async () => "not_found",
+    revokeUserSessions: async () => true,
+    sendMagicLink: async () => void (await record("sendMagicLink")),
+    sendPasswordRecovery: async () => void (await record("sendPasswordRecovery")),
+    exchangePasswordCredentials: async () => {
+      await record("exchangePasswordCredentials");
+      return { ok: false, reason: "invalid_or_expired" };
+    },
+    supabaseBaseUrl: () => {
+      calls.push("supabaseBaseUrl");
+      return BASE;
+    },
+    allowedEntraIssuers: async () => ["6f1e0000-0000-4000-8000-0000000000aa"],
+  };
+
+  /** `reaches` is the first step past the guards, so seeing it called means the post was let through. */
+  const methods = [
+    { method: "magic-link", handle: handleMagicLinkRequest, reaches: "sendMagicLink" },
+    { method: "password", handle: handlePasswordSignIn, reaches: "exchangePasswordCredentials" },
+    { method: "password-reset", handle: handlePasswordResetRequest, reaches: "sendPasswordRecovery" },
+    { method: "entra", handle: handleEntraSignInRequest, reaches: "supabaseBaseUrl" },
+  ];
+
+  /** A genuine token for this host every time: only the two request headers under test differ. */
+  async function post(method: string, headers: { origin: string; "sec-fetch-site"?: string }): Promise<Request> {
+    const csrf = await issueCsrfToken({ host: HOST, secret: SECRET, now: NOW });
+    return new Request(`https://${HOST}/auth/${method}`, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded", "cf-connecting-ip": CLIENT_IP, ...headers },
+      body: new URLSearchParams({
+        csrf_token: csrf,
+        email: "owner1@company1.test",
+        password: "synthetic-password-0000",
+      }).toString(),
+    });
+  }
+
+  beforeEach(() => {
+    calls.length = 0;
+  });
+
+  const refused = [
+    { why: "cross-site", headers: { origin: `https://${HOST}`, "sec-fetch-site": "cross-site" } },
+    { why: "same-site", headers: { origin: `https://${HOST}`, "sec-fetch-site": "same-site" } },
+    { why: "none", headers: { origin: `https://${HOST}`, "sec-fetch-site": "none" } },
+    { why: "a wrong Origin with same-origin", headers: { origin: "https://company2.terraoi.app", "sec-fetch-site": "same-origin" } },
+    { why: "a wrong Origin with no Sec-Fetch-Site", headers: { origin: "https://company2.terraoi.app" } },
+  ];
+  it.each(methods.flatMap((method) => refused.map((post) => ({ ...method, ...post }))))(
+    "$method: refuses $why",
+    async ({ method, handle, headers }) => {
+      const response = await handle({ request: await post(method, headers), ports });
+      expect(response.status).toBe(403);
+      expect(response.headers.getSetCookie()).toHaveLength(0);
+      expect(calls).toEqual([]);
+    },
+  );
+
+  const accepted = [
+    { what: "same-origin", headers: { origin: `https://${HOST}`, "sec-fetch-site": "same-origin" } },
+    { what: "a missing Sec-Fetch-Site", headers: { origin: `https://${HOST}` } },
+  ];
+  it.each(methods.flatMap((method) => accepted.map((post) => ({ ...method, ...post }))))(
+    "$method: accepts $what",
+    async ({ method, handle, headers, reaches }) => {
+      const response = await handle({ request: await post(method, headers), ports });
+      expect(response.status).not.toBe(403);
+      expect(calls).toContain(reaches);
+    },
+  );
 });

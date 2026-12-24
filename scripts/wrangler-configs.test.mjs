@@ -164,6 +164,15 @@ describe("the web Worker declares the three sign-in rate limits (#547)", () => {
   });
 });
 
+// #909 (owner ruling): Cloudflare stores the web Worker's own log lines and not its line per request,
+// which holds the request address and headers. The whole object is compared, so a sampling rate, an
+// export destination or traces cannot be added without changing this test.
+describe("the web Worker stores its own log lines and not Cloudflare's request lines (#909)", () => {
+  it.each(["staging", "production"])("wrangler.jsonc %s sets it in its own block, not by inheritance", (env) => {
+    expect(parsed.web.env[env].observability).toEqual({ logs: { enabled: true, invocation_logs: false } });
+  });
+});
+
 // #467: the release preflight checks one Worker per run (the config it is given), so a workflow that
 // deploys both Workers needs both runs, each before the first deploy line it covers.
 const DEPLOY = /\bwrangler\s+(?:versions\s+)?deploy\b/;

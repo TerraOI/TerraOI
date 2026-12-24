@@ -641,8 +641,7 @@ insert into t_count select 'a3_all',
   + (select count(*)::int from public.knowledge_chunks)
   + (select count(*)::int from public.chunk_embeddings)
   + (select count(*)::int from public.embedding_indexes)
-  + (select count(*)::int from public.ingestion_jobs)
-  + (select count(*)::int from public.outbox_events);
+  + (select count(*)::int from public.ingestion_jobs);
 reset role;
 
 select is((select result from t_out where case_name = 'scope_a3'), '28000',
@@ -858,7 +857,7 @@ reset role;
 select is((select result from t_out where case_name = 'scope_writer'), 'ok',
   '82 control: the caller is an active company1 owner inside the company1 scope');
 select is((select string_agg(tbl || '=' || result, ' ' order by tbl) from t_write where verb = 'select'),
-  'chunk_embeddings=ok embedding_indexes=ok ingestion_jobs=ok knowledge_chunks=ok knowledge_collections=ok knowledge_sources=ok outbox_events=ok source_versions=ok',
+  'chunk_embeddings=ok embedding_indexes=ok ingestion_jobs=ok knowledge_chunks=ok knowledge_collections=ok knowledge_sources=ok outbox_events=42501 source_versions=ok',
   '83 control: that member reads all eight tables through the same helper, so a 42501 below is the write privilege');
 select is((select string_agg(tbl || '=' || result, ' ' order by tbl) from t_write where verb = 'insert'),
   'chunk_embeddings=42501 embedding_indexes=42501 ingestion_jobs=42501 knowledge_chunks=42501 knowledge_collections=42501 knowledge_sources=42501 outbox_events=42501 source_versions=42501',

@@ -1,6 +1,7 @@
 import { type DataClass, maxDataClass } from "@/contracts/data-class";
 
 import { isTableRange } from "./artifact-mapper";
+import { pathHeading } from "./docx-extract";
 
 /**
  * T-113 step 4 of plan §7.2: extracted text becomes stable, located chunks.
@@ -16,10 +17,11 @@ import { isTableRange } from "./artifact-mapper";
  *    is emitted in RFC 4122's textual layout with the version-4 and variant bits set so it is
  *    insertable into `knowledge_chunks.id` (`uuid`), but it is not random: it is derived from
  *    SHA-256, not from a UUIDv4 generator, and not literally UUIDv5 either (v5 is SHA-1).
- * 2. **Structure survives the split.** A heading trail is attached to every chunk of its section,
- *    and a markdown table's header row is repeated into every continuation chunk, because a chunk
- *    that quotes `| L12 | 1.4 m | rebar |` without its header is not quotable evidence (§7.2 step 4,
- *    F12 locators, and the verbatim span check plan §9.3 step 1 relies on). A header over half the
+ * 2. **Structure survives the split.** In text marked as markdown, a heading trail is attached to
+ *    every chunk of its section (a DOCX section comes in the locator instead). In any text, a
+ *    markdown table's header row is repeated into every continuation chunk, because a chunk that
+ *    quotes `| L12 | 1.4 m | rebar |` without its header is not quotable evidence (§7.2 step 4, F12
+ *    locators, and the verbatim span check plan §9.3 step 1 relies on). A header over half the
  *    packing target is the exception (`splitBlock`): a copy per chunk would multiply the text.
  * 3. **Every chunk carries the highest class among its inputs** (plan §6.2, AGENTS.md §4.4). A chunk
  *    that quietly dropped to `internal` would be embeddable in an index it was never cleared for, so
@@ -66,6 +68,11 @@ export interface ChunkerInput {
   text?: string;
   /** Preferred when the extractor returned pages, because it keeps the F12 page locator. */
   pages?: readonly PageText[];
+  /**
+   * The text is markdown, so a `#` line is a heading. Off by default: in any other text it is an
+   * ordinary line, such as `# of rotors: 4` in a PDF (#865). No extractor produces markdown today.
+   */
+  markdown?: boolean;
 }
 
 export interface Chunk {
@@ -75,7 +82,7 @@ export interface Chunk {
   ordinal: number;
   /** Verbatim source text: a quoted span must match the document, so nothing is prepended here. */
   text: string;
-  /** Heading trail from the document root down to this chunk's section. */
+  /** Heading trail from the document root down to this chunk's section, each title cut by `pathHeading`. */
   headings: string[];
   dataClass: DataClass;
   /** Absent when the input was flat text with no page boundaries. */
@@ -163,7 +170,7 @@ function isTableSeparator(line: string): boolean {
 }
 
 /** Split one page's text into structure-aware blocks. Blank lines end a block. */
-function blocksOfPage(source: string, loc: Locator): Block[] {
+function blocksOfPage(source: string, loc: Locator, markdown: boolean): Block[] {
   // A row range's artifact is already one unit: whole, its rows keep their header and their range (#534).
   if (isTableRange(loc.table)) return [{ kind: "table", level: 0, title: "", lines: [source], loc }];
   const lines = source.replace(/\r\n?/g, "\n").split("\n");
@@ -181,7 +188,7 @@ function blocksOfPage(source: string, loc: Locator): Block[] {
       flushParagraph();
       continue;
     }
-    const heading = parseAtxHeading(line);
+    const heading = markdown ? parseAtxHeading(line) : null;
     if (heading) {
       flushParagraph();
       blocks.push({
@@ -312,11 +319,12 @@ export async function chunkExtractedText(input: ChunkerInput): Promise<Chunk[]> 
     throw new Error(`chunkExtractedText: maxChars must be an integer in 1..${SCHEMA_BODY_TEXT_MAX_CHARS}`);
   }
 
+  const markdown = input.markdown ?? false;
   const blocks: Block[] = [];
   if (input.pages && input.pages.length > 0) {
-    for (const page of input.pages) blocks.push(...blocksOfPage(page.text, locatorOf(page)));
+    for (const page of input.pages) blocks.push(...blocksOfPage(page.text, locatorOf(page), markdown));
   } else if (typeof input.text === "string" && input.text.trim() !== "") {
-    blocks.push(...blocksOfPage(input.text, {}));
+    blocks.push(...blocksOfPage(input.text, {}, markdown));
   } else {
     // An empty extraction is a parser outcome, not an empty document: the extract stage reports
     // `no_text_layer`. Chunking nothing here would create a version with no chunks that still
@@ -370,7 +378,8 @@ function packBlocks(blocks: readonly Block[], maxChars: number, dataClass: DataC
       while (trail.length > 0 && (trail[trail.length - 1 as number] as { level: number }).level >= block.level) {
         trail.pop();
       }
-      trail.push({ level: block.level, title: block.title });
+      // Every chunk below copies the title, so an uncut one would multiply (#652). Its own line stays whole.
+      trail.push({ level: block.level, title: pathHeading(block.title) });
       flush();
     }
     const blockChars = block.lines.reduce((total, line) => total + line.length + 1, 0);

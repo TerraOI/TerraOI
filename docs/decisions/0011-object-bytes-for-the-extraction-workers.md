@@ -67,3 +67,17 @@ Recorded ruling. Nothing above narrows.
 **2. Binding auth: no shared secret.** The SQL lease compare is the control. Required shape: `workers/wrangler.jsonc` sets `workers_dev: false` and declares no `routes`; the binding targets a named `WorkerEntrypoint` RPC method (`ObjectUrlMint.mintObjectUrl`), not `fetch`; the app Worker is the only config that declares the binding; adding it elsewhere needs supervisor review.
 
 **3. Trigger (cron).** The cloud worker loop runs from `triggers.crons` + `scheduled()` (bounded by `DEFAULT_MAX_JOBS_PER_INVOCATION`). A Queue consumer needs its own ADR. (Cron lands in T-211 PR-3 Cut C with the outbox dispatcher.)
+
+## Amendment (2026-12-23, [#550](https://github.com/TerraOI/TerraOI/issues/550)): a fault that may pass is not a refusal
+
+Owner decision. It changes one thing in Decision 1 of 2026-11-20: the bound call returns `{ url }`, one generic refusal, **or one generic "temporarily unavailable"**.
+
+| What happened on the `workers/` Worker | `/api/jobs/object-url` answers |
+|---|---|
+| Malformed arguments, no row from the lease check, or signing failed with `not_found` or `key_not_allowed` | `{ found: false }`, as before |
+| `JOB_DB` is not bound, or signing failed with `not_configured`, `denied`, `server_error`, `network` or `bad_response` | the existing generic 503 |
+
+- The 503 has the same body for every cause and names none. The app Worker learns only that the refusal may pass (`temporary: true`). The extraction Worker logs the reason from its closed list, never the object key or URL.
+- A reason that is not on the list is treated as permanent.
+- The box does not change: on a 503 it sends no abort and the lease expires. Each retry uses one attempt, so an outage that outlasts five leases, about 75 minutes, still ends the job as `failed`.
+- The two Workers deploy separately, in either order. With only one side updated, the answer is `{ found: false }`, as before.

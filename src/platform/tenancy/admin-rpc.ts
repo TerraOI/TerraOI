@@ -224,6 +224,8 @@ export interface InviteMemberInput {
   /** Raw address from the form; canonicalized before the RPC (plan §4.2). */
   email: string;
   roleId: string;
+  /** SHA-256, in hex, of the token in the invitation link (#558). The token itself never comes here. */
+  tokenHash: string;
 }
 
 export interface ListInvitationsInput {
@@ -294,7 +296,7 @@ export function createAdminRpcClient(deps: AdminRpcDeps): AdminRpcClient {
       return voidRpc(
         input.context,
         "invite_member_v1",
-        { p_email: email, p_role_id: input.roleId },
+        { p_email: email, p_role_id: input.roleId, p_token_hash: input.tokenHash },
         input.accessToken,
       );
     },

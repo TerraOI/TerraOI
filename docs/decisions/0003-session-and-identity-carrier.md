@@ -1,6 +1,6 @@
 # ADR-0003 The session and the identity carrier (#37, T-102)
 
-Status: **accepted** — the supervisor's decision, given in chat on 2026-11-13; B1 of the [#171 review](https://github.com/TerraOI/TerraOI/pull/171#issuecomment-6840937458) asked for this acceptance before that PR merged, and it reaches `main` through [#175](https://github.com/TerraOI/TerraOI/pull/175). Accepted as amended, **including §3b**: the own-row membership read sets no tenant scope, and that exception is now approved rather than proposed. · Date: 2026-11-06 · Amended: 2026-11-12 (#75); 2026-11-13 (§3b, the two pre-activation reads, from the #171 review); 2026-11-20 (§3a the sixth function, §3b the host-keyed Entra issuer read, §4 reset revocation: #182, #184, #185); 2026-12-22 (§3b, the yes/no read behind the Microsoft button: #557, decided 2026-12-18); 2026-12-22 (§5, a refused or failed token refresh and a save that throws: #641, #772); 2026-12-23 (§1, the PKCE verifier leaves the login state: #625) · Deciders: supervisor ([#37](https://github.com/TerraOI/TerraOI/issues/37), comment `6693315053`, 2026-11-06T19:17:09Z; [#75](https://github.com/TerraOI/TerraOI/issues/75), 2026-11-08T23:16:53Z; acceptance given in chat, 2026-11-13); Lane 1 authored
+Status: **accepted** — the supervisor's decision, given in chat on 2026-11-13; B1 of the [#171 review](https://github.com/TerraOI/TerraOI/pull/171#issuecomment-6840937458) asked for this acceptance before that PR merged, and it reaches `main` through [#175](https://github.com/TerraOI/TerraOI/pull/175). Accepted as amended, **including §3b**: the own-row membership read sets no tenant scope, and that exception is now approved rather than proposed. · Date: 2026-11-06 · Amended: 2026-11-12 (#75); 2026-11-13 (§3b, the two pre-activation reads, from the #171 review); 2026-11-20 (§3a the sixth function, §3b the host-keyed Entra issuer read, §4 reset revocation: #182, #184, #185); 2026-12-22 (§3b, the yes/no read behind the Microsoft button: #557, decided 2026-12-18); 2026-12-22 (§5, a refused or failed token refresh and a save that throws: #641, #772); 2026-12-23 (§1, the PKCE verifier leaves the login state: #625); 2026-12-24 (§3d, the invitation token: #558, #624) · Deciders: supervisor ([#37](https://github.com/TerraOI/TerraOI/issues/37), comment `6693315053`, 2026-11-06T19:17:09Z; [#75](https://github.com/TerraOI/TerraOI/issues/75), 2026-11-08T23:16:53Z; acceptance given in chat, 2026-11-13); Lane 1 authored
 Plan refs: §4.1 (host resolution), §4.2 (authn, cookies, CSRF, cross-host replay), §4.3 (RLS and scoped access), §6.1 (identity/access), §20.8 (human steps); F02, F05; TOI-ADR-15
 Depends on: ADR-0001 (contracts), ADR-0002 (the unexposed-schema + least-privilege-login precedent)
 Amendment: [#75](https://github.com/TerraOI/TerraOI/issues/75) — **how the Worker reaches the session row** (answered: Hyperdrive + `toi_session_worker`; see §3a)
@@ -58,7 +58,7 @@ replacing it fails the sign-ins in progress at the signature check. They are sta
 | `user_id` | the identity the provider verified; FK to `auth.users`, `on delete cascade` |
 | `host` | the host it was **issued on**, normalized exactly as `tenant_domains.host` and `NormalizedHost` |
 | `created_at` / `expires_at` (8 h) / `revoked_at` | lifetime and revocation, all timestamps |
-| `key_version` | which keyring version sealed the pair |
+| `key_version` | which key sealed the pair: a label derived from the key (§6a) |
 | `access_token_ciphertext` / `refresh_token_ciphertext` | the user's Supabase pair, **encrypted at rest** |
 | `token_expires_at` | the access token's own expiry, which drives the refresh rule |
 
@@ -150,6 +150,39 @@ This is deliberately narrow. When the page path wires its `TenancyStore` for rea
 `findMembership(organisationId, userId)` should lose its user argument too, and any new read that
 runs *after* a context exists goes through `withTenantRpc`, not here.
 
+### 3d. The invitation token (#558, #624, 2026-12-24)
+
+**A claim needs two things: a confirmed address and the token.** §3c, which
+[#885](https://github.com/TerraOI/TerraOI/pull/885) adds, is about the first: hosted email confirmation stays
+required. This section is about the second. Neither replaces the other.
+
+A confirmed address is not proof that the person was invited by link: with email confirmation off, anyone
+can register an invited address as confirmed ([#624](https://github.com/TerraOI/TerraOI/issues/624)). The owner
+decided on [#558](https://github.com/TerraOI/TerraOI/issues/558) that an invitation also needs a one-time token.
+
+- **Made on the server, stored as a hash.** Whoever writes the invitation (the admin route, or the
+  owner's `--activate` run) makes 32 random bytes and gives the database only their SHA-256
+  (`tenant_invitations.token_hash`). Signed-in users cannot select that column.
+- **Both proofs are required.** `redeem_invitation_v1(p_organisation_id, p_token)` needs the confirmed
+  address *and* the token of the live invitation in that organisation. A missing, wrong, replaced or
+  expired token, or one from another organisation, answers `not_found` like an address nobody invited.
+  An invitation written before this change has no hash and must be sent again.
+- **Inviting again replaces the token**, so the earlier link stops working. This is also how to resend.
+- **The link is `https://<tenant host>/invitation#<token>`.** Browsers do not send the part after the
+  `#`, so no request log, proxy or referrer can hold it. The page removes it from the address bar before it
+  sends anything, then posts it in a request body to `POST /auth/invitation` (exact Origin, capped body).
+- **It survives sign-in in a cookie:** `__Host-toi_invitation`, `HttpOnly`, `Secure`, `SameSite=Lax`,
+  24 hours. It is not signed, because the database decides whether it is right. A completed claim clears
+  it. Someone already signed in without a membership is claimed when they open the link.
+- **The answer to the page is always the same 204**, so opening a link does not show whether it is valid.
+- **Never logged.** Log lines carry the host and a step name only.
+
+Limits. The sign-in must finish in the browser that opened the invitation link; otherwise the person opens
+the link again there. The page needs JavaScript. The email provider sees the whole message, link included,
+and keeps it for its own retention period; the token is useless there without the invited mailbox. A mail
+gateway that rewrites links and drops the `#` part breaks the link, and the page then says that it is not
+complete. A bounced email is [#461](https://github.com/TerraOI/TerraOI/issues/461).
+
 ### 4. Revocation and sign-out
 
 `POST /auth/sign-out` sets `revoked_at = now()` and clears the browser's cookies. A copied or restored cookie
@@ -161,8 +194,10 @@ idempotent. If the store write fails the browser still gets its cookies cleared,
 **CSRF tokens follow the session ([#551](https://github.com/TerraOI/TerraOI/issues/551), owner decision,
 2026-12-23).** A token on a signed-in page lasts 8 hours and carries an HMAC of the session cookie value.
 Every signed-in action compares it with the session on the request, so a token from a sign-in page or from
-another session is refused. Sign-in pages keep a 30-minute token bound to the host only
-([#627](https://github.com/TerraOI/TerraOI/issues/627) is open). Sign-out also accepts a genuine token for
+another session is refused. Sign-in pages keep a 30-minute token bound to the host only, with no CSRF
+cookie ([#627](https://github.com/TerraOI/TerraOI/issues/627), owner decision, 2026-12-23). Anyone can fetch
+that token, so on those forms the exact `Origin` check is the main control, and a post whose
+`Sec-Fetch-Site` is present and not `same-origin` is refused too. Sign-out also accepts a genuine token for
 this host that has only expired, and one whose request no longer carries a session cookie, because the
 browser drops the cookie when the session ends. The exact `Origin` check applies to all of them.
 
@@ -174,6 +209,18 @@ the organisation inside; the caller never passes an organisation id. An unknown 
 refused, and the same user's sessions under a different organisation are not touched. Its boolean
 means "the revocation ran", including when zero rows were revoked
 ([#183](https://github.com/TerraOI/TerraOI/issues/183)). Session matching stays exact-host everywhere else.
+
+**A reset revokes twice ([#626](https://github.com/TerraOI/TerraOI/issues/626), owner decision,
+2026-12-23).** The first revocation runs when the recovery link is opened. The old password still signs in
+until the new one is saved, so the same revocation runs again after the save. It ends the session that
+saved the password too: its cookie and the set-password grant are cleared, and the user goes to `/login`
+to sign in with the new password.
+
+- Without the revocation port (`SESSION_DB` unbound) the password is not changed.
+- A rejected or failed password update revokes nothing further.
+- A revocation that fails after the save is tried once more. If that fails too, the server logs a fixed
+  `session_revocation` marker, and the user goes to `/login` with `unavailable`, never a success. The
+  password is changed by then, and the sessions that were not revoked last until they expire.
 
 
 ### 5. Token refresh and rotation
@@ -234,12 +281,30 @@ is bound to this purpose, so the secret cannot double as an HMAC key, and a row 
 another version. A fresh 12-byte IV per seal, so two rows holding the same token never look alike.
 
 Lifetime and rotation: `SESSION_TOKEN_KEY` is rotated by binding the new value and moving the old one to
-`SESSION_TOKEN_KEY_PREVIOUS`, which advances the keyring label `v1` → `v2`. Rows keep the label they were
-sealed with, so old rows stay readable through the window; **unbinding the previous key makes those rows
-undecryptable** — which is a feature: retiring a key is also a way to destroy the credentials it protected.
-Suggested cadence: with the session lifetime (8 h), any rotation window longer than 24 h is unnecessary;
-`rotate_session_tokens_v1` re-seals on every refresh, so a row's ciphertext ages at most as long as the
-session. No key value may enter the repo, a log, a snapshot or an agent chat (AGENTS.md §4.6).
+`SESSION_TOKEN_KEY_PREVIOUS`. Rows keep the label they were sealed with (§6a), so old rows stay readable
+through the window; **unbinding the previous key makes those rows undecryptable** — which is a feature:
+retiring a key is also a way to destroy the credentials it protected. Any rotation window longer than 24 h is
+unnecessary; `rotate_session_tokens_v1` re-seals on every refresh, so a row's ciphertext ages at most as long
+as the session. No key value may enter the repo, a log, a snapshot or an agent chat (AGENTS.md §4.6).
+
+### 6a. The key's label (#531, 2026-12-24)
+
+**Decided by the owner ([#531](https://github.com/TerraOI/TerraOI/issues/531)).** The label in `key_version`,
+which is also the `<version>` of §6, is derived from the key: the first 16 hex characters of
+`HMAC-SHA-256(key, "terraoi:session-token-key-label:v1")`.
+
+- **The same key always has the same label**, bound as current or as previous. The labels used to be `v1` and
+  `v2` by position. Ending a rotation then renamed the current key, and every session sealed during the
+  rotation became unreadable.
+- **The label may be stored with the session. The key is never stored or logged.** The label is one-way and
+  fits the existing `key_version` check, so there is no migration.
+- **Keep the previous key bound for at least 8 hours**, the session lifetime, and do not start another rotation
+  in that time. Removing it then ends only sessions still sealed with it.
+- **`v1` and `v2` are not read any more.** Deploying this change ends every existing session once. This was
+  accepted because there are no real users yet.
+- **What an ended session looks like:** its row no longer decrypts, which §5 treats as a fault, not as signed
+  out. Pages say the service is unavailable, API routes answer 503, and the login page shows its form with the
+  "unavailable" notice. Signing in there starts a new session.
 
 ### 7. What the session is not
 
