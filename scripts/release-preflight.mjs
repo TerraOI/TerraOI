@@ -91,9 +91,14 @@ export function parseJsonc(text) {
  * The extraction Worker (workers/wrangler.jsonc) has its own, shorter list: the names `workers/*.ts`
  * and the gateway's embedder read from `env`, which a test compares with the source. Its staging JOB_DB
  * and the staging embedding names (CONFIG_DB, BUDGET_DB, TOI_WORKERS_AI_ACCOUNT_ID, #552) are owner steps, like
- * staging Hyperdrive above. Its three secrets are not in any config file, so they cannot be checked here.
+ * staging Hyperdrive above. Its four secrets are not in any config file, so `checkReleaseConfig` cannot
+ * see them.
+ *
+ * `providerSecrets` (#297 D-7) names the model-provider secrets each Worker reads, with what stops while
+ * one is unset. They are checked only by `checkProviderSecrets`, against a list the caller supplies. A
+ * test compares the names with the gateway's env types.
  */
-const EXTRACTION_VARS = ["TOI_SUPABASE_URL", "TOI_STORAGE_BUCKET"];
+const EXTRACTION_VARS = ["TOI_STORAGE_BUCKET"];
 const WORKERS = {
   "terraoi-web": {
     bindings: {
@@ -112,14 +117,23 @@ const WORKERS = {
     },
     stagingHyperdrive: ["SESSION_DB", "CONFIG_DB", "JOB_DB", "INQUIRY_DB", "BUDGET_DB"],
     vars: {},
+    providerSecrets: {
+      TOI_LOCAL_BOX_ACCESS_CLIENT_ID: "the local box is not used",
+      TOI_LOCAL_BOX_ACCESS_CLIENT_SECRET: "the local box is not used",
+      TOI_WORKERS_AI_TOKEN: "Workers AI is not used",
+      TOI_CLAUDE_API_KEY: "Claude is not used",
+      TOI_DEEPSEEK_API_KEY: "DeepSeek is not used",
+      TOI_OPENROUTER_API_KEY: "OpenRouter is not used",
+    },
     isolatedVars: [],
     closed: false,
   },
   "terraoi-extraction": {
     bindings: { staging: [], production: ["JOB_DB", "CONFIG_DB", "BUDGET_DB"] },
     vars: { staging: EXTRACTION_VARS, production: [...EXTRACTION_VARS, "TOI_WORKERS_AI_ACCOUNT_ID"] },
-    // Names one environment's own project. TOI_STORAGE_BUCKET is the same name in every project.
-    isolatedVars: ["TOI_SUPABASE_URL"],
+    providerSecrets: { TOI_WORKERS_AI_TOKEN: "index embedding jobs wait" },
+    // TOI_SUPABASE_URL is a Worker secret (#656). TOI_STORAGE_BUCKET is the same name in every project.
+    isolatedVars: [],
     // ADR-0011: no public surface, so it declares no routes; the web Worker must declare some.
     closed: true,
   },
@@ -136,6 +150,41 @@ export function stagingHyperdrive(worker = "terraoi-web") {
 
 export function requiredVars(envName, worker = "terraoi-web") {
   return WORKERS[worker]?.vars[envName] ?? [];
+}
+
+export function providerSecrets(worker = "terraoi-web") {
+  return Object.keys(WORKERS[worker]?.providerSecrets ?? {});
+}
+
+/** What stops while this provider secret is unset. */
+export function withoutProviderSecret(name, worker = "terraoi-web") {
+  return WORKERS[worker]?.providerSecrets[name];
+}
+
+/**
+ * The expected provider secrets that are not deployed (#297 D-7). `text` is what
+ * `wrangler secret list` prints: a JSON array of `{ name, type }`, names only.
+ *
+ * Returns `{ checked: true, missing }`, or `{ checked: false, reason }` when the list is absent or not
+ * that shape: an unreadable list says nothing about what is missing. A missing secret is a report and
+ * never a finding, because D-7 makes it legal (that provider is not registered). Nothing from `text` is
+ * returned, not even a parse error, which would quote it: the input might wrongly hold a value.
+ */
+export function checkProviderSecrets(text, worker = "terraoi-web") {
+  const expected = providerSecrets(worker);
+  if (expected.length === 0) return { checked: false, reason: "no provider secrets are listed for this Worker" };
+  if (typeof text !== "string" || text.trim() === "") return { checked: false, reason: "the list of secret names is empty" };
+  let entries;
+  try {
+    entries = JSON.parse(text.replace(/^\uFEFF/, ""));
+  } catch {
+    return { checked: false, reason: "the list of secret names is not JSON" };
+  }
+  if (!Array.isArray(entries) || !entries.every((e) => typeof e?.name === "string" && e.name !== "")) {
+    return { checked: false, reason: "the list of secret names is not what `wrangler secret list` prints" };
+  }
+  const deployed = new Set(entries.map((e) => e.name));
+  return { checked: true, missing: expected.filter((name) => !deployed.has(name)) };
 }
 
 /**
@@ -372,6 +421,10 @@ export function checkReleaseConfig(config, envName) {
   }
   for (const name of requiredVars(envName, worker)) {
     if (!Object.hasOwn(merged.vars ?? {}, name)) add("missing-var", name);
+  }
+  // #656: TOI_SUPABASE_URL is a Worker secret. Declaring it as a var would replace that secret on deploy.
+  if (worker === "terraoi-extraction" && Object.hasOwn(merged.vars ?? {}, "TOI_SUPABASE_URL")) {
+    add("secret-declared-as-var", "TOI_SUPABASE_URL");
   }
 
   // A var that names one environment's project must differ between the two. An empty value is the

@@ -58,6 +58,7 @@ const EVIDENCE: RunEvidence[] = [
     sourceVersionId: VERSION,
     text: "Calibrate the antenna before every survey flight.",
     dataClass: "internal",
+    authority: "manual",
   },
 ];
 
@@ -334,6 +335,7 @@ const TWO_CHUNKS: RunEvidence[] = [
     sourceVersionId: VERSION,
     text: "Ground the aircraft before removing the payload bay.",
     dataClass: "internal",
+    authority: "manual",
   },
 ];
 

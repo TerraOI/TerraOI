@@ -21,17 +21,57 @@ describe("createRunAuditStoreFromSql", () => {
     logged.mockRestore();
   });
 
+  it("commits each client in order, and rolls back a failed call", async () => {
+    const { db, store } = setup();
+    await store.appendAttempt(ORG, RUN, attempt());
+    const opened = db.calls.map((call) => call.sql);
+    const begin = opened.indexOf("begin");
+    expect(opened.slice(begin, begin + 4)).toEqual([
+      "begin",
+      "set local role toi_run_audit",
+      expect.stringMatching(/run_audit\.append_attempt_v1\(/),
+      "commit",
+    ]);
+    expect(opened).not.toContain("rollback");
+
+    const before = db.calls.length;
+    const openSql = db.openSql;
+    const storeThatFails = createRunAuditStoreFromSql({
+      openSql: () => {
+        const sql = openSql();
+        const wrapped = (async (strings: TemplateStringsArray, ...values: unknown[]) => {
+          const text = strings.reduce((acc, part, i) => acc + part + (i < values.length ? `$${i + 1}` : ""), "");
+          if (text.includes("append_attempt_v1")) throw Object.assign(new Error("write failed"), { code: "40001" });
+          return sql(strings, ...values);
+        }) as typeof sql;
+        wrapped.end = sql.end.bind(sql);
+        return wrapped;
+      },
+    })!;
+    await expect(storeThatFails.appendAttempt(ORG, RUN, attempt({ attemptId: `${RUN}:2:compose` }))).rejects.toMatchObject({
+      code: "unavailable",
+    });
+    expect(db.calls.slice(before).map((call) => call.sql)).toEqual([
+      "begin",
+      "set local role toi_run_audit",
+      "rollback",
+    ]);
+  });
+
   it("returns null when unbound, never an in-memory stand-in", () => {
     expect(createRunAuditStoreFromSql({})).toBeNull();
     expect(createRunAuditStoreFromSql({ binding: null })).toBeNull();
   });
 
-  it("calls run_audit functions only, with every value bound, and closes each client", async () => {
+  it("calls run_audit functions only, as toi_run_audit, with every value bound, and closes each client", async () => {
     const { db, store } = setup();
     await commitRunResult(store, commitInput());
     await store.listAttempts(ORG, RUN);
     await recordRunOutcome(store, ORG, RUN, "delivered");
+    const statements = db.calls.map((call) => call.sql);
+    expect(statements.filter((sql) => sql === "set local role toi_run_audit").length).toBe(db.state.opened);
     for (const call of db.calls) {
+      if (["begin", "set local role toi_run_audit", "commit", "rollback"].includes(call.sql)) continue;
       expect(call.sql).toMatch(/run_audit\.[a-z_]+_v1\(/);
       expect(call.sql).not.toMatch(/public\.|insert |update |delete /i);
       expect(call.sql).not.toContain(ORG);
@@ -59,7 +99,7 @@ describe("createRunAuditStoreFromSql", () => {
         ...extra,
       },
     });
-    const values = db.calls.at(-1)!.values;
+    const values = db.calls.filter((call) => call.sql.includes("run_audit.commit_run_v1(")).at(-1)!.values;
     expect(values[6]).toBe(5);
     expect(JSON.parse(values[12] as string)).toEqual([{ providerKey: "claude", reason: "switched_off" }]);
     expect(JSON.parse(values[13] as string)).toEqual({
@@ -75,7 +115,8 @@ describe("createRunAuditStoreFromSql", () => {
   it("stores null, not an empty list, when no route was recorded", async () => {
     const { db, store } = setup();
     await commitRunResult(store, commitInput());
-    expect(db.calls.at(-1)!.values.slice(11, 14)).toEqual([null, null, null]);
+    const commit = db.calls.filter((call) => call.sql.includes("run_audit.commit_run_v1(")).at(-1)!;
+    expect(commit.values.slice(11, 14)).toEqual([null, null, null]);
   });
 
   it("refuses a run that is not a chat run of the organisation, loudly (eval runs, other tenants)", async () => {
