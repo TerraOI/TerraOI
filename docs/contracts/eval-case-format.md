@@ -168,11 +168,11 @@ Committed case files are fixtures, and fixtures use synthetic or explicitly appr
    reviewers in that source's audience only, and cannot be approved or exported (ADR-0016).
 5. **Return for review.** What a reviewer can do with a case whose approval no longer counts (ADR-0018):
 
-   | What happened | What they can do |
+   | What happened (`source_state`) | What they can do |
    |---|---|
-   | The source has a newer version | Approve again, with evidence from the current version of the same source. A must-refuse or out-of-scope case takes no evidence, so it can only be rejected and drafted again under a new key |
-   | The source's data class was raised above the case's | Approve again; the class is recomputed |
-   | The source was revoked | Reject it, and draft a new case under a new key |
+   | The source has a newer version (`superseded`) | Approve again, with evidence from the current version of the same source. A must-refuse or out-of-scope case takes no evidence, so it can only be rejected and drafted again under a new key |
+   | The source's data class was raised above the case's (`evidence_outdated`) | Approve again; the class is recomputed |
+   | The source was revoked (`revoked`) | Reject it, and draft a new case under a new key |
    | The approver left, or lost `evals.review` | Another reviewer approves it again |
 
 ## 6. Blanks: decisions this layout does not make
