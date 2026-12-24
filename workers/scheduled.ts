@@ -113,6 +113,9 @@ export function resolveIndexEmbed(
   return createPinnedIndexEmbed({ jobApi, embedder });
 }
 
+/** Chunks one version may hold (`write_chunks_v1`); more are refused and the document fails. */
+const MAX_CHUNKS = 2000;
+
 /**
  * Default chunker: in-process `chunkExtractedText` over the extract artifacts, in artifact order.
  * Each artifact's own `page` / `section` / `table` locator (F12, the same CHECKed shape as
@@ -140,6 +143,7 @@ export function createDefaultIndexChunker(): IndexChunkerPort {
         parserGeneration: input.parserGeneration,
         dataClass: input.dataClass,
         pages,
+        maxChunks: MAX_CHUNKS,
       });
     },
   };
