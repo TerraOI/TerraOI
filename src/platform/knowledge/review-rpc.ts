@@ -66,6 +66,9 @@ export const SAFE_REVIEW_RPC_MESSAGE: Record<ReviewRpcFailureKind, string> = {
   not_configured: "The service is temporarily unavailable. Please try again.",
 };
 
+/** Said only when the database refused the retry of a revoke, so the revoke was rolled back (#688). */
+export const SOURCE_NOT_REVOKED_MESSAGE = "The source was not revoked. Please try again.";
+
 function mapBackendFailure(reason: BackendFailureReason): ReviewRpcFailure {
   switch (reason) {
     case "rejected":
@@ -267,18 +270,28 @@ export function createReviewRpcClient(deps: ReviewRpcDeps): ReviewRpcClient {
           message: SAFE_REVIEW_RPC_MESSAGE.validation,
         };
       }
-      const outcome = await withTenantRpc(
-        input.context,
-        "revoke_source_v1",
-        {
-          p_source_id: input.sourceId,
-          ...(reason === undefined ? {} : { p_reason: reason.data }),
-        },
-        input.accessToken,
-        config,
-      );
-      if (!outcome.ok) return mapTenantRpcFailure(outcome);
-      return { ok: true };
+      const revoke = () =>
+        withTenantRpc(
+          input.context,
+          "revoke_source_v1",
+          {
+            p_source_id: input.sourceId,
+            ...(reason === undefined ? {} : { p_reason: reason.data }),
+          },
+          input.accessToken,
+          config,
+        );
+      const first = await revoke();
+      if (first.ok) return { ok: true };
+      // Postgres rolled the revoke back to end a deadlock. A revoke is idempotent, so run it once more (#688).
+      if (first.kind !== "backend_failure" || first.sqlstate !== "40P01") return mapTenantRpcFailure(first);
+      const retry = await revoke();
+      if (retry.ok) return { ok: true };
+      // A SQLSTATE proves the rollback. Without one, the retry may have been committed.
+      if (retry.kind === "backend_failure" && retry.sqlstate !== undefined) {
+        return { ...mapTenantRpcFailure(retry), message: SOURCE_NOT_REVOKED_MESSAGE };
+      }
+      return mapTenantRpcFailure(retry);
     },
 
     async reclassCollection(input) {
