@@ -87,10 +87,55 @@ describe("circuit state (plan §12.4 (b))", () => {
 
   it("quota state is reported separately from the circuit", () => {
     const book = new CircuitBook();
-    expect(book.quotaExhausted("workers_ai")).toBe(false);
-    book.noteQuotaExhausted("workers_ai", true);
-    expect(book.quotaExhausted("workers_ai")).toBe(true);
+    expect(book.quotaExhausted("workers_ai", T0)).toBe(false);
+    book.noteQuotaExhausted("workers_ai", T0);
+    expect(book.quotaExhausted("workers_ai", T0)).toBe(true);
     expect(book.availability("workers_ai", T0)).toBe("available");
+  });
+
+  describe("a provider is out of quota for a window, not for the isolate's life (issue #533)", () => {
+    const HOUR = 3_600_000;
+
+    it("lasts the configured cooldown when the provider names no window", () => {
+      const book = new CircuitBook({ cooldownMs: 45_000 });
+      book.noteQuotaExhausted("claude", T0);
+      expect(book.quotaExhausted("claude", T0 + 44_999)).toBe(true);
+      expect(book.quotaExhausted("claude", T0 + 45_000)).toBe(false);
+      expect(book.quotaExhausted("workers_ai", T0)).toBe(false);
+    });
+
+    it("defaults to 60 seconds", () => {
+      const book = new CircuitBook();
+      book.noteQuotaExhausted("claude", T0);
+      expect(book.quotaExhausted("claude", T0 + 59_999)).toBe(true);
+      expect(book.quotaExhausted("claude", T0 + 60_000)).toBe(false);
+    });
+
+    it("lasts the window it is given, capped at one hour", () => {
+      const book = new CircuitBook({ cooldownMs: 45_000 });
+      book.noteQuotaExhausted("claude", T0, 5_000);
+      expect(book.quotaExhausted("claude", T0 + 4_999)).toBe(true);
+      expect(book.quotaExhausted("claude", T0 + 5_000)).toBe(false);
+      book.noteQuotaExhausted("workers_ai", T0, 24 * HOUR);
+      expect(book.quotaExhausted("workers_ai", T0 + HOUR - 1)).toBe(true);
+      expect(book.quotaExhausted("workers_ai", T0 + HOUR)).toBe(false);
+    });
+
+    it("a shorter window from another call in flight does not cut a longer one short", () => {
+      const book = new CircuitBook({ cooldownMs: 45_000 });
+      book.noteQuotaExhausted("claude", T0, HOUR);
+      book.noteQuotaExhausted("claude", T0 + 1);
+      expect(book.quotaExhausted("claude", T0 + HOUR - 1)).toBe(true);
+    });
+
+    it("a later success clears the mark; a failure does not", () => {
+      const book = new CircuitBook();
+      book.noteQuotaExhausted("claude", T0, HOUR);
+      book.recordFailure("claude", T0 + 1, "invalid_output");
+      expect(book.quotaExhausted("claude", T0 + 2)).toBe(true);
+      book.recordSuccess("claude", T0 + 3);
+      expect(book.quotaExhausted("claude", T0 + 4)).toBe(false);
+    });
   });
 
   it("checkProviderHealth asks the adapter's health endpoint and records what it saw (F37)", async () => {

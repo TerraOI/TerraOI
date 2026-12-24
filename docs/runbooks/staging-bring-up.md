@@ -21,7 +21,7 @@ Placeholders are `<LIKE_THIS>`. Real refs, ids, passwords, keys and connection s
 | [3](#step-3-database-logins) | Database logins | – | Ready |
 | [4](#step-4-hyperdrive-configs-and-bindings) | Hyperdrive configs and bindings | 1, 3 | Ready |
 | [5](#step-5-app-worker-identity-values) | App Worker identity values | 1 | Ready |
-| [6](#step-6-sign-in-rate-limiter-blocked) | Sign-in rate limiter | ruling | **Blocked** ([#547](https://github.com/TerraOI/TerraOI/issues/547)) |
+| [6](#step-6-sign-in-rate-limiter) | Sign-in rate limiter | owner | namespace ids ([#547](https://github.com/TerraOI/TerraOI/issues/547)) |
 | [7](#step-7-pilot-inquiry-form) | Pilot inquiry form | 4 | Ready |
 | [8](#step-8-synthetic-tenants) | Synthetic tenants | 3 | Ready; activation **blocked** ([#460](https://github.com/TerraOI/TerraOI/issues/460)) |
 | [9](#step-9-worker-credentials-and-the-storage-key) | Worker credentials and storage key | 4, 8 | Ready |
@@ -91,8 +91,10 @@ curl -sS -o /dev/null -w '%{http_code}\n' https://staging.terraoi.app/
 
 **Where.** `psql` on your machine, as `postgres`. It prompts for the project password. `<DB_HOST>` is the **direct connection** host in the Supabase **Connect** dialog. If your network cannot reach it, use the session-pooler details from the same dialog.
 
+**First get the CA certificate.** In the Supabase dashboard, open **Database Settings → SSL Configuration** and download the certificate. It is not a secret. `<CA_FILE>` is its path on your machine. Supabase signs its database certificates with its own CA, so without this file nothing can check that the server is really Supabase. If a connection is refused because of the certificate, stop and find out why. Do not lower `verify-full`.
+
 ```bash
-psql "host=<DB_HOST> port=5432 dbname=postgres user=postgres sslmode=require"
+psql "host=<DB_HOST> port=5432 dbname=postgres user=postgres sslmode=verify-full sslrootcert=<CA_FILE>"
 ```
 
 ```sql
@@ -221,13 +223,19 @@ The second command answers `303` while the host lookup fails (value missing, wro
 
 **Closes** T-004 "Supabase connection for the app Worker". With `SESSION_DB` from step 4, it also closes "Session store".
 
-## Step 6: sign-in rate limiter (blocked)
+## Step 6: sign-in rate limiter
 
-**Blocked on [#547](https://github.com/TerraOI/TerraOI/issues/547).** The code reads `IDENTITY_RATE_LIMITER` and refuses every sign-in request without it. No environment declares it, and the limit, the period and the key are not ruled. Do not add the binding before the ruling.
+Ruled in [#547](https://github.com/TerraOI/TerraOI/issues/547). `wrangler.jsonc` declares three bindings in the top level, `env.staging` and `env.production`. Each counts sign-in requests per 60 seconds, and they are checked in this order:
 
-Once ruled, a pull request adds it to `env.staging.ratelimits`. There is nothing to create first: a `namespace_id` is an integer you choose, unique in the account. `1001` and `1002` are taken.
+1. `IDENTITY_IP_RATE_LIMITER`: 120 per client IP (`CF-Connecting-IP`).
+2. `IDENTITY_RATE_LIMITER`: 5 per email and sign-in method from one client IP.
+3. `IDENTITY_EMAIL_RATE_LIMITER`: 30 per email across all client IPs and sign-in methods.
 
-**Closes** T-004 "Sign-in rate limiter".
+IPv6 clients are grouped by their /64 network. A request that one limit refuses is not counted by the next. Someone using many addresses can block one person's sign-in for a short time; the owner accepted that. Every sign-in request is refused while any of the three is missing.
+
+The owner confirms the namespace ids. A `namespace_id` is an integer you choose, unique in the account. `1001` and `1002` are the inquiry limiter's. The proposed sign-in ids are `1101`, `1102` and `1105` at the top level, and `1103`, `1104` and `1106` in `env.staging`. Production's three ids are placeholders until the owner fills them.
+
+**Closes** T-004 "Sign-in rate-limit namespace ids".
 
 ## Step 7: pilot inquiry form
 
@@ -257,6 +265,7 @@ Once ruled, a pull request adds it to `env.staging.ratelimits`. There is nothing
 ```bash
 printf 'Control-plane connection string: ' >&2; IFS= read -rs CONTROL_PLANE_DB; echo
 export CONTROL_PLANE_DB
+export SUPABASE_DB_CA_FILE="<CA_FILE>"
 node scripts/provision-tenant.mjs --slug company1 --host company1-staging.terraoi.app \
   --name "<SYNTHETIC_NAME>" --reason "<WHY>" --requested-by "<WHO>"
 node scripts/provision-tenant.mjs --slug company2 --host company2-staging.terraoi.app \
@@ -264,7 +273,7 @@ node scripts/provision-tenant.mjs --slug company2 --host company2-staging.terrao
 unset CONTROL_PLANE_DB
 ```
 
-The string is `postgresql://control_plane_login:<PASSWORD>@<DB_HOST>:5432/postgres?sslmode=require`. The script does not force TLS, so keep the `sslmode`. Rotate the password afterwards with `\password`.
+The string is `postgresql://control_plane_login:<PASSWORD>@<DB_HOST>:5432/postgres`. The script always verifies the server against the CA file from step 3, whatever `sslmode` the string has, and refuses to connect without that file. Rotate the password afterwards with `\password`.
 
 **Check.** Each run exits 0 and reports status `provisioning`.
 
@@ -274,7 +283,7 @@ The string is `postgresql://control_plane_login:<PASSWORD>@<DB_HOST>:5432/postgr
 
 **Why.** The extraction Worker and the box each prove who they are to the job API with their own token (#134). Only the extraction Worker may hold the storage key (#146, ADR-0011).
 
-1. Issue one credential per executor. Without `OWNER_DB_URL`, the script writes nothing and prints the SQL and the token once. Run the SQL as `postgres`, and store the token in the password manager.
+1. Issue one credential per executor. Without `OWNER_DB_URL`, the script writes nothing (with it, `SUPABASE_DB_CA_FILE` from step 8 is needed too) and prints the SQL and the token once. Run the SQL as `postgres`, and store the token in the password manager.
 
    ```bash
    node scripts/worker-credential.mjs issue --label staging-cloud-worker --executor cloud_worker --org <COMPANY1_ID>,<COMPANY2_ID>
@@ -405,7 +414,9 @@ Every name that non-test code in `src/`, `workers/` and `localbox/` reads. `scri
 | `SESSION_TOKEN_KEY` | App | Secret, ≥ 32 characters | Yes | [identity/adapters.ts](../../src/platform/identity/adapters.ts) | No token cipher: the login page shows `unavailable` and no form |
 | `SESSION_TOKEN_KEY_PREVIOUS` | App | Secret, ≥ 32 characters | No, rotation only | [identity/adapters.ts](../../src/platform/identity/adapters.ts) | Normal. During a rotation, sessions sealed with the old key cannot be read |
 | `SESSION_DB` | App | Hyperdrive | Yes | [identity/adapters.ts](../../src/platform/identity/adapters.ts) | No session store: nobody is signed in, and the login page shows `unavailable` |
-| `IDENTITY_RATE_LIMITER` | App | Rate limiter, **not declared** ([#547](https://github.com/TerraOI/TerraOI/issues/547)) | Yes | [identity/adapters.ts](../../src/platform/identity/adapters.ts) | The limiter call throws and every sign-in request is `unavailable` |
+| `IDENTITY_RATE_LIMITER` | App | Rate limiter, declared: 5 per 60 s per email from one client IP ([#547](https://github.com/TerraOI/TerraOI/issues/547)) | Yes | [identity/adapters.ts](../../src/platform/identity/adapters.ts) | The limiter call throws and every sign-in request is `unavailable` |
+| `IDENTITY_IP_RATE_LIMITER` | App | Rate limiter, declared: 120 per 60 s per `CF-Connecting-IP`, checked first ([#547](https://github.com/TerraOI/TerraOI/issues/547)) | Yes | [identity/adapters.ts](../../src/platform/identity/adapters.ts) | The limiter call throws and every sign-in request is `unavailable` |
+| `IDENTITY_EMAIL_RATE_LIMITER` | App | Rate limiter, declared: 30 per 60 s per email across all client IPs, checked last ([#547](https://github.com/TerraOI/TerraOI/issues/547)) | Yes | [identity/adapters.ts](../../src/platform/identity/adapters.ts) | The limiter call throws and every sign-in request is `unavailable` |
 | `POSTGREST_BASE_URL` | App | Var | No, leave unset | [admin-adapters.ts](../../src/platform/tenancy/admin-adapters.ts), [forms/adapters.ts](../../src/platform/forms/adapters.ts) | Admin and forms use `SUPABASE_URL` + `/rest/v1`. When set, it receives users' access tokens |
 | `JOB_DB` | App and extraction | Hyperdrive | Yes | [job-adapters.ts](../../workers/job-adapters.ts), [mint-object-url.ts](../../workers/mint-object-url.ts), [scheduled.ts](../../workers/scheduled.ts) | App: `/api/jobs/*` answers 503. Extraction: the cron skips with `job_db_unbound`, and no object URL is minted |
 | `OBJECT_URL_MINT` | App | Service binding, declared | Yes | [job-adapters.ts](../../workers/job-adapters.ts) | `/api/jobs/object-url` answers 503, so the box cannot fetch a document |

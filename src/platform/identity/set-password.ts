@@ -2,7 +2,7 @@ import type { HostAdapterOptions } from "@/platform/tenancy/host";
 import type { HostRecord, MembershipRecord } from "@/platform/tenancy/resolve-tenant-context";
 
 import { isHttpsUrl } from "./cookie";
-import { issueCsrfToken, verifyCsrfToken } from "./csrf";
+import { issueSessionCsrfToken, verifySessionCsrfToken } from "./csrf";
 import { loginRedirect, redirectSameHost, readCappedBody, statusOnly } from "./http-response";
 import { MAX_PASSWORD_CHARS } from "./password-signin";
 import { MAX_BODY_BYTES } from "./request-magic-link";
@@ -13,7 +13,7 @@ import {
   type SetPasswordGrantRejection,
 } from "./set-password-grant";
 import type { SessionStore, TokenCipher } from "./session-store";
-import { checkRateLimit, resolveActiveTenantHost } from "./signin-request";
+import { checkIpRateLimit, checkRateLimit, resolveActiveTenantHost } from "./signin-request";
 import { hasUsableSecret } from "./signed-token";
 
 /**
@@ -54,6 +54,8 @@ export interface SetPasswordPorts {
   /** Limiter identity: adapter hashes `host|material` (same shape as `SignInRequestPorts`). */
   rateLimitKey(input: { host: string; material: string }): Promise<string>;
   allowRequest(key: string): Promise<boolean>;
+  /** #547: the per-IP sign-in limit, checked before `allowRequest`. */
+  allowIpRequest(key: string): Promise<boolean>;
 }
 
 export type SetPasswordView =
@@ -115,7 +117,9 @@ export async function buildSetPasswordView(input: {
     return { kind: "redirect", response: loginRedirect(host, "unavailable", []) };
   }
 
-  const csrfToken = await issueCsrfToken({ host, secret, now: ports.now() });
+  const cookieHeader = input.request.headers.get("cookie");
+  const csrfToken = await issueSessionCsrfToken({ host, secret, now: ports.now(), cookieHeader });
+  if (csrfToken === null) return { kind: "redirect", response: loginRedirect(host, "unavailable", []) };
   return {
     kind: "form",
     host,
@@ -152,13 +156,16 @@ export async function handleSetPassword(input: {
   if (body === null) return statusOnly(413);
   const form = new URLSearchParams(body);
 
-  const csrf = await verifyCsrfToken({
+  const cookieHeader = input.request.headers.get("cookie");
+  const csrf = await verifySessionCsrfToken({
     token: form.get("csrf_token"),
     host,
     secret,
     now: ports.now(),
+    cookieHeader,
   });
-  if (!csrf.ok) return statusOnly(403);
+  // A genuine token whose session is gone gets the same answer as the session read below gives.
+  if (!csrf.ok) return csrf.reason === "no_session" ? loginRedirect(host, "unavailable", []) : statusOnly(403);
 
   const sessionStore = ports.sessionStore();
   const tokenCipher = ports.tokenCipher();
@@ -166,7 +173,6 @@ export async function handleSetPassword(input: {
     return loginRedirect(host, "unavailable", []);
   }
 
-  const cookieHeader = input.request.headers.get("cookie");
   const tokens = await readLiveSessionTokens({
     cookieHeader,
     host,
@@ -192,6 +198,10 @@ export async function handleSetPassword(input: {
 
   // Per-user budget on this host: not shared with Entra start or malformed-address posts (B2/N4). A
   // limiter that cannot answer (unbound binding) refuses the same way, before GoTrue (T-102).
+  const ipLimit = await checkIpRateLimit({ host, request: input.request, ports });
+  if (ipLimit !== "allowed") {
+    return redirectSameHost(host, `${SET_PASSWORD_PATH}?outcome=unavailable`, []);
+  }
   const limit = await checkRateLimit({ host, material: `set-password|${tokens.userId}`, ports });
   if (limit !== "allowed") {
     return redirectSameHost(host, `${SET_PASSWORD_PATH}?outcome=unavailable`, []);

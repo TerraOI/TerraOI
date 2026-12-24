@@ -179,8 +179,9 @@ export interface GatewayDeps {
   providerSwitches: ProviderSwitchReader;
   /**
    * Optional F19 free-tier unit book (T-313). When set, a free provider whose conservative max
-   * would exhaust the allowance is skipped and marked quota-exhausted so the next paid tier is
-   * reserved before it is called — never discovered by a 429 (§12.3).
+   * would exhaust the allowance is skipped, and marked quota-exhausted for a window unless only
+   * calls in flight cause the shortfall (#533), so the next paid tier is reserved before it is
+   * called — never discovered by a 429 (§12.3).
    */
   freeAllowances?: FreeAllowanceBook;
   /**
@@ -544,8 +545,8 @@ export async function callModelGateway<T>(
         providerKey: entry.providerKey,
         maxUnits,
         eligibleChainAfterCurrent: afterCurrent,
-        setQuotaExhausted: (providerKey, exhausted) => {
-          deps.health.noteQuotaExhausted(providerKey, exhausted);
+        setQuotaExhausted: (providerKey) => {
+          deps.health.noteQuotaExhausted(providerKey, clock());
         },
       });
       if (freePlan.skipFreeProvider) {
@@ -749,7 +750,7 @@ export async function callModelGateway<T>(
     finishFree(outcome.possiblyBilled ? null : 0);
     deps.health.recordFailure(entry.providerKey, clock(), kind);
     if (kind === "rate_limited")
-      deps.health.noteQuotaExhausted(entry.providerKey, true);
+      deps.health.noteQuotaExhausted(entry.providerKey, clock(), outcome.quotaHoldMs);
     if (!metered) return fail("budget_authority_unavailable");
     previousPosition = entry.chainPosition;
     advanceReason = FAILURE_TO_PROGRESS_REASON[kind];

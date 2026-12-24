@@ -51,6 +51,12 @@ export const CircuitPolicy = z.strictObject({
 });
 export type CircuitPolicy = z.infer<typeof CircuitPolicy>;
 
+/**
+ * The longest one "out of quota" mark may last (#533): a longer `Retry-After` is cut to this, and a
+ * reached spend limit is held for it, so a provider is asked again at least once an hour.
+ */
+export const MAX_QUOTA_HOLD_MS = 3_600_000;
+
 export const GatewayConfiguration = z
   .strictObject({
     providers: z.array(PlatformProvider).min(1),
