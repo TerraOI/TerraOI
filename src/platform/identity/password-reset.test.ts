@@ -79,7 +79,7 @@ function memoryStore(order?: string[]): SessionStore & { rows: Map<string, Store
 
 interface RequestHarness {
   ports: PasswordResetPorts;
-  recoveries: Array<{ email: string; redirectTo: string }>;
+  recoveries: Array<{ email: string; redirectTo: string; codeVerifier: string }>;
   allowRequest: boolean;
   boom: boolean;
   /** Present in every case but the one that tests its absence: the deployment can complete a reset. */
@@ -326,6 +326,24 @@ async function complete(input: {
 }
 
 describe("completing a password reset through the callback", () => {
+  it("a reset asked for here completes with the verifier its email was sent with", async () => {
+    const asked = await resetRequest({ email: "owner1@company1.test" });
+    const sent = asked.h.recoveries[0];
+    const h = callbackHarness();
+    const exchange = h.ports.exchangeLoginCode;
+    h.ports.exchangeLoginCode = async (input) =>
+      input.codeVerifier === sent?.codeVerifier ? exchange(input) : { ok: false, reason: "invalid_or_expired" };
+    const response = await completeMagicLink({
+      request: new Request(`${sent?.redirectTo}&code=synthetic-code`, {
+        headers: new Headers({ cookie: stateCookieOf(asked.response).split(";")[0] ?? "" }),
+      }),
+      ports: h.ports,
+    });
+    expect(h.exchanges).toHaveLength(1);
+    expect(locationOf(response).pathname).toBe("/account/set-password");
+    expect(sessionCookieOf(response)).not.toBe("");
+  });
+
   it("revokes the user's other sessions on this host before it issues the new one", async () => {
     const { response, h } = await complete({ flow: "recovery" });
     expect(h.store.revocations).toEqual([`${OWNER1}@${HOST_A}`]);
@@ -456,7 +474,7 @@ describe("completing a password reset through the callback", () => {
 
   it("a forged or unknown `flow` claim is not a recovery: the state is refused outright", async () => {
     for (const flow of ["reset", "recovery ", "", 1]) {
-      const token = await signToken({ typ: "login_state", jti: "synthetic-nonce", host: HOST_A, pkce: "synthetic-verifier-000000000000000000000000000", flow, iat: NOW, exp: NOW + 600 }, SECRET);
+      const token = await signToken({ typ: "login_state", jti: "synthetic-nonce", host: HOST_A, flow, iat: NOW, exp: NOW + 600 }, SECRET);
       const h = callbackHarness();
       const response = await completeMagicLink({
         request: new Request(`https://${HOST_A}/auth/callback?code=synthetic-code&state=synthetic-nonce`, {
