@@ -23,7 +23,7 @@ Placeholders are `<LIKE_THIS>`. Real refs, ids, passwords, keys and connection s
 | [5](#step-5-app-worker-identity-values) | App Worker identity values | 1 | Ready |
 | [6](#step-6-sign-in-rate-limiter) | Sign-in rate limiter | owner | namespace ids ([#547](https://github.com/TerraOI/TerraOI/issues/547)) |
 | [7](#step-7-pilot-inquiry-form) | Pilot inquiry form | 4 | Ready |
-| [8](#step-8-synthetic-tenants) | Synthetic tenants | 3 | Ready; activation **blocked** ([#460](https://github.com/TerraOI/TerraOI/issues/460)) |
+| [8](#step-8-synthetic-tenants) | Synthetic tenants | 3 | Ready; activation with `--activate` ([ADR-0025](../decisions/0025-tenant-activation-and-first-admin.md)) |
 | [9](#step-9-worker-credentials-and-the-storage-key) | Worker credentials and storage key | 4, 8 | Ready |
 | [10](#step-10-extraction-worker-supabase-url) | Extraction Worker Supabase URL | owner | Worker secret ([#656](https://github.com/TerraOI/TerraOI/issues/656)) |
 | [11](#step-11-microsoft-entra) | Microsoft Entra | 2 | Ready |
@@ -270,14 +270,26 @@ node scripts/provision-tenant.mjs --slug company1 --host company1-staging.terrao
   --name "<SYNTHETIC_NAME>" --reason "<WHY>" --requested-by "<WHO>"
 node scripts/provision-tenant.mjs --slug company2 --host company2-staging.terraoi.app \
   --name "<SYNTHETIC_NAME>" --reason "<WHY>" --requested-by "<WHO>"
+node scripts/provision-tenant.mjs --activate --slug company1 --admin-email "<SYNTHETIC_ADMIN_1>" \
+  --reason "<WHY>" --requested-by "<WHO>"
+node scripts/provision-tenant.mjs --activate --slug company2 --admin-email "<SYNTHETIC_ADMIN_2>" \
+  --reason "<WHY>" --requested-by "<WHO>"
 unset CONTROL_PLANE_DB
 ```
 
 The string is `postgresql://control_plane_login:<PASSWORD>@<DB_HOST>:5432/postgres`. The script always verifies the server against the CA file from step 3, whatever `sslmode` the string has, and refuses to connect without that file. Rotate the password afterwards with `\password`.
 
-**Check.** Each run exits 0 and reports status `provisioning`.
+**Check.** Each provisioning run exits 0 and reports status `provisioning`. Each `--activate` run exits 0 and reports status `active`, a pending admin invitation and no members.
 
-**Blocked beyond this on [#460](https://github.com/TerraOI/TerraOI/issues/460):** nothing activates a new tenant or creates its first admin, and the app shows only the unknown-address page until then. Do not patch it with hand-written SQL.
+**The first admin.** Use a synthetic address whose inbox you can open. The script sends no email ([#558](https://github.com/TerraOI/TerraOI/issues/558)). The person signs in on the tenant's host with exactly that address within 7 days, and that sign-in makes them the admin. If the address was wrong or the invitation expired, run `--activate` again. It refuses once anyone has joined the tenant.
+
+**No real customer** may be invited this way before the one-time invitation token ([#558](https://github.com/TerraOI/TerraOI/issues/558)) exists: until then, a confirmed address is the only proof.
+
+**After the first sign-in,** open the member list and check that it shows exactly the expected person, before anyone loads a document. If it does not, suspend the tenant.
+
+**Between sessions, disable the login:** as `postgres`, run `alter role control_plane_login nologin;`, and `alter role control_plane_login login;` before the next use.
+
+**To cancel an invitation,** first run `--activate` with an address you control, which revokes the earlier one, and then suspend the tenant. Suspending alone is not enough: a pending invitation can still be redeemed while the tenant is suspended.
 
 ## Step 9: worker credentials and the storage key
 

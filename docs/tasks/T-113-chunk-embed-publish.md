@@ -8,6 +8,10 @@ Plan refs: §7.2 steps 4–8, §12.4 (pinned embeddings and embedding clearance)
 - **Condition:** this packet builds the switch and the switch-back before chat sends query vectors, or before any tenant gets a second generation, whichever comes first.
 - **The operation:** one transaction, which refuses a generation that lacks vectors for any published passage. It is rehearsed on staging. Its tests come with it.
 
+[#652](https://github.com/TerraOI/TerraOI/issues/652) and [#865](https://github.com/TerraOI/TerraOI/issues/865) item 2, headings, decided by the owner:
+- **Length:** each title in a chunk's heading trail is cut to 256 UTF-16 units, never through a surrogate pair, by the function DOCX section paths use. The heading's own line stays whole in the text.
+- **Markdown only:** `chunkExtractedText` reads `#` headings only in text marked as markdown. The default is off, and no extractor sets it today.
+
 ## Supervisor rulings to apply (2026-11-09)
 These supersede anything below that disagrees.
 - **Database side** ([#136](https://github.com/TerraOI/TerraOI/issues/136)): this packet also owns one migration `supabase/migrations/YYYYMMDDHHMMSS_chunk_publish.sql` (timestamp from the daily sync, landing after T-211's) and `supabase/tests/database/036_chunk_publish.test.sql` ([COORDINATION.md §6b](../COORDINATION.md)).

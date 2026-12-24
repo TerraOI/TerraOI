@@ -81,7 +81,7 @@ export default async function SetPasswordPage({
   return (
     <section>
       <h1>Choose a new password</h1>
-      <p>Your other sessions on this workspace were signed out. Set a new password to continue.</p>
+      <p>Your other sessions on this workspace were signed out. Set a new password, then sign in with it.</p>
       {message !== null ? <p role="status">{message}</p> : null}
       <form method="post" action="/auth/set-password">
         <input type="hidden" name="csrf_token" value={view.csrfToken} />
