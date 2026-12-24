@@ -1078,6 +1078,21 @@ async function objectStreamNote(
  */
 const MAX_FORMS = 1024;
 
+/** An entry whose value is a reference (§7.3.10): its key, as written. */
+const INDIRECT_ENTRY = /(\/[^\0\t\n\f\r ()<>[\]{}/%]+)[\0\t\n\f\r ]+\d+[\0\t\n\f\r ]+\d+[\0\t\n\f\r ]+R/g;
+
+/**
+ * Whether a dictionary may be a form's: it names `/Form`, or gives `/Subtype` by reference, which is not
+ * looked up. A false yes only means that the stream is read as a form.
+ */
+function mayBeForm(dict: Uint8Array): boolean {
+  if (hasNameToken(dict, "Form")) return true;
+  for (const [, key = ""] of withoutComments(sliceLatin1(dict, 0, dict.length)).matchAll(INDIRECT_ENTRY)) {
+    if (hasNameToken(new TextEncoder().encode(key), "Subtype")) return true;
+  }
+  return false;
+}
+
 /**
  * Whether the file holds a Form XObject (§8.10) that shows text, or whose data this parser cannot read
  * (owner decision, #651). Not which form a page draws: `/Resources` are not resolved here, so an unused
@@ -1095,9 +1110,14 @@ async function hasFormWithText(
   for (const span of spans) {
     if (byNumber.get(span.objectNumber) !== span) continue;
     const close = dictionaryEnd(bytes, span.bodyStart, span.bodyEnd);
-    if (!hasNameToken(bytes.subarray(span.bodyStart, close < 0 ? span.bodyEnd : close), "Form")) continue;
+    if (!mayBeForm(bytes.subarray(span.bodyStart, close < 0 ? span.bodyEnd : close))) continue;
     const stream = readStream(bytes.subarray(0, span.bodyEnd), span);
-    if (!stream) continue;
+    if (!stream) {
+      // A `stream` keyword whose data cannot be found is a form that cannot be read; without one it is no
+      // form. The scan may end the object at the keyword (`noStream`), so the search reads over it.
+      if (indexOfAscii(bytes.subarray(close < 0 ? span.bodyStart : close, span.bodyEnd + "stream".length), "stream") >= 0) return true;
+      continue;
+    }
     forms += 1;
     if (forms > MAX_FORMS) return true;
     let data = stream.data;
