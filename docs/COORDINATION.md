@@ -183,6 +183,7 @@ One file per packet under `supabase/tests/database/`. Claim a new number in the 
 | 125 | `125_submission_names` | T-302b ([#824](https://github.com/TerraOI/TerraOI/issues/824); names for the submission list, ADR-0021) |
 | 128 | `128_submission_retry` | T-302b ([#835](https://github.com/TerraOI/TerraOI/issues/835): a retried knowledge submission returns the stored submission, ADR-0020) |
 | 132 | `132_activate_tenant` | T-304 ([#460](https://github.com/TerraOI/TerraOI/issues/460); activating a provisioned tenant and inviting its first admin, ADR-0025) |
+| 134 | `134_activate_tenant_locks` | T-304 ([#460](https://github.com/TerraOI/TerraOI/issues/460); two sessions at once: activation against a redemption and a suspension) |
 
 Five pgTAP traps, the first two of which each cost [#149](https://github.com/TerraOI/TerraOI/pull/149) a full CI round, written down so they stop being tribal knowledge:
 

@@ -10,11 +10,13 @@
 -- belong to the person (#624). Redemption below goes through the merged `redeem_invitation_v1`
 -- unchanged.
 --
+-- The locks need two sessions: 134_activate_tenant_locks.
+--
 -- Fixtures are synthetic. Transaction-local; ends with `rollback;`.
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(48);
+select plan(55);
 
 -- ---------------------------------------------------------------- helpers (pg_temp, security invoker)
 -- Dynamic SQL, so the EXECUTE privilege is checked against the current role on every call.
@@ -452,6 +454,59 @@ select is((select result from t_out where case_name = 'reissue_other')
 select is((select count(*)::text from public.organisation_memberships
             where organisation_id = pg_temp.org_of('act-four')), '0',
   '48 reissuing still writes no membership');
+
+-- ---------------------------------------------------------------- 49-51 Q1: an accepted invitation closes this path for good
+-- The only admin's account is deleted, and the membership goes with it. The tenant had an admin once, so it is
+-- not a new tenant (owner decision on #897, 2026-12-24).
+delete from public.organisation_memberships
+ where organisation_id = pg_temp.org_of('act-one');
+select is(pg_temp.state_of('act-one'), 'active:1:0:1',
+  '49 (setup) act-one has an accepted invitation and no member left');
+set local role toi_control_plane;
+insert into t_out values
+  ('after_deletion_same', pg_temp.try_activate('act-one', 'first-admin@act-one.test')),
+  ('after_deletion_other', pg_temp.try_activate('act-one', 'outsider@act-one.test'));
+reset role;
+select is((select result from t_out where case_name = 'after_deletion_same')
+          || ':' || (select result from t_out where case_name = 'after_deletion_other'),
+  '22023:22023',
+  '50 a tenant whose only admin was deleted cannot be activated again for anyone');
+select is(pg_temp.state_of('act-one'), 'active:1:0:1', '51 and that refusal wrote nothing');
+
+-- ---------------------------------------------------------------- 52-55 Q2: the history names the outcome and the address
+set local role toi_control_plane;
+create temp table t_history as
+  select h.* from toi_control.lifecycle_switch_history_v1('tenant', pg_temp.org_of('act-four'), null) h;
+insert into t_out values ('suspend_four', (select 'ok' from toi_control.suspend_tenant_v1(
+  pg_temp.org_of('act-four'), 'suspend after activation', 'ops@terraoi.test')));
+insert into t_out values ('resume_four', pg_temp.try_resume(pg_temp.org_of('act-four')));
+create temp table t_history_after as
+  select h.* from toi_control.lifecycle_switch_history_v1('tenant', pg_temp.org_of('act-four'), null) h;
+reset role;
+select is((select string_agg(h.activation_outcome || '=' || h.invited_email, ',' order by h.flip_id) from t_history h),
+  'activated=first-admin@act-four.test,reissued=first-admin@act-four.test,reissued=corrected@act-four.test',
+  '52 the history the control plane reads names each outcome and the address that was invited');
+select is((select string_agg(h.state || ':' || coalesce(h.activation_outcome, '-') || ':' || coalesce(h.invited_email, '-'),
+                             ',' order by h.flip_id)
+             from t_history_after h where h.flip_id > (select max(flip_id) from t_history)),
+  'off:-:-,on:-:-',
+  '53 a suspend and a resume carry neither, so a resume does not look like an activation');
+select throws_ok(
+  $$ insert into toi_control.lifecycle_switch_flips
+       (scope_kind, organisation_id, state, reason, actor_role, requested_by, activation_outcome)
+     values ('tenant', '11111111-1111-4111-8111-111111111111', 'on', 'half a record', 'postgres',
+             'ops@terraoi.test', 'activated') $$,
+  '23514', null,
+  '54 an activation row must name both the outcome and the address');
+select is_empty(
+  $$ select coalesce(a.grantee::regrole::text, 'PUBLIC')
+       from pg_proc p
+       cross join lateral aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+      where p.oid = 'toi_control.lifecycle_switch_history_v1(text, uuid, text, integer)'::regprocedure
+        and a.privilege_type = 'EXECUTE'
+        and a.grantee <> p.proowner
+        and a.grantee <> 'toi_control_plane'::regrole $$,
+  '55 only the control plane may read that history');
 
 select * from finish();
 rollback;
