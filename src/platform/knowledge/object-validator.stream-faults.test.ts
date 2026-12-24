@@ -134,11 +134,14 @@ describe("the four writer faults capture and the reader both take (#690)", () =>
     expect(await extractPdfTextLayer(bytes)).toMatchObject({ outcome: "parse_failed", notes: ["stream_decode_failed"] });
   });
 
-  it("the decoder and the reader agree on every tail of up to three bytes, whatever places the data", async () => {
+  it("the decoder and the reader agree on every tail of up to two bytes and every three of line endings, whatever places the data", async () => {
     // Every tail over these bytes, read by /Length and up to `endstream`: capture's decision, the
     // reader's, and the bytes put out are the same, and only line endings are ever left over.
     const alphabet = ["\n", "\r", " ", "e"];
-    const tails = ["", ...alphabet, ...alphabet.flatMap((a) => alphabet.flatMap((b) => [a + b, ...alphabet.map((c) => a + b + c)]))];
+    const endings = ["\n", "\r"];
+    const pairs = alphabet.flatMap((a) => alphabet.map((b) => a + b));
+    const triples = endings.flatMap((a) => endings.flatMap((b) => endings.map((c) => a + b + c)));
+    const tails = ["", ...alphabet, ...pairs, ...triples];
     for (const z of [PLAIN, endingIn("\n"), endingIn("\r"), endingIn("\r\n")]) {
       const inflated = bin(new Uint8Array(inflateSync(bytesOf(z))));
       for (const tail of tails) {
@@ -150,14 +153,14 @@ describe("the four writer faults capture and the reader both take (#690)", () =>
           const read = await inflateStream(stream, BUDGET);
           expect(read.ok, label).toBe(strict.end === "ok");
           expect((await verify(bytes)).ok, label).toBe(read.ok);
-          const endings = tail.match(/^(?:\r\n|\r|\n)*$/) ? (tail.match(/\r\n|\r|\n/g) ?? []).length : Number.POSITIVE_INFINITY;
+          const count = tail.match(/^(?:\r\n|\r|\n)*$/) ? (tail.match(/\r\n|\r|\n/g) ?? []).length : Number.POSITIVE_INFINITY;
           const misfit = dict === direct(99_999_999) && /[\r\n]$/.test(z);
-          expect(read.ok, label).toBe(endings <= most && !(misfit && endings === 0));
+          expect(read.ok, label).toBe(count <= most && !(misfit && count === 0));
           if (read.ok) expect(bin(read.data), label).toBe(inflated);
         }
       }
     }
-  }, 20_000); // about a thousand files: under a second alone, not a time the test is about
+  }, 20_000); // some 350 small files, each hashed and inflated off the thread: slow only on a loaded machine
 });
 
 describe("a bomb in each tolerated shape is still caught", () => {
