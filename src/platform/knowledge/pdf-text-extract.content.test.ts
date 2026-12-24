@@ -2,7 +2,7 @@ import v8 from "node:v8";
 import { describe, expect, it } from "vitest";
 
 import { ascii, buildSyntheticPdf, deflateZlib } from "./fixtures";
-import { extractPdfTextLayer, tidyShownText } from "./pdf-text-extract";
+import { DEFAULT_EXTRACTION_LIMITS, extractPdfTextLayer, tidyShownText } from "./pdf-text-extract";
 
 // What a hostile or merely unusual document must not do to the text a page yields: cost quadratic
 // time, lose pages or lines without a note, or put a character no PDF byte can be into a chunk body
@@ -309,8 +309,9 @@ describe("one string that is the whole of a page's content is held as flat text"
     const bytes = await buildSyntheticPdf({ pages: [{ content: `BT ${string} Tj ET`, compressed: true }] });
     let result: Extraction | undefined;
     const growth = await peakHeapGrowth(async () => {
-      // Past the text budget (#865), which would fail the page after the strings this measures were read.
-      result = await extractPdfTextLayer(bytes, { maxTextChars: 2 * CHARS, maxPageChars: 2 * CHARS });
+      // Past the text budget (#865), which would fail the page after the strings this measures were read,
+      // and the page stream limit (#614), which the hex string's 16 MiB of digits pass by a few bytes.
+      result = await extractPdfTextLayer(bytes, { maxTextChars: 2 * CHARS, maxPageChars: 2 * CHARS, maxPageStreamBytes: 3 * CHARS });
     });
     expect(result?.outcome).toBe(outcome);
     expect(growth).toBeLessThan(200 * 1024 * 1024);
@@ -687,5 +688,31 @@ describe("text drawn through a Form XObject routes the document (#651)", () => {
     const forms = (count: number): string[] => Array.from({ length: count }, (_, i) => form("0 0 9 9 re f", "", 100 + i));
     expect((await extractPdfTextLayer(twoPages(DIRECT, DRAWN, ...forms(1_024)))).outcome).toBe("extracted");
     expectRouted(await extractPdfTextLayer(twoPages(DIRECT, DRAWN, ...forms(1_025))), "form_xobject_text");
+  });
+});
+
+describe("a page stream over 16 MiB goes to the local box (#614, ADR-0026)", () => {
+  const LIMIT = 4_096;
+  const SHOWN = "BT /F1 12 Tf 72 720 Td (Torque limit is 12 Nm.) Tj ET";
+  const sized = (size: number): string => SHOWN.padEnd(size, " ");
+  const extract = async (sizes: readonly number[], compressed: boolean) =>
+    extractPdfTextLayer(await buildSyntheticPdf({ pages: sizes.map((size) => ({ content: sized(size), compressed })) }), { maxPageStreamBytes: LIMIT });
+
+  it("is 16 MiB, inside the 64 MiB total", () => {
+    expect(DEFAULT_EXTRACTION_LIMITS).toMatchObject({ maxPageStreamBytes: 16 * 1024 * 1024, maxDecompressedBytes: 64 * 1024 * 1024 });
+  });
+
+  it.each([
+    ["compressed", true],
+    ["uncompressed", false],
+  ])("reads a %s stream of exactly the limit and routes one byte more, with no pages", async (_label, compressed) => {
+    expect(await extract([LIMIT, LIMIT], compressed)).toMatchObject({ outcome: "extracted", pages: [{ page: 1 }, { page: 2 }] });
+    // The page before it was readable, and is not published without it.
+    expect(await extract([SHOWN.length, LIMIT + 1], compressed)).toEqual({ outcome: "no_text_layer", pages: [], text: "", notes: ["page_stream_too_large", "no_text_layer"] });
+  });
+
+  it("still fails a document whose streams together pass the total", async () => {
+    const bytes = await buildSyntheticPdf({ pages: [1, 2, 3].map(() => ({ content: sized(LIMIT), compressed: true })) });
+    expect(await extractPdfTextLayer(bytes, { maxPageStreamBytes: LIMIT, maxDecompressedBytes: 2 * LIMIT + 1 })).toMatchObject({ outcome: "parse_failed", pages: [], notes: ["decompression_budget_exceeded"] });
   });
 });

@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { createTenantContext, type TenantContext } from "@/contracts/tenant-context";
 import type { TenantResolution } from "@/platform/tenancy/resolve-tenant-context";
 
-import { buildSyntheticPdf, sha256Hex, syntheticExecutableBytes } from "./fixtures";
+import { buildDeflatedZip, buildSyntheticPdf, sha256Hex, syntheticExecutableBytes } from "./fixtures";
 import type { ObjectStore } from "./object-store";
 import { buildStoredZip } from "./ooxml-zip";
 import {
@@ -911,6 +911,19 @@ describe("POST /api/knowledge/uploads/:id/complete", () => {
     expect(fake.outbox).toHaveLength(0);
     const session = fake.sessions.values().next().value;
     expect(session).toMatchObject({ state: "quarantined", reasonCode: "unsupported_type", sourceId: null, sourceVersionId: null });
+    expect(fake.removes).toEqual([objectRef]);
+  });
+
+  it("a Word file with too much text gets the exact answer, and nothing is half-ingested (#614)", async () => {
+    const bytes = await buildDeflatedZip([{ name: "word/document.xml", data: new Uint8Array(16 * 1024 * 1024 + 1).fill(0x20) }]);
+    const { response, body, fake, objectRef } = await capture(bytes);
+    expect(response.status).toBe(422);
+    expect(body).toEqual({
+      error: { code: "text_too_large", message: "This file holds more text than this workspace can read. Split it into smaller files." },
+    });
+    expect(fake.versions).toHaveLength(0);
+    expect(fake.jobs).toHaveLength(0);
+    expect(fake.sessions.values().next().value).toMatchObject({ state: "quarantined", reasonCode: "text_too_large" });
     expect(fake.removes).toEqual([objectRef]);
   });
 

@@ -1,5 +1,5 @@
 import { MAX_DECOMPRESSED_BYTES } from "./object-validator";
-import { entryText, readZipEntries } from "./ooxml-zip";
+import { entryText, isOfficeTextPart, readZipEntries } from "./ooxml-zip";
 import { decodeXmlText } from "./xml-text";
 
 /**
@@ -421,17 +421,17 @@ export function documentBlocks(documentXml: string): DocumentBlocks {
 
 export async function extractDocx(bytes: Uint8Array): Promise<DocxExtractResult> {
   const notes: string[] = [];
-  const unzipped = await readZipEntries(bytes, MAX_DECOMPRESSED_BYTES);
+  const unzipped = await readZipEntries(bytes, MAX_DECOMPRESSED_BYTES, isOfficeTextPart);
   if (!unzipped.ok) {
     return {
       outcome: unzipped.reason === "bomb" ? "bomb" : "parse_failed",
       blocks: [],
-      notes: [unzipped.reason === "bomb" ? "decompression_bomb" : "malformed_docx"],
+      notes: [unzipped.reason === "bomb" ? "decompression_bomb" : unzipped.reason === "text_too_large" ? "text_too_large" : "malformed_docx"],
     };
   }
 
   // Presence of vbaProject / macros is recorded as data, never run.
-  if (unzipped.entries.some((e) => /vbaProject|macros/i.test(e.name))) {
+  if (unzipped.names.some((name) => /vbaProject|macros/i.test(name))) {
     notes.push("macro_package_present_as_data");
   }
   // A DOCX's remote references (hyperlinks, an attached template, linked images, ...) are
