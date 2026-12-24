@@ -3,6 +3,11 @@
 Lane: 2 · Week: 1 · Protected: yes (`src/platform/gateway/` route config) · Depends on: T-111, T-112, T-115, T-211 (its `job_api` migration) · Status: in progress (wyuinline) — **code complete; staging evidence owed** (COORDINATION §6a; [#396](https://github.com/TerraOI/TerraOI/issues/396); rulings [#38](https://github.com/TerraOI/TerraOI/issues/38) and [#6](https://github.com/TerraOI/TerraOI/issues/6) are closed). On `main`: chunker and embedding gate [#80](https://github.com/TerraOI/TerraOI/pull/80); write/publish RPCs [#219](https://github.com/TerraOI/TerraOI/pull/219) (`20261120217000_chunk_publish.sql`); index-stage consumer [#282](https://github.com/TerraOI/TerraOI/pull/282) (`20261126190000_index_stage_lease.sql`); publish handoff [#285](https://github.com/TerraOI/TerraOI/pull/285) (`20261126200000_publish_stage_lease.sql`); chunk locator fidelity [#507](https://github.com/TerraOI/TerraOI/pull/507), merged 2026-12-16; index-time embedding [#694](https://github.com/TerraOI/TerraOI/pull/694) ([#552](https://github.com/TerraOI/TerraOI/issues/552)), merged 2026-12-23. No open PR. T-213 owns review/revoke policy.
 Plan refs: §7.2 steps 4–8, §12.4 (pinned embeddings and embedding clearance), §8.3; F12, F13
 
+## Supervisor rulings to apply (2026-12-24)
+[#720](https://github.com/TerraOI/TerraOI/issues/720), decided by the owner. **M1 ships without a way to switch the active index generation back.** Chat uses word search only ([#297](https://github.com/TerraOI/TerraOI/issues/297) D-10), so the active generation affects no answer, and nothing on `main` builds a second one.
+- **Condition:** this packet builds the switch and the switch-back before chat sends query vectors, or before any tenant gets a second generation, whichever comes first.
+- **The operation:** one transaction, which refuses a generation that lacks vectors for any published passage. It is rehearsed on staging. Its tests come with it.
+
 ## Supervisor rulings to apply (2026-11-09)
 These supersede anything below that disagrees.
 - **Database side** ([#136](https://github.com/TerraOI/TerraOI/issues/136)): this packet also owns one migration `supabase/migrations/YYYYMMDDHHMMSS_chunk_publish.sql` (timestamp from the daily sync, landing after T-211's) and `supabase/tests/database/036_chunk_publish.test.sql` ([COORDINATION.md §6b](../COORDINATION.md)).
