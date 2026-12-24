@@ -504,6 +504,7 @@ describe("set-password revokes every session once the password is, or may be, sa
     ["a 400", status(400), FORM_REJECTED, 2],
     ["a 422", status(422), FORM_REJECTED, 2],
     // Not named by the ruling: as before it.
+    ["a 302", status(302), FORM_UNAVAILABLE, 2],
     ["a 401", status(401), FORM_UNAVAILABLE, 2],
     ["a 403", status(403), FORM_UNAVAILABLE, 2],
     ["a 429", status(429), FORM_UNAVAILABLE, 2],

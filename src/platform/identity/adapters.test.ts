@@ -463,6 +463,11 @@ describe("buildIdentityPorts — the session store seam (#75) and the SESSION_TO
     expect(wiredCipher(TOKEN_KEY, TOKEN_KEY_V2).keyVersion).toBe(old);
   });
 
+  // Fixed on purpose: a changed derivation relabels every key, and every open session is signed out.
+  it("the label of a known key never changes", () => {
+    expect(wiredCipher(TOKEN_KEY).keyVersion).toBe("0962c8f12ed1d362");
+  });
+
   it("the same key bound as both current and previous is one key", async () => {
     const both = wiredCipher(TOKEN_KEY, TOKEN_KEY);
     expect(await wiredCipher(TOKEN_KEY).open(await both.seal(fakeJwt("access")))).toBe(fakeJwt("access"));
