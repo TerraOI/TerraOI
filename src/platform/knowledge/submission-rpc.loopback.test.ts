@@ -148,6 +148,31 @@ describe("submission-rpc loopback (COORDINATION §6a)", () => {
     expect(body.p_organisation_id).toBe(ORG_A);
   });
 
+  it("a retried save carries the same retry id on the wire (#835)", async () => {
+    captured.length = 0;
+    const retryId = "a8350000-0000-4000-8000-000000000001";
+    const client = createSubmissionRpcClient({ postgrestBaseUrl: origin, publishableKey: PUBLISHABLE_KEY });
+    const save = {
+      context: CTX_A,
+      accessToken: USER_TOKEN,
+      collectionId: COLLECTION,
+      kind: "note" as const,
+      proposedText: "Loopback retry body.",
+      contextDataClass: "public",
+      retryId,
+    };
+    const first = await client.submit(save);
+    const again = await client.submit(save);
+    expect(first).toEqual({ ok: true, id: SUBMISSION });
+    expect(again).toEqual(first);
+    expect(captured).toHaveLength(2);
+    for (const hit of captured) {
+      const body = JSON.parse(hit.body) as Record<string, unknown>;
+      expect(body.p_retry_id).toBe(retryId);
+      expect(body.p_organisation_id).toBe(ORG_A);
+    }
+  });
+
   it("the FAQ-0018 audience read carries the user bearer and context org, and parses the rows", async () => {
     captured.length = 0;
     const client = createSubmissionRpcClient({ postgrestBaseUrl: origin, publishableKey: PUBLISHABLE_KEY });
