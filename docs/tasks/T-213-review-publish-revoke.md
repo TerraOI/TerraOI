@@ -1,6 +1,6 @@
 # T-213 Review queue, publication policy, revoke and derived-output invalidation
 
-Lane: 2 · Week: 2 · Protected: yes (`supabase/migrations/`, `src/app/api/knowledge/`) · Depends on: T-104, T-111, T-112, T-113, T-114 · Status: in progress (wyuinline, handed back from wyu610 by the owner on 2026-12-22; wyu610 held it from 2026-12-03; open: [#857](https://github.com/TerraOI/TerraOI/pull/857) (full text for reviewers, #848); #318, #351 (review route wiring), #352, #361, #373, #378, #400 and #839 merged; staging evidence owed (T-004 §20.8); work before the wyu610 period also by wyuinline) — **PR-1** [#267](https://github.com/TerraOI/TerraOI/pull/267) SQL + `050`; **PR-2** [#268](https://github.com/TerraOI/TerraOI/pull/268) review API; **PR-3** [#271](https://github.com/TerraOI/TerraOI/pull/271) `review_reclass_v1` (#21); **PR-4** [#280](https://github.com/TerraOI/TerraOI/pull/280) reclass HTTP + `withTenantRpc` client (no derived-output invalidation; T-104's #178 has merged); **PR-5** the [#555](https://github.com/TerraOI/TerraOI/issues/555) read-time withhold of the whole answer
+Lane: 2 · Week: 2 · Protected: yes (`supabase/migrations/`, `src/app/api/knowledge/`) · Depends on: T-104, T-111, T-112, T-113, T-114 · Status: in progress (wyuinline, handed back from wyu610 by the owner on 2026-12-22; wyu610 held it from 2026-12-03; open: [#857](https://github.com/TerraOI/TerraOI/pull/857) (full text for reviewers, #848), [#933](https://github.com/TerraOI/TerraOI/pull/933) (a capture that meets a raise, #672); #318, #351 (review route wiring), #352, #361, #373, #378, #400 and #839 merged; staging evidence owed (T-004 §20.8); work before the wyu610 period also by wyuinline) — **PR-1** [#267](https://github.com/TerraOI/TerraOI/pull/267) SQL + `050`; **PR-2** [#268](https://github.com/TerraOI/TerraOI/pull/268) review API; **PR-3** [#271](https://github.com/TerraOI/TerraOI/pull/271) `review_reclass_v1` (#21); **PR-4** [#280](https://github.com/TerraOI/TerraOI/pull/280) reclass HTTP + `withTenantRpc` client (no derived-output invalidation; T-104's #178 has merged); **PR-5** the [#555](https://github.com/TerraOI/TerraOI/issues/555) read-time withhold of the whole answer
 Plan refs: §7.2 steps 7–9, §7.5 (revocation within 60 s), §6.2, §16 (tenant/source ACL row); F13, F14, F27
 
 ## Supervisor rulings to apply (2026-12-23, reads)
@@ -101,8 +101,8 @@ Derived-output invalidation reads the `data_class` and source-version dependency
 - [x] positive: reclass HTTP client + handlers — `reclassCollection` / `review_reclass_v1` through
       `withTenantRpc`; restricted refused at the client with the SQL message; handlers refuse origin
       mismatch / missing session and never take org from the body (**PR-4**)
-- [ ] positive: `135_capture_class_race.test.sql`: with two database sessions, an upload and a form that meet a
-      raise wait for it and store the raised class, and the upload's job carries it (#672)
+- [x] positive: `135_capture_class_race.test.sql`: with two database sessions, an upload and a form that meet a
+      raise wait for it and store the raised class, and the upload's job carries it (#672, [#933](https://github.com/TerraOI/TerraOI/pull/933))
 - [ ] positive: a reviewer reads a waiting document's full extracted text, page by page, and the
       uploaded file is not opened ([#848](https://github.com/TerraOI/TerraOI/issues/848), [#857](https://github.com/TerraOI/TerraOI/pull/857), slot `124`)
 
