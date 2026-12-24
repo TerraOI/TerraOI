@@ -17,7 +17,7 @@
 -- declarations, the query building and the `lexical` CTE differ. The function comment from
 -- 20261120211000 survives `create or replace` and stays accurate. No index, extension or dictionary is added.
 --
--- Tests: 037 assertions 96-110.
+-- Tests: 037 assertions 96-117.
 
 create or replace function public.search_corpus_v1(
   p_organisation_id uuid,
@@ -206,6 +206,17 @@ begin
                '([[:alnum:]]+(?:(?:[-_]|\.(?=[[:digit:]]))[[:alnum:]]+)*)|([^[:alnum:]]+)', 'g')
              with ordinality as m(parts, ord)
     ) piece;
+
+  -- The analyzer stores words joined by a slash, a dot or an at sign as one entry: IP55/IP67 is
+  -- 'ip55/ip67', which neither 'ip55' nor 'ip67' matches. So those entries of the question are
+  -- identifiers too. `union` drops repeats: FW2.10 is already in the list and must count once.
+  select coalesce(array_agg(i.word), '{}')
+    into v_identifier_words
+    from (select unnest(v_identifier_words)
+          union
+          select entry.word
+            from unnest(tsvector_to_array(to_tsvector('simple'::regconfig, p_query_text))) as entry(word)
+           where entry.word ~ '[[:alpha:]]' and entry.word ~ '[[:digit:]]' and entry.word ~ '[/.@]') as i(word);
 
   -- The other words, as the analyzer stores them. A hyphen between letters is opened first, because the
   -- analyzer keeps "line-spacing" and also "line" and "spacing": one word must not count three times.

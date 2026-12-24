@@ -41,7 +41,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(110);
+select plan(117);
 
 -- ---------------------------------------------------------------- helpers
 create function pg_temp.syn_hash(p_seed text) returns text
@@ -1117,7 +1117,7 @@ select is((select chunk_id || '/' || lane || '/' || exact_match from t_rows wher
   '81000000-0000-4000-8000-000000000109/vector/false',
   '95 without the text lane the wrong model comes first, so 88-90 measure the exact lookup and not the fixture order');
 
--- ---------------------------------------------------------------- 96-110 the word-search ruling (#899)
+-- ---------------------------------------------------------------- 96-117 the word-search ruling (#899)
 -- A passage needs one of the question's words, not all of them. Common English words are dropped, a
 -- passage holding more different question words ranks higher, and when the question names identifiers
 -- (words with both letters and digits) a passage must hold at least one of them. Added here, after every
@@ -1152,18 +1152,31 @@ insert into public.knowledge_chunks (id, organisation_id, source_version_id, chu
   ('81000000-0000-4000-8000-000000000115', '11111111-1111-4111-8111-111111111111', '71000000-0000-4000-8000-000000000110', 4,
    '{"page": 5}', 'What is it, and how do you do that?', 'public'),
   ('81000000-0000-4000-8000-000000000116', '11111111-1111-4111-8111-111111111111', '71000000-0000-4000-8000-000000000110', 5,
-   '{"page": 6}', 'Airframe UAV-QX17: the tether-winch and line-drum of SQ-731 and KX-732 are optional.', 'public');
+   '{"page": 6}', 'Airframe UAV-QX17: the tether-winch and line-drum of SQ-731 and KX-732 are optional.', 'public'),
+  -- Identifiers that the analyzer keeps as one entry, because a slash or a dot joins them.
+  ('81000000-0000-4000-8000-000000000117', '11111111-1111-4111-8111-111111111111', '71000000-0000-4000-8000-000000000110', 6,
+   '{"page": 8}', 'Sensor is rated IP55/IP67 dust.', 'public'),
+  ('81000000-0000-4000-8000-000000000118', '11111111-1111-4111-8111-111111111111', '71000000-0000-4000-8000-000000000110', 7,
+   '{"page": 9}', 'Camera DJI.P1 lens cap, see ex.com/a1''&!(b:* for more.', 'public'),
+  ('81000000-0000-4000-8000-000000000119', '11111111-1111-4111-8111-111111111111', '71000000-0000-4000-8000-000000000110', 8,
+   '{"page": 10}', 'Channel 5G/LTE modem.', 'public'),
+  ('81000000-0000-4000-8000-000000000127', '11111111-1111-4111-8111-111111111111', '71000000-0000-4000-8000-000000000110', 9,
+   '{"page": 11}', 'Firmware FW2.10 replaces FW1.20.', 'public'),
+  ('81000000-0000-4000-8000-000000000128', '11111111-1111-4111-8111-111111111111', '71000000-0000-4000-8000-000000000110', 10,
+   '{"page": 12}', 'Relay TX_905 runs firmware FW2 only.', 'public'),
+  ('81000000-0000-4000-8000-000000000129', '11111111-1111-4111-8111-111111111111', '71000000-0000-4000-8000-000000000110', 17,
+   '{"page": 13}', 'Housing rated IP55.', 'public');
 
 -- The evidence chunks of one word search, by the last three digits of their id, in rank order.
 create function pg_temp.words(p_query_text text, p_organisation_id uuid default '11111111-1111-4111-8111-111111111111',
                               p_project_id uuid default null, p_collection_ids uuid[] default null,
-                              p_effective_on date default null) returns text
+                              p_effective_on date default null, p_limit integer default 25) returns text
 language plpgsql security invoker as $fn$
 begin
   return (select coalesce(string_agg(right(o_chunk_id::text, 3), ',' order by o_rank)
                             filter (where o_evidence_kind = 'chunk'), min(o_result_status))
             from public.search_corpus_v1(p_organisation_id, array[]::text[], p_project_id, p_collection_ids,
-                                         p_query_text, null, null, p_effective_on, null, 25));
+                                         p_query_text, null, null, p_effective_on, null, p_limit));
 exception when others then
   return 'error:' || sqlstate;
 end;
@@ -1184,6 +1197,12 @@ insert into t_out values
   ('w_other_provision', pg_temp.words('What does SQ-732 say?')),
   ('w_hyphen', pg_temp.words('tether-winch') || ' ' || pg_temp.words('tether winch') || ' ' ||
                pg_temp.words('tether-winch, line-drum, minimum cover reinforcement 75 mm')),
+  ('w_slash', pg_temp.words('Which sensor is rated IP55/IP67?') || ' ' || pg_temp.words('5G/LTE modem') || ' ' ||
+              pg_temp.words('Which sensor is rated IP55/IP68?')),
+  ('w_dot', pg_temp.words('Which lens cap fits the DJI.P1?') || ' ' || pg_temp.words('Which lens cap fits the DJI.P2?')),
+  ('w_underscore', pg_temp.words('Which firmware does relay TX_905 run?') || ' ' || pg_temp.words('Which firmware does relay TX_906 run?')),
+  ('w_decimal', pg_temp.words('What is new in firmware FW2.10?') || ' ' || pg_temp.words('What is new in firmware FW2.1?')),
+  ('w_counted_once', pg_temp.words('FW2.10, FW1.20 or what relay TX_905 runs')),
   ('w_no_stemming', pg_temp.words('covers foundations')),
   ('w_site_member', pg_temp.words('Which grid did the second pass survey?')),
   ('w_other_project', pg_temp.words('Which grid did the second pass survey?', p_project_id => '41000000-0000-4000-8000-000000000002')),
@@ -1195,7 +1214,8 @@ insert into t_out
     from unnest(array[
       'reinforcement'' | ''x', 'reinforcement:*A & !cover <-> (', '"reinforcement" \ '' \'' ''''', '!!! reinforcement ((( )))',
       'reinforcement %s %I $1 ; --', '&|!():*<->', '''', '\', '-', '. - _ /', 'XJ-', '-999''"\:&',
-      repeat('a', 2000), repeat('é', 2000), repeat('q1 ', 666), repeat('''\&|!:*()', 222), repeat('a1-', 666)
+      repeat('a', 2000), repeat('é', 2000), repeat('q1 ', 666), repeat('''\&|!:*()', 222), repeat('a1-', 666),
+      'ex.com/a1''&!(b:*', 'x1/''"\ y1.''"\ z1@''"\', repeat('a1/', 666), repeat('é1/', 666), repeat('b2.c3 ', 333), repeat('d4@e5.f6/', 222)
     ]::text[]) with ordinality as t(q, ord);
 do $do$ begin
   perform pg_temp.model_search('w_common_hybrid', '11111111-1111-4111-8111-111111111111', 'What is it, and how do you do that?',
@@ -1250,7 +1270,9 @@ select is((select result from t_out where case_name = 'w_no_stemming'), 'no_acce
 
 select is((select result from t_out where case_name = 'w_hostile'),
   '1=113,114 2=113,114,112 3=113,114 4=113,114 5=113,114'
-  || (select string_agg(' ' || n || '=no_accessible_evidence', '' order by n) from generate_series(6, 17) n),
+  || (select string_agg(' ' || n || '=no_accessible_evidence', '' order by n) from generate_series(6, 17) n)
+  || ' 18=118'
+  || (select string_agg(' ' || n || '=no_accessible_evidence', '' order by n) from generate_series(19, 23) n),
   '107 quotes, tsquery operators, backslashes, punctuation alone and 2,000 characters are text to search for, never syntax and never an error');
 
 select is((select (result ~ '\m103\M')::text from t_out where case_name = 'w_site_member') || '/' ||
@@ -1283,6 +1305,42 @@ reset role;
 
 select is((select result from t_out where case_name = 'w_budget'), '114/6',
   '110 the candidate budget still caps the text lane, and it keeps the passages with the most question words');
+
+select is((select result from t_out where case_name = 'w_slash'), '117,129 119 129',
+  '111 identifiers joined by a slash are found where the passage writes them joined, and each part is still found alone; IP55/IP68 does not find IP55/IP67');
+
+select is((select result from t_out where case_name = 'w_dot'), '118 no_accessible_evidence',
+  '112 an identifier joined by a dot is found, and DJI.P2 does not find DJI.P1');
+
+select is((select result from t_out where case_name = 'w_underscore'), '128 no_accessible_evidence',
+  '113 an underscore belongs to the identifier: TX_906 does not find TX_905');
+
+select is((select result from t_out where case_name = 'w_decimal'), '127 no_accessible_evidence',
+  '114 so does a decimal point: FW2.10 does not find a passage that names only FW2, and FW2.1 does not find FW2.10');
+
+select is((select result from t_out where case_name = 'w_counted_once'), '128,127',
+  '115 an identifier that the analyzer also keeps as one entry counts as one question word: a passage with three words outranks one with two such identifiers');
+
+-- The tie-breaks after the word count. Passages 131-136 have the lower chunk ids and fill the candidate
+-- budget of a limit of 1, so the expected passage comes first only if the cut and the order both use the
+-- tie-break: 137 has the words in the question's order, 138 has a higher ts_rank for "damper".
+insert into public.knowledge_chunks (id, organisation_id, source_version_id, chunk_index, locator, body_text, data_class)
+  select ('81000000-0000-4000-8000-00000000013' || n)::uuid, '11111111-1111-4111-8111-111111111111', '71000000-0000-4000-8000-000000000110', 20 + n,
+         '{"page": 14}', case n when 7 then 'Gimbal damper.' when 8 then 'Damper. Damper. Damper.' else 'Damper, gimbal.' end, 'public'
+    from generate_series(1, 8) n;
+insert into t_out values ('clear_scope_10', pg_temp.try_clear_scope());
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+insert into t_out values
+  ('w_ts_rank', pg_temp.words('damper') || ' ' || pg_temp.words('damper', p_limit => 1)),
+  ('w_exact', pg_temp.words('gimbal damper') || ' ' || pg_temp.words('gimbal damper', p_limit => 1));
+reset role;
+
+select is((select result from t_out where case_name = 'w_ts_rank'), '138,131,132,133,134,135,136,137 138',
+  '116 between passages with the same number of question words the higher ts_rank comes first, also in the candidate cut');
+
+select is((select result from t_out where case_name = 'w_exact'), '137,131,132,133,134,135,136,138 137',
+  '117 with the same number of words and the same ts_rank, the passage that holds the question verbatim comes first, also in the candidate cut');
 
 select * from finish();
 rollback;
