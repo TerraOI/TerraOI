@@ -1,5 +1,6 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import { inspect } from "node:util";
 
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -21,6 +22,7 @@ import {
   provisionalExpert,
   provisionalReleases,
 } from "@/platform/chat/chat-fixtures";
+import { createInMemoryRunAuditStore, type RunAuditStore } from "@/platform/audit/run-audit";
 import type { GatewayBundle } from "@/platform/chat/deps";
 import { chatRequest, type ChatHandled, type ChatHttpDeps } from "@/platform/chat/http";
 import { CHAT_RPCS } from "@/platform/chat/store";
@@ -47,6 +49,9 @@ import { ROUTED_HOST_HEADER } from "@/platform/tenancy/page-host";
  * that reload: it renders the real `/chat` page on the server, over the same database listener. Only
  * what Next and the Worker supply is stood in for: the request headers, the router, the environment
  * and the session ports. The browser's own script does not run.
+ *
+ * And one T-313 / T-117 leg (#719): **the run audit cannot be written** (plan §9.3, #297 D-9). The
+ * audit store is the in-memory one behind a wrapper that can fail a write; the SQL store is not used.
  *
  * **What is real.** The merged `chatRequest` handler, the envelope, `prepareChat` and `streamChat`,
  * the SSE transport, the session reader, and from `buildChatHttpDeps` the PostgREST chat store and
@@ -248,6 +253,36 @@ function loopbackAdapter(base: () => string): ProviderAdapter {
   };
 }
 
+// ---------------------------------------------------------------- the run audit store
+const auditStore = createInMemoryRunAuditStore();
+const audit = {
+  /** Every write asked of the store, in order, whether or not it was let through. */
+  writes: [] as ("append" | "commit" | "outcome")[],
+  /** Runs before each write; a throw is the store failing. */
+  before: null as ((write: "append" | "commit" | "outcome") => void) | null,
+  /** When set, a commit answers `persist_failed` instead of throwing, as the SQL store does. */
+  refuseCommit: false,
+};
+function auditWrite(write: "append" | "commit" | "outcome"): void {
+  audit.writes.push(write);
+  audit.before?.(write);
+}
+const runAudit: RunAuditStore = {
+  ...auditStore,
+  appendAttempt: async (...args) => {
+    auditWrite("append");
+    return auditStore.appendAttempt(...args);
+  },
+  commit: async (input) => {
+    auditWrite("commit");
+    return audit.refuseCommit ? { ok: false, reason: "persist_failed" } : auditStore.commit(input);
+  },
+  recordOutcome: async (...args) => {
+    auditWrite("outcome");
+    return auditStore.recordOutcome(...args);
+  },
+};
+
 // ---------------------------------------------------------------- the chat listener
 let chatServer: Server;
 let databaseServer: Server;
@@ -382,7 +417,7 @@ beforeAll(async () => {
   const production = buildChatHttpDeps(env, { hostOptions: {} });
   const config = testConfiguration({ endpoints: M1_ENDPOINTS });
   const adapters = registryOf(loopbackAdapter(() => providerBase));
-  const bundle: GatewayBundle = { config, adapters, health: new CircuitBook(config.circuit), meter: meter as unknown as MeterPort, providerSwitches: allProvidersOn() };
+  const bundle: GatewayBundle = { config, adapters, health: new CircuitBook(config.circuit), meter: meter as unknown as MeterPort, providerSwitches: allProvidersOn(), runAudit };
   deps = {
     ...production,
     session: buildSessionReader(env, {}, ports),
@@ -412,6 +447,9 @@ beforeEach(() => {
   provider.calls.length = 0;
   provider.onCompose = null;
   provider.hold = null;
+  audit.writes.length = 0;
+  audit.before = null;
+  audit.refuseCommit = false;
   meter.reserveCalls.length = 0;
   meter.events.length = 0;
   search.searches.length = 0;
@@ -584,6 +622,86 @@ describe(`T-402 access removed or policy revision moved after the run starts, be
     expectWithheld(turn, "unavailable");
     expect(rpcCalls("current_policy_revision_v1").map((call) => call.status)).toEqual([200]);
     expect(rpcCalls(CHAT_RPCS.completeRun).map((call) => call.status)).toEqual([403]);
+  });
+});
+
+describe(`T-313 the run audit cannot be written: no composed text crosses the socket (#719) — ${LABEL}`, () => {
+  const unavailable = provisionalExpert(EXPERT_KEY)?.refusalTemplates.unavailable;
+  // Built at run time, so the source holds no token-shaped literal (as in `failure-secrets.test.ts`).
+  const CREDENTIAL = ["SYNTH", "CREDENTIAL", "run", "audit", "sentinel"].join("-");
+  /** A driver's error, carrying the connection string's password in its message and its cause. */
+  const outage = (): never => {
+    throw new Error(`connect failed for run_audit:${CREDENTIAL}@db`, { cause: { password: CREDENTIAL } });
+  };
+  /** Every console line of the test so far, with errors shown in full, causes included. */
+  let consoleOutput = (): string => "";
+  beforeEach(() => {
+    const spies = (["log", "info", "warn", "error", "debug", "trace"] as const).map((method) => vi.spyOn(console, method).mockImplementation(() => undefined));
+    consoleOutput = () => spies.flatMap((spy) => spy.mock.calls as unknown[][]).map((call) => call.map((value) => inspect(value, { depth: Infinity })).join(" ")).join("\n");
+    return () => spies.forEach((spy) => spy.mockRestore());
+  });
+
+  /** The claim-free `unavailable` template, unsaved, with nothing the model wrote in any frame. */
+  function expectClaimFree(turn: Turn): void {
+    expect(turn.event).toBe("withheld");
+    expect(unavailable).toBeTruthy();
+    expect(turn.answer).toMatchObject({ status: "unavailable", refusalKey: "unavailable", summary: unavailable, claims: [], conflicts: [], truncation: [] });
+    // `raw` is every byte of the response body, so this covers the progress frames as well.
+    for (const needle of [CHUNK_TEXT, "SYNTH-COMPOSED", "second pass", "claim-1", CHUNK_ONE, SOURCE_VERSION_PUBLIC, "quotedText", CREDENTIAL]) {
+      expect(turn.raw, needle).not.toContain(needle);
+    }
+    expect(turn.raw).not.toMatch(/audit|persist_failed|synthetic|local_box/i);
+  }
+
+  it("control: the audit is written, then the answer is stored and delivered", async () => {
+    // The needles above are really in a delivered answer, so their absence below means something.
+    const turn = await submit("idem-audit-0001");
+    expectComposed(turn);
+    for (const needle of ["claim-1", CHUNK_ONE, SOURCE_VERSION_PUBLIC, "quotedText"]) expect(turn.raw, needle).toContain(needle);
+    expect(audit.writes).toEqual(["append", "append", "commit", "outcome"]);
+    expect(rpcCalls(CHAT_RPCS.completeRun).map((call) => call.status)).toEqual([200]);
+  });
+
+  it.each([
+    // After a failed commit chat tries a `withheld` record, in case only the reply was lost (#810 N3).
+    { name: "the commit is refused", arrange: () => void (audit.refuseCommit = true), writes: ["append", "append", "commit", "outcome"] },
+    { name: "the commit rejects with a credential in its error", arrange: () => void (audit.before = (write) => void (write === "commit" && outage())), writes: ["append", "append", "commit", "outcome"] },
+    // The gateway's own append fails, so it withholds the text from compose; chat's append fails too.
+    { name: "no attempt can be appended", arrange: () => void (audit.before = outage), writes: ["append", "append"] },
+    // The gateway's append works, so chat holds the composed answer when its own append fails.
+    {
+      name: "the attempt append fails after the answer is composed",
+      arrange: () => void (audit.before = () => void (audit.writes.length > 1 && outage())),
+      writes: ["append", "append"],
+    },
+  ])("$name: the client gets the unavailable template, nothing is stored, and a repeat gets nothing more", async ({ arrange, writes }) => {
+    arrange();
+    const turn = await submit("idem-audit-0002");
+
+    await expect(outcomes[0]).resolves.toMatchObject({ kind: "audit_failure", reason: "persist_failed", runId: turn.answer.runId });
+    // The model did answer from the evidence, and its call was paid for: there was text to leak.
+    expect(provider.calls).toHaveLength(1);
+    expect(provider.calls[0]).toContain(CHUNK_TEXT);
+    expect(meter.events.filter((event) => event.startsWith("reconcile:"))).toHaveLength(1);
+    expectClaimFree(turn);
+    expect(audit.writes).toEqual(writes);
+    await expect(auditStore.isCommitted(ORG_COMPANY1, turn.answer.runId)).resolves.toBe(false);
+    // The answer write was never dialled, so the run row holds no answer.
+    expect(rpcCalls(CHAT_RPCS.completeRun)).toHaveLength(0);
+    expect([...db.runs.values()]).toEqual([{ id: turn.answer.runId, status: "running", answer: null }]);
+
+    // With the store healthy again, the same request still gets no text and runs nothing (#605).
+    audit.before = null;
+    audit.refuseCommit = false;
+    const repeat = await submit("idem-audit-0002");
+    expectClaimFree(repeat);
+    expect(repeat.frames).toHaveLength(1);
+    expect(repeat.answer.runId).toBe(turn.answer.runId);
+    expect(provider.calls).toHaveLength(1);
+    expect(rpcCalls(CHAT_RPCS.completeRun)).toHaveLength(0);
+    // The error's text went nowhere: not to the console, nor into the outcome the caller may log.
+    expect(consoleOutput()).not.toContain(CREDENTIAL);
+    expect(inspect(await Promise.all(outcomes), { depth: Infinity })).not.toContain(CREDENTIAL);
   });
 });
 

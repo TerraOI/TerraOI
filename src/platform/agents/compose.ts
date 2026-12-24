@@ -168,6 +168,8 @@ export interface SemanticVerification {
   } | null;
   /** Every verify attempt as the gateway recorded it, including `invalid_output` ones it advanced past. */
   attempts: readonly AttemptRecord[];
+  /** The budget ledger refused the verifier's reservation (#810 E2). Audit-only. */
+  budgetRefused?: boolean;
 }
 
 export interface ComposeDeps extends GatewayDeps {
@@ -205,6 +207,8 @@ export interface ComposeAudit {
   verifiedBy: SemanticVerification["verifiedBy"];
   /** Every verify attempt across both compose passes, like `composeAttempts` (§12.3, F40). */
   verifyAttempts: AttemptRecord[];
+  /** A compose or verify reservation was refused by the budget ledger (#810 E2). Audit-only. */
+  budgetRefused?: boolean;
 }
 
 /** `Answer.summary`'s maximum length (`src/contracts/answer.ts`), in UTF-16 units as Zod counts. */
@@ -591,6 +595,7 @@ export async function composeAnswer(
     audit.composeSkipped = composed.skipped;
     audit.matrixRevision = composed.matrixRevision;
 
+    if (!composed.ok && composed.reason === "budget_refused") audit.budgetRefused = true;
     if (!composed.ok || composed.parsed === undefined) {
       // First pass unavailable → employee-visible unavailable. A retry that cannot compose leaves the
       // prior pass-2 refusal path (nothing survived verification) rather than renaming it.
@@ -686,6 +691,7 @@ export async function composeAnswer(
         composePass,
         summary: composed.parsed.summary,
       });
+      if (returned.budgetRefused === true) audit.budgetRefused = true;
       for (const verdict of returned.verdicts) verdicts.set(verdict.claimId, verdict);
       audit.verdicts = [...returned.verdicts];
       audit.summaryVerdict = returned.summaryVerdict ?? null;
