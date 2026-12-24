@@ -509,3 +509,102 @@ describe("word gaps and baselines (#649)", () => {
     expect(flood).toMatchObject({ outcome: "extracted", notes: [], text: "a\nb" });
   });
 });
+
+describe("shown bytes are decoded by the encoding the document names (#650)", () => {
+  const WIN = "/Encoding /WinAnsiEncoding";
+  const MAC = "/Encoding /MacRomanEncoding";
+  /** A page showing `shown`, its font dictionary holding `font`, with `objects` added to the file. */
+  const shownWith = (font: string, shown: string, objects = ""): Uint8Array => {
+    const content = `BT /F1 12 Tf 72 720 Td ${shown} Tj ET`;
+    return pdfOf(
+      CATALOG,
+      TREE.replace(" 4 0 R", ""),
+      pageObject(3, "5 0 R"),
+      `5 0 obj\n<< /Length ${content.length} >>\nstream\n${content}\nendstream\nendobj\n`,
+      `7 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Synthetic ${font} >>\nendobj\n`,
+      objects,
+    );
+  };
+  const textOf = async (font: string, shown: string, objects = ""): Promise<string> => {
+    const result = await extractPdfTextLayer(shownWith(font, shown, objects));
+    expect(result).toMatchObject({ outcome: "extracted", notes: [] });
+    return result.text;
+  };
+  const objectStream = async (inner: string, extra = ""): Promise<string> => {
+    const data = latin1(await deflateZlib(ascii(`81 0 ${inner}`)));
+    return `80 0 obj\n<< /Type /ObjStm /N 1 /First 5 /Length ${data.length} /Filter /FlateDecode${extra} >>\nstream\n${data}\nendstream\nendobj\n`;
+  };
+
+  it.each([
+    ["WinAnsi", WIN, "(operator\\222s)", "operator\u2019s"],
+    ["Mac Roman", MAC, "(operator\\325s)", "operator\u2019s"],
+    ["WinAnsi in a hex string", WIN, "<9361949620>", "\u201Ca\u201D\u2013"],
+    ["raw WinAnsi bytes", WIN, "(12 \x80 \xB1 5)", "12 \u20AC \u00B1 5"],
+    ["Mac Roman fi and fl as two letters", MAC, "(\\336nal \\337ight)", "final flight"],
+    ["Mac Roman bytes that are white space in Latin-1", MAC, "(\\240 note \\205)", "\u2020 note \u00D6"],
+    ["an escaped name", "/Encoding /WinAnsi#45ncoding", "(operator\\222s)", "operator\u2019s"],
+    ["a byte WinAnsi leaves undefined", WIN, "(a\\201b)", "a\uFFFDb"],
+    ["a byte Mac Roman leaves undefined", MAC, "(a\\360b)", "a\uFFFDb"],
+  ])("%s", async (_label, font, shown, expected) => {
+    expect(await textOf(font, shown)).toBe(expected);
+  });
+
+  it.each([
+    ["windows-1252", WIN, { 0x81: "\uFFFD", 0x8d: "\uFFFD", 0x8f: "\uFFFD", 0x90: "\uFFFD", 0x9d: "\uFFFD" }],
+    // PDF's Mac Roman has the currency sign where Mac OS later put the euro, and no Apple logo.
+    ["macintosh", MAC, { 0xdb: "\u00A4", 0xde: "fi", 0xdf: "fl", 0xf0: "\uFFFD" }],
+  ] as [string, string, Record<number, string>][])("every byte from 0x80 agrees with the platform's %s, but for those named here", async (label, font, own) => {
+    const bytes = Array.from({ length: 128 }, (_, i) => 0x80 + i);
+    const hex = bytes.map((byte) => `${byte.toString(16)}7C`).join("");
+    const expected = bytes.map((byte) => `${own[byte] ?? new TextDecoder(label).decode(Uint8Array.of(byte))}|`).join("");
+    // Letters around it keep the page under the glyph-code check.
+    expect(await textOf(font, `<41${hex}>`)).toBe(`A${expected}`);
+  });
+
+  it("reads the name from an object stream, as it does /Type0", async () => {
+    expect(await textOf("", "(operator\\222s)", await objectStream(`<< /Type /Font ${WIN} >>`))).toBe("operator\u2019s");
+  });
+
+  it.each([
+    ["both encodings", `${WIN} /Other ${MAC}`],
+    ["/Differences", "/Encoding << /BaseEncoding /WinAnsiEncoding /Differences [12 /fi] >>"],
+    ["/MacExpertEncoding", "/Encoding /MacExpertEncoding"],
+    ["a /Type3 font", `/Kind /Type3 ${WIN}`],
+    ["an escaped /Differences", "/Encoding << /Diff#65rences [12 /fi] >>"],
+  ])("%s routes the document, plain ASCII or not", async (_label, font) => {
+    expectRouted(await extractPdfTextLayer(shownWith(font, "(plain text)")), "undecoded_glyph_codes", "font_encoding_unsupported");
+    // The same names in an object stream, the file itself naming nothing.
+    const inside = await objectStream(`<< /Type /Font ${font} >>`);
+    expectRouted(await extractPdfTextLayer(shownWith("", "(plain text)", inside)), "undecoded_glyph_codes", "font_encoding_unsupported");
+  });
+
+  it("one encoding in the file and the other in an object stream routes", async () => {
+    const inside = await objectStream(`<< /Type /Font ${MAC} >>`);
+    expectRouted(await extractPdfTextLayer(shownWith(WIN, "(plain text)", inside)), "undecoded_glyph_codes", "font_encoding_unsupported");
+  });
+
+  it.each([
+    ["a high byte", "(operator\\222s)"],
+    ["a TeX ligature, 0x0C", "(\\014ight)"],
+    ["a TeX ligature at a carriage return, 0x0D", "(\\right)"],
+    ["DEL", "(a\\177)"],
+    ["a NUL", "(a\\000)"],
+    ["a tab", "(a\tb)"],
+  ])("with no encoding named, %s routes the document", async (_label, shown) => {
+    expectRouted(await extractPdfTextLayer(shownWith("", shown)), "undecoded_glyph_codes", "font_encoding_unverified");
+  });
+
+  it("with no encoding named, plain ASCII is extracted, whatever strings it does not show hold", async () => {
+    expect(await textOf("", "(\\222 not shown) /Span BDC ( !~) Tj T* (plain)")).toBe("!~\nplain");
+  });
+
+  it("an encoding named only in an object stream read after the pages is too late for other bytes, not for ASCII", async () => {
+    // Past its share of the budget the stream is inflated after the pages, which were read without it.
+    const late = await objectStream(`<< /Type /Font ${WIN} >>${" ".repeat(60_000)}`);
+    const small = { maxDecompressedBytes: 100_000 };
+    expect(await extractPdfTextLayer(shownWith("", "(plain)", late), small)).toMatchObject({ outcome: "extracted", text: "plain", notes: [] });
+    expectRouted(await extractPdfTextLayer(shownWith("", "(operator\\222s)", late), small), "undecoded_glyph_codes", "font_encoding_unverified");
+    const differences = await objectStream(`<< /Differences [12 /fi] >>${" ".repeat(60_000)}`);
+    expectRouted(await extractPdfTextLayer(shownWith(WIN, "(plain)", differences), small), "undecoded_glyph_codes", "font_encoding_unsupported");
+  });
+});

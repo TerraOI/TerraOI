@@ -28,6 +28,7 @@ import {
   inflateStrict,
   hasNameToken,
   isFlateOnlyChain,
+  nameTokensIn,
   parseFilterChain,
   parseObjectStreamHeader,
   readReferenceArray,
@@ -1270,7 +1271,18 @@ describe("readStream", () => {
 });
 
 describe("hasNameToken", () => {
-  const has = (text: string): boolean => hasNameToken(new TextEncoder().encode(text), "Type0");
+  /** By both scans: `nameTokensIn` finds what `hasNameToken` does, several names in one pass. */
+  const has = (text: string): boolean => {
+    const bytes = new TextEncoder().encode(text);
+    const found = hasNameToken(bytes, "Type0");
+    expect(nameTokensIn(bytes, ["Differences", "Type0", "Type3"]).has("Type0")).toBe(found);
+    return found;
+  };
+
+  it("nameTokensIn returns every name it finds, and only those", () => {
+    const bytes = new TextEncoder().encode("/Differences [1 /a] /Type#33 /Type0X /T/Type1/");
+    expect([...nameTokensIn(bytes, ["Type0", "Type3", "Differences", "MacRomanEncoding"])].sort()).toEqual(["Differences", "Type3"]);
+  });
 
   it("finds the name however it is spaced or escaped (ISO 32000-1 §7.3.5)", () => {
     expect(has("<< /Subtype /Type0 >>")).toBe(true);

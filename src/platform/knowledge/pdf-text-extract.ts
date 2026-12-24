@@ -1,3 +1,4 @@
+import { decodeShown, ENCODING_NAMES, encodingOf, type SimpleEncoding } from "./pdf-encoding";
 import {
   detectPdfFeatures,
   featureNotes,
@@ -8,6 +9,7 @@ import {
   isFlateOnlyChain,
   looksLikePdf,
   MAX_OBJECTS_SCANNED,
+  nameTokensIn,
   ownLevelText,
   ownReferences,
   parmsMayPredict,
@@ -51,6 +53,10 @@ import {
  * So is a FlateDecode stream with a `/Predictor` (`UNDONE_PREDICTOR`), whose inflated bytes are not the
  * content. There is no third option, because the alternative is appending bytes whose encoding was never
  * decoded to the text layer, and that text would be quoted to users.
+ *
+ * Shown bytes are decoded as WinAnsi or Mac Roman when that is the one encoding the document names
+ * (`pdf-encoding.ts`). One that names another, or both, goes to the local box, and so does one that names
+ * none and shows a byte outside printable ASCII (owner decision, #650).
  */
 
 export interface ExtractionLimits {
@@ -579,6 +585,8 @@ interface ShownText {
   text: string;
   /** An inline image never ended, so the rest of the content after its `BI` was not read. */
   imageUnclosed: boolean;
+  /** With no encoding to decode by: a shown string holds a byte outside 0x20-0x7E. */
+  undecoded: boolean;
 }
 
 /**
@@ -606,7 +614,7 @@ const MAX_SAVED_STATES = 512;
  * Its keys and values are tokenised as usual (an indexed colour space's lookup is a string) and
  * nothing among them is shown.
  */
-function contentText(content: string, maxChars: number): ShownText {
+function contentText(content: string, maxChars: number, encoding: SimpleEncoding | null): ShownText {
   const parts: string[] = [];
   let line: string[] = [];
   /** The strings waiting for their operator; null is a word gap between two of them. */
@@ -635,6 +643,7 @@ function contentText(content: string, maxChars: number): ShownText {
   let shownStart = Number.NaN;
   let shownBaseline = Number.NaN;
   let shownCtm = 0;
+  let undecoded = false;
 
   const endLine = (): void => {
     gap = false;
@@ -652,6 +661,7 @@ function contentText(content: string, maxChars: number): ShownText {
     for (const piece of operands) {
       if (piece === null) gap = true;
       if (!piece) continue;
+      if (!encoding && !undecoded) undecoded = /[^\x20-\x7e]/.test(piece);
       if (moved || ctm !== shownCtm) {
         const baseline = a > 0 && b === 0 ? f : Number.NaN;
         const alongLine = Math.abs(baseline - shownBaseline) <= SAME_POSITION && Math.abs(e - shownStart) > SAME_POSITION;
@@ -670,7 +680,7 @@ function contentText(content: string, maxChars: number): ShownText {
   const addString = (value: string): void => {
     if (offset <= WORD_GAP) operands.push(null);
     offset = 0;
-    operands.push(value);
+    operands.push(encoding ? decodeShown(value, encoding) : value);
   };
 
   while (i < content.length) {
@@ -759,7 +769,7 @@ function contentText(content: string, maxChars: number): ShownText {
   }
   endLine();
   const joined = tidyShownText(parts.join(""));
-  return { text: joined.length > maxChars ? joined.slice(0, maxChars) : joined, imageUnclosed: inImage };
+  return { text: joined.length > maxChars ? joined.slice(0, maxChars) : joined, imageUnclosed: inImage, undecoded };
 }
 
 /** A sample smaller than this proves nothing: `(\001)` or a LaTeX minus `(\0001)` is one glyph. */
@@ -768,7 +778,7 @@ const MIN_GLYPH_SAMPLE = 8;
 interface GlyphCodeCount {
   /** Non-whitespace characters. */
   shown: number;
-  /** Of those, C0 controls and U+FFFD (a NUL). C1 (0x80-0x9F) is WinAnsi punctuation, not counted. */
+  /** Of those, C0 controls and U+FFFD (a NUL, or a byte the document's encoding leaves undefined). */
   codes: number;
 }
 
@@ -791,9 +801,9 @@ function countGlyphCodes(text: string): GlyphCodeCount {
  * they must not now be stored as garbage. Real text with a stray NUL stays far below half.
  *
  * Composite (`/Type0`) fonts are caught structurally by `objectStreamNote`, whatever their glyph
- * ids look like. What is left for this heuristic is a simple font with an odd `/Encoding` or
- * `/Differences` that maps its glyphs to control codes; a page of such codes mixed with enough real
- * text to stay under half still gets through.
+ * ids look like, and other simple-font encodings by their names (`encodingOf`). What is left for this
+ * heuristic is a font with an encoding of its own beside one that names WinAnsi or Mac Roman; a page of
+ * such codes mixed with enough real text to stay under half still gets through.
  */
 function looksLikeGlyphCodes({ shown, codes }: GlyphCodeCount): boolean {
   return shown >= MIN_GLYPH_SAMPLE && codes * 2 >= shown;
@@ -810,6 +820,9 @@ function looksLikeGlyphCodes({ shown, codes }: GlyphCodeCount): boolean {
 function wholeDocumentToLocalBox(featureNotesList: readonly string[], ...reasons: string[]): PdfExtraction {
   return { outcome: "no_text_layer", pages: [], text: "", notes: [...featureNotesList, ...reasons, "no_text_layer"] };
 }
+
+/** The names that say how a document's strings are encoded: a composite font, and the simple encodings. */
+const FONT_NAMES = ["Type0", ...ENCODING_NAMES];
 
 /**
  * One current object stream (§7.5.7), inflated once before the page walk. `inflated` is false when
@@ -831,8 +844,8 @@ interface ObjectStreamRead {
    * before the index), so an object stream the document never needed does not change its outcome.
    */
   retry: PdfStreamData | null;
-  /** A `/Type0` name anywhere in the inflated bytes (the composite-font check, on the one inflate). */
-  hasType0: boolean;
+  /** Which `FONT_NAMES` are anywhere in the inflated bytes (the font checks, on the one inflate). */
+  names: ReadonlySet<string>;
   /** `/First`, or null when there is none or it is past `MAX_OBJECT_STREAM_HEADER`. */
   first: number | null;
   /**
@@ -854,7 +867,7 @@ const unreadStream = (retry: PdfStreamData | null = null): ObjectStreamRead => (
   data: null,
   header: null,
   retry,
-  hasType0: false,
+  names: new Set(),
   first: null,
   entries: null,
 });
@@ -927,7 +940,7 @@ async function readObjectStreams(
     const countMatch = /\/N\s+(\d+)/.exec(stream.dict);
     // No `/N` reads as NaN, which no header matches.
     const entries = first === null ? null : parseObjectStreamHeader(data, first, Number(countMatch?.[1]));
-    streams.push({ inflated: true, data, header: null, retry: null, hasType0: hasNameToken(data, "Type0"), first, entries });
+    streams.push({ inflated: true, data, header: null, retry: null, names: nameTokensIn(data, FONT_NAMES), first, entries });
   }
   return { streams, spent };
 }
@@ -996,7 +1009,8 @@ function indexObjectStreams(
  * pages and less the pages): one that does not fit is unverified, as when object streams were
  * inflated last.
  * Its objects were unknown to the walk, so its header is read leniently, as an unparsed one is, and
- * its features are added to `features`, as those of the streams read before the pages were. The
+ * its features are added to `features` and its font names to `names`, as those of the streams read
+ * before the pages were. The
  * check stops at the first stream that decides it, so a stream after that one is never inflated and
  * its features never seen; the document routes either way.
  *
@@ -1010,24 +1024,28 @@ function indexObjectStreams(
  * but names a read object.
  */
 async function objectStreamNote(
-  bytes: Uint8Array,
+  type0InFile: boolean,
   streams: readonly ObjectStreamRead[],
   roomLeft: number,
   read: ReadonlySet<number>,
   ambiguous: ReadonlySet<number>,
   features: Set<PdfFeature>,
+  names: Set<string>,
 ): Promise<"composite_font_type0" | "composite_font_unverified" | "page_object_missing" | null> {
-  if (hasNameToken(bytes, "Type0")) return "composite_font_type0";
+  if (type0InFile) return "composite_font_type0";
   let left = roomLeft;
   for (const stream of streams) {
-    let { inflated, hasType0, first, entries, header } = stream;
+    let { inflated, first, entries, header } = stream;
+    let hasType0 = stream.names.has("Type0");
     if (!inflated && stream.retry) {
       const retried = await inflateStream(stream.retry, left);
       if (!retried.ok) return "composite_font_unverified";
       left -= retried.data.byteLength;
       for (const feature of detectPdfFeatures(retried.data)) features.add(feature);
       inflated = true;
-      hasType0 = hasNameToken(retried.data, "Type0");
+      const found = nameTokensIn(retried.data, FONT_NAMES);
+      hasType0 = found.has("Type0");
+      for (const name of found) names.add(name);
       first = firstOf(stream.retry);
       entries = null;
       header = retried.data;
@@ -1131,6 +1149,11 @@ export async function extractPdfTextLayer(
     if (stream.data) for (const feature of detectPdfFeatures(stream.data)) features.add(feature);
   }
   featureNotesList = featureNotes(features);
+  // How the shown bytes are encoded, by the names in the file and in the object streams read so far.
+  const fontNames = nameTokensIn(bytes, FONT_NAMES);
+  const type0InFile = fontNames.has("Type0");
+  for (const stream of objectStreams) for (const name of stream.names) fontNames.add(name);
+  const encoding = encodingOf(fontNames);
   const compressed = indexObjectStreams(objectStreams, byNumber, MAX_OBJECTS_SCANNED - spans.length);
   /**
    * The body an object number reads: the top-level definition (the last one) when there is one,
@@ -1279,6 +1302,7 @@ export async function extractPdfTextLayer(
   const documentGlyphs: GlyphCodeCount = { shown: 0, codes: 0 };
   const refusedFilters: string[] = [];
   let contentMissing = false;
+  let undecoded = false;
   /**
    * Every reason found so far to send the document to the local box: a route that ends the page loop
    * early keeps them, so a refused filter on page 1 is still named when page 2 is glyph codes.
@@ -1348,10 +1372,11 @@ export async function extractPdfTextLayer(
     }
 
     const available = Math.max(0, charBudget - (index === 0 ? 0 : 2));
-    const shown = contentText(content, Number.MAX_SAFE_INTEGER);
+    const shown = contentText(content, Number.MAX_SAFE_INTEGER, encoding === "unsupported" ? null : encoding);
     // The rest of the page is behind an image that never ends: content this parser cannot see, as a
     // stream it could not find is, so the document routes the same way.
     if (shown.imageUnclosed) contentMissing = true;
+    if (shown.undecoded) undecoded = true;
     const full = shown.text;
     const pageGlyphs = countGlyphCodes(full);
     if (looksLikeGlyphCodes(pageGlyphs)) return wholeDocumentToLocalBox(featureNotesList, ...routedSoFar(), "undecoded_glyph_codes");
@@ -1372,12 +1397,18 @@ export async function extractPdfTextLayer(
   if (catalog !== undefined) visited.add(catalog);
   const streamNote =
     documentGlyphs.shown > 0
-      ? await objectStreamNote(bytes, objectStreams, inflateBudget, visited, compressed.ambiguous, features)
+      ? await objectStreamNote(type0InFile, objectStreams, inflateBudget, visited, compressed.ambiguous, features, fontNames)
       : null;
   // An object stream inflated there may have declared an action or an embedded file.
   featureNotesList = [...featureNotes(features), ...(pageTreeFallback ? ["page_tree_fallback"] : [])];
   if (streamNote === "page_object_missing") return wholeDocumentToLocalBox(featureNotesList, streamNote);
   if (streamNote) return wholeDocumentToLocalBox(featureNotesList, "undecoded_glyph_codes", streamNote);
+  if (documentGlyphs.shown > 0) {
+    // Asked again: an object stream inflated after the pages may have named another encoding. One it
+    // names first is too late to decode by, so only ASCII, the same in both, is published then.
+    if (encodingOf(fontNames) === "unsupported") return wholeDocumentToLocalBox(featureNotesList, "undecoded_glyph_codes", "font_encoding_unsupported");
+    if (undecoded) return wholeDocumentToLocalBox(featureNotesList, "undecoded_glyph_codes", "font_encoding_unverified");
+  }
 
   const notes = [...featureNotesList];
   if (truncated) notes.push("text_budget_exceeded");

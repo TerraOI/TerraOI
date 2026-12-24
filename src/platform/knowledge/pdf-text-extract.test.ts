@@ -662,7 +662,7 @@ describe("extractPdfTextLayer", () => {
     });
 
     it("a name that only contains Type0 is not one", async () => {
-      const result = await extractPdfTextLayer(await documentWith("/Subtype /CIDFontType0 /BaseFont /Type0X"));
+      const result = await extractPdfTextLayer(await documentWith("/Subtype /CIDFontType0 /BaseFont /Type0X /Encoding /WinAnsiEncoding"));
       expect(result.outcome).toBe("extracted");
     });
 
