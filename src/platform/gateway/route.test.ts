@@ -459,12 +459,19 @@ describe("health, circuits and quota (plan §12.4 (b)/(c), F37)", () => {
 
   it("a quota-exhausted provider is skipped without relaxing anything else", () => {
     const book = new CircuitBook({ openAfterFailures: 2, cooldownMs: 30_000 });
-    book.noteQuotaExhausted("workers_ai", true);
+    book.noteQuotaExhausted("workers_ai", T0);
     const decision = route(
       { task: "compose", dataClass: "internal", chain: ["workers_ai", "claude"], nowMs: T0 },
       { book },
     );
     expect(decision.skipped).toContainEqual({ providerKey: "workers_ai", reason: "quota_exhausted" });
     expect(decision.eligible.map((entry) => entry.providerKey)).toEqual(["claude"]);
+
+    // Issue #533: judged at the request's own time, so the provider is back once its window passes.
+    const later = route(
+      { task: "compose", dataClass: "internal", chain: ["workers_ai", "claude"], nowMs: T0 + 30_000 },
+      { book },
+    );
+    expect(later.eligible.map((entry) => entry.providerKey)).toEqual(["workers_ai", "claude"]);
   });
 });

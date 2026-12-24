@@ -28,8 +28,11 @@ export type ExhaustionPlan =
   | { status: "within_allowance"; remainingAfter: number }
   | {
       status: "would_exhaust";
-      /** Mark the free provider quota exhausted before walking further. */
-      markQuotaExhausted: FreeTierProvider;
+      /**
+       * Mark the free provider quota exhausted before walking further. Null when only units held by
+       * calls in flight are missing: those may come back, so just this call is skipped (#533).
+       */
+      markQuotaExhausted: FreeTierProvider | null;
       /**
        * Next paid provider in the eligible chain that must be reserved before any network call.
        * Null when the chain has no paid fallback left.
@@ -98,6 +101,11 @@ export function createFreeAllowanceBook(options: {
     local_box: 0,
     workers_ai: 0,
   };
+  /** Units taken out of `remaining` by calls still in flight. */
+  const held: Record<FreeTierProvider, number> = {
+    local_box: 0,
+    workers_ai: 0,
+  };
 
   const snap = (providerKey: FreeTierProvider): FreeAllowanceSnapshot => ({
     providerKey,
@@ -133,7 +141,8 @@ export function createFreeAllowanceBook(options: {
     }
     return {
       status: "would_exhaust",
-      markQuotaExhausted: providerKey,
+      markQuotaExhausted:
+        maxUnits <= left + held[providerKey] ? null : providerKey,
       nextPaidToReserveBeforeCall: firstPaid(eligibleChainAfterCurrent),
     };
   }
@@ -145,12 +154,15 @@ export function createFreeAllowanceBook(options: {
     settle,
     hold(providerKey, maxUnits, eligibleChainAfterCurrent) {
       const plan = predict(providerKey, maxUnits, eligibleChainAfterCurrent);
-      if (plan.status === "within_allowance")
+      if (plan.status === "within_allowance") {
         remaining[providerKey] -= maxUnits;
+        held[providerKey] += maxUnits;
+      }
       return plan;
     },
     finish(providerKey, heldUnits, usedUnits) {
       remaining[providerKey] += heldUnits;
+      held[providerKey] -= heldUnits;
       return settle(providerKey, usedUnits === null ? heldUnits : usedUnits);
     },
   };
@@ -158,8 +170,8 @@ export function createFreeAllowanceBook(options: {
 
 /**
  * Before a free-tier attempt: if the conservative max would exhaust the allowance, mark quota
- * exhausted and return the paid provider that must be reserved next — without calling the free
- * provider. When within allowance, the units are held (`heldUnits`) and the caller must close the
+ * exhausted (unless only calls in flight cause the shortfall) and return the paid provider that must
+ * be reserved next — without calling the free provider. When within allowance, the units are held (`heldUnits`) and the caller must close the
  * hold with `book.finish` whatever the attempt's outcome.
  */
 export function planFreeTierAttempt(args: {
@@ -185,7 +197,9 @@ export function planFreeTierAttempt(args: {
   if (plan.status === "within_allowance") {
     return { skipFreeProvider: false, heldUnits: args.maxUnits };
   }
-  args.setQuotaExhausted(plan.markQuotaExhausted, true);
+  if (plan.markQuotaExhausted !== null) {
+    args.setQuotaExhausted(plan.markQuotaExhausted, true);
+  }
   return {
     skipFreeProvider: true,
     nextPaidToReserveBeforeCall: plan.nextPaidToReserveBeforeCall,
