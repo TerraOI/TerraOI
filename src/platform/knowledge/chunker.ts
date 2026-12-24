@@ -1,5 +1,7 @@
 import { type DataClass, maxDataClass } from "@/contracts/data-class";
 
+import { isTableRange } from "./artifact-mapper";
+
 /**
  * T-113 step 4 of plan §7.2: extracted text becomes stable, located chunks.
  *
@@ -160,6 +162,8 @@ function isTableSeparator(line: string): boolean {
 
 /** Split one page's text into structure-aware blocks. Blank lines end a block. */
 function blocksOfPage(source: string, loc: Locator): Block[] {
+  // A row range's artifact is already one unit: whole, its rows keep their header and their range (#534).
+  if (isTableRange(loc.table)) return [{ kind: "table", level: 0, title: "", lines: [source], loc }];
   const lines = source.replace(/\r\n?/g, "\n").split("\n");
   const blocks: Block[] = [];
   let paragraph: string[] = [];
@@ -366,8 +370,9 @@ export async function chunkExtractedText(input: ChunkerInput): Promise<Chunk[]> 
     }
     const blockText = block.lines.join("\n");
     // A chunk never straddles a page or a section, so its stored locator is the locator of every
-    // line in it. A table change does not flush (XLSX chunk sizing is T-403/T-212 tuning); a chunk
-    // whose blocks disagree on the table simply carries no table key.
+    // line in it. A cell change does not flush (XLSX chunk sizing is T-403/T-212 tuning); a chunk
+    // whose blocks disagree on the table simply carries no table key. A row range is never mixed.
+    if (draft && draft.table !== block.loc.table && (isTableRange(draft.table) || isTableRange(block.loc.table))) flush();
     if (draft && (draft.page !== block.loc.page || draft.section !== block.loc.section)) flush();
     if (draft && draft.size + blockText.length + 1 > maxChars) flush();
     if (!draft) {
