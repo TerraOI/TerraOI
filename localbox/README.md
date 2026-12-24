@@ -49,6 +49,7 @@ This folder does **not** ship an OCR binary and does not add an npm OCR engine d
 
      A command the system cannot start at all counts as `69`. When the box stops this way, the lease expires and the job is retried, up to its attempt limit.
      On Windows, `cmd.exe` reports a missing program as exit 1, the same as a bad document. Use a wrapper script there that checks for the engine and exits `69` when it is missing.
+     **A command with a pipe needs such a wrapper on every system.** The shell reports only the last program's exit code, so with `my-ocr | my-mapper` a missing `my-ocr` can end as exit `0` with empty output. Every job then fails, and the loop does not stop. Check for each program before the pipe runs, and exit `69` when one is missing.
 3. Keep credentials out of the command string and out of engine logs that the box might inherit. The adapter never logs stdout/stderr.
 
 **Three failures in a row stop the loop.** A non-zero exit other than the codes above, a timeout, or too much output counts as one failure. After three with no completed job between them, the box logs `engine_failing`, stops and exits 2, so a broken engine costs three jobs and not the whole queue. Only a completed job resets the count. The count lives in the running loop: separate `--once` runs do not share it.
@@ -84,6 +85,8 @@ Stdout is JSON lines of closed `BoxEvent` shapes only — never the token, never
 | `0` | `--once` finished, including when its job was aborted |
 | `1` | a missing setting, a bad argument, or an unexpected failure |
 | `2` | a person must act: the credential was refused, the configuration is missing, the OCR engine is unavailable, or it failed three times in a row. `--once` also exits 2 on a lost lease |
+
+**Do not restart the box automatically after exit `2`.** The three-failure count starts again at zero with each start, so a service manager that restarts the box costs three more jobs each time. Fix the cause first, then start it by hand.
 
 **A lost lease does not stop the loop.** A box loses its lease when a document is revoked while it is being read, or when the machine sleeps past the lease. The box sends no result for that job, waits the normal poll interval and takes the next one. A lost lease does not count towards the three failures and does not reset them.
 
