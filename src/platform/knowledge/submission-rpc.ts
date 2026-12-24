@@ -141,6 +141,8 @@ export interface SubmitKnowledgeInput {
   citedSourceVersionIds?: string[];
   agentRunId?: string | null;
   reviewBy?: string | null;
+  /** One id per save attempt (#835, ADR-0020). The same id on a retry returns the stored submission. */
+  retryId?: string | null;
 }
 
 export interface ReviewSubmissionInput {
@@ -245,6 +247,7 @@ export function createSubmissionRpcClient(deps: SubmissionRpcDeps): SubmissionRp
         citedSourceVersionIds: input.citedSourceVersionIds ?? [],
         ...(input.agentRunId ? { agentRunId: input.agentRunId } : {}),
         ...(input.reviewBy ? { reviewBy: input.reviewBy } : {}),
+        ...(input.retryId == null ? {} : { retryId: input.retryId }),
       });
       if (!parsed.success) {
         return { ok: false, kind: "validation", message: SAFE_SUBMISSION_RPC_MESSAGE.validation };
@@ -260,6 +263,7 @@ export function createSubmissionRpcClient(deps: SubmissionRpcDeps): SubmissionRp
           p_cited_source_version_ids: parsed.data.citedSourceVersionIds,
           ...(parsed.data.agentRunId === undefined ? {} : { p_agent_run_id: parsed.data.agentRunId }),
           ...(parsed.data.reviewBy === undefined ? {} : { p_review_by: parsed.data.reviewBy }),
+          ...(parsed.data.retryId === undefined ? {} : { p_retry_id: parsed.data.retryId }),
         },
         input.accessToken,
         config,
@@ -292,7 +296,15 @@ export function createSubmissionRpcClient(deps: SubmissionRpcDeps): SubmissionRp
         input.accessToken,
         config,
       );
-      if (!outcome.ok) return mapTenantRpcFailure(outcome);
+      if (!outcome.ok) {
+        // A 4xx with no SQLSTATE comes from PostgREST or the gateway (an expired token, a missing
+        // function, a rate limit). It says nothing about the run or its sources, so it is a failure to
+        // retry, not a refusal.
+        if (outcome.kind === "backend_failure" && outcome.reason === "rejected" && outcome.sqlstate === undefined) {
+          return { ok: false, kind: "backend_failure", message: SAFE_SUBMISSION_RPC_MESSAGE.backend_failure };
+        }
+        return mapTenantRpcFailure(outcome);
+      }
       return parseAudienceRows(outcome.data);
     },
 

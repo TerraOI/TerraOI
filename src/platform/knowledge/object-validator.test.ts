@@ -31,7 +31,7 @@ import {
   type CaptureOutcome,
   type UploadFailureReason,
 } from "./object-validator";
-import { inflateLenient, readStream, scanObjects } from "./pdf-format";
+import { inflateLenient, MAX_OBJECTS_SCANNED, readStream, scanObjects } from "./pdf-format";
 import { extractPdfTextLayer } from "./pdf-text-extract";
 
 // T-112 capture verification (plan §7.2 steps 1–2, §9.2.1): the bytes decide everything. A file
@@ -2059,9 +2059,9 @@ describe("verifyCapturedObject on a stream the scan has to delimit: no endstream
     // Object 6 is one stream to a reader; by its first `stream` bytes it ends early, and its data is
     // more objects than the cap, the bomb after them.
     const z = await zlibOnly(10 * LIMIT);
-    const data = `${"7 0 obj 1 endobj\n".repeat(MAX_STREAMS_INSPECTED)}9 0 obj\n<< /Filter /FlateDecode /Length ${z.length} >>\nstream\n${z}\nendstream\nendobj\n`;
+    const data = `${"7 0 obj 1 endobj\n".repeat(MAX_OBJECTS_SCANNED)}9 0 obj\n<< /Filter /FlateDecode /Length ${z.length} >>\nstream\n${z}\nendstream\nendobj\n`;
     const bytes = pdf(`5 0 obj\n<< /T (Upstream) >>\nendobj\n6 0 obj\n<< /T (endstream) /Length ${data.length} >>\nstream\n${data}\nendstream\nendobj\n`);
-    expect(scanObjects(bytes, MAX_STREAMS_INSPECTED).truncated).toBe(false);
+    expect(scanObjects(bytes, MAX_OBJECTS_SCANNED).truncated).toBe(false);
     expect(await verify(bytes)).toMatchObject({ outcome: "quarantined", reason: "scan_truncated" });
   });
 

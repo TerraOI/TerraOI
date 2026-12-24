@@ -1,4 +1,5 @@
 import {
+  MAX_ARTIFACTS,
   mapDocxBlocksToArtifacts,
   mapPdfPagesToArtifacts,
   mapXlsxCellsToArtifacts,
@@ -135,6 +136,19 @@ async function extractPdf(bytes: Uint8Array): Promise<ExtractorResult> {
   return { outcome: "extracted", artifacts, notes: pdf.notes };
 }
 
+/** Notes for the other caps that leave cells or text out: work scanned, sheets, CDATA sections. */
+const XLSX_PARTIAL_NOTES = ["scan_cap_reached", "sheet_cap_reached", "cdata_cap_reached"];
+
+/**
+ * Whether a workbook must be refused because a cap left part of it out (#534). Grouping made room for
+ * workbooks the `MAX_ARTIFACTS` limit used to refuse, so above it any cap refuses. At or below it a
+ * cap other than `cell_cap_reached` stays a note on every artifact, as before.
+ */
+function isCutShort(cells: number, notes: readonly string[]): boolean {
+  if (notes.includes("cell_cap_reached")) return true;
+  return cells > MAX_ARTIFACTS && XLSX_PARTIAL_NOTES.some((note) => notes.includes(note));
+}
+
 async function extractOffice(
   bytes: Uint8Array,
   mediaType: string,
@@ -163,6 +177,7 @@ async function extractOffice(
     if (result.outcome !== "extracted" || result.cells.length === 0) {
       return unsupported(notes);
     }
+    if (isCutShort(result.cells.length, result.notes)) return unsupported(notes);
     const artifacts = toArtifactInputs(mapXlsxCellsToArtifacts(result.cells, notes));
     if (artifacts.length === 0) return unsupported(notes);
     return { outcome: "extracted", artifacts, notes };

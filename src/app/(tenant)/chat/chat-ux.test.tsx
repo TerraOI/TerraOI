@@ -8,7 +8,7 @@ import type { ChatFrame } from "@/platform/chat/envelope";
 import { M1_ENDPOINTS } from "@/platform/gateway/gateway-fixtures";
 import type { ConversationHistory as History, StoredConversation } from "@/platform/chat/store";
 import { createFrameChannel, sseResponse } from "@/platform/chat/stream";
-import { transcriptTurns } from "@/platform/chat/transcript";
+import { transcriptTurns, type Turn } from "@/platform/chat/transcript";
 
 vi.mock("next/link", () => ({
   default: ({ href, children, ...rest }: { href: string; children: React.ReactNode }) => (
@@ -406,14 +406,15 @@ describe("rating controls under a delivered answer (T-302, plan §7.4)", () => {
     return view;
   }
 
-  it("shows Useful, Incorrect and Suggest correction on an answered answer, and no Save as knowledge", async () => {
+  it("shows Useful, Incorrect and Suggest correction on an answered answer, and Save as knowledge beside them", async () => {
     await deliver(answeredFixture(RUN_ID));
     const group = screen.getByRole("group", RATE);
     for (const label of ["Useful", "Incorrect", "Suggest correction"]) {
       expect(within(group).getByRole("button", { name: label })).toBeTruthy();
     }
-    // #307 / D-53: the save control waits for its audience picker.
-    expect(screen.queryByRole("button", { name: /save as knowledge/i })).toBeNull();
+    // Not a rating, so it is outside the rating group.
+    expect(within(group).queryByRole("button", { name: /save as knowledge/i })).toBeNull();
+    expect(screen.getByRole("button", { name: "Save as knowledge" })).toBeTruthy();
   });
 
   it("shows the controls on a partial answer", async () => {
@@ -464,6 +465,29 @@ describe("rating controls under a delivered answer (T-302, plan §7.4)", () => {
     cleanup();
     await deliver(refusal, true);
     expect(screen.getByRole("group", RATE)).toBeTruthy();
+  });
+
+  // The save route reads the stored run, so a turn the server did not store has nothing to save. The
+  // stream carries only refusals unsaved, so an unsaved answer is given to the panel as a turn here.
+  it("offers Save as knowledge only on an answer the server stored", async () => {
+    const save = { name: /save as knowledge/i };
+    const show = (turns: readonly Turn[]) => render(<ChatPanel experts={EXPERTS} initial={{ conversationId: CONVERSATION, expertKey: "gpr-field-officer", turns }} />);
+    for (const status of ["answered", "partial"] as const) {
+      const turn = { role: "assistant" as const, answer: { ...answeredFixture(RUN_ID), status }, progress: [] };
+      show([{ ...turn, unsaved: true }]);
+      expect(screen.getByText(turn.answer.summary)).toBeTruthy();
+      expect(screen.queryByRole("button", save)).toBeNull();
+      cleanup();
+      show([turn]);
+      expect(screen.getByRole("button", save)).toBeTruthy();
+      cleanup();
+    }
+    await deliver(refusedAnswer(RUN_ID, "The documents you may read do not cover this."), false);
+    expect(screen.queryByRole("button", save)).toBeNull();
+    cleanup();
+    show(transcriptTurns(storedHistory(true)));
+    expect(screen.getByRole("note")).toBeTruthy();
+    expect(screen.queryByRole("button", save)).toBeNull();
   });
 
   it("shows no controls on a withheld turn", () => {
@@ -705,5 +729,68 @@ describe("a failed ask keeps the typed question (audit 2026-12-21)", () => {
     const box = askWith(async () => new Response(failing, { status: 200, headers: { "content-type": "text/event-stream" } }));
     await waitFor(() => expect(screen.getByRole("status").textContent).toContain("The answer is still being kept"));
     expect(box.value).toBe("");
+  });
+});
+
+describe("a question longer than search accepts (#681)", () => {
+  const LIMIT = 2000;
+  const MESSAGE = "Your question is too long. Shorten it to 2,000 characters or fewer.";
+
+  function panel() {
+    const fetched = vi.fn(async () => sseResponse(createFrameChannel()).response);
+    vi.stubGlobal("fetch", fetched);
+    const view = render(<ChatPanel experts={EXPERTS} maxQuestionChars={LIMIT} />);
+    const box = screen.getByRole("textbox", { name: "Question" }) as HTMLTextAreaElement;
+    const button = screen.getByRole("button", { name: "Ask" }) as HTMLButtonElement;
+    const form = view.container.querySelector("form") as HTMLFormElement;
+    return { fetched, box, button, form, type: (value: string) => fireEvent.change(box, { target: { value } }) };
+  }
+
+  it("shows no count and asks a question of exactly the limit, not counting space around it", async () => {
+    const { fetched, box, button, type } = panel();
+    type(` ${"x".repeat(LIMIT)}\n`);
+    expect(screen.queryByText(/of 2,000 characters/)).toBeNull();
+    expect(screen.getByRole("status").textContent).toBe("");
+    expect(box.getAttribute("aria-invalid")).toBeNull();
+    expect(button.disabled).toBe(false);
+    fireEvent.click(button);
+    await waitFor(() => expect(fetched).toHaveBeenCalledTimes(1));
+  });
+
+  it("keeps the whole pasted text, shows the count and turns Ask off", () => {
+    const { box, button, type } = panel();
+    const pasted = `${"x".repeat(40_000)} end`;
+    type(pasted);
+    expect(box.value).toBe(pasted);
+    // The browser applies `maxlength` to a paste by cutting it, and jsdom does not, so pin its absence.
+    expect(box.hasAttribute("maxlength")).toBe(false);
+    expect(screen.getByText("40,004 of 2,000 characters")).toBeTruthy();
+    expect(button.disabled).toBe(true);
+  });
+
+  it("sends nothing when the form is submitted without the button", () => {
+    const { fetched, box, form, type } = panel();
+    type("x".repeat(LIMIT + 1));
+    fireEvent.submit(form);
+    expect(fetched).not.toHaveBeenCalled();
+    expect(box.value).toHaveLength(LIMIT + 1);
+  });
+
+  it("announces the limit in fixed words, not a new count for each key, and ties both to the box", () => {
+    const { box, button, type } = panel();
+    type("x".repeat(LIMIT + 1));
+    expect(screen.getByRole("status").textContent).toBe(MESSAGE);
+    type("x".repeat(LIMIT + 2));
+    expect(screen.getByRole("status").textContent).toBe(MESSAGE);
+    const count = screen.getByText("2,002 of 2,000 characters");
+    expect(count.closest('[role="status"], [aria-live]')).toBeNull();
+    expect(box.getAttribute("aria-invalid")).toBe("true");
+    const described = (box.getAttribute("aria-describedby") ?? "").split(" ").map((id) => document.getElementById(id)?.textContent);
+    expect(described).toEqual([MESSAGE, "2,002 of 2,000 characters"]);
+
+    type("x".repeat(LIMIT));
+    expect(screen.getByRole("status").textContent).toBe("");
+    expect(box.hasAttribute("aria-describedby")).toBe(false);
+    expect(button.disabled).toBe(false);
   });
 });

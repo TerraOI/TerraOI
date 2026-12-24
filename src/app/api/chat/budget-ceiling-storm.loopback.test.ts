@@ -11,6 +11,7 @@ import {
   isBudgetRefusal,
   type BudgetLedgerExec,
 } from "@/platform/budgets/meter";
+import { createInMemoryRunAuditStore } from "@/platform/audit/run-audit";
 import { buildChatHttpDeps, buildSessionReader, type ChatEnv, type ChatSessionPorts } from "@/platform/chat/adapters";
 import {
   CHUNK_ONE,
@@ -312,6 +313,7 @@ beforeAll(async () => {
     // The budget packet's own MeterPort, one for the isolate, over the recorded in-memory ledger.
     meter: createBoundMeterPortFromBudgetLedger(recordedLedger),
     providerSwitches: allProvidersOn(),
+    runAudit: createInMemoryRunAuditStore(),
   };
   deps = {
     ...production,
@@ -396,8 +398,8 @@ describe(`T-402 budget ceiling and retry storm at the chat boundary — ${LABEL}
   it("control: under the ceiling a turn is answered, with one reservation before one provider call, then settled", async () => {
     const turn = await submit("idem-budget-0001");
 
-    await expect(outcomes[0]).resolves.toMatchObject({ kind: "delivered", status: "answered", persisted: true });
-    expect(turn.answer.status).toBe("answered");
+    await expect(outcomes[0]).resolves.toMatchObject({ kind: "delivered", status: "partial", persisted: true });
+    expect(turn.answer.status).toBe("partial");
     expect(turn.raw).toContain(CHUNK_TEXT);
     expect(provider.calls.map((call) => call.path)).toEqual(["/loopback/provider-call/local_box"]);
     expect(budget.attempts).toMatchObject([{ organisationId: ORG_COMPANY1, runId: turn.answer.runId, providerKey: "local_box", outcome: "reserved" }]);
@@ -410,7 +412,7 @@ describe(`T-402 budget ceiling and retry storm at the chat boundary — ${LABEL}
     // The ceiling is exactly one reservation: the first run fits, and what it spent leaves no room for another.
     budget.ceilingFor = (firstReservationUnits) => firstReservationUnits;
     const first = await submit("idem-storm-0000");
-    expect(first.answer.status).toBe("answered");
+    expect(first.answer.status).toBe("partial");
     expect(provider.calls).toHaveLength(1);
     const spent = budget.ledger?.settledUnits();
     expect(spent).toBe(USED.inputUnits + USED.outputUnits);
@@ -442,7 +444,7 @@ describe(`T-402 budget ceiling and retry storm at the chat boundary — ${LABEL}
     expect(budget.ledger?.reservedUnits()).toBe(0);
     expect(budget.reconciles).toHaveLength(1);
     // Each refusal is a stored fact of its run.
-    expect(rpcCalls(CHAT_RPCS.completeRun).map((call) => (call.args.p_answer as Answer).status)).toEqual(["answered", ...Array(11).fill("unavailable")]);
+    expect(rpcCalls(CHAT_RPCS.completeRun).map((call) => (call.args.p_answer as Answer).status)).toEqual(["partial", ...Array(11).fill("unavailable")]);
   });
 
   it("a retry storm with one idempotency key at the ceiling: one run, one reservation asked, no provider dialled, and every repeat is unavailable", async () => {

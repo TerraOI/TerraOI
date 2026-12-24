@@ -11,7 +11,10 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { checkReleaseConfig, parseJsonc, requiredBindings, requiredVars, stagingHyperdrive } from "./release-preflight.mjs";
+import ts from "typescript";
+import {
+  checkProviderSecrets, checkReleaseConfig, parseJsonc, providerSecrets, requiredBindings, requiredVars, stagingHyperdrive,
+} from "./release-preflight.mjs";
 
 /**
  * The shape of `wrangler.jsonc`: the top level is the production config and `env.<name>` overrides it.
@@ -31,6 +34,11 @@ function services(web, extraction) {
 
 function config(overrides = {}) {
   const limiter = (namespaceId) => ({ name: "INQUIRY_RATE_LIMITER", namespace_id: namespaceId, simple: { limit: 3, period: 60 } });
+  const signinLimits = (emailNs, ipNs, totalNs) => [
+    { name: "IDENTITY_RATE_LIMITER", namespace_id: emailNs, simple: { limit: 5, period: 60 } },
+    { name: "IDENTITY_IP_RATE_LIMITER", namespace_id: ipNs, simple: { limit: 120, period: 60 } },
+    { name: "IDENTITY_EMAIL_RATE_LIMITER", namespace_id: totalNs, simple: { limit: 30, period: 60 } },
+  ];
   return {
     name: "terraoi-web",
     workers_dev: false,
@@ -39,12 +47,12 @@ function config(overrides = {}) {
     routes: [],
     assets: { directory: ".open-next/assets", binding: "ASSETS" },
     services: services("terraoi-web", "terraoi-extraction"),
-    ratelimits: [limiter("1001")],
+    ratelimits: [limiter("1001"), ...signinLimits("1101", "1102", "1105")],
     env: {
       staging: {
         name: "terraoi-web-staging",
         services: services("terraoi-web-staging", "terraoi-extraction-staging"),
-        ratelimits: [limiter("1002")],
+        ratelimits: [limiter("1002"), ...signinLimits("1103", "1104", "1106")],
         routes: [{ pattern: "company1-staging.example.test/*", zone_name: "example.test" }],
         vars: { TURNSTILE_SITE_KEY: "" },
         ...overrides.staging,
@@ -52,7 +60,7 @@ function config(overrides = {}) {
       production: {
         name: "terraoi-web",
         services: services("terraoi-web", "terraoi-extraction"),
-        ratelimits: [limiter("1003")],
+        ratelimits: [limiter("1003"), ...signinLimits("1107", "1108", "1109")],
         routes: [{ pattern: "company1.example.test/*", zone_name: "example.test" }],
         vars: { TURNSTILE_SITE_KEY: "" },
         ...overrides.production,
@@ -187,7 +195,12 @@ describe("checkReleaseConfig: bindings and secret material", () => {
         { binding: "BUDGET_DB", id: "hd-prod-budget" },
       ],
       services: services("terraoi-web", "terraoi-extraction"),
-      ratelimits: [{ name: "INQUIRY_RATE_LIMITER", namespace_id: "1003", simple: { limit: 3, period: 60 } }],
+      ratelimits: [
+        { name: "INQUIRY_RATE_LIMITER", namespace_id: "1003", simple: { limit: 3, period: 60 } },
+        { name: "IDENTITY_RATE_LIMITER", namespace_id: "1107", simple: { limit: 5, period: 60 } },
+        { name: "IDENTITY_IP_RATE_LIMITER", namespace_id: "1108", simple: { limit: 120, period: 60 } },
+        { name: "IDENTITY_EMAIL_RATE_LIMITER", namespace_id: "1109", simple: { limit: 30, period: 60 } },
+      ],
       assets: { directory: ".open-next/assets", binding: "ASSETS" },
     };
     const r = checkReleaseConfig(config({ production }), "production");
@@ -240,6 +253,23 @@ describe("checkReleaseConfig: bindings and secret material", () => {
     // Round 3 B4: the extraction-Worker RPC binding is read by the app on main (#228), in both.
     expect(requiredBindings("staging")).toContain("OBJECT_URL_MINT");
     expect(requiredBindings("production")).toContain("OBJECT_URL_MINT");
+    // #547: all three sign-in limits are required in staging and production.
+    for (const name of ["IDENTITY_RATE_LIMITER", "IDENTITY_IP_RATE_LIMITER", "IDENTITY_EMAIL_RATE_LIMITER"]) {
+      expect(requiredBindings("staging"), name).toContain(name);
+      expect(requiredBindings("production"), name).toContain(name);
+    }
+  });
+
+  it.each(["IDENTITY_RATE_LIMITER", "IDENTITY_IP_RATE_LIMITER", "IDENTITY_EMAIL_RATE_LIMITER"])("refuses staging and production without %s (#547)", (name) => {
+    const drop = (block) => {
+      block.ratelimits = (block.ratelimits ?? []).filter((entry) => entry.name !== name);
+    };
+    const staging = config();
+    drop(staging.env.staging);
+    expect(checkReleaseConfig(staging, "staging").findings).toContainEqual({ rule: "missing-binding", env: "staging", detail: name });
+    const production = config();
+    drop(production.env.production);
+    expect(checkReleaseConfig(production, "production").findings).toContainEqual({ rule: "missing-binding", env: "production", detail: name });
   });
 
   it("refuses a Postgres URI hidden in hyperdrive.localConnectionString", () => {
@@ -279,7 +309,12 @@ describe("checkReleaseConfig: resource ids stay isolated across environments (§
     const r = checkReleaseConfig(
       config({
         staging: {
-          ratelimits: [{ name: "INQUIRY_RATE_LIMITER", namespace_id: "1001", simple: { limit: 3, period: 60 } }],
+          ratelimits: [
+            { name: "INQUIRY_RATE_LIMITER", namespace_id: "1001", simple: { limit: 3, period: 60 } },
+            { name: "IDENTITY_RATE_LIMITER", namespace_id: "1103", simple: { limit: 5, period: 60 } },
+            { name: "IDENTITY_IP_RATE_LIMITER", namespace_id: "1104", simple: { limit: 120, period: 60 } },
+            { name: "IDENTITY_EMAIL_RATE_LIMITER", namespace_id: "1106", simple: { limit: 30, period: 60 } },
+          ],
         },
       }),
       "staging",
@@ -308,7 +343,12 @@ describe("checkReleaseConfig: resource ids stay isolated across environments (§
           ],
           routes: [{ pattern: "company1.example.test/*", zone_name: "example.test" }],
           services: services("terraoi-web", "terraoi-extraction"),
-          ratelimits: [{ name: "INQUIRY_RATE_LIMITER", namespace_id: "<PROD_RATE_LIMIT_NS>", simple: { limit: 3, period: 60 } }],
+          ratelimits: [
+            { name: "INQUIRY_RATE_LIMITER", namespace_id: "<PROD_RATE_LIMIT_NS>", simple: { limit: 3, period: 60 } },
+            { name: "IDENTITY_RATE_LIMITER", namespace_id: "<PROD_IDENTITY_RATE_LIMIT_NS>", simple: { limit: 5, period: 60 } },
+            { name: "IDENTITY_IP_RATE_LIMITER", namespace_id: "<PROD_IDENTITY_IP_RATE_LIMIT_NS>", simple: { limit: 120, period: 60 } },
+            { name: "IDENTITY_EMAIL_RATE_LIMITER", namespace_id: "<PROD_IDENTITY_EMAIL_RATE_LIMIT_NS>", simple: { limit: 30, period: 60 } },
+          ],
           assets: { directory: ".open-next/assets", binding: "ASSETS" },
         },
         staging: {
@@ -531,6 +571,9 @@ describe("the real wrangler.jsonc", () => {
       "placeholder-in-target: id is still <PROD_INQUIRY_DB_HYPERDRIVE_ID>",
       "placeholder-in-target: id is still <PROD_JOB_DB_HYPERDRIVE_ID>",
       "placeholder-in-target: id is still <PROD_SESSION_DB_HYPERDRIVE_ID>",
+      "placeholder-in-target: namespace_id is still <PROD_IDENTITY_EMAIL_RATE_LIMIT_NS>",
+      "placeholder-in-target: namespace_id is still <PROD_IDENTITY_IP_RATE_LIMIT_NS>",
+      "placeholder-in-target: namespace_id is still <PROD_IDENTITY_RATE_LIMIT_NS>",
       "placeholder-in-target: namespace_id is still <PROD_INQUIRY_RATE_LIMIT_NS>",
     ]);
   });
@@ -653,8 +696,22 @@ describe("the extraction Worker (workers/wrangler.jsonc)", () => {
     expect(checkReleaseConfig(filled(), "production").findings).toEqual([]);
   });
 
-  it("requires exactly the names its code reads; the three secrets are the owner's `wrangler secret put`", () => {
-    const secrets = ["TOI_STORAGE_SERVICE_ROLE_KEY", "TOI_WORKER_TOKEN", "TOI_WORKERS_AI_TOKEN"];
+  it("does not declare TOI_SUPABASE_URL as a var: it is a Worker secret (#656)", () => {
+    for (const block of [real, real.env.staging, real.env.production]) {
+      expect(Object.keys(block.vars ?? {})).not.toContain("TOI_SUPABASE_URL");
+    }
+    expect(requiredVars("staging", "terraoi-extraction")).not.toContain("TOI_SUPABASE_URL");
+    expect(requiredVars("production", "terraoi-extraction")).not.toContain("TOI_SUPABASE_URL");
+    const declared = filled((p, s) => {
+      p.vars.TOI_SUPABASE_URL = "";
+      s.vars.TOI_SUPABASE_URL = "";
+    });
+    expect(lines(checkReleaseConfig(declared, "staging"))).toContain("secret-declared-as-var: TOI_SUPABASE_URL");
+    expect(lines(checkReleaseConfig(declared, "production"))).toContain("secret-declared-as-var: TOI_SUPABASE_URL");
+  });
+
+  it("requires exactly the names its code reads; the four secrets are the owner's `wrangler secret put`", () => {
+    const secrets = ["TOI_SUPABASE_URL", "TOI_STORAGE_SERVICE_ROLE_KEY", "TOI_WORKER_TOKEN", "TOI_WORKERS_AI_TOKEN"];
     const read = new Set();
     // The index stage hands its `env` to the gateway's embedder, which reads the embedding names (#552).
     for (const file of [...readdirSync(workersDir), "../src/platform/gateway/embed.ts"]) {
@@ -674,15 +731,15 @@ describe("the extraction Worker (workers/wrangler.jsonc)", () => {
     expect(lines(checkReleaseConfig(filled((p) => delete p.vars.TOI_WORKERS_AI_ACCOUNT_ID), "production"))).toEqual([
       "missing-var: TOI_WORKERS_AI_ACCOUNT_ID",
     ]);
-    const r = checkReleaseConfig(filled((p, s) => { delete p.vars.TOI_SUPABASE_URL; delete s.vars.TOI_SUPABASE_URL; }), "production");
-    expect(lines(r)).toEqual(["missing-var: TOI_SUPABASE_URL"]);
+    expect(lines(checkReleaseConfig(filled((p, s) => { delete p.vars.TOI_STORAGE_BUCKET; delete s.vars.TOI_STORAGE_BUCKET; }), "production"))).toEqual([
+      "missing-var: TOI_STORAGE_BUCKET",
+    ]);
   });
 
   it.each([
     ["its Worker name", (p) => { p.name = "terraoi-extraction-staging"; }, "production-uses-staging-worker-name"],
     ["its Hyperdrive id", (p, s) => { s.hyperdrive = [{ binding: "JOB_DB", id: "hd-prod-job" }]; }, "production-reuses-staging-resource-id"],
     ["a staging-named bucket", (p) => { p.vars.TOI_STORAGE_BUCKET = "knowledge-staging"; }, "staging-value-in-production"],
-    ["its Supabase URL", (p, s) => { p.vars.TOI_SUPABASE_URL = s.vars.TOI_SUPABASE_URL = "https://db.example.test"; }, "production-reuses-staging-var"],
   ])("refuses a staging value in its production block: %s", (_what, edit, rule) => {
     const r = checkReleaseConfig(filled(edit), "production");
     expect(r.ok).toBe(false);
@@ -705,5 +762,72 @@ describe("the extraction Worker (workers/wrangler.jsonc)", () => {
   it("does not give the web Worker the shorter list when only one name says extraction", () => {
     const c = config({ staging: { name: "terraoi-extraction-staging" } });
     expect(lines(checkReleaseConfig(c, "production"))).toContain("missing-binding: SESSION_DB");
+  });
+});
+
+describe("checkProviderSecrets: each expected provider secret that is missing (#297 D-7)", () => {
+  const deployed = (...names) => JSON.stringify(names.map((name) => ({ name, type: "secret_text" })));
+  const web = providerSecrets("terraoi-web");
+
+  it.each(["terraoi-web", "terraoi-extraction"])("%s: reports exactly the absent names", (worker) => {
+    const expected = providerSecrets(worker);
+    expect(expected.length).toBeGreaterThan(0);
+    expect(checkProviderSecrets(deployed(...expected), worker)).toEqual({ checked: true, missing: [] });
+    expect(checkProviderSecrets("[]", worker)).toEqual({ checked: true, missing: expected });
+    for (const name of expected) {
+      const others = expected.filter((n) => n !== name);
+      expect(checkProviderSecrets(deployed(...others, "SESSION_TOKEN_KEY"), worker)).toEqual({ checked: true, missing: [name] });
+    }
+  });
+
+  it("matches whole names only", () => {
+    const near = web.flatMap((n) => [`${n}_OLD`, n.toLowerCase()]);
+    expect(checkProviderSecrets(deployed(...near), "terraoi-web").missing).toEqual(web);
+  });
+
+  it.each([
+    ["nothing", undefined],
+    ["empty text", " \n"],
+    ["text that is not JSON", "sentinel-value"],
+    ["null", "null"],
+    ["an object", '{"TOI_CLAUDE_API_KEY":"sentinel-value"}'],
+    ["a list of strings", '["TOI_CLAUDE_API_KEY"]'],
+    ["an entry with no name", '[{"name":"TOI_CLAUDE_API_KEY"},{"type":"secret_text"}]'],
+    ["an entry with an empty name", '[{"name":""}]'],
+    ["a null entry", "[null]"],
+  ])("does not call %s a check, and quotes none of it", (_what, text) => {
+    const r = checkProviderSecrets(text, "terraoi-web");
+    expect(r.checked).toBe(false);
+    expect(r).not.toHaveProperty("missing");
+    expect(r.reason).toBeTruthy();
+    expect(JSON.stringify(r)).not.toContain("sentinel-value");
+  });
+
+  it("does not pass a Worker it has no list for", () => {
+    expect(checkProviderSecrets("[]", "some-other-worker").checked).toBe(false);
+  });
+
+  // One source for the names: the gateway's own env types. Secret or plain var comes from the runbook's
+  // inventory, which env-inventory.test.mjs already keeps complete.
+  const repoFile = (p) => readFileSync(fileURLToPath(new URL(`../${p}`, import.meta.url)), "utf8");
+  const inventory = repoFile("docs/runbooks/staging-bring-up.md");
+  const kindOf = (name) => inventory.split("\n").find((l) => l.startsWith(`| \`${name}\` |`))?.split("|")[3].trim() ?? "no row";
+  function providerNames(path, interfaceName) {
+    const file = ts.createSourceFile(path, repoFile(path), ts.ScriptTarget.Latest, true);
+    const type = file.statements.find((s) => ts.isInterfaceDeclaration(s) && s.name.text === interfaceName);
+    // CONFIG_DB and the like are bindings, which checkReleaseConfig covers.
+    return type.members.map((m) => m.name.text).filter((n) => !n.endsWith("_DB"));
+  }
+
+  it.each([
+    ["terraoi-web", "src/platform/gateway/production-bundle.ts", "GatewayBundleEnv", ["TOI_LOCAL_BOX_BASE_URL", "TOI_WORKERS_AI_ACCOUNT_ID"]],
+    ["terraoi-extraction", "src/platform/gateway/embed.ts", "EmbeddingEnv", ["TOI_WORKERS_AI_ACCOUNT_ID"]],
+  ])("%s: expects exactly the secrets %s declares, and not its plain vars", (worker, path, type, vars) => {
+    const names = providerNames(path, type);
+    const plain = names.filter((n) => /^Var\b/.test(kindOf(n)));
+    expect(plain.sort()).toEqual(vars);
+    const secrets = names.filter((n) => !plain.includes(n));
+    for (const name of secrets) expect(kindOf(name), name).toMatch(/^Secret\b/);
+    expect(providerSecrets(worker).toSorted()).toEqual(secrets.sort());
   });
 });

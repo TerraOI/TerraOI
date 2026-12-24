@@ -26,6 +26,7 @@ import {
 import { selectModelRoute, type RouteDecision } from "@/platform/gateway/route";
 import {
   bindClaimsToEvidence,
+  quoteRepeatedBy,
   type RunEvidence,
   type UnboundClaim,
 } from "@/platform/gateway/verify-binding";
@@ -36,15 +37,11 @@ import {
  * `callModelGateway`, then proves the citations deterministically (pass 1, §12.1), then asks the
  * route which verifier is eligible (§12.4 rules (d)/(e)).
  *
- * **What a reviewer should expect from M1 here.** Semantic verification (pass 2) is T-215, and M1
- * has no Claude adapter yet (issue #46). So the honest outcome of most runs is `partial`: normative
- * `requirement` claims are withheld until a semantic verifier has actually run, and only
- * `source_fact`/`record_fact` quotes that passed binding are displayed (§12.1: "If no eligible
- * verifier is available, `requirement`-type claims are withheld and the answer is returned as
- * `partial`… low-risk `source_fact` quotes that passed pass 1 may still be shown"). `answered`
- * requires an evidenced, non-inference claim — and, for `requirement` claims, a verdict. That is
- * the fail-closed direction, not a bug to route around: AGENTS.md §4.5 and §6 forbid weakening it,
- * even behind a flag.
+ * **When no verifier has judged the claims** (none wired, none eligible, or an outage), the answer is
+ * `partial` at best: only `source_fact` claims that passed binding are shown, in the document's own
+ * words, and everything else is withheld (§12.1; owner ruling on #549). `answered` requires that pass 2
+ * ran, and an evidenced, non-inference claim. That is the fail-closed direction, not a bug to route
+ * around: AGENTS.md §4.5 and §6 forbid weakening it, even behind a flag.
  */
 
 /** A chunk the retrieval stage handed this run: authorized now, published, with its version. */
@@ -117,8 +114,8 @@ export interface SemanticVerdict {
 
 /**
  * Verifier pass 2 (plan §12.1). `createComposeDepsWithSemanticVerifier` (T-215 PR-3) default-wires
- * the gateway port. Hand-injected ports remain valid for tests. Until a port is present,
- * `requirement` claims stay withheld — which is what makes the absence visible rather than silent.
+ * the gateway port. Hand-injected ports remain valid for tests. Without a port, only document quotes
+ * are shown and the answer says so — which is what makes the absence visible rather than silent.
  */
 export interface SemanticVerifierPort {
   verify(input: {
@@ -156,8 +153,13 @@ export interface SemanticVerifierPort {
 
 /** What one pass-2 run returns. Everything but `verdicts`' statuses is audit content (§9.3). */
 export interface SemanticVerification {
+  /**
+   * Set when no verifier produced a usable reply (#549). It is not a verdict: `verdicts` then holds
+   * only claims refused without a model (no cited span), and `summaryVerdict` is absent.
+   */
+  notRun?: "no_eligible_verifier" | "verifier_unavailable";
   verdicts: readonly SemanticVerdict[];
-  /** Present when a summary was sent; a summary sent but not judged comes back `unsupported`. */
+  /** Present when a summary was sent to a verifier that replied; if not judged, `unsupported`. */
   summaryVerdict?: { status: SemanticStatus; reason?: string };
   /** Which tier produced the verdicts; `null` when no verifier answered (or none was asked). */
   verifiedBy: {
@@ -168,6 +170,8 @@ export interface SemanticVerification {
   } | null;
   /** Every verify attempt as the gateway recorded it, including `invalid_output` ones it advanced past. */
   attempts: readonly AttemptRecord[];
+  /** The budget ledger refused the verifier's reservation (#810 E2). Audit-only. */
+  budgetRefused?: boolean;
 }
 
 export interface ComposeDeps extends GatewayDeps {
@@ -190,8 +194,13 @@ export interface ComposeAudit {
   composeAttempts: AttemptRecord[];
   composeSkipped: RouteDecision["skipped"];
   verifierRoute: RouteDecision | null;
+  /** `unavailable`: pass 2 was asked and no verifier produced a usable reply (#549). Never `ran`. */
   semanticVerification:
-    "not_configured" | "no_eligible_verifier" | "ran" | "not_needed";
+    | "not_configured"
+    | "no_eligible_verifier"
+    | "unavailable"
+    | "ran"
+    | "not_needed";
   bindingRejected: string[];
   withheldRequirementClaims: number;
   droppedByVerifier: string[];
@@ -205,6 +214,8 @@ export interface ComposeAudit {
   verifiedBy: SemanticVerification["verifiedBy"];
   /** Every verify attempt across both compose passes, like `composeAttempts` (§12.3, F40). */
   verifyAttempts: AttemptRecord[];
+  /** A compose or verify reservation was refused by the budget ledger (#810 E2). Audit-only. */
+  budgetRefused?: boolean;
 }
 
 /** `Answer.summary`'s maximum length (`src/contracts/answer.ts`), in UTF-16 units as Zod counts. */
@@ -214,7 +225,7 @@ const ANSWER_SUMMARY_MAX = 8000;
  * A summary the platform writes from the claims that survived verification: their text, in order,
  * and never composer prose (#457 ruling §1.2, ADR-0009). Cut to `Answer.summary`'s 8000-character
  * limit without splitting a surrogate pair. It is also the summary when pass 2 did not run
- * (`not_configured` / `no_eligible_verifier`, T-115's ruling on #457).
+ * (T-115's ruling on #457, #549).
  */
 export function platformSummaryFromClaims(claims: readonly Claim[]): string {
   const joined = claims.map((claim) => claim.text).join(" ");
@@ -328,6 +339,13 @@ function platformNote(listed: readonly unknown[], sentence: string): string[] {
   return listed.length > 0 ? [sentence] : [];
 }
 
+/** What the reader is told when no verifier judged the claims (#549). */
+function verificationUnavailableNote(withheld: number): string {
+  return withheld === 0
+    ? "Verification was unavailable for this answer, so only exact quotes from the documents are shown."
+    : `${withheld} claim(s) are withheld: verification was unavailable for this answer, so only exact quotes from the documents can be shown, not requirements or other claims.`;
+}
+
 /** The reported pairs whose two different claims are both still in the answer. */
 function survivingConflicts(
   pairs: ComposeCandidate["conflicts"],
@@ -425,10 +443,12 @@ const OUTPUT_INSTRUCTION =
   "In a claim, id, text, type, evidence and authority are required. id is unique within the reply: 1 to " +
   "128 letters, digits, _ or -. text is 1 to 8000 characters. " +
   `type is one of: ${ClaimType.options.join(", ")}. ` +
-  "The text of a source_fact is the same as the quotedText of one of its citations; text you word " +
-  "yourself is never a source_fact. authority is the authority value in the header of a block the claim " +
-  "cites, copied unchanged. evidence holds at least one citation, for an inference too: a claim without " +
-  "one is discarded, and one bad citation discards the whole claim.\n" +
+  "The text of a source_fact or a record_fact is the same as the quotedText of one of its citations; " +
+  "text you word yourself is never a source_fact or a record_fact. authority is the authority value in " +
+  "the header of a block the claim cites, copied unchanged; the platform sets it from that block, and a " +
+  "claim whose cited blocks carry different authorities is discarded. evidence holds at least one " +
+  "citation, for an inference too: a claim without one is discarded, and one bad citation discards the " +
+  "whole claim.\n" +
   'In a citation every key is required. kind is always "chunk". sourceVersionId and chunkId are copied ' +
   "from the header of the block quoted, and quotedText is 1 to 4000 characters of that block's text.";
 
@@ -547,6 +567,7 @@ export async function composeAnswer(
     sourceVersionId: chunk.sourceVersionId,
     text: chunk.text,
     dataClass: chunk.dataClass,
+    authority: chunk.authority,
   }));
   const messages = composeMessages(input, pack);
 
@@ -556,6 +577,7 @@ export async function composeAnswer(
   let claims: Claim[] = [];
   let bindingRejectedCount = 0;
   let withheldCount = 0;
+  let unverified = false;
   let truncation: string[] = [];
   let composePass = 0;
 
@@ -591,6 +613,7 @@ export async function composeAnswer(
     audit.composeSkipped = composed.skipped;
     audit.matrixRevision = composed.matrixRevision;
 
+    if (!composed.ok && composed.reason === "budget_refused") audit.budgetRefused = true;
     if (!composed.ok || composed.parsed === undefined) {
       // First pass unavailable → employee-visible unavailable. A retry that cannot compose leaves the
       // prior pass-2 refusal path (nothing survived verification) rather than renaming it.
@@ -686,12 +709,33 @@ export async function composeAnswer(
         composePass,
         summary: composed.parsed.summary,
       });
+      if (returned.budgetRefused === true) audit.budgetRefused = true;
       for (const verdict of returned.verdicts) verdicts.set(verdict.claimId, verdict);
+      audit.semanticVerification = returned.notRun === undefined ? "ran" : "unavailable";
       audit.verdicts = [...returned.verdicts];
       audit.summaryVerdict = returned.summaryVerdict ?? null;
       audit.verifiedBy = returned.verifiedBy;
       audit.verifyAttempts.push(...returned.attempts);
-      audit.semanticVerification = "ran";
+    }
+
+    // #549: an outage is not a verdict. When no verifier judged the claims, only a `source_fact` is
+    // shown, and as the document's text rather than the model's copy of it. Everything else is withheld.
+    unverified = audit.semanticVerification !== "ran" && claims.length > 0;
+    if (unverified) {
+      const quotes = claims.flatMap((claim) => {
+        const text =
+          claim.type === "source_fact" && !verdicts.has(claim.id)
+            ? quoteRepeatedBy(claim)
+            : undefined;
+        return text === undefined ? [] : [{ ...claim, text }];
+      });
+      withheldCount = claims.length - quotes.length;
+      audit.withheldRequirementClaims = claims.filter(
+        (claim) => claim.type === "requirement",
+      ).length;
+      truncation.push(verificationUnavailableNote(withheldCount));
+      claims = quotes;
+    } else {
       const dropped = claims.filter((claim) => {
         const verdict = verdicts.get(claim.id);
         return (
@@ -716,21 +760,24 @@ export async function composeAnswer(
         });
     }
 
-    // Pass 2 not run → `requirement` claims are withheld (§12.1).
-    const needVerifier = (claim: Claim) =>
-      claim.type === "requirement" && !verdicts.has(claim.id);
-    const withheld = claims.filter(needVerifier);
-    withheldCount = withheld.length;
-    if (withheld.length > 0) {
-      audit.withheldRequirementClaims = withheld.length;
-      truncation.push(
-        `${withheld.length} requirement claim(s) are withheld: no eligible independent verifier ran for this answer.`,
-      );
-      claims = claims.filter((claim) => !needVerifier(claim));
+    // Pass 2 ran but gave a `requirement` claim no verdict → that claim is withheld (§12.1).
+    if (!unverified) {
+      const needVerifier = (claim: Claim) =>
+        claim.type === "requirement" && !verdicts.has(claim.id);
+      const withheld = claims.filter(needVerifier);
+      withheldCount = withheld.length;
+      if (withheld.length > 0) {
+        audit.withheldRequirementClaims = withheld.length;
+        truncation.push(
+          `${withheld.length} requirement claim(s) are withheld: no eligible independent verifier ran for this answer.`,
+        );
+        claims = claims.filter((claim) => !needVerifier(claim));
+      }
     }
 
     // Material pass-2 failure: every claim the composer offered was dropped by the verifier. One
-    // retry on the next eligible compose tier; a second failure stays refused/partial (§12.1).
+    // retry on the next eligible compose tier; a second failure stays refused/partial (§12.1). An
+    // outage is not one: a second compose would meet the same outage (#549).
     const materialPass2Failure =
       audit.semanticVerification === "ran" &&
       audit.droppedByVerifier.length > 0 &&
@@ -782,6 +829,9 @@ export async function composeAnswer(
   if (claims.length === 0) {
     // Nothing survived: refusing is honest, "answered" with no ground under it is not (§12.1).
     status = "refused";
+  } else if (unverified) {
+    // No verifier judged what is shown, so it is never the whole answer (#549).
+    status = "partial";
   } else if (!grounded) {
     // Only inferences survived: an `answered` result needs an evidenced non-inference claim.
     status = "partial";
@@ -808,8 +858,8 @@ export async function composeAnswer(
   // supported (or partial) and every claim it was judged alongside survived. A missing, unsupported or
   // contradicted verdict, or a dropped or withheld claim, means the summary was not verified over the
   // survivors, so the platform writes it from their text instead. When pass 2 did not run
-  // (`not_configured` / `no_eligible_verifier`), no verifier stood behind the composer's prose, so the
-  // summary is platform-authored from the surviving claims too (T-115, ruling on #457), and
+  // (`not_configured` / `no_eligible_verifier` / `unavailable`), no verifier stood behind the
+  // composer's prose, so the summary is platform-authored from the surviving claims too (T-115, ruling on #457), and
   // `audit.summaryReplaced` is true on those paths as well.
   const summaryVerdictFailed =
     audit.summaryVerdict === null ||

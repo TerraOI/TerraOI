@@ -6,9 +6,15 @@ import type { EvalCase } from "@/contracts/eval-case";
 import type { GatewayDeps } from "@/platform/gateway/call";
 
 import { createEvalGatewayAsker, type EvalGatewayAskerConfig } from "./ask-case-gateway";
+import { createEvalAuditSink, wireEvalGateway } from "./eval-audit";
 import { caseIdToUuidFromList, listEvalCases } from "./list-eval-cases";
-import { recordEvalRun, type RecordEvalRunDeps, type RecordEvalRunOutcome } from "./record-eval-run";
-import { runExpertEval, type EvalRunRow, type RunExpertEvalInput } from "./run";
+import {
+  recordEvalRun,
+  SAFE_RECORD_EVAL_RUN_MESSAGE,
+  type RecordEvalRunDeps,
+  type RecordEvalRunOutcome,
+} from "./record-eval-run";
+import { EvalClearanceError, runExpertEval, type EvalRunRow, type RunExpertEvalInput } from "./run";
 
 function composeChainFromConfig(chainConfig: Record<string, unknown>): readonly ProviderKey[] | undefined {
   const raw = chainConfig.compose;
@@ -55,14 +61,23 @@ export interface RunExpertEvalAndPersistResult {
  * When `caseIdToUuid` is omitted, the map is built from `list_eval_cases_v1` before persist.
  * If that list call fails, the scored `run` is still returned and `persist` fails with the list
  * reason — uuids are never invented locally.
+ *
+ * A clearance failure always throws its `EvalClearanceError`. Before that, the `failed` run and its
+ * recorded attempts are persisted for audit, and `auditPersist` on the error says whether that worked (#875).
  */
 export async function runExpertEvalAndPersist(
   input: RunExpertEvalAndPersistInput,
 ): Promise<RunExpertEvalAndPersistResult> {
+  // #832 option 1: the eval run's own audit sink. The production store on `gatewayDeps` is replaced.
+  const evalAudit = createEvalAuditSink({
+    organisationId: input.context.organisationId,
+    evalRunId: input.evalRunId,
+  });
   const gatewayWire: EvalGatewayAskerConfig = {
     context: input.context,
     runId: input.evalRunId,
-    gatewayDeps: input.gatewayDeps,
+    gatewayDeps: wireEvalGateway(input.gatewayDeps, evalAudit),
+    evalAudit,
     composeChain: composeChainFromConfig(input.chainConfig),
     tenantPolicy: input.tenantPolicy,
     ...input.gatewayTiming,
@@ -79,19 +94,40 @@ export async function runExpertEvalAndPersist(
     platformClearance: input.platformClearance,
   };
 
-  const run = await runExpertEval(runInput);
+  const withAudit = (row: EvalRunRow): EvalRunRow => ({ ...row, auditAttempts: [...evalAudit.attempts()] });
 
+  let run: EvalRunRow;
+  try {
+    run = withAudit(await runExpertEval(runInput));
+  } catch (error) {
+    if (error instanceof EvalClearanceError) {
+      error.failedRun = withAudit(error.failedRun);
+      try {
+        error.auditPersist = await persistRun(input, error.failedRun);
+      } catch {
+        // The clearance error must reach the caller even when persisting its audit throws.
+        error.auditPersist = {
+          ok: false,
+          reason: "backend_failure",
+          employeeMessage: SAFE_RECORD_EVAL_RUN_MESSAGE.backend_failure,
+        };
+      }
+    }
+    throw error;
+  }
+  return { run, persist: await persistRun(input, run) };
+}
+
+/** Records one run, loading the case uuids first when the caller supplied no map. */
+async function persistRun(input: RunExpertEvalAndPersistInput, run: EvalRunRow): Promise<RecordEvalRunOutcome> {
   let caseIdToUuid = input.caseIdToUuid;
   if (caseIdToUuid === undefined) {
     const listed = await listEvalCases(input.context, input.accessToken, "approved", input.recordDeps);
     if (!listed.ok) {
       return {
-        run,
-        persist: {
-          ok: false,
-          reason: listed.reason,
-          employeeMessage: listed.employeeMessage,
-        },
+        ok: false,
+        reason: listed.reason,
+        employeeMessage: listed.employeeMessage,
       };
     }
     // Supervisor round 1 on #277: eval_cases is unique on (organisation, case_key, expert_key), so two
@@ -101,13 +137,5 @@ export async function runExpertEvalAndPersist(
     );
   }
 
-  const persist = await recordEvalRun(
-    input.context,
-    input.accessToken,
-    run,
-    caseIdToUuid,
-    input.recordDeps,
-  );
-
-  return { run, persist };
+  return recordEvalRun(input.context, input.accessToken, run, caseIdToUuid, input.recordDeps);
 }

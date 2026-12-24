@@ -255,6 +255,9 @@ select is_empty($$
            -- queue. SECURITY DEFINER, `p_organisation_id` first, scope and permission checked inside; 053.
            ('public.list_upload_collections_v1(uuid)'::regprocedure),
            ('public.list_knowledge_review_queue_v1(uuid)'::regprocedure),
+           -- #848 (`20261223180000_knowledge_review_text.sql`, ADR-0022): the full extracted text of a waiting
+           -- version for its reviewer. SECURITY DEFINER, `p_organisation_id` first; 124.
+           ('public.read_knowledge_review_text_v1(uuid, uuid, integer)'::regprocedure),
            -- T-214 PR-1 (`20261124140000_project_acl.sql`): shared source access decision (F08).
            ('public.authorize_source_access_v1(uuid, uuid, text)'::regprocedure),
            -- T-214 (`20261222151500_cite_source_object.sql`, #296, ADR-0014): the scoped citation-open
@@ -280,12 +283,19 @@ select is_empty($$
            -- `20261223230000_eval_evidence_reads.sql`: a published document's chunks, for picking a quote. 093.
            ('public.read_eval_source_chunks_v1(uuid, uuid, integer, integer, uuid, integer)'::regprocedure),
            -- T-302b PR-1 (`20261126120000_knowledge_submissions.sql`): F15 submit / review / withdraw.
-           ('public.submit_employee_knowledge_v1(uuid, uuid, text, text, text, uuid[], uuid, timestamptz)'::regprocedure),
+           -- T-302b / #835 (`20261223210000_submission_retry.sql`, ADR-0020): replaced by this signature,
+           -- which takes the optional retry id.
+           ('public.submit_employee_knowledge_v1(uuid, uuid, text, text, text, uuid[], uuid, timestamptz, uuid)'::regprocedure),
            ('public.review_knowledge_submission_v1(uuid, uuid, text, text)'::regprocedure),
            ('public.withdraw_knowledge_submission_v1(uuid, uuid)'::regprocedure),
            -- T-302b (`20261223131000_list_knowledge_submissions.sql`, #307, ADR-0017): own list and reviewer
            -- queue. SECURITY INVOKER, `p_organisation_id` first, scope set inside; 088.
            ('public.list_knowledge_submissions_v1(uuid, text)'::regprocedure),
+           -- T-302b (`20261223190000_submission_names.sql`, #824, ADR-0021): names for that list.
+           -- The names read is SECURITY INVOKER. The author helper is SECURITY DEFINER and returns only
+           -- the display name of an author of a submission the caller may review. 125.
+           ('public.knowledge_submission_names_v1(uuid, text)'::regprocedure),
+           ('public.submission_author_name(uuid)'::regprocedure),
            -- T-302 (`20261203216000_submission_audience_containment.sql`): FAQ-0018 audience read for
            -- the save form. SECURITY INVOKER, `p_organisation_id` first, scope set inside.
            -- `20261203219000_submission_derived_citations.sql` (FAQ-0025) replaced it with this
@@ -321,16 +331,18 @@ $$, '32 no function in public is executable by authenticated beyond the named al
 -- only inside 045 because this suite is the one that carries function privileges; 045 pins the
 -- behaviour and the worker role's own reach), `toi_control` (T-304 / #193; includes
 -- provider_switch_state_v1 per #199), `gateway_config` (T-314 F37 health writer for
--- `toi_gateway_config` over CONFIG_DB, #134), and `chat_maintenance` (the T-104 stale-run sweep, #562).
+-- `toi_gateway_config` over CONFIG_DB, #134), `chat_maintenance` (the T-104 stale-run sweep, #562), and
+-- `run_audit` (the durable run audit, granted only to `toi_run_audit` over RUN_AUDIT_DB, #831).
 select is_empty($$
   select n.nspname || '.' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')' as function
     from pg_proc p
     join pg_namespace n on n.oid = p.pronamespace
-   where n.nspname in ('toi_identity', 'intake', 'job_api', 'toi_control', 'budget_ledger', 'gateway_config', 'chat_maintenance')
+   where n.nspname in ('toi_identity', 'intake', 'job_api', 'toi_control', 'budget_ledger', 'gateway_config', 'chat_maintenance',
+                       'run_audit')
      and p.prokind = 'f'
      and (has_function_privilege('anon', p.oid, 'EXECUTE')
           or has_function_privilege('authenticated', p.oid, 'EXECUTE'))
-$$, '33 neither anon nor authenticated can execute anything in toi_identity, intake, job_api, toi_control, budget_ledger, gateway_config or chat_maintenance (§4.3, #134)');
+$$, '33 neither anon nor authenticated can execute anything in toi_identity, intake, job_api, toi_control, budget_ledger, gateway_config, chat_maintenance or run_audit (§4.3, #134)');
 
 -- ---------------------------------------------------------------- 34-38 Addition 1: measured, not assumed
 -- The ruling asked for a source-level closure: `alter default privileges … revoke execute on

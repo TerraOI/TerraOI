@@ -47,6 +47,13 @@ function verification(
   return { verdicts, verifiedBy: null, attempts: [], ...extra };
 }
 
+/** A verifier that replied and supports every claim, for tests about what a judged answer may carry. */
+const SUPPORTS_ALL: SemanticVerifierPort = {
+  async verify({ claims }) {
+    return verification(claims.map((claim) => ({ claimId: claim.id, status: "supported" })));
+  },
+};
+
 /**
  * F20 + F21 pass 1 on top of the gateway (plan §12.1, §12.4). Every provider is a recorded mock,
  * so "this provider never saw that payload" is a call-count assertion, not a prose claim.
@@ -241,7 +248,7 @@ function adapterFor(
  * test pins both halves.
  */
 const INTERNAL_LEAKS =
-  /local_box|workers_ai|claude|deepseek|openrouter|open-weights|hosted-|no_endpoint|no_adapter|composer_unknown|composed_the_answer|verifier_not_evaluated|all_attempts_failed|no_eligible_provider|budget_authority_unavailable|below_tier|not_cleared|chain_order|circuit_open|quota_exhausted|task_unsupported|provider_unavailable|unhealthy/i;
+  /local_box|workers_ai|claude|deepseek|openrouter|open-weights|hosted-|no_endpoint|no_adapter|composer_unknown|composed_the_answer|verifier_not_evaluated|all_attempts_failed|no_eligible_provider|budget_authority_unavailable|budget_refused|below_tier|not_cleared|chain_order|circuit_open|quota_exhausted|task_unsupported|provider_unavailable|unhealthy/i;
 
 function assertNothingInternalLeaks(answer: Answer, where: string): void {
   expect(JSON.stringify(answer), where).not.toMatch(INTERNAL_LEAKS);
@@ -281,7 +288,7 @@ describe("compose on the gateway (plan §12.4, §12.1)", () => {
     const { answer, audit } = await composeAnswer(input(), h.deps);
     expect(Answer.parse(answer)).toBeTruthy();
     assertNothingInternalLeaks(answer, "answered case");
-    expect(answer.status).toBe("answered");
+    expect(answer.status).toBe("partial");
     expect(answer.claims[0]?.verificationStatus).toBe("binding_passed");
     expect(answer.dataClass).toBe("internal");
     expect(answer.expertVersions).toEqual(["uav-doc-expert@v3"]);
@@ -409,7 +416,7 @@ describe("a hung provider leaves time for the next one (issue #635)", () => {
     expect(seen).toEqual([10_000]);
     expect(adapterFor(h, "workers_ai").calls.map((c) => c.timeoutMs)).toEqual([10_000]);
     expect(audit.answeredBy).toMatchObject({ providerKey: "workers_ai" });
-    expect(answer.status).toBe("answered");
+    expect(answer.status).toBe("partial");
   });
 
   it("the only provider that can answer has the whole stage: a valid answer after 12 s is delivered", async () => {
@@ -423,7 +430,7 @@ describe("a hung provider leaves time for the next one (issue #635)", () => {
         : failed("timeout", true);
     };
     const { answer } = await composeAnswer(input(), { ...h.deps, clock: () => now });
-    expect(answer.status).toBe("answered");
+    expect(answer.status).toBe("partial");
   });
 
   it("a one-millisecond stage still passes a positive timeout to a provider that is not the last", async () => {
@@ -518,7 +525,7 @@ describe("the prompt states the reply's shape", () => {
     expect(ComposeCandidate.safeParse(reply).error).toBeUndefined();
     const h = depsOf({ local_box: [answered(JSON.stringify(reply), "open-weights-alpha")] });
     const { answer } = await composeAnswer(input(), h.deps);
-    expect(answer.status).toBe("answered");
+    expect(answer.status).toBe("partial");
   });
 });
 
@@ -593,12 +600,14 @@ describe("pass 1 rejects citations that do not exist in this run (plan §12.1)",
       ),
       limitations: ["Inferred from the procedure order; no source states it."],
     };
-    const h = depsOf({
-      local_box: [answered(candidate([inferred]), "open-weights-alpha")],
-    });
+    // A verifier supports it: without one an inference is withheld (#549), which would hide this rule.
+    const h = depsOf(
+      { local_box: [answered(candidate([inferred]), "open-weights-alpha")], claude: [] },
+      { semanticVerifier: SUPPORTS_ALL },
+    );
     const { answer } = await composeAnswer(input(), h.deps);
     expect(answer.status).toBe("partial");
-    expect(answer.claims[0]?.verificationStatus).toBe("binding_passed");
+    expect(answer.claims[0]?.verificationStatus).toBe("supported");
   });
 
   it("a model that reports its own truncation is rejected: the platform states what was left out (§12.1)", async () => {
@@ -1271,8 +1280,8 @@ describe("the refusal vocabulary (ADR-0009, #97)", () => {
  * discarded when nothing survived) is pinned above in "the refusal vocabulary".
  *
  * Not pinned, because it does not exist yet and choosing it is a §8.1 step 8 decision rather than a
- * test: compose does not *detect* a disagreement the composer left unreported, and it does not check a
- * claim's `authority` against the pack entry it cites. Both gaps are recorded on #455.
+ * test: compose does not *detect* a disagreement the composer left unreported (#455). A claim's
+ * `authority` is taken from the pack entry it cites (#604, pinned below).
  */
 describe("conflicting authorities on one provision (plan §8.1 step 8, #455)", () => {
   const MANUAL_VERSION = "6e1a9a3c-1c2d-4a6b-9e5f-0a1b2c3d4e11";
@@ -1372,7 +1381,7 @@ describe("conflicting authorities on one provision (plan §8.1 step 8, #455)", (
     });
     const { answer } = await composeAnswer(conflictInput(), h.deps);
     expect(Answer.parse(answer)).toBeTruthy();
-    expect(answer.status).toBe("answered");
+    expect(answer.status).toBe("partial");
     expect(answer.conflicts).toEqual([CONFLICT_SENTENCE]);
     // Not silently one source: each side keeps its own citation, authority and pass-1 status.
     expect(
@@ -1467,7 +1476,7 @@ describe("composer prose in unknowns, conflicts and limitations never reaches th
   }
 
   const SITUATIONS = [
-    { when: "an answered result, pass 2 not run", status: "answered", semantic: "not_configured", extra: [], verifier: undefined },
+    { when: "only quotes, pass 2 not run", status: "partial", semantic: "not_configured", extra: [], verifier: undefined },
     { when: "an answered result, pass 2 supporting every claim", status: "answered", semantic: "ran", extra: [], verifier: verifierSaying({ c1: "supported" }) },
     { when: "a partial result", status: "partial", semantic: "not_configured", extra: [requirement], verifier: undefined },
   ] as const;
@@ -1519,7 +1528,7 @@ describe("composer prose in unknowns, conflicts and limitations never reaches th
         conflicts: [["c1", "c2"], ["c2", "c3"]],
       }),
     );
-    expect(answer.status).toBe("answered");
+    expect(answer.status).toBe("partial");
     expect(answer.conflicts).toEqual([CONFLICT_SENTENCE]);
   });
 
@@ -1760,7 +1769,7 @@ describe("the #457 / #458 rulings (2026-12-06): what pass 1 lets through, and wh
     const h = depsOf({ local_box: [answered(payload, "open-weights-alpha")] });
     const { answer, audit } = await composeAnswer(input(), h.deps);
     expect(audit.semanticVerification).toBe("not_configured");
-    expect(answer.status).toBe("answered");
+    expect(answer.status).toBe("partial");
     expect(answer.summary).not.toContain("COMPOSER_SUMMARY_MARKER");
     expect(answer.summary).toBe("Calibrate the antenna must record the operator");
     expect(audit.summaryReplaced).toBe(true);
@@ -1849,7 +1858,7 @@ describe("the #457 / #458 rulings (2026-12-06): what pass 1 lets through, and wh
       input({ evidence: [long] }),
       h.deps,
     );
-    expect(answer.status).toBe("answered");
+    expect(answer.status).toBe("partial");
     expect(answer.summary).toBe(`${quote} ${"a".repeat(3998)}`);
   });
 
@@ -1885,7 +1894,7 @@ describe("the #457 / #458 rulings (2026-12-06): what pass 1 lets through, and wh
         audit.composeAttempts.map((attempt) => attempt.outcome),
       ).toEqual(["invalid_output", "answered"]);
       expect(audit.answeredBy?.providerKey).toBe("workers_ai");
-      expect(answer.status).toBe("answered");
+      expect(answer.status).toBe("partial");
       expect(answer.claims.map((claim) => claim.id)).toEqual(["c2"]);
       expect(Answer.parse(answer)).toBeTruthy();
     },
@@ -1925,5 +1934,83 @@ describe("a ledger fault during verification ends the run (issue #605)", () => {
     expect(adapterFor(h, "workers_ai").calls).toHaveLength(0);
     // The one call to Claude is the verification, not a second compose.
     expect(adapterFor(h, "claude").calls.map((call) => call.task)).toEqual(["verify"]);
+  });
+});
+
+/**
+ * #604: a `record_fact` is its quote, under the `source_fact` rule, and a claim's `authority` is the
+ * cited chunk's, never the model's. The pack's authority is what binding carries; today every corpus
+ * chunk is `unclassified` (`CORPUS_AUTHORITY`).
+ */
+describe("record_fact quotes and chunk-sourced authority (#604)", () => {
+  const quote = "Calibrate the antenna";
+  const calibration = [ref("chk-0001", VERSION_A, quote)];
+
+  it("a paraphrase labelled record_fact that cites a real chunk is refused", async () => {
+    const reply = candidate([
+      claimOf("c1", "record_fact", "Calibration happens before anything else.", calibration),
+    ]);
+    const h = depsOf({ local_box: [answered(reply, "open-weights-alpha")] });
+    const { answer, audit } = await composeAnswer(input(), h.deps);
+    expect(answer.claims).toEqual([]);
+    expect(answer.status).toBe("refused");
+    expect(answer.refusalKey).toBe("insufficient_support");
+    expect(audit.bindingRejected).toEqual(["c1"]);
+    expect(JSON.stringify(answer)).not.toContain("Calibration happens before anything else.");
+  });
+
+  it("a record_fact that is its exact quote is delivered", async () => {
+    const reply = candidate([claimOf("c1", "record_fact", quote, calibration)]);
+    const h = depsOf(
+      { local_box: [answered(reply, "open-weights-alpha")], claude: [] },
+      { semanticVerifier: SUPPORTS_ALL },
+    );
+    const { answer, audit } = await composeAnswer(input(), h.deps);
+    expect(audit.bindingRejected).toEqual([]);
+    expect(answer.claims.map((claim) => [claim.id, claim.type, claim.text])).toEqual([
+      ["c1", "record_fact", quote],
+    ]);
+  });
+
+  it("a claim the model labels company_procedure that cites an unclassified chunk comes out unclassified", async () => {
+    const unclassifiedPack = EVIDENCE.map((chunk) => ({ ...chunk, authority: "unclassified" }));
+    const reply = candidate([
+      { ...claimOf("c1", "source_fact", quote, calibration), authority: "company_procedure" },
+      {
+        ...claimOf("c2", "inference", "So the antenna is ready for the first pass.", calibration),
+        authority: "company_procedure",
+      },
+    ]);
+    const h = depsOf(
+      { local_box: [answered(reply, "open-weights-alpha")], claude: [] },
+      { semanticVerifier: SUPPORTS_ALL },
+    );
+    const { answer } = await composeAnswer(input({ evidence: unclassifiedPack }), h.deps);
+    expect(Answer.parse(answer)).toBeTruthy();
+    expect(answer.claims.map((claim) => [claim.id, claim.authority])).toEqual([
+      ["c1", "unclassified"],
+      ["c2", "unclassified"],
+    ]);
+    expect(JSON.stringify(answer)).not.toContain("company_procedure");
+  });
+
+  it("a claim citing chunks with different authorities is rejected", async () => {
+    const mixedPack = [
+      { ...CALIBRATION_CHUNK, authority: "unclassified" },
+      { ...SURVEY_CHUNK, authority: "vendor-manual" },
+    ];
+    const both = [
+      ref("chk-0001", VERSION_A, quote),
+      ref("chk-0002", VERSION_B, "must record the operator"),
+    ];
+    const reply = candidate([
+      claimOf("c1", "inference", "Calibration precedes the log entry.", both),
+      claimOf("c2", "source_fact", quote, calibration),
+    ]);
+    const h = depsOf({ local_box: [answered(reply, "open-weights-alpha")] });
+    const { answer, audit } = await composeAnswer(input({ evidence: mixedPack }), h.deps);
+    expect(audit.bindingRejected).toEqual(["c1"]);
+    expect(answer.claims.map((claim) => [claim.id, claim.authority])).toEqual([["c2", "unclassified"]]);
+    expect(answer.status).toBe("partial");
   });
 });

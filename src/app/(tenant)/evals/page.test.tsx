@@ -3,13 +3,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 import { contextFor } from "@/platform/chat/chat-fixtures";
-import { verifyCsrfToken } from "@/platform/identity/csrf";
+import { verifySessionCsrfToken } from "@/platform/identity/csrf";
 
 import { AUTHOR, CASE_ID, EARLIER_APPROVAL, EVIDENCE, ORG, REVIEWER, VERSION_ID, detailRow, listRow } from "./review-fixtures";
 
 const SECRET = "synthetic-signing-secret-0123456789abcdef";
 const readChatPageState = vi.fn();
-vi.mock("next/headers", () => ({ headers: async () => new Headers() }));
+const SESSION_COOKIE = `__Host-toi_session=${"a".repeat(43)}`;
+vi.mock("next/headers", () => ({ headers: async () => new Headers({ cookie: SESSION_COOKIE }) }));
 vi.mock("next/navigation", () => ({
   redirect: (location: string) => {
     throw new Error(`NEXT_REDIRECT:${location}`);
@@ -139,7 +140,8 @@ describe("/evals/[caseId]", () => {
     const { csrfToken, ...sent } = JSON.parse(String(init.body)) as Record<string, string>;
     expect(sent).toEqual({ caseId: CASE_ID, decision: "approve" });
     const now = Math.floor(Date.now() / 1000);
-    expect(await verifyCsrfToken({ token: csrfToken, host: "company1.terraoi.app", secret: SECRET, now })).toEqual({ ok: true });
+    const check = { token: csrfToken, host: "company1.terraoi.app", secret: SECRET, now, cookieHeader: SESSION_COOKIE };
+    expect(await verifySessionCsrfToken(check)).toEqual({ ok: true });
   });
 
   it("offers no edit control and explains why (#674)", async () => {

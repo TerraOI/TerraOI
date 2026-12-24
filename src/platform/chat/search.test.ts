@@ -328,6 +328,46 @@ describe("an exact hit", () => {
   });
 });
 
+describe("a full page of exact hits (#639)", () => {
+  const BOTH = ["/rest/v1/rpc/exact_lookup_v1", "/rest/v1/rpc/search_corpus_v1"];
+  /** The RPC's default page: twelve rows that contain the question, none of them a file-name match. */
+  const fullPage = (): Reply => ({
+    status: 200,
+    body: Array.from({ length: 12 }, (_, i) => ({
+      ...columns(row({ chunk: `81000000-0000-4000-8000-${String(i).padStart(12, "0")}`, text: `Page ${i}: ${CHUNK_TEXT}` }), i),
+      o_match_kind: "body_phrase",
+    })),
+  });
+
+  it("is answered from the word search's ranking", async () => {
+    scripted = { exact_lookup_v1: fullPage() };
+    const outcome = await adapter().search(input());
+    expect(outcome.packs.map((pack) => pack.chunkId)).toEqual([CHUNK_ONE, CHUNK_FOUR]);
+    expect(seen.map((call) => call.path)).toEqual(BOTH);
+  });
+
+  it.each([
+    ["finds nothing", emptyResult("no_accessible_evidence")],
+    ["is down", { status: 503, body: {} }],
+  ])("is used itself when the word search %s", async (_label, reply) => {
+    scripted = { exact_lookup_v1: fullPage(), search_corpus_v1: reply };
+    const outcome = await adapter().search(input());
+    expect(outcome).toMatchObject({ mode: "lexical_only", diagnostics: "ok" });
+    expect(outcome.packs).toHaveLength(12);
+    expect(seen.map((call) => call.path)).toEqual(BOTH);
+  });
+
+  it.each([
+    ["28000 (deactivated member)", { status: 403, body: { code: "28000" } }],
+    ["42501", { status: 403, body: { code: "42501" } }],
+    ["an expired session", { status: 401, body: { code: "PGRST301" } }],
+  ])("is not used when the word search refuses the caller: %s", async (_label, reply) => {
+    scripted = { exact_lookup_v1: fullPage(), search_corpus_v1: reply };
+    await expect(adapter().search(input())).resolves.toMatchObject({ packs: [], diagnostics: "backend_failure" });
+    expect(seen.map((call) => call.path)).toEqual(BOTH);
+  });
+});
+
 describe("what crosses the socket", () => {
   it("both RPCs carry the caller's token, the context's tenant, and the D-13 narrowing", async () => {
     await adapter().search(input({ projectId: PROJECT_SITE_A }));
@@ -486,7 +526,7 @@ describe("through runChat", () => {
     const prompt = JSON.stringify(run.provider.calls);
     expect(prompt).toContain("unclassified");
     for (const foreign of ["UNBOUND", "OTHER-SERVICE", "SITE-B", "COMPANY2"]) expect(prompt).not.toContain(foreign);
-    expect(run.outcome).toMatchObject({ kind: "delivered", status: "answered" });
+    expect(run.outcome).toMatchObject({ kind: "delivered", status: "partial" });
   });
 
   it("with the release's collections not supplied yet, dials no search and no model, and persists unavailable", async () => {

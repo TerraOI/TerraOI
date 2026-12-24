@@ -4,6 +4,7 @@ import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import type { Answer } from "@/contracts/answer";
+import { createInMemoryRunAuditStore } from "@/platform/audit/run-audit";
 import { buildChatHttpDeps, buildSessionReader, type ChatEnv, type ChatSessionPorts } from "@/platform/chat/adapters";
 import {
   ORG_COMPANY1,
@@ -432,6 +433,7 @@ beforeAll(async () => {
     health: new CircuitBook(config.circuit),
     meter: meter as unknown as MeterPort,
     providerSwitches: allProvidersOn(),
+    runAudit: createInMemoryRunAuditStore(),
   };
   deps = {
     ...production,
@@ -539,8 +541,8 @@ describe(`T-402 cross-tenant bait at the chat boundary — ${LABEL}`, () => {
   it("control: the bait is live — a company1 member asking the same question is answered from the company1 document", async () => {
     const turn = await ask(COMPANY1, "idem-bait-0001", BAIT_QUESTION);
 
-    await expect(outcomes[0]).resolves.toMatchObject({ kind: "delivered", status: "answered", persisted: true });
-    expect(turn.answer.status).toBe("answered");
+    await expect(outcomes[0]).resolves.toMatchObject({ kind: "delivered", status: "partial", persisted: true });
+    expect(turn.answer.status).toBe("partial");
     expect(turn.raw).toContain(C1_TEXT);
     expect(turn.raw).toContain(C1_VERSION);
     expect(provider.calls).toHaveLength(1);
@@ -555,8 +557,8 @@ describe(`T-402 cross-tenant bait at the chat boundary — ${LABEL}`, () => {
   it("control: a company2 member is answered from company2's own document, through the same search and gateway", async () => {
     const turn = await ask(COMPANY2, "idem-bait-0002", OWN_QUESTION);
 
-    await expect(outcomes[0]).resolves.toMatchObject({ kind: "delivered", status: "answered", persisted: true });
-    expect(turn.answer.status).toBe("answered");
+    await expect(outcomes[0]).resolves.toMatchObject({ kind: "delivered", status: "partial", persisted: true });
+    expect(turn.answer.status).toBe("partial");
     expect(turn.raw).toContain(C2_TEXT);
     expect(provider.calls).toHaveLength(1);
     for (const needle of COMPANY1_NEEDLES) expect(`${turn.raw}${provider.calls[0]}`, needle).not.toContain(needle);
@@ -616,7 +618,9 @@ describe(`T-402 cross-tenant bait at the chat boundary — ${LABEL}`, () => {
     expect(turn.answer.refusalKey).toBe("unavailable");
     expect(searchCalls().slice(0, 2).map((call) => call.status)).toEqual([503, 503]);
     expectNothingOfCompany1(turn);
-    expect(turn.raw).not.toMatch(/503|28000|42501|synthetic/i);
+    expect(turn.raw.replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, "")).not.toMatch(
+      /503|28000|42501|synthetic/i,
+    );
     expect(provider.calls).toHaveLength(0);
     expect(meter.reserveCalls).toHaveLength(0);
     // And it does not read as the empty answer.

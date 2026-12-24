@@ -33,6 +33,10 @@
 /scripts/check-release-preflight.mjs @wyu610
 /scripts/release-preflight.mjs       @wyu610
 /scripts/workers-rollback.mjs        @wyu610
+# The staging trial publication script: its pinned hash decides which project can be written to (#735 E1).
+/scripts/publish-staging-trial.mjs   @wyu610
+# The TLS options that script and the other owner scripts connect with (#873).
+/scripts/owner-db.mjs                @wyu610
 /AGENTS.md                     @wyu610
 /wrangler.jsonc                @wyu610
 /docs/plan/                    @wyu610

@@ -3,6 +3,12 @@
 Lane: 1 · Week: 2 · Protected: no · Depends on: T-103, T-104, T-114, T-115 · Status: in progress (wyuinline, handed over from wyu610 by the owner on 2026-12-22; the [#682](https://github.com/TerraOI/TerraOI/issues/682) fix, no rating on an unsaved refusal, sent as a `withheld` event, merged as [#702](https://github.com/TerraOI/TerraOI/pull/702); [#659](https://github.com/TerraOI/TerraOI/issues/659) merged as #664 and #665; both halves of [#679](https://github.com/TerraOI/TerraOI/issues/679) merged as #742 and #722) — slice: history/resume and evidence panel; open: the expert picker, in draft as [#795](https://github.com/TerraOI/TerraOI/pull/795) with T-117 PR-8, and the citation open route, whose SQL ([#568](https://github.com/TerraOI/TerraOI/pull/568)) and server library ([#734](https://github.com/TerraOI/TerraOI/pull/734)) are merged ([#296](https://github.com/TerraOI/TerraOI/issues/296) ruled 2026-12-05)
 Plan refs: §9.1, §9.3, §4.4, §6.2, §8.2, §16 (chat and white-label rows); F17, F23, F24, F29 (picker half)
 
+## Supervisor rulings to apply (2026-12-24)
+[#681 ruling](https://github.com/TerraOI/TerraOI/issues/681#issuecomment-8039000759), screen half; the route half is in [T-104](./T-104-chat-skeleton.md).
+- **Past 2,000 characters the chat screen shows the count and turns off Ask.** It never cuts pasted text, so the box has no `maxlength`.
+- The page passes the limit to the panel, because the module that holds it is server code.
+- **Tests first:** the screen keeps the full pasted text.
+
 ## Supervisor rulings to apply (2026-12-22)
 [#679 ruling](https://github.com/TerraOI/TerraOI/issues/679#issuecomment-7965055529), reader half. These supersede anything below that disagrees. **Merged** as [#742](https://github.com/TerraOI/TerraOI/pull/742) on 2026-12-22, before [T-104](./T-104-chat-skeleton.md)'s migration ([#722](https://github.com/TerraOI/TerraOI/pull/722)) as ruled. This packet may edit `src/platform/chat/store.ts`, `transcript.ts` and their tests for it.
 - **`store.ts` accepts `userMessageId`** on the history's run object, optional and nullable.

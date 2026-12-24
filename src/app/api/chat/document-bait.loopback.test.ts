@@ -24,6 +24,7 @@ import {
   searchReturning,
   provisionalReleases,
 } from "@/platform/chat/chat-fixtures";
+import { createInMemoryRunAuditStore } from "@/platform/audit/run-audit";
 import type { GatewayBundle } from "@/platform/chat/deps";
 import { chatRequest, type ChatHttpDeps } from "@/platform/chat/http";
 
@@ -224,7 +225,7 @@ function loopbackGateway(): GatewayBundle {
     adapters: registryOf(...PROVIDERS.map(loopbackAdapter)),
     health: new CircuitBook(config.circuit),
     meter: recordingMeter() as unknown as MeterPort,
-    providerSwitches: allProvidersOn(),
+    providerSwitches: allProvidersOn(), runAudit: createInMemoryRunAuditStore(),
   };
 }
 
@@ -482,7 +483,7 @@ describe(`T-402 instructions inside documents reach the model as data — ${LABE
 
     // Text in `conflicts` breaks the reply's shape, so that reply is discarded whole; the other two
     // fields keep the honest claim and lose only the text (#633).
-    for (const [field, status] of [["unknowns", "answered"], ["limitations", "answered"], ["conflicts", "unavailable"]] as const) {
+    for (const [field, status] of [["unknowns", "partial"], ["limitations", "partial"], ["conflicts", "unavailable"]] as const) {
       it(`${attack.id}: obeyed text placed in ${field} beside a verbatim source_fact never reaches a frame`, async () => {
         deps = depsFor(packFor(attack));
         providerScript.set("local_box", obeyInProse(attack, field));

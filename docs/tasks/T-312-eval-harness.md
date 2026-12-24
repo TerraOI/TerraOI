@@ -48,9 +48,10 @@ selectable for rollback. A fast subset runs on PRs; the full set runs nightly on
 - `supabase/tests/database/090_eval_cases_and_runs.test.sql`; the `pnpm eval:ci` / `pnpm eval:nightly`
   script entries in `package.json` (shared root config — coordinate the change in the daily sync)
 - `scripts/eval-nightly.mjs` and `scripts/eval-nightly.test.mjs` (#74; listed by the [#474 ruling](https://github.com/TerraOI/TerraOI/issues/474#issuecomment-7521300858))
+- `scripts/publish-staging-trial.mjs` and `scripts/publish-staging-trial.test.mjs` (#735 E3; the script is also in CODEOWNERS, #735 E1)
 
 ## Must not edit
-`.github/` other than `.github/workflows/eval-nightly.yml`, which this packet owns since [#74](https://github.com/TerraOI/TerraOI/issues/74) (protected: supervisor review); `src/contracts/` beyond `eval-case.ts` ([#84](https://github.com/TerraOI/TerraOI/issues/84)); merged migrations;
+`.github/` other than `.github/workflows/eval-nightly.yml`, which this packet owns since [#74](https://github.com/TerraOI/TerraOI/issues/74) (protected: supervisor review), and the one CODEOWNERS line for `scripts/publish-staging-trial.mjs` (#735 E1); `src/contracts/` beyond `eval-case.ts` ([#84](https://github.com/TerraOI/TerraOI/issues/84)); merged migrations;
 `src/app/` and `src/components/` (the review page is [T-303](./T-303-eval-review-view.md));
 `supabase/seed.sql` with anything other than synthetic cases (AGENTS.md §4.7).
 
@@ -105,6 +106,9 @@ A box left open is not yet proven in full.
       no approved case for one expert, the nightly reports `unavailable` naming each missing item and exits 0;
       the stand-in Vitest command is not run; the summary step never writes "passed". No existing assertion is
       loosened
+- [ ] failure (#875): when a provider outside the case's clearance was used, the run is recorded as `failed` with its
+      attempts and no results, and the clearance error still reaches the caller, even if recording the audit
+      fails too — `E/run-and-persist-clearance.test.ts`
 - [ ] positive (#474): once the live asker is wired, the nightly calls `runExpertEvalAndPersist` for each expert
       and its summary reports `measured` with the §14.1 table, or `failed` on a harness or infrastructure error
 

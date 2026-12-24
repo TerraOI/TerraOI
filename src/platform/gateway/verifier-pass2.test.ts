@@ -58,6 +58,7 @@ const EVIDENCE: RunEvidence[] = [
     sourceVersionId: VERSION,
     text: "Calibrate the antenna before every survey flight.",
     dataClass: "internal",
+    authority: "manual",
   },
 ];
 
@@ -197,7 +198,7 @@ describe("createSemanticVerifier", () => {
       verifyChain: ["local_box", "claude", "workers_ai", "deepseek", "openrouter"],
     });
 
-    const { verdicts } = await port.verify({
+    const { verdicts, notRun } = await port.verify({
       claims: [chunkClaim("c1", "Calibration is required.", "Calibrate the antenna")],
       evidence: EVIDENCE,
       route: CONFIDENTIAL_ROUTE,
@@ -210,9 +211,8 @@ describe("createSemanticVerifier", () => {
     expect(h.adapters.get("openrouter")!.calls).toHaveLength(0);
     // Issue #9: the box has no F35-recorded verifier model, so it never verifies.
     expect(h.adapters.get("local_box")!.calls).toHaveLength(0);
-    expect(verdicts).toEqual([
-      { claimId: "c1", status: "unsupported", reason: "verifier_unavailable" },
-    ]);
+    expect(verdicts).toEqual([]);
+    expect(notRun).toBe("verifier_unavailable");
   });
 
   it("the composing model is never its own verifier: Claude composed, so nothing verifies", async () => {
@@ -224,7 +224,7 @@ describe("createSemanticVerifier", () => {
       composedWith: { providerKey: "claude", model: "hosted-gamma" },
       verifyChain: ["claude"],
     });
-    const { verdicts } = await port.verify({
+    const { verdicts, notRun } = await port.verify({
       claims: [chunkClaim("c1", "Calibration is required.", "Calibrate the antenna")],
       evidence: EVIDENCE,
       route: INTERNAL_ROUTE,
@@ -232,7 +232,8 @@ describe("createSemanticVerifier", () => {
       composedWith: { providerKey: "claude", model: "hosted-gamma" },
     });
     expect(h.adapters.get("claude")!.calls).toHaveLength(0);
-    expect(verdicts[0]?.status).toBe("unsupported");
+    expect(verdicts).toEqual([]);
+    expect(notRun).toBe("verifier_unavailable");
   });
 
   it("the composer named on the call wins over the one fixed at construction (supervisor round 1 on #284)", async () => {
@@ -244,7 +245,7 @@ describe("createSemanticVerifier", () => {
       ...META_BASE,
       verifyChain: ["claude"],
     });
-    const { verdicts } = await port.verify({
+    const { verdicts, notRun } = await port.verify({
       claims: [chunkClaim("c1", "Calibration is required.", "Calibrate the antenna")],
       evidence: EVIDENCE,
       route: INTERNAL_ROUTE,
@@ -253,7 +254,8 @@ describe("createSemanticVerifier", () => {
       composePass: 2,
     });
     expect(h.adapters.get("claude")!.calls).toHaveLength(0);
-    expect(verdicts[0]?.status).toBe("unsupported");
+    expect(verdicts).toEqual([]);
+    expect(notRun).toBe("verifier_unavailable");
   });
 
   it("a verifier below minVerifierTier is skipped rather than trusted", async () => {
@@ -272,7 +274,7 @@ describe("createSemanticVerifier", () => {
       minVerifierTier: "large",
       verifyChain: ["claude"],
     });
-    const { verdicts } = await port.verify({
+    const { verdicts, notRun } = await port.verify({
       claims: [chunkClaim("c1", "Calibration is required.", "Calibrate the antenna")],
       evidence: EVIDENCE,
       route: INTERNAL_ROUTE,
@@ -280,7 +282,8 @@ describe("createSemanticVerifier", () => {
       composedWith: META_BASE.composedWith,
     });
     expect(h.adapters.get("claude")!.calls).toHaveLength(0);
-    expect(verdicts[0]?.status).toBe("unsupported");
+    expect(verdicts).toEqual([]);
+    expect(notRun).toBe("verifier_unavailable");
   });
 
   it("a claim whose cited spans resolve to nothing is unsupported without asking a model", async () => {
@@ -302,7 +305,7 @@ describe("createSemanticVerifier", () => {
     expect(verdicts).toEqual([{ claimId: "c1", status: "unsupported", reason: "no_cited_span" }]);
   });
 
-  it("malformed verifier output fails closed as unsupported (does not crash)", async () => {
+  it("malformed verifier output is an outage, not a verdict (does not crash)", async () => {
     const h = harness({
       claude: [answered("not-json-at-all", "hosted-gamma")],
     });
@@ -311,14 +314,15 @@ describe("createSemanticVerifier", () => {
       verifyChain: ["claude"],
     });
 
-    const { verdicts } = await port.verify({
+    const { verdicts, notRun } = await port.verify({
       claims: [chunkClaim("c1", "Calibration is required.", "Calibrate the antenna")],
       evidence: EVIDENCE,
       route: INTERNAL_ROUTE,
       tenantPolicy: undefined,
       composedWith: META_BASE.composedWith,
     });
-    expect(verdicts[0]?.status).toBe("unsupported");
+    expect(verdicts).toEqual([]);
+    expect(notRun).toBe("verifier_unavailable");
   });
 });
 
@@ -334,6 +338,7 @@ const TWO_CHUNKS: RunEvidence[] = [
     sourceVersionId: VERSION,
     text: "Ground the aircraft before removing the payload bay.",
     dataClass: "internal",
+    authority: "manual",
   },
 ];
 
@@ -424,7 +429,7 @@ describe("pass 2 verifies the summary (#457 ruling §1.2)", () => {
     expect(result.summaryVerdict).toBeUndefined();
   });
 
-  it("an unavailable verifier fails the summary closed along with the claims", async () => {
+  it("an unavailable verifier gives the summary no verdict, like the claims (#549)", async () => {
     const h = harness({ claude: [failed("connection")] });
     const port = createSemanticVerifier(h.deps, { ...META_BASE, verifyChain: ["claude"] });
     const result = await port.verify({
@@ -435,7 +440,9 @@ describe("pass 2 verifies the summary (#457 ruling §1.2)", () => {
       composedWith: META_BASE.composedWith,
       summary: SUMMARY,
     });
-    expect(result.summaryVerdict).toEqual({ status: "unsupported", reason: "verifier_unavailable" });
+    expect(result.notRun).toBe("verifier_unavailable");
+    expect(result.verdicts).toEqual([]);
+    expect(result.summaryVerdict).toBeUndefined();
     expect(result.verifiedBy).toBeNull();
   });
 });
@@ -501,11 +508,10 @@ describe("malformed or off-schema verifier output advances to the next verify pr
     expect(result.verifiedBy?.model).toBe("hosted-beta-v");
   });
 
-  it("both providers malformed → every claim unsupported, no verifier recorded, no throw", async () => {
+  it("both providers malformed → no verdicts, no verifier recorded, no throw", async () => {
     const { result } = await run("not-json-at-all", JSON.stringify({ verdicts: "nope" }));
-    expect(result.verdicts).toEqual([
-      { claimId: "c1", status: "unsupported", reason: "verifier_unavailable" },
-    ]);
+    expect(result.verdicts).toEqual([]);
+    expect(result.notRun).toBe("verifier_unavailable");
     expect(result.verifiedBy).toBeNull();
     expect(result.attempts).toHaveLength(2);
     expect(result.attempts.every((attempt) => attempt.outcome === "invalid_output")).toBe(true);
@@ -516,7 +522,7 @@ describe("a verdict that contradicts itself verifies nothing (issue #634)", () =
   it.each([
     ["unsupported then supported", "unsupported", "supported"],
     ["supported then unsupported", "supported", "unsupported"],
-  ])("status given twice, %s, leaves the claim unsupported", async (_order, first, second) => {
+  ])("status given twice, %s, is no verdict at all", async (_order, first, second) => {
     const h = harness({
       claude: [
         answered(
@@ -533,9 +539,8 @@ describe("a verdict that contradicts itself verifies nothing (issue #634)", () =
       tenantPolicy: undefined,
       composedWith: META_BASE.composedWith,
     });
-    expect(result.verdicts).toEqual([
-      { claimId: "c1", status: "unsupported", reason: "verifier_unavailable" },
-    ]);
+    expect(result.verdicts).toEqual([]);
+    expect(result.notRun).toBe("verifier_unavailable");
     expect(result.attempts[0]?.outcome).toBe("invalid_output");
   });
 });
@@ -585,7 +590,7 @@ describe("pass 2 calls only what the run's verifier route made eligible (#532)",
     expect(result.verdicts).toEqual([{ claimId: "c1", status: "supported" }]);
   });
 
-  it("nothing eligible left: every claim and the summary fail closed and no call is made", async () => {
+  it("nothing eligible left: pass 2 reports that it did not run, with no verdicts and no call", async () => {
     const h = harness({ claude: [answered(SUPPORTED, "hosted-gamma")] });
     const port = createSemanticVerifier(h.deps, { ...META_BASE, verifyChain: ["claude"] });
     const result = await port.verify({
@@ -597,8 +602,9 @@ describe("pass 2 calls only what the run's verifier route made eligible (#532)",
       summary: "Calibrate first.",
     });
     expect(h.adapters.get("claude")!.calls).toHaveLength(0);
-    expect(result.verdicts).toEqual([{ claimId: "c1", status: "unsupported", reason: "no_eligible_verifier" }]);
-    expect(result.summaryVerdict).toEqual({ status: "unsupported", reason: "no_eligible_verifier" });
+    expect(result.notRun).toBe("no_eligible_verifier");
+    expect(result.verdicts).toEqual([]);
+    expect(result.summaryVerdict).toBeUndefined();
     expect(result.verifiedBy).toBeNull();
     expect(result.attempts).toEqual([]);
   });
@@ -627,7 +633,8 @@ describe("pass 2 calls only what the run's verifier route made eligible (#532)",
       composedWith: META_BASE.composedWith,
     });
     expect(h.adapters.get("workers_ai")!.calls).toHaveLength(0);
-    expect(result.verdicts[0]?.status).toBe("unsupported");
+    expect(result.verdicts).toEqual([]);
+    expect(result.notRun).toBe("verifier_unavailable");
   });
 
   it("a route below a cited span's data class cannot carry that span to a provider not cleared for it", async () => {
@@ -653,7 +660,8 @@ describe("pass 2 calls only what the run's verifier route made eligible (#532)",
       composedWith: META_BASE.composedWith,
     });
     expect(h.adapters.get("workers_ai")!.calls).toHaveLength(0);
-    expect(result.verdicts[0]?.status).toBe("unsupported");
+    expect(result.verdicts).toEqual([]);
+    expect(result.notRun).toBe("verifier_unavailable");
     expect(result.verifiedBy).toBeNull();
   });
 
@@ -771,7 +779,6 @@ describe("a ledger fault during pass 2 is not a verdict on the claims (issue #60
     tenantPolicy: undefined,
     composedWith: META_BASE.composedWith,
   };
-  const UNSUPPORTED = [{ claimId: "c1", status: "unsupported", reason: "verifier_unavailable" }];
 
   it("a rejected reconcile makes verify() reject, without the ledger's own text", async () => {
     const h = harness({
@@ -787,12 +794,13 @@ describe("a ledger fault during pass 2 is not a verdict on the claims (issue #60
     expect((error as Error).message).not.toContain("synthetic ledger text");
   });
 
-  it("a refused reserve still fails closed as unsupported (#549)", async () => {
+  it("a refused reserve is an outage: no verdicts, and the run goes on (#549)", async () => {
     const h = harness({ claude: [failed("connection")] });
     h.deps.meter.reserve = () => Promise.reject(new Error("synthetic refusal"));
     const port = createSemanticVerifier(h.deps, { ...META_BASE, verifyChain: ["claude"] });
     const result = await port.verify(VERIFY_INPUT);
-    expect(result.verdicts).toEqual(UNSUPPORTED);
+    expect(result.verdicts).toEqual([]);
+    expect(result.notRun).toBe("verifier_unavailable");
     expect(result.attempts).toEqual([]);
   });
 
@@ -807,7 +815,40 @@ describe("a ledger fault during pass 2 is not a verdict on the claims (issue #60
       verifyChain: ["claude", "workers_ai"],
     });
     const result = await port.verify(VERIFY_INPUT);
-    expect(result.verdicts).toEqual(UNSUPPORTED);
+    expect(result.verdicts).toEqual([]);
+    expect(result.notRun).toBe("verifier_unavailable");
     expect(result.attempts).toMatchObject([{ providerKey: "claude", reconciled: "released" }]);
+  });
+});
+
+describe("an outage is not a verdict (#549 ruling)", () => {
+  const verifyWith = (claude: AdapterCallOutcome) => {
+    const h = harness({ claude: [claude] });
+    return createSemanticVerifier(h.deps, { ...META_BASE, verifyChain: ["claude"] }).verify({
+      claims: [chunkClaimOn("c1", "chk-0001", "Calibrate the antenna"), chunkClaimOn("c2", "chk-gone", "Calibrate the antenna")],
+      evidence: EVIDENCE,
+      route: INTERNAL_ROUTE,
+      tenantPolicy: undefined,
+      composedWith: META_BASE.composedWith,
+      summary: "Calibrate first.",
+    });
+  };
+
+  it("during an outage only a claim with no cited span has a verdict: it never needed a model", async () => {
+    const result = await verifyWith(failed("connection"));
+    expect(result.notRun).toBe("verifier_unavailable");
+    expect(result.verdicts).toEqual([{ claimId: "c2", status: "unsupported", reason: "no_cited_span" }]);
+    expect(result.summaryVerdict).toBeUndefined();
+    expect(result.attempts).toHaveLength(1);
+  });
+
+  it("a real reply that leaves out a verdict still fails that claim and the summary closed", async () => {
+    const result = await verifyWith(answered(JSON.stringify({ verdicts: [] }), "hosted-gamma"));
+    expect(result.notRun).toBeUndefined();
+    expect(result.verdicts).toEqual([
+      { claimId: "c1", status: "unsupported", reason: "missing_verdict" },
+      { claimId: "c2", status: "unsupported", reason: "no_cited_span" },
+    ]);
+    expect(result.summaryVerdict).toEqual({ status: "unsupported", reason: "missing_verdict" });
   });
 });

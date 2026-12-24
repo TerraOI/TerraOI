@@ -29,8 +29,8 @@ import type { ProviderSwitchState } from "./provider-switch";
 export interface HealthReader {
   /** Circuit state at `nowMs`; anything but `available` removes the provider from the chain. */
   availability(providerKey: ProviderKey, nowMs: number): "available" | "circuit_open" | "unhealthy";
-  /** F38 quota window state — (c) of chain walking, tracked separately from the circuit. */
-  quotaExhausted(providerKey: ProviderKey): boolean;
+  /** F38 quota window state at `nowMs` — (c) of chain walking, tracked separately from the circuit. */
+  quotaExhausted(providerKey: ProviderKey, nowMs: number): boolean;
 }
 
 /** Which providers this deployment can actually reach (an adapter is registered for them). */
@@ -196,7 +196,7 @@ export function selectModelRoute(request: RouteRequest, deps: RouteDeps): RouteD
       skipped.push({ providerKey, reason: "unhealthy" });
       return;
     }
-    if (health.quotaExhausted(providerKey)) {
+    if (health.quotaExhausted(providerKey, request.nowMs)) {
       skipped.push({ providerKey, reason: "quota_exhausted" });
       return;
     }

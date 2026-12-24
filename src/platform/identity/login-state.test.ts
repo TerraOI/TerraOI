@@ -1,3 +1,5 @@
+import { createHmac } from "node:crypto";
+
 import { describe, expect, it } from "vitest";
 
 import { clearedCookie, serializeSetCookie } from "./cookie";
@@ -8,15 +10,15 @@ import {
   createLoginState,
   verifyLoginState,
 } from "./login-state";
-import { signToken, type TokenClaims } from "./signed-token";
+import { signToken, verifyToken, type TokenClaims } from "./signed-token";
 
 const SECRET = "synthetic-test-secret-not-a-real-key-0000000000";
 const NOW = 1_800_000_000;
 const HOST_A = "company1.terraoi.app";
 const HOST_B = "company2.terraoi.app";
 
-// The PKCE `code_verifier` travels inside the signed login-state cookie: HttpOnly (no browser
-// script reads it), HMAC-signed (a client cannot swap its own), host-bound, single-use, and typed
+// The PKCE `code_verifier` is derived from the login state's host and nonce under the server's key and
+// is never in the cookie (#625). The state itself is HMAC-signed, host-bound, single-use, and typed
 // `login_state` so no other token can pose as the carrier — or be posed as one by it.
 describe("the PKCE carrier is the login state and nothing else", () => {
   it("hands back the verifier only for a matching, host-correct state", async () => {
@@ -56,12 +58,11 @@ describe("the PKCE carrier is the login state and nothing else", () => {
     }
   });
 
-  it("a login state with no verifier is refused instead of passed on empty", async () => {
-    const nonce = "n".repeat(43);
-    const token = await signToken({ typ: "login_state", jti: nonce, host: HOST_A, iat: NOW, exp: NOW + 60 }, SECRET);
+  it("a login state with no nonce to derive from is refused instead of passed on empty", async () => {
+    const token = await signToken({ typ: "login_state", host: HOST_A, iat: NOW, exp: NOW + 60 }, SECRET);
     const check = await verifyLoginState({
       cookieHeader: `__Host-toi_login_state=${token}`,
-      presentedState: nonce,
+      presentedState: "n".repeat(43),
       host: HOST_A,
       secret: SECRET,
       now: NOW,
@@ -83,6 +84,74 @@ describe("the PKCE carrier is the login state and nothing else", () => {
       now: NOW,
     });
     expect(asState.ok).toBe(false);
+  });
+});
+
+// #625: the cookie is signed but readable, so a verifier inside it let its holder pair this state with a
+// provider sign-in this server never started.
+describe("the PKCE verifier is derived on the server and never leaves in the cookie", () => {
+  /** The verifier the callback gets for a state with exactly this host and nonce. */
+  async function verifierFor(input: { host: string; nonce: string; secret?: string; claims?: TokenClaims }): Promise<string> {
+    const secret = input.secret ?? SECRET;
+    const token = await signToken({ typ: "login_state", jti: input.nonce, host: input.host, ...input.claims, iat: NOW, exp: NOW + 60 }, secret);
+    const check = await verifyLoginState({
+      cookieHeader: `__Host-toi_login_state=${token}`,
+      presentedState: input.nonce,
+      host: input.host,
+      secret,
+      now: NOW,
+    });
+    if (!check.ok) throw new Error(`login state refused: ${check.reason}`);
+    return check.codeVerifier;
+  }
+  const NONCE = "n".repeat(43);
+
+  it("the decoded cookie contains no verifier, whichever flow or provider the state is for", async () => {
+    for (const kind of [{}, { flow: "recovery" }, { provider: "entra" }] as const) {
+      const state = await createLoginState({ host: HOST_A, secret: SECRET, now: NOW, secureTransport: true, ...kind });
+      const claims = await verifyToken(state.cookie.value, SECRET);
+      expect(claims).toEqual({ typ: "login_state", jti: state.nonce, host: HOST_A, ...kind, iat: NOW, exp: NOW + LOGIN_STATE_TTL_SECONDS });
+      expect(Object.values(claims ?? {})).not.toContain(state.codeVerifier);
+      expect(state.cookie.value).not.toContain(state.codeVerifier);
+    }
+  });
+
+  it("is an HMAC over the purpose label, the host and the nonce, and a valid RFC 7636 verifier", async () => {
+    const expected = createHmac("sha256", SECRET)
+      .update(JSON.stringify(["terraoi:login-state:pkce-verifier:v1", HOST_A, NONCE]))
+      .digest("base64url");
+    expect(await verifierFor({ host: HOST_A, nonce: NONCE })).toBe(expected);
+    expect(expected).toMatch(/^[A-Za-z0-9._~-]{43,128}$/);
+  });
+
+  it("a changed nonce, host or key gives a different verifier", async () => {
+    const verifiers = [
+      await verifierFor({ host: HOST_A, nonce: NONCE }),
+      await verifierFor({ host: HOST_A, nonce: "m".repeat(43) }),
+      await verifierFor({ host: HOST_B, nonce: NONCE }),
+      await verifierFor({ host: HOST_A, nonce: NONCE, secret: `${SECRET}-next` }),
+    ];
+    expect(new Set(verifiers).size).toBe(verifiers.length);
+  });
+
+  it("ignores a `pkce` claim, such as one in a state issued before the deploy", async () => {
+    const legacy = "synthetic-verifier-000000000000000000000000000";
+    const verifier = await verifierFor({ host: HOST_A, nonce: NONCE, claims: { pkce: legacy } });
+    expect(verifier).toBe(await verifierFor({ host: HOST_A, nonce: NONCE }));
+  });
+
+  // `IDENTITY_SESSION_KEY` has no previous-key binding, so a rotation ends the sign-ins in progress at
+  // the signature check. No verifier is ever derived under a key the state was not signed with.
+  it("a state signed with a replaced key is refused before any verifier is derived", async () => {
+    const state = await createLoginState({ host: HOST_A, secret: SECRET, now: NOW, secureTransport: true });
+    const check = await verifyLoginState({
+      cookieHeader: `${state.cookie.name}=${state.cookie.value}`,
+      presentedState: state.nonce,
+      host: HOST_A,
+      secret: `${SECRET}-next`,
+      now: NOW,
+    });
+    expect(check).toEqual({ ok: false, reason: "bad_signature" });
   });
 });
 

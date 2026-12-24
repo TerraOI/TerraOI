@@ -1,5 +1,7 @@
 import { type DataClass, maxDataClass } from "@/contracts/data-class";
 
+import { isTableRange } from "./artifact-mapper";
+
 /**
  * T-113 step 4 of plan §7.2: extracted text becomes stable, located chunks.
  *
@@ -58,6 +60,8 @@ export interface ChunkerInput {
   inputClasses?: readonly DataClass[];
   /** Packing target, not a hard word count; see the module header for why it is configurable. */
   maxChars?: number;
+  /** Over this many chunks, the text is packed again with a larger target, up to 8 times `maxChars` (#534). */
+  maxChunks?: number;
   /** Whole-document text (page attribution unknown). */
   text?: string;
   /** Preferred when the extractor returned pages, because it keeps the F12 page locator. */
@@ -160,6 +164,8 @@ function isTableSeparator(line: string): boolean {
 
 /** Split one page's text into structure-aware blocks. Blank lines end a block. */
 function blocksOfPage(source: string, loc: Locator): Block[] {
+  // A row range's artifact is already one unit: whole, its rows keep their header and their range (#534).
+  if (isTableRange(loc.table)) return [{ kind: "table", level: 0, title: "", lines: [source], loc }];
   const lines = source.replace(/\r\n?/g, "\n").split("\n");
   const blocks: Block[] = [];
   let paragraph: string[] = [];
@@ -321,6 +327,23 @@ export async function chunkExtractedText(input: ChunkerInput): Promise<Chunk[]> 
   }
 
   const dataClass = maxDataClass([input.dataClass, ...(input.inputClasses ?? [])]);
+  let chunks = packBlocks(blocks, maxChars, dataClass);
+  for (let factor = 2; factor <= 8 && chunks.length > (input.maxChunks ?? Infinity); factor *= 2) {
+    chunks = packBlocks(blocks, Math.min(maxChars * factor, SCHEMA_BODY_TEXT_MAX_CHARS), dataClass);
+  }
+
+  const out: Chunk[] = [];
+  for (const chunk of chunks) {
+    out.push({
+      chunkId: await deterministicChunkId(sourceVersionId, input.parserGeneration, chunk.ordinal, chunk.text),
+      ...chunk,
+    });
+  }
+  return out;
+}
+
+/** Packs blocks into chunks of about `maxChars`, in document order. */
+function packBlocks(blocks: readonly Block[], maxChars: number, dataClass: DataClass): Omit<Chunk, "chunkId">[] {
   const chunks: Omit<Chunk, "chunkId">[] = [];
   let draft: Draft | null = null;
   const trail: { level: number; title: string }[] = [];
@@ -366,8 +389,9 @@ export async function chunkExtractedText(input: ChunkerInput): Promise<Chunk[]> 
     }
     const blockText = block.lines.join("\n");
     // A chunk never straddles a page or a section, so its stored locator is the locator of every
-    // line in it. A table change does not flush (XLSX chunk sizing is T-403/T-212 tuning); a chunk
-    // whose blocks disagree on the table simply carries no table key.
+    // line in it. A cell change does not flush (XLSX chunk sizing is T-403/T-212 tuning); a chunk
+    // whose blocks disagree on the table simply carries no table key. A row range is never mixed.
+    if (draft && draft.table !== block.loc.table && (isTableRange(draft.table) || isTableRange(block.loc.table))) flush();
     if (draft && (draft.page !== block.loc.page || draft.section !== block.loc.section)) flush();
     if (draft && draft.size + blockText.length + 1 > maxChars) flush();
     if (!draft) {
@@ -386,13 +410,5 @@ export async function chunkExtractedText(input: ChunkerInput): Promise<Chunk[]> 
     draft.size += blockText.length + 1;
   }
   flush();
-
-  const out: Chunk[] = [];
-  for (const chunk of chunks) {
-    out.push({
-      chunkId: await deterministicChunkId(sourceVersionId, input.parserGeneration, chunk.ordinal, chunk.text),
-      ...chunk,
-    });
-  }
-  return out;
+  return chunks;
 }

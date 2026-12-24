@@ -1,8 +1,19 @@
 import { Answer, type Answer as AnswerValue, type RefusalKey } from "@/contracts/answer";
 import type { DataClass } from "@/contracts/data-class";
+import type { ProviderKey } from "@/contracts/keys";
 import type { ChatRequest, ProgressEvent } from "@/contracts/chat";
 import type { TenantContext } from "@/contracts/tenant-context";
 import { composeAnswer, type ComposeAudit, type EvidencePackEntry } from "@/platform/agents/compose";
+import {
+  answerFingerprint,
+  commitVerifiedRun,
+  recordRunOutcome,
+  type CommitRunResult,
+  type RunAuditStore,
+  type RunDeliveryOutcome,
+  type RunRefusalMarker,
+} from "@/platform/audit/run-audit";
+import { toRunAttemptAudits, type GatewayRunAuditMeta } from "@/platform/gateway/call";
 
 import type { ChatFrame } from "./envelope";
 import type {
@@ -17,7 +28,7 @@ import type {
 } from "./deps";
 import { QUESTION_DATA_CLASS } from "./deps";
 import type { LoadExpertRelease } from "@/platform/agents/expert-release-db";
-import { composePolicy, resolveExpertAccess, type ExpertAccess } from "./experts";
+import { composePolicy, findExpert, resolveExpertAccess, type ExpertAccess } from "./experts";
 import { CHAT_RPCS, type ChatStore, type StoreFailure, type StoredRun } from "./store";
 
 /**
@@ -51,23 +62,47 @@ export interface ChatRunDeps {
   store: ChatStore;
   search: CorpusSearch;
   gateway: GatewayBundle | null;
+  /**
+   * The run-audit store when no gateway is bound, so a run refused for want of a gateway is still
+   * committed (#810 E3). A bound gateway's own store is used instead, so attempts and commit share it.
+   */
+  runAudit?: RunAuditStore | null;
   /** Emission is push-based so a progress frame reaches the client while the run is still working. */
   emit: (frame: ChatFrame) => void;
   /** Injectable so a test and the audit agree on when something happened. */
   now?: () => Date;
   /** The catalog read (T-102c's `expert_grants` when it exists). */
   grants: (context: TenantContext) => Promise<readonly ExpertGrant[]>;
-  /** The published-release read over CONFIG_DB (#297 D-3); `null` when unbound, and the turn is unavailable. */
+  /**
+   * The published-release read over CONFIG_DB (#297 D-3); `null` when unbound, and the turn is
+   * unavailable. It is read again before an answer with claims is delivered (#811).
+   */
   loadRelease: LoadExpertRelease | null;
   /** Read just before the answer is persisted as delivered: policy revision and tenant switch (T-214, T-304). */
   recheck: PreDeliveryRecheck;
+  /** The one limit on every read made before delivery; `RECHECK_TIMEOUT_MS` unless a test says otherwise. */
+  recheckTimeoutMs?: number;
+  /** How long one run-audit call may take; `AUDIT_CALL_TIMEOUT_MS` unless a test says otherwise. */
+  auditTimeoutMs?: number;
 }
+
+/** A run-audit call that has not answered by then has failed: a hung store must not hold the stream open. */
+export const AUDIT_CALL_TIMEOUT_MS = 5_000;
+
+/** The reads before delivery start together, and one that has not answered by then has failed (#811). */
+export const RECHECK_TIMEOUT_MS = 5_000;
 
 export type ChatRunOutcome =
   /** A frame was delivered; `persisted` says the durable write behind it succeeded. */
   | { kind: "delivered"; runId: string; status: AnswerValue["status"]; persisted: boolean; audit: ComposeAudit | null }
   /** The run stopped at a database answer, before or without an answer frame. */
   | { kind: "store_failure"; stage: ChatStoreStage; failure: StoreFailure; detail: string; runId: string | null }
+  /**
+   * The run audit could not be written, so nothing was stored or delivered but a claim-free template
+   * (#297 D-9). The run stays unfinished, and a replay of it executes nothing (#605).
+   * `compose_failed`: compose threw, so its attempts are not known and the ledger may lack a row.
+   */
+  | { kind: "audit_failure"; reason: Exclude<CommitRunResult, { ok: true }>["reason"] | "compose_failed"; runId: string }
   /** The employee may not use this expert, or narrowed to a project they may not use. */
   | { kind: "not_permitted"; key: Extract<ChatRefusalKey, "expert_not_permitted" | "out_of_scope"> };
 
@@ -128,21 +163,106 @@ function progress(
   return { kind: "progress", event: { type, runId, conversationId, emittedAt, ...extra } as ProgressEvent };
 }
 
-/** Why the pre-delivery re-check withholds the answer, or `null` when nothing changed. */
+/** `work`, or a rejection once `timeoutMs` has passed. The work itself is not cancelled. */
+async function within<T>(work: Promise<T>, timeoutMs: number, timedOut: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const limit = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error(timedOut)), timeoutMs);
+  });
+  try {
+    return await Promise.race([work, limit]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * The providers that answered a compose or verify call of the run, each once. One that was tried and
+ * failed gave the answer nothing. A composer whose claims the verifier then dropped did answer.
+ */
+function answeredProviders(audit: ComposeAudit | null): ProviderKey[] {
+  const attempts = audit === null ? [] : [...audit.composeAttempts, ...audit.verifyAttempts];
+  return [...new Set(attempts.filter((a) => a.outcome === "answered").map((a) => a.providerKey))];
+}
+
+/**
+ * Whether the expert and every provider behind an answer with claims are still switched on (T-304 box
+ * 6, #811). Rejects when either cannot be read, a missing port included. Both ports ask the database on
+ * each call and keep nothing. The release is read at the run's own version, so a newer one published
+ * mid-run changes nothing.
+ */
+async function sourcesStillOn(
+  context: TenantContext,
+  prepared: Pick<PreparedChat, "expert" | "serviceKey">,
+  audit: ComposeAudit | null,
+  deps: Pick<ChatRunDeps, "gateway" | "loadRelease">,
+): Promise<boolean> {
+  const { expert, serviceKey } = prepared;
+  const providers = answeredProviders(audit);
+  if (deps.gateway === null || providers.length === 0) throw new Error("claims with no provider behind them");
+  const [release, switches] = await Promise.all([
+    findExpert(context, { expertKey: expert.key, expertVersion: expert.version, serviceKey, projectIds: [] }, deps.loadRelease),
+    deps.gateway.providerSwitches.states(providers),
+  ]);
+  return release !== null && providers.every((key) => switches.get(key) === "on");
+}
+
+/**
+ * Why the pre-delivery re-check withholds the answer, or `null` when nothing changed. `sources` is
+ * `null` for an answer with no claims, which rests on no expert or provider. Both reads run at the same
+ * time, inside one limit.
+ */
 async function withholdReason(
   context: TenantContext,
   recheck: PreDeliveryRecheck,
-): Promise<"policy_changed" | "tenant_off" | "unreadable" | null> {
-  let state: Awaited<ReturnType<PreDeliveryRecheck>>;
-  try {
-    state = await recheck(context);
-  } catch {
-    return "unreadable";
+  sources: (() => Promise<boolean>) | null,
+  timeoutMs: number,
+): Promise<{ reason: "policy_changed" | "tenant_off" | "source_off" | "unreadable"; deliveredRevision: number } | null> {
+  const read = <T>(start: () => Promise<T>) =>
+    within((async () => start())(), timeoutMs, "pre-delivery read timed out").catch(() => null);
+  const [state, sourcesOn] = await Promise.all([read(() => recheck(context)), sources === null ? true : read(sources)]);
+  if (state === null) return { reason: "unreadable", deliveredRevision: context.policyRevision };
+  if (!Number.isInteger(state.policyRevision) || typeof state.tenantOn !== "boolean") {
+    return { reason: "unreadable", deliveredRevision: context.policyRevision };
   }
-  if (!Number.isInteger(state.policyRevision) || typeof state.tenantOn !== "boolean") return "unreadable";
-  if (state.policyRevision !== context.policyRevision) return "policy_changed";
-  if (!state.tenantOn) return "tenant_off";
+  if (state.policyRevision !== context.policyRevision) {
+    // The audit commit needs a positive revision; a non-positive one is recorded as the run's own.
+    const deliveredRevision = state.policyRevision > 0 ? state.policyRevision : context.policyRevision;
+    return { reason: "policy_changed", deliveredRevision };
+  }
+  if (!state.tenantOn) return { reason: "tenant_off", deliveredRevision: state.policyRevision };
+  if (sourcesOn !== true) {
+    return { reason: sourcesOn === null ? "unreadable" : "source_off", deliveredRevision: state.policyRevision };
+  }
   return null;
+}
+
+/**
+ * The marker a run that made no model call is committed with (#297 D-9). It is also given when a
+ * `no_evidence` or `unavailable` run did make calls; both stores accept that, and only need it for none.
+ */
+function refusalMarkerFor(answer: AnswerValue, budgetRefused: boolean): RunRefusalMarker | null {
+  if (answer.status !== "refused" && answer.status !== "unavailable") return null;
+  if (budgetRefused) return "budget_exhausted";
+  if (answer.refusalKey === "no_evidence") return "no_evidence";
+  if (answer.refusalKey === "unavailable") return "provider_unavailable";
+  return null;
+}
+
+/**
+ * `store` with a time limit on every call, for chat and for the gateway alike. A call past the limit
+ * rejects, which each caller already treats as a failed write. The call itself is not cancelled, so a
+ * late write can still land.
+ */
+function boundedAudit(store: RunAuditStore, timeoutMs: number): RunAuditStore {
+  const bounded = <T>(work: Promise<T>) => within(work, timeoutMs, "run audit call timed out");
+  return {
+    appendAttempt: (...args) => bounded(store.appendAttempt(...args)),
+    listAttempts: (...args) => bounded(store.listAttempts(...args)),
+    commit: (...args) => bounded(store.commit(...args)),
+    isCommitted: (...args) => bounded(store.isCommitted(...args)),
+    recordOutcome: (...args) => bounded(store.recordOutcome(...args)),
+  };
 }
 
 /** The search did not run to an end, so it says nothing about the corpus (ADR-0009 rule 2). */
@@ -360,6 +480,21 @@ export async function streamChat(input: ChatInput, prepared: PreparedChat, deps:
 
   let answer: AnswerValue;
   let audit: ComposeAudit | null = null;
+  // #297 D-9: the run audit lives on the gateway bundle. With no bundle, the independent store still
+  // commits the run (#810 E3). With neither, the claim-free template is stored as before.
+  const auditStore = deps.gateway === null ? (deps.runAudit ?? null) : deps.gateway.runAudit;
+  const runAudit: RunAuditStore | null =
+    auditStore === null ? null : boundedAudit(auditStore, deps.auditTimeoutMs ?? AUDIT_CALL_TIMEOUT_MS);
+  // Set when the ledger may lack a row for this run: then nothing may be committed or stored (7b).
+  let ledgerFault: "compose_failed" | "persist_failed" | null = null;
+  const expertVersions = [`${expert.key}@${expert.version}`];
+  const runAuditMeta: GatewayRunAuditMeta = {
+    expertKey: expert.key,
+    expertVersions,
+    corpusGenerations,
+    policyRevision: context.policyRevision,
+    policyRevisionDelivered: context.policyRevision,
+  };
 
   if (!searchFailed && packs.length === 0) {
     // No evidence: no model is dialled at all. `composeAnswer` makes exactly this choice
@@ -406,6 +541,7 @@ export async function streamChat(input: ChatInput, prepared: PreparedChat, deps:
           corpusGenerations,
           instruction,
           asOf: iso(now),
+          runAuditMeta,
         },
         {
           config: deps.gateway.config,
@@ -413,6 +549,8 @@ export async function streamChat(input: ChatInput, prepared: PreparedChat, deps:
           health: deps.gateway.health,
           meter: deps.gateway.meter,
           providerSwitches: deps.gateway.providerSwitches,
+          // Every call of the run appends its attempts here; the one commit is made below.
+          runAudit: runAudit ?? undefined,
           // The gateway's chain events become the employee's `tier_changed` frames; the gateway
           // already excludes provider and model identity from them (contracts/chat.ts:59-78).
           onProgress: (event: ProgressEvent) => deps.emit({ kind: "progress", event }),
@@ -422,7 +560,10 @@ export async function streamChat(input: ChatInput, prepared: PreparedChat, deps:
       audit = composed.audit;
     } catch {
       // A throw out of the pipeline is a fault in our own code or in the meter, never a licence to
-      // deliver whatever was in flight: the composed candidate stays undelivered (F22).
+      // deliver whatever was in flight: the composed candidate stays undelivered (F22). Its attempts
+      // are lost with it, and one may have spent a reservation, so the run ends as a failed audit (7b)
+      // rather than being committed over a ledger that may lack a row (#810 B2).
+      ledgerFault = "compose_failed";
       answer = templateAnswer(
         expert.key,
         expert.version,
@@ -437,14 +578,63 @@ export async function streamChat(input: ChatInput, prepared: PreparedChat, deps:
     }
   }
 
+  // 6a. Failed and ambiguous attempts go in the ledger too, so every spent reservation has a row
+  //     (#297 D-9). The gateway appends only for a call that answered; the store is idempotent on
+  //     `attemptId`, so the rows it already wrote are not written twice.
+  if (runAudit !== null && audit !== null && audit.matrixRevision !== null) {
+    try {
+      const attempts = [...audit.composeAttempts, ...audit.verifyAttempts];
+      for (const row of toRunAttemptAudits(attempts, audit.matrixRevision, iso(now))) {
+        await runAudit.appendAttempt(context.organisationId, run, row);
+      }
+    } catch {
+      ledgerFault = "persist_failed";
+    }
+  }
+
   // 7a. Re-check before delivery (plan §9.4, T-214 / T-304). The run was authorized under
   //     `context.policyRevision`; a bump (membership or project access removed mid-run) or a tenant
-  //     switched off means the composed answer must not be persisted as delivered or shown. A read we
-  //     cannot complete is treated as a change: fail closed. The run stays `running` for the sweep, as
-  //     on the `completeRun` refusal below.
-  const withheldBy = await withholdReason(context, deps.recheck);
+  //     switched off means the composed answer must not be persisted as delivered or shown. An answer
+  //     with claims also needs its expert and every provider that answered to be still on (#811). A
+  //     read we cannot complete in time is treated as a change: fail closed. The run stays `running`
+  //     for the sweep, as on the `completeRun` refusal below.
+  const commitAudit = (committed: AnswerValue, refusalMarker: RunRefusalMarker | null, policyRevisionDelivered: number) =>
+    runAudit === null
+      ? Promise.resolve({ ok: true } as const)
+      : ledgerFault !== null
+        ? Promise.resolve({ ok: false, reason: ledgerFault } as const)
+        : commitVerifiedRun(runAudit, {
+            organisationId: context.organisationId,
+            runId: run,
+            conversationId,
+            expertKey: expert.key,
+            expertVersions,
+            corpusGenerations,
+            policyRevision: context.policyRevision,
+            policyRevisionDelivered,
+            dataClass: committed.dataClass,
+            answerStatus: committed.status,
+            answerFingerprint: answerFingerprint(JSON.stringify(committed)),
+            matrixRevision: audit === null || audit.matrixRevision === null ? null : String(audit.matrixRevision),
+            refusalMarker,
+            composeSkipped: audit?.composeSkipped ?? null,
+            verifierRoute: audit?.verifierRoute ?? null,
+          });
+  // The audit commit and the answer write are separate, so what the employee got is recorded after
+  // the write (D-9). A record that cannot be written changes nothing the employee sees: the answer is
+  // already stored, and a resume would deliver it.
+  const recordOutcome = async (outcome: RunDeliveryOutcome): Promise<void> => {
+    if (runAudit !== null) await recordRunOutcome(runAudit, context.organisationId, run, outcome);
+  };
+
+  const withheldBy = await withholdReason(
+    context,
+    deps.recheck,
+    answer.claims.length === 0 ? null : () => sourcesStillOn(context, prepared, audit, deps),
+    deps.recheckTimeoutMs ?? RECHECK_TIMEOUT_MS,
+  );
   if (withheldBy !== null) {
-    const bumped = withheldBy === "policy_changed";
+    const bumped = withheldBy.reason === "policy_changed";
     const withheld = templateAnswer(
       expert.key,
       expert.version,
@@ -456,6 +646,13 @@ export async function streamChat(input: ChatInput, prepared: PreparedChat, deps:
       corpusGenerations,
       iso(now),
     );
+    // #810 E1: the withheld run is committed with `permission_denied`, then recorded as withheld.
+    if (runAudit !== null) {
+      const commit = await commitAudit(withheld, "permission_denied", withheldBy.deliveredRevision);
+      if (commit.ok || (ledgerFault === null && commit.reason === "persist_failed")) {
+        await recordOutcome("withheld");
+      }
+    }
     deps.emit({ kind: "answer", answer: withheld, persisted: false });
     return { kind: "delivered", runId: run, status: withheld.status, persisted: false, audit };
   }
@@ -465,8 +662,38 @@ export async function streamChat(input: ChatInput, prepared: PreparedChat, deps:
   //    (42501), and recomputes the data class as the highest among the sources it actually saw
   //    (pgTAP 035 tests 14-48). A refusal there is a withheld answer, not a delivered one.
   deps.emit(progress("verifying", context, run, conversationId, iso(now)));
+
+  // 7b. The one audit commit of the run, with the verified status and fingerprint, before the answer
+  //     is stored (#297 D-9, plan §9.3). If it fails, nothing is stored: a stored answer would be
+  //     re-delivered on resume with no audit behind it. The run stays `running` for the sweep.
+  if (runAudit !== null) {
+    // The re-check above just read the same revision the run started under.
+    const commit = await commitAudit(answer, refusalMarkerFor(answer, audit?.budgetRefused === true), context.policyRevision);
+    if (!commit.ok) {
+      // The commit may have been written and only its reply lost, which would leave the audit saying
+      // `answered` with no outcome. When it was not written, the store refuses this as `not_committed`.
+      if (ledgerFault === null && commit.reason === "persist_failed") {
+        await recordRunOutcome(runAudit, context.organisationId, run, "withheld");
+      }
+      const unaudited = templateAnswer(
+        expert.key,
+        expert.version,
+        run,
+        "unavailable",
+        "unavailable",
+        policy.refusalTemplates.unavailable,
+        answer.dataClass,
+        corpusGenerations,
+        iso(now),
+      );
+      deps.emit({ kind: "answer", answer: unaudited, persisted: false });
+      return { kind: "audit_failure", reason: commit.reason, runId: run };
+    }
+  }
   const completed = await deps.store.completeRun(context, { runId: run, answer });
   if (!completed.ok) {
+    // #810 E4: a lost reply may hide a write that landed, so no outcome is recorded for it.
+    if (completed.kind !== "backend") await recordOutcome("withheld");
     // Withheld. The composed text never reaches the employee; what is emitted is a claim-free
     // template answer, and the run stays `running` in the database for a later sweep (T-214).
     const withheld = templateAnswer(
@@ -487,6 +714,7 @@ export async function streamChat(input: ChatInput, prepared: PreparedChat, deps:
   // The delivered copy carries the class the **database** stored, so what the employee sees and what
   // the audit row says cannot disagree (§6.2, plan §9.1: the class is stored, not recomputed at read).
   const delivered: AnswerValue = { ...answer, dataClass: completed.value.dataClass };
+  await recordOutcome("delivered");
   deps.emit({ kind: "answer", answer: delivered, persisted: true });
   return { kind: "delivered", runId: run, status: delivered.status, persisted: true, audit };
 }

@@ -11,6 +11,16 @@ from the verified session and host only. Attachments are not read yet, so a requ
 `attachmentIds` is refused (400 `invalid_question`) before any run; absent or `[]` is accepted. `idempotencyKey` identifies the logical run, so a retry
 or a reconnect reuses it and a deliberate new question gets a fresh one (plan §9.2).
 
+**A question longer than search accepts is refused before anything is stored or run**
+([#681](https://github.com/TerraOI/TerraOI/issues/681#issuecomment-8039000759), owner decision 2026-12-24).
+Search takes at most 2,000 characters (`MAX_QUERY_CHARS` in
+[`search-corpus.ts`](../../src/platform/retrieval/search-corpus.ts)), so `POST /api/chat` answers a longer
+question with 400 `question_too_long` and "Your question is too long. Shorten it to 2,000 characters or
+fewer." The length is counted as search counts it: UTF-16 units, after the space around the text is
+trimmed. `ChatRequest` keeps its 32,000 limit, and the body limit still follows that one
+([#581](https://github.com/TerraOI/TerraOI/issues/581)). The chat screen counts the same way: past the
+limit it shows the count and turns off Ask, and it never cuts pasted text.
+
 `projectId` is a **filter, not a grant** (issue #16 N5). The route must reject a value that is not
 in `TenantContext.permittedProjectIds` before any retrieval runs — as `out_of_scope` or the
 generic no-access response, never by disclosing that the project exists (§8.2). A missing
@@ -44,6 +54,8 @@ the same `Answer` shape. The only answer the server may send unsaved is a claim-
 `unavailable` template ([`stream.ts`](../../src/platform/chat/stream.ts)). It is sent when:
 
 - access changes mid-run, or the completion write is refused, and the run stays `running`;
+- the expert, or a provider that answered a compose or verify call of the run, is switched off before
+  delivery, or that cannot be read within 5 seconds ([#811](https://github.com/TerraOI/TerraOI/issues/811));
 - a request replays a run that has not finished ([#605](https://github.com/TerraOI/TerraOI/issues/605));
 - a finished run's stored answer cites sources this employee can no longer read.
 
@@ -74,5 +86,6 @@ short-lived URL. An answer never stores one (plan §4.4).
 Verification states are recorded per claim: deterministic binding
 (`binding_passed` / `binding_failed`) then semantic entailment
 (`supported` / `partial` / `unsupported` / `contradicted`) from a different model at or above the
-expert's `minVerifierTier` (§12.1). With no eligible verifier, `requirement` claims are withheld
-and the answer is returned `partial` with the limitation shown.
+expert's `minVerifierTier` (§12.1). When no verifier judged the claims (none configured, none
+eligible, or an outage), only `source_fact` quotes are shown, every other claim is withheld, and the
+answer is returned `partial` with the limitation shown, or refused if nothing is left (#549).
