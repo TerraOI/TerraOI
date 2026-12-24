@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { cookieName } from "@/platform/identity/cookie";
-import { issueCsrfToken } from "@/platform/identity/csrf";
+import { issueCsrfToken, issueSessionCsrfToken } from "@/platform/identity/csrf";
 import { SESSION_COOKIE_BASE, issueSession } from "@/platform/identity/session";
 import {
   createTokenCipher,
@@ -10,7 +10,7 @@ import {
 } from "@/platform/identity/session-store";
 
 import { createAdminRpcClient, SAFE_ADMIN_RPC_MESSAGE, type AdminRpcFailureKind } from "./admin-rpc";
-import { handleInviteMember, handleMembershipRoleAction, type AdminPorts } from "./admin-service";
+import { buildAdminProjectsView, handleInviteMember, handleMembershipRoleAction, type AdminPorts } from "./admin-service";
 import type { FetchImpl } from "./tenant-rpc";
 
 // The guards and failure mapping of POST /admin/members/invite and /admin/members/role (T-202),
@@ -109,10 +109,10 @@ async function harness(handler: Handler, options: Options = {}) {
       fetchImpl,
     }),
   };
-  const csrfToken = await issueCsrfToken({ host, secret: SECRET, now: NOW });
   const cookie = `${cookieName(SESSION_COOKIE_BASE, true)}=${issued.sessionId}`;
+  const csrfToken = (await issueSessionCsrfToken({ host, secret: SECRET, now: NOW, cookieHeader: cookie })) as string;
   /** `undefined` removes a default header. A string body is sent as it is. */
-  const post = (body: unknown, headers: Record<string, string | undefined> = {}) => {
+  const post = (body: unknown, headers: Record<string, string | undefined> = {}, now = NOW) => {
     const merged = Object.entries({
       cookie,
       origin: `https://${host}`,
@@ -125,10 +125,17 @@ async function harness(handler: Handler, options: Options = {}) {
         headers: merged,
         body: typeof body === "string" ? body : JSON.stringify(body),
       }),
-      ports,
+      ports: { ...ports, now: () => now },
     });
   };
-  return { post, csrfToken, calls };
+  /** The token the admin page itself puts in its forms. */
+  const pageToken = async () => {
+    const request = new Request(`https://${host}/admin/members`, { headers: { cookie } });
+    const view = await buildAdminProjectsView({ request, ports });
+    if (view.kind !== "ready") throw new Error(`expected the page, got ${view.kind}`);
+    return view.csrfToken;
+  };
+  return { post, cookie, csrfToken, pageToken, calls };
 }
 
 const INVITE = { email: "new.person@company1.test", roleId: ROLE };
@@ -195,16 +202,29 @@ describe.each(ACTIONS)("admin members $name POST guards (T-202)", (action) => {
     expect(h.calls).toEqual([]);
   });
 
-  it("refuses a missing, forged, other-host or expired CSRF token", async () => {
+  it("accepts the page's own token 31 minutes later (#551)", async () => {
+    const h = await harness(action.handler);
+    const response = await h.post({ ...action.body, csrfToken: await h.pageToken() }, {}, NOW + 31 * 60);
+    expect(response.status).toBe(200);
+    expect(h.calls).toHaveLength(1);
+  });
+
+  it("refuses a missing, forged, other-host, expired, other-session or sign-in page CSRF token", async () => {
     const h = await harness(action.handler);
     const missing = await h.post(action.body);
     expect(missing.status).toBe(400);
-    const otherHost = await issueCsrfToken({ host: OTHER_HOST, secret: SECRET, now: NOW });
-    const expired = await issueCsrfToken({ host: HOST, secret: SECRET, now: NOW - 24 * 3600 });
-    for (const csrfToken of ["forged", otherHost, expired]) {
+    const base = { host: HOST, secret: SECRET, now: NOW, cookieHeader: h.cookie };
+    const otherHost = await issueSessionCsrfToken({ ...base, host: OTHER_HOST });
+    const expired = await issueSessionCsrfToken({ ...base, now: NOW - 24 * 3600 });
+    const otherSession = await issueSessionCsrfToken({ ...base, cookieHeader: `__Host-toi_session=${"e".repeat(43)}` });
+    const signInPage = await issueCsrfToken({ host: HOST, secret: SECRET, now: NOW });
+    for (const csrfToken of ["forged", otherHost, expired, otherSession, signInPage]) {
       const response = await h.post({ ...action.body, csrfToken });
       expect(response.status).toBe(403);
-      expect(await response.json()).toMatchObject({ code: "csrf_invalid" });
+      expect(await response.json()).toMatchObject({
+        code: "csrf_invalid",
+        message: expect.stringMatching(/nothing was saved.*copy.*reload.*sign in/i),
+      });
     }
     expect(h.calls).toEqual([]);
   });

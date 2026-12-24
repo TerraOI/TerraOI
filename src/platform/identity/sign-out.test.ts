@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { handleSignOut } from "./sign-out";
+import { handleSignOut, signOutToken } from "./sign-out";
 import { issueSession, readSession } from "./session";
 import { createTokenCipher, type SessionStore, type StoredSession } from "./session-store";
-import { issueCsrfToken } from "./csrf";
+import { issueCsrfToken, issueSessionCsrfToken } from "./csrf";
 
 const SECRET = "synthetic-test-secret-not-a-real-key-0000000000";
 const CIPHER = { currentVersion: "v1", keys: { v1: "synthetic-keyring-v1-not-a-real-key-000000000" } };
@@ -45,9 +45,15 @@ function ports(store: SessionStore | null = memoryStore()) {
   };
 }
 
+/** The cookie a page was opened with, for a request that no longer carries one. */
+const EARLIER_SESSION = `__Host-toi_session=${"e".repeat(43)}`;
+
+const pageToken = async (cookieHeader: string, host = HOST, now = NOW) =>
+  (await issueSessionCsrfToken({ host, secret: SECRET, now, cookieHeader })) as string;
+
 async function post(host: string, options: { origin?: string | null; csrf?: string | null; cookie?: string | null } = {}) {
   const fields = new URLSearchParams();
-  if (options.csrf !== null) fields.set("csrf_token", options.csrf ?? (await issueCsrfToken({ host, secret: SECRET, now: NOW })));
+  if (options.csrf !== null) fields.set("csrf_token", options.csrf ?? (await pageToken(options.cookie ?? EARLIER_SESSION, host)));
   return new Request(`https://${host}/auth/sign-out`, {
     method: "POST",
     headers: {
@@ -109,7 +115,7 @@ describe("handleSignOut (POST /auth/sign-out)", () => {
     const store = memoryStore();
     const { cookieHeader } = await signedIn(store, HOST);
     // The host guard is the stored issuing host, so the cookie is not even looked up on the other host.
-    await handleSignOut({ request: await post(OTHER, { cookie: cookieHeader, csrf: await issueCsrfToken({ host: OTHER, secret: SECRET, now: NOW }) }), ports: { ...ports(store), findHost: async () => ({ organisationId: C1, organisationStatus: "active" as const }) } });
+    await handleSignOut({ request: await post(OTHER, { cookie: cookieHeader, csrf: await pageToken(cookieHeader, OTHER) }), ports: { ...ports(store), findHost: async () => ({ organisationId: C1, organisationStatus: "active" as const }) } });
     expect([...store.rows.values()][0]?.revokedAt).toBeNull();
     expect((await readSession({ cookieHeader, host: HOST, now: NOW + 60, store })).ok).toBe(true);
   });
@@ -163,9 +169,44 @@ describe("handleSignOut (POST /auth/sign-out)", () => {
     }
   });
 
-  it("refuses without a valid host-bound CSRF token", async () => {
-    const foreign = await issueCsrfToken({ host: OTHER, secret: SECRET, now: NOW });
-    for (const csrf of [null, "forged", foreign]) {
+  // #551: the page was open for longer than its token. The person still asked to sign out.
+  it("an expired but genuine token still signs the person out", async () => {
+    const store = memoryStore();
+    const { cookieHeader } = await signedIn(store);
+    const csrf = await pageToken(cookieHeader, HOST, NOW - 9 * 3600);
+    const response = await handleSignOut({ request: await post(HOST, { csrf, cookie: cookieHeader }), ports: ports(store) });
+    expect(response.status).toBe(303);
+    expect(new URL(response.headers.get("location") as string).pathname).toBe("/login");
+    expect(response.headers.getSetCookie()).toContain("__Host-toi_session=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax");
+    expect([...store.rows.values()][0]?.revokedAt).toBe(NOW);
+  });
+
+  it("an expired token does not get past the exact Origin check", async () => {
+    const store = memoryStore();
+    const { cookieHeader } = await signedIn(store);
+    const csrf = await pageToken(cookieHeader, HOST, NOW - 9 * 3600);
+    const response = await handleSignOut({
+      request: await post(HOST, { csrf, cookie: cookieHeader, origin: "https://company2.terraoi.app" }),
+      ports: ports(store),
+    });
+    expect(response.status).toBe(403);
+    expect([...store.rows.values()][0]?.revokedAt).toBeNull();
+  });
+
+  // The browser drops the cookie when the session ends, so this is what a page left open overnight sends.
+  it("an expired token with no session cookie left goes to the login page, not a blank 403", async () => {
+    const csrf = await pageToken(EARLIER_SESSION, HOST, NOW - 9 * 3600);
+    const response = await handleSignOut({ request: await post(HOST, { csrf, cookie: null }), ports: ports() });
+    expect(response.status).toBe(303);
+    expect(new URL(response.headers.get("location") as string).pathname).toBe("/login");
+  });
+
+  it("refuses without a valid CSRF token for this host and session", async () => {
+    const foreign = await pageToken(EARLIER_SESSION, OTHER);
+    const otherSession = await pageToken(EARLIER_SESSION);
+    const otherSessionExpired = await pageToken(EARLIER_SESSION, HOST, NOW - 9 * 3600);
+    const signInPage = await issueCsrfToken({ host: HOST, secret: SECRET, now: NOW });
+    for (const csrf of [null, "forged", foreign, otherSession, otherSessionExpired, signInPage]) {
       const store = memoryStore();
       const { cookieHeader } = await signedIn(store);
       const response = await handleSignOut({ request: await post(HOST, { csrf, cookie: cookieHeader }), ports: ports(store) });
@@ -224,5 +265,29 @@ describe("handleSignOut (POST /auth/sign-out)", () => {
     expect(errors.mock.calls[0]?.[1]).toEqual({ host: HOST, step: "findHost" });
     expect(JSON.stringify(errors.mock.calls)).not.toContain("SUPABASE_URL and SUPABASE_ANON_KEY bindings are required");
     errors.mockRestore();
+  });
+});
+
+describe("signOutToken", () => {
+  it("issues a token the sign-out handler accepts for the same session", async () => {
+    const store = memoryStore();
+    const { cookieHeader } = await signedIn(store);
+    const csrf = (await signOutToken({ host: HOST, cookieHeader, ports: () => ports(store) })) as string;
+    const response = await handleSignOut({ request: await post(HOST, { csrf, cookie: cookieHeader }), ports: ports(store) });
+    expect(response.status).toBe(303);
+    expect([...store.rows.values()][0]?.revokedAt).toBe(NOW);
+  });
+
+  it("issues nothing without a session, a host or a signing secret, and never throws", async () => {
+    const live = () => ports();
+    const unbound = () => {
+      throw new Error("bindings are required");
+    };
+    expect(await signOutToken({ host: HOST, cookieHeader: null, ports: live })).toBeUndefined();
+    expect(await signOutToken({ host: null, cookieHeader: EARLIER_SESSION, ports: live })).toBeUndefined();
+    expect(await signOutToken({ host: "a b", cookieHeader: EARLIER_SESSION, ports: live })).toBeUndefined();
+    const unsigned = () => ({ ...ports(), signingSecret: () => null });
+    expect(await signOutToken({ host: HOST, cookieHeader: EARLIER_SESSION, ports: unsigned })).toBeUndefined();
+    expect(await signOutToken({ host: HOST, cookieHeader: EARLIER_SESSION, ports: unbound })).toBeUndefined();
   });
 });

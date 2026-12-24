@@ -4,7 +4,7 @@ import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { completeMagicLink, type MagicLinkCallbackPorts } from "./complete-magic-link";
-import { issueCsrfToken } from "./csrf";
+import { issueCsrfToken, issueSessionCsrfToken } from "./csrf";
 import { buildLoginView, type LoginView, type LoginViewPorts } from "./login-view";
 import { handleMagicLinkRequest, type MagicLinkRequestPorts } from "./request-magic-link";
 import { createTokenCipher, type SessionStore, type StoredSession } from "./session-store";
@@ -215,6 +215,8 @@ const LOGIN_STATE = "__Host-toi_login_state";
 const attributesWith = (maxAge: number) => ["HttpOnly", `Max-Age=${maxAge}`, "Path=/", "SameSite=Lax", "Secure"];
 
 const csrfFor = (host: string) => issueCsrfToken({ host, secret: SECRET, now: NOW });
+/** The token of a signed-in page, bound to the session cookie it was opened with (#551). */
+const pageCsrf = (host: string, cookieHeader: string) => issueSessionCsrfToken({ host, secret: SECRET, now: NOW, cookieHeader });
 
 /** Asks for a link, reads it out of the mailbox and opens it, each step a request over the socket. */
 async function openMagicLink(email: Address): Promise<Wire> {
@@ -286,7 +288,7 @@ describe("POST /auth/sign-out over a socket", () => {
 
     const wire = await send("POST", `https://${HOST}/auth/sign-out`, {
       headers: { origin: `https://${HOST}`, cookie: issued.pair },
-      form: { csrf_token: await csrfFor(HOST) },
+      form: { csrf_token: (await pageCsrf(HOST, issued.pair)) ?? "" },
     });
 
     expect(wire.status).toBe(303);
@@ -306,20 +308,22 @@ describe("POST /auth/sign-out over a socket", () => {
     expect((await loginSurface(issued.pair)).kind).toBe("sign_in");
   });
 
-  const refused: [string, { origin?: string; csrf: () => Promise<string | null> }][] = [
-    ["no Origin", { csrf: () => csrfFor(HOST) }],
-    ["a sibling tenant's Origin", { origin: `https://${OTHER_HOST}`, csrf: () => csrfFor(HOST) }],
-    ["an http Origin", { origin: `http://${HOST}`, csrf: () => csrfFor(HOST) }],
+  const refused: [string, { origin?: string; csrf: (cookie: string) => Promise<string | null> }][] = [
+    ["no Origin", { csrf: (cookie) => pageCsrf(HOST, cookie) }],
+    ["a sibling tenant's Origin", { origin: `https://${OTHER_HOST}`, csrf: (cookie) => pageCsrf(HOST, cookie) }],
+    ["an http Origin", { origin: `http://${HOST}`, csrf: (cookie) => pageCsrf(HOST, cookie) }],
     ["no CSRF token", { origin: `https://${HOST}`, csrf: async () => null }],
     ["a forged CSRF token", { origin: `https://${HOST}`, csrf: async () => "forged" }],
-    ["a sibling tenant's CSRF token", { origin: `https://${HOST}`, csrf: () => csrfFor(OTHER_HOST) }],
+    ["a sibling tenant's CSRF token", { origin: `https://${HOST}`, csrf: (cookie) => pageCsrf(OTHER_HOST, cookie) }],
+    ["a sign-in page's CSRF token", { origin: `https://${HOST}`, csrf: () => csrfFor(HOST) }],
+    ["another session's CSRF token", { origin: `https://${HOST}`, csrf: () => pageCsrf(HOST, `${SESSION}=${"e".repeat(43)}`) }],
   ];
 
   it.each(refused)("with %s it is refused and changes nothing", async (_name, { origin, csrf }) => {
     const issued = cookieOn(await openMagicLink("owner1@company1.test"), SESSION);
     const before = structuredClone([...rows]);
 
-    const token = await csrf();
+    const token = await csrf(issued.pair);
     const wire = await send("POST", `https://${HOST}/auth/sign-out`, {
       headers: { cookie: issued.pair, ...(origin === undefined ? {} : { origin }) },
       form: token === null ? {} : { csrf_token: token },

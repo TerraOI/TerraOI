@@ -32,6 +32,14 @@ Plan refs: §4.2, §4.4; F02, F05 (invite part)
 - **This packet may edit** [T-104](./T-104-chat-skeleton.md)'s `src/platform/chat/adapters.ts`, `src/platform/forms/forms-service.ts`, `src/platform/tenancy/admin-service.ts`, and Lane 2's `review-adapters.ts`, `submission-adapters.ts` and `upload-adapters.ts` in `src/platform/knowledge/`, with their tests, for this change. ADR-0003 §5 records the rule in the same PR.
 - **Tests first:** the refresher treats 400 as refused, and 401, 409, 429, 500, a timeout and a malformed 200 each as a fault; with an expired access token, each surface answers sign-in for a refusal and 503 for a fault; a save that throws serves the stored token while it is unexpired and is `store_failure` after; a save that returns `false` is `revoked` and serves no token; a session revoked between the failed save and the re-read is refused; the login page offers its normal form after a refusal. Staging checks one refused refresh.
 
+## Supervisor rulings to apply (2026-12-23)
+[#551 ruling](https://github.com/TerraOI/TerraOI/issues/551) (owner decision), with the no-access page of [T-131](./T-131-signin-components.md).
+- **Signed-in pages:** the CSRF token lasts 8 hours and is bound to the session cookie by an HMAC. A sign-in page token or another session's token is refused. **Sign-in pages** keep 30 minutes and the host-only check ([#627](https://github.com/TerraOI/TerraOI/issues/627)).
+- **Sign-out:** a genuine token for this host that has only expired still signs the person out. A missing, forged or foreign token is a 403, and so is a wrong `Origin`.
+- **Forms and admin actions:** a refused token saves nothing, keeps what was typed, and asks the person to reload or sign in.
+- **"No access" page:** shows the sign-out form when there is a session.
+- A new signed-in action uses `issueSessionCsrfToken` and `verifySessionCsrfToken`, never the sign-in pair.
+
 ## Supervisor rulings to apply (2026-11-09)
 These supersede anything below that disagrees.
 - **Staging evidence is owed, not waived** ([#94](https://github.com/TerraOI/TerraOI/issues/94), COORDINATION.md §6a): status reads "code complete; staging evidence owed" until T-105 ([#64](https://github.com/TerraOI/TerraOI/issues/64)) and `SESSION_DB` ([#75](https://github.com/TerraOI/TerraOI/issues/75)) land and the run is recorded. Until then `unresolvedSessionStore()` answering "unavailable" is correct behaviour.
