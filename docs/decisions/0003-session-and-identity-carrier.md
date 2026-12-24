@@ -182,10 +182,17 @@ saved the password too: its cookie and the set-password grant are cleared, and t
 to sign in with the new password.
 
 - Without the revocation port (`SESSION_DB` unbound) the password is not changed.
-- A rejected or failed password update revokes nothing further.
-- A revocation that fails after the save is tried once more. If that fails too, the server logs a fixed
-  `session_revocation` marker, and the user goes to `/login` with `unavailable`, never a success. The
-  password is changed by then, and the sessions that were not revoked last until they expire.
+- A password update that Supabase clearly refuses (400 or 422) revokes nothing further. Any other answer
+  that is neither a success nor a 5xx (401, 403 or 429, for example) also revokes nothing, as before.
+- **An unknown result revokes too ([#916](https://github.com/TerraOI/TerraOI/issues/916), owner decision,
+  2026-12-24).** After a timeout, a network error or a 5xx from Supabase, the password may or may not be
+  saved. The same revocation runs, both cookies are cleared, and the user goes to `/login` with
+  `unavailable`. The answer never says that the password was, or was not, changed. A reset that did not
+  save therefore also signs the user out, and they start again from a new link.
+- A revocation that fails after the save, or after an unknown result, is tried once more. If that fails
+  too, the server logs a fixed `session_revocation` marker, and the user goes to `/login` with
+  `unavailable`, never a success. The password is, or may be, changed by then, and the sessions that were
+  not revoked last until they expire.
 
 
 ### 5. Token refresh and rotation
