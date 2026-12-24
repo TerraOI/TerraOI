@@ -11,7 +11,7 @@ begin;
 create extension if not exists pgtap with schema extensions;
 create extension if not exists dblink with schema extensions;
 
-select plan(25);
+select plan(29);
 
 -- ---------------------------------------------------------------- helpers
 create temporary table t_obs (k text primary key, v text) on commit drop;
@@ -355,6 +355,44 @@ select ok(pg_temp.obs('cleanup') like 'DELETE%',
 insert into t_obs
   select 'close', string_agg(extensions.dblink_disconnect(c), ' ' order by c)
     from unnest(array['ctl', 'w1']) as c;
+
+-- ---------------------------------------------------------------- 26-29 the retry id stays, and a retry survives an audience change
+reset role;
+select throws_ok(
+  $$ update public.knowledge_submissions
+        set retry_id = 'a8350000-0000-4000-8000-0000000000ee'
+      where retry_id = 'a8350000-0000-4000-8000-000000000001' $$,
+  '23514',
+  null,
+  '26 a stored retry id cannot be changed');
+
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+insert into t_obs select 'site-first', pg_temp.try_submit(
+  '11111111-1111-4111-8111-111111111111', '51000000-0000-4000-8000-000000000002',
+  'Synthetic Site A retry note.', 'a8350000-0000-4000-8000-0000000000a1', 'internal');
+reset role;
+delete from public.project_memberships
+ where project_id = '41000000-0000-4000-8000-000000000001'
+   and user_id = '00000000-0000-4000-8000-0000000000a1';
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+insert into t_obs select 'site-fresh', pg_temp.try_submit(
+  '11111111-1111-4111-8111-111111111111', '51000000-0000-4000-8000-000000000002',
+  'A fresh Site A note.', 'a8350000-0000-4000-8000-0000000000a2', 'internal');
+insert into t_obs select 'site-retry', pg_temp.try_submit(
+  '11111111-1111-4111-8111-111111111111', '51000000-0000-4000-8000-000000000002',
+  'Synthetic Site A retry note.', 'a8350000-0000-4000-8000-0000000000a1', 'internal');
+reset role;
+insert into public.project_memberships (organisation_id, project_id, user_id) values
+  ('11111111-1111-4111-8111-111111111111', '41000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-0000000000a1');
+
+select ok(pg_temp.obs('site-first') ~ '^[0-9a-f-]{36}$',
+  '27 a Site A save with a retry id is stored while the author is in the project');
+select is(pg_temp.obs('site-fresh'), '42501',
+  '28 a fresh save is refused after the author leaves the audience');
+select is(pg_temp.obs('site-retry'), pg_temp.obs('site-first'),
+  '29 the same retry still returns the stored submission after the audience changed');
 
 select * from finish();
 rollback;

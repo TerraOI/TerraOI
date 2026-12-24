@@ -1,6 +1,6 @@
 # ADR-0020 Knowledge submission retry id (F15, #835)
 
-Status: **proposed** · Date: 2026-12-23 · Deciders: Lane 2 (implementation, T-302b); supervisor on approval of this ADR
+Status: **accepted** by the owner ([decision on #850](https://github.com/TerraOI/TerraOI/pull/850#issuecomment-8013726033), 2026-12-23) · Date: 2026-12-23 · Deciders: the repository owner; Lane 2 (implementation, T-302b)
 Plan refs: §4.1, §4.3, §6.2, §7.4, §9 route table, §11 F15; [FAQ-0010](../FAQ.md), FAQ-0011; [#835](https://github.com/TerraOI/TerraOI/issues/835)
 Related: [ADR-0013](0013-knowledge-submission-payload.md) (submission request payload), [ADR-0017](0017-knowledge-submission-list-read.md)
 
@@ -25,6 +25,7 @@ When an employee saves an answer as knowledge and the reply is lost, the submiss
 
 - `20261223210000_submission_retry.sql` adds the columns, the unique index, the guard and the new submit signature. `128_submission_retry` covers the retry cases.
 - The HTTP reply to a retry is the same `201` with the stored `submissionId`.
+- A retry returns the stored id even if that submission has since been rejected or withdrawn.
 - A mismatch refusal reaches the HTTP client as the existing `rejected` (409) outcome, because the tenant RPC client does not surface DETAIL.
 - The Lane 1 form keeps one retry id for an unconfirmed save attempt and sends that same id if the employee retries that attempt. A changed save, or a new save after a confirmed one, gets a new retry id.
 
