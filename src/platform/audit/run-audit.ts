@@ -1,3 +1,4 @@
+import type { Answer } from "@/contracts/answer";
 import type { CapabilityTier } from "@/contracts/provider-route";
 import type { ProviderKey } from "@/contracts/keys";
 import type { DataClass } from "@/contracts/data-class";
@@ -68,8 +69,11 @@ export interface CommitRunResultInput {
   policyRevisionDelivered: number;
   dataClass: DataClass;
   answerStatus: "answered" | "partial" | "refused" | "unavailable";
-  /** Opaque answer payload already validated by the chat contract — never logged here. */
-  answerFingerprint: string;
+  /**
+   * The final answer, exactly as `chat_complete_run_v1` will receive it: that function refuses any other
+   * (#628). A store keeps its SHA-256 and never the answer, and nothing here logs it.
+   */
+  answer: Answer;
   /** Null only for a run that never reached routing, so read no matrix. */
   matrixRevision: string | null;
   /** Every attempt named here must already be in the ledger when `RunAuditStore.commit` runs. */
@@ -165,7 +169,7 @@ export function assertAttemptRecordable(attempt: RunAttemptAudit): void {
 }
 
 export function assertCommitRecordable(input: CommitRunResultInput): void {
-  refuseUnless(/^[A-Za-z0-9:_-]{1,128}$/.test(input.answerFingerprint), "answerFingerprint");
+  refuseUnless(typeof input.answer === "object" && input.answer !== null, "answer");
   refuseUnless(input.matrixRevision === null || isAuditTag(input.matrixRevision, 64), "matrixRevision");
   refuseUnless(
     input.expertVersions.length >= 1 &&
@@ -189,19 +193,7 @@ export function assertCommitRecordable(input: CommitRunResultInput): void {
 }
 
 /**
- * Opaque fingerprint of an answer for `answerFingerprint`. Not a security hash: it keeps the answer
- * body out of the audit store while letting two records of one answer be compared.
- */
-export function answerFingerprint(text: string): string {
-  let mix = text.length;
-  for (let i = 0; i < text.length; i += 1) {
-    mix = (mix * 33 + text.charCodeAt(i)) >>> 0;
-  }
-  return `fp:${text.length.toString(16)}:${mix.toString(16)}`;
-}
-
-/**
- * F22: persist the audit (and the caller's final answer fingerprint) **before** any delivery.
+ * F22: persist the audit (and the digest of the caller's final answer) **before** any delivery.
  * Returns the commit result; the caller must not stream factual content unless `ok: true`.
  */
 export async function commitRunResult(
@@ -227,7 +219,7 @@ export async function commitRunResult(
 
 /**
  * The one commit chat makes for a run (#297 D-9): after verification, before `chat_complete_run_v1`,
- * with the verified status and fingerprint. The attempts, failed and ambiguous ones included, were
+ * with the verified status and answer. The attempts, failed and ambiguous ones included, were
  * appended before this. Never throws: anything but `ok: true` means nothing may be delivered.
  */
 export async function commitVerifiedRun(
@@ -278,6 +270,18 @@ function attemptFacts(attempt: RunAttemptAudit): string {
   ]);
 }
 
+/** What the in-memory store keeps of a commit: the digest in place of the answer, as the database does. */
+export type InMemoryCommit = Omit<CommitRunResultInput, "answer"> & {
+  answerDigest: string;
+  auditId: string;
+  committedAt: string;
+};
+
+async function digestOf(answer: Answer): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(answer)));
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
 /**
  * In-memory append-only audit store for unit tests and Worker-isolate admission proofs. Never bound
  * in production: that is `createRunAuditStoreFromSql`. It holds no `agent_runs` row, so it cannot
@@ -287,10 +291,10 @@ function attemptFacts(attempt: RunAttemptAudit): string {
 export function createInMemoryRunAuditStore(options: {
   failCommit?: boolean;
 } = {}): RunAuditStore & {
-  commits: () => ReadonlyArray<CommitRunResultInput & { auditId: string; committedAt: string }>;
+  commits: () => ReadonlyArray<InMemoryCommit>;
 } {
   const attempts = new Map<string, RunAttemptAudit[]>();
-  const commits: Array<CommitRunResultInput & { auditId: string; committedAt: string }> = [];
+  const commits: InMemoryCommit[] = [];
   const outcomes = new Map<string, { outcome: RunDeliveryOutcome; recordedAt: string }>();
   let nextId = 1;
 
@@ -325,6 +329,8 @@ export function createInMemoryRunAuditStore(options: {
         return { ok: false, reason: "persist_failed" };
       }
       assertCommitRecordable(input);
+      const { answer, ...facts } = input;
+      const answerDigest = await digestOf(answer);
       if (committed(input.organisationId, input.runId)) {
         return { ok: false, reason: "already_committed" };
       }
@@ -337,7 +343,7 @@ export function createInMemoryRunAuditStore(options: {
       }
       const auditId = `audit-${nextId++}`;
       const committedAt = new Date().toISOString();
-      commits.push({ ...input, attempts: [...ledger], auditId, committedAt });
+      commits.push({ ...facts, answerDigest, attempts: [...ledger], auditId, committedAt });
       return { ok: true, auditId, committedAt };
     },
     async recordOutcome(organisationId, runId, outcome) {

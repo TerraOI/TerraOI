@@ -4,6 +4,7 @@ import type { EvalCase } from "@/contracts/eval-case";
 import { ExpertKey } from "@/contracts/keys";
 
 import { createInMemoryRunAuditStore, type RunAuditStore } from "@/platform/audit/run-audit";
+import { ANSWER } from "@/platform/audit/run-audit-fixtures";
 import type { GatewayDeps } from "@/platform/gateway/call";
 import { CircuitBook } from "@/platform/gateway/circuit";
 import {
@@ -249,7 +250,7 @@ describe("eval audit sink (#832)", () => {
       policyRevisionDelivered: 1,
       dataClass: "internal",
       answerStatus: "answered",
-      answerFingerprint: "fp:1:1",
+      answer: ANSWER,
       matrixRevision: "7",
       attempts: [],
     });
