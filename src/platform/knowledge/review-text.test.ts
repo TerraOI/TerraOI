@@ -103,6 +103,13 @@ describe("readReviewText", () => {
       ok: false,
       reason: "unavailable",
     });
+    expect(
+      await readReviewText(
+        caller,
+        { sourceVersionId: VERSION, readingPage: 0 },
+        backend(400, { code: "22023", message: "reading page past the end" }).deps,
+      ),
+    ).toEqual({ ok: false, reason: "invalid" });
   });
 
   it.each([

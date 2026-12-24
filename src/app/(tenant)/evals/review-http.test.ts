@@ -1,0 +1,372 @@
+import { describe, expect, it } from "vitest";
+
+import { MAX_REASON_CHARS } from "@/components/evals/decision-limits";
+import { buildSessionReader, type ChatSessionPorts } from "@/platform/chat/adapters";
+import { cookieName } from "@/platform/identity/cookie";
+import { issueCsrfToken } from "@/platform/identity/csrf";
+import { SESSION_COOKIE_BASE, issueSession } from "@/platform/identity/session";
+import { createTokenCipher, type SessionStore, type StoredSession } from "@/platform/identity/session-store";
+import type { FetchImpl } from "@/platform/tenancy/tenant-rpc";
+
+import { CASE_ID, EARLIER_APPROVAL, ORG, REVIEWER, AUTHOR, VERSION_ID, detailRow } from "./review-fixtures";
+import { POST } from "./decide/route";
+import { decisionHttpDeps, handleDecisionPost } from "./review-http";
+
+// POST /evals/decide through the real session reader, the real CSRF check and the real RPC clients;
+// only the database behind PostgREST is faked. Synthetic ids, keys and tokens only.
+
+const HOST = "company1.terraoi.app";
+const OTHER_ORG = "22222222-2222-4222-8222-222222222222";
+const NOW = 1_800_000_000;
+const SECRET = "synthetic-signing-secret-0123456789abcdef";
+const CIPHER = createTokenCipher({
+  currentVersion: "v1",
+  keys: { v1: "synthetic-keyring-v1-not-a-real-key-000000000000" },
+});
+
+const b64 = (value: string) => Buffer.from(value, "utf8").toString("base64url");
+const fakeJwt = (subject: string) => `${b64('{"alg":"none"}')}.${b64(JSON.stringify({ sub: subject }))}.c2ln`;
+
+function memoryStore(): SessionStore {
+  const rows = new Map<string, StoredSession>();
+  return {
+    async insert({ sessionKey, session }) {
+      rows.set(sessionKey, session);
+    },
+    async find({ sessionKey }) {
+      return rows.get(sessionKey) ?? null;
+    },
+    async revoke() {},
+    async replaceTokens() {
+      return false;
+    },
+  };
+}
+
+type Reply = { status?: number; body: unknown };
+
+async function setup(options: { read?: Reply; decide?: Reply; membership?: "active" | "suspended" } = {}) {
+  const store = memoryStore();
+  const accessToken = fakeJwt(REVIEWER);
+  const issued = await issueSession({
+    userId: REVIEWER,
+    host: HOST,
+    now: NOW,
+    secureTransport: true,
+    store,
+    cipher: CIPHER,
+    tokens: { accessToken, refreshToken: fakeJwt("refresh"), expiresAt: NOW + 3600 },
+  });
+  const ports: ChatSessionPorts = {
+    now: () => NOW,
+    sessionStore: () => store,
+    tokenCipher: () => CIPHER,
+    tokenRefresher: () => ({ refresh: async () => null }),
+    findHost: async (host) => (host === HOST ? { organisationId: ORG, organisationStatus: "active" } : null),
+    findMembership: async () => ({
+      membershipId: "00000000-0000-4000-8000-0000000000b1",
+      status: options.membership ?? "active",
+      roles: ["eval_reviewer"],
+      permittedServiceKeys: [],
+      permittedProjectIds: [],
+    }),
+    policyRevision: async () => 1,
+    currentAccess: async () => ({ permittedServiceKeys: [], permittedProjectIds: [], policyRevision: 1 }),
+  };
+  const calls: { rpc: string; body: Record<string, unknown>; authorization: string | undefined }[] = [];
+  const fetchImpl: FetchImpl = async (input, init) => {
+    const rpc = input.split("/rpc/")[1] ?? "";
+    calls.push({
+      rpc,
+      body: JSON.parse(String(init?.body)) as Record<string, unknown>,
+      authorization: (init?.headers as Record<string, string>).authorization,
+    });
+    const reply =
+      rpc === "get_eval_case_review_v1" ? (options.read ?? { body: [detailRow()] }) : (options.decide ?? { body: null });
+    return new Response(JSON.stringify(reply.body), { status: reply.status ?? 200 });
+  };
+  const csrfToken = await issueCsrfToken({ host: HOST, secret: SECRET, now: NOW });
+  const post = async (body: Record<string, unknown> | string, headers: Record<string, string> = {}) => {
+    const response = await handleDecisionPost(
+      new Request(`https://${HOST}/evals/decide`, {
+        method: "POST",
+        headers: {
+          cookie: `${cookieName(SESSION_COOKIE_BASE, true)}=${issued.sessionId}`,
+          origin: `https://${HOST}`,
+          "content-type": "application/json",
+          ...headers,
+        },
+        body: typeof body === "string" ? body : JSON.stringify({ csrfToken, ...body }),
+      }),
+      {
+        session: buildSessionReader({}, {}, ports),
+        signingSecret: SECRET,
+        now: () => NOW,
+        rpc: { postgrestBaseUrl: "http://127.0.0.1:1", publishableKey: "synthetic-publishable-key", fetchImpl },
+      },
+    );
+    return { status: response.status, body: (await response.json()) as { ok: boolean; error?: string; message?: string } };
+  };
+  const decided = () => calls.filter((call) => call.rpc === "review_eval_case_v1");
+  return { post, calls, decided, accessToken };
+}
+
+const APPROVE = { caseId: CASE_ID, decision: "approve" };
+
+describe("POST /evals/decide", () => {
+  it("approves as the signed-in user in the host's organisation, and sends no reviewer or time", async () => {
+    const h = await setup();
+    expect(await h.post(APPROVE)).toEqual({ status: 200, body: { ok: true } });
+    expect(h.decided()).toEqual([
+      {
+        rpc: "review_eval_case_v1",
+        body: { p_organisation_id: ORG, p_case_id: CASE_ID, p_decision: "approve", p_edits: {} },
+        authorization: `Bearer ${h.accessToken}`,
+      },
+    ]);
+  });
+
+  it("records a trimmed rejection reason", async () => {
+    const h = await setup();
+    expect((await h.post({ ...APPROVE, decision: "reject", reason: "  Wrong section  " })).status).toBe(200);
+    expect(h.decided()[0]?.body).toMatchObject({ p_decision: "reject", p_edits: { reason: "Wrong section" } });
+  });
+
+  it("refuses a missing, forged, expired or other-host CSRF token before any case is read", async () => {
+    const h = await setup();
+    const tokens = [
+      "forged",
+      await issueCsrfToken({ host: HOST, secret: SECRET, now: NOW - 3600 }),
+      await issueCsrfToken({ host: "company2.terraoi.app", secret: SECRET, now: NOW }),
+    ];
+    for (const csrfToken of tokens) {
+      const refused = await h.post({ ...APPROVE, csrfToken });
+      expect([refused.status, refused.body.error]).toEqual([403, "csrf_invalid"]);
+      expect(refused.body.message).toMatch(/copy it first/i);
+    }
+    expect((await h.post(JSON.stringify(APPROVE))).status).toBe(422);
+    expect(h.calls).toHaveLength(0);
+  });
+
+  it("refuses another origin, a non-JSON post, an oversized body and a body that is not JSON", async () => {
+    const h = await setup();
+    expect((await h.post(APPROVE, { origin: "https://company2.terraoi.app" })).status).toBe(403);
+    expect((await h.post(APPROVE, { "content-type": "text/plain" })).status).toBe(415);
+    expect((await h.post(`{"pad":"${"x".repeat(64 * 1024)}"}`)).status).toBe(413);
+    expect((await h.post("{not json")).status).toBe(422);
+    expect(h.calls).toHaveLength(0);
+  });
+
+  it.each([
+    ["a forged reviewer", { reviewerId: AUTHOR }],
+    ["a forged organisation", { organisationId: OTHER_ORG }],
+    ["a case type", { caseType: "invented" }],
+    ["an answer-point list", { expectedAnswerPoints: ["No source"] }],
+    ["an unknown decision", { decision: "publish" }],
+    ["a case id that is not an id", { caseId: "UAV-E012" }],
+    ["a rejection without a reason", { decision: "reject", reason: "   " }],
+    ["a rejection reason that is too long", { decision: "reject", reason: "x".repeat(MAX_REASON_CHARS + 1) }],
+  ])("refuses %s as a validation error and leaves the case alone", async (_label, extra) => {
+    const h = await setup();
+    const refused = await h.post({ ...APPROVE, ...extra });
+    expect([refused.status, refused.body.error]).toEqual([422, "invalid"]);
+    expect(h.calls).toHaveLength(0);
+  });
+
+  it("refuses an edit and says so, because the database would not apply it (#674)", async () => {
+    const h = await setup();
+    const refused = await h.post({ ...APPROVE, decision: "edit", edits: { question: "New text" } });
+    expect([refused.status, refused.body.error]).toEqual([422, "edit_unavailable"]);
+    expect(h.calls).toHaveLength(0);
+  });
+
+  it("answers 404 for a case the read does not return (unknown, other tenant, revoked source)", async () => {
+    const h = await setup({ read: { body: [] } });
+    const refused = await h.post(APPROVE);
+    expect([refused.status, refused.body.error]).toEqual([404, "not_available"]);
+    expect(h.decided()).toHaveLength(0);
+  });
+
+  it.each([
+    ["approved", detailRow({ status: "approved", approved_by: AUTHOR, approved_at: "2026-12-01T10:00:00+00:00" })],
+    [
+      "rejected",
+      detailRow({
+        last_review_decision: "reject",
+        last_review_edits: { reason: "Synthetic" },
+        last_reviewer_id: AUTHOR,
+        last_reviewed_at: "2026-12-01T10:00:00+00:00",
+      }),
+    ],
+  ])("answers 409 for a case that is already %s and does not overwrite it", async (_label, row) => {
+    const h = await setup({ read: { body: [row] } });
+    const refused = await h.post(APPROVE);
+    expect([refused.status, refused.body.error]).toEqual([409, "already_decided"]);
+    expect(h.decided()).toHaveLength(0);
+  });
+
+  it("refuses the author's own draft, and approval of answer points that name no source", async () => {
+    const own = await setup({ read: { body: [detailRow({ created_by: REVIEWER })] } });
+    const ownRefused = await own.post(APPROVE);
+    expect([ownRefused.status, ownRefused.body.error]).toEqual([403, "own_draft"]);
+    // Nobody else may be able to read it (ADR-0016), so the message must not send the author to someone.
+    expect(ownRefused.body.message).toBe("You drafted this case, so you cannot decide it.");
+    expect(own.decided()).toHaveLength(0);
+
+    const row = detailRow({ payload: { expectedAnswerPoints: ["Two passes."] }, expected_source_version_ids: [] });
+    const sourceless = await setup({ read: { body: [row] } });
+    const refused = await sourceless.post(APPROVE);
+    expect([refused.status, refused.body.error]).toEqual([422, "source_missing"]);
+    expect(sourceless.decided()).toHaveLength(0);
+    expect((await sourceless.post({ ...APPROVE, decision: "reject", reason: "Name a source" })).status).toBe(200);
+  });
+
+  const base = detailRow().payload;
+  const noEvidence = { ...base, expectedEvidence: [] };
+  const refusal = {
+    ...noEvidence,
+    caseType: "must_refuse",
+    expectedAnswerStatus: "refused",
+    expectedRefusalKey: "no_evidence",
+    citationRequired: false,
+  };
+  const pilot = { rating: "suggest_correction", correction: "Synthetic" };
+  it.each<[string, Record<string, unknown>, string]>([
+    ["an F34 draft that needs a citation", { payload: noEvidence }, "evidence_missing"],
+    ["one with no evidence key", { payload: { ...base, expectedEvidence: undefined } }, "evidence_missing"],
+    ["one that does not say whether it needs a citation", { payload: { ...noEvidence, citationRequired: undefined } }, "invalid_when_approved"],
+    ["a refusal that still claims to need a citation", { payload: { ...refusal, citationRequired: true } }, "citation_flag_wrong"],
+    ["a refusal without a refusal key", { payload: { ...refusal, expectedRefusalKey: undefined } }, "invalid_when_approved"],
+    ["a refusal that does not say whether it needs a citation", { payload: { ...refusal, citationRequired: undefined } }, "invalid_when_approved"],
+    ["a case whose source was revoked", { source_state: "revoked" }, "source_not_current"],
+    ["a case whose source was replaced", { source_state: "superseded" }, "source_not_current"],
+    ["a case whose evidence no longer holds", { source_state: "evidence_outdated" }, "source_not_current"],
+    ["a pilot draft whose named source was revoked", { origin: "pilot", payload: pilot, source_state: "revoked" }, "source_not_current"],
+    ["empty content", { payload: {}, expected_source_version_ids: [] }, "answer_points_missing"],
+  ])("refuses approval of %s and saves nothing; rejecting stays possible", async (_label, overrides, code) => {
+    const h = await setup({ read: { body: [detailRow(overrides)] } });
+    const refused = await h.post(APPROVE);
+    expect([refused.status, refused.body.error]).toEqual([422, code]);
+    expect(refused.body.message).not.toMatch(/reject/i);
+    expect(h.decided()).toHaveLength(0);
+    expect((await h.post({ ...APPROVE, decision: "reject", reason: "Synthetic" })).status).toBe(200);
+  });
+
+  it.each<[string, Record<string, unknown>]>([
+    ["a must-refuse case that needs no citation", { payload: refusal }],
+    ["a refusal for an unavailable service", { payload: { ...refusal, expectedAnswerStatus: "unavailable", expectedRefusalKey: "unavailable" } }],
+    ["a clarification case that needs no citation", { payload: { ...noEvidence, caseType: "needs_clarification", expectedAnswerStatus: "partial", citationRequired: false } }],
+    ["a pilot draft that says it needs no citation", { origin: "pilot", payload: { ...pilot, citationRequired: false }, expected_source_version_ids: [], source_state: "none" }],
+    ["a pilot draft that says nothing about citations", { origin: "pilot", payload: pilot, expected_source_version_ids: [], source_state: "none" }],
+    ["a pilot draft that says it needs a citation", { origin: "pilot", payload: { ...pilot, citationRequired: true }, expected_source_version_ids: [], source_state: "none" }],
+  ])("approves %s without evidence", async (_label, overrides) => {
+    const h = await setup({ read: { body: [detailRow(overrides)] } });
+    expect((await h.post(APPROVE)).status).toBe(200);
+    expect(h.decided()).toHaveLength(1);
+  });
+
+  it.each(["revoked", "superseded", "evidence_outdated"])("lets an approved case whose source state is %s be rejected, not approved", async (source_state) => {
+    const h = await setup({ read: { body: [detailRow({ ...EARLIER_APPROVAL, source_state })] } });
+    const refused = await h.post(APPROVE);
+    expect([refused.status, refused.body.error]).toEqual([422, "source_not_current"]);
+    expect(h.decided()).toHaveLength(0);
+    expect((await h.post({ ...APPROVE, decision: "reject", reason: "Source withdrawn" })).status).toBe(200);
+    expect(h.decided()).toHaveLength(1);
+  });
+
+  it.each(["revoked", "superseded", "evidence_outdated"])("lets a case with an unapplied edit be rejected, not approved, once its source state is %s", async (source_state) => {
+    const h = await setup({ read: { body: [detailRow({ ...EARLIER_APPROVAL, last_review_decision: "edit", source_state })] } });
+    const refused = await h.post(APPROVE);
+    expect([refused.status, refused.body.error]).toEqual([422, "source_not_current"]);
+    expect(h.decided()).toHaveLength(0);
+    expect((await h.post({ ...APPROVE, decision: "reject", reason: "Source withdrawn" })).status).toBe(200);
+    expect(h.decided()).toHaveLength(1);
+  });
+
+  it("keeps every other decided case blocked, whatever its source state (#674)", async () => {
+    const rejected = { ...EARLIER_APPROVAL, last_review_decision: "reject" };
+    const cases = [
+      { ...rejected, source_state: "revoked" },
+      { ...rejected, source_state: "superseded" },
+      { ...rejected, source_state: "evidence_outdated" },
+      { ...rejected, source_state: "current" },
+      { ...EARLIER_APPROVAL, source_state: "current" },
+      { ...EARLIER_APPROVAL, source_state: "none" },
+    ];
+    for (const row of cases) {
+      const h = await setup({ read: { body: [detailRow(row)] } });
+      const refused = await h.post({ ...APPROVE, decision: "reject", reason: "Synthetic" });
+      expect([refused.status, refused.body.error]).toEqual([409, "already_decided"]);
+      expect(h.decided()).toHaveLength(0);
+    }
+  });
+
+  it("says that the source changed when SQL refuses the approval for it, not that there is an outage", async () => {
+    const h = await setup({ decide: { status: 400, body: { code: "23514", message: "relation eval_cases" } } });
+    const refused = await h.post(APPROVE);
+    expect([refused.status, refused.body.error]).toEqual([422, "source_not_current"]);
+    expect(refused.body.message).toMatch(/revoked or replaced.*evidence.*nothing was saved/i);
+    expect(refused.body.message).not.toMatch(/temporarily|eval_cases/);
+  });
+
+  it("does not call an unapplied edit a decision, and still refuses one here (#674)", async () => {
+    const review = { last_review_edits: {}, last_reviewer_id: AUTHOR, last_reviewed_at: "2026-12-01T10:00:00+00:00" };
+    const h = await setup({ read: { body: [detailRow({ ...review, last_review_decision: "edit" })] } });
+    const refused = await h.post(APPROVE);
+    expect([refused.status, refused.body.error]).toEqual([409, "edit_not_applied"]);
+    expect(refused.body.message).not.toContain("already has a decision");
+    expect(h.decided()).toHaveLength(0);
+  });
+
+  it("wires the route to the bindings: PostgREST under /rest/v1, and no session without them", async () => {
+    const env = { SUPABASE_URL: "https://project.supabase.test/", SUPABASE_ANON_KEY: "synthetic-key", IDENTITY_SESSION_KEY: SECRET };
+    const deps = decisionHttpDeps(env);
+    expect(deps.rpc).toEqual({ postgrestBaseUrl: "https://project.supabase.test/rest/v1", publishableKey: "synthetic-key" });
+    expect(deps.signingSecret).toBe(SECRET);
+    expect(Math.abs(deps.now() - Date.now() / 1000)).toBeLessThan(5);
+
+    const send = (origin: string) =>
+      POST(
+        new Request(`https://${HOST}/evals/decide`, {
+          method: "POST",
+          headers: { origin, "content-type": "application/json" },
+          body: JSON.stringify({ ...APPROVE, csrfToken: "synthetic" }),
+        }),
+      );
+    expect((await send(`https://${HOST}`)).status).toBe(401);
+    expect((await send("https://company2.terraoi.app")).status).toBe(403);
+  });
+
+  it("answers 422 for a case whose stored content is not recognised, and does not call it an outage", async () => {
+    const h = await setup({ read: { body: [detailRow({ payload: { hiddenNote: "synthetic-stored-text" } })] } });
+    const refused = await h.post(APPROVE);
+    expect([refused.status, refused.body.error]).toEqual([422, "payload_unrecognised"]);
+    expect(refused.body.message).not.toMatch(/temporarily|try again|drafted again|synthetic-stored-text/i);
+    expect(h.decided()).toHaveLength(0);
+  });
+
+  it("tells no permission (403) from an outage (503), with no database detail", async () => {
+    const denied = await setup({ decide: { status: 403, body: { code: "42501", message: "relation eval_cases" } } });
+    const refused = await denied.post(APPROVE);
+    expect([refused.status, refused.body.error]).toEqual([403, "not_permitted"]);
+    // SQL gives one code for no permission and for a source revoked since the read, so name both.
+    expect(refused.body.message).toMatch(/permission.*source/i);
+    expect(JSON.stringify(refused.body)).not.toMatch(/42501|eval_cases/);
+
+    const failure = { status: 500, body: { message: `boom ${VERSION_ID}` } };
+    for (const options of [{ read: failure }, { decide: failure }]) {
+      const down = await (await setup(options)).post(APPROVE);
+      expect([down.status, down.body.error]).toEqual([503, "unavailable"]);
+      expect(JSON.stringify(down.body)).not.toContain("boom");
+    }
+  });
+
+  it("refuses a suspended member and a visitor without a session, with no case read", async () => {
+    const suspended = await setup({ membership: "suspended" });
+    expect((await suspended.post(APPROVE)).status).toBe(403);
+    expect(suspended.calls).toHaveLength(0);
+    const anonymous = await setup();
+    expect((await anonymous.post(APPROVE, { cookie: "" })).status).toBe(401);
+    expect(anonymous.calls).toHaveLength(0);
+  });
+});

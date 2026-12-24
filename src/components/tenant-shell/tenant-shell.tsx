@@ -7,6 +7,7 @@ import { BrandFact } from "@/components/brand/brand-fact";
 
 import { NavDisclosure } from "./nav-disclosure";
 import styles from "./tenant-shell.module.css";
+import { WorkspaceLinks } from "./workspace-links";
 
 const HEX_COLOR = /^#[0-9a-fA-F]{6}$/;
 const FALLBACK = { primary: "#17252B", onPrimary: "#FFFFFF", accent: "#52636B" } as const;
@@ -66,6 +67,7 @@ export function TenantShell({
       </header>
       <nav className={styles.nav} aria-label="Workspace">
         <NavDisclosure>
+          <WorkspaceLinks />
           <section>
             <h2 className={styles.section}>Services</h2>
             <p className={styles.empty}>No services are available.</p>

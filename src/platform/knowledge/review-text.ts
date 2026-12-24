@@ -77,7 +77,11 @@ export async function readReviewText(
     caller.accessToken,
     config,
   );
-  if (!outcome.ok) return { ok: false, reason: outcome.kind === "tenancy" ? "not_permitted" : "unavailable" };
+  if (!outcome.ok) {
+    if (outcome.kind === "tenancy") return { ok: false, reason: "not_permitted" };
+    if (outcome.kind === "backend_failure" && outcome.sqlstate === "22023") return { ok: false, reason: "invalid" };
+    return { ok: false, reason: "unavailable" };
+  }
   const parsed = z.array(Row).safeParse(outcome.data);
   if (!parsed.success) return { ok: false, reason: "unavailable" };
   const rows = parsed.data;
