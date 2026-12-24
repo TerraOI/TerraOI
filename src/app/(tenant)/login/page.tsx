@@ -14,6 +14,7 @@ import { toSignInBrand } from "@/platform/branding/sign-in-brand";
 import { buildIdentityPorts, type IdentityEnv } from "@/platform/identity/adapters";
 import { buildLoginView, type LoginView } from "@/platform/identity/login-view";
 import type { SigninOutcome } from "@/platform/identity/outcomes";
+import { signOutToken } from "@/platform/identity/sign-out";
 import { pageRoutedHost } from "@/platform/tenancy/page-host";
 
 export const dynamic = "force-dynamic";
@@ -90,6 +91,8 @@ export function loginBrandHost(headerList: Headers): string | null {
 export async function renderLoginSurface(input: {
   view: LoginView;
   host: string | null;
+  /** For the no-access page only: the sign-out token of the session that has no access (#551). */
+  signOutCsrfToken?: string;
 }): Promise<ReactElement> {
   const { view, host } = input;
 
@@ -99,7 +102,7 @@ export async function renderLoginSurface(input: {
       return <UnknownAddressPage />;
     case "no_access": {
       const { brand, host: routedHost } = await brandForHost(host);
-      return <NoAccessPage brand={brand} host={routedHost} />;
+      return <NoAccessPage brand={brand} host={routedHost} csrfToken={input.signOutCsrfToken} />;
     }
     case "signed_in":
       return redirect("/");
@@ -152,12 +155,18 @@ export default async function LoginPage({
     outcome === undefined ? "/login" : `/login?outcome=${encodeURIComponent(outcome)}`,
   );
   const hostOptions = developmentHostOption();
+  const ports = buildIdentityPorts(identityEnv());
   const view = await buildLoginView({
     request,
     outcome,
-    ports: buildIdentityPorts(identityEnv()),
+    ports,
     hostOptions: hostOptions === undefined ? undefined : { developmentHost: hostOptions },
   });
 
-  return renderLoginSurface({ view, host: loginBrandHost(headerList) });
+  const host = loginBrandHost(headerList);
+  const signOutCsrfToken =
+    view.kind === "no_access"
+      ? await signOutToken({ host, cookieHeader: headerList.get("cookie"), ports: () => ports })
+      : undefined;
+  return renderLoginSurface({ view, host, signOutCsrfToken });
 }

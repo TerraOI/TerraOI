@@ -8,6 +8,7 @@ import type { TenantContext } from "@/contracts/tenant-context";
 import { chatEnv, chatPostgrestBase, DEV_HOST_OPTIONS, readChatPageState } from "@/platform/chat/adapters";
 import { LOGIN_PATH } from "@/platform/identity/http-response";
 import { listKnowledgeSubmissions, type SubmissionListOutcome } from "@/platform/knowledge/submission-list";
+import { listKnowledgeSubmissionNames, type KnowledgeSubmissionNames } from "@/platform/knowledge/submission-names";
 
 export const dynamic = "force-dynamic";
 
@@ -34,16 +35,25 @@ export default async function KnowledgeSubmissionsPage() {
 
   let review: SubmissionListOutcome;
   let own: SubmissionListOutcome;
+  let reviewNames: KnowledgeSubmissionNames[] | undefined;
+  let ownNames: KnowledgeSubmissionNames[] | undefined;
   let owner: string | null = null;
   if (state.kind === "ready") {
     owner = await ownerKey(state.context);
     const deps = { postgrestBaseUrl: chatPostgrestBase(env), publishableKey: env.SUPABASE_ANON_KEY };
     // An empty token is refused by `withTenantRpc` with no request, and shows as a failed read.
     const caller = { context: state.context, accessToken: state.accessToken ?? "" };
-    [review, own] = await Promise.all([
+    const [reviewList, ownList, reviewNamed, ownNamed] = await Promise.all([
       listKnowledgeSubmissions({ ...caller, scope: "review" }, deps),
       listKnowledgeSubmissions({ ...caller, scope: "own" }, deps),
+      listKnowledgeSubmissionNames({ ...caller, scope: "review" }, deps),
+      listKnowledgeSubmissionNames({ ...caller, scope: "own" }, deps),
     ]);
+    review = reviewList;
+    own = ownList;
+    // A failed names read leaves the list as it was: ids, and no title.
+    reviewNames = reviewNamed.ok ? reviewNamed.names : undefined;
+    ownNames = ownNamed.ok ? ownNamed.names : undefined;
   } else if (state.reason === "backend_failure") {
     review = own = { ok: false, kind: "backend_failure", message: state.message };
   } else {
@@ -62,8 +72,8 @@ export default async function KnowledgeSubmissionsPage() {
         <h1 className={formStyles.title}>Knowledge submissions</h1>
         <p className={formStyles.subtitle}>Text that members proposed as company knowledge.</p>
       </header>
-      <SubmissionQueue load={review} owner={owner} />
-      <OwnSubmissions load={own} />
+      <SubmissionQueue load={review} owner={owner} names={reviewNames} />
+      <OwnSubmissions load={own} names={ownNames} />
     </div>
   );
 }

@@ -30,6 +30,11 @@ export const CreateKnowledgeSubmissionRequest = z.strictObject({
   /** Opaque until T-104 / #178; provenance only. */
   agentRunId: z.uuid().optional(),
   reviewBy: z.iso.datetime().optional(),
+  /**
+   * One id per save attempt (#835, ADR-0020). The same id from the same organisation and author
+   * returns the submission already stored. Absent: each call stores a new submission.
+   */
+  retryId: z.uuid().optional(),
 });
 export type CreateKnowledgeSubmissionRequest = z.infer<typeof CreateKnowledgeSubmissionRequest>;
 

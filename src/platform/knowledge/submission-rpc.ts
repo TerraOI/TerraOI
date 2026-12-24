@@ -141,6 +141,8 @@ export interface SubmitKnowledgeInput {
   citedSourceVersionIds?: string[];
   agentRunId?: string | null;
   reviewBy?: string | null;
+  /** One id per save attempt (#835, ADR-0020). The same id on a retry returns the stored submission. */
+  retryId?: string | null;
 }
 
 export interface ReviewSubmissionInput {
@@ -245,6 +247,7 @@ export function createSubmissionRpcClient(deps: SubmissionRpcDeps): SubmissionRp
         citedSourceVersionIds: input.citedSourceVersionIds ?? [],
         ...(input.agentRunId ? { agentRunId: input.agentRunId } : {}),
         ...(input.reviewBy ? { reviewBy: input.reviewBy } : {}),
+        ...(input.retryId == null ? {} : { retryId: input.retryId }),
       });
       if (!parsed.success) {
         return { ok: false, kind: "validation", message: SAFE_SUBMISSION_RPC_MESSAGE.validation };
@@ -260,6 +263,7 @@ export function createSubmissionRpcClient(deps: SubmissionRpcDeps): SubmissionRp
           p_cited_source_version_ids: parsed.data.citedSourceVersionIds,
           ...(parsed.data.agentRunId === undefined ? {} : { p_agent_run_id: parsed.data.agentRunId }),
           ...(parsed.data.reviewBy === undefined ? {} : { p_review_by: parsed.data.reviewBy }),
+          ...(parsed.data.retryId === undefined ? {} : { p_retry_id: parsed.data.retryId }),
         },
         input.accessToken,
         config,
