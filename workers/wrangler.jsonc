@@ -18,7 +18,7 @@
   "triggers": { "crons": ["* * * * *"] },
   "vars": {
     // Names only; values are owner deploy settings (T-004 §20.8).
-    "TOI_SUPABASE_URL": "",
+    // TOI_SUPABASE_URL is a Worker secret (#656), set with `wrangler secret put`.
     "TOI_STORAGE_BUCKET": "knowledge",
     "TOI_WORKERS_AI_ACCOUNT_ID": ""
   },
@@ -30,7 +30,6 @@
       "workers_dev": false,
       "preview_urls": false,
       "vars": {
-        "TOI_SUPABASE_URL": "",
         "TOI_STORAGE_BUCKET": "knowledge"
       }
     },
@@ -52,13 +51,12 @@
         { "binding": "BUDGET_DB", "id": "<PROD_BUDGET_DB_HYPERDRIVE_ID>" }
       ],
       "vars": {
-        "TOI_SUPABASE_URL": "",
         "TOI_STORAGE_BUCKET": "knowledge",
         "TOI_WORKERS_AI_ACCOUNT_ID": "<PROD_WORKERS_AI_ACCOUNT_ID>"
       }
     }
   }
-  // Secrets (wrangler secret put --env <name>): TOI_STORAGE_SERVICE_ROLE_KEY, TOI_WORKER_TOKEN
+  // Secrets (wrangler secret put --env <name>): TOI_SUPABASE_URL (#656), TOI_STORAGE_SERVICE_ROLE_KEY, TOI_WORKER_TOKEN
   // Index embedding (#552, #703), all four or the index pull stays idle: Hyperdrive CONFIG_DB (login user
   // IN ROLE toi_gateway_config) and BUDGET_DB (login user IN ROLE toi_budget_ledger), var TOI_WORKERS_AI_ACCOUNT_ID, secret TOI_WORKERS_AI_TOKEN.
   // Hyperdrive JOB_DB: bound under env.staging by the owner; env.production carries a placeholder

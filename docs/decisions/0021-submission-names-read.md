@@ -1,6 +1,6 @@
 # ADR-0021 Knowledge submission names read
 
-Status: **proposed** · Date: 2026-12-23 · Deciders: the repository owner; Lane 2 (implementation, T-302b)
+Status: **accepted** by the owner ([answer on #855](https://github.com/TerraOI/TerraOI/issues/855#issuecomment-8016777944), 2026-12-23) · Date: 2026-12-23 · Deciders: the repository owner; Lane 2 (implementation, T-302b)
 Plan refs: §4.3, §6.2, §7.4, §11 F15, F24; [FAQ-0010](../FAQ.md), FAQ-0011, FAQ-0015, FAQ-0031
 Related: [ADR-0017](0017-knowledge-submission-list-read.md) (list read; unchanged), [ADR-0014](0014-reader-access-to-cited-objects.md) (reader access to cited objects; unchanged)
 
@@ -18,9 +18,9 @@ There is no `GET /api/evidence/[id]` route. Where the audit record for opening a
 
 2. **Author name.** A reviewer who may review an open submission by someone else receives that author's `profiles.display_name`. The value comes from `submission_author_name(uuid)`, a `SECURITY DEFINER` helper, because `profiles_read_own` admits only the caller's own profile. The helper returns null unless the caller may review that open submission in the scoped organisation and the author is an active member of it. It never returns an email. The `own` scope names no author. `profiles` itself stays closed.
 
-   This is a new disclosure of a co-worker's display name. #824 asks the review queue to show the author's name. The helper is limited to authors of submissions the caller may already review. Confirmation is asked in [#855](https://github.com/TerraOI/TerraOI/issues/855).
+   This is a new disclosure of a co-worker's display name. #824 asks the review queue to show the author's name. The helper is limited to authors of submissions the caller may already review. The owner confirmed it in [#855](https://github.com/TerraOI/TerraOI/issues/855). When there is no name to show, the page keeps the user id.
 
-   No code records a member's display name today. Invited members get a profile with id and email only (`20261209210000_identity_methods.sql`), so their name is null until that is built.
+   No code records a member's display name today. Invited members get a profile with id and email only (`20261209210000_identity_methods.sql`), so their name is null until that is built ([#878](https://github.com/TerraOI/TerraOI/issues/878)).
 
 3. **Project name.** The project's `name`, read under `projects_scoped_read`. A project the caller may not read returns null.
 

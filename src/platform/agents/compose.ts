@@ -429,10 +429,12 @@ const OUTPUT_INSTRUCTION =
   "In a claim, id, text, type, evidence and authority are required. id is unique within the reply: 1 to " +
   "128 letters, digits, _ or -. text is 1 to 8000 characters. " +
   `type is one of: ${ClaimType.options.join(", ")}. ` +
-  "The text of a source_fact is the same as the quotedText of one of its citations; text you word " +
-  "yourself is never a source_fact. authority is the authority value in the header of a block the claim " +
-  "cites, copied unchanged. evidence holds at least one citation, for an inference too: a claim without " +
-  "one is discarded, and one bad citation discards the whole claim.\n" +
+  "The text of a source_fact or a record_fact is the same as the quotedText of one of its citations; " +
+  "text you word yourself is never a source_fact or a record_fact. authority is the authority value in " +
+  "the header of a block the claim cites, copied unchanged; the platform sets it from that block, and a " +
+  "claim whose cited blocks carry different authorities is discarded. evidence holds at least one " +
+  "citation, for an inference too: a claim without one is discarded, and one bad citation discards the " +
+  "whole claim.\n" +
   'In a citation every key is required. kind is always "chunk". sourceVersionId and chunkId are copied ' +
   "from the header of the block quoted, and quotedText is 1 to 4000 characters of that block's text.";
 
@@ -551,6 +553,7 @@ export async function composeAnswer(
     sourceVersionId: chunk.sourceVersionId,
     text: chunk.text,
     dataClass: chunk.dataClass,
+    authority: chunk.authority,
   }));
   const messages = composeMessages(input, pack);
 
