@@ -608,3 +608,82 @@ describe("shown bytes are decoded by the encoding the document names (#650)", ()
     expectRouted(await extractPdfTextLayer(shownWith(WIN, "(plain)", differences), small), "undecoded_glyph_codes", "font_encoding_unsupported");
   });
 });
+
+describe("text drawn through a Form XObject routes the document (#651)", () => {
+  const DIRECT = "BT /F1 12 Tf 72 720 Td (Page text.) Tj ET";
+  const DRAWN = "q /Fm1 Do Q";
+  const FORM_TEXT = "BT /F1 9 Tf (Form text.) Tj ET";
+  const stream = (n: number, dict: string, data: string): string =>
+    `${n} 0 obj\n<< ${dict} /Length ${data.length} >>\nstream\n${data}\nendstream\nendobj\n`;
+  const form = (data: string, dict = "", n = 20): string => stream(n, `/Type /XObject /Subtype /Form /BBox [0 0 9 9]${dict}`, data);
+  /** Two pages of these contents, with `objects` after them. */
+  const twoPages = (first: string, second: string, ...objects: string[]): Uint8Array =>
+    pdfOf(CATALOG, TREE, pageObject(3, "5 0 R"), pageObject(4, "6 0 R"), stream(5, "", first), stream(6, "", second), ...objects);
+  const deflated = async (text: string): Promise<string> => latin1(await deflateZlib(ascii(text)));
+
+  it.each([
+    ["page two drawn through a form", DRAWN, form(FORM_TEXT)],
+    ["a page with direct and form text", `${DIRECT} ${DRAWN}`, form(FORM_TEXT)],
+    ["escaped names, and a dictionary past the 4,096-byte window", DRAWN, form(FORM_TEXT, ` /Pad (${"x".repeat(5_000)})`).replace("/Subtype /Form", "").replace(" /Length", " /Sub#74ype /F#6Frm /Length")],
+    ["a form that draws the one with the text", DRAWN, form("/Fm2 Do") + form(FORM_TEXT, "", 21)],
+    ["a filter this parser does not decode", DRAWN, form("no text here", " /Filter /LZWDecode")],
+    ["data that does not inflate", DRAWN, form("not zlib", " /Filter /FlateDecode")],
+    ["a /Length no endstream follows", DRAWN, form(`9 0 0 9 0 0 cm ${FORM_TEXT}`).replace(/\/Length \d+/, "/Length 9")],
+    ["an inline image that never ends", DRAWN, form("BI /W 1 /H 1 ID x")],
+  ])("%s", async (_label, content, objects) => {
+    expectRouted(await extractPdfTextLayer(twoPages(DIRECT, content, objects)), "form_xobject_text");
+  });
+
+  it("a compressed form is inflated, and one with a predictor is not read", async () => {
+    const data = await deflated(FORM_TEXT);
+    expectRouted(await extractPdfTextLayer(twoPages(DIRECT, DRAWN, form(data, " /Filter /FlateDecode"))), "form_xobject_text");
+    const blank = await deflated("0 0 9 9 re f");
+    expect((await extractPdfTextLayer(twoPages(DIRECT, DRAWN, form(blank, " /Filter /FlateDecode")))).outcome).toBe("extracted");
+    const predicted = form(blank, " /Filter /FlateDecode /DecodeParms << /Predictor 12 >>");
+    expectRouted(await extractPdfTextLayer(twoPages(DIRECT, DRAWN, predicted)), "form_xobject_text");
+  });
+
+  it("a document whose every page is a form says so too", async () => {
+    expectRouted(await extractPdfTextLayer(twoPages(DRAWN, DRAWN, form(FORM_TEXT))), "form_xobject_text");
+  });
+
+  it.each([
+    ["a form without text", DRAWN, form("0 0 9 9 re f")],
+    ["a form that shows an empty string", DRAWN, form("BT () Tj ET")],
+    ["an image", "q 9 0 0 9 0 0 cm /Im1 Do Q", stream(20, "/Type /XObject /Subtype /Image /Width 1 /Height 1 /Filter /DCTDecode", "(Tj) Tj")],
+    ["a form with text no page draws anything through", DIRECT, form(FORM_TEXT)],
+    ["a Do inside a string", "BT (/Fm1 Do) Tj ET", form(FORM_TEXT)],
+    ["a superseded revision of the form", DRAWN, form(FORM_TEXT) + form("0 0 9 9 re f")],
+    ["an object that names /Form and is no stream", DRAWN, "20 0 obj\n<< /Subtype /Form >>\nendobj\n"],
+  ])("%s stays extracted", async (_label, content, objects) => {
+    const result = await extractPdfTextLayer(twoPages(DIRECT, content, objects));
+    expect(result).toMatchObject({ outcome: "extracted", notes: [] });
+    expect(result.pages).toHaveLength(2);
+    expect(result.pages[0]?.text).toBe("Page text.");
+  });
+
+  it("forms inflate out of the budget the pages left: one that does not fit counts as text", async () => {
+    const blank = (n: number): Promise<string> => deflated(" ".repeat(60_000)).then((data) => form(data, " /Filter /FlateDecode", n));
+    const bytes = twoPages(DIRECT, DRAWN, await blank(20), await blank(21));
+    expect((await extractPdfTextLayer(bytes, { maxDecompressedBytes: 130_000 })).outcome).toBe("extracted");
+    expectRouted(await extractPdfTextLayer(bytes, { maxDecompressedBytes: 100_000 }), "form_xobject_text");
+    const page = await deflated(`${DRAWN}${" ".repeat(60_000)}`);
+    const spent = pdfOf(CATALOG, TREE, pageObject(3, "5 0 R"), pageObject(4, "6 0 R"), stream(5, "", DIRECT), stream(6, "/Filter /FlateDecode", page), await blank(20));
+    expect((await extractPdfTextLayer(spent, { maxDecompressedBytes: 130_000 })).outcome).toBe("extracted");
+    expectRouted(await extractPdfTextLayer(spent, { maxDecompressedBytes: 100_000 }), "form_xobject_text");
+  });
+
+  it("an object stream inflated after the pages takes from the same budget", async () => {
+    const inner = await deflated(`81 0 << /A 1 >>${" ".repeat(60_000)}`);
+    const late = stream(80, "/Type /ObjStm /N 1 /First 5 /Filter /FlateDecode", inner);
+    const blank = form(await deflated(" ".repeat(60_000)), " /Filter /FlateDecode");
+    expect((await extractPdfTextLayer(twoPages(DIRECT, DRAWN, late, blank), { maxDecompressedBytes: 200_000 })).outcome).toBe("extracted");
+    expectRouted(await extractPdfTextLayer(twoPages(DIRECT, DRAWN, late, blank), { maxDecompressedBytes: 100_000 }), "form_xobject_text");
+  });
+
+  it("reads at most 1,024 forms; one more counts as text", async () => {
+    const forms = (count: number): string[] => Array.from({ length: count }, (_, i) => form("0 0 9 9 re f", "", 100 + i));
+    expect((await extractPdfTextLayer(twoPages(DIRECT, DRAWN, ...forms(1_024)))).outcome).toBe("extracted");
+    expectRouted(await extractPdfTextLayer(twoPages(DIRECT, DRAWN, ...forms(1_025))), "form_xobject_text");
+  });
+});

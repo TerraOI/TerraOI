@@ -56,7 +56,8 @@ import {
  *
  * Shown bytes are decoded as WinAnsi or Mac Roman when that is the one encoding the document names
  * (`pdf-encoding.ts`). One that names another, or both, goes to the local box, and so does one that names
- * none and shows a byte outside printable ASCII (owner decision, #650).
+ * none and shows a byte outside printable ASCII (owner decision, #650). Text drawn through a Form XObject
+ * is not followed: such a document goes there too (#651).
  */
 
 export interface ExtractionLimits {
@@ -587,6 +588,8 @@ interface ShownText {
   imageUnclosed: boolean;
   /** With no encoding to decode by: a shown string holds a byte outside 0x20-0x7E. */
   undecoded: boolean;
+  /** A `Do` drew an XObject: an image, or a form that may show text of its own. */
+  drawsXObject: boolean;
 }
 
 /**
@@ -644,6 +647,7 @@ function contentText(content: string, maxChars: number, encoding: SimpleEncoding
   let shownBaseline = Number.NaN;
   let shownCtm = 0;
   let undecoded = false;
+  let drawsXObject = false;
 
   const endLine = (): void => {
     gap = false;
@@ -758,6 +762,8 @@ function contentText(content: string, maxChars: number, encoding: SimpleEncoding
         if (unsaved > 0) unsaved -= 1;
         ctm = state ? state.ctm : (matrices += 1);
         if (state) leading = state.leading;
+      } else if (operator === "Do") {
+        drawsXObject = true;
       }
       operands.length = 0;
       numbers.length = 0;
@@ -769,7 +775,7 @@ function contentText(content: string, maxChars: number, encoding: SimpleEncoding
   }
   endLine();
   const joined = tidyShownText(parts.join(""));
-  return { text: joined.length > maxChars ? joined.slice(0, maxChars) : joined, imageUnclosed: inImage, undecoded };
+  return { text: joined.length > maxChars ? joined.slice(0, maxChars) : joined, imageUnclosed: inImage, undecoded, drawsXObject };
 }
 
 /** A sample smaller than this proves nothing: `(\001)` or a LaTeX minus `(\0001)` is one glyph. */
@@ -1005,7 +1011,7 @@ function indexObjectStreams(
  * object stream this parser could not read may hold the font, so it counts as one too
  * (`composite_font_unverified`), and so does one with `/DecodeParms` or past `MAX_OBJECT_STREAMS`.
  * One that did not fit its share before the pages (`retry`) is inflated here, against what is left
- * of the decompression budget (`roomLeft`: the budget less what the object streams spent before the
+ * of the decompression budget (`room`, which it takes from: the budget less what the object streams spent before the
  * pages and less the pages): one that does not fit is unverified, as when object streams were
  * inflated last.
  * Its objects were unknown to the walk, so its header is read leniently, as an unparsed one is, and
@@ -1026,21 +1032,20 @@ function indexObjectStreams(
 async function objectStreamNote(
   type0InFile: boolean,
   streams: readonly ObjectStreamRead[],
-  roomLeft: number,
+  room: { left: number },
   read: ReadonlySet<number>,
   ambiguous: ReadonlySet<number>,
   features: Set<PdfFeature>,
   names: Set<string>,
 ): Promise<"composite_font_type0" | "composite_font_unverified" | "page_object_missing" | null> {
   if (type0InFile) return "composite_font_type0";
-  let left = roomLeft;
   for (const stream of streams) {
     let { inflated, first, entries, header } = stream;
     let hasType0 = stream.names.has("Type0");
     if (!inflated && stream.retry) {
-      const retried = await inflateStream(stream.retry, left);
+      const retried = await inflateStream(stream.retry, room.left);
       if (!retried.ok) return "composite_font_unverified";
-      left -= retried.data.byteLength;
+      room.left -= retried.data.byteLength;
       for (const feature of detectPdfFeatures(retried.data)) features.add(feature);
       inflated = true;
       const found = nameTokensIn(retried.data, FONT_NAMES);
@@ -1059,6 +1064,49 @@ async function objectStreamNote(
     if (stale) return "page_object_missing";
   }
   return null;
+}
+
+/**
+ * Form XObjects read for text; past it the rest are unread, which counts as text. As for
+ * `MAX_OBJECT_STREAMS`, each may cost an inflate's setup; drawings may use hundreds.
+ */
+const MAX_FORMS = 1024;
+
+/**
+ * Whether the file holds a Form XObject (§8.10) that shows text, or whose data this parser cannot read
+ * (owner decision, #651). Not which form a page draws: `/Resources` are not resolved here, so an unused
+ * form with text routes too, and a miss would publish a page without its text. A form is a stream, so
+ * always a top-level object; an older revision is not read. Linear: one pass over each object's
+ * dictionary, and each form's data read once, inflated out of `room`.
+ */
+async function hasFormWithText(
+  bytes: Uint8Array,
+  spans: readonly PdfObjectSpan[],
+  byNumber: ReadonlyMap<number, PdfObjectSpan>,
+  room: { left: number },
+): Promise<boolean> {
+  let forms = 0;
+  for (const span of spans) {
+    if (byNumber.get(span.objectNumber) !== span) continue;
+    const close = dictionaryEnd(bytes, span.bodyStart, span.bodyEnd);
+    if (!hasNameToken(bytes.subarray(span.bodyStart, close < 0 ? span.bodyEnd : close), "Form")) continue;
+    const stream = readStream(bytes.subarray(0, span.bodyEnd), span);
+    if (!stream) continue;
+    forms += 1;
+    if (forms > MAX_FORMS) return true;
+    let data = stream.data;
+    if (isFlateOnlyChain(stream.filters)) {
+      // The object streams are gone by now, so a reference to parameters counts as a predictor.
+      if (streamMayPredict(bytes, span.bodyStart, span.bodyStart + stream.dict.length, () => true)) return true;
+      const inflated = await inflateStream(stream, room.left);
+      if (!inflated.ok) return true;
+      room.left -= inflated.data.byteLength;
+      data = inflated.data;
+    } else if (stream.filters.length > 0 || stream.noEndstream) return true;
+    const shown = contentText(sliceLatin1(data, 0, data.length), Number.MAX_SAFE_INTEGER, null);
+    if (shown.text !== "" || shown.imageUnclosed) return true;
+  }
+  return false;
 }
 
 /**
@@ -1294,7 +1342,7 @@ export async function extractPdfTextLayer(
   compressed.bodies.clear();
   compressed.inOrder.length = 0;
 
-  let inflateBudget = budget.maxDecompressedBytes - objectStreamBytes;
+  const room = { left: budget.maxDecompressedBytes - objectStreamBytes };
   let charBudget = budget.maxTextChars;
   let truncated = false;
   const pages: ExtractedPage[] = [];
@@ -1303,6 +1351,7 @@ export async function extractPdfTextLayer(
   const refusedFilters: string[] = [];
   let contentMissing = false;
   let undecoded = false;
+  let drawsXObject = false;
   /**
    * Every reason found so far to send the document to the local box: a route that ends the page loop
    * early keeps them, so a refused filter on page 1 is still named when page 2 is glyph codes.
@@ -1340,7 +1389,7 @@ export async function extractPdfTextLayer(
         continue;
       }
       if (isFlateOnlyChain(chain)) {
-        const inflated = await inflateStream(stream, inflateBudget);
+        const inflated = await inflateStream(stream, room.left);
         if (!inflated.ok) {
           // Out of budget after the object streams took part of it: with the whole budget the page
           // might have fit, as it did before they were read, so the document routes rather than
@@ -1350,7 +1399,7 @@ export async function extractPdfTextLayer(
           }
           return failed([inflated.reason === "budget" ? "decompression_budget_exceeded" : "stream_decode_failed", ...featureNotesList]);
         }
-        inflateBudget -= inflated.data.byteLength;
+        room.left -= inflated.data.byteLength;
         data = inflated.data;
       } else if (chain.length > 0) {
         // LZW/DCT/JPX and friends, a chain of several filters, or a `/Filter` value that could not
@@ -1377,6 +1426,7 @@ export async function extractPdfTextLayer(
     // stream it could not find is, so the document routes the same way.
     if (shown.imageUnclosed) contentMissing = true;
     if (shown.undecoded) undecoded = true;
+    if (shown.drawsXObject) drawsXObject = true;
     const full = shown.text;
     const pageGlyphs = countGlyphCodes(full);
     if (looksLikeGlyphCodes(pageGlyphs)) return wholeDocumentToLocalBox(featureNotesList, ...routedSoFar(), "undecoded_glyph_codes");
@@ -1397,7 +1447,7 @@ export async function extractPdfTextLayer(
   if (catalog !== undefined) visited.add(catalog);
   const streamNote =
     documentGlyphs.shown > 0
-      ? await objectStreamNote(type0InFile, objectStreams, inflateBudget, visited, compressed.ambiguous, features, fontNames)
+      ? await objectStreamNote(type0InFile, objectStreams, room, visited, compressed.ambiguous, features, fontNames)
       : null;
   // An object stream inflated there may have declared an action or an embedded file.
   featureNotesList = [...featureNotes(features), ...(pageTreeFallback ? ["page_tree_fallback"] : [])];
@@ -1409,6 +1459,7 @@ export async function extractPdfTextLayer(
     if (encodingOf(fontNames) === "unsupported") return wholeDocumentToLocalBox(featureNotesList, "undecoded_glyph_codes", "font_encoding_unsupported");
     if (undecoded) return wholeDocumentToLocalBox(featureNotesList, "undecoded_glyph_codes", "font_encoding_unverified");
   }
+  if (drawsXObject && (await hasFormWithText(bytes, spans, byNumber, room))) return wholeDocumentToLocalBox(featureNotesList, "form_xobject_text");
 
   const notes = [...featureNotesList];
   if (truncated) notes.push("text_budget_exceeded");

@@ -18,6 +18,9 @@ Plan refs: §7.1 (M1 file types), §7.2 steps 2–3 and "extraction executors", 
   `WinAnsiEncoding` or only `MacRomanEncoding` is decoded with it (a byte it leaves undefined is U+FFFD). One
   that names both, `Differences`, `MacExpertEncoding` or `Type3` goes to the local box, and so does one that
   names none and shows a byte outside 0x20-0x7E.
+- **PDF form text** ([#651](https://github.com/TerraOI/TerraOI/issues/651)): a document whose pages use `Do` and
+  that holds a Form XObject showing text, or one that cannot be read, goes to the local box
+  (`form_xobject_text`). Images and forms without text do not route.
 
 ## Supervisor rulings to apply (2026-11-09)
 These supersede anything below that disagrees.
