@@ -6,4 +6,6 @@ Accepted by the owner on [#306](https://github.com/TerraOI/TerraOI/issues/306#is
 
 Accepted by the owner on [#674](https://github.com/TerraOI/TerraOI/issues/674#issuecomment-7998560430), 2026-12-23: [ADR-0018](0018-eval-case-evidence-binding.md) (attaching evidence to an eval case at approval).
 
+Accepted: [ADR-0023](0023-synthetic-source-marker.md) (synthetic sources and the publication gate, [#817](https://github.com/TerraOI/TerraOI/issues/817)).
+
 - [ADR-0021](0021-submission-names-read.md): names for the knowledge submission list (#824).
