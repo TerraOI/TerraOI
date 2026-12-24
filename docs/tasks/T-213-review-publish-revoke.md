@@ -103,6 +103,9 @@ Derived-output invalidation reads the `data_class` and source-version dependency
       mismatch / missing session and never take org from the body (**PR-4**)
 - [x] positive: `135_capture_class_race.test.sql`: with two database sessions, an upload and a form that meet a
       raise wait for it and store the raised class, and the upload's job carries it (#672, [#933](https://github.com/TerraOI/TerraOI/pull/933))
+- [x] positive and negative: `141_same_file_race.test.sql`: when two people upload the same file at once, the second gets
+      the first one's version as already uploaded, and is refused with `42501` if it may not read the collection
+      ([#940](https://github.com/TerraOI/TerraOI/issues/940), [#944](https://github.com/TerraOI/TerraOI/pull/944))
 - [ ] positive: a reviewer reads a waiting document's full extracted text, page by page, and the
       uploaded file is not opened ([#848](https://github.com/TerraOI/TerraOI/issues/848), [#857](https://github.com/TerraOI/TerraOI/pull/857), slot `124`)
 
