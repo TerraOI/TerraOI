@@ -58,7 +58,7 @@ replacing it fails the sign-ins in progress at the signature check. They are sta
 | `user_id` | the identity the provider verified; FK to `auth.users`, `on delete cascade` |
 | `host` | the host it was **issued on**, normalized exactly as `tenant_domains.host` and `NormalizedHost` |
 | `created_at` / `expires_at` (8 h) / `revoked_at` | lifetime and revocation, all timestamps |
-| `key_version` | which keyring version sealed the pair |
+| `key_version` | which key sealed the pair: a label derived from the key (§6a) |
 | `access_token_ciphertext` / `refresh_token_ciphertext` | the user's Supabase pair, **encrypted at rest** |
 | `token_expires_at` | the access token's own expiry, which drives the refresh rule |
 
@@ -234,12 +234,30 @@ is bound to this purpose, so the secret cannot double as an HMAC key, and a row 
 another version. A fresh 12-byte IV per seal, so two rows holding the same token never look alike.
 
 Lifetime and rotation: `SESSION_TOKEN_KEY` is rotated by binding the new value and moving the old one to
-`SESSION_TOKEN_KEY_PREVIOUS`, which advances the keyring label `v1` → `v2`. Rows keep the label they were
-sealed with, so old rows stay readable through the window; **unbinding the previous key makes those rows
-undecryptable** — which is a feature: retiring a key is also a way to destroy the credentials it protected.
-Suggested cadence: with the session lifetime (8 h), any rotation window longer than 24 h is unnecessary;
-`rotate_session_tokens_v1` re-seals on every refresh, so a row's ciphertext ages at most as long as the
-session. No key value may enter the repo, a log, a snapshot or an agent chat (AGENTS.md §4.6).
+`SESSION_TOKEN_KEY_PREVIOUS`. Rows keep the label they were sealed with (§6a), so old rows stay readable
+through the window; **unbinding the previous key makes those rows undecryptable** — which is a feature:
+retiring a key is also a way to destroy the credentials it protected. Any rotation window longer than 24 h is
+unnecessary; `rotate_session_tokens_v1` re-seals on every refresh, so a row's ciphertext ages at most as long
+as the session. No key value may enter the repo, a log, a snapshot or an agent chat (AGENTS.md §4.6).
+
+### 6a. The key's label (#531, 2026-12-24)
+
+**Decided by the owner ([#531](https://github.com/TerraOI/TerraOI/issues/531)).** The label in `key_version`,
+which is also the `<version>` of §6, is derived from the key: the first 16 hex characters of
+`HMAC-SHA-256(key, "terraoi:session-token-key-label:v1")`.
+
+- **The same key always has the same label**, bound as current or as previous. The labels used to be `v1` and
+  `v2` by position. Ending a rotation then renamed the current key, and every session sealed during the
+  rotation became unreadable.
+- **The label may be stored with the session. The key is never stored or logged.** The label is one-way and
+  fits the existing `key_version` check, so there is no migration.
+- **Keep the previous key bound for at least 8 hours**, the session lifetime, and do not start another rotation
+  in that time. Removing it then ends only sessions still sealed with it.
+- **`v1` and `v2` are not read any more.** Deploying this change ends every existing session once. This was
+  accepted because there are no real users yet.
+- **What an ended session looks like:** its row no longer decrypts, which §5 treats as a fault, not as signed
+  out. Pages say the service is unavailable, API routes answer 503, and the login page shows its form with the
+  "unavailable" notice. Signing in there starts a new session.
 
 ### 7. What the session is not
 
