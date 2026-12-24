@@ -47,10 +47,10 @@ const SIGN_FAILURE_MAY_PASS: Record<StorageSignFailure, boolean> = {
   key_not_allowed: false,
 };
 
-/** Closed vocabulary only: never the object key, the URL or anything Storage said. */
+/** Closed vocabulary only: never the object key, the URL or anything Storage or the database said. */
 export type MintObjectUrlEvent = {
   kind: "object_url_unavailable";
-  reason: "job_db_unbound" | StorageSignFailure;
+  reason: "job_db_unbound" | "job_db_lookup_failed" | StorageSignFailure;
 };
 
 export type MintObjectUrlEnv = StorageSignEnv & {
@@ -92,7 +92,13 @@ export async function mintObjectUrl(
   if (env.JOB_DB === undefined && deps.lookup === undefined) return mayPass("job_db_unbound");
 
   const lookup = deps.lookup ?? lookupObjectRefByTokenHash;
-  const ref = await lookup({ binding: env.JOB_DB ?? null }, args);
+  let ref: ObjectRefOutcome;
+  try {
+    ref = await lookup({ binding: env.JOB_DB ?? null }, args);
+  } catch {
+    // The error is dropped on purpose: its text can carry connection detail or the lease token.
+    return mayPass("job_db_lookup_failed");
+  }
   if (!ref.found) return { ok: false };
 
   const signer = deps.signer ?? createStorageUrlSigner(env, deps.fetchImpl);

@@ -116,6 +116,15 @@ Source: PR #1 · Date: 2026-11-05 · Applies to: Lane 1
 
 ## Tenancy and access
 
+### FAQ-0035: What does a stored chat answer prove?
+**Answer:** That the server committed exactly that answer to the run audit before it was stored. `run_audit.commit_run_v1` stores the SHA-256 of the final answer, and `chat_complete_run_v1` refuses (`42501`) an answer whose SHA-256 differs. A member can call `chat_complete_run_v1`, but not the commit. Three limits:
+- **It does not prove that the answer is right.** That is the verifier's job.
+- **An `unavailable` answer with no commit proves nothing.** It is accepted when it has no claims, because chat stores one when no audit store is bound. Its text may be the member's own.
+- **Answers stored before migration `20261224100000` were not checked.** Their commit, if there is one, holds an old `fp:` fingerprint.
+
+To tell a proven answer from the rest, look for its `run_audit_commits` row with an `answer_fingerprint` that starts with `sha256:`. Do not recompute the digest from `answer_json`: the database raises `dataClass` there when a cited source has a higher class. Every citation is a `chunk`; `record` and `form_field` are refused (`22023`) until the packet that first emits one defines who may read it, its data class, and how the answer is withheld when access is lost. **Why:** the completion call runs with the employee's token, so its arguments alone prove nothing.
+Source: [#628](https://github.com/TerraOI/TerraOI/issues/628), [#629](https://github.com/TerraOI/TerraOI/issues/629) · Date: 2026-12-24 · Applies to: all
+
 ### FAQ-0031: How does a reader open a cited source? Can I sign a Storage URL for it?
 **Answer:** Not with a signed URL. T-203's `GET /api/evidence/[id]` calls T-214's `cite_source_object_v1` on every click, then streams the object from Storage with the reader's own token. The response is `attachment` (or sandboxed for allow-listed PDF and image types), `nosniff` and `no-store`, and no URL or object key reaches the browser or an answer row. `next.config.ts` repeats the sandbox policy for `/api/evidence/*`, because a header set there replaces the route's own (#539); a route at another path needs its own entry there. A citation whose version is no longer readable and published (including a superseded one) shows its quote and locators, not the file. Never add `createSignedUrl` under `src/`. **Why:** F24 asks to reauthorize and hold no durable signed URL (plan §11), and `workers/import-boundary.test.ts` allows exactly one signer, `workers/object-signing.ts` (ADR-0011). The design is recorded in ADR-0014, which lands with T-214's SQL PR.
 Source: #296 · Date: 2026-12-05 · Applies to: Lane 1 T-203, Lane 2 T-214

@@ -81,3 +81,9 @@ Owner decision. It changes one thing in Decision 1 of 2026-11-20: the bound call
 - A reason that is not on the list is treated as permanent.
 - The box does not change: on a 503 it sends no abort and the lease expires. Each retry uses one attempt, so an outage that outlasts five leases, about 75 minutes, still ends the job as `failed`.
 - The two Workers deploy separately, in either order. With only one side updated, the answer is `{ found: false }`, as before.
+
+## Amendment (2026-12-24, [#550](https://github.com/TerraOI/TerraOI/issues/550)): a lease check that fails may pass too
+
+Owner decision. It adds one cause to the second row of the table above: when the lease check on the `workers/` Worker **throws**, for example because the database cannot be reached, `/api/jobs/object-url` answers the same generic 503. A check that answers "no row" keeps `{ found: false }`.
+
+The extraction Worker logs the one closed reason `job_db_lookup_failed` for every such error, never the database's message.

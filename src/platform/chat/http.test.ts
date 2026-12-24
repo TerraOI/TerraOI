@@ -15,6 +15,7 @@ import {
 } from "./chat-fixtures";
 import type { TenantContext } from "@/contracts/tenant-context";
 import type { EvidencePackEntry } from "@/platform/agents/compose";
+import { createInMemoryRunAuditStore } from "@/platform/audit/run-audit";
 import type { TenantFailureReason } from "@/platform/tenancy/resolve-tenant-context";
 import type { ChatHttpDeps, ChatSessionRead } from "./http";
 import { MAX_CHAT_BODY_BYTES, chatRequest } from "./http";
@@ -139,6 +140,7 @@ function httpHarness(
       return {
         store,
         search: searchReturning(options.packs === undefined ? { packs: [] } : { packs: options.packs, diagnostics: "ok" }),
+        runAudit: createInMemoryRunAuditStore(),
         // The run starts under revision 1 (`contextFor`) and nothing changes mid-run.
         recheck: async () => ({ policyRevision: 1, tenantOn: true }),
       };
