@@ -582,10 +582,24 @@ interface ShownText {
 }
 
 /**
- * Text-showing operators only: `Tj`, `TJ`, `'`, `"` yield strings; `Td`, `TD`, `T*`, `Tm` and `ET`
- * move the line, so they become newlines. Numbers (kerning, matrices) and graphics operators are
- * structure, not content, and are dropped. That is a deliberate, documented subset: it keeps page
- * locators honest without a font engine, and it cannot be steered by anything in the file.
+ * A `TJ` offset at or below this, in thousandths of the font size, is a gap between words (owner
+ * decision, #649): kerning pairs stay within about 150, word gaps are some 220 to 333 and more.
+ */
+const WORD_GAP = -200;
+/** Positions this close are one: writers round them to a few decimals. */
+const SAME_POSITION = 0.001;
+/** Graphics states (`q`) kept; past it, what `Q` restores is unknown and compares with nothing. */
+const MAX_SAVED_STATES = 512;
+
+/**
+ * Text-showing operators only: `Tj`, `TJ`, `'`, `"` yield strings. Numbers are read for where the
+ * words are, never as content: without a font engine a glyph's width is unknown, but two gaps show
+ * without one (#649). A `TJ` offset of `WORD_GAP` or lower is a space, and so is a move along the
+ * baseline (`Td`, `TD`, `Tm`, or another text object), unless either side has one already. Text on
+ * another baseline starts a new line, as `T*`, `'` and `"` always do, and so does text that goes back to
+ * where the last one started: it is drawn over it, not moved along the line. Positions compare only
+ * under one `cm` matrix and unrotated; any other move ends the line. Graphics operators are structure
+ * and are dropped.
  *
  * An inline image (`BI` keys and values `ID` data `EI`, §8.9.7) is skipped whole. Its data is raw
  * pixel bytes: read as content, a `(` among them opened a string that took the rest of the page.
@@ -595,16 +609,68 @@ interface ShownText {
 function contentText(content: string, maxChars: number): ShownText {
   const parts: string[] = [];
   let line: string[] = [];
-  let operands: string[] = [];
+  /** The strings waiting for their operator; null is a word gap between two of them. */
+  const operands: (string | null)[] = [];
+  /** The last six numbers outside an array: as many as any operator read here takes. */
+  const numbers: number[] = [];
+  let inArray = false;
+  /** The array's offsets since its last string, added up. */
+  let offset = 0;
   let i = 0;
   // Between a `BI` and the `EI` that ends its image.
   let inImage = false;
 
+  // The text line matrix (§9.4.2), and the leading.
+  let [a, b, c, d, e, f] = [1, 0, 0, 1, 0, 0];
+  let leading = 0;
+  /** Which `cm` matrix is in force: a number for each, not its value. */
+  let ctm = 0;
+  let matrices = 0;
+  const saved: { ctm: number; leading: number }[] = [];
+  let unsaved = 0;
+  /** Since the last string: the position was set, or a word gap was read. */
+  let moved = false;
+  let gap = false;
+  /** Where the last string placed by a move starts; NaN compares with nothing. */
+  let shownStart = Number.NaN;
+  let shownBaseline = Number.NaN;
+  let shownCtm = 0;
+
   const endLine = (): void => {
+    gap = false;
     if (line.length === 0) return;
     parts.push(line.join(""));
     line = [];
     parts.push("\n");
+  };
+  const move = (tx: number, ty: number): void => {
+    e += tx * a + ty * c;
+    f += tx * b + ty * d;
+    moved = true;
+  };
+  const show = (): void => {
+    for (const piece of operands) {
+      if (piece === null) gap = true;
+      if (!piece) continue;
+      if (moved || ctm !== shownCtm) {
+        const baseline = a > 0 && b === 0 ? f : Number.NaN;
+        const alongLine = Math.abs(baseline - shownBaseline) <= SAME_POSITION && Math.abs(e - shownStart) > SAME_POSITION;
+        if (ctm === shownCtm && alongLine) gap = true;
+        else endLine();
+        shownStart = e;
+        shownBaseline = baseline;
+        shownCtm = ctm;
+        moved = false;
+      }
+      if (gap && line.length > 0 && !/\s$/.test((line.at(-1) as string).slice(-1)) && !/^\s/.test(piece)) line.push(" ");
+      gap = false;
+      line.push(piece);
+    }
+  };
+  const addString = (value: string): void => {
+    if (offset <= WORD_GAP) operands.push(null);
+    offset = 0;
+    operands.push(value);
   };
 
   while (i < content.length) {
@@ -615,27 +681,34 @@ function contentText(content: string, maxChars: number): ShownText {
       while (i < content.length && content[i] !== "\n" && content[i] !== "\r") i += 1;
     } else if (ch === "(") {
       const literal = readLiteral(content, i);
-      operands.push(literal.value);
+      addString(literal.value);
       i = literal.next;
     } else if (ch === "<" && content[i + 1] !== "<") {
       const hex = readHex(content, i);
-      operands.push(hex.value);
+      addString(hex.value);
       i = hex.next;
     } else if (ch === "<" && content[i + 1] === "<") {
       i += 2;
     } else if (ch === ">" && content[i - 1] !== ">") {
       i += 1;
     } else if (ch === "[" || ch === "]" || ch === "{" || ch === "}") {
+      inArray = ch === "[";
       i += 1;
     } else if (ch === "/") {
       i += 1;
       while (i < content.length && !isDelimiter(content[i] as string)) i += 1;
     } else if (/[-+.0-9]/.test(ch)) {
+      const start = i;
       while (i < content.length && /[-+.0-9eE]/.test(content[i] as string)) i += 1;
+      const value = Number.parseFloat(content.slice(start, i));
+      if (inArray) offset += value || 0;
+      else if (numbers.push(value) > 6) numbers.shift();
     } else if (/[A-Za-z'"*]/.test(ch)) {
       const start = i;
       while (i < content.length && /[A-Za-z0-9'"*]/.test(content[i] as string)) i += 1;
       const operator = content.slice(start, i);
+      /** The operator's numbers, counted from the last; NaN when it has too few. */
+      const operand = (fromLast: number): number => numbers.at(-fromLast) ?? Number.NaN;
       if (inImage) {
         if (operator === "ID") {
           const end = inlineImageEnd(content, i);
@@ -643,25 +716,43 @@ function contentText(content: string, maxChars: number): ShownText {
           i = end;
           inImage = false;
         }
-        operands = [];
       } else if (operator === "BI") {
         inImage = true;
-        operands = [];
       } else if (operator === "Tj" || operator === "TJ") {
-        if (operands.length > 0) line.push(operands.join(""));
-        operands = [];
-      } else if (operator === "'" || operator === '"') {
+        show();
+        if (offset <= WORD_GAP) gap = true;
+      } else if (operator === "'" || operator === '"' || operator === "T*") {
         endLine();
-        if (operands.length > 0) line.push(operands.join(""));
-        operands = [];
-      } else if (operator === "Td" || operator === "TD" || operator === "Tm" || operator === "T*" || operator === "ET") {
-        endLine();
-        operands = [];
+        move(0, -leading);
+        if (operator !== "T*") show();
+      } else if (operator === "Td" || operator === "TD") {
+        if (operator === "TD") leading = -operand(1);
+        move(operand(2), operand(1));
+      } else if (operator === "Tm") {
+        [a, b, c, d, e, f] = [operand(6), operand(5), operand(4), operand(3), operand(2), operand(1)];
+        moved = true;
       } else if (operator === "BT") {
-        operands = [];
-      } else {
-        operands = [];
+        [a, b, c, d, e, f] = [1, 0, 0, 1, 0, 0];
+        moved = true;
+      } else if (operator === "ET") {
+        moved = true;
+      } else if (operator === "TL") {
+        leading = operand(1);
+      } else if (operator === "cm") {
+        ctm = matrices += 1;
+      } else if (operator === "q") {
+        if (saved.length < MAX_SAVED_STATES) saved.push({ ctm, leading });
+        else unsaved += 1;
+      } else if (operator === "Q") {
+        const state = unsaved > 0 ? undefined : saved.pop();
+        if (unsaved > 0) unsaved -= 1;
+        ctm = state ? state.ctm : (matrices += 1);
+        if (state) leading = state.leading;
       }
+      operands.length = 0;
+      numbers.length = 0;
+      inArray = false;
+      offset = 0;
     } else {
       i += 1;
     }

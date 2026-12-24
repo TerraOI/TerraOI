@@ -11,6 +11,9 @@ Plan refs: §7.1 (M1 file types), §7.2 steps 2–3 and "extraction executors", 
   text, with a range locator such as `Sheet2!A7:J7`, or a few consecutive rows if there are still too many. DOCX
   paragraphs are grouped within one section, never across two. A grouped artifact carries a note. Both
   2,000-row SQL limits stay.
+- **PDF word gaps and lines** ([#649](https://github.com/TerraOI/TerraOI/issues/649)): in a `TJ` array an offset
+  of -200 or lower is a space. Text on a new baseline starts a line; text moved along the same baseline gets
+  one space. Positions that cannot be compared (after `cm`, or rotated) end the line.
 
 ## Supervisor rulings to apply (2026-11-09)
 These supersede anything below that disagrees.

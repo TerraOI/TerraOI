@@ -434,3 +434,78 @@ describe("a comment is white space in /Contents and /Kids (ISO 32000-1 §7.2.3)"
     expect(pageTexts(await extractPdfTextLayer(document(TREE, "null")))).toEqual(["1: ", "2: Page two."]);
   });
 });
+
+describe("word gaps and baselines (#649)", () => {
+  const textOf = async (content: string): Promise<string | undefined> => (await onePage(content)).pages[0]?.text;
+  const at = "BT /F1 12 Tf 72 720 Td";
+
+  it.each([
+    ["a TeX word gap", "[(The)-333(flight)]TJ", "The flight"],
+    ["every gap of an array", "[(The)-333(flight)-333(configuration)]TJ", "The flight configuration"],
+    ["a positive kern", "[(Man)30(ual)]TJ", "Manual"],
+    ["a small negative kern", "[(cumen)-28(tation)]TJ", "cumentation"],
+    ["-199", "[(a)-199(b)]TJ", "ab"],
+    ["-200", "[(a)-200(b)]TJ", "a b"],
+    ["-199.9", "[(a)-199.9(b)]TJ", "ab"],
+    ["two offsets that add up to a gap", "[(a)-150 -150(b)]TJ", "a b"],
+    ["a gap after a space", "[(a )-333(b)]TJ", "a b"],
+    ["a gap before a space", "[(a)-333( b)]TJ", "a b"],
+    ["a gap around an empty string", "[(a)-333()-333(b)]TJ", "a b"],
+    ["a gap that opens the next array", "[(a)]TJ [-333(b)]TJ", "a b"],
+    ["a gap that ends an array", "[(a)-333]TJ 0 g (b) Tj", "a b"],
+    ["numbers that are not in a TJ array", "(a) Tj [-300 -300] -300 d -300 Tc (b) Tj", "ab"],
+    ["a gap in hex strings", "[<41>-250<42>]TJ", "A B"],
+    ["a gap at the start of a line", "[-333(a)]TJ", "a"],
+  ])("TJ offsets: %s", async (_label, shown, expected) => {
+    expect(await textOf(`${at} ${shown} ET`)).toBe(expected);
+  });
+
+  it.each([
+    ["words placed by Td", `${at} (Payload) Tj 50 0 Td (is) Tj 12.5 0 Td (12 kg) Tj ET`, "Payload is 12 kg"],
+    ["words placed by Tm", "BT 1 0 0 1 72 700 Tm (Payload) Tj 1 0 0 1 130 700 Tm (is) Tj 1 0 0 1 150 700 Tm (12 kg) Tj ET", "Payload is 12 kg"],
+    ["words in a text object each", "BT 1 0 0 1 72 700 Tm (Payload) Tj ET q 0 g BT 1 0 0 1 130 700 Tm (is) Tj ET Q BT 150 700 Td (12 kg) Tj ET", "Payload is 12 kg"],
+    ["a move beside a space", `${at} (Payload ) Tj 50 0 Td (is) Tj 12 0 Td ( ok) Tj ET`, "Payload is ok"],
+    ["an empty string before the word", `${at} (a) Tj 50 0 Td () Tj (b) Tj ET`, "a b"],
+    ["an image drawn between them", `${at} (a) Tj ET q 9 0 0 9 0 0 cm Q BT 90 720 Td (b) Tj ET`, "a b"],
+    ["a sheared (oblique) font", "BT 1 0 0.2 1 72 700 Tm (a) Tj 9 0 Td (b) Tj 1 0 0 1 99 700 Tm (c) Tj ET", "a b c"],
+    ["steps away and back, in decimals", `${at} (a) Tj 9 0.1 Td 9 0.2 Td 0 -0.3 Td (b) Tj ET`, "a b"],
+    ["no move at all", `${at} (Man) Tj /F2 12 Tf (ual) Tj ET`, "Manual"],
+  ])("one baseline is one line: %s", async (_label, content, expected) => {
+    expect(await textOf(content)).toBe(expected);
+  });
+
+  it.each([
+    ["Td", `${at} (a) Tj 0 -14 Td (b) Tj ET`],
+    ["TD, and T* by the leading it set", `${at} (a) Tj 0 -14 TD (b) Tj ET`],
+    ["Tm", "BT 1 0 0 1 72 700 Tm (a) Tj 1 0 0 1 72 686 Tm (b) Tj ET"],
+    ["Td under a scaled Tm", "BT 12 0 0 12 72 700 Tm (a) Tj 0 -1.2 Td (b) Tj ET"],
+    ["T* with no leading set", `${at} (a) Tj T* (b) Tj ET`],
+    ["'", `${at} 14 TL (a) Tj (b) ' ET`],
+    ['"', `${at} 14 TL (a) Tj 0 0 (b) " ET`],
+    ["another text object", `${at} (a) Tj ET BT 72 706 Td (b) Tj ET`],
+    ["a cm between them", `${at} (a) Tj ET 1 0 0 1 0 -14 cm BT 90 720 Td (b) Tj ET`],
+    ["a Q that undoes a cm", `q 1 0 0 1 0 -14 cm ${at} (a) Tj ET Q BT 90 720 Td (b) Tj ET`],
+    ["a rotation", "BT 1 0 0 1 72 700 Tm (a) Tj 0 1 -1 0 72 700 Tm (b) Tj ET"],
+    ["a move along a rotated line", "BT 0 1 -1 0 72 700 Tm (a) Tj 9 0 Td (b) Tj ET"],
+    ["text turned upside down", "BT 1 0 0 1 72 700 Tm (a) Tj -1 0 0 -1 72 700 Tm (b) Tj ET"],
+    ["text drawn over the text before it", `${at} (a) Tj ET BT 72 720 Td (b) Tj ET`],
+    ["a Tm with an operand missing", `${at} (a) Tj 1 0 0 1 720 Tm (b) Tj ET`],
+    ["a Td whose number is no number", `${at} (a) Tj 9 --.- Td (b) Tj ET`],
+  ])("a new baseline, or one that cannot be compared, is a new line: %s", async (_label, content) => {
+    expect(await textOf(content)).toBe("a\nb");
+  });
+
+  it("follows the leading: a word placed on the baseline T* or ' moved to stays on that line", async () => {
+    expect(await textOf(`${at} 14 TL (a) Tj T* (b) Tj ET BT 90 706 Td (c) Tj ET`)).toBe("a\nb c");
+    expect(await textOf(`${at} (a) Tj 0 -14 TD (b) ' ET BT 90 692 Td (c) Tj ET`)).toBe("a\nb c");
+    expect(await textOf(`${at} 14 TL q 99 TL Q (a) Tj (b) ' ET BT 90 706 Td (c) Tj ET`)).toBe("a\nb c");
+  });
+
+  it("past the graphics states kept, what a Q restores compares with nothing, and a flood of q is read", async () => {
+    const nested = (depth: number): string => `${"q ".repeat(depth)}${at} (a) Tj ET Q BT 90 720 Td (b) Tj ET`;
+    expect(await textOf(nested(512))).toBe("a b");
+    expect(await textOf(nested(513))).toBe("a\nb");
+    const flood = await onePage(nested(4_000_000), true);
+    expect(flood).toMatchObject({ outcome: "extracted", notes: [], text: "a\nb" });
+  });
+});

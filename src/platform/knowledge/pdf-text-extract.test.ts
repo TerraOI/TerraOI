@@ -438,7 +438,7 @@ describe("extractPdfTextLayer", () => {
     const result = await extractPdfTextLayer(bytes);
     expect(result.outcome).toBe("extracted");
     const text = result.pages[0]?.text ?? "";
-    expect(text).toContain("Gridfourflown");
+    expect(text).toContain("Grid four flown");
     expect(text).toContain("Paren (escape) and \\backslash\\");
     expect(text).toContain("A(octal)");
     expect(text).toContain("Hello Hex!");
@@ -477,7 +477,7 @@ describe("extractPdfTextLayer", () => {
 
     it("a NUL inside a TJ array, in both string forms", async () => {
       const { page, text } = await extractedPage("BT /F1 12 Tf 72 720 Td [(Grid) -250 <00> (four\\000) -250 (flown)] TJ ET");
-      expect(page).toBe("Grid�four�flown");
+      expect(page).toBe("Grid �four� flown");
       expect(JSON.stringify(text)).not.toContain("\\u0000");
     });
   });
