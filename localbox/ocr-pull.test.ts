@@ -328,11 +328,12 @@ describe("localbox/ocr-pull.ts — the tenant box (plan §13, F32, ADR-0011)", (
 
   it("an expired lease discards the box's completion instead of retrying it", async () => {
     stubs["/api/jobs/renew"] = { status: 200, body: { outcome: "refused" } };
-    const outcomes = await runBoxPullLoop(depsOf(), { maxIterations: 4, pollIntervalMs: 0, sleep: async () => undefined });
-    expect(outcomes.map((outcome) => outcome.action)).toEqual(["lease_lost"]);
-    expect(seenJobApiCalls.map((call) => call.path)).toEqual(["/api/jobs/lease", "/api/jobs/object-url", "/api/jobs/renew"]);
+    const outcomes = await runBoxPullLoop(depsOf(), { maxIterations: 2, pollIntervalMs: 0, sleep: async () => undefined });
+    expect(outcomes.map((outcome) => outcome.action)).toEqual(["lease_lost", "lease_lost"]);
+    const oneJob = ["/api/jobs/lease", "/api/jobs/object-url", "/api/jobs/renew"];
+    expect(seenJobApiCalls.map((call) => call.path)).toEqual([...oneJob, ...oneJob]);
     expect(seenJobApiCalls.some((call) => call.path === "/api/jobs/complete")).toBe(false);
-    expect(seenObjectCalls).toHaveLength(1);
+    expect(seenObjectCalls).toHaveLength(2);
   });
 
   it("the object is refused under a live lease: the job aborts with a named reason, not a retry", async () => {
@@ -343,6 +344,14 @@ describe("localbox/ocr-pull.ts — the tenant box (plan §13, F32, ADR-0011)", (
     expect(abort.body["reason"]).toBe("object_missing");
     expect(abort.body["fence"]).toBe(1);
     expect(JSON.stringify(abort.body)).not.toContain(OBJECT_REF);
+  });
+
+  it("a 503 from object-url leaves the lease to expire: no abort (#550)", async () => {
+    stubs["/api/jobs/object-url"] = { status: 503, body: { error: { code: "job_api_unavailable" } } };
+    const outcome = await runBoxPullIteration(depsOf());
+    expect(outcome).toEqual({ action: "job_api_unavailable" });
+    expect(seenJobApiCalls.map((call) => call.path)).toEqual(["/api/jobs/lease", "/api/jobs/object-url"]);
+    expect(seenObjectCalls).toHaveLength(0);
   });
 
   it("the bytes are read under a bound and never written to disk", async () => {

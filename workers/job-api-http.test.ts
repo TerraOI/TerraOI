@@ -557,6 +557,26 @@ describe("job-api-http — object-url (#170)", () => {
     expect(await bodyOf(response)).toEqual({ found: false });
   });
 
+  // #550. The two Workers deploy separately, so the answer must also be safe across versions.
+  it("a temporary mint refusal is the same generic 503 as an unbound binding, whatever else it carries", async () => {
+    // A newer extraction Worker might add a field. Nothing it sends may reach the box.
+    const newer = { ok: false, temporary: true, reason: "denied" } as const;
+    for (const refusal of [{ ok: false, temporary: true } as const, newer]) {
+      const response = await handleJobObjectUrl(
+        post(
+          "/api/jobs/object-url",
+          { jobId: JOB, leaseToken: "lease-1", fence: 2 },
+          `Bearer ${TOKEN}`,
+        ),
+        mintStub({ mintObjectUrl: async () => refusal }),
+      );
+      const unbound = jobApiUnavailableResponse();
+      expect(response.status).toBe(503);
+      expect(await response.text()).toBe(await unbound.text());
+      expect([...response.headers]).toEqual([...unbound.headers]);
+    }
+  });
+
   it("a binding that throws is a safe 503, not a 500 carrying the error", async () => {
     const response = await handleJobObjectUrl(
       post(

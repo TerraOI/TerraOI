@@ -73,6 +73,13 @@ describe("localbox/cli.ts — arg parsing and fail-closed env (T-211 PR-3g)", ()
         TOI_WORKER_TOKEN: "   ",
       }),
     ).toEqual({ ok: false, reason: "missing_worker_token" });
+    expect(
+      resolveCliEnv({
+        TOI_JOB_API_BASE_URL: "https://company1-staging.terraoi.app",
+        TOI_WORKER_TOKEN: "synthetic-token",
+        OCR_COMMAND: "   ",
+      }),
+    ).toEqual({ ok: false, reason: "missing_ocr_command" });
   });
 
   it("resolveCliEnv returns trimmed values and never embeds secrets in the failure arm", () => {
@@ -80,6 +87,7 @@ describe("localbox/cli.ts — arg parsing and fail-closed env (T-211 PR-3g)", ()
     const ok = resolveCliEnv({
       TOI_JOB_API_BASE_URL: "  https://company1-staging.terraoi.app/  ",
       TOI_WORKER_TOKEN: `  ${secret}  `,
+      OCR_COMMAND: "synthetic-engine",
     });
     expect(ok).toEqual({
       ok: true,
@@ -168,6 +176,7 @@ describe("localbox/cli.ts — arg parsing and fail-closed env (T-211 PR-3g)", ()
       env: {
         TOI_JOB_API_BASE_URL: "https://company1-staging.terraoi.app",
         TOI_WORKER_TOKEN: "synthetic-token",
+        OCR_COMMAND: "synthetic-engine",
       },
       buildDeps,
       runOnce,
@@ -193,6 +202,7 @@ describe("localbox/cli.ts — arg parsing and fail-closed env (T-211 PR-3g)", ()
       env: {
         TOI_JOB_API_BASE_URL: "https://company1-staging.terraoi.app",
         TOI_WORKER_TOKEN: "synthetic-token",
+        OCR_COMMAND: "synthetic-engine",
       },
       buildDeps,
       runLoop,

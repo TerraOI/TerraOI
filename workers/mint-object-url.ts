@@ -7,6 +7,7 @@ import {
   SIGNED_URL_TTL_SECONDS,
   createStorageUrlSigner,
   type ObjectUrlSigner,
+  type StorageSignFailure,
   type StorageSignEnv,
 } from "./object-signing";
 import type { ObjectRefOutcome } from "./ocr-pull";
@@ -19,6 +20,11 @@ import type { ObjectRefOutcome } from "./ocr-pull";
  * (and the WorkerEntrypoint that wraps it) runs on the `workers/` deployment: it
  * re-checks the lease over its own `JOB_DB`, signs through `object-signing`, and
  * returns `{ url }` or one generic refusal. The app Worker never sees `object_ref`.
+ *
+ * A refusal that may pass carries `temporary: true`, which the route answers with its generic 503, so
+ * the box leaves the lease to expire instead of cancelling the job (#550). The cause stays here, in a
+ * log line. The two Workers deploy separately: an older app Worker ignores the field, and an older
+ * version of this one never sends it. Both then give today's `{ found: false }`.
  */
 
 export type MintObjectUrlArgs = {
@@ -28,7 +34,24 @@ export type MintObjectUrlArgs = {
   fence: number;
 };
 
-export type MintObjectUrlResult = { ok: true; url: string } | { ok: false };
+export type MintObjectUrlResult = { ok: true; url: string } | { ok: false; temporary?: true };
+
+/** Every signing failure, and whether it may pass. A new one does not compile until it is placed. */
+const SIGN_FAILURE_MAY_PASS: Record<StorageSignFailure, boolean> = {
+  not_configured: true,
+  denied: true,
+  server_error: true,
+  network: true,
+  bad_response: true,
+  not_found: false,
+  key_not_allowed: false,
+};
+
+/** Closed vocabulary only: never the object key, the URL or anything Storage said. */
+export type MintObjectUrlEvent = {
+  kind: "object_url_unavailable";
+  reason: "job_db_unbound" | StorageSignFailure;
+};
 
 export type MintObjectUrlEnv = StorageSignEnv & {
   JOB_DB?: JobDbBinding;
@@ -38,6 +61,7 @@ export type MintObjectUrlDeps = {
   lookup?: (deps: JobDbDeps, args: MintObjectUrlArgs) => Promise<ObjectRefOutcome>;
   signer?: ObjectUrlSigner;
   fetchImpl?: typeof fetch;
+  log?: (event: MintObjectUrlEvent) => void;
 };
 
 const TOKEN_HASH_SHAPE = /^[0-9a-f]{64}$/i;
@@ -59,8 +83,13 @@ export async function mintObjectUrl(
   env: MintObjectUrlEnv,
   deps: MintObjectUrlDeps = {},
 ): Promise<MintObjectUrlResult> {
+  const mayPass = (reason: MintObjectUrlEvent["reason"]): MintObjectUrlResult => {
+    deps.log?.({ kind: "object_url_unavailable", reason });
+    return { ok: false, temporary: true };
+  };
+
   if (!argsAreWellFormed(args)) return { ok: false };
-  if (env.JOB_DB === undefined && deps.lookup === undefined) return { ok: false };
+  if (env.JOB_DB === undefined && deps.lookup === undefined) return mayPass("job_db_unbound");
 
   const lookup = deps.lookup ?? lookupObjectRefByTokenHash;
   const ref = await lookup({ binding: env.JOB_DB ?? null }, args);
@@ -68,7 +97,10 @@ export async function mintObjectUrl(
 
   const signer = deps.signer ?? createStorageUrlSigner(env, deps.fetchImpl);
   const signed = await signer(ref.objectRef);
-  if (signed.status !== "ok") return { ok: false };
+  if (signed.status !== "ok") {
+    // `=== true`: a reason this table does not hold is treated as permanent.
+    return SIGN_FAILURE_MAY_PASS[signed.reason] === true ? mayPass(signed.reason) : { ok: false };
+  }
   return { ok: true, url: signed.url };
 }
 
