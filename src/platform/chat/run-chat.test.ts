@@ -304,7 +304,7 @@ describe("an answer built on the degraded lane says so (§8.1)", () => {
     const outcome = await h.run();
 
     // The turn still answers: the label states reduced quality, it does not withhold anything.
-    expect(outcome).toMatchObject({ kind: "delivered", status: "answered", persisted: true });
+    expect(outcome).toMatchObject({ kind: "delivered", status: "partial", persisted: true });
     expect(retrievalModes(h.frames)).toEqual(["lexical_only"]);
     expect(h.frames.at(-1)?.kind).toBe("answer");
   });
@@ -313,7 +313,7 @@ describe("an answer built on the degraded lane says so (§8.1)", () => {
     const h = harness({ packs: evidencePack(), scripts: composing(), retrieval: { mode: "hybrid", diagnostics: "ok" } });
     const outcome = await h.run();
 
-    expect(outcome).toMatchObject({ kind: "delivered", status: "answered", persisted: true });
+    expect(outcome).toMatchObject({ kind: "delivered", status: "partial", persisted: true });
     expect(retrievalModes(h.frames)).toEqual([]);
   });
 });
@@ -389,7 +389,7 @@ describe("the pre-delivery re-check (T-214 policyRevision, T-304 tenant switch)"
     expect(h.store.completed).toHaveLength(1);
     const frame = answerFrame(h.frames);
     expect(frame.persisted).toBe(true);
-    expect(frame.answer.status).toBe("answered");
+    expect(frame.answer.status).toBe("partial");
   });
 
   it("a policyRevision bump mid-run withholds the answer as refused/no_evidence", async () => {
@@ -785,7 +785,7 @@ describe("the run audit: chat commits once, after verification and before the an
     });
     const outcome = await h.run();
 
-    expect(outcome).toMatchObject({ kind: "delivered", status: "answered", persisted: true });
+    expect(outcome).toMatchObject({ kind: "delivered", status: "partial", persisted: true });
     if (outcome.kind !== "delivered") return;
     const ledger = await h.audit.ledger(outcome.runId);
     expect(ledger.map((attempt) => [attempt.providerKey, attempt.outcome])).toEqual([
@@ -808,7 +808,7 @@ describe("the run audit: chat commits once, after verification and before the an
       runId: outcome.runId,
       conversationId: CONVERSATION_ID,
       expertKey: KEY,
-      answerStatus: "answered",
+      answerStatus: "partial",
       policyRevision: 1,
       policyRevisionDelivered: 1,
       refusalMarker: null,
@@ -866,7 +866,7 @@ describe("the run audit: chat commits once, after verification and before the an
     });
     const outcome = await h.run();
 
-    expect(outcome).toMatchObject({ kind: "delivered", status: "answered", persisted: true });
+    expect(outcome).toMatchObject({ kind: "delivered", status: "partial", persisted: true });
     if (outcome.kind !== "delivered" || outcome.audit === null) throw new Error("expected a composed run");
     // Workers AI is not cleared for this class, so there is a skip to record, and Claude could verify.
     expect(outcome.audit.composeSkipped).toContainEqual(expect.objectContaining({ providerKey: "workers_ai" }));
@@ -922,7 +922,7 @@ describe("the run audit: chat commits once, after verification and before the an
     h.audit.store.recordOutcome = () => new Promise<never>(() => undefined);
     const outcome = await h.run();
 
-    expect(outcome).toMatchObject({ kind: "delivered", status: "answered", persisted: true });
+    expect(outcome).toMatchObject({ kind: "delivered", status: "partial", persisted: true });
     expect(answerFrame(h.frames).persisted).toBe(true);
   });
 
