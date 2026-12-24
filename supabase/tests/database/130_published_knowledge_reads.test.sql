@@ -155,6 +155,9 @@ begin
   perform pg_temp.mk('08', '51000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-0000000000a2', 'received');
   perform pg_temp.mk('09', '51000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-0000000000a1', 'received');
   perform pg_temp.mk('0a', '52000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-0000000000b1', 'awaiting_review');
+  -- The uploader's own session, as a real upload has: it must not open the version to anyone else (5, 6).
+  perform pg_temp.session('01', '00000000-0000-4000-8000-0000000000a1', pg_temp.v('01'));
+  perform pg_temp.session('02', '00000000-0000-4000-8000-0000000000a1', pg_temp.v('02'));
   perform pg_temp.session('08', '00000000-0000-4000-8000-0000000000a2', pg_temp.v('08'));
   perform pg_temp.session('09', '00000000-0000-4000-8000-0000000000a2', pg_temp.v('09'));
 end;
