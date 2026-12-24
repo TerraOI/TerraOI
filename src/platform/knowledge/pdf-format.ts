@@ -14,6 +14,12 @@
 export const PDF_SIGNATURE = "%PDF-";
 const SIGNATURE_WINDOW = 1024;
 
+/**
+ * Objects read in one file, by capture and by the reader alike (`scanObjects`), so what one accepts the
+ * other reads: a tagged or link-heavy report keeps each structure element and annotation as an object.
+ */
+export const MAX_OBJECTS_SCANNED = 20_000;
+
 export type PdfFeature = "encrypted" | "active_content" | "embedded_files";
 
 export interface PdfObjectSpan {

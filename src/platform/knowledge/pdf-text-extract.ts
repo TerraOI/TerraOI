@@ -7,6 +7,7 @@ import {
   inflateStream,
   isFlateOnlyChain,
   looksLikePdf,
+  MAX_OBJECTS_SCANNED,
   ownLevelText,
   ownReferences,
   parmsMayPredict,
@@ -73,7 +74,6 @@ export const DEFAULT_EXTRACTION_LIMITS: ExtractionLimits = {
   maxDecompressedBytes: 64 * 1024 * 1024,
 };
 
-const MAX_OBJECTS_SCANNED = 20_000;
 const DICT_WINDOW = 4096;
 /**
  * Object streams `readObjectStreams` inflates; past it the rest are unread, so their objects are
