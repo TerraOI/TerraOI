@@ -19,6 +19,7 @@ export function chatRunRecord(outcome: ChatRunOutcome): Record<string, unknown> 
         runId: outcome.runId,
         status: outcome.status,
         persisted: outcome.persisted,
+        ...(outcome.notComposed === undefined ? {} : { reason: outcome.notComposed }),
         ...(outcome.audit === null ? {} : modelFacts(outcome.audit)),
       };
     case "store_failure":
@@ -52,6 +53,6 @@ export function logChatRun(outcome: ChatRunOutcome): void {
 }
 
 /** The run threw. The error is not logged: its text can carry connection detail or content. */
-export function logChatRunFault(): void {
-  console.info("chat run", { outcome: "fault" });
+export function logChatRunFault(runId: string): void {
+  console.info("chat run", { outcome: "fault", runId });
 }
