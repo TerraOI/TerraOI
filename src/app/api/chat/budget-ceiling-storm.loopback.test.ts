@@ -11,6 +11,7 @@ import {
   isBudgetRefusal,
   type BudgetLedgerExec,
 } from "@/platform/budgets/meter";
+import { createInMemoryRunAuditStore } from "@/platform/audit/run-audit";
 import { buildChatHttpDeps, buildSessionReader, type ChatEnv, type ChatSessionPorts } from "@/platform/chat/adapters";
 import {
   CHUNK_ONE,
@@ -312,6 +313,7 @@ beforeAll(async () => {
     // The budget packet's own MeterPort, one for the isolate, over the recorded in-memory ledger.
     meter: createBoundMeterPortFromBudgetLedger(recordedLedger),
     providerSwitches: allProvidersOn(),
+    runAudit: createInMemoryRunAuditStore(),
   };
   deps = {
     ...production,

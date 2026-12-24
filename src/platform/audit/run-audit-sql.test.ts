@@ -21,6 +21,43 @@ describe("createRunAuditStoreFromSql", () => {
     logged.mockRestore();
   });
 
+  it("commits each client in order, and rolls back a failed call", async () => {
+    const { db, store } = setup();
+    await store.appendAttempt(ORG, RUN, attempt());
+    const opened = db.calls.map((call) => call.sql);
+    const begin = opened.indexOf("begin");
+    expect(opened.slice(begin, begin + 4)).toEqual([
+      "begin",
+      "set local role toi_run_audit",
+      expect.stringMatching(/run_audit\.append_attempt_v1\(/),
+      "commit",
+    ]);
+    expect(opened).not.toContain("rollback");
+
+    const before = db.calls.length;
+    const openSql = db.openSql;
+    const storeThatFails = createRunAuditStoreFromSql({
+      openSql: () => {
+        const sql = openSql();
+        const wrapped = (async (strings: TemplateStringsArray, ...values: unknown[]) => {
+          const text = strings.reduce((acc, part, i) => acc + part + (i < values.length ? `$${i + 1}` : ""), "");
+          if (text.includes("append_attempt_v1")) throw Object.assign(new Error("write failed"), { code: "40001" });
+          return sql(strings, ...values);
+        }) as typeof sql;
+        wrapped.end = sql.end.bind(sql);
+        return wrapped;
+      },
+    })!;
+    await expect(storeThatFails.appendAttempt(ORG, RUN, attempt({ attemptId: `${RUN}:2:compose` }))).rejects.toMatchObject({
+      code: "unavailable",
+    });
+    expect(db.calls.slice(before).map((call) => call.sql)).toEqual([
+      "begin",
+      "set local role toi_run_audit",
+      "rollback",
+    ]);
+  });
+
   it("returns null when unbound, never an in-memory stand-in", () => {
     expect(createRunAuditStoreFromSql({})).toBeNull();
     expect(createRunAuditStoreFromSql({ binding: null })).toBeNull();

@@ -1,0 +1,222 @@
+# ADR-0018 Evidence is attached to an eval case at the moment of approval
+
+Status: **accepted** — the owner confirmed eight rulings [on #674](https://github.com/TerraOI/TerraOI/issues/674#issuecomment-7998560430), 2026-12-23 (see [What the owner decided](#what-the-owner-decided)) · Date: 2026-12-22 · Deciders: repository owner; Lane 2 (T-312, proposal), Lane 1 (T-303, pages)
+Plan refs: §6.1, §6.2, §8.2, §14.1 (steps 1 and 3), §16; F14, F21, F34, F35, F36; TOI-ADR-17
+Related: [#674](https://github.com/TerraOI/TerraOI/issues/674), [ADR-0008](0008-citation-span-unit-and-origin.md) (spans), [ADR-0010](0010-eval-case-format.md) (case format), [ADR-0016](0016-eval-case-source-readability.md) (who may read a case), [eval-case-format.md](../contracts/eval-case-format.md) §3 and §4
+
+## Context
+
+An approved case with `citationRequired: true` must carry at least one `expectedEvidence` entry: a published source version, a chunk and a character span. Nothing can attach one. 58 of the 114 committed drafts require a citation, so none of those 58 can be validly approved.
+
+Already ruled by the owner on 2026-12-22:
+
+- Evidence attachment is built next, under #674.
+- Pilot feedback drafts are exempt from the evidence rule. They are never exported.
+- A case whose source was revoked or superseded returns for review. Only people with access to that source's project see it. It cannot be approved or exported as it stands (recorded on [#732](https://github.com/TerraOI/TerraOI/pull/732); being built there).
+
+Not ruled, and not decided here: which fields a reviewer may edit, and what a conflicting second decision does. See [Where this touches #674](#where-this-touches-674).
+
+What the code does today:
+
+- `review_eval_case_v1` approves any readable case and never looks at evidence. Only the T-303 page and handler refuse.
+- `create_eval_case_draft_v1` stores `payload` as given. A drafter can put unchecked `expectedEvidence` in it.
+- `exportedCaseToEvalCaseJson` copies the payload, so a stored `quotedText` reaches the case file, where `EvalCase` rejects it.
+
+## Options
+
+**How evidence is bound**
+
+- **A. One call that checks the evidence, stores it and approves (recommended).** The case is never half bound. A revocation cannot slip between two steps.
+- **B. Attach first, approve later.** It needs a stored state between "drafted" and "approved". `EvalCase` forbids evidence on a draft (ADR-0010), and the evidence must be checked again at approval anyway.
+
+**Where evidence is stored**
+
+- **C. In `eval_cases.payload.expectedEvidence`, as locators only, with no copy of the quote (recommended).** ADR-0016's predicate, the review read, the export and the nightly cross-check already read this field. A chunk's text never changes, so version, chunk and span always give the quote back.
+- **D. The same, plus `quotedText`, as contract §3 asks today.** This puts source text in a second table. It would stay readable there after a revocation, because a revoked case is now visible for review (F14). Every read and the export would have to remove it.
+- **E. A new `eval_case_evidence` table.** Foreign keys are cleaner. It adds a second home for the same fact, new RLS and a join in every reader. It can follow later without changing the call.
+
+**Who computes the span**
+
+- **F. The database, from the exact quote (recommended).** The caller sends a chunk and a quote. SQL finds the quote and derives the span.
+- **G. The Worker computes it and SQL checks it.** SQL needs the same UTF-16 arithmetic to check, so this only adds a value that can be wrong.
+
+## Decision
+
+A, C and F.
+
+### 1. Finding the right chunk
+
+A committed draft says, for example, `SYNTH-UAV-MAN-A17 page:12 section:3.2.1`. That id is in no corpus. The reviewer finds the real passage:
+
+1. **Search.** `exact_lookup_v1` finds a phrase in a chunk or a file name. `search_corpus_v1` without a query vector finds chunks that hold all the words typed. Both run as the reviewer, and return only published chunks of active sources they may read. Their clients exist in `src/platform/retrieval/`. **They suffice for finding a passage.**
+2. **Open the document at that chunk, or at a page.** They do not suffice for this. A hit carries no document name, a file-name match returns only the first chunk, and neither can turn a page.
+3. **Pick the quote** in the chunk's text, and approve.
+
+So one new read is needed: `read_eval_source_chunks_v1(p_organisation_id, p_source_version_id, p_page, p_from_index, p_limit)`. It returns the file name when there is one, the version number, and at most 25 chunks with id, index, locator, text and class. It is `security invoker`, needs `evals.review` read, and returns nothing unless the version is published and its source is readable. Every refusal gives the same empty answer. The page also uses it to show the quote of evidence already bound.
+
+There is no vector search here. It would need a model call for each search, and the reviewer already knows the words.
+
+The search is narrowed to the expert's service on the server. That is a convenience, not a check: whether a reviewer must be entitled to the expert's collections is still open (D-20, eval-case-format.md Blank 2).
+
+### 2. Approving with evidence
+
+`approve_eval_case_with_evidence_v1(p_organisation_id uuid, p_case_id uuid, p_evidence jsonb) returns void`
+
+`p_evidence` is a list of 1 to 10 entries. Each has exactly `sourceVersionId`, `chunkId` and `quotedText`; an unknown key is refused.
+
+**The browser may never assert** the organisation, the reviewer, the time, a span, a data class, a project scope, a status, a document name, or that a quote was checked. Sending one is an error, not something to ignore.
+
+**The database checks, in one transaction:**
+
+| # | Check | If it fails |
+|---|---|---|
+| 1 | Tenant scope, active member, `evals.review` write | `28000` / `42501`, as today |
+| 2 | The case is in this organisation and the reviewer may see it. The row is locked | `42501`, the unknown-case answer |
+| 3 | The reviewer did not draft it; it is not a pilot case; it does not expect a refusal | `42501` / `22023` |
+| 4 | The case is open for this decision ([below](#where-this-touches-674)) | `22023` |
+| 5 | For each entry: the chunk exists in this organisation and belongs to the version named; the version is `published`; its source passes `source_is_readable` for the approver | one `42501` and one message for every reason, so nothing can be probed |
+| 6 | The quote is 1 to 4,000 characters, not blank, and found exactly in the chunk's text | `22023`, only after check 5 passed |
+| 7 | Every source the case already names, in a `sourceVersionId:` marker or in earlier evidence, is covered by an entry from the same source | `22023` |
+| 8 | All entries come from at most one project | `22023` |
+| 9 | If the case is above `internal`, at least one bound source has the case's class or higher | `22023` |
+
+Before check 5 it locks the source rows, then the version rows, `for share` and in id order. Publish and revoke lock the source first too. A revocation at the same moment therefore either finishes first and the approval is refused, or waits and then makes the case stale.
+
+Check 7 stops a case written from a Site A document from being bound to a public manual and so shown to everyone. Check 9 closes, for this path, the gap ADR-0016 lists about a confidential case that names only a public source.
+
+**The database then writes:**
+
+- `expectedEvidence`: `kind`, `sourceVersionId`, `chunkId` and `span`, replacing whatever the draft held.
+- `span`: UTF-16 code units, first occurrence, as ADR-0008 defines them.
+- `data_class`, in the column and the payload: the highest of the case, its bound versions and its bound chunks. It never goes down.
+- `projectScope`: the bound project's id, or `null` when every entry is tenant-wide.
+- Version ids inside `expectedSource` markers: moved to the bound version of the same source.
+- `status`, `approved_by` and `approved_at`, from the session and the clock.
+- One `eval_reviews` row. Its `edits` records the new locators and the ones they replaced. No quote is stored anywhere.
+
+**This amends ADR-0008 rule 4** ("SQL returns text, never offsets") for this one function. PostgreSQL counts characters and JavaScript counts UTF-16 units, so the length is the character count plus one for each character above U+FFFF. pgTAP pins it with an emoji before the quote and one inside it. The matching comment on `EvidenceSpan` in `answer.ts` says "SQL never computes one"; slice 1 corrects that sentence and changes no schema.
+
+### 3. The old path
+
+`review_eval_case_v1` keeps its signature. Existing callers and tests keep working. Its body changes in one way: `approve` is refused with `22023` for a non-pilot case when
+
+- `citationRequired` is present and is anything but `false`, even if the draft already holds evidence, because nobody checked that evidence; or
+- the draft holds any `expectedEvidence`.
+
+Pilot cases still approve through it, without evidence. Reject is unchanged.
+
+A table constraint backs this up on every path, present and future: a non-pilot row cannot be `approved` with `citationRequired: true` and no evidence.
+
+**One gap stays open.** A payload that does not say whether a citation is required is still approvable by a direct call, because pgTAP `090` test 15 and `091` test 31 approve such cases. The page refuses them, and the export mapper will refuse to write them.
+
+### 4. A bound source that is later revoked or superseded
+
+Nothing rewrites the case at that moment. Whether it is current is worked out from the bound versions each time, so there is no job that could fail.
+
+`eval_case_sources_current(case id)` is a new internal helper with no caller identity in it. It is true when every version named is still published and its source is active. For a citation-required case it also needs each chunk to belong to its version, and the case's class to be no lower than its sources' class now. A collection's class can be raised after an approval, and the case would otherwise go to a provider under the old class. The export requires this helper as well as ADR-0016's predicate.
+
+| What happened | What the reviewer sees | What they can do |
+|---|---|---|
+| Superseded by a new version | The case, marked as needing review, if they may read the source's project. No quote | Bind the same source's current version. This is a new approval with a new approver and time. **Not for a case that expects a refusal** (below) |
+| Class raised above the case's | The same | Approve again. The class is recomputed |
+| Revoked | The same | Reject it, and draft a new case under a new key. Check 7 cannot pass, so text from a revoked document is never bound to something else |
+
+**A case that expects a refusal has no way back.** It takes no evidence (check 3), and the old path refuses a case whose source is not current. So when the document it names is republished, a reviewer can only reject it, and it is drafted again under a new key.
+
+### 5. Exports
+
+- **Valid.** Stored evidence is already the contract's shape, so the `quotedText` fault cannot arise from this path. The mapper still copies only the four allowed keys, and passes its result through `EvalCase`. A row that fails is reported by case key and never written.
+- **No source text from evidence.** An entry holds two ids, two numbers and a constant.
+- **What this cannot guarantee.** A person can type a document's sentence into the question, the answer points or `expectedSource`. As a backstop, the server refuses an approval when 12 or more words in a row from a bound chunk appear in the case's text, which follows [FAQ-0019](../FAQ.md)'s limit of 11. It will not catch a paraphrase, and a direct RPC call skips it.
+- **Nothing writes case files today**, and this design adds nothing that does. Whether a case bound to a real company document may be committed at all is question 2.
+
+### 6. The 58 committed drafts
+
+**None can be bound today.** What is missing:
+
+1. **The documents.** The 58 name 25 `SYNTH-` ids (13 UAV, 12 GPR). No such documents exist in the repository, only their ids and locators. The two company1 sources in `seed.sql` are not among them. [LOADING.md](../../evals/LOADING.md) plans to load real, owner-approved files and map them to these ids.
+2. **A working staging.** It is down ([#396](https://github.com/TerraOI/TerraOI/issues/396)). A synthetic set could then be loaded by the ordinary upload, review and publish path, once index embedding is wired ([#552](https://github.com/TerraOI/TerraOI/issues/552)).
+3. **The rows.** Nothing loads the committed drafts into `eval_cases`. The account that loads them cannot approve them.
+4. **Source markers on 16 of them.** Those are `client_confidential` and name no version, so ADR-0016 hides them from everyone. The loader must add the real version id to `expectedSource`.
+5. **Named reviewers** (plan §18.3).
+
+Three (`UAV-E013`, `UAV-E022`, `GPR-E012`) must be restated or rejected (ADR-0010), so they wait for #674's edit ruling. At most 55 can be bound without editing. 18 name two fixtures and may need evidence from both.
+
+## Where this touches #674
+
+- **Edits.** The function changes no text a reviewer wrote or read: not the question, answer points, claim types or case type. What it writes is derived from the sources. When an edit ruling lands, an edit must clear the approval and the evidence with it, and approval should then name the revision the reviewer read.
+- **A second decision.** The function refuses a case that already has any decision, as the T-303 handler does now. The one exception is an approved case that is no longer current, which the contract already sends back to review. This sits in one small helper, `eval_case_open_for_evidence`, so the ruling can replace it alone. The case lock means two approvals sent together cannot both succeed here. It does not fix the old path.
+
+## Effect on the publication gate ([#709](https://github.com/TerraOI/TerraOI/pull/709))
+
+| Field the gate reads | Changed by this design? |
+|---|---|
+| `status` | Same meaning: someone approved it. It does **not** mean the source is still current |
+| `origin`, `case_type`, `payload.isolationBait` | Never written |
+| `approved_by`, `approved_at` | Same meaning. Both move forward when a stale case is approved again |
+| `eval_results.score`, `failure_class` | Never written. A score is still a status match only ([#548](https://github.com/TerraOI/TerraOI/issues/548)) |
+
+**A case can change after approval in one way only:** a new approval of a stale case. Its evidence, class, scope, approver and time then change together. The gate already ignores a result older than `approved_at`, so earlier runs stop proving that case and a new run is needed. That is the right outcome.
+
+**One gap is for #709 to close.** Between a revocation and the next approval, the row is still `approved`, so the gate still counts it and its old result. The gate runs without a signed-in user and cannot use ADR-0016's predicate. It can use `eval_case_sources_current`. Counting a stale case as unproven would be the strict choice.
+
+**Recall@10.** Bound evidence can supply the expected half: the chunk ids a correct answer to that case needs, which is what `recall.ts` takes as `expectedChunkIds`. It is not enough alone:
+
+- The ten chunks a run retrieved for each case are not stored anywhere.
+- Two answerable drafts require no citation, so they would have no expected chunk.
+- A reviewer binds a passage that is enough, not every passage that would do. Recall measured this way can read low.
+
+Nothing here builds it, and #709 should keep refusing until a run records what it retrieved.
+
+## Consequences
+
+- A lead can approve an answerable case in one step, and the database proves the source behind it.
+- Republishing a document sends its cases back for review. A large re-upload means a lot of re-approval.
+- `eval-case-format.md` §3 changes: the row records the locator, and the quote is read from the chunk. §5 gains the table in section 4.
+- An approver who binds a confidential source raises the case's class and narrows who can see it. The page should say so before they confirm.
+- `record_eval_run_v1` still accepts an approved case by id without checking its sources, as ADR-0016 notes.
+
+## What the owner decided
+
+Ruled 2026-12-22 and confirmed [on #674](https://github.com/TerraOI/TerraOI/issues/674#issuecomment-7998560430) on 2026-12-23:
+
+| # | Subject | Ruling |
+|---|---|---|
+| 1 | What is stored | Only where a passage is, never its text |
+| 2 | Real company documents | No case tied to one is committed to this repository. This settles Blank 4 of the [case format](../contracts/eval-case-format.md) |
+| 3 | Synthetic documents | The 25 for staging may be written ([#773](https://github.com/TerraOI/TerraOI/pull/773) to [#775](https://github.com/TerraOI/TerraOI/pull/775)). Approvals based on them do not count toward the pilot-entry numbers |
+| 4 | [ADR-0008](0008-citation-span-unit-and-origin.md) | Amended, so that this one SQL function may work out a text position (section 2) |
+| 5 | The approver left or lost review rights | Another eligible reviewer may approve the case again |
+| 6 | A company-wide source limited to certain projects | Counts as belonging to those projects |
+| 7 | Pilot drafts | Exempt from the evidence rule ([#756](https://github.com/TerraOI/TerraOI/pull/756)) |
+| 8 | `GPR-E051` | The edit in [#775](https://github.com/TerraOI/TerraOI/pull/775) is approved |
+
+**Still open on #674:** which fields a reviewer may edit, and what a second, conflicting decision does. The strict behaviour here is a stopgap until that is ruled.
+
+Rulings 1 to 3 answer these questions, kept as they were asked:
+
+1. **Keep only the locator, not the quote (option C)?** The accepted contract says the case "must record the quote it expects". Recommended: yes. If no, option D is needed, and the quote must be hidden once the source is revoked.
+2. **May a case bound to a real company document be committed to this public repository, even with no quote in it?** This is Blank 4 of the contract. Recommended: no. Commit only cases bound to synthetic documents, and let the nightly read the others from the database, which is a later slice. Nothing writes case files today.
+3. **Shall we write the 25 synthetic documents for staging?** Recommended: yes. They make the 58 drafts bindable and safe to commit. Approvals on them test the platform. Whether they count toward the pilot-entry numbers for real company documents is part of this question; recommended: no.
+
+## Build plan
+
+Slices 1 to 5 need question 1 and the ADR-0016 change on #732. They do not need questions 2 or 3. Sizes exclude migrations and generated types.
+
+| Slice | Lane | Files | Tests | Size |
+|---|---|---|---|---|
+| **0. Pilot exemption** (may already be under way on [#756](https://github.com/TerraOI/TerraOI/pull/756)) | 1, T-303 | `src/app/(tenant)/evals/review-view.ts` | `review-view.test.ts`, `review-http.test.ts` | ~60 |
+| **1. Approve with evidence** | 2, T-312 (protected) | `20261223090000_eval_evidence_binding.sql`: UTF-16 length, both helpers, the new function, the old path's refusal, the constraint. `eval-case-format.md` §3 and §5, the `answer.ts` comment, COORDINATION §6b slot row | pgTAP `092_eval_evidence_binding`: each check in section 2; another tenant, another project, a suspended member; emoji spans; the old path; pilots exempt. `001` allow-list | ~400 |
+| **2. Read and export** | 2, T-312 (protected) | `20261223091000_eval_evidence_reads.sql`: `read_eval_source_chunks_v1`, and the export's currency check | `092`, continued: superseded, revoked, raised class; nothing returned across tenants or projects. `001` allow-list | ~250 |
+| **3. Clients** | 2, T-312 | `src/platform/evals/approve-with-evidence.ts`, `source-chunks.ts`, `shared-text.ts` (the 12-word check), `export-approved-cases.ts` | Vitest beside each; export output parses as `EvalCase`; a stored quote never comes through | ~350 |
+| **4. Find and pick** | 1, T-303 | `src/app/(tenant)/evals/[caseId]/evidence/`, `src/components/evals/evidence-picker.tsx` | Component and page tests: no result, no access, paging, keyboard use | ~400 |
+| **5. Approve from the page** | 1, T-303 | `review-http.ts`, `review-view.ts`, `case-decision.tsx` | Handler tests: a forged span, class or reviewer is a 422; quote not found; stale case approved again | ~300 |
+| **6. Synthetic documents and draft loader** (needs question 3) | 2, T-315 | Generated documents under `evals/`, one PR per expert, and a loader that adds source markers | Every fixture id has a document, and every locator resolves | 3 PRs, each ≤ 400 |
+
+`092` stays separate from `090`, which #709 extends. `withTenantRpc` reports every `22023` as one generic failure. Slice 5 therefore checks the quote against the chunk before calling, so it can say "this text is not in the passage"; the database check still decides.
+
+## Alternatives considered
+
+- **Add an evidence argument to `review_eval_case_v1`.** Rejected: a new signature means dropping the old function and changing every caller and test, and one call would then mean four different things.
+- **Set stale cases back to `drafted` when a source is revoked.** Rejected: revoke and publish would have to write eval rows, and the record of who approved would be lost from the case.
+- **Bind to a source and page instead of a chunk.** Rejected: contract §3 allows only a chunk, and a page cannot be checked against text.

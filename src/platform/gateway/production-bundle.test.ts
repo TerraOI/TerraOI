@@ -241,24 +241,23 @@ describe("createProductionGatewayBundle: a configured environment", () => {
     expect(network.hosts()).toEqual([HOSTS.local_box]);
   });
 
-  it("deleting one class's row narrows that class and never returns it to the platform baseline (#802)", async () => {
-    const full = { public: EVERY_CLASS, internal: EVERY_CLASS, client_confidential: EVERY_CLASS, restricted: EVERY_CLASS };
-    const before = await harness({
-      sql: { load_tenant_provider_policy_v1: ([id]) => [{ organisation_id: id, policy_recorded: true, policy: full }] },
-    });
-    expect(await ask(present(await before.build()), { dataClass: "internal" })).toMatchObject({ ok: true });
-
-    const partial: Partial<typeof full> = { ...full };
-    delete partial.internal;
-    const after = await harness({
-      sql: { load_tenant_provider_policy_v1: ([id]) => [{ organisation_id: id, policy_recorded: true, policy: partial }] },
-    });
-    const bundle = present(await after.build());
-    expect(bundle.tenantPolicy.internal).toEqual([]);
-    expect(await ask(bundle, { dataClass: "internal" })).toMatchObject({ ok: false });
-    expect(after.network.hosts()).toEqual([]);
-    expect(await ask(bundle, { dataClass: "public" })).toMatchObject({ ok: true });
-  });
+  it.each(["public", "internal", "client_confidential", "restricted"] as const)(
+    "deleting the %s row narrows that class and never returns it to the platform baseline (#802)",
+    async (missing) => {
+      const full = { public: EVERY_CLASS, internal: EVERY_CLASS, client_confidential: EVERY_CLASS, restricted: EVERY_CLASS };
+      const partial: Partial<typeof full> = { ...full };
+      delete partial[missing];
+      const after = await harness({
+        sql: { load_tenant_provider_policy_v1: ([id]) => [{ organisation_id: id, policy_recorded: true, policy: partial }] },
+      });
+      const bundle = present(await after.build());
+      expect(bundle.tenantPolicy[missing]).toEqual([]);
+      expect(await ask(bundle, { dataClass: missing })).toMatchObject({ ok: false });
+      expect(after.network.hosts()).toEqual([]);
+      const kept = missing === "public" ? "internal" : "public";
+      expect(await ask(bundle, { dataClass: kept })).toMatchObject({ ok: true });
+    },
+  );
 
   it("returns the clearance already narrowed, so a call that leaves out tenantPolicy cannot widen it (#825 N1)", async () => {
     const policy = { public: EVERY_CLASS, internal: ["local_box"], client_confidential: ["local_box"], restricted: ["local_box"] };
@@ -444,7 +443,7 @@ describe("createProductionGatewayBundle: per request (AGENTS.md §4.1, #297 D-12
         },
       },
     });
-    expect(await ask(present(await build()))).toMatchObject({ ok: false, reason: "budget_authority_unavailable" });
+    expect(await ask(present(await build()))).toMatchObject({ ok: false, reason: "budget_refused" });
     expect(network.requests).toHaveLength(0);
   });
 

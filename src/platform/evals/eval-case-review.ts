@@ -18,7 +18,8 @@ import {
  * The review reads for T-303 (#306, ADR-0016): the queue (`list_eval_cases_v1`, every column) and one
  * case with its reviewed payload and latest review (`get_eval_case_review_v1`). SQL returns only cases
  * whose expected source the caller may read. These clients never say why a case is missing. A case whose
- * source was revoked or superseded is returned as drafted, and `sourceState` says why.
+ * source was revoked or superseded, or whose evidence no longer holds, is returned as drafted, and
+ * `sourceState` says why.
  * Do not read `eval_cases` directly instead: the stored row keeps its old `approved` status.
  */
 
@@ -53,10 +54,12 @@ export type ReviewedEvalCasePayload = z.infer<typeof ReviewedPayload>;
 const Timestamp = z.iso.datetime({ offset: true });
 
 /**
- * Whether the source versions a case names are still current. SQL refuses to approve or export a
- * `revoked` or `superseded` one. `none`: the case names no source.
+ * Whether the source versions a case names are still current, and its stored evidence still holds.
+ * `none`: the case names no source. `evidence_outdated`: every source is current but the evidence does
+ * not hold, normally because a source's data class was raised above the case's (ADR-0018).
+ * `review_eval_case_v1` approves, and the export includes, only `none` and `current`.
  */
-export const EvalCaseSourceState = z.enum(["none", "current", "superseded", "revoked"]);
+export const EvalCaseSourceState = z.enum(["none", "current", "superseded", "revoked", "evidence_outdated"]);
 export type EvalCaseSourceState = z.infer<typeof EvalCaseSourceState>;
 
 const listColumns = {
