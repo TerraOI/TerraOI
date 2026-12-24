@@ -360,10 +360,9 @@ describe("submit refusals (FAQ-0018)", () => {
     expect(outcome).toEqual({ ok: false, kind: "rejected", message: SAFE_SUBMISSION_RPC_MESSAGE.rejected });
   });
 
-  // tenant-rpc.ts (T-101, protected) classifies by `code` only and drops `details`, so until it
-  // surfaces DETAIL the submit cannot tell the audience refusals from the class refusal. Pinned here
+  // tenant-rpc.ts (T-101, protected) drops these two `details`, so until it lets them through the submit cannot tell the audience refusals from the class refusal. Pinned here
   // so the gap fails safe: a generic rejection, never a wrong audience reason and never raw SQL text.
-  it("an audience refusal fails safe to rejected while tenant-rpc drops DETAIL", async () => {
+  it("an audience refusal fails safe to rejected while tenant-rpc drops its DETAIL", async () => {
     const outcome = await submitAgainst(400, {
       code: "23514",
       message: "the cited sources belong to different projects, so no audience can hold this answer (FAQ-0018)",

@@ -26,7 +26,7 @@ When an employee saves an answer as knowledge and the reply is lost, the submiss
 - `20261223210000_submission_retry.sql` adds the columns, the unique index, the guard and the new submit signature. `128_submission_retry` covers the retry cases.
 - The HTTP reply to a retry is the same `201` with the stored `submissionId`.
 - A retry returns the stored id even if that submission has since been rejected or withdrawn.
-- A mismatch refusal reaches the HTTP client as the existing `rejected` (409) outcome, because the tenant RPC client does not surface DETAIL.
+- A mismatch refusal reaches the HTTP client as a 409 with code `retry_id_reused` and a fixed message. The tenant RPC client lets through only that exact DETAIL token, never other database text ([#886](https://github.com/TerraOI/TerraOI/issues/886)). The form then says that nothing was saved, and the next submit carries a new retry id.
 - The Lane 1 form keeps one retry id for an unconfirmed save attempt and sends that same id if the employee retries that attempt. A changed save, or a new save after a confirmed one, gets a new retry id.
 
 ## Alternatives considered
