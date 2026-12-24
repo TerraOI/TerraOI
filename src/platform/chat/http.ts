@@ -2,11 +2,13 @@ import { ChatRequest } from "@/contracts/chat";
 import type { TenantContext } from "@/contracts/tenant-context";
 import type { LoadExpertRelease } from "@/platform/agents/expert-release-db";
 import { readCappedBody } from "@/platform/identity/http-response";
+import { MAX_QUERY_CHARS } from "@/platform/retrieval/search-corpus";
 import { SAFE_FAILURE_MESSAGE, type TenantFailureReason } from "@/platform/tenancy/resolve-tenant-context";
 
 import type { ChatPreparation, ChatRunDeps, ChatRunOutcome } from "./run-chat";
 import { prepareChat, streamChat } from "./run-chat";
 import { readChatEnvelope, type EnvelopeRejection } from "./envelope";
+import { questionTooLongMessage } from "./question-limit";
 import { createFrameChannel, sseResponse } from "./stream";
 import { resolveExpertAccess, type ExpertAccess } from "./experts";
 import type { ExpertCatalog, RefusalNotice } from "./deps";
@@ -47,6 +49,7 @@ import { STORE_MESSAGE, type StoreFailure } from "./store";
 export const CHAT_ENVELOPE_MESSAGE: Record<EnvelopeRejection, string> = {
   invalid_envelope: "That request was not understood.",
   no_user_message: "Ask a question to get an answer.",
+  question_too_long: questionTooLongMessage(MAX_QUERY_CHARS),
   invalid_question: "That question cannot be used as sent.",
 };
 
@@ -58,6 +61,8 @@ const MAX_QUESTION_CHARS = ChatRequest.shape.message.shape.text.maxLength ?? 0;
  * question limit so every valid question fits, as `MAX_FEEDBACK_BODY_BYTES` is (PR #309 Round 1 B1):
  * at most 4 UTF-8 bytes per character, doubled as headroom for JSON escaping (a control character
  * escapes to six bytes, `\uXXXX`, which is still under 4 × 2), plus 1 KiB for the ids and keys.
+ * It stays on the contract's limit (#581), not search's lower one, so a question that is only too long
+ * is read and told so (`question_too_long`, #681) rather than refused as an oversized body.
  */
 export const MAX_CHAT_BODY_BYTES = MAX_QUESTION_CHARS * 4 * 2 + 1024;
 

@@ -2,6 +2,9 @@ import { z } from "zod";
 
 import { ChatRequest, type ProgressEvent } from "@/contracts/chat";
 import { ExpertKey, OpaqueId } from "@/contracts/keys";
+import { MAX_QUERY_CHARS } from "@/platform/retrieval/search-corpus";
+
+import { questionLength } from "./question-limit";
 
 /**
  * The request envelope, and the only place its shape is written down (plan §9.2,
@@ -58,6 +61,8 @@ export type EnvelopeRejection =
   | "invalid_envelope"
   /** No usable user turn: an empty question, or a transcript with no question in it. */
   | "no_user_message"
+  /** Longer than search accepts, so it could only ever come back as an outage (#681). */
+  | "question_too_long"
   /** The question cannot be used as sent: its text is not a `ChatRequest.message.text`, or it has attachments. */
   | "invalid_question";
 
@@ -108,6 +113,9 @@ export function readChatEnvelope(body: unknown): EnvelopeRead {
     clientMessageId = message.id ?? null;
   }
   if (question === null) return { ok: false, reason: "no_user_message" };
+  // Search refuses a longer text as a backend failure, which no retry can clear. The contract allows
+  // more (`ChatRequest`, 32,000) and is unchanged; this is the route's own, narrower rule (#681).
+  if (questionLength(question) > MAX_QUERY_CHARS) return { ok: false, reason: "question_too_long" };
   // Postgres `text` cannot hold U+0000, so this question could never be stored. It is refused as
   // input here, rather than reaching the database and coming back as an outage no retry can clear.
   if (question.includes("\u0000")) return { ok: false, reason: "invalid_question" };
