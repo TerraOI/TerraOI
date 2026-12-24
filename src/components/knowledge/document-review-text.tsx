@@ -50,11 +50,22 @@ function labelOf(page: number | null, readingPage: number): string {
   return page === null ? `part ${readingPage + 1}` : `page ${page}`;
 }
 
+function uniqueLowNames(pages: ReviewText["lowConfidencePages"]): string[] {
+  const seen = new Set<string>();
+  const names: string[] = [];
+  for (const page of pages) {
+    const name = page.readingPage === null ? "an unlocated part" : labelOf(page.page, page.readingPage);
+    const key = page.page === null ? name : `page:${page.page}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    names.push(name);
+  }
+  return names;
+}
+
 function lowSummary(text: ReviewText): string | null {
-  if (text.lowConfidencePages.length === 0) return null;
-  const names = text.lowConfidencePages.map((p) =>
-    p.readingPage === null ? "an unlocated part" : labelOf(p.page, p.readingPage),
-  );
+  const names = uniqueLowNames(text.lowConfidencePages);
+  if (names.length === 0) return null;
   if (names.length === 1) return `Low OCR confidence on ${names[0]}.`;
   return `Low OCR confidence on ${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}.`;
 }
@@ -66,7 +77,7 @@ function uniqueLowPages(pages: ReviewText["lowConfidencePages"]): LocatedLowPage
   const located: LocatedLowPage[] = [];
   for (const page of pages) {
     if (page.readingPage === null) continue;
-    const key = `${page.readingPage}:${page.page ?? ""}`;
+    const key = page.page === null ? `reading:${page.readingPage}` : `page:${page.page}`;
     if (seen.has(key)) continue;
     seen.add(key);
     located.push({ readingPage: page.readingPage, page: page.page });
@@ -175,7 +186,7 @@ export function DocumentReviewText({ sourceVersionId, name }: { sourceVersionId:
         {heading} ({shown.readingPage + 1} of {shown.readingPageCount})
       </h3>
       <LiveStatus>
-        <p className={styles.message}>
+        <p className={styles.visuallyHidden}>
           {heading} ({shown.readingPage + 1} of {shown.readingPageCount})
         </p>
       </LiveStatus>

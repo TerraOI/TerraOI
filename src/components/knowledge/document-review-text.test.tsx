@@ -98,6 +98,33 @@ describe("DocumentReview full text (#848)", () => {
     expect(screen.getByRole("button", { name: /^Approve and publish: synthetic\.pdf/ })).toBeTruthy();
   });
 
+  it("lists a long document page once when it fills several reading pages", async () => {
+    fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
+      if (url === "/api/knowledge/review/text") {
+        const asked = JSON.parse(String(init.body)) as { readingPage: number };
+        return Response.json({
+          readingPage: asked.readingPage,
+          readingPageCount: 3,
+          dataClass: "internal",
+          textSource: "artifacts",
+          lowConfidencePages: [
+            { readingPage: 0, page: 2 },
+            { readingPage: 1, page: 2 },
+            { readingPage: 2, page: 2 },
+          ],
+          units: [{ unitIndex: asked.readingPage, page: 2, section: null, table: null, text: `Part ${asked.readingPage + 1}.`, lowOcrConfidence: true }],
+        });
+      }
+      return Response.json({});
+    });
+    render(<DocumentReview items={[item]} hasMore={false} />);
+    press(/^Read the full text: synthetic\.pdf/);
+    await waitFor(() => expect(text()).toContain("Part 1."));
+    expect(text()).toContain("Low OCR confidence on page 2.");
+    expect(text()).not.toContain("page 2, page 2");
+    expect(screen.getAllByRole("button", { name: /^Page 2/ })).toHaveLength(1);
+  });
+
   it("names the pages that had low OCR confidence", async () => {
     render(<DocumentReview items={[item]} hasMore={false} />);
     press(/^Read the full text: synthetic\.pdf/);
