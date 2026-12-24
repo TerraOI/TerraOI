@@ -75,7 +75,11 @@ export type TenancyDataApi = {
    * caller from `auth.uid()` and the provider-verified address from `auth.users`, so only the tenant
    * travels. Anything outside the closed answer set is a backend failure.
    */
-  redeemInvitation(organisationId: string, accessToken: string): Promise<RedeemInvitationAnswer>;
+  redeemInvitation(
+    organisationId: string,
+    accessToken: string,
+    invitationToken: string | null,
+  ): Promise<RedeemInvitationAnswer>;
   /**
    * T-201 (#185): the Entra tenant ids permitted for the tenant behind the routed `host`. `[]` means
    * none; anything that is not a list of strings is a backend failure, never "none".
@@ -273,8 +277,16 @@ export function createTenancyDataApi(options: TenancyDataApiOptions): TenancyDat
       };
     },
 
-    async redeemInvitation(organisationId: string, accessToken: string): Promise<RedeemInvitationAnswer> {
-      const text = await dialRpc("redeem_invitation_v1", { [TENANT_ARGUMENT]: organisationId }, accessToken);
+    async redeemInvitation(
+      organisationId: string,
+      accessToken: string,
+      invitationToken: string | null,
+    ): Promise<RedeemInvitationAnswer> {
+      const text = await dialRpc(
+        "redeem_invitation_v1",
+        { [TENANT_ARGUMENT]: organisationId, p_token: invitationToken },
+        accessToken,
+      );
       // A scalar `text` RPC answers with the bare JSON string. An empty body, a list or an unknown word
       // is not "not_found": guessing would turn an outage into a refusal, or worse.
       const parsed = RedeemInvitationAnswer.safeParse(parseJson(text.trim().length === 0 ? "null" : text));

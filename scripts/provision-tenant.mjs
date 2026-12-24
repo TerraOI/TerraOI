@@ -5,7 +5,8 @@
 // T-311's `toi_control.entitle_tenant_service_v1`. It is a *thin* one: it validates what it was
 // given, dials those calls, and trusts each function's returned read-back (Round 1 B2) rather than
 // SELECTing tenancy tables the control-plane login cannot see. The third is a separate mode:
-// `--activate` calls `toi_control.activate_tenant_v1` (#460, ADR-0025) and nothing else.
+// `--activate` calls `toi_control.activate_tenant_v1` (#460, ADR-0025) and nothing else. It makes the
+// first admin's one-time token (#558), gives the database only the hash and prints the link once.
 //
 // Four properties this file exists to keep, each pinned in provision-tenant.test.mjs:
 //
@@ -20,6 +21,7 @@
 //    become one `toi_control.entitle_tenant_service_v1` call each, with the organisation id the
 //    provisioning read-back returned; each call's own read-back is checked like the one above, and a
 //    refusal keeps its SQLSTATE and loses the driver text (tests 37-56).
+import { createHash, randomBytes } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import postgres from "postgres";
 
@@ -71,8 +73,10 @@ const USAGE = [
   "     --requested-by <text>      required: who asked, recorded as named and not verified",
   "",
   "--activate makes the tenant active and writes a pending admin invitation, valid for 7 days. It sends no",
-  "email and creates no member: the person becomes the admin by signing in on the tenant's host with that",
-  "address. Run it again to renew or correct the invitation; it refuses once anyone has joined the tenant.",
+  "email and creates no member. It prints the invitation link once: send it to that person, who becomes the",
+  "admin by opening it and signing in with that address. Only a hash of the link's token is stored, so a lost",
+  "link cannot be shown again. Run it again for a new link or a corrected address, which cancels the earlier",
+  "link; it refuses once anyone has joined the tenant.",
   "stopping a tenant is suspend_tenant_v1, and it is not this script.",
 ].join("\n");
 
@@ -290,25 +294,35 @@ const ACTIVATE_REFUSALS = {
   "42501": "this login is not a control-plane login",
 };
 
-const ACTIVATE_OUTCOMES = ["activated", "reissued", "unchanged"];
+const ACTIVATE_OUTCOMES = ["activated", "reissued"];
+
+/** The page an invitation link opens (`EMAIL_LINK_PATHS.invite`, test 69). The token stays after the `#`. */
+export const INVITATION_PATH = "/invitation";
+
+/** The token `src/platform/identity/invitation-token.ts` makes: 32 random bytes, stored only as a hash. */
+export function newInvitationToken() {
+  const token = randomBytes(32).toString("base64url");
+  return { token, hash: createHash("sha256").update(token, "utf8").digest("hex") };
+}
 
 function activationMismatch(b, request) {
   if (b.status !== "active") return `the tenant is ${b.status}, not active`;
   if (b.members !== 0) return `${b.members} membership row(s) exist, and activation must create none (F05)`;
   if (!b.invitationId || b.invitationStatus !== "pending") return "there is no pending admin invitation";
   if (b.adminEmail !== canonicalAddress(request.adminEmail)) return "the invitation is for another address";
+  if (typeof b.host !== "string" || !RULES.host.test(b.host)) return "there is no host for the invitation link";
   if (!ACTIVATE_OUTCOMES.includes(b.outcome)) return "the outcome is not one this script knows";
   return null;
 }
 
 /** One `activate_tenant_v1` call, and a check of what it says the database ended up with. */
-export async function activateTenant({ request, query }) {
+export async function activateTenant({ request, tokenHash, query }) {
   let row;
   try {
     const rows = await query(
       "select organisation_id, status, invitation_id, admin_email, invitation_status, invitation_expires_at, " +
-        "members, outcome from toi_control.activate_tenant_v1($1, $2, $3, $4)",
-      [request.slug, request.adminEmail, request.reason, request.requestedBy],
+        "members, outcome, host from toi_control.activate_tenant_v1($1, $2, $3, $4, $5)",
+      [request.slug, request.adminEmail, request.reason, request.requestedBy, tokenHash],
     );
     row = rows?.[0];
   } catch (error) {
@@ -336,6 +350,7 @@ export async function activateTenant({ request, query }) {
     invitationExpiresAt: expires instanceof Date ? expires.toISOString() : expires,
     members: Number(row.members ?? 0),
     outcome: row.outcome,
+    host: row.host ?? null,
   };
   const mismatch = activationMismatch(readBack, request);
   if (mismatch) return { ok: false, readBack, problem: `activation did not read back as asked: ${mismatch}` };
@@ -344,12 +359,12 @@ export async function activateTenant({ request, query }) {
 
 const ACTIVATE_REPORT = {
   activated: (id) => `activated tenant ${id}`,
-  reissued: (id) => `tenant ${id} was already active; its first-admin invitation was written again`,
-  unchanged: (id) => `tenant ${id} was already active and invited; nothing was changed`,
+  reissued: (id) => `tenant ${id} was already active; its first-admin invitation was written again, and any earlier link no longer works`,
 };
 
 async function runActivation({ request, client, log }) {
-  const result = await activateTenant({ request, query: client.query });
+  const invitation = newInvitationToken();
+  const result = await activateTenant({ request, tokenHash: invitation.hash, query: client.query });
   if (!result.ok) {
     log(`error: ${result.problem}`);
     if (result.readBack) log(`state read back: ${JSON.stringify(result.readBack)}`);
@@ -358,7 +373,8 @@ async function runActivation({ request, client, log }) {
   const b = result.readBack;
   log(ACTIVATE_REPORT[b.outcome](b.organisationId));
   log(`pending admin invitation for ${b.adminEmail}, valid until ${b.invitationExpiresAt}; membership rows ${b.members}`);
-  log("no email is sent (#558): tell the person to sign in on the tenant's host with that address, which makes them the admin.");
+  log("no email is sent. Send this link to that person only. It is shown once; run --activate again for a new one:");
+  log(`https://${b.host}${INVITATION_PATH}#${invitation.token}`);
   return 0;
 }
 

@@ -10,6 +10,7 @@
 // database is the one that decides. So tests 8 and 9 read the merged migration off disk and compare
 // the rule text, which means the JS copy cannot wander from the SQL copy unnoticed. A reviewer who
 // changes one list will watch the other test go red.
+import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,6 +20,7 @@ import {
   ACTIVATION_EMAIL_RULE,
   ENTITLEMENT_RULES,
   HOST_MAX_DOTS,
+  INVITATION_PATH,
   RESERVED_SLUGS,
   RULES,
   TIMEZONE_MAX_LENGTH,
@@ -1075,6 +1077,8 @@ const ACTIVATE_ARGV = ["--activate", "--slug", "act-one", "--admin-email", "  Fi
 const ACTIVATE_REQUEST = { slug: "act-one", adminEmail: "  First-Admin@Act-One.test ",
   reason: "owner activates the provisioned tenant", requestedBy: "ops@terraoi.test" };
 
+const TOKEN_HASH = "a".repeat(64);
+
 const activateRow = (overrides = {}) => [{
   organisation_id: "9b8d0000-0000-4000-8000-000000000132",
   status: "active",
@@ -1084,6 +1088,7 @@ const activateRow = (overrides = {}) => [{
   invitation_expires_at: "2026-12-31T00:00:00.000Z",
   members: 0,
   outcome: "activated",
+  host: "act-one.terraoi.app",
   ...overrides,
 }];
 
@@ -1123,7 +1128,7 @@ describe("activation mode (#460, ADR-0025)", () => {
 
   it("63 activateTenant calls toi_control.activate_tenant_v1 once, with the slug and the address, and no SELECT", async () => {
     const query = vi.fn(async () => activateRow());
-    const r = await activateTenant({ request: ACTIVATE_REQUEST, query });
+    const r = await activateTenant({ request: ACTIVATE_REQUEST, tokenHash: TOKEN_HASH, query });
     expect(r.ok).toBe(true);
     expect(query).toHaveBeenCalledTimes(1);
     const [sqlText, params] = query.mock.calls[0];
@@ -1131,7 +1136,7 @@ describe("activation mode (#460, ADR-0025)", () => {
     expect(sqlText).not.toMatch(/from public\./i);
     expect(sqlText).not.toMatch(/resume_tenant_v1|provision_tenant_v1/);
     expect(params).toEqual(["act-one", "  First-Admin@Act-One.test ",
-      "owner activates the provisioned tenant", "ops@terraoi.test"]);
+      "owner activates the provisioned tenant", "ops@terraoi.test", TOKEN_HASH]);
     expect(r.readBack).toEqual({
       organisationId: "9b8d0000-0000-4000-8000-000000000132",
       status: "active",
@@ -1141,6 +1146,7 @@ describe("activation mode (#460, ADR-0025)", () => {
       invitationExpiresAt: "2026-12-31T00:00:00.000Z",
       members: 0,
       outcome: "activated",
+      host: "act-one.terraoi.app",
     });
   });
 
@@ -1152,11 +1158,14 @@ describe("activation mode (#460, ADR-0025)", () => {
       { admin_email: "someone-else@act-one.test" },
       { invitation_id: null },
       { outcome: "something-else" },
+      { outcome: "unchanged" },
+      { host: null },
+      { host: "act-one.terraoi.app/evil" },
     ]) {
-      const r = await activateTenant({ request: ACTIVATE_REQUEST, query: vi.fn(async () => activateRow(bad)) });
+      const r = await activateTenant({ request: ACTIVATE_REQUEST, tokenHash: TOKEN_HASH, query: vi.fn(async () => activateRow(bad)) });
       expect(r.ok, JSON.stringify(bad)).toBe(false);
     }
-    const none = await activateTenant({ request: ACTIVATE_REQUEST, query: vi.fn(async () => []) });
+    const none = await activateTenant({ request: ACTIVATE_REQUEST, tokenHash: TOKEN_HASH, query: vi.fn(async () => []) });
     expect(none.ok).toBe(false);
   });
 
@@ -1164,7 +1173,7 @@ describe("activation mode (#460, ADR-0025)", () => {
     const query = vi.fn(async () => {
       throw sqlError("22023", "only a tenant in provisioning is activated here Detail: secret");
     });
-    const r = await activateTenant({ request: ACTIVATE_REQUEST, query });
+    const r = await activateTenant({ request: ACTIVATE_REQUEST, tokenHash: TOKEN_HASH, query });
     expect(r.ok).toBe(false);
     expect(r.sqlState).toBe("22023");
     expect(r.problem).not.toMatch(/Detail: secret/);
@@ -1202,6 +1211,38 @@ describe("activation mode (#460, ADR-0025)", () => {
     expect(code).toBe(2);
     expect(connect).not.toHaveBeenCalled();
     expect(out.join("\n")).toMatch(/admin-email/);
+  });
+
+  it("69 the link opens the invitation page the emailed link opens", () => {
+    const templates = readFileSync(new URL("../src/platform/notifications/email-templates.ts", import.meta.url), "utf8");
+    expect(templates).toContain(`invite: "${INVITATION_PATH}",`);
+  });
+
+  it("70 the link is printed once, on the tenant's own host, and the database gets only the hash", async () => {
+    const links = [];
+    for (const outcome of ["activated", "reissued"]) {
+      const query = vi.fn(async () => activateRow({ outcome }));
+      const out = [];
+      expect(await run({ argv: ACTIVATE_ARGV, env, connect: () => ({ query, end: vi.fn() }), log: (l) => out.push(l) })).toBe(0);
+      const link = out.join("\n").match(/https:\/\/act-one\.terraoi\.app\/invitation#([A-Za-z0-9_-]{43})(?=\n|$)/);
+      expect(link, outcome).not.toBeNull();
+      expect(out.join("\n").split(link[1])).toHaveLength(2);
+      expect(query.mock.calls[0][1][4]).toBe(createHash("sha256").update(link[1]).digest("hex"));
+      expect(JSON.stringify(query.mock.calls)).not.toContain(link[1]);
+      links.push(link[1]);
+    }
+    expect(links[0]).not.toBe(links[1]);
+  });
+
+  it("71 a run that fails prints no link", async () => {
+    const refused = vi.fn(async () => { throw sqlError("22023", "already has a membership"); });
+    const mismatched = vi.fn(async () => activateRow({ members: 1 }));
+    for (const query of [refused, mismatched]) {
+      const out = [];
+      expect(await run({ argv: ACTIVATE_ARGV, env, connect: () => ({ query, end: vi.fn() }), log: (l) => out.push(l) })).toBe(1);
+      expect(out.join("\n")).not.toContain("/invitation#");
+      expect(out.join("\n")).not.toContain(query.mock.calls[0][1][4]);
+    }
   });
 
   it("68 a plain provisioning run still only provisions and points the owner at --activate", async () => {

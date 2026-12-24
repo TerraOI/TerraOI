@@ -7,6 +7,9 @@ function utcLabel(iso: string): string {
   return `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`;
 }
 
+/** The owner's wording (#558). Every pending invitation shows it, so it does not reveal a failed or bounced email. */
+const RESEND_HINT = "If they haven't received it, check the address and send the invitation again.";
+
 function Invitations({ invitations }: { invitations: AdminInvitationsView }) {
   if (invitations.kind !== "listed") {
     return (
@@ -35,13 +38,14 @@ function Invitations({ invitations }: { invitations: AdminInvitationsView }) {
           <p className={styles.hint}>
             Valid until <time dateTime={invitation.expiresAt}>{utcLabel(invitation.expiresAt)}</time>
           </p>
+          {invitation.expired ? null : <p className={styles.hint}>{RESEND_HINT}</p>}
         </li>
       ))}
     </ul>
   );
 }
 
-/** Read only: no resend or cancel is specified for T-202. */
+/** Read only: inviting the same address again in the form above is how to resend (#558). */
 export function InvitationList({ invitations }: { invitations: AdminInvitationsView }) {
   return (
     <section className={styles.invitations} aria-labelledby="invitations-heading">

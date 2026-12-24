@@ -20,6 +20,8 @@ import {
 /**
  * T-313 (F22, #297 D-9): the durable `RunAuditStore` over `20261223071000_run_audit_store.sql`.
  *
+ * `commit` sends the final answer; the database stores only its SHA-256 (#628).
+ *
  * Calls `run_audit.*_v1` functions only, never a table, and never with an employee's token. The
  * caller supplies the `RUN_AUDIT_DB` binding, whose login is `IN ROLE toi_run_audit` (#831, #134: one
  * role per server path). Each call assumes `toi_run_audit` inside its own transaction.
@@ -262,7 +264,7 @@ export function createRunAuditStoreFromSql(deps: RunAuditDbDeps): RunAuditStore 
               ${input.policyRevisionDelivered}::bigint,
               ${input.dataClass},
               ${input.answerStatus},
-              ${input.answerFingerprint},
+              ${JSON.stringify(input.answer)}::text::jsonb,
               ${input.matrixRevision},
               ${input.refusalMarker ?? null},
               ${jsonOrNull(input.composeSkipped && skippedFacts(input.composeSkipped))}::text::jsonb,

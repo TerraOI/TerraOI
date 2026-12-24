@@ -16,13 +16,16 @@ import {
  * module is the **engine seam**: bytes in, artifact set or a closed abort reason out — with no
  * npm OCR dependency, no service-role key, and no disk persistence of document bytes.
  *
- * OWNER installs whatever binary they trust and points `OCR_COMMAND` at it. Until that env is set,
- * the default port aborts as `unsupported_document` so the job is not silently completed empty.
+ * OWNER installs whatever binary they trust and points `OCR_COMMAND` at it. The CLI refuses to start
+ * without it (#646); as a second guard, the default port aborts as `unsupported_document` so a job is
+ * never silently completed empty.
  */
 
 export type BoxExtractOk = { ok: true; artifacts: ArtifactInput[] };
 export type BoxExtractAbort = { ok: false; abortReason: AbortReason; notes?: string[] };
-export type BoxExtractResult = BoxExtractOk | BoxExtractAbort;
+/** The engine itself cannot run, so the job must not be aborted (#646). */
+export type BoxExtractEngineUnavailable = { ok: false; engineUnavailable: true; abortReason?: undefined };
+export type BoxExtractResult = BoxExtractOk | BoxExtractAbort | BoxExtractEngineUnavailable;
 
 /**
  * Engine-level port: media type + version id + bytes. The pull loop adapts this via
@@ -52,6 +55,36 @@ export type CommandRunner = (request: CommandRunRequest) => Promise<CommandRunRe
 
 /** Default ceiling for an OWNER-installed OCR binary; long enough for multi-page scans. */
 export const DEFAULT_OCR_COMMAND_TIMEOUT_MS = 120_000;
+
+/** Reserved for a site's wrapper script to say "the engine is unavailable" on any system (EX_UNAVAILABLE). */
+export const OCR_ENGINE_UNAVAILABLE_EXIT_CODE = 69;
+
+/**
+ * The notes for a run that crashed (non-zero exit), was stopped on a timeout or the output cap, or
+ * exited 0 with empty or unreadable output (#550). Each counts towards the stop after three failures.
+ */
+const ENGINE_FAILED_NOTE = "ocr_command_failed";
+const ENGINE_STOPPED_NOTE = "ocr_command_unavailable";
+const OUTPUT_MALFORMED_NOTE = "ocr_output_malformed";
+const ENGINE_FAILURE_NOTES: readonly string[] = [ENGINE_FAILED_NOTE, ENGINE_STOPPED_NOTE, OUTPUT_MALFORMED_NOTE];
+
+/** The command never started. Fixed text: the system's own message can carry the command line. */
+export class OcrCommandSpawnError extends Error {
+  constructor() {
+    super("ocr_command_spawn_failed");
+    this.name = "OcrCommandSpawnError";
+  }
+}
+
+/**
+ * Whether an exit code says the engine is missing, not that this document failed. Off Windows, `sh`
+ * exits 126 for a file it may not execute and 127 for one it cannot find. `cmd.exe` reports a missing
+ * program as a plain 1, so there only the reserved code can say it.
+ */
+function exitMeansEngineUnavailable(exitCode: number | null): boolean {
+  if (exitCode === OCR_ENGINE_UNAVAILABLE_EXIT_CODE) return true;
+  return process.platform !== "win32" && (exitCode === 126 || exitCode === 127);
+}
 
 const ABORT_REASONS: readonly AbortReason[] = [
   "abandoned_by_worker",
@@ -93,6 +126,7 @@ export function createFixedBoxExtractor(result: BoxExtractResult): BoxExtractorP
       if (result.ok) {
         return { ok: true, artifacts: result.artifacts };
       }
+      if (result.abortReason === undefined) return { ok: false, engineUnavailable: true };
       return {
         ok: false,
         abortReason: result.abortReason,
@@ -161,7 +195,7 @@ function parseEngineStdout(stdout: string): BoxExtractResult {
   try {
     parsed = JSON.parse(stdout) as unknown;
   } catch {
-    return { ok: false, abortReason: "quality_failed", notes: ["ocr_output_malformed"] };
+    return { ok: false, abortReason: "quality_failed", notes: [OUTPUT_MALFORMED_NOTE] };
   }
 
   // Accept either `{ artifacts: [...] }` or a bare artifact array.
@@ -176,25 +210,25 @@ function parseEngineStdout(stdout: string): BoxExtractResult {
         const notes = record["notes"];
         if (notes === undefined) return { ok: false, abortReason: reason };
         if (!Array.isArray(notes) || !notes.every((n) => typeof n === "string")) {
-          return { ok: false, abortReason: "quality_failed", notes: ["ocr_output_malformed"] };
+          return { ok: false, abortReason: "quality_failed", notes: [OUTPUT_MALFORMED_NOTE] };
         }
         return { ok: false, abortReason: reason, notes: notes as string[] };
       }
-      return { ok: false, abortReason: "quality_failed", notes: ["ocr_output_malformed"] };
+      return { ok: false, abortReason: "quality_failed", notes: [OUTPUT_MALFORMED_NOTE] };
     }
     rows = record["artifacts"];
   } else {
-    return { ok: false, abortReason: "quality_failed", notes: ["ocr_output_malformed"] };
+    return { ok: false, abortReason: "quality_failed", notes: [OUTPUT_MALFORMED_NOTE] };
   }
 
   if (!Array.isArray(rows) || rows.length < 1) {
-    return { ok: false, abortReason: "quality_failed", notes: ["ocr_output_malformed"] };
+    return { ok: false, abortReason: "quality_failed", notes: [OUTPUT_MALFORMED_NOTE] };
   }
   const artifacts: ArtifactInput[] = [];
   for (const row of rows) {
     const artifact = parseArtifactRow(row);
     if (artifact === undefined) {
-      return { ok: false, abortReason: "quality_failed", notes: ["ocr_output_malformed"] };
+      return { ok: false, abortReason: "quality_failed", notes: [OUTPUT_MALFORMED_NOTE] };
     }
     artifacts.push(artifact);
   }
@@ -248,14 +282,21 @@ export function createDefaultCommandRunner(opts: DefaultCommandRunnerOptions = {
   }
   return ({ command, stdin, timeoutMs }) =>
     new Promise<CommandRunResult>((resolve, reject) => {
-      const child = spawn(command, {
-        shell: true,
-        windowsHide: true,
-        // Its own process group off Windows, so `killProcessTree` reaches the whole pipeline. Not
-        // `unref()`ed: the close handler below must still settle a normal run.
-        detached: process.platform !== "win32",
-        stdio: ["pipe", "pipe", "pipe"],
-      });
+      let child: ChildProcess;
+      try {
+        child = spawn(command, {
+          shell: true,
+          windowsHide: true,
+          // Its own process group off Windows, so `killProcessTree` reaches the whole pipeline. Not
+          // `unref()`ed: the close handler below must still settle a normal run.
+          detached: process.platform !== "win32",
+          stdio: ["pipe", "pipe", "pipe"],
+        });
+      } catch {
+        // Node throws some spawn failures (a command line that is too long) and emits the others.
+        reject(new OcrCommandSpawnError());
+        return;
+      }
       const stdoutChunks: Buffer[] = [];
       const stderrChunks: Buffer[] = [];
       let outputBytes = 0;
@@ -292,11 +333,11 @@ export function createDefaultCommandRunner(opts: DefaultCommandRunnerOptions = {
       };
       child.stdout?.on("data", collect(stdoutChunks));
       child.stderr?.on("data", collect(stderrChunks));
-      child.on("error", (error) => {
+      child.on("error", () => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        reject(error);
+        reject(new OcrCommandSpawnError());
       });
       child.on("close", (exitCode) => {
         if (settled) return;
@@ -354,19 +395,21 @@ export function createCommandBoxExtractor(opts: CommandBoxExtractorOptions = {})
       let ran: CommandRunResult;
       try {
         ran = await run({ command, stdin: input.bytes, timeoutMs });
-      } catch {
+      } catch (cause) {
+        if (cause instanceof OcrCommandSpawnError) return { ok: false, engineUnavailable: true };
         return {
           ok: false,
           abortReason: "quality_failed",
-          notes: ["ocr_command_unavailable"],
+          notes: [ENGINE_STOPPED_NOTE],
         };
       }
 
+      if (exitMeansEngineUnavailable(ran.exitCode)) return { ok: false, engineUnavailable: true };
       if (ran.exitCode !== 0) {
         return {
           ok: false,
           abortReason: "quality_failed",
-          notes: ["ocr_command_failed"],
+          notes: [ENGINE_FAILED_NOTE],
         };
       }
       return parseEngineStdout(ran.stdout);
@@ -406,6 +449,8 @@ function mapEngineResult(result: BoxExtractResult): ExtractorResult {
     return { outcome: "extracted", artifacts: result.artifacts };
   }
   const reason = result.abortReason;
+  if (reason === undefined) return { outcome: "engine_unavailable" };
+  const engineFailed = result.notes?.some((note) => ENGINE_FAILURE_NOTES.includes(note)) === true;
   switch (reason) {
     case "abandoned_by_worker":
     case "source_revoked":
@@ -420,6 +465,7 @@ function mapEngineResult(result: BoxExtractResult): ExtractorResult {
         ...(result.notes === undefined || result.notes.length === 0
           ? {}
           : { notes: [...result.notes] }),
+        ...(engineFailed ? { engineFailed } : {}),
       };
     default: {
       const _exhaustive: never = reason;

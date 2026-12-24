@@ -242,11 +242,11 @@ select is_empty($$
            -- T-213 (`20261224020000_withhold_revoked_answer.sql`, #555): the messages policy evaluates it as
            -- the querying member. It answers only about the caller's own runs (129 tests 13, 14 and 21).
            ('public.chat_run_answer_withheld(uuid)'::regprocedure),
-           ('public.invite_member_v1(uuid, text, uuid)'::regprocedure),
+           ('public.invite_member_v1(uuid, text, uuid, text)'::regprocedure),
            -- T-201 (`20261209210000_identity_methods.sql`, #179 B5, #186): the invite claim. Keys on
            -- `auth.uid()` and the caller's verified `auth.users` email; does not scope, because the
            -- caller is not yet a member (the WHERE on the locked invitation binds the tenant).
-           ('public.redeem_invitation_v1(uuid)'::regprocedure),
+           ('public.redeem_invitation_v1(uuid, text)'::regprocedure),
            -- T-201 (`20261217223000_entra_issuers.sql`, #185, ADR-0003 §3b): the allowed Entra issuers,
            -- keyed on the routed host. Runs before a membership exists, so it does not scope; it takes
            -- no organisation id and resolves the host inside. 012 tests 58-72.

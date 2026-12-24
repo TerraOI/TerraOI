@@ -43,7 +43,20 @@ transaction, or writes nothing at all. Before it writes, it:
    a caller cannot under-declare its way out of clearance (035 27-28, 41-42);
 3. records each dependency row's own class from `source_versions`, so a later permission change can be
    traced to the exact source that caused it (what T-213/T-214 need);
-4. refuses a completed run being rewritten, and refuses a second `complete_run` for the same run.
+4. refuses a completed run being rewritten, and refuses a second `complete_run` for the same run;
+5. refuses an answer that is not the one the server committed to the run audit (42501,
+   [#628](https://github.com/TerraOI/TerraOI/issues/628); 035 98-104). `run_audit.commit_run_v1` stores
+   the SHA-256 of the answer's `jsonb`, and this function computes the same digest. With no commit it
+   accepts only an `unavailable` answer with no claims, so with no audit store bound a question that
+   nothing answers also ends as `unavailable`. [FAQ-0035](../FAQ.md) says what a stored answer proves;
+6. refuses `record` and `form_field` citations (22023,
+   [#629](https://github.com/TerraOI/TerraOI/issues/629); 035 106-107).
+
+**Deploying `20261224100000_answer_commit_proof.sql`:** the migration first, then the app Worker, as every
+deploy does. Between the two, a turn that has an audit store ends as `unavailable` and stores nothing,
+because the old Worker's commit is refused. So does a turn that was committed before the migration and
+completed after it. Both runs stay `running` until the sweep closes them. Answers already stored are not
+touched. Keep the gap short.
 
 An answer frame may only be delivered once that write succeeded. `run-chat.ts` marks each frame
 `persisted`, and `stream.ts` refuses to encode a frame that carries claims without it — so "no factual

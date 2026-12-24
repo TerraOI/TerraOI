@@ -11,6 +11,7 @@ const ANON = "anon-key-not-a-secret";
 const ORG = "11111111-1111-4111-8111-111111111111";
 const ORG2 = "22222222-2222-4222-8222-222222222222";
 const TOKEN = "eyJhbGciOi.user-access-token";
+const INVITATION = "synthetic-invitation-token";
 
 type Call = { url: string; method: string; headers: Record<string, string>; body?: string };
 
@@ -182,12 +183,13 @@ describe("D-4: the access read is one scoped RPC (FAQ-0022)", () => {
 });
 
 // T-201 (#179 B5, #186 note): the invite claim keys on `auth.uid()` and the provider-verified address
-// in `auth.users`, so the call carries the user's token and the tenant, and nothing else.
+// in `auth.users`, so the call carries the user's token, the tenant and the invitation's one-time token (#558), and
+// nothing else.
 describe("the invite claim is redeem_invitation_v1 as the signed-in user", () => {
-  it("dials redeem_invitation_v1 with the user's bearer and a body of exactly the tenant", async () => {
+  it("dials redeem_invitation_v1 with the user's bearer and a body of exactly the tenant and the token", async () => {
     const { api, calls } = harness(json(true, 200, JSON.stringify("redeemed")));
 
-    await expect(api.redeemInvitation(ORG, TOKEN)).resolves.toBe("redeemed");
+    await expect(api.redeemInvitation(ORG, TOKEN, INVITATION)).resolves.toBe("redeemed");
 
     expect(calls).toHaveLength(1);
     expect(calls[0]?.url).toBe(`${BASE}/rest/v1/rpc/redeem_invitation_v1`);
@@ -195,13 +197,13 @@ describe("the invite claim is redeem_invitation_v1 as the signed-in user", () =>
     expect(calls[0]?.headers.authorization).toBe(`Bearer ${TOKEN}`);
     expect(calls[0]?.headers.apikey).toBe(ANON);
     // No address and no user id: there is nothing in the body a caller could point at someone else.
-    expect(JSON.parse(String(calls[0]?.body))).toEqual({ p_organisation_id: ORG });
+    expect(JSON.parse(String(calls[0]?.body))).toEqual({ p_organisation_id: ORG, p_token: INVITATION });
   });
 
   it("passes each answer in the closed set through unchanged", async () => {
     for (const answer of ["redeemed", "not_found", "email_mismatch"] as const) {
       const { api } = harness(json(true, 200, JSON.stringify(answer)));
-      await expect(api.redeemInvitation(ORG2, TOKEN)).resolves.toBe(answer);
+      await expect(api.redeemInvitation(ORG2, TOKEN, null)).resolves.toBe(answer);
     }
   });
 
@@ -209,20 +211,20 @@ describe("the invite claim is redeem_invitation_v1 as the signed-in user", () =>
     const bodies = ["", "[]", "null", "redeemed", JSON.stringify("accepted"), JSON.stringify("REDEEMED"), JSON.stringify(["redeemed"]), "<html>gateway</html>"];
     for (const body of bodies) {
       const { api } = harness(json(true, 200, body));
-      await expect(api.redeemInvitation(ORG, TOKEN)).rejects.toMatchObject({ kind: "backend_failure" });
+      await expect(api.redeemInvitation(ORG, TOKEN, INVITATION)).rejects.toMatchObject({ kind: "backend_failure" });
     }
   });
 
   it("refuses before dialling when there is no user token, and keeps refusals and outages apart", async () => {
     const empty = harness(json(true, 200, JSON.stringify("redeemed")));
-    await expect(empty.api.redeemInvitation(ORG, " ")).rejects.toMatchObject({ kind: "not_configured" });
+    await expect(empty.api.redeemInvitation(ORG, " ", INVITATION)).rejects.toMatchObject({ kind: "not_configured" });
     expect(empty.calls).toHaveLength(0);
 
     const denied = harness(json(false, 401, JSON.stringify({ code: "28000", message: "no authenticated user" })));
-    await expect(denied.api.redeemInvitation(ORG, TOKEN)).rejects.toMatchObject({ kind: "tenancy" });
+    await expect(denied.api.redeemInvitation(ORG, TOKEN, INVITATION)).rejects.toMatchObject({ kind: "tenancy" });
 
     const down = harness(json(false, 503, "upstream"));
-    await expect(down.api.redeemInvitation(ORG, TOKEN)).rejects.toMatchObject({ kind: "backend_failure" });
+    await expect(down.api.redeemInvitation(ORG, TOKEN, INVITATION)).rejects.toMatchObject({ kind: "backend_failure" });
   });
 });
 
@@ -390,7 +392,7 @@ describe("a privileged key in the binding is refused before any request (#385 ru
           api.findMembership(ORG, TOKEN),
           api.policyRevision(ORG, TOKEN),
           api.currentAccess(ORG, TOKEN),
-          api.redeemInvitation(ORG, TOKEN),
+          api.redeemInvitation(ORG, TOKEN, INVITATION),
           api.allowedEntraIssuers("company1.terraoi.app", TOKEN),
           api.entraSignInAvailable("company1.terraoi.app"),
         ];

@@ -182,7 +182,7 @@ Nothing here builds it, and the gate should keep refusing until a run records wh
 - Republishing a document sends its cases back for review. A large re-upload means a lot of re-approval.
 - `eval-case-format.md` §3 changes: the row records the locator, and the quote is read from the chunk. §5 gains the table in section 4.
 - An approver who binds a confidential source raises the case's class and narrows who can see it. The page should say so before they confirm.
-- `record_eval_run_v1` still accepts an approved case by id without checking its sources or its evidence, as ADR-0016 notes. The result stays hidden while the case is not current.
+- `record_eval_run_v1` refuses a case withheld from the caller, as ADR-0016 notes ([#834](https://github.com/TerraOI/TerraOI/issues/834)). It still accepts an approved case the caller may see whose sources or evidence are no longer current. The result stays hidden while the case is not current.
 
 ## What the owner decided
 

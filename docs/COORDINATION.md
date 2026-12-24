@@ -191,6 +191,7 @@ One file per packet under `supabase/tests/database/`. Claim a new number in the 
 | 132 | `132_activate_tenant` | T-304 ([#460](https://github.com/TerraOI/TerraOI/issues/460); activating a provisioned tenant and inviting its first admin, ADR-0025) |
 | 133 | `133_invitation_token` | T-202 ([#558](https://github.com/TerraOI/TerraOI/issues/558), [#624](https://github.com/TerraOI/TerraOI/issues/624); the one-time token an invitation needs, ADR-0003) |
 | 134 | `134_activate_tenant_locks` | T-304 ([#460](https://github.com/TerraOI/TerraOI/issues/460); two sessions at once: activation against a redemption and a suspension) |
+| 135 | `135_capture_class_race` | T-213 ([#672](https://github.com/TerraOI/TerraOI/issues/672); two sessions at once: an upload and a form captured while the collection's class is being raised) |
 
 Five pgTAP traps, the first two of which each cost [#149](https://github.com/TerraOI/TerraOI/pull/149) a full CI round, written down so they stop being tribal knowledge:
 

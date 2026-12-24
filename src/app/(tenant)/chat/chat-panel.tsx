@@ -429,9 +429,9 @@ function answerStatusLabel(status: Answer["status"]): string {
     case "answered":
       return "Answered from your documents";
     case "partial":
-      return "Partly answered — some of it was withheld";
+      return "Partly answered: see the notes below";
     case "refused":
-      return "No answer: the documents you may read do not cover this";
+      return "No answer that could be verified";
     case "unavailable":
       return "Not available just now";
   }

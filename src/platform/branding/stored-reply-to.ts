@@ -24,8 +24,8 @@ import { withTenantRpc, type TenantRpcConfig, type TenantRpcFailure } from "@/pl
  *   send a tenant email that quietly lost its reply-to.
  *
  * Limits. It needs the signed-in user's access token, so it serves emails sent on behalf of a signed-in
- * member (invite, knowledge). It cannot serve reset or magic-link emails, which have no session. It
- * has no production caller: which packet sends the invitation email is #558.
+ * member (invite, knowledge). It cannot serve reset or magic-link emails, which have no session.
+ * Its caller is the invitation email (`tenancy/invitation-email.ts`, #558).
  */
 
 /** The merged member read of the caller's own tenant brand row (`20261116210000_brand_config.sql`). */

@@ -13,8 +13,8 @@ import { hasUsableSecret } from "./signed-token";
  * T-201 adds three more of these endpoints — password, Entra start, password recovery — and a guard
  * that has to be remembered three times is a guard that gets forgotten once. The order is the design:
  * method → host (registry first, so an unregistered address gets nothing at all, per the T-101 rule) →
- * exact `Origin` → content type and size → CSRF → rate limits → only then the credential. A request
- * that fails any of the first six never reaches the provider or the database.
+ * exact `Origin` and `Sec-Fetch-Site` → content type and size → CSRF → rate limits → only then the
+ * credential. A request that fails any of the first six never reaches the provider or the database.
  *
  * The organization is decided at step 2, from the routed URL. Nothing downstream can be handed a
  * tenant: the returned `organisation` is the only one the caller sees, and every scoped read that
@@ -110,8 +110,11 @@ export async function readGuardedFormRequest(input: {
   const { host, organisation } = tenant;
 
   // Exact Origin: `https://<the host the edge delivered us to>` and nothing else. SameSite would not
-  // stop a request from a sibling subdomain, and Origin alone would not stop a forged form.
+  // stop a request from a sibling subdomain, and anyone can fetch a sign-in page's CSRF token.
   if (input.request.headers.get("origin") !== `https://${host}`) return { ok: false, response: statusOnly(403) };
+  // #627: a browser that does not send this header is still held to the exact Origin above.
+  const fetchSite = input.request.headers.get("sec-fetch-site");
+  if (fetchSite !== null && fetchSite !== "same-origin") return { ok: false, response: statusOnly(403) };
 
   const contentType = (input.request.headers.get("content-type") ?? "").split(";")[0]?.trim().toLowerCase();
   if (contentType !== "application/x-www-form-urlencoded") return { ok: false, response: statusOnly(415) };

@@ -6,9 +6,8 @@
 -- becomes a member only by redeeming it. The platform admin gets no access to the tenant (F05).
 -- `resume_tenant_v1` keeps refusing a tenant in provisioning.
 --
--- Not decided here: who sends the invitation email (#558) and how the invited address is proved to
--- belong to the person (#624). Redemption below goes through the merged `redeem_invitation_v1`
--- unchanged.
+-- The invitation's one-time token (#558, #624) is 133's subject. Here every activation and every
+-- redemption uses the same fixture token.
 --
 -- The locks need two sessions: 134_activate_tenant_locks.
 --
@@ -28,8 +27,9 @@ declare
   v_outcome text;
 begin
   begin
-    execute 'select outcome from toi_control.activate_tenant_v1($1, $2, $3, $4)'
-      into v_outcome using p_slug, p_admin_email, p_reason, p_requested_by;
+    execute 'select outcome from toi_control.activate_tenant_v1($1, $2, $3, $4, $5)'
+      into v_outcome using p_slug, p_admin_email, p_reason, p_requested_by,
+                           encode(sha256(convert_to('fixture-token', 'UTF8')), 'hex');
     return coalesce(v_outcome, '<no row>');
   exception when others then
     return sqlstate::text;
@@ -56,7 +56,7 @@ declare
   r text;
 begin
   begin
-    execute 'select public.redeem_invitation_v1($1)' into r using p_organisation_id;
+    execute 'select public.redeem_invitation_v1($1, $2)' into r using p_organisation_id, 'fixture-token'::text;
     return r;
   exception when others then
     return sqlstate::text;
@@ -149,29 +149,29 @@ grant select, insert on t_out to anon, authenticated, toi_control_plane;
 
 -- ---------------------------------------------------------------- 1-6 shape and grants
 select has_function('toi_control', 'activate_tenant_v1',
-  array['text', 'text', 'text', 'text'],
-  '1 toi_control.activate_tenant_v1(text, text, text, text) exists (ADR-0025)');
-select is(pg_get_function_arguments('toi_control.activate_tenant_v1(text, text, text, text)'::regprocedure),
-  'p_slug text, p_admin_email text, p_reason text, p_requested_by text',
-  '2 its parameters are the slug, the named admin address, the reason and the requested-by: no actor or user id');
+  array['text', 'text', 'text', 'text', 'text'],
+  '1 toi_control.activate_tenant_v1(text, text, text, text, text) exists (ADR-0025)');
+select is(pg_get_function_arguments('toi_control.activate_tenant_v1(text, text, text, text, text)'::regprocedure),
+  'p_slug text, p_admin_email text, p_reason text, p_requested_by text, p_token_hash text',
+  '2 its parameters are the slug, the named admin address, the reason, the requested-by and the hash of the one-time token: no actor or user id, and never the token');
 select ok((select p.prosecdef and exists (select 1 from unnest(p.proconfig) cfg where cfg like 'search_path=%')
              from pg_proc p
-            where p.oid = 'toi_control.activate_tenant_v1(text, text, text, text)'::regprocedure),
+            where p.oid = 'toi_control.activate_tenant_v1(text, text, text, text, text)'::regprocedure),
   '3 activate_tenant_v1 is SECURITY DEFINER with a pinned search_path');
 select ok(has_function_privilege('toi_control_plane',
-  'toi_control.activate_tenant_v1(text, text, text, text)', 'execute'),
+  'toi_control.activate_tenant_v1(text, text, text, text, text)', 'execute'),
   '4 toi_control_plane may execute activate_tenant_v1');
 select is_empty(
   $$ select r.rolname::text
        from pg_roles r
       where r.rolname in ('anon', 'authenticated', 'service_role')
-        and has_function_privilege(r.oid, 'toi_control.activate_tenant_v1(text, text, text, text)', 'execute') $$,
+        and has_function_privilege(r.oid, 'toi_control.activate_tenant_v1(text, text, text, text, text)', 'execute') $$,
   '5 no request role and not service_role may execute activate_tenant_v1');
 select is_empty(
   $$ select coalesce(a.grantee::regrole::text, 'PUBLIC')
        from pg_proc p
        cross join lateral aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
-      where p.oid = 'toi_control.activate_tenant_v1(text, text, text, text)'::regprocedure
+      where p.oid = 'toi_control.activate_tenant_v1(text, text, text, text, text)'::regprocedure
         and a.privilege_type = 'EXECUTE'
         and a.grantee <> p.proowner
         and a.grantee <> 'toi_control_plane'::regrole $$,
@@ -233,7 +233,8 @@ select is(pg_temp.state_of('act-one'), 'provisioning:0:0:0',
 set local role toi_control_plane;
 create temp table t_act as
   select a.* from toi_control.activate_tenant_v1(
-    'act-one', '  First-Admin@Act-One.test ', 'owner activates the provisioned tenant', 'ops@terraoi.test') a;
+    'act-one', '  First-Admin@Act-One.test ', 'owner activates the provisioned tenant', 'ops@terraoi.test',
+    encode(sha256(convert_to('fixture-token', 'UTF8')), 'hex')) a;
 reset role;
 
 select is((select outcome || ':' || status from t_act), 'activated:active',
@@ -285,8 +286,8 @@ insert into t_out values ('replay_same', pg_temp.try_activate('act-one', 'FIRST-
   'retried activation', 'ops@terraoi.test'));
 reset role;
 select is((select result from t_out where case_name = 'replay_same') || ':' || pg_temp.state_of('act-one'),
-  'unchanged:active:1:0:1',
-  '26 a retry for the same address while the invitation is live writes nothing');
+  'reissued:active:1:0:2',
+  '26 (#558) a second run for the same address writes the same invitation again, with a new token, and records the flip');
 select is((select count(*)::text from public.tenant_invitations i
             where i.organisation_id = pg_temp.org_of('act-one') and i.status = 'pending'), '1',
   '27 and the one pending invitation is still the only one');
@@ -340,7 +341,7 @@ select is((select result from t_out where case_name = 'after_redeem_same')
           || ':' || (select result from t_out where case_name = 'after_redeem_other'),
   '22023:22023',
   '33 once a member exists, activation refuses to invite anyone else');
-select is(pg_temp.state_of('act-one'), 'active:1:1:1',
+select is(pg_temp.state_of('act-one'), 'active:1:1:2',
   '34 and that refusal changed nothing');
 select is((select count(*)::text from public.organisation_memberships
             where organisation_id = pg_temp.org_of('act-one')
@@ -460,7 +461,7 @@ select is((select count(*)::text from public.organisation_memberships
 -- not a new tenant (owner decision on #897, 2026-12-24).
 delete from public.organisation_memberships
  where organisation_id = pg_temp.org_of('act-one');
-select is(pg_temp.state_of('act-one'), 'active:1:0:1',
+select is(pg_temp.state_of('act-one'), 'active:1:0:2',
   '49 (setup) act-one has an accepted invitation and no member left');
 set local role toi_control_plane;
 insert into t_out values
@@ -471,7 +472,7 @@ select is((select result from t_out where case_name = 'after_deletion_same')
           || ':' || (select result from t_out where case_name = 'after_deletion_other'),
   '22023:22023',
   '50 a tenant whose only admin was deleted cannot be activated again for anyone');
-select is(pg_temp.state_of('act-one'), 'active:1:0:1', '51 and that refusal wrote nothing');
+select is(pg_temp.state_of('act-one'), 'active:1:0:2', '51 and that refusal wrote nothing');
 
 -- ---------------------------------------------------------------- 52-55 Q2: the history names the outcome and the address
 set local role toi_control_plane;

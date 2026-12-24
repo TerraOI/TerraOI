@@ -12,7 +12,8 @@ import {
 /**
  * CLI entry for the tenant-box OCR pull loop (T-211 PR-3g, plan §13 / F32).
  *
- * Reads `TOI_JOB_API_BASE_URL` and `TOI_WORKER_TOKEN` from the process environment, wires
+ * Reads `TOI_JOB_API_BASE_URL` and `TOI_WORKER_TOKEN` from the process environment, requires
+ * `OCR_COMMAND` to be set, wires
  * `createBoxWorkerDeps` + `resolveBoxExtractor()`, and either runs one poll (`--once`) or the
  * default sleep loop. Secrets are never logged — only closed `BoxEvent` shapes reach stdout.
  *
@@ -31,7 +32,7 @@ export type CliEnv = {
   TOI_WORKER_TOKEN: string;
 };
 
-export type CliEnvFailure = "missing_base_url" | "missing_worker_token";
+export type CliEnvFailure = "missing_base_url" | "missing_worker_token" | "missing_ocr_command";
 
 export type CliEnvResult = { ok: true; env: CliEnv } | { ok: false; reason: CliEnvFailure };
 
@@ -39,6 +40,7 @@ export type CliEnvResult = { ok: true; env: CliEnv } | { ok: false; reason: CliE
 export const CLI_ENV_MESSAGES: Record<CliEnvFailure, string> = {
   missing_base_url: "localbox cli: TOI_JOB_API_BASE_URL is unbound",
   missing_worker_token: "localbox cli: TOI_WORKER_TOKEN is unbound",
+  missing_ocr_command: "localbox cli: OCR_COMMAND is unbound",
 };
 
 /** What the process prints when the run rejects. Fixed, like the messages above. */
@@ -81,16 +83,23 @@ export function parseCliArgs(argv: readonly string[]): CliArgs {
 /**
  * Fail-closed env resolution. Empty / whitespace-only values count as unbound.
  * Does not touch the network and never returns secret material in the failure arm.
+ *
+ * `OCR_COMMAND` is required because a box without an engine would lease and cancel every waiting scan
+ * (#646). It is only checked here: `resolveBoxExtractor()` reads it.
  */
 export function resolveCliEnv(
   env: NodeJS.ProcessEnv | Readonly<Record<string, string | undefined>>,
 ): CliEnvResult {
   const baseRaw = env["TOI_JOB_API_BASE_URL"];
   const tokenRaw = env["TOI_WORKER_TOKEN"];
+  const ocrCommandRaw = env["OCR_COMMAND"];
   const base = typeof baseRaw === "string" ? baseRaw.trim() : "";
   const token = typeof tokenRaw === "string" ? tokenRaw.trim() : "";
   if (base.length === 0) return { ok: false, reason: "missing_base_url" };
   if (token.length === 0) return { ok: false, reason: "missing_worker_token" };
+  if (typeof ocrCommandRaw !== "string" || ocrCommandRaw.trim().length === 0) {
+    return { ok: false, reason: "missing_ocr_command" };
+  }
   return {
     ok: true,
     env: { TOI_JOB_API_BASE_URL: base, TOI_WORKER_TOKEN: token },
@@ -125,7 +134,8 @@ export type RunLocalboxCliOptions = {
 /**
  * Programmatic entry used by tests and by the process main. Returns a process exit code:
  * 0 on a completed once/loop without hard config failure; 1 on unbound env or bad argv;
- * 2 when the pull loop stops on a hard refusal (credential / configuration / lease lost).
+ * 2 when the box stops on a hard refusal (credential / configuration), on an OCR engine that is
+ * unavailable, or after three engine failures in a row, and when `--once` loses its lease.
  */
 export async function runLocalboxCli(options: RunLocalboxCliOptions = {}): Promise<number> {
   const writeError =
@@ -183,6 +193,8 @@ function exitCodeForOutcome(outcome: IterationOutcome): number {
     case "credential_missing":
     case "credential_refused":
     case "lease_lost":
+    case "engine_unavailable":
+    case "engine_failing":
       return 2;
     case "no_work":
     case "lease_row_rejected":

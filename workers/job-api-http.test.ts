@@ -11,8 +11,8 @@ import {
   MAX_BODY_BYTES,
   type ObjectUrlMintBinding,
 } from "./job-api-http";
-import { digestWorkerCredential } from "./job-db";
-import { SIGNED_URL_TTL_SECONDS } from "./mint-object-url";
+import { digestWorkerCredential, lookupObjectRefByTokenHash, type JobSql } from "./job-db";
+import { mintObjectUrl, SIGNED_URL_TTL_SECONDS } from "./mint-object-url";
 
 const JOB = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const ORG = "11111111-1111-4111-8111-111111111111";
@@ -554,6 +554,53 @@ describe("job-api-http — object-url (#170)", () => {
       ),
       mintStub({ mintObjectUrl: async () => ({ ok: false }) }),
     );
+    expect(await bodyOf(response)).toEqual({ found: false });
+  });
+
+  // #550. The two Workers deploy separately, so the answer must also be safe across versions.
+  it("a temporary mint refusal is the same generic 503 as an unbound binding, whatever else it carries", async () => {
+    // A newer extraction Worker might add a field. Nothing it sends may reach the box.
+    const newer = { ok: false, temporary: true, reason: "denied" } as const;
+    for (const refusal of [{ ok: false, temporary: true } as const, newer]) {
+      const response = await handleJobObjectUrl(
+        post(
+          "/api/jobs/object-url",
+          { jobId: JOB, leaseToken: "lease-1", fence: 2 },
+          `Bearer ${TOKEN}`,
+        ),
+        mintStub({ mintObjectUrl: async () => refusal }),
+      );
+      const unbound = jobApiUnavailableResponse();
+      expect(response.status).toBe(503);
+      expect(await response.text()).toBe(await unbound.text());
+      expect([...response.headers]).toEqual([...unbound.headers]);
+    }
+  });
+
+  // #550, second answer: the handler, the mint and the lookup together; only the SQL client is a fake.
+  async function objectUrlOverSql(query: () => Promise<Record<string, unknown>[]>): Promise<Response> {
+    const sql = (async () => query()) as unknown as JobSql;
+    sql.end = async () => undefined;
+    return handleJobObjectUrl(
+      post("/api/jobs/object-url", { jobId: JOB, leaseToken: "lease-1", fence: 2 }, `Bearer ${TOKEN}`),
+      mintStub({
+        mintObjectUrl: (args) =>
+          mintObjectUrl(args, {}, { lookup: (_deps, lease) => lookupObjectRefByTokenHash({ openSql: () => sql }, lease) }),
+      }),
+    );
+  }
+
+  it("a lease query that throws is the generic 503, and the body says nothing about it", async () => {
+    const response = await objectUrlOverSql(async () => {
+      throw new Error("connect ECONNREFUSED synthetic-host:5432");
+    });
+    expect(response.status).toBe(503);
+    expect(await response.text()).toBe(await jobApiUnavailableResponse().text());
+  });
+
+  it.each([[[]], [[{ o_found: false }]]])("a lease query that answers no row (%j) stays found: false", async (rows) => {
+    const response = await objectUrlOverSql(async () => rows);
+    expect(response.status).toBe(200);
     expect(await bodyOf(response)).toEqual({ found: false });
   });
 

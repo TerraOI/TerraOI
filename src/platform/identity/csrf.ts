@@ -17,18 +17,18 @@ import {
  * insufficient protection against sibling subdomains; require exact `Origin` validation and CSRF
  * protection for state-changing endpoints").
  *
- * The token is issued by the server into the page's form and is signed with a key the browser cannot
- * read, so a cross-site page cannot produce one; it is bound to the host that issued it, so a page
- * on one tenant cannot spend it on another. The exact-Origin check in the route handler is the
- * second, independent guard — a POST needs both.
+ * The token is issued by the server into the page's form and signed with a key the browser cannot
+ * read, so a page cannot forge one. It is bound to the host that issued it, so a token from one tenant
+ * is refused on another. A POST needs both the token and the exact `Origin`.
  *
  * There are two kinds (#551), and each check refuses the other kind:
- *   * **Sign-in pages** (`issueCsrfToken`): 30 minutes, bound to the host. There is no session yet.
+ *   * **Sign-in pages** (`issueCsrfToken`): 30 minutes, bound to the host. There is no session yet, so
+ *     anyone can open the page and fetch a genuine token. On these forms the `Origin` check is the main
+ *     control, with `Sec-Fetch-Site` beside it (`readGuardedFormRequest`, #627).
  *   * **Signed-in pages** (`issueSessionCsrfToken`): as long as a session can last, and bound to the
  *     session cookie of the request that opened the page, so nobody else's token is accepted.
  */
 
-export const CSRF_COOKIE_BASE = "toi_csrf";
 export const CSRF_FIELD_NAME = "csrf_token";
 export const CSRF_TTL_SECONDS = 30 * 60;
 const CSRF_TYPE = "csrf";

@@ -10,6 +10,7 @@ The tenant box runs **no inbound listener** (plan §13, F32). It polls the platf
 | `cli.test.ts` | Arg parsing and unbound-env fail-closed tests (no network, no OCR) |
 | `ocr-pull.ts` | Outbound HTTP client for `/api/jobs/{lease,renew,object-url,complete,abort}` |
 | `ocr-pull.test.ts` | Contract tests against the JSON shapes the app Worker returns |
+| `ocr-pull.engine-faults.test.ts` | What an unavailable or crashing engine (#646) or a lost lease (#676) does to the job and the loop, in a real shell |
 | `box-extractor.ts` | `BoxExtractorPort` — OCR engine seam (unavailable / command / test double) |
 | `box-extractor.test.ts` | Engine-port unit tests (no real OCR binary; `node:child_process` is mocked) |
 | `box-extractor.realshell.test.ts` | Process-group kill against a real `sh` and its grandchild (skipped on Windows) |
@@ -27,7 +28,7 @@ No secrets, connection strings, or service-role keys belong in this folder (AGEN
 
 This folder does **not** ship an OCR binary and does not add an npm OCR engine dependency. Extraction is an injected port:
 
-- Default: `resolveBoxExtractor()` → `createCommandBoxExtractor` when `OCR_COMMAND` is set, otherwise an unavailable abort (`unsupported_document` / `ocr_command_unbound`).
+- Default: `resolveBoxExtractor()` → `createCommandBoxExtractor` when `OCR_COMMAND` is set, otherwise an unavailable abort (`unsupported_document` / `ocr_command_unbound`). The CLI refuses to start without `OCR_COMMAND`, so that abort is only a second guard.
 - Tests: `createFixedBoxExtractor` returns a deterministic artifact set or abort.
 - Bytes stay in process memory (stdin to the child). No temp files, no service-role, no credentials in this module.
 
@@ -37,10 +38,21 @@ This folder does **not** ship an OCR binary and does not add an npm OCR engine d
 2. Set `OCR_COMMAND` to a shell command that:
    - reads **document bytes on stdin**
    - writes **JSON on stdout** — either an artifact array, or `{ "artifacts": [ … ] }` matching `ArtifactInput` (`artifactIndex`, `bodyText`, optional `locator` / `confidence` / `notes`). The site wrapper maps its engine's score onto 0..1 so that 0.6 means "a reviewer should look".
-   - exits `0` on success; non-zero → the box aborts `quality_failed`
+   - exits with one of these codes:
+
+     | Engine exit code | Meaning | What the box does |
+     |---|---|---|
+     | `0` | success, with artifacts on stdout | completes the job. Empty or unreadable output aborts it `quality_failed` instead |
+     | `69` | the engine is unavailable (reserved, on every system) | no abort: logs `engine_unavailable`, stops, exits 2 |
+     | `126`, `127`, off Windows only | `sh` could not execute, or could not find, the program | the same as `69` |
+     | any other | this document failed | aborts the job `quality_failed` |
+
+     A command the system cannot start at all counts as `69`. When the box stops this way, the lease expires and the job is retried, up to its attempt limit.
+     On Windows, `cmd.exe` reports a missing program as exit 1, the same as a bad document. Use a wrapper script there that checks for the engine and exits `69` when it is missing.
+     **A command with a pipe needs such a wrapper on every system.** The shell reports only the last program's exit code, so with `my-ocr | my-mapper` a missing `my-ocr` can end as exit `0` with empty output. The box cannot tell that from a bad document, so it cancels three jobs before the loop stops. Check for each program before the pipe runs, and exit `69` when one is missing: then no job is cancelled.
 3. Keep credentials out of the command string and out of engine logs that the box might inherit. The adapter never logs stdout/stderr.
 
-Until `OCR_COMMAND` is set, leased jobs download bytes and then abort `unsupported_document` — they are never completed with an empty artifact set.
+**Three failures in a row stop the loop.** A non-zero exit other than the codes above, a timeout, too much output, or exit `0` with empty or unreadable output (not JSON, no artifacts, or an artifact without text) counts as one failure. After three with no completed job between them, the box logs `engine_failing`, stops and exits 2, so a broken engine costs three jobs and not the whole queue. Only a completed job resets the count. The count lives in the running loop: separate `--once` runs do not share it.
 
 ### Limits and process handling
 
@@ -65,9 +77,18 @@ pnpm exec tsx localbox/cli.ts --once     # one lease attempt, then exit
 # optional: --poll-interval-ms 15000
 ```
 
-Unbound `TOI_JOB_API_BASE_URL` or `TOI_WORKER_TOKEN` fails closed before any socket opens (exit 1).
+Unbound `TOI_JOB_API_BASE_URL`, `TOI_WORKER_TOKEN` or `OCR_COMMAND` fails closed before any socket opens (exit 1).
 Stdout is JSON lines of closed `BoxEvent` shapes only — never the token, never a URL, never document words.
-`OCR_COMMAND` is optional; when unset, leased jobs abort `unsupported_document` via `resolveBoxExtractor()`.
+
+| Box exit code | Meaning |
+|---|---|
+| `0` | `--once` finished, including when its job was aborted |
+| `1` | a missing setting, a bad argument, or an unexpected failure |
+| `2` | a person must act: the credential was refused, the configuration is missing, the OCR engine is unavailable, or it failed three times in a row. `--once` also exits 2 on a lost lease |
+
+**Do not restart the box automatically after exit `2`.** The three-failure count starts again at zero with each start, so a service manager that restarts the box costs three more jobs each time. Fix the cause first, then start it by hand.
+
+**A lost lease does not stop the loop.** A box loses its lease when a document is revoked while it is being read, or when the machine sleeps past the lease. The box sends no result for that job, waits the normal poll interval and takes the next one. A lost lease does not count towards the three failures and does not reset them.
 
 ## What the box must never hold
 
