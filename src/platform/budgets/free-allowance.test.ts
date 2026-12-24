@@ -126,6 +126,35 @@ describe("free-tier unit metering (plan §12.3)", () => {
     expect(book.remaining("workers_ai")).toBe(40);
   });
 
+  it("a shortfall caused only by calls in flight skips the call and leaves no mark (issue #533)", () => {
+    const book = createFreeAllowanceBook({ allowances: { workers_ai: 100 } });
+    const setQuotaExhausted = vi.fn();
+    const attempt = (maxUnits: number) =>
+      planFreeTierAttempt({
+        book,
+        providerKey: "workers_ai",
+        maxUnits,
+        eligibleChainAfterCurrent: ["claude"],
+        setQuotaExhausted,
+      });
+    expect(attempt(60)).toEqual({ skipFreeProvider: false, heldUnits: 60 });
+    // Exactly what would fit once the first call gives everything back.
+    expect(attempt(100)).toEqual({
+      skipFreeProvider: true,
+      nextPaidToReserveBeforeCall: "claude",
+    });
+    expect(setQuotaExhausted).not.toHaveBeenCalled();
+
+    // More than the holds could ever give back: the allowance itself is short.
+    expect(attempt(101)).toMatchObject({ skipFreeProvider: true });
+    expect(setQuotaExhausted).toHaveBeenCalledTimes(1);
+
+    // Used units do not come back, so the same request is a real shortfall after the hold closes.
+    book.finish("workers_ai", 60, 60);
+    expect(attempt(60)).toMatchObject({ skipFreeProvider: true });
+    expect(setQuotaExhausted).toHaveBeenCalledTimes(2);
+  });
+
   it("finish returns unused held units, and keeps the whole hold when usage is unknown", () => {
     const book = createFreeAllowanceBook({ allowances: { local_box: 100 } });
     book.hold("local_box", 50, []);

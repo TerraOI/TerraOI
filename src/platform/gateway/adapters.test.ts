@@ -3,7 +3,13 @@ import type { AddressInfo } from "node:net";
 
 import { describe, expect, it } from "vitest";
 
-import { createLocalBoxAdapter, createWorkersAiAdapter, type AdapterCallRequest, type FetchImpl } from "./adapters";
+import {
+  createDeepSeekAdapter,
+  createLocalBoxAdapter,
+  createWorkersAiAdapter,
+  type AdapterCallRequest,
+  type FetchImpl,
+} from "./adapters";
 
 /**
  * The two M1 adapters are plain `fetch` calls (AGENTS.md §4.3: no provider SDK anywhere, so the
@@ -165,6 +171,47 @@ describe("local_box adapter (plan §12.4 Local box contract)", () => {
     });
     expect(outcome).toMatchObject({ ok: false, kind: "server_error", possiblyBilled: true, statusCode: 500 });
     expect(JSON.stringify(outcome)).not.toMatch(/sk-|upstream|open-weights/);
+  });
+
+  it.each([
+    ["30", 30_000],
+    ["0", 0],
+    ["not a time", undefined],
+    ["-5", undefined],
+    [null, undefined],
+  ])("a 429 with Retry-After %s reports a window of %s ms (issue #533)", async (header, quotaHoldMs) => {
+    const capture = capturingFetch([
+      () => new Response(null, { status: 429, headers: header === null ? {} : { "retry-after": header } }),
+    ]);
+    const workersAi = createWorkersAiAdapter({
+      endpoint: WORKERS_ENDPOINT,
+      accountId: "synthetic-account",
+      apiToken: () => "synthetic-token",
+      fetchImpl: capture.fetch,
+    });
+    const deepSeek = createDeepSeekAdapter({
+      endpoint: { providerKey: "deepseek", model: "hosted-delta" },
+      apiKey: () => "synthetic-key",
+      fetchImpl: capture.fetch,
+    });
+    for (const adapter of [localBox(capture.fetch), workersAi, deepSeek]) {
+      const outcome = await adapter.complete(REQUEST);
+      expect(outcome).toEqual({ ok: false, kind: "rate_limited", possiblyBilled: false, statusCode: 429, quotaHoldMs });
+    }
+  });
+
+  it("reads a Retry-After date, and ignores the header on any other status", async () => {
+    const soon = new Date(Date.now() + 120_000).toUTCString();
+    const capture = capturingFetch([
+      () => new Response(null, { status: 429, headers: { "retry-after": soon } }),
+      () => new Response(null, { status: 503, headers: { "retry-after": "30" } }),
+    ]);
+    const adapter = localBox(capture.fetch);
+    const limited = await adapter.complete(REQUEST);
+    const holdMs = limited.ok ? undefined : limited.quotaHoldMs;
+    expect(holdMs).toBeGreaterThan(60_000);
+    expect(holdMs).toBeLessThanOrEqual(120_000);
+    expect(await adapter.complete(REQUEST)).not.toHaveProperty("quotaHoldMs");
   });
 
   it("429 is rate_limited (not billed) and a hung connection becomes an ambiguous timeout", async () => {
