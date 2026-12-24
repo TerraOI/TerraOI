@@ -137,7 +137,7 @@ insert into public.knowledge_submissions (
    '51000000-0000-4000-8000-000000000001', null, '00000000-0000-4000-8000-0000000000a1', 'note',
    'Synthetic 824 own note.', 'public', '{}', 'submitted', '2026-01-01T00:03:00Z'),
   -- a1's own submission, citing a company2 version and a version that will be revoked. A reviewer who
-  -- cannot read a cited source does not see the note (#673, 137), so its author is who reads these.
+  -- cannot read a cited source does not see the note (#673, 138), so its author is who reads these.
   ('d8240000-0000-4000-8000-000000000005', '11111111-1111-4111-8111-111111111111',
    '51000000-0000-4000-8000-000000000001', null, '00000000-0000-4000-8000-0000000000a1', 'note',
    'Synthetic 824 own note with unreadable citations.', 'public',

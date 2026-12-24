@@ -11,9 +11,11 @@
 --    recomputes the note's class from its cited versions, and stores the version at the collection's class.
 --
 -- Lock order on approve: the submission, then the collection, then new rows. This is the order of the captures
--- in 20261224090000. review_reclass_v1 takes the collection first and never locks a submission.
+-- in 20261224090000. review_reclass_v1 locks the collection, then its open jobs, then the versions
+-- (20261224120000), and never a submission. Approve locks no job and no existing version, so the two cannot
+-- wait for each other.
 --
--- Covered by 137_note_approval and 138_note_approval_race.
+-- Covered by 138_note_approval and 139_note_approval_race.
 
 -- ---------------------------------------------------------------- 1. a version is never below its collection
 create function public.source_versions_class_guard()

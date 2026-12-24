@@ -1,12 +1,13 @@
--- T-302 / #537: an approval that meets `review_reclass_v1` stores the raised class. Slot 138.
+-- T-302 / #537: an approval that meets `review_reclass_v1` stores the raised class. Slot 139.
 --
 -- One session cannot show this. The raise has changed the collection and not committed when the approval
 -- starts. The approval has to wait and then read the new class. Without `for share` on the collection it
 -- still waits, but later, on the foreign key of the source it inserts. By then it holds the old class, which
--- the insert guard of source_versions refuses. So test 3 passes either way, and 4 is the one that fails without the lock.
+-- the insert guard of source_versions refuses. So test 3 passes either way, and 4 is the one that fails
+-- without the lock.
 --
 -- dblink sessions and helpers as in 135. The links commit one synthetic collection and one note, and delete
--- them again. Everything else about approving a note is in 137.
+-- them again. Everything else about approving a note is in 138.
 begin;
 create extension if not exists pgtap with schema extensions;
 create extension if not exists dblink with schema extensions;

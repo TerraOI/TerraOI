@@ -1,5 +1,5 @@
 -- T-302 / #537, #673: the class an approved note takes, and notes whose cited sources the reviewer cannot
--- read. Slot 137 (COORDINATION.md §6b). An approval that meets a class raise is in 138, with two sessions.
+-- read. Slot 138 (COORDINATION.md §6b). An approval that meets a class raise is in 139, with two sessions.
 -- Every fixture row is synthetic.
 begin;
 create extension if not exists pgtap with schema extensions;
