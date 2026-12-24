@@ -1,6 +1,6 @@
 # ADR-0022 A reviewer's read of a waiting document's full extracted text
 
-Status: proposed · Date: 2026-12-23 · Deciders: the repository owner; Lane 2 (T-213)
+Status: **accepted** by the owner ([decision on #857](https://github.com/TerraOI/TerraOI/pull/857#issuecomment-8013726017), 2026-12-23) · Date: 2026-12-23 · Deciders: the repository owner; Lane 2 (T-213)
 Plan refs: §4.3, §6.2, §7.2 steps 7–8, §17; F12, F13; [FAQ-0010](../FAQ.md), FAQ-0011, FAQ-0015, FAQ-0029
 Related: [#848](https://github.com/TerraOI/TerraOI/issues/848), [ADR-0019](0019-document-page-reads.md), [ADR-0014](0014-reader-access-to-cited-objects.md)
 

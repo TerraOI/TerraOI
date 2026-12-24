@@ -9,7 +9,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(33);
+select plan(35);
 
 -- ---------------------------------------------------------------- helpers
 -- The reading pages' text in returned order, joined by '~'; '' for no rows; or the SQLSTATE of a refusal.
@@ -146,6 +146,21 @@ select pg_temp.art('71000000-0000-4000-8000-000000124010', 1, '{"page": 1}', 'Se
 select pg_temp.art('71000000-0000-4000-8000-000000124010', 2, '{"page": 2}', repeat('x', 13000));
 select pg_temp.art('71000000-0000-4000-8000-000000124010', 3, '{"page": 2}', 'Tail of page 2.');
 
+-- 11: the version is public and one extracted unit is client confidential.
+select pg_temp.mk('11', '51000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-0000000000a2', 'awaiting_review');
+select pg_temp.art('71000000-0000-4000-8000-000000124011', 0, '{"page": 1}', 'Public page.');
+select pg_temp.art('71000000-0000-4000-8000-000000124011', 1, '{"page": 2}', 'Confidential page.');
+update public.extraction_artifacts
+   set data_class = 'client_confidential'
+ where source_version_id = '71000000-0000-4000-8000-000000124011'
+   and artifact_index = 1;
+
+-- 12: an older flagged extract names no page of the text shown.
+select pg_temp.mk('12', '51000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-0000000000a2', 'awaiting_review');
+select pg_temp.art('71000000-0000-4000-8000-000000124012', 0, '{"page": 1}', 'Shown page.');
+select pg_temp.art('71000000-0000-4000-8000-000000124012', 0, '{"section": "old"}', 'Older flagged text.',
+                   '["ocr_low_confidence"]', 'v0', 1);
+
 -- A reviewer role that holds knowledge.review only; assigned to a4 further down.
 insert into public.organisation_roles (id, organisation_id, key, name) values
   ('31000000-0000-4000-8000-000000000124', '11111111-1111-4111-8111-111111111111', 'reviewer_124', 'Knowledge reviewer (124)');
@@ -271,6 +286,17 @@ select is(pg_temp.text_of('11111111-1111-4111-8111-111111111111', '71000000-0000
   '32 a reviewer who left Site A cannot read its document');
 select is(pg_temp.text_of('11111111-1111-4111-8111-111111111111', '71000000-0000-4000-8000-000000124001', 0),
   'Page 1 of 01.', '33 and still reads a tenant-wide document');
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+select is((select distinct r.data_class
+             from public.read_knowledge_review_text_v1('11111111-1111-4111-8111-111111111111',
+                  '71000000-0000-4000-8000-000000124011', 0) r),
+  'client_confidential',
+  '34 the read returns the highest class among the version and the units');
+select is((select r.low_confidence_pages::text
+             from public.read_knowledge_review_text_v1('11111111-1111-4111-8111-111111111111',
+                  '71000000-0000-4000-8000-000000124012', 0) r limit 1),
+  '[{"page": null, "reading_page": null}]',
+  '35 a flagged extract that names no shown page is listed as unlocated');
 reset role;
 
 select * from finish();
