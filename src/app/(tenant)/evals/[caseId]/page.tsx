@@ -18,7 +18,8 @@ export const dynamic = "force-dynamic";
 export default async function EvalCasePage({ params }: { params: Promise<{ caseId: string }> }) {
   const { caseId } = await params;
   const env = chatEnv();
-  const state = await readChatPageState(await headers(), env, DEV_HOST_OPTIONS);
+  const headerList = await headers();
+  const state = await readChatPageState(headerList, env, DEV_HOST_OPTIONS);
   if (state.kind === "blocked") {
     if (state.reason === "no_session") redirect(LOGIN_PATH);
     return <CaseNotice message={state.message} />;
@@ -36,7 +37,8 @@ export default async function EvalCasePage({ params }: { params: Promise<{ caseI
   }
   if (read.case === null) return <CaseNotice message={NOT_AVAILABLE_MESSAGE} />;
 
-  const csrfToken = await issueDecisionToken(context.host, secret);
+  const csrfToken = await issueDecisionToken(context.host, secret, headerList.get("cookie"));
+  if (csrfToken === null) redirect(LOGIN_PATH);
   // Keyed by case, so moving between cases never carries a typed reason or an outcome across.
   return <CaseDecision key={read.case.id} item={toCaseReviewCase(read.case, context.userId)} csrfToken={csrfToken} />;
 }

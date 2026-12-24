@@ -29,6 +29,7 @@ vi.mock("@/platform/branding/load-tenant-brand", () => ({
 import { checkProductContent } from "@/platform/branding/brand-modes";
 import { platformBrand } from "@/platform/branding/kit-brand";
 import type { LoadBrandOptions } from "@/platform/branding/load-tenant-brand";
+import { verifySessionCsrfToken } from "@/platform/identity/csrf";
 import { parseTenantBrand, type BrandSource, type LoadedBrand } from "@/platform/branding/tenant-brand";
 import TenantLayout, { generateMetadata } from "./layout";
 
@@ -78,6 +79,35 @@ describe("tenant layout brand host", () => {
 });
 
 const TENANT_HOST = "company1.terraoi.app";
+
+describe("tenant layout sign-out (#551)", () => {
+  const SECRET = "synthetic-test-secret-not-a-real-key-0000000000";
+  const COOKIE = `__Host-toi_session=${"a".repeat(43)}`;
+
+  async function renderShell(headers: Record<string, string>) {
+    loadTenantBrand.mockResolvedValue({ brand: platformBrand(), origin: "platform", fallback: null });
+    cloudflareEnv = { IDENTITY_SESSION_KEY: SECRET };
+    requestHeaders = new Headers({ [ROUTED_HOST_HEADER]: TENANT_HOST, ...headers });
+    pathname = "/chat";
+    render(await TenantLayout({ children: <p>Shell child</p> }));
+  }
+
+  it("gives the shell a token bound to the visitor's session, good for the whole session", async () => {
+    await renderShell({ cookie: COOKIE });
+    const form = screen.getByRole("button", { name: "Sign out" }).closest("form");
+    const token = (form?.querySelector('input[name="csrf_token"]') as HTMLInputElement).value;
+    const now = Math.floor(Date.now() / 1000) + 7 * 3600;
+    const check = { token, host: TENANT_HOST, secret: SECRET, now };
+    expect(await verifySessionCsrfToken({ ...check, cookieHeader: COOKIE })).toEqual({ ok: true });
+    expect((await verifySessionCsrfToken({ ...check, cookieHeader: `__Host-toi_session=${"b".repeat(43)}` })).ok).toBe(false);
+  });
+
+  it("offers no sign-out to a visitor with no session", async () => {
+    await renderShell({});
+    expect(screen.getByText("Shell child")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Sign out" })).toBeNull();
+  });
+});
 
 describe("tenant layout routing island (#65 category 2, ADR-0004 §7)", () => {
   const routingIslands = () => [...document.querySelectorAll('[data-brand-fact="routing"]')];
