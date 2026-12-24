@@ -21,9 +21,8 @@ import {
  * T-313 (F22, #297 D-9): the durable `RunAuditStore` over `20261223071000_run_audit_store.sql`.
  *
  * Calls `run_audit.*_v1` functions only, never a table, and never with an employee's token. The
- * database role and the Hyperdrive binding for this path are not ruled yet (#134: one role per server
- * path), so nothing here names either: the caller supplies a binding, and no role can execute the
- * functions until a migration grants one.
+ * caller supplies the `RUN_AUDIT_DB` binding, whose login is `IN ROLE toi_run_audit` (#831, #134: one
+ * role per server path). Each call assumes `toi_run_audit` inside its own transaction.
  *
  * One short-lived client per operation, `prepare: false`, as in `budgets/ledger-sql.ts`. Every failure
  * fails closed: `commit` and `recordOutcome` return `persist_failed`, the rest throw `RunAuditError`.
@@ -146,7 +145,20 @@ export function createRunAuditStoreFromSql(deps: RunAuditDbDeps): RunAuditStore 
     let sql: RunAuditSql | null = null;
     try {
       sql = openSql();
-      return await run(sql);
+      await sql`begin`;
+      try {
+        await sql`set local role toi_run_audit`;
+        const rows = await run(sql);
+        await sql`commit`;
+        return rows;
+      } catch (inner) {
+        try {
+          await sql`rollback`;
+        } catch {
+          // best-effort; the client is closed below
+        }
+        throw inner;
+      }
     } catch (error) {
       const raw = (error as { code?: unknown } | null)?.code;
       const code = typeof raw === "string" && /^[0-9A-Z]{5}$/.test(raw) ? raw : "unknown";

@@ -32,6 +32,9 @@ file to the signed address it returns, `POST …/uploads/:id/complete`, `GET …
 - [x] failure: a refused file keeps its reason; a retry repeats no finished step; a failed publish after an
       approval says the document is approved and not published
 - [x] file names and extracted text render as plain text
+- [x] positive: a reviewer reads all of a waiting document's extracted text, page by page, before deciding (#848)
+- [x] positive: the full-text reader names the pages that had low OCR confidence (#848)
+- [x] negative: the full-text reader does not offer the uploaded file; a refused read says so (#848)
 
 ## Done evidence
 Test output, and a browser check of both pages at phone and desktop width. On staging: upload one synthetic
