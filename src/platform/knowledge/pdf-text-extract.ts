@@ -63,8 +63,14 @@ import {
 export interface ExtractionLimits {
   /** Plan §7.5 meters the pilot goal at 100 pages; the parser refuses more rather than truncating. */
   maxPages: number;
-  /** Matches the `source_versions.body_text` ceiling in 20261105070000_knowledge_core.sql. */
+  /**
+   * Characters of all pages, the blank line between two counted. Past it the document fails rather than
+   * lose its last pages (owner decision, #865). Half of what `complete_parse_job_v1` and
+   * `write_chunks_v1` store (2,000,000 characters, 2,000 rows), so that its chunks fit too.
+   */
   maxTextChars: number;
+  /** Characters of one page: it is one artifact, whose `body_text` holds no more (`MAX_BODY_TEXT_CHARS`). */
+  maxPageChars: number;
   /**
    * Total inflated bytes across all streams of one document, give or take the decoder chunk that
    * crosses a limit. An object stream whose inflate fails before the pages is charged what it was
@@ -76,7 +82,8 @@ export interface ExtractionLimits {
 
 export const DEFAULT_EXTRACTION_LIMITS: ExtractionLimits = {
   maxPages: 200,
-  maxTextChars: 200_000,
+  maxTextChars: 1_000_000,
+  maxPageChars: 100_000,
   maxDecompressedBytes: 64 * 1024 * 1024,
 };
 
@@ -617,7 +624,7 @@ const MAX_SAVED_STATES = 512;
  * Its keys and values are tokenised as usual (an indexed colour space's lookup is a string) and
  * nothing among them is shown.
  */
-function contentText(content: string, maxChars: number, encoding: SimpleEncoding | null): ShownText {
+function contentText(content: string, encoding: SimpleEncoding | null): ShownText {
   const parts: string[] = [];
   let line: string[] = [];
   /** The strings waiting for their operator; null is a word gap between two of them. */
@@ -774,8 +781,7 @@ function contentText(content: string, maxChars: number, encoding: SimpleEncoding
     }
   }
   endLine();
-  const joined = tidyShownText(parts.join(""));
-  return { text: joined.length > maxChars ? joined.slice(0, maxChars) : joined, imageUnclosed: inImage, undecoded, drawsXObject };
+  return { text: tidyShownText(parts.join("")), imageUnclosed: inImage, undecoded, drawsXObject };
 }
 
 /** A sample smaller than this proves nothing: `(\001)` or a LaTeX minus `(\0001)` is one glyph. */
@@ -1103,7 +1109,7 @@ async function hasFormWithText(
       room.left -= inflated.data.byteLength;
       data = inflated.data;
     } else if (stream.filters.length > 0 || stream.noEndstream) return true;
-    const shown = contentText(sliceLatin1(data, 0, data.length), Number.MAX_SAFE_INTEGER, null);
+    const shown = contentText(sliceLatin1(data, 0, data.length), null);
     if (shown.text !== "" || shown.imageUnclosed) return true;
   }
   return false;
@@ -1343,8 +1349,7 @@ export async function extractPdfTextLayer(
   compressed.inOrder.length = 0;
 
   const room = { left: budget.maxDecompressedBytes - objectStreamBytes };
-  let charBudget = budget.maxTextChars;
-  let truncated = false;
+  let textChars = 0;
   const pages: ExtractedPage[] = [];
   // Short pages are too small to judge alone, so the document is also judged as a whole.
   const documentGlyphs: GlyphCodeCount = { shown: 0, codes: 0 };
@@ -1420,21 +1425,20 @@ export async function extractPdfTextLayer(
       content += `${sliceLatin1(data, 0, data.length)}\n`;
     }
 
-    const available = Math.max(0, charBudget - (index === 0 ? 0 : 2));
-    const shown = contentText(content, Number.MAX_SAFE_INTEGER, encoding === "unsupported" ? null : encoding);
+    const shown = contentText(content, encoding === "unsupported" ? null : encoding);
     // The rest of the page is behind an image that never ends: content this parser cannot see, as a
     // stream it could not find is, so the document routes the same way.
     if (shown.imageUnclosed) contentMissing = true;
     if (shown.undecoded) undecoded = true;
     if (shown.drawsXObject) drawsXObject = true;
-    const full = shown.text;
-    const pageGlyphs = countGlyphCodes(full);
+    const { text } = shown;
+    const pageGlyphs = countGlyphCodes(text);
     if (looksLikeGlyphCodes(pageGlyphs)) return wholeDocumentToLocalBox(featureNotesList, ...routedSoFar(), "undecoded_glyph_codes");
     documentGlyphs.shown += pageGlyphs.shown;
     documentGlyphs.codes += pageGlyphs.codes;
-    const text = full.slice(0, available);
-    if (text.length < full.length) truncated = true;
-    charBudget -= text.length + (index === 0 ? 0 : 2);
+    textChars += text.length + (index === 0 ? 0 : 2);
+    // As the page budget: a document cut short looks complete.
+    if (textChars > budget.maxTextChars || text.length > budget.maxPageChars) return failed(["text_budget_exceeded", ...featureNotesList]);
     pages.push({ page: index + 1, text });
   }
 
@@ -1462,7 +1466,6 @@ export async function extractPdfTextLayer(
   if (drawsXObject && (await hasFormWithText(bytes, spans, byNumber, room))) return wholeDocumentToLocalBox(featureNotesList, "form_xobject_text");
 
   const notes = [...featureNotesList];
-  if (truncated) notes.push("text_budget_exceeded");
   const text = pages.map((page) => page.text).join("\n\n");
   // Every page blank, not just `text` empty: blank pages still join as "\n\n".
   if (pages.every((page) => page.text.length === 0)) {

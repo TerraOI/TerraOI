@@ -309,7 +309,8 @@ describe("one string that is the whole of a page's content is held as flat text"
     const bytes = await buildSyntheticPdf({ pages: [{ content: `BT ${string} Tj ET`, compressed: true }] });
     let result: Extraction | undefined;
     const growth = await peakHeapGrowth(async () => {
-      result = await extractPdfTextLayer(bytes);
+      // Past the text budget (#865), which would fail the page after the strings this measures were read.
+      result = await extractPdfTextLayer(bytes, { maxTextChars: 2 * CHARS, maxPageChars: 2 * CHARS });
     });
     expect(result?.outcome).toBe(outcome);
     expect(growth).toBeLessThan(200 * 1024 * 1024);

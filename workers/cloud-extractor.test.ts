@@ -260,6 +260,56 @@ describe("createCloudExtractor (T-211 × T-212)", () => {
     expect(result).toMatchObject({ outcome: "needs_local_box", reason: "over_page_count" });
     expect(result.notes).toContain("page_budget_exceeded");
   });
+
+  it.each([
+    ["over the text budget", Array.from({ length: 11 }, () => 95_000)],
+    ["with one page over 100,000 characters", [80, 100_001, 80]],
+  ])("retargets a PDF %s as parse_failed, with no text (#865)", async (_label, sizes) => {
+    const pages = sizes.map((size) => ({ lines: ["x".repeat(size)], compressed: true }));
+    const result = await extractor.extract({ payload: BASE_PAYLOAD, bytes: await buildSyntheticPdf({ pages }) });
+    expect(result).toEqual({ outcome: "needs_local_box", reason: "parse_failed", notes: ["text_budget_exceeded"] });
+  });
+
+  it("a PDF whose text is drawn through a form goes to the local box (#651)", async () => {
+    const line = "Payload capacity stays under 120 kg on pad Alpha during the pre-flight check.";
+    const pdf = Array.from(await buildSyntheticPdf({ pages: [{ lines: [line] }, { content: "/Fm1 Do" }] }), (b) => String.fromCharCode(b)).join("");
+    const text = `BT /F1 12 Tf (${line}) Tj ET`;
+    const form = `50 0 obj\n<< /Type /XObject /Subtype /Form /Length ${text.length} >>\nstream\n${text}\nendstream\nendobj\ntrailer`;
+    const result = await extractor.extract({ payload: BASE_PAYLOAD, bytes: new TextEncoder().encode(pdf.replace("trailer", form)) });
+    expect(result).toEqual({ outcome: "needs_local_box", reason: "no_text_layer", notes: ["form_xobject_text", "no_text_layer"] });
+  });
+
+  // complete_parse_job_v1 and write_chunks_v1 each take 2,000 rows and 2,000,000 characters.
+  it.each([
+    ["lines that pack into chunks", 200, 70],
+    ["lines too long to share a chunk", 200, 610],
+    ["ten pages near the page limit, of such lines", 10, 610],
+    ["200,000 characters and more, as before cut", 60, 99],
+  ])("a full-size PDF of %s stays within what the job functions store, its last page whole (#865)", async (_label, count, width) => {
+    const total = count === 60 ? 260_000 : 1_000_000;
+    const perPage = Math.min(100_000, Math.floor(total / count)) - 2;
+    const pages = Array.from({ length: count }, (_, page) => {
+      const lines: string[] = [];
+      for (let used = 0; used + width + 1 <= perPage; used += width + 1) lines.push(`p${page + 1} line ${lines.length + 1} `.padEnd(width, "x"));
+      return { lines, compressed: true };
+    });
+    const result = await extractor.extract({ payload: BASE_PAYLOAD, bytes: await buildSyntheticPdf({ pages }) });
+    if (result.outcome !== "extracted") throw new Error(JSON.stringify(result));
+    expect(result.notes).toEqual([]);
+    expect(artifactSetRejection(result.artifacts)).toBeUndefined();
+    expect(result.artifacts.map((artifact) => artifact.bodyText)).toEqual(pages.map(({ lines }) => lines.join("\n")));
+    const chunks = await createDefaultIndexChunker().chunk({
+      sourceVersionId: BASE_PAYLOAD.sourceVersionId,
+      parserGeneration: "p1",
+      dataClass: "internal",
+      artifacts: result.artifacts,
+    });
+    const characters = chunks.reduce((sum, chunk) => sum + chunk.text.length, 0);
+    expect(characters).toBeGreaterThan(total * 0.85);
+    expect(characters).toBeLessThanOrEqual(2_000_000);
+    expect(chunks.length).toBeLessThanOrEqual(2_000);
+    expect(chunks.at(-1)?.text).toContain(pages.at(-1)?.lines.at(-1));
+  });
 });
 
 // #534: complete_parse_job_v1 stores at most 2,000 artifacts and write_chunks_v1 at most 2,000 chunks.

@@ -21,6 +21,10 @@ Plan refs: §7.1 (M1 file types), §7.2 steps 2–3 and "extraction executors", 
 - **PDF form text** ([#651](https://github.com/TerraOI/TerraOI/issues/651)): a document whose pages use `Do` and
   that holds a Form XObject showing text, or one that cannot be read, goes to the local box
   (`form_xobject_text`). Images and forms without text do not route.
+- **PDF text budget** ([#865](https://github.com/TerraOI/TerraOI/issues/865) item 3): 1,000,000 characters a
+  document and 100,000 a page. Past either, `parse_failed` with `text_budget_exceeded` and no pages, so the
+  cloud extractor sends it to the local box. Owed by an operator: list the documents already published with
+  `text_budget_exceeded`, which are incomplete, and parse them again.
 
 ## Supervisor rulings to apply (2026-11-09)
 These supersede anything below that disagrees.
