@@ -262,7 +262,10 @@ export function createSemanticVerifier(
 
       // Every attempt goes back to the caller, failed ones included: an off-schema reply is an
       // `invalid_output` attempt the gateway already advanced past (§12.4), and the run audit keeps it.
-      if (!result.ok || result.parsed === undefined) return failClosed("verifier_unavailable", result.attempts);
+      if (!result.ok || result.parsed === undefined) {
+        const closed = failClosed("verifier_unavailable", result.attempts);
+        return !result.ok && result.reason === "budget_refused" ? { ...closed, budgetRefused: true } : closed;
+      }
 
       // A reply that judges one claim twice has no single verdict for it. The verifier reads
       // untrusted quotes, so neither entry is trusted: a later `supported` must not replace an

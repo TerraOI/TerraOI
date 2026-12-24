@@ -1,10 +1,11 @@
 -- T-313: the durable F22 run audit (#297 D-9, F40, #98). Slot 096.
--- The functions run here as their owner: no role is granted yet (#134 names none for this path), and
--- tests 10-14 pin exactly that, so the migration that grants one has to change them.
+-- Tests 15-82 run the functions as their owner. Tests 10-14 and 83-100 pin the server-path role
+-- toi_run_audit (#831 option 1): it executes the five store functions and nothing else, and no other
+-- role executes them.
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(82);
+select plan(103);
 
 -- ---------------------------------------------------------------- 1-14 shape and privileges
 select has_schema('run_audit', '1 run_audit schema exists');
@@ -49,18 +50,25 @@ select is_empty($$
     join pg_namespace n on n.oid = p.pronamespace
    where n.nspname = 'run_audit' and has_function_privilege(r.role_name, p.oid, 'execute')
 $$, '11 anon, authenticated and service_role can execute none of them');
-select is_empty($$
-  select p.oid::regprocedure::text
+select is((
+  select string_agg(p.proname || '=' || coalesce(r.rolname::text, 'PUBLIC'), ' '
+                    order by p.proname::text, r.rolname::text)
     from pg_proc p
     join pg_namespace n on n.oid = p.pronamespace
    cross join lateral aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+    left join pg_roles r on r.oid = a.grantee
    where n.nspname = 'run_audit' and a.grantee <> p.proowner
-$$, '12 no grantee but the owner holds execute, PUBLIC and toi_budget_ledger included');
-select is_empty($$
-  select r.role_name
-    from unnest(array['anon', 'authenticated', 'service_role', 'toi_budget_ledger']) as r(role_name)
-   where has_schema_privilege(r.role_name, 'run_audit', 'usage')
-$$, '13 no request role, and no other server path''s role, has usage on the schema');
+), 'append_attempt_v1=toi_run_audit commit_run_v1=toi_run_audit is_committed_v1=toi_run_audit '
+   || 'list_attempts_v1=toi_run_audit record_outcome_v1=toi_run_audit',
+  '12 besides the owner, only toi_run_audit holds execute, and only on the five store functions (#831)');
+select is((
+  select string_agg(coalesce(r.rolname::text, 'PUBLIC'), ' ' order by r.rolname::text)
+    from pg_namespace n
+   cross join lateral aclexplode(coalesce(n.nspacl, acldefault('n', n.nspowner))) a
+    left join pg_roles r on r.oid = a.grantee
+   where n.nspname = 'run_audit' and a.grantee <> n.nspowner
+), 'toi_run_audit',
+  '13 besides the owner, only toi_run_audit has usage on the schema: no request role and no other server path');
 select is_empty($$
   select p.oid::regprocedure::text
     from pg_proc p
@@ -356,6 +364,211 @@ select is((select count(*)::integer from public.run_audit_attempts)
           + (select count(*)::integer from public.run_audit_commits)
           + (select count(*)::integer from public.run_audit_outcomes),
   11, '82 every row is still there: 4 attempts, 4 commits, 3 outcomes');
+
+-- ---------------------------------------------------------------- 83-100 the toi_run_audit role (#831)
+select ok(exists (select 1 from pg_roles where rolname = 'toi_run_audit'),
+  '83 toi_run_audit exists');
+select is(
+  (select rolcanlogin::text || '/' || rolsuper::text || '/' || rolbypassrls::text || '/'
+          || rolcreaterole::text || '/' || rolcreatedb::text || '/' || rolreplication::text
+     from pg_roles where rolname = 'toi_run_audit'),
+  'false/false/false/false/false/false',
+  '84 toi_run_audit is NOLOGIN and holds no role attribute; its login is the owner''s step (T-004)');
+select is((select count(*)::integer from pg_auth_members where member = to_regrole('toi_run_audit')),
+  0, '85 toi_run_audit is a member of no other role, so it inherits nothing');
+select is_empty($$
+  select m.member::regrole::text
+    from pg_auth_members m
+   where m.roleid = to_regrole('toi_run_audit')
+     and m.member <> (select nspowner from pg_namespace where nspname = 'run_audit')
+$$, '86 no role but the schema owner is a member of toi_run_audit before the owner creates its login');
+
+-- The five store functions, and the four internals of the same schema.
+create temporary table t_store_fn (sig text primary key) on commit drop;
+insert into t_store_fn values
+  ('run_audit.append_attempt_v1(uuid, uuid, text, text, integer, text, text, text, text, bigint, bigint, text, timestamptz)'),
+  ('run_audit.commit_run_v1(uuid, uuid, uuid, text, text[], integer[], bigint, text, text, text, text, text, jsonb, jsonb, text[])'),
+  ('run_audit.record_outcome_v1(uuid, uuid, text)'),
+  ('run_audit.list_attempts_v1(uuid, uuid)'),
+  ('run_audit.is_committed_v1(uuid, uuid)');
+
+select is((select count(*)::integer from t_store_fn f
+            where has_function_privilege(to_regrole('toi_run_audit'), f.sig::regprocedure, 'execute')),
+  5, '87 toi_run_audit may execute each of the five store functions');
+select is_empty($$
+  select n.nspname || '.' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')'
+    from pg_proc p
+    join pg_namespace n on n.oid = p.pronamespace
+   where n.nspname not in ('pg_catalog', 'information_schema')
+     and n.nspname !~ '^pg_'
+     and has_function_privilege(to_regrole('toi_run_audit'), p.oid, 'execute')
+     and not has_function_privilege('public', p.oid, 'execute')
+     and p.oid not in (select f.sig::regprocedure::oid from t_store_fn f)
+$$, '88 toi_run_audit executes no function beyond the five store functions and what PUBLIC holds');
+select is_empty($$
+  select n.nspname || '.' || p.proname
+    from pg_proc p
+    join pg_namespace n on n.oid = p.pronamespace
+   where n.nspname = 'run_audit'
+     and p.oid not in (select f.sig::regprocedure::oid from t_store_fn f)
+     and has_function_privilege(to_regrole('toi_run_audit'), p.oid, 'execute')
+$$, '89 the four internals of run_audit stay closed to toi_run_audit');
+select is_empty($$
+  select r.rolname || ' ' || f.sig
+    from pg_roles r
+   cross join t_store_fn f
+   where not r.rolsuper
+     and r.oid <> (select proowner from pg_proc where oid = f.sig::regprocedure)
+     and r.rolname <> 'toi_run_audit'
+     and has_function_privilege(r.oid, f.sig::regprocedure, 'execute')
+$$, '90 no other role, PUBLIC''s members included, can execute a store function');
+select is_empty($$
+  select n.nspname || '.' || c.relname || ' ' || pr
+    from pg_class c
+    join pg_namespace n on n.oid = c.relnamespace
+   cross join unnest(array['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER']) as pr
+   where n.nspname not in ('pg_catalog', 'information_schema')
+     and n.nspname !~ '^pg_'
+     and c.relkind in ('r', 'p', 'v', 'm', 'f')
+     and has_table_privilege(to_regrole('toi_run_audit'), c.oid, pr)
+     and not has_table_privilege('public', c.oid, pr)
+$$, '91 toi_run_audit holds no table privilege of its own');
+select is_empty($$
+  select n.nspname || '.' || c.relname || ' ' || pr
+    from pg_class c
+    join pg_namespace n on n.oid = c.relnamespace
+   cross join unnest(array['USAGE', 'SELECT', 'UPDATE']) as pr
+   where n.nspname not in ('pg_catalog', 'information_schema')
+     and n.nspname !~ '^pg_'
+     and c.relkind = 'S'
+     and has_sequence_privilege(to_regrole('toi_run_audit'), c.oid, pr)
+     and not has_sequence_privilege('public', c.oid, pr)
+$$, '92 nor a sequence privilege of its own');
+select is((
+  select string_agg(n.nspname::text, ' ' order by n.nspname::text)
+    from pg_namespace n
+   where n.nspname not in ('pg_catalog', 'information_schema')
+     and n.nspname !~ '^pg_'
+     and has_schema_privilege(to_regrole('toi_run_audit'), n.oid, 'usage')
+     and not has_schema_privilege('public', n.oid, 'usage')
+), 'run_audit', '93 the only schema toi_run_audit reaches beyond PUBLIC is run_audit');
+select is_empty($$
+  select n.nspname::text
+    from pg_namespace n
+   where has_schema_privilege(to_regrole('toi_run_audit'), n.oid, 'create')
+     and not has_schema_privilege('public', n.oid, 'create')
+$$, '94 toi_run_audit can create in no schema');
+
+-- SET ROLE only works for roles the session is a member of (105's idiom). Rolled back with the file.
+grant toi_run_audit to postgres;
+
+-- Runs one statement as toi_run_audit. An error comes back as its SQLSTATE.
+create function pg_temp.as_audit(p_sql text) returns text
+language plpgsql as $fn$
+declare
+  v_out text;
+begin
+  set local role toi_run_audit;
+  execute p_sql into v_out;
+  reset role;
+  return coalesce(v_out, '(null)');
+exception when others then
+  reset role;
+  return sqlstate;
+end;
+$fn$;
+
+-- Runs one statement as another role after giving it USAGE on run_audit, rolled back, so a 42501
+-- proves the function's own EXECUTE revoke and not only the closed schema.
+create function pg_temp.as_other(p_role text, p_sql text) returns text
+language plpgsql as $fn$
+begin
+  begin
+    execute format('grant usage on schema run_audit to %I', p_role);
+    execute format('set local role %I', p_role);
+    execute p_sql;
+    raise exception using errcode = 'P0001', message = 'CALLED';
+  exception when others then
+    if sqlstate = 'P0001' and sqlerrm = 'CALLED' then
+      return 'ok';
+    end if;
+    return sqlstate::text;
+  end;
+end;
+$fn$;
+
+insert into public.agent_runs (id, organisation_id, conversation_id, requested_by, idempotency_key,
+                               expert_key, status, data_class, policy_revision) values
+  ('96b00000-0000-4000-8000-000000000008', '11111111-1111-4111-8111-111111111111', '96a00000-0000-4000-8000-000000000001',
+   '00000000-0000-4000-8000-0000000000a2', 'idem-96-8', 'uav-doc-expert', 'running', 'internal', 3);
+
+select is(pg_temp.as_audit($$
+  select 'ok' from (select run_audit.append_attempt_v1('11111111-1111-4111-8111-111111111111',
+    '96b00000-0000-4000-8000-000000000008',
+    'r8:1:compose', 'local_box', 1, 'small', 'answered', 'open-weights-alpha', '7', 40, 60, 'settled',
+    '2026-12-23T16:00:00Z')) appended
+$$), 'ok', '95 toi_run_audit appends an attempt');
+select is(pg_temp.as_audit($$
+  select a.attempt_id from run_audit.list_attempts_v1('11111111-1111-4111-8111-111111111111',
+    '96b00000-0000-4000-8000-000000000008') a
+$$), 'r8:1:compose', '96 toi_run_audit lists the run''s attempts');
+select is(pg_temp.as_audit($$
+  select run_audit.is_committed_v1('11111111-1111-4111-8111-111111111111',
+    '96b00000-0000-4000-8000-000000000008')::text
+$$), 'false', '97 toi_run_audit asks whether the run is committed');
+select is(pg_temp.as_audit($$
+  select c.result from run_audit.commit_run_v1('11111111-1111-4111-8111-111111111111',
+    '96b00000-0000-4000-8000-000000000008', null, 'uav-doc-expert', array['uav-doc-expert@1'], array[2], 4,
+    'internal', 'answered', 'fp:8:abc', '7', null, null, null, array['r8:1:compose']) c
+$$), 'committed', '98 toi_run_audit commits the run');
+select is(pg_temp.as_audit($$
+  select o.result from run_audit.record_outcome_v1('11111111-1111-4111-8111-111111111111',
+    '96b00000-0000-4000-8000-000000000008', 'withheld') o
+$$), 'recorded', '99 toi_run_audit records the outcome');
+select is((
+  select string_agg(pg_temp.as_audit(q), ' ' order by ord)
+    from unnest(array[
+      'select count(*)::text from public.run_audit_attempts',
+      'select count(*)::text from public.run_audit_commits',
+      'select count(*)::text from public.run_audit_outcomes',
+      'select count(*)::text from public.agent_runs',
+      'select (run_audit.lock_run_v1(''11111111-1111-4111-8111-111111111111'', ''96b00000-0000-4000-8000-000000000008'')).id::text',
+      'select run_audit.skips_are_valid_v1(''[]''::jsonb)::text',
+      'select run_audit.route_is_valid_v1(''{}''::jsonb)::text'
+    ]) with ordinality as q(q, ord)
+), '42501 42501 42501 42501 42501 42501 42501',
+  '100 toi_run_audit reads no table and calls none of the internals');
+select is_empty($$
+  select n.nspname || '.' || c.relname || ' ' || pr
+    from pg_class c
+    join pg_namespace n on n.oid = c.relnamespace
+   cross join unnest(array['SELECT', 'INSERT', 'UPDATE', 'REFERENCES']) as pr
+   where n.nspname not in ('pg_catalog', 'information_schema')
+     and n.nspname !~ '^pg_'
+     and c.relkind in ('r', 'p', 'v', 'm', 'f')
+     and has_any_column_privilege(to_regrole('toi_run_audit'), c.oid, pr)
+     and not has_any_column_privilege('public', c.oid, pr)
+$$, '101 nor a column privilege of its own');
+grant toi_budget_ledger, toi_gateway_config, toi_ops_metrics to postgres;
+select is((
+  select string_agg(pg_temp.as_other(r.role_name, f.call), ' ' order by r.ord, f.ord)
+    from unnest(array['anon', 'authenticated', 'service_role', 'toi_budget_ledger', 'toi_gateway_config',
+                      'toi_ops_metrics']) with ordinality as r(role_name, ord)
+   cross join unnest(array[
+      'select run_audit.append_attempt_v1(''11111111-1111-4111-8111-111111111111'', ''96b00000-0000-4000-8000-000000000008'', ''x'', ''local_box'', 1, ''small'', ''answered'', null, ''7'', 1, 1, null, now())',
+      'select * from run_audit.commit_run_v1(''11111111-1111-4111-8111-111111111111'', ''96b00000-0000-4000-8000-000000000008'', null, ''uav-doc-expert'', array[''uav-doc-expert@1''], array[2], 4, ''internal'', ''refused'', ''fp:8:abc'', ''7'', null, null, null, array[''r8:1:compose''])',
+      'select * from run_audit.record_outcome_v1(''11111111-1111-4111-8111-111111111111'', ''96b00000-0000-4000-8000-000000000008'', ''withheld'')',
+      'select * from run_audit.list_attempts_v1(''11111111-1111-4111-8111-111111111111'', ''96b00000-0000-4000-8000-000000000008'')',
+      'select run_audit.is_committed_v1(''11111111-1111-4111-8111-111111111111'', ''96b00000-0000-4000-8000-000000000008'')'
+    ]) with ordinality as f(call, ord)
+), repeat('42501 ', 29) || '42501',
+  '102 no request role and no other server path''s role can call a store function, even with schema USAGE');
+create role toi_run_audit_login_probe login in role toi_run_audit;
+grant toi_run_audit_login_probe to postgres;
+select is(pg_temp.as_other('toi_run_audit_login_probe', $$
+  select run_audit.is_committed_v1('11111111-1111-4111-8111-111111111111',
+    '96b00000-0000-4000-8000-000000000008')
+$$), 'ok', '103 a login in toi_run_audit inherits the store functions');
 
 select * from finish();
 rollback;

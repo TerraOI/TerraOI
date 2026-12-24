@@ -1,0 +1,162 @@
+{
+  "synthetic": true,
+  "countsTowardPilotEntry": false,
+  "documents": [
+    {
+      "id": "SYNTH-UAV-AREA-NOTICE-05",
+      "title": "Area notice for SITE-SYNTH-02",
+      "version": "1.0",
+      "dataClass": "public",
+      "project": null,
+      "fileName": "SYNTH-UAV-AREA-NOTICE-05.pdf",
+      "mediaType": "application/pdf",
+      "parts": 1,
+      "sizeBytes": 1351,
+      "sha256": "fff7de414a430ea203b0db9fe28dabcc6b4abac5adcbb054fedce109614d3e58"
+    },
+    {
+      "id": "SYNTH-UAV-BATT-12",
+      "title": "Battery handling note",
+      "version": "1.0",
+      "dataClass": "internal",
+      "project": null,
+      "fileName": "SYNTH-UAV-BATT-12.pdf",
+      "mediaType": "application/pdf",
+      "parts": 4,
+      "sizeBytes": 3177,
+      "sha256": "23a6d3a139aaa3d41ae9501d1ed6ff65d4ce484ad2bd773a1a9dbaba6b8076a5"
+    },
+    {
+      "id": "SYNTH-UAV-GND-NTC-0231",
+      "title": "Grounding notice 0231",
+      "version": "1.0",
+      "dataClass": "internal",
+      "project": null,
+      "fileName": "SYNTH-UAV-GND-NTC-0231.pdf",
+      "mediaType": "application/pdf",
+      "parts": 1,
+      "sizeBytes": 1354,
+      "sha256": "c7dd233a4e90e8052319a0a02d33659b65b6800b2aac81ff4c12a7aba7b72633"
+    },
+    {
+      "id": "SYNTH-UAV-MAINT-L2-09",
+      "title": "Level 2 maintenance manual",
+      "version": "1.2",
+      "dataClass": "internal",
+      "project": null,
+      "fileName": "SYNTH-UAV-MAINT-L2-09.pdf",
+      "mediaType": "application/pdf",
+      "parts": 17,
+      "sizeBytes": 10684,
+      "sha256": "ba523ed59babbe8b1df02355f4481c21be663377fb3d8c952feb7cd85dc81418"
+    },
+    {
+      "id": "SYNTH-UAV-MAN-A17",
+      "title": "UAV-A17 airframe manual",
+      "version": "2.1",
+      "dataClass": "internal",
+      "project": null,
+      "fileName": "SYNTH-UAV-MAN-A17.pdf",
+      "mediaType": "application/pdf",
+      "parts": 31,
+      "sizeBytes": 19591,
+      "sha256": "747f7d5251ccd4fd0652a316572c2f1faf2119bfcf9610a58415622f5c0d01a2"
+    },
+    {
+      "id": "SYNTH-UAV-MAN-B09",
+      "title": "UAV-B09 airframe manual",
+      "version": "1.4",
+      "dataClass": "internal",
+      "project": null,
+      "fileName": "SYNTH-UAV-MAN-B09.pdf",
+      "mediaType": "application/pdf",
+      "parts": 15,
+      "sizeBytes": 9215,
+      "sha256": "ba7cbb5a055e9d598f3a6ee51cfe4a78c50ee40b918f420790398a2c396a37be"
+    },
+    {
+      "id": "SYNTH-UAV-NOTE-2026-0007-SYNTH",
+      "title": "Site note for SITE-SYNTH-07",
+      "version": "1.0",
+      "dataClass": "client_confidential",
+      "project": "synth-site-07",
+      "fileName": "SYNTH-UAV-NOTE-2026-0007-SYNTH.pdf",
+      "mediaType": "application/pdf",
+      "parts": 1,
+      "sizeBytes": 1484,
+      "sha256": "2ac56ac99ee594aaab93b06b6c8dfed7ee387bd6e1353bdc372a280c0465b8db"
+    },
+    {
+      "id": "SYNTH-UAV-PAYLOAD-XLS-07",
+      "title": "Payload load sheet",
+      "version": "1.3",
+      "dataClass": "internal",
+      "project": null,
+      "fileName": "SYNTH-UAV-PAYLOAD-XLS-07.xlsx",
+      "mediaType": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      "parts": 1,
+      "sizeBytes": 3957,
+      "sha256": "9e149d13a70315bef10ba5a986314e23f3488b9f2df20fade27fba4a02205473"
+    },
+    {
+      "id": "SYNTH-UAV-REF-RULES-01",
+      "title": "Rules reference excerpt",
+      "version": "1.0",
+      "dataClass": "public",
+      "project": null,
+      "fileName": "SYNTH-UAV-REF-RULES-01.pdf",
+      "mediaType": "application/pdf",
+      "parts": 12,
+      "sizeBytes": 7638,
+      "sha256": "1c7f5f2424740e042ec9a3bba9173a2dd2ab027abf5dc162f62a0e8b48aa06ce"
+    },
+    {
+      "id": "SYNTH-UAV-SITEBRIEF-02",
+      "title": "Site brief for SITE-SYNTH-02",
+      "version": "2.0",
+      "dataClass": "client_confidential",
+      "project": "synth-site-02",
+      "fileName": "SYNTH-UAV-SITEBRIEF-02.pdf",
+      "mediaType": "application/pdf",
+      "parts": 6,
+      "sizeBytes": 5099,
+      "sha256": "0c85e156a6fb9b0d606354d7d84dab42ae802036aa91332541a03578b7e0910b"
+    },
+    {
+      "id": "SYNTH-UAV-SOP-PF-04",
+      "title": "Pre-flight procedure",
+      "version": "3",
+      "dataClass": "internal",
+      "project": null,
+      "fileName": "SYNTH-UAV-SOP-PF-04.pdf",
+      "mediaType": "application/pdf",
+      "parts": 8,
+      "sizeBytes": 7229,
+      "sha256": "7ee06b92745f12cf1299c395926524bf81987beffba42dc2fdf136ba07a9b4b1"
+    },
+    {
+      "id": "SYNTH-UAV-TRN-TPL-02",
+      "title": "Calibration log template",
+      "version": "1.0",
+      "dataClass": "internal",
+      "project": null,
+      "fileName": "SYNTH-UAV-TRN-TPL-02.xlsx",
+      "mediaType": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      "parts": 1,
+      "sizeBytes": 3013,
+      "sha256": "c4cfc8de1df60867b6010bae20bc05e2fbf3f53b3d9a1d021b12b883494cb669"
+    },
+    {
+      "id": "SYNTH-UAV-WX-MINIMA-NOTE-03",
+      "title": "Company weather minima note",
+      "version": "1.1",
+      "dataClass": "internal",
+      "project": null,
+      "fileName": "SYNTH-UAV-WX-MINIMA-NOTE-03.pdf",
+      "mediaType": "application/pdf",
+      "parts": 2,
+      "sizeBytes": 2017,
+      "sha256": "359482c5468c9ebb32234a5bbfd9c1efb8316218487b7b3369b21ade60cb6acc"
+    }
+  ]
+}

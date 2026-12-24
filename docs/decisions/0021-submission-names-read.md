@@ -20,6 +20,8 @@ There is no `GET /api/evidence/[id]` route. Where the audit record for opening a
 
    This is a new disclosure of a co-worker's display name. #824 asks the review queue to show the author's name. The helper is limited to authors of submissions the caller may already review. Confirmation is asked in [#855](https://github.com/TerraOI/TerraOI/issues/855).
 
+   No code records a member's display name today. Invited members get a profile with id and email only (`20261209210000_identity_methods.sql`), so their name is null until that is built.
+
 3. **Project name.** The project's `name`, read under `projects_scoped_read`. A project the caller may not read returns null.
 
 4. **Cited source title.** A cited version's title is returned only when `source_version_is_readable` allows that version. The title is the stored `filename`, or a form submission's template `name`. A readable note with no stored title returns its kind and no title. An unreadable cited version returns its id only: no title, kind or version number. The id was already in the list.

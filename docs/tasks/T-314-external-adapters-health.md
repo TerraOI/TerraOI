@@ -83,8 +83,9 @@ A box left open is not yet proven in full.
 
 ## Done evidence
 `pnpm verify`; the staging drill §20.3 puts in week 3: take the tunnel down, show F37 marking the box
-offline within one interval, the chain advancing with the reason recorded, and OCR jobs waiting in
-`extracting` as "queued for OCR" (T-211); restore it and show the circuit closing; plus the
+offline within one interval, the chain advancing with the reason recorded, and OCR `extract` jobs
+waiting `queued` for the box as "queued for OCR", read from the job and not from the version
+(T-211, [#781](https://github.com/TerraOI/TerraOI/issues/781)); restore it and show the circuit closing; plus the
 `client_confidential` probe recording zero DeepSeek/OpenRouter calls.
 
 ## Out of scope
