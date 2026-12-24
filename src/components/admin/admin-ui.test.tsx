@@ -54,6 +54,18 @@ describe("CreateProjectForm (T-202 PR-2b)", () => {
     await waitFor(() => expect(screen.getByRole("status").textContent).toContain("Project created."));
   });
 
+  it("keeps what was typed when the page's token is refused (#551)", async () => {
+    vi.stubGlobal("fetch", async () => Response.json({ ok: false, code: "csrf_invalid", message: "Reload." }, { status: 403 }));
+    render(<CreateProjectForm csrfToken="csrf-token-1" />);
+    fireEvent.change(screen.getByLabelText("Key"), { target: { value: "site-beta" } });
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Site Beta" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create project" }));
+
+    expect((await screen.findByRole("alert")).textContent).toContain("Reload.");
+    expect((screen.getByLabelText("Key") as HTMLInputElement).value).toBe("site-beta");
+    expect((screen.getByLabelText("Name") as HTMLInputElement).value).toBe("Site Beta");
+  });
+
   it("surfaces the server message on refusal", async () => {
     vi.stubGlobal(
       "fetch",

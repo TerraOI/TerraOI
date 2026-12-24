@@ -20,7 +20,7 @@ The failure had already been found once in review: the compose test fake compute
 
 **3. Unit: UTF-16 code units** — what JavaScript `.length` and `.slice()` count. Every M1 producer and consumer of a span is JavaScript in the Worker (pass 1, compose, display), so a missed conversion helper cannot exist. Code points (Postgres-style characters) were rejected: they need a helper at every `.slice()`, and a missed helper is this bug.
 
-**4. SQL returns text, never offsets.** `search_corpus_v1` (T-114) and `exact_lookup_v1` (T-216) return the matched text; they do not compute `startChar`/`endChar`. If a future SQL consumer needs an offset, that is a new ADR, not a detail.
+**4. SQL returns text, never offsets.** `search_corpus_v1` (T-114) and `exact_lookup_v1` (T-216) return the matched text; they do not compute `startChar`/`endChar`. If a future SQL consumer needs an offset, that is a new ADR, not a detail. **Amended by [ADR-0018](0018-eval-case-evidence-binding.md)** for one function: `approve_eval_case_with_evidence_v1` derives the span of an approved eval case, in UTF-16 units.
 
 **5. Budgets are unchanged.** The chunker measures with `.length` (UTF-16 units), which is never fewer than Postgres characters, so its cap against `char_length(body_text) <= 100000` (`knowledge_core.sql:249`) errs on the safe side.
 

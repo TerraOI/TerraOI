@@ -40,9 +40,9 @@ export interface MagicLinkCallbackPorts extends SignInCompletionPorts, HostLooku
     state: string;
     host: string;
     /**
-     * The PKCE verifier, read out of the verified login-state cookie (never from the request). The
-     * provider will not exchange a code without it, and it is what makes a captured callback URL
-     * useless on its own.
+     * The PKCE verifier, derived from the verified login state (never read from the request or the
+     * cookie, #625). The provider will not exchange a code without it, and it is what makes a captured
+     * callback URL useless on its own.
      */
     codeVerifier: string;
   }): Promise<IdentityExchange>;

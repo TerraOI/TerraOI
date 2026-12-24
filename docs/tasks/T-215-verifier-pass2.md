@@ -3,6 +3,13 @@
 Lane: 2 · Week: 2 · Protected: yes (`src/platform/gateway/`) · Depends on: T-115, T-114, T-113, T-104 · Status: in progress (wyuinline) — **PR-1** [#245](https://github.com/TerraOI/TerraOI/pull/245) `createSemanticVerifier`, **PR-2** [#246](https://github.com/TerraOI/TerraOI/pull/246) compose retry and **PR-3** [#284](https://github.com/TerraOI/TerraOI/pull/284) default wiring, all merged 2026-11-26; pass 2 verifies the summary [#503](https://github.com/TerraOI/TerraOI/pull/503) ([#457](https://github.com/TerraOI/TerraOI/issues/457)) and pass 2 under the run's data class and tenant policy [#540](https://github.com/TerraOI/TerraOI/pull/540) (fixes [#532](https://github.com/TerraOI/TerraOI/issues/532)), both merged 2026-12-17; a repeated verdict for one claim fails closed [#620](https://github.com/TerraOI/TerraOI/pull/620), merged 2026-12-22. No open PR. Remaining: the malformed-verifier-output acceptance box below; #503 covers its first half, and the persisted run-audit half waits on T-117 PR-7.
 Plan refs: §12.1 (M1 two-pass verifier), §12.4 (chain walking, clearance), §9.3, §16 (model chain row); F20, F21, F31, F38
 
+## Supervisor rulings to apply (2026-12-23)
+These supersede anything below that disagrees. Owner decision on [#549](https://github.com/TerraOI/TerraOI/issues/549), shared with [T-115](./T-115-gateway-skeleton.md).
+- **An outage is not a verdict.** When no verifier produced a usable reply, `verify()` returns `notRun` with no verdicts, and the audit value is `unavailable`, not `ran`.
+- **What may be shown:** only `source_fact` claims that passed pass 1, with the quoted text in place of the model's wording. Everything else is withheld, the answer is `partial`, and a note says that verification was unavailable. The same rule covers `no_eligible_verifier` and `not_configured`. With nothing left, refuse with `insufficient_support`.
+- **No second compose after an outage.**
+- **Unchanged:** a missing or duplicate verdict in a real reply, or a claim with no cited span, is `unsupported`. A budget ledger fault ends the run ([#605](https://github.com/TerraOI/TerraOI/issues/605)).
+
 ## Supervisor rulings to apply (2026-12-06)
 These supersede anything below that disagrees. From the T-402 finding [#457](https://github.com/TerraOI/TerraOI/issues/457) ([ruling](https://github.com/TerraOI/TerraOI/issues/457#issuecomment-7466186623)).
 - **Pass 2 also verifies the summary.** When pass 2 runs, it judges the answer's `summary` as one more claim over the union of the surviving claims' cited spans. An `unsupported` or `contradicted` verdict replaces the summary with a platform-authored one built from the surviving claims ([T-115](./T-115-gateway-skeleton.md) owns that replacement). This may land in the same PR as T-115's fix or in one stacked on it. Its proof is a test in `verifier-pass2.test.ts`, plus the tightened tests in T-402's `document-bait.loopback.test.ts` (FAQ-0007, [FAQ-0032](../FAQ.md)).
@@ -62,8 +69,8 @@ outside `src/platform/gateway/` (AGENTS.md §4.3).
       candidate text is streamed at any point (**PR-2**)
 - [ ] failure: verifier output that is malformed or off-schema advances to the next provider instead of
       crashing; which tier composed and verified goes to the run audit, never into `Answer`
-      (**PR-1** covers the first half only: malformed → fail-closed `unsupported` via gateway schema
-      advance + port mapping. The run-audit half lands with the compose wiring slice.)
+      (**PR-1** covers the first half only: malformed → the gateway's schema advance; when no provider
+      gives a usable reply it is an outage, #549. The run-audit half lands with the compose wiring slice.)
 
 ## Done evidence
 `pnpm verify`; staging: with the box offline, ask a question needing a `requirement` claim and show the

@@ -2,6 +2,7 @@ import Link from "next/link";
 import type { CSSProperties, ReactNode } from "react";
 
 import { PoweredBy } from "@/components/auth/powered-by";
+import { SignOutForm } from "@/components/auth/sign-out-form";
 import type { SignInBrand } from "@/components/auth/types";
 import { BrandFact } from "@/components/brand/brand-fact";
 
@@ -57,12 +58,7 @@ export function TenantShell({
           ) : null}
         </div>
         {csrfToken ? (
-          <form className={styles.signOut} action="/auth/sign-out" method="post">
-            <input type="hidden" name="csrf_token" value={csrfToken} />
-            <button className={styles.signOutButton} type="submit">
-              Sign out
-            </button>
-          </form>
+          <SignOutForm csrfToken={csrfToken} className={styles.signOut} buttonClassName={styles.signOutButton} />
         ) : null}
       </header>
       <nav className={styles.nav} aria-label="Workspace">

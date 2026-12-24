@@ -35,6 +35,12 @@ These supersede anything below that disagrees. From the T-402 finding [#459](htt
 - **One T-402 test is re-pinned** under [FAQ-0032](../FAQ.md): "a body over 64 KiB is 413" in `src/app/api/chat/forged-history.loopback.test.ts`. It now posts a body exactly one byte over `MAX_CHAT_BODY_BYTES`, taken from the exported constant, and its title no longer says 64 KiB. It still expects 413, and its other assertions are unchanged. Nothing else in T-402's files changes.
 - **Not chosen:** a second check for the question text alone, or a lower question limit in the contract.
 
+## Supervisor rulings to apply (2026-12-23)
+[#563 ruling](https://github.com/TerraOI/TerraOI/issues/563), option 2, decided by the owner.
+- **T-104b, the AI SDK `useChat` transport, is postponed until after M1.** The current stream works, and the pilot does not depend on the migration. Do not add `ai` or `@ai-sdk/react`, and do not change T-402's tests.
+- **This departs from the plan,** which lists `useChat` under T-104.
+- **The SDK-envelope box moved to T-104b** (below). The forged-key refusals already on `main` stay required here.
+
 ## Goal
 An employee picks an expert, asks a question on the tenant origin, sees typed progress events, and
 receives only a **verified, audited** answer with citations — the walking-skeleton end of the loop,
@@ -66,10 +72,9 @@ Each box below names the assertions that carry it. A box marked **CI** has an as
 but has not been executed here — there is no Docker in this worktree, so pgTAP runs only in CI's
 `database` job. No box is claimed on staging.
 
-- [ ] positive: the route normalizes the SDK envelope into `ChatRequest`; a client that posts
-      `organisationId`, `userId`, `role` or `host` gets a 400, and those keys never reach the run
-      — forged-key refusals land in this PR (`envelope.test.ts` / `http.test.ts`); the SDK envelope
-      itself waits on stacked T-104b (Round-1 D1). Wire format here is interim until then.
+- [ ] negative: a client that posts `organisationId`, `userId`, `role` or `host` gets a 400, and those
+      keys never reach the run
+      — `envelope.test.ts` / `http.test.ts`
 - [x] **CI** positive (pgTAP `supabase/tests/database/035_chat_persistence.test.sql`): a persisted answer row
       carries `data_class` equal to the highest class of its cited sources and its source-version
       dependency ids, so T-213 and T-214 can invalidate or withhold it
@@ -112,6 +117,11 @@ but has not been executed here — there is no Docker in this worktree, so pgTAP
       — asserted through the injected fail-closed seam (`gateway: null` → `unavailable` persisted,
       claims withheld from the wire), but no production gateway bundle exists yet, so this half stays
       open until T-115 / T-004 staging can close it
+
+### T-104b (after M1)
+Postponed by the [#563 ruling](https://github.com/TerraOI/TerraOI/issues/563). It does not hold T-104 open.
+
+- [ ] positive: the route normalizes the AI SDK envelope into `ChatRequest` (Round-1 D1)
 
 ## Done evidence
 `pnpm verify`, `pnpm db:test` (pgTAP for the new tables; no Docker locally means the CI `database`

@@ -216,6 +216,8 @@ drop function toi_control.activate_tenant_v1(text, text, text, text);
  *   reissued   the tenant was already active with no member: its first-admin invitation was written
  *              again with a new token, for the same address or a corrected one (the earlier is revoked).
  * Once any membership row exists, in any status, it refuses: inviting is then the tenant admin's work.
+ * It also refuses once any invitation of the tenant was accepted, so a tenant whose only admin was deleted
+ * is not activated again this way.
  * host is the tenant's active domain, canonical first: where the invitation link must point.
  */
 create or replace function toi_control.activate_tenant_v1(
@@ -272,8 +274,18 @@ begin
     raise exception 'p_token_hash must be the SHA-256 of the invitation token, in hex' using errcode = '22023';
   end if;
 
-  -- One activation of a tenant at a time. `no key update`, because a full row lock would block the
-  -- foreign-key check of a membership insert and could deadlock with a redemption in progress.
+  -- Lock order: the pending invitations, then the organisation. A redemption locks its invitation and later
+  -- updates the organisation row (bump_policy_revision), so the other order can deadlock with it. Waiting
+  -- here also means that a redemption in progress has committed its membership before the checks below.
+  perform 1
+     from public.tenant_invitations i
+     join public.organisations o on o.id = i.organisation_id
+    where o.slug = p_slug and i.status = 'pending'
+      for update of i;
+
+  -- One activation, suspension or resume of a tenant at a time: without this lock, the status read here
+  -- could be out of date and a suspended tenant would be made active. `no key update` is enough for that,
+  -- and does not block the foreign-key checks of unrelated inserts.
   select o.id, o.status into v_org, v_status
     from public.organisations o
    where o.slug = p_slug
@@ -286,14 +298,13 @@ begin
       using errcode = '22023';
   end if;
 
-  -- Lock the pending invitations before counting members. A redemption holds this lock until it has
-  -- written its membership, so the count below cannot miss one that is about to commit.
-  perform 1
-     from public.tenant_invitations i
-    where i.organisation_id = v_org and i.status = 'pending'
-      for update;
   if exists (select 1 from public.organisation_memberships m where m.organisation_id = v_org) then
     raise exception 'this tenant already has a membership: its own admin invites further members'
+      using errcode = '22023';
+  end if;
+  if exists (select 1 from public.tenant_invitations i
+              where i.organisation_id = v_org and i.status = 'accepted') then
+    raise exception 'this tenant already had a member: activation is only for a tenant nobody has joined'
       using errcode = '22023';
   end if;
 
@@ -338,9 +349,10 @@ begin
   end if;
 
   insert into toi_control.lifecycle_switch_flips
-      (scope_kind, organisation_id, scope_key, state, reason, actor_role, requested_by)
+      (scope_kind, organisation_id, scope_key, state, reason, actor_role, requested_by,
+       activation_outcome, invited_email)
     values
-      ('tenant', v_org, null, 'on', p_reason, session_user::text, p_requested_by);
+      ('tenant', v_org, null, 'on', p_reason, session_user::text, p_requested_by, v_outcome, v_email);
 
   return query
     select o.id, o.status, i.id, i.email, i.status, i.expires_at,
@@ -353,7 +365,7 @@ end;
 $$;
 
 comment on function toi_control.activate_tenant_v1(text, text, text, text, text) is
-  'ADR-0025 (#460, #558): the owner activates a provisioned tenant and writes a pending admin invitation for one named address, in one transaction, with the SHA-256 of its one-time token. Writes no membership (F05). While nobody has become a member, running it again writes a new token, which cancels the earlier link; after that it refuses. Sends no email.';
+  'ADR-0025 (#460, #558): the owner activates a provisioned tenant and writes a pending admin invitation for one named address, in one transaction, with the SHA-256 of its one-time token. Writes no membership (F05). While nobody has ever become a member, running it again writes a new token, which cancels the earlier link; after that it refuses. Sends no email.';
 
 -- ---------------------------------------------------------------- privileges (FAQ-0010)
 revoke execute on function

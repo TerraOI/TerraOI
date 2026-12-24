@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { issueCsrfToken } from "@/platform/identity/csrf";
+import { issueSessionCsrfToken } from "@/platform/identity/csrf";
 import { SESSION_COOKIE_BASE, issueSession } from "@/platform/identity/session";
 import { cookieName } from "@/platform/identity/cookie";
 import {
@@ -98,12 +98,13 @@ async function harness(
       createCollection: vi.fn(),
     } as unknown as AdminRpcClient,
   };
-  const csrfToken = await issueCsrfToken({
+  const cookie = `${cookieName(SESSION_COOKIE_BASE, true)}=${issued.sessionId}`;
+  const csrfToken = (await issueSessionCsrfToken({
     host: HOST,
     secret: SECRET,
     now: NOW,
-  });
-  const cookie = `${cookieName(SESSION_COOKIE_BASE, true)}=${issued.sessionId}`;
+    cookieHeader: cookie,
+  })) as string;
   const post = (body: unknown, headers: Record<string, string> = {}) =>
     handleCreateProject({
       request: new Request(`https://${HOST}/admin/projects/create`, {
@@ -118,7 +119,7 @@ async function harness(
       }),
       ports,
     });
-  return { post, csrfToken, createProject };
+  return { post, cookie, csrfToken, createProject };
 }
 
 const BODY = {
@@ -167,10 +168,11 @@ describe("POST /admin/projects/create guards (T-202 PR-2b)", () => {
 
   it("refuses a forged or other-host CSRF token", async () => {
     const h = await harness();
-    const otherHost = await issueCsrfToken({
+    const otherHost = await issueSessionCsrfToken({
       host: "company2.terraoi.app",
       secret: SECRET,
       now: NOW,
+      cookieHeader: h.cookie,
     });
     for (const csrfToken of ["forged", otherHost]) {
       const response = await h.post({ ...BODY, csrfToken });
