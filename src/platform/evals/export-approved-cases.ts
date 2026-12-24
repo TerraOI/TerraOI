@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { EvalCase, EvalChunkEvidence } from "@/contracts/eval-case";
 import type { TenantContext } from "@/contracts/tenant-context";
 
 import {
@@ -86,6 +87,8 @@ export async function exportApprovedEvalCases(
 /**
  * Pure in-memory map from an exported row to EvalCase-shaped JSON (no filesystem I/O).
  * Column fields overlay `payload`. Refuses `origin === "pilot"` even if SQL returned one (#102).
+ * Evidence keeps only the contract's four keys, so a quote stored with it never comes through
+ * (ADR-0018 §5). The result is not checked against the contract; `exportedCasesToEvalCases` does that.
  */
 export function exportedCaseToEvalCaseJson(
   row: ExportedEvalCase,
@@ -93,6 +96,7 @@ export function exportedCaseToEvalCaseJson(
   if (row.origin === "pilot") return undefined;
   return {
     ...row.payload,
+    ...("expectedEvidence" in row.payload ? { expectedEvidence: locatorsOnly(row.payload.expectedEvidence) } : {}),
     caseId: row.caseKey,
     expertKey: row.expertKey,
     origin: row.origin,
@@ -102,6 +106,52 @@ export function exportedCaseToEvalCaseJson(
     approvedBy: row.approvedBy,
     approvedAt: row.approvedAt,
   };
+}
+
+/** Anything that is not a list of objects is left for the contract to refuse. */
+function locatorsOnly(evidence: unknown): unknown {
+  if (!Array.isArray(evidence)) return evidence;
+  return evidence.map((entry: unknown) =>
+    typeof entry === "object" && entry !== null && !Array.isArray(entry)
+      ? Object.fromEntries(Object.entries(entry).filter(([key]) => Object.hasOwn(EvalChunkEvidence.shape, key)))
+      : entry,
+  );
+}
+
+/** A row that is not a valid case: which one, and which fields. Never their content. */
+export interface RefusedExport {
+  caseKey: string;
+  expertKey: string;
+  fields: ReadonlyArray<string>;
+}
+
+/**
+ * Every exported row as the case file it would be, or the reason it is not one. A row the contract refuses
+ * is reported, never written and never dropped silently (ADR-0018 §5).
+ */
+export function exportedCasesToEvalCases(rows: ReadonlyArray<ExportedEvalCase>): {
+  cases: EvalCase[];
+  refused: RefusedExport[];
+} {
+  const cases: EvalCase[] = [];
+  const refused: RefusedExport[] = [];
+  for (const row of rows) {
+    const { caseKey, expertKey } = row;
+    const json = exportedCaseToEvalCaseJson(row);
+    if (json === undefined) {
+      refused.push({ caseKey, expertKey, fields: ["origin"] });
+      continue;
+    }
+    const parsed = EvalCase.safeParse(json);
+    if (parsed.success) {
+      cases.push(parsed.data);
+      continue;
+    }
+    // An unknown key is a drafter's own text, so it is counted as the field that holds it.
+    const fields = parsed.error.issues.map((issue) => (issue.path.length > 0 ? String(issue.path[0]) : "unknown field"));
+    refused.push({ caseKey, expertKey, fields: [...new Set(fields)].sort() });
+  }
+  return { cases, refused };
 }
 
 function parseExportedCases(data: unknown): ExportedEvalCase[] | undefined {

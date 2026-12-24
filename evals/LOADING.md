@@ -41,9 +41,18 @@ The owner approved these on 2026-12-22 and
 drafts bindable on staging, plus `SYNTH-UAV-NOTE-2026-0007-SYNTH`, which clarification drafts need.
 
 **Approvals based on them do not count toward the pilot-entry numbers** (plan §14.1). They test the
-platform. The pilot-entry numbers need cases bound to approved company documents (§3b). No code enforces
-this yet: `countsTowardPilotEntry` in the manifests is only a note. Settle
-[#817](https://github.com/TerraOI/TerraOI/issues/817) before loading them.
+platform. The pilot-entry numbers need cases bound to approved company documents (§3b). The publication
+gate enforces this ([ADR-0023](../docs/decisions/0023-synthetic-source-marker.md)): it leaves out a case that
+names any `SYNTH-*` label or a source marked synthetic.
+
+**Mark them before they can count.** An unregistered synthetic document counts as a real source, silently.
+After migration `20261223221000` is applied:
+
+1. As the database owner, register every manifest hash with its label:
+   `toi_control.register_synthetic_content_v1(<sha256>, <SYNTH-* label>, <reason>)`. The label is required,
+   and it cannot be changed later.
+2. Load the documents.
+3. Check that every synthetic document has a row in `toi_control.synthetic_sources`.
 
 | Expert | Sources | Class and project of each file |
 |---|---|---|
@@ -78,7 +87,8 @@ this yet: `countsTowardPilotEntry` in the manifests is only a note. Settle
 
 Committed cases under `evals/*/drafts/` reference **only** `SYNTH-*` fixture ids. The staging load
 then uploads the owner-approved PDF/DOCX set that the leads map onto those ids (workbook outside the
-repo). Do not invent fixture ids in this file.
+repo). Do not invent fixture ids in this file. When a lead binds a draft to a
+company document, replace the `SYNTH-*` label in the case: a case that still names one does not count.
 
 Expected shape after load (per file):
 
