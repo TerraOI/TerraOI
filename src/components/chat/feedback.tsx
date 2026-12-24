@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useId, useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 
 import styles from "./feedback.module.css";
 import { LiveStatus } from "@/components/a11y/live-status";
+import { useRestoreFocus } from "@/components/a11y/use-restore-focus";
 
 /**
  * T-302 answer rating controls: Useful, Incorrect, Suggest correction (plan §7.4).
@@ -57,22 +58,12 @@ export function AnswerFeedback({
   const fieldId = useId();
   const toggle = useRef<HTMLButtonElement>(null);
   const root = useRef<HTMLDivElement>(null);
-  // The control that had focus when a save began. Set only by a save, so closing the editor by hand
-  // never moves focus.
-  const heldFocus = useRef<HTMLElement | null>(null);
-
   const pending = status === "pending";
 
   // Saving disables the controls, and a browser takes focus away from a disabled one. Give it back
   // once they are enabled again, or to the toggle when a saved correction removed the editor. Focus
   // the employee has moved elsewhere in the meantime is never taken.
-  useEffect(() => {
-    if (pending || heldFocus.current === null) return;
-    const held = heldFocus.current;
-    heldFocus.current = null;
-    if (document.activeElement !== null && document.activeElement !== document.body) return;
-    (held.isConnected ? held : toggle.current)?.focus();
-  }, [pending]);
+  const holdFocus = useRestoreFocus(root, pending, () => toggle.current);
 
   const locked = disabled || pending;
   const trimmed = text.trim();
@@ -81,8 +72,7 @@ export function AnswerFeedback({
 
   async function send(kind: FeedbackKind, correctionText?: string): Promise<void> {
     if (locked) return;
-    const active = document.activeElement;
-    heldFocus.current = active instanceof HTMLElement && root.current?.contains(active) ? active : null;
+    holdFocus();
     setStatus("pending");
     try {
       const response = await fetch(endpoint, {
