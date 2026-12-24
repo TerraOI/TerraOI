@@ -16,7 +16,7 @@ Open `terraoi.app`. The finder is under the headline. The privacy notice is link
 
 `launch --host terraoi.app`, then `run landing`. Field `Go to your workspace`, button `Continue`.
 
-Proof: a pasted address shows the hint and the page stays put; `company1` makes the browser request `https://company1.terraoi.app/`; no backend call is made, because the finder must not reveal which workspaces exist.
+Proof: a pasted address shows the hint and the page stays put; `company1` makes the browser request `https://company1.terraoi.app/`; the page asks neither the app nor the backend anything on the way, because the finder must not reveal which workspaces exist.
 
 ## Gotchas
 
