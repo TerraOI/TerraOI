@@ -134,7 +134,7 @@ Owner ruling, [#909](https://github.com/TerraOI/TerraOI/issues/909) (2026-12-24)
 - **Not stored:** Cloudflare's own line for each request. It holds the request address with its query string, and the request headers. Its redaction is a heuristic: client IP addresses and some query values can remain. The sign-in callback carries `code` and `state` in its query string.
 - A named environment inherits `observability` from the top level, and its own value replaces the inherited one whole. The top level (`terraoi-web-dev`) does not set it, so a new Worker deployed from it gets Cloudflare's default, which stores both.
 
-**What the app's lines hold** (checked for #909 on 2026-12-24): a fixed message, plus a step, a reason code, an error's class name or code, a form template id, the workspace host, or a provider and model name with unit counts. A new line keeps to the ruling: no personal data, codes, addresses or document text. So never log an error object or its text, because a database or provider error can quote any of them.
+**What the app's lines hold** (checked for #909 against `main` at `0a2ac1fc`): a fixed message, plus a step, a reason code, an error's class name or code, a form template id, the workspace host, or a provider and model name with unit counts. A new line keeps to the ruling: no personal data, codes, addresses or document text. So never log an error object or its text, because a database or provider error can quote any of them.
 
 **Open, for the owner** (the setting applies from the next deploy):
 
