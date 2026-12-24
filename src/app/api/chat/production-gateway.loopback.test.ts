@@ -273,8 +273,10 @@ describe("POST /api/chat over the production gateway bundle (T-117 PR-6a, local 
   });
 
   it.each<[string, () => { env?: GatewayBundleEnv }]>([
+    ["no configuration database", () => ({ env: { ...ENV, CONFIG_DB: null } })],
     ["no budget database", () => ({ env: { ...ENV, BUDGET_DB: null } })],
     ["no run-audit database", () => ({ env: { ...ENV, RUN_AUDIT_DB: null } })],
+    ["a configuration that cannot be read", () => ((sqlFails = "load_gateway_configuration_v2"), {})],
     ["a tenant policy that cannot be read", () => ((sqlFails = "load_tenant_provider_policy_v1"), {})],
   ])("%s: unavailable, with no model dialled and nothing reserved", async (_label, arrange) => {
     const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
