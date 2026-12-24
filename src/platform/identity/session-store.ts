@@ -1,3 +1,5 @@
+import { createHmac } from "node:crypto";
+
 import { hasUsableSecret } from "./signed-token";
 
 /**
@@ -24,6 +26,16 @@ import { hasUsableSecret } from "./signed-token";
 
 /** A keyring version label: short, lowercase, and the first field of a sealed value. */
 export const KEY_VERSION_SHAPE = /^[a-z0-9][a-z0-9._-]{0,31}$/;
+
+/**
+ * The keyring label of a `SESSION_TOKEN_KEY` value (#531, ADR-0003 §6a): the first 64 bits of an HMAC
+ * under that key, in hex. It depends on the key alone, so a key keeps its label when it moves from
+ * current to previous and when a rotation ends. The label is stored with the session; it is one-way,
+ * and the key is never stored or logged.
+ */
+export function tokenKeyLabel(secret: string): string {
+  return createHmac("sha256", secret).update("terraoi:session-token-key-label:v1").digest("hex").slice(0, 16);
+}
 
 /** 32 bytes of entropy, base64url unpadded: 43 characters, the alphabet `cookie.ts` already allows. */
 export const SESSION_ID_BYTES = 32;
@@ -200,8 +212,7 @@ export function createTokenCipher(input: { currentVersion: string; keys: Record<
       if (key === null) throw new Error("current SESSION_TOKEN_KEY binding is not usable");
       const iv = new Uint8Array(IV_BYTES);
       crypto.getRandomValues(iv);
-      // The version name is its own label (the keyring holds `v1`, `v2`, …); it is also the GCM
-      // additional data, so a row cannot be reinterpreted under another version.
+      // The version is also the GCM additional data, so a row cannot be reinterpreted under another one.
       const ciphertext = await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: utf8(currentVersion) }, key, utf8(plaintext));
       return `${currentVersion}.${bytesToBase64Url(iv)}.${bytesToBase64Url(new Uint8Array(ciphertext))}`;
     },
