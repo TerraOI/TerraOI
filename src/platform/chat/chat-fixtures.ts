@@ -23,6 +23,8 @@ import {
   allProvidersOn,
 } from "@/platform/gateway/gateway-fixtures";
 
+import { createInMemoryRunAuditStore, type RunAuditStore } from "@/platform/audit/run-audit";
+
 import type { ChatFrame } from "./envelope";
 import type {
   ChatStore,
@@ -435,6 +437,8 @@ export function packOf(chunkId: string, sourceVersionId: string, text: string, d
  */
 export function gatewayBundle(
   scripts: Partial<Record<ProviderKey, ReturnType<typeof fakeAdapter>>> = {},
+  // The in-memory audit store is for tests only; a test passes its own to observe or fail a write.
+  runAudit: RunAuditStore = createInMemoryRunAuditStore(),
 ): { bundle: GatewayBundle; adapterCalls: () => number; meter: ReturnType<typeof recordingMeter>; config: GatewayConfiguration } {
   // A `Partial<Record<ProviderKey, …>>` may omit providers; an omitted one is "not registered", which
   // the router treats as ineligible, so the undefined entries are dropped rather than registered.
@@ -454,6 +458,7 @@ export function gatewayBundle(
       health,
       meter: meter as unknown as MeterPort,
       providerSwitches: allProvidersOn(),
+      runAudit,
     },
     adapterCalls: () => Object.values(scripts).reduce((total, adapter) => total + (adapter?.calls.length ?? 0), 0),
     meter,

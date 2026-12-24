@@ -27,12 +27,14 @@ const EVIDENCE: RunEvidence[] = [
     sourceVersionId: VERSION_A,
     text: "Calibrate the antenna before the first pass.",
     dataClass: "internal",
+    authority: "vendor-manual",
   },
   {
     chunkId: "chk-0002",
     sourceVersionId: VERSION_B,
     text: "The survey log must record the operator and the line number.",
     dataClass: "client_confidential",
+    authority: "vendor-manual",
   },
 ];
 
@@ -121,6 +123,7 @@ describe("pass 1 deterministic binding (plan §12.1)", () => {
         sourceVersionId: VERSION_A,
         text: "Mark the waypoint. Mark the waypoint again before the drop.",
         dataClass: "internal",
+        authority: "vendor-manual",
       },
     ];
     const result = bindClaimsToEvidence(
@@ -137,7 +140,7 @@ describe("pass 1 deterministic binding (plan §12.1)", () => {
     const emoji = "😀";
     const body = `Route ${emoji} across the ridge, then descend.`;
     const nonBmp: RunEvidence[] = [
-      { chunkId: "chk-0004", sourceVersionId: VERSION_A, text: body, dataClass: "internal" },
+      { chunkId: "chk-0004", sourceVersionId: VERSION_A, text: body, dataClass: "internal", authority: "vendor-manual" },
     ];
     const quote = `😀 across`;
     const result = bindClaimsToEvidence(
@@ -188,6 +191,7 @@ describe("pass 1 deterministic binding (plan §12.1)", () => {
         sourceVersionId: VERSION_A,
         text: "Calibrate  the antenna before the first pass.",
         dataClass: "internal",
+        authority: "vendor-manual",
       },
     ];
     const result = bindClaimsToEvidence(
@@ -297,7 +301,48 @@ describe("pass 1 deterministic binding (plan §12.1)", () => {
     ]);
   });
 
-  it("only a source_fact is held to its quote: a requirement or an evidenced inference binds as before", () => {
+  it("a paraphrase labelled record_fact that cites a real chunk is refused (#604)", () => {
+    const result = bindClaimsToEvidence(
+      [
+        claim({
+          id: "c30",
+          type: "record_fact",
+          text: "The operator's name goes in the survey log.",
+          evidence: [{ kind: "chunk", sourceVersionId: VERSION_B, chunkId: "chk-0002", quotedText: "must record the operator" }],
+        }),
+      ],
+      EVIDENCE,
+    );
+    expect(result.bound).toEqual([]);
+    expect(result.rejected[0]).toMatchObject({ claimId: "c30", reasons: ["record_fact_not_quote"] });
+    expect(result.rejected[0]?.claim.verificationStatus).toBe("binding_failed");
+  });
+
+  it("a record_fact that is its exact quote passes, under the source_fact rule (#604)", () => {
+    const refs: UnboundEvidenceRef[] = [
+      { kind: "chunk", sourceVersionId: VERSION_A, chunkId: "chk-0001", quotedText: "Calibrate the antenna" },
+      { kind: "chunk", sourceVersionId: VERSION_B, chunkId: "chk-0002", quotedText: "must record the operator" },
+    ];
+    const result = bindClaimsToEvidence(
+      [
+        claim({ id: "c31", type: "record_fact", text: "Calibrate the antenna", evidence: refs.slice(0, 1) }),
+        // Whitespace is the only normalization, and with two quotes either one will do.
+        claim({ id: "c32", type: "record_fact", text: "  must record\n\tthe operator ", evidence: refs }),
+        // Case and punctuation still count.
+        claim({ id: "c33", type: "record_fact", text: "Must record the operator.", evidence: refs }),
+      ],
+      EVIDENCE,
+    );
+    expect(result.bound.map((entry) => [entry.id, entry.type])).toEqual([
+      ["c31", "record_fact"],
+      ["c32", "record_fact"],
+    ]);
+    expect(result.rejected.map((entry) => [entry.claimId, entry.reasons])).toEqual([
+      ["c33", ["record_fact_not_quote"]],
+    ]);
+  });
+
+  it("only a source_fact or a record_fact is held to its quote: a requirement or an evidenced inference binds as before", () => {
     const evidence: UnboundEvidenceRef[] = [
       { kind: "chunk", sourceVersionId: VERSION_A, chunkId: "chk-0001", quotedText: "Calibrate the antenna" },
     ];
@@ -310,6 +355,68 @@ describe("pass 1 deterministic binding (plan §12.1)", () => {
     );
     expect(result.rejected).toEqual([]);
     expect(result.bound.map((entry) => entry.id)).toEqual(["c26", "c27"]);
+  });
+
+  it("a claim the model labels company_procedure that cites an unclassified chunk comes out unclassified (#604)", () => {
+    const unclassified: RunEvidence[] = EVIDENCE.map((chunk) => ({ ...chunk, authority: "unclassified" }));
+    const result = bindClaimsToEvidence(
+      [
+        claim({ id: "c40", authority: "company_procedure" }),
+        claim({
+          id: "c41",
+          type: "inference",
+          text: "So calibration precedes the pass.",
+          authority: "company_procedure",
+          evidence: [
+            { kind: "chunk", sourceVersionId: VERSION_A, chunkId: "chk-0001", quotedText: "Calibrate the antenna" },
+            { kind: "chunk", sourceVersionId: VERSION_B, chunkId: "chk-0002", quotedText: "must record the operator" },
+          ],
+        }),
+      ],
+      unclassified,
+    );
+    expect(result.rejected).toEqual([]);
+    expect(result.bound.map((entry) => [entry.id, entry.authority])).toEqual([
+      ["c40", "unclassified"],
+      ["c41", "unclassified"],
+    ]);
+  });
+
+  it("a claim citing chunks with different authorities is rejected (#604)", () => {
+    const mixed: RunEvidence[] = EVIDENCE.map((chunk, index) =>
+      index === 0 ? { ...chunk, authority: "unclassified" } : chunk,
+    );
+    const result = bindClaimsToEvidence(
+      [
+        claim({
+          id: "c42",
+          type: "inference",
+          text: "Calibration precedes the log entry.",
+          authority: "unclassified",
+          evidence: [
+            { kind: "chunk", sourceVersionId: VERSION_A, chunkId: "chk-0001", quotedText: "Calibrate the antenna" },
+            { kind: "chunk", sourceVersionId: VERSION_B, chunkId: "chk-0002", quotedText: "must record the operator" },
+          ],
+        }),
+        // The same two chunks under one authority each, on separate claims, still bind.
+        claim({ id: "c43", authority: "company_procedure" }),
+      ],
+      mixed,
+    );
+    expect(result.rejected.map((entry) => [entry.claimId, entry.reasons])).toEqual([
+      ["c42", ["authority_disagreement"]],
+    ]);
+    // The audit keeps the claim as the model returned it.
+    expect(result.rejected[0]?.claim.authority).toBe("unclassified");
+    expect(result.rejected[0]?.claim.verificationStatus).toBe("binding_failed");
+    expect(result.bound.map((entry) => [entry.id, entry.authority])).toEqual([["c43", "unclassified"]]);
+  });
+
+  it("a cited chunk whose authority the claim contract cannot hold is refused, never replaced by the model's (#604)", () => {
+    const malformed: RunEvidence[] = EVIDENCE.map((chunk) => ({ ...chunk, authority: "Company Procedure" }));
+    const result = bindClaimsToEvidence([claim({ id: "c44", authority: "company_procedure" })], malformed);
+    expect(result.bound).toEqual([]);
+    expect(result.rejected[0]).toMatchObject({ claimId: "c44", reasons: ["authority_unbound"] });
   });
 
   it("record and form-field evidence is not bound in M1: there are no read tools yet (plan §10.1)", () => {

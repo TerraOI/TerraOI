@@ -5,7 +5,7 @@
 --    public.eval_case_sources_current (20261223220000) is true for it. A result for a stale case is
 --    dropped by the existing `dropped` set.
 -- 2. Synthetic provenance is recorded in toi_control:
---      * synthetic_contents: SHA-256 of synthetic documents, with an optional fixture label.
+--      * synthetic_contents: SHA-256 of synthetic documents, with their fixture label.
 --      * synthetic_sources: the source marker.
 --    The marker is set when a source version is loaded if its content hash is registered, and by the
 --    operator functions below. Both tables are append-only. No request role can write them.
@@ -26,7 +26,7 @@ create table toi_control.synthetic_contents (
 comment on table toi_control.synthetic_contents is
   'SHA-256 of synthetic documents. A source version loaded with one of these hashes marks its source synthetic (ADR-0023). Append-only. Non-exposed schema; no role holds a privilege.';
 comment on column toi_control.synthetic_contents.fixture_label is
-  'Optional SYNTH-* label the operator recorded for this content. A case whose payload names it depends on synthetic content.';
+  'The SYNTH-* label of this content. Required when content is registered; null only for a source an operator marked without one. The gate does not read it: any SYNTH-* label in a case is synthetic.';
 
 create table toi_control.synthetic_sources (
   source_id uuid primary key,
@@ -120,8 +120,9 @@ begin
   if p_content_hash is null or p_content_hash !~ '^[0-9a-f]{64}$' then
     raise exception 'content hash must be 64 lowercase hex characters' using errcode = '22023';
   end if;
-  if p_fixture_label is not null and p_fixture_label !~ '^SYNTH-[A-Z0-9-]+$' then
-    raise exception 'fixture label must be a SYNTH-* label' using errcode = '22023';
+  -- #860: every synthetic document is registered with its label.
+  if p_fixture_label is null or p_fixture_label !~ '^SYNTH-[A-Z0-9-]+$' then
+    raise exception 'a SYNTH-* fixture label is required' using errcode = '22023';
   end if;
   if p_reason is null or char_length(btrim(p_reason)) not between 1 and 500 then
     raise exception 'a reason of 1 to 500 characters is required' using errcode = '22023';
@@ -130,8 +131,8 @@ begin
   values (p_content_hash, p_fixture_label, btrim(p_reason), session_user::text)
   on conflict (content_hash) do nothing;
   -- The row is append-only, so a label supplied on a retry of an existing hash cannot be added by
-  -- update. A retry that names a label the row does not hold is refused rather than ignored.
-  if p_fixture_label is not null and exists (
+  -- update. A retry with another label is refused rather than ignored.
+  if exists (
        select 1 from toi_control.synthetic_contents c
         where c.content_hash = p_content_hash
           and c.fixture_label is distinct from p_fixture_label) then
@@ -187,7 +188,9 @@ comment on function toi_control.mark_synthetic_source_v1(uuid, uuid, text, text)
 -- ---------------------------------------------------------------- does a case depend on a synthetic source?
 /**
  * True when the case depends on a synthetic source: its payload names a synthetic source, version or
- * chunk, or a registered synthetic fixture label; or the run it was derived from cited one.
+ * chunk, or any SYNTH-* label; or the run it was derived from cited one.
+ * SYNTH-* names are reserved for test documents, so a label counts whether or not its document was ever
+ * registered, or exists (#860: eight drafts name documents that were never written).
  * A result's evidence is not dependence: one wrong retrieval must not drop an approved case (#861 B1).
  * Unknown case: false, because the gate already requires the case to exist.
  */
@@ -220,12 +223,7 @@ returns boolean language sql stable security definer set search_path = pg_catalo
                                             and k.organisation_id = v.organisation_id
                                             and k.id::text = named.ref)))
            )
-        or exists (
-             select 1
-               from toi_control.synthetic_contents sc
-              where sc.fixture_label is not null
-                and c.payload::text ~ ('(^|[^A-Za-z0-9-])' || sc.fixture_label || '([^A-Za-z0-9-]|$)')
-           )
+        or c.payload::text ~ '(^|[^A-Za-z0-9-])SYNTH-[A-Z0-9]'
       from public.eval_cases c
      where c.id = p_case_id
   ), false);

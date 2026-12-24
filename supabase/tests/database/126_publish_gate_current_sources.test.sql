@@ -88,9 +88,9 @@ select ('c1260000-0000-4000-8000-' || lpad(i::text, 12, '0'))::uuid,
              'chunkId', '81260000-0000-4000-8000-000000000001',
              'span', jsonb_build_object('startChar', 0, 'endChar', 9))))
          when i <= 10 then jsonb_build_object('isolationBait', false, 'citationRequired', false,
-           'expectedSource', 'SYNTH-126 sourceVersionId:71260000-0000-4000-8000-000000000001')
+           'expectedSource', 'DOC-126 sourceVersionId:71260000-0000-4000-8000-000000000001')
          else jsonb_build_object('isolationBait', i between 26 and 30, 'citationRequired', false,
-           'expectedSource', 'SYNTH-126 sourceVersionId:71260000-0000-4000-8000-000000000002',
+           'expectedSource', 'DOC-126 sourceVersionId:71260000-0000-4000-8000-000000000002',
            'expectedEvidence', jsonb_build_array(jsonb_build_object('kind', 'chunk',
              'sourceVersionId', '71260000-0000-4000-8000-000000000002',
              'chunkId', '81260000-0000-4000-8000-000000000002',
@@ -154,12 +154,12 @@ select is(pg_temp.gate_after($$
   '30/10', '10 a failed result of a stale case is dropped as well');
 
 select is(pg_temp.gate_after($$ update public.eval_cases
-     set payload = jsonb_set(payload, '{expectedSource}', '"SYNTH-126 sourceVersionId:71260000-0000-4000-8000-0000000000ff"')
+     set payload = jsonb_set(payload, '{expectedSource}', '"DOC-126 sourceVersionId:71260000-0000-4000-8000-0000000000ff"')
    where expert_key = 'pub126-expert' and case_key = 'PG126-6' $$),
   '39/1', '11 a case naming a version that does not exist is not counted');
 
 select is(pg_temp.gate_after($$ update public.eval_cases
-     set payload = jsonb_set(payload, '{expectedSource}', '"SYNTH-126 sourceVersionId:unknown"')
+     set payload = jsonb_set(payload, '{expectedSource}', '"DOC-126 sourceVersionId:unknown"')
    where expert_key = 'pub126-expert' and case_key = 'PG126-6' $$),
   '39/1', '12 a malformed source reference is not counted');
 

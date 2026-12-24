@@ -8,11 +8,13 @@ import type { TenantContext } from "@/contracts/tenant-context";
 
 import {
   callModelGateway,
+  toRunAttemptAudits,
   type AttemptRecord,
   type GatewayCallResult,
   type GatewayDeps,
 } from "@/platform/gateway/call";
 
+import { createEvalAuditSink, wireEvalGateway, type EvalAuditSink } from "./eval-audit";
 import type { EvalCaseAskContext, EvalCaseAsker } from "./run";
 import type { EvalCaseObservation } from "./score";
 
@@ -31,6 +33,11 @@ export interface EvalGatewayAskerConfig {
    */
   runId: string;
   gatewayDeps: GatewayDeps;
+  /**
+   * The eval run's own audit sink (#832). When omitted, the asker creates one. Whatever
+   * `gatewayDeps.runAudit` holds is replaced, so eval calls never reach the production store.
+   */
+  evalAudit?: EvalAuditSink;
   /** Compose chain from the run's `chain_config.compose` when present. */
   composeChain?: readonly ProviderKey[];
   /**
@@ -72,9 +79,15 @@ export function gatewayResultToObservation(
     return { kind: "infrastructure_failure", providerKeysUsed };
   }
 
+  // #475: the chain position and tier label of the tier that answered, never a provider name.
+  const answeredTier = {
+    answeredChainPosition: result.chainPosition,
+    answeredCapabilityTier: result.capabilityTier,
+  };
+
   const parsed = result.parsed;
   if (parsed === undefined) {
-    return { kind: "absent", providerKeysUsed };
+    return { kind: "absent", providerKeysUsed, ...answeredTier };
   }
 
   return {
@@ -83,6 +96,7 @@ export function gatewayResultToObservation(
     refusalKey: parsed.refusalKey,
     providerKeysUsed,
     evidence: [],
+    ...answeredTier,
   };
 }
 
@@ -91,7 +105,13 @@ export function gatewayResultToObservation(
  * The gateway routes under the case's narrowed clearance; `runExpertEval` re-checks providers used.
  */
 export function createEvalGatewayAsker(config: EvalGatewayAskerConfig): EvalCaseAsker {
+  const sink =
+    config.evalAudit ??
+    createEvalAuditSink({ organisationId: config.context.organisationId, evalRunId: config.runId });
+  const deps = wireEvalGateway(config.gatewayDeps, sink);
+  const clock = deps.clock ?? Date.now;
   return async (ctx: EvalCaseAskContext) => {
+    sink.beginCase(ctx.evalCase.caseId, ctx.evalCase.dataClass);
     const result = await callModelGateway<EvalGatewayAnswer>(
       {
         context: config.context,
@@ -119,9 +139,27 @@ export function createEvalGatewayAsker(config: EvalGatewayAskerConfig): EvalCase
         tenantPolicy: ctx.clearance,
         chain: config.composeChain,
         outputSchema: EvalGatewayAnswer,
+        runAuditMeta: {
+          expertKey: ctx.evalCase.expertKey,
+          expertVersions: [ctx.expertVersion],
+          corpusGenerations: [],
+          policyRevision: config.context.policyRevision,
+          policyRevisionDelivered: config.context.policyRevision,
+        },
       },
-      config.gatewayDeps,
+      deps,
     );
+
+    // The gateway appends only on its success path. A failed call's attempts are recorded here, so
+    // every eval attempt is recorded with the eval run. Idempotent on attempt id.
+    const recordedAt = new Date(clock()).toISOString();
+    try {
+      for (const audit of toRunAttemptAudits(result.attempts, result.matrixRevision, recordedAt)) {
+        await sink.appendAttempt(config.context.organisationId, config.runId, audit);
+      }
+    } catch {
+      return { kind: "infrastructure_failure", providerKeysUsed: providerKeysFromAttempts(result.attempts) };
+    }
 
     return gatewayResultToObservation(result);
   };

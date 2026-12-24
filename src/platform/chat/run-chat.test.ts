@@ -1,12 +1,14 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { ChatRequest, ProgressEvent, type ProgressEvent as ProgressEventValue } from "@/contracts/chat";
 import type { EvidencePackEntry } from "@/platform/agents/compose";
+import { answerFingerprint, createInMemoryRunAuditStore, type RunAuditStore } from "@/platform/audit/run-audit";
 import { answered, failed, fakeAdapter } from "@/platform/gateway/gateway-fixtures";
 
 import {
   CHUNK_ONE,
   CONVERSATION_ID,
+  ORG_COMPANY1,
   RUN_ID,
   SOURCE_VERSION_PUBLIC,
   answeredFixture,
@@ -23,7 +25,7 @@ import {
 import type { ChatFrame } from "./envelope";
 import type { PreDeliveryState, RetrievalOutcome } from "./deps";
 import type { ChatRunDeps, ChatRunOutcome } from "./run-chat";
-import { prepareChat, runChat } from "./run-chat";
+import { AUDIT_CALL_TIMEOUT_MS, prepareChat, runChat } from "./run-chat";
 import { ServiceKey } from "@/contracts/keys";
 
 /**
@@ -73,7 +75,57 @@ interface Harness {
   adapterCalls: () => number;
   reservations: () => number;
   rechecks: unknown[];
+  audit: AuditSpy;
   run: (req?: ChatRequest) => Promise<ChatRunOutcome>;
+}
+
+/** What had already happened when an audit write was made: the order is the rule under test (D-9). */
+interface AuditWrite {
+  op: "append" | "commit" | "outcome";
+  detail: string;
+  storeCalls: string[];
+  answerFrames: number;
+}
+
+interface AuditSpy {
+  store: RunAuditStore;
+  inner: ReturnType<typeof createInMemoryRunAuditStore>;
+  writes: AuditWrite[];
+  of: (op: AuditWrite["op"]) => AuditWrite[];
+  ledger: (runId: string) => ReturnType<RunAuditStore["listAttempts"]>;
+}
+
+function auditSpy(store: RecordingStore, frames: ChatFrame[], options: { failCommit?: boolean } = {}): AuditSpy {
+  const inner = createInMemoryRunAuditStore(options);
+  const writes: AuditWrite[] = [];
+  const note = (op: AuditWrite["op"], detail: string) =>
+    writes.push({
+      op,
+      detail,
+      storeCalls: store.calls.map((call) => call.name),
+      answerFrames: frames.filter((frame) => frame.kind === "answer").length,
+    });
+  return {
+    inner,
+    writes,
+    of: (op) => writes.filter((write) => write.op === op),
+    ledger: (runId) => inner.listAttempts(ORG_COMPANY1, runId),
+    store: {
+      ...inner,
+      appendAttempt: async (organisationId, runId, attempt) => {
+        note("append", attempt.attemptId);
+        return inner.appendAttempt(organisationId, runId, attempt);
+      },
+      commit: async (input) => {
+        note("commit", input.answerStatus);
+        return inner.commit(input);
+      },
+      recordOutcome: async (organisationId, runId, outcome) => {
+        note("outcome", outcome);
+        return inner.recordOutcome(organisationId, runId, outcome);
+      },
+    },
+  };
 }
 
 function harness(
@@ -85,6 +137,7 @@ function harness(
     recheck?: ChatRunDeps["recheck"];
     /** What the search seam reports about its own lane, when a test needs other than the default. */
     retrieval?: Partial<Pick<RetrievalOutcome, "mode" | "diagnostics">>;
+    failAuditCommit?: boolean;
   } = {},
 ): Harness {
   const store = options.store ?? new RecordingStore();
@@ -96,8 +149,9 @@ function harness(
     mode: hasPacks ? "hybrid" : "lexical_only",
     ...options.retrieval,
   });
-  const gateway = options.scripts === undefined ? null : gatewayBundle(options.scripts);
   const frames: ChatFrame[] = [];
+  const audit = auditSpy(store, frames, { failCommit: options.failAuditCommit });
+  const gateway = options.scripts === undefined ? null : gatewayBundle(options.scripts, audit.store);
   const rechecks: unknown[] = [];
   const deps: ChatRunDeps = {
     store,
@@ -110,6 +164,7 @@ function harness(
       }),
     search,
     gateway: gateway?.bundle ?? null,
+    runAudit: audit.store,
     emit: (frame) => frames.push(frame),
     now: () => new Date("2026-11-13T09:00:00.000Z"),
     grants: async () => (options.withGrant === false ? [] : [{ expertKey: KEY, expertVersion: PROVISIONAL_VERSION, serviceKey: ServiceKey.parse("uav-compliance"), projectIds: [] }]),
@@ -123,6 +178,7 @@ function harness(
     adapterCalls: () => gateway?.adapterCalls() ?? 0,
     reservations: () => gateway?.meter.reserveCalls.length ?? 0,
     rechecks,
+    audit,
     run: (req?: ChatRequest) => runChat({ context: contextFor(), request: req ?? request() }, deps),
   };
 }
@@ -710,5 +766,306 @@ describe("a fault inside the pipeline delivers nothing that was in flight", () =
     expect(h.adapterCalls()).toBe(0);
     const wire = JSON.stringify(h.frames);
     expect(wire).not.toContain(COMPOSED_PHRASE);
+  });
+});
+
+describe("the run audit: chat commits once, after verification and before the answer (T-117 PR-7, #297 D-9)", () => {
+  const composing = () => ({ local_box: fakeAdapter("local_box", [answered(candidateJson(), "open-weights-alpha")]) });
+  const claimsOnWire = (frames: readonly ChatFrame[]) =>
+    frames.flatMap((frame) => (frame.kind === "answer" ? frame.answer.claims : []));
+
+  it("a composed answer: every attempt is in the ledger once, then one commit, then the write, then the frame", async () => {
+    // The first provider fails, so the run has a failed attempt as well as the one that answered.
+    const h = harness({
+      packs: evidencePack(),
+      scripts: {
+        local_box: fakeAdapter("local_box", [failed("server_error")]),
+        workers_ai: fakeAdapter("workers_ai", [answered(candidateJson(), "hosted-beta")]),
+      },
+    });
+    const outcome = await h.run();
+
+    expect(outcome).toMatchObject({ kind: "delivered", status: "answered", persisted: true });
+    if (outcome.kind !== "delivered") return;
+    const ledger = await h.audit.ledger(outcome.runId);
+    expect(ledger.map((attempt) => [attempt.providerKey, attempt.outcome])).toEqual([
+      ["local_box", "server_error"],
+      ["workers_ai", "answered"],
+    ]);
+    expect(h.reservations()).toBe(2);
+
+    const commits = h.audit.of("commit");
+    expect(commits).toHaveLength(1);
+    expect(commits[0]?.storeCalls).not.toContain("completeRun");
+    expect(commits[0]?.answerFrames).toBe(0);
+    // Every append came before the commit, which closes the ledger.
+    expect(h.audit.writes.findIndex((write) => write.op === "commit")).toBe(h.audit.of("append").length);
+
+    const committed = h.audit.inner.commits();
+    expect(committed).toHaveLength(1);
+    expect(committed[0]).toMatchObject({
+      organisationId: ORG_COMPANY1,
+      runId: outcome.runId,
+      conversationId: CONVERSATION_ID,
+      expertKey: KEY,
+      answerStatus: "answered",
+      policyRevision: 1,
+      policyRevisionDelivered: 1,
+      refusalMarker: null,
+    });
+    expect(committed[0]?.attempts).toHaveLength(2);
+    expect(committed[0]?.answerFingerprint).toMatch(/^[A-Za-z0-9:_-]{1,128}$/);
+    // The audit keeps a fingerprint, never the answer.
+    expect(JSON.stringify(committed[0])).not.toContain(COMPOSED_PHRASE);
+
+    // Exactly one `delivered` record, after the answer was stored.
+    expect(h.audit.of("outcome").map((write) => write.detail)).toEqual(["delivered"]);
+    expect(h.audit.of("outcome")[0]?.storeCalls).toContain("completeRun");
+  });
+
+  it("a failed audit commit delivers no claims, stores no answer and keeps the reservation; a resubmit gets nothing either", async () => {
+    const h = harness({ packs: evidencePack(), scripts: composing(), failAuditCommit: true });
+    const outcome = await h.run();
+
+    expect(outcome).toMatchObject({ kind: "audit_failure", reason: "persist_failed" });
+    expect(h.adapterCalls()).toBe(1);
+    expect(h.store.calls.map((call) => call.name)).not.toContain("completeRun");
+    expect(h.store.completed).toEqual([]);
+    const frame = answerFrame(h.frames);
+    expect(frame.persisted).toBe(false);
+    expect(frame.answer.status).toBe("unavailable");
+    expect(claimsOnWire(h.frames)).toEqual([]);
+    expect(JSON.stringify(h.frames)).not.toContain(COMPOSED_PHRASE);
+    // Tried in case only the commit's reply was lost; the store refuses it, because nothing was committed.
+    expect(h.audit.of("outcome").map((write) => write.detail)).toEqual(["withheld"]);
+    // The model ran and was paid for: the reservation stays settled, never released.
+    expect(h.reservations()).toBe(1);
+    const meterEvents = (h.deps.gateway?.meter as unknown as { events: string[] }).events;
+    expect(meterEvents.filter((event) => event.startsWith("reconcile:")).map((event) => event.split(":")[1])).toEqual(["settled"]);
+
+    // The same idempotencyKey and conversationId again: the run exists, unfinished (#605).
+    if (outcome.kind !== "audit_failure") return;
+    h.store.answers.startRun = { ok: true, value: outcome.runId };
+    h.frames.length = 0;
+    const again = await h.run();
+    expect(again).toMatchObject({ kind: "delivered", status: "unavailable", persisted: false });
+    expect(claimsOnWire(h.frames)).toEqual([]);
+    expect(JSON.stringify(h.frames)).not.toContain(COMPOSED_PHRASE);
+    expect(h.store.completed).toEqual([]);
+    expect(h.adapterCalls()).toBe(1);
+  });
+
+  it("the commit carries the facts of the run: skipped providers, verifier route, matrix revision, class and fingerprint", async () => {
+    const h = harness({
+      packs: [packOf(CHUNK_ONE, SOURCE_VERSION_PUBLIC, CHUNK_TEXT, "client_confidential")],
+      scripts: {
+        local_box: fakeAdapter("local_box", [answered(candidateJson(), "open-weights-alpha")]),
+        workers_ai: fakeAdapter("workers_ai", [answered(candidateJson(), "hosted-beta")]),
+        claude: fakeAdapter("claude", [answered(candidateJson(), "hosted-gamma")]),
+      },
+    });
+    const outcome = await h.run();
+
+    expect(outcome).toMatchObject({ kind: "delivered", status: "answered", persisted: true });
+    if (outcome.kind !== "delivered" || outcome.audit === null) throw new Error("expected a composed run");
+    // Workers AI is not cleared for this class, so there is a skip to record, and Claude could verify.
+    expect(outcome.audit.composeSkipped).toContainEqual(expect.objectContaining({ providerKey: "workers_ai" }));
+    expect(outcome.audit.verifierRoute?.eligible.map((entry) => entry.providerKey)).toEqual(["claude"]);
+    expect(h.audit.inner.commits()).toEqual([
+      expect.objectContaining({
+        composeSkipped: outcome.audit.composeSkipped,
+        verifierRoute: outcome.audit.verifierRoute,
+        matrixRevision: "7",
+        dataClass: "client_confidential",
+        answerFingerprint: answerFingerprint(JSON.stringify(h.store.completed[0])),
+      }),
+    ]);
+    // The gateway appended the attempt before it returned the text, and chat stated it again.
+    const attemptId = `${outcome.runId}:1:compose`;
+    expect(h.audit.of("append").map((write) => write.detail)).toEqual([attemptId, attemptId]);
+  });
+
+  it("a commit whose reply is lost is followed by a withheld record, so the audit does not end at answered", async () => {
+    const h = harness({ packs: evidencePack(), scripts: composing() });
+    const commit = h.audit.store.commit;
+    h.audit.store.commit = async (input) => {
+      await commit(input);
+      throw new Error("synthetic connection reset after the write");
+    };
+    const outcome = await h.run();
+
+    expect(outcome).toMatchObject({ kind: "audit_failure", reason: "persist_failed" });
+    if (outcome.kind !== "audit_failure") return;
+    expect(h.audit.inner.commits()).toHaveLength(1);
+    expect(h.audit.of("outcome").map((write) => write.detail)).toEqual(["withheld"]);
+    // Recorded, not only attempted: the store now refuses the opposite outcome.
+    expect(await h.audit.inner.recordOutcome(ORG_COMPANY1, outcome.runId, "delivered")).toEqual({ ok: false, reason: "outcome_conflict" });
+    expect(h.store.completed).toEqual([]);
+    expect(claimsOnWire(h.frames)).toEqual([]);
+  });
+
+  it.each(["appendAttempt", "commit"] as const)("a hung %s ends the turn as a failed audit instead of holding the stream open", async (method) => {
+    const h = harness({ packs: evidencePack(), scripts: composing() });
+    h.deps.auditTimeoutMs = 20;
+    h.audit.store[method] = () => new Promise<never>(() => undefined);
+    const outcome = await h.run();
+
+    expect(outcome).toMatchObject({ kind: "audit_failure", reason: "persist_failed" });
+    expect(answerFrame(h.frames).persisted).toBe(false);
+    expect(h.store.completed).toEqual([]);
+    expect(claimsOnWire(h.frames)).toEqual([]);
+  });
+
+  it("a hung outcome record does not hold back an answer that is already stored", async () => {
+    const h = harness({ packs: evidencePack(), scripts: composing() });
+    h.deps.auditTimeoutMs = 20;
+    h.audit.store.recordOutcome = () => new Promise<never>(() => undefined);
+    const outcome = await h.run();
+
+    expect(outcome).toMatchObject({ kind: "delivered", status: "answered", persisted: true });
+    expect(answerFrame(h.frames).persisted).toBe(true);
+  });
+
+  it("an attempt that cannot be appended is a failed audit: no commit, no stored answer, no claims", async () => {
+    const h = harness({
+      packs: evidencePack(),
+      scripts: { local_box: fakeAdapter("local_box", [failed("server_error")]) },
+    });
+    h.audit.store.appendAttempt = async () => {
+      throw new Error("synthetic ledger outage");
+    };
+    const outcome = await h.run();
+
+    expect(outcome).toMatchObject({ kind: "audit_failure", reason: "persist_failed" });
+    expect(h.audit.of("commit")).toEqual([]);
+    expect(h.store.completed).toEqual([]);
+    expect(claimsOnWire(h.frames)).toEqual([]);
+  });
+
+  it("a chain where every provider fails leaves one ledger row per spent reservation", async () => {
+    const h = harness({
+      packs: evidencePack(),
+      scripts: {
+        local_box: fakeAdapter("local_box", [failed("server_error")]),
+        workers_ai: fakeAdapter("workers_ai", [failed("server_error", true)]),
+        claude: fakeAdapter("claude", [failed("timeout", true)]),
+      },
+    });
+    const outcome = await h.run();
+
+    expect(outcome).toMatchObject({ kind: "delivered", status: "unavailable", persisted: true });
+    if (outcome.kind !== "delivered") return;
+    const ledger = await h.audit.ledger(outcome.runId);
+    expect(h.reservations()).toBe(3);
+    const reserved = (h.deps.gateway?.meter as unknown as { reserveCalls: Array<{ attemptId: string }> }).reserveCalls;
+    expect(ledger.map((attempt) => attempt.attemptId).sort()).toEqual(reserved.map((call) => call.attemptId).sort());
+    expect(ledger.map((attempt) => attempt.reconciled)).toEqual(["released", "ambiguous", "ambiguous"]);
+    expect(h.audit.inner.commits()).toEqual([expect.objectContaining({ answerStatus: "unavailable" })]);
+  });
+
+  it("a no-evidence refusal is committed with a refusal marker and no attempt", async () => {
+    const h = harness({ packs: [], scripts: composing() });
+    const outcome = await h.run();
+
+    expect(outcome).toMatchObject({ kind: "delivered", status: "refused", persisted: true });
+    expect(h.adapterCalls()).toBe(0);
+    expect(h.audit.of("commit")[0]?.storeCalls).not.toContain("completeRun");
+    expect(h.audit.inner.commits()).toEqual([
+      expect.objectContaining({ answerStatus: "refused", refusalMarker: "no_evidence", attempts: [], matrixRevision: null }),
+    ]);
+    expect(h.audit.of("outcome").map((write) => write.detail)).toEqual(["delivered"]);
+  });
+
+  it("a write the database refuses after the commit is recorded as withheld, and no claims are delivered", async () => {
+    const store = new RecordingStore();
+    store.answers.completeRun = { ok: false, kind: "refused", detail: "chat_complete_run_v1:42501" };
+    const h = harness({ packs: evidencePack(), store, scripts: composing() });
+    const outcome = await h.run();
+
+    expect(outcome).toMatchObject({ kind: "store_failure", stage: "complete" });
+    expect(h.audit.inner.commits()).toHaveLength(1);
+    expect(h.audit.of("outcome").map((write) => write.detail)).toEqual(["withheld"]);
+    expect(claimsOnWire(h.frames)).toEqual([]);
+    expect(JSON.stringify(h.frames)).not.toContain(COMPOSED_PHRASE);
+  });
+
+  it.each([
+    ["a policy revision bump", { policyRevision: 2, tenantOn: true }, "refused", 2],
+    ["a tenant switched off", { policyRevision: 1, tenantOn: false }, "unavailable", 1],
+    ["an unreadable re-check", null, "unavailable", 1],
+  ] as const)("a run withheld by the final access check (%s) is committed as permission_denied, then withheld (#810 E1)", async (_label, state, status, delivered) => {
+    const h = harness({
+      packs: evidencePack(),
+      scripts: composing(),
+      recheck: async () => {
+        if (state === null) throw new Error("synthetic re-check outage");
+        return state;
+      },
+    });
+    await h.run();
+
+    expect(h.audit.inner.commits()).toEqual([
+      expect.objectContaining({ answerStatus: status, refusalMarker: "permission_denied", policyRevisionDelivered: delivered }),
+    ]);
+    expect(h.audit.of("commit")[0]?.answerFrames).toBe(0);
+    expect(h.audit.of("outcome").map((write) => write.detail)).toEqual(["withheld"]);
+    expect(h.audit.of("outcome")[0]?.answerFrames).toBe(0);
+    expect(h.store.completed).toEqual([]);
+    expect(claimsOnWire(h.frames)).toEqual([]);
+  });
+
+  it("a budget refusal is committed as budget_exhausted, and a ledger outage stays provider_unavailable (#810 E2)", async () => {
+    const refused = harness({ packs: evidencePack() });
+    const refusedGateway = gatewayBundle(composing(), refused.audit.store);
+    refusedGateway.meter.reserveRefuses = true;
+    await runChat({ context: contextFor(), request: request() }, { ...refused.deps, gateway: refusedGateway.bundle });
+    expect(refusedGateway.adapterCalls()).toBe(0);
+    expect(refused.audit.inner.commits()).toEqual([
+      expect.objectContaining({ answerStatus: "unavailable", refusalMarker: "budget_exhausted" }),
+    ]);
+
+    const outage = harness({ packs: evidencePack() });
+    const outageGateway = gatewayBundle(composing(), outage.audit.store);
+    outageGateway.meter.reserveThrows = true;
+    await runChat({ context: contextFor(), request: request() }, { ...outage.deps, gateway: outageGateway.bundle });
+    expect(outage.audit.inner.commits()).toEqual([
+      expect.objectContaining({ answerStatus: "unavailable", refusalMarker: "provider_unavailable" }),
+    ]);
+  });
+
+  it("a run refused because no gateway is set up is committed too (#810 E3)", async () => {
+    const h = harness({ packs: evidencePack() });
+    const outcome = await h.run();
+
+    expect(outcome).toMatchObject({ kind: "delivered", status: "unavailable", persisted: true });
+    expect(h.audit.of("commit")[0]?.storeCalls).not.toContain("completeRun");
+    expect(h.audit.inner.commits()).toEqual([
+      expect.objectContaining({ answerStatus: "unavailable", refusalMarker: "provider_unavailable", attempts: [] }),
+    ]);
+    expect(h.audit.of("outcome").map((write) => write.detail)).toEqual(["delivered"]);
+  });
+
+  it("an audit call is given five seconds by default (#810 N5)", async () => {
+    expect(AUDIT_CALL_TIMEOUT_MS).toBe(5_000);
+    const h = harness({ packs: evidencePack(), scripts: composing() });
+    const timers = vi.spyOn(globalThis, "setTimeout");
+    try {
+      await h.run();
+      expect(timers.mock.calls.some((call) => call[1] === 5_000)).toBe(true);
+    } finally {
+      timers.mockRestore();
+    }
+  });
+
+  it("no outcome is recorded when the reply to saving the answer is lost (#810 E4)", async () => {
+    const store = new RecordingStore();
+    store.answers.completeRun = { ok: false, kind: "backend", detail: "chat_complete_run_v1:08006" };
+    const h = harness({ packs: evidencePack(), store, scripts: composing() });
+    const outcome = await h.run();
+
+    expect(outcome).toMatchObject({ kind: "store_failure", stage: "complete", failure: "backend" });
+    expect(h.audit.inner.commits()).toHaveLength(1);
+    expect(h.audit.of("outcome")).toEqual([]);
+    expect(claimsOnWire(h.frames)).toEqual([]);
   });
 });

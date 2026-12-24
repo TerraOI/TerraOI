@@ -1,11 +1,11 @@
 -- #817 part 2 (T-312, ADR-0023): a source recorded as synthetic does not count toward pilot-entry numbers.
 -- Migration: 20261223221000_publish_gate_current_synthetic_sources.sql. Written first.
--- Fixture: a synthetic expert. Cases 1-5 name source 1, 6-10 name source 1 by fixture label only, 11-40 name
--- source 2. a2 is company1's reviewer. All text is synthetic (AGENTS.md §4.7).
+-- Fixture: a synthetic expert. Cases 1-5 name source 1 by version id, 6-10 name a SYNTH-* label only, 11-40
+-- name source 2, which stands for an ordinary company document. a2 is company1's reviewer. All text is synthetic (AGENTS.md §4.7).
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(25);
+select plan(31);
 
 create function pg_temp.gate(p_check text) returns numeric language sql as $$
   select g.actual from toi_control.expert_publish_gate_v1(
@@ -142,7 +142,7 @@ select ('c1270000-0000-4000-8000-' || lpad(i::text, 12, '0'))::uuid,
            'expectedSource', 'SYNTH-127-ONE page:1',
            'expectedFixtures', jsonb_build_array('SYNTH-127-ONE'))
          else jsonb_build_object('isolationBait', i between 26 and 30, 'citationRequired', false,
-           'expectedSource', 'SYNTH-127-TWO sourceVersionId:71270000-0000-4000-8000-000000000002')
+           'expectedSource', 'DOC-127-TWO sourceVersionId:71270000-0000-4000-8000-000000000002')
        end,
        '00000000-0000-4000-8000-0000000000a1', 'builder-agent', '2026-12-23',
        '00000000-0000-4000-8000-0000000000a2', now()
@@ -159,8 +159,8 @@ select '11111111-1111-4111-8111-111111111111', 'd1270000-0000-4000-8000-00000000
   from public.eval_cases c
  where c.expert_key = 'pub127-expert';
 
-select is(pg_temp.gate_after('select 1'), '40/0',
-  '7 control: with no synthetic marker, the 40 cases are counted');
+select is(pg_temp.gate_after('select 1'), '35/5',
+  '7 before any document is registered, only the 5 cases that name a SYNTH-* label are left out');
 
 -- ---------------------------------------------------------------- 8-12 recording a source as synthetic
 select is(pg_temp.gate_after($$ select toi_control.mark_synthetic_source_v1(
@@ -220,7 +220,7 @@ select is(pg_temp.gate_after($$ update public.eval_results
 select is(pg_temp.gate_after($$ update public.eval_cases
      set payload = jsonb_set(payload, '{expectedSource}', '"SYNTH-127-ONEX page:1"')
    where expert_key = 'pub127-expert' and case_key = 'PG127-11' $$),
-  '30/10', '20 a longer label that only starts with a synthetic fixture label is not that label');
+  '29/11', '20 a SYNTH-* label with no registered document is left out too (the drafts named on #860)');
 
 -- ---------------------------------------------------------------- 21-24 the marker is not cleared by a later version
 insert into public.source_versions (id, organisation_id, source_id, collection_id, version_number, uploaded_by,
@@ -258,6 +258,49 @@ select is(
   (select count(*)::int from toi_control.synthetic_sources
     where source_id = '62270000-0000-4000-8000-000000000001'),
   0, '25 a later version of a synthetic source does not mark the same bytes in another tenant');
+
+-- ---------------------------------------------------------------- 26-28 what counts as a SYNTH-* label
+select is(pg_temp.gate_after($$ update public.eval_cases
+     set payload = jsonb_set(payload, '{expectedSource}', '"DOC-PHOTOSYNTH-11 page:1"')
+   where expert_key = 'pub127-expert' and case_key = 'PG127-11' $$),
+  '30/10', '26 a word that only contains SYNTH- is not a synthetic label');
+select is(pg_temp.gate_after($$ update public.eval_cases
+     set payload = payload || '{"projectScope": "synth-tenant-wide"}'
+   where expert_key = 'pub127-expert' and case_key = 'PG127-11' $$),
+  '30/10', '27 a lower-case project scope is not a synthetic label');
+select is(pg_temp.gate_after($$ update public.eval_cases
+     set payload = '{"isolationBait": true, "expectedEvidence": [], "expectedFixtures": ["SYNTH-C2-127-LOG"]}'
+   where expert_key = 'pub127-expert' and case_key = 'PG127-26' $$),
+  '29/11', '28 a bait case that names only another tenant''s synthetic document is left out');
+
+-- ---------------------------------------------------------------- 29-30 the run a case was derived from
+insert into public.conversations (id, organisation_id, user_id, project_id, expert_key) values
+  ('a1270000-0000-4000-8000-000000000001', '11111111-1111-4111-8111-111111111111',
+   '00000000-0000-4000-8000-0000000000a1', null, 'uav-doc-expert');
+insert into public.agent_runs (id, organisation_id, conversation_id, requested_by, idempotency_key, expert_key,
+                               status, data_class, policy_revision, completed_at) values
+  ('b1270000-0000-4000-8000-000000000001', '11111111-1111-4111-8111-111111111111', 'a1270000-0000-4000-8000-000000000001',
+   '00000000-0000-4000-8000-0000000000a1', 'idem-127-1', 'uav-doc-expert', 'answered', 'public', 1, now()),
+  ('b1270000-0000-4000-8000-000000000002', '11111111-1111-4111-8111-111111111111', 'a1270000-0000-4000-8000-000000000001',
+   '00000000-0000-4000-8000-0000000000a1', 'idem-127-2', 'uav-doc-expert', 'answered', 'public', 1, now());
+insert into public.agent_run_evidence (organisation_id, run_id, claim_id, evidence_kind,
+                                       source_version_id, chunk_id, quoted_text, data_class) values
+  ('11111111-1111-4111-8111-111111111111', 'b1270000-0000-4000-8000-000000000001', 'claim-1', 'chunk',
+   '71270000-0000-4000-8000-000000000001', '81270000-0000-4000-8000-000000000001', 'Synthetic 127', 'public'),
+  ('11111111-1111-4111-8111-111111111111', 'b1270000-0000-4000-8000-000000000002', 'claim-1', 'chunk',
+   '71270000-0000-4000-8000-000000000002', '81270000-0000-4000-8000-000000000002', 'Synthetic 127', 'public');
+select is(pg_temp.gate_after($$ update public.eval_cases
+     set derived_from_run_id = 'b1270000-0000-4000-8000-000000000001'
+   where expert_key = 'pub127-expert' and case_key = 'PG127-12' $$),
+  '29/11', '29 a case derived from a run that cited a synthetic source is left out');
+select is(pg_temp.gate_after($$ update public.eval_cases
+     set derived_from_run_id = 'b1270000-0000-4000-8000-000000000002'
+   where expert_key = 'pub127-expert' and case_key = 'PG127-12' $$),
+  '30/10', '30 control: a case derived from a run that cited an ordinary source still counts');
+
+-- ---------------------------------------------------------------- 31 the label is required
+select is(pg_temp.try_sql($$ select toi_control.register_synthetic_content_v1(repeat('1275', 16), null, 'x') $$),
+  '22023', '31 synthetic content cannot be registered without its fixture label');
 
 select * from finish();
 rollback;

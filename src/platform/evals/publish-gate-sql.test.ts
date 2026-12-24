@@ -1,5 +1,5 @@
 import { readFileSync, readdirSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
@@ -20,6 +20,16 @@ function newestBody(signatureStart: string): string {
   const body = bodies.at(-1);
   if (body === undefined) throw new Error(`no migration defines ${signatureStart}`);
   return body;
+}
+
+function newestSynthetic(): string {
+  const all = readdirSync(MIGRATIONS)
+    .filter((name) => name.endsWith(".sql"))
+    .sort()
+    .map((name) => readFileSync(join(MIGRATIONS, name), "utf8"))
+    .flatMap((sql) => sql.split(/create (?:or replace )?function toi_control\.eval_case_depends_on_synthetic_v1\(/).slice(1))
+    .map((rest) => rest.split("$$")[1]);
+  return all.at(-1) ?? "";
 }
 
 describe("the SQL publication gate and evaluatePublishGate (F36, §14.1)", () => {
@@ -44,6 +54,30 @@ describe("the SQL publication gate and evaluatePublishGate (F36, §14.1)", () =>
     const body = newestBody("toi_control.expert_publish_gate_v1(");
     expect(body).toMatch(/and public\.eval_case_sources_current\(c\.id\) is true/);
     expect(body).toMatch(/and toi_control\.eval_case_depends_on_synthetic_v1\(c\.id\) is false/);
+  });
+
+  it("leaves out every committed draft, because each names a SYNTH-* label (#860)", () => {
+    const pattern = /c\.payload::text ~ '([^']+)'/.exec(newestSynthetic())?.[1];
+    if (pattern === undefined) throw new Error("the synthetic rule no longer matches labels in the payload");
+    const label = new RegExp(pattern);
+    // Case columns, not payload: a label only there would not be seen by the gate.
+    const columns = ["caseId", "expertKey", "status", "origin", "caseType", "question", "dataClass", "draftedBy", "draftedOn"];
+    const counted: string[] = [];
+    const seen: string[] = [];
+    for (const expert of ["uav-expert", "gpr-expert"]) {
+      const dir = join(process.cwd(), "evals", expert, "drafts");
+      for (const name of readdirSync(dir).filter((file) => file.endsWith(".json"))) {
+        const draft = JSON.parse(readFileSync(join(dir, name), "utf8")) as Record<string, unknown>;
+        const payload = Object.fromEntries(Object.entries(draft).filter(([key]) => !columns.includes(key)));
+        seen.push(basename(name, ".json"));
+        if (!label.test(JSON.stringify(payload))) counted.push(basename(name, ".json"));
+      }
+    }
+    expect(counted).toEqual([]);
+    // The eight the owner named: their documents do not exist, so registering content cannot reach them.
+    expect(seen).toEqual(
+      expect.arrayContaining(["GPR-E012", "GPR-E041", "GPR-E044", "GPR-E045", "GPR-E046", "UAV-E022", "UAV-E041", "UAV-E045"]),
+    );
   });
 
   it("keeps the two unrecorded facts null and grants no role execute on the gate (#817)", () => {

@@ -20,6 +20,7 @@ import {
   provisionalExpert,
   provisionalReleases,
 } from "@/platform/chat/chat-fixtures";
+import { createInMemoryRunAuditStore } from "@/platform/audit/run-audit";
 import type { GatewayBundle } from "@/platform/chat/deps";
 import { chatRequest, type ChatHandled, type ChatHttpDeps } from "@/platform/chat/http";
 import { CHAT_RPCS } from "@/platform/chat/store";
@@ -314,7 +315,7 @@ beforeAll(async () => {
   const production = buildChatHttpDeps(env, { hostOptions: {} });
   const config = testConfiguration({ endpoints: M1_ENDPOINTS });
   const adapters = registryOf(loopbackAdapter("local_box", () => providerBase), loopbackAdapter("workers_ai", () => providerBase));
-  const bundle = (): GatewayBundle => ({ config, adapters, health, meter: meter as unknown as MeterPort, providerSwitches: allProvidersOn() });
+  const bundle = (): GatewayBundle => ({ config, adapters, health, meter: meter as unknown as MeterPort, providerSwitches: allProvidersOn(), runAudit: createInMemoryRunAuditStore() });
   deps = {
     ...production,
     session: buildSessionReader(env, {}, ports),

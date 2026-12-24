@@ -112,9 +112,16 @@ function CaseCard({
   const outcomeRef = useRef<HTMLParagraphElement>(null);
   const reasonMissing = state.kind === "error" && state.field === "reason";
 
-  // The buttons are disabled while a decision is sent, which drops focus: give it back to the outcome.
+  // A missing reason always takes focus. After a decision, the outcome takes it only when focus
+  // has fallen to the page body, so a reviewer who moved elsewhere keeps that focus (#836, #849 B1).
   useEffect(() => {
-    if (state.kind === "error" || state.kind === "done") (reasonMissing ? reasonRef : outcomeRef).current?.focus();
+    if (reasonMissing) {
+      reasonRef.current?.focus();
+      return;
+    }
+    if (state.kind !== "error" && state.kind !== "done") return;
+    if (document.activeElement !== null && document.activeElement !== document.body) return;
+    outcomeRef.current?.focus();
   }, [state, reasonMissing]);
 
   async function decide(input: CaseReviewDecision) {
