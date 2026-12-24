@@ -29,6 +29,7 @@ import type {
 } from "./adapters";
 import type { GatewayConfiguration } from "./config";
 import type { HealthWriter } from "./circuit";
+import { estimateInputUnits } from "./input-estimate";
 import { hasRepeatedKey } from "./json-keys";
 import type { ProviderSwitchReader, ProviderSwitchState } from "./provider-switch";
 import {
@@ -53,15 +54,6 @@ import {
 /** Employee-visible. Names no provider, model, tenant or reason an employee could probe with (§9.3). */
 export const UNAVAILABLE_MESSAGE =
   "The assistant could not answer this question right now. Please try again shortly.";
-
-/** A conservative pre-call estimate in units, so free-tier exhaustion is predicted, not discovered (§12.3). */
-function estimateInputUnits(messages: readonly ModelMessage[]): number {
-  const chars = messages.reduce(
-    (total, message) => total + message.text.length,
-    0,
-  );
-  return Math.ceil((chars / 4) * 1.1);
-}
 
 export interface MeterPort {
   /** F19 reservation before the call. Throwing means the authority is unavailable → fail closed. */
@@ -491,7 +483,7 @@ export async function callModelGateway<T>(
 
   if (decision.eligible.length === 0) return fail("no_eligible_provider");
 
-  const maxInputUnits = estimateInputUnits(input.messages);
+  const maxInputUnits = estimateInputUnits(input.messages.map((message) => message.text));
   let previousPosition: number | undefined;
   let advanceReason: TierChangeReason | undefined;
 
@@ -772,6 +764,16 @@ async function reconcile(
 ): Promise<boolean> {
   const usage = outcome.ok ? outcome.usage : undefined;
   const outcomeKind = usage === undefined ? whenUnknown : "settled";
+  const reservedInputUnits = attempt.reservedUnits.maxInputUnits;
+  if (usage !== undefined && usage.inputUnits > reservedInputUnits) {
+    // #637: the estimate was too low for this text. Numbers and names only, never the text.
+    console.error("gateway input estimate too low", {
+      providerKey: attempt.providerKey,
+      model: attempt.model,
+      reservedInputUnits,
+      reportedInputUnits: usage.inputUnits,
+    });
+  }
   try {
     await deps.meter.reconcile({
       attemptId: attempt.attemptId,

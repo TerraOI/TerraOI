@@ -94,3 +94,10 @@ configured `cooldownMs` when it names none. A reached Claude spend limit, whethe
 two documented 400s ([#636](https://github.com/TerraOI/TerraOI/issues/636)), is held for one hour at a
 time. A later success clears the mark. The mark lives in the isolate, like the circuit.
 Reservations, actual usage and which tier answered go to the run audit — never into `Answer`.
+
+Input units are estimated by one function, `src/platform/gateway/input-estimate.ts`
+([#637](https://github.com/TerraOI/TerraOI/issues/637)): four ASCII letters or spaces count as one
+unit, every other character counts as one, plus 10%. It feeds the reservation and the free-allowance
+prediction. It is an estimate, not a guaranteed maximum: when a provider reports more input units than
+were reserved, the gateway logs `gateway input estimate too low` with the provider, the model and both
+numbers, and no text. If that happens regularly, raise the rate.
