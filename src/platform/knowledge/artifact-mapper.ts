@@ -315,8 +315,11 @@ function rowGroupArtifact(
 
 /**
  * One artifact per cell. Over `MAX_ARTIFACTS` cells (#534), one per row, under its headers and a range
- * locator such as `Sheet2!A7:J7`, or per few consecutive rows when that is still too much. A sheet no
- * grouping fits keeps one artifact per cell, and the set is refused.
+ * locator such as `Sheet2!A7:J7`, or per few consecutive rows when that is still too much. When no
+ * grouping fits, the result is one artifact per cell and the set is refused. That happens to a sheet
+ * whose cells are very scattered, and to a dense wide one: every artifact repeats its headers, and
+ * `MAX_ROWS_CHARS` keeps wide rows from sharing one, so 200 rows by 200 columns with 30-character
+ * headers pass `MAX_TOTAL_BODY_CHARS`.
  */
 export function mapXlsxCellsToArtifacts(cells: readonly XlsxCell[], notes: readonly string[] = []): MappedArtifact[] {
   const headers = new Map<string, LocatorHeader>();

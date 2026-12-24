@@ -285,8 +285,8 @@ describe("office files over 2,000 cells or paragraphs extract and index (#534)",
     return chunks;
   }
 
-  /** `count` cells, ten to a row, row 1 being the headers; each value names its own cell. */
-  function sheetOf(count: number): { bytes: Uint8Array; cells: { column: string; row: number; value: string }[] } {
+  /** `count` cells, ten to a row, row 1 being the headers; each value names its own cell. `tail` is XML after them. */
+  function sheetOf(count: number, tail = "", moreSheets: { name: string; body: string }[] = []): { bytes: Uint8Array; cells: { column: string; row: number; value: string }[] } {
     const cells = Array.from({ length: count }, (_, i) => {
       const column = COLUMNS[i % 10] ?? "";
       const row = Math.floor(i / 10) + 1;
@@ -300,7 +300,8 @@ describe("office files over 2,000 cells or paragraphs extract and index (#534)",
     }
     const bytes = buildStoredZip([
       { name: "[Content_Types].xml", body: "<Types/>" },
-      { name: "xl/worksheets/sheet1.xml", body: `<worksheet><sheetData>${rows.join("")}</sheetData></worksheet>` },
+      { name: "xl/worksheets/sheet1.xml", body: `<worksheet><sheetData>${rows.join("")}${tail}</sheetData></worksheet>` },
+      ...moreSheets,
     ]);
     return { bytes, cells };
   }
@@ -336,6 +337,58 @@ describe("office files over 2,000 cells or paragraphs extract and index (#534)",
       return !found?.text.includes(c.value) || !found.header.includes(`Header ${c.column}`);
     });
     expect(lost).toEqual([]);
+  });
+
+  // A cap that stops the extractor drops cells. Grouping must not turn that into a complete-looking source.
+  describe("a workbook the extractor cut short", () => {
+    async function extract(bytes: Uint8Array) {
+      const result = await createCloudExtractor().extract({ payload: BASE_PAYLOAD, bytes });
+      // A count, not the set, so a failure prints a few lines.
+      return result.outcome === "extracted" ? { ...result, artifacts: result.artifacts.length } : result;
+    }
+    const refusedWith = (...notes: string[]) => ({
+      outcome: "unsupported",
+      reason: "unsupported_document",
+      notes: ["workbook_sheet_list_missing", ...notes],
+    });
+    /** One step of the 1,000,000-element scan budget each, and no cell. */
+    const SCANNED_OUT = "<row/>".repeat(1_000_000);
+    const LAST_ROW = `<row r="9999"><c r="A9999"><v>1</v></c></row>`;
+
+    it("extracts a workbook of exactly 50,000 cells, every cell kept", async () => {
+      const { bytes, cells } = sheetOf(50_000);
+      const artifacts = await extracted(bytes);
+      const kept = new Set(artifacts.flatMap((a) => a.bodyText.split(/\s*[|\n]\s*/)));
+      expect(cells.filter((c) => !kept.has(c.value))).toEqual([]);
+      expect(artifacts.flatMap((a) => a.notes ?? [])).not.toContain("cell_cap_reached");
+    }, 30_000);
+
+    it("refuses a workbook of 50,001 cells and keeps the note", async () => {
+      expect(await extract(sheetOf(50_001).bytes)).toEqual(refusedWith("cell_cap_reached"));
+    }, 30_000);
+
+    it("refuses a workbook over 2,000 cells whose scan budget ran out", async () => {
+      expect(await extract(sheetOf(LIMIT + 1, SCANNED_OUT + LAST_ROW).bytes)).toEqual(refusedWith("scan_cap_reached"));
+    }, 30_000);
+
+    it("still accepts one at 2,000 cells, with the note on every artifact", async () => {
+      const artifacts = await extracted(sheetOf(LIMIT, SCANNED_OUT + LAST_ROW).bytes);
+      expect(artifacts).toHaveLength(LIMIT);
+      expect(artifacts.every((a) => a.notes?.includes("scan_cap_reached"))).toBe(true);
+    }, 30_000);
+
+    it("refuses a workbook over 2,000 cells with sheets past the sheet cap", async () => {
+      const more = Array.from({ length: 256 }, (_, i) => ({
+        name: `xl/worksheets/sheet${i + 2}.xml`,
+        body: `<worksheet><sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData></worksheet>`,
+      }));
+      expect(await extract(sheetOf(LIMIT, "", more).bytes)).toEqual(refusedWith("sheet_cap_reached"));
+    });
+
+    it("refuses a workbook over 2,000 cells with a cell cut at the CDATA cap", async () => {
+      const cut = `<row r="9999"><c r="A9999" t="inlineStr"><is><t>x</t><t>${"<![CDATA[y]]>".repeat(129)}</t></is></c></row>`;
+      expect(await extract(sheetOf(LIMIT, cut).bytes)).toEqual(refusedWith("cdata_cap_reached"));
+    });
   });
 
   const heading = (text: string) => `<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`;
