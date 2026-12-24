@@ -24,6 +24,7 @@ import {
   searchReturning,
   provisionalReleases,
 } from "@/platform/chat/chat-fixtures";
+import { createInMemoryRunAuditStore } from "@/platform/audit/run-audit";
 import type { GatewayBundle } from "@/platform/chat/deps";
 import { chatRequest, type ChatHttpDeps } from "@/platform/chat/http";
 
@@ -224,7 +225,7 @@ function loopbackGateway(): GatewayBundle {
     adapters: registryOf(...PROVIDERS.map(loopbackAdapter)),
     health: new CircuitBook(config.circuit),
     meter: recordingMeter() as unknown as MeterPort,
-    providerSwitches: allProvidersOn(),
+    providerSwitches: allProvidersOn(), runAudit: createInMemoryRunAuditStore(),
   };
 }
 

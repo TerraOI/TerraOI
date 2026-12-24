@@ -151,3 +151,31 @@ describe("CaseReview (T-303)", () => {
     expect(screen.getByText(/No cases are waiting/)).toBeTruthy();
   });
 });
+
+describe("CaseReview focus and blocked cases (T-303 page)", () => {
+  it("moves focus to the outcome, and to the reason field when the reason is missing", async () => {
+    setup(ok);
+    fireEvent.click(screen.getByRole("button", { name: "Reject" }));
+    const reason = screen.getByLabelText("Reason for rejecting");
+    await waitFor(() => expect(document.activeElement).toBe(reason));
+    expect(reason.getAttribute("aria-invalid")).toBe("true");
+    const describedBy = reason.getAttribute("aria-describedby")?.split(" ") ?? [];
+    expect(describedBy.map((id) => document.getElementById(id)?.textContent).join(" ")).toContain("Give a reason");
+
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(document.activeElement?.textContent).toBe("Approved."));
+  });
+
+  it("moves focus to the error when the decision is refused", async () => {
+    setup(async () => ({ ok: false, message: "Refused." }));
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("alert")));
+  });
+
+  it("shows why a case cannot be decided, with no controls", () => {
+    render(<CaseReview cases={[{ ...draft, decisionBlocked: "You drafted this case." }]} onDecide={ok} />);
+    expect(screen.getByText("You drafted this case.")).toBeTruthy();
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.queryByLabelText("Reason for rejecting")).toBeNull();
+  });
+});
