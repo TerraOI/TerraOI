@@ -633,6 +633,13 @@ describe("text drawn through a Form XObject routes the document (#651)", () => {
     ["data that does not inflate", DRAWN, form("not zlib", " /Filter /FlateDecode")],
     ["a /Length no endstream follows", DRAWN, form(`9 0 0 9 0 0 cm ${FORM_TEXT}`).replace(/\/Length \d+/, "/Length 9")],
     ["an inline image that never ends", DRAWN, form("BI /W 1 /H 1 ID x")],
+    // Forms whose data cannot be found at all: they are as unreadable as one that does not inflate (#915 B1).
+    ["no /Length and no endstream", DRAWN, form(FORM_TEXT).replace(/ \/Length \d+/, "").replace("endstream\n", "")],
+    ["text holding endobj, after a stream object that has no endobj", DRAWN, stream(21, "", "0 0 9 9 re f").replace("endobj\n", "") + form("BT /F1 9 Tf (Form endobj text.) Tj ET")],
+    ["a comment before a stream keyword nothing ends", DRAWN, form(FORM_TEXT).replace(/ \/Length \d+/, "").replace(">>\nstream", ">> % data\nstream").replace("endstream\n", "")],
+    // §7.3.10: any value may be a reference, and what this one names is not looked up (#915 N1).
+    ["an indirect /Subtype", DRAWN, form(FORM_TEXT).replace("/Subtype /Form", "/Subtype 21 0 R") + "21 0 obj\n/Form\nendobj\n"],
+    ["an indirect /Subtype with an escaped key", DRAWN, form(FORM_TEXT).replace("/Subtype /Form", "/Sub#74ype 21 0 R") + "21 0 obj\n/Form\nendobj\n"],
   ])("%s", async (_label, content, objects) => {
     expectRouted(await extractPdfTextLayer(twoPages(DIRECT, content, objects)), "form_xobject_text");
   });
@@ -658,6 +665,8 @@ describe("text drawn through a Form XObject routes the document (#651)", () => {
     ["a Do inside a string", "BT (/Fm1 Do) Tj ET", form(FORM_TEXT)],
     ["a superseded revision of the form", DRAWN, form(FORM_TEXT) + form("0 0 9 9 re f")],
     ["an object that names /Form and is no stream", DRAWN, "20 0 obj\n<< /Subtype /Form >>\nendobj\n"],
+    ["an object with an indirect /Subtype that is no stream", DRAWN, "20 0 obj\n<< /Subtype 21 0 R >>\nendobj\n21 0 obj\n/Link\nendobj\n"],
+    ["a stream whose other entries are indirect", DRAWN, stream(20, "/Type /XObject /Subtype /Image /Width 21 0 R /Filter /DCTDecode", "(Tj) Tj")],
   ])("%s stays extracted", async (_label, content, objects) => {
     const result = await extractPdfTextLayer(twoPages(DIRECT, content, objects));
     expect(result).toMatchObject({ outcome: "extracted", notes: [] });
