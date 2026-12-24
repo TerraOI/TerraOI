@@ -40,6 +40,8 @@ node scripts/provision-tenant.mjs --activate --slug company3 --admin-email <synt
   --reason <owner-set> --requested-by <owner-set>
 ```
 
+Afterwards, follow the first-admin checks in [staging-bring-up.md](staging-bring-up.md#step-8-synthetic-tenants): disable the login, and check the member list after the first sign-in, before any document is loaded. No real customer is invited before the one-time token (#558) exists.
+
 Re-read `node scripts/provision-tenant.mjs --help` before running it: [#434](https://github.com/TerraOI/TerraOI/pull/434) (merged) refuses a wrongly cased `--timezone` (e.g. `europe/london`) and rewords the locale error; its flags are unchanged.
 
 ## Owner-step table (named blockers)

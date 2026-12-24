@@ -72,7 +72,7 @@ const USAGE = [
   "",
   "--activate makes the tenant active and writes a pending admin invitation, valid for 7 days. It sends no",
   "email and creates no member: the person becomes the admin by signing in on the tenant's host with that",
-  "address. Run it again to renew or correct the invitation; it refuses once the tenant has a member.",
+  "address. Run it again to renew or correct the invitation; it refuses once anyone has joined the tenant.",
   "stopping a tenant is suspend_tenant_v1, and it is not this script.",
 ].join("\n");
 
@@ -285,7 +285,7 @@ export function validateActivation(request) {
 // The function's SQLSTATEs. As for entitlements, the driver text is dropped and the code is kept.
 const ACTIVATE_REFUSALS = {
   "22023":
-    "the tenant is suspended, archived or deleting, already has a member, or has no active domain or admin role; or an input is malformed",
+    "the tenant is suspended, archived or deleting, has or once had a member, or has no active domain or admin role; or an input is malformed",
   "23503": "no such tenant",
   "42501": "this login is not a control-plane login",
 };

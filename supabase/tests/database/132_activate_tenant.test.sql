@@ -16,7 +16,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(55);
+select plan(56);
 
 -- ---------------------------------------------------------------- helpers (pg_temp, security invoker)
 -- Dynamic SQL, so the EXECUTE privilege is checked against the current role on every call.
@@ -507,6 +507,14 @@ select is_empty(
         and a.grantee <> p.proowner
         and a.grantee <> 'toi_control_plane'::regrole $$,
   '55 only the control plane may read that history');
+
+select throws_ok(
+  $$ insert into toi_control.lifecycle_switch_flips
+       (scope_kind, organisation_id, state, reason, actor_role, requested_by, invited_email)
+     values ('tenant', '11111111-1111-4111-8111-111111111111', 'on', 'half a record', 'postgres',
+             'ops@terraoi.test', 'half@company1.test') $$,
+  '23514', null,
+  '56 nor can a row name an address without an outcome');
 
 select * from finish();
 rollback;
