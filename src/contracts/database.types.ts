@@ -255,6 +255,38 @@ isOneToOne: false
       referencedColumns: ["id"]
     }
                   ]
+                },"eval_audit_attempts": {
+                  Row: {
+                    "attempt_id": string,"capability_tier": string,"case_id": string,"chain_position": number,"created_at": string,"data_class": string,"id": number,"matrix_revision": string,"organisation_id": string,"outcome": string,"reconciled": string | null,"recorded_at": string,"reserved_input_units": number,"reserved_output_units": number,"run_id": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "attempt_id": string,"capability_tier": string,"case_id": string,"chain_position": number,"created_at"?: string,"data_class": string,"id"?: never,"matrix_revision": string,"organisation_id": string,"outcome": string,"reconciled"?: string | null,"recorded_at": string,"reserved_input_units": number,"reserved_output_units": number,"run_id": string
+                  }
+                  Update: {
+                    "attempt_id"?: string,"capability_tier"?: string,"case_id"?: string,"chain_position"?: number,"created_at"?: string,"data_class"?: string,"id"?: never,"matrix_revision"?: string,"organisation_id"?: string,"outcome"?: string,"reconciled"?: string | null,"recorded_at"?: string,"reserved_input_units"?: number,"reserved_output_units"?: number,"run_id"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "eval_audit_attempts_case_fk"
+      columns: ["case_id","organisation_id"]
+isOneToOne: false
+      referencedRelation: "eval_cases"
+      referencedColumns: ["id","organisation_id"]
+    },{
+      foreignKeyName: "eval_audit_attempts_organisation_fk"
+      columns: ["organisation_id"]
+isOneToOne: false
+      referencedRelation: "organisations"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "eval_audit_attempts_run_fk"
+      columns: ["run_id","organisation_id"]
+isOneToOne: false
+      referencedRelation: "eval_runs"
+      referencedColumns: ["id","organisation_id"]
+    }
+                  ]
                 },"eval_cases": {
                   Row: {
                     "approved_at": string | null,"approved_by": string | null,"case_key": string,"case_type": string,"created_at": string,"created_by": string,"data_class": string,"derived_from_message_id": string | null,"derived_from_run_id": string | null,"drafted_by": string,"drafted_on": string,"expert_key": string,"id": string,"organisation_id": string,"origin": string,"payload": NonNullable<Json>,"question": string,"status": string,"updated_at": string
@@ -289,14 +321,14 @@ isOneToOne: false
                   ]
                 },"eval_results": {
                   Row: {
-                    "case_id": string,"created_at": string,"evidence": NonNullable<Json>,"failure_class": string | null,"id": string,"organisation_id": string,"run_id": string,"score": number | null
+                    "answered_capability_tier": string | null,"answered_chain_position": number | null,"case_id": string,"created_at": string,"evidence": NonNullable<Json>,"failure_class": string | null,"id": string,"organisation_id": string,"run_id": string,"score": number | null
                   }
                   ComputedFields: never
                   Insert: {
-                    "case_id": string,"created_at"?: string,"evidence"?: NonNullable<Json>,"failure_class"?: string | null,"id"?: string,"organisation_id": string,"run_id": string,"score"?: number | null
+                    "answered_capability_tier"?: string | null,"answered_chain_position"?: number | null,"case_id": string,"created_at"?: string,"evidence"?: NonNullable<Json>,"failure_class"?: string | null,"id"?: string,"organisation_id": string,"run_id": string,"score"?: number | null
                   }
                   Update: {
-                    "case_id"?: string,"created_at"?: string,"evidence"?: NonNullable<Json>,"failure_class"?: string | null,"id"?: string,"organisation_id"?: string,"run_id"?: string,"score"?: number | null
+                    "answered_capability_tier"?: string | null,"answered_chain_position"?: number | null,"case_id"?: string,"created_at"?: string,"evidence"?: NonNullable<Json>,"failure_class"?: string | null,"id"?: string,"organisation_id"?: string,"run_id"?: string,"score"?: number | null
                   }
                   Relationships: [
                     {
@@ -1699,6 +1731,11 @@ isOneToOne: false
                            },
 "rate_answer_v1":
 { Args: { "p_correction_text"?: string,"p_kind": string,"p_organisation_id": string,"p_run_id": string }; Returns: string
+                           },
+"read_knowledge_review_text_v1":
+{ Args: { "p_organisation_id": string,"p_reading_page": number,"p_source_version_id": string }; Returns: {
+              "body_text": string,"data_class": string,"low_confidence_pages": Json,"low_ocr_confidence": boolean,"page": number,"reading_page": number,"reading_page_count": number,"section": string,"table_ref": string,"text_source": string,"unit_index": number
+            }[]
                            },
 "record_eval_run_v1":
 { Args: { "p_organisation_id": string,"p_results": Json,"p_run": Json }; Returns: string

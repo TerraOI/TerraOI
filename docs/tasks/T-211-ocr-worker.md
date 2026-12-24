@@ -94,10 +94,9 @@ still unproven.
       045: claimable again 74-75 (`:654`, `:656`), late completion 72-73 (`:645`, `:648`) and 77
       (`:669`), duplicate 66-68 (`:600`-`:607`); `workers/ocr-pull.test.ts:567`, `:587`, `:611`
 - [ ] failure: the source is revoked mid-job → the next worker call aborts, the queued artifact is
-      deleted and no chunk is written; box offline → the version waits in `extracting` as "queued for
-      OCR" and is **never** re-routed to a third-party OCR service — not ticked: a real
-      waiting scan stays in `received`, because no function moves a version to `extracting`; whether the
-      wording or the code changes is [#781](https://github.com/TerraOI/TerraOI/issues/781). The drill in
+      deleted and no chunk is written; box offline → its `extract` job waits `queued` for the box as
+      "queued for OCR", read from the job and not from the version ([#781](https://github.com/TerraOI/TerraOI/issues/781)),
+      and is **never** re-routed to a third-party OCR service — not ticked: the drill in
       `docs/runbooks/box-offline-drill.md` is still owed on staging. The artifact of a revoked source is
       hidden, not deleted, as ADR-0005 §10c settles. Proven: "Queued for OCR" shown to the uploader
       `upload-session.test.ts:1226`; 043: waiting in either state 5-6 (`:179`, `:181`), never given to a

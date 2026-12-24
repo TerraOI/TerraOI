@@ -6,6 +6,7 @@ import type { EvalCase } from "@/contracts/eval-case";
 import type { GatewayDeps } from "@/platform/gateway/call";
 
 import { createEvalGatewayAsker, type EvalGatewayAskerConfig } from "./ask-case-gateway";
+import { createEvalAuditSink, wireEvalGateway } from "./eval-audit";
 import { caseIdToUuidFromList, listEvalCases } from "./list-eval-cases";
 import { recordEvalRun, type RecordEvalRunDeps, type RecordEvalRunOutcome } from "./record-eval-run";
 import { runExpertEval, type EvalRunRow, type RunExpertEvalInput } from "./run";
@@ -59,10 +60,16 @@ export interface RunExpertEvalAndPersistResult {
 export async function runExpertEvalAndPersist(
   input: RunExpertEvalAndPersistInput,
 ): Promise<RunExpertEvalAndPersistResult> {
+  // #832 option 1: the eval run's own audit sink. The production store on `gatewayDeps` is replaced.
+  const evalAudit = createEvalAuditSink({
+    organisationId: input.context.organisationId,
+    evalRunId: input.evalRunId,
+  });
   const gatewayWire: EvalGatewayAskerConfig = {
     context: input.context,
     runId: input.evalRunId,
-    gatewayDeps: input.gatewayDeps,
+    gatewayDeps: wireEvalGateway(input.gatewayDeps, evalAudit),
+    evalAudit,
     composeChain: composeChainFromConfig(input.chainConfig),
     tenantPolicy: input.tenantPolicy,
     ...input.gatewayTiming,
@@ -79,7 +86,7 @@ export async function runExpertEvalAndPersist(
     platformClearance: input.platformClearance,
   };
 
-  const run = await runExpertEval(runInput);
+  const run: EvalRunRow = { ...(await runExpertEval(runInput)), auditAttempts: [...evalAudit.attempts()] };
 
   let caseIdToUuid = input.caseIdToUuid;
   if (caseIdToUuid === undefined) {

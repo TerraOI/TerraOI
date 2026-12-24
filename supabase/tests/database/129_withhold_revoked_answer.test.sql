@@ -183,7 +183,7 @@ insert into t_setup values ('a2', pg_temp.try_sql(format($q$
 select is((select string_agg(case when result like 'error:%' then step || '=' || result else 'accepted' end, ','
                              order by step)
              from t_setup),
-  'accepted,accepted,accepted,accepted,accepted,accepted',
+  'accepted,accepted,accepted,accepted,accepted,accepted,accepted',
   '1 fixture: a4 opens a conversation and completes two answers, one citing Site A and one citing the '
   || 'tenant-wide public source');
 

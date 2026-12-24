@@ -10,7 +10,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(113);
+select plan(128);
 
 -- Helpers report an error as its SQLSTATE instead of aborting the test transaction (010/040 idiom).
 create function pg_temp.try_insert_provider(
@@ -649,6 +649,96 @@ select is(
   || '|' || (select count(*) from public.tenant_provider_policy),
   '5|5|9|18|3',
   'no probe above leaked its setup');
+
+-- ── 10. #803: load_gateway_configuration_v2 returns route_position ─────────────────────────
+select has_function('gateway_config', 'load_gateway_configuration_v2', array[]::text[],
+  '#803: gateway_config.load_gateway_configuration_v2() exists');
+select is(
+  (select p.prosecdef::text || ':' || p.provolatile::text || ':' || replace(array_to_string(p.proconfig, ','), ' ', '')
+     from pg_proc p
+    where p.oid = to_regprocedure('gateway_config.load_gateway_configuration_v2()')),
+  'true:s:search_path=pg_catalog,pg_temp',
+  '#803: v2 is SECURITY DEFINER and STABLE with search_path pinned to pg_catalog, pg_temp');
+select is(
+  pg_get_function_result(to_regprocedure('gateway_config.load_gateway_configuration_v2()')),
+  'TABLE(providers jsonb, endpoints jsonb, clearance jsonb, "matrixRevision" integer, circuit jsonb, "routePositions" jsonb)',
+  '#803: v2 declares the GatewayConfiguration keys and routePositions');
+select is(
+  (select string_agg(coalesce(r.rolname::text, 'PUBLIC'), ' ' order by r.rolname::text)
+     from pg_proc p
+     cross join lateral aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+     left join pg_roles r on r.oid = a.grantee
+    where p.oid = to_regprocedure('gateway_config.load_gateway_configuration_v2()')
+      and a.privilege_type = 'EXECUTE'
+      and a.grantee <> p.proowner),
+  'toi_gateway_config',
+  '#803: besides the owner, only toi_gateway_config holds EXECUTE on v2 (FAQ-0010)');
+select is(
+  (select string_agg(r.role || '=' || has_function_privilege(r.role, to_regprocedure('gateway_config.load_gateway_configuration_v2()'), 'execute')::text, ' '
+                     order by r.ord)
+     from unnest(array['anon', 'authenticated', 'service_role', 'toi_gateway_config']) with ordinality as r(role, ord)),
+  'anon=false authenticated=false service_role=false toi_gateway_config=true',
+  '#803: the effective EXECUTE privilege on v2 says the same');
+select is(pg_temp.call_as('anon', 'select * from gateway_config.load_gateway_configuration_v2()'), '42501',
+  '#803: anon calling v2 gets 42501 even with schema USAGE');
+select is(pg_temp.call_as('authenticated', 'select * from gateway_config.load_gateway_configuration_v2()'), '42501',
+  '#803: authenticated calling v2 gets 42501 even with schema USAGE');
+select is(pg_temp.call_as('service_role', 'select * from gateway_config.load_gateway_configuration_v2()'), '42501',
+  '#803: service_role calling v2 gets 42501 even with schema USAGE');
+select is(pg_temp.as_gateway(null,
+    $q$ select count(*) over () || '|' || (v.providers = o.providers)::text || '|' || (v.endpoints = o.endpoints)::text || '|'
+               || (v.clearance = o.clearance)::text || '|' || (v."matrixRevision" = o."matrixRevision")::text || '|'
+               || (v.circuit = o.circuit)::text
+          from gateway_config.load_gateway_configuration_v2() v, gateway_config.load_gateway_configuration_v1() o $q$),
+  '1|true|true|true|true|true',
+  '#803: v2 returns v1''s one configuration row unchanged');
+select is(pg_temp.as_gateway(null, 'select "routePositions"::text from gateway_config.load_gateway_configuration_v2()'),
+  ($route_positions$[
+    {"taskClass": "route", "providerKey": "local_box", "routePosition": 1},
+    {"taskClass": "route", "providerKey": "workers_ai", "routePosition": 2},
+    {"taskClass": "route", "providerKey": "deepseek", "routePosition": 3},
+    {"taskClass": "route", "providerKey": "openrouter", "routePosition": 4},
+    {"taskClass": "condense", "providerKey": "local_box", "routePosition": 1},
+    {"taskClass": "condense", "providerKey": "workers_ai", "routePosition": 2},
+    {"taskClass": "condense", "providerKey": "deepseek", "routePosition": 3},
+    {"taskClass": "condense", "providerKey": "openrouter", "routePosition": 4},
+    {"taskClass": "compose", "providerKey": "local_box", "routePosition": 1},
+    {"taskClass": "compose", "providerKey": "workers_ai", "routePosition": 2},
+    {"taskClass": "compose", "providerKey": "claude", "routePosition": 3},
+    {"taskClass": "compose", "providerKey": "deepseek", "routePosition": 4},
+    {"taskClass": "compose", "providerKey": "openrouter", "routePosition": 5},
+    {"taskClass": "verify", "providerKey": "local_box", "routePosition": 1},
+    {"taskClass": "verify", "providerKey": "claude", "routePosition": 2},
+    {"taskClass": "verify", "providerKey": "workers_ai", "routePosition": 3},
+    {"taskClass": "verify", "providerKey": "deepseek", "routePosition": 4},
+    {"taskClass": "verify", "providerKey": "openrouter", "routePosition": 5}
+  ]$route_positions$)::jsonb::text,
+  '#803: routePositions carries every provider_routes row with its route_position, in chain order');
+select is(pg_temp.as_gateway(
+    $s$ update public.provider_routes set route_position = 100 where task_class = 'verify' and provider_key = 'claude';
+        update public.provider_routes set route_position = 2 where task_class = 'verify' and provider_key = 'workers_ai';
+        update public.provider_routes set route_position = 3 where task_class = 'verify' and provider_key = 'claude' $s$,
+    $q$ select string_agg(e.value ->> 'providerKey', ',' order by (e.value ->> 'routePosition')::integer)
+          from gateway_config.load_gateway_configuration_v2() v, jsonb_array_elements(v."routePositions") e
+         where e.value ->> 'taskClass' = 'verify' $q$),
+  'local_box,workers_ai,claude,deepseek,openrouter',
+  '#803: a verify chain stored in another order comes back in that stored order, for the loader to refuse');
+select is(pg_temp.as_gateway(
+    $s$ update public.model_providers set enabled = provider_key <> 'openrouter', clearance_revision = 10 $s$,
+    $q$ select (count(*) filter (where e.value ->> 'providerKey' = 'openrouter'))::text
+          from gateway_config.load_gateway_configuration_v2() v, jsonb_array_elements(v."routePositions") e $q$),
+  '4',
+  '#803: a disabled provider''s route positions are still returned');
+select is(pg_temp.as_gateway(
+    $s$ update public.model_providers set model = null where provider_key = 'claude' $s$,
+    'select * from gateway_config.load_gateway_configuration_v2()'),
+  'ERR:55000:gateway configuration: malformed provider row: claude',
+  '#803: v2 keeps v1''s fail-closed refusal of a malformed row');
+select is(pg_temp.as_gateway(null, 'select count(*)::text from public.provider_routes'),
+  'ERR:42501:permission denied for table provider_routes',
+  '#803: toi_gateway_config still cannot read provider_routes directly');
+select is((select count(*)::text from public.provider_routes), '18',
+  '#803: no probe above leaked its setup');
 
 select * from finish();
 rollback;

@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useId, useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 
 import styles from "./feedback.module.css";
 import { LiveStatus } from "@/components/a11y/live-status";
+import { useRestoreFocus } from "@/components/a11y/use-restore-focus";
 
 /**
  * T-302 answer rating controls: Useful, Incorrect, Suggest correction (plan §7.4).
@@ -11,8 +12,8 @@ import { LiveStatus } from "@/components/a11y/live-status";
  * The component only reports a rating for `runId` to the same-origin endpoint. It owns no answer text,
  * never receives it and never re-renders it, and the correction text travels in the request body only.
  * The tenant is not sent: the server takes it from the verified host and session (AGENTS.md §4.1).
- * "Save as knowledge" is deliberately absent until its audience picker exists (#307), and stays absent
- * under a refusal, which has nothing to save (#446, FAQ-0030).
+ * "Save as knowledge" is a separate control (`answer-actions.tsx`); a saved correction is handed to it
+ * through `onCorrectionSaved`.
  */
 
 export type FeedbackKind = "useful" | "incorrect" | "suggest_correction";
@@ -30,6 +31,8 @@ export interface AnswerFeedbackProps {
   disabled?: boolean;
   /** The answer is a refusal: there is nothing useful to praise, so "Useful" is not offered (#446). */
   refused?: boolean;
+  /** Called with the correction's text once it is saved, so the submission draft can start from it. */
+  onCorrectionSaved?: (correctionText: string) => void;
 }
 
 type Status = "idle" | "pending" | "failed" | "saved";
@@ -46,6 +49,7 @@ export function AnswerFeedback({
   initialRating = null,
   disabled = false,
   refused = false,
+  onCorrectionSaved,
 }: AnswerFeedbackProps) {
   const [current, setCurrent] = useState<FeedbackKind | null>(initialRating);
   const [status, setStatus] = useState<Status>("idle");
@@ -54,22 +58,12 @@ export function AnswerFeedback({
   const fieldId = useId();
   const toggle = useRef<HTMLButtonElement>(null);
   const root = useRef<HTMLDivElement>(null);
-  // The control that had focus when a save began. Set only by a save, so closing the editor by hand
-  // never moves focus.
-  const heldFocus = useRef<HTMLElement | null>(null);
-
   const pending = status === "pending";
 
   // Saving disables the controls, and a browser takes focus away from a disabled one. Give it back
   // once they are enabled again, or to the toggle when a saved correction removed the editor. Focus
   // the employee has moved elsewhere in the meantime is never taken.
-  useEffect(() => {
-    if (pending || heldFocus.current === null) return;
-    const held = heldFocus.current;
-    heldFocus.current = null;
-    if (document.activeElement !== null && document.activeElement !== document.body) return;
-    (held.isConnected ? held : toggle.current)?.focus();
-  }, [pending]);
+  const holdFocus = useRestoreFocus(root, pending, () => toggle.current);
 
   const locked = disabled || pending;
   const trimmed = text.trim();
@@ -78,8 +72,7 @@ export function AnswerFeedback({
 
   async function send(kind: FeedbackKind, correctionText?: string): Promise<void> {
     if (locked) return;
-    const active = document.activeElement;
-    heldFocus.current = active instanceof HTMLElement && root.current?.contains(active) ? active : null;
+    holdFocus();
     setStatus("pending");
     try {
       const response = await fetch(endpoint, {
@@ -97,6 +90,7 @@ export function AnswerFeedback({
       if (kind === "suggest_correction") {
         setEditing(false);
         setText("");
+        if (correctionText !== undefined) onCorrectionSaved?.(correctionText);
       }
     } catch {
       setStatus("failed");

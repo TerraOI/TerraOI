@@ -13,6 +13,7 @@ import {
 } from "@/platform/tenancy/resolve-tenant-context";
 import type { TenantContext } from "@/contracts/tenant-context";
 import { createExpertReleaseReaderFromSql } from "@/platform/agents/expert-release-db";
+import { createRunAuditStoreFromSql, type RunAuditDbBinding } from "@/platform/audit/run-audit-sql";
 import type { ConfigDbBinding } from "@/platform/gateway/health-config-db";
 
 import type { GatewayBundle } from "./deps";
@@ -48,6 +49,8 @@ export type ChatEnv = Pick<
 > & {
   /** Hyperdrive to the config database, read as `toi_gateway_config` for the expert release (#297 D-3). */
   CONFIG_DB: ConfigDbBinding;
+  /** Hyperdrive to the run-audit store, used when no gateway is bound (#810 E3, #831). */
+  RUN_AUDIT_DB?: RunAuditDbBinding | null;
 };
 
 export { chatPostgrestBase };
@@ -212,6 +215,12 @@ export async function readChatPageState(
       if (accessToken === null) throw new Error("chat tenancy read requires the session access token");
       return ports.policyRevision(organisationId, accessToken);
     },
+    // FAQ-0022: the page's context carries the same access read a chat turn gets, so the expert
+    // picker (T-117 PR-8) can make the `permittedServiceKeys` check. A failed read blocks the page.
+    currentAccess: (organisationId) => {
+      if (accessToken === null) throw new Error("chat tenancy read requires the session access token");
+      return ports.currentAccess(organisationId, accessToken);
+    },
   };
 
   const resolution = await resolvePageTenantContext({ headers: pageHeaders, userId, store, hostOptions });
@@ -256,6 +265,7 @@ export function buildChatHttpDeps(
       store: createChatStore({ accessToken }, { postgrestBaseUrl, publishableKey: env.SUPABASE_ANON_KEY }),
       search: createChatCorpusSearch({ accessToken }, { postgrestBaseUrl, publishableKey: env.SUPABASE_ANON_KEY }),
       gateway,
+      runAudit: createRunAuditStoreFromSql({ binding: env.RUN_AUDIT_DB ?? null }),
     }),
   };
 }
