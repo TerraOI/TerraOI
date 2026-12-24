@@ -5,13 +5,19 @@ import {
   type TenantContext,
 } from "@/contracts/tenant-context";
 
-import type {
-  ExactHit,
-  ExactLookupClient,
-  ExactLookupResult,
+import {
+  DEFAULT_EXACT_LIMIT,
+  type ExactHit,
+  type ExactLookupClient,
+  type ExactLookupResult,
 } from "./exact-lookup";
 import { planCorpusQuery } from "./query-plan";
-import type { SearchCorpusClient, SearchCorpusResult } from "./search-corpus";
+import type {
+  RefusalReason,
+  RetrievedChunk,
+  SearchCorpusClient,
+  SearchCorpusResult,
+} from "./search-corpus";
 
 const ORG = "0f9fd6dd-0f0a-4b02-9b45-2fda5e6d1e01";
 const USER = "6f0a1e6a-8f4a-4b57-9e30-1d6b9a0e4a11";
@@ -492,5 +498,168 @@ describe("planCorpusQuery: an as-of date skips the exact lane, which has no date
     expect(result.ok && result.lane).toBe("exact");
     expect(lookup).toHaveBeenCalledOnce();
     expect(search).not.toHaveBeenCalled();
+  });
+});
+
+describe("planCorpusQuery: a full page of exact hits goes on to hybrid (#639)", () => {
+  const BASE = { context: context(), accessToken: "synth-token", originalQuery: "overtime" };
+
+  function page(size: number, first: Partial<ExactHit> = {}): ExactHit[] {
+    return Array.from({ length: size }, (_, i) => ({
+      ...HIT,
+      chunkId: `6a6a1a5d-4a5d-4e33-9b0e-${String(i).padStart(12, "0")}`,
+      rank: i + 1,
+      ...(i === 0 ? first : {}),
+    }));
+  }
+
+  const RANKED: RetrievedChunk = {
+    organisationId: ORG,
+    collectionId: HIT.collectionId,
+    projectId: PROJECT,
+    sourceId: HIT.sourceId,
+    sourceVersionId: HIT.sourceVersionId,
+    chunkId: "9c9c1a5d-4a5d-4e33-9b0e-7c2f1a5d8e09",
+    chunkIndex: 40,
+    bodyText: "Overtime is approved by the site lead.",
+    locator: { page: 31 },
+    dataClass: "internal",
+    contentHash: "def",
+    publishedAt: "2026-11-01T00:00:00.000Z",
+    serviceKey: "uav",
+    indexGeneration: null,
+    lane: "lexical",
+    rank: 1,
+    lexicalRank: 1,
+    vectorRank: null,
+    exactMatch: false,
+    rrfScore: 0.016,
+  };
+  const HYBRID_RANKED = { ...HYBRID_OK, evidence: [RANKED] } as SearchCorpusResult;
+
+  function empty(status: "no_accessible_evidence" | "coverage_unknown"): SearchCorpusResult {
+    if (!HYBRID_OK.ok) throw new Error("fixture");
+    return {
+      ok: false,
+      status,
+      evidence: [],
+      retrievalMode: "lexical_only",
+      caveats: [],
+      diagnostics: { ...HYBRID_OK.diagnostics, resultStatus: status },
+    };
+  }
+
+  function refused(
+    reason: RefusalReason,
+    status: "backend_failure" | "index_unavailable" = "backend_failure",
+  ): SearchCorpusResult {
+    return {
+      ok: false,
+      status,
+      evidence: [],
+      caveats: [],
+      diagnostics: null,
+      refusal: { origin: "database", reason, sqlState: null, detail: "synthetic", reachedDatabase: true },
+    };
+  }
+
+  async function plan(hits: ExactHit[], hybrid: SearchCorpusResult, limit?: number) {
+    const search = vi.fn<SearchCorpusClient["search"]>(async () => hybrid);
+    const result = await planCorpusQuery(
+      { ...BASE, ...(limit === undefined ? {} : { limit }) },
+      {
+        exact: exactClient(async () => ({ ok: true, hits, dataClass: "internal" })),
+        hybrid: hybridClient(search),
+      },
+    );
+    return { result, search };
+  }
+
+  it.each([
+    ["the default limit", undefined, DEFAULT_EXACT_LIMIT],
+    ["a stated limit", 3, 3],
+  ])("returns hybrid's ranking and records why, at %s", async (_name, limit, size) => {
+    const { result, search } = await plan(page(size), HYBRID_RANKED, limit);
+
+    expect(search).toHaveBeenCalledOnce();
+    if (!result.ok || result.lane !== "hybrid") throw new Error("expected hybrid lane");
+    expect(result.hybrid.evidence).toEqual([RANKED]);
+    expect(result.hybridReason).toBe("exact_page_full");
+    // The exact lane ran and answered; it was not skipped.
+    expect(result.exactSkipped).toBe(false);
+  });
+
+  it.each([
+    ["the default limit", undefined, DEFAULT_EXACT_LIMIT - 1],
+    ["a stated limit", 3, 2],
+  ])("one hit fewer than %s answers alone and never calls hybrid", async (_name, limit, size) => {
+    const { result, search } = await plan(page(size), HYBRID_RANKED, limit);
+
+    expect(search).not.toHaveBeenCalled();
+    if (!result.ok || result.lane !== "exact") throw new Error("expected exact lane");
+    expect(result.hits).toHaveLength(size);
+    expect(result.hybridReason).toBeUndefined();
+  });
+
+  it("a file-name match on a full page answers alone and never calls hybrid", async () => {
+    const hits = page(DEFAULT_EXACT_LIMIT, { matchKind: "filename" });
+    const { result, search } = await plan(hits, HYBRID_RANKED);
+
+    expect(search).not.toHaveBeenCalled();
+    if (!result.ok || result.lane !== "exact") throw new Error("expected exact lane");
+    expect(result.hits).toEqual(hits);
+    expect(result.hybridReason).toBeUndefined();
+  });
+
+  it.each([
+    ["no accessible evidence", empty("no_accessible_evidence")],
+    ["unknown coverage", empty("coverage_unknown")],
+    ["an ok result with no rows", HYBRID_OK],
+    ["an outage", refused("retryable")],
+    ["a transport failure", refused("transport")],
+    ["a malformed reply", refused("response_shape")],
+    ["an unwired client", refused("unwired")],
+    ["an inactive index", refused("index_not_active", "index_unavailable")],
+    ["a dimension mismatch", refused("dimension_mismatch", "index_unavailable")],
+    ["an unavailable index", refused("index", "index_unavailable")],
+  ])("uses the exact hits when hybrid gives %s, and records what hybrid did", async (_name, hybrid) => {
+    const hits = page(DEFAULT_EXACT_LIMIT);
+    const { result, search } = await plan(hits, hybrid);
+
+    expect(search).toHaveBeenCalledOnce();
+    if (!result.ok || result.lane !== "exact") throw new Error("expected exact lane");
+    expect(result.hits).toEqual(hits);
+    expect(result.evidence.map((chunk) => chunk.chunkId)).toEqual(hits.map((hit) => hit.chunkId));
+    expect(result.hybridReason).toBe("exact_page_full");
+    expect(result.hybrid).toEqual(hybrid);
+  });
+
+  it.each([
+    "tenancy",
+    "scope_claim",
+    "unauthenticated",
+    // A rejected request (HTTP 4xx) reads as `database`, and an expired session is one of those.
+    "database",
+    "query_blank",
+    "query_too_long",
+    "limit_out_of_range",
+    "authority_filters_unsupported",
+    "index_identity_missing",
+    "argument_shape",
+    "argument",
+  ] as const)("a hybrid refusal for %s is never turned into exact hits", async (reason) => {
+    const { result } = await plan(page(DEFAULT_EXACT_LIMIT), refused(reason));
+
+    if (!result.ok || result.lane !== "hybrid") throw new Error("expected hybrid lane");
+    expect(result.hits).toEqual([]);
+    expect(result.hybrid).toMatchObject({ ok: false, evidence: [], refusal: { reason } });
+    expect(result.hybridReason).toBe("exact_page_full");
+  });
+
+  it("an exact miss that goes to hybrid does not claim a full page", async () => {
+    const { result } = await plan([], empty("no_accessible_evidence"));
+
+    if (!result.ok || result.lane !== "hybrid") throw new Error("expected hybrid lane");
+    expect(result.hybridReason).toBeUndefined();
   });
 });

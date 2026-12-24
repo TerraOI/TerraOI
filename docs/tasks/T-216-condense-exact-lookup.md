@@ -3,6 +3,12 @@
 Lane: 2 · Week: 2 · Protected: no (the lookup RPC migration is protected) · Depends on: T-104, T-111, T-114, T-115 · Status: done — merged as **PR-1** [#247](https://github.com/TerraOI/TerraOI/pull/247) `exact_lookup_v1` SQL, **PR-2** [#258](https://github.com/TerraOI/TerraOI/pull/258) query-plan and **PR-3** [#266](https://github.com/TerraOI/TerraOI/pull/266) F30 `condenseQuery` (all 2026-11-26); every acceptance box below is ticked. **One follow-up PR is in review:** the 2026-12-22 ruling below, claimed by [#794](https://github.com/TerraOI/TerraOI/pull/794).
 Plan refs: §8.1 steps 4–5, §8.2, §12.4 (per-task chains), §16 (retrieval row); F16, F17, F30
 
+## Supervisor rulings to apply (2026-12-24)
+[#639 answer](https://github.com/TerraOI/TerraOI/issues/639) (owner decision): a full page of exact hits goes on to hybrid search.
+- When the exact lookup returns as many hits as the limit, hybrid runs and the plan records `exact_page_full`. Fewer hits answer alone.
+- A file-name match still answers alone.
+- If hybrid then finds nothing or fails, the exact hits are used. A refusal of the caller (tenancy, scope, session) still stops the search.
+
 ## Supervisor rulings to apply (2026-12-22)
 [#616 ruling](https://github.com/TerraOI/TerraOI/issues/616#issuecomment-7966290246), part 1. These supersede anything below that disagrees. It merges before any packet wires `condenseQuery` into chat; it does not block T-117.
 - **History turns carry their class.** `AuthorizedHistoryTurn` gains a required `dataClass`, the stored message's class.
@@ -26,8 +32,9 @@ both the original question and the condensed query are recorded for audit and ev
 
 ## Owns (may edit)
 - `src/platform/agents/condense.ts` (the F30 call over the `condense` chain), `src/platform/retrieval/`
-  (query planning: exact lookup first, then hybrid, except that a query with an `effectiveOn` date goes
-  to hybrid only, [#638](https://github.com/TerraOI/TerraOI/issues/638); both variants recorded)
+  (query planning: exact lookup first, then hybrid when it misses or fills its page
+  ([#639](https://github.com/TerraOI/TerraOI/issues/639)), except that a query with an `effectiveOn` date
+  goes to hybrid only, [#638](https://github.com/TerraOI/TerraOI/issues/638); both variants recorded)
 - one migration `supabase/migrations/YYYYMMDDHHMMSS_exact_lookup.sql` if the deterministic matcher is a
   security-invoker RPC (`exact_lookup_v1`) — timestamp agreed in the daily sync; migrations are
   protected and merged migrations are never edited
