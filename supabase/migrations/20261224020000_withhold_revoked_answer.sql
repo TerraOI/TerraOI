@@ -2,18 +2,19 @@
 -- reader loses access to it, the whole answer is withheld at read time. Revoking writes no mark on
 -- derived rows: for M1, "marked for revalidation" is met by this withhold.
 --
--- chat_load_conversation_v1 and chat_get_run_v1 already withheld answer_json. Three reads still
--- returned the text, and this file closes them:
+-- chat_load_conversation_v1 and chat_get_run_v1 already withheld answer_json. Four reads still
+-- returned the text or part of it, and this file closes them:
 --   1. agent_runs.answer_json leaves the member's column privileges (FAQ-0028);
 --   2. a restrictive policy on messages hides the assistant row of a withheld answer;
---   3. chat_load_conversation_v1 returns a null bodyText for a withheld answer.
+--   3. agent_run_evidence hides every row of a withheld answer, not only the unreadable citation;
+--   4. chat_load_conversation_v1 returns a null bodyText for a withheld answer.
 --
 -- Deploy order: the app reads the history object strictly (HistoryShape in src/platform/chat/store.ts),
 -- so the reader that accepts a null bodyText must be deployed before this migration is applied.
--- pgTAP: 129_withhold_revoked_answer.
+-- pgTAP: 129_withhold_revoked_answer, and 035 test 78.
 
 -- ---------------------------------------------------------------- the withhold helper answers its requester
--- The messages policy evaluates this as the querying member, so authenticated needs EXECUTE. The grant
+-- The messages and agent_run_evidence policies evaluate this as the querying member, so authenticated needs EXECUTE. The grant
 -- must not turn it into a probe: a run that is not the caller's own, in the scoped organisation, answers
 -- true, the same as a run that does not exist. The two RPCs that call it only ask about the caller's runs.
 create or replace function public.chat_run_answer_withheld(p_run_id uuid)
@@ -38,7 +39,7 @@ end;
 $$;
 
 comment on function public.chat_run_answer_withheld(uuid) is
-  'True when the caller may not read this run''s answer: a cited source is no longer readable (F24, #555), or the run is not the caller''s own in the scoped organisation, or does not exist. Called by the messages policy and the chat read RPCs.';
+  'True when the caller may not read this run''s answer: a cited source is no longer readable (F24, #555), or the run is not the caller''s own in the scoped organisation, or does not exist. Called by the messages and agent_run_evidence policies and the chat read RPCs.';
 
 revoke execute on function public.chat_run_answer_withheld(uuid) from public, anon, authenticated;
 grant execute on function public.chat_run_answer_withheld(uuid) to authenticated;
@@ -63,7 +64,24 @@ create policy messages_withheld_answer_hidden on public.messages
     or not public.chat_run_answer_withheld(run_id)
   );
 
--- ---------------------------------------------------------------- 3. the history without the withheld text
+-- ---------------------------------------------------------------- 3. the evidence of a withheld answer
+-- quoted_text is the text of a source_fact claim, so a row the reader could still read on its own is part of
+-- the withheld answer. The helper replaces the per-row readability test: it covers every source the run cites,
+-- and the rows without a source version.
+alter policy agent_run_evidence_owner_scoped_read on public.agent_run_evidence
+  using (
+    organisation_id = public.current_organisation_id()
+    and public.is_active_member(organisation_id)
+    and exists (
+      select 1 from public.agent_runs r
+       where r.id = agent_run_evidence.run_id
+         and r.organisation_id = agent_run_evidence.organisation_id
+         and r.requested_by = auth.uid()
+    )
+    and not public.chat_run_answer_withheld(run_id)
+  );
+
+-- ---------------------------------------------------------------- 4. the history without the withheld text
 -- `create or replace` of the definition in 20261223070000_chat_history_question_id.sql with one change:
 -- bodyText is null when the run's answer is withheld. Its grants are unchanged and restated below.
 create or replace function public.chat_load_conversation_v1(
