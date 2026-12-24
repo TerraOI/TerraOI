@@ -793,6 +793,9 @@ export function createPublishJobApi(deps: JobDbDeps): PublishJobApiPort | null {
  * Lease compare using a credential **hash** already computed by the app Worker (#170).
  * The service-binding hop must not carry the raw token; this is the only SQL entry that
  * accepts the digest as-is.
+ *
+ * A query that fails throws, like every other call here. Read as "no row", it would make the local box
+ * cancel a good document (#550).
  */
 export async function lookupObjectRefByTokenHash(
   deps: JobDbDeps,
@@ -818,8 +821,6 @@ export async function lookupObjectRefByTokenHash(
       return { found: false };
     }
     return { found: true, objectRef: row.o_object_ref, dataClass, executor };
-  } catch {
-    return { found: false };
   } finally {
     await closeQuietly(sql, "object ref lookup");
   }

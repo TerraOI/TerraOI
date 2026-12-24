@@ -105,6 +105,25 @@ describe("mintObjectUrl (#170)", () => {
     expect(signer).not.toHaveBeenCalled();
   });
 
+  it("a lookup that throws is a temporary refusal, and no database message leaves or is logged", async () => {
+    const log = vi.fn<(event: MintObjectUrlEvent) => void>();
+    const signer = vi.fn();
+    const result = await mintObjectUrl(
+      { tokenHash: HASH, jobId: JOB, leaseToken: "lease", fence: 2 },
+      { JOB_DB: { connectionString: "postgres://unused" } },
+      {
+        lookup: async () => {
+          throw new Error("connect ECONNREFUSED synthetic-host:5432");
+        },
+        signer,
+        log,
+      },
+    );
+    expect(result).toEqual({ ok: false, temporary: true });
+    expect(log.mock.calls).toEqual([[{ kind: "object_url_unavailable", reason: "job_db_lookup_failed" }]]);
+    expect(signer).not.toHaveBeenCalled();
+  });
+
   it("malformed arguments are the plain refusal even with no database bound", async () => {
     const result = await mintObjectUrl({ tokenHash: "short", jobId: JOB, leaseToken: "t", fence: 1 }, {});
     expect(result).toEqual({ ok: false });
