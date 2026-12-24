@@ -185,6 +185,7 @@ One file per packet under `supabase/tests/database/`. Claim a new number in the 
 | 126 | `126_publish_gate_current_sources` | T-312 ([#817](https://github.com/TerraOI/TerraOI/issues/817)) |
 | 127 | `127_publish_gate_synthetic_sources` | T-312 ([#817](https://github.com/TerraOI/TerraOI/issues/817); ADR-0023) |
 | 128 | `128_submission_retry` | T-302b ([#835](https://github.com/TerraOI/TerraOI/issues/835): a retried knowledge submission returns the stored submission, ADR-0020) |
+| 129 | `129_withhold_revoked_answer` | T-213 ([#555](https://github.com/TerraOI/TerraOI/issues/555); an answer is withheld whole once a cited source is unreadable) |
 
 Five pgTAP traps, the first two of which each cost [#149](https://github.com/TerraOI/TerraOI/pull/149) a full CI round, written down so they stop being tribal knowledge:
 

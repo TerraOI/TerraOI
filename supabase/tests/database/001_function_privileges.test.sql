@@ -234,6 +234,9 @@ select is_empty($$
            ('public.chat_load_conversation_v1(uuid, uuid)'::regprocedure),
            ('public.chat_list_conversations_v1(uuid, integer)'::regprocedure),
            ('public.chat_get_run_v1(uuid, uuid)'::regprocedure),
+           -- T-213 (`20261224020000_withhold_revoked_answer.sql`, #555): the messages policy evaluates it as
+           -- the querying member. It answers only about the caller's own runs (129 tests 13, 14 and 21).
+           ('public.chat_run_answer_withheld(uuid)'::regprocedure),
            ('public.invite_member_v1(uuid, text, uuid)'::regprocedure),
            -- T-201 (`20261209210000_identity_methods.sql`, #179 B5, #186): the invite claim. Keys on
            -- `auth.uid()` and the caller's verified `auth.users` email; does not scope, because the
