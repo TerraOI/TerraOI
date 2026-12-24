@@ -355,7 +355,7 @@ The box has two separate jobs (plan §13).
 - **OCR worker, outbound only.** Set `TOI_JOB_API_BASE_URL` to `https://company1-staging.terraoi.app`, `TOI_WORKER_TOKEN` to the **box** token from step 9, and `OCR_COMMAND` to the installed engine, all in the box's own secret store. See [localbox/README.md](../../localbox/README.md). Its run command needs `tsx`, which this repository does not install. Do not put Cloudflare Access in front of the staging host: the client sends no Access headers.
 - **Model server, inbound.** Create a Cloudflare Tunnel to it, and an Access application with a **service token** for staging. Record both in the password manager. The app Worker reads them as `TOI_LOCAL_BOX_BASE_URL` (the tunnel address, `https` only), `TOI_LOCAL_BOX_ACCESS_CLIENT_ID` and `TOI_LOCAL_BOX_ACCESS_CLIENT_SECRET`. No route uses them until T-117 PR-6a, so they can wait until then.
 
-**Check.** With `--once` and an empty queue, the worker prints a `no_work` line and exits 0; a missing token exits 1. A **wrong** token also looks like an empty queue, so the real proof is one leased job. For the tunnel, a request to its health path is refused without the service token.
+**Check.** With `--once` and an empty queue, the worker prints a `no_work` line and exits 0; a missing token or `OCR_COMMAND` exits 1. A **wrong** token also looks like an empty queue, so the real proof is one leased job. For the tunnel, a request to its health path is refused without the service token.
 
 **Closes** T-004 "Local box".
 
@@ -441,6 +441,6 @@ Every name that non-test code in `src/`, `workers/` and `localbox/` reads. `scri
 | `TOI_DEEPSEEK_API_KEY` | App | Secret | Not yet: no route calls it until T-117 PR-6a | [production-bundle.ts](../../src/platform/gateway/production-bundle.ts) | Chat skips DeepSeek (public content only) |
 | `TOI_OPENROUTER_API_KEY` | App | Secret | Not yet: no route calls it until T-117 PR-6a | [production-bundle.ts](../../src/platform/gateway/production-bundle.ts) | Chat skips OpenRouter (public content only) |
 | `TOI_JOB_API_BASE_URL` | Box | Environment | Yes | [cli.ts](../../localbox/cli.ts), [localbox/ocr-pull.ts](../../localbox/ocr-pull.ts) | Exits 1 before any connection |
-| `OCR_COMMAND` | Box | Environment | For OCR | [box-extractor.ts](../../localbox/box-extractor.ts) | Each leased job is aborted as `unsupported_document` |
+| `OCR_COMMAND` | Box | Environment | Yes | [cli.ts](../../localbox/cli.ts), [box-extractor.ts](../../localbox/box-extractor.ts) | Exits 1 before any connection |
 
 Not in the table, on purpose: `NODE_ENV` and `TERRAOI_DEV_HOST` matter only to `next dev`; `ASSETS` and `WORKER_SELF_REFERENCE` are declared for the OpenNext adapter; `CONTROL_PLANE_DB` and `OWNER_DB_URL` are read only by owner scripts and are never bound to a Worker.
