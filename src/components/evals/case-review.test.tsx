@@ -164,17 +164,17 @@ describe("CaseReview (T-303)", () => {
     const button = (name: string) => screen.getByRole("button", { name }) as HTMLButtonElement;
     const focusLost = () => waitFor(() => expect(document.activeElement).toBe(document.body));
 
-    it("gives focus back to Approve when the decision is refused", async () => {
+    it("moves focus to the error when the decision is refused and focus is on the page body", async () => {
       const decision = heldDecision();
       button("Approve").focus();
       fireEvent.click(button("Approve"));
       await focusLost();
       decision.answer({ ok: false, message: "Not now." });
-      await screen.findByRole("alert");
-      await waitFor(() => expect(document.activeElement).toBe(button("Approve")));
+      const alert = await screen.findByRole("alert");
+      await waitFor(() => expect(document.activeElement).toBe(alert));
     });
 
-    it("gives focus back to Reject when the decision fails, with the reason kept", async () => {
+    it("moves focus to the error when the decision fails and focus is on the page body", async () => {
       const decision = heldDecision();
       const reason = screen.getByLabelText("Reason for rejecting") as HTMLInputElement;
       fireEvent.change(reason, { target: { value: "Wrong section cited" } });
@@ -182,12 +182,12 @@ describe("CaseReview (T-303)", () => {
       fireEvent.click(button("Reject"));
       await focusLost();
       decision.fail(new Error("offline"));
-      await screen.findByRole("alert");
-      await waitFor(() => expect(document.activeElement).toBe(button("Reject")));
+      const alert = await screen.findByRole("alert");
+      await waitFor(() => expect(document.activeElement).toBe(alert));
       expect(reason.value).toBe("Wrong section cited");
     });
 
-    it("gives focus back to the reason field when it held focus as the decision began", async () => {
+    it("moves focus to the error when the reason field lost focus and the decision is refused", async () => {
       const decision = heldDecision();
       const reason = screen.getByLabelText("Reason for rejecting") as HTMLInputElement;
       fireEvent.change(reason, { target: { value: "Wrong section cited" } });
@@ -195,8 +195,8 @@ describe("CaseReview (T-303)", () => {
       fireEvent.click(button("Reject"));
       await focusLost();
       decision.answer({ ok: false, message: "Not now." });
-      await screen.findByRole("alert");
-      await waitFor(() => expect(document.activeElement).toBe(reason));
+      const alert = await screen.findByRole("alert");
+      await waitFor(() => expect(document.activeElement).toBe(alert));
     });
 
     it("never takes focus from where the reviewer moved it during a decision", async () => {
@@ -221,5 +221,40 @@ describe("CaseReview (T-303)", () => {
   it("shows an empty state when there is nothing to review", () => {
     render(<CaseReview cases={[]} onDecide={ok} />);
     expect(screen.getByText(/No cases are waiting/)).toBeTruthy();
+  });
+});
+
+describe("CaseReview focus and blocked cases (T-303 page)", () => {
+  it("moves focus to the outcome, and to the reason field when the reason is missing", async () => {
+    setup(async (decision) => {
+      (document.activeElement as HTMLElement | null)?.blur();
+      return ok();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Reject" }));
+    const reason = screen.getByLabelText("Reason for rejecting");
+    await waitFor(() => expect(document.activeElement).toBe(reason));
+    expect(reason.getAttribute("aria-invalid")).toBe("true");
+    const describedBy = reason.getAttribute("aria-describedby")?.split(" ") ?? [];
+    expect(describedBy.map((id) => document.getElementById(id)?.textContent).join(" ")).toContain("Give a reason");
+
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    await screen.findByText("Approved.");
+    await waitFor(() => expect(document.activeElement?.textContent).toBe("Approved."));
+  });
+
+  it("moves focus to the error when the decision is refused", async () => {
+    setup(async () => {
+      (document.activeElement as HTMLElement | null)?.blur();
+      return { ok: false, message: "Refused." };
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("alert")));
+  });
+
+  it("shows why a case cannot be decided, with no controls", () => {
+    render(<CaseReview cases={[{ ...draft, decisionBlocked: "You drafted this case." }]} onDecide={ok} />);
+    expect(screen.getByText("You drafted this case.")).toBeTruthy();
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.queryByLabelText("Reason for rejecting")).toBeNull();
   });
 });

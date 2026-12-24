@@ -12,6 +12,13 @@ received → validating → extracting → indexing → awaiting_review → publ
                  ↘ quarantined  ↘ failed            ↘ superseded / revoked → deleting → deleted
 ```
 
+Nothing writes `validating` or `extracting` today ([#781](https://github.com/TerraOI/TerraOI/issues/781)).
+Capture writes `received`, and the version moves from `received` to `indexing` when
+`job_api.write_chunks_v1` writes its chunks. The waiting state is read from the job, not from the
+version: a scan waiting for the local box is an `extract` job `queued` for `local_box`, and a document
+waiting for embeddings is an `index` job returned to `queued` with its reason in `last_error`. The
+version's state alone cannot tell "not started" from "being extracted".
+
 The database holds the state; a job message only asks a worker to run one stage. The employee
 sees received / processing / needs review / ready / failed — never a claim that an upload
 "taught" an agent (plan §7.2).
@@ -74,11 +81,16 @@ replayed or stale message cannot process another tenant's object or resurrect a 
   locators lands in `extraction_artifacts`, never in a version's `body_text` (#51).
 - The member who began an upload can read where it is: `GET /api/knowledge/uploads/:uploadId` over
   `knowledge_upload_status_v1` returns the version state, and the label "Queued for OCR" while the
-  current extract job is queued for the box. It says the job is waiting, not whether the box is
+  current extract job is queued for the box and the version has not moved past extraction. The label
+  comes from the job, so it shows whether the version is in `received`, `validating` or `extracting`
+  (#781). It says the job is waiting, not whether the box is
   running. Every other caller, and an upload that is unfinished or no longer readable, gets one
   not-found answer. So does a file refused at upload (quarantined or failed before capture), because it
   never became a version: only the `complete` response carries that reason, so an upload page must keep
   it and must not read this 404 as "still processing".
+- A reviewer reads what waits through `list_knowledge_review_queue_v1`, and an uploader reads where they
+  may upload through `list_upload_collections_v1` ([ADR-0019](../decisions/0019-document-page-reads.md)).
+  Approve and publish are two calls: an approved version stays in the queue until it is published.
 - `executor: local_box` is valid **only** for `extract`: inference and OCR are separate
   processes on the box, and OCR load must not starve chat (§13).
 - `dataClass: restricted` cannot be enqueued in M1 (§12.4). Lifting that needs an ADR.

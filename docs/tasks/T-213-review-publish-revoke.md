@@ -1,6 +1,6 @@
 # T-213 Review queue, publication policy, revoke and derived-output invalidation
 
-Lane: 2 · Week: 2 · Protected: yes (`supabase/migrations/`, `src/app/api/knowledge/`) · Depends on: T-104, T-111, T-112, T-113, T-114 · Status: in progress (wyuinline, handed back from wyu610 by the owner on 2026-12-22; wyu610 held it from 2026-12-03; open: [#400](https://github.com/TerraOI/TerraOI/pull/400); #318, #351 (review route wiring), #352, #361, #373 and #378 merged; staging evidence owed (T-004 §20.8); work before the wyu610 period also by wyuinline) — **PR-1** [#267](https://github.com/TerraOI/TerraOI/pull/267) SQL + `050`; **PR-2** [#268](https://github.com/TerraOI/TerraOI/pull/268) review API; **PR-3** [#271](https://github.com/TerraOI/TerraOI/pull/271) `review_reclass_v1` (#21); **PR-4** [#280](https://github.com/TerraOI/TerraOI/pull/280) reclass HTTP + `withTenantRpc` client (no derived-output invalidation; T-104's #178 has merged, and the invalidation slice is not started)
+Lane: 2 · Week: 2 · Protected: yes (`supabase/migrations/`, `src/app/api/knowledge/`) · Depends on: T-104, T-111, T-112, T-113, T-114 · Status: in progress (wyuinline, handed back from wyu610 by the owner on 2026-12-22; wyu610 held it from 2026-12-03; open: [#857](https://github.com/TerraOI/TerraOI/pull/857) (full text for reviewers, #848); #318, #351 (review route wiring), #352, #361, #373, #378, #400 and #839 merged; staging evidence owed (T-004 §20.8); work before the wyu610 period also by wyuinline) — **PR-1** [#267](https://github.com/TerraOI/TerraOI/pull/267) SQL + `050`; **PR-2** [#268](https://github.com/TerraOI/TerraOI/pull/268) review API; **PR-3** [#271](https://github.com/TerraOI/TerraOI/pull/271) `review_reclass_v1` (#21); **PR-4** [#280](https://github.com/TerraOI/TerraOI/pull/280) reclass HTTP + `withTenantRpc` client (no derived-output invalidation; T-104's #178 has merged, and the invalidation slice is not started)
 Plan refs: §7.2 steps 7–9, §7.5 (revocation within 60 s), §6.2, §16 (tenant/source ACL row); F13, F14, F27
 
 ## Supervisor rulings to apply (2026-12-05)
@@ -21,7 +21,7 @@ source, publication activates a complete version atomically, and a revoke stops 
 ## Owns (may edit)
 - `src/platform/knowledge/` (publication policy, review queue, publish, revoke, invalidation)
 - `src/app/api/knowledge/review/` — Lane 2 owns this route folder ([FAQ-0005](../../docs/FAQ.md)), so
-  this is ordinary Lane 2 work; the queue **page** is Lane 1 (`src/components/knowledge/`, T-202/T-302)
+  this is ordinary Lane 2 work; the queue **page** is Lane 1 (`src/components/knowledge/`, [T-205](T-205-document-pages.md))
 - one migration `supabase/migrations/YYYYMMDDHHMMSS_review_publish.sql`: collection publication-policy
   columns including `review_independent`, and the review-queue table — timestamp agreed in the daily
   sync; migrations are protected, merged migrations are never edited
@@ -90,5 +90,5 @@ routes are bound through `reviewDepsForRequest`; they answer 503 only while `SUP
 the session token cipher is unbound.
 
 ## Out of scope
-Reviewer UI polish (T-202/T-302), retention and legal hold, export purge (no exports in M1, §20.5),
+Reviewer UI polish ([T-205](T-205-document-pages.md)), retention and legal hold, export purge (no exports in M1, §20.5),
 connector deletion handling, revalidation **jobs** for saved answers (plan §15.0 "Deferred after M1").
