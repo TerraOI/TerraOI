@@ -360,6 +360,13 @@ describe("a read parses the row the database actually stores", () => {
           messages: [{ ...history(null).messages[0], bodyText: null }],
         }),
       },
+      {
+        status: 200,
+        body: JSON.stringify({
+          ...history(null),
+          messages: [{ ...history(null).messages[1], run: { ...withheldRun, withheld: false } }],
+        }),
+      },
     ]);
 
     const nulled = await store.loadConversation(context, { conversationId: uuid });
@@ -380,6 +387,12 @@ describe("a read parses the row the database actually stores", () => {
     expect(question.ok).toBe(false);
     if (question.ok) return;
     expect(question.kind).toBe("backend");
+
+    // So is a null bodyText on an answer that is not withheld.
+    const answer = await store.loadConversation(context, { conversationId: uuid });
+    expect(answer.ok).toBe(false);
+    if (answer.ok) return;
+    expect(answer.kind).toBe("backend");
   });
 
   it("a completed refusal with no corpus generation reads back by run id too", async () => {

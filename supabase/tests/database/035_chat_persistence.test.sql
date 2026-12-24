@@ -1111,16 +1111,16 @@ select is(
   || 'client_confidential quote (Round-1 B2, F24, §4.4)');
 
 -- Scope left by get_run above. Run …002 cites one still-readable `public` source and one Site A
--- `client_confidential` source; the policy must hide only the unreadable citation (count 1|public),
--- not wipe every evidence row for the run.
+-- `client_confidential` source. The whole answer is withheld (#555), so the policy hides both rows: the
+-- public quote is part of the withheld answer too.
 select is((
   select count(*)::text || '|' || coalesce(string_agg(data_class, ',' order by data_class), '')
     from public.agent_run_evidence
    where run_id = '4b000000-0000-4000-8000-000000000002'
-), '1|public',
-  '78 the agent_run_evidence policy hides the Site A citation once it is unreadable, while the '
-  || 'still-readable public dependency remains — a plain SELECT cannot leak the withheld quote '
-  || '(Round-1 B2)');
+), '0|',
+  '78 the agent_run_evidence policy hides every citation of the answer once one of them is unreadable, '
+  || 'the still-readable public one too — a plain SELECT cannot leak part of a withheld answer '
+  || '(Round-1 B2, #555)');
 
 -- ================================================================ 79 #459: a foreign id is 42501
 -- a2 holds chat.ask in company1 and opened 4a…001 there (14), so a refusal here can only come from the

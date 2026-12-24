@@ -2,10 +2,11 @@
 -- reader loses access to that source, the whole answer is withheld at read time.
 -- pgTAP slot 129 (docs/COORDINATION.md §6b). Migration: 20261224020000_withhold_revoked_answer.sql.
 --
--- The three reads that still returned the stored answer before that migration:
+-- The four reads that still returned the stored answer, or part of it, before that migration:
 --   1. a member's direct SELECT of agent_runs.answer_json (FAQ-0028 column privileges);
 --   2. a member's direct SELECT of the assistant row's messages.body_text (messages policy);
---   3. chat_load_conversation_v1's bodyText.
+--   3. chat_load_conversation_v1's bodyText;
+--   4. a member's direct SELECT of agent_run_evidence, whose quoted_text is the text of a source fact.
 -- Each is asserted as the member who lost access, once after a project membership is removed and once
 -- after revoke_source_v1. Controls before the loss show the same reads return the answer while the
 -- sources are still readable, so a refusal afterwards is the withhold and not a broken fixture.
@@ -19,7 +20,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(22);
+select plan(27);
 
 -- A statement run as the current role; 'error:<sqlstate>' on a refusal. Never returns the bare word
 -- `ok`, which pg_prove would read as a test point (COORDINATION §6b).
@@ -130,6 +131,22 @@ language sql immutable as $fn$
   );
 $fn$;
 
+-- The run's evidence rows under the caller's RLS: kind and quote.
+create function pg_temp.evidence(p_run_id uuid) returns text
+language plpgsql security invoker as $fn$
+begin
+  begin
+    return coalesce((
+      select string_agg(e.evidence_kind || ':' || coalesce(e.quoted_text, '-'), ',' order by e.claim_id, e.evidence_kind)
+        from public.agent_run_evidence e
+       where e.run_id = p_run_id
+    ), '(none)');
+  exception when others then
+    return 'error:' || sqlstate;
+  end;
+end;
+$fn$;
+
 create function pg_temp.try_revoke(p_source uuid) returns text
 language plpgsql security invoker as $fn$
 begin
@@ -187,6 +204,40 @@ select is((select string_agg(case when result like 'error:%' then step || '=' ||
   '1 fixture: a4 opens a conversation and completes two answers, one citing Site A and one citing the '
   || 'tenant-wide public source');
 
+-- A second conversation, so the histories below stay as they are. Its answer cites both sources and one
+-- record, which has no source version.
+create temp table t_mixed (step text primary key, result text);
+insert into t_mixed values ('conversation', pg_temp.try_sql($q$
+  select public.chat_ensure_conversation_v1('11111111-1111-4111-8111-111111111111',
+    '129a0000-0000-4000-8000-000000000002', 'uav-doc-expert', null)::text $q$));
+insert into t_mixed values ('q3', pg_temp.try_sql($q$
+  select public.chat_append_user_message_v1('11111111-1111-4111-8111-111111111111',
+    '129a0000-0000-4000-8000-000000000002', 'c129-q3', 'Synthetic mixed question.', 'internal')::text $q$));
+insert into t_mixed values ('r3', pg_temp.try_sql(format($q$
+  select public.chat_start_run_v1('11111111-1111-4111-8111-111111111111',
+    '129b0000-0000-4000-8000-000000000003', '129a0000-0000-4000-8000-000000000002', 'idem-129-3',
+    'uav-doc-expert', %L::uuid, 'internal')::text $q$, (select result from t_mixed where step = 'q3'))));
+insert into t_mixed values ('a3', pg_temp.try_sql(format($q$
+  select public.chat_complete_run_v1('11111111-1111-4111-8111-111111111111',
+    '129b0000-0000-4000-8000-000000000003', %L::jsonb) ->> 'status' $q$,
+  (select jsonb_set(pub.a, '{claims}', jsonb_build_array(
+            jsonb_set(site.a #> '{claims,0}', '{evidence,0,quotedText}', '"SITE-A-QUOTE"'),
+            jsonb_set(jsonb_set(pub.a #> '{claims,0}', '{id}', '"claim-2"'),
+                      '{evidence,0,quotedText}', '"PUBLIC-QUOTE"'),
+            jsonb_set(jsonb_set(pub.a #> '{claims,0}', '{id}', '"claim-3"'), '{evidence}',
+                      '[{"kind":"record","toolCallId":"call-1","recordType":"form","recordId":"rec-1",
+                         "recordVersion":1,"observedAt":"2026-11-13T00:00:00Z"}]')))
+     from (select pg_temp.answer('SYNTHETIC-MIXED-SUMMARY', '71000000-0000-4000-8000-000000000001',
+                                 '81000000-0000-4000-8000-000000000001') as a) pub,
+          (select pg_temp.answer('-', '71000000-0000-4000-8000-000000000002',
+                                 '81000000-0000-4000-8000-000000000004') as a) site))));
+
+select is((select string_agg(case when result like 'error:%' then step || '=' || result else 'accepted' end, ','
+                             order by step)
+             from t_mixed),
+  'accepted,accepted,accepted,accepted',
+  '1a fixture: a4 completes a third answer that cites Site A, the public source and a record');
+
 -- ================================================================ 2-4 column privileges (FAQ-0028)
 reset role;
 select is(
@@ -240,6 +291,10 @@ select is(pg_temp.try_sql($q$
   '2:answered,answered',
   '7 before: a4 still reads the granted columns of their own runs');
 
+select is(pg_temp.evidence('129b0000-0000-4000-8000-000000000003'),
+  'chunk:SITE-A-QUOTE,chunk:PUBLIC-QUOTE,record:-',
+  '7a before: a4 reads all three evidence rows of the answer that cites two sources and a record');
+
 -- ================================================================ 8-13 a member who lost project access
 reset role;
 delete from public.project_memberships
@@ -284,6 +339,16 @@ select is(pg_temp.try_sql($q$
   'true,false',
   '13 the helper answers a4 about a4''s own runs: withheld for the Site A answer, not for the public one');
 
+select is(pg_temp.evidence('129b0000-0000-4000-8000-000000000003'),
+  '(none)',
+  '13a after a4 loses Site A, a direct SELECT returns no evidence row of the answer that cited it: not the '
+  || 'quote of the public source a4 can still read, and not the record row, because the whole answer is '
+  || 'withheld (#555)');
+
+select is(pg_temp.evidence('129b0000-0000-4000-8000-000000000002'),
+  'chunk:Synthetic sample manual, section one',
+  '13b …while the evidence of the answer that is not withheld stays readable');
+
 -- ================================================================ 14-15 the helper answers only its requester
 reset role;
 set local role authenticated;
@@ -321,6 +386,10 @@ select is(pg_temp.try_sql($q$
   select answer_json::text from public.agent_runs where id = '129b0000-0000-4000-8000-000000000002' $q$),
   'error:42501',
   '17 after the cited source is revoked, a4 cannot select agent_runs.answer_json of that run (#555)');
+
+select is(pg_temp.evidence('129b0000-0000-4000-8000-000000000002'),
+  '(none)',
+  '17a after the cited source is revoked, the evidence rows of that answer are hidden as well');
 
 select is(pg_temp.direct_messages('129a0000-0000-4000-8000-000000000001'),
   'user:Synthetic Site A question.,user:Synthetic public question.',
