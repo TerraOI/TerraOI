@@ -306,6 +306,11 @@ export async function extractXlsx(
   if (sheets.length === 0) {
     return { outcome: "parse_failed", cells: [], notes: [...new Set([...notes, "no_worksheet"])] };
   }
+  // A listed sheet with no part to read, such as one the ZIP reader did not hold: the other sheets alone
+  // would pass for the whole workbook (#920 N1).
+  if (notes.includes("sheet_part_missing")) {
+    return { outcome: "parse_failed", cells: [], notes: [...new Set(notes)] };
+  }
 
   const formats = readNumberFormats(entryText(unzipped.entries, "xl/styles.xml"), workbookXml, notes);
   const cells: XlsxCell[] = [];

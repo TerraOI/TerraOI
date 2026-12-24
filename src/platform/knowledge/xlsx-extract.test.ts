@@ -519,6 +519,24 @@ describe("extractXlsx: every worksheet, named from workbook.xml (T-212)", () => 
     expect(result.notes).toContain("no_worksheet");
   });
 
+  it.each([
+    // The ZIP reader holds only .xml and .rels parts (#614), so this one is in the file and not read.
+    ["whose part name does not end in .xml", "worksheets/sheet2.dat", "xl/worksheets/sheet2.dat"],
+    ["whose part is not in the file", "worksheets/sheet2.xml", "xl/worksheets/sheet3.xml"],
+  ])("refuses the whole file for a listed worksheet %s, never the other sheets alone (#920 N1)", async (_label, target, part) => {
+    const row = (value: string) => worksheetXml(`<row r="1"><c r="A1"><v>${value}</v></c></row>`);
+    const result = await extractXlsx(
+      workbookZip(
+        [
+          { name: "First", target: "worksheets/sheet1.xml" },
+          { name: "Second", target },
+        ],
+        { "xl/worksheets/sheet1.xml": row("1"), [part]: row("2") },
+      ),
+    );
+    expect(result).toEqual({ outcome: "parse_failed", cells: [], notes: ["sheet_part_missing"] });
+  });
+
   it("an empty second sheet does not fail the first", async () => {
     const result = await extractXlsx(
       workbookZip(
