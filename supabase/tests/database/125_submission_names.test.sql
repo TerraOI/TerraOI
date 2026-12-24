@@ -3,7 +3,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(36);
+select plan(37);
 
 -- The names read as one text per submission, or the sqlstate of a refusal.
 create function pg_temp.names(p_organisation_id uuid, p_scope text, p_submission uuid) returns text
@@ -341,6 +341,18 @@ select is(has_function_privilege('authenticated',
 select is((select prosecdef from pg_proc
             where oid = 'public.submission_author_name(uuid)'::regprocedure), true,
   '36 the author helper is SECURITY DEFINER, because profiles_read_own admits only the caller');
+
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+select public.review_knowledge_submission_v1(
+  '11111111-1111-4111-8111-111111111111',
+  'd8240000-0000-4000-8000-000000000001',
+  'reject',
+  'Synthetic 824 reject.');
+do $$ begin perform public.set_tenant_scope('11111111-1111-4111-8111-111111111111'); end $$;
+select is(pg_temp.author('d8240000-0000-4000-8000-000000000001'), '-',
+  '37 a decided submission is not named');
+reset role;
 
 select * from finish();
 rollback;
