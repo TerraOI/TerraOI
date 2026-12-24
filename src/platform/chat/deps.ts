@@ -1,6 +1,7 @@
 import type { TenantContext } from "@/contracts/tenant-context";
 import type { DataClass } from "@/contracts/data-class";
 import type { ServiceKey } from "@/contracts/keys";
+import type { ClearanceMatrix } from "@/contracts/provider-route";
 import type { GatewayConfiguration } from "@/platform/gateway/config";
 import type { GatewayDeps, MeterPort } from "@/platform/gateway/call";
 import type { HealthWriter } from "@/platform/gateway/circuit";
@@ -67,8 +68,8 @@ export interface ExpertCatalog {
 }
 
 /**
- * Everything the gateway needs, as reviewed deployment configuration — `model_providers` has no
- * migration yet (gateway/config.ts:6-19), so this bundle is injected, never assembled from a request.
+ * Everything the gateway needs for one request (#297 D-12). Production gets it from T-116's
+ * `createProductionGatewayBundle`; chat never assembles one, and nothing a request says is in it.
  * `null` means unbound, and an unbound gateway is an `unavailable` answer, not a direct provider call
  * (AGENTS.md §4.3: all model calls go through the gateway or nowhere).
  */
@@ -84,6 +85,8 @@ export interface GatewayBundle {
   meter: MeterPort;
   /** #297 D-14: the provider kill switch, read by the gateway on every call (plan §17.1). */
   providerSwitches: GatewayDeps["providerSwitches"];
+  /** The tenant's stored provider policy, given to every gateway call of the run (#297 D-8). It only narrows. */
+  tenantPolicy: ClearanceMatrix;
   /**
    * #297 D-9: the run audit. The gateway appends each call's attempts to it, and chat makes the one
    * commit before the answer is stored. Production binds the durable store (T-313), never the
