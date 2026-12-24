@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import { ProgressEvent, type TierChangeReason } from "@/contracts/chat";
@@ -12,6 +12,10 @@ import {
   createFreeAllowanceBook,
   type FreeAllowanceBook,
 } from "@/platform/budgets/free-allowance";
+import {
+  createBoundMeterPortFromBudgetLedger,
+  createInMemoryBudgetLedger,
+} from "@/platform/budgets/meter";
 
 import {
   answered,
@@ -1538,4 +1542,102 @@ describe("provider and ledger faults stay inside the gateway (issue #605 ruling 
       expect(faulted.health).toEqual(healthy.health);
     });
   }
+});
+
+describe("the input estimate covers text that is not English prose (issue #637 ruling)", () => {
+  const OK = JSON.stringify({ answer: "ok" });
+  const CHINESE = "起飞前请检查电池电量与螺旋桨，并记录现场风速。".repeat(50);
+  const TABLE = "| 12.50 | 0.0375 | 1,204 | 98.6% |\n".repeat(40);
+  const nonSpace = (text: string) => text.replace(/\s/g, "").length;
+  const asking = (text: string, chain: ProviderKey[] = ["claude"]) =>
+    baseInput({ chain, messages: [{ role: "user", text }] });
+
+  // One unit a character is the ruled rate. No provider's reported usage is recorded in this
+  // repository yet, so the comparison with a real figure is still owed (#637).
+  it.each([
+    ["Chinese", CHINESE],
+    ["a numeric table", TABLE],
+  ])("reserves at least one unit for each character of %s", async (_name, text) => {
+    const h = harness({ claude: [answered(OK, "hosted-gamma")] });
+    const result = await callModelGateway(asking(text), h.deps);
+    expect(result.attempts[0]?.reservedUnits.maxInputUnits).toBeGreaterThanOrEqual(nonSpace(text));
+  });
+
+  it("refuses a call that would pass the daily ceiling before it is sent", async () => {
+    // The old estimate reserved 317 + 600 units for this text, which fits.
+    const ledger = createInMemoryBudgetLedger({ dailyCeiling: 1_500 });
+    const h = harness({ claude: [answered(OK, "hosted-gamma")] });
+    const result = await callModelGateway(asking(CHINESE), {
+      ...h.deps,
+      meter: createBoundMeterPortFromBudgetLedger(ledger),
+    });
+    expect(result).toMatchObject({ ok: false, reason: "budget_refused" });
+    expect(adapterFor(h, "claude").calls).toHaveLength(0);
+    expect(ledger.reservedUnits()).toBe(0);
+  });
+
+  it("gives back the units the call did not use", async () => {
+    const ledger = createInMemoryBudgetLedger({ dailyCeiling: 10_000 });
+    const h = harness({
+      claude: [answered(OK, "hosted-gamma", { usage: { inputUnits: 700, outputUnits: 12 } })],
+    });
+    const result = await callModelGateway(asking(CHINESE), {
+      ...h.deps,
+      meter: createBoundMeterPortFromBudgetLedger(ledger),
+    });
+    expect(result.ok).toBe(true);
+    expect(ledger.reservedUnits()).toBe(0);
+    expect(ledger.settledUnits()).toBe(712);
+  });
+
+  it("predicts that a free allowance is too small for it", async () => {
+    const h = harness(
+      { workers_ai: [answered(OK, "hosted-beta")], claude: [answered(OK, "hosted-gamma")] },
+      { freeAllowances: createFreeAllowanceBook({ allowances: { workers_ai: 1_500 } }) },
+    );
+    const result = await callModelGateway(asking(CHINESE, ["workers_ai", "claude"]), h.deps);
+    expect(result).toMatchObject({ ok: true, providerKey: "claude" });
+    expect(adapterFor(h, "workers_ai").calls).toHaveLength(0);
+  });
+
+  describe("a provider that reports more input than was reserved", () => {
+    const PROMPT = "synthetic prompt text";
+    const REPLY = JSON.stringify({ answer: "synthetic reply text" });
+    const RESERVED = 6;
+
+    const linesFor = async (outcome: AdapterCallOutcome, ledgerDown = false): Promise<unknown[][]> => {
+      const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      try {
+        const h = harness({ claude: [outcome] });
+        if (ledgerDown) h.meter.reconcile = () => Promise.reject(new Error("synthetic"));
+        const result = await callModelGateway(asking(PROMPT), h.deps);
+        expect(result.attempts[0]?.reservedUnits.maxInputUnits).toBe(RESERVED);
+        return error.mock.calls;
+      } finally {
+        error.mockRestore();
+      }
+    };
+    const reporting = (inputUnits: number, text = REPLY) =>
+      answered(text, "hosted-gamma", { usage: { inputUnits, outputUnits: 12 } });
+    const LINE = [
+      "gateway input estimate too low",
+      { providerKey: "claude", model: "hosted-gamma", reservedInputUnits: RESERVED, reportedInputUnits: RESERVED + 1 },
+    ];
+
+    it("is logged once, with the provider, the model and both numbers and nothing else", async () => {
+      expect(await linesFor(reporting(RESERVED + 1))).toEqual([LINE]);
+    });
+
+    it("is logged when the answer is unusable, and when the ledger cannot be reached", async () => {
+      expect(await linesFor(reporting(RESERVED + 1, "not the asked JSON"))).toEqual([LINE]);
+      expect(await linesFor(reporting(RESERVED + 1), true)).toEqual([LINE]);
+    });
+
+    it.each([
+      ["as much as was reserved", reporting(RESERVED)],
+      ["no usage", answered(REPLY, "hosted-gamma", { usage: null })],
+    ])("nothing is logged for %s", async (_name, outcome) => {
+      expect(await linesFor(outcome)).toEqual([]);
+    });
+  });
 });

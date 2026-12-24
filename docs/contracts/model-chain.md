@@ -86,3 +86,10 @@ Every billable phase reserves against the tenant budget before the call, per cha
 an ambiguous timeout counts as potentially billed (§12.3). Free tiers (local box, Workers AI
 allowance) are metered in units so exhaustion is predicted rather than discovered by a 429.
 Reservations, actual usage and which tier answered go to the run audit — never into `Answer`.
+
+Input units are estimated by one function, `src/platform/gateway/input-estimate.ts`
+([#637](https://github.com/TerraOI/TerraOI/issues/637)): four ASCII letters or spaces count as one
+unit, every other character counts as one, plus 10%. It feeds the reservation and the free-allowance
+prediction. It is an estimate, not a guaranteed maximum: when a provider reports more input units than
+were reserved, the gateway logs `gateway input estimate too low` with the provider, the model and both
+numbers, and no text. If that happens regularly, raise the rate.
