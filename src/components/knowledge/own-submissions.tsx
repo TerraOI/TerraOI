@@ -1,4 +1,5 @@
 import type { KnowledgeSubmissionItem } from "@/platform/knowledge/submission-list";
+import type { KnowledgeSubmissionNames } from "@/platform/knowledge/submission-names";
 
 import formStyles from "../forms/forms.module.css";
 import { SubmissionFacts, submissionTitle } from "./submission-facts";
@@ -14,7 +15,14 @@ const STATE_LABEL: Record<KnowledgeSubmissionItem["state"], string> = {
 };
 
 /** The member's own submissions, read only: `main` has no withdraw route (Lane 2, FAQ-0005). */
-export function OwnSubmissions({ load }: { load: QueueLoad }) {
+export function OwnSubmissions({
+  load,
+  names,
+}: {
+  load: QueueLoad;
+  names?: readonly KnowledgeSubmissionNames[];
+}) {
+  const namesById = names === undefined ? undefined : new Map(names.map((entry) => [entry.submissionId, entry]));
   return (
     <section className={styles.section} aria-labelledby="own-submissions-heading">
       <h2 id="own-submissions-heading" className={styles.heading}>
@@ -38,7 +46,10 @@ export function OwnSubmissions({ load }: { load: QueueLoad }) {
                     Review reason: {item.reviewReason}
                   </p>
                 )}
-                <SubmissionFacts item={item} />
+                <SubmissionFacts
+                  item={item}
+                  names={namesById === undefined ? undefined : (namesById.get(item.id) ?? null)}
+                />
               </li>
             ))}
           </ul>

@@ -11,6 +11,7 @@ import {
 
 import { createWorkersAiEmbeddingAdapter, type FetchImpl, type ProviderFailureKind } from "./adapters";
 import type { ConfigDbBinding } from "./health-config-db";
+import { estimateInputUnits } from "./input-estimate";
 import { createProviderSwitchReader, type ProviderSwitchReader } from "./provider-switch";
 
 /**
@@ -197,23 +198,6 @@ async function readSwitch(
   }
 }
 
-/**
- * Units for a batch, on the high side because no usage is reported to correct it: four letters or
- * spaces a unit, as in the gateway's estimate, but one unit for each digit, symbol or character outside
- * ASCII, which that rule would count too low. Plus a tenth.
- */
-function estimateUnits(texts: readonly string[]): number {
-  let letters = 0;
-  let other = 0;
-  for (const text of texts) {
-    for (const character of text) {
-      if (/[A-Za-z\s]/.test(character)) letters += 1;
-      else other += 1;
-    }
-  }
-  return Math.max(1, Math.ceil((letters / 4 + other) * 1.1));
-}
-
 /** `work`, or a rejection once `timeoutMs` has passed. A later result of `work` is ignored. */
 async function within<T>(work: Promise<T>, timeoutMs: number): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -253,7 +237,7 @@ async function reserveRequest(
     userId: null,
     task: "ingest",
     providerKey: request.providerKey,
-    maxInputUnits: estimateUnits(request.texts),
+    maxInputUnits: estimateInputUnits(request.texts),
     maxOutputUnits: 0,
   });
   // Best effort for an answer that comes too late: nothing was sent for it. If the Worker ends first,

@@ -103,6 +103,16 @@ describe("secondary pages", () => {
     expect(screen.getByText(company1Powered.supportLabel)).toBeTruthy();
   });
 
+  it("no-access page offers sign-out when it was given a token, and nothing to press when not (#551)", () => {
+    const { rerender } = render(<NoAccessPage brand={company1Powered} csrfToken="csrf-no-access" />);
+    const form = screen.getByRole("button", { name: "Sign out" }).closest("form");
+    expect(form?.getAttribute("action")).toBe("/auth/sign-out");
+    expect(form?.getAttribute("method")).toBe("post");
+    expect((form?.querySelector('input[name="csrf_token"]') as HTMLInputElement).value).toBe("csrf-no-access");
+    rerender(<NoAccessPage brand={company1Powered} />);
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
   it("check-email page shows the non-enumerating link text", () => {
     render(<CheckEmailPage brand={company1Powered} />);
     expect(screen.getByText("If this address can sign in, we've sent a link.")).toBeTruthy();

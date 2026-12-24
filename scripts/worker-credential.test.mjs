@@ -123,7 +123,9 @@ describe("worker credential entry guard", () => {
     const dir = realpathSync(mkdtempSync(join(tmpdir(), "terraoi cred ")));
     try {
       const script = join(dir, "worker-credential.mjs");
-      copyFileSync(fileURLToPath(new URL("./worker-credential.mjs", import.meta.url)), script);
+      for (const file of ["worker-credential.mjs", "owner-db.mjs"]) {
+        copyFileSync(fileURLToPath(new URL(`./${file}`, import.meta.url)), join(dir, file));
+      }
       const out = execFileSync(process.execPath, [script, "revoke", "--label", "syn-box-company1"], {
         encoding: "utf8",
         env: { PATH: process.env.PATH ?? "" },
@@ -185,7 +187,7 @@ describe("worker credential CLI when the client fails to close", () => {
       log: (l) => out.push(l),
     });
     expect(code).toBe(0);
-    expect(connect).toHaveBeenCalledWith(DSN);
+    expect(connect).toHaveBeenCalledWith(DSN, { OWNER_DB_URL: DSN });
     expect(end).toHaveBeenCalledTimes(1);
     const token = out.find((l) => TOKEN_LINE.test(l));
     expect(token).toBeDefined();

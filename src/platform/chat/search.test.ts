@@ -486,7 +486,7 @@ describe("through runChat", () => {
     const prompt = JSON.stringify(run.provider.calls);
     expect(prompt).toContain("unclassified");
     for (const foreign of ["UNBOUND", "OTHER-SERVICE", "SITE-B", "COMPANY2"]) expect(prompt).not.toContain(foreign);
-    expect(run.outcome).toMatchObject({ kind: "delivered", status: "answered" });
+    expect(run.outcome).toMatchObject({ kind: "delivered", status: "partial" });
   });
 
   it("with the release's collections not supplied yet, dials no search and no model, and persists unavailable", async () => {

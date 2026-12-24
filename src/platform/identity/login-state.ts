@@ -1,7 +1,7 @@
 import { NormalizedHost } from "@/contracts/keys";
 
 import { clearedCookie, cookieName, isDevelopmentRuntime, parseCookieHeader, type CookieSpec } from "./cookie";
-import { hasUsableSecret, randomToken, safeEqualStrings, signToken, verifyToken } from "./signed-token";
+import { bytesToBase64Url, hasUsableSecret, hmacBytes, randomToken, safeEqualStrings, signToken, verifyToken } from "./signed-token";
 
 /**
  * The single-use, short-lived binding between "this browser asked for a magic link on this host" and
@@ -17,6 +17,7 @@ export const LOGIN_STATE_COOKIE_BASE = "toi_login_state";
 /** Long enough to open an email on another device? No: the link is opened where it was asked for. */
 export const LOGIN_STATE_TTL_SECONDS = 10 * 60;
 const LOGIN_STATE_TYPE = "login_state";
+const PKCE_VERIFIER_PURPOSE = "terraoi:login-state:pkce-verifier:v1";
 
 export type LoginStateRejection =
   | "missing"
@@ -57,22 +58,27 @@ export type LoginStateCheck =
   | { ok: true; codeVerifier: string; flow?: LoginStateFlow; provider?: LoginStateProvider }
   | { ok: false; reason: LoginStateRejection };
 
+/**
+ * The PKCE `code_verifier` for one login attempt: an HMAC under `IDENTITY_SESSION_KEY` over a fixed
+ * purpose label, the host and the nonce (#625, ADR-0003 §1).
+ *
+ * Why it is derived and not carried: the state cookie is signed but readable, so a verifier inside it
+ * let the cookie's holder start a provider sign-in of their own and complete it through a state this
+ * host issued for something else, such as a magic link or a reset.
+ *
+ * The JSON array keeps the parts unambiguous, and keeps the message apart from the others this key
+ * authenticates: a token payload is plain base64url and a limiter key starts with a host, so neither
+ * can start with `["`. The result is 43 base64url characters, a valid RFC 7636 §4.1 verifier.
+ */
+async function derivePkceVerifier(input: { host: string; nonce: string; secret: string }): Promise<string> {
+  return bytesToBase64Url(await hmacBytes(input.secret, JSON.stringify([PKCE_VERIFIER_PURPOSE, input.host, input.nonce])));
+}
+
 export async function createLoginState(input: {
   host: string;
   secret: string;
   now: number;
   secureTransport: boolean;
-  /**
-   * The PKCE `code_verifier` for this login attempt, carried inside the signed state token.
-   *
-   * Why a cookie is a defensible home for it: the cookie is `HttpOnly`, so no browser script ever
-   * reads it; the value is an HMAC-signed envelope, so a client cannot substitute its own verifier;
-   * it is bound to the host that issued it and single-use; and its `typ` claim is `login_state`, so
-   * a session or CSRF token can never be accepted as a PKCE carrier (or the reverse) — see the
-   * cross-type assertions in `login-state.test.ts`. A server-side store instead would need a durable
-   * keyed store and a retention story for something that lives ten minutes.
-   */
-  codeVerifier?: string;
   /**
    * `recovery` for the state a password-reset request hands its recovery link. Absent means an
    * ordinary sign-in, and no other value is accepted — a client cannot ask for a flow.
@@ -89,9 +95,8 @@ export async function createLoginState(input: {
     throw new Error("login state host must be a normalized host");
   }
   const nonce = randomToken();
-  // The verifier is generated here rather than passed in, so there is exactly one way to make one
-  // and every login state that reaches the provider has it.
-  const codeVerifier = input.codeVerifier ?? randomToken(32);
+  // For the provider call only. It must never go into the cookie or a response.
+  const codeVerifier = await derivePkceVerifier({ host: input.host, nonce, secret: input.secret });
   const cookie: CookieSpec = {
     name: cookieName(LOGIN_STATE_COOKIE_BASE, input.secureTransport),
     value: await signToken(
@@ -99,9 +104,8 @@ export async function createLoginState(input: {
         typ: LOGIN_STATE_TYPE,
         jti: nonce,
         host: input.host,
-        pkce: codeVerifier,
-        // Only a non-default flow or provider is written at all, so an ordinary sign-in token is
-        // byte-identical to one issued before T-201 and "no claim" cannot be confused with a claim.
+        // Only a non-default flow or provider is written at all, so an ordinary sign-in token has
+        // neither claim and "no claim" cannot be confused with a claim.
         ...(input.flow === "recovery" ? { flow: input.flow } : {}),
         ...(input.provider === "entra" ? { provider: input.provider } : {}),
         iat: input.now,
@@ -144,13 +148,7 @@ export async function verifyLoginState(input: {
   const nonce = claims.jti;
   const host = claims.host;
   const exp = claims.exp;
-  const codeVerifier = claims.pkce;
   if (typeof nonce !== "string" || typeof host !== "string" || typeof exp !== "number") {
-    return { ok: false, reason: "malformed" };
-  }
-  // A login state without a verifier is not one this server issued: `createLoginState` always
-  // carries one, so a token missing it is forged or stale and must not reach the provider.
-  if (typeof codeVerifier !== "string" || codeVerifier.length === 0) {
     return { ok: false, reason: "malformed" };
   }
   // A `flow` or `provider` claim is only ever the one value each, and only ever written by
@@ -167,7 +165,7 @@ export async function verifyLoginState(input: {
   if (!safeEqualStrings(nonce, input.presentedState)) return { ok: false, reason: "state_mismatch" };
   return {
     ok: true,
-    codeVerifier,
+    codeVerifier: await derivePkceVerifier({ host, nonce, secret: input.secret }),
     ...(flow === "recovery" ? { flow: "recovery" as const } : {}),
     ...(provider === "entra" ? { provider: "entra" as const } : {}),
   };

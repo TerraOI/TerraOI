@@ -43,11 +43,20 @@ const row = (scope: string, over: Record<string, unknown> = {}) => ({
 });
 
 const fetchMock = vi.fn();
-/** Answers each scope's read with what the test gives it. */
-function answer(replies: Record<"own" | "review", () => Response>) {
-  fetchMock.mockImplementation(async (_url: string, init: { body: string }) =>
-    replies[JSON.parse(init.body).p_scope as "own" | "review"](),
-  );
+const LIST_URL = "https://ref.example.test/rest/v1/rpc/list_knowledge_submissions_v1";
+const NAMES_URL = "https://ref.example.test/rest/v1/rpc/knowledge_submission_names_v1";
+/** Answers each scope's list read with what the test gives it, and the names read with `names`. */
+function answer(
+  replies: Record<"own" | "review", () => Response>,
+  names: Record<"own" | "review", () => Response> = {
+    own: () => Response.json([]),
+    review: () => Response.json([]),
+  },
+) {
+  fetchMock.mockImplementation(async (url: string, init: { body: string }) => {
+    const scope = JSON.parse(init.body).p_scope as "own" | "review";
+    return url === NAMES_URL ? names[scope]() : replies[scope]();
+  });
 }
 const body = () => document.body.textContent ?? "";
 
@@ -73,19 +82,105 @@ describe("knowledge submissions page", () => {
     render(await KnowledgeSubmissionsPage());
 
     expect(readChatPageState.mock.calls[0]![0]).toBe(pageHeaders);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
     const scopes = fetchMock.mock.calls.map(([url, init]) => {
-      expect(url).toBe("https://ref.example.test/rest/v1/rpc/list_knowledge_submissions_v1");
+      expect([LIST_URL, NAMES_URL]).toContain(url);
       expect(init.headers.authorization).toBe("Bearer user-token");
       const sent = JSON.parse(init.body);
       expect(sent.p_organisation_id).toBe(ORG);
       return sent.p_scope;
     });
-    expect(scopes.sort()).toEqual(["own", "review"]);
+    expect(scopes.sort()).toEqual(["own", "own", "review", "review"]);
     expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Knowledge submissions");
     expect(body()).toContain("own text");
     expect(body()).toContain("review text");
     expect(body()).not.toContain("user-token");
+  });
+
+  it("shows the names the names read returned for the review queue (#824)", async () => {
+    const version = "c0000000-0000-4000-8000-000000000001";
+    const hidden = "c0000000-0000-4000-8000-000000000002";
+    const project = "b0000000-0000-4000-8000-000000000001";
+    answer(
+      {
+        own: () => Response.json([]),
+        review: () => Response.json([row("review", { project_id: project, cited_source_version_ids: [version, hidden] })]),
+      },
+      {
+        own: () => Response.json([]),
+        review: () =>
+          Response.json([
+            {
+              submission_id: row("review").id,
+              author_name: "Company1 Field",
+              project_name: "Site A survey",
+              cited_sources: [
+                {
+                  source_version_id: version,
+                  readable: true,
+                  source_title: "synthetic-manual.pdf",
+                  source_kind: "upload",
+                  version_number: 1,
+                },
+                {
+                  source_version_id: hidden,
+                  readable: false,
+                  source_title: null,
+                  source_kind: null,
+                  version_number: null,
+                },
+              ],
+            },
+          ]),
+      },
+    );
+    const { container } = render(await KnowledgeSubmissionsPage());
+    expect(body()).toContain("Company1 Field");
+    expect(body()).toContain("Site A survey");
+    expect(body()).toContain("synthetic-manual.pdf");
+    expect(body()).toContain("Source not available to you");
+    expect(body()).not.toContain(`User id ${OTHER}`);
+    expect(body()).not.toContain(`Project id ${project}`);
+    expect(container.querySelector("a")).toBeNull();
+    const namesCalls = fetchMock.mock.calls.filter(([url]) => url === NAMES_URL);
+    expect(namesCalls).toHaveLength(2);
+    for (const [, init] of namesCalls) {
+      expect(JSON.parse(init.body).p_organisation_id).toBe(ORG);
+      expect(init.headers.authorization).toBe("Bearer user-token");
+    }
+  });
+
+  it("shows no cited title when the names read says the source is unreadable (#824)", async () => {
+    const hidden = "c0000000-0000-4000-8000-000000000002";
+    answer(
+      {
+        own: () => Response.json([]),
+        review: () => Response.json([row("review", { cited_source_version_ids: [hidden] })]),
+      },
+      {
+        own: () => Response.json([]),
+        review: () =>
+          Response.json([
+            {
+              submission_id: row("review").id,
+              author_name: "Company1 Field",
+              project_name: null,
+              cited_sources: [
+                {
+                  source_version_id: hidden,
+                  readable: false,
+                  source_title: "synthetic-hidden.pdf",
+                  source_kind: "upload",
+                  version_number: 1,
+                },
+              ],
+            },
+          ]),
+      },
+    );
+    render(await KnowledgeSubmissionsPage());
+    expect(body()).toContain("review text");
+    expect(body()).not.toContain("synthetic-hidden.pdf");
   });
 
   it("never shows the caller's own item in the queue, even if the read returned it", async () => {

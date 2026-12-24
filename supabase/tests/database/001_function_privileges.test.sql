@@ -280,13 +280,23 @@ select is_empty($$
            -- the querying role (it answers only about the caller's own access). 091.
            ('public.get_eval_case_review_v1(uuid, uuid)'::regprocedure),
            ('public.eval_case_source_state(uuid)'::regprocedure),
+           -- T-312 (`20261223220000_eval_evidence_binding.sql`, #674, ADR-0018): approve a case with evidence
+           -- (`p_organisation_id` first). Its three helpers are granted to nobody. 092.
+           ('public.approve_eval_case_with_evidence_v1(uuid, uuid, jsonb)'::regprocedure),
            -- T-302b PR-1 (`20261126120000_knowledge_submissions.sql`): F15 submit / review / withdraw.
-           ('public.submit_employee_knowledge_v1(uuid, uuid, text, text, text, uuid[], uuid, timestamptz)'::regprocedure),
+           -- T-302b / #835 (`20261223210000_submission_retry.sql`, ADR-0020): replaced by this signature,
+           -- which takes the optional retry id.
+           ('public.submit_employee_knowledge_v1(uuid, uuid, text, text, text, uuid[], uuid, timestamptz, uuid)'::regprocedure),
            ('public.review_knowledge_submission_v1(uuid, uuid, text, text)'::regprocedure),
            ('public.withdraw_knowledge_submission_v1(uuid, uuid)'::regprocedure),
            -- T-302b (`20261223131000_list_knowledge_submissions.sql`, #307, ADR-0017): own list and reviewer
            -- queue. SECURITY INVOKER, `p_organisation_id` first, scope set inside; 088.
            ('public.list_knowledge_submissions_v1(uuid, text)'::regprocedure),
+           -- T-302b (`20261223190000_submission_names.sql`, #824, ADR-0021): names for that list.
+           -- The names read is SECURITY INVOKER. The author helper is SECURITY DEFINER and returns only
+           -- the display name of an author of a submission the caller may review. 125.
+           ('public.knowledge_submission_names_v1(uuid, text)'::regprocedure),
+           ('public.submission_author_name(uuid)'::regprocedure),
            -- T-302 (`20261203216000_submission_audience_containment.sql`): FAQ-0018 audience read for
            -- the save form. SECURITY INVOKER, `p_organisation_id` first, scope set inside.
            -- `20261203219000_submission_derived_citations.sql` (FAQ-0025) replaced it with this

@@ -60,8 +60,12 @@ beforeEach(() => {
   audit = createInMemoryRunAuditStore();
 });
 
-async function run(claude: ReturnType<typeof fakeAdapter>, breakReconcile = false, refuseVerifyBudget = false) {
-  const candidate = composeCandidate(CHUNK_TEXT, CHUNK_ONE, SOURCE_VERSION_PUBLIC);
+async function run(
+  claude: ReturnType<typeof fakeAdapter>,
+  breakReconcile = false,
+  refuseVerifyBudget = false,
+  candidate = composeCandidate(CHUNK_TEXT, CHUNK_ONE, SOURCE_VERSION_PUBLIC),
+) {
   const gateway = gatewayBundle({ local_box: fakeAdapter("local_box", [answered(candidate, "open-weights-alpha")]), claude }, audit);
   if (refuseVerifyBudget) {
     const reserve = gateway.meter.reserve;
@@ -121,18 +125,26 @@ describe("the run audit when pass 2 runs", () => {
     const { outcome, reserved } = await run(fakeAdapter("claude", [failed("timeout", true)]));
     expect(outcome.kind).toBe("delivered");
     if (outcome.kind !== "delivered") return;
-    // Compose, the verify that timed out, and the compose retry on the next tier, which timed out too.
-    expect(reserved).toHaveLength(3);
+    // Compose and the verify that timed out: an outage does not pay for a second compose (#549).
+    expect(reserved).toHaveLength(2);
     const ledger = await audit.listAttempts(ORG_COMPANY1, outcome.runId);
     expect(ledger.map((row) => row.attemptId).sort()).toEqual([...reserved].sort());
     expect(ledger.filter((row) => row.attemptId.includes(":verify:")).map((row) => row.outcome)).toEqual(["timeout"]);
   });
 
-  it("a budget refusal on the verifier is committed as budget_exhausted (#810 E2)", async () => {
-    const { outcome } = await run(fakeAdapter("claude", [answered(VERDICT, "hosted-gamma")]), false, true);
-    expect(outcome.kind).toBe("delivered");
+  it("a budget refusal on the verifier that leaves nothing to show is committed as budget_exhausted (#810 E2)", async () => {
+    // An inference is withheld without a verifier, so the run ends refused (#549).
+    const inference = composeCandidate(CHUNK_TEXT, CHUNK_ONE, SOURCE_VERSION_PUBLIC).replace('"source_fact"', '"inference"');
+    const { outcome } = await run(fakeAdapter("claude", [answered(VERDICT, "hosted-gamma")]), false, true, inference);
+    expect(outcome).toMatchObject({ kind: "delivered", status: "refused" });
     expect(audit.commits()).toEqual([expect.objectContaining({ refusalMarker: "budget_exhausted" })]);
     expect(JSON.stringify(frames)).not.toContain(CHUNK_TEXT);
+  });
+
+  it("a budget refusal on the verifier that leaves a quote is delivered as partial, which can carry no refusal marker (#549)", async () => {
+    const { outcome } = await run(fakeAdapter("claude", [answered(VERDICT, "hosted-gamma")]), false, true);
+    expect(outcome).toMatchObject({ kind: "delivered", status: "partial", audit: { budgetRefused: true } });
+    expect(audit.commits()).toEqual([expect.objectContaining({ answerStatus: "partial", refusalMarker: null })]);
   });
 
   it("a throw out of compose is a failed audit: a spent reservation may have no row, so the run is never committed", async () => {
