@@ -30,7 +30,7 @@ async function chunked(
 describe("chunking keeps the structure that makes a chunk quotable (plan §7.2 step 4)", () => {
   it("attaches the heading to the rows under it, so a locator survives the split", async () => {
     const chunks = await chunked(
-      ["## Site procedure", "", "Hold the trigger for two seconds, then release.", ""].join("\n"),
+      ["## Site procedure", "", "Hold the trigger for two seconds, then release.", ""].join("\n"), { markdown: true },
     );
     expect(chunks).toHaveLength(1);
     const [chunk] = chunks;
@@ -40,7 +40,7 @@ describe("chunking keeps the structure that makes a chunk quotable (plan §7.2 s
 
   it("keeps the heading and the first row in the same chunk when a section is split", async () => {
     const rows = Array.from({ length: 40 }, (_unused, i) => `Row ${i}: gain 4, frequency 400 MHz.`).join("\n\n");
-    const chunks = await chunked(`## GPR settings\n\n${rows}`, { maxChars: 240 });
+    const chunks = await chunked(`## GPR settings\n\n${rows}`, { maxChars: 240, markdown: true });
     expect(chunks.length).toBeGreaterThan(1);
     for (const chunk of chunks) {
       expect(chunk.headings).toContain("GPR settings");
@@ -104,8 +104,8 @@ describe("chunk identity is a function of (source version, parser generation, po
 
   it("is stable across runs for the same version and parser generation", async () => {
     const text = "## A\n\nOne.\n\n## B\n\nTwo.\n";
-    const first = await chunked(text);
-    const second = await chunked(text);
+    const first = await chunked(text, { markdown: true });
+    const second = await chunked(text, { markdown: true });
     expect(first.map((chunk) => chunk.chunkId)).toEqual(second.map((chunk) => chunk.chunkId));
     expect(first.map((chunk) => chunk.ordinal)).toEqual([0, 1]);
   });
@@ -142,6 +142,7 @@ describe("page locators survive the split (F12, knowledge_chunks.locator)", () =
       sourceVersionId: VERSION,
       parserGeneration: "ocr-2026-10",
       dataClass: "public",
+      markdown: true,
       pages: [
         { page: 1, text: "## Cover\n\nSite survey of plot 12, executed 2026-10-04." },
         { page: 2, text: "## Findings\n\nRebar at 12 cm along line L1." },
@@ -343,7 +344,7 @@ describe("heading detection is linear on hostile extracted text (audit: ReDoS)",
   it("chunks a heading line padded with 50,000 spaces and keeps its title, cut in the trail (#652)", async () => {
     const title = `a${" ".repeat(50_000)}b`;
     expect(parseAtxHeading(`# ${title}`)).toEqual({ level: 1, title });
-    const chunks = await chunked(`# ${title}\n\nBody.`);
+    const chunks = await chunked(`# ${title}\n\nBody.`, { markdown: true });
     // The cut falls inside the spaces, which are then trimmed as in a DOCX section path.
     expect(chunks.map((chunk) => chunk.headings)).toEqual([["a"], ["a"]]);
   });
@@ -351,7 +352,7 @@ describe("heading detection is linear on hostile extracted text (audit: ReDoS)",
   it("chunks a heading line holding a ~100,000-character run of # (just under the line cap)", async () => {
     const title = `a${"#".repeat(99_990)}b`;
     expect(parseAtxHeading(`# ${title}`)).toEqual({ level: 1, title });
-    const chunks = await chunked(`# ${title}\n\nBody.`);
+    const chunks = await chunked(`# ${title}\n\nBody.`, { markdown: true });
     const cut = `a${"#".repeat(255)}`;
     expect(chunks.map((chunk) => chunk.headings)).toEqual([[cut], [cut]]);
   });
@@ -362,7 +363,7 @@ describe("a long heading is cut in the trail, not in the text (#652)", () => {
     // Uncut, the long title was copied into each of the 2,001 chunks: about 180 million characters.
     const long = `# ${"h".repeat(90_000)}`;
     const short = Array.from({ length: 2_000 }, (_unused, i) => `## Part ${i}`);
-    const chunks = await chunked([long, ...short].join("\n"));
+    const chunks = await chunked([long, ...short].join("\n"), { markdown: true });
     expect(chunks).toHaveLength(2_001);
     expect(chunks.reduce((total, chunk) => total + JSON.stringify(chunk).length, 0)).toBeLessThan(2_000_000);
     expect(chunks[0]?.text === long).toBe(true);
@@ -371,17 +372,49 @@ describe("a long heading is cut in the trail, not in the text (#652)", () => {
 
   it("leaves a title of exactly 256 characters unchanged, and cuts one of 257", async () => {
     const title = "h".repeat(255);
-    const exact = await chunked(`# ${title}x\n\nBody.`);
+    const exact = await chunked(`# ${title}x\n\nBody.`, { markdown: true });
     expect(exact.map((chunk) => chunk.headings)).toEqual([[`${title}x`]]);
-    const over = await chunked(`# ${title}xy\n\nBody.`);
+    const over = await chunked(`# ${title}xy\n\nBody.`, { markdown: true });
     expect(over.map((chunk) => chunk.headings)).toEqual([[`${title}x`]]);
     expect(over[0]?.text).toBe(`# ${title}xy\nBody.`);
   });
 
   it("does not split a surrogate pair at the limit", async () => {
     const kept = "h".repeat(255);
-    const chunks = await chunked(`# ${kept}\u{1F681} tail\n\nBody.`);
+    const chunks = await chunked(`# ${kept}\u{1F681} tail\n\nBody.`, { markdown: true });
     expect(chunks.map((chunk) => chunk.headings)).toEqual([[kept]]);
     expect(chunks[0]?.text).toBe(`# ${kept}\u{1F681} tail\nBody.`);
+  });
+});
+
+describe("# headings are read only in text marked as markdown (#865 item 2)", () => {
+  const TEXT = "Airframe summary.\n# of rotors: 4\nPayload 2 kg.";
+
+  it("keeps a PDF line such as '# of rotors: 4' as plain text, with no heading and no new chunk", async () => {
+    const chunks = await chunkExtractedText({
+      sourceVersionId: VERSION,
+      parserGeneration: "v1",
+      dataClass: "public",
+      pages: [{ page: 1, text: TEXT }],
+    });
+    expect(chunks.map((chunk) => [chunk.page, chunk.headings, chunk.text])).toEqual([[1, [], TEXT]]);
+  });
+
+  it("reads none in flat text either, unless it is marked", async () => {
+    expect((await chunked(TEXT)).map((chunk) => chunk.headings)).toEqual([[]]);
+    expect((await chunked(TEXT, { markdown: false })).map((chunk) => chunk.headings)).toEqual([[]]);
+    const marked = await chunked(TEXT, { markdown: true });
+    expect(marked.map((chunk) => [chunk.headings, chunk.text])).toEqual([
+      [[], "Airframe summary."],
+      [["of rotors: 4"], "# of rotors: 4\nPayload 2 kg."],
+    ]);
+  });
+
+  it("still repeats a table header in text that is not marked", async () => {
+    const rows = Array.from({ length: 30 }, (_unused, i) => `| L${i} | 1.2 m |`);
+    const chunks = await chunked(["# of lines: 30", "| line | depth |", "| --- | --- |", ...rows].join("\n"), { maxChars: 200 });
+    expect(chunks[0]).toMatchObject({ text: "# of lines: 30", headings: [] });
+    expect(chunks.length).toBeGreaterThan(2);
+    for (const chunk of chunks.slice(1)) expect(chunk.text.startsWith("| line | depth |\n| --- | --- |\n")).toBe(true);
   });
 });
