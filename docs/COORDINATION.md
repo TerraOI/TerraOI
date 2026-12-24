@@ -178,6 +178,7 @@ One file per packet under `supabase/tests/database/`. Claim a new number in the 
 | 110 | `110_red_team_bait` | T-402 |
 | 111 | `111_ops_metrics` | T-405 |
 | 122 | `122_eval_audit_sink` | T-312 ([#832](https://github.com/TerraOI/TerraOI/issues/832), [#475](https://github.com/TerraOI/TerraOI/issues/475)) |
+| 124 | `124_knowledge_review_text` | T-213 ([#848](https://github.com/TerraOI/TerraOI/issues/848); the full extracted text of a waiting document, ADR-0022) |
 
 Five pgTAP traps, the first two of which each cost [#149](https://github.com/TerraOI/TerraOI/pull/149) a full CI round, written down so they stop being tribal knowledge:
 

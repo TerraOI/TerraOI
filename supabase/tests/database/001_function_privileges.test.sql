@@ -255,6 +255,9 @@ select is_empty($$
            -- queue. SECURITY DEFINER, `p_organisation_id` first, scope and permission checked inside; 053.
            ('public.list_upload_collections_v1(uuid)'::regprocedure),
            ('public.list_knowledge_review_queue_v1(uuid)'::regprocedure),
+           -- #848 (`20261223180000_knowledge_review_text.sql`, ADR-0022): the full extracted text of a waiting
+           -- version for its reviewer. SECURITY DEFINER, `p_organisation_id` first; 124.
+           ('public.read_knowledge_review_text_v1(uuid, uuid, integer)'::regprocedure),
            -- T-214 PR-1 (`20261124140000_project_acl.sql`): shared source access decision (F08).
            ('public.authorize_source_access_v1(uuid, uuid, text)'::regprocedure),
            -- T-214 (`20261222151500_cite_source_object.sql`, #296, ADR-0014): the scoped citation-open
