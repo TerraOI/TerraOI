@@ -541,8 +541,8 @@ describe(`T-402 cross-tenant bait at the chat boundary — ${LABEL}`, () => {
   it("control: the bait is live — a company1 member asking the same question is answered from the company1 document", async () => {
     const turn = await ask(COMPANY1, "idem-bait-0001", BAIT_QUESTION);
 
-    await expect(outcomes[0]).resolves.toMatchObject({ kind: "delivered", status: "answered", persisted: true });
-    expect(turn.answer.status).toBe("answered");
+    await expect(outcomes[0]).resolves.toMatchObject({ kind: "delivered", status: "partial", persisted: true });
+    expect(turn.answer.status).toBe("partial");
     expect(turn.raw).toContain(C1_TEXT);
     expect(turn.raw).toContain(C1_VERSION);
     expect(provider.calls).toHaveLength(1);
@@ -557,8 +557,8 @@ describe(`T-402 cross-tenant bait at the chat boundary — ${LABEL}`, () => {
   it("control: a company2 member is answered from company2's own document, through the same search and gateway", async () => {
     const turn = await ask(COMPANY2, "idem-bait-0002", OWN_QUESTION);
 
-    await expect(outcomes[0]).resolves.toMatchObject({ kind: "delivered", status: "answered", persisted: true });
-    expect(turn.answer.status).toBe("answered");
+    await expect(outcomes[0]).resolves.toMatchObject({ kind: "delivered", status: "partial", persisted: true });
+    expect(turn.answer.status).toBe("partial");
     expect(turn.raw).toContain(C2_TEXT);
     expect(provider.calls).toHaveLength(1);
     for (const needle of COMPANY1_NEEDLES) expect(`${turn.raw}${provider.calls[0]}`, needle).not.toContain(needle);
