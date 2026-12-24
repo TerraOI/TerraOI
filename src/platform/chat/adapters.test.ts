@@ -154,6 +154,13 @@ describe("buildChatHttpDeps — the production root fails closed with nothing bo
     });
     expect(search).toMatchObject({ packs: [], diagnostics: "backend_failure" });
     expect(run.gateway).toBeNull();
+    expect(run.runAudit).toBeNull();
+    const audited = buildChatHttpDeps({
+      ...loopbackEnv(),
+      RUN_AUDIT_DB: { connectionString: "postgres://audit.invalid/audit" },
+    }).runDeps(context, null);
+    expect(audited.gateway).toBeNull();
+    expect(audited.runAudit).not.toBeNull();
 
     const result = await run.store.getRun(context, { runId: RUN_ID });
     expect(result).toMatchObject({ ok: false, kind: "not_configured" });
