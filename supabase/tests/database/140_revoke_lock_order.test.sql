@@ -1,4 +1,4 @@
--- T-213 / #688: revoking a source beside the workers and a class raise, in two real sessions. pgTAP slot `139`.
+-- T-213 / #688: revoking a source beside the workers and a class raise, in two real sessions. pgTAP slot `140`.
 --
 -- What one session cannot show (`050` has the rest):
 --   * revoke locks the open jobs, then the source, then the versions, which is the workers' order. In the old

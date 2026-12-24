@@ -114,7 +114,7 @@ Derived-output invalidation reads the `data_class` and source-version dependency
 - [x] positive: `136_open_job_class.test.sql`: after a raise, a queued extract job, a leased extract job and a queued
       index job complete at the new class; `137_open_job_class_race.test.sql`: with two database sessions, a raise
       beside a dispatch, a chunk write and a lease call misses no job and causes no deadlock (#536, [#937](https://github.com/TerraOI/TerraOI/pull/937))
-- [x] positive: `139_revoke_lock_order.test.sql`: with two database sessions, a revoke beside a chunk write, a publish and
+- [x] positive: `140_revoke_lock_order.test.sql`: with two database sessions, a revoke beside a chunk write, a publish and
       a raise causes no deadlock and the source ends revoked; a reviewer outside the project waits for no lock (#688,
       [#942](https://github.com/TerraOI/TerraOI/pull/942))
 - [ ] positive: a reviewer reads a waiting document's full extracted text, page by page, and the
