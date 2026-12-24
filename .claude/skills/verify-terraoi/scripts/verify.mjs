@@ -26,6 +26,8 @@ async function launch() {
   await serve(values);
 }
 
+const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (error) { return error.code === "EPERM"; } };
+
 /** Read-only. Prints one line per check and returns the state only when all of them pass. */
 async function doctor() {
   const state = readState();
@@ -90,6 +92,10 @@ async function run() {
 async function stop() {
   const state = readState();
   if (!state) return console.log("nothing to stop");
+  if (!alive(state.pid)) {
+    rmSync(STATE_FILE, { force: true });
+    return console.log(`pid ${state.pid} had already ended; cleared its state file`);
+  }
   await control(state, "stop").catch(() => fail(`pid ${state.pid} does not answer. End the launch task you started; do not kill by process name.`));
   console.log(`stopped pid ${state.pid}; evidence kept in ${path.join(WORK_DIR, "evidence")}`);
 }
