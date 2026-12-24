@@ -879,7 +879,7 @@ describe("job-db — a failure to close the client", () => {
     expectQuietClose(errors, "job api client close failed");
   });
 
-  it("lookupObjectRefByTokenHash still returns found: false when the query and the close both fail", async () => {
+  it("lookupObjectRefByTokenHash passes the query's own error on when the close fails too (#550)", async () => {
     const { sql } = recordingSql(async () => {
       throw new Error("object_ref_for_lease_v1: connection reset");
     });
@@ -887,7 +887,7 @@ describe("job-db — a failure to close the client", () => {
     const errors = spyErrors();
     await expect(
       lookupObjectRefByTokenHash({ openSql: () => sql }, { tokenHash: DIGEST, jobId: JOB, leaseToken: "t", fence: 1 }),
-    ).resolves.toEqual({ found: false });
+    ).rejects.toThrow("object_ref_for_lease_v1: connection reset");
     expectQuietClose(errors, "object ref lookup client close failed");
   });
 });

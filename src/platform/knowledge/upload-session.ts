@@ -227,6 +227,7 @@ export const SAFE_UPLOAD_MESSAGES: Record<string, string> = {
   encrypted_pdf: "Password-protected PDFs cannot be added.",
   decompression_bomb: "The file was refused because of its compression structure.",
   scan_truncated: "The file was refused because it holds more parts than this workspace can inspect.",
+  text_too_large: "This file holds more text than this workspace can read. Split it into smaller files.",
   internal_error: "The upload could not be completed. Please try again.",
 };
 
@@ -256,6 +257,7 @@ const VERIFICATION_STATUS: Partial<Record<UploadFailureReason, number>> = {
   encrypted_pdf: 422,
   decompression_bomb: 422,
   scan_truncated: 422,
+  text_too_large: 422,
 };
 
 const REGISTER_STATUS: Record<RegisterRefusalReason, number> = {

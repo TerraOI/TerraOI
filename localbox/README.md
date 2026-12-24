@@ -42,17 +42,17 @@ This folder does **not** ship an OCR binary and does not add an npm OCR engine d
 
      | Engine exit code | Meaning | What the box does |
      |---|---|---|
-     | `0` | success | completes the job |
+     | `0` | success, with artifacts on stdout | completes the job. Empty or unreadable output aborts it `quality_failed` instead |
      | `69` | the engine is unavailable (reserved, on every system) | no abort: logs `engine_unavailable`, stops, exits 2 |
      | `126`, `127`, off Windows only | `sh` could not execute, or could not find, the program | the same as `69` |
      | any other | this document failed | aborts the job `quality_failed` |
 
      A command the system cannot start at all counts as `69`. When the box stops this way, the lease expires and the job is retried, up to its attempt limit.
      On Windows, `cmd.exe` reports a missing program as exit 1, the same as a bad document. Use a wrapper script there that checks for the engine and exits `69` when it is missing.
-     **A command with a pipe needs such a wrapper on every system.** The shell reports only the last program's exit code, so with `my-ocr | my-mapper` a missing `my-ocr` can end as exit `0` with empty output. Every job then fails, and the loop does not stop. Check for each program before the pipe runs, and exit `69` when one is missing.
+     **A command with a pipe needs such a wrapper on every system.** The shell reports only the last program's exit code, so with `my-ocr | my-mapper` a missing `my-ocr` can end as exit `0` with empty output. The box cannot tell that from a bad document, so it cancels three jobs before the loop stops. Check for each program before the pipe runs, and exit `69` when one is missing: then no job is cancelled.
 3. Keep credentials out of the command string and out of engine logs that the box might inherit. The adapter never logs stdout/stderr.
 
-**Three failures in a row stop the loop.** A non-zero exit other than the codes above, a timeout, or too much output counts as one failure. After three with no completed job between them, the box logs `engine_failing`, stops and exits 2, so a broken engine costs three jobs and not the whole queue. Only a completed job resets the count. The count lives in the running loop: separate `--once` runs do not share it.
+**Three failures in a row stop the loop.** A non-zero exit other than the codes above, a timeout, too much output, or exit `0` with empty or unreadable output (not JSON, no artifacts, or an artifact without text) counts as one failure. After three with no completed job between them, the box logs `engine_failing`, stops and exits 2, so a broken engine costs three jobs and not the whole queue. Only a completed job resets the count. The count lives in the running loop: separate `--once` runs do not share it.
 
 ### Limits and process handling
 

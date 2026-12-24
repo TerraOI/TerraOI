@@ -214,6 +214,50 @@ describe("localbox — three engine failures in a row stop the loop (#646)", () 
     expect(jobApi.abort).toHaveBeenCalledTimes(3);
   });
 
+  // #550, second answer: exit 0 says nothing when the output cannot be used.
+  const boxPrinting = (stdout: () => string) =>
+    boxWith(
+      resolveBoxExtractor({
+        commandFromEnv: () => "synthetic-engine",
+        run: async () => ({ exitCode: 0, stdout: stdout(), stderr: "" }),
+      }),
+    );
+  const loopOf = async (deps: BoxWorkerDeps, maxIterations: number) =>
+    (await runBoxPullLoop(deps, { maxIterations, pollIntervalMs: 0, sleep: async () => undefined })).map(
+      (outcome) => outcome.action,
+    );
+  const GOOD_OUTPUT = JSON.stringify([{ artifactIndex: 0, bodyText: "synthetic text" }]);
+
+  it.each(["", "synthetic words, not JSON", "[]", '{"artifacts":[]}', '[{"artifactIndex":0,"bodyText":""}]'])(
+    "exit 0 with output %j: three in a row stop the loop before a fourth lease",
+    async (stdout) => {
+      const { deps, jobApi, events } = boxPrinting(() => stdout);
+      expect(await loopOf(deps, 6)).toEqual(["aborted", "aborted", "aborted", "engine_failing"]);
+      expect(jobApi.lease).toHaveBeenCalledTimes(3);
+      expect(jobApi.abort.mock.calls.map(([call]) => call.reason)).toEqual(Array(3).fill("quality_failed"));
+      expect(events.at(-1)).toEqual({ kind: "engine_failing", failures: 3 });
+      expect(JSON.stringify(events)).not.toContain("synthetic words");
+    },
+  );
+
+  // Off Windows a missing program before a pipe looks exactly like `exit 0`. `cmd.exe` reports 255 for it.
+  it.each(["exit 0", `${NO_SUCH_PROGRAM} | sort`])("`%s` in the real shell costs three jobs, not the queue", async (command) => {
+    const { deps, jobApi } = boxRunning(command);
+    expect(await loopOf(deps, 6)).toEqual(["aborted", "aborted", "aborted", "engine_failing"]);
+    expect(jobApi.abort).toHaveBeenCalledTimes(3);
+  });
+
+  it("a completed job between bad outputs resets the count, so one bad document never stops the box", async () => {
+    const outputs = ["", "", GOOD_OUTPUT, "", "", GOOD_OUTPUT];
+    const { deps } = boxPrinting(() => outputs.shift()!);
+    expect(await loopOf(deps, 6)).toEqual(["aborted", "aborted", "completed", "aborted", "aborted", "completed"]);
+  });
+
+  it("an engine that names its own reason to refuse a document has not failed", async () => {
+    const { deps } = boxPrinting(() => '{"ok":false,"abortReason":"unsupported_document"}');
+    expect(await loopOf(deps, 4)).toEqual(["aborted", "aborted", "aborted", "aborted"]);
+  });
+
   it.each(["completed", "already_completed"] as const)("a job that ends %s resets the count", async (outcome) => {
     const box = boxScripted(ENGINE_FAILED, ENGINE_FAILED, EXTRACTED, ENGINE_FAILED, ENGINE_FAILED, EXTRACTED);
     box.jobApi.complete.mockResolvedValue({ outcome, artifactCount: 1 });

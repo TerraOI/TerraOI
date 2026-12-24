@@ -2,12 +2,13 @@
 -- who may read the source it names. A case whose source was revoked or superseded stays with the people
 -- who had access to it, marked, and cannot be approved or exported. Migration: 20261223130000_eval_case_source_readability.sql.
 -- Seed: 71…001 is company1's public, tenant-wide version; 71…002 is Site A's client_confidential one.
+-- 60-70: recording a run and drafting under a taken key (#834). Migration: 20261224110000_eval_withheld_case.sql.
 -- a1 is in Site A with evals.review admin; a2 is a reviewer outside Site A; a3 is suspended; a4 is in
 -- Site A without evals.review; b1 is company2's reviewer. All text is synthetic (AGENTS.md §4.7).
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(59);
+select plan(70);
 
 -- ---------------------------------------------------------------- helpers
 create function pg_temp.as_user(p_sub uuid) returns void language plpgsql as $$
@@ -37,6 +38,43 @@ begin
 exception when others then
   return sqlstate;
 end;
+$$;
+
+-- #834: everything a caller sees of an error: SQLSTATE, message, detail, hint and constraint.
+create function pg_temp.full_error(p_sql text) returns text language plpgsql as $$
+declare
+  v_detail text;
+  v_hint text;
+  v_constraint text;
+begin
+  execute p_sql;
+  return 'ok';
+exception when others then
+  get stacked diagnostics v_detail = pg_exception_detail, v_hint = pg_exception_hint, v_constraint = constraint_name;
+  return sqlstate || ': ' || sqlerrm || coalesce(v_detail, '') || coalesce(v_hint, '') || coalesce(v_constraint, '');
+end;
+$$;
+create function pg_temp.record_result(p_case uuid, p_corpus text, p_expert text default 'uav-expert') returns text
+language sql as $$
+  select pg_temp.full_error(format('select public.record_eval_run_v1(%L, %L, %L)',
+    '11111111-1111-4111-8111-111111111111',
+    jsonb_build_object('expert_key', p_expert, 'expert_version', '1', 'corpus_generation', p_corpus, 'status', 'completed'),
+    jsonb_build_array(jsonb_build_object('case_id', p_case, 'score', 1, 'evidence', '["Synthetic quoted evidence."]'::jsonb))));
+$$;
+create function pg_temp.record_audit(p_case uuid, p_corpus text) returns text language sql as $$
+  select pg_temp.full_error(format('select public.record_eval_run_v1(%L, %L, %L)',
+    '11111111-1111-4111-8111-111111111111',
+    jsonb_build_object('expert_key', 'uav-expert', 'expert_version', '1', 'corpus_generation', p_corpus, 'status', 'completed',
+      'audit_attempts', jsonb_build_array(jsonb_build_object('case_id', p_case, 'attempt_id', 'r091', 'chain_position', 1,
+        'capability_tier', 'medium', 'outcome', 'answered', 'data_class', 'public', 'matrix_revision', '7',
+        'reserved_input_units', 1, 'reserved_output_units', 1, 'reconciled', 'settled', 'recorded_at', '2026-12-24T11:00:00Z'))),
+    '[]'::jsonb));
+$$;
+create function pg_temp.draft(p_key text) returns text language sql as $$
+  select pg_temp.full_error(format('select public.create_eval_case_draft_v1(%L, %L)',
+    '11111111-1111-4111-8111-111111111111',
+    jsonb_build_object('case_key', p_key, 'expert_key', 'uav-expert', 'origin', 'agent_drafted', 'case_type', 'must_refuse',
+      'question', 'Synthetic duplicate.', 'data_class', 'internal', 'drafted_by', 'builder-agent', 'drafted_on', '2026-12-24')));
 $$;
 
 -- This file's cases, by the last two digits of their id. 'none' when nothing comes back.
@@ -248,6 +286,31 @@ select is(pg_temp.details('e3060000-0000-4000-8000-000000000017')::text || '/' |
 select is(pg_temp.review('e3060000-0000-4000-8000-000000000017', 'approve'), pg_temp.review('e3069999-0000-4000-8000-000000000099', 'approve'),
   '41 and approving one gets exactly the unknown-id answer');
 
+-- ---------------------------------------------------------------- 60-66 recording a run, and a taken key (#834)
+-- 11 is approved and names Site A, so only its source withholds it from a2.
+select is(pg_temp.record_result('e3060000-0000-4000-8000-000000000011', 'synth-corpus-091-withheld'),
+  '42501: not permitted to record eval runs', '60 a result for a withheld case is refused');
+select is(pg_temp.record_result('e3060000-0000-4000-8000-000000000011', 'synth-corpus-091-withheld'),
+  pg_temp.record_result('e3069999-0000-4000-8000-000000000099', 'synth-corpus-091-withheld'),
+  '61 with exactly the answer an unknown id gets');
+select is(pg_temp.record_result('e3060000-0000-4000-8000-000000000011', 'synth-corpus-091-withheld', 'gpr-expert'),
+  pg_temp.record_result('e3069999-0000-4000-8000-000000000099', 'synth-corpus-091-withheld', 'gpr-expert'),
+  '62 also when the run is for another expert, so the answer does not say whose case it is');
+select is(pg_temp.record_audit('e3060000-0000-4000-8000-000000000011', 'synth-corpus-091-withheld'),
+  '42501: not permitted to record eval runs', '63 an audit attempt for a withheld case is refused');
+select is(pg_temp.record_audit('e3060000-0000-4000-8000-000000000011', 'synth-corpus-091-withheld'),
+  pg_temp.record_audit('e3069999-0000-4000-8000-000000000099', 'synth-corpus-091-withheld'),
+  '64 with exactly the answer an unknown id gets');
+select is(pg_temp.draft('T091-02') || ' / ' || pg_temp.draft('T091-01'),
+  '23505: eval case key is already used / 23505: eval case key is already used',
+  '65 a taken key gets one answer, whether the caller may see the existing case (01) or not (02), and it names nothing');
+reset role;
+select is(
+  (select count(*)::int from public.eval_runs where corpus_generation = 'synth-corpus-091-withheld')
+  + (select count(*)::int from public.eval_results where case_id = 'e3060000-0000-4000-8000-000000000011')
+  + (select count(*)::int from public.eval_audit_attempts where case_id = 'e3060000-0000-4000-8000-000000000011'),
+  0, '66 and none of those calls stored a run, a result or an audit attempt');
+
 -- ---------------------------------------------------------------- 14-20 a Site A reviewer
 select pg_temp.as_user('00000000-0000-4000-8000-0000000000a1');
 select is(pg_temp.listed(), '01,02,03,04,07,09,10,11,12,13,16,21,22,23',
@@ -279,6 +342,12 @@ select is((select count(*)::int from public.eval_reviews
             where case_id = 'e3060000-0000-4000-8000-000000000002'), 3,
   '19 control: both reviews and the result are there to be hidden in 12-13');
 select is(pg_temp.exported(), '11', '20 an evals.review admin in Site A exports the approved Site A case');
+create temp table t_current_run on commit drop as
+  select pg_temp.record_result('e3060000-0000-4000-8000-000000000011', 'synth-corpus-091-current') || '/'
+         || pg_temp.record_audit('e3060000-0000-4000-8000-000000000011', 'synth-corpus-091-current') as outcome;
+select is((select t.outcome from t_current_run t) || '/'
+          || (select count(*) from public.eval_results where case_id = 'e3060000-0000-4000-8000-000000000011')::text,
+  'ok/ok/1', '67 control: a Site A reviewer records a result and an audit attempt for the same case, and reads the result');
 
 select is(pg_temp.details('e3060000-0000-4000-8000-000000000021')::text || '/' || pg_temp.review('e3060000-0000-4000-8000-000000000021', 'approve'),
   '1/42501: author cannot review their own draft',
@@ -304,6 +373,16 @@ select is(pg_temp.review('e3060000-0000-4000-8000-000000000002', 'approve') || '
 select is((select count(*)::int from public.eval_results where case_id = 'e3060000-0000-4000-8000-000000000002')::text || '/'
           || (select count(*)::int from public.eval_reviews where case_id = 'e3060000-0000-4000-8000-000000000002')::text, '0/2',
   '47 its run evidence, which can quote the source, is hidden; its reviews are not');
+create temp table t_superseded_run on commit drop as
+  select pg_temp.record_result('e3060000-0000-4000-8000-000000000011', 'synth-corpus-091-superseded') as outcome;
+create temp table t_superseded_visible on commit drop as
+  select count(*) as n from public.eval_results where case_id = 'e3060000-0000-4000-8000-000000000011';
+reset role;
+select is(
+  (select t.outcome from t_superseded_run t) || '/' || (select v.n from t_superseded_visible v) || '/'
+  || (select count(*) from public.eval_results x join public.eval_runs r on r.id = x.run_id
+       where r.corpus_generation = 'synth-corpus-091-superseded')::text,
+  'ok/0/1', '68 a run whose case was superseded meanwhile is saved, and its result is stored but hidden (#834)');
 select pg_temp.as_user('00000000-0000-4000-8000-0000000000a2');
 select is(pg_temp.listed() || '/' || pg_temp.selected() || '/' || pg_temp.details('e3060000-0000-4000-8000-000000000002')::text
           || pg_temp.details('e3060000-0000-4000-8000-000000000011')::text, '01,04,09,16/01,04,09,16/00',
@@ -458,6 +537,20 @@ select is(
   || '/' || pg_temp.review('e3060000-0000-4000-8000-000000000002', 'approve') || '/' || pg_temp.exported(),
   'drafted/revoked/23514: the source of this case is no longer current/none',
   '55 a Site A reviewer opens a case whose Site A source was revoked, and can neither approve nor export it');
+create temp table t_revoked_run on commit drop as
+  select pg_temp.record_result('e3060000-0000-4000-8000-000000000011', 'synth-corpus-091-revoked') as outcome;
+create temp table t_revoked_visible on commit drop as
+  select count(*) as n from public.eval_results where case_id = 'e3060000-0000-4000-8000-000000000011';
+reset role;
+select is(
+  (select t.outcome from t_revoked_run t) || '/' || (select v.n from t_revoked_visible v) || '/'
+  || (select count(*) from public.eval_results x join public.eval_runs r on r.id = x.run_id
+       where r.corpus_generation = 'synth-corpus-091-revoked')::text,
+  'ok/0/1', '69 and so is one whose source was revoked');
+select pg_temp.as_user('00000000-0000-4000-8000-0000000000a2');
+select is(pg_temp.record_result('e3060000-0000-4000-8000-000000000011', 'synth-corpus-091-withheld'),
+  pg_temp.record_result('e3069999-0000-4000-8000-000000000099', 'synth-corpus-091-withheld'),
+  '70 outside Site A it is still an unknown id');
 select pg_temp.as_user('00000000-0000-4000-8000-0000000000a2');
 select is(pg_temp.details('e3060000-0000-4000-8000-000000000011')::text || '/' || pg_temp.review('e3060000-0000-4000-8000-000000000002', 'approve'),
   '0/' || pg_temp.review('e3069999-0000-4000-8000-000000000099', 'approve'),

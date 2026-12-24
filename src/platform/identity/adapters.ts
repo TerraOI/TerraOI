@@ -496,8 +496,8 @@ export function buildIdentityPorts(
         signal: bounded(),
       });
       if (response.status === 400 || response.status === 422) return "rejected";
-      if (!response.ok) throw new Error(`auth user update refused with status ${response.status}`);
-      return "updated";
+      if (response.status >= 500) throw new Error(`auth user update failed with status ${response.status}`);
+      return response.ok ? "updated" : "refused";
     },
 
     supabaseBaseUrl: () => (baseUrl.length > 0 ? baseUrl : null),

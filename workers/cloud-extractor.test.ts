@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { IngestionJobPayload } from "@/contracts/ingestion-job";
 import {
+  buildDeflatedZip,
   buildSyntheticPdf,
   syntheticOoxmlBomb,
   syntheticPngBytes,
@@ -240,6 +241,21 @@ describe("createCloudExtractor (T-211 × T-212)", () => {
       expect(result.notes).toContain("decompression_bomb");
     },
   );
+
+  it("refuses an office file with more than 16 MiB of text, captured before the limit, as unsupported (#614)", async () => {
+    const bytes = await buildDeflatedZip([
+      { name: "[Content_Types].xml", data: new TextEncoder().encode(DOCX_TYPES) },
+      { name: "word/document.xml", data: new Uint8Array(16 * 1024 * 1024).fill(0x20) },
+    ]);
+    const result = await extractor.extract({ payload: BASE_PAYLOAD, bytes });
+    expect(result).toEqual({ outcome: "unsupported", reason: "unsupported_document", notes: ["text_too_large"] });
+  }, 30_000);
+
+  it("sends a PDF with a page stream over 16 MiB to the box, with no pages (#614)", async () => {
+    const content = `BT /F1 12 Tf 72 720 Td (${"Synthetic page text. ".repeat(10)}) Tj ET`.padEnd(16 * 1024 * 1024 + 1, " ");
+    const result = await extractor.extract({ payload: BASE_PAYLOAD, bytes: await buildSyntheticPdf({ pages: [{ content, compressed: true }] }) });
+    expect(result).toEqual({ outcome: "needs_local_box", reason: "no_text_layer", notes: ["page_stream_too_large", "no_text_layer"] });
+  }, 30_000);
 
   it("retargets a PDF whose text layer is too sparse to trust as too_few_chars", async () => {
     // Below MIN_CHARS_PER_PAGE (40) non-whitespace characters on its one page.

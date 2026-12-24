@@ -25,6 +25,11 @@ Plan refs: §7.1 (M1 file types), §7.2 steps 2–3 and "extraction executors", 
   document and 100,000 a page. Past either, `parse_failed` with `text_budget_exceeded` and no pages, so the
   cloud extractor sends it to the local box. Owed by an operator: list the documents already published with
   `text_budget_exceeded`, which are incomplete, and parse them again.
+- **Extraction memory** ([#614](https://github.com/TerraOI/TerraOI/issues/614), 2026-12-24,
+  [ADR-0026](../decisions/0026-extraction-memory-limits.md)): 64 MiB stays the total that decides a decompression
+  bomb. Word and Excel extraction holds only the XML and relationship parts, at most 16 MiB; capture refuses
+  more as `text_too_large`. A PDF with one page stream over 16 MiB goes to the local box. Owed before release:
+  run the largest accepted Word, Excel and PDF files on the staging Worker.
 
 ## Supervisor rulings to apply (2026-11-09)
 These supersede anything below that disagrees.
