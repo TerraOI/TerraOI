@@ -1821,7 +1821,7 @@ isOneToOne: false
                            },
 "source_version_status_is_readable":
 { Args: { "p_source_version_id": string }; Returns: boolean
-                            },
+                           },
 "submission_author_name":
 { Args: { "p_submission_id": string }; Returns: string
                            },
