@@ -78,7 +78,7 @@ points may be committed **at all** (§4.7 + §6.2) is a decision owed, not made 
 - [ ] failure: a scanned PDF with the box offline stays in `extracting` as "queued for OCR" (T-211) and the
       runbook records that as expected, not as a failed load; an unsupported type is refused with a message,
       never half-ingested; an unapproved draft never enters a scored run
-- [x] positive: `evals/uav-expert/documents.test.ts`: every UAV fixture a citation-required draft names has
+- [x] positive: `evals/{uav,gpr}-expert/documents.test.ts`: every fixture a citation-required draft names has
       a synthetic document whose locators resolve through the real extractor and chunker, or a listed gap
 
 ## Done evidence

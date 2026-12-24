@@ -48,13 +48,15 @@ this yet: `countsTowardPilotEntry` in the manifests is only a note. Settle
 | Expert | Sources | Class and project of each file |
 |---|---|---|
 | `uav-expert` | [`uav-expert/documents/`](uav-expert/documents/) | [`manifest.json`](uav-expert/documents/manifest.json) |
+| `gpr-expert` | [`gpr-expert/documents/`](gpr-expert/documents/) | [`manifest.json`](gpr-expert/documents/manifest.json) |
 
 - **Format.** Capture accepts PDF, DOCX, XLSX and images, not text. The reviewed source is one Markdown
   file per fixture; [`document-build.ts`](document-build.ts) builds the upload file from it: a PDF where
   the drafts cite a page and section, a workbook where they cite a cell. The built files are not
   committed. The manifest pins their SHA-256, so a rebuild gives the same bytes.
 - **Class and project** follow §2, narrowed to what the drafts state for each fixture. Two UAV fixtures
-  are `public` in the drafts. The site briefs, notes and logs are `client_confidential` and belong to
+  are `public` in the drafts. `SYNTH-GPR-STD-REF-02` and `SYNTH-GPR-SEG-Y-NOTE-07` are cited only beside a
+  confidential source, so their class is not stated: they are `internal` and `client_confidential` here. The site briefs, notes and logs are `client_confidential` and belong to
   `synth-site-02` or `synth-site-07`, so the "Site A" row in §2 stands for more than one project.
 - **A cell locator stops at extraction.** The chunker packs small cells into one chunk, and that chunk
   carries no sheet or cell. A reviewer binds the cell's text, not its address.
