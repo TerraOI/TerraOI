@@ -9,6 +9,9 @@ Plan refs: §7.2 (extraction executors), §13 (local box in the topology), §7.5
   on any system means the engine is unavailable: no abort, an `engine_unavailable` event, exit 2. Any other non-zero
   exit, a timeout or too much output ends the job as `quality_failed`, and three in a row with no success between
   stop the loop with exit 2.
+- **A lost lease does not stop the box** ([#676](https://github.com/TerraOI/TerraOI/issues/676)): the loop discards
+  that job, waits the normal interval and goes on. It neither counts towards #646's three failures nor resets them.
+  `--once` still exits 2.
 
 ## Supervisor rulings to apply (2026-12-05)
 - **R-2, lease token** ([#299 ruling](https://github.com/TerraOI/TerraOI/issues/299), [FAQ-0028](../FAQ.md)): port #291's `20261125150000_lease_token_column_privilege.sql` under a **new** timestamp after every migration on `main` and in the open queue, adding an explicit `revoke select (lease_token)`; `lease_fence` stays readable. pgTAP `has_column_privilege` false in `045_ingestion_jobs.test.sql`. The port comes from this packet, never from a T-402 PR.

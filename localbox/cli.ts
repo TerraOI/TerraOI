@@ -134,8 +134,8 @@ export type RunLocalboxCliOptions = {
 /**
  * Programmatic entry used by tests and by the process main. Returns a process exit code:
  * 0 on a completed once/loop without hard config failure; 1 on unbound env or bad argv;
- * 2 when the box stops on a hard refusal (credential / configuration / lease lost), on an OCR engine
- * that is unavailable, or after three engine failures in a row.
+ * 2 when the box stops on a hard refusal (credential / configuration), on an OCR engine that is
+ * unavailable, or after three engine failures in a row, and when `--once` loses its lease.
  */
 export async function runLocalboxCli(options: RunLocalboxCliOptions = {}): Promise<number> {
   const writeError =

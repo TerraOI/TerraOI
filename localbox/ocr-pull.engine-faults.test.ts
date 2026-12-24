@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { resolveBoxExtractor } from "./box-extractor";
 import { runLocalboxCli } from "./cli";
 import {
+  JobApiTransportError,
   runBoxPullIteration,
   runBoxPullLoop,
   type BoxEvent,
@@ -16,7 +17,7 @@ import {
   type ExtractorResult,
 } from "./ocr-pull";
 
-// What a broken OCR engine costs the queue (#646). The commands below run in this machine's real
+// What a broken OCR engine (#646) or a lost lease (#676) costs the queue. The commands below run in this machine's real
 // shell: `sh` on CI, `cmd.exe` on Windows. Nothing here mocks node:child_process.
 
 const JOB_ID = "33333333-3333-4333-8333-333333333333";
@@ -223,6 +224,58 @@ describe("localbox — three engine failures in a row stop the loop (#646)", () 
     const box = boxScripted(ENGINE_FAILED, UNSUPPORTED, ENGINE_FAILED, UNSUPPORTED, ENGINE_FAILED, EXTRACTED);
     box.jobApi.lease.mockResolvedValueOnce(null);
     expect(await box.run()).toEqual(["no_work", "aborted", "aborted", "aborted", "aborted", "aborted", "engine_failing"]);
+  });
+});
+
+describe("localbox — a lost lease costs one job, not the box (#676)", () => {
+  const LOST = { outcome: "refused" } as const;
+
+  it("a job revoked during OCR sends no completion, and the next job runs after one poll interval", async () => {
+    const { deps, jobApi } = boxScripted(EXTRACTED, EXTRACTED);
+    jobApi.renew.mockResolvedValueOnce(LOST);
+    const waits: number[] = [];
+    const outcomes = await runBoxPullLoop(deps, {
+      maxIterations: 2,
+      pollIntervalMs: 15_000,
+      sleep: async (ms) => {
+        // The lost job is over by now, and nothing was sent for it.
+        expect(jobApi.complete).not.toHaveBeenCalled();
+        expect(jobApi.abort).not.toHaveBeenCalled();
+        waits.push(ms);
+      },
+    });
+    expect(outcomes.map((outcome) => outcome.action)).toEqual(["lease_lost", "completed"]);
+    expect(waits).toEqual([15_000]);
+    expect(jobApi.complete).toHaveBeenCalledTimes(1);
+  });
+
+  it("neither counts towards the three engine failures nor resets them", async () => {
+    // The second job's engine fails too, but its abort is refused because the lease has gone.
+    const box = boxScripted(ENGINE_FAILED, ENGINE_FAILED, ENGINE_FAILED, ENGINE_FAILED, EXTRACTED);
+    box.jobApi.abort.mockResolvedValueOnce({ outcome: "aborted" }).mockResolvedValueOnce(LOST);
+    box.jobApi.renew.mockResolvedValueOnce(LOST);
+    expect(await box.run()).toEqual(["aborted", "lease_lost", "aborted", "aborted", "engine_failing"]);
+  });
+
+  it("a refused credential still stops the loop", async () => {
+    const box = boxScripted(EXTRACTED, EXTRACTED);
+    box.jobApi.renew.mockRejectedValueOnce(new JobApiTransportError("unauthorized"));
+    expect(await box.run()).toEqual(["credential_refused"]);
+  });
+
+  it("--once still exits 2 on a lost lease", async () => {
+    const { deps, jobApi } = boxScripted(EXTRACTED);
+    jobApi.renew.mockResolvedValueOnce(LOST);
+    const code = await runLocalboxCli({
+      argv: ["--once"],
+      env: {
+        TOI_JOB_API_BASE_URL: "https://company1-staging.terraoi.app",
+        TOI_WORKER_TOKEN: "synthetic-token",
+        OCR_COMMAND: "synthetic-engine",
+      },
+      buildDeps: () => deps,
+    });
+    expect(code).toBe(2);
   });
 });
 

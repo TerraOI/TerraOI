@@ -10,7 +10,7 @@ The tenant box runs **no inbound listener** (plan §13, F32). It polls the platf
 | `cli.test.ts` | Arg parsing and unbound-env fail-closed tests (no network, no OCR) |
 | `ocr-pull.ts` | Outbound HTTP client for `/api/jobs/{lease,renew,object-url,complete,abort}` |
 | `ocr-pull.test.ts` | Contract tests against the JSON shapes the app Worker returns |
-| `ocr-pull.engine-faults.test.ts` | What an unavailable or crashing engine does to the job and the loop, in a real shell (#646) |
+| `ocr-pull.engine-faults.test.ts` | What an unavailable or crashing engine (#646) or a lost lease (#676) does to the job and the loop, in a real shell |
 | `box-extractor.ts` | `BoxExtractorPort` — OCR engine seam (unavailable / command / test double) |
 | `box-extractor.test.ts` | Engine-port unit tests (no real OCR binary; `node:child_process` is mocked) |
 | `box-extractor.realshell.test.ts` | Process-group kill against a real `sh` and its grandchild (skipped on Windows) |
@@ -85,7 +85,7 @@ Stdout is JSON lines of closed `BoxEvent` shapes only — never the token, never
 | `1` | a missing setting, a bad argument, or an unexpected failure |
 | `2` | a person must act: the credential was refused, the configuration is missing, the OCR engine is unavailable, or it failed three times in a row. `--once` also exits 2 on a lost lease |
 
-A lost lease stops the loop too, with exit 2.
+**A lost lease does not stop the loop.** A box loses its lease when a document is revoked while it is being read, or when the machine sleeps past the lease. The box sends no result for that job, waits the normal poll interval and takes the next one. A lost lease does not count towards the three failures and does not reset them.
 
 ## What the box must never hold
 

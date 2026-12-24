@@ -660,7 +660,7 @@ export function createBoxWorkerDeps(options: {
   };
 }
 
-/** Ask the server, once, whether this box still holds the lease. A lost lease is a stop, not a retry. */
+/** Ask the server, once, whether this box still holds the lease. A lost lease ends this job here, with no retry. */
 async function leaseIsStillHeld(deps: BoxWorkerDeps, credential: string, holder: LeaseHolder): Promise<boolean> {
   const renewed = await deps.jobApi.renew({ credential, ...holder, leaseSeconds: deps.leaseSeconds });
   return renewed.outcome === "renewed";
@@ -839,11 +839,15 @@ export async function runBoxPullIteration(deps: BoxWorkerDeps): Promise<Iteratio
 
 /**
  * The box's outer loop: poll, work one job, wait. It stops only on the answers a poll cannot fix —
- * a credential the platform refused, a lease this box lost mid-job, or an OCR engine that cannot run
- * or keeps failing (#646). A lost tunnel is the ordinary case (plan §7.2 "queued for OCR"): the loop
+ * a credential the platform refused, a missing configuration, or an OCR engine that cannot run or
+ * keeps failing (#646). A lost tunnel is the ordinary case (plan §7.2 "queued for OCR"): the loop
  * waits, the job stays `extracting`, and nothing here sends the document anywhere else.
  *
- * Only a completed job resets the engine-failure count. Every other outcome leaves it as it is.
+ * A lease lost mid-job, for example because the document was revoked, ends that job only: the box
+ * discards it, waits the normal interval and goes on (#676).
+ *
+ * Only a completed job resets the engine-failure count. Every other outcome, a lost lease included,
+ * leaves it as it is.
  */
 export async function runBoxPullLoop(
   deps: BoxWorkerDeps,
@@ -871,7 +875,6 @@ export async function runBoxPullLoop(
     outcomes.push(outcome);
     if (
       outcome.action === "credential_refused" ||
-      outcome.action === "lease_lost" ||
       outcome.action === "configuration_missing" ||
       outcome.action === "engine_unavailable"
     ) {
