@@ -146,7 +146,7 @@ If `create role` is refused for lack of privilege, stop and record the error. Do
    | `staging-budget-db` | `budget_ledger_login` | `BUDGET_DB` | app |
    | `staging-inquiry-db` | `inquiry_writer_login` | `INQUIRY_DB` | app |
 
-2. Turn query caching off on each one. Hyperdrive caches eligible reads for 60 seconds by default. Its docs exclude queries that use `STABLE` or `VOLATILE` functions, but do not say whether that covers our own functions. A cached session read could outlive a sign-out.
+2. Turn query caching off on each one. Hyperdrive caches eligible reads for 60 seconds by default. Its docs exclude queries that use `STABLE` or `VOLATILE` functions, but do not say whether that covers our own functions. A cached session read could outlive a sign-out, and a cached switch read on `CONFIG_DB` could deliver an answer from an expert or provider that was just switched off (#811).
 
    ```bash
    pnpm exec wrangler hyperdrive list
