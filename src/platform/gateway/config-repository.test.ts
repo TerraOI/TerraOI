@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { PLATFORM_DEFAULT_CLEARANCE } from "@/contracts/provider-route";
+import { DEFAULT_TASK_CHAIN_ORDER, PLATFORM_DEFAULT_CLEARANCE, TaskClass } from "@/contracts/provider-route";
 
 import { effectiveClearance } from "./config";
 import { createGatewayConfigurationRepository } from "./config-repository";
@@ -37,7 +37,26 @@ function recordingSql(handler: (call: Call) => Promise<Rows>) {
   return { sql, calls, ended: () => ended, statements: () => calls.map((call) => call.sql) };
 }
 
-/** The one row `load_gateway_configuration_v1()` returns: its columns are the configuration keys. */
+type RoutePosition = { taskClass: string; providerKey: string; routePosition: number };
+
+/** The `provider_routes` rows in the order `DEFAULT_TASK_CHAIN_ORDER` gives each task (#803). */
+function agreeingRoutePositions(): RoutePosition[] {
+  const config = testConfiguration();
+  return TaskClass.options.flatMap((taskClass) =>
+    config.providers
+      .filter((provider) => provider.taskClasses.includes(taskClass))
+      .map((provider) => provider.providerKey)
+      .sort((a, b) => orderIndex(taskClass, a) - orderIndex(taskClass, b))
+      .map((providerKey, index) => ({ taskClass, providerKey, routePosition: index + 1 })),
+  );
+}
+
+function orderIndex(taskClass: TaskClass, providerKey: string): number {
+  const index = (DEFAULT_TASK_CHAIN_ORDER[taskClass] as readonly string[]).indexOf(providerKey);
+  return index === -1 ? DEFAULT_TASK_CHAIN_ORDER[taskClass].length : index;
+}
+
+/** The one row `load_gateway_configuration_v2()` returns: the configuration keys and the route positions. */
 function configurationRow(): Record<string, unknown> {
   const config = testConfiguration();
   return {
@@ -46,6 +65,7 @@ function configurationRow(): Record<string, unknown> {
     clearance: config.clearance,
     matrixRevision: config.matrixRevision,
     circuit: config.circuit,
+    routePositions: agreeingRoutePositions(),
   };
 }
 
@@ -66,7 +86,7 @@ function answering(answers: { configuration?: Rows | Error; policy?: Rows | Erro
       return answer ?? fallback;
     };
     if (call.sql.includes("set local role")) return pick(answers.role, []);
-    if (call.sql.includes("load_gateway_configuration_v1")) return pick(answers.configuration, [configurationRow()]);
+    if (call.sql.includes("load_gateway_configuration_v2")) return pick(answers.configuration, [configurationRow()]);
     if (call.sql.includes("load_tenant_provider_policy_v1")) return pick(answers.policy, [policyRow()]);
     return [];
   };
@@ -124,7 +144,8 @@ describe("createGatewayConfigurationRepository — positive (T-116 box 1)", () =
     const run = statements();
     expect(run[0]).toBe("begin read only");
     expect(run[1]).toBe("set local role toi_gateway_config");
-    expect(run.filter((text) => text.includes("gateway_config.load_gateway_configuration_v1()"))).toHaveLength(1);
+    expect(run.filter((text) => text.includes("gateway_config.load_gateway_configuration_v2()"))).toHaveLength(1);
+    expect(run.some((text) => text.includes("load_gateway_configuration_v1()"))).toBe(false);
     expect(run.filter((text) => text.includes("gateway_config.load_tenant_provider_policy_v1("))).toHaveLength(1);
     expect(run.at(-1)).toBe("commit");
     expect(run).toHaveLength(5);
@@ -156,6 +177,55 @@ describe("createGatewayConfigurationRepository — positive (T-116 box 1)", () =
   });
 });
 
+describe("createGatewayConfigurationRepository — route_position agrees with DEFAULT_TASK_CHAIN_ORDER (#803)", () => {
+  const load = (routePositions: unknown) => {
+    const { sql } = recordingSql(answering({ configuration: [{ ...configurationRow(), routePositions }] }));
+    return createGatewayConfigurationRepository({ openSql: () => sql }).load(syntheticContext());
+  };
+
+  it("a table in the code's order loads", async () => {
+    expect(await load(agreeingRoutePositions())).not.toBeNull();
+  });
+
+  it("gaps between positions that keep the order still load", async () => {
+    const gapped = agreeingRoutePositions().map((row) => ({ ...row, routePosition: row.routePosition * 10 }));
+    expect(await load(gapped)).not.toBeNull();
+  });
+
+  it.each(TaskClass.options)("a %s chain in a different order yields no configuration", async (taskClass) => {
+    const rows = agreeingRoutePositions();
+    const members = rows.filter(
+      (row) => row.taskClass === taskClass && (DEFAULT_TASK_CHAIN_ORDER[taskClass] as readonly string[]).includes(row.providerKey),
+    );
+    const [first, second] = members;
+    if (first === undefined || second === undefined) throw new Error("fixture chain is too short");
+    const swapped = rows.map((row) =>
+      row === first
+        ? { ...row, routePosition: second.routePosition }
+        : row === second
+          ? { ...row, routePosition: first.routePosition }
+          : row,
+    );
+    expect(await load(swapped)).toBeNull();
+    expect(logged).toHaveBeenCalledWith("gateway configuration unavailable", { reason: "route_order_disagrees" });
+  });
+
+  it.each<[string, () => unknown]>([
+    ["no route positions", () => undefined],
+    ["route positions that are not a list", () => ({})],
+    ["a route position that is not a positive integer", () => agreeingRoutePositions().map((row, i) => (i === 0 ? { ...row, routePosition: 0 } : row))],
+    ["a repeated route position in one task", () => agreeingRoutePositions().map((row, i) => (i === 1 ? { ...row, routePosition: 1 } : row))],
+    ["an unknown task class", () => [...agreeingRoutePositions(), { taskClass: "embed", providerKey: "local_box", routePosition: 9 }]],
+    ["an enabled provider's route left out", () => agreeingRoutePositions().slice(1)],
+    ["a route for an enabled provider the configuration does not list for that task", () => [
+      ...agreeingRoutePositions(),
+      { taskClass: "verify", providerKey: "deepseek", routePosition: 9 },
+    ]],
+  ])("%s yields no configuration", async (_label, rows) => {
+    expect(await load(rows())).toBeNull();
+  });
+});
+
 describe("createGatewayConfigurationRepository — tenant only from TenantContext (AGENTS.md §4.1)", () => {
   it("the policy read's organisation is the context's, for each caller", async () => {
     for (const organisationId of [syntheticContext().organisationId, OTHER_ORG]) {
@@ -166,7 +236,7 @@ describe("createGatewayConfigurationRepository — tenant only from TenantContex
       expect(loaded).not.toBeNull();
       expect(calls.find((call) => call.sql.includes("load_tenant_provider_policy_v1"))?.values).toEqual([organisationId]);
       // The platform read takes no argument at all.
-      expect(calls.find((call) => call.sql.includes("load_gateway_configuration_v1"))?.values).toEqual([]);
+      expect(calls.find((call) => call.sql.includes("load_gateway_configuration_v2"))?.values).toEqual([]);
     }
   });
 
