@@ -1111,12 +1111,13 @@ describe("activation mode (#460, ADR-0025)", () => {
 
   it("62 the admin-address rule in this script is the one in the activation migration", () => {
     const sql = readFileSync(activationMigrationPath, "utf8");
-    const m = sql.match(/v_email !~ '(.*?)'/);
+    // To the last quote on the line: the rule itself contains a doubled quote.
+    const m = sql.match(/v_email !~ '(.*)'$/m);
     expect(m, "activate_tenant_v1's address rule was not found").not.toBeNull();
     expect(ACTIVATION_EMAIL_RULE.source).toBe(m[1]);
     const invite = readFileSync(path.join(migrationsDir,
       readdirSync(migrationsDir).filter((f) => f.endsWith("_tenant_invitations.sql")).sort().at(-1)), "utf8");
-    const inviteRule = invite.match(/v_email !~ '(.*?)'/);
+    const inviteRule = invite.match(/v_email !~ '(.*)'$/m);
     expect(m[1], "the activation address rule is invite_member_v1's").toBe(inviteRule[1]);
   });
 

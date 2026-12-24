@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 // T-304 — F05 tenant provisioning, by script and not by an admin UI (plan §15.0: "Tenant provisioning
-// by script (F05), not an admin UI"). It is the operator's entry point to two database functions:
+// by script (F05), not an admin UI"). It is the operator's entry point to three database functions:
 // `toi_control.provision_tenant_v1`, added by supabase/migrations/*_lifecycle_switches.sql, and then
 // T-311's `toi_control.entitle_tenant_service_v1`. It is a *thin* one: it validates what it was
 // given, dials those calls, and trusts each function's returned read-back (Round 1 B2) rather than
-// SELECTing tenancy tables the control-plane login cannot see.
+// SELECTing tenancy tables the control-plane login cannot see. The third is a separate mode:
+// `--activate` calls `toi_control.activate_tenant_v1` (#460, ADR-0025) and nothing else.
 //
 // Four properties this file exists to keep, each pinned in provision-tenant.test.mjs:
 //
@@ -58,7 +59,17 @@ const USAGE = [
   "entitlements are made only through toi_control.entitle_tenant_service_v1 (#193 E3), after provisioning,",
   "with the same --reason and --requested-by. With no --service the tenant has no service and chat refuses.",
   "reads CONTROL_PLANE_DB (a DSN for a login that is IN ROLE toi_control_plane); never prints it.",
-  "it provisions only. Stopping a tenant is suspend_tenant_v1, and it is not this script.",
+  "",
+  "usage: node scripts/provision-tenant.mjs --activate \\",
+  "     --slug <tenant-slug>       a tenant this script provisioned",
+  "     --admin-email <address>    the person who will be its first admin",
+  "     --reason <text>            required, recorded with the activation",
+  "     --requested-by <text>      required: who asked, recorded as named and not verified",
+  "",
+  "--activate makes the tenant active and writes a pending admin invitation, valid for 7 days. It sends no",
+  "email and creates no member: the person becomes the admin by signing in on the tenant's host with that",
+  "address. Run it again to renew or correct the invitation; it refuses once the tenant has a member.",
+  "stopping a tenant is suspend_tenant_v1, and it is not this script.",
 ].join("\n");
 
 const FLAGS = {
@@ -67,6 +78,13 @@ const FLAGS = {
   "--name": "displayName",
   "--locale": "locale",
   "--timezone": "timezone",
+  "--reason": "reason",
+  "--requested-by": "requestedBy",
+};
+
+const ACTIVATE_FLAGS = {
+  "--slug": "slug",
+  "--admin-email": "adminEmail",
   "--reason": "reason",
   "--requested-by": "requestedBy",
 };
@@ -83,16 +101,20 @@ const REPEATABLE = {
  * `validateRequest`'s job, so a caller can validate a request it built some other way.
  */
 export function parseArgs(argv) {
+  const activate = argv.includes("--activate");
+  const flags = activate ? ACTIVATE_FLAGS : FLAGS;
+  const repeatables = activate ? {} : REPEATABLE;
   const errors = [];
-  const request = { locale: "en", timezone: "UTC" };
+  const request = activate ? {} : { locale: "en", timezone: "UTC" };
   const entitlements = { services: [], experts: [] };
   const seen = new Set();
 
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i];
-    const repeatable = token in REPEATABLE;
-    if (!(token in FLAGS) && !repeatable) {
-      errors.push(`unknown or misplaced argument: ${token}`);
+    if (activate && token === "--activate") continue;
+    const repeatable = token in repeatables;
+    if (!(token in flags) && !repeatable) {
+      errors.push(`unknown or misplaced argument${activate ? " with --activate" : ""}: ${token}`);
       continue;
     }
     if (!repeatable && seen.has(token)) {
@@ -107,17 +129,21 @@ export function parseArgs(argv) {
     }
     i += 1;
     if (repeatable) entitlements[REPEATABLE[token]].push(value);
-    else request[FLAGS[token]] = value;
+    else request[flags[token]] = value;
   }
 
-  for (const required of ["slug", "host", "displayName", "reason", "requestedBy"]) {
+  const requiredFields = activate
+    ? ["slug", "adminEmail", "reason", "requestedBy"]
+    : ["slug", "host", "displayName", "reason", "requestedBy"];
+  for (const required of requiredFields) {
     if (request[required] === undefined) {
-      errors.push(`missing ${Object.keys(FLAGS).find((f) => FLAGS[f] === required)}`);
+      errors.push(`missing ${Object.keys(flags).find((f) => flags[f] === required)}`);
     }
   }
 
   if (errors.length > 0) return { ok: false, errors };
-  return { ok: true, request, entitlements };
+  if (activate) return { ok: true, mode: "activate", request };
+  return { ok: true, mode: "provision", request, entitlements };
 }
 
 // ---------------------------------------------------------------- real values, by Intl
@@ -208,6 +234,13 @@ export function validateRequest(request) {
     if (problem) errors.push(problem);
   }
 
+  errors.push(...attributionProblems(request));
+  return errors;
+}
+
+/** The reason and requested-by rules, the same for provisioning and activation. */
+function attributionProblems(request) {
+  const errors = [];
   if (typeof request.reason !== "string" || request.reason.trim() === "") {
     errors.push("reason is required: §972 asks for attribution per action, and an unattributed tenant creation is a mystery waiting to be reviewed");
   } else if (request.reason.length > LIMITS.reason) {
@@ -221,6 +254,108 @@ export function validateRequest(request) {
   }
 
   return errors;
+}
+
+// ---------------------------------------------------------------- activation (#460, ADR-0025)
+// The address rule in activate_tenant_v1, which is invite_member_v1's (test 62). The doubled quote is
+// how the SQL literal spells one quote; inside a character class it changes nothing.
+export const ACTIVATION_EMAIL_RULE =
+  /^[^\s@,;<>":''\\]+@[A-Za-z0-9]([A-Za-z0-9-]{0,62}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,62}[A-Za-z0-9])?)+$/;
+
+/** As the function stores it: `lower(btrim(...))`, and btrim removes spaces only. */
+const canonicalAddress = (address) => address.replace(/^ +| +$/g, "").toLowerCase();
+
+export function validateActivation(request) {
+  const errors = [];
+  if (typeof request.slug !== "string" || !RULES.slug.test(request.slug)) {
+    errors.push("slug must match the organisations.slug CHECK: lowercase letters, digits and dashes, 2-63 characters");
+  }
+  const address = typeof request.adminEmail === "string" ? canonicalAddress(request.adminEmail) : "";
+  if (address.length < 3 || address.length > 254 || !ACTIVATION_EMAIL_RULE.test(address)) {
+    errors.push("admin-email must be one plain address, up to 254 characters");
+  }
+  errors.push(...attributionProblems(request));
+  return errors;
+}
+
+// The function's SQLSTATEs. As for entitlements, the driver text is dropped and the code is kept.
+const ACTIVATE_REFUSALS = {
+  "22023":
+    "the tenant is suspended, archived or deleting, already has a member, or has no active domain or admin role; or an input is malformed",
+  "23503": "no such tenant",
+  "42501": "this login is not a control-plane login",
+};
+
+const ACTIVATE_OUTCOMES = ["activated", "reissued", "unchanged"];
+
+function activationMismatch(b, request) {
+  if (b.status !== "active") return `the tenant is ${b.status}, not active`;
+  if (b.members !== 0) return `${b.members} membership row(s) exist, and activation must create none (F05)`;
+  if (!b.invitationId || b.invitationStatus !== "pending") return "there is no pending admin invitation";
+  if (b.adminEmail !== canonicalAddress(request.adminEmail)) return "the invitation is for another address";
+  if (!ACTIVATE_OUTCOMES.includes(b.outcome)) return "the outcome is not one this script knows";
+  return null;
+}
+
+/** One `activate_tenant_v1` call, and a check of what it says the database ended up with. */
+export async function activateTenant({ request, query }) {
+  let row;
+  try {
+    const rows = await query(
+      "select organisation_id, status, invitation_id, admin_email, invitation_status, invitation_expires_at, " +
+        "members, outcome from toi_control.activate_tenant_v1($1, $2, $3, $4)",
+      [request.slug, request.adminEmail, request.reason, request.requestedBy],
+    );
+    row = rows?.[0];
+  } catch (error) {
+    if (isSqlState(error?.code)) {
+      const why = ACTIVATE_REFUSALS[error.code];
+      return {
+        ok: false,
+        sqlState: error.code,
+        problem: `the database refused the activation (${error.code})${why ? `: ${why}` : ""}`,
+      };
+    }
+    return { ok: false, reason: "unavailable", problem: "the control-plane database could not be reached" };
+  }
+  if (!row?.organisation_id) {
+    return { ok: false, problem: "activation returned no organisation id, so there is nothing to read back" };
+  }
+
+  const expires = row.invitation_expires_at;
+  const readBack = {
+    organisationId: row.organisation_id,
+    status: row.status,
+    invitationId: row.invitation_id ?? null,
+    adminEmail: row.admin_email,
+    invitationStatus: row.invitation_status,
+    invitationExpiresAt: expires instanceof Date ? expires.toISOString() : expires,
+    members: Number(row.members ?? 0),
+    outcome: row.outcome,
+  };
+  const mismatch = activationMismatch(readBack, request);
+  if (mismatch) return { ok: false, readBack, problem: `activation did not read back as asked: ${mismatch}` };
+  return { ok: true, readBack };
+}
+
+const ACTIVATE_REPORT = {
+  activated: (id) => `activated tenant ${id}`,
+  reissued: (id) => `tenant ${id} was already active; its first-admin invitation was written again`,
+  unchanged: (id) => `tenant ${id} was already active and invited; nothing was changed`,
+};
+
+async function runActivation({ request, client, log }) {
+  const result = await activateTenant({ request, query: client.query });
+  if (!result.ok) {
+    log(`error: ${result.problem}`);
+    if (result.readBack) log(`state read back: ${JSON.stringify(result.readBack)}`);
+    return 1;
+  }
+  const b = result.readBack;
+  log(ACTIVATE_REPORT[b.outcome](b.organisationId));
+  log(`pending admin invitation for ${b.adminEmail}, valid until ${b.invitationExpiresAt}; membership rows ${b.members}`);
+  log("no email is sent (#558): tell the person to sign in on the tenant's host with that address, which makes them the admin.");
+  return 0;
 }
 
 // ---------------------------------------------------------------- entitlements, mirrored from T-311's SQL
@@ -458,8 +593,9 @@ export async function run({ argv, env, connect = connectWithPostgres, log = cons
     return 2;
   }
 
-  const problems = validateRequest(parsed.request);
-  const planned = planEntitlements(parsed.entitlements);
+  const activating = parsed.mode === "activate";
+  const problems = activating ? validateActivation(parsed.request) : validateRequest(parsed.request);
+  const planned = activating ? { ok: true, plan: [] } : planEntitlements(parsed.entitlements);
   if (!planned.ok) problems.push(...planned.errors);
   if (problems.length > 0) {
     for (const p of problems) log(`error: ${p}`);
@@ -474,6 +610,7 @@ export async function run({ argv, env, connect = connectWithPostgres, log = cons
 
   const client = connect(binding.dsn);
   try {
+    if (activating) return await runActivation({ request: parsed.request, client, log });
     const result = await provisionTenant({ request: parsed.request, query: client.query });
     if (!result.ok) {
       log(`error: ${result.problem}`);
@@ -503,7 +640,7 @@ export async function run({ argv, env, connect = connectWithPostgres, log = cons
         log("pinned experts carry no collection bindings; binding collections is a separate entitle_tenant_service_v1 call (T-117 owner step 7).");
       }
     }
-    log("next: activation out of provisioning is a human step (resume_tenant_v1 is for a suspended tenant, not a new one).");
+    log("next: the owner activates the tenant and names its first admin with --activate (resume_tenant_v1 is for a suspended tenant, not a new one).");
     return 0;
   } finally {
     await closeQuietly(client, log);

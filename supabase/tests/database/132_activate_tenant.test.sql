@@ -74,8 +74,9 @@ begin
 end;
 $fn$;
 
+-- Security definer: the roles under test may not read organisations, and this only names the tenant.
 create function pg_temp.org_of(p_slug text)
-returns uuid language sql security invoker set search_path = pg_temp as $fn$
+returns uuid language sql security definer set search_path = pg_temp as $fn$
   select o.id from public.organisations o where o.slug = p_slug;
 $fn$;
 
@@ -142,6 +143,7 @@ insert into public.profiles (id, email, display_name, is_platform_admin) values
   ('00000000-0000-4000-8000-0000000132a2', 'platform-admin@terraoi.test', 'Synthetic Platform Admin', true);
 
 create temp table t_out (case_name text primary key, result text);
+grant select, insert on t_out to anon, authenticated, toi_control_plane;
 
 -- ---------------------------------------------------------------- 1-6 shape and grants
 select has_function('toi_control', 'activate_tenant_v1',
@@ -334,7 +336,7 @@ insert into t_out values
 reset role;
 select is((select result from t_out where case_name = 'after_redeem_same')
           || ':' || (select result from t_out where case_name = 'after_redeem_other'),
-  '22023,22023',
+  '22023:22023',
   '33 once a member exists, activation refuses to invite anyone else');
 select is(pg_temp.state_of('act-one'), 'active:1:1:1',
   '34 and that refusal changed nothing');

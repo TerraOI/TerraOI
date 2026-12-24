@@ -25,11 +25,11 @@ Placeholders are `<LIKE_THIS>`. Real refs, ids, passwords, keys and connection s
 | [7](#step-7-pilot-inquiry-form) | Pilot inquiry form | 4 | Ready |
 | [8](#step-8-synthetic-tenants) | Synthetic tenants | 3 | Ready; activation **blocked** ([#460](https://github.com/TerraOI/TerraOI/issues/460)) |
 | [9](#step-9-worker-credentials-and-the-storage-key) | Worker credentials and storage key | 4, 8 | Ready |
-| [10](#step-10-extraction-worker-supabase-url-blocked) | Extraction Worker Supabase URL | ruling | **Blocked** ([#656](https://github.com/TerraOI/TerraOI/issues/656)) |
+| [10](#step-10-extraction-worker-supabase-url) | Extraction Worker Supabase URL | owner | Worker secret ([#656](https://github.com/TerraOI/TerraOI/issues/656)) |
 | [11](#step-11-microsoft-entra) | Microsoft Entra | 2 | Ready |
 | [12](#step-12-email) | Email | 1 | Ready; the app's own transport waits for code |
 | [13](#step-13-local-box) | Local box | 4, 9 | Part ready |
-| [14](#step-14-claude-key) | Claude key | code | Account ready; secret name not fixed yet |
+| [14](#step-14-claude-key) | Claude key | code | Account ready; secret name fixed, not read by a route yet |
 | [15](#step-15-github-protections) | GitHub protections | – | Ready, independent |
 | [16](#step-16-record-the-evidence) | Record the evidence | all above | – |
 
@@ -261,14 +261,18 @@ node scripts/provision-tenant.mjs --slug company1 --host company1-staging.terrao
   --name "<SYNTHETIC_NAME>" --reason "<WHY>" --requested-by "<WHO>"
 node scripts/provision-tenant.mjs --slug company2 --host company2-staging.terraoi.app \
   --name "<SYNTHETIC_NAME>" --reason "<WHY>" --requested-by "<WHO>"
+node scripts/provision-tenant.mjs --activate --slug company1 --admin-email "<SYNTHETIC_ADMIN_1>" \
+  --reason "<WHY>" --requested-by "<WHO>"
+node scripts/provision-tenant.mjs --activate --slug company2 --admin-email "<SYNTHETIC_ADMIN_2>" \
+  --reason "<WHY>" --requested-by "<WHO>"
 unset CONTROL_PLANE_DB
 ```
 
 The string is `postgresql://control_plane_login:<PASSWORD>@<DB_HOST>:5432/postgres?sslmode=require`. The script does not force TLS, so keep the `sslmode`. Rotate the password afterwards with `\password`.
 
-**Check.** Each run exits 0 and reports status `provisioning`.
+**Check.** Each provisioning run exits 0 and reports status `provisioning`. Each `--activate` run exits 0 and reports status `active`, a pending admin invitation and no members.
 
-**Blocked beyond this on [#460](https://github.com/TerraOI/TerraOI/issues/460):** nothing activates a new tenant or creates its first admin, and the app shows only the unknown-address page until then. Do not patch it with hand-written SQL.
+**The first admin.** Use a synthetic address whose inbox you can open. The script sends no email ([#558](https://github.com/TerraOI/TerraOI/issues/558)). The person signs in on the tenant's host with exactly that address within 7 days, and that sign-in makes them the admin. If the address was wrong or the invitation expired, run `--activate` again. It refuses once the tenant has a member.
 
 ## Step 9: worker credentials and the storage key
 
@@ -301,9 +305,16 @@ pnpm exec wrangler tail --config workers/wrangler.jsonc --env staging
 
 **Later, for index embeddings:** the extraction Worker calls the gateway since [#694](https://github.com/TerraOI/TerraOI/pull/694). It needs its own `CONFIG_DB` and `BUDGET_DB` bindings (the configs from step 4), `TOI_WORKERS_AI_ACCOUNT_ID` and `TOI_WORKERS_AI_TOKEN`. Until all four are set, index jobs wait and no new document is published. First do the checks in the "Index-stage embedding" row of [production-release.md](production-release.md), for staging. Create a separate Cloudflare token limited to Workers AI on one account; do not reuse the deploy token.
 
-## Step 10: extraction Worker Supabase URL (blocked)
+## Step 10: extraction Worker Supabase URL
 
-**Blocked on [#656](https://github.com/TerraOI/TerraOI/issues/656).** `workers/wrangler.jsonc` declares `TOI_SUPABASE_URL` as an empty var, and the 2026-12-22 deploy log shows it bound as `""`. Until it has a value, no upload can be read. A dashboard value is lost at the next deploy, and the preflight refuses the URL in the file. Wait for the ruling.
+Ruled in [#656](https://github.com/TerraOI/TerraOI/issues/656): `TOI_SUPABASE_URL` is a Worker secret. `workers/wrangler.jsonc` no longer declares it as a var. Until it has a value, no upload can be read.
+
+Set it only after the deploy that removes the var has finished. While a deployed config still declares `TOI_SUPABASE_URL` as a var, the next `deploy-staging.yml` deploy of that config replaces a secret of the same name with the empty var.
+
+```bash
+pnpm exec wrangler secret put TOI_SUPABASE_URL --config workers/wrangler.jsonc --env staging
+pnpm exec wrangler secret put TOI_SUPABASE_URL --config workers/wrangler.jsonc --env production
+```
 
 **Closes** T-004 "Extraction Worker Supabase URL".
 
@@ -337,7 +348,7 @@ pnpm exec wrangler tail --config workers/wrangler.jsonc --env staging
 The box has two separate jobs (plan §13).
 
 - **OCR worker, outbound only.** Set `TOI_JOB_API_BASE_URL` to `https://company1-staging.terraoi.app`, `TOI_WORKER_TOKEN` to the **box** token from step 9, and `OCR_COMMAND` to the installed engine, all in the box's own secret store. See [localbox/README.md](../../localbox/README.md). Its run command needs `tsx`, which this repository does not install. Do not put Cloudflare Access in front of the staging host: the client sends no Access headers.
-- **Model server, inbound.** Create a Cloudflare Tunnel to it, and an Access application with a **service token** for staging. Record both in the password manager. No Worker secret yet: T-117 PR-5b fixes the names.
+- **Model server, inbound.** Create a Cloudflare Tunnel to it, and an Access application with a **service token** for staging. Record both in the password manager. The app Worker reads them as `TOI_LOCAL_BOX_BASE_URL` (the tunnel address, `https` only), `TOI_LOCAL_BOX_ACCESS_CLIENT_ID` and `TOI_LOCAL_BOX_ACCESS_CLIENT_SECRET`. No route uses them until T-117 PR-6a, so they can wait until then.
 
 **Check.** With `--once` and an empty queue, the worker prints a `no_work` line and exits 0; a missing token exits 1. A **wrong** token also looks like an empty queue, so the real proof is one leased job. For the tunnel, a request to its health path is refused without the service token.
 
@@ -345,7 +356,13 @@ The box has two separate jobs (plan §13).
 
 ## Step 14: Claude key
 
-Create the Anthropic account with a spend limit, and a key for staging only. Keep it in the password manager. No code reads it from a Worker yet, and T-117 PR-5b fixes the secret's name ([D-7](../tasks/T-117-chat-composition.md)). Setting one now would be a guess.
+Create the Anthropic account with a spend limit, and a key for staging only. Keep it in the password manager. The app Worker reads it as `TOI_CLAUDE_API_KEY` ([D-7](../tasks/T-117-chat-composition.md)). No route uses it until T-117 PR-6a, so it can wait until then.
+
+**Check.** This names each expected provider secret the app Worker still lacks, from steps 13 and 14 and the other providers. It prints no value, and a missing one does not fail it ([production-release.md](production-release.md) step 2 explains the output).
+
+```bash
+pnpm exec wrangler secret list --env staging | node scripts/check-release-preflight.mjs --env staging --secrets -
+```
 
 **Part of** T-004 "Claude verifier"; the box stays open until the secret is set.
 
@@ -398,6 +415,7 @@ Every name that non-test code in `src/`, `workers/` and `localbox/` reads. `scri
 | `OBJECT_URL_MINT` | App | Service binding, declared | Yes | [job-adapters.ts](../../workers/job-adapters.ts) | `/api/jobs/object-url` answers 503, so the box cannot fetch a document |
 | `CONFIG_DB` | App and extraction | Hyperdrive | Extraction: for index embeddings (step 9). App: not yet, no route calls it | [gateway/bundle.ts](../../src/platform/gateway/bundle.ts) | Health observations are not stored. The provider-switch and expert-release readers, which take the same binding, refuse |
 | `BUDGET_DB` | App and extraction | Hyperdrive | Extraction: for index embeddings (step 9). App: not yet, no route calls it | [ledger-sql.ts](../../src/platform/budgets/ledger-sql.ts) | No meter: every metered model call is refused |
+| `RUN_AUDIT_DB` | App | Hyperdrive, not declared | No gateway bundle until T-117 PR-6a; chat also stores a run without a run-audit commit when no gateway is bound (#810 E3) | [production-bundle.ts](../../src/platform/gateway/production-bundle.ts), [chat/adapters.ts](../../src/platform/chat/adapters.ts) | No gateway bundle: chat answers `unavailable` (#831). With no gateway bound, the run is stored without a run-audit commit |
 | `INQUIRY_DB` | App | Hyperdrive | For the pilot form | [site/adapters.ts](../../src/platform/site/adapters.ts) | The form answers a generic 503 |
 | `INQUIRY_RATE_LIMITER` | App | Rate limiter, declared | For the pilot form | [site/adapters.ts](../../src/platform/site/adapters.ts) | The form answers a generic 503 |
 | `INQUIRY_IP_HMAC_KEY` | App | Secret, not empty | For the pilot form | [site/adapters.ts](../../src/platform/site/adapters.ts) | The form answers a generic 503 |
@@ -405,10 +423,16 @@ Every name that non-test code in `src/`, `workers/` and `localbox/` reads. `scri
 | `TURNSTILE_SITE_KEY` | App | Var, declared empty | For the pilot form | [page.tsx](../../src/app/page.tsx) | The widget fails, so the form cannot be sent |
 | `TOI_WORKER_TOKEN` | Extraction and box, **different tokens** | Secret; box environment | Yes | [scheduled.ts](../../workers/scheduled.ts), [cli.ts](../../localbox/cli.ts), [localbox/ocr-pull.ts](../../localbox/ocr-pull.ts) | Extraction: outbox and publish skip with `worker_token_missing`. Box: exits 1 |
 | `TOI_STORAGE_SERVICE_ROLE_KEY` | Extraction **only** | Secret | Yes | [object-signing.ts](../../workers/object-signing.ts) | URL signing answers `not_configured`: no document can be read |
-| `TOI_SUPABASE_URL` | Extraction | Var, declared empty ([#656](https://github.com/TerraOI/TerraOI/issues/656)) | Yes | [object-signing.ts](../../workers/object-signing.ts) | As above; an empty string counts as unset |
+| `TOI_SUPABASE_URL` | Extraction | Secret ([#656](https://github.com/TerraOI/TerraOI/issues/656)) | Yes | [object-signing.ts](../../workers/object-signing.ts) | As above; an empty string counts as unset |
 | `TOI_STORAGE_BUCKET` | Extraction | Var, declared `knowledge` | Yes | [object-signing.ts](../../workers/object-signing.ts) | As above |
-| `TOI_WORKERS_AI_ACCOUNT_ID` | Extraction | Var | For index embeddings (step 9) | [gateway/embed.ts](../../src/platform/gateway/embed.ts) | No embedder is built, so index jobs wait |
-| `TOI_WORKERS_AI_TOKEN` | Extraction | Secret | For index embeddings (step 9) | [gateway/embed.ts](../../src/platform/gateway/embed.ts) | As above |
+| `TOI_WORKERS_AI_ACCOUNT_ID` | App and extraction | Var | Extraction: for index embeddings (step 9). App: not yet, no route calls it until T-117 PR-6a | [gateway/embed.ts](../../src/platform/gateway/embed.ts), [production-bundle.ts](../../src/platform/gateway/production-bundle.ts) | No embedder is built, so index jobs wait. App: chat skips Workers AI |
+| `TOI_WORKERS_AI_TOKEN` | App and extraction | Secret, limited to Workers AI on one account | Extraction: for index embeddings (step 9). App: not yet, as above | [gateway/embed.ts](../../src/platform/gateway/embed.ts), [production-bundle.ts](../../src/platform/gateway/production-bundle.ts) | As above |
+| `TOI_LOCAL_BOX_BASE_URL` | App | Var, `https` only | Not yet: no route calls it until T-117 PR-6a | [production-bundle.ts](../../src/platform/gateway/production-bundle.ts) | Chat skips the box, so restricted content is `unavailable` |
+| `TOI_LOCAL_BOX_ACCESS_CLIENT_ID` | App | Secret | Not yet: no route calls it until T-117 PR-6a | [production-bundle.ts](../../src/platform/gateway/production-bundle.ts) | As above |
+| `TOI_LOCAL_BOX_ACCESS_CLIENT_SECRET` | App | Secret | Not yet: no route calls it until T-117 PR-6a | [production-bundle.ts](../../src/platform/gateway/production-bundle.ts) | As above |
+| `TOI_CLAUDE_API_KEY` | App | Secret | Not yet: no route calls it until T-117 PR-6a | [production-bundle.ts](../../src/platform/gateway/production-bundle.ts) | Chat skips Claude, the first verifier |
+| `TOI_DEEPSEEK_API_KEY` | App | Secret | Not yet: no route calls it until T-117 PR-6a | [production-bundle.ts](../../src/platform/gateway/production-bundle.ts) | Chat skips DeepSeek (public content only) |
+| `TOI_OPENROUTER_API_KEY` | App | Secret | Not yet: no route calls it until T-117 PR-6a | [production-bundle.ts](../../src/platform/gateway/production-bundle.ts) | Chat skips OpenRouter (public content only) |
 | `TOI_JOB_API_BASE_URL` | Box | Environment | Yes | [cli.ts](../../localbox/cli.ts), [localbox/ocr-pull.ts](../../localbox/ocr-pull.ts) | Exits 1 before any connection |
 | `OCR_COMMAND` | Box | Environment | For OCR | [box-extractor.ts](../../localbox/box-extractor.ts) | Each leased job is aborted as `unsupported_document` |
 
