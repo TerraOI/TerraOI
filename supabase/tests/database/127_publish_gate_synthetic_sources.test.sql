@@ -216,7 +216,7 @@ select is(pg_temp.gate_after($$ update public.eval_cases
 select is(pg_temp.gate_after($$ update public.eval_results
      set evidence = jsonb_build_array(jsonb_build_object('sourceVersionId', '71270000-0000-4000-8000-000000000001'))
    where case_id = 'c1270000-0000-4000-8000-000000000012' $$),
-  '29/11', '19 a result whose evidence cites a synthetic source does not drop the case');
+  '30/10', '19 a result whose evidence cites a synthetic source does not drop the case');
 select is(pg_temp.gate_after($$ update public.eval_cases
      set payload = jsonb_set(payload, '{expectedSource}', '"SYNTH-127-ONEX page:1"')
    where expert_key = 'pub127-expert' and case_key = 'PG127-11' $$),
