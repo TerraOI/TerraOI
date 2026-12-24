@@ -194,8 +194,10 @@ idempotent. If the store write fails the browser still gets its cookies cleared,
 **CSRF tokens follow the session ([#551](https://github.com/TerraOI/TerraOI/issues/551), owner decision,
 2026-12-23).** A token on a signed-in page lasts 8 hours and carries an HMAC of the session cookie value.
 Every signed-in action compares it with the session on the request, so a token from a sign-in page or from
-another session is refused. Sign-in pages keep a 30-minute token bound to the host only
-([#627](https://github.com/TerraOI/TerraOI/issues/627) is open). Sign-out also accepts a genuine token for
+another session is refused. Sign-in pages keep a 30-minute token bound to the host only, with no CSRF
+cookie ([#627](https://github.com/TerraOI/TerraOI/issues/627), owner decision, 2026-12-23). Anyone can fetch
+that token, so on those forms the exact `Origin` check is the main control, and a post whose
+`Sec-Fetch-Site` is present and not `same-origin` is refused too. Sign-out also accepts a genuine token for
 this host that has only expired, and one whose request no longer carries a session cookie, because the
 browser drops the cookie when the session ends. The exact `Origin` check applies to all of them.
 
