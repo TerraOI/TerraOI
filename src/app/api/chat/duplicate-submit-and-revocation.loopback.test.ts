@@ -505,7 +505,7 @@ async function submit(idempotencyKey: string): Promise<Turn> {
 /** The composed answer, delivered: the control that keeps every "never reached the browser" honest. */
 function expectComposed(turn: Turn): void {
   expect(turn.event).toBe("answer");
-  expect(turn.answer.status).toBe("answered");
+  expect(turn.answer.status).toBe("partial");
   expect(turn.answer.claims).toHaveLength(1);
   expect(turn.raw).toContain(CHUNK_TEXT);
 }
@@ -513,11 +513,11 @@ function expectComposed(turn: Turn): void {
 describe(`T-402 duplicate submit with one idempotency key, one after the other — ${LABEL}`, () => {
   it("the second submit gets the first run's stored answer: one run, one model call, one reservation", async () => {
     const first = await submit("idem-dup-0001");
-    await expect(outcomes[0]).resolves.toMatchObject({ kind: "delivered", status: "answered", persisted: true });
+    await expect(outcomes[0]).resolves.toMatchObject({ kind: "delivered", status: "partial", persisted: true });
     expectComposed(first);
 
     const second = await submit("idem-dup-0001");
-    await expect(outcomes[1]).resolves.toMatchObject({ kind: "delivered", status: "answered", persisted: true });
+    await expect(outcomes[1]).resolves.toMatchObject({ kind: "delivered", status: "partial", persisted: true });
 
     // The defined outcome for the second caller: a 200 stream of exactly one frame, the stored answer.
     expect(second.frames).toHaveLength(1);
@@ -574,11 +574,11 @@ describe(`T-402 access removed or policy revision moved after the run starts, be
 
   it("control: nothing changes mid-run, and the composed answer is stored and delivered", async () => {
     const turn = await submit("idem-rev-0001");
-    await expect(outcomes[0]).resolves.toMatchObject({ kind: "delivered", status: "answered", persisted: true });
+    await expect(outcomes[0]).resolves.toMatchObject({ kind: "delivered", status: "partial", persisted: true });
     expectComposed(turn);
     expect(rpcCalls("current_policy_revision_v1")).toHaveLength(1);
     expect(rpcCalls(CHAT_RPCS.completeRun).map((call) => call.status)).toEqual([200]);
-    expect([...db.runs.values()][0]?.status).toBe("answered");
+    expect([...db.runs.values()][0]?.status).toBe("partial");
   });
 
   it("the policy revision moves while the model composes: refused with the no_evidence template, and the durable write is never dialled", async () => {
@@ -748,9 +748,9 @@ describe(`T-104 the browser disconnects while the model composes, then sends the
     finishModel();
 
     expect(keptAlive).toHaveLength(1);
-    await expect(keptAlive[0]).resolves.toMatchObject({ kind: "delivered", status: "answered", persisted: true });
+    await expect(keptAlive[0]).resolves.toMatchObject({ kind: "delivered", status: "partial", persisted: true });
     const [stored] = [...db.runs.values()];
-    expect(stored?.status).toBe("answered");
+    expect(stored?.status).toBe("partial");
 
     const repeat = await submit("idem-gone-0001");
     expectComposed(repeat);
@@ -777,10 +777,10 @@ describe(`T-104 the browser disconnects while the model composes, then sends the
     expect(early).not.toContain(CHUNK_TEXT);
 
     finishModel();
-    await expect(keptAlive[0]).resolves.toMatchObject({ kind: "delivered", status: "answered", persisted: true });
+    await expect(keptAlive[0]).resolves.toMatchObject({ kind: "delivered", status: "partial", persisted: true });
     const late = await reload();
     const answer = [...db.runs.values()][0]?.answer as unknown as Answer;
-    expect(late).toContain('data-status="answered"');
+    expect(late).toContain('data-status="partial"');
     expect(late).not.toContain('data-status="unavailable"');
     // The stored answer itself: its summary, and its one claim under Evidence with the quoted passage.
     expect(late).toContain(`>${answer.summary}</p>`);
@@ -805,7 +805,7 @@ describe(`T-104 the browser disconnects while the model composes, then sends the
     expect(rpcCalls(CHAT_RPCS.completeRun)).toHaveLength(0);
 
     finishModel();
-    await expect(keptAlive[0]).resolves.toMatchObject({ kind: "delivered", status: "answered", persisted: true });
+    await expect(keptAlive[0]).resolves.toMatchObject({ kind: "delivered", status: "partial", persisted: true });
     const late = await submit("idem-gone-0002");
     expectComposed(late);
     expect(late.answer.runId).toBe(early.answer.runId);

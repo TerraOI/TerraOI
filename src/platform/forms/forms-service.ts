@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { FormTemplate } from "@/contracts/form-template";
 import { VersionTag } from "@/contracts/keys";
 import type { TenantContext } from "@/contracts/tenant-context";
-import { issueCsrfToken, verifyCsrfToken } from "@/platform/identity/csrf";
+import { issueSessionCsrfToken, STALE_PAGE_MESSAGE, verifySessionCsrfToken } from "@/platform/identity/csrf";
 import { readCappedBody } from "@/platform/identity/http-response";
 import { readLiveSessionTokens, tenantFailureForTokenRejection, type TokenRefreshProvider } from "@/platform/identity/session";
 import type { SessionStore, TokenCipher } from "@/platform/identity/session-store";
@@ -252,7 +252,13 @@ export async function buildFormDetailView(input: {
     return { kind: "unavailable", message: SAFE_FAILURE_MESSAGE.backend_failure };
   }
 
-  const csrfToken = await issueCsrfToken({ host: auth.host, secret, now: input.ports.now() });
+  const csrfToken = await issueSessionCsrfToken({
+    host: auth.host,
+    secret,
+    now: input.ports.now(),
+    cookieHeader: input.request.headers.get("cookie"),
+  });
+  if (csrfToken === null) return { kind: "redirect", location: "/login" };
   const ready = { kind: "ready" as const, host: auth.host, template, fields, csrfToken };
   const rpcInput = { context: auth.context, accessToken: auth.accessToken };
 
@@ -422,14 +428,15 @@ export async function handleFormAction(input: {
     return jsonReply(400, { ok: false, code: "invalid_request", message: "The form submission request is invalid." });
   }
 
-  const csrf = await verifyCsrfToken({
+  const csrf = await verifySessionCsrfToken({
     token: body.data.csrfToken,
     host: auth.host,
     secret,
     now: ports.now(),
+    cookieHeader: request.headers.get("cookie"),
   });
   if (!csrf.ok) {
-    return jsonReply(403, { ok: false, code: "csrf_invalid", message: "Your form session expired. Reload the page and try again." });
+    return jsonReply(403, { ok: false, code: "csrf_invalid", message: STALE_PAGE_MESSAGE });
   }
 
   const loaded = await ports.formsRpc.getTemplate({
