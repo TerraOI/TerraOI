@@ -41,6 +41,9 @@ function source(overrides: Partial<BrandSource> = {}): BrandSource {
 }
 
 const TENANT_HOST = "company1.terraoi.app";
+/** An invitation has no link without its token (#558); the other surfaces need nothing. */
+const inputFor = (surface: EmailSurface) =>
+  surface === "invite" ? { invitationToken: "invitation-token-0123456789-abcdefghijklmno" } : {};
 
 /** The platform logo from the build-time kit copy (#118), absolute on the host the email is for. */
 function platformLogoOn(host: string): string {
@@ -137,7 +140,7 @@ describe("the loader's own fallback is a valid brand, on the tenant's origin", (
     expect(fields.logoUrl).toBe(platformLogoOn(TENANT_HOST));
     expect(fields.attributionText).toBe("");
     // The rendered email carries that absolute URL, on the one origin its links may use.
-    expect(renderEmail(surface, fields).html).toContain(`<img src="${platformLogoOn(TENANT_HOST)}"`);
+    expect(renderEmail(surface, fields, inputFor(surface)).html).toContain(`<img src="${platformLogoOn(TENANT_HOST)}"`);
   });
 
   it("a tenant whose stored brand is invalid gets the same platform brand on its own origin", async () => {
@@ -285,7 +288,7 @@ async function deliver(surface: EmailSurface, candidate: unknown, replyTo?: unkn
   });
   // `unknown` on purpose: a stored value of the wrong shape must be refused, not trusted by type.
   const fields = emailBrandFields(candidate, surface, TENANT_HOST, replyTo as StoredReplyTo);
-  const message = composeEmail(surface, fields, RECIPIENT);
+  const message = composeEmail(surface, fields, RECIPIENT, inputFor(surface));
   const result = await sendEmail(message, fake);
   expect(result.status).toBe("sent");
   expect(fake.sent).toHaveLength(1);
@@ -314,7 +317,7 @@ describe("what the transport receives: tenant name, verified sender, reply-to an
     expect(request.replyTo).toBe(REPLY_TO);
     // Every URL in the email, not only the action link, is on the tenant's own host.
     const urls = `${request.text}\n${request.html}`.match(/https?:\/\/[^\s"<]+/g) ?? [];
-    expect(urls).toContain(`https://${TENANT_HOST}${EMAIL_LINK_PATHS[surface]}`);
+    expect(urls.map((url) => url.split("#")[0])).toContain(`https://${TENANT_HOST}${EMAIL_LINK_PATHS[surface]}`);
     for (const url of urls) expect(new URL(url).host).toBe(TENANT_HOST);
   });
 
@@ -431,13 +434,13 @@ describe("what the transport receives: tenant name, verified sender, reply-to an
     expect(request.text).toContain("support@company1.example");
     expect(request).not.toHaveProperty("replyTo");
 
-    const extra: object = { replyTo: "support@company1.example" };
+    const extra: object = { ...inputFor("invite"), replyTo: "support@company1.example" };
     expect(composeEmail("invite", fields, RECIPIENT, extra)).not.toHaveProperty("replyTo");
   });
 
   it("an unresolved placeholder in the reply-to is refused at render", () => {
     const fields = emailBrandFields(tenantBrand("customer"), "invite", TENANT_HOST, stored("{{support}}@company1.example"));
-    expect(() => composeEmail("invite", fields, RECIPIENT)).toThrow("email template refused (placeholder)");
+    expect(() => composeEmail("invite", fields, RECIPIENT, inputFor("invite"))).toThrow("email template refused (placeholder)");
   });
 
   it.each([
@@ -446,7 +449,7 @@ describe("what the transport receives: tenant name, verified sender, reply-to an
   ])("the port refuses %s in hand-built fields too, before the transport", async (_name, replyTo) => {
     const fake = fakeEmailTransportWith({ fromAddress: FROM, sendingDomain: SENDING_DOMAIN, tenantHost: TENANT_HOST, credential: "synthetic-provider-token" });
     const fields = { ...emailBrandFields(tenantBrand("customer"), "invite", TENANT_HOST), replyTo };
-    expect(await sendEmail(composeEmail("invite", fields, RECIPIENT), fake)).toEqual({ status: "rejected", reason: "recipient" });
+    expect(await sendEmail(composeEmail("invite", fields, RECIPIENT, inputFor("invite")), fake)).toEqual({ status: "rejected", reason: "recipient" });
     expect(fake.sent).toHaveLength(0);
   });
 });

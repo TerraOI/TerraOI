@@ -15,11 +15,14 @@ type SubmitState =
   | { kind: "idle" }
   | { kind: "submitting" }
   | { kind: "error"; message: string }
-  | { kind: "success" };
+  | { kind: "sent" }
+  /** The invitation is recorded, but the provider did not accept the email (#558). */
+  | { kind: "not_sent" };
 
 /**
  * Invite an address into this workspace with a role. Org id never leaves the server (FAQ-0011).
- * Claim / active membership is T-201; this form only calls invite_member_v1 (#226).
+ * Claim / active membership is T-201; this form calls invite_member_v1 (#226), and the server
+ * emails the link (#558).
  */
 export function InviteMemberForm({ csrfToken }: InviteMemberFormProps) {
   const [email, setEmail] = useState("");
@@ -37,7 +40,7 @@ export function InviteMemberForm({ csrfToken }: InviteMemberFormProps) {
         body: JSON.stringify({ csrfToken, email: email.trim(), roleId: roleId.trim() }),
       });
       const body = (await response.json().catch(() => null)) as
-        | { ok: true }
+        | { ok: true; emailSent?: boolean }
         | { ok: false; message?: string }
         | null;
       if (!response.ok || body === null || body.ok !== true) {
@@ -48,9 +51,14 @@ export function InviteMemberForm({ csrfToken }: InviteMemberFormProps) {
         setState({ kind: "error", message });
         return;
       }
-      setState({ kind: "success" });
-      setEmail("");
-      setRoleId("");
+      if (body.emailSent === true) {
+        setState({ kind: "sent" });
+        setEmail("");
+        setRoleId("");
+      } else {
+        // The fields stay: sending again is how the admin tries once more.
+        setState({ kind: "not_sent" });
+      }
       // The invitation list under this form is rendered by the server: re-read it, or it keeps
       // saying what was true before this invitation.
       router.refresh();
@@ -118,9 +126,14 @@ export function InviteMemberForm({ csrfToken }: InviteMemberFormProps) {
             {state.message}
           </p>
         ) : null}
+        {state.kind === "not_sent" ? (
+          <p className={`${styles.status} ${styles.statusError}`} role="alert">
+            Invitation recorded, but the email was not sent. Try again.
+          </p>
+        ) : null}
         <LiveStatus>
-          {state.kind === "success" ? (
-            <p className={`${styles.status} ${styles.statusOk}`}>Invitation recorded.</p>
+          {state.kind === "sent" ? (
+            <p className={`${styles.status} ${styles.statusOk}`}>Invitation sent.</p>
           ) : null}
         </LiveStatus>
 

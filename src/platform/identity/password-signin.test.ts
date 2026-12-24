@@ -96,7 +96,7 @@ interface Harness {
   store: SessionStore & { rows: Map<string, StoredSession> };
   attempts: Array<{ email: string; password: string; host: string }>;
   memberships: string[];
-  redeemed: Array<{ organisationId: string; accessToken: string }>;
+  redeemed: Array<{ organisationId: string; accessToken: string; invitationToken: string | null }>;
   identity: IdentityExchange;
   membershipFor: (organisationId: string, userId: string) => Membership | null;
   boom: boolean;
@@ -286,11 +286,24 @@ describe("handlePasswordSignIn (POST /auth/password)", () => {
     });
     // The claim carries the provider's token and nothing typed into the form: `redeem_invitation_v1`
     // reads the verified address from `auth.users` itself (#186 note item 2).
-    expect(h.redeemed).toEqual([{ organisationId: C1, accessToken: exchangeFor(FIELD2, "someone.else@example.test").accessToken }]);
+    expect(h.redeemed).toEqual([{ organisationId: C1, accessToken: exchangeFor(FIELD2, "someone.else@example.test").accessToken, invitationToken: null }]);
     expect(JSON.stringify(h.redeemed)).not.toContain("field2@company1.test");
     // The claim did not succeed, so access did not follow it — only a session and the no-access page.
     expect(outcomeOf(response)).toBe("not_a_member");
     expect(sessionCookieOf(response)).toContain("__Host-toi_session=");
+  });
+
+  it("hands the claim the token from this browser's invitation cookie (#558)", async () => {
+    const token = "invitation-token-0123456789-abcdefghijklmno";
+    const { response, h } = await post({
+      cookieHeader: `__Host-toi_invitation=${token}`,
+      configure: (s) => {
+        s.membershipFor = () => null;
+      },
+    });
+    expect(h.redeemed).toEqual([expect.objectContaining({ organisationId: C1, invitationToken: token })]);
+    // The claim was refused, so the token stays for a sign-in with the invited address.
+    expect(cookiesOf(response).some((cookie) => cookie.startsWith("__Host-toi_invitation="))).toBe(false);
   });
 
   it("an unknown address and a wrong password give one indistinguishable answer and read no tenant data", async () => {

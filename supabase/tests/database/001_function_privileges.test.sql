@@ -234,11 +234,11 @@ select is_empty($$
            ('public.chat_load_conversation_v1(uuid, uuid)'::regprocedure),
            ('public.chat_list_conversations_v1(uuid, integer)'::regprocedure),
            ('public.chat_get_run_v1(uuid, uuid)'::regprocedure),
-           ('public.invite_member_v1(uuid, text, uuid)'::regprocedure),
+           ('public.invite_member_v1(uuid, text, uuid, text)'::regprocedure),
            -- T-201 (`20261209210000_identity_methods.sql`, #179 B5, #186): the invite claim. Keys on
            -- `auth.uid()` and the caller's verified `auth.users` email; does not scope, because the
            -- caller is not yet a member (the WHERE on the locked invitation binds the tenant).
-           ('public.redeem_invitation_v1(uuid)'::regprocedure),
+           ('public.redeem_invitation_v1(uuid, text)'::regprocedure),
            -- T-201 (`20261217223000_entra_issuers.sql`, #185, ADR-0003 §3b): the allowed Entra issuers,
            -- keyed on the routed host. Runs before a membership exists, so it does not scope; it takes
            -- no organisation id and resolves the host inside. 012 tests 58-72.

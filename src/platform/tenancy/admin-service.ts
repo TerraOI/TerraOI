@@ -2,6 +2,7 @@ import { z } from "zod";
 
 import type { TenantContext } from "@/contracts/tenant-context";
 import { issueCsrfToken, verifyCsrfToken } from "@/platform/identity/csrf";
+import { newInvitationToken } from "@/platform/identity/invitation-token";
 import { readCappedBody } from "@/platform/identity/http-response";
 import { readLiveSessionTokens, tenantFailureForTokenRejection, type TokenRefreshProvider } from "@/platform/identity/session";
 import type { SessionStore, TokenCipher } from "@/platform/identity/session-store";
@@ -16,6 +17,7 @@ import {
 } from "@/platform/tenancy/resolve-tenant-context";
 
 import type { AdminRpcClient, AdminRpcFailureKind, PendingInvitation } from "./admin-rpc";
+import type { SendInvitationEmailInput } from "./invitation-email";
 
 /**
  * Request boundary for `/admin/projects`, `/admin/collections` and their create routes
@@ -36,6 +38,8 @@ export interface AdminPorts {
   findMembership(organisationId: string, accessToken: string): Promise<MembershipRecord | null>;
   policyRevision(organisationId: string, accessToken: string): Promise<number>;
   adminRpc: AdminRpcClient;
+  /** #558: true only when the provider accepted the email. It never throws and never says why not. */
+  sendInvitationEmail(input: SendInvitationEmailInput): Promise<boolean>;
 }
 
 export type AdminFormView =
@@ -526,11 +530,14 @@ export async function handleInviteMember(input: {
   const { auth, data } = guarded;
   const { ports } = input;
 
+  // Inviting an address again makes a new token, which cancels the link sent before (#558).
+  const invitation = await newInvitationToken();
   const invited = await ports.adminRpc.inviteMember({
     context: auth.context,
     accessToken: auth.accessToken,
     email: data.email,
     roleId: data.roleId,
+    tokenHash: invitation.hash,
   });
 
   if (!invited.ok) {
@@ -541,5 +548,12 @@ export async function handleInviteMember(input: {
     });
   }
 
-  return jsonReply(200, { ok: true });
+  // The invitation stands whether or not the email goes out; the admin can invite again to resend it.
+  const emailSent = await ports.sendInvitationEmail({
+    context: auth.context,
+    accessToken: auth.accessToken,
+    to: data.email,
+    token: invitation.token,
+  });
+  return jsonReply(200, { ok: true, emailSent });
 }

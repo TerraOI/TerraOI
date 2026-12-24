@@ -368,7 +368,7 @@ describe("completeMagicLink (GET /auth/callback)", () => {
     });
     // `redeem_invitation_v1` reads the caller from the token and the verified address from
     // `auth.users` (#186 note item 2): the port carries no user id and no address to get wrong.
-    expect(h.redeemed).toEqual([{ organisationId: C1, accessToken: ACCESS_TOKEN }]);
+    expect(h.redeemed).toEqual([{ organisationId: C1, accessToken: ACCESS_TOKEN, invitationToken: null }]);
     // The handler does not take "redeemed" on trust: it re-reads current membership state.
     expect(h.memberships.length).toBeGreaterThanOrEqual(2);
     expect(locationOf(response).pathname).toBe("/");
@@ -387,11 +387,32 @@ describe("completeMagicLink (GET /auth/callback)", () => {
             : null;
       },
     });
-    expect(h.redeemed).toEqual([{ organisationId: C1, accessToken: ACCESS_TOKEN }]);
+    expect(h.redeemed).toEqual([{ organisationId: C1, accessToken: ACCESS_TOKEN, invitationToken: null }]);
     expect(h.memberships).toEqual([`${C1}:${INVITED}`, `${C1}:${INVITED}`]);
     expect(locationOf(response).host).toBe(HOST_A);
     expect(locationOf(response).pathname).toBe("/");
     expect(sessionCookie(response)).toContain("__Host-toi_session=");
+  });
+
+  // #558: the invitation link was opened before sign-in and left its token in a cookie on this host.
+  it("hands the claim the token from this browser's invitation cookie, and clears it once redeemed", async () => {
+    const token = "invitation-token-0123456789-abcdefghijklmno";
+    for (const [answer, cleared] of [["redeemed", true], ["not_found", false], ["email_mismatch", false]] as const) {
+      const loginState = await createLoginState({ host: HOST_A, secret: SECRET, now: NOW, secureTransport: true });
+      const { response, h } = await callback({
+        cookieHeader: `${loginState.cookie.name}=${loginState.cookie.value}; __Host-toi_invitation=${token}`,
+        state: loginState.nonce,
+        configure: (state) => {
+          state.identity = identityOf(INVITED, "user@example.test", true);
+          state.membershipFor = () => null;
+          state.redeemResult = answer;
+        },
+      });
+      expect(h.redeemed).toEqual([{ organisationId: C1, accessToken: ACCESS_TOKEN, invitationToken: token }]);
+      expect(cookies(response).some((c) => c.startsWith("__Host-toi_invitation=;")), answer).toBe(cleared);
+      // Neither the answer's address nor its cookies repeat the token.
+      expect(JSON.stringify([...response.headers])).not.toContain(token);
+    }
   });
 
   it("a redeemed answer whose re-read still finds no active row grants no access", async () => {
@@ -415,7 +436,7 @@ describe("completeMagicLink (GET /auth/callback)", () => {
           state.redeemResult = answer;
         },
       });
-      expect(h.redeemed).toEqual([{ organisationId: C1, accessToken: ACCESS_TOKEN }]);
+      expect(h.redeemed).toEqual([{ organisationId: C1, accessToken: ACCESS_TOKEN, invitationToken: null }]);
       // Only "redeemed" earns a re-read.
       expect(h.memberships).toEqual([`${C1}:${INVITED}`]);
       expect(locationOf(response).searchParams.get("outcome")).toBe("not_a_member");
@@ -451,7 +472,7 @@ describe("completeMagicLink (GET /auth/callback)", () => {
     // company2 is the organization under discussion, because company2 is the host that was routed:
     // the claim is asked of company2 and of nothing else.
     expect(h.memberships).toEqual([`${C2}:${INVITED}`]);
-    expect(h.redeemed).toEqual([{ organisationId: C2, accessToken: ACCESS_TOKEN }]);
+    expect(h.redeemed).toEqual([{ organisationId: C2, accessToken: ACCESS_TOKEN, invitationToken: null }]);
     expect(locationOf(response).pathname).toBe("/login");
     expect(locationOf(response).host).toBe(HOST_B);
   });

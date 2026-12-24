@@ -1391,14 +1391,14 @@ isOneToOne: false
                   ]
                 },"tenant_invitations": {
                   Row: {
-                    "created_at": string,"email": string,"expires_at": string,"id": string,"invited_by": string | null,"organisation_id": string,"role_id": string,"status": string
+                    "created_at": string,"email": string,"expires_at": string,"id": string,"invited_by": string | null,"organisation_id": string,"role_id": string,"status": string,"token_hash": string | null
                   }
                   ComputedFields: never
                   Insert: {
-                    "created_at"?: string,"email": string,"expires_at": string,"id"?: string,"invited_by"?: string | null,"organisation_id": string,"role_id": string,"status"?: string
+                    "created_at"?: string,"email": string,"expires_at": string,"id"?: string,"invited_by"?: string | null,"organisation_id": string,"role_id": string,"status"?: string,"token_hash"?: string | null
                   }
                   Update: {
-                    "created_at"?: string,"email"?: string,"expires_at"?: string,"id"?: string,"invited_by"?: string | null,"organisation_id"?: string,"role_id"?: string,"status"?: string
+                    "created_at"?: string,"email"?: string,"expires_at"?: string,"id"?: string,"invited_by"?: string | null,"organisation_id"?: string,"role_id"?: string,"status"?: string,"token_hash"?: string | null
                   }
                   Relationships: [
                     {
@@ -1652,7 +1652,7 @@ isOneToOne: false
 { Args: { "p_organisation_id": string,"p_role_id": string,"p_user_id": string }; Returns: undefined
                            },
 "invite_member_v1":
-{ Args: { "p_email": string,"p_organisation_id": string,"p_role_id": string }; Returns: string
+{ Args: { "p_email": string,"p_organisation_id": string,"p_role_id": string,"p_token_hash": string }; Returns: string
                            },
 "is_active_member":
 { Args: { "p_organisation_id": string }; Returns: boolean
@@ -1744,7 +1744,7 @@ isOneToOne: false
 { Args: { "p_organisation_id": string,"p_reason_code": string,"p_state": string,"p_upload_session_id": string }; Returns: undefined
                            },
 "redeem_invitation_v1":
-{ Args: { "p_organisation_id": string }; Returns: string
+{ Args: { "p_organisation_id": string,"p_token"?: string }; Returns: string
                            },
 "register_source_version_v1":
 { Args: { "p_content_hash": string,"p_media_type": string,"p_organisation_id": string,"p_size_bytes": number,"p_upload_session_id": string }; Returns: {

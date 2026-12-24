@@ -5,7 +5,7 @@ Decided (rulings below): [#45](https://github.com/TerraOI/TerraOI/issues/45), [#
 Plan refs: §17.1 (kill switches as settings), §15.0 ("Tenant provisioning by script (F05), not an admin UI"; "Kill switches (tenant, expert, provider) as settings"), §15.2 (M1-PILOT: kill switches verified), §16 (Operations row), §13, §4.1–§4.2; F05, F28 (F06 for the expert switch)
 
 ## Supervisor rulings to apply (2026-12-23)
-- **Activation** ([#460 ruling](https://github.com/TerraOI/TerraOI/issues/460)): one control-plane function, run by the owner, activates a provisioned tenant and writes a *pending* admin invitation for a named address, in one transaction. The person becomes a member only by redeeming it. The platform admin gets no access (F05), nobody runs SQL by hand (plan §13), and `resume_tenant_v1` keeps refusing a tenant in `provisioning`. The name, the role and the owning packet are proposed in [ADR-0025](../decisions/0025-tenant-activation-and-first-admin.md).
+- **Activation** ([#460 ruling](https://github.com/TerraOI/TerraOI/issues/460)): one control-plane function, run by the owner, activates a provisioned tenant and writes a *pending* admin invitation for a named address, in one transaction. The person becomes a member only by redeeming it. The platform admin gets no access (F05), nobody runs SQL by hand (plan §13), and `resume_tenant_v1` keeps refusing a tenant in `provisioning`. The name, the role and the owning packet are proposed in [ADR-0025](../decisions/0025-tenant-activation-and-first-admin.md). The script prints the invitation link once, and a new run replaces it ([#558](https://github.com/TerraOI/TerraOI/issues/558)).
 
 ## Supervisor rulings to apply (2026-11-09)
 These supersede anything below that disagrees.

@@ -1,6 +1,6 @@
 # ADR-0003 The session and the identity carrier (#37, T-102)
 
-Status: **accepted** — the supervisor's decision, given in chat on 2026-11-13; B1 of the [#171 review](https://github.com/TerraOI/TerraOI/pull/171#issuecomment-6840937458) asked for this acceptance before that PR merged, and it reaches `main` through [#175](https://github.com/TerraOI/TerraOI/pull/175). Accepted as amended, **including §3b**: the own-row membership read sets no tenant scope, and that exception is now approved rather than proposed. · Date: 2026-11-06 · Amended: 2026-11-12 (#75); 2026-11-13 (§3b, the two pre-activation reads, from the #171 review); 2026-11-20 (§3a the sixth function, §3b the host-keyed Entra issuer read, §4 reset revocation: #182, #184, #185); 2026-12-22 (§3b, the yes/no read behind the Microsoft button: #557, decided 2026-12-18); 2026-12-22 (§5, a refused or failed token refresh and a save that throws: #641, #772) · Deciders: supervisor ([#37](https://github.com/TerraOI/TerraOI/issues/37), comment `6693315053`, 2026-11-06T19:17:09Z; [#75](https://github.com/TerraOI/TerraOI/issues/75), 2026-11-08T23:16:53Z; acceptance given in chat, 2026-11-13); Lane 1 authored
+Status: **accepted** — the supervisor's decision, given in chat on 2026-11-13; B1 of the [#171 review](https://github.com/TerraOI/TerraOI/pull/171#issuecomment-6840937458) asked for this acceptance before that PR merged, and it reaches `main` through [#175](https://github.com/TerraOI/TerraOI/pull/175). Accepted as amended, **including §3b**: the own-row membership read sets no tenant scope, and that exception is now approved rather than proposed. · Date: 2026-11-06 · Amended: 2026-11-12 (#75); 2026-11-13 (§3b, the two pre-activation reads, from the #171 review); 2026-11-20 (§3a the sixth function, §3b the host-keyed Entra issuer read, §4 reset revocation: #182, #184, #185); 2026-12-22 (§3b, the yes/no read behind the Microsoft button: #557, decided 2026-12-18); 2026-12-22 (§5, a refused or failed token refresh and a save that throws: #641, #772); 2026-12-24 (§3c, the invitation token: #558, #624) · Deciders: supervisor ([#37](https://github.com/TerraOI/TerraOI/issues/37), comment `6693315053`, 2026-11-06T19:17:09Z; [#75](https://github.com/TerraOI/TerraOI/issues/75), 2026-11-08T23:16:53Z; acceptance given in chat, 2026-11-13); Lane 1 authored
 Plan refs: §4.1 (host resolution), §4.2 (authn, cookies, CSRF, cross-host replay), §4.3 (RLS and scoped access), §6.1 (identity/access), §20.8 (human steps); F02, F05; TOI-ADR-15
 Depends on: ADR-0001 (contracts), ADR-0002 (the unexposed-schema + least-privilege-login precedent)
 Amendment: [#75](https://github.com/TerraOI/TerraOI/issues/75) — **how the Worker reaches the session row** (answered: Hyperdrive + `toi_session_worker`; see §3a)
@@ -139,6 +139,35 @@ page asks before sign-in with the publishable key, even when the browser holds a
 This is deliberately narrow. When the page path wires its `TenancyStore` for real, that store's
 `findMembership(organisationId, userId)` should lose its user argument too, and any new read that
 runs *after* a context exists goes through `withTenantRpc`, not here.
+
+### 3c. The invitation token (#558, #624, 2026-12-24)
+
+A confirmed address is not proof that the person was invited by link: with email confirmation off, anyone
+can register an invited address as confirmed ([#624](https://github.com/TerraOI/TerraOI/issues/624)). The owner
+decided on [#558](https://github.com/TerraOI/TerraOI/issues/558) that an invitation also needs a one-time token.
+
+- **Made on the server, stored as a hash.** Whoever writes the invitation (the admin route, or the
+  owner's `--activate` run) makes 32 random bytes and gives the database only their SHA-256
+  (`tenant_invitations.token_hash`). Signed-in users cannot select that column.
+- **Both proofs are required.** `redeem_invitation_v1(p_organisation_id, p_token)` needs the confirmed
+  address *and* the token of the live invitation in that organisation. A missing, wrong, replaced or
+  expired token, or one from another organisation, answers `not_found` like an address nobody invited.
+  An invitation written before this change has no hash and must be sent again.
+- **Inviting again replaces the token**, so the earlier link stops working. This is also how to resend.
+- **The link is `https://<tenant host>/invitation#<token>`.** Browsers do not send the part after the
+  `#`, so no request log, proxy or referrer can hold it. The page removes it from the address bar before it
+  sends anything, then posts it in a request body to `POST /auth/invitation` (exact Origin, capped body).
+- **It survives sign-in in a cookie:** `__Host-toi_invitation`, `HttpOnly`, `Secure`, `SameSite=Lax`,
+  24 hours. It is not signed, because the database decides whether it is right. A completed claim clears
+  it. Someone already signed in without a membership is claimed when they open the link.
+- **The answer to the page is always the same 204**, so opening a link does not show whether it is valid.
+- **Never logged.** Log lines carry the host and a step name only.
+
+Limits. The sign-in must finish in the browser that opened the invitation link; otherwise the person opens
+the link again there. The page needs JavaScript. The email provider sees the whole message, link included,
+and keeps it for its own retention period; the token is useless there without the invited mailbox. A mail
+gateway that rewrites links and drops the `#` part breaks the link, and the page then says that it is not
+complete. A bounced email is [#461](https://github.com/TerraOI/TerraOI/issues/461).
 
 ### 4. Revocation and sign-out
 

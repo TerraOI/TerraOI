@@ -144,7 +144,7 @@ describe("InviteMemberForm (T-202 PR-2f)", () => {
     const calls: Array<{ url: string; init?: RequestInit }> = [];
     vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
       calls.push({ url, init });
-      return Response.json({ ok: true }, { status: 200 });
+      return Response.json({ ok: true, emailSent: true }, { status: 200 });
     });
 
     render(<InviteMemberForm csrfToken="csrf-token-4" />);
@@ -166,7 +166,25 @@ describe("InviteMemberForm (T-202 PR-2f)", () => {
       roleId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
     });
     expect(JSON.stringify(body)).not.toMatch(/organisation|organization/i);
-    await waitFor(() => expect(screen.getByRole("status").textContent).toContain("Invitation recorded."));
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Invitation sent."));
+  });
+
+  // #558: the page says "sent" only when the provider accepted the email.
+  it("says the email was not sent, gives no reason, and keeps the address for another try", async () => {
+    for (const body of [{ ok: true, emailSent: false }, { ok: true }]) {
+      vi.stubGlobal("fetch", async () => Response.json(body, { status: 200 }));
+      render(<InviteMemberForm csrfToken="csrf-token-4" />);
+      fireEvent.change(screen.getByLabelText("Email"), { target: { value: "field.tech@company1.test" } });
+      fireEvent.change(screen.getByLabelText("Role id"), { target: { value: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" } });
+      fireEvent.click(screen.getByRole("button", { name: "Send invitation" }));
+      expect((await screen.findByRole("alert")).textContent).toBe(
+        "Invitation recorded, but the email was not sent. Try again.",
+      );
+      expect(screen.getByRole("status").textContent).toBe("");
+      expect((screen.getByLabelText("Email") as HTMLInputElement).value).toBe("field.tech@company1.test");
+      expect(refresh).toHaveBeenCalled();
+      cleanup();
+    }
   });
 
   it("surfaces the server message on refusal", async () => {
@@ -210,9 +228,9 @@ describe("InviteMemberForm (T-202 PR-2f)", () => {
     }
 
     it("refreshes once after a successful invite", async () => {
-      vi.stubGlobal("fetch", async () => Response.json({ ok: true }, { status: 200 }));
+      vi.stubGlobal("fetch", async () => Response.json({ ok: true, emailSent: true }, { status: 200 }));
       invite();
-      await waitFor(() => expect(screen.getByRole("status").textContent).toContain("Invitation recorded."));
+      await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Invitation sent."));
       expect(refresh).toHaveBeenCalledTimes(1);
     });
 

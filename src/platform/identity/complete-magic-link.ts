@@ -170,6 +170,7 @@ export async function completeMagicLink(input: MagicLinkCallbackInput): Promise<
     identity,
     ports,
     secureTransport,
+    cookieHeader,
     attach: consumedState,
     recovery: stateCheck.flow === "recovery",
     logContext: "magic-link callback",

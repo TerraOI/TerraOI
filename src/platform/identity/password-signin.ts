@@ -103,6 +103,7 @@ export async function handlePasswordSignIn(input: PasswordSignInInput): Promise<
     identity,
     ports,
     secureTransport,
+    cookieHeader: input.request.headers.get("cookie"),
     attach: [],
     recovery: false,
     logContext: "password sign-in",

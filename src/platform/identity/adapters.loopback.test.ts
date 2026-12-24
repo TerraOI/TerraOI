@@ -107,7 +107,7 @@ const tenancyReads: Array<[string, () => Promise<unknown>]> = [
   ["findMembership", () => ports().findMembership(ORG, ACCESS_TOKEN)],
   ["policyRevision", () => ports().policyRevision(ORG, ACCESS_TOKEN)],
   ["currentAccess", () => ports().currentAccess(ORG, ACCESS_TOKEN)],
-  ["redeemInvitation", () => ports().redeemInvitation({ organisationId: ORG, accessToken: ACCESS_TOKEN })],
+  ["redeemInvitation", () => ports().redeemInvitation({ organisationId: ORG, accessToken: ACCESS_TOKEN, invitationToken: null })],
   [
     "allowedEntraIssuers",
     () => {

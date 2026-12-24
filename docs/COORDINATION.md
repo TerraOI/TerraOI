@@ -180,6 +180,7 @@ One file per packet under `supabase/tests/database/`. Claim a new number in the 
 | 122 | `122_eval_audit_sink` | T-312 ([#832](https://github.com/TerraOI/TerraOI/issues/832), [#475](https://github.com/TerraOI/TerraOI/issues/475)) |
 | 124 | `124_knowledge_review_text` | T-213 ([#848](https://github.com/TerraOI/TerraOI/issues/848); the full extracted text of a waiting document, ADR-0022) |
 | 132 | `132_activate_tenant` | T-304 ([#460](https://github.com/TerraOI/TerraOI/issues/460); activating a provisioned tenant and inviting its first admin, ADR-0025) |
+| 133 | `133_invitation_token` | T-202 ([#558](https://github.com/TerraOI/TerraOI/issues/558), [#624](https://github.com/TerraOI/TerraOI/issues/624); the one-time token an invitation needs, ADR-0003 §3c) |
 
 Five pgTAP traps, the first two of which each cost [#149](https://github.com/TerraOI/TerraOI/pull/149) a full CI round, written down so they stop being tribal knowledge:
 

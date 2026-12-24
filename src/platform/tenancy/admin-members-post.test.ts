@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import { describe, expect, it } from "vitest";
 
 import { cookieName } from "@/platform/identity/cookie";
@@ -63,6 +65,8 @@ interface Options {
   /** What PostgREST answers. The default is the empty success of a void RPC. */
   answer?: () => Response;
   postgrestBaseUrl?: string | undefined;
+  /** Whether the provider accepted the invitation email. */
+  emailSent?: boolean;
 }
 
 type Handler = typeof handleInviteMember;
@@ -80,6 +84,7 @@ async function harness(handler: Handler, options: Options = {}) {
     tokens: { accessToken: fakeJwt("access"), refreshToken: fakeJwt("refresh"), expiresAt: NOW + 3600 },
   });
   const calls: Array<{ rpc: string; body: unknown }> = [];
+  const emails: Array<Parameters<AdminPorts["sendInvitationEmail"]>[0]> = [];
   const fetchImpl: FetchImpl = async (url, init) => {
     calls.push({ rpc: url.slice(url.lastIndexOf("/") + 1), body: JSON.parse(String(init?.body)) });
     return options.answer?.() ?? new Response("", { status: 200 });
@@ -108,6 +113,10 @@ async function harness(handler: Handler, options: Options = {}) {
       publishableKey: "synthetic-publishable-key-not-a-real-key",
       fetchImpl,
     }),
+    sendInvitationEmail: async (input) => {
+      emails.push(input);
+      return options.emailSent ?? true;
+    },
   };
   const csrfToken = await issueCsrfToken({ host, secret: SECRET, now: NOW });
   const cookie = `${cookieName(SESSION_COOKIE_BASE, true)}=${issued.sessionId}`;
@@ -128,11 +137,11 @@ async function harness(handler: Handler, options: Options = {}) {
       ports,
     });
   };
-  return { post, csrfToken, calls };
+  return { post, csrfToken, calls, emails };
 }
 
 const INVITE = { email: "new.person@company1.test", roleId: ROLE };
-const INVITE_ARGS = { p_email: "new.person@company1.test", p_role_id: ROLE };
+const INVITE_ARGS = { p_email: "new.person@company1.test", p_role_id: ROLE, p_token_hash: expect.stringMatching(/^[0-9a-f]{64}$/) };
 const ROLE_ARGS = { p_user_id: TARGET, p_role_id: ROLE };
 
 const ACTIONS = [
@@ -142,7 +151,7 @@ const ACTIONS = [
     body: INVITE,
     rpc: "invite_member_v1",
     args: INVITE_ARGS,
-    reply: { ok: true },
+    reply: { ok: true, emailSent: true },
   },
   {
     name: "grant",
@@ -271,6 +280,45 @@ describe("admin members invite email validation (T-202)", () => {
     const response = await h.post({ action: "delete", userId: TARGET, roleId: ROLE, csrfToken: h.csrfToken });
     expect(response.status).toBe(400);
     expect(h.calls).toEqual([]);
+  });
+});
+
+describe("admin members invite: the token and the email (#558)", () => {
+  const hashOf = (body: unknown) => (body as { p_token_hash: string }).p_token_hash;
+
+  it("emails the token to the invited address and gives the database only its hash", async () => {
+    const h = await harness(handleInviteMember);
+    const response = await h.post({ ...INVITE, csrfToken: h.csrfToken });
+    expect(h.emails).toHaveLength(1);
+    const { token, to, context } = h.emails[0]!;
+    expect(to).toBe(INVITE.email);
+    expect(context).toMatchObject({ organisationId: ORG, host: HOST });
+    expect(hashOf(h.calls[0]?.body)).toBe(createHash("sha256").update(token).digest("hex"));
+    expect(JSON.stringify(h.calls)).not.toContain(token);
+    // Nor does the admin's browser get it.
+    expect(await response.text()).not.toContain(token);
+  });
+
+  it("a failed send keeps the invitation, and says only that the email was not sent", async () => {
+    const h = await harness(handleInviteMember, { emailSent: false });
+    const response = await h.post({ ...INVITE, csrfToken: h.csrfToken });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ ok: true, emailSent: false });
+    expect(h.calls.map((call) => call.rpc)).toEqual(["invite_member_v1"]);
+  });
+
+  it("inviting the same address again makes a new token", async () => {
+    const h = await harness(handleInviteMember);
+    await h.post({ ...INVITE, csrfToken: h.csrfToken });
+    await h.post({ ...INVITE, csrfToken: h.csrfToken });
+    expect(h.emails[0]?.token).not.toBe(h.emails[1]?.token);
+    expect(hashOf(h.calls[0]?.body)).not.toBe(hashOf(h.calls[1]?.body));
+  });
+
+  it("sends no email for an invitation the database refused", async () => {
+    const h = await harness(handleInviteMember, { answer: refusal("42501", 403) });
+    expect((await h.post({ ...INVITE, csrfToken: h.csrfToken })).status).toBe(403);
+    expect(h.emails).toEqual([]);
   });
 });
 

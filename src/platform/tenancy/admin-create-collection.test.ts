@@ -88,6 +88,7 @@ async function harness(
       permittedServiceKeys: [],
       permittedProjectIds: [],
     }),
+    sendInvitationEmail: async () => false,
     policyRevision: async () => 1,
     adminRpc: {
       grantMembershipRole: vi.fn(),

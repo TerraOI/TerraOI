@@ -166,7 +166,8 @@ returns text language plpgsql security invoker as $fn$
 declare v_out text;
 begin
   begin
-    v_out := public.invite_member_v1(p_organisation_id, p_email, p_role_id);
+    v_out := public.invite_member_v1(p_organisation_id, p_email, p_role_id,
+                                     encode(sha256(convert_to('fixture-token', 'UTF8')), 'hex'));
     return coalesce(v_out, 'returned null');
   exception when others then
     return sqlstate::text;
@@ -409,7 +410,7 @@ select is(pg_temp.priv_of('authenticated', 'public.add_project_member_v1(uuid,uu
   '14 add_project_member_v1 likewise');
 select is(pg_temp.priv_of('authenticated', 'public.remove_project_member_v1(uuid,uuid,uuid)'), 'true',
   '15 remove_project_member_v1 likewise');
-select is(pg_temp.priv_of('authenticated', 'public.invite_member_v1(uuid,text,uuid)'), 'true',
+select is(pg_temp.priv_of('authenticated', 'public.invite_member_v1(uuid,text,uuid,text)'), 'true',
   '16 invite_member_v1 is granted to authenticated (T-202 PR-1b)');
 
 select is(pg_temp.args_of('public.grant_membership_role_v1(uuid,uuid,uuid)'),
@@ -1312,17 +1313,17 @@ select is((select name from public.projects where id = '41000000-0000-4000-8000-
   || 'matched nothing — and the row still has no updated_at column, because this migration adds none');
 
 -- ================================================================ T-202 PR-1b invite_member_v1
-select is(pg_temp.priv_of('anon', 'public.invite_member_v1(uuid,text,uuid)'), 'false',
+select is(pg_temp.priv_of('anon', 'public.invite_member_v1(uuid,text,uuid,text)'), 'false',
   '156 anon cannot execute invite_member_v1');
-select is(pg_temp.priv_of('service_role', 'public.invite_member_v1(uuid,text,uuid)'), 'false',
+select is(pg_temp.priv_of('service_role', 'public.invite_member_v1(uuid,text,uuid,text)'), 'false',
   '157 service_role cannot execute invite_member_v1');
-select is(pg_temp.args_of('public.invite_member_v1(uuid,text,uuid)'),
-  'p_organisation_id uuid, p_email text, p_role_id uuid',
+select is(pg_temp.args_of('public.invite_member_v1(uuid,text,uuid,text)'),
+  'p_organisation_id uuid, p_email text, p_role_id uuid, p_token_hash text',
   '158 invite_member_v1 takes tenant first (FAQ-0011)');
-select is(pg_temp.definer_of('public.invite_member_v1(uuid,text,uuid)'),
+select is(pg_temp.definer_of('public.invite_member_v1(uuid,text,uuid,text)'),
   'definer=true config=search_path=public,pg_temp',
   '159 invite_member_v1 is SECURITY DEFINER with pinned search_path');
-select is(pg_temp.vol_of('public.invite_member_v1(uuid,text,uuid)'), 'v',
+select is(pg_temp.vol_of('public.invite_member_v1(uuid,text,uuid,text)'), 'v',
   '160 invite_member_v1 is volatile (sets tenant scope)');
 select is(has_table_privilege('authenticated', 'public.tenant_invitations', 'insert'), false,
   '161 authenticated cannot insert invitations directly');
@@ -1804,7 +1805,7 @@ create function pg_temp.try_claim() returns text
 language plpgsql security invoker as $fn$
 begin
   begin
-    return public.redeem_invitation_v1('11111111-1111-4111-8111-111111111111');
+    return public.redeem_invitation_v1('11111111-1111-4111-8111-111111111111', 'fixture-token');
   exception when others then
     return sqlstate::text;
   end;
