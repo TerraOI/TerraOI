@@ -177,9 +177,11 @@ One file per packet under `supabase/tests/database/`. Claim a new number in the 
 | 105 | `105_provider_health` | T-314 |
 | 110 | `110_red_team_bait` | T-402 |
 | 111 | `111_ops_metrics` | T-405 |
+| 122 | `122_eval_audit_sink` | T-312 ([#832](https://github.com/TerraOI/TerraOI/issues/832), [#475](https://github.com/TerraOI/TerraOI/issues/475)) |
+| 124 | `124_knowledge_review_text` | T-213 ([#848](https://github.com/TerraOI/TerraOI/issues/848); the full extracted text of a waiting document, ADR-0022) |
 | 130 | `130_published_knowledge_reads` | T-213 ([#601](https://github.com/TerraOI/TerraOI/issues/601); members read published knowledge only) |
 
-Two pgTAP traps that each cost [#149](https://github.com/TerraOI/TerraOI/pull/149) a full CI round, written down so they stop being tribal knowledge:
+Five pgTAP traps, the first two of which each cost [#149](https://github.com/TerraOI/TerraOI/pull/149) a full CI round, written down so they stop being tribal knowledge:
 
 - **Use the four-argument form.** In this pgTAP build `has_column` resolves its three-argument form as *(unqualified table, column, description)* and quotes the first argument as a single identifier, so `has_column('public.ingestion_jobs', 'lease_fence', …)` matches nothing and the assertion fails on a column that exists. Write `has_column(schema, table, column, description)` — the same shape the merged suites already use for `has_table(schema, table, description)`.
 - **Assertion helpers return a TAP line, so never wrap them.** `ok(has_table(…))` asks Postgres for `ok(text, unknown)`, which does not exist; psql stops at the first error, and the run reports `Bad plan. You planned 133 tests but ran 0` instead of the one real failure. Direct calls only; combine two columns into one catalog assertion (`ok((select count(*) = 2 from pg_attribute where …))`) rather than an `and` of helpers.

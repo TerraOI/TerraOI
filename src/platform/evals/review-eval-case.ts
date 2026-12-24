@@ -29,9 +29,12 @@ export interface ReviewEvalCaseInput {
   edits?: Readonly<Record<string, unknown>> | null;
 }
 
-/** SQL refused the approval because the case's source was revoked or superseded (ADR-0016). */
+/**
+ * SQL refused the approval because the case's source was revoked or superseded (ADR-0016), or its stored
+ * evidence no longer holds (ADR-0018). It gives one code for all three, so the message names all three.
+ */
 export const SOURCE_NOT_CURRENT_MESSAGE =
-  "This case cannot be approved because its source was revoked or replaced by a newer version.";
+  "This case cannot be approved here. Its source was revoked or replaced by a newer version, or the evidence attached to it does not hold now.";
 
 export type ReviewEvalCaseOutcome =
   | { ok: true }

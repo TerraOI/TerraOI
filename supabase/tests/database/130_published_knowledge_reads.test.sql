@@ -233,7 +233,7 @@ reset role;
 
 set local role authenticated;
 set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
-perform public.set_tenant_scope('11111111-1111-4111-8111-111111111111');
+insert into t_out values ('a1_scope_again_' || (select count(*) from t_out), pg_temp.try_scope('11111111-1111-4111-8111-111111111111'));
 set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a3';
 insert into t_out values ('a3_all', pg_temp.seen_all(array[pg_temp.v('01'), pg_temp.v('04')]));
 reset role;

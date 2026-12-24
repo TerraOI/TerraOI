@@ -4,6 +4,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   NO_AUDIENCE_MESSAGE,
+  PROPOSED_TEXT_MAX,
+  SUBMIT_HINT,
   SUBMISSION_FAILED_MESSAGE,
   SubmissionReview,
   type AudienceOption,
@@ -30,7 +32,14 @@ const AUDIENCES: AudienceOption[] = [
 
 function setup(props: Partial<SubmissionReviewProps> = {}) {
   const onSubmit = vi.fn(async () => ({ ok: true as const }));
-  const view = render(<SubmissionReview sources={SOURCES} audiences={AUDIENCES} onSubmit={onSubmit} {...props} />);
+  const view = render(<SubmissionReview
+      sources={SOURCES}
+      audiences={AUDIENCES}
+      proposedText="Fly below 12 m/s."
+      onProposedTextChange={() => undefined}
+      onSubmit={onSubmit}
+      {...props}
+    />);
   return { onSubmit, container: view.container };
 }
 
@@ -159,6 +168,97 @@ describe("SubmissionReview (T-302)", () => {
     expect(submitButton().disabled).toBe(false);
     fireEvent.click(submitButton());
     await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(2));
+  });
+
+  const describedBy = (element: HTMLElement) =>
+    (element.getAttribute("aria-describedby") ?? "").split(" ").filter(Boolean).map((id) => document.getElementById(id)?.textContent ?? "").join(" ");
+
+  it("ties the too-long message to the text box, and only while the text is too long (#744 N3)", () => {
+    setup({ proposedText: "x".repeat(PROPOSED_TEXT_MAX + 1) });
+    const box = screen.getByLabelText("Text to save");
+    expect(box.getAttribute("aria-invalid")).toBe("true");
+    expect(describedBy(box)).toBe(screen.getByRole("alert").textContent);
+    cleanup();
+    setup();
+    expect(screen.getByLabelText("Text to save").hasAttribute("aria-invalid")).toBe(false);
+    expect(screen.getByLabelText("Text to save").hasAttribute("aria-describedby")).toBe(false);
+  });
+
+  it("says why the submit button is disabled, step by step, and says nothing once it can be used (#744 N3)", () => {
+    setup();
+    expect(describedBy(submitButton())).toBe(SUBMIT_HINT.chooseAudience);
+    fireEvent.click(screen.getByLabelText("Site A team"));
+    expect(describedBy(submitButton())).toBe(SUBMIT_HINT.confirmAudience);
+    fireEvent.click(confirmBox());
+    expect(submitButton().disabled).toBe(false);
+    expect(submitButton().hasAttribute("aria-describedby")).toBe(false);
+    cleanup();
+    setup({ proposedText: "  " });
+    expect(describedBy(submitButton())).toBe(SUBMIT_HINT.noText);
+    cleanup();
+    setup({ proposedText: "x".repeat(PROPOSED_TEXT_MAX + 1) });
+    expect(describedBy(submitButton())).toBe(SUBMIT_HINT.tooLong);
+    cleanup();
+    setup({ refusal: "The cited sources span two projects." });
+    expect(describedBy(submitButton())).toBe(SUBMIT_HINT.cannotSave);
+  });
+
+  describe("focus after a failed submit (#836)", () => {
+    /** A submit that has not answered yet. Disabled controls lose focus at the next frame, as in a browser. */
+    function heldSubmit() {
+      let answer: (outcome: { ok: boolean }) => void = () => undefined;
+      let fail: (reason: unknown) => void = () => undefined;
+      const onSubmit = vi.fn(
+        () =>
+          new Promise<{ ok: boolean }>((resolve, reject) => {
+            answer = resolve;
+            fail = reject;
+          }) as Promise<{ ok: true } | { ok: false }>,
+      );
+      setup({ onSubmit });
+      fireEvent.click(screen.getByLabelText("Site A team"));
+      fireEvent.click(confirmBox());
+      return { onSubmit, answer: (o: { ok: boolean }) => answer(o), fail: (r: unknown) => fail(r) };
+    }
+    const focusLost = () => waitFor(() => expect(document.activeElement).toBe(document.body));
+
+    it("moves focus to the error when the submit fails and focus is on the page body", async () => {
+      const save = heldSubmit();
+      submitButton().focus();
+      fireEvent.click(submitButton());
+      await focusLost();
+      save.answer({ ok: false });
+      const alert = await screen.findByRole("alert");
+      await waitFor(() => expect(document.activeElement).toBe(alert));
+    });
+
+    it("moves focus to the error when the submit throws and focus is on the page body", async () => {
+      const save = heldSubmit();
+      confirmBox().focus();
+      fireEvent.submit(screen.getByRole("form", { name: "Save as knowledge" }));
+      await focusLost();
+      save.fail(new Error("offline"));
+      const alert = await screen.findByRole("alert");
+      await waitFor(() => expect(document.activeElement).toBe(alert));
+    });
+
+    it("never takes focus from where the employee moved it during a submit", async () => {
+      const save = heldSubmit();
+      const elsewhere = document.body.appendChild(document.createElement("input"));
+      try {
+        submitButton().focus();
+        fireEvent.click(submitButton());
+        await focusLost();
+        elsewhere.focus();
+        save.answer({ ok: false });
+        await screen.findByRole("alert");
+        await waitFor(() => expect(submitButton().disabled).toBe(false));
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(document.activeElement).toBe(elsewhere);
+      } finally {
+        elsewhere.remove();
+      }
+    });
   });
 
   it("honours disabled", () => {
