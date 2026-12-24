@@ -102,6 +102,32 @@ describe("submission handlers", () => {
     expect(seenOrg).toBe(ORG);
   });
 
+  it("forwards the retry id of a save to the submit (#835)", async () => {
+    const seen: Array<string | null | undefined> = [];
+    const d = deps({
+      client: {
+        submit: async (input) => {
+          seen.push(input.retryId);
+          return { ok: true, id: SUBMISSION };
+        },
+      },
+    });
+    const retryId = "a8350000-0000-4000-8000-000000000001";
+    const body = {
+      collectionId: COLLECTION,
+      kind: "note",
+      proposedText: "Synthetic retry body.",
+      contextDataClass: "public",
+      retryId,
+    };
+    const first = await handleCreateSubmission(request("/api/knowledge/submissions", body), d);
+    const again = await handleCreateSubmission(request("/api/knowledge/submissions", body), d);
+    expect(first.status).toBe(201);
+    expect(await first.json()).toEqual({ submissionId: SUBMISSION });
+    expect(await again.json()).toEqual({ submissionId: SUBMISSION });
+    expect(seen).toEqual([retryId, retryId]);
+  });
+
   it("refuses origin mismatch and missing session; review maps tenancy", async () => {
     const badOrigin = await handleCreateSubmission(
       request(

@@ -12,6 +12,8 @@ import {
 import { callModelGateway, type GatewayCallInput } from "./call";
 import { CircuitBook } from "./circuit";
 import {
+  answered,
+  fakeAdapter,
   RUN_ID,
   recordingMeter,
   registryOf,
@@ -404,6 +406,8 @@ function fakeAdapterFor(replies: Array<() => Response>, apiKey: () => string | u
   };
 }
 
+const HOUR_MS = 3_600_000;
+
 const json = (body: unknown, status = 200) => () => Response.json(body, { status });
 
 describe("claude adapter failure taxonomy and metering (plan §12.4, §12.3)", () => {
@@ -411,6 +415,135 @@ describe("claude adapter failure taxonomy and metering (plan §12.4, §12.3)", (
     const h = fakeAdapterFor([json(errorBody("rate_limit_error", "rate limit reached"), 429)]);
     const outcome = await h.adapter.complete(requestFor({ attemptId: "attempt-429" }));
     expect(outcome).toMatchObject({ ok: false, kind: "rate_limited", possiblyBilled: false, statusCode: 429 });
+  });
+
+  it("reads Retry-After on a 429, and no window when the header is absent (issue #533)", async () => {
+    const h = fakeAdapterFor([
+      () =>
+        Response.json(errorBody("rate_limit_error", "rate limit reached"), {
+          status: 429,
+          headers: { "retry-after": "12" },
+        }),
+      json(errorBody("rate_limit_error", "rate limit reached"), 429),
+    ]);
+    expect(await h.adapter.complete(requestFor())).toMatchObject({ kind: "rate_limited", quotaHoldMs: 12_000 });
+    expect(await h.adapter.complete(requestFor())).not.toHaveProperty("quotaHoldMs");
+  });
+
+  it("a spend-cap 429 is held for an hour, whatever Retry-After says (issue #533)", async () => {
+    const body = {
+      type: "error",
+      error: {
+        type: "rate_limit_error",
+        message: "synthetic spend cap wording",
+        details: { error_code: "enforced_spend_limit_reached" },
+      },
+    };
+    const h = fakeAdapterFor([
+      json(body, 429),
+      () => Response.json(body, { status: 429, headers: { "retry-after": "1" } }),
+    ]);
+    for (let call = 0; call < 2; call += 1) {
+      expect(await h.adapter.complete(requestFor())).toEqual({
+        ok: false,
+        kind: "rate_limited",
+        possiblyBilled: false,
+        statusCode: 429,
+        quotaHoldMs: HOUR_MS,
+      });
+    }
+  });
+
+  // Issue #636: Anthropic's documented account-level 400s. The endings are synthetic.
+  const SPEND_LIMIT_400S = [
+    "You have reached your specified API usage limits. SYNTHETIC-TAIL",
+    "You have reached your specified workspace API usage limits. SYNTHETIC-TAIL",
+  ];
+  const RETENTION_400 =
+    "In order to access this model, your organization or workspace must have data retention enabled. SYNTHETIC-TAIL";
+
+  it.each(SPEND_LIMIT_400S)("a 400 for a reached spend limit is out of quota for an hour: %s", async (message) => {
+    const h = fakeAdapterFor([json(errorBody("invalid_request_error", message), 400)]);
+    // Exactly these fields: the provider's message classifies and stops here.
+    expect(await h.adapter.complete(requestFor())).toEqual({
+      ok: false,
+      kind: "rate_limited",
+      possiblyBilled: false,
+      statusCode: 400,
+      quotaHoldMs: HOUR_MS,
+    });
+  });
+
+  it("a 400 for missing data retention is provider_denied, with no quota window", async () => {
+    const h = fakeAdapterFor([json(errorBody("invalid_request_error", RETENTION_400), 400)]);
+    expect(await h.adapter.complete(requestFor())).toEqual({
+      ok: false,
+      kind: "provider_denied",
+      possiblyBilled: false,
+      statusCode: 400,
+    });
+  });
+
+  it.each([...SPEND_LIMIT_400S, RETENTION_400])(
+    "the same text elsewhere in the message, or with another status or type, does not match: %s",
+    async (message) => {
+      const h = fakeAdapterFor([
+        json(errorBody("invalid_request_error", `messages.0.content: ${message}`), 400),
+        json(errorBody("invalid_request_error", message), 422),
+        json(errorBody("not_found_error", message), 400),
+        json(errorBody("api_error", message), 500),
+      ]);
+      const kinds: unknown[] = [];
+      for (let call = 0; call < 4; call += 1) {
+        const outcome = await h.adapter.complete(requestFor());
+        expect(outcome).not.toHaveProperty("quotaHoldMs");
+        kinds.push(outcome.ok ? "answered" : outcome.kind);
+      }
+      expect(kinds).toEqual(["invalid_request", "invalid_request", "invalid_request", "server_error"]);
+    },
+  );
+
+  it.each([
+    ["spend limit", SPEND_LIMIT_400S[0]!, "rate_limited", "quota_exhausted"],
+    ["data retention", RETENTION_400, "provider_denied", undefined],
+  ])("a %s 400 advances the chain and leaves none of the provider's words", async (_name, message, kind, skippedNext) => {
+    const h = fakeAdapterFor([json(errorBody("invalid_request_error", message), 400)]);
+    const next = fakeAdapter("deepseek", [answered("from the next provider", "hosted-delta")]);
+    const T0 = 1_730_000_000_000;
+    const ask = (at: number) =>
+      callModelGateway(
+        {
+          context: syntheticContext(),
+          runId: RUN_ID,
+          task: "compose",
+          dataClass: "public",
+          messages: [{ role: "user", text: "What is the site procedure?" }],
+          maxOutputUnits: 400,
+          callTimeoutMs: 5_000,
+          stageDeadlineMs: 30_000,
+          chain: ["claude", "deepseek"],
+          nowMs: at,
+        },
+        {
+          config: testConfiguration(),
+          adapters: registryOf(h.adapter, next),
+          health,
+          meter: recordingMeter(),
+          providerSwitches: allProvidersOn(),
+          clock: () => at,
+        },
+      );
+    const health = new CircuitBook({ openAfterFailures: 5, cooldownMs: 30_000 });
+    const first = await ask(T0);
+    expect(first).toMatchObject({ ok: true, providerKey: "deepseek" });
+    expect(first.attempts[0]).toMatchObject({ providerKey: "claude", outcome: kind, reconciled: "released" });
+    expect(JSON.stringify(first)).not.toMatch(/SYNTHETIC-TAIL|usage limits|data retention/);
+
+    // Past the 30 s cooldown but inside the hour: only the spend limit still keeps Claude out.
+    const second = await ask(T0 + HOUR_MS - 1);
+    expect(second.skipped.find((entry) => entry.providerKey === "claude")?.reason).toBe(skippedNext);
+    await ask(T0 + HOUR_MS);
+    expect(h.requests).toHaveLength(skippedNext === undefined ? 3 : 2);
   });
 
   it("529 overloaded_error is the outage class and may already be billed", async () => {

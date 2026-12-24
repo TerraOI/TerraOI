@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { MAX_REASON_CHARS } from "@/components/evals/decision-limits";
 import { buildSessionReader, type ChatSessionPorts } from "@/platform/chat/adapters";
 import { cookieName } from "@/platform/identity/cookie";
-import { issueCsrfToken } from "@/platform/identity/csrf";
+import { issueCsrfToken, issueSessionCsrfToken } from "@/platform/identity/csrf";
 import { SESSION_COOKIE_BASE, issueSession } from "@/platform/identity/session";
 import { createTokenCipher, type SessionStore, type StoredSession } from "@/platform/identity/session-store";
 import type { FetchImpl } from "@/platform/tenancy/tenant-rpc";
@@ -85,13 +85,14 @@ async function setup(options: { read?: Reply; decide?: Reply; membership?: "acti
       rpc === "get_eval_case_review_v1" ? (options.read ?? { body: [detailRow()] }) : (options.decide ?? { body: null });
     return new Response(JSON.stringify(reply.body), { status: reply.status ?? 200 });
   };
-  const csrfToken = await issueCsrfToken({ host: HOST, secret: SECRET, now: NOW });
-  const post = async (body: Record<string, unknown> | string, headers: Record<string, string> = {}) => {
+  const cookie = `${cookieName(SESSION_COOKIE_BASE, true)}=${issued.sessionId}`;
+  const csrfToken = await issueSessionCsrfToken({ host: HOST, secret: SECRET, now: NOW, cookieHeader: cookie });
+  const post = async (body: Record<string, unknown> | string, headers: Record<string, string> = {}, now = NOW) => {
     const response = await handleDecisionPost(
       new Request(`https://${HOST}/evals/decide`, {
         method: "POST",
         headers: {
-          cookie: `${cookieName(SESSION_COOKIE_BASE, true)}=${issued.sessionId}`,
+          cookie,
           origin: `https://${HOST}`,
           "content-type": "application/json",
           ...headers,
@@ -101,14 +102,14 @@ async function setup(options: { read?: Reply; decide?: Reply; membership?: "acti
       {
         session: buildSessionReader({}, {}, ports),
         signingSecret: SECRET,
-        now: () => NOW,
+        now: () => now,
         rpc: { postgrestBaseUrl: "http://127.0.0.1:1", publishableKey: "synthetic-publishable-key", fetchImpl },
       },
     );
     return { status: response.status, body: (await response.json()) as { ok: boolean; error?: string; message?: string } };
   };
   const decided = () => calls.filter((call) => call.rpc === "review_eval_case_v1");
-  return { post, calls, decided, accessToken };
+  return { post, cookie, calls, decided, accessToken };
 }
 
 const APPROVE = { caseId: CASE_ID, decision: "approve" };
@@ -132,12 +133,19 @@ describe("POST /evals/decide", () => {
     expect(h.decided()[0]?.body).toMatchObject({ p_decision: "reject", p_edits: { reason: "Wrong section" } });
   });
 
-  it("refuses a missing, forged, expired or other-host CSRF token before any case is read", async () => {
+  it("accepts a page opened 31 minutes ago (#551)", async () => {
+    const h = await setup();
+    expect((await h.post(APPROVE, {}, NOW + 31 * 60)).status).toBe(200);
+  });
+
+  it("refuses a missing, forged, expired, other-host, other-session or sign-in page CSRF token before any case is read", async () => {
     const h = await setup();
     const tokens = [
       "forged",
-      await issueCsrfToken({ host: HOST, secret: SECRET, now: NOW - 3600 }),
-      await issueCsrfToken({ host: "company2.terraoi.app", secret: SECRET, now: NOW }),
+      await issueSessionCsrfToken({ host: HOST, secret: SECRET, now: NOW - 9 * 3600, cookieHeader: h.cookie }),
+      await issueSessionCsrfToken({ host: "company2.terraoi.app", secret: SECRET, now: NOW, cookieHeader: h.cookie }),
+      await issueSessionCsrfToken({ host: HOST, secret: SECRET, now: NOW, cookieHeader: `__Host-toi_session=${"e".repeat(43)}` }),
+      await issueCsrfToken({ host: HOST, secret: SECRET, now: NOW }),
     ];
     for (const csrfToken of tokens) {
       const refused = await h.post({ ...APPROVE, csrfToken });

@@ -130,6 +130,24 @@ type RowLookup =
   | { ok: true; sessionId: string; sessionKey: string; row: StoredSession }
   | { ok: false; reason: SessionRejection };
 
+/** The session cookie as the browser sent it, unchecked. `undefined` when there is none. */
+function rawSessionCookie(cookieHeader: string | null | undefined): string | undefined {
+  const cookies = parseCookieHeader(cookieHeader);
+  // Only a development runtime can ever have received an unprefixed cookie. Outside it, a stray
+  // `toi_session` is not a name this server honors, so it is simply not a session (PR #18 N1).
+  const developmentName = isDevelopmentRuntime() ? cookieName(SESSION_COOKIE_BASE, false) : null;
+  return cookies[cookieName(SESSION_COOKIE_BASE, true)] ?? (developmentName === null ? undefined : cookies[developmentName]);
+}
+
+/**
+ * The session id on a request, for binding a CSRF token to it (#551). It proves nothing by itself:
+ * whether the session is live is still `readSession`'s answer.
+ */
+export function sessionCookieId(cookieHeader: string | null | undefined): string | null {
+  const value = rawSessionCookie(cookieHeader);
+  return value !== undefined && SESSION_ID_SHAPE.test(value) ? value : null;
+}
+
 /**
  * The single place that decides whether a cookie names a live session on this host. Every guard is
  * evaluated against the **row**, because the cookie carries no claims to check.
@@ -143,12 +161,7 @@ async function lookupRow(input: {
   if (typeof input.store?.find !== "function" || typeof input.store.revoke !== "function") {
     return { ok: false, reason: "store_failure" };
   }
-  const cookies = parseCookieHeader(input.cookieHeader);
-  // Only a development runtime can ever have received an unprefixed cookie. Outside it, a stray
-  // `toi_session` is not a name this server honors, so it is simply not a session (PR #18 N1).
-  const developmentName = isDevelopmentRuntime() ? cookieName(SESSION_COOKIE_BASE, false) : null;
-  const value =
-    cookies[cookieName(SESSION_COOKIE_BASE, true)] ?? (developmentName === null ? undefined : cookies[developmentName]);
+  const value = rawSessionCookie(input.cookieHeader);
   if (value === undefined || value.length === 0) return { ok: false, reason: "missing" };
 
   // Shape before lookup: a cookie holding a signed envelope, a Supabase JWT or free text never

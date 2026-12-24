@@ -34,6 +34,11 @@ function services(web, extraction) {
 
 function config(overrides = {}) {
   const limiter = (namespaceId) => ({ name: "INQUIRY_RATE_LIMITER", namespace_id: namespaceId, simple: { limit: 3, period: 60 } });
+  const signinLimits = (emailNs, ipNs, totalNs) => [
+    { name: "IDENTITY_RATE_LIMITER", namespace_id: emailNs, simple: { limit: 5, period: 60 } },
+    { name: "IDENTITY_IP_RATE_LIMITER", namespace_id: ipNs, simple: { limit: 120, period: 60 } },
+    { name: "IDENTITY_EMAIL_RATE_LIMITER", namespace_id: totalNs, simple: { limit: 30, period: 60 } },
+  ];
   return {
     name: "terraoi-web",
     workers_dev: false,
@@ -42,12 +47,12 @@ function config(overrides = {}) {
     routes: [],
     assets: { directory: ".open-next/assets", binding: "ASSETS" },
     services: services("terraoi-web", "terraoi-extraction"),
-    ratelimits: [limiter("1001")],
+    ratelimits: [limiter("1001"), ...signinLimits("1101", "1102", "1105")],
     env: {
       staging: {
         name: "terraoi-web-staging",
         services: services("terraoi-web-staging", "terraoi-extraction-staging"),
-        ratelimits: [limiter("1002")],
+        ratelimits: [limiter("1002"), ...signinLimits("1103", "1104", "1106")],
         routes: [{ pattern: "company1-staging.example.test/*", zone_name: "example.test" }],
         vars: { TURNSTILE_SITE_KEY: "" },
         ...overrides.staging,
@@ -55,7 +60,7 @@ function config(overrides = {}) {
       production: {
         name: "terraoi-web",
         services: services("terraoi-web", "terraoi-extraction"),
-        ratelimits: [limiter("1003")],
+        ratelimits: [limiter("1003"), ...signinLimits("1107", "1108", "1109")],
         routes: [{ pattern: "company1.example.test/*", zone_name: "example.test" }],
         vars: { TURNSTILE_SITE_KEY: "" },
         ...overrides.production,
@@ -190,7 +195,12 @@ describe("checkReleaseConfig: bindings and secret material", () => {
         { binding: "BUDGET_DB", id: "hd-prod-budget" },
       ],
       services: services("terraoi-web", "terraoi-extraction"),
-      ratelimits: [{ name: "INQUIRY_RATE_LIMITER", namespace_id: "1003", simple: { limit: 3, period: 60 } }],
+      ratelimits: [
+        { name: "INQUIRY_RATE_LIMITER", namespace_id: "1003", simple: { limit: 3, period: 60 } },
+        { name: "IDENTITY_RATE_LIMITER", namespace_id: "1107", simple: { limit: 5, period: 60 } },
+        { name: "IDENTITY_IP_RATE_LIMITER", namespace_id: "1108", simple: { limit: 120, period: 60 } },
+        { name: "IDENTITY_EMAIL_RATE_LIMITER", namespace_id: "1109", simple: { limit: 30, period: 60 } },
+      ],
       assets: { directory: ".open-next/assets", binding: "ASSETS" },
     };
     const r = checkReleaseConfig(config({ production }), "production");
@@ -243,6 +253,23 @@ describe("checkReleaseConfig: bindings and secret material", () => {
     // Round 3 B4: the extraction-Worker RPC binding is read by the app on main (#228), in both.
     expect(requiredBindings("staging")).toContain("OBJECT_URL_MINT");
     expect(requiredBindings("production")).toContain("OBJECT_URL_MINT");
+    // #547: all three sign-in limits are required in staging and production.
+    for (const name of ["IDENTITY_RATE_LIMITER", "IDENTITY_IP_RATE_LIMITER", "IDENTITY_EMAIL_RATE_LIMITER"]) {
+      expect(requiredBindings("staging"), name).toContain(name);
+      expect(requiredBindings("production"), name).toContain(name);
+    }
+  });
+
+  it.each(["IDENTITY_RATE_LIMITER", "IDENTITY_IP_RATE_LIMITER", "IDENTITY_EMAIL_RATE_LIMITER"])("refuses staging and production without %s (#547)", (name) => {
+    const drop = (block) => {
+      block.ratelimits = (block.ratelimits ?? []).filter((entry) => entry.name !== name);
+    };
+    const staging = config();
+    drop(staging.env.staging);
+    expect(checkReleaseConfig(staging, "staging").findings).toContainEqual({ rule: "missing-binding", env: "staging", detail: name });
+    const production = config();
+    drop(production.env.production);
+    expect(checkReleaseConfig(production, "production").findings).toContainEqual({ rule: "missing-binding", env: "production", detail: name });
   });
 
   it("refuses a Postgres URI hidden in hyperdrive.localConnectionString", () => {
@@ -282,7 +309,12 @@ describe("checkReleaseConfig: resource ids stay isolated across environments (§
     const r = checkReleaseConfig(
       config({
         staging: {
-          ratelimits: [{ name: "INQUIRY_RATE_LIMITER", namespace_id: "1001", simple: { limit: 3, period: 60 } }],
+          ratelimits: [
+            { name: "INQUIRY_RATE_LIMITER", namespace_id: "1001", simple: { limit: 3, period: 60 } },
+            { name: "IDENTITY_RATE_LIMITER", namespace_id: "1103", simple: { limit: 5, period: 60 } },
+            { name: "IDENTITY_IP_RATE_LIMITER", namespace_id: "1104", simple: { limit: 120, period: 60 } },
+            { name: "IDENTITY_EMAIL_RATE_LIMITER", namespace_id: "1106", simple: { limit: 30, period: 60 } },
+          ],
         },
       }),
       "staging",
@@ -311,7 +343,12 @@ describe("checkReleaseConfig: resource ids stay isolated across environments (§
           ],
           routes: [{ pattern: "company1.example.test/*", zone_name: "example.test" }],
           services: services("terraoi-web", "terraoi-extraction"),
-          ratelimits: [{ name: "INQUIRY_RATE_LIMITER", namespace_id: "<PROD_RATE_LIMIT_NS>", simple: { limit: 3, period: 60 } }],
+          ratelimits: [
+            { name: "INQUIRY_RATE_LIMITER", namespace_id: "<PROD_RATE_LIMIT_NS>", simple: { limit: 3, period: 60 } },
+            { name: "IDENTITY_RATE_LIMITER", namespace_id: "<PROD_IDENTITY_RATE_LIMIT_NS>", simple: { limit: 5, period: 60 } },
+            { name: "IDENTITY_IP_RATE_LIMITER", namespace_id: "<PROD_IDENTITY_IP_RATE_LIMIT_NS>", simple: { limit: 120, period: 60 } },
+            { name: "IDENTITY_EMAIL_RATE_LIMITER", namespace_id: "<PROD_IDENTITY_EMAIL_RATE_LIMIT_NS>", simple: { limit: 30, period: 60 } },
+          ],
           assets: { directory: ".open-next/assets", binding: "ASSETS" },
         },
         staging: {
@@ -534,6 +571,9 @@ describe("the real wrangler.jsonc", () => {
       "placeholder-in-target: id is still <PROD_INQUIRY_DB_HYPERDRIVE_ID>",
       "placeholder-in-target: id is still <PROD_JOB_DB_HYPERDRIVE_ID>",
       "placeholder-in-target: id is still <PROD_SESSION_DB_HYPERDRIVE_ID>",
+      "placeholder-in-target: namespace_id is still <PROD_IDENTITY_EMAIL_RATE_LIMIT_NS>",
+      "placeholder-in-target: namespace_id is still <PROD_IDENTITY_IP_RATE_LIMIT_NS>",
+      "placeholder-in-target: namespace_id is still <PROD_IDENTITY_RATE_LIMIT_NS>",
       "placeholder-in-target: namespace_id is still <PROD_INQUIRY_RATE_LIMIT_NS>",
     ]);
   });

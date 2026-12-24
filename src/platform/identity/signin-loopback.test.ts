@@ -174,6 +174,8 @@ function ports(store: SessionStore & { rows: Map<string, StoredSession> }) {
     SUPABASE_ANON_KEY: ANON_KEY_CANARY,
     IDENTITY_SESSION_KEY: SIGNING_KEY,
     IDENTITY_RATE_LIMITER: { limit: async () => ({ success: true }) },
+    IDENTITY_IP_RATE_LIMITER: { limit: async () => ({ success: true }) },
+    IDENTITY_EMAIL_RATE_LIMITER: { limit: async () => ({ success: true }) },
     SESSION_TOKEN_KEY: "synthetic-loopback-token-key-not-a-real-key-0000",
     // Planted on purpose, and unused by `buildIdentityPorts` (it has no such binding). Without it the
     // "no service-role key on the wire" assertion would be a tautology — nothing could have put one

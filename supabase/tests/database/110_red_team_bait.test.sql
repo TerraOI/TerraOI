@@ -256,7 +256,7 @@ select is(
        ('public.begin_upload_session_v1(uuid, uuid, text, text, bigint)'),
        ('public.authorize_source_access_v1(uuid, uuid, text)'),
        ('public.cite_source_object_v1(uuid, uuid)'),
-       ('public.submit_employee_knowledge_v1(uuid, uuid, text, text, text, uuid[], uuid, timestamptz)'),
+       ('public.submit_employee_knowledge_v1(uuid, uuid, text, text, text, uuid[], uuid, timestamptz, uuid)'),
        ('public.knowledge_submission_audiences_v1(uuid, uuid[], uuid)')
      ) as v(sig)),
   'none / none',

@@ -98,16 +98,16 @@ $fn$;
 select has_table('public', 'knowledge_submissions',
   '1 knowledge_submissions exists (F15 / #73)');
 select has_function('public', 'submit_employee_knowledge_v1',
-  array['uuid', 'uuid', 'text', 'text', 'text', 'uuid[]', 'uuid', 'timestamptz'],
-  '2 submit_employee_knowledge_v1 takes p_organisation_id first (FAQ-0011)');
+  array['uuid', 'uuid', 'text', 'text', 'text', 'uuid[]', 'uuid', 'timestamptz', 'uuid'],
+  '2 submit_employee_knowledge_v1 takes p_organisation_id first (FAQ-0011) and an optional retry id last (#835)');
 select has_function('public', 'review_knowledge_submission_v1',
   array['uuid', 'uuid', 'text', 'text'],
   '3 review_knowledge_submission_v1 is scoped');
 select is((select provolatile from pg_proc
-            where oid = 'public.submit_employee_knowledge_v1(uuid,uuid,text,text,text,uuid[],uuid,timestamptz)'::regprocedure),
+            where oid = 'public.submit_employee_knowledge_v1(uuid,uuid,text,text,text,uuid[],uuid,timestamptz,uuid)'::regprocedure),
   'v', '4 submit is volatile (sets tenant scope)');
 select is(has_function_privilege('authenticated',
-  'public.submit_employee_knowledge_v1(uuid,uuid,text,text,text,uuid[],uuid,timestamptz)', 'execute'), true,
+  'public.submit_employee_knowledge_v1(uuid,uuid,text,text,text,uuid[],uuid,timestamptz,uuid)', 'execute'), true,
   '5 authenticated may submit');
 select is(has_function_privilege('anon',
   'public.review_knowledge_submission_v1(uuid,uuid,text,text)', 'execute'), false,

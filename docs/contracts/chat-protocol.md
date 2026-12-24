@@ -74,5 +74,6 @@ short-lived URL. An answer never stores one (plan §4.4).
 Verification states are recorded per claim: deterministic binding
 (`binding_passed` / `binding_failed`) then semantic entailment
 (`supported` / `partial` / `unsupported` / `contradicted`) from a different model at or above the
-expert's `minVerifierTier` (§12.1). With no eligible verifier, `requirement` claims are withheld
-and the answer is returned `partial` with the limitation shown.
+expert's `minVerifierTier` (§12.1). When no verifier judged the claims (none configured, none
+eligible, or an outage), only `source_fact` quotes are shown, every other claim is withheld, and the
+answer is returned `partial` with the limitation shown, or refused if nothing is left (#549).

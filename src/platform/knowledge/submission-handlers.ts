@@ -165,6 +165,7 @@ export async function handleCreateSubmission(request: Request, deps: SubmissionD
     citedSourceVersionIds: parsed.data.citedSourceVersionIds,
     agentRunId: parsed.data.agentRunId,
     reviewBy: parsed.data.reviewBy,
+    retryId: parsed.data.retryId,
   });
   if (!outcome.ok) return mapRpcFailure(outcome.kind, outcome.message);
   return reply(201, "ok", { submissionId: outcome.id });

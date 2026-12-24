@@ -4,14 +4,16 @@
 // real transaction semantics (a throw discards the working copy, a read-only transaction refuses a
 // write), so "dry run writes nothing" and "rollback on failure" are checked on state, not on mocks.
 import { createHash } from "node:crypto";
-import { readdirSync, readFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import postgres from "postgres";
-import { describe, expect, it, vi } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 
 import { STAGING_PROJECT_REF_SHA256, connectWithPostgres, identifyStaging, parseArgs, run, trialRecord } from "./publish-staging-trial.mjs";
 import { checkReleaseConfig } from "./release-preflight.mjs";
+import { authority } from "./tls-fixtures.mjs";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -447,14 +449,21 @@ describe("trialRecord", () => {
 
 describe("connectWithPostgres", () => {
   const target = identifyStaging(ENV, PINNED).target;
+  // Any CA certificate will do: owner-db.test.mjs covers what is done with it over real TLS.
+  const dir = mkdtempSync(path.join(tmpdir(), "staging-trial-"));
+  const caFile = path.join(dir, "ca.crt");
+  const ca = authority("Synthetic Database CA").cert;
+  writeFileSync(caFile, ca);
+  const env = { ...ENV, SUPABASE_DB_CA_FILE: caFile };
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
-  it("dials the checked target over TLS and passes the transaction mode through", async () => {
+  it("dials the checked target over verified TLS and passes the transaction mode through", async () => {
     const unsafe = vi.fn(async () => [{ n: 1 }]);
     const begin = vi.fn(async (_mode, fn) => fn({ unsafe }));
     const driver = vi.fn(() => ({ begin, end: vi.fn() }));
-    const client = connectWithPostgres(target, driver);
+    const client = connectWithPostgres(target, env, driver);
     expect(await client.transaction("read only", (query) => query("select 1", []))).toEqual([{ n: 1 }]);
-    expect(driver.mock.calls[0][0]).toMatchObject({ ...target, ssl: "require", max: 1, prepare: false });
+    expect(driver.mock.calls[0][0]).toMatchObject({ ...target, ssl: { ca, rejectUnauthorized: true }, max: 1, prepare: false });
     expect(begin.mock.calls[0][0]).toBe("read only");
   });
 
@@ -463,7 +472,7 @@ describe("connectWithPostgres", () => {
     vi.stubEnv("PGUSER", "someone");
     try {
       let options;
-      connectWithPostgres(target, (o) => { const sql = postgres(o); options = sql.options; return sql; });
+      connectWithPostgres(target, env, (o) => { const sql = postgres(o); options = sql.options; return sql; });
       expect(options.host).toEqual([target.host]);
       expect(options.port).toEqual([5432]);
       expect(options.user).toBe("postgres");
