@@ -385,6 +385,94 @@ describe("FormRenderer", () => {
       supersedesSubmissionId: SUPERSEDED_ID,
     });
   });
+
+  describe("focus after a failed save (#836)", () => {
+    const json = (body: unknown, status: number) =>
+      new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+    const FILLED = { airframe_check: "Tether checked", battery_pct: 92, weather_notes: "Wind 4 m/s" };
+
+    /** A save that has not answered yet. Disabled controls lose focus at the next frame, as in a browser. */
+    function heldSave() {
+      let answer: (response: Response) => void = () => undefined;
+      let fail: (reason: unknown) => void = () => undefined;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(
+          () =>
+            new Promise<Response>((resolve, reject) => {
+              answer = resolve;
+              fail = reject;
+            }),
+        ),
+      );
+      render(
+        <FormRenderer template={uavTemplate} fields={extractFormFields(uavTemplate)} csrfToken="csrf-123" initialValues={FILLED} />,
+      );
+      return { answer: (response: Response) => answer(response), fail: (reason: unknown) => fail(reason) };
+    }
+    const button = (name: string | RegExp) => screen.getByRole("button", { name }) as HTMLButtonElement;
+    const focusLost = () => waitFor(() => expect(document.activeElement).toBe(document.body));
+
+    it("gives focus back to Submit form when the submit fails", async () => {
+      const save = heldSave();
+      button("Submit form").focus();
+      fireEvent.click(button("Submit form"));
+      await focusLost();
+      save.answer(json({ ok: false, message: "Try again." }, 503));
+      await screen.findByRole("alert");
+      await waitFor(() => expect(document.activeElement).toBe(button("Submit form")));
+    });
+
+    it("gives focus back to Save draft when the server cannot be reached", async () => {
+      const save = heldSave();
+      button("Save draft").focus();
+      fireEvent.click(button("Save draft"));
+      await focusLost();
+      save.fail(new Error("offline"));
+      await screen.findByRole("alert");
+      await waitFor(() => expect(document.activeElement).toBe(button("Save draft")));
+    });
+
+    it("gives focus back to the button that was pressed when a draft is saved", async () => {
+      const save = heldSave();
+      button("Save draft").focus();
+      fireEvent.click(button("Save draft"));
+      await focusLost();
+      save.answer(json({ ok: true, state: "draft", submissionId: SUBMISSION_ID }, 201));
+      await waitFor(() => expect(screen.getByRole("status").textContent).toContain("Draft saved"));
+      await waitFor(() => expect(document.activeElement).toBe(button("Save draft")));
+    });
+
+    it("never takes focus from where the employee moved it during a save", async () => {
+      const save = heldSave();
+      button("Submit form").focus();
+      fireEvent.click(button("Submit form"));
+      await focusLost();
+      const field = screen.getByLabelText(/weather notes/i);
+      field.focus();
+      save.answer(json({ ok: false, message: "Try again." }, 503));
+      await screen.findByRole("alert");
+      await waitFor(() => expect(button("Submit form").disabled).toBe(false));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(document.activeElement).toBe(field);
+    });
+
+    it("still moves focus to the confirmation when a held submit succeeds", async () => {
+      const save = heldSave();
+      button("Submit form").focus();
+      fireEvent.click(button("Submit form"));
+      await focusLost();
+      save.answer(json({ ok: true, state: "submitted", submissionId: SUBMISSION_ID }, 200));
+      const confirmation = await waitFor(() => {
+        const found = screen.getAllByRole("status").find((el) => el.textContent?.includes("Form submitted"));
+        expect(found).toBeDefined();
+        return found as HTMLElement;
+      });
+      await waitFor(() => expect(document.activeElement).toBe(confirmation));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(document.activeElement).toBe(confirmation);
+    });
+  });
 });
 
 describe("FormRenderer field ids (#659 item 2)", () => {

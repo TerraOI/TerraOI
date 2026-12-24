@@ -4,6 +4,7 @@ import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import type { Answer } from "@/contracts/answer";
+import { createInMemoryRunAuditStore } from "@/platform/audit/run-audit";
 import { buildChatHttpDeps, buildSessionReader, type ChatEnv, type ChatSessionPorts } from "@/platform/chat/adapters";
 import {
   ORG_COMPANY1,
@@ -432,6 +433,7 @@ beforeAll(async () => {
     health: new CircuitBook(config.circuit),
     meter: meter as unknown as MeterPort,
     providerSwitches: allProvidersOn(),
+    runAudit: createInMemoryRunAuditStore(),
   };
   deps = {
     ...production,

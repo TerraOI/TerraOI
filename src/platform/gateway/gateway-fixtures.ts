@@ -213,6 +213,8 @@ export interface RecordingMeter {
   reserveCalls: Array<{ organisationId: string; runId: string; attemptId: string }>;
   byAttempt: Map<string, { reserved: boolean; reconciled?: string }>;
   reserveThrows: boolean;
+  /** The ledger answers no for this tenant (SQLSTATE P0001), as opposed to being unreachable. */
+  reserveRefuses: boolean;
   reserve(input: {
     organisationId: string;
     runId: string;
@@ -237,6 +239,7 @@ export function recordingMeter(): RecordingMeter {
     reserveCalls: [],
     byAttempt: new Map(),
     reserveThrows: false,
+    reserveRefuses: false,
     async reserve(input) {
       meter.events.push(`reserve:${input.providerKey}:${input.attemptId}`);
       meter.reserveCalls.push({
@@ -246,6 +249,7 @@ export function recordingMeter(): RecordingMeter {
       });
       meter.byAttempt.set(input.attemptId, { reserved: true });
       if (meter.reserveThrows) throw new Error("synthetic budget authority unavailable");
+      if (meter.reserveRefuses) throw Object.assign(new Error("synthetic budget refusal"), { code: "P0001" });
       return { reservationId: `res-${input.attemptId}` };
     },
     async reconcile(input) {
