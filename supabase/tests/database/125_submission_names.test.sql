@@ -118,15 +118,14 @@ insert into public.knowledge_submissions (
   id, organisation_id, collection_id, project_id, author_user_id, kind, proposed_text, data_class,
   cited_source_version_ids, state, created_at
 ) values
-  -- Tenant-wide submission by a2, citing a readable upload, a Site A source, a form, a note,
-  -- a bound source, a version that will be revoked, and a company2 version.
+  -- Tenant-wide submission by a2, citing a readable upload, a Site A source, a form, a note and a bound
+  -- source. a1 can read all of them. a2 is not in Site A.
   ('d8240000-0000-4000-8000-000000000001', '11111111-1111-4111-8111-111111111111',
    '51000000-0000-4000-8000-000000000001', null, '00000000-0000-4000-8000-0000000000a2', 'note',
    'Synthetic 824 open note.', 'public',
    array['71000000-0000-4000-8000-000000000824'::uuid, '71000000-0000-4000-8000-000000000825'::uuid,
          '71000000-0000-4000-8000-000000000826'::uuid, '71000000-0000-4000-8000-000000000827'::uuid,
-         '71000000-0000-4000-8000-000000000828'::uuid, '71000000-0000-4000-8000-000000000829'::uuid,
-         '72000000-0000-4000-8000-000000000824'::uuid],
+         '71000000-0000-4000-8000-000000000828'::uuid],
    'submitted', '2026-01-01T00:01:00Z'),
   -- Site A submission by a4.
   ('d8240000-0000-4000-8000-000000000002', '11111111-1111-4111-8111-111111111111',
@@ -137,6 +136,13 @@ insert into public.knowledge_submissions (
   ('d8240000-0000-4000-8000-000000000003', '11111111-1111-4111-8111-111111111111',
    '51000000-0000-4000-8000-000000000001', null, '00000000-0000-4000-8000-0000000000a1', 'note',
    'Synthetic 824 own note.', 'public', '{}', 'submitted', '2026-01-01T00:03:00Z'),
+  -- a1's own submission, citing a company2 version and a version that will be revoked. A reviewer who
+  -- cannot read a cited source does not see the note (#673, 137), so its author is who reads these.
+  ('d8240000-0000-4000-8000-000000000005', '11111111-1111-4111-8111-111111111111',
+   '51000000-0000-4000-8000-000000000001', null, '00000000-0000-4000-8000-0000000000a1', 'note',
+   'Synthetic 824 own note with unreadable citations.', 'public',
+   array['72000000-0000-4000-8000-000000000824'::uuid, '71000000-0000-4000-8000-000000000829'::uuid],
+   'submitted', '2026-01-01T00:05:00Z'),
   -- company2 submission by a4, citing company2's source.
   ('d8240000-0000-4000-8000-000000000101', '22222222-2222-4222-8222-222222222222',
    '52000000-0000-4000-8000-000000000001', null, '00000000-0000-4000-8000-0000000000a4', 'note',
@@ -192,12 +198,12 @@ select is((select concat_ws('|', n.cited_sources -> 2 ->> 'source_title', n.cite
 reset role;
 
 -- ---------------------------------------------------------------- 13-17 another tenant's cited source
--- a1 is a reviewer in company1. The company2 version is cited by id only.
+-- a1 is a member of company1 only. The company2 version is cited by id only.
 set local role authenticated;
 set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
-select is((select (n.cited_sources -> 6)::text
-             from public.knowledge_submission_names_v1('11111111-1111-4111-8111-111111111111', 'review') as n
-            where n.submission_id = 'd8240000-0000-4000-8000-000000000001'),
+select is((select (n.cited_sources -> 0)::text
+             from public.knowledge_submission_names_v1('11111111-1111-4111-8111-111111111111', 'own') as n
+            where n.submission_id = 'd8240000-0000-4000-8000-000000000005'),
   '{"readable": false, "source_kind": null, "source_title": null, "version_number": null, "source_version_id": "72000000-0000-4000-8000-000000000824"}',
   '13 another tenant''s cited version reveals no title');
 select is(pg_temp.listed('22222222-2222-4222-8222-222222222222', 'review'), '28000',
@@ -226,8 +232,8 @@ select m.organisation_id, m.id, '31000000-0000-4000-8000-000000000824'::uuid
   from public.organisation_memberships m
  where m.user_id = '00000000-0000-4000-8000-0000000000a2'
    and m.organisation_id = '11111111-1111-4111-8111-111111111111';
--- a2 is now a reviewer outside Site A. Submission 001 is a2's own, so give a2 a reviewable tenant-wide
--- submission by someone else that cites the Site A source.
+-- a2 is now a reviewer outside Site A. Submission 001 is a2's own and cites Site A sources. 004 is a
+-- tenant-wide submission by someone else that cites them, so a2 does not see it (#673).
 insert into public.knowledge_submissions (
   id, organisation_id, collection_id, project_id, author_user_id, kind, proposed_text, data_class,
   cited_source_version_ids, state, created_at
@@ -240,22 +246,22 @@ insert into public.knowledge_submissions (
 
 set local role authenticated;
 set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a2';
-select is(pg_temp.listed('11111111-1111-4111-8111-111111111111', 'review'), '003,004',
-  '18 a reviewer outside Site A sees names only for rows they may review');
-select is((select (n.cited_sources -> 0)::text
-             from public.knowledge_submission_names_v1('11111111-1111-4111-8111-111111111111', 'review') as n
-            where n.submission_id = 'd8240000-0000-4000-8000-000000000004'),
+select is(pg_temp.listed('11111111-1111-4111-8111-111111111111', 'review'), '003',
+  '18 a reviewer outside Site A sees names only for rows they may review, not for a note citing Site A (#673)');
+select is((select (n.cited_sources -> 1)::text
+             from public.knowledge_submission_names_v1('11111111-1111-4111-8111-111111111111', 'own') as n
+            where n.submission_id = 'd8240000-0000-4000-8000-000000000001'),
   '{"readable": false, "source_kind": null, "source_title": null, "version_number": null, "source_version_id": "71000000-0000-4000-8000-000000000825"}',
   '19 a cited source of another project reveals no title');
-select is((select (n.cited_sources -> 1)::text
-             from public.knowledge_submission_names_v1('11111111-1111-4111-8111-111111111111', 'review') as n
-            where n.submission_id = 'd8240000-0000-4000-8000-000000000004'),
+select is((select (n.cited_sources -> 4)::text
+             from public.knowledge_submission_names_v1('11111111-1111-4111-8111-111111111111', 'own') as n
+            where n.submission_id = 'd8240000-0000-4000-8000-000000000001'),
   '{"readable": false, "source_kind": null, "source_title": null, "version_number": null, "source_version_id": "71000000-0000-4000-8000-000000000828"}',
   '20 a cited source bound to another project reveals no title');
 select is(pg_temp.author('d8240000-0000-4000-8000-000000000002'), '-',
   '21 the author helper names no author of a submission in another project');
-select is(pg_temp.author('d8240000-0000-4000-8000-000000000004'), 'Member of Two Tenants',
-  '22 the author helper names the author of a submission the caller may review');
+select is(pg_temp.author('d8240000-0000-4000-8000-000000000003') || ',' || pg_temp.author('d8240000-0000-4000-8000-000000000004'),
+  'Company1 Owner,-', '22 the author helper names the author of a submission the caller may review, not of one that cites Site A');
 reset role;
 
 -- ---------------------------------------------------------------- 23-26 revoked, superseded, author gone
@@ -263,9 +269,9 @@ update public.source_versions set state = 'revoked', revoked_at = now()
  where id = '71000000-0000-4000-8000-000000000829';
 set local role authenticated;
 set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
-select is((select (n.cited_sources -> 5)::text
-             from public.knowledge_submission_names_v1('11111111-1111-4111-8111-111111111111', 'review') as n
-            where n.submission_id = 'd8240000-0000-4000-8000-000000000001'),
+select is((select (n.cited_sources -> 1)::text
+             from public.knowledge_submission_names_v1('11111111-1111-4111-8111-111111111111', 'own') as n
+            where n.submission_id = 'd8240000-0000-4000-8000-000000000005'),
   '{"readable": false, "source_kind": null, "source_title": null, "version_number": null, "source_version_id": "71000000-0000-4000-8000-000000000829"}',
   '23 a revoked cited version reveals no title');
 reset role;

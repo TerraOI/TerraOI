@@ -304,6 +304,9 @@ select is_empty($$
            -- the display name of an author of a submission the caller may review. 125.
            ('public.knowledge_submission_names_v1(uuid, text)'::regprocedure),
            ('public.submission_author_name(uuid)'::regprocedure),
+           -- T-302 / #673 (`20261224130000_approved_note_class.sql`): whether the caller can read every
+           -- cited version. SECURITY INVOKER; the reviewer policy on knowledge_submissions calls it. 137.
+           ('public.cited_sources_are_readable(uuid[])'::regprocedure),
            -- T-302 (`20261203216000_submission_audience_containment.sql`): FAQ-0018 audience read for
            -- the save form. SECURITY INVOKER, `p_organisation_id` first, scope set inside.
            -- `20261203219000_submission_derived_citations.sql` (FAQ-0025) replaced it with this
