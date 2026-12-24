@@ -1526,6 +1526,9 @@ isOneToOne: false
 "chat_start_run_v1":
 { Args: { "p_conversation_id": string,"p_data_class": string,"p_expert_key": string,"p_idempotency_key": string,"p_organisation_id": string,"p_run_id": string,"p_user_message_id": string }; Returns: string
                            },
+"chunk_content_is_readable":
+{ Args: { "p_chunk_id": string }; Returns: boolean
+                           },
 "chunk_is_readable":
 { Args: { "p_chunk_id": string }; Returns: boolean
                            },
@@ -1796,7 +1799,13 @@ isOneToOne: false
 "source_is_readable":
 { Args: { "p_source_id": string }; Returns: boolean
                            },
+"source_version_content_is_readable":
+{ Args: { "p_source_version_id": string }; Returns: boolean
+                           },
 "source_version_is_readable":
+{ Args: { "p_source_version_id": string }; Returns: boolean
+                           },
+"source_version_status_is_readable":
 { Args: { "p_source_version_id": string }; Returns: boolean
                            },
 "submission_data_class":
