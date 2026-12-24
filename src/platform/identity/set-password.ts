@@ -13,7 +13,7 @@ import {
   type SetPasswordGrantRejection,
 } from "./set-password-grant";
 import type { SessionStore, TokenCipher } from "./session-store";
-import { checkRateLimit, resolveActiveTenantHost } from "./signin-request";
+import { checkIpRateLimit, checkRateLimit, resolveActiveTenantHost } from "./signin-request";
 import { hasUsableSecret } from "./signed-token";
 
 /**
@@ -54,6 +54,8 @@ export interface SetPasswordPorts {
   /** Limiter identity: adapter hashes `host|material` (same shape as `SignInRequestPorts`). */
   rateLimitKey(input: { host: string; material: string }): Promise<string>;
   allowRequest(key: string): Promise<boolean>;
+  /** #547: the per-IP sign-in limit, checked before `allowRequest`. */
+  allowIpRequest(key: string): Promise<boolean>;
 }
 
 export type SetPasswordView =
@@ -192,6 +194,10 @@ export async function handleSetPassword(input: {
 
   // Per-user budget on this host: not shared with Entra start or malformed-address posts (B2/N4). A
   // limiter that cannot answer (unbound binding) refuses the same way, before GoTrue (T-102).
+  const ipLimit = await checkIpRateLimit({ host, request: input.request, ports });
+  if (ipLimit !== "allowed") {
+    return redirectSameHost(host, `${SET_PASSWORD_PATH}?outcome=unavailable`, []);
+  }
   const limit = await checkRateLimit({ host, material: `set-password|${tokens.userId}`, ports });
   if (limit !== "allowed") {
     return redirectSameHost(host, `${SET_PASSWORD_PATH}?outcome=unavailable`, []);

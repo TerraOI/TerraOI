@@ -134,6 +134,7 @@ async function harness(overrides: Partial<Harness> = {}): Promise<Harness> {
       state.limiterKeys.push(input);
       return `${input.host}|${input.material}`;
     },
+    allowIpRequest: async () => true,
     allowRequest: async () => state.allowRequest,
   };
   return state;
@@ -271,7 +272,10 @@ describe("handleSetPassword (POST /auth/set-password)", () => {
     expect(h.updates).toHaveLength(1);
     expect(h.updates[0]?.password).toBe(NEW_PASSWORD);
     expect(h.updates[0]?.accessToken).toMatch(/^eyJ/);
-    expect(h.limiterKeys).toEqual([{ host: HOST_A, material: `set-password|${OWNER1}` }]);
+    expect(h.limiterKeys).toEqual([
+      { host: HOST_A, material: "signin-ip|missing-ip" },
+      { host: HOST_A, material: `set-password|${OWNER1}` },
+    ]);
     const wire = `${await response.text()}${response.headers.getSetCookie().join("\n")}`;
     expect(wire).not.toMatch(JWT_IN_TEXT);
     expect(wire.toLowerCase()).not.toContain(NEW_PASSWORD);
