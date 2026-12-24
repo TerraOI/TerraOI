@@ -75,11 +75,14 @@ const NOW = 1_800_000_000;
 const CIPHER = { currentVersion: "v1", keys: { v1: "synthetic-keyring-v1-not-a-real-key-0000000000" } };
 const QUESTION = "Was grid four surveyed twice?";
 const CHUNK_TEXT = "SYNTH-COMPOSED-7a3e: grid four of the sample site was surveyed twice.";
+const VERDICT = JSON.stringify({ verdicts: [{ claimId: "claim-1", status: "supported" }], summary: { status: "supported" } });
 const PROGRESS_TYPES = ["routing", "searching", "reading_records", "verifying", "tier_changed"];
 const POLICY_REVISION = 3;
 const PROVIDERS: readonly ProviderKey[] = ["local_box", "workers_ai", "claude"];
 /** What the fake providers report as used, per call. */
 const USED = { inputUnits: 40, outputUnits: 12 };
+/** An answered run makes two calls, compose and then verify, and spends this much. */
+const RUN_UNITS = 2 * (USED.inputUnits + USED.outputUnits);
 
 // ---------------------------------------------------------------- the budget ledger, recorded
 interface ReserveAttempt {
@@ -262,7 +265,9 @@ beforeAll(async () => {
     void body(req).then((raw) => {
       provider.calls.push({ path: req.url ?? "", raw });
       res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ text: composeCandidate(CHUNK_TEXT, CHUNK_ONE, SOURCE_VERSION_PUBLIC) }));
+      // Claude is the release's only verifier, and it supports the claim.
+      const text = req.url?.endsWith("/claude") ? VERDICT : composeCandidate(CHUNK_TEXT, CHUNK_ONE, SOURCE_VERSION_PUBLIC);
+      res.end(JSON.stringify({ text }));
     });
   });
   chatServer = createServer((req, res) => void serveChat(req, res));
@@ -313,6 +318,7 @@ beforeAll(async () => {
     // The budget packet's own MeterPort, one for the isolate, over the recorded in-memory ledger.
     meter: createBoundMeterPortFromBudgetLedger(recordedLedger),
     providerSwitches: allProvidersOn(),
+    tenantPolicy: config.clearance,
     runAudit: createInMemoryRunAuditStore(),
   };
   deps = {
@@ -321,7 +327,8 @@ beforeAll(async () => {
     catalogFor: () => catalogWith({ expertKey: EXPERT_KEY, serviceKey: SERVICE_KEY }),
     loadRelease: provisionalReleases().loadRelease,
     // The store and the re-check stay production's; only the search and the gateway are swapped in.
-    runDeps: (context, accessToken) => ({ ...production.runDeps(context, accessToken), search, gateway: bundle }),
+    runDeps: (context, accessToken) => ({ ...production.runDeps(context, accessToken), search }),
+    gatewayFor: async () => bundle,
   };
   const pack = [packOf(CHUNK_ONE, SOURCE_VERSION_PUBLIC, CHUNK_TEXT, "internal")];
   search.search = async (input) => {
@@ -395,27 +402,29 @@ function expectUnavailable(turn: Turn): void {
 }
 
 describe(`T-402 budget ceiling and retry storm at the chat boundary — ${LABEL}`, () => {
-  it("control: under the ceiling a turn is answered, with one reservation before one provider call, then settled", async () => {
+  it("control: under the ceiling a turn is answered, with one reservation for each of its two provider calls, each settled", async () => {
     const turn = await submit("idem-budget-0001");
 
-    await expect(outcomes[0]).resolves.toMatchObject({ kind: "delivered", status: "partial", persisted: true });
-    expect(turn.answer.status).toBe("partial");
+    await expect(outcomes[0]).resolves.toMatchObject({ kind: "delivered", status: "answered", persisted: true });
+    expect(turn.answer.status).toBe("answered");
     expect(turn.raw).toContain(CHUNK_TEXT);
-    expect(provider.calls.map((call) => call.path)).toEqual(["/loopback/provider-call/local_box"]);
-    expect(budget.attempts).toMatchObject([{ organisationId: ORG_COMPANY1, runId: turn.answer.runId, providerKey: "local_box", outcome: "reserved" }]);
-    expect(budget.reconciles).toEqual([{ attemptId: budget.attempts[0]?.attemptId, outcome: "settled" }]);
-    expect(budget.ledger?.settledUnits()).toBe(USED.inputUnits + USED.outputUnits);
+    expect(provider.calls.map((call) => call.path)).toEqual(["/loopback/provider-call/local_box", "/loopback/provider-call/claude"]);
+    const reserved = { organisationId: ORG_COMPANY1, runId: turn.answer.runId, outcome: "reserved" };
+    expect(budget.attempts).toMatchObject([{ ...reserved, providerKey: "local_box" }, { ...reserved, providerKey: "claude" }]);
+    expect(budget.reconciles).toEqual(budget.attempts.map(({ attemptId }) => ({ attemptId, outcome: "settled" })));
+    expect(budget.ledger?.settledUnits()).toBe(RUN_UNITS);
     expect(budget.ledger?.reservedUnits()).toBe(0);
   });
 
   it("a storm of new submits once the ceiling is reached: each is unavailable, no provider is dialled, and each run asks for one reservation", async () => {
-    // The ceiling is exactly one reservation: the first run fits, and what it spent leaves no room for another.
+    // The ceiling is exactly one compose reservation: the first run fits, its smaller verify included, and
+    // what it spent leaves no room for another compose.
     budget.ceilingFor = (firstReservationUnits) => firstReservationUnits;
     const first = await submit("idem-storm-0000");
-    expect(first.answer.status).toBe("partial");
-    expect(provider.calls).toHaveLength(1);
+    expect(first.answer.status).toBe("answered");
+    expect(provider.calls).toHaveLength(2);
     const spent = budget.ledger?.settledUnits();
-    expect(spent).toBe(USED.inputUnits + USED.outputUnits);
+    expect(spent).toBe(RUN_UNITS);
 
     // Three one after the other, then eight at once.
     const storm: Turn[] = [];
@@ -428,11 +437,11 @@ describe(`T-402 budget ceiling and retry storm at the chat boundary — ${LABEL}
     expect(new Set(storm.map((turn) => turn.answer.runId)).size).toBe(11);
     expect(db.runs.size).toBe(12);
 
-    // Zero provider dials for the storm: the one request on the provider socket is the first run's.
-    expect(provider.calls).toHaveLength(1);
+    // Zero provider dials for the storm: the two requests on the provider socket are the first run's.
+    expect(provider.calls).toHaveLength(2);
 
     // One reservation asked per run, each refused by the ceiling, and the chain was not walked.
-    const refused = budget.attempts.slice(1);
+    const refused = budget.attempts.slice(2);
     expect(refused).toHaveLength(11);
     expect(refused.map((attempt) => attempt.outcome)).toEqual(Array(11).fill("refused_by_ceiling"));
     expect(refused.map((attempt) => attempt.runId).sort()).toEqual(storm.map((turn) => turn.answer.runId).sort());
@@ -442,9 +451,9 @@ describe(`T-402 budget ceiling and retry storm at the chat boundary — ${LABEL}
     // The ceiling held: nothing more was reserved or spent, and nothing was reconciled for a refusal.
     expect(budget.ledger?.settledUnits()).toBe(spent);
     expect(budget.ledger?.reservedUnits()).toBe(0);
-    expect(budget.reconciles).toHaveLength(1);
+    expect(budget.reconciles).toHaveLength(2);
     // Each refusal is a stored fact of its run.
-    expect(rpcCalls(CHAT_RPCS.completeRun).map((call) => (call.args.p_answer as Answer).status)).toEqual(["partial", ...Array(11).fill("unavailable")]);
+    expect(rpcCalls(CHAT_RPCS.completeRun).map((call) => (call.args.p_answer as Answer).status)).toEqual(["answered", ...Array(11).fill("unavailable")]);
   });
 
   it("a retry storm with one idempotency key at the ceiling: one run, one reservation asked, no provider dialled, and every repeat is unavailable", async () => {
@@ -482,14 +491,14 @@ describe(`T-402 budget ceiling and retry storm at the chat boundary — ${LABEL}
     budget.ceilingFor = (firstReservationUnits) => firstReservationUnits;
     await submit("idem-ceiling-0001");
     const ceiling = budget.attempts[0]?.units ?? 0;
-    expect(ceiling).toBeGreaterThan(USED.inputUnits + USED.outputUnits);
+    expect(ceiling).toBeGreaterThan(RUN_UNITS);
 
     await Promise.all(Array.from({ length: 5 }, (_, n) => submit(`idem-ceiling-10${n}`)));
 
     const liability = (budget.ledger?.settledUnits() ?? 0) + (budget.ledger?.reservedUnits() ?? 0);
     expect(liability).toBeLessThanOrEqual(ceiling);
-    expect(provider.calls).toHaveLength(1);
-    expect(budget.attempts.filter((attempt) => attempt.outcome === "reserved")).toHaveLength(1);
+    expect(provider.calls).toHaveLength(2);
+    expect(budget.attempts.filter((attempt) => attempt.outcome === "reserved")).toHaveLength(2);
     expect(budget.attempts.filter((attempt) => attempt.outcome === "refused_by_ceiling")).toHaveLength(5);
   });
 });

@@ -15,8 +15,8 @@ import type { TenantContext } from "@/contracts/tenant-context";
 import { createExpertReleaseReaderFromSql } from "@/platform/agents/expert-release-db";
 import { createRunAuditStoreFromSql, type RunAuditDbBinding } from "@/platform/audit/run-audit-sql";
 import type { ConfigDbBinding } from "@/platform/gateway/health-config-db";
+import { createProductionGatewayBundle, type GatewayBundleEnv } from "@/platform/gateway/production-bundle";
 
-import type { GatewayBundle } from "./deps";
 import { createChatExpertCatalog } from "./expert-catalog";
 import type { ChatHttpDeps, ChatSessionRead } from "./http";
 import type { ChatRunDeps } from "./run-chat";
@@ -26,14 +26,13 @@ import { chatPostgrestBase } from "./postgrest-base";
 
 /**
  * Production wiring for `/api/chat`: bindings in, `ChatHttpDeps` out. No decisions here — every rule
- * lives in `http.ts`, `run-chat.ts`, `store.ts` and the migration — but two absences are recorded
- * here, because a reader of the wiring has to be able to see what this deployment cannot do yet:
+ * lives in `http.ts`, `run-chat.ts`, `store.ts` and the migration — but what happens without two
+ * bindings is recorded here, because a reader of the wiring has to be able to see it:
  *
- * 1. **No gateway bundle** (`chatGatewayBundle` returns `null`): the provider factories belong to the
- *    gateway packet and its own boundary test forbids importing them anywhere else
- *    (`provider-boundary.test.ts`), so chat cannot assemble one. The production `GatewayDeps` builder
- *    is T-116's (#178 ruling; T-117 PR-5b), and when it ships this is the one line that changes. Until
- *    then no model is called and only template text is delivered.
+ * 1. **No gateway without its three databases.** `gatewayFor` is T-116's `createProductionGatewayBundle`
+ *    (T-117 PR-5b), built per request (#297 D-12). Without `CONFIG_DB`, `BUDGET_DB` or `RUN_AUDIT_DB`,
+ *    or when a read fails, it is `null`: no model is called and only template text is delivered. A
+ *    missing provider secret removes that provider only.
  * 2. **No release without CONFIG_DB**: grants come from `list_authorized_experts_v1`
  *    (`expert-catalog.ts`, T-117 PR-3a) and the definition from `load_expert_release_v1` (T-117 PR-3c).
  *    Without the `CONFIG_DB` binding the release reader is `null` and a granted turn is a 503. There is
@@ -46,12 +45,14 @@ import { chatPostgrestBase } from "./postgrest-base";
 export type ChatEnv = Pick<
   IdentityEnv,
   "SUPABASE_URL" | "SUPABASE_ANON_KEY" | "IDENTITY_SESSION_KEY" | "SESSION_TOKEN_KEY" | "SESSION_TOKEN_KEY_PREVIOUS" | "SESSION_DB"
-> & {
-  /** Hyperdrive to the config database, read as `toi_gateway_config` for the expert release (#297 D-3). */
-  CONFIG_DB: ConfigDbBinding;
-  /** Hyperdrive to the run-audit store, used when no gateway is bound (#810 E3, #831). */
-  RUN_AUDIT_DB?: RunAuditDbBinding | null;
-};
+> &
+  // The gateway's databases and provider secrets, under the names T-116 fixed (#297 D-7).
+  GatewayBundleEnv & {
+    /** Hyperdrive to the config database, read as `toi_gateway_config` for the expert release (#297 D-3). */
+    CONFIG_DB: ConfigDbBinding;
+    /** Hyperdrive to the run-audit store; also used directly when no gateway is bound (#810 E3, #831). */
+    RUN_AUDIT_DB?: RunAuditDbBinding | null;
+  };
 
 export { chatPostgrestBase };
 
@@ -228,21 +229,11 @@ export async function readChatPageState(
   return { kind: "ready", context: resolution.context, accessToken };
 }
 
-/**
- * The gateway bundle, or `null`. Deliberately not assembled here: naming a provider factory outside
- * the gateway is what `provider-boundary.test.ts` exists to catch, and an adapter built from a request
- * would be a route around the reviewed deployment config (AGENTS.md §4.3, §6).
- */
-export function chatGatewayBundle(): GatewayBundle | null {
-  return null;
-}
-
 export function buildChatHttpDeps(
   env: Partial<ChatEnv>,
   options: { hostOptions?: HostAdapterOptions; waitUntil?: (task: Promise<unknown>) => void } = {},
 ): ChatHttpDeps {
   const session = buildSessionReader(env, options.hostOptions ?? DEV_HOST_OPTIONS);
-  const gateway = chatGatewayBundle();
   const postgrestBaseUrl = chatPostgrestBase(env);
   const ports = buildIdentityPorts(env);
 
@@ -252,8 +243,9 @@ export function buildChatHttpDeps(
       createChatExpertCatalog({ accessToken }, { postgrestBaseUrl, publishableKey: env.SUPABASE_ANON_KEY }),
     // One short-lived CONFIG_DB client per read; `null` without the binding, and the turn is a 503.
     loadRelease: createExpertReleaseReaderFromSql({ binding: env.CONFIG_DB ?? null }),
+    gatewayFor: (context) => createProductionGatewayBundle(env, context),
     ...(options.waitUntil === undefined ? {} : { waitUntil: options.waitUntil }),
-    runDeps: (context: TenantContext, accessToken: string | null): Omit<ChatRunDeps, "emit" | "grants" | "loadRelease"> => ({
+    runDeps: (context: TenantContext, accessToken: string | null): Omit<ChatRunDeps, "emit" | "grants" | "loadRelease" | "gateway"> => ({
       // `current_policy_revision_v1` opens with `set_tenant_scope`, so a suspended tenant makes it
       // throw (fail closed in `runChat`); success therefore means the tenant switch is on.
       recheck: async (ctx) => {
@@ -264,7 +256,6 @@ export function buildChatHttpDeps(
       // the publishable key beside it is the gateway's, not an identity (#366 ruling, FAQ-0027).
       store: createChatStore({ accessToken }, { postgrestBaseUrl, publishableKey: env.SUPABASE_ANON_KEY }),
       search: createChatCorpusSearch({ accessToken }, { postgrestBaseUrl, publishableKey: env.SUPABASE_ANON_KEY }),
-      gateway,
       runAudit: createRunAuditStoreFromSql({ binding: env.RUN_AUDIT_DB ?? null }),
     }),
   };
