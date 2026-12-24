@@ -10,9 +10,9 @@ Preview all three brand modes with `pnpm dev` at `/dev/sign-in`. The route retur
 |---|---|---|
 | `SignInPage` | `SignInPageProps` (see `types.ts`) | The sign-in screen |
 | `CheckEmailPage` | `{ brand }` | After a magic-link request |
-| `NoAccessPage` | `{ brand }` | Signed in, but not a member of this workspace. Its `NO_ACCESS_COPY` is tested equal to T-101's `SAFE_FAILURE_MESSAGE.not_a_member` |
+| `NoAccessPage` | `{ brand, host?, csrfToken? }` | Signed in, but not a member of this workspace. With `csrfToken` it shows `SignOutForm`, so someone signed in with the wrong account can leave ([#551](https://github.com/TerraOI/TerraOI/issues/551)). Its `NO_ACCESS_COPY` is tested equal to T-101's `SAFE_FAILURE_MESSAGE.not_a_member` |
 | `UnknownAddressPage` | none | A host that maps to no tenant. It takes no tenant brand and always shows TerraOI branding (supervisor ruling, PR #20) |
-| `MagicLinkForm`, `PasswordForm`, `MicrosoftButton`, `StatusMessage`, `PoweredBy` | | Building blocks used by the pages |
+| `MagicLinkForm`, `PasswordForm`, `MicrosoftButton`, `StatusMessage`, `PoweredBy`, `SignOutForm` | | Building blocks used by the pages |
 
 `SignInBrand` is a component-level shape, not a `src/contracts/` type. T-103 and T-204 map the validated `TenantBrand` onto it.
 

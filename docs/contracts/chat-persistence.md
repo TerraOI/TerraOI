@@ -9,8 +9,9 @@ This file records what a shape cannot say: who may write these rows, in what ord
 re-checked at the moment an answer becomes durable. It is the persistence half of
 [chat-protocol.md](chat-protocol.md), not a replacement for it.
 
-The HTTP wire format in this PR (plain SSE + `ChatEnvelope`) is **interim** until stacked T-104b
-lands the plan's AI SDK `useChat` transport (Round-1 D1).
+The HTTP wire format (plain SSE + `ChatEnvelope`) is the M1 format. The plan's AI SDK `useChat`
+transport (Round-1 D1) is T-104b, which the owner postponed until after M1
+([#563 ruling](https://github.com/TerraOI/TerraOI/issues/563), 2026-12-23).
 
 ## The four tables and who writes them
 

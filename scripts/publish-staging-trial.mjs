@@ -17,13 +17,14 @@
 // random letters, so in practice the hash does not reveal it; someone who already has the ref can
 // confirm it. The hash is a guard against mistakes, not an access control.
 // The DSN is parsed once, here, and the driver gets the parsed parts, so what was checked is what is
-// dialled. TLS is required, but the server certificate is not verified, so this does not prove who
-// answers at that host. Neither the DSN nor the ref is ever printed.
+// dialled. The server's certificate and host name are verified against Supabase's CA before the login is
+// sent (#873, owner-db.mjs). Neither the DSN nor the ref is ever printed.
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import postgres from "postgres";
 
+import { DatabaseCaError, verifiedTls } from "./owner-db.mjs";
 import { parseJsonc } from "./release-preflight.mjs";
 
 /**
@@ -43,7 +44,9 @@ const USAGE = [
   "reads, and never prints:",
   "  SUPABASE_STAGING_PROJECT_REF   the staging project's ref",
   "  OWNER_DB_URL                   the staging project's owner DSN (direct or pooler), password included;",
-  "                                 the only query parameter accepted is sslmode=require",
+  "                                 the only query parameter accepted is sslmode, as require",
+  "                                 or verify-full. The certificate is verified either way",
+  "  SUPABASE_DB_CA_FILE            the CA certificate file from the Supabase dashboard",
 ].join("\n");
 
 const FLAGS = { "--expert": "expertKey", "--version": "version", "--reason": "reason" };
@@ -116,8 +119,8 @@ export function identifyStaging(env, pinnedRefHash) {
     return refuse("OWNER_DB_URL must be a Postgres DSN with a user, a password and a database (percent-encode special characters)");
   }
   // Any other parameter could redirect the connection (host, user, options) after this check.
-  if (![...url.searchParams].every(([key, value]) => key === "sslmode" && value === "require")) {
-    return refuse("OWNER_DB_URL may carry no query parameter except sslmode=require");
+  if (![...url.searchParams].every(([key, value]) => key === "sslmode" && ["require", "verify-full"].includes(value))) {
+    return refuse("OWNER_DB_URL may carry no query parameter except sslmode=require or sslmode=verify-full");
   }
   const direct = url.hostname === `db.${ref}.supabase.co`;
   const pooled = /^[a-z0-9-]+\.pooler\.supabase\.com$/.test(url.hostname) && /^[^.]+\.[a-z]{20}$/.test(username) && username.endsWith(`.${ref}`);
@@ -201,8 +204,8 @@ export function trialRecord({ expertKey, version, reason, publishedAt }) {
 }
 
 /** `target` is identifyStaging's parsed DSN. Tests inject `driver`. */
-export function connectWithPostgres(target, driver = postgres) {
-  const sql = driver({ ...target, ssl: "require", max: 1, prepare: false, onnotice: () => {} });
+export function connectWithPostgres(target, env, driver = postgres) {
+  const sql = driver({ ...target, ssl: verifiedTls(env), max: 1, prepare: false, onnotice: () => {} });
   return {
     // The driver's own begin(): it holds one connection, and commits only if `fn` resolves.
     transaction: (mode, fn) => sql.begin(mode, (tx) => fn((text, params = []) => tx.unsafe(text, params))),
@@ -257,7 +260,7 @@ export async function run({ argv, env, connect = connectWithPostgres, log = cons
   let client;
   let committing = null; // the publication, once COMMIT is the only step left
   try {
-    client = connect(staging.target);
+    client = connect(staging.target, env);
     const { release, publishedAt } = await client.transaction(request.apply ? "read write" : "read only", async (query) => {
       await assertStagingDatabase(query, routes);
       const found = await loadRelease(query, request);
@@ -289,6 +292,8 @@ export async function run({ argv, env, connect = connectWithPostgres, log = cons
       log("If it says it would publish, the commit has not landed so far, and --apply can be run again. Keep the row below until that run succeeds or a dry run says the version is already published.");
       log(`Use the docs/status/ row only if it says the version is already published since ${isoDate(committing.publishedAt)}:`);
       log(trialRecord({ ...request, publishedAt: committing.publishedAt }));
+    } else if (error instanceof DatabaseCaError) {
+      return refuse(`${error.message}. Nothing was changed.`);
     } else {
       log(`error: ${describeFailure(error)}`);
     }

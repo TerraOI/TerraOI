@@ -138,6 +138,7 @@ describe("SetPasswordPage → real buildSetPasswordView composition", () => {
       findMembership: async () => null,
       updatePassword: async () => "rejected",
       rateLimitKey: async ({ host, material }) => `${host}|${material}`,
+      allowIpRequest: async () => true,
       allowRequest: async () => true,
     };
   }

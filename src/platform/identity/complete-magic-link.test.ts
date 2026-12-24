@@ -487,12 +487,20 @@ describe("completeMagicLink (GET /auth/callback)", () => {
     expect(response.headers.getSetCookie().join("\n")).not.toContain("evil.example");
   });
 
-  it("takes the PKCE verifier from the login-state cookie and never from the request", async () => {
-    const { h } = await callback({ query: { code_verifier: "attacker-supplied-verifier-00000000000000000" } });
+  it("derives the PKCE verifier from the login state and never takes it from the request", async () => {
+    const loginState = await createLoginState({ host: HOST_A, secret: SECRET, now: NOW, secureTransport: true });
+    const { response, h } = await callback({
+      cookieHeader: `${loginState.cookie.name}=${loginState.cookie.value}`,
+      state: loginState.nonce,
+      query: { code_verifier: "attacker-supplied-verifier-00000000000000000" },
+    });
     expect(h.exchanges).toHaveLength(1);
     const verifier = h.exchanges[0]?.codeVerifier as string;
     expect(verifier).toMatch(/^[A-Za-z0-9_-]{43,}$/);
     expect(verifier).not.toContain("attacker");
+    // The value the magic-link request hashed into its challenge, so the sign-in still completes.
+    expect(verifier).toBe(loginState.codeVerifier);
+    expect(sessionCookie(response)).toContain("__Host-toi_session=");
   });
 
   it("gives a host that is not a live tenant nothing at all", async () => {
