@@ -56,7 +56,9 @@ Protocol: [docs/contracts/chat-protocol.md](../../docs/contracts/chat-protocol.m
       content; an expert outside `TenantContext.permittedServiceKeys` is never listed and a forged
       `expertKey` is refused
 - [ ] negative: a citation whose source was revoked (T-213) or whose project membership was removed
-      (T-214) is refused when opened: the answer text stays, the evidence link does not
+      (T-214) is refused when opened, and the whole answer is withheld at read time, its text included
+      ([#555 ruling](https://github.com/TerraOI/TerraOI/issues/555), 2026-12-23; for M1 this is what "marked for
+      revalidation" means)
 - [ ] negative: `searching` with `retrievalMode: lexical_only` is shown as reduced search quality and
       `tier_changed` shows chain-position wording only — no provider name or record id reaches the DOM
 - [ ] failure: a superseded version (quote and locators only), a forged evidence id, and an attachment still

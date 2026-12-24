@@ -36,7 +36,7 @@ const RETURNED: Record<Exclude<EvalCaseSourceState, "none" | "current">, { refus
   },
   evidence_outdated: {
     refusal:
-      "The evidence attached to this case does not hold now, so it cannot be approved here. The data class of its source may have been raised.",
+      "The evidence attached to this case does not hold now, so it cannot be approved here yet. The data class of its source may have been raised. Leave this case for now if its content is still right.",
     lapsed: "the evidence attached to the case does not hold now",
   },
 };

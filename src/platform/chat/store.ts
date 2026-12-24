@@ -125,16 +125,26 @@ const ConversationShape = z.strictObject({
 });
 export type StoredConversation = z.infer<typeof ConversationShape>;
 
-const MessageShape = z.strictObject({
+const messageFields = {
   id: z.uuid(),
   seq: z.number().int().nonnegative(),
-  role: z.enum(["user", "assistant"]),
-  bodyText: z.string().min(1),
   dataClass: DataClass,
   createdAt: RowTimestamp,
   runId: z.uuid().nullable(),
   run: RunSummaryShape.nullable(),
-});
+};
+/**
+ * A withheld answer has no text here either (#555): `bodyText` is null exactly when the run is withheld.
+ * A database that still sends the stored summary of a withheld answer does not get it past this parse,
+ * and a null on any other message is malformed.
+ */
+const MessageShape = z.discriminatedUnion("role", [
+  z.strictObject({ ...messageFields, role: z.literal("user"), bodyText: z.string().min(1) }),
+  z
+    .strictObject({ ...messageFields, role: z.literal("assistant"), bodyText: z.string().min(1).nullable() })
+    .refine((message) => message.bodyText !== null || message.run?.withheld === true)
+    .overwrite((message) => (message.run?.withheld === true ? { ...message, bodyText: null } : message)),
+]);
 export type StoredMessage = z.infer<typeof MessageShape>;
 
 export const HistoryShape = z.strictObject({
