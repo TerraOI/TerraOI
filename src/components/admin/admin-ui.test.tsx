@@ -190,7 +190,7 @@ describe("InviteMemberForm (T-202 PR-2f)", () => {
       fireEvent.change(screen.getByLabelText("Role id"), { target: { value: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" } });
       fireEvent.click(screen.getByRole("button", { name: "Send invitation" }));
       expect((await screen.findByRole("alert")).textContent).toBe(
-        "Invitation recorded, but the email was not sent. Try again.",
+        "Invitation recorded, but the email was not sent. Check the address and try again.",
       );
       expect(screen.getByRole("status").textContent).toBe("");
       expect((screen.getByLabelText("Email") as HTMLInputElement).value).toBe("field.tech@company1.test");
