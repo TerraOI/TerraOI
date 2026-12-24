@@ -91,8 +91,10 @@ curl -sS -o /dev/null -w '%{http_code}\n' https://staging.terraoi.app/
 
 **Where.** `psql` on your machine, as `postgres`. It prompts for the project password. `<DB_HOST>` is the **direct connection** host in the Supabase **Connect** dialog. If your network cannot reach it, use the session-pooler details from the same dialog.
 
+**First get the CA certificate.** In the Supabase dashboard, open **Database Settings → SSL Configuration** and download the certificate. It is not a secret. `<CA_FILE>` is its path on your machine. Supabase signs its database certificates with its own CA, so without this file nothing can check that the server is really Supabase. If a connection is refused because of the certificate, stop and find out why. Do not lower `verify-full`.
+
 ```bash
-psql "host=<DB_HOST> port=5432 dbname=postgres user=postgres sslmode=require"
+psql "host=<DB_HOST> port=5432 dbname=postgres user=postgres sslmode=verify-full sslrootcert=<CA_FILE>"
 ```
 
 ```sql
@@ -257,6 +259,7 @@ Once ruled, a pull request adds it to `env.staging.ratelimits`. There is nothing
 ```bash
 printf 'Control-plane connection string: ' >&2; IFS= read -rs CONTROL_PLANE_DB; echo
 export CONTROL_PLANE_DB
+export SUPABASE_DB_CA_FILE="<CA_FILE>"
 node scripts/provision-tenant.mjs --slug company1 --host company1-staging.terraoi.app \
   --name "<SYNTHETIC_NAME>" --reason "<WHY>" --requested-by "<WHO>"
 node scripts/provision-tenant.mjs --slug company2 --host company2-staging.terraoi.app \
@@ -264,7 +267,7 @@ node scripts/provision-tenant.mjs --slug company2 --host company2-staging.terrao
 unset CONTROL_PLANE_DB
 ```
 
-The string is `postgresql://control_plane_login:<PASSWORD>@<DB_HOST>:5432/postgres?sslmode=require`. The script does not force TLS, so keep the `sslmode`. Rotate the password afterwards with `\password`.
+The string is `postgresql://control_plane_login:<PASSWORD>@<DB_HOST>:5432/postgres`. The script always verifies the server against the CA file from step 3, whatever `sslmode` the string has, and refuses to connect without that file. Rotate the password afterwards with `\password`.
 
 **Check.** Each run exits 0 and reports status `provisioning`.
 
@@ -274,7 +277,7 @@ The string is `postgresql://control_plane_login:<PASSWORD>@<DB_HOST>:5432/postgr
 
 **Why.** The extraction Worker and the box each prove who they are to the job API with their own token (#134). Only the extraction Worker may hold the storage key (#146, ADR-0011).
 
-1. Issue one credential per executor. Without `OWNER_DB_URL`, the script writes nothing and prints the SQL and the token once. Run the SQL as `postgres`, and store the token in the password manager.
+1. Issue one credential per executor. Without `OWNER_DB_URL`, the script writes nothing (with it, `SUPABASE_DB_CA_FILE` from step 8 is needed too) and prints the SQL and the token once. Run the SQL as `postgres`, and store the token in the password manager.
 
    ```bash
    node scripts/worker-credential.mjs issue --label staging-cloud-worker --executor cloud_worker --org <COMPANY1_ID>,<COMPANY2_ID>
