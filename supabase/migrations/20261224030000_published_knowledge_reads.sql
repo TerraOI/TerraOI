@@ -77,20 +77,19 @@ grant execute on function public.source_version_content_is_readable(uuid) to aut
 grant execute on function public.chunk_content_is_readable(uuid) to authenticated;
 grant execute on function public.source_version_status_is_readable(uuid) to authenticated;
 
+-- The new predicates contain the audience rule, so a policy that also called source_version_is_readable or
+-- chunk_is_readable would check access twice for every row a search visits. extraction_artifacts keeps the
+-- explicit call: 045 test 107 pins it, and no search reads that table.
 drop policy source_versions_scoped_read on public.source_versions;
 create policy source_versions_scoped_read on public.source_versions
   for select to authenticated
-  using (
-    public.source_version_is_readable(id)
-    and public.source_version_status_is_readable(id)
-  );
+  using (public.source_version_status_is_readable(id));
 
 drop policy knowledge_chunks_scoped_read on public.knowledge_chunks;
 create policy knowledge_chunks_scoped_read on public.knowledge_chunks
   for select to authenticated
   using (
     public.is_active_member(organisation_id)
-    and public.chunk_is_readable(id)
     and public.chunk_content_is_readable(id)
   );
 
@@ -100,7 +99,6 @@ create policy chunk_embeddings_scoped_read on public.chunk_embeddings
   using (
     public.is_active_member(organisation_id)
     and organisation_id = public.current_organisation_id()
-    and public.chunk_is_readable(chunk_id)
     and public.chunk_content_is_readable(chunk_id)
   );
 
@@ -120,7 +118,6 @@ create policy ingestion_jobs_scoped_read on public.ingestion_jobs
   using (
     public.is_active_member(organisation_id)
     and organisation_id = public.current_organisation_id()
-    and public.source_version_is_readable(source_version_id)
     and public.source_version_status_is_readable(source_version_id)
   );
 

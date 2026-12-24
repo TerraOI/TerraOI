@@ -3,6 +3,12 @@
 Lane: 2 · Week: 2 · Protected: yes (`supabase/migrations/`, `src/app/api/knowledge/`) · Depends on: T-104, T-111, T-112, T-113, T-114 · Status: in progress (wyuinline, handed back from wyu610 by the owner on 2026-12-22; wyu610 held it from 2026-12-03; open: [#857](https://github.com/TerraOI/TerraOI/pull/857) (full text for reviewers, #848); #318, #351 (review route wiring), #352, #361, #373, #378, #400 and #839 merged; staging evidence owed (T-004 §20.8); work before the wyu610 period also by wyuinline) — **PR-1** [#267](https://github.com/TerraOI/TerraOI/pull/267) SQL + `050`; **PR-2** [#268](https://github.com/TerraOI/TerraOI/pull/268) review API; **PR-3** [#271](https://github.com/TerraOI/TerraOI/pull/271) `review_reclass_v1` (#21); **PR-4** [#280](https://github.com/TerraOI/TerraOI/pull/280) reclass HTTP + `withTenantRpc` client (no derived-output invalidation; T-104's #178 has merged, and the invalidation slice is not started)
 Plan refs: §7.2 steps 7–9, §7.5 (revocation within 60 s), §6.2, §16 (tenant/source ACL row); F13, F14, F27
 
+## Supervisor rulings to apply (2026-12-23, reads)
+[#601 ruling](https://github.com/TerraOI/TerraOI/issues/601#issuecomment-8005896403): ordinary members may not read knowledge that is not published.
+- Members read `published` and `superseded` versions only. People with `knowledge.review` or `knowledge.admin` also read what waits for review or was rejected.
+- `source_version_is_readable` stays unchanged, because chat citations depend on it.
+- An uploader still sees the status of their own upload.
+
 ## Supervisor rulings to apply (2026-12-05)
 - **Low OCR confidence** ([#445 ruling](https://github.com/TerraOI/TerraOI/issues/445), [FAQ-0029](../FAQ.md)): (a) the review queue shows "low OCR confidence" on a version with any `ocr_low_confidence` artifact; (b) such a version **never auto-publishes**, whatever the collection policy: it waits for a human reviewer. (b) is one migration in the review-publish path, timestamped after every migration on `main` and in the open queue, with pgTAP: a low-confidence version is held for review, and the same version without the note still auto-publishes where policy allows (plan §17, low-confidence publication tests).
 
