@@ -481,7 +481,8 @@ describe("the wired verifier verifies under the run's data class and tenant poli
     expect(audit.dataClass).toBe("client_confidential");
     expect(audit.verifierRoute?.eligible.map((entry) => entry.providerKey)).toEqual(["claude"]);
     expect(adapterFor(h.adapters, "workers_ai").calls).toHaveLength(0);
-    expect(audit.verdicts).toEqual([{ claimId: "c1", status: "unsupported", reason: "verifier_unavailable" }]);
+    expect(audit.verdicts).toEqual([]);
+    expect(audit.semanticVerification).toBe("unavailable");
     expect(answer.status).toBe("refused");
   });
 
@@ -504,5 +505,179 @@ describe("the wired verifier verifies under the run's data class and tenant poli
     expect(adapterFor(h.adapters, "workers_ai").calls.map((call) => call.task)).toEqual(["verify"]);
     expect(audit.verifiedBy?.providerKey).toBe("workers_ai");
     expect(answer.status).toBe("answered");
+  });
+});
+
+describe("a verifier outage is not a verdict (#549 ruling, plan §12.1)", () => {
+  const MODEL_WORDING = /Grounding is mandatory|probably|COMPOSER_SUMMARY|comes before the first pass/;
+  // The quote runs over a line break and the model's copy does not: only the document's own text may show.
+  const WRAPPED_CHUNK = chunk("chk-0004", VERSION_A, "Check the\n  battery before every flight.", "internal");
+  const RECORD_CHUNK = chunk("chk-0005", VERSION_C, "Flight 12 was logged on site.", "internal");
+  const QUOTE = "Check the\n  battery";
+  const FACT = claimOf("c-fact", "source_fact", "Check the battery", [ref("chk-0004", VERSION_A, QUOTE)]);
+  const REQUIREMENT = claimOf("c-req", "requirement", "Grounding is mandatory.", [
+    ref("chk-0003", VERSION_C, "Ground the aircraft"),
+  ]);
+  const INFERENCE = claimOf("c-inf", "inference", "Grounding is probably quick.", [
+    ref("chk-0003", VERSION_C, "Ground the aircraft"),
+  ]);
+  const RECORD = claimOf("c-rec", "record_fact", "Flight 12 was logged", [
+    ref("chk-0005", VERSION_C, "Flight 12 was logged"),
+  ]);
+  const MIXED = [FACT, REQUIREMENT, INFERENCE, RECORD];
+
+  type Harness = ReturnType<typeof gatewayOf>;
+  interface Cause {
+    cause: string;
+    semantic: "unavailable" | "no_eligible_verifier" | "not_configured";
+    /** Claude's reply to the verify call; a supporting verdict unless the cause is Claude itself. */
+    claude?: AdapterCallOutcome;
+    /** Breaks the verify call only: compose has already answered through the unbroken gateway. */
+    breakVerify?: (h: Harness) => ComposeDeps;
+    meta?: Partial<SemanticVerifierWireMeta>;
+    verifyChain?: ExpertComposePolicy["modelChains"]["verify"];
+    unwired?: boolean;
+    /** Verify attempts the audit must still hold. */
+    attempts: number;
+  }
+  const meterThat = (h: Harness, error: Error): ComposeDeps => ({
+    ...h.deps,
+    meter: { ...h.deps.meter, reserve: () => Promise.reject(error) },
+  });
+  const CAUSES: Cause[] = [
+    { cause: "no verifier port is wired", semantic: "not_configured", unwired: true, attempts: 0 },
+    { cause: "the verifier route has nobody eligible", semantic: "no_eligible_verifier", verifyChain: ["workers_ai"], attempts: 0 },
+    { cause: "the wired chain has nobody the route made eligible", semantic: "unavailable", meta: { verifyChain: ["workers_ai"] }, attempts: 0 },
+    { cause: "the provider fails", semantic: "unavailable", claude: failed("connection"), attempts: 1 },
+    { cause: "the provider times out and may be billed", semantic: "unavailable", claude: failed("timeout", true), attempts: 1 },
+    { cause: "the provider's reply is unusable", semantic: "unavailable", claude: answered("not json", "hosted-gamma"), attempts: 1 },
+    { cause: "the stage deadline has passed", semantic: "unavailable", meta: { stageDeadlineMs: 0 }, attempts: 0 },
+    {
+      cause: "the budget is refused",
+      semantic: "unavailable",
+      breakVerify: (h) => meterThat(h, Object.assign(new Error("synthetic budget refusal"), { code: "P0001" })),
+      attempts: 0,
+    },
+    {
+      cause: "the reservation cannot be made",
+      semantic: "unavailable",
+      breakVerify: (h) => meterThat(h, new Error("synthetic ledger unreachable")),
+      attempts: 0,
+    },
+    {
+      cause: "the provider switches cannot be read",
+      semantic: "unavailable",
+      breakVerify: (h) => ({ ...h.deps, providerSwitches: { states: () => Promise.reject(new Error("synthetic")) } }),
+      attempts: 0,
+    },
+  ];
+
+  async function outage(cause: Cause, claims: UnboundClaim[]) {
+    const reply = JSON.stringify({ ...JSON.parse(candidate(claims)), summary: "COMPOSER_SUMMARY" });
+    const h = gatewayOf({
+      local_box: [answered(reply, "open-weights-alpha")],
+      workers_ai: [answered(reply, "hosted-beta")],
+      claude: [cause.claude ?? answered(supportedVerdict("c-fact"), "hosted-gamma")],
+    });
+    const wired = createComposeDepsWithSemanticVerifier(cause.breakVerify?.(h) ?? h.deps, wireMeta(cause.meta));
+    const { answer, audit } = await composeAnswer(
+      input({
+        evidence: [GROUNDING_CHUNK, WRAPPED_CHUNK, RECORD_CHUNK],
+        expert: {
+          ...EXPERT,
+          modelChains: { ...EXPERT.modelChains, verify: cause.verifyChain ?? EXPERT.modelChains.verify },
+        },
+      }),
+      cause.unwired ? h.deps : { ...h.deps, semanticVerifier: wired.semanticVerifier },
+    );
+    const composeCalls = h.adapters.flatMap((adapter) => adapter.calls).filter((call) => call.task === "compose");
+    return { answer, audit, composeCalls };
+  }
+
+  it.each(CAUSES)("$cause: only the source_fact shows, in the document's words, as partial", async (cause) => {
+    const { answer, audit, composeCalls } = await outage(cause, MIXED);
+
+    expect(audit.bindingRejected).toEqual([]);
+    expect(audit.semanticVerification).toBe(cause.semantic);
+    expect(audit.verdicts).toEqual([]);
+    expect(audit.droppedByVerifier).toEqual([]);
+    expect(audit.verifiedBy).toBeNull();
+    expect(audit.verifyAttempts).toHaveLength(cause.attempts);
+    expect(audit.withheldRequirementClaims).toBe(1);
+    expect(answer.status).toBe("partial");
+    expect(answer.claims.map((claim) => [claim.id, claim.text, claim.verificationStatus])).toEqual([
+      ["c-fact", QUOTE, "binding_passed"],
+    ]);
+    expect(answer.summary).toBe(QUOTE);
+    expect(answer.truncation).toEqual([expect.stringMatching(/^3 claim\(s\) are withheld: verification was unavailable/)]);
+    expect(JSON.stringify(answer)).not.toMatch(MODEL_WORDING);
+    expect(JSON.stringify(answer)).not.toMatch(/unsupported/i);
+    expect(composeCalls).toHaveLength(1);
+  });
+
+  it.each(CAUSES)("$cause: with no source_fact it refuses, after one compose call", async (cause) => {
+    const { answer, audit, composeCalls } = await outage(cause, [REQUIREMENT, INFERENCE, RECORD]);
+
+    expect(audit.semanticVerification).toBe(cause.semantic);
+    expect(answer).toMatchObject({ status: "refused", refusalKey: "insufficient_support", claims: [] });
+    expect(answer.summary).toBe(EXPERT.refusalTemplates.insufficient_support);
+    expect(answer.truncation.join(" ")).toContain("verification was unavailable");
+    expect(JSON.stringify(answer)).not.toMatch(MODEL_WORDING);
+    expect(JSON.stringify(answer)).not.toMatch(/unsupported/i);
+    expect(composeCalls).toHaveLength(1);
+  });
+
+  it.each(CAUSES)("$cause: with nothing withheld it is still partial and says why", async (cause) => {
+    const { answer } = await outage(cause, [FACT]);
+
+    expect(answer.status).toBe("partial");
+    expect(answer.truncation).toEqual([expect.stringMatching(/^Verification was unavailable/)]);
+  });
+
+  it("a claim refused without a model during an outage is not shown", async () => {
+    const h = gatewayOf({ local_box: [answered(candidate([FACT]), "open-weights-alpha")], claude: [] });
+    const { answer } = await composeAnswer(input({ evidence: [WRAPPED_CHUNK] }), {
+      ...h.deps,
+      semanticVerifier: {
+        verify: async () => ({
+          notRun: "verifier_unavailable",
+          verdicts: [{ claimId: "c-fact", status: "unsupported", reason: "no_cited_span" }],
+          verifiedBy: null,
+          attempts: [],
+        }),
+      },
+    });
+    expect(answer).toMatchObject({ status: "refused", refusalKey: "insufficient_support", claims: [] });
+  });
+
+  it("a budget refusal is still flagged in the audit (#810 E2)", async () => {
+    const refused = CAUSES.find((entry) => entry.cause === "the budget is refused")!;
+    expect((await outage(refused, MIXED)).audit.budgetRefused).toBe(true);
+  });
+
+  it("control: when the verifier replies, a missing verdict is still an unsupported claim", async () => {
+    const { answer, audit } = await outage(
+      { cause: "none", semantic: "unavailable", attempts: 1 },
+      [FACT, REQUIREMENT],
+    );
+    expect(audit.semanticVerification).toBe("ran");
+    expect(audit.droppedByVerifier).toEqual(["c-req"]);
+    expect(answer.truncation.join(" ")).toContain("found them unsupported");
+  });
+
+  it("an outage after a material failure's retry is judged on its own: the second candidate's quote shows", async () => {
+    const h = gatewayOf({
+      local_box: [answered(candidate([REQUIREMENT]), "open-weights-alpha")],
+      workers_ai: [answered(candidate([FACT, INFERENCE]), "hosted-beta")],
+      claude: [answered(unsupportedVerdict("c-req"), "hosted-gamma"), failed("connection")],
+    });
+    const deps = createComposeDepsWithSemanticVerifier(h.deps, wireMeta());
+    const { answer, audit } = await composeAnswer(input({ evidence: [GROUNDING_CHUNK, WRAPPED_CHUNK] }), deps);
+
+    expect(audit.semanticVerification).toBe("unavailable");
+    expect(audit.verdicts).toEqual([]);
+    expect(answer.status).toBe("partial");
+    expect(answer.claims.map((claim) => claim.text)).toEqual([QUOTE]);
+    expect(JSON.stringify(answer)).not.toMatch(/unsupported/i);
   });
 });

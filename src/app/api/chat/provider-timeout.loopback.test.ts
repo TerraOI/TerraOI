@@ -405,10 +405,10 @@ function storedRun(): RunRow | undefined {
 
 /** The composed answer, delivered and stored: what keeps every "never reached the browser" honest. */
 function expectComposed(turn: Turn): void {
-  expect(turn.answer.status).toBe("answered");
+  expect(turn.answer.status).toBe("partial");
   expect(turn.answer.claims).toHaveLength(1);
   expect(turn.raw).toContain(CHUNK_TEXT);
-  expect(storedRun()).toMatchObject({ id: turn.answer.runId, status: "answered" });
+  expect(storedRun()).toMatchObject({ id: turn.answer.runId, status: "partial" });
 }
 
 /** The one safe outcome of a stage that ran out: the expert's own `unavailable` template, stored. */

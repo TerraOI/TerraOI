@@ -5,7 +5,7 @@ import { buildSessionReader, chatPostgrestBase, type ChatEnv } from "@/platform/
 import type { ChatSessionRead } from "@/platform/chat/http";
 import { getEvalCaseReview, type EvalCaseReviewDeps } from "@/platform/evals/eval-case-review";
 import { reviewEvalCase } from "@/platform/evals/review-eval-case";
-import { issueCsrfToken, verifyCsrfToken } from "@/platform/identity/csrf";
+import { issueSessionCsrfToken, verifySessionCsrfToken } from "@/platform/identity/csrf";
 import { readCappedBody } from "@/platform/identity/http-response";
 import { hasUsableSecret } from "@/platform/identity/signed-token";
 import { SAFE_FAILURE_MESSAGE } from "@/platform/tenancy/resolve-tenant-context";
@@ -14,7 +14,7 @@ import { approvalBlock, decisionBlock, NOT_AVAILABLE_MESSAGE, UNRECOGNISED_ADVIC
 
 /**
  * `POST /evals/decide` (T-303). Order: exact Origin, JSON content type, bounded body, strict body
- * shape, verified session, CSRF token for this host, then the case as this member may read it, then
+ * shape, verified session, CSRF token for this session, then the case as this member may read it, then
  * `review_eval_case_v1`. The organisation comes from `TenantContext` and the reviewer from the
  * member's own token: the body schema is strict, so naming either is a 422.
  *
@@ -56,9 +56,9 @@ export function evalRpcDeps(env: Partial<ChatEnv>): EvalCaseReviewDeps {
 
 const nowSeconds = () => Math.floor(Date.now() / 1000);
 
-/** The token the case page puts in its form and `handleDecisionPost` checks. */
-export function issueDecisionToken(host: string, secret: string): Promise<string> {
-  return issueCsrfToken({ host, secret, now: nowSeconds() });
+/** The token the case page puts in its form and `handleDecisionPost` checks. Null without a session. */
+export function issueDecisionToken(host: string, secret: string, cookieHeader: string | null): Promise<string | null> {
+  return issueSessionCsrfToken({ host, secret, now: nowSeconds(), cookieHeader });
 }
 
 export function decisionHttpDeps(env: Partial<ChatEnv>): DecisionHttpDeps {
@@ -120,8 +120,9 @@ export async function handleDecisionPost(request: Request, deps: DecisionHttpDep
   const secret = deps.signingSecret;
   if (accessToken === null || !hasUsableSecret(secret)) return fail(503, "unavailable", UNAVAILABLE_MESSAGE);
 
-  const csrf = await verifyCsrfToken({ token: csrfToken, host: context.host, secret, now: deps.now() });
-  if (!csrf.ok) return fail(403, "csrf_invalid", "This page has expired. If you typed a reason, copy it first. Then reload the page and try again.");
+  const cookieHeader = request.headers.get("cookie");
+  const csrf = await verifySessionCsrfToken({ token: csrfToken, host: context.host, secret, now: deps.now(), cookieHeader });
+  if (!csrf.ok) return fail(403, "csrf_invalid", "This page has expired. If you typed a reason, copy it first. Then reload the page or sign in again.");
 
   const read = await getEvalCaseReview(context, accessToken, caseId, deps.rpc);
   if (!read.ok) {

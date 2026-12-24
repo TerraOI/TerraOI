@@ -85,4 +85,19 @@ incomparable, so:
 Every billable phase reserves against the tenant budget before the call, per chain attempt, and
 an ambiguous timeout counts as potentially billed (§12.3). Free tiers (local box, Workers AI
 allowance) are metered in units so exhaustion is predicted rather than discovered by a 429.
+A free provider without the units for a call is skipped; it is marked out of quota only when the
+allowance itself is short, not when calls still in flight hold the missing units.
+
+A provider that answers 429 is out of quota for a window, never for good
+([#533](https://github.com/TerraOI/TerraOI/issues/533)): its `Retry-After`, at most one hour, or the
+configured `cooldownMs` when it names none. A reached Claude spend limit, whether a 429 or one of the
+two documented 400s ([#636](https://github.com/TerraOI/TerraOI/issues/636)), is held for one hour at a
+time. A later success clears the mark. The mark lives in the isolate, like the circuit.
 Reservations, actual usage and which tier answered go to the run audit — never into `Answer`.
+
+Input units are estimated by one function, `src/platform/gateway/input-estimate.ts`
+([#637](https://github.com/TerraOI/TerraOI/issues/637)): four ASCII letters or spaces count as one
+unit, every other character counts as one, plus 10%. It feeds the reservation and the free-allowance
+prediction. It is an estimate, not a guaranteed maximum: when a provider reports more input units than
+were reserved, the gateway logs `gateway input estimate too low` with the provider, the model and both
+numbers, and no text. If that happens regularly, raise the rate.

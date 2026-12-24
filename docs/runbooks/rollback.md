@@ -6,7 +6,7 @@
 
 ## The rule this enforces
 
-§17.2 and [T-404](../tasks/T-404-production-readiness.md): **rollback is an app artifact plus an index generation, never "the last deploy."** So a rollback names two things — the `wrangler` version id and the pinned `embedding_indexes` generation — and both are written down before the command is typed. "We rolled back" is not evidence; a pair of ids is.
+§17.2 and [T-404](../tasks/T-404-production-readiness.md): **rollback is an app artifact plus an index generation, never "the last deploy."** So a rollback names two things — the `wrangler` version id and the pinned `embedding_indexes` generation — and both are written down before the command is typed. In M1 only the app artifact is switched; the generation is recorded, and a bad one is rebuilt (step 4). "We rolled back" is not evidence; a pair of ids is.
 
 ## Which Worker, and in which order
 
@@ -58,9 +58,13 @@ git log --oneline <OLD_TAG>..<TAG> -- supabase/migrations/
 
 If a migration in that range is not forward-compatible, **stop**: the rollback is a cutover and the owner decides it.
 
-## Step 4 — the index generation half · `AGENT` (mechanism), `OWNER` (decision)
+## Step 4 — the index generation half · rebuild in M1
 
-The app artifact is only half the pair. Retrieval answers from the pinned `embedding_indexes` generation ([ADR-0007](../decisions/0007-e1-embedding-clearance.md), [T-113](../tasks/T-113-chunk-embed-publish.md)'s pointer switch), so the rehearsal's second case is: switch the published generation, show retrieval answering from it, switch back, and show retrieval answering from the reverted generation with the same hits. The retention T-404 proposes is the last two published generations. This step has no mechanism on `main` yet, so it is recorded as owed rather than approximated. T-113's pointer switch is on `main` (`job_api.publish_version_v1` in `20261120217000_chunk_publish.sql`, pgTAP `036`), but it only moves forward: it refuses to re-point a source at an older version ("cannot replace active version"), and nothing on `main` switches the active `embedding_indexes` generation. A revert path is a decision for T-113's owner and the supervisor ([#720](https://github.com/TerraOI/TerraOI/issues/720)), not something a rehearsal works around.
+**In M1, recovery from a bad index generation means rebuilding it** ([#720](https://github.com/TerraOI/TerraOI/issues/720), owner decision 2026-12-24). There is no switch back, and none is rehearsed. Chat uses word search only ([#297](https://github.com/TerraOI/TerraOI/issues/297) D-10), so the active `embedding_indexes` generation affects no answer, and nothing on `main` builds a second generation.
+
+T-113's pointer switch (`job_api.publish_version_v1` in `20261120217000_chunk_publish.sql`, pgTAP `036`) is about one source's version, not the generation, and it only moves forward: it refuses to re-point a source at an older version ("cannot replace active version").
+
+**This changes before either of these happens, whichever comes first:** chat sends query vectors, or any tenant gets a second generation. [T-113](../tasks/T-113-chunk-embed-publish.md) then builds the switch and the switch-back: one transaction, which refuses a generation that lacks vectors for any published passage, and which is rehearsed on staging. The retention T-404 proposes, the last two published generations, applies from then.
 
 ## Step 5 — record it
 
@@ -73,7 +77,7 @@ In the week's `docs/status/YYYY-Www.md`: which Worker(s) were rolled back and in
 | The rollback command fails partway | The previous version keeps serving; nothing is described as "half rolled back" |
 | The listing shows only the current version | There is nothing to roll back to — escalate as an incident, do not redeploy an old tag blind (the build may not reproduce the artifact) |
 | The schema moved incompatibly since the target | Stop; it is a cutover, and the owner decides |
-| The generation to revert to is no longer retained | Stop; rebuild the generation, and record that retention was too shallow |
+| The index generation is bad | Rebuild it; M1 has no switch back (step 4) |
 | An interrupted migration run | The environment stays on the previous compatible version and the sequence position is written down (§17.2) |
 
 ## What has not been rehearsed, and what would unblock each
@@ -82,5 +86,5 @@ In the week's `docs/status/YYYY-Www.md`: which Worker(s) were rolled back and in
 |---|---|---|
 | Deploy A, deploy B, roll back to B→A on staging | the web Worker cannot be deployed (its account or token cannot see the zone, run 51152204092) | #396: give the deploy's account and token access to the existing `terraoi.app` zone, then two green `deploy-staging` runs |
 | The same pair for the extraction Worker, then both in order | it does deploy, but no rollback of it has been run, and both in order waits on the web Worker | the same, plus the extraction Worker's `JOB_DB` binding and secrets (T-004) |
-| Index-generation switch and revert | `publish_version_v1` only moves forward, and no operation on `main` switches or reverts the active `embedding_indexes` generation (step 4) | a ruling on [#720](https://github.com/TerraOI/TerraOI/issues/720) (build a revert operation, or defer it), then the staging run |
+| Index-generation switch and revert | not part of M1 ([#720](https://github.com/TerraOI/TerraOI/issues/720), step 4): no operation on `main` switches or reverts the active `embedding_indexes` generation | none for M1; T-113 builds and rehearses it under the condition in step 4 |
 | A production rollback | production does not exist, and the tool refuses it without an owner flag | T-004's production provisioning + the owner's `--allow-production` |

@@ -5,6 +5,13 @@ Plan refs: §7.1 (M1 file types), §7.2 steps 2–3 and "extraction executors", 
 
 **Images at capture (#135):** capture checks an image's signature, size and digest only, and then routes it to the box. The box-side image parser is therefore the component that must treat image bytes as hostile.
 
+## Supervisor rulings to apply (2026-12-23)
+- **Office files over 2,000 cells or paragraphs** ([#534](https://github.com/TerraOI/TerraOI/issues/534)): up to
+  2,000, one artifact per cell or paragraph, unchanged. Above it, an XLSX artifact is one row, headers in the
+  text, with a range locator such as `Sheet2!A7:J7`, or a few consecutive rows if there are still too many. DOCX
+  paragraphs are grouped within one section, never across two. A grouped artifact carries a note. Both
+  2,000-row SQL limits stay.
+
 ## Supervisor rulings to apply (2026-11-09)
 These supersede anything below that disagrees.
 - **No artifact writer here** ([#135](https://github.com/TerraOI/TerraOI/issues/135)): the Owns item "artifact writer" becomes an **artifact mapper** — pure functions from extractor output to the `complete_parse_job_v1` artifact payload, with locators, tested against that contract. This packet writes nothing to the database and calls no job-API function; T-211's cloud loop stores the result.

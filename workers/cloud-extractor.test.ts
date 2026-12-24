@@ -10,6 +10,8 @@ import {
 import { buildStoredZip } from "@/platform/knowledge/ooxml-zip";
 
 import { createCloudExtractor } from "./cloud-extractor";
+import { artifactSetRejection, type ArtifactInput } from "./ocr-pull";
+import { createDefaultIndexChunker } from "./scheduled";
 
 const BASE_PAYLOAD = IngestionJobPayload.parse({
   jobId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
@@ -257,5 +259,170 @@ describe("createCloudExtractor (T-211 × T-212)", () => {
     });
     expect(result).toMatchObject({ outcome: "needs_local_box", reason: "over_page_count" });
     expect(result.notes).toContain("page_budget_exceeded");
+  });
+});
+
+// #534: complete_parse_job_v1 stores at most 2,000 artifacts and write_chunks_v1 at most 2,000 chunks.
+describe("office files over 2,000 cells or paragraphs extract and index (#534)", () => {
+  const LIMIT = 2000;
+  const COLUMNS = ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"];
+
+  async function extracted(bytes: Uint8Array): Promise<ArtifactInput[]> {
+    const result = await createCloudExtractor().extract({ payload: BASE_PAYLOAD, bytes });
+    if (result.outcome !== "extracted") throw new Error(JSON.stringify(result));
+    expect(artifactSetRejection(result.artifacts)).toBeUndefined();
+    return [...result.artifacts];
+  }
+
+  async function indexed(artifacts: readonly ArtifactInput[]) {
+    const chunks = await createDefaultIndexChunker().chunk({
+      sourceVersionId: BASE_PAYLOAD.sourceVersionId,
+      parserGeneration: "p1",
+      dataClass: "internal",
+      artifacts,
+    });
+    expect(chunks.length).toBeLessThanOrEqual(LIMIT);
+    return chunks;
+  }
+
+  /** `count` cells, ten to a row, row 1 being the headers; each value names its own cell. `tail` is XML after them. */
+  function sheetOf(count: number, tail = "", moreSheets: { name: string; body: string }[] = []): { bytes: Uint8Array; cells: { column: string; row: number; value: string }[] } {
+    const cells = Array.from({ length: count }, (_, i) => {
+      const column = COLUMNS[i % 10] ?? "";
+      const row = Math.floor(i / 10) + 1;
+      return { column, row, value: row === 1 ? `Header ${column}` : `v-${column}${row}.` };
+    });
+    const rows: string[] = [];
+    for (let i = 0; i < count; i += 10) {
+      const inRow = cells.slice(i, i + 10);
+      const xml = inRow.map((c) => `<c r="${c.column}${c.row}" t="inlineStr"><is><t>${c.value}</t></is></c>`).join("");
+      rows.push(`<row r="${i / 10 + 1}">${xml}</row>`);
+    }
+    const bytes = buildStoredZip([
+      { name: "[Content_Types].xml", body: "<Types/>" },
+      { name: "xl/worksheets/sheet1.xml", body: `<worksheet><sheetData>${rows.join("")}${tail}</sheetData></worksheet>` },
+      ...moreSheets,
+    ]);
+    return { bytes, cells };
+  }
+
+  it("keeps one artifact per cell at exactly 2,000 cells", async () => {
+    const { bytes, cells } = sheetOf(LIMIT);
+    const artifacts = await extracted(bytes);
+    expect(artifacts).toEqual(
+      cells.map((c, i) => ({
+        artifactIndex: i,
+        bodyText: c.value,
+        locator: { table: `Sheet1!${c.column}${c.row} under header Header ${c.column}` },
+        notes: ["workbook_sheet_list_missing"],
+      })),
+    );
+    await indexed(artifacts);
+  });
+
+  it.each([LIMIT + 1, 12_000])("a sheet of %i cells keeps every cell under its header, in the range its chunk names", async (count) => {
+    const { bytes, cells } = sheetOf(count);
+    const chunks = await indexed(await extracted(bytes));
+    const byRow = new Map<number, { text: string; header: string }>();
+    for (const chunk of chunks) {
+      const range = /^Sheet1!A(\d+):[A-J](\d+)$/.exec(chunk.table ?? "");
+      expect(range, chunk.table).not.toBeNull();
+      for (let row = Number(range?.[1]); row <= Number(range?.[2]); row += 1) {
+        expect(byRow.has(row)).toBe(false);
+        byRow.set(row, { text: chunk.text, header: chunk.text.split("\n")[0] ?? "" });
+      }
+    }
+    const lost = cells.filter((c) => {
+      const found = byRow.get(c.row);
+      return !found?.text.includes(c.value) || !found.header.includes(`Header ${c.column}`);
+    });
+    expect(lost).toEqual([]);
+  });
+
+  // A cap that stops the extractor drops cells. Grouping must not turn that into a complete-looking source.
+  describe("a workbook the extractor cut short", () => {
+    async function extract(bytes: Uint8Array) {
+      const result = await createCloudExtractor().extract({ payload: BASE_PAYLOAD, bytes });
+      // A count, not the set, so a failure prints a few lines.
+      return result.outcome === "extracted" ? { ...result, artifacts: result.artifacts.length } : result;
+    }
+    const refusedWith = (...notes: string[]) => ({
+      outcome: "unsupported",
+      reason: "unsupported_document",
+      notes: ["workbook_sheet_list_missing", ...notes],
+    });
+    /** One step of the 1,000,000-element scan budget each, and no cell. */
+    const SCANNED_OUT = "<row/>".repeat(1_000_000);
+    const LAST_ROW = `<row r="9999"><c r="A9999"><v>1</v></c></row>`;
+
+    it("extracts a workbook of exactly 50,000 cells, every cell kept", async () => {
+      const { bytes, cells } = sheetOf(50_000);
+      const artifacts = await extracted(bytes);
+      const kept = new Set(artifacts.flatMap((a) => a.bodyText.split(/\s*[|\n]\s*/)));
+      expect(cells.filter((c) => !kept.has(c.value))).toEqual([]);
+      expect(artifacts.flatMap((a) => a.notes ?? [])).not.toContain("cell_cap_reached");
+    }, 30_000);
+
+    it("refuses a workbook of 50,001 cells and keeps the note", async () => {
+      expect(await extract(sheetOf(50_001).bytes)).toEqual(refusedWith("cell_cap_reached"));
+    }, 30_000);
+
+    it("refuses a workbook over 2,000 cells whose scan budget ran out", async () => {
+      expect(await extract(sheetOf(LIMIT + 1, SCANNED_OUT + LAST_ROW).bytes)).toEqual(refusedWith("scan_cap_reached"));
+    }, 30_000);
+
+    it("still accepts one at 2,000 cells, with the note on every artifact", async () => {
+      const artifacts = await extracted(sheetOf(LIMIT, SCANNED_OUT + LAST_ROW).bytes);
+      expect(artifacts).toHaveLength(LIMIT);
+      expect(artifacts.every((a) => a.notes?.includes("scan_cap_reached"))).toBe(true);
+    }, 30_000);
+
+    it("refuses a workbook over 2,000 cells with sheets past the sheet cap", async () => {
+      const more = Array.from({ length: 256 }, (_, i) => ({
+        name: `xl/worksheets/sheet${i + 2}.xml`,
+        body: `<worksheet><sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData></worksheet>`,
+      }));
+      expect(await extract(sheetOf(LIMIT, "", more).bytes)).toEqual(refusedWith("sheet_cap_reached"));
+    });
+
+    it("refuses a workbook over 2,000 cells with a cell cut at the CDATA cap", async () => {
+      const cut = `<row r="9999"><c r="A9999" t="inlineStr"><is><t>x</t><t>${"<![CDATA[y]]>".repeat(129)}</t></is></c></row>`;
+      expect(await extract(sheetOf(LIMIT, cut).bytes)).toEqual(refusedWith("cdata_cap_reached"));
+    });
+  });
+
+  const heading = (text: string) => `<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`;
+  const paragraph = (text: string) => `<w:p><w:r><w:t>${text}</w:t></w:r></w:p>`;
+  /** `count` blocks, a heading every `every` blocks; each text names its own section. */
+  function docOf(count: number, every: number) {
+    const blocks = Array.from({ length: count }, (_, i) => {
+      const section = `Section ${Math.floor(i / every)}.`;
+      return { section, heading: i % every === 0, text: i % every === 0 ? section : `Text ${i} of ${section}` };
+    });
+    const xml = documentXml(blocks.map((b) => (b.heading ? heading(b.text) : paragraph(b.text))).join(""));
+    const bytes = buildStoredZip([
+      { name: "[Content_Types].xml", body: DOCX_TYPES },
+      { name: "word/document.xml", body: xml },
+    ]);
+    return { bytes, blocks };
+  }
+
+  it("keeps one artifact per paragraph at exactly 2,000 blocks", async () => {
+    const { bytes, blocks } = docOf(LIMIT, 50);
+    const artifacts = await extracted(bytes);
+    expect(artifacts).toEqual(
+      blocks.map((b, i) => ({ artifactIndex: i, bodyText: b.text, locator: { section: b.section } })),
+    );
+    await indexed(artifacts);
+  });
+
+  it.each([
+    [LIMIT + 1, 50],
+    [12_000, 40],
+  ])("a document of %i blocks keeps every paragraph under its own section only", async (count, every) => {
+    const { bytes, blocks } = docOf(count, every);
+    const chunks = await indexed(await extracted(bytes));
+    const lines = chunks.flatMap((chunk) => chunk.text.split("\n").map((text) => ({ section: chunk.section, text })));
+    expect(lines).toEqual(blocks.map((b) => ({ section: b.section, text: b.text })));
   });
 });
