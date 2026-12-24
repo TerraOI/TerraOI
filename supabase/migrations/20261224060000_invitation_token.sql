@@ -1,4 +1,4 @@
--- T-202 / T-201: an invitation needs its one-time token (#558, #624 option 2, ADR-0003 §3c).
+-- T-202 / T-201: an invitation needs its one-time token (#558, #624 option 2, ADR-0003 §3d).
 --
 -- Until now a confirmed address was enough to claim an invitation. Now the caller must also present the
 -- token from the invitation link. The server that writes the invitation creates the token and passes
@@ -22,7 +22,7 @@
 alter table public.tenant_invitations add column token_hash text
   constraint tenant_invitations_token_hash_check check (token_hash ~ '^[0-9a-f]{64}$');
 comment on column public.tenant_invitations.token_hash is
-  'SHA-256, in hex, of the one-time token in the invitation link (#558, ADR-0003 §3c). Never the token. Null only on an invitation written before tokens existed, which cannot be redeemed. No request role may read it.';
+  'SHA-256, in hex, of the one-time token in the invitation link (#558, ADR-0003 §3d). Never the token. Null only on an invitation written before tokens existed, which cannot be redeemed. No request role may read it.';
 
 -- Admins read their invitations as before, one column fewer. A column added later is not readable until
 -- it is granted.

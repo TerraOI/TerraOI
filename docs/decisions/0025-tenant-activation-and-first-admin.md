@@ -22,7 +22,7 @@ The owner decided that one control-plane function, run by the owner, activates t
 8. **`tenant_invitations.invited_by` may now be null.** Null means the control plane wrote the row. Who asked, and why, is in `toi_control.lifecycle_switch_flips`, one row per activation or reissue. That row also records the outcome (`activated` or `reissued`) and the invited address, and `lifecycle_switch_history_v1` returns both. A resume has neither.
 9. **`resume_tenant_v1` is unchanged** and still refuses a tenant in `provisioning`.
 10. **Lock order:** the pending invitations first, then the organisation row. A redemption takes them in that order, so the two wait for each other instead of ending in a deadlock.
-11. **The script prints the invitation link once** ([#558](https://github.com/TerraOI/TerraOI/issues/558), decided 2026-12-24). It makes the one-time token ([ADR-0003 §3c](0003-session-and-identity-carrier.md)), passes only the hash, and builds the link on the tenant's host that the function returns. A lost link cannot be shown again; run `--activate` again for a new one.
+11. **The script prints the invitation link once** ([#558](https://github.com/TerraOI/TerraOI/issues/558), decided 2026-12-24). It makes the one-time token ([ADR-0003 §3d](0003-session-and-identity-carrier.md)), passes only the hash, and builds the link on the tenant's host that the function returns. A lost link cannot be shown again; run `--activate` again for a new one.
 
 ## Consequences
 

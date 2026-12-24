@@ -33,7 +33,7 @@ import { isUsableTokenPair, type SessionStore, type TokenCipher } from "./sessio
  *      `redeem_invitation_v1`, which keys on `auth.uid()` and the provider-verified address in
  *      `auth.users`, so it gets the user's own token and no address. A suspended or removed row is
  *      never offered. The claim also carries the invitation's one-time token, from the cookie the
- *      invitation link left on this host (#558, ADR-0003 §3c); without it the database refuses. The claim is not taken on trust — access follows the row as it is now, and a
+ *      invitation link left on this host (#558, ADR-0003 §3d); without it the database refuses. The claim is not taken on trust — access follows the row as it is now, and a
  *      claim that throws is a failure like any other read here;
  *   5. one host-only session, then — for a recovery — the set-password surface (plan §4.2: a reset
  *      that never sets a new password is only a second magic link); otherwise the workspace or the

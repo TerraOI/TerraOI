@@ -128,7 +128,7 @@ export function InviteMemberForm({ csrfToken }: InviteMemberFormProps) {
         ) : null}
         {state.kind === "not_sent" ? (
           <p className={`${styles.status} ${styles.statusError}`} role="alert">
-            Invitation recorded, but the email was not sent. Try again.
+            Invitation recorded, but the email was not sent. Check the address and try again.
           </p>
         ) : null}
         <LiveStatus>

@@ -1,4 +1,4 @@
--- T-202 / T-201: the one-time token an invitation needs (#558, #624 option 2, ADR-0003 §3c). pgTAP slot `133`.
+-- T-202 / T-201: the one-time token an invitation needs (#558, #624 option 2, ADR-0003 §3d). pgTAP slot `133`.
 -- Migration: supabase/migrations/20261224060000_invitation_token.sql. Written first.
 --
 -- A confirmed address is no longer enough to claim an invitation: the caller must also present the token

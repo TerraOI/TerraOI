@@ -14,7 +14,7 @@ import {
 
 const TOKEN = "A".repeat(42) + "b";
 
-describe("the invitation token (#558, ADR-0003 §3c)", () => {
+describe("the invitation token (#558, ADR-0003 §3d)", () => {
   it("is 32 random bytes, and the hash is the one redeem_invitation_v1 computes", async () => {
     const first = await newInvitationToken();
     const second = await newInvitationToken();

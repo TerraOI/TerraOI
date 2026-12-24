@@ -2,7 +2,7 @@ import { clearedCookie, cookieName, isDevelopmentRuntime, parseCookieHeader, typ
 import { randomToken } from "./signed-token";
 
 /**
- * The one-time token of an invitation (#558, #624, ADR-0003 §3c).
+ * The one-time token of an invitation (#558, #624, ADR-0003 §3d).
  *
  * A confirmed address does not prove that the person was invited by link, so `redeem_invitation_v1` also
  * wants the token from the invitation email. The server that writes the invitation makes the token,
