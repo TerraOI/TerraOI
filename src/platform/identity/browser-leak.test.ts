@@ -6,7 +6,7 @@ import { handleSignOut } from "./sign-out";
 import { buildLoginView } from "./login-view";
 import { buildIdentityPorts, type FetchImpl } from "./adapters";
 import { createTokenCipher, type SessionStore, type StoredSession } from "./session-store";
-import { issueCsrfToken } from "./csrf";
+import { issueCsrfToken, issueSessionCsrfToken } from "./csrf";
 import { createLoginState } from "./login-state";
 
 /**
@@ -99,6 +99,8 @@ function portsFor(store: SessionStore, providerHalf: { sent: string[]; fetchImpl
       SUPABASE_URL: "https://synthetic.supabase.co",
       SUPABASE_ANON_KEY: "synthetic-anon-key",
       IDENTITY_RATE_LIMITER: { limit: async () => ({ success: true }) },
+      IDENTITY_IP_RATE_LIMITER: { limit: async () => ({ success: true }) },
+      IDENTITY_EMAIL_RATE_LIMITER: { limit: async () => ({ success: true }) },
     },
     { fetchImpl: providerHalf.fetchImpl },
   );
@@ -195,7 +197,7 @@ describe("no Supabase token reaches the browser on the sign-in routes (#37 hard 
     const sessionCookie = signIn.headers.getSetCookie().find((cookie) => cookie.startsWith("__Host-toi_session=")) as string;
     const cookieHeader = sessionCookie.split(";")[0] as string;
 
-    const csrf = await issueCsrfToken({ host: HOST, secret: SECRET, now: NOW });
+    const csrf = (await issueSessionCsrfToken({ host: HOST, secret: SECRET, now: NOW, cookieHeader })) as string;
     const response = await handleSignOut({
       request: new Request(`https://${HOST}/auth/sign-out`, {
         method: "POST",

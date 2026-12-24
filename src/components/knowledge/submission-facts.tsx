@@ -1,4 +1,5 @@
 import type { KnowledgeSubmissionItem } from "@/platform/knowledge/submission-list";
+import type { CitedSourceKind, CitedSourceName, KnowledgeSubmissionNames } from "@/platform/knowledge/submission-names";
 import { dataClassLabel } from "@/platform/forms/template-schema";
 
 import styles from "./submission-queue.module.css";
@@ -20,12 +21,54 @@ function utcLabel(iso: string): string {
   return `${utc.slice(0, 10)} ${utc.slice(11, 16)} UTC`;
 }
 
+const SOURCE_KIND_LABEL: Record<CitedSourceKind, string> = {
+  upload: "Uploaded source",
+  note: "Note",
+  form_submission: "Form submission",
+  connector: "Connected source",
+};
+
 /**
- * What the list read returned about one submission, and nothing looked up (T-302, ADR-0017). Ids stay
- * ids: the project, the author and the cited versions have no name in the read, and resolving one here
- * could name a source the reader may not see. The submitted text is untrusted: plain text only.
+ * A cited version as the names read returned it (#824, ADR-0021). The title is shown only when the
+ * caller may read that source. There is no link: the citation-open route does not exist (#556).
  */
-export function SubmissionFacts({ item }: { item: KnowledgeSubmissionItem }) {
+function CitedVersion({ id, cited }: { id: string; cited: CitedSourceName | undefined }) {
+  if (cited === undefined || !cited.readable) {
+    return <li>Source not available to you ({id})</li>;
+  }
+  const title = cited.sourceTitle ?? SOURCE_KIND_LABEL[cited.sourceKind];
+  return (
+    <li dir="auto">
+      {title}, version {cited.versionNumber}
+    </li>
+  );
+}
+
+function projectLabel(item: KnowledgeSubmissionItem, names: KnowledgeSubmissionNames | null | undefined): string {
+  if (item.projectId === null) return "Whole workspace";
+  if (names === undefined) return `Project id ${item.projectId}`;
+  return names?.projectName ?? `Project name unavailable (${item.projectId})`;
+}
+
+function authorLabel(authorUserId: string, names: KnowledgeSubmissionNames | null | undefined): string {
+  if (names === undefined) return `User id ${authorUserId}`;
+  return names?.authorName ?? `Name not available (user id ${authorUserId})`;
+}
+
+/**
+ * What the list read and the names read returned about one submission (T-302, ADR-0017, ADR-0021).
+ * `names` is `undefined` when the names read was not available, and the ids stay ids. `null` means the
+ * names read answered and had nothing for this submission. Names and titles are untrusted data: plain
+ * text only.
+ */
+export function SubmissionFacts({
+  item,
+  names,
+}: {
+  item: KnowledgeSubmissionItem;
+  names?: KnowledgeSubmissionNames | null;
+}) {
+  const cited = new Map((names?.citedSources ?? []).map((source) => [source.sourceVersionId, source]));
   return (
     <>
       <dl className={styles.facts}>
@@ -34,28 +77,28 @@ export function SubmissionFacts({ item }: { item: KnowledgeSubmissionItem }) {
         <dt>Collection</dt>
         <dd>{item.collectionName}</dd>
         <dt>Project</dt>
-        <dd>{item.projectId === null ? "Whole workspace" : `Project id ${item.projectId}`}</dd>
+        <dd dir="auto">{projectLabel(item, names)}</dd>
         <dt>Data class when submitted</dt>
         <dd>{dataClassLabel(item.dataClass)}</dd>
         {item.authorUserId === null ? null : (
           <>
             <dt>Author</dt>
-            <dd>User id {item.authorUserId}</dd>
+            <dd dir="auto">{authorLabel(item.authorUserId, names)}</dd>
           </>
         )}
         <dt>Submitted</dt>
         <dd>
           <time dateTime={item.createdAt}>{utcLabel(item.createdAt)}</time>
         </dd>
-        <dt>Cited source version ids</dt>
+        <dt>{names === undefined ? "Cited source version ids" : "Cited sources"}</dt>
         <dd>
           {item.citedSourceVersionIds.length === 0 ? (
             "None"
           ) : (
             <ul className={styles.ids}>
-              {[...new Set(item.citedSourceVersionIds)].map((id) => (
-                <li key={id}>{id}</li>
-              ))}
+              {[...new Set(item.citedSourceVersionIds)].map((id) =>
+                names === undefined ? <li key={id}>{id}</li> : <CitedVersion key={id} id={id} cited={cited.get(id)} />,
+              )}
             </ul>
           )}
         </dd>

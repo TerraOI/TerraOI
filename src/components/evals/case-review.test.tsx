@@ -146,7 +146,7 @@ describe("CaseReview (T-303)", () => {
     expect(alert.textContent).toContain("could not be saved");
   });
 
-  describe("focus after a failed decision (#836)", () => {
+  describe("focus after a decision (#836, #874)", () => {
     /** A decision that has not answered yet. Disabled controls lose focus at the next frame, as in a browser. */
     function heldDecision() {
       let answer: (outcome: CaseReviewOutcome) => void = () => undefined;
@@ -210,6 +210,42 @@ describe("CaseReview (T-303)", () => {
         decision.answer({ ok: false, message: "Not now." });
         await screen.findByRole("alert");
         await waitFor(() => expect(button("Approve").disabled).toBe(false));
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(document.activeElement).toBe(elsewhere);
+      } finally {
+        elsewhere.remove();
+      }
+    });
+
+    it.each([
+      ["Approve", "Approved."],
+      ["Reject", "Rejected."],
+    ])("moves focus to the confirmation when %s succeeds and focus is on the page body", async (name, message) => {
+      const decision = heldDecision();
+      fireEvent.change(screen.getByLabelText("Reason for rejecting"), { target: { value: "Wrong section cited" } });
+      button(name).focus();
+      fireEvent.click(button(name));
+      await focusLost();
+      decision.answer({ ok: true });
+      const confirmation = await screen.findByText(message);
+      await waitFor(() => expect(document.activeElement).toBe(confirmation));
+      // Announced once: by the one status region, with no alert or second region of its own.
+      expect(screen.getAllByRole("status")).toHaveLength(1);
+      expect(screen.getByRole("status").contains(confirmation)).toBe(true);
+      expect(confirmation.getAttribute("role")).toBeNull();
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
+
+    it("never takes focus from where the reviewer moved it when the decision succeeds", async () => {
+      const decision = heldDecision();
+      const elsewhere = document.body.appendChild(document.createElement("input"));
+      try {
+        button("Approve").focus();
+        fireEvent.click(button("Approve"));
+        await focusLost();
+        elsewhere.focus();
+        decision.answer({ ok: true });
+        await screen.findByText("Approved.");
         await new Promise((resolve) => setTimeout(resolve, 0));
         expect(document.activeElement).toBe(elsewhere);
       } finally {

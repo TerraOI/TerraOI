@@ -106,6 +106,9 @@ A box left open is not yet proven in full.
       no approved case for one expert, the nightly reports `unavailable` naming each missing item and exits 0;
       the stand-in Vitest command is not run; the summary step never writes "passed". No existing assertion is
       loosened
+- [ ] failure (#875): when a provider outside the case's clearance was used, the run is recorded as `failed` with its
+      attempts and no results, and the clearance error still reaches the caller, even if recording the audit
+      fails too — `E/run-and-persist-clearance.test.ts`
 - [ ] positive (#474): once the live asker is wired, the nightly calls `runExpertEvalAndPersist` for each expert
       and its summary reports `measured` with the §14.1 table, or `failed` on a harness or infrastructure error
 
