@@ -3,6 +3,25 @@
 Lane: 2 · Week: 2 · Protected: yes (`workers/`, `localbox/`, `supabase/migrations/`, `src/app/api/jobs/`) · Depends on: T-111 (merged as #12), T-112 (merged as #32 + #54), T-115 (a–d on `main`, see its packet) · Status: in progress (wyuinline, handed back from wyu610 by the owner on 2026-12-22; wyu610 held it from 2026-12-03; open: [#398](https://github.com/TerraOI/TerraOI/pull/398), [#399](https://github.com/TerraOI/TerraOI/pull/399), [#400](https://github.com/TerraOI/TerraOI/pull/400), [#402](https://github.com/TerraOI/TerraOI/pull/402); #314, #359, #375, #376 and #381 merged; work before the wyu610 period also by wyuinline) — PR-1 [#149](https://github.com/TerraOI/TerraOI/pull/149) and PR-2 [#158](https://github.com/TerraOI/TerraOI/pull/158) on `main`. **PR-3 Cut A** [#225](https://github.com/TerraOI/TerraOI/pull/225): JOB_DB + `/api/jobs/{lease,renew,complete,abort}`. **PR-3 Cut B** [#228](https://github.com/TerraOI/TerraOI/pull/228): object-url + `ObjectUrlMint`. **PR-3 Cut C** [#230](https://github.com/TerraOI/TerraOI/pull/230): cron `scheduled()` + localbox runbook. **PR-3 Cut D** [#231](https://github.com/TerraOI/TerraOI/pull/231): outbox dispatch. **PR-3 Cut E** [#238](https://github.com/TerraOI/TerraOI/pull/238): `resolveCloudExtractor` → T-212 (stacks on #231, merges #224). **PR-3 Cut F** [#281](https://github.com/TerraOI/TerraOI/pull/281): local-box `BoxExtractorPort` (`localbox/box-extractor.ts`) — unavailable / `OCR_COMMAND` shell adapter / test double. **PR-3 Cut G** [#283](https://github.com/TerraOI/TerraOI/pull/283): `localbox/cli.ts` OWNER entry for the OCR pull loop. Staging evidence owed (T-004 §20.8). Design: [ADR-0005](../decisions/0005-ocr-job-api-and-artifact-home.md), [ADR-0011](../decisions/0011-object-bytes-for-the-extraction-workers.md).
 Plan refs: §7.2 (extraction executors), §13 (local box in the topology), §7.5, §16 (Forms/OCR row); F12, F32
 
+## Supervisor rulings to apply (2026-12-24)
+- **Two more faults that must not cancel good documents** ([#550](https://github.com/TerraOI/TerraOI/issues/550), second
+  answer; ADR-0011 amendment of 2026-12-24). A lease check that throws is temporary: the same generic 503, one closed
+  reason in the extraction Worker's log. An engine that exits 0 with empty or unreadable output counts towards #646's
+  three failures; the job still ends as `quality_failed`.
+
+## Supervisor rulings to apply (2026-12-23)
+- **A box without a working OCR engine** ([#646](https://github.com/TerraOI/TerraOI/issues/646)): the box exits 1
+  before any lease when `OCR_COMMAND` is empty. A spawn error, exit 126 or 127 off Windows, or the reserved exit 69
+  on any system means the engine is unavailable: no abort, an `engine_unavailable` event, exit 2. Any other non-zero
+  exit, a timeout or too much output ends the job as `quality_failed`, and three in a row with no success between
+  stop the loop with exit 2.
+- **A lost lease does not stop the box** ([#676](https://github.com/TerraOI/TerraOI/issues/676)): the loop discards
+  that job, waits the normal interval and goes on. It neither counts towards #646's three failures nor resets them.
+  `--once` still exits 2.
+- **A Storage or database fault that may pass** ([#550](https://github.com/TerraOI/TerraOI/issues/550), ADR-0011
+  amendment of 2026-12-23): `/api/jobs/object-url` answers the generic 503, so the box leaves the lease to expire.
+  A permanent refusal keeps `{ found: false }`.
+
 ## Supervisor rulings to apply (2026-12-05)
 - **R-2, lease token** ([#299 ruling](https://github.com/TerraOI/TerraOI/issues/299), [FAQ-0028](../FAQ.md)): port #291's `20261125150000_lease_token_column_privilege.sql` under a **new** timestamp after every migration on `main` and in the open queue, adding an explicit `revoke select (lease_token)`; `lease_fence` stays readable. pgTAP `has_column_privilege` false in `045_ingestion_jobs.test.sql`. The port comes from this packet, never from a T-402 PR.
 - **Low OCR confidence** ([#445 ruling](https://github.com/TerraOI/TerraOI/issues/445), [FAQ-0029](../FAQ.md)): 0.6 stays. `localbox/README.md` gains one sentence: the site wrapper maps its engine's score onto 0..1 so that 0.6 means "a reviewer should look". What the note does is T-213's.

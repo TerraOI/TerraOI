@@ -13,12 +13,29 @@ vi.mock("cloudflare:workers", () => ({
   },
 }));
 
-import ExtractionWorker from "./object-url-entrypoint";
+import ExtractionWorker, { ObjectUrlMint } from "./object-url-entrypoint";
 
 const CTX = { waitUntil: () => undefined };
 
 afterEach(() => {
   vi.restoreAllMocks();
+});
+
+describe("ObjectUrlMint.mintObjectUrl (#550)", () => {
+  it("logs why it could not mint as one closed line, and tells the caller only that it may pass", async () => {
+    const written = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const args = {
+      tokenHash: "a".repeat(64),
+      jobId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      leaseToken: "synthetic-lease",
+      fence: 1,
+    };
+
+    const result = await new ObjectUrlMint(CTX, {}).mintObjectUrl(args);
+
+    expect(result).toEqual({ ok: false, temporary: true });
+    expect(written.mock.calls).toEqual([['{"kind":"object_url_unavailable","reason":"job_db_unbound"}']]);
+  });
 });
 
 describe("ExtractionWorker.scheduled (#170 cron)", () => {

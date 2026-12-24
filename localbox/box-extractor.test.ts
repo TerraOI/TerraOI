@@ -215,6 +215,17 @@ describe("localbox/box-extractor.ts — BoxExtractorPort (T-211 PR-3f)", () => {
     expect(JSON.stringify(result)).not.toContain("ETIMEDOUT");
   });
 
+  it("a spawn error event is an unavailable engine, not a failed document, and leaks no detail (#646)", async () => {
+    const child = nextFakeChild();
+    const pending = createCommandBoxExtractor({ commandFromEnv: () => "ocr-engine" }).extract({
+      bytes: new Uint8Array([1]),
+      mediaType: "image/png",
+      sourceVersionId: VERSION_ID,
+    });
+    child.emit("error", Object.assign(new Error("spawn /bin/sh ENOENT"), { code: "ENOENT" }));
+    await expect(pending).resolves.toEqual({ ok: false, engineUnavailable: true });
+  });
+
   it("asPullLoopExtractor maps engine success and abort into the pull-loop shape", async () => {
     const engine: BoxExtractorPort = createFixedBoxExtractor({ ok: true, artifacts: ONE_ARTIFACT });
     const loop = asPullLoopExtractor(engine);

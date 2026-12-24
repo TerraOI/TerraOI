@@ -63,6 +63,7 @@ const FAILURE_STATUS: Record<SubmissionRpcFailureKind, number> = {
   constraint: 409,
   rejected: 409,
   audience_refused: 409,
+  retry_id_reused: 409,
   backend_failure: 503,
   not_configured: 503,
 };

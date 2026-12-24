@@ -122,6 +122,8 @@ export function createPostmarkTransport(options: PostmarkTransportOptions): Emai
         Subject: request.subject,
         TextBody: request.text,
         MessageStream: stream,
+        // Tracked links go through Postmark's host. Ours must open on the tenant's own (#64, #558).
+        TrackLinks: "None",
       };
       if (request.html !== undefined) payload.HtmlBody = request.html;
       if (request.replyTo !== undefined) payload.ReplyTo = request.replyTo;

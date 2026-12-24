@@ -4,9 +4,19 @@ import {
   mintObjectUrl,
   type MintObjectUrlArgs,
   type MintObjectUrlEnv,
+  type MintObjectUrlEvent,
   type MintObjectUrlResult,
 } from "./mint-object-url";
 import { runScheduledTick, type ScheduledEnv, type ScheduledEvent } from "./scheduled";
+
+/**
+ * One JSON line per event. The cron has no caller to answer to, and the mint tells its caller only that
+ * a refusal may pass (#550), so this line is the only way the cause is ever seen. Both event types are
+ * closed vocabulary, counts and uuids: nothing here can write a URL, a credential or document words.
+ */
+function logEvent(event: ScheduledEvent | MintObjectUrlEvent): void {
+  console.log(JSON.stringify(event));
+}
 
 /**
  * Named RPC entrypoint for the app Worker's service binding (#170 / ADR-0011).
@@ -15,20 +25,11 @@ import { runScheduledTick, type ScheduledEnv, type ScheduledEvent } from "./sche
  */
 export class ObjectUrlMint extends WorkerEntrypoint<MintObjectUrlEnv> {
   async mintObjectUrl(args: MintObjectUrlArgs): Promise<MintObjectUrlResult> {
-    return mintObjectUrl(args, this.env);
+    return mintObjectUrl(args, this.env, { log: logEvent });
   }
 }
 
 type ExtractionEnv = MintObjectUrlEnv & ScheduledEnv;
-
-/**
- * One JSON line per tick event. The cron has no caller to answer to, so this line is the only way a
- * stage that cannot run, or a job that was aborted, is ever seen. A `ScheduledEvent` is closed
- * vocabulary, counts and uuids: nothing here can write a URL, a credential or document words.
- */
-function logTickEvent(event: ScheduledEvent): void {
-  console.log(JSON.stringify(event));
-}
 
 /**
  * Default export: no public HTTP; cron drives outbox dispatch then pull (#170 / #99).
@@ -41,6 +42,6 @@ export default class ExtractionWorker extends WorkerEntrypoint<ExtractionEnv> {
   }
 
   async scheduled(): Promise<void> {
-    await runScheduledTick(this.env, { log: logTickEvent });
+    await runScheduledTick(this.env, { log: logEvent });
   }
 }

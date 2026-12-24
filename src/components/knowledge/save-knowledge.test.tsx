@@ -114,7 +114,7 @@ describe("the draft keeps what the answer says about itself", () => {
     const shown = within(heading.closest("details") as HTMLElement).getAllByRole("listitem", { hidden: true }).map((item) => item.textContent ?? "");
     expect(shown).toHaveLength(3);
     const status = screen.getByText(qualified.summary).nextElementSibling?.firstElementChild?.textContent ?? "";
-    expect(status).toMatch(/Partly answered/);
+    expect(status).toBe("Partly answered: see the notes below");
     const lines = submissionDraft(qualified).split("\n");
     expect(lines[0]).toBe(status);
     // The heading, then exactly the lines under it in the chat, in the chat's order.
@@ -413,6 +413,27 @@ describe("submitting", () => {
     const [first, second] = calls.to(SUBMIT_URL);
     expect(first?.proposedText).toBe(second?.proposedText);
     expect(second?.retryId).toEqual(expect.any(String));
+    expect(second?.retryId).not.toBe(first?.retryId);
+  });
+
+  it("says a reused retry id was not saved, without blaming the audience, and sends a new id next (#886)", async () => {
+    const calls = stub({ submit: [() => failure(409, "retry_id_reused"), created] });
+    await open();
+    chooseSite();
+    const before = text().value;
+    fireEvent.click(submitButton());
+    const shown = await alertText();
+    expect(shown).toBe(SAVE_MESSAGE.retryIdReused);
+    expect(shown).toMatch(/not saved/);
+    expect(shown).not.toMatch(/audience|secret-detail/);
+    // The audience is not in question: it is not read again and stays chosen, and the text stays.
+    expect(calls.to(AUDIENCES_URL)).toHaveLength(1);
+    expect(text().value).toBe(before);
+    fireEvent.click(submitButton());
+    await screen.findByText(SAVE_MESSAGE.saved);
+    const [first, second] = calls.to(SUBMIT_URL);
+    expect(second?.retryId).toEqual(expect.any(String));
+    expect(second).toEqual({ ...first, retryId: second?.retryId });
     expect(second?.retryId).not.toBe(first?.retryId);
   });
 

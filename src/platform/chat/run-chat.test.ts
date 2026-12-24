@@ -1,8 +1,10 @@
+import { createHash } from "node:crypto";
+
 import { describe, expect, it, vi } from "vitest";
 
 import { ChatRequest, ProgressEvent, type ProgressEvent as ProgressEventValue } from "@/contracts/chat";
 import type { EvidencePackEntry } from "@/platform/agents/compose";
-import { answerFingerprint, createInMemoryRunAuditStore, type RunAuditStore } from "@/platform/audit/run-audit";
+import { createInMemoryRunAuditStore, type RunAuditStore } from "@/platform/audit/run-audit";
 import { answered, failed, fakeAdapter } from "@/platform/gateway/gateway-fixtures";
 
 import {
@@ -182,6 +184,8 @@ function harness(
     run: (req?: ChatRequest) => runChat({ context: contextFor(), request: req ?? request() }, deps),
   };
 }
+
+const digestOf = (answer: unknown) => createHash("sha256").update(JSON.stringify(answer)).digest("hex");
 
 function answerFrame(frames: readonly ChatFrame[]): Extract<ChatFrame, { kind: "answer" }> {
   const last = frames.at(-1);
@@ -814,8 +818,8 @@ describe("the run audit: chat commits once, after verification and before the an
       refusalMarker: null,
     });
     expect(committed[0]?.attempts).toHaveLength(2);
-    expect(committed[0]?.answerFingerprint).toMatch(/^[A-Za-z0-9:_-]{1,128}$/);
-    // The audit keeps a fingerprint, never the answer.
+    // The answer that is stored is the one that was committed (#628), and the audit keeps its digest only.
+    expect(committed[0]?.answerDigest).toBe(digestOf(h.store.completed[0]));
     expect(JSON.stringify(committed[0])).not.toContain(COMPOSED_PHRASE);
 
     // Exactly one `delivered` record, after the answer was stored.
@@ -855,7 +859,7 @@ describe("the run audit: chat commits once, after verification and before the an
     expect(h.adapterCalls()).toBe(1);
   });
 
-  it("the commit carries the facts of the run: skipped providers, verifier route, matrix revision, class and fingerprint", async () => {
+  it("the commit carries the facts of the run: skipped providers, verifier route, matrix revision, class and digest", async () => {
     const h = harness({
       packs: [packOf(CHUNK_ONE, SOURCE_VERSION_PUBLIC, CHUNK_TEXT, "client_confidential")],
       scripts: {
@@ -877,7 +881,7 @@ describe("the run audit: chat commits once, after verification and before the an
         verifierRoute: outcome.audit.verifierRoute,
         matrixRevision: "7",
         dataClass: "client_confidential",
-        answerFingerprint: answerFingerprint(JSON.stringify(h.store.completed[0])),
+        answerDigest: digestOf(h.store.completed[0]),
       }),
     ]);
     // The gateway appended the compose attempt before it returned the text, and chat stated it again.
@@ -1044,6 +1048,17 @@ describe("the run audit: chat commits once, after verification and before the an
       expect.objectContaining({ answerStatus: "unavailable", refusalMarker: "provider_unavailable", attempts: [] }),
     ]);
     expect(h.audit.of("outcome").map((write) => write.detail)).toEqual(["delivered"]);
+  });
+
+  it("with no audit store bound, a question nothing answers is stored as a claim-free `unavailable` (#628)", async () => {
+    // The database stores nothing else without an audit commit, so `refused` would be lost there.
+    const h = harness({ packs: [] });
+    h.deps.runAudit = null;
+    const outcome = await h.run();
+
+    expect(outcome).toMatchObject({ kind: "delivered", status: "unavailable", persisted: true });
+    expect(h.store.completed).toEqual([expect.objectContaining({ status: "unavailable", refusalKey: "unavailable", claims: [] })]);
+    expect(h.audit.writes).toEqual([]);
   });
 
   it("an audit call is given five seconds by default (#810 N5)", async () => {

@@ -10,6 +10,7 @@ const ORG = "11111111-1111-4111-8111-111111111111";
 const ORG_B = "22222222-2222-4222-8222-222222222222";
 const USER = "00000000-0000-4000-8000-0000000000a1";
 const ROLE = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const TOKEN_HASH = "a".repeat(64);
 const PROJECT = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 const TOKEN = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.payload.sig";
 /** Synthetic publishable key for tests: not a real key, not JWT-shaped (#366 ruling, FAQ-0027). */
@@ -287,6 +288,7 @@ describe("createAdminRpcClient (T-202)", () => {
         accessToken: TOKEN,
         email: "  Field.Tech@Company1.TEST ",
         roleId: ROLE,
+        tokenHash: TOKEN_HASH,
       }),
     ).resolves.toEqual({ ok: true });
     expect(calls).toHaveLength(1);
@@ -295,6 +297,7 @@ describe("createAdminRpcClient (T-202)", () => {
       p_organisation_id: ORG,
       p_email: "field.tech@company1.test",
       p_role_id: ROLE,
+      p_token_hash: TOKEN_HASH,
     });
     expect(JSON.stringify(calls[0]?.body)).not.toContain(ORG_B);
   });
@@ -311,6 +314,7 @@ describe("createAdminRpcClient (T-202)", () => {
       accessToken: TOKEN,
       email: "not-an-address",
       roleId: ROLE,
+      tokenHash: TOKEN_HASH,
     });
     expect(outcome).toEqual({
       ok: false,
@@ -441,7 +445,7 @@ describe("duplicate key copy (23505, T-202)", () => {
     const role = { ...AUTH, userId: USER, roleId: ROLE };
     const member = { ...AUTH, projectId: PROJECT, userId: USER };
     for (const outcome of [
-      await client.inviteMember({ ...AUTH, email: "field.tech@company1.test", roleId: ROLE }),
+      await client.inviteMember({ ...AUTH, email: "field.tech@company1.test", roleId: ROLE, tokenHash: TOKEN_HASH }),
       await client.grantMembershipRole(role),
       await client.revokeMembershipRole(role),
       await client.addProjectMember(member),

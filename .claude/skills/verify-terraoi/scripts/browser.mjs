@@ -33,22 +33,26 @@ export async function openBrowser({ host, port }, { width = 1280, height = 900 }
   const profile = mkdtempSync(path.join(tmpdir(), "verify-terraoi-"));
   const chrome = spawn(chromePath(), [
     "--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run",
-    // The certificate is made at launch, and every other name fails to resolve: nothing leaves this machine.
-    "--ignore-certificate-errors",
+    // The certificate is made at launch, and every other name fails to resolve. Host rules do not apply to names
+    // handed to a proxy, so without --no-proxy-server a machine that has one could reach the live site.
+    "--ignore-certificate-errors", "--no-proxy-server",
     `--host-resolver-rules=MAP ${host}:443 127.0.0.1:${port},MAP ${TURNSTILE_HOST}:443 127.0.0.1:${port},MAP * ~NOTFOUND,EXCLUDE 127.0.0.1`,
     "about:blank",
   ], { stdio: "ignore" });
   const gone = new Promise((ok) => chrome.once("exit", ok));
 
   const close = async () => {
-    await send("Browser.close").catch(() => {});
+    await Promise.race([send("Browser.close").catch(() => {}), gone]);
     await Promise.race([gone, sleep(5000)]);
     if (chrome.exitCode === null) chrome.kill();
+    await Promise.race([gone, sleep(2000)]);
     // Windows can hold a file for a while after Chrome ends. A leftover profile must not fail a journey.
     try { rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }); } catch { console.log(`could not delete ${profile}: delete it later`); }
   };
 
   let send = async () => {};
+  // An interrupted run still ends its Chrome and deletes the profile.
+  for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, () => close().finally(() => process.exit(130)));
   try {
     const portFile = path.join(profile, "DevToolsActivePort");
     for (let i = 0; !existsSync(portFile) || !readFileSync(portFile, "utf8").includes("\n"); i++) {

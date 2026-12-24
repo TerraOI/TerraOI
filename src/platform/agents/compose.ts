@@ -22,6 +22,7 @@ import {
   type AttemptRecord,
   type GatewayDeps,
   type GatewayRunAuditMeta,
+  type GatewayUnavailableReason,
 } from "@/platform/gateway/call";
 import { selectModelRoute, type RouteDecision } from "@/platform/gateway/route";
 import {
@@ -216,6 +217,8 @@ export interface ComposeAudit {
   verifyAttempts: AttemptRecord[];
   /** A compose or verify reservation was refused by the budget ledger (#810 E2). Audit-only. */
   budgetRefused?: boolean;
+  /** Why the first compose call gave no answer, so the turn is `unavailable`. Audit-only. */
+  composeFailure?: GatewayUnavailableReason;
 }
 
 /** `Answer.summary`'s maximum length (`src/contracts/answer.ts`), in UTF-16 units as Zod counts. */
@@ -618,6 +621,7 @@ export async function composeAnswer(
       // First pass unavailable → employee-visible unavailable. A retry that cannot compose leaves the
       // prior pass-2 refusal path (nothing survived verification) rather than renaming it.
       if (composedParsed === null) {
+        if (!composed.ok) audit.composeFailure = composed.reason;
         return {
           answer: Answer.parse({
             ...safeAnswerBase(input, dataClass),

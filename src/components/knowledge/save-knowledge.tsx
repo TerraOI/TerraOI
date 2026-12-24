@@ -39,6 +39,8 @@ export const SAVE_MESSAGE = {
     "This was not saved: that audience is not allowed for this answer now. Its sources or data class may rule it out. Choose another one.",
   notAccepted:
     "This was not saved: that audience did not accept it. Its collection may not be cleared for this answer's data class. Choose another one.",
+  retryIdReused:
+    "This was not saved: the service took it for a different, earlier save. Your text is still here. Submit it again to send it as a new save.",
   invalid: "This was not saved. Check the text, or shorten it, and try again.",
   refusedUnexplained:
     "This was not saved: the service refused it, and the reason could not be checked. Your text is still here. Please try again.",
@@ -55,7 +57,7 @@ export const SAVE_MESSAGE = {
  * The chat answer's own words for a partial answer and for what it does not cover (`chat-panel.tsx`).
  * A test compares them with the rendered answer, so a change there fails until it is made here too.
  */
-const PARTIAL_LABEL = "Partly answered — some of it was withheld";
+const PARTIAL_LABEL = "Partly answered: see the notes below";
 const NOT_COVERED_LABEL = "What this answer does not cover";
 
 /**
@@ -279,10 +281,10 @@ export function SaveKnowledge({ answer, draft, onDraftChange }: SaveKnowledgePro
     const payload = JSON.stringify(save);
     const retryId = retryIdFor(payload);
     let response: Response;
-    let body: { submissionId?: unknown } | null;
+    let body: { submissionId?: unknown; error?: { code?: unknown } } | null;
     try {
       response = await post(SUBMISSIONS_ENDPOINT, { ...save, retryId });
-      body = (await response.json().catch(() => null)) as { submissionId?: unknown } | null;
+      body = (await response.json().catch(() => null)) as typeof body;
     } catch {
       return { ok: false, message: SAVE_MESSAGE.unconfirmed };
     }
@@ -291,6 +293,10 @@ export function SaveKnowledge({ answer, draft, onDraftChange }: SaveKnowledgePro
       return { ok: true };
     }
     if (response.status === 401) return { ok: false, message: SAVE_MESSAGE.signedOut };
+    if (response.status === 409 && body?.error?.code === "retry_id_reused") {
+      settleRetry(payload); // the next submit is a new attempt, with a new id (#886)
+      return { ok: false, message: SAVE_MESSAGE.retryIdReused };
+    }
     if (response.status === 403 || response.status === 409) return { ok: false, message: await explainRefusal(audienceId) };
     if (response.status >= 400 && response.status < 500) return { ok: false, message: SAVE_MESSAGE.invalid };
     return { ok: false, message: SAVE_MESSAGE.unconfirmed };

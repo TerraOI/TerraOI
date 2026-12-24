@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ROUTED_HOST_HEADER } from "@/platform/tenancy/page-host";
 
+import { buildIdentityPorts, type FetchImpl } from "./adapters";
 import { issueCsrfToken, issueSessionCsrfToken } from "./csrf";
 import { issueSession, SESSION_COOKIE_BASE } from "./session";
 import { createUserSessionRevoker, type SessionSql } from "./session-db";
@@ -63,7 +64,8 @@ interface Harness {
   ports: SetPasswordPorts;
   store: SessionStore & { rows: Map<string, StoredSession> };
   updates: Array<{ accessToken: string; password: string }>;
-  updateResult: "updated" | "rejected";
+  updateResult: "updated" | "rejected" | "refused";
+  /** The save ends without an answer. */
   boom: boolean;
   /** Every revocation call, and what each one answers in turn ("ran" once the list is used up). */
   revocations: Array<{ userId: string; host: string; now: number }>;
@@ -166,6 +168,7 @@ async function post(input: {
   origin?: string | null;
   cookie?: string | null;
   now?: number;
+  scheme?: "http" | "https";
   configure?: (h: Harness) => void;
 } = {}) {
   const h = await harness();
@@ -188,7 +191,7 @@ async function post(input: {
   }
 
   const response = await handleSetPassword({
-    request: new Request(`https://${HOST_A}/auth/set-password`, {
+    request: new Request(`${input.scheme ?? "https"}://${HOST_A}/auth/set-password`, {
       method: "POST",
       headers,
       body: params.toString(),
@@ -371,19 +374,20 @@ describe("handleSetPassword (POST /auth/set-password)", () => {
     expect(withoutGrant.h.updates).toHaveLength(0);
   });
 
-  it("a provider rejection or outage stays on the set-password surface", async () => {
+  it("a provider that clearly refuses the save leaves the user on the set-password surface", async () => {
     const rejected = await post({ configure: (s) => { s.updateResult = "rejected"; } });
     expect(locationOf(rejected.response).pathname).toBe(SET_PASSWORD_PATH);
     expect(outcomeOf(rejected.response)).toBe("rejected");
 
-    const boom = await post({ configure: (s) => { s.boom = true; } });
-    expect(outcomeOf(boom.response)).toBe("unavailable");
+    const refused = await post({ configure: (s) => { s.updateResult = "refused"; } });
+    expect(locationOf(refused.response).pathname).toBe(SET_PASSWORD_PATH);
+    expect(outcomeOf(refused.response)).toBe("unavailable");
   });
 });
 
 // #626: until the new password is saved the old one still signs in, so the revocation done when the
 // link was opened is not enough. It runs again once the password is saved, and takes this session too.
-describe("set-password revokes every session once the password is saved (#626)", () => {
+describe("set-password revokes every session once the password is, or may be, saved (#626, #916)", () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
@@ -428,7 +432,7 @@ describe("set-password revokes every session once the password is saved (#626)",
 
   it.each([
     ["rejected", (s: Harness) => { s.updateResult = "rejected"; }],
-    ["unavailable", (s: Harness) => { s.boom = true; }],
+    ["unavailable", (s: Harness) => { s.updateResult = "refused"; }],
   ] as const)("a password update that ends as %s revokes nothing further", async (outcome, configure) => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const { response, h, live } = await submit(configure);
@@ -456,6 +460,76 @@ describe("set-password revokes every session once the password is saved (#626)",
     expectSignedOut(response);
     // The whole line: no user id, address, token or database message.
     expect(errors.mock.calls).toEqual([["set-password failed", { host: HOST_A, step: "session_revocation" }]]);
+  });
+
+  // #916: the password may have been saved, so this ends like a save, but never says which it was.
+  it.each([
+    ["at once", [], ["update", "revoke"]],
+    ["on the retry", ["throw"], ["update", "revoke", "revoke"]],
+  ] as const)("a save with no clear answer signs the user out everywhere (revocation runs %s)", async (_when, answers, order) => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { response, h, live } = await submit((s) => { s.boom = true; s.revokeAnswers = [...answers]; });
+    expect(h.order).toEqual(order);
+    expect(live).toBe(0);
+    expect(response.headers.get("location")).toBe(`https://${HOST_A}/login?outcome=unavailable`);
+    expectSignedOut(response);
+    expect(errors.mock.calls).toEqual([["set-password failed", { host: HOST_A, step: "updatePassword" }]]);
+  });
+
+  it("a save with no clear answer whose revocation fails twice logs both and still clears the cookies", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { response, h } = await submit((s) => { s.boom = true; s.revokeAnswers = ["throw", "false"]; });
+    expect(h.order).toEqual(["update", "revoke", "revoke"]);
+    expect(response.headers.get("location")).toBe(`https://${HOST_A}/login?outcome=unavailable`);
+    expectSignedOut(response);
+    expect(errors.mock.calls).toEqual([
+      ["set-password failed", { host: HOST_A, step: "updatePassword" }],
+      ["set-password failed", { host: HOST_A, step: "session_revocation" }],
+    ]);
+  });
+
+  // The real adapter decides which Supabase answers are clear, so these go through it.
+  const status = (code: number): FetchImpl => async () => ({ ok: code < 300, status: code, json: async () => ({}), text: async () => "{}" });
+  const fails = (error: Error): FetchImpl => async () => { throw error; };
+  const LOGIN_UNAVAILABLE = "/login?outcome=unavailable";
+  const FORM_REJECTED = `${SET_PASSWORD_PATH}?outcome=rejected`;
+  const FORM_UNAVAILABLE = `${SET_PASSWORD_PATH}?outcome=unavailable`;
+
+  it.each([
+    ["a timeout", fails(new DOMException("timed out", "TimeoutError")), LOGIN_UNAVAILABLE, 0],
+    ["a network error", fails(new TypeError("fetch failed")), LOGIN_UNAVAILABLE, 0],
+    ["a 500", status(500), LOGIN_UNAVAILABLE, 0],
+    ["a 503", status(503), LOGIN_UNAVAILABLE, 0],
+    ["a 504", status(504), LOGIN_UNAVAILABLE, 0],
+    ["a 400", status(400), FORM_REJECTED, 2],
+    ["a 422", status(422), FORM_REJECTED, 2],
+    // Not named by the ruling: as before it.
+    ["a 401", status(401), FORM_UNAVAILABLE, 2],
+    ["a 403", status(403), FORM_UNAVAILABLE, 2],
+    ["a 429", status(429), FORM_UNAVAILABLE, 2],
+  ] as const)("%s from Supabase goes to the right page with the right sessions left", async (_what, fetchImpl, target, liveAfter) => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { updatePassword } = buildIdentityPorts(
+      { SUPABASE_URL: "https://synthetic.supabase.co", SUPABASE_ANON_KEY: "synthetic-anon-publishable-key" },
+      { fetchImpl },
+    );
+    const { response, live } = await submit((s) => { s.ports = { ...s.ports, updatePassword }; });
+    expect(response.headers.get("location")).toBe(`https://${HOST_A}${target}`);
+    expect(live).toBe(liveAfter);
+    if (liveAfter === 0) expectSignedOut(response);
+    else expect(response.headers.getSetCookie()).toHaveLength(0);
+  });
+
+  it("revokes before it builds the cleared cookies, which throw on an http: request", async () => {
+    const h = await harness();
+    await expect(
+      post({
+        scheme: "http",
+        cookie: `${h.sessionCookie}; ${h.grantCookie}`,
+        configure: (s) => { s.store = h.store; s.ports = { ...s.ports, revokeUserSessions: async (input) => { h.revocations.push(input); return true; } }; },
+      }),
+    ).rejects.toThrow(/cookie/);
+    expect(h.revocations).toHaveLength(1);
   });
 
   it("without the revocation port the password is not changed, and the user can try again", async () => {

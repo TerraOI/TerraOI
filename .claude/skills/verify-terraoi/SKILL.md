@@ -5,7 +5,7 @@ description: "Drive the real TerraOI web app in a browser and capture proof: the
 
 # Verify TerraOI
 
-Runs this checkout with `next dev` behind its real public address (`https://company1.terraoi.app`) and drives it with headless Chrome. Every name except the app's own fails to resolve in that browser, so it never reaches the live site. It needs `pnpm install`, Chrome or Edge (`CHROME=<path>` if it is not found), and no Docker, secrets or extra packages.
+Runs this checkout with `next dev` behind its real public address (`https://company1.terraoi.app`) and drives it with headless Chrome. Every name except the app's own fails to resolve in that browser, and it ignores any proxy, so a journey never reaches the live site. That covers the app's traffic only: the dev server and Chrome may contact npm and Google for themselves. It needs `pnpm install`, Chrome or Edge (`CHROME=<path>` if it is not found), and no Docker, secrets or extra packages.
 
 It adds to `pnpm verify`; it does not replace it. Run everything from the root of the checkout you changed.
 
@@ -73,7 +73,7 @@ export default async function ({ page, check, shot, backendCalls }) {
 }
 ```
 
-`page` also has `text()`, `url()`, `find(role, name)`, `until(what, fn)`, `evaluate(js)`, `responses` (URL and status of each document and fetch) and `requested`. A `<summary>` has the role `DisclosureTriangle`. Never select by coordinates or CSS-module class. The next `goto` loads your latest edit to `src/`; an open page does not update itself. Relaunch after editing `next.config.ts` or `scripts/server.mjs`.
+`page` also has `text()`, `url()`, `find(role, name)`, `until(what, fn)`, `evaluate(js)`, `responses` (URL and status of each document and fetch) and `requested`. A `<summary>` has the role `DisclosureTriangle`. Never select by coordinates or CSS-module class. The next `goto` normally loads your latest edit to `src/`; an open page does not update itself. **Relaunch before you quote a result as proof:** the server can go on running the old code for a while after an edit. Also relaunch after editing `next.config.ts` or `scripts/server.mjs`.
 
 ## Evidence
 
@@ -94,4 +94,4 @@ An uncaught error in the page, or a page that reloads itself, fails the run. Nev
 node $V stop
 ```
 
-Ends the instance this checkout launched and keeps the evidence. Each `run` closes its own browser and deletes its profile. A run you kill can leave both: end the `chrome` whose command line has that `verify-terraoi-` profile, then delete the folder from the temp directory. If `stop` says the process does not answer, end the background task you started. Never kill `node` or `chrome` by name: other sessions use both.
+Ends the instance this checkout launched and keeps the evidence. Each `run` closes its own browser and deletes its profile. So does a run stopped with Ctrl-C or SIGTERM. A run killed outright (on Windows, any kill) can leave both: end the `chrome` whose command line has that `verify-terraoi-` profile, then delete the folder from the temp directory. If `stop` says the process does not answer, end the background task you started. Never kill `node` or `chrome` by name: other sessions use both.

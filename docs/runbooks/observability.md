@@ -118,7 +118,30 @@ A rule with no threshold reports `threshold_unset` and **stays enabled for the n
 
 The machine half is `FORBIDDEN_OUTPUT_FIELDS` in `scripts/ops-metrics.mjs`: a metric's declared output columns are refused if they carry a prompt body, a personal prompt, document text, chunk text, a query string, a signed URL, an object key, a provider display name (grouping is by the registry's `provider_key`), eval case text, or a contact field. The test asserts the list is non-vacuous. Every metric is scoped: `organisation` rows carry `organisation_id` and never mix two tenants; `platform` rows (provider health, free-allowance burn, switches) carry no tenant column at all. Both are read server-only.
 
+**The chat run line** (T-117 PR-6b, `src/platform/chat/run-log.ts`): each run writes one `chat run` line with its run id, outcome, failure reason, provider attempts by `provider_key`, and counts of rejected claims. It holds no question, answer, person or tenant. The run id leads to the run row and the run audit. A request refused before a run starts writes no line.
+
 The human half, restated from AGENTS §4.6/§4.7 and §17.1: no raw document in a log line, no credential in a message or a panel title, no alert body that quotes a user's prompt, and the content-rich audit views stay separate from ordinary operational counts. An operations metric must never become a way to read someone's corpus.
+
+## What Cloudflare stores for the app Worker
+
+Owner ruling, [#909](https://github.com/TerraOI/TerraOI/issues/909) (2026-12-24). It covers the app Worker only. The extraction Worker has its own ruling, [#648](https://github.com/TerraOI/TerraOI/issues/648).
+
+`wrangler.jsonc` sets this in both `env.staging` and `env.production`, and `scripts/wrangler-configs.test.mjs` fails if either block lacks it or differs:
+
+```jsonc
+"observability": { "logs": { "enabled": true, "invocation_logs": false } }
+```
+
+- **Stored:** the lines the app and its framework write with `console`. Cloudflare keeps them for up to 7 days ([Workers Logs](https://developers.cloudflare.com/workers/observability/logs/workers-logs/)).
+- **Not stored:** Cloudflare's own line for each request. It holds the request address with its query string, and the request headers. Its redaction is a heuristic: client IP addresses and some query values can remain. The sign-in callback carries `code` and `state` in its query string.
+- A named environment inherits `observability` from the top level, and its own value replaces the inherited one whole. The top level (`terraoi-web-dev`) does not set it, so a new Worker deployed from it gets Cloudflare's default, which stores both.
+
+**What the app's lines hold** (checked for #909 against `main` at `0a2ac1fc`): a fixed message, plus a step, a reason code, an error's class name or code, a form template id, the workspace host, or a provider and model name with unit counts. A new line keeps to the ruling: no personal data, codes, addresses or document text. So never log an error object or its text, because a database or provider error can quote any of them.
+
+**Open, for the owner** (the setting applies from the next deploy):
+
+- [ ] In the Cloudflare dashboard, check whether Workers Logs is on now for the app Worker, in each environment.
+- [ ] After [#396](https://github.com/TerraOI/TerraOI/issues/396), check once on staging that no request line is stored. Open one stored app line too, and look at its `$workers.event` field: Cloudflare's documentation does not say whether the app's own lines carry the request address there.
 
 ## What has to happen before this is more than definitions
 

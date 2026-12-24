@@ -14,7 +14,7 @@ import type { SignOutPorts } from "./sign-out";
 import type { TokenRefreshProvider } from "./session";
 import { createSessionStore, createUserSessionRevoker } from "./session-db";
 import type { SessionStore } from "./session-store";
-import { createTokenCipher } from "./session-store";
+import { createTokenCipher, tokenKeyLabel } from "./session-store";
 import type { SupabaseTokens, TokenCipher } from "./session-store";
 import type { IdentityExchange } from "./signin-completion";
 import { createTenancyDataApi, SIGNIN_CALL_TIMEOUT_MS } from "./tenancy-data-api";
@@ -41,8 +41,8 @@ export type IdentityEnv = {
   SESSION_TOKEN_KEY?: string;
   /**
    * The previous `SESSION_TOKEN_KEY`, kept only for the rotation window: rows sealed under the old key
-   * stay readable while it is bound, and dropping this binding makes them undecryptable (ADR-0003).
-   * Binding it advances the keyring version from `v1` to `v2`.
+   * stay readable while it is bound, and dropping this binding makes them undecryptable. Keep it bound
+   * for at least 8 hours, the session lifetime (ADR-0003 §6a).
    */
   SESSION_TOKEN_KEY_PREVIOUS?: string;
   /**
@@ -142,13 +142,9 @@ function sessionTokenCipher(env: Partial<IdentityEnv>): TokenCipher | null {
   const current = env.SESSION_TOKEN_KEY;
   if (!hasUsableSecret(current)) return null;
   const previous = env.SESSION_TOKEN_KEY_PREVIOUS;
-  const keys: Record<string, string> = { v1: current };
-  let currentVersion = "v1";
-  if (hasUsableSecret(previous)) {
-    keys.v1 = previous;
-    keys.v2 = current;
-    currentVersion = "v2";
-  }
+  const currentVersion = tokenKeyLabel(current);
+  const keys: Record<string, string> = { [currentVersion]: current };
+  if (hasUsableSecret(previous)) keys[tokenKeyLabel(previous)] = previous;
   try {
     return createTokenCipher({ currentVersion, keys });
   } catch {
@@ -337,9 +333,9 @@ export function buildIdentityPorts(
       return tenancy.currentAccess(organisationId, accessToken);
     },
     // T-201 (#186): `redeem_invitation_v1` as the user, so the database reads who and which address.
-    redeemInvitation: async ({ organisationId, accessToken }) => {
+    redeemInvitation: async ({ organisationId, accessToken, invitationToken }) => {
       if (tenancy === null) throw new Error("SUPABASE_URL and SUPABASE_ANON_KEY bindings are required");
-      return tenancy.redeemInvitation(organisationId, accessToken);
+      return tenancy.redeemInvitation(organisationId, accessToken, invitationToken);
     },
     sessionStore: () => sessionStore,
     ...(revokeUserSessions === null ? {} : { revokeUserSessions }),
@@ -500,8 +496,8 @@ export function buildIdentityPorts(
         signal: bounded(),
       });
       if (response.status === 400 || response.status === 422) return "rejected";
-      if (!response.ok) throw new Error(`auth user update refused with status ${response.status}`);
-      return "updated";
+      if (response.status >= 500) throw new Error(`auth user update failed with status ${response.status}`);
+      return response.ok ? "updated" : "refused";
     },
 
     supabaseBaseUrl: () => (baseUrl.length > 0 ? baseUrl : null),

@@ -51,6 +51,12 @@ export const DEFAULT_POLL_INTERVAL_MS = 15_000;
 /** The same ceiling capture enforced (`MAX_UPLOAD_BYTES`); the box must not be the exception. */
 export const MAX_OBJECT_BYTES = MAX_UPLOAD_BYTES;
 
+/**
+ * After this many engine failures with no completed job between them, the loop stops: a crashing
+ * engine then costs this many jobs, not the whole queue (#646).
+ */
+export const MAX_ENGINE_FAILURES_IN_A_ROW = 3;
+
 /** A download that hangs must not hold the box's one job open indefinitely. */
 export const OBJECT_DOWNLOAD_TIMEOUT_MS = 120_000;
 
@@ -168,8 +174,17 @@ export type ExtractorResult =
   /**
    * The only failure the box may report: this document cannot be processed here, with a named code.
    * There is no arm that moves a job somewhere else, because that decision is not the box's (#134).
+   * `engineFailed` marks a run that crashed, timed out, wrote too much or exited 0 with empty or
+   * unreadable output, which the loop counts.
    */
-  | { outcome: "unsupported"; reason: AbortReason; notes?: readonly string[] | undefined };
+  | {
+      outcome: "unsupported";
+      reason: AbortReason;
+      notes?: readonly string[] | undefined;
+      engineFailed?: boolean | undefined;
+    }
+  /** The engine itself cannot run. That says nothing about this document, so nothing is reported (#646). */
+  | { outcome: "engine_unavailable" };
 
 export interface BoxExtractorPort {
   extract(input: ExtractorInput): Promise<ExtractorResult>;
@@ -213,6 +228,10 @@ export type BoxEvent =
   | { kind: "object_unavailable"; jobId: string; reason: "url_refused" | "network" | "http_error" }
   | { kind: "bytes_oversize"; jobId: string; sizeBytes: number | null }
   | { kind: "bytes_missing"; jobId: string }
+  /** The OCR engine cannot run: the box stops, and the lease expires so the job is retried (#646). */
+  | { kind: "engine_unavailable"; jobId: string }
+  /** The engine failed this many times with no completed job between: the loop stops (#646). */
+  | { kind: "engine_failing"; failures: number }
   | { kind: "artifact_set_rejected"; jobId: string; rule: ArtifactRejectionRule }
   | { kind: "mutation_refused"; jobId: string; call: "complete" | "abort" }
   | { kind: "job_api_unavailable" }
@@ -232,8 +251,11 @@ export type IterationOutcome =
   | { action: "object_unavailable"; reason: "url_refused" | "network" | "http_error" }
   | { action: "completed"; artifactCount: number }
   | { action: "already_completed"; artifactCount: number }
-  | { action: "aborted"; reason: AbortReason }
+  | { action: "aborted"; reason: AbortReason; engineFailed?: true }
   | { action: "refused" }
+  /** The OCR engine cannot run, or keeps failing: a human must fix the box, not the queue (#646). */
+  | { action: "engine_unavailable" }
+  | { action: "engine_failing" }
   /** The platform refused this box's credential: a human must rotate or re-scope it. */
   | { action: "credential_refused" }
   | { action: "job_api_unavailable" }
@@ -639,7 +661,7 @@ export function createBoxWorkerDeps(options: {
   };
 }
 
-/** Ask the server, once, whether this box still holds the lease. A lost lease is a stop, not a retry. */
+/** Ask the server, once, whether this box still holds the lease. A lost lease ends this job here, with no retry. */
 async function leaseIsStillHeld(deps: BoxWorkerDeps, credential: string, holder: LeaseHolder): Promise<boolean> {
   const renewed = await deps.jobApi.renew({ credential, ...holder, leaseSeconds: deps.leaseSeconds });
   return renewed.outcome === "renewed";
@@ -740,8 +762,16 @@ export async function runBoxPullIteration(deps: BoxWorkerDeps): Promise<Iteratio
     }
 
     const extraction = await deps.extractor.extract({ payload, url: ref.url, bytes: read.bytes });
+    if (extraction.outcome === "engine_unavailable") {
+      // No abort: that would cancel a job this document did nothing to fail. The lease expires.
+      deps.log({ kind: "engine_unavailable", jobId: holder.jobId });
+      return { action: "engine_unavailable" };
+    }
     if (extraction.outcome === "unsupported") {
-      return abortWith(extraction.reason);
+      const outcome = await abortWith(extraction.reason);
+      return outcome.action === "aborted" && extraction.engineFailed === true
+        ? { ...outcome, engineFailed: true }
+        : outcome;
     }
 
     const rejection = artifactSetRejection(extraction.artifacts);
@@ -810,9 +840,15 @@ export async function runBoxPullIteration(deps: BoxWorkerDeps): Promise<Iteratio
 
 /**
  * The box's outer loop: poll, work one job, wait. It stops only on the answers a poll cannot fix —
- * a credential the platform refused, or a lease this box lost mid-job. A lost tunnel is the ordinary
- * case (plan §7.2 "queued for OCR"): the loop waits, the job stays `extracting`, and nothing here
- * sends the document anywhere else.
+ * a credential the platform refused, a missing configuration, or an OCR engine that cannot run or
+ * keeps failing (#646). A lost tunnel is the ordinary case (plan §7.2 "queued for OCR"): the loop
+ * waits, the job stays `extracting`, and nothing here sends the document anywhere else.
+ *
+ * A lease lost mid-job, for example because the document was revoked, ends that job only: the box
+ * discards it, waits the normal interval and goes on (#676).
+ *
+ * Only a completed job resets the engine-failure count. Every other outcome, a lost lease included,
+ * leaves it as it is.
  */
 export async function runBoxPullLoop(
   deps: BoxWorkerDeps,
@@ -831,6 +867,7 @@ export async function runBoxPullLoop(
   // without bound, so only the latest is kept. A capped run is short and returns every one.
   const keepsHistory = Number.isFinite(maxIterations);
   const outcomes: IterationOutcome[] = [];
+  let engineFailures = 0;
 
   for (let taken = 0; taken < maxIterations; taken += 1) {
     if (options.stop?.() === true) break;
@@ -839,10 +876,21 @@ export async function runBoxPullLoop(
     outcomes.push(outcome);
     if (
       outcome.action === "credential_refused" ||
-      outcome.action === "lease_lost" ||
-      outcome.action === "configuration_missing"
+      outcome.action === "configuration_missing" ||
+      outcome.action === "engine_unavailable"
     ) {
       break;
+    }
+    if (outcome.action === "completed" || outcome.action === "already_completed") {
+      engineFailures = 0;
+    } else if (outcome.action === "aborted" && outcome.engineFailed === true) {
+      engineFailures += 1;
+      if (engineFailures >= MAX_ENGINE_FAILURES_IN_A_ROW) {
+        deps.log({ kind: "engine_failing", failures: engineFailures });
+        if (!keepsHistory) outcomes.length = 0;
+        outcomes.push({ action: "engine_failing" });
+        break;
+      }
     }
     if (taken + 1 < maxIterations) await sleep(pollIntervalMs);
   }

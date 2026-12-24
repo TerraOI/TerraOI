@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
+import { MAX_BODY_TEXT_CHARS } from "./artifact-mapper";
 import { ascii, ascii85Encode, buildSyntheticPdf, concatBytes, deflateZlib, type PdfPageSpec, syntheticPdfWithContentStream } from "./fixtures";
 import * as pdfFormat from "./pdf-format";
 import { DEFAULT_EXTRACTION_LIMITS, extractPdfTextLayer } from "./pdf-text-extract";
@@ -438,7 +439,7 @@ describe("extractPdfTextLayer", () => {
     const result = await extractPdfTextLayer(bytes);
     expect(result.outcome).toBe("extracted");
     const text = result.pages[0]?.text ?? "";
-    expect(text).toContain("Gridfourflown");
+    expect(text).toContain("Grid four flown");
     expect(text).toContain("Paren (escape) and \\backslash\\");
     expect(text).toContain("A(octal)");
     expect(text).toContain("Hello Hex!");
@@ -477,7 +478,7 @@ describe("extractPdfTextLayer", () => {
 
     it("a NUL inside a TJ array, in both string forms", async () => {
       const { page, text } = await extractedPage("BT /F1 12 Tf 72 720 Td [(Grid) -250 <00> (four\\000) -250 (flown)] TJ ET");
-      expect(page).toBe("Grid�four�flown");
+      expect(page).toBe("Grid �four� flown");
       expect(JSON.stringify(text)).not.toContain("\\u0000");
     });
   });
@@ -662,7 +663,7 @@ describe("extractPdfTextLayer", () => {
     });
 
     it("a name that only contains Type0 is not one", async () => {
-      const result = await extractPdfTextLayer(await documentWith("/Subtype /CIDFontType0 /BaseFont /Type0X"));
+      const result = await extractPdfTextLayer(await documentWith("/Subtype /CIDFontType0 /BaseFont /Type0X /Encoding /WinAnsiEncoding"));
       expect(result.outcome).toBe("extracted");
     });
 
@@ -1930,14 +1931,31 @@ describe("extractPdfTextLayer", () => {
     expect(result.pages).toHaveLength(0);
   });
 
-  it("the text budget truncates with a note and keeps every page it read", async () => {
-    const bytes = await buildSyntheticPdf({ pages: [{ lines: ["A".repeat(4000)] }, { lines: ["B".repeat(4000)] }] });
-    const result = await extractPdfTextLayer(bytes, { maxTextChars: 5000 });
-    expect(result.outcome).toBe("extracted");
-    expect(result.notes).toContain("text_budget_exceeded");
-    expect(result.text.length).toBeLessThanOrEqual(5000);
-    expect(result.pages.map((p) => p.page)).toEqual([1, 2]);
-    expect(result.pages[1]?.text).toContain("BBB");
+  describe("the text budget fails visibly instead of cutting pages (#865)", () => {
+    const FOUR_THOUSAND = [{ lines: ["A".repeat(4000)] }, { lines: ["B".repeat(4000)] }];
+    const FAILED = { outcome: "parse_failed", pages: [], text: "", notes: ["text_budget_exceeded"] };
+
+    it("a document over it returns no pages; one exactly at it, the blank line between pages counted, is whole", async () => {
+      const bytes = await buildSyntheticPdf({ pages: FOUR_THOUSAND });
+      expect(await extractPdfTextLayer(bytes, { maxTextChars: 5000 })).toEqual(FAILED);
+      expect(await extractPdfTextLayer(bytes, { maxTextChars: 8001 })).toEqual(FAILED);
+      const whole = await extractPdfTextLayer(bytes, { maxTextChars: 8002 });
+      expect(whole).toMatchObject({ outcome: "extracted", notes: [] });
+      expect(whole.text).toHaveLength(8002);
+    });
+
+    it("a page over the page limit returns no pages; one exactly at it is whole", async () => {
+      const page = (chars: number) => buildSyntheticPdf({ pages: [{ lines: ["Cover."] }, { lines: ["A".repeat(chars)] }] });
+      expect(await extractPdfTextLayer(await page(100_001))).toEqual(FAILED);
+      const whole = await extractPdfTextLayer(await page(100_000));
+      expect(whole).toMatchObject({ outcome: "extracted", notes: [] });
+      expect(whole.pages[1]?.text).toHaveLength(100_000);
+    });
+
+    it("the limits are 1,000,000 characters a document and what one artifact holds a page", () => {
+      expect(DEFAULT_EXTRACTION_LIMITS.maxTextChars).toBe(1_000_000);
+      expect(DEFAULT_EXTRACTION_LIMITS.maxPageChars).toBe(MAX_BODY_TEXT_CHARS);
+    });
   });
 
   it("a stream that blows the decompression budget is a parse failure", async () => {
