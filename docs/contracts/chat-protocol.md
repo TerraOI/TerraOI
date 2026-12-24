@@ -44,6 +44,8 @@ the same `Answer` shape. The only answer the server may send unsaved is a claim-
 `unavailable` template ([`stream.ts`](../../src/platform/chat/stream.ts)). It is sent when:
 
 - access changes mid-run, or the completion write is refused, and the run stays `running`;
+- the expert, or a provider that answered a compose or verify call of the run, is switched off before
+  delivery, or that cannot be read within 5 seconds ([#811](https://github.com/TerraOI/TerraOI/issues/811));
 - a request replays a run that has not finished ([#605](https://github.com/TerraOI/TerraOI/issues/605));
 - a finished run's stored answer cites sources this employee can no longer read.
 
