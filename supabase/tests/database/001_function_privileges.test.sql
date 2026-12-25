@@ -196,6 +196,9 @@ select is_empty($$
            -- querying role (it answers only about the caller's own open session).
            ('public.find_upload_session_v1(uuid, uuid)'::regprocedure),
            ('public.user_may_access_knowledge_object(text)'::regprocedure),
+           -- #643 (`20261225130000_dead_copy_upload.sql`): the second Storage predicate, for the object a live
+           -- duplicate leaves behind. 150.
+           ('public.user_may_delete_duplicate_object(text)'::regprocedure),
            -- T-211 (`20261223110000_upload_status_read.sql`): the uploader's own status read (SECURITY
            -- INVOKER, `p_organisation_id` first). 043.
            ('public.knowledge_upload_status_v1(uuid, uuid)'::regprocedure),
