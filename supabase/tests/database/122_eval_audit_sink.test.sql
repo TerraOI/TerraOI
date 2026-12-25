@@ -5,7 +5,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(34);
+select plan(35);
 
 create function pg_temp.as_user(p_sub uuid) returns void language plpgsql as $$
 begin
@@ -307,6 +307,17 @@ select is(
     (select run_id from t_run))),
   'P0002',
   '34 the production run-audit store still refuses an eval run, which has no agent_runs row (#832)');
+
+-- ---------------------------------------------------------------- 35 a call built wrong (#636)
+select pg_temp.as_user('00000000-0000-4000-8000-0000000000a1');
+select ok(
+  pg_temp.record(
+    pg_temp.run_body(jsonb_build_array(
+      pg_temp.attempt('e8320000-0000-4000-8000-000000000001', 'r122-invalid',
+        jsonb_build_object('outcome', 'invalid_request', 'reconciled', 'released')))),
+    '[]'::jsonb) ~ '^[0-9a-f-]{36}$',
+  '35 an eval run with a request refused as malformed is still recorded, under that outcome');
+reset role;
 
 select * from finish();
 rollback;
