@@ -627,7 +627,7 @@ export const ALERT_RULES = [
     predicate: ({ values, thresholds }) =>
       values.budget_reservation_failure + values.budget_refused_runs > thresholds.budget_refusal_count_max,
     dryRun: {
-      condition: "10 refused runs and 2 ambiguous reservations against a ceiling of 5",
+      condition: "10 budget-refused runs and 2 ambiguous reservations against a ceiling of 5",
       values: { budget_reservation_failure: 2, budget_refused_runs: 10 },
       thresholds: { budget_refusal_count_max: 5 },
     },

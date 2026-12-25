@@ -43,7 +43,7 @@ Every metric declares the relation and columns it reads (`sourceColumns`), and a
 | `public.embedding_indexes` (T-113) | `index_generation_publish_lag`, `published_generation_pinned` |
 | `public.source_versions` (T-111, T-213) | `quarantined_sources_count`, `review_backlog_age` (state `awaiting_review`) |
 | `public.outbox_events` (T-111, T-211) | `outbox_unprocessed_depth`, `outbox_oldest_lag` |
-| `public.run_audit_attempts`, `public.run_audit_commits` (T-313 F22) | the SQL objects exist for `fallback_rate` (by `outcome`), `budget_refused_runs` (`refusal_marker = 'budget_exhausted'`: budget refused a call of this run, which may still have delivered a `partial` answer, [#922](https://github.com/TerraOI/TerraOI/issues/922)) and `authz_anomaly_count` (`refusal_marker = 'permission_denied'`); none reads a value yet, see the next table |
+| `public.run_audit_attempts`, `public.run_audit_commits` (T-313 F22) | the SQL objects exist for `fallback_rate` (by `outcome`), `budget_refused_runs` (`refusal_marker = 'budget_exhausted'`: budget refused a call of this run, which may still have delivered a `partial` answer, [#922](https://github.com/TerraOI/TerraOI/issues/922); a run withheld by the final access check is `permission_denied` instead) and `authz_anomaly_count` (`refusal_marker = 'permission_denied'`); none reads a value yet, see the next table |
 | `public.budget_reservations`, `public.budget_accounts` (T-313 F19) | `budget_reservation_failure` (state `ambiguous`), `cost_per_answered_question` (units, not currency), `free_allowance_burn`, `paid_tier_share`, `per_tenant_fairness` |
 | `public.provider_health` (T-116, T-314 writer) | `provider_availability`, `local_box_uptime` |
 | `public.eval_results` + `eval_runs` (T-312) | `eval_score_by_tier` (per `chain_config.compose`), `expert_usefulness` (per `expert_key`) |
@@ -83,7 +83,7 @@ Five §17.1 classes plus the three named model-chain alarms. `thresholdKind: def
 |---|---|---|---|---|
 | `authorization_anomalies` | authorization | `authz_anomaly_count_max` ⟨owner-set⟩ | 5 permission refusals vs ceiling 3 | `not_available` until the run audit has a writer |
 | `audit_loss` | audit | definitional: any failed audit write | one failed write | `not_available` (no record of a failed write) |
-| `budget_failure` | budget | `budget_refusal_count_max` ⟨owner-set⟩ | 10 refused runs + 2 ambiguous reservations vs 5 | `not_available` until refused runs have a writer |
+| `budget_failure` | budget | `budget_refusal_count_max` ⟨owner-set⟩ | 10 budget-refused runs + 2 ambiguous reservations vs 5 | `not_available` until budget-refused runs have a writer |
 | `stale_critical_collections` | freshness | `critical_collection_max_age_seconds` ⟨owner-set⟩ | a critical collection 40 days stale vs 21 days | `not_available` (criticality) |
 | `stopped_operational_reminders` | scheduler | `reminder_overdue_max_seconds` ⟨owner-set⟩ | reminder lag and outbox lag both supplied | `not_available` (reminders are TOI-07) |
 | `paid_tier_share_drift` | model chain | `paid_tier_share_max` ⟨owner-set⟩, plus the owner's list of paid provider keys | 45% paid vs 25% | measurable once the paid list is set |
