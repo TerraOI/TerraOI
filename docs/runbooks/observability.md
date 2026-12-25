@@ -43,7 +43,7 @@ Every metric declares the relation and columns it reads (`sourceColumns`), and a
 | `public.embedding_indexes` (T-113) | `index_generation_publish_lag`, `published_generation_pinned` |
 | `public.source_versions` (T-111, T-213) | `quarantined_sources_count`, `review_backlog_age` (state `awaiting_review`) |
 | `public.outbox_events` (T-111, T-211) | `outbox_unprocessed_depth`, `outbox_oldest_lag` |
-| `public.run_audit_attempts`, `public.run_audit_commits` (T-313 F22) | the SQL objects exist for `fallback_rate` (by `outcome`), `budget_refused_runs` (`refusal_marker = 'budget_exhausted'`) and `authz_anomaly_count` (`refusal_marker = 'permission_denied'`); none reads a value yet, see the next table |
+| `public.run_audit_attempts`, `public.run_audit_commits` (T-313 F22) | the SQL objects exist for `fallback_rate` (by `outcome`), `budget_refused_runs` (`refusal_marker = 'budget_exhausted'`: budget refused a call of this run, which may still have delivered a `partial` answer, [#922](https://github.com/TerraOI/TerraOI/issues/922)) and `authz_anomaly_count` (`refusal_marker = 'permission_denied'`); none reads a value yet, see the next table |
 | `public.budget_reservations`, `public.budget_accounts` (T-313 F19) | `budget_reservation_failure` (state `ambiguous`), `cost_per_answered_question` (units, not currency), `free_allowance_burn`, `paid_tier_share`, `per_tenant_fairness` |
 | `public.provider_health` (T-116, T-314 writer) | `provider_availability`, `local_box_uptime` |
 | `public.eval_results` + `eval_runs` (T-312) | `eval_score_by_tier` (per `chain_config.compose`), `expert_usefulness` (per `expert_key`) |

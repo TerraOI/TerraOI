@@ -523,13 +523,13 @@ select is(pg_temp.rows_of('ops_metrics.authz_anomaly_count(interval ''1 day'')',
 -- A partial answer whose verifier was refused for budget, two days ago (#922).
 insert into public.agent_runs (id, organisation_id, conversation_id, requested_by, idempotency_key, expert_key,
                                status, data_class, policy_revision, answer_json, started_at, completed_at) values
-  ('a1110000-0000-4000-8000-000000000029', 'a1110000-0000-4000-8000-000000000001', 'a1110000-0000-4000-8000-000000000020',
+  ('a1110000-0000-4000-8000-0000000000f9', 'a1110000-0000-4000-8000-000000000001', 'a1110000-0000-4000-8000-000000000020',
    '00000000-0000-4000-8000-0000000000a1', 'ops-partial-budget', 'gpr-expert', 'partial', 'public', 1,
    '{"text": "Opsleak answer text"}', now() - interval '2 days', now() - interval '2 days');
 insert into public.run_audit_commits (organisation_id, run_id, expert_key, expert_versions, corpus_generations,
                                       policy_revision_started, policy_revision_delivered, data_class,
                                       answer_status, answer_fingerprint, attempt_count, refusal_marker, committed_at) values
-  ('a1110000-0000-4000-8000-000000000001', 'a1110000-0000-4000-8000-000000000029', 'gpr-expert', array['opsleak-version'],
+  ('a1110000-0000-4000-8000-000000000001', 'a1110000-0000-4000-8000-0000000000f9', 'gpr-expert', array['opsleak-version'],
    array[1], 1, 1, 'public', 'partial', 'opsleak-fingerprint-6', 1, 'budget_exhausted', now() - interval '2 days');
 select is(pg_temp.rows_of('ops_metrics.budget_refused_runs(interval ''3 days'')', 'a') || ' / '
           || pg_temp.rows_of('ops_metrics.budget_refused_runs(interval ''1 day'')', 'a') || ' / '
