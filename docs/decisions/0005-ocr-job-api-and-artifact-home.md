@@ -311,6 +311,7 @@ None of these may be done by an agent or a builder, and none is a repository sec
 
 Supervisor ruling, recorded here so §3 and §5b have one answer:
 - **`max_attempts = 5`**, a named constant in the job-API migration. With leases capped at 1800 s, a poisoned document holds the box for at most about 2.5 hours. The `between 1 and 100` CHECK stays as a backstop that should never fire.
+- **The cap counts attempts per executor** (owner's answer on [#675](https://github.com/TerraOI/TerraOI/issues/675), 2026-12-23). `retarget_extract_job_v1` sets `attempt = 1`, because the local box is a new executor. The hand-over is one-way, so a job gets at most ten leases in total. The fence still goes up, so the old holder stays locked out. Before this, a job handed over on its fifth cloud lease stayed `queued` for good. Migration: `20261225120000_retarget_attempts.sql`, which also repairs the jobs already stuck.
 - **Reclaim runs inline** in `lease_parse_job_v1`, before it selects, in the same transaction, for the tenant and stage: an expired lease under the cap returns to `queued` with the lease pair cleared and **`lease_fence` bumped**; at the cap it moves to **`failed`** with `last_error = 'retries_exhausted'`. The select then excludes capped rows.
 - **Both arms stay** in every mutating compare: the fence defeats a re-leased worker, and `lease_expires_at > now()` defeats an abandoned one.
 - **The dead letter is a state, never a deletion.** `failed` is final for that row; the abort RPC uses a closed reason vocabulary; replay under a new parser generation is T-405, not M1.
@@ -409,7 +410,14 @@ see all three rather than one:
    object whose key an attacker already knows — is named in ADR-0011 Consequences as a Storage-side
    follow-up, not papered over here.
 
-## 10d. Amendment (2026-12-25): a reason for a file that was swapped ([#613](https://github.com/TerraOI/TerraOI/issues/613))
+## 10d. Amendment (2026-12-25): a refusal that is worth another try ([#941](https://github.com/TerraOI/TerraOI/issues/941))
+
+Owner decision. `write_chunks_v1` answers a class raise during embedding with a SQLSTATE of its own, `TR001`
+(`20261224220000_raise_releases_index.sql`). The worker releases the job with the reason `class_raised` instead of
+aborting it. The attempt stays used, so §10b's bound holds. The message is fixed text and names no record or class,
+and only the holder of a live lease can get this answer. Every other code keeps its meaning.
+
+## 10e. Amendment (2026-12-25): a reason for a file that was swapped ([#613](https://github.com/TerraOI/TerraOI/issues/613))
 
 Owner decision (2026-12-23). `job_api.abort_reasons()` gains `content_hash_mismatch`: the bytes a worker read are not the ones that were checked at upload. It is separate from `quality_failed` because it may mean tampering, and an operator must be able to tell. The check itself is in [ADR-0011](0011-object-bytes-for-the-extraction-workers.md), amendment of the same date. `toi_job_api` may also execute `object_ref_for_lease_v2`.
 

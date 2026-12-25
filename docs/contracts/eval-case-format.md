@@ -162,7 +162,8 @@ Committed case files are fixtures, and fixtures use synthetic or explicitly appr
    to synthetic documents may be committed as one (Blank 4); nothing writes these files yet.
    A case that requires a citation is approved with its evidence, in one call (§3). The database refuses it
    any other way, and `eval_cases` cannot hold such a case as approved without evidence. Pilot cases are
-   exempt; they are never exported.
+   exempt; they are never exported. Nor is a case that depends on a synthetic source
+   ([ADR-0023](../decisions/0023-synthetic-source-marker.md), decision 8).
 4. **Run.** F35 scores the approved set in deterministic order, bound to a corpus generation. A case whose
    source has since been revoked re-queues for review instead of scoring zero: it reads as `drafted` again, to
    reviewers in that source's audience only, and cannot be approved or exported (ADR-0016).

@@ -60,14 +60,21 @@ export type WriteChunksOutcome =
   | { outcome: "already_completed"; chunkCount: number; vectorCount: number }
   | { outcome: "refused" }
   /** The database refused the chunk set itself; ends as `quality_failed` (audit 2026-12-21). */
-  | { outcome: "rejected" };
+  | { outcome: "rejected" }
+  /** The class was raised after the worker read it (#941). Nothing is stored, and the lease still holds. */
+  | { outcome: "class_raised" };
 
 /**
  * An outage gives the attempt back. `embedding_failed` uses it up, because the document may be at
  * fault. `embedding_provider_error` uses it up too and is held longer after each try: the failure is
  * not the document's, but the try left spend booked, and booked tries are capped (#703 E2).
+ * `class_raised` uses it up as well, so repeated raises cannot keep a job going (#941).
  */
-export type ReleaseReason = "embedding_route_unavailable" | "embedding_failed" | "embedding_provider_error";
+export type ReleaseReason =
+  | "embedding_route_unavailable"
+  | "embedding_failed"
+  | "embedding_provider_error"
+  | "class_raised";
 
 export type ReleaseOutcome =
   | { outcome: "released" }
@@ -189,6 +196,7 @@ export type IndexWorkerEvent =
   | { kind: "embed_unavailable"; jobId: string; reason: string }
   | { kind: "mutation_refused"; jobId: string; call: "writeChunks" | "abort" | "release" }
   | { kind: "content_rejected"; jobId: string; call: "writeChunks" }
+  | { kind: "class_raised"; jobId: string }
   /** `lexicalOnlyReason` is present only when the version was left without vectors. */
   | {
       kind: "completed" | "already_completed";
@@ -198,7 +206,7 @@ export type IndexWorkerEvent =
       lexicalOnlyReason?: LexicalOnlyReason;
     }
   | { kind: "released"; jobId: string }
-  /** Its last attempt is used up; the reason is in the `embed_unavailable` event before it. */
+  /** Its last attempt is used up; the reason is in the `embed_unavailable` or `class_raised` event before it. */
   | { kind: "failed"; jobId: string }
   | { kind: "aborted"; jobId: string; reason: AbortReason };
 
@@ -365,6 +373,13 @@ export async function runIndexWorkerIteration(
     return refuseOrLose("abort");
   };
 
+  const releaseWith = async (reason: ReleaseReason, tryNext: boolean): Promise<IndexIterationOutcome> => {
+    const released = await deps.jobApi.release({ credential, ...holder, reason });
+    if (released.outcome === "refused") return refuseOrLose("release");
+    deps.log({ kind: released.outcome, jobId: holder.jobId });
+    return { action: released.outcome, tryNext };
+  };
+
   /** A read under the lease answered nothing: either the lease is lost or the version is gone. */
   const goneOrLost = async (): Promise<IndexIterationOutcome> => {
     if (!(await leaseIsStillHeld(deps, credential, holder))) {
@@ -416,10 +431,7 @@ export async function runIndexWorkerIteration(
         : embedResult.booked === true
           ? "embedding_provider_error"
           : "embedding_route_unavailable";
-    const released = await deps.jobApi.release({ credential, ...holder, reason });
-    if (released.outcome === "refused") return refuseOrLose("release");
-    deps.log({ kind: released.outcome, jobId: holder.jobId });
-    return { action: released.outcome, tryNext: scope !== "route" };
+    return releaseWith(reason, scope !== "route");
   }
 
   const embeddingIndexId =
@@ -470,6 +482,12 @@ export async function runIndexWorkerIteration(
       chunkCount: written.chunkCount,
       vectorCount: written.vectorCount,
     };
+  }
+
+  if (written.outcome === "class_raised") {
+    // The next lease reads the new class, and embeds again only if an index is cleared for it.
+    deps.log({ kind: "class_raised", jobId: holder.jobId });
+    return releaseWith("class_raised", true);
   }
 
   if (written.outcome === "rejected") {
