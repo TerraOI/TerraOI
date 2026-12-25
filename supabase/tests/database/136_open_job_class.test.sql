@@ -3,7 +3,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(15);
+select plan(19);
 
 create temporary table t_lease (
   stage text, job_id uuid, version_id uuid, token text, fence bigint, data_class text
@@ -162,6 +162,53 @@ select is(
   || (select v from t_out where k = 'high-complete') || ' '
   || (select data_class from public.extraction_artifacts where job_id = pg_temp.id('95', 10)),
   'client_confidential completed client_confidential', '15 a job above its version is never lowered');
+
+-- ---------------------------------------------------------------- 16-19 a running job, and jobs above the raise
+-- Collection 3: 11 is running, 12 is open above the new class, 13 has finished above its version's class.
+insert into public.knowledge_collections (id, organisation_id, key, service_key, name, data_class)
+  values (pg_temp.id('51', 3), '11111111-1111-4111-8111-111111111111', 'open-job-class-3',
+          'uav-compliance', 'Open job class 3 (synthetic)', 'public');
+insert into public.knowledge_sources (id, organisation_id, collection_id, kind, external_id, owner_user_id)
+  select pg_temp.id('61', n), '11111111-1111-4111-8111-111111111111', pg_temp.id('51', 3), 'upload',
+         'syn-536-' || n, '00000000-0000-4000-8000-0000000000a1'
+    from generate_series(11, 13) n;
+insert into public.source_versions (
+  id, organisation_id, source_id, collection_id, version_number, uploaded_by, data_class,
+  content_hash, object_ref, state, parser_generation)
+  select pg_temp.id('71', n), '11111111-1111-4111-8111-111111111111', pg_temp.id('61', n),
+         pg_temp.id('51', 3), 1, '00000000-0000-4000-8000-0000000000a1',
+         'public', pg_temp.hash('v' || n), 'knowledge/syn-536/' || n || '.pdf', 'extracting', 'v1'
+    from generate_series(11, 13) n;
+insert into public.ingestion_jobs (
+  id, organisation_id, source_version_id, stage, executor, status, data_class,
+  parser_generation, index_generation, lease_token, lease_expires_at)
+  select pg_temp.id('95', n), '11111111-1111-4111-8111-111111111111', pg_temp.id('71', n), 'extract',
+         'cloud_worker', s.status, s.data_class, 'v1', 1, s.token, s.expires_at
+    from (values (11, 'running', 'public', 'synthetic-lease', now() + interval '1 hour'),
+                 (12, 'queued', 'client_confidential', null, null),
+                 (13, 'succeeded', 'client_confidential', null, null)
+         ) as s(n, status, data_class, token, expires_at);
+
+set local role authenticated;
+select isnt(public.review_reclass_v1('11111111-1111-4111-8111-111111111111', pg_temp.id('51', 3), 'internal'),
+  null, '16 a reviewer raises a collection with a running job');
+reset role;
+select is(pg_temp.job_classes(11, 11), 'extract:running:internal',
+  '17 the running job takes the new class and keeps running');
+select is(pg_temp.job_classes(12, 12), 'extract:queued:client_confidential',
+  '18 a raise never lowers an open job that is already above the new class');
+
+insert into public.outbox_events (organisation_id, event_type, aggregate_type, aggregate_id) values
+  ('11111111-1111-4111-8111-111111111111', 'knowledge.ingestion_job.extract_succeeded', 'ingestion_job',
+   pg_temp.id('95', 13));
+insert into t_out
+  select 'high-dispatch', o_enqueued::text from job_api.dispatch_outbox_v1(pg_temp.hash('cloud'), 100);
+select is(
+  (select v.data_class || ' ' || string_agg(j.stage || ':' || j.data_class, ' ' order by j.stage)
+     from public.source_versions v join public.ingestion_jobs j on j.source_version_id = v.id
+    where v.id = pg_temp.id('71', 13) group by v.data_class),
+  'internal extract:client_confidential index:client_confidential',
+  '19 the next stage keeps the finished job''s class when that is above the version''s');
 
 select * from finish();
 rollback;

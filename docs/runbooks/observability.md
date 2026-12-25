@@ -124,6 +124,13 @@ The machine half is `FORBIDDEN_OUTPUT_FIELDS` in `scripts/ops-metrics.mjs`: a me
 - A store failure before the stream opens writes a `store_failure` line. Its `runId` is `null` when the conversation or the question could not be stored. When the run itself could not be stored (`stage: "run"`), its `runId` may lead to no row.
 - A repeated submit of the same question writes another line with the same `runId`. To count runs, count distinct `runId` values.
 
+When a failed search or a missing gateway stops a run before any model call, the line has no provider attempts and its `reason` is one of two words:
+
+- `search_failed`: the document search failed. It is also the word when the gateway is missing too.
+- `gateway_unavailable`: the search worked, but no model gateway was available.
+
+A search that worked and found nothing is normally a refusal, and its line has no `reason`.
+
 The human half, restated from AGENTS §4.6/§4.7 and §17.1: no raw document in a log line, no credential in a message or a panel title, no alert body that quotes a user's prompt, and the content-rich audit views stay separate from ordinary operational counts. An operations metric must never become a way to read someone's corpus.
 
 ## What Cloudflare stores for the app Worker
