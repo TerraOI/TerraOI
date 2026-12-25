@@ -997,7 +997,7 @@ describe("workers/index-pull.ts — index-stage consumer (T-113)", () => {
             embed: async ({ chunks }) => {
               sentAt.push(...chunks.map((chunk) => chunk.dataClass));
               versionClass = "internal";
-              return { outcome: "embedded", vectors: new Map([[CHUNK_ID, [1, 0, 0]]]) };
+              return { outcome: "embedded", vectors: new Map([[CHUNK_ID, [1, 0, 0]]]), lexicalOnly: [] };
             },
           },
         }),
