@@ -196,6 +196,7 @@ One file per packet under `supabase/tests/database/`. Claim a new number in the 
 | 137 | `137_open_job_class_race` | T-213 with T-211 ([#536](https://github.com/TerraOI/TerraOI/issues/536); two sessions at once: a raise beside a dispatch, a chunk write and a lease call) |
 | 138 | `138_note_approval` | T-302 ([#537](https://github.com/TerraOI/TerraOI/issues/537), [#673](https://github.com/TerraOI/TerraOI/issues/673); the class of an approved note, and notes whose cited sources the reviewer cannot read, ADR-0017) |
 | 139 | `139_note_approval_race` | T-302 ([#537](https://github.com/TerraOI/TerraOI/issues/537); two sessions at once: a note approved while its collection's class is being raised) |
+| 140 | `140_revoke_lock_order` | T-213 ([#688](https://github.com/TerraOI/TerraOI/issues/688); two sessions at once: a revoke beside a chunk write, a publish, a class raise and a dispatch) |
 
 Five pgTAP traps, the first two of which each cost [#149](https://github.com/TerraOI/TerraOI/pull/149) a full CI round, written down so they stop being tribal knowledge:
 
