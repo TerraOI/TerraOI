@@ -28,7 +28,7 @@ There is no `GET /api/evidence/[id]` route. Where the audit record for opening a
 
    The title follows the version's existing read rule. A superseded version that the caller may still read keeps its title. A revoked version does not.
 
-5. **No citation-open route.** Opening a cited source waits for `GET /api/evidence/[id]` and for the audit record in #556. This read does not open a file and does not decide where that audit record is kept. What a reviewer may do when a cited source is no longer readable stays in [#673](https://github.com/TerraOI/TerraOI/issues/673).
+5. **No citation-open route.** Opening a cited source waits for `GET /api/evidence/[id]` and for the audit record in #556. This read does not open a file and does not decide where that audit record is kept. A reviewer who cannot read a cited source does not see the note at all ([#673](https://github.com/TerraOI/TerraOI/issues/673), ADR-0017 decision 7), and the author helper of decision 2 returns null for it. The id-only form of decision 4 is therefore for an author reading their own submissions.
 
 ## Consequences
 

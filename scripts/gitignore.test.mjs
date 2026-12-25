@@ -36,6 +36,7 @@ describe("the root .gitignore", () => {
     "src/components/admin/secrets.tsx",
     "scripts/secrets.mjs",
     "docs/runbooks/secrets.md",
+    ".claude/skills/verify-terraoi/SKILL.md",
   ])("does not ignore the source path %s", (path) => {
     expect(ignoredBy(path)).toBeNull();
   });
@@ -67,6 +68,8 @@ describe("the root .gitignore", () => {
     "logs/x.txt",
     "node_modules/x/index.js",
     "workers/node_modules/x/index.js",
+    ".claude/skills/someone-elses/SKILL.md",
+    ".claude/verify/evidence/x/transcript.txt",
   ])("ignores %s", (path) => {
     expect(ignoredBy(path)).not.toBeNull();
   });

@@ -1,7 +1,7 @@
 # T-117 Production chat composition root
 
 Lane: per slice. PR-1, PR-2, PR-3a, PR-3c, PR-6a, PR-6b and PR-8 are **Lane 1** (`src/platform/chat/`, owned by [T-104](./T-104-chat-skeleton.md); `scripts/lanes.mjs`:9). PR-3b, PR-4a, PR-4b, PR-5a and PR-5b are **Lane 2** (`scripts/lanes.mjs`:19-24). Per the D-1 ruling, PR-4a, PR-5a and PR-5b belong to T-116, and PR-4b belongs to the expert-registry owner (T-311). PR-7 is **`cross-lane`** (AGENTS.md:35): it edits Lane 2 `src/platform/agents/compose.ts` and `src/platform/gateway/verifier-pass2.ts`, plus Lane 1 `run-chat.ts`. The label and reason go on the PR. · Week: 1 demo target (plan §20.3), landing week 3+ · Protected: yes. PR-4a and PR-4b are `supabase/migrations/`. PR-5a, PR-5b and PR-7 (`verifier-pass2.ts`) are `src/platform/gateway/`. The owner step is `wrangler.jsonc`. All of these are in [`.github/CODEOWNERS`](../../.github/CODEOWNERS):7-22. PR-1, PR-2, PR-3a/3b/3c, PR-6a/6b and PR-8 touch only unprotected paths. · Depends on: T-104 (packet in progress: code complete, staging evidence owed; [T-104](./T-104-chat-skeleton.md):3). T-114 (packet in review; #160/#162 on main). T-216 (packet in progress; PR-1–3 #247/#258/#266 merged). T-311 (packet in progress, wyu610 since the 2026-12-03 handover; PR-1 #221, PR-2 #239 and PR-4b #334 `load_expert_release_v1` (per D-1) merged). T-102 (in progress, wyu610 since the 2026-12-03 handover; its D-4 `current_access_v1` RPC that PR-3a consumes merged as #335, FAQ-0022). T-313 (packet in progress; PR-8–PR-10 #263/#264/#278 merged, and #278 is the `createProductionMeterPort` seam at `ledger-sql.ts`:158-172). T-115 (packet in progress; parts a–d and f on main). **T-116** (in progress, wyu610 since the 2026-12-03 handover; it owns the production `GatewayDeps` builder under the #178 ruling, [T-116](./T-116-provider-configuration.md):12, 21). Merged since this packet was written: #295 (R-5 `/rest/v1`; created `adapters.test.ts`), #322 (`recheck` dep), #308 (compose delimiters), #334 (PR-4b), #335 (D-4 `current_access_v1`), #336 (PR-3b), #368 (PR-1) and #372 (close masking). Two dependencies are owned elsewhere: the durable SQL `RunAuditStore` ([T-313](./T-313-budgets-run-audit.md), D-9) and the expert publication function ([T-312](./T-312-eval-harness.md), D-5).
-Status: in progress by slice (PR-6b: wyuinline); every decision is ruled ([2026-12-22 ruling](https://github.com/TerraOI/TerraOI/issues/297#issuecomment-7963903218)). **Merged:** PR-1 ([#368](https://github.com/TerraOI/TerraOI/pull/368)), PR-3a ([#712](https://github.com/TerraOI/TerraOI/pull/712)), PR-3b (#336), PR-4a (T-116; [#706](https://github.com/TerraOI/TerraOI/pull/706)) and PR-4b (T-311; #334). Also merged: PR-2 ([#711](https://github.com/TerraOI/TerraOI/pull/711)), PR-3c ([#796](https://github.com/TerraOI/TerraOI/pull/796)), PR-5a (T-116; [#791](https://github.com/TerraOI/TerraOI/pull/791)), PR-5b (T-116; [#825](https://github.com/TerraOI/TerraOI/pull/825)), PR-7 ([#808](https://github.com/TerraOI/TerraOI/pull/808), [#810](https://github.com/TerraOI/TerraOI/pull/810)) and PR-8 ([#795](https://github.com/TerraOI/TerraOI/pull/795)). PR-6a ([#910](https://github.com/TerraOI/TerraOI/pull/910)) merged on 2026-12-24; the #605 fixes ([#697](https://github.com/TerraOI/TerraOI/pull/697), [#698](https://github.com/TerraOI/TerraOI/pull/698), [#699](https://github.com/TerraOI/TerraOI/pull/699)), the #684 token margin ([#725](https://github.com/TerraOI/TerraOI/pull/725)) and the #633 compose fix ([#705](https://github.com/TerraOI/TerraOI/pull/705)) merged before it. **In review:** PR-6b ([#921](https://github.com/TerraOI/TerraOI/pull/921)). Outside this packet, both merged: the durable store (T-313; [#717](https://github.com/TerraOI/TerraOI/pull/717)) and the expert publication function (T-312; [#709](https://github.com/TerraOI/TerraOI/pull/709)), which no role may execute yet. Tracks issue [#297](https://github.com/TerraOI/TerraOI/issues/297).
+Status: in progress (code complete; staging evidence owed). No slice is left to build and none is claimed. It waits on the owner steps under "Done evidence"; the staging deploy itself fails until the `terraoi.app` zone exists in Cloudflare ([#396](https://github.com/TerraOI/TerraOI/issues/396)). Every decision is ruled ([2026-12-22 ruling](https://github.com/TerraOI/TerraOI/issues/297#issuecomment-7963903218)). **Merged:** PR-1 ([#368](https://github.com/TerraOI/TerraOI/pull/368)), PR-3a ([#712](https://github.com/TerraOI/TerraOI/pull/712)), PR-3b (#336), PR-4a (T-116; [#706](https://github.com/TerraOI/TerraOI/pull/706)) and PR-4b (T-311; #334). Also merged: PR-2 ([#711](https://github.com/TerraOI/TerraOI/pull/711)), PR-3c ([#796](https://github.com/TerraOI/TerraOI/pull/796)), PR-5a (T-116; [#791](https://github.com/TerraOI/TerraOI/pull/791)), PR-5b (T-116; [#825](https://github.com/TerraOI/TerraOI/pull/825)), PR-7 ([#808](https://github.com/TerraOI/TerraOI/pull/808), [#810](https://github.com/TerraOI/TerraOI/pull/810)) and PR-8 ([#795](https://github.com/TerraOI/TerraOI/pull/795)). PR-6a ([#910](https://github.com/TerraOI/TerraOI/pull/910)) merged on 2026-12-24; the #605 fixes ([#697](https://github.com/TerraOI/TerraOI/pull/697), [#698](https://github.com/TerraOI/TerraOI/pull/698), [#699](https://github.com/TerraOI/TerraOI/pull/699)), the #684 token margin ([#725](https://github.com/TerraOI/TerraOI/pull/725)) and the #633 compose fix ([#705](https://github.com/TerraOI/TerraOI/pull/705)) merged before it. PR-6b ([#921](https://github.com/TerraOI/TerraOI/pull/921)) and its follow-ups ([#948](https://github.com/TerraOI/TerraOI/pull/948)) are merged too. Outside this packet, both merged: the durable store (T-313; [#717](https://github.com/TerraOI/TerraOI/pull/717)) and the expert publication function (T-312; [#709](https://github.com/TerraOI/TerraOI/pull/709)), which no role may execute yet. Tracks issue [#297](https://github.com/TerraOI/TerraOI/issues/297).
 Plan refs: §8.1 (collection bindings), §9.3 (no unverified tokens streamed), §9.4 (handleChat order, `persistFinalAndAuditBeforeDelivery`), §12.3 (budget authority, burst limit, audit ledger), §12.4 (chain walking, clearance, tenant narrowing), §15.0, §15.1 TOI-05 exit evidence, §17.1 (M1 switches), §20.3 (week-1 demo), §20.8 (owner steps); F19, F20, F22, F36, F40
 
 ## Supervisor rulings to apply (2026-12-06)
@@ -146,8 +146,8 @@ Evidence added 2026-12-23, for merged slices only: `file:line` of the test, unde
 unless a path is given (CI's `verify` job). `NNN` is `supabase/tests/database/NNN_*.test.sql`, then the
 pgTAP test number and its line (CI's `database` job). Both green on main `450c0a6c` ([run
 51401715312](https://github.com/TerraOI/TerraOI/actions/runs/51401715312)).
-A box left open without a note belongs to a slice that is not merged: PR-3c ([#796](https://github.com/TerraOI/TerraOI/pull/796)), PR-5b ([#825](https://github.com/TerraOI/TerraOI/pull/825)),
-PR-6a ([#910](https://github.com/TerraOI/TerraOI/pull/910)), PR-6b ([#921](https://github.com/TerraOI/TerraOI/pull/921)), PR-7 ([#808](https://github.com/TerraOI/TerraOI/pull/808), [#810](https://github.com/TerraOI/TerraOI/pull/810)) or PR-8 ([#795](https://github.com/TerraOI/TerraOI/pull/795)).
+The boxes for PR-3a/3c, PR-5a/5b, PR-6a/6b, PR-7 and PR-8, the first PR-4 box and the last PR-2 box were
+checked on 2026-12-24 against main `bd385d73`; their line numbers are from there. A box left open says why.
 
 Security claims use the loopback harness: 127.0.0.1, `listen(0)`, one listener per provider base URL (COORDINATION.md:107). Fixtures come from `chat-fixtures.ts`: `contextFor` (:51), `RecordingStore` (:161), `searchReturning` (:252) and `gatewayBundle` (:279).
 
@@ -175,28 +175,31 @@ Security claims use the loopback harness: 127.0.0.1, `listen(0)`, one listener p
       `:368` (an empty service key is refused locally)
 - [x] negative (deactivated member, unit level): a `tenancy` or `unauthenticated` refusal from `search_corpus_v1` maps to a closed non-`ok` `RetrievalDiagnostics` with zero packs
       — `search.test.ts:485` (28000 from `search_corpus_v1`), `:498` (no usable token)
-- [ ] failure: `backend_failure`, `index_unavailable` and the hard plan refusals (`tenancy`, `scope_claim`, `unauthenticated`: `query-plan.ts`:106-132) each map to a closed `RetrievalDiagnostics` value, never to an empty `ok`. In `runChat`, each persists `unavailable/unavailable`, never `refused/no_evidence`.
-      — not ticked: no test shows the adapter mapping `index_unavailable` from the search client (`search.ts`);
-      the lexical-only lane (D-10) sends no index, so it cannot occur today. The rest is proven:
-      `backend_failure` and the hard refusals `search.test.ts:485`, `:498`; `unavailable/unavailable` in
-      `runChat` for each `run-chat.test.ts:196`, `search.test.ts:466`
+- [x] failure: `backend_failure`, `index_unavailable` and the hard plan refusals (`tenancy`, `scope_claim`, `unauthenticated`: `query-plan.ts`:106-132) each map to a closed `RetrievalDiagnostics` value, never to an empty `ok`. In `runChat`, each persists `unavailable/unavailable`, never `refused/no_evidence`.
+      — `search.test.ts:628` (`index_unavailable`), `:635` (through `runChat`); `backend_failure` and the hard refusals `:558`, `:571`, `:539`;
+      `unavailable/unavailable` for each value `run-chat.test.ts:259`
 
 **PR-3a/3b/3c (catalog and definitions)**
-- [ ] positive: a granted, `published` expert resolves through `resolveAuthorizedExpert`, with the definition, compose policy and instruction from the D-3 source, not `PROVISIONAL_EXPERTS`
+- [x] positive: a granted, `published` expert resolves through `resolveAuthorizedExpert`, with the definition, compose policy and instruction from the D-3 source, not `PROVISIONAL_EXPERTS`
+      — `expert-catalog.loopback.test.ts:376`, `:393` (the release's template and version, not in-code ones); `experts.test.ts:213` (definition, policy, instruction)
 - [ ] negative (expert not granted): a key absent from `list_authorized_experts_v1` gets 403 `expert_not_permitted` before the stream opens. The same happens inside `runChat` if the grant disappears between the two reads. In both cases the injected CONFIG_DB `openSql` is called zero times.
-- [ ] negative (other tenant): company1's enabled expert is refused for a company2 session on the company2 host, and the loader's org argument equals `context.organisationId` even when the body or headers carry another org
+      — not ticked: the refusals are proven, `expert-catalog.loopback.test.ts:402` (zero opens) and `:410` (gone between the two reads),
+      but in the second case CONFIG_DB is opened once, by the first read, while the grant still stood. "Zero times" holds only after the grant is gone
+- [x] negative (other tenant): company1's enabled expert is refused for a company2 session on the company2 host, and the loader's org argument equals `context.organisationId` even when the body or headers carry another org
+      — `expert-catalog.loopback.test.ts:418`, `:426` (the loader's org under foreign headers), `:434` (a body naming an org is a 400)
 - [x] negative (deactivated member): `set_tenant_scope` raises 28000, and the catalog yields zero grants (a refusal, not an error)
       — 076: 12 (`:187`, 28000); `expert-catalog.loopback.test.ts:222` (zero grants), `:367` (a 403, not an
       error)
-- [ ] negative: a `registered` release is refused per D-5. A `withdrawn` release is always refused, and a grant pinned to a withdrawn v1 while v2 is published is never served v2. A service outside `permittedServiceKeys` is refused `out_of_scope`, and the injected CONFIG_DB `openSql` is called zero times. An expert switched off (D-14) is refused before the stream opens.
+- [x] negative: a `registered` release is refused per D-5. A `withdrawn` release is always refused, and a grant pinned to a withdrawn v1 while v2 is published is never served v2. A service outside `permittedServiceKeys` is refused `out_of_scope`, and the injected CONFIG_DB `openSql` is called zero times. An expert switched off (D-14) is refused before the stream opens.
+      — `expert-catalog.loopback.test.ts:451`, `:457`, `:464` (never v2), `:470` (switched off), `:489` (`out_of_scope`, zero opens)
 - [x] negative: the member-token response never contains `model_chains`, `collection_bindings` or a prompt body (`list-authorized-experts.ts`:95-107)
       — 076: 5-6 (`:72`, `:87`, exactly four columns), 14 (`:196`);
       `src/platform/agents/list-authorized-experts.test.ts:76`; `expert-catalog.loopback.test.ts:218`, `:330`
 
 **PR-4a and PR-4b (SQL, pgTAP; PR-4b's full negative list is in the PR-4b slice above and in T-311)**
-- [ ] positive (pgTAP): as `toi_gateway_config`, each new function returns exactly the declared column names and types
-      — not ticked: 075: 88 (`:1197`) pins the column names of `load_expert_release_v1` but no pgTAP test pins
-      their types. The two PR-4a reads are proven: 046: 79-80 (`:416`, `:420`), 95 (`:529`), 106 (`:604`)
+- [x] positive (pgTAP): as `toi_gateway_config`, each new function returns exactly the declared column names and types
+      — 075: 119 (`:1539`, names and types of `load_expert_release_v1`); 046: 79-80 (`:416`, `:420`), 95 (`:529`), 106
+      (`:604`), and `load_gateway_configuration_v2` (`:662`)
 - [x] positive (Vitest): a fixture row of exactly that shape is accepted by `parseGatewayConfiguration` and by `parseExpertDefinitionRow(row, collectionBindings)` (`registry.ts`:91-94)
       — `src/platform/gateway/config.test.ts:135`; `src/platform/agents/expert-release-db.test.ts:176` (the row
       has the function's 24 columns), `:220` (accepted through `resolveAuthorizedExpert`, which calls
@@ -212,13 +215,23 @@ Security claims use the loopback harness: 127.0.0.1, `listen(0)`, one listener p
 
 **PR-5a/5b (gateway bundle)**
 - [ ] positive: with every binding faked, the bundle passes the existing gateway tests unchanged
-- [ ] negative (binding missing): with any one provider secret removed, that adapter is absent (`adapters.has(k) === false`). A `client_confidential` request then leaves zero requests on the DeepSeek, OpenRouter and Workers AI listeners. A `restricted` request with the local box absent is `unavailable` with zero cloud requests, never routed to a lower-clearance or different provider.
-- [ ] negative (switch): a provider switched off via `provider_switch_state_v1` gets zero requests on its listener
-- [ ] negative (tenant policy): with a `tenant_provider_policy` row that excludes `claude` for `client_confidential`, a `client_confidential` turn sends zero requests to the Claude listener
-- [ ] negative (secret scope): the Access headers never reach a cloud listener, and the Workers AI token never reaches the box listener
-- [ ] negative (burst): a reservation by the same user beyond `burst_per_user` is refused, and nothing is dialled
-- [ ] failure (null meter): BUDGET_DB unbound → `createProductionMeterPort` returns `null` → the bundle is `null`. CONFIG_DB unbound, a read error, a failed tenant-policy read, or no durable `runAudit` → `null`. Never a default chain, an in-memory ceiling or `createInMemoryRunAuditStore`.
-- [ ] failure: no secret, connection string or `postgres://` URL appears in an error or log line
+      — not ticked: the gateway tests build their own deps and were never run over the bundle. Proven instead: a real gateway
+      call over the bundle `src/platform/gateway/production-bundle.test.ts:199`, and whole chat turns over it
+      `src/app/api/chat/production-gateway.loopback.test.ts:218`-`:275`
+- [x] negative (binding missing): with any one provider secret removed, that adapter is absent (`adapters.has(k) === false`). A `client_confidential` request then leaves zero requests on the DeepSeek, OpenRouter and Workers AI listeners. A `restricted` request with the local box absent is `unavailable` with zero cloud requests, never routed to a lower-clearance or different provider.
+      — `src/platform/gateway/production-bundle.test.ts:376` (each secret), `:405` (client-confidential), `:398` (restricted, nothing sent)
+- [x] negative (switch): a provider switched off via `provider_switch_state_v1` gets zero requests on its listener
+      — `src/platform/gateway/production-bundle.test.ts:217`
+- [x] negative (tenant policy): with a `tenant_provider_policy` row that excludes `claude` for `client_confidential`, a `client_confidential` turn sends zero requests to the Claude listener
+      — `src/platform/gateway/production-bundle.test.ts:228` (Claude left out of the class: only the box is dialled)
+- [x] negative (secret scope): the Access headers never reach a cloud listener, and the Workers AI token never reaches the box listener
+      — `src/platform/gateway/production-bundle.test.ts:414`
+- [x] negative (burst): a reservation by the same user beyond `burst_per_user` is refused, and nothing is dialled
+      — `src/platform/gateway/production-bundle.test.ts:438` (a refused reservation dials nothing), `:429` (it names the user); the limit itself 095: 26 (`:275`)
+- [x] failure (null meter): BUDGET_DB unbound → `createProductionMeterPort` returns `null` → the bundle is `null`. CONFIG_DB unbound, a read error, a failed tenant-policy read, or no durable `runAudit` → `null`. Never a default chain, an in-memory ceiling or `createInMemoryRunAuditStore`.
+      — `src/platform/gateway/production-bundle.test.ts:334` (each binding unbound or blank), `:349` (failed or malformed reads)
+- [x] failure: no secret, connection string or `postgres://` URL appears in an error or log line
+      — `src/platform/gateway/production-bundle.test.ts:487`, `:349`
 
 **PR-6a/6b (chat swap, end to end through `handleChatPost`)**
 - [x] positive: a granted expert with evidence produces progress frames, then one answer frame with `persisted: true` whose claims cite only retrieved chunk ids, and `audit.semanticVerification === 'ran'`
@@ -230,27 +243,37 @@ Security claims use the loopback harness: 127.0.0.1, `listen(0)`, one listener p
 - [x] negative: every model call goes through `callModelGateway` (a loopback listener receives nothing the gateway did not reserve for), and no provider or model name appears in any frame
       — `src/app/api/chat/production-gateway.loopback.test.ts:218` (each dial follows its reservation); every turn in the file asserts no provider or model name in any frame, `:207`
 - [x] negative (deactivated member, end to end): a suspended membership gets 403 `membership_not_active` before the stream opens (`http.ts`:68, 197-201), with zero search, store or model requests. A suspension between session and search ends with no answer claims, and no row is written through a bypass.
-      — `http.test.ts:397` (the 403, with no gateway built); `src/app/api/chat/duplicate-submit-and-revocation.loopback.test.ts:650`
+      — `http.test.ts:399` (the 403, with no gateway built); `src/app/api/chat/duplicate-submit-and-revocation.loopback.test.ts:650`
       (suspended before the search: every later call is refused, no model, no write), `:671` (suspended before the first write)
 - [x] failure (provider down): when every listener on the chain returns 503 or times out, the chain advances and ends `unavailable`. Each reservation reconciles `released`, or `ambiguous` if possibly billed (`call.ts`:650-667).
       — `src/app/api/chat/production-gateway.loopback.test.ts:265` (503s, each `ambiguous` because a 503 may be billed); a timeout `src/app/api/chat/provider-timeout.loopback.test.ts:464`
 - [x] failure (binding missing): a `null` bundle with evidence gives the `unavailable` template with nothing dialled (`run-chat.ts`:248-262)
-      — `src/app/api/chat/production-gateway.loopback.test.ts:275`; `http.test.ts:409` (no bundle, a build that fails, a build that hangs)
+      — `src/app/api/chat/production-gateway.loopback.test.ts:275`; `http.test.ts:411` (no bundle, a build that fails, a build that hangs)
 - [x] failure (observability): a `budget_authority_unavailable` turn emits exactly one log record with the reason and no secrets or answer content
-      — `run-log.test.ts:107`; the record's whole shape `:87`; every test there checks that no content, identity or credential is in it
+      — `run-log.test.ts:108`; the record's whole shape `:88`; one word for a failed search or a missing gateway `:134`; every test there checks that no content, identity or credential is in it
 
 **PR-7 (run audit)**
-- [ ] positive: in a run with compose, `retry`, `pass2` and `pass2-cN` calls, every gateway call carries `runAuditMeta` and only appends its attempts, whatever the verifier's verdict. Exactly one commit follows, made by chat, before `chat_complete_run_v1` and the answer frame. Each attempt is recorded exactly once.
-- [ ] failure: with a failing audit commit (`createInMemoryRunAuditStore({ failCommit: true })`), the first request delivers no claims, `chat_complete_run_v1` is not called, and the reservation is kept. A resubmit with the same `idempotencyKey` and `conversationId` still delivers no claims and no stored answer text.
-- [ ] failure: an all-503 chain leaves one ledger row per spent reservation
-- [ ] failure: a no-evidence refusal produces a committed audit with a refusal marker
-- [ ] failure: when `chat_complete_run_v1` refuses after the audit commit, the run gets a `withheld` outcome record and no claims are delivered; a delivered run gets exactly one `delivered` record. A lost reply (`backend`) records no outcome (#810 E4). A commit with no outcome is told apart by the run row: a lost save reply may leave it completed, while a commit that landed after the time limit leaves it `running` (#810 N4).
-- [ ] failure: a run withheld by the final access check is committed with `permission_denied`, then recorded `withheld` (#810 E1); a budget refusal is committed as `budget_exhausted` (#810 E2); a run with no gateway is committed through the independent `RUN_AUDIT_DB` store (#810 E3)
-- [ ] failure: a missing `runAuditMeta` with `runAudit` bound is `misconfigured_call` (`call.ts`:378-386), and nothing is delivered
+- [x] positive: in a run with compose, `retry`, `pass2` and `pass2-cN` calls, every gateway call carries `runAuditMeta` and only appends its attempts, whatever the verifier's verdict. Exactly one commit follows, made by chat, before `chat_complete_run_v1` and the answer frame. Each attempt is recorded exactly once.
+      — `src/platform/agents/compose-deps.test.ts:377` (all four calls append once, none commits, for either verdict);
+      `run-chat.test.ts:781` (one commit, before the write and the frame); `run-chat-pass2-audit.test.ts:94`, `:102`
+- [x] failure: with a failing audit commit (`createInMemoryRunAuditStore({ failCommit: true })`), the first request delivers no claims, `chat_complete_run_v1` is not called, and the reservation is kept. A resubmit with the same `idempotencyKey` and `conversationId` still delivers no claims and no stored answer text.
+      — `run-chat.test.ts:830` (with the resubmit); over a socket `src/app/api/chat/duplicate-submit-and-revocation.loopback.test.ts:723`
+- [x] failure: an all-503 chain leaves one ledger row per spent reservation
+      — `run-chat.test.ts:950`
+- [x] failure: a no-evidence refusal produces a committed audit with a refusal marker
+      — `run-chat.test.ts:971`
+- [x] failure: when `chat_complete_run_v1` refuses after the audit commit, the run gets a `withheld` outcome record and no claims are delivered; a delivered run gets exactly one `delivered` record. A lost reply (`backend`) records no outcome (#810 E4). A commit with no outcome is told apart by the run row: a lost save reply may leave it completed, while a commit that landed after the time limit leaves it `running` (#810 N4).
+      — `run-chat.test.ts:984` (withheld), `:781` (one `delivered`), `:1076` (lost reply, no outcome), `:893` (a commit that landed but whose reply is lost), `:912` (a commit that hangs). No test lands a commit after the time limit
+- [x] failure: a run withheld by the final access check is committed with `permission_denied`, then recorded `withheld` (#810 E1); a budget refusal is committed as `budget_exhausted` (#810 E2); a run with no gateway is committed through the independent `RUN_AUDIT_DB` store (#810 E3)
+      — `run-chat.test.ts:1001` (E1), `:1022` (E2), `:1041` (E3); the store reads `RUN_AUDIT_DB` as `toi_run_audit` `src/platform/gateway/production-bundle.test.ts:315`
+- [x] failure: a missing `runAuditMeta` with `runAudit` bound is `misconfigured_call` (`call.ts`:378-386), and nothing is delivered
+      — `src/platform/gateway/call.test.ts:640`; `src/platform/agents/compose-deps.test.ts:405`, `:423` (nothing delivered)
 
 **PR-8 (picker factory)**
-- [ ] positive: the factory returns only granted, published experts with labels for the `readChatPageState` context
-- [ ] negative: a company2 page context lists none of company1's experts, and no `collection_bindings` or `model_chains` reach the page
+- [x] positive: the factory returns only granted, published experts with labels for the `readChatPageState` context
+      — `expert-picker.test.ts:95`, `:42`, `:48`; the page context `adapters.test.ts:365`
+- [x] negative: a company2 page context lists none of company1's experts, and no `collection_bindings` or `model_chains` reach the page
+      — `expert-picker.test.ts:107`
 
 ## Done evidence
 `pnpm verify`. For PR-4a and PR-4b, `pnpm db:test` (the CI `database` job, FAQ-0009). Each PR pastes its loopback-harness output.

@@ -120,8 +120,8 @@ export type TenantRpcFailure =
       kind: "backend_failure";
       reason: BackendFailureReason;
       /**
-       * Present when PostgREST returned a five-digit SQLSTATE that is not a tenancy refusal, or
-       * `P0002` (an RPC's "no such row").
+       * Present when PostgREST returned a five-digit SQLSTATE that is not a tenancy refusal,
+       * `P0002` (an RPC's "no such row") or `40P01` (rolled back to end a deadlock).
        */
       sqlstate?: string;
       /** Present only when PostgREST's `details` is exactly one of the listed tokens. */
@@ -287,10 +287,11 @@ export async function withTenantRpc(
     }
     // Non-tenancy SQLSTATEs (e.g. 23514 last-admin, 23503/23505 constraints) stay backend_failure
     // so callers that care — T-202 admin — can map them without this helper inventing employee copy.
-    // P0002 is the one lettered code let through: PostgREST answers it with HTTP 500, so without the
-    // code a missing target reads as an outage.
+    // Two lettered codes are let through. PostgREST answers both with HTTP 500, so without P0002 a
+    // missing target reads as an outage, and without 40P01 a caller cannot tell that a deadlock rolled
+    // its call back (#688).
     const sqlstate =
-      typeof code === "string" && (/^\d{5}$/.test(code) || code === "P0002") ? code : undefined;
+      typeof code === "string" && (/^\d{5}$/.test(code) || code === "P0002" || code === "40P01") ? code : undefined;
     const detail = REFUSAL_DETAILS.find((token) => token === failure?.["details"]);
     return {
       ok: false,

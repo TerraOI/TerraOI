@@ -336,6 +336,9 @@ const LIMITATIONS_SENTENCE =
   "This point may have limits that are not described here.";
 const CONFLICTS_SENTENCE =
   "Sources cited in this answer may disagree with each other.";
+/** The platform's own statement, not a stand-in for model text (#923). */
+const INFERENCES_SENTENCE =
+  "Every point in this answer is an inference from the cited documents, not a direct quote.";
 
 /** One fixed sentence when the model listed anything, nothing when it did not. */
 function platformNote(listed: readonly unknown[], sentence: string): string[] {
@@ -891,7 +894,10 @@ export async function composeAnswer(
       claims,
       unknowns:
         refusal === null
-          ? platformNote(composedParsed.unknowns, UNKNOWNS_SENTENCE)
+          ? [
+              ...platformNote(composedParsed.unknowns, UNKNOWNS_SENTENCE),
+              ...(grounded ? [] : [INFERENCES_SENTENCE]),
+            ]
           : [
               "Related material was found but could not be verified into an answer.",
             ],

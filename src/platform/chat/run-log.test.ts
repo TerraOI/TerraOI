@@ -17,6 +17,7 @@ import {
   provisionalReleases,
   searchReturning,
 } from "./chat-fixtures";
+import type { CorpusSearch } from "./deps";
 import { chatRequest, type ChatHttpDeps } from "./http";
 import { chatRunRecord } from "./run-log";
 
@@ -39,11 +40,11 @@ const request = ChatRequest.parse({
   message: { text: QUESTION },
 });
 
-async function turn(options: { scripts?: Parameters<typeof gatewayBundle>[0]; reserveThrows?: boolean; store?: RecordingStore; deps?: Partial<ChatHttpDeps> } = {}) {
+async function turn(options: { scripts?: Parameters<typeof gatewayBundle>[0]; reserveThrows?: boolean; reserveRefuses?: boolean; store?: RecordingStore; deps?: Partial<ChatHttpDeps> } = {}) {
   const gateway = gatewayBundle(
     options.scripts ?? { local_box: fakeAdapter("local_box", [answered(COMPOSED, "open-weights-alpha")]), claude: fakeAdapter("claude", [answered(VERDICT, "hosted-gamma")]) },
   );
-  gateway.meter.reserveThrows = options.reserveThrows ?? false;
+  Object.assign(gateway.meter, { reserveThrows: options.reserveThrows ?? false, reserveRefuses: options.reserveRefuses ?? false });
   const kept: Promise<unknown>[] = [];
   const deps: ChatHttpDeps = {
     session: async () => ({ ok: true, context: contextFor(), accessToken: USER_ACCESS_TOKEN }),
@@ -117,9 +118,44 @@ describe("the chat run log record (T-117 PR-6b)", () => {
     ]);
   });
 
-  it("a run that called no model has a record without model facts", async () => {
-    const { outcome, records } = await turn({ deps: { gatewayFor: async () => null } });
-    expect(records).toEqual([{ outcome: "delivered", runId: (outcome as { runId: string }).runId, status: "unavailable", persisted: true }]);
+  it("a budget refusal is marked as one", async () => {
+    const { records } = await turn({ reserveRefuses: true });
+    expect(records).toEqual([expect.objectContaining({ status: "unavailable", reason: "budget_refused", budgetRefused: true })]);
+  });
+
+  it("a requirement withheld because no verifier judged it is counted", async () => {
+    const requirement = COMPOSED.replace('"source_fact"', '"requirement"');
+    const { records } = await turn({
+      scripts: { local_box: fakeAdapter("local_box", [answered(requirement, "open-weights-alpha")]), claude: fakeAdapter("claude", [failed("timeout", true)]) },
+    });
+    expect(records).toEqual([expect.objectContaining({ semanticVerification: "unavailable", claimsRejected: { binding: 0, requirement: 1, verifier: 0 } })]);
+  });
+
+  describe("a run that called no model has no model facts, and one word says why", () => {
+    const searchDeps = (search: CorpusSearch): Partial<ChatHttpDeps> => ({
+      runDeps: () => ({ store: new RecordingStore(), search, recheck: async () => ({ policyRevision: 1, tenantOn: true }) }),
+    });
+    const noGateway: Partial<ChatHttpDeps> = { gatewayFor: async () => null };
+    const throwing: CorpusSearch = { search: async () => Promise.reject(new Error("SENTINEL-search")) };
+
+    it.each<[string, Partial<ChatHttpDeps>, string]>([
+      ["no gateway", noGateway, "gateway_unavailable"],
+      ["a gateway build that throws", { gatewayFor: async () => Promise.reject(new Error("SENTINEL-gateway")) }, "gateway_unavailable"],
+      ["a search that reports a failure", searchDeps(searchReturning({ diagnostics: "backend_failure" })), "search_failed"],
+      ["a search that throws", searchDeps(throwing), "search_failed"],
+      ["both: the search is what stopped the run", { ...searchDeps(throwing), ...noGateway }, "search_failed"],
+    ])("%s", async (_name, deps, reason) => {
+      const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      const { outcome, records } = await turn({ deps });
+      expect(JSON.stringify(error.mock.calls)).not.toContain("SENTINEL");
+      error.mockRestore();
+      expect(records).toEqual([{ outcome: "delivered", runId: (outcome as { runId: string }).runId, status: "unavailable", persisted: true, reason }]);
+    });
+
+    it("a search that ran and found nothing is a refusal, not a failure, so it has no reason", async () => {
+      const { outcome, records } = await turn({ deps: searchDeps(searchReturning()) });
+      expect(records).toEqual([{ outcome: "delivered", runId: (outcome as { runId: string }).runId, status: "refused", persisted: true }]);
+    });
   });
 
   it("a store failure before the stream opens is one record too, with its stage", async () => {
@@ -129,18 +165,20 @@ describe("the chat run log record (T-117 PR-6b)", () => {
     expect(records).toEqual([expect.objectContaining({ outcome: "store_failure", stage: "run", failure: "backend" })]);
   });
 
-  it("a fault inside the run is one record that says only that, and the kept-alive task does not reject", async () => {
+  it("a fault inside the run is one record that says only that and which run, and the kept-alive task does not reject", async () => {
+    const store = new RecordingStore();
     const { outcome, records } = await turn({
       deps: {
         runDeps: () => ({
-          store: Object.assign(new RecordingStore(), { completeRun: async () => Promise.reject(new Error("SENTINEL-fault")) }),
+          store: Object.assign(store, { completeRun: async () => Promise.reject(new Error("SENTINEL-fault")) }),
           search: searchReturning({ packs: [] }),
           recheck: async () => ({ policyRevision: 1, tenantOn: true }),
         }),
       },
     });
     expect(outcome).toBe("rejected");
-    expect(records).toEqual([{ outcome: "fault" }]);
+    const started = store.calls.find((call) => call.name === "startRun")?.input as { runId: string };
+    expect(records).toEqual([{ outcome: "fault", runId: started.runId }]);
   });
 
   it("a refused request, which starts no run, leaves no record", async () => {

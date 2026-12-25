@@ -118,7 +118,18 @@ A rule with no threshold reports `threshold_unset` and **stays enabled for the n
 
 The machine half is `FORBIDDEN_OUTPUT_FIELDS` in `scripts/ops-metrics.mjs`: a metric's declared output columns are refused if they carry a prompt body, a personal prompt, document text, chunk text, a query string, a signed URL, an object key, a provider display name (grouping is by the registry's `provider_key`), eval case text, or a contact field. The test asserts the list is non-vacuous. Every metric is scoped: `organisation` rows carry `organisation_id` and never mix two tenants; `platform` rows (provider health, free-allowance burn, switches) carry no tenant column at all. Both are read server-only.
 
-**The chat run line** (T-117 PR-6b, `src/platform/chat/run-log.ts`): each run writes one `chat run` line with its run id, outcome, failure reason, provider attempts by `provider_key`, and counts of rejected claims. It holds no question, answer, person or tenant. The run id leads to the run row and the run audit. A request refused before a run starts writes no line.
+**The chat run line** (T-117 PR-6b, `src/platform/chat/run-log.ts`): each run writes one `chat run` line with its run id, outcome, failure reason, provider attempts by `provider_key`, and counts of rejected claims. It holds no question, answer, person or tenant. The run id leads to the run row and the run audit. Lines and runs do not match one to one:
+
+- A request refused before a run starts writes no line.
+- A store failure before the stream opens writes a `store_failure` line. Its `runId` is `null` when the conversation or the question could not be stored. When the run itself could not be stored (`stage: "run"`), its `runId` may lead to no row.
+- A repeated submit of the same question writes another line with the same `runId`. To count runs, count distinct `runId` values.
+
+When a failed search or a missing gateway stops a run before any model call, the line has no provider attempts and its `reason` is one of two words:
+
+- `search_failed`: the document search failed. It is also the word when the gateway is missing too.
+- `gateway_unavailable`: the search worked, but no model gateway was available.
+
+A search that worked and found nothing is normally a refusal, and its line has no `reason`.
 
 The human half, restated from AGENTS §4.6/§4.7 and §17.1: no raw document in a log line, no credential in a message or a panel title, no alert body that quotes a user's prompt, and the content-rich audit views stay separate from ordinary operational counts. An operations metric must never become a way to read someone's corpus.
 
@@ -129,19 +140,28 @@ Owner ruling, [#909](https://github.com/TerraOI/TerraOI/issues/909) (2026-12-24)
 `wrangler.jsonc` sets this in both `env.staging` and `env.production`, and `scripts/wrangler-configs.test.mjs` fails if either block lacks it or differs:
 
 ```jsonc
-"observability": { "logs": { "enabled": true, "invocation_logs": false } }
+"observability": { "logs": { "enabled": true, "invocation_logs": false }, "redact_query_string": true }
 ```
 
 - **Stored:** the lines the app and its framework write with `console`. Cloudflare keeps them for up to 7 days ([Workers Logs](https://developers.cloudflare.com/workers/observability/logs/workers-logs/)).
-- **Not stored:** Cloudflare's own line for each request. It holds the request address with its query string, and the request headers. Its redaction is a heuristic: client IP addresses and some query values can remain. The sign-in callback carries `code` and `state` in its query string.
+- **Not stored:** Cloudflare's own line for each request. It holds the request address with its query string, and the request headers. Its redaction is a heuristic: client IP addresses and some query values can remain.
+- **Removed:** the query string of any request address in the stored logs (`redact_query_string`). The sign-in callback carries `code` and `state` there. So when you trace a fault, a stored address shows no query string.
 - A named environment inherits `observability` from the top level, and its own value replaces the inherited one whole. The top level (`terraoi-web-dev`) does not set it, so a new Worker deployed from it gets Cloudflare's default, which stores both.
 
 **What the app's lines hold** (checked for #909 against `main` at `0a2ac1fc`): a fixed message, plus a step, a reason code, an error's class name or code, a form template id, the workspace host, or a provider and model name with unit counts. A new line keeps to the ruling: no personal data, codes, addresses or document text. So never log an error object or its text, because a database or provider error can quote any of them.
 
+**Framework lines can repeat text a caller sent.** Measured for [#928](https://github.com/TerraOI/TerraOI/pull/928) with `next start`, not on Cloudflare. Treat that text as untrusted input. `redact_query_string` covers request addresses, not the text of a line.
+
+| Line | What it repeats |
+|---|---|
+| `Failed to find Server Action "<id>"` | the caller's `next-action` header |
+| `x-forwarded-host … does not match origin …` | the workspace host and the caller's `Origin` header |
+| `internal image response failed for <path>` | the path given to `/_next/image` |
+
 **Open, for the owner** (the setting applies from the next deploy):
 
 - [ ] In the Cloudflare dashboard, check whether Workers Logs is on now for the app Worker, in each environment.
-- [ ] After [#396](https://github.com/TerraOI/TerraOI/issues/396), check once on staging that no request line is stored. Open one stored app line too, and look at its `$workers.event` field: Cloudflare's documentation does not say whether the app's own lines carry the request address there.
+- [ ] After [#396](https://github.com/TerraOI/TerraOI/issues/396), check once on staging that no request line and no query string is stored. Open one stored app line too, and look at its `$workers.event` field: Cloudflare's documentation does not say whether the app's own lines carry the request address there. If one does, it must have no query string.
 
 ## What has to happen before this is more than definitions
 

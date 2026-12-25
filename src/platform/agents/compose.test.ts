@@ -1532,6 +1532,45 @@ describe("composer prose in unknowns, conflicts and limitations never reaches th
     expect(answer.conflicts).toEqual([CONFLICT_SENTENCE]);
   });
 
+  describe("an answer whose claims are all inferences says so (#923)", () => {
+    const INFERENCES_SENTENCE = "Every point in this answer is an inference from the cited documents, not a direct quote.";
+    const inference = (id: string): UnboundClaim =>
+      claimOf(id, "inference", "Calibration probably comes first.", [ref("chk-0001", VERSION_A, "Calibrate the antenna")]);
+
+    it("supported inferences alone: one fixed sentence, whatever their number", async () => {
+      const { answer } = await composed(
+        candidate([inference("c1"), inference("c2")]),
+        verifierSaying({ c1: "supported", c2: "supported" }),
+      );
+      expect(answer).toMatchObject({ status: "partial", unknowns: [INFERENCES_SENTENCE], truncation: [], conflicts: [] });
+    });
+
+    it("the sentence joins the notes the answer already carries", async () => {
+      const { answer } = await composed(
+        candidate([inference("c1"), fact("c2", "Calibrate")], { unknowns: [MARKER] }),
+        verifierSaying({ c1: "supported", c2: "unsupported" }),
+      );
+      expect(answer.claims.map((claim) => claim.id)).toEqual(["c1"]);
+      expect(answer.unknowns).toEqual([UNKNOWN_SENTENCE, INFERENCES_SENTENCE]);
+      expect(answer.truncation).toEqual([expect.stringContaining("found them unsupported")]);
+      expect(JSON.stringify(answer)).not.toContain(MARKER);
+    });
+
+    it("a quoted claim beside the inference: no sentence", async () => {
+      const { answer } = await composed(
+        candidate([inference("c1"), fact("c2", "Calibrate")]),
+        verifierSaying({ c1: "supported", c2: "supported" }),
+      );
+      expect(answer).toMatchObject({ status: "answered", unknowns: [] });
+    });
+
+    it("no inference survives: a refusal keeps its own wording", async () => {
+      const { answer } = await composed(candidate([inference("c1")]), verifierSaying({ c1: "unsupported" }));
+      expect(answer.status).toBe("refused");
+      expect(answer.unknowns).toEqual(["Related material was found but could not be verified into an answer."]);
+    });
+  });
+
   const NOT_SHOWN = [
     { what: "a claim pass 1 dropped", other: { ...fact("c2", "Calibrate"), text: "Not the quote." }, pair: ["c1", "c2"], verifier: undefined },
     { what: "a claim the verifier dropped", other: fact("c2", "Calibrate"), pair: ["c1", "c2"], verifier: verifierSaying({ c1: "supported", c2: "unsupported" }) },
