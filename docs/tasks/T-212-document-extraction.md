@@ -6,6 +6,9 @@ Plan refs: §7.1 (M1 file types), §7.2 steps 2–3 and "extraction executors", 
 **Images at capture (#135):** capture checks an image's signature, size and digest only, and then routes it to the box. The box-side image parser is therefore the component that must treat image bytes as hostile.
 
 ## Supervisor rulings to apply (2026-12-23)
+- **The object is hashed again before extraction** ([#613](https://github.com/TerraOI/TerraOI/issues/613)): both executors compare the
+  bytes they read with the recorded hash before any parsing or OCR. A mismatch or a missing hash ends the job as
+  `content_hash_mismatch`, with a closed log event. ADR-0011 and ADR-0005 §10d, amendments of 2026-12-24; pgTAP 148.
 - **Office files over 2,000 cells or paragraphs** ([#534](https://github.com/TerraOI/TerraOI/issues/534)): up to
   2,000, one artifact per cell or paragraph, unchanged. Above it, an XLSX artifact is one row, headers in the
   text, with a range locator such as `Sheet2!A7:J7`, or a few consecutive rows if there are still too many. DOCX

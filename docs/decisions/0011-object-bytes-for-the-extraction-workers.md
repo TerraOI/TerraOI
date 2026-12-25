@@ -87,3 +87,17 @@ Owner decision. It changes one thing in Decision 1 of 2026-11-20: the bound call
 Owner decision. It adds one cause to the second row of the table above: when the lease check on the `workers/` Worker **throws**, for example because the database cannot be reached, `/api/jobs/object-url` answers the same generic 503. A check that answers "no row" keeps `{ found: false }`.
 
 The extraction Worker logs the one closed reason `job_db_lookup_failed` for every such error, never the database's message.
+
+## Amendment (2026-12-24, [#613](https://github.com/TerraOI/TerraOI/issues/613)): the worker checks the bytes before it parses them
+
+Owner decision of 2026-12-23. An uploader can replace the object after the server has hashed it and before its version is registered. Extraction then read a file that capture never checked, under the first file's hash.
+
+1. **SQL also returns the recorded hash.** `job_api.object_ref_for_lease_v2` answers what v1 does plus `source_versions.content_hash`, under the same lease check, and is granted to `toi_job_api` only. Decision 2 and the bound call now use v2. v1 stays until no deployed Worker calls it.
+2. **The hash travels with the URL.** The bound call returns `{ url, contentHash }`, and `/api/jobs/object-url` passes both to the box. The app Worker still never receives `object_ref`. `IngestionJobPayload` does not change.
+3. **Each executor hashes the bytes it read**, before any parsing or OCR. If they do not match, it logs `bytes_hash_mismatch` with the job id and nothing else, and aborts with `content_hash_mismatch` ([ADR-0005](0005-ocr-job-api-and-artifact-home.md) §10d).
+4. **A missing hash is refused too.** The worker logs `content_hash_missing`, does not read the object, and aborts with the same reason.
+5. **An answer without the field is not a missing hash.** Only an older deployment leaves `contentHash` out. The box then reads nothing and sends no abort, and the lease expires, so a rolled-back deployment cancels no good document.
+
+The Storage policies do not change: once the version is registered, its upload session is closed and they already refuse a swap.
+
+Deploy in this order: migration, `workers/`, app, local box.

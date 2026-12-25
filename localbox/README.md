@@ -89,6 +89,8 @@ Stdout is JSON lines of closed `BoxEvent` shapes only — never the token, never
 
 **Do not restart the box automatically after exit `2`.** The three-failure count starts again at zero with each start, so a service manager that restarts the box costs three more jobs each time. Fix the cause first, then start it by hand.
 
+**A file that is not the one TerraOI verified is never read by the engine.** The box hashes each download and compares it with the hash recorded at upload. If they differ, or there is no recorded hash, the box logs `bytes_hash_mismatch` or `content_hash_missing`, aborts the job as `content_hash_mismatch` and goes on. This does not count towards the three failures.
+
 **A lost lease does not stop the loop.** A box loses its lease when a document is revoked while it is being read, or when the machine sleeps past the lease. The box sends no result for that job, waits the normal poll interval and takes the next one. A lost lease does not count towards the three failures and does not reset them.
 
 ## What the box must never hold

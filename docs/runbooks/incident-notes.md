@@ -41,6 +41,14 @@ Index jobs (T-113) tell two cases apart ([knowledge-and-jobs.md](../contracts/kn
 4. `OWNER`: when the provider works again, make the call in step 2 with `'on'`, or put the secret back. Waiting jobs continue by themselves.
 5. `OWNER` runs, `AGENT` records: list the documents that failed for good from `job_api.reconciler_findings`, where `stage = 'index'` and `last_error = 'retries_exhausted'`. It goes back seven days, and no request role may read it. **Nothing on `main` can put a failed job back in the queue**; replay is T-405's and deferred ([#99](https://github.com/TerraOI/TerraOI/issues/99)). Record them in the register as owed. Do not edit `ingestion_jobs` by hand.
 
+## An extract job ended as `content_hash_mismatch`
+
+The stored file is not the file the server checked at upload, so it was not parsed ([ADR-0011](../decisions/0011-object-bytes-for-the-extraction-workers.md), [#613](https://github.com/TerraOI/TerraOI/issues/613)). **Treat it as possible tampering**, not as a bad document.
+
+1. `AGENT`: read the event before the abort, by job id. `bytes_hash_mismatch` means the bytes differ. `content_hash_missing` means no usable hash reached the worker, which points at a deployment or database fault. The extraction Worker logs cloud jobs; the box prints its own.
+2. `OWNER` runs, `AGENT` records: find the jobs in `job_api.reconciler_findings` (`recent_failure`, `last_error = 'content_hash_mismatch'`). It goes back seven days, and no request role may read it.
+3. The job is final and nothing retries it. Uploading the genuine file again still lands on the same dead version ([#643](https://github.com/TerraOI/TerraOI/issues/643)).
+
 ## What to record, in one table in the week's register
 
 | Field | Why |

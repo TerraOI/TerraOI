@@ -409,6 +409,21 @@ see all three rather than one:
    object whose key an attacker already knows — is named in ADR-0011 Consequences as a Storage-side
    follow-up, not papered over here.
 
+## 10d. Amendment (2026-12-24): the abort reason `content_hash_mismatch` ([#613](https://github.com/TerraOI/TerraOI/issues/613))
+
+Owner decision of 2026-12-23. `job_api.abort_reasons()` gains `content_hash_mismatch`
+(`20261224230000_object_hash_for_lease.sql`). A worker gives it when the bytes it read are not the file
+capture verified, or when no hash of that file is known
+([ADR-0011](0011-object-bytes-for-the-extraction-workers.md), amendment of 2026-12-24). It is not
+`quality_failed`, because it may be tampering and operators must be able to tell.
+
+The job ends as `cancelled`, like every abort, so nothing retries it. It is not an engine failure and does
+not count towards the box's three (#646). An engine cannot report this reason: only the pull loop compares
+hashes. If the lease is gone when the worker aborts, the job ends as `lease_lost`, as before.
+
+The same migration adds a function to the job API, `object_ref_for_lease_v2`, which also returns the
+recorded hash. Its lease check, security settings and grants are v1's.
+
 ## 11. Alternatives considered
 
 - **Machine membership instead of worker grants** (§3): rejected in the sketch, not by ruling — it widens a leaked credential to the full `authenticated` read surface and puts a non-person in provenance columns.

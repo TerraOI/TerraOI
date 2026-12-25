@@ -39,12 +39,17 @@ sees received / processing / needs review / ready / failed — never a claim tha
 ## Jobs carry scope, not authority
 
 `IngestionJobPayload` is `.strict()` and never contains object URLs, tokens or keys. The worker
-presents its credential **digest** on every call; `job_api.object_ref_for_lease_v1` returns the
-object **key** of the version the lease points at, under the same compare as every mutating call, and
+presents its credential **digest** on every call; `job_api.object_ref_for_lease_v2` returns the
+object **key** of the version the lease points at and the SHA-256 recorded for it, under the same
+compare as every mutating call, and
 the short-lived URL (60 s) is minted by the extraction deployment from that key under
 [ADR-0011](../decisions/0011-object-bytes-for-the-extraction-workers.md) (F32). Every worker call
 re-reads the job row and re-checks lease, tenant, executor, source version and expected stage, so a
 replayed or stale message cannot process another tenant's object or resurrect a revoked source.
+
+Both executors hash the bytes they read before any parsing or OCR ([#613](https://github.com/TerraOI/TerraOI/issues/613)). Bytes that do not match the
+recorded hash, or a missing hash, end the job as `cancelled` with `last_error = 'content_hash_mismatch'`.
+It is not retried.
 
 - The stage idempotency key is `(org, source, version, stage, parser/index generation)` (§7.5),
   and `attempt` is **not** part of it (issue #16 N3): a fresh key per retry would re-enqueue a
