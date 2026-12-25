@@ -143,6 +143,17 @@ describe("the 16 MiB limit on held text (#614)", () => {
     expect(Math.max(...returned)).toBeLessThanOrEqual(LIMIT);
   });
 
+  it("does not hold a stored part that passes the limit, nor a text part after it (#920 N3)", async () => {
+    const bytes = zip.buildStoredZip([
+      { name: "word/a.xml", body: "a" },
+      { name: "word/big.xml", body: " ".repeat(LIMIT) },
+      { name: "word/b.xml", body: "b" },
+    ]);
+    const read = await zip.scanZipEntries(bytes, MAX_DECOMPRESSED_BYTES, () => true);
+    expect(read).toMatchObject({ ok: true, textTooLarge: true, names: ["word/a.xml", "word/big.xml", "word/b.xml"] });
+    expect(read.ok && read.entries.map((entry) => entry.name)).toEqual(["word/a.xml"]);
+  });
+
   it("leaves a ZIP that is not Word or Excel an unsupported type", async () => {
     const bytes = await buildDeflatedZip([{ name: "export.xml", data: new Uint8Array(LIMIT + 1) }]);
     expect(await capture(bytes)).toMatchObject({ ok: false, reason: "unsupported_type", notes: ["zip_not_ooxml"] });
