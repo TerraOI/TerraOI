@@ -78,8 +78,9 @@ export interface ExtractionLimits {
    */
   maxDecompressedBytes: number;
   /**
-   * Bytes of one page content stream, inflated or stored uncompressed: it is held whole. Past it the
-   * document goes to the local box, with no pages (owner decision on #614, ADR-0026).
+   * Bytes of one page's content streams together, inflated or stored uncompressed, each counted as often
+   * as the page lists it: they are joined and held whole. Past it the document goes to the local box, with
+   * no pages (owner decisions on #614 and #959, ADR-0026).
    */
   maxPageStreamBytes: number;
 }
@@ -1460,6 +1461,7 @@ export async function extractPdfTextLayer(
 
   for (let index = 0; index < pageStreams.length; index += 1) {
     let content = "";
+    let pageLeft = budget.maxPageStreamBytes;
     for (const stream of pageStreams[index] as (PdfStreamData | null)[]) {
       if (!stream) {
         // A reference to nothing readable: an object this parser did not find (in an object stream it
@@ -1485,10 +1487,12 @@ export async function extractPdfTextLayer(
         continue;
       }
       if (isFlateOnlyChain(chain)) {
-        const inflated = await inflateStream(stream, Math.min(room.left, budget.maxPageStreamBytes));
+        // At least one byte, checked below: a budget of none refuses a stream that inflates to nothing too.
+        const pageBudget = Math.max(pageLeft, 1);
+        const inflated = await inflateStream(stream, Math.min(room.left, pageBudget));
         if (!inflated.ok) {
-          // Stopped by the stream limit, not by what is left of the total.
-          if (inflated.reason === "budget" && room.left > budget.maxPageStreamBytes) return pageStreamTooLarge();
+          // Stopped by the page limit, not by what is left of the total.
+          if (inflated.reason === "budget" && room.left > pageBudget) return pageStreamTooLarge();
           // Out of budget after the object streams took part of it: with the whole budget the page
           // might have fit, as it did before they were read, so the document routes rather than
           // fail a valid file. With none taken, it fails as it always did.
@@ -1510,9 +1514,9 @@ export async function extractPdfTextLayer(
         const note = unsupportedFilterNote(chain);
         if (!refusedFilters.includes(note)) refusedFilters.push(note);
         continue;
-      } else if (data.length > budget.maxPageStreamBytes) {
-        return pageStreamTooLarge();
       }
+      if (data.length > pageLeft) return pageStreamTooLarge();
+      pageLeft -= data.length;
       // Inflated, or no `/Filter` entry at all: genuinely uncompressed content, read exactly as
       // stored. Streams split only between tokens (§7.8.2) and a stream need not end in whitespace,
       // so they are joined with a newline: glued, `(A) Tj` + `T* (B) Tj` read as one unknown `TjT*`

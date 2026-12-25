@@ -36,7 +36,8 @@ Plan refs: §7.1 (M1 file types), §7.2 steps 2–3 and "extraction executors", 
   [ADR-0026](../decisions/0026-extraction-memory-limits.md)): 64 MiB stays the total that decides a decompression
   bomb. Word and Excel extraction holds only the XML and relationship parts, at most 16 MiB; capture refuses
   more as `text_too_large`. A workbook with a listed sheet whose part is not in the file or was not held is refused
-  (`sheet_part_missing`). A PDF with one page stream over 16 MiB goes to the local box. Owed before release:
+  (`sheet_part_missing`). A PDF with a page whose content streams are
+  over 16 MiB together goes to the local box ([#959](https://github.com/TerraOI/TerraOI/issues/959)). Owed before release:
   run the largest accepted Word, Excel and PDF files on the staging Worker ([#946](https://github.com/TerraOI/TerraOI/issues/946)).
 
 ## Supervisor rulings to apply (2026-11-09)
