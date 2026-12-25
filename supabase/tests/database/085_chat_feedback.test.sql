@@ -199,8 +199,8 @@ select is(pg_temp.try_sql($q$ select public.review_knowledge_submission_v1('1111
 reset role;
 select pg_temp.as_user('00000000-0000-4000-8000-0000000000a2');
 select is(pg_temp.try_sql($q$ select public.review_knowledge_submission_v1('11111111-1111-4111-8111-111111111111',
-            '85c00000-0000-4000-8000-000000000001', 'approve', null) $q$), '42501',
-  '27 a reviewer outside Site A cannot approve a Site A client_confidential submission');
+            '85c00000-0000-4000-8000-000000000001', 'approve', null) $q$), 'P0002',
+  '27 a reviewer outside Site A cannot approve a Site A client_confidential submission, and is told no more than for an unknown id (#673)');
 reset role;
 select is((select state || ':' || coalesce(reviewer_user_id::text, 'null') || ':' || coalesce(source_id::text, 'null')
              from public.knowledge_submissions where id = '85c00000-0000-4000-8000-000000000001'),

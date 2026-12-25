@@ -36,7 +36,13 @@ T-302b merged the RPCs that submit, review and withdraw a knowledge submission. 
 
    **Part 2 of #307 is therefore only partly met, and #307 stays open for the rest.** The audience read ignores data class and does not return the collection's class (`20261203223000_submission_run_class_floor.sql` says so on purpose). The picker can therefore offer a collection that submit then refuses with `23514`: for example, a `public` library for an answer whose run is `internal`. The refusal is safe, but the employee meets it only after pressing save. The fix belongs in the audience read, which T-302 owns (FAQ-0024), not in a second list that could disagree with it. The owner approved it as a separate change, [#758](https://github.com/TerraOI/TerraOI/pull/758). #307 closes once both #746 and #758 are merged.
 
-7. **A reviewer who can no longer open a cited source may still see and approve the note, for now** ([owner decision 2, 2026-12-23](https://github.com/TerraOI/TerraOI/pull/746#issuecomment-7998573747)). The list checks that the reviewer can read the collection, not each cited source. This covers a source that was revoked, and one limited to a project the reviewer is not in. `review_knowledge_submission_v1` on `main` already has the same gap. The fix belongs to [#673](https://github.com/TerraOI/TerraOI/issues/673) and changes the list and the approval together.
+7. **A reviewer who cannot open every cited source neither sees nor decides the note** ([ruling on #673](https://github.com/TerraOI/TerraOI/issues/673), 2026-12-23; it replaces the interim decision that let them, [2026-12-23](https://github.com/TerraOI/TerraOI/pull/746#issuecomment-7998573747)). Built in `20261224130000_approved_note_class.sql`, with the class rule of [#537](https://github.com/TerraOI/TerraOI/issues/537).
+
+   - **Hidden.** The reviewer policy on `knowledge_submissions` leaves out a note unless `source_version_is_readable` holds for every version it cites. That covers a revoked source and one limited to a project the reviewer is not in. A superseded source does not hide a note. `list_knowledge_submissions_v1` follows the policy, so a direct select returns no more than the list. The author's name (ADR-0021) follows the same rule. The author still sees the note and can withdraw it.
+   - **One answer.** For approve and reject, an unknown id, an unreadable collection and a hidden note all give `P0002`, before the state is checked.
+   - **Class of the note.** On approve, the note's class is the highest of its stored class and the classes its cited versions have now. If the collection does not clear it, the approval is refused with `23514` and the note stays open.
+   - **Class of the approved version.** It takes the class of its collection, read `for share`, so an approval that meets a class raise stores the new class. `source_versions` refuses an insert below the class of the collection.
+   - **Not covered:** a source that is raised or revoked after the approval ([#938](https://github.com/TerraOI/TerraOI/issues/938)).
 
 ## Consequences
 
@@ -44,11 +50,11 @@ T-302b merged the RPCs that submit, review and withdraw a knowledge submission. 
 - The page must show when a list is cut, and must render proposed text as untrusted data.
 - The review list identifies the author by user id only. Showing a name needs another read.
 - `src/contracts/database.types.ts` needs regenerating from CI (FAQ-0009). `src/contracts/` changes in no other way.
-- The list does not settle these open decisions, but it makes them visible to reviewers:
-  - [#673](https://github.com/TerraOI/TerraOI/issues/673): `data_class` is the class stored at submit. If a cited source was raised or revoked since, the list still shows the old class, and the text stays visible. The same holds when the reviewer can no longer open a cited source (decision 7).
+- The list makes these visible to reviewers. #673 and #537 are ruled (decision 7); the list does not settle the others:
+  - [#673](https://github.com/TerraOI/TerraOI/issues/673): `data_class` is the class stored at submit, until the note is approved. If a cited source was raised since, the list still shows the old class, and approve works out the new one (decision 7).
   - [#683](https://github.com/TerraOI/TerraOI/issues/683): a duplicate note cannot be approved, so it stays in the queue until someone rejects or withdraws it.
   - [#535](https://github.com/TerraOI/TerraOI/issues/535): `approved` in the own list does not mean the note is searchable yet.
-  - [#537](https://github.com/TerraOI/TerraOI/issues/537): the class shown is the submission's own, which may be lower than its collection's.
+  - [#537](https://github.com/TerraOI/TerraOI/issues/537): the class shown is the submission's own, which may be lower than its collection's. The approved version takes the collection's class (decision 7).
 
 ## Alternatives considered
 

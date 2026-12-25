@@ -2,7 +2,7 @@ import v8 from "node:v8";
 import { describe, expect, it } from "vitest";
 
 import { ascii, buildSyntheticPdf, deflateZlib } from "./fixtures";
-import { DEFAULT_EXTRACTION_LIMITS, extractPdfTextLayer, tidyShownText } from "./pdf-text-extract";
+import { DEFAULT_EXTRACTION_LIMITS, extractPdfTextLayer, isWordPiece, tidyShownText } from "./pdf-text-extract";
 
 // What a hostile or merely unusual document must not do to the text a page yields: cost quadratic
 // time, lose pages or lines without a note, or put a character no PDF byte can be into a chunk body
@@ -723,5 +723,102 @@ describe("a page stream over 16 MiB goes to the local box (#614, ADR-0026)", () 
   it("still fails a document whose streams together pass the total", async () => {
     const bytes = await buildSyntheticPdf({ pages: [1, 2, 3].map(() => ({ content: sized(LIMIT), compressed: true })) });
     expect(await extractPdfTextLayer(bytes, { maxPageStreamBytes: LIMIT, maxDecompressedBytes: 2 * LIMIT + 1 })).toMatchObject({ outcome: "parse_failed", pages: [], notes: ["decompression_budget_exceeded"] });
+  });
+});
+
+describe("a document whose words come out in pieces goes to the local box (#917)", () => {
+  /** Each text after a `cm` of its own, as a Mac's "Save as PDF" writes it: where one ends is unknown, so each is a line. */
+  const placed = (texts: readonly string[]): string =>
+    texts.map((text, i) => `q 1 0 0 1 ${72 + (i % 40) * 11} ${720 - Math.floor(i / 40) * 14} cm BT /F1 1 Tf 12 0 0 12 0 0 Tm (${text}) Tj ET Q`).join("\n");
+  const repeat = (count: number, ...texts: string[]): string[] => Array.from({ length: count }, (_, i) => texts[i % texts.length] as string);
+  const PIECES = ["Pa", "yl", "oa", "d", "ca", "p", "ac", "it", "y,"];
+  const WORDS = ["Payload", "capacity", "stays under 120 kg"];
+  const ROUTED = { outcome: "no_text_layer", pages: [], text: "", notes: ["words_in_pieces", "no_text_layer"] };
+  const expectKept = async (content: string, lines: number): Promise<void> => {
+    const result = await onePage(content);
+    expect(result).toMatchObject({ outcome: "extracted", notes: [] });
+    expect(result.text.split("\n")).toHaveLength(lines);
+  };
+
+  it("routes the whole document, with a note of its own and no pages", async () => {
+    const content = placed(repeat(200, ...PIECES));
+    expect(await extractPdfTextLayer(await buildSyntheticPdf({ pages: [{ content }, { content, compressed: true }] }))).toEqual(ROUTED);
+  });
+
+  it("routes text cut the way a Mac's files are, with longer bits, digits and full stops between the pieces", async () => {
+    // The opening of a real one, as the review of #936 gives it: 11 of these 21 lines are pieces beside a piece.
+    const line = "\\251 2 0 2 6 Apple I nc . All rig h t s r e s e r v ed.".split(" ");
+    expect(line).toHaveLength(21);
+    expect(await onePage(placed(line))).toEqual(ROUTED);
+    expect(await onePage(placed(repeat(630, ...line)))).toEqual(ROUTED);
+  });
+
+  it("two lines in five are pieces: routed; one fewer: kept", async () => {
+    expect(await onePage(placed([...repeat(40, ...PIECES), ...repeat(60, ...WORDS)]))).toEqual(ROUTED);
+    await expectKept(placed([...repeat(39, ...PIECES), ...repeat(61, ...WORDS)]), 100);
+  });
+
+  it("a piece counts only beside another: pairs do, single ones between longer lines do not", async () => {
+    expect(await onePage(placed(repeat(200, "rig", "h", "t", "All", "Apple")))).toEqual(ROUTED);
+    await expectKept(placed(repeat(200, "rig", "h", "All", "t")), 200);
+  });
+
+  it("a blank string between two pieces does not part them", async () => {
+    expect(await onePage(placed(repeat(200, "h", " ", "t", "rig", " ")))).toEqual(ROUTED);
+  });
+
+  it("counts the lines of all pages together", async () => {
+    const pages = (pieces: number) => [{ content: placed(repeat(pieces, ...PIECES)) }, { content: placed(repeat(100 - pieces, ...WORDS)) }];
+    expect(await extractPdfTextLayer(await buildSyntheticPdf({ pages: pages(40) }))).toEqual(ROUTED);
+    expect(await extractPdfTextLayer(await buildSyntheticPdf({ pages: pages(39) }))).toMatchObject({ outcome: "extracted", notes: [] });
+  });
+
+  it("20 lines are enough to judge by; 19 are not", async () => {
+    expect(await onePage(placed(repeat(20, ...PIECES)))).toEqual(ROUTED);
+    await expectKept(placed(repeat(19, ...PIECES)), 19);
+  });
+
+  it("a line of two characters is a piece; one of three is not", async () => {
+    expect(await onePage(placed(repeat(40, "ab")))).toEqual(ROUTED);
+    await expectKept(placed(repeat(40, "abc")), 40);
+  });
+
+  it("pieces at angles, whose places cannot be compared either, count too", async () => {
+    const content = repeat(40, ...PIECES).map((text, i) => `BT /F1 12 Tf 0 1 -1 0 72 ${100 + i * 9} Tm (${text}) Tj ET`).join("\n");
+    expect(await onePage(content)).toEqual(ROUTED);
+  });
+
+  it.each([
+    ["ordinary text, each word placed on its own", repeat(200, ...WORDS)],
+    ["a table of short numbers", Array.from({ length: 200 }, (_, i) => String((i * 7) % 100))],
+    ["short numbers with signs, units and short headers", [..."NESW", ...repeat(200, "-4", "12", ".5", "7%", "3m", "12", "8", "0")]],
+    ["a table where every number has a short unit beside it", repeat(200, "12", "kg")],
+    ["a table with one yes/no column", repeat(200, "Check the aircraft", "Y", "Check the rotor", "N")],
+    ["short codes that hold a digit", repeat(200, "A1", "B2", "C3")],
+    ["ticks and dashes", repeat(200, "-", "*", "x-", "--")],
+    ["a short document", ["To", "Al", "Re", "OK"]],
+  ])("keeps %s", async (_label, texts) => {
+    await expectKept(placed(texts), texts.length);
+  });
+
+  it("keeps a column of single letters whose lines are known to be lines", async () => {
+    const letters = repeat(80, ..."ABCDEFGH");
+    await expectKept(`BT /F1 12 Tf 14 TL 72 720 Td ${letters.map((letter) => `(${letter}) Tj T*`).join(" ")} ET`, 80);
+    // As Word writes it: each line placed in a graphics state of its own, under one matrix.
+    await expectKept(letters.map((letter, i) => `q BT /F1 12 Tf 1 0 0 1 72 ${2_000 - i * 14} Tm (${letter}) Tj ET Q`).join("\n"), 80);
+  });
+
+  it("a script written without spaces is never in pieces", () => {
+    // Such a document names a composite font and goes to the local box for that; this rule must not add to it.
+    expect(["\u6587", "\u6587\u5b57", "\u30ab\u30bf", "\u0e01"].map(isWordPiece)).toEqual([false, false, false, false]);
+    expect(["a", "ab", " ab ", "e,", "\u00e9"].map(isWordPiece)).toEqual([true, true, true, true, true]);
+    expect(["", " ", "abc", "1", "A1", "--"].map(isWordPiece)).toEqual([false, false, false, false, false, false]);
+  });
+
+  it("a document that routes for another reason keeps that reason", async () => {
+    const form = "BT /F1 9 Tf (Form text.) Tj ET";
+    const objects = `50 0 obj\n<< /Type /XObject /Subtype /Form /Length ${form.length} >>\nstream\n${form}\nendstream\nendobj\ntrailer`;
+    const pdf = latin1(await buildSyntheticPdf({ pages: [{ content: `${placed(repeat(200, ...PIECES))} /Fm1 Do` }] }));
+    expect((await extractPdfTextLayer(fromLatin1(pdf.replace("trailer", () => objects)))).notes).toEqual(["form_xobject_text", "no_text_layer"]);
   });
 });

@@ -94,7 +94,15 @@ export const RECHECK_TIMEOUT_MS = 5_000;
 
 export type ChatRunOutcome =
   /** A frame was delivered; `persisted` says the durable write behind it succeeded. */
-  | { kind: "delivered"; runId: string; status: AnswerValue["status"]; persisted: boolean; audit: ComposeAudit | null }
+  | {
+      kind: "delivered";
+      runId: string;
+      status: AnswerValue["status"];
+      persisted: boolean;
+      audit: ComposeAudit | null;
+      /** Set when the run could not reach a model, so `audit` is `null`. For logs only. */
+      notComposed?: NotComposedReason;
+    }
   /** The run stopped at a database answer, before or without an answer frame. */
   | { kind: "store_failure"; stage: ChatStoreStage; failure: StoreFailure; detail: string; runId: string | null }
   /**
@@ -105,6 +113,9 @@ export type ChatRunOutcome =
   | { kind: "audit_failure"; reason: Exclude<CommitRunResult, { ok: true }>["reason"] | "compose_failed"; runId: string }
   /** The employee may not use this expert, or narrowed to a project they may not use. */
   | { kind: "not_permitted"; key: Extract<ChatRefusalKey, "expert_not_permitted" | "out_of_scope"> };
+
+/** Why a run stopped before any model call. A search that failed is named first: it alone stops the run. */
+export type NotComposedReason = "search_failed" | "gateway_unavailable";
 
 export type ChatStoreStage = "conversation" | "question" | "run" | "resume" | "complete";
 
@@ -480,6 +491,7 @@ export async function streamChat(input: ChatInput, prepared: PreparedChat, deps:
 
   let answer: AnswerValue;
   let audit: ComposeAudit | null = null;
+  let notComposed: NotComposedReason | undefined;
   // #297 D-9: the run audit lives on the gateway bundle. With no bundle, the independent store still
   // commits the run (#810 E3). With neither, only a claim-free `unavailable` can be stored (#628).
   const auditStore = deps.gateway === null ? (deps.runAudit ?? null) : deps.gateway.runAudit;
@@ -517,6 +529,7 @@ export async function streamChat(input: ChatInput, prepared: PreparedChat, deps:
     // the database would refuse a `refused` answer with no commit (#628). Calling a provider from here is
     // forbidden outright (AGENTS.md §4.3), so the honest answer is that the assistant is unavailable
     // — with whatever retrieval facts there are kept in the run row.
+    notComposed = searchFailed ? "search_failed" : "gateway_unavailable";
     answer = templateAnswer(
       expert.key,
       expert.version,
@@ -674,7 +687,7 @@ export async function streamChat(input: ChatInput, prepared: PreparedChat, deps:
       }
     }
     deps.emit({ kind: "answer", answer: withheld, persisted: false });
-    return { kind: "delivered", runId: run, status: withheld.status, persisted: false, audit };
+    return { kind: "delivered", runId: run, status: withheld.status, persisted: false, audit, notComposed };
   }
 
   // 7. Persist, and only then deliver. `chat_complete_run_v1` is the re-authorization gate: it
@@ -737,7 +750,7 @@ export async function streamChat(input: ChatInput, prepared: PreparedChat, deps:
   const delivered: AnswerValue = { ...answer, dataClass: completed.value.dataClass };
   await recordOutcome("delivered");
   deps.emit({ kind: "answer", answer: delivered, persisted: true });
-  return { kind: "delivered", runId: run, status: delivered.status, persisted: true, audit };
+  return { kind: "delivered", runId: run, status: delivered.status, persisted: true, audit, notComposed };
 }
 
 /** The RPC names this function may dial — exported so the test can assert the set, not a guess. */

@@ -1540,6 +1540,9 @@ isOneToOne: false
               "o_media_type": string,"o_object_ref": string,"o_source_version_id": string
             }[]
                            },
+"cited_sources_are_readable":
+{ Args: { "p_source_version_ids": (string)[] }; Returns: boolean
+                           },
 "clear_tenant_scope":
 { Args: Record<PropertyKey, never>; Returns: undefined
                            },
