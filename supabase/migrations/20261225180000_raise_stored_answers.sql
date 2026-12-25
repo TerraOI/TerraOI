@@ -20,14 +20,14 @@
 -- Lock order of a completion: its own run, then the collections. A raise never takes a run that is still
 -- running, because such a run has no evidence rows, so the two cannot wait for each other.
 --
--- Covered by 151_raise_stored_answers and 152_raise_during_answer.
+-- Covered by 165_raise_stored_answers and 166_raise_during_answer.
 
 begin;
 
 alter table public.knowledge_reclass_audits
   add column answers_raised integer not null default 0 check (answers_raised >= 0);
 comment on column public.knowledge_reclass_audits.answers_raised is
-  'Stored answers whose class the raise lifted (#938). 0 for a raise made before 20261225150000.';
+  'Stored answers whose class the raise lifted (#938). 0 for a raise made before 20261225180000.';
 
 -- ---------------------------------------------------------------- the backstop on a completed run
 create or replace function public.chat_run_immutable()

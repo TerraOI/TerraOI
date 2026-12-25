@@ -1,5 +1,5 @@
--- T-213 / #938 (b): a class raise also raises the stored answers that cite the raised documents. pgTAP slot `151`.
--- An answer that is completed while a raise runs is `152`.
+-- T-213 / #938 (b): a class raise also raises the stored answers that cite the raised documents. pgTAP slot `165`.
+-- An answer that is completed while a raise runs is `166`.
 --
 -- Collection 1 is public and is raised to internal. It holds documents 1 and 2, and 2 is revoked first.
 -- Document 3 is in collection 2, which is not raised. The answers, all of member a4:

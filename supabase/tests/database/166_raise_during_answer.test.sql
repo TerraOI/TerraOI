@@ -1,6 +1,6 @@
--- T-213 / #938 (b): an answer completed beside a class raise, in two real sessions. pgTAP slot `152`.
+-- T-213 / #938 (b): an answer completed beside a class raise, in two real sessions. pgTAP slot `166`.
 --
--- What one session cannot show (`151` has the rest). Both orders have to wait on the collection:
+-- What one session cannot show (`165` has the rest). Both orders have to wait on the collection:
 --   * the raise is first: the completion waits, and then stores the raised class (tests 3 and 4);
 --   * the completion is first: the raise waits, so it starts its updates after the answer is stored (test 5).
 -- Without `for share` in chat_complete_run_v1 neither waits, and the answer keeps the old class.
@@ -167,8 +167,8 @@ language sql as $$
     begin
       perform set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-0000000000a4', true);
       perform public.chat_ensure_conversation_v1(v_org, v_conversation, 'uav-doc-expert', null);
-      v_question := public.chat_append_user_message_v1(v_org, v_conversation, 'c152-%1$s', 'Synthetic question.', 'public');
-      perform public.chat_start_run_v1(v_org, v_run, v_conversation, 'idem-152-%1$s', 'uav-doc-expert', v_question, 'public');
+      v_question := public.chat_append_user_message_v1(v_org, v_conversation, 'c166-%1$s', 'Synthetic question.', 'public');
+      perform public.chat_start_run_v1(v_org, v_run, v_conversation, 'idem-166-%1$s', 'uav-doc-expert', v_question, 'public');
       perform run_audit.append_attempt_v1(v_org, v_run, v_run::text || ':1:compose', 'local_box', 1, 'small', 'answered',
         'open-weights-alpha', '7', 40, 60, 'settled', now());
       perform run_audit.commit_run_v1(v_org, v_run, null, 'uav-doc-expert', array['synthetic-expert-v1'], array[1], 1,

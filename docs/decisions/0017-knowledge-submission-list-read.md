@@ -51,7 +51,7 @@ T-302b merged the RPCs that submit, review and withdraw a knowledge submission. 
    - **Nothing is rewritten.** The note is found again when its sources are readable again, or when its collection is raised to their class.
    - **Unchanged.** A superseded source hides nothing. The author still sees their own submission. A reviewer can still revoke a hidden note.
    - **No submission, no note.** A source marked as an approved note with no submission row behind it is hidden, because its citations cannot be checked. So is a note that cites it.
-   - **Stored answers:** a raise also raises the class of the answers that cite the raised versions, part (b) of the ruling (`20261225150000_raise_stored_answers.sql`).
+   - **Stored answers:** a raise also raises the class of the answers that cite the raised versions, part (b) of the ruling (`20261225180000_raise_stored_answers.sql`).
    - **Not covered:** an eval case that names a note checks the note itself, not the documents behind it, because part (c) of the ruling leaves `eval_case_sources_current` as it is.
    - **Known side effects.** An identical note cannot be saved again while a hidden one holds the same text in that collection. A hidden version in `awaiting_review` leaves the review queue.
 
