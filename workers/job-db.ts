@@ -596,6 +596,8 @@ export function createIndexJobApi(deps: JobDbDeps): IndexJobApiPort | null {
         return { outcome: "refused" };
       } catch (err) {
         if (isPgCode(err, "42501")) return { outcome: "refused" };
+        // Raised by write_chunks_v1 for this case only (20261224220000_raise_releases_index.sql, #941).
+        if (isPgCode(err, "TR001")) return { outcome: "class_raised" };
         if (isPayloadFault(err)) return { outcome: "rejected" };
         throw err;
       }

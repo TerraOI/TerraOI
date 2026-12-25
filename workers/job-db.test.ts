@@ -415,6 +415,17 @@ describe("createJobApi — JOB_DB Hyperdrive adapter (T-211 PR-3a)", () => {
       await expect(api.writeChunks(writeArgs)).resolves.toEqual({ outcome: "refused" });
     });
 
+    it("maps TR001, and no message text, to class_raised (#941)", async () => {
+      const raise = async (code: string) => {
+        const { sql } = recordingSql(async () => {
+          throw Object.assign(new Error("the data class was raised while the job was running"), { code });
+        });
+        return createIndexJobApi({ openSql: () => sql })!.writeChunks(writeArgs);
+      };
+      await expect(raise("TR001")).resolves.toEqual({ outcome: "class_raised" });
+      await expect(raise("23514")).resolves.toEqual({ outcome: "rejected" });
+    });
+
     it.each(["40001", "40P01", "57014", "08006", "53300", "55000", "XX000"])(
       "still throws %s: it can succeed on a later attempt",
       async (code) => {

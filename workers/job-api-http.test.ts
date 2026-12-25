@@ -282,7 +282,7 @@ describe("job-api-http — box-facing /api/jobs surface (T-211 PR-3a)", () => {
     expect(await bodyOf(abort)).toEqual({ outcome: "refused" });
   });
 
-  describe("a completion whose content the database refuses (#615, ADR-0005 §10e)", () => {
+  describe("a completion whose content the database refuses (#615, ADR-0005 §10f)", () => {
     const completion = (overrides: Record<string, unknown> = {}) =>
       post(
         "/api/jobs/complete",

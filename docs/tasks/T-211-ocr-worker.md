@@ -16,6 +16,7 @@ Plan refs: §7.2 (extraction executors), §13 (local box in the topology), §7.5
 - **Content the database refuses ends a box job at once** ([#615](https://github.com/TerraOI/TerraOI/issues/615), ADR-0005
   amendment of 2026-12-25): `/api/jobs/complete` answers `{ "outcome": "rejected" }`, and the box aborts the job as
   `quality_failed`. It does not count towards #646's three failures.
+- **A class raise during embedding releases the index job** ([#941](https://github.com/TerraOI/TerraOI/issues/941), 2026-12-25): see [T-213](T-213-review-publish-revoke.md).
 - **A raised data class reaches the open jobs** ([#536](https://github.com/TerraOI/TerraOI/issues/536)): see [T-213](T-213-review-publish-revoke.md).
 - **A box without a working OCR engine** ([#646](https://github.com/TerraOI/TerraOI/issues/646)): the box exits 1
   before any lease when `OCR_COMMAND` is empty. A spawn error, exit 126 or 127 off Windows, or the reserved exit 69
