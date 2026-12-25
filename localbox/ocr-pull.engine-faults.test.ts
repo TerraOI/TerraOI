@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -20,6 +21,7 @@ import {
 // What a broken OCR engine (#646) or a lost lease (#676) costs the queue. The commands below run in this machine's real
 // shell: `sh` on CI, `cmd.exe` on Windows. Nothing here mocks node:child_process.
 
+const SCAN = new TextEncoder().encode("synthetic scan");
 const JOB_ID = "33333333-3333-4333-8333-333333333333";
 const WINDOWS = process.platform === "win32";
 const NO_SUCH_PROGRAM = "toi-no-such-ocr-program-0001";
@@ -48,6 +50,7 @@ function fakeJobApi() {
       found: true,
       url: "https://storage.example.test/signed",
       expiresInSeconds: 60,
+      contentHash: createHash("sha256").update(SCAN).digest("hex"),
     })),
     complete: vi.fn<BoxJobApiPort["complete"]>(async () => ({ outcome: "completed", artifactCount: 1 })),
     abort: vi.fn<BoxJobApiPort["abort"]>(async () => ({ outcome: "aborted" })),
@@ -61,7 +64,7 @@ function boxWith(extractor: BoxExtractorPort) {
     jobApi,
     credential: () => "synthetic-box-credential-0001",
     extractor,
-    readObjectBytes: async () => ({ status: "ok", bytes: new TextEncoder().encode("synthetic scan") }),
+    readObjectBytes: async () => ({ status: "ok", bytes: SCAN }),
     leaseSeconds: 900,
     maxObjectBytes: 1_024,
     log: (event) => events.push(event),
@@ -264,6 +267,25 @@ describe("localbox — three engine failures in a row stop the loop (#646)", () 
     const box = boxScripted(ENGINE_FAILED, ENGINE_FAILED, EXTRACTED, ENGINE_FAILED, ENGINE_FAILED, EXTRACTED);
     box.jobApi.complete.mockResolvedValue({ outcome, artifactCount: 1 });
     expect(await box.run()).toEqual(["aborted", "aborted", outcome, "aborted", "aborted", outcome]);
+  });
+
+  it("a swapped object is not an engine failure: it neither counts nor resets (#613)", async () => {
+    const box = boxScripted(ENGINE_FAILED, ENGINE_FAILED, ENGINE_FAILED, EXTRACTED);
+    const swapped = { status: "ok", bytes: new TextEncoder().encode("another file") } as const;
+    const scan = { status: "ok", bytes: SCAN } as const;
+    box.deps.readObjectBytes = vi
+      .fn<BoxWorkerDeps["readObjectBytes"]>(async () => swapped)
+      .mockResolvedValueOnce(scan)
+      .mockResolvedValueOnce(scan)
+      .mockResolvedValueOnce(swapped)
+      .mockResolvedValueOnce(scan);
+    expect(await box.run()).toEqual(["aborted", "aborted", "aborted", "aborted", "engine_failing"]);
+    expect(box.jobApi.abort.mock.calls.map(([call]) => call.reason)).toEqual([
+      "quality_failed",
+      "quality_failed",
+      "content_hash_mismatch",
+      "quality_failed",
+    ]);
   });
 
   it("an empty queue or another kind of abort neither counts nor resets", async () => {

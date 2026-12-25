@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -85,11 +86,28 @@ function leaseStub(overrides: Record<string, unknown> = {}): Stub {
   };
 }
 
-function urlStub(): Stub {
-  return { status: 200, body: { found: true, url: `${objectOrigin}/bytes/${OBJECT_REF}?token=${URL_TOKEN}`, expiresInSeconds: 60 } };
+/** What the app answers. `contentHash` is the hash recorded for the object the box is about to read. */
+function urlStub(overrides: Record<string, unknown> = {}): Stub {
+  return {
+    status: 200,
+    body: {
+      found: true,
+      url: `${objectOrigin}/bytes/${OBJECT_REF}?token=${URL_TOKEN}`,
+      expiresInSeconds: 60,
+      contentHash: createHash("sha256").update(objectBody).digest("hex"),
+      ...overrides,
+    },
+  };
+}
+
+/** An extractor that counts its runs, for the cases where the object must never reach it. */
+function countingExtractor() {
+  const extract = vi.fn<BoxExtractorPort["extract"]>(async () => ({ outcome: "extracted", artifacts: ONE_ARTIFACT }));
+  return { extract };
 }
 
 function resetStubs(): void {
+  objectBody = "synthetic scanned page bytes";
   stubs = {
     "/api/jobs/lease": leaseStub(),
     "/api/jobs/renew": { status: 200, body: { outcome: "renewed", expiresAt: new Date(Date.now() + 60_000).toISOString(), fence: 1 } },
@@ -100,7 +118,6 @@ function resetStubs(): void {
   seenJobApiCalls.length = 0;
   seenObjectCalls.length = 0;
   objectStatus = 200;
-  objectBody = "synthetic scanned page bytes";
 }
 
 beforeAll(async () => {
@@ -360,6 +377,54 @@ describe("localbox/ocr-pull.ts — the tenant box (plan §13, F32, ADR-0011)", (
     expect(outcome).toEqual({ action: "aborted", reason: "unsupported_document" });
     expect(seenJobApiCalls.some((call) => call.path === "/api/jobs/complete")).toBe(false);
     expect(MAX_OBJECT_BYTES).toBe(MAX_UPLOAD_BYTES);
+  });
+
+  // #613: the object can be replaced between the server's hash and the registration of the version.
+  it("a swapped object is never parsed: the job aborts as content_hash_mismatch", async () => {
+    objectBody = "synthetic swapped page bytes";
+    const extractor = countingExtractor();
+    const events: BoxEvent[] = [];
+    const outcome = await runBoxPullIteration(depsOf({ extractor, log: (event) => events.push(event) }));
+    expect(outcome).toEqual({ action: "aborted", reason: "content_hash_mismatch" });
+    expect(extractor.extract).not.toHaveBeenCalled();
+    expect(seenJobApiCalls.map((call) => call.path)).toEqual(["/api/jobs/lease", "/api/jobs/object-url", "/api/jobs/abort"]);
+    expect(seenJobApiCalls.at(-1)!.body).toEqual({ ...HOLDER, reason: "content_hash_mismatch" });
+    expect(events.slice(1)).toEqual([
+      { kind: "bytes_hash_mismatch", jobId: JOB_ID },
+      { kind: "aborted", jobId: JOB_ID, reason: "content_hash_mismatch" },
+    ]);
+  });
+
+  it("a missing hash is refused before the object is read", async () => {
+    stubs["/api/jobs/object-url"] = urlStub({ contentHash: null });
+    const extractor = countingExtractor();
+    const events: BoxEvent[] = [];
+    const outcome = await runBoxPullIteration(depsOf({ extractor, log: (event) => events.push(event) }));
+    expect(outcome).toEqual({ action: "aborted", reason: "content_hash_mismatch" });
+    expect(extractor.extract).not.toHaveBeenCalled();
+    expect(seenObjectCalls).toHaveLength(0);
+    expect(events.slice(1)).toEqual([
+      { kind: "content_hash_missing", jobId: JOB_ID },
+      { kind: "aborted", jobId: JOB_ID, reason: "content_hash_mismatch" },
+    ]);
+  });
+
+  it("an answer without the field comes from an older platform: nothing is read, and the job is not cancelled", async () => {
+    stubs["/api/jobs/object-url"] = urlStub({ contentHash: undefined });
+    const extractor = countingExtractor();
+    expect(await runBoxPullIteration(depsOf({ extractor }))).toEqual({ action: "job_api_malformed" });
+    expect(extractor.extract).not.toHaveBeenCalled();
+    expect(seenObjectCalls).toHaveLength(0);
+    expect(seenJobApiCalls.map((call) => call.path)).toEqual(["/api/jobs/lease", "/api/jobs/object-url"]);
+  });
+
+  it("a mismatch found after the lease has gone ends as lease_lost", async () => {
+    objectBody = "synthetic swapped page bytes";
+    stubs["/api/jobs/abort"] = { status: 200, body: { outcome: "refused" } };
+    stubs["/api/jobs/renew"] = { status: 200, body: { outcome: "refused" } };
+    const extractor = countingExtractor();
+    expect(await runBoxPullIteration(depsOf({ extractor }))).toEqual({ action: "lease_lost" });
+    expect(extractor.extract).not.toHaveBeenCalled();
   });
 
   it("a Storage outage waits for the next poll instead of cancelling the job", async () => {

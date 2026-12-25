@@ -1669,7 +1669,8 @@ $workerglobal$, '180 no foreign-data wrapper, foreign server, language, database
 -- in 20261126200000_publish_stage_lease.sql), dispatch_outbox_v1 (20261126160000_outbox_dispatch.sql),
 -- artifacts_for_lease_v1 (20261126190000_index_stage_lease.sql), embedding_indexes_for_lease_v1 and
 -- release_index_job_v1
--- (20261223120000_embedding_index_for_lease.sql). The helpers max_attempts,
+-- (20261223120000_embedding_index_for_lease.sql), and object_ref_for_lease_v2
+-- (20261224230000_object_hash_for_lease.sql). The helpers max_attempts,
 -- max_lease_seconds, abort_reasons, retarget_reasons and executor_clears_class are revoked from
 -- PUBLIC and granted to nobody; publish_version_core_v1 and publish_version_complete are revoked from
 -- toi_job_api by name (20261126200000_publish_stage_lease.sql). has_function_privilege counts PUBLIC,
@@ -1693,8 +1694,9 @@ $workerjobfn$, $allowjobfn$
          ('dispatch_outbox_v1(text, integer)'),
          ('artifacts_for_lease_v1(text, uuid, text, bigint)'),
          ('embedding_indexes_for_lease_v1(text, uuid, text, bigint)'),
-         ('release_index_job_v1(text, uuid, text, bigint, text)')
-$allowjobfn$, '181 toi_job_api executes exactly the twelve job_api functions the migrations grant it by '
+         ('release_index_job_v1(text, uuid, text, bigint, text)'),
+         ('object_ref_for_lease_v2(text, uuid, text, bigint)')
+$allowjobfn$, '181 toi_job_api executes exactly the thirteen job_api functions the migrations grant it by '
    || 'name, and no helper, publish_version_core_v1 or publish_version_complete (#314 N4, FAQ-0010, '
    || '#134)');
 

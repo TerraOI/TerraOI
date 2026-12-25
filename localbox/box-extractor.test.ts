@@ -195,6 +195,23 @@ describe("localbox/box-extractor.ts — BoxExtractorPort (T-211 PR-3f)", () => {
     });
   });
 
+  it("an engine cannot report content_hash_mismatch: only the loop compares hashes (#613)", async () => {
+    const port = createCommandBoxExtractor({
+      commandFromEnv: () => "ocr-engine",
+      run: async () => ({
+        exitCode: 0,
+        stdout: JSON.stringify({ ok: false, abortReason: "content_hash_mismatch" }),
+        stderr: "",
+      }),
+    });
+    const result = await port.extract({
+      bytes: new Uint8Array([1]),
+      mediaType: "image/png",
+      sourceVersionId: VERSION_ID,
+    });
+    expect(result).toEqual({ ok: false, abortReason: "quality_failed", notes: ["ocr_output_malformed"] });
+  });
+
   it("createCommandBoxExtractor aborts quality_failed when the runner times out or throws", async () => {
     const port = createCommandBoxExtractor({
       commandFromEnv: () => "ocr-engine",

@@ -207,6 +207,8 @@ class FakeJobApi implements JobApiPort {
   presentedDigests: string[] = [];
   credentialRevoked = false;
   sourceRevoked = false;
+  /** The hash recorded at capture. Undefined: the hash of what Storage serves, so nothing was swapped. */
+  recordedHash: string | null | undefined = undefined;
   clock: () => number = () => Date.now();
 
   constructor(readonly jobs: FakeJob[] = [queuedJob()]) {}
@@ -260,7 +262,14 @@ class FakeJobApi implements JobApiPort {
     // (revoked / deleting / deleted), which is executor-independent. pgTAP `045` 113-114 and 134-139 are
     // the authority on that function; the double keeps that state arm (`sourceRevoked`) so the loop's
     // reaction to it stays testable.
-    return { found: true as const, objectRef: row.objectRef, dataClass: row.dataClass, executor: row.executor };
+    const contentHash = this.recordedHash === undefined ? await sha256Hex(objectBody) : this.recordedHash;
+    return {
+      found: true as const,
+      objectRef: row.objectRef,
+      dataClass: row.dataClass,
+      executor: row.executor,
+      contentHash,
+    };
   }
 
   async complete(args: {
@@ -528,6 +537,72 @@ describe("workers/ocr-pull.ts — the cloud executor (#135, ADR-0011)", () => {
     const outcome = await runCloudWorkerIteration(depsOf({ jobApi, maxObjectBytes: 1024 }));
     expect(outcome).toEqual({ action: "aborted", reason: "unsupported_document" });
     expect(jobApi.artifactRows).toHaveLength(0);
+  });
+
+  // #613: the object can be replaced between the server's hash and the registration of the version.
+  it("a swapped object is never parsed: the job ends as content_hash_mismatch, and no later lease takes it", async () => {
+    const jobApi = new FakeJobApi();
+    jobApi.recordedHash = await sha256Hex(objectBody);
+    objectBody = "%PDF-1.4 synthetic swapped page stream";
+    const seen: object[] = [];
+    const events: WorkerEvent[] = [];
+    const outcomes = await runCloudWorkerPull(
+      depsOf({
+        jobApi,
+        extractor: extractorReturning({ outcome: "extracted", artifacts: ONE_ARTIFACT }, seen),
+        log: (event) => events.push(event),
+      }),
+    );
+    expect(outcomes).toEqual([{ action: "aborted", reason: "content_hash_mismatch" }, { action: "no_work" }]);
+    expect(seen).toEqual([]);
+    expect(jobApi.jobs[0]).toMatchObject({ status: "cancelled", lastError: "content_hash_mismatch", attempt: 1 });
+    expect(jobApi.artifactRows).toEqual([]);
+    expect(events.slice(1)).toEqual([
+      { kind: "bytes_hash_mismatch", jobId: JOB_ID },
+      { kind: "aborted", jobId: JOB_ID, reason: "content_hash_mismatch" },
+      { kind: "no_work" },
+    ]);
+  });
+
+  it("a missing hash is refused before the object is read", async () => {
+    const jobApi = new FakeJobApi();
+    jobApi.recordedHash = null;
+    const seen: object[] = [];
+    const events: WorkerEvent[] = [];
+    const outcome = await runCloudWorkerIteration(
+      depsOf({
+        jobApi,
+        extractor: extractorReturning({ outcome: "extracted", artifacts: ONE_ARTIFACT }, seen),
+        log: (event) => events.push(event),
+      }),
+    );
+    expect(outcome).toEqual({ action: "aborted", reason: "content_hash_mismatch" });
+    expect(seen).toEqual([]);
+    expect(objectCalls).toHaveLength(0);
+    expect(events.slice(1)).toEqual([
+      { kind: "content_hash_missing", jobId: JOB_ID },
+      { kind: "aborted", jobId: JOB_ID, reason: "content_hash_mismatch" },
+    ]);
+  });
+
+  it("a mismatch found after the lease has gone ends as lease_lost", async () => {
+    const jobApi = new FakeJobApi();
+    jobApi.recordedHash = "0".repeat(64);
+    const seen: object[] = [];
+    const deps = depsOf({
+      jobApi,
+      extractor: extractorReturning({ outcome: "extracted", artifacts: ONE_ARTIFACT }, seen),
+      leaseSeconds: 60,
+    });
+    const read = deps.readObjectBytes;
+    deps.readObjectBytes = async (...args) => {
+      const bytes = await read(...args);
+      jobApi.clock = () => Date.now() + 600_000;
+      return bytes;
+    };
+    expect(await runCloudWorkerIteration(deps)).toEqual({ action: "lease_lost" });
+    expect(seen).toEqual([]);
+    expect(jobApi.jobs[0]!.lastError).toBeNull();
   });
 
   it("a Storage outage does not cancel the job: the lease is dropped, not dead-lettered", async () => {

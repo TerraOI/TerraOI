@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { JobApiPort, LeaseRow } from "./ocr-pull";
 import {
@@ -12,7 +12,7 @@ import {
   type ObjectUrlMintBinding,
 } from "./job-api-http";
 import { digestWorkerCredential, lookupObjectRefByTokenHash, type JobSql } from "./job-db";
-import { mintObjectUrl, SIGNED_URL_TTL_SECONDS } from "./mint-object-url";
+import { mintObjectUrl, SIGNED_URL_TTL_SECONDS, type MintObjectUrlResult } from "./mint-object-url";
 
 const JOB = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const ORG = "11111111-1111-4111-8111-111111111111";
@@ -226,6 +226,18 @@ describe("job-api-http — box-facing /api/jobs surface (T-211 PR-3a)", () => {
     );
     expect(response.status).toBe(200);
     expect(await bodyOf(response)).toEqual({ found: false });
+  });
+
+  it("passes content_hash_mismatch on, and still refuses a reason it does not know (#613)", async () => {
+    const abort = vi.fn<JobApiPort["abort"]>(async () => ({ outcome: "aborted" }));
+    const send = (reason: string) =>
+      handleJobAbort(
+        post("/api/jobs/abort", { jobId: JOB, leaseToken: "t", fence: 1, reason }, `Bearer ${TOKEN}`),
+        fakeApi({ abort }),
+      );
+    expect(await bodyOf(await send("content_hash_mismatch"))).toEqual({ outcome: "aborted" });
+    expect((await send("content_hash_wrong")).status).toBe(400);
+    expect(abort.mock.calls.map(([call]) => call.reason)).toEqual(["content_hash_mismatch"]);
   });
 
   it("renew / complete / abort return closed outcomes", async () => {
@@ -485,6 +497,7 @@ describe("job-api-http — body cap while streaming (#373 N1)", () => {
 });
 
 describe("job-api-http — object-url (#170)", () => {
+  const CONTENT_HASH = "b".repeat(64);
   const URL_ONLY =
     "https://storage.example.test/object/sign/knowledge/org/key.pdf?token=abc";
 
@@ -492,7 +505,7 @@ describe("job-api-http — object-url (#170)", () => {
     overrides: Partial<ObjectUrlMintBinding> = {},
   ): ObjectUrlMintBinding {
     return {
-      mintObjectUrl: async () => ({ ok: true, url: URL_ONLY }),
+      mintObjectUrl: async () => ({ ok: true, url: URL_ONLY, contentHash: CONTENT_HASH }),
       ...overrides,
     };
   }
@@ -502,7 +515,7 @@ describe("job-api-http — object-url (#170)", () => {
     const mint = mintStub({
       mintObjectUrl: async (args) => {
         seen = args;
-        return { ok: true, url: URL_ONLY };
+        return { ok: true, url: URL_ONLY, contentHash: CONTENT_HASH };
       },
     });
     await handleJobObjectUrl(
@@ -538,11 +551,29 @@ describe("job-api-http — object-url (#170)", () => {
       found: true,
       url: URL_ONLY,
       expiresInSeconds: SIGNED_URL_TTL_SECONDS,
+      contentHash: CONTENT_HASH,
     });
     // No side-channel: headers must not echo the URL (#170 test).
     for (const [, value] of response.headers) {
       expect(value).not.toContain(URL_ONLY);
     }
+  });
+
+  // #613. No recorded hash is null, which the box refuses. A mint from before the field leaves it out.
+  it.each([
+    [{ contentHash: null }, { contentHash: null }],
+    [{}, {}],
+  ])("a mint answer with %j reaches the box with %j", async (minted, answered) => {
+    const response = await handleJobObjectUrl(
+      post("/api/jobs/object-url", { jobId: JOB, leaseToken: "lease-1", fence: 2 }, `Bearer ${TOKEN}`),
+      mintStub({ mintObjectUrl: async () => ({ ok: true, url: URL_ONLY, ...minted }) as MintObjectUrlResult }),
+    );
+    expect(await bodyOf(response)).toEqual({
+      found: true,
+      url: URL_ONLY,
+      expiresInSeconds: SIGNED_URL_TTL_SECONDS,
+      ...answered,
+    });
   });
 
   it("maps a generic mint refusal to found:false with no existence signal", async () => {

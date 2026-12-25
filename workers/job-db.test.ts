@@ -296,17 +296,53 @@ describe("createJobApi — JOB_DB Hyperdrive adapter (T-211 PR-3a)", () => {
 
   it("objectRefForLease maps found/false rows", async () => {
     const found = recordingSql(async () => [
-      { o_found: true, o_object_ref: "org/key.pdf", o_data_class: "internal", o_executor: "local_box" },
+      {
+        o_found: true,
+        o_object_ref: "org/key.pdf",
+        o_data_class: "internal",
+        o_executor: "local_box",
+        o_content_hash: DIGEST,
+      },
     ]);
     const miss = recordingSql(async () => [{ o_found: false }]);
     const apiFound = createJobApi({ openSql: () => found.sql })!;
     const apiMiss = createJobApi({ openSql: () => miss.sql })!;
     await expect(
       apiFound.objectRefForLease({ credential: TOKEN, jobId: JOB, leaseToken: "t", fence: 1 }),
-    ).resolves.toEqual({ found: true, objectRef: "org/key.pdf", dataClass: "internal", executor: "local_box" });
+    ).resolves.toEqual({
+      found: true,
+      objectRef: "org/key.pdf",
+      dataClass: "internal",
+      executor: "local_box",
+      contentHash: DIGEST,
+    });
     await expect(
       apiMiss.objectRefForLease({ credential: TOKEN, jobId: JOB, leaseToken: "t", fence: 1 }),
     ).resolves.toEqual({ found: false });
+  });
+
+  // #613: both callers ask v2, and a hash that is not a SHA-256 is no hash.
+  it.each([
+    [DIGEST, DIGEST],
+    [undefined, null],
+    [null, null],
+    ["", null],
+    [DIGEST.toUpperCase(), null],
+  ])("a recorded hash of %j is handed on as %j", async (recorded, contentHash) => {
+    const { sql, calls } = recordingSql(async () => [
+      {
+        o_found: true,
+        o_object_ref: "org/key.pdf",
+        o_data_class: "internal",
+        o_executor: "local_box",
+        o_content_hash: recorded,
+      },
+    ]);
+    const lease = { jobId: JOB, leaseToken: "t", fence: 1 };
+    const expected = { found: true, objectRef: "org/key.pdf", dataClass: "internal", executor: "local_box", contentHash };
+    expect(await createJobApi({ openSql: () => sql })!.objectRefForLease({ credential: TOKEN, ...lease })).toEqual(expected);
+    expect(await lookupObjectRefByTokenHash({ openSql: () => sql }, { tokenHash: DIGEST, ...lease })).toEqual(expected);
+    for (const call of calls) expect(call.sql).toContain("job_api.object_ref_for_lease_v2(");
   });
 
   it("dispatchOutboxEvents hashes the credential and maps counts (#99)", async () => {
@@ -761,13 +797,25 @@ describe("job-db — a failure to close the client", () => {
 
   it("lookupObjectRefByTokenHash still returns found: true", async () => {
     const { sql } = recordingSql(async () => [
-      { o_found: true, o_object_ref: "org/key.pdf", o_data_class: "internal", o_executor: "local_box" },
+      {
+        o_found: true,
+        o_object_ref: "org/key.pdf",
+        o_data_class: "internal",
+        o_executor: "local_box",
+        o_content_hash: DIGEST,
+      },
     ]);
     closeFails(sql);
     const errors = spyErrors();
     await expect(
       lookupObjectRefByTokenHash({ openSql: () => sql }, { tokenHash: DIGEST, jobId: JOB, leaseToken: "t", fence: 1 }),
-    ).resolves.toEqual({ found: true, objectRef: "org/key.pdf", dataClass: "internal", executor: "local_box" });
+    ).resolves.toEqual({
+      found: true,
+      objectRef: "org/key.pdf",
+      dataClass: "internal",
+      executor: "local_box",
+      contentHash: DIGEST,
+    });
     expectQuietClose(errors, "object ref lookup client close failed");
   });
 
@@ -881,13 +929,13 @@ describe("job-db — a failure to close the client", () => {
 
   it("lookupObjectRefByTokenHash passes the query's own error on when the close fails too (#550)", async () => {
     const { sql } = recordingSql(async () => {
-      throw new Error("object_ref_for_lease_v1: connection reset");
+      throw new Error("object_ref_for_lease_v2: connection reset");
     });
     closeFails(sql);
     const errors = spyErrors();
     await expect(
       lookupObjectRefByTokenHash({ openSql: () => sql }, { tokenHash: DIGEST, jobId: JOB, leaseToken: "t", fence: 1 }),
-    ).rejects.toThrow("object_ref_for_lease_v1: connection reset");
+    ).rejects.toThrow("object_ref_for_lease_v2: connection reset");
     expectQuietClose(errors, "object ref lookup client close failed");
   });
 });
