@@ -7,7 +7,7 @@ Plan refs: §7.2 steps 1–3, §9.2.1, §6.2; F09, F10, F12
 - **A dead copy does not block a new upload** ([#643](https://github.com/TerraOI/TerraOI/issues/643), with
   [#882](https://github.com/TerraOI/TerraOI/issues/882)): the rule is in
   [the contract](../contracts/knowledge-and-jobs.md). `registerVersion` reports the version's real state, and the second
-  object that a live duplicate leaves is deleted after registration. Built in `20261225130000_dead_copy_upload.sql`.
+  object that a live duplicate leaves is deleted after registration. Built in `20261225140000_dead_copy_upload.sql`.
   **Still open:** the reviewer sees that an identical file was revoked or rejected before, and when.
 
 ## Supervisor rulings to apply (2026-12-05)

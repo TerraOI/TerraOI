@@ -1,6 +1,6 @@
 -- T-112, T-211 / #643 and #882: a document whose processing ended for good is marked failed, and a dead
 -- copy no longer blocks a new upload of the same file.
--- Migration: supabase/migrations/20261225130000_dead_copy_upload.sql.
+-- Migration: supabase/migrations/20261225140000_dead_copy_upload.sql.
 --
 -- Two uploads at the same moment are 141_same_file_race. Fixture ids: source 61…15000N, version 71…1500NN,
 -- job 95…1500NN, session 93…1500NN. Everyone here is a synthetic company1 user: …a1 admin, …a2 member.
