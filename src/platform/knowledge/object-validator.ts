@@ -45,7 +45,7 @@ export const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
 /**
  * Plan §7.2 step 2: a real PDF inflates; a bomb explodes. The budget is finite either way. It is a total
  * that is counted, not what is held in memory: that is `MAX_OFFICE_TEXT_BYTES` for an office file and
- * `maxPageStreamBytes` for a PDF page stream (ADR-0026).
+ * `maxPageStreamBytes` for the content streams of a PDF page (ADR-0026).
  */
 export const MAX_DECOMPRESSED_BYTES = 64 * 1024 * 1024;
 /** Longest `ftyp` box read while typing a file: 252 compatible brands; real files list a handful. */
