@@ -1,6 +1,6 @@
 # T-213 Review queue, publication policy, revoke and derived-output invalidation
 
-Lane: 2 · Week: 2 · Protected: yes (`supabase/migrations/`, `src/app/api/knowledge/`) · Depends on: T-104, T-111, T-112, T-113, T-114 · Status: in progress (wyuinline, handed back from wyu610 by the owner on 2026-12-22; wyu610 held it from 2026-12-03; open: [#857](https://github.com/TerraOI/TerraOI/pull/857) (full text for reviewers, #848), [#933](https://github.com/TerraOI/TerraOI/pull/933) (a capture that meets a raise, #672); #318, #351 (review route wiring), #352, #361, #373, #378, #400 and #839 merged; staging evidence owed (T-004 §20.8); work before the wyu610 period also by wyuinline) — **PR-1** [#267](https://github.com/TerraOI/TerraOI/pull/267) SQL + `050`; **PR-2** [#268](https://github.com/TerraOI/TerraOI/pull/268) review API; **PR-3** [#271](https://github.com/TerraOI/TerraOI/pull/271) `review_reclass_v1` (#21); **PR-4** [#280](https://github.com/TerraOI/TerraOI/pull/280) reclass HTTP + `withTenantRpc` client (no derived-output invalidation; T-104's #178 has merged); **PR-5** the [#555](https://github.com/TerraOI/TerraOI/issues/555) read-time withhold of the whole answer
+Lane: 2 · Week: 2 · Protected: yes (`supabase/migrations/`, `src/app/api/knowledge/`) · Depends on: T-104, T-111, T-112, T-113, T-114 · Status: in progress (wyuinline, handed back from wyu610 by the owner on 2026-12-22; wyu610 held it from 2026-12-03; open: [#857](https://github.com/TerraOI/TerraOI/pull/857) (full text for reviewers, #848), [#933](https://github.com/TerraOI/TerraOI/pull/933) (a capture that meets a raise, #672), [#937](https://github.com/TerraOI/TerraOI/pull/937) (a raise covers the open jobs, #536); #318, #351 (review route wiring), #352, #361, #373, #378, #400 and #839 merged; staging evidence owed (T-004 §20.8); work before the wyu610 period also by wyuinline) — **PR-1** [#267](https://github.com/TerraOI/TerraOI/pull/267) SQL + `050`; **PR-2** [#268](https://github.com/TerraOI/TerraOI/pull/268) review API; **PR-3** [#271](https://github.com/TerraOI/TerraOI/pull/271) `review_reclass_v1` (#21); **PR-4** [#280](https://github.com/TerraOI/TerraOI/pull/280) reclass HTTP + `withTenantRpc` client (no derived-output invalidation; T-104's #178 has merged); **PR-5** the [#555](https://github.com/TerraOI/TerraOI/issues/555) read-time withhold of the whole answer
 Plan refs: §7.2 steps 7–9, §7.5 (revocation within 60 s), §6.2, §16 (tenant/source ACL row); F13, F14, F27
 
 ## Supervisor rulings to apply (2026-12-23, reads)
@@ -21,6 +21,10 @@ Plan refs: §7.2 steps 7–9, §7.5 (revocation within 60 s), §6.2, §16 (tenan
 - **Deploy order of `20261224020000_withhold_revoked_answer.sql`** ([#890](https://github.com/TerraOI/TerraOI/pull/890)): the pipeline applies the migration first and deploys the Workers after it. The header of that file says the opposite, and a merged migration cannot be edited. Until the Workers are deployed, the old reader refuses to load any conversation that holds a withheld answer. It fails closed and shows no withheld text; the supervisor accepted this gap in the #890 review (N1).
 
 [#672 ruling](https://github.com/TerraOI/TerraOI/issues/672) (2026-12-23): `register_source_version_v1` and `submit_form_v1` read the collection `for share`, so a capture that meets `review_reclass_v1` waits and then stores the raised class. Approved notes take their collection's class ([#537](https://github.com/TerraOI/TerraOI/issues/537), see [T-302b](./T-302b-knowledge-submissions.md)).
+
+[#536 ruling](https://github.com/TerraOI/TerraOI/issues/536) (2026-12-23), with [T-211](T-211-ocr-worker.md): a raise covers the open jobs too.
+- `review_reclass_v1` raises queued, leased and running jobs, and locks them before the versions. It aborts none: `cancelled` is final.
+- `complete_parse_job_v1`, `dispatch_outbox_v1` and `lease_parse_job_v1` use the higher class of the job and its version.
 
 ## Supervisor rulings to apply (2026-12-05)
 - **Low OCR confidence** ([#445 ruling](https://github.com/TerraOI/TerraOI/issues/445), [FAQ-0029](../FAQ.md)): (a) the review queue shows "low OCR confidence" on a version with any `ocr_low_confidence` artifact; (b) such a version **never auto-publishes**, whatever the collection policy: it waits for a human reviewer. (b) is one migration in the review-publish path, timestamped after every migration on `main` and in the open queue, with pgTAP: a low-confidence version is held for review, and the same version without the note still auto-publishes where policy allows (plan §17, low-confidence publication tests).
@@ -103,6 +107,9 @@ Derived-output invalidation reads the `data_class` and source-version dependency
       mismatch / missing session and never take org from the body (**PR-4**)
 - [x] positive: `135_capture_class_race.test.sql`: with two database sessions, an upload and a form that meet a
       raise wait for it and store the raised class, and the upload's job carries it (#672, [#933](https://github.com/TerraOI/TerraOI/pull/933))
+- [x] positive: `136_open_job_class.test.sql`: after a raise, a queued extract job, a leased extract job and a queued
+      index job complete at the new class; `137_open_job_class_race.test.sql`: with two database sessions, a raise
+      beside a dispatch, a chunk write and a lease call misses no job and causes no deadlock (#536, [#937](https://github.com/TerraOI/TerraOI/pull/937))
 - [ ] positive: a reviewer reads a waiting document's full extracted text, page by page, and the
       uploaded file is not opened ([#848](https://github.com/TerraOI/TerraOI/issues/848), [#857](https://github.com/TerraOI/TerraOI/pull/857), slot `124`)
 

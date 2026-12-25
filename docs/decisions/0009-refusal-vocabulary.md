@@ -86,4 +86,5 @@ Owner ruling, 2026-12-22 ([#633](https://github.com/TerraOI/TerraOI/issues/633#i
 - **Why not verify each entry:** a cited span cannot support an absence, so pass 2 cannot check an `unknowns` entry. The conflict wording says "may" because the composer reported the disagreement and nothing verified it.
 - **A reply that writes text in `conflicts`** breaks the compose schema. It is `invalid_output`, and the chain advances. A pair that names a dropped, withheld or unknown claim is ignored.
 - **Contract:** `src/contracts/answer.ts` does not change.
+- **Only inferences left:** when every claim in a `partial` answer is an inference, `unknowns` also carries one fixed sentence that says so, whatever the composer listed ([#923 answer](https://github.com/TerraOI/TerraOI/pull/923#pullrequestreview-6500667798), 2026-12-24).
 - **Accepted cost:** the employee sees that something is not covered, but not what.

@@ -95,6 +95,9 @@ replayed or stale message cannot process another tenant's object or resurrect a 
 - `executor: local_box` is valid **only** for `extract`: inference and OCR are separate
   processes on the box, and OCR load must not starve chat (§13).
 - `dataClass: restricted` cannot be enqueued in M1 (§12.4). Lifting that needs an ADR.
+- Raising a collection's class raises its queued, leased and running jobs in the same transaction, and
+  aborts none. A lease, a completion and the next stage use the higher class of the job and its version
+  (#536).
 - Workers hold no database credentials and no employee session; they use job-scoped server
   interfaces (§13).
 

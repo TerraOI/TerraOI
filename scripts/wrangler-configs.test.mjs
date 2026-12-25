@@ -165,11 +165,12 @@ describe("the web Worker declares the three sign-in rate limits (#547)", () => {
 });
 
 // #909 (owner ruling): Cloudflare stores the web Worker's own log lines and not its line per request,
-// which holds the request address and headers. The whole object is compared, so a sampling rate, an
-// export destination or traces cannot be added without changing this test.
-describe("the web Worker stores its own log lines and not Cloudflare's request lines (#909)", () => {
+// which holds the request address and headers. Query strings are removed from any address it does store,
+// because the sign-in callback's holds `code` and `state`. The whole object is compared, so a sampling
+// rate, an export destination or traces cannot be added without changing this test.
+describe("the web Worker stores its own log lines, not Cloudflare's request lines, and no query strings (#909)", () => {
   it.each(["staging", "production"])("wrangler.jsonc %s sets it in its own block, not by inheritance", (env) => {
-    expect(parsed.web.env[env].observability).toEqual({ logs: { enabled: true, invocation_logs: false } });
+    expect(parsed.web.env[env].observability).toEqual({ logs: { enabled: true, invocation_logs: false }, redact_query_string: true });
   });
 });
 

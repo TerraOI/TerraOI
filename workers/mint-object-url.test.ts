@@ -22,6 +22,24 @@ describe("mintObjectUrl (#170)", () => {
     expect(signer).not.toHaveBeenCalled();
   });
 
+  // Postgres throws on these, which would read as a database fault that may pass.
+  it.each([
+    ["a NUL in the lease token", { leaseToken: "le\u0000ase" }],
+    ["a fence of 1e300", { fence: 1e300 }],
+    ["a fence of 2^63", { fence: 2 ** 63 }],
+  ])("refuses %s for good: no lookup, and nothing logged", async (_what, bad) => {
+    const lookup = vi.fn();
+    const log = vi.fn();
+    const result = await mintObjectUrl(
+      { tokenHash: HASH, jobId: JOB, leaseToken: "lease", fence: 2, ...bad },
+      { JOB_DB: { connectionString: "postgres://unused" } },
+      { lookup, log },
+    );
+    expect(result).toEqual({ ok: false });
+    expect(lookup).not.toHaveBeenCalled();
+    expect(log).not.toHaveBeenCalled();
+  });
+
   it("signs when the lease compare returns an object_ref", async () => {
     const result = await mintObjectUrl(
       { tokenHash: HASH, jobId: JOB, leaseToken: "lease", fence: 2 },
