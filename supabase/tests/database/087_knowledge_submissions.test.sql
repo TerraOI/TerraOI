@@ -391,7 +391,8 @@ select is(has_function_privilege('anon',
 -- ---------------------------------------------------------------- fixtures (as the migration owner)
 -- Field-notes project collection (client_confidential, so every class here clears it), a tenant-wide
 -- `internal` collection (so an audience refusal is not masked by the class rule), one Field-notes
--- source, and one tenant-wide source bound only to Site A (T-214 bindings narrow it to Site A).
+-- source in an `internal` Field-notes collection (a version is never below its collection, #537), and one
+-- tenant-wide source bound only to Site A (T-214 bindings narrow it to Site A).
 insert into public.project_memberships (organisation_id, project_id, user_id) values
   ('11111111-1111-4111-8111-111111111111', '41000000-0000-4000-8000-000000000002',
    '00000000-0000-4000-8000-0000000000a1')
@@ -401,10 +402,12 @@ insert into public.knowledge_collections (id, organisation_id, key, service_key,
    'uav-compliance', '41000000-0000-4000-8000-000000000002', 'Field notes audience fixture (synthetic)',
    'client_confidential'),
   ('d3020000-0000-4000-8000-000000000002', '11111111-1111-4111-8111-111111111111', 'tw-302-internal',
-   'uav-compliance', null, 'Tenant-wide internal fixture (synthetic)', 'internal');
+   'uav-compliance', null, 'Tenant-wide internal fixture (synthetic)', 'internal'),
+  ('d3020000-0000-4000-8000-000000000003', '11111111-1111-4111-8111-111111111111', 'fn-302-internal',
+   'uav-compliance', '41000000-0000-4000-8000-000000000002', 'Field notes internal fixture (synthetic)', 'internal');
 insert into public.knowledge_sources (id, organisation_id, collection_id, kind, external_id, owner_user_id) values
   ('d3020000-0000-4000-8000-000000000011', '11111111-1111-4111-8111-111111111111',
-   'd3020000-0000-4000-8000-000000000001', 'note', null, '00000000-0000-4000-8000-0000000000a1'),
+   'd3020000-0000-4000-8000-000000000003', 'note', null, '00000000-0000-4000-8000-0000000000a1'),
   ('d3020000-0000-4000-8000-000000000012', '11111111-1111-4111-8111-111111111111',
    'd3020000-0000-4000-8000-000000000002', 'note', null, '00000000-0000-4000-8000-0000000000a1');
 insert into public.source_versions (
@@ -412,7 +415,7 @@ insert into public.source_versions (
   object_ref, state, parser_generation, body_text
 ) values
   ('d3020000-0000-4000-8000-000000000021', '11111111-1111-4111-8111-111111111111',
-   'd3020000-0000-4000-8000-000000000011', 'd3020000-0000-4000-8000-000000000001', 1,
+   'd3020000-0000-4000-8000-000000000011', 'd3020000-0000-4000-8000-000000000003', 1,
    '00000000-0000-4000-8000-0000000000a1', 'internal',
    'd302d302d302d302d302d302d302d302d302d302d302d302d302d302d302d301',
    'knowledge/11111111-1111-4111-8111-111111111111/d3020000-0000-4000-8000-000000000011/v1.json',
@@ -432,7 +435,7 @@ insert into public.source_versions (
   object_ref, state, parser_generation, body_text
 ) values
   ('d3020000-0000-4000-8000-000000000023', '11111111-1111-4111-8111-111111111111',
-   'd3020000-0000-4000-8000-000000000011', 'd3020000-0000-4000-8000-000000000001', 2,
+   'd3020000-0000-4000-8000-000000000011', 'd3020000-0000-4000-8000-000000000003', 2,
    '00000000-0000-4000-8000-0000000000a1', 'internal',
    'd302d302d302d302d302d302d302d302d302d302d302d302d302d302d302d303',
    'knowledge/11111111-1111-4111-8111-111111111111/d3020000-0000-4000-8000-000000000011/v2.json',
@@ -511,13 +514,13 @@ select is((select count(*) filter (where allowed and refused_reason is null)::te
              from public.knowledge_submission_audiences_v1(
                '11111111-1111-4111-8111-111111111111',
                array['71000000-0000-4000-8000-000000000001'::uuid])),
-  '4/4', '44 tenant-wide sources only: every readable collection is an allowed audience');
+  '5/5', '44 tenant-wide sources only: every readable collection is an allowed audience');
 select is((select count(*) filter (where not allowed and refused_reason = 'sources_span_projects')::text
                   || '/' || count(*)::text
              from public.knowledge_submission_audiences_v1(
                '11111111-1111-4111-8111-111111111111',
                array['d3020000-0000-4000-8000-000000000021', '71000000-0000-4000-8000-000000000002']::uuid[])),
-  '4/4', '45 sources from two projects: the read allows no audience and names why');
+  '5/5', '45 sources from two projects: the read allows no audience and names why');
 select is((select allowed from public.knowledge_submission_audiences_v1(
              '11111111-1111-4111-8111-111111111111',
              array['71000000-0000-4000-8000-000000000002'::uuid])
@@ -823,20 +826,17 @@ reset role;
 -- ================================================================ 94-108 the read applies the class rule (#307)
 -- `20261223132000_audience_read_data_class.sql`. The read marks a collection not allowed when its
 -- class is below the class the submit would compute (submission_data_class). Fixtures (as the
--- migration owner, after 44-45 so their collection counts hold): an `internal` Field-notes collection
--- and a client_confidential Field-notes version, so class can refuse where containment allows. The
+-- migration owner): with the `internal` Field-notes collection above, a client_confidential
+-- Field-notes version, so class can refuse where containment allows. The
 -- first four runs cite only the public tenant-wide version, so containment allows every collection
 -- and only the run's stored class can refuse. cls_raised is the reverse: a `public` run whose
 -- evidence is client_confidential.
-insert into public.knowledge_collections (id, organisation_id, key, service_key, project_id, name, data_class) values
-  ('d3020000-0000-4000-8000-000000000003', '11111111-1111-4111-8111-111111111111', 'fn-302-internal',
-   'uav-compliance', '41000000-0000-4000-8000-000000000002', 'Field notes internal fixture (synthetic)', 'internal');
 insert into public.source_versions (
   id, organisation_id, source_id, collection_id, version_number, uploaded_by, data_class, content_hash,
   object_ref, state, parser_generation, body_text
 ) values
   ('d3020000-0000-4000-8000-000000000024', '11111111-1111-4111-8111-111111111111',
-   'd3020000-0000-4000-8000-000000000011', 'd3020000-0000-4000-8000-000000000001', 3,
+   'd3020000-0000-4000-8000-000000000011', 'd3020000-0000-4000-8000-000000000003', 3,
    '00000000-0000-4000-8000-0000000000a1', 'client_confidential',
    'd302d302d302d302d302d302d302d302d302d302d302d302d302d302d302d304',
    'knowledge/11111111-1111-4111-8111-111111111111/d3020000-0000-4000-8000-000000000011/v3.json',
