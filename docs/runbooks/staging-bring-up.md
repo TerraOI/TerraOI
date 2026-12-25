@@ -39,6 +39,8 @@ Placeholders are `<LIKE_THIS>`. Real refs, ids, passwords, keys and connection s
 
 **Why.** Every app deploy since 2026-12-03 fails with "Could not find zone for `terraoi.app`", so no merged app change reaches staging.
 
+**Until a deploy works, chat cannot save a "nothing found" answer on staging.** Deploys apply migrations before the Workers, and `20261224100000_answer_commit_proof.sql` stores an answer without a run-audit commit only when it is a claim-free `unavailable` ([#628](https://github.com/TerraOI/TerraOI/issues/628)). Staging has no `RUN_AUDIT_DB`, so an app Worker from before [#935](https://github.com/TerraOI/TerraOI/pull/935) has its `refused` answer rejected. The current Worker answers `unavailable` there, which is stored.
+
 **What is known** (2026-12-22, public checks). `terraoi.app` still uses Cloudflare nameservers. All three staging hosts resolve to Cloudflare and answer HTTP 523. So a zone exists somewhere and proxies those names, but no Worker route serves them. Wrangler searches for the zone **by name inside the account in `CLOUDFLARE_ACCOUNT_ID`**, using the deploy token. A zone in another account, or a token that cannot read it, gives this same error.
 
 **Where.** Cloudflare dashboard, then GitHub.
@@ -437,7 +439,7 @@ Every name that non-test code in `src/`, `workers/` and `localbox/` reads. `scri
 | `OBJECT_URL_MINT` | App | Service binding, declared | Yes | [job-adapters.ts](../../workers/job-adapters.ts) | `/api/jobs/object-url` answers 503, so the box cannot fetch a document |
 | `CONFIG_DB` | App and extraction | Hyperdrive | Extraction: for index embeddings (step 9). App: not yet, no route calls it | [gateway/bundle.ts](../../src/platform/gateway/bundle.ts) | Health observations are not stored. The provider-switch and expert-release readers, which take the same binding, refuse |
 | `BUDGET_DB` | App and extraction | Hyperdrive | Extraction: for index embeddings (step 9). App: not yet, no route calls it | [ledger-sql.ts](../../src/platform/budgets/ledger-sql.ts) | No meter: every metered model call is refused |
-| `RUN_AUDIT_DB` | App | Hyperdrive, not declared | No gateway bundle until T-117 PR-6a; chat also stores a run without a run-audit commit when no gateway is bound (#810 E3) | [production-bundle.ts](../../src/platform/gateway/production-bundle.ts), [chat/adapters.ts](../../src/platform/chat/adapters.ts) | No gateway bundle: chat answers `unavailable` (#831). With no gateway bound, the run is stored without a run-audit commit |
+| `RUN_AUDIT_DB` | App | Hyperdrive, not declared | No gateway bundle until T-117 PR-6a; chat also commits its runs here when no gateway is bound (#810 E3) | [production-bundle.ts](../../src/platform/gateway/production-bundle.ts), [chat/adapters.ts](../../src/platform/chat/adapters.ts) | No gateway bundle: chat answers `unavailable` (#831). The only answer the database stores without a run-audit commit is a claim-free `unavailable` (#628) |
 | `INQUIRY_DB` | App | Hyperdrive | For the pilot form | [site/adapters.ts](../../src/platform/site/adapters.ts) | The form answers a generic 503 |
 | `INQUIRY_RATE_LIMITER` | App | Rate limiter, declared | For the pilot form | [site/adapters.ts](../../src/platform/site/adapters.ts) | The form answers a generic 503 |
 | `INQUIRY_IP_HMAC_KEY` | App | Secret, not empty | For the pilot form | [site/adapters.ts](../../src/platform/site/adapters.ts) | The form answers a generic 503 |
