@@ -1612,9 +1612,6 @@ isOneToOne: false
               "o_body_text": string,"o_chunk_id": string,"o_chunk_index": number,"o_collection_id": string,"o_content_hash": string,"o_data_class": string,"o_locator": Json,"o_match_kind": string,"o_organisation_id": string,"o_project_id": string,"o_published_at": string,"o_rank": number,"o_service_key": string,"o_source_id": string,"o_source_version_id": string
             }[]
                            },
-"fail_ended_versions":
-{ Args: { "p_version_ids": (string)[] }; Returns: number
-                           },
 "expert_chain_follows_order":
 { Args: { "p_chain": Json,"p_order": (string)[] }; Returns: boolean
                            },
@@ -1631,6 +1628,9 @@ isOneToOne: false
 { Args: { "p_organisation_id": string }; Returns: {
               "approved_at": string,"approved_by": string,"case_key": string,"data_class": string,"expert_key": string,"id": string,"origin": string,"payload": Json,"question": string
             }[]
+                           },
+"fail_ended_versions":
+{ Args: { "p_version_ids": (string)[] }; Returns: number
                            },
 "find_upload_session_v1":
 { Args: { "p_organisation_id": string,"p_upload_session_id": string }; Returns: {
