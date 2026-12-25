@@ -78,7 +78,7 @@ const PLATFORM = {
  * delivery outcomes. Three things about it keep metrics owed, each named where it applies.
  */
 const RUN_AUDIT = "T-313 F22, the run audit (20261223071000_run_audit_store.sql)";
-const RUN_AUDIT_WRITER = `${RUN_AUDIT} and the chat path: the store and its writer functions are merged, but the migration grants them to nobody (#134 names one role per server path, and none is ruled for this one) and the chat path does not call them, so both tables stay empty`;
+const RUN_AUDIT_WRITER = `${RUN_AUDIT} and T-004: the store, its server role (#831) and the chat path's writes are merged, but no environment has the RUN_AUDIT_DB login and binding yet, so both tables stay empty`;
 
 const m = (spec) => ({
   scoping: ORGANISATION,
@@ -449,6 +449,22 @@ export const METRICS = [
     owedFor: ["writer:public.run_audit_attempts.outcome"],
   }),
   m({
+    id: "misconfigured_call_count",
+    label: "Model calls a provider refused as malformed, which stop the chain",
+    unit: "count",
+    kind: "count",
+    source: {
+      table: "public.run_audit_attempts",
+      query:
+        "count(*) where outcome = 'invalid_request' and created_at within the owner-set window, per organisation",
+    },
+    sourceColumns: ["organisation_id", "outcome", "created_at"],
+    columns: ["organisation_id", "misconfigured_count"],
+    owningPacket: "T-313 (attempt records) + T-115 (the gateway's invalid_request, #636)",
+    owedBy: RUN_AUDIT_WRITER,
+    owedFor: ["writer:public.run_audit_attempts.outcome"],
+  }),
+  m({
     id: "verification_pass_rate",
     label: "Verifier pass rate per tier",
     unit: "ratio",
@@ -581,7 +597,8 @@ export const METRICS = [
 ];
 
 /**
- * §17.1's five alert classes plus §17.1 v1.3's three model-chain alarms. The `predicate` sees
+ * §17.1's five alert classes, §17.1 v1.3's three model-chain alarms, and the misconfigured-call alert
+ * the owner ruled on #636. The `predicate` sees
  * the metric values and the thresholds; `thresholdKind` separates a definitional threshold
  * ("any audit write failure is reportable", which is §17.1's wording, not an invented number)
  * from an owner-set one. Owner-set numbers are **never** filled in here: §18.3 makes them the
@@ -713,6 +730,20 @@ export const ALERT_RULES = [
       condition: "a tier verifying 0.62 against a 0.80 floor",
       values: { verification_pass_rate: 0.62, eval_score_by_tier: 0.84 },
       thresholds: { verification_pass_floor: 0.8 },
+    },
+  },
+  {
+    id: "misconfigured_model_call",
+    className: "model_chain",
+    metricIds: ["misconfigured_call_count"],
+    thresholdKind: "definitional",
+    definition:
+      "a provider refused a model call as malformed, so the chain stopped and nobody was served; any is reportable (#636)",
+    predicate: ({ values }) => values.misconfigured_call_count > 0,
+    dryRun: {
+      condition: "one attempt recorded as invalid_request",
+      values: { misconfigured_call_count: 1 },
+      thresholds: {},
     },
   },
 ];

@@ -23,6 +23,8 @@ export type AttemptOutcome =
   | "invalid_output"
   | "context_overflow"
   | "provider_unavailable"
+  /** A provider refused the request as malformed: our fault, not an outage (#636). */
+  | "invalid_request"
   | "skipped_quota"
   | "skipped_circuit"
   | "skipped_clearance";
