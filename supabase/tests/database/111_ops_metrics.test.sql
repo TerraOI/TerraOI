@@ -9,7 +9,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(63);
+select plan(64);
 
 -- ---------------------------------------------------------------- helpers
 -- Lets this suite SET ROLE to the reader (the 105 idiom). Rolled back with the file.
@@ -520,20 +520,35 @@ select is(pg_temp.rows_of('ops_metrics.authz_anomaly_count(interval ''1 day'')',
           || pg_temp.rows_of('ops_metrics.authz_anomaly_count(interval ''1 day'')', 'b'),
   'permission_denied 1 / permission_denied 0 / permission_denied 0',
   '60 permission refusals are counted inside the window: a budget refusal is not an authorization anomaly');
+-- A partial answer whose verifier was refused for budget, two days ago (#922).
+insert into public.agent_runs (id, organisation_id, conversation_id, requested_by, idempotency_key, expert_key,
+                               status, data_class, policy_revision, answer_json, started_at, completed_at) values
+  ('a1110000-0000-4000-8000-0000000000f9', 'a1110000-0000-4000-8000-000000000001', 'a1110000-0000-4000-8000-000000000020',
+   '00000000-0000-4000-8000-0000000000a1', 'ops-partial-budget', 'gpr-expert', 'partial', 'public', 1,
+   '{"text": "Opsleak answer text"}', now() - interval '2 days', now() - interval '2 days');
+insert into public.run_audit_commits (organisation_id, run_id, expert_key, expert_versions, corpus_generations,
+                                      policy_revision_started, policy_revision_delivered, data_class,
+                                      answer_status, answer_fingerprint, attempt_count, refusal_marker, committed_at) values
+  ('a1110000-0000-4000-8000-000000000001', 'a1110000-0000-4000-8000-0000000000f9', 'gpr-expert', array['opsleak-version'],
+   array[1], 1, 1, 'public', 'partial', 'opsleak-fingerprint-6', 1, 'budget_exhausted', now() - interval '2 days');
+select is(pg_temp.rows_of('ops_metrics.budget_refused_runs(interval ''3 days'')', 'a') || ' / '
+          || pg_temp.rows_of('ops_metrics.budget_refused_runs(interval ''1 day'')', 'a') || ' / '
+          || pg_temp.rows_of('ops_metrics.budget_refused_runs(interval ''3 days'')', 'b'),
+  '2 / 1 / 0', '61 a partial run refused budget is counted once, only for its own tenant and only inside the window');
 
--- ---------------------------------------------------------------- 61-63 a drained outbox (#898)
+-- ---------------------------------------------------------------- 62-64 a drained outbox (#898)
 update public.outbox_events set processed_at = now()
  where organisation_id = 'a1110000-0000-4000-8000-000000000001'
    and event_type = 'knowledge.ingestion_job.extract_succeeded';
 select is(pg_temp.rows_of('ops_metrics.outbox_unprocessed_depth', 'a') || ' / '
           || pg_temp.rows_of('(select organisation_id, round(oldest_event_seconds) as s from ops_metrics.outbox_oldest_lag)', 'a'),
-  'ingestion_job 1 / 40', '61 a processed event leaves both metrics, and the next oldest one sets the lag');
+  'ingestion_job 1 / 40', '62 a processed event leaves both metrics, and the next oldest one sets the lag');
 update public.outbox_events set processed_at = now()
  where organisation_id = 'a1110000-0000-4000-8000-000000000001'
    and event_type = 'knowledge.ingestion_job.index_succeeded';
 select is(pg_temp.rows_of('ops_metrics.outbox_unprocessed_depth', 'a') || ' / '
           || pg_temp.rows_of('ops_metrics.outbox_oldest_lag', 'a'),
-  'ingestion_job 0 / -', '62 a drained outbox reads a real 0 and no age, whatever records are still open');
+  'ingestion_job 0 / -', '63 a drained outbox reads a real 0 and no age, whatever records are still open');
 -- The dispatcher and the metrics read one list. An event type added to it must reach both.
 select is(
   (select count(*)::int from unnest(array[
@@ -542,7 +557,7 @@ select is(
      pg_get_viewdef('ops_metrics.outbox_oldest_lag'::regclass)]) as d(body)
     where position('job_api.dispatched_events' in body) > 0
       and position('_succeeded' in body) = 0), 3,
-  '63 the dispatcher and both metrics take the event types from job_api.dispatched_events and name none themselves');
+  '64 the dispatcher and both metrics take the event types from job_api.dispatched_events and name none themselves');
 
 select * from finish();
 rollback;

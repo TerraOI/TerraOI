@@ -1,5 +1,3 @@
-import { TextRuns } from "./pdf-format";
-
 /**
  * The two standard simple-font encodings the PDF reader decodes (ISO 32000-1 Annex D; owner decision,
  * #650). Which one applies is read for the whole document, not for each font: a document that names
@@ -40,16 +38,8 @@ const HIGH_BYTES: Record<SimpleEncoding, readonly string[]> = {
   ],
 };
 
-const HIGH = /[\x80-\xff]/;
-const CHUNK = 8192;
-
-/** A string's bytes (one character each) as text. A part at a time: one string may be a whole page. */
+/** A string's bytes (one character each) as text. */
 export function decodeShown(value: string, encoding: SimpleEncoding): string {
-  if (!HIGH.test(value)) return value;
   const table = HIGH_BYTES[encoding];
-  const out = new TextRuns();
-  for (let at = 0; at < value.length; at += CHUNK) {
-    out.push(value.slice(at, at + CHUNK).replace(/[\x80-\xff]/g, (ch) => table[ch.charCodeAt(0) - 0x80] as string));
-  }
-  return out.toString();
+  return value.replace(/[\x80-\xff]/g, (ch) => table[ch.charCodeAt(0) - 0x80] as string);
 }
