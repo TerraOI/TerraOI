@@ -393,8 +393,8 @@ export type DispatchOutboxResult = {
 };
 
 /**
- * Drain pending `extract_succeeded` → index and `index_succeeded` → publish outbox rows
- * (#99 stage key). Separate from `JobApiPort` — the pull loop never calls this; the cron does.
+ * Drain pending `extract_succeeded` → index, `index_succeeded` → publish and form capture → index
+ * outbox rows (#99 stage key, #535). Capture rows of uploads are closed too, and are not in the counts. Separate from `JobApiPort` — the pull loop never calls this; the cron does.
  */
 export async function dispatchOutboxEvents(
   deps: JobDbDeps,

@@ -26,10 +26,14 @@ sees received / processing / needs review / ready / failed — never a claim tha
 - **Capture** (F09/F10): server-issued object key, hash verified, immutable version row and the
   outbox event committed in the same transaction. A Word or Excel file with more than 16 MiB of XML and
   relationship parts is refused here as `text_too_large` ([ADR-0026](../decisions/0026-extraction-memory-limits.md)).
-- **Extract** (F12/F32): digital PDF text layer, DOCX, XLSX and form JSON run in the bounded
+- **Extract** (F12/F32): digital PDF text layer, DOCX and XLSX run in the bounded
   cloud worker; scans, images and PDFs that fail the text-layer quality check go to the local-box
   pull worker. Locators (page/section/table/row) and OCR confidence are metadata, and a failed
   parse is visible, not an empty "successful" source.
+- **A submitted form has no extract job** ([#535](https://github.com/TerraOI/TerraOI/issues/535)): its text is on the version
+  since capture. The outbox dispatch queues one `index` job for it, at the active `corpus` generation, and the
+  job reads that text as one artifact with an empty locator. The form then stops at `awaiting_review` like any
+  other version. An approved note gets no job yet.
 - **Index** (§12.4): the pinned `EmbeddingIndex` generation only. Metadata-only ACL changes
   change visibility immediately without re-embedding.
 - **Publish** (F13): atomic activation of a complete version once policy and reviewer checks pass.

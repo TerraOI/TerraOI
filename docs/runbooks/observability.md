@@ -1,6 +1,6 @@
 # Observability: what is measured, what alerts, what nobody has set yet (plan §17.1)
 
-**Status: the metric set, the alert vocabulary and the rule evaluator exist and run (Observed, below), and `20261217224000_ops_metrics.sql`, `20261223121000_ops_metrics_run_audit.sql`, `20261224170000_misconfigured_call_count.sql` and `20261224180000_dispatched_events.sql` hold the SQL read path** (pgTAP slot `111`; see [The SQL objects](#the-sql-objects)). No dashboard and no alert destination exists yet, and none is invented here. Nothing in this file has been configured in any provider console, because that is an `OWNER` action (§20.8).
+**Status: the metric set, the alert vocabulary and the rule evaluator exist and run (Observed, below), and `20261217224000_ops_metrics.sql`, `20261223121000_ops_metrics_run_audit.sql`, `20261224170000_misconfigured_call_count.sql`, `20261224180000_dispatched_events.sql` and `20261225160000_form_ingestion.sql` hold the SQL read path** (pgTAP slot `111`; see [The SQL objects](#the-sql-objects)). No dashboard and no alert destination exists yet, and none is invented here. Nothing in this file has been configured in any provider console, because that is an `OWNER` action (§20.8).
 
 **The read path is server-only** (supervisor ruling S6, [#190 rulings](https://github.com/TerraOI/TerraOI/pull/190#issuecomment-6986310396)). Fleet metrics span tenants, and plan §3.2 gives a platform admin no automatic customer access, so there is no `ops.read` permission area and no grant to `anon` or `authenticated`. The views are aggregate and content-free, and the dashboard product reads them through its own NOLOGIN role (one role per server path, [#134](https://github.com/TerraOI/TerraOI/issues/134)), recorded on [T-004](../tasks/T-004-infrastructure.md) like the others. Tenant-facing spend views stay T-313's. `READ_PATH` in `scripts/ops-metrics.mjs` states the same, and its test fails if a grant or an `ops.read` area appears.
 
@@ -21,7 +21,16 @@ No row means the source holds nothing for that tenant. A count of `0` means it w
 
 `misconfigured_call_count` counts the attempts a provider refused as malformed (outcome `invalid_request`). The gateway stops the chain there, so nobody was served. When it is above 0, find the runs in `run_audit_attempts` and compare the provider's documented account errors with the adapter: a changed message for a spend limit also ends here ([#636](https://github.com/TerraOI/TerraOI/issues/636)). It does not count a call the gateway refused before it asked a provider, because that leaves no attempt. For an answer, the `chat run` line then says `misconfigured_call` with no provider attempts.
 
-`outbox_unprocessed_depth` and `outbox_oldest_lag` count only the event types in `job_api.dispatched_events`, the list the dispatcher itself reads. `knowledge.source_version.received` and `knowledge.source_version.published` are records: nothing processes them, so their `processed_at` stays null for good and they are in neither metric ([#898](https://github.com/TerraOI/TerraOI/issues/898)). Do not mark them processed to lower a number. When either metric keeps growing, the dispatcher is behind or stopped.
+`outbox_unprocessed_depth` and `outbox_oldest_lag` count only the event types in `job_api.dispatched_events`, the list the dispatcher itself reads. What happens to the other events ([#898](https://github.com/TerraOI/TerraOI/issues/898), [#535](https://github.com/TerraOI/TerraOI/issues/535)):
+
+| Event | In the metrics | What the dispatcher does |
+|---|---|---|
+| `knowledge.source_version.received` of a submitted form | Yes | Queues its `index` job. With no active `corpus` index the event waits |
+| `knowledge.source_version.received` of an upload | No | Marks it processed. Its job was queued at capture |
+| `knowledge.source_version.received` of an approved note | No | Leaves it open on purpose: approved notes are not processed yet. The note is listed as `missing_job` in `reconciler_findings` |
+| `knowledge.source_version.published` | No | Nothing. It is a record |
+
+Do not mark an open event processed to lower a number. When either metric keeps growing, the dispatcher is behind or stopped, or a tenant with waiting forms has no active `corpus` index: check `embedding_indexes` for that tenant. The next dispatch after an index is active takes its forms.
 
 ### The rule evaluator
 
