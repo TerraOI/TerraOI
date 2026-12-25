@@ -182,8 +182,9 @@ Security claims use the loopback harness: 127.0.0.1, `listen(0)`, one listener p
 **PR-3a/3b/3c (catalog and definitions)**
 - [x] positive: a granted, `published` expert resolves through `resolveAuthorizedExpert`, with the definition, compose policy and instruction from the D-3 source, not `PROVISIONAL_EXPERTS`
       — `expert-catalog.loopback.test.ts:376`, `:393` (the release's template and version, not in-code ones); `experts.test.ts:213` (definition, policy, instruction)
-- [x] negative (expert not granted): a key absent from `list_authorized_experts_v1` gets 403 `expert_not_permitted` before the stream opens. The same happens inside `runChat` if the grant disappears between the two reads. In both cases the injected CONFIG_DB `openSql` is called zero times.
-      — `expert-catalog.loopback.test.ts:402` (zero opens), `:410` (gone between the two reads: only the first read, where the grant stood, opened CONFIG_DB)
+- [ ] negative (expert not granted): a key absent from `list_authorized_experts_v1` gets 403 `expert_not_permitted` before the stream opens. The same happens inside `runChat` if the grant disappears between the two reads. In both cases the injected CONFIG_DB `openSql` is called zero times.
+      — not ticked: the refusals are proven, `expert-catalog.loopback.test.ts:402` (zero opens) and `:410` (gone between the two reads),
+      but in the second case CONFIG_DB is opened once, by the first read, while the grant still stood. "Zero times" holds only after the grant is gone
 - [x] negative (other tenant): company1's enabled expert is refused for a company2 session on the company2 host, and the loader's org argument equals `context.organisationId` even when the body or headers carry another org
       — `expert-catalog.loopback.test.ts:418`, `:426` (the loader's org under foreign headers), `:434` (a body naming an org is a 400)
 - [x] negative (deactivated member): `set_tenant_scope` raises 28000, and the catalog yields zero grants (a refusal, not an error)
@@ -262,7 +263,7 @@ Security claims use the loopback harness: 127.0.0.1, `listen(0)`, one listener p
 - [x] failure: a no-evidence refusal produces a committed audit with a refusal marker
       — `run-chat.test.ts:971`
 - [x] failure: when `chat_complete_run_v1` refuses after the audit commit, the run gets a `withheld` outcome record and no claims are delivered; a delivered run gets exactly one `delivered` record. A lost reply (`backend`) records no outcome (#810 E4). A commit with no outcome is told apart by the run row: a lost save reply may leave it completed, while a commit that landed after the time limit leaves it `running` (#810 N4).
-      — `run-chat.test.ts:984` (withheld), `:781` (one `delivered`), `:1076` (lost reply, no outcome), `:893` and `:912` (a commit whose reply is lost or late)
+      — `run-chat.test.ts:984` (withheld), `:781` (one `delivered`), `:1076` (lost reply, no outcome), `:893` (a commit that landed but whose reply is lost), `:912` (a commit that hangs). No test lands a commit after the time limit
 - [x] failure: a run withheld by the final access check is committed with `permission_denied`, then recorded `withheld` (#810 E1); a budget refusal is committed as `budget_exhausted` (#810 E2); a run with no gateway is committed through the independent `RUN_AUDIT_DB` store (#810 E3)
       — `run-chat.test.ts:1001` (E1), `:1022` (E2), `:1041` (E3); the store reads `RUN_AUDIT_DB` as `toi_run_audit` `src/platform/gateway/production-bundle.test.ts:315`
 - [x] failure: a missing `runAuditMeta` with `runAudit` bound is `misconfigured_call` (`call.ts`:378-386), and nothing is delivered
