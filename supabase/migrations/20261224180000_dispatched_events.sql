@@ -10,7 +10,7 @@
 --
 -- dispatch_outbox_v1 is the body of 20261224120000_open_job_class.sql with its two event names and its
 -- stage mapping read from that view. What it does with an event is unchanged, and so are its grants.
--- Acceptance tests: supabase/tests/database/111_ops_metrics.test.sql (33, 34, 62-64), 045 (188).
+-- Acceptance tests: supabase/tests/database/111_ops_metrics.test.sql (33, 34, 65-67), 045 (188).
 
 begin;
 

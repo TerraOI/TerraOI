@@ -342,7 +342,7 @@ function toAttemptOutcome(outcome: AttemptRecord["outcome"]): AttemptOutcome {
     case "provider_denied":
       return "provider_unavailable";
     case "invalid_request":
-      return "provider_unavailable";
+      return "invalid_request";
     default: {
       const _exhaustive: never = outcome;
       return _exhaustive;

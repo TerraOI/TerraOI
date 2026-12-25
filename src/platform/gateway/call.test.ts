@@ -34,6 +34,7 @@ import {
 import { CircuitBook } from "./circuit";
 import {
   callModelGateway,
+  toRunAttemptAudits,
   UNAVAILABLE_MESSAGE,
   type GatewayCallInput,
   type GatewayDeps,
@@ -1096,6 +1097,8 @@ describe("a call that is the gateway's own bug is refused, not charged to the pr
     expect(result.reason).toBe("misconfigured_call");
     expect(result.attempts).toHaveLength(1);
     expect(result.attempts[0]?.outcome).toBe("invalid_request");
+    // The audit keeps the outcome apart from an outage: the misconfigured-call alert counts it (#636).
+    expect(toRunAttemptAudits(result.attempts, result.matrixRevision, "2026-12-24T00:00:00.000Z")[0]?.outcome).toBe("invalid_request");
     // The bug is in the request, so the next provider would refuse it too: it must never see the
     // payload, and the provider we did ask must not be scored as unhealthy for our mistake.
     expect(adapterFor(h, "claude").calls).toHaveLength(0);
