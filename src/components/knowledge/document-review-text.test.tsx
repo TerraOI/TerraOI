@@ -27,6 +27,7 @@ const item: ReviewQueueItem = {
   mayDecide: true,
   passageCount: 3,
   excerpt: "Start of page one.",
+  earlierCopy: null,
 };
 
 const pages: ReviewText[] = [
