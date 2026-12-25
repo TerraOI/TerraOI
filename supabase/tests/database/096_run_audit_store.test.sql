@@ -5,7 +5,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(105);
+select plan(110);
 
 -- ---------------------------------------------------------------- 1-14 shape and privileges
 select has_schema('run_audit', '1 run_audit schema exists');
@@ -579,6 +579,36 @@ select is(pg_temp.as_other('toi_run_audit_login_probe', $$
   select run_audit.is_committed_v1('11111111-1111-4111-8111-111111111111',
     '96b00000-0000-4000-8000-000000000008')
 $$), 'ok', '103 a login in toi_run_audit inherits the store functions');
+
+-- ---------------------------------------------------------------- 104-108 budget_exhausted on a partial run (#922)
+insert into public.agent_runs (id, organisation_id, conversation_id, requested_by, idempotency_key,
+                               expert_key, status, data_class, policy_revision) values
+  ('96b00000-0000-4000-8000-000000000009', '11111111-1111-4111-8111-111111111111', '96a00000-0000-4000-8000-000000000001',
+   '00000000-0000-4000-8000-0000000000a2', 'idem-96-9', 'uav-doc-expert', 'running', 'internal', 3);
+select is(pg_temp.commit_run('96b00000-0000-4000-8000-000000000009', p_status => 'partial',
+                             p_marker => 'budget_exhausted'),
+  '23514', '104 a partial run with no attempt cannot carry budget_exhausted');
+do $$
+begin
+  perform pg_temp.append('96b00000-0000-4000-8000-000000000009', 'r9:1:compose');
+end;
+$$;
+select is((select string_agg(pg_temp.commit_run('96b00000-0000-4000-8000-000000000009', p_status => 'partial',
+                                                p_marker => m.marker), ' ' order by m.ord)
+             from unnest(array['no_evidence', 'permission_denied', 'gate_dropped', 'provider_unavailable'])
+                  with ordinality as m(marker, ord)),
+  '23514 23514 23514 23514', '105 every other marker stays refused on a partial run, attempts or not');
+select is((select string_agg(pg_temp.commit_run('96b00000-0000-4000-8000-000000000009', p_status => 'answered',
+                                                p_marker => m.marker), ' ' order by m.ord)
+             from unnest(array['no_evidence', 'permission_denied', 'budget_exhausted', 'gate_dropped',
+                               'provider_unavailable']) with ordinality as m(marker, ord)),
+  '23514 23514 23514 23514 23514', '106 and every marker on an answered run');
+select is(pg_temp.commit_run('96b00000-0000-4000-8000-000000000009', p_status => 'partial',
+                             p_marker => 'budget_exhausted'),
+  'committed', '107 a partial run whose verifier was refused for budget commits with budget_exhausted');
+select is((select concat_ws('|', answer_status, refusal_marker, attempt_count)
+             from public.run_audit_commits where run_id = '96b00000-0000-4000-8000-000000000009'),
+  'partial|budget_exhausted|1', '108 and is stored that way');
 
 select * from finish();
 rollback;

@@ -78,7 +78,10 @@ export interface CommitRunResultInput {
   matrixRevision: string | null;
   /** Every attempt named here must already be in the ledger when `RunAuditStore.commit` runs. */
   attempts: readonly RunAttemptAudit[];
-  /** Required when the run made no attempt; only a `refused` or `unavailable` run may carry one. */
+  /**
+   * Required when the run made no attempt. Only a `refused` or `unavailable` run may carry one, with one
+   * exception: `budget_exhausted` on a `partial` run that has at least one attempt (#922).
+   */
   refusalMarker?: RunRefusalMarker | null;
   /** F40: the compose providers skipped, and the verifier route. Absent means not recorded. */
   composeSkipped?: RouteDecision["skipped"] | null;
@@ -186,7 +189,8 @@ export function assertCommitRecordable(input: CommitRunResultInput): void {
   refuseUnless(
     (input.refusalMarker ?? null) === null ||
       input.answerStatus === "refused" ||
-      input.answerStatus === "unavailable",
+      input.answerStatus === "unavailable" ||
+      (input.answerStatus === "partial" && input.refusalMarker === "budget_exhausted"),
     "refusalMarker",
   );
   for (const attempt of input.attempts) assertAttemptRecordable(attempt);
@@ -341,6 +345,8 @@ export function createInMemoryRunAuditStore(options: {
       ) {
         return { ok: false, reason: "missing_attempts" };
       }
+      // Only the ledger knows this: chat commits without naming its attempts.
+      refuseUnless(input.answerStatus !== "partial" || ledger.length > 0, "refusalMarker");
       const auditId = `audit-${nextId++}`;
       const committedAt = new Date().toISOString();
       commits.push({ ...facts, answerDigest, attempts: [...ledger], auditId, committedAt });

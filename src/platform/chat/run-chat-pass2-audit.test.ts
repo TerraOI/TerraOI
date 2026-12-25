@@ -119,9 +119,17 @@ describe("the run audit when pass 2 runs", () => {
     expect(JSON.stringify(frames)).not.toContain(CHUNK_TEXT);
   });
 
-  it("a budget refusal on the verifier that leaves a quote is delivered as partial, which can carry no refusal marker (#549)", async () => {
+  it("a budget refusal on the verifier that leaves a quote is committed as partial with budget_exhausted (#922)", async () => {
     const { outcome } = await run(fakeAdapter("claude", [answered(VERDICT, "hosted-gamma")]), false, true);
     expect(outcome).toMatchObject({ kind: "delivered", status: "partial", audit: { budgetRefused: true } });
+    expect(audit.commits()).toEqual([
+      expect.objectContaining({ answerStatus: "partial", refusalMarker: "budget_exhausted" }),
+    ]);
+  });
+
+  it.each(["timeout", "server_error"] as const)("a partial run after a verifier %s carries no marker (#922)", async (outage) => {
+    const { outcome } = await run(fakeAdapter("claude", [failed(outage, true)]));
+    expect(outcome).toMatchObject({ kind: "delivered", status: "partial" });
     expect(audit.commits()).toEqual([expect.objectContaining({ answerStatus: "partial", refusalMarker: null })]);
   });
 

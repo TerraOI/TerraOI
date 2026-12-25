@@ -374,7 +374,7 @@ export const METRICS = [
   }),
   m({
     id: "budget_refused_runs",
-    label: "Runs refused for want of budget",
+    label: "Runs in which budget refused a call",
     unit: "count",
     kind: "count",
     source: {
@@ -623,11 +623,11 @@ export const ALERT_RULES = [
     thresholdKind: "owner_set",
     thresholdKey: "budget_refusal_count_max",
     destination: "<owner-set>",
-    definition: "refused runs plus reservations the ledger could not settle exceed the owner-set ceiling over the window",
+    definition: "runs in which budget refused a call, plus reservations the ledger could not settle, exceed the owner-set ceiling over the window",
     predicate: ({ values, thresholds }) =>
       values.budget_reservation_failure + values.budget_refused_runs > thresholds.budget_refusal_count_max,
     dryRun: {
-      condition: "10 refused runs and 2 ambiguous reservations against a ceiling of 5",
+      condition: "10 budget-refused runs and 2 ambiguous reservations against a ceiling of 5",
       values: { budget_reservation_failure: 2, budget_refused_runs: 10 },
       thresholds: { budget_refusal_count_max: 5 },
     },
