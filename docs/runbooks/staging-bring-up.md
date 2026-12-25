@@ -55,7 +55,7 @@ Placeholders are `<LIKE_THIS>`. Real refs, ids, passwords, keys and connection s
    gh secret set CLOUDFLARE_ACCOUNT_ID --env staging   # only if the account changed
    ```
 
-5. Deploy the current `main`:
+5. Do step 2, items 3 and 4, first: without the `SUPABASE_STAGING_ANON_KEY` secret the deploy stops at the preflight. Then deploy the current `main`:
 
    ```bash
    gh workflow run deploy-staging.yml --ref main
@@ -83,9 +83,18 @@ curl -sS -o /dev/null -w '%{http_code}\n' https://staging.terraoi.app/
 
    All three flows (sign-in link, password reset, Microsoft) send `https://<tenant host>/auth/callback?state=<nonce>`. [Supabase Auth](https://github.com/supabase/auth/blob/master/internal/utilities/request.go) removes only a `#fragment` before it matches, so an entry that stops at `/auth/callback` does not match. The user would then land on the Site URL with no state, and sign-in would fail. In a pattern, an unescaped `?` stands for any one character, so `\?` means a real question mark. `*` covers the nonce, which holds no `.` or `/`. **Unverified:** this comes from the source, not a live project. If the dashboard refuses the backslash, leave it out; the pattern still matches, a little more loosely.
 
-**Check.** Reload both pages and compare the saved values, including `\?state=*`. That does not prove a match. The proof is the first delivered link (step 12): it must open `/auth/callback` on the tenant host with a `state` in the address, not the Site URL.
+3. **Authentication → Sign In / Providers → Email:** turn **Confirm email** on, and save ([#624](https://github.com/TerraOI/TerraOI/issues/624), ADR-0003 §3c). With it off, Supabase marks an address as confirmed without mailing it, so the invitation token alone would protect that person's role from an outsider who registers the address first.
+4. Let the deploy check that setting. The command prompts for the **publishable** (anon) key from **Settings → API Keys**; never enter a secret key:
 
-**Closes** T-004 "Supabase staging settings".
+   ```bash
+   gh secret set SUPABASE_STAGING_ANON_KEY --env staging
+   ```
+
+   `deploy-staging.yml` runs the preflight with `--hosted-auth`, which reads `mailer_autoconfirm` from the project's public `/auth/v1/settings`. **Until this secret exists, every staging deploy stops there, before the schema push.** **Unverified:** the endpoint comes from [Supabase Auth's source](https://github.com/supabase/auth/blob/master/internal/api/settings.go), not from a live project. The first run after this step proves it: the preflight step's log says `Hosted email confirmation for "staging": required.`
+
+**Check.** Reload the pages and compare the saved values, including `\?state=*`. That does not prove a match. The proof is the first delivered link (step 12): it must open `/auth/callback` on the tenant host with a `state` in the address, not the Site URL.
+
+**Closes** T-004 "Supabase staging settings", the `SUPABASE_STAGING_ANON_KEY` secret, and the staging half of "Confirm email".
 
 ## Step 3: database logins
 
