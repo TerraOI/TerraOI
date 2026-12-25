@@ -93,7 +93,7 @@ function cutSummary({ textCuts }: ReviewText): string | null {
     cut === "" ? "" : `It was cut on ${cut}.`,
     unlocated(true) ? `It is not recorded where${cut === "" ? "" : " else"} it was cut.` : "",
     maybe === "" ? "" : `It may ${missing ? "also " : ""}have been cut on ${maybe}.`,
-    unlocated(false) ? "It is not recorded whether it was cut." : "",
+    unlocated(false) ? `It is not recorded whether ${cut === "" && maybe === "" ? "it" : "more"} was cut.` : "",
     "Ask for the original and compare before you approve.",
   ]
     .filter((sentence) => sentence !== "")

@@ -174,6 +174,11 @@ describe("DocumentReview full text (#848)", () => {
   it.each([
     ["a cut with no recorded page", [{ readingPage: null, page: null, certain: true }], /^Some of this document's text is missing\. It is not recorded where it was cut\./],
     ["a page that may have been cut", [{ readingPage: 0, page: 1, certain: false }], /^Some of this document's text may be missing\. It may have been cut on page 1\./],
+    [
+      "a cut page and more that may be cut",
+      [{ readingPage: 0, page: 1, certain: true }, { readingPage: null, page: null, certain: false }],
+      /It was cut on page 1\. It is not recorded whether more was cut\./,
+    ],
     ["a document with no record of cuts", [{ readingPage: null, page: null, certain: false }], /^Some of this document's text may be missing\. It is not recorded whether it was cut\./],
   ])("does not show %s as complete (#876)", async (_name, textCuts, expected) => {
     withCuts(textCuts);

@@ -3,10 +3,11 @@
 -- The extractor's notes are stored in extraction_artifacts.notes, but read_knowledge_review_text_v1
 -- returned nothing of them except ocr_low_confidence. It now also returns text_cuts, the same on every
 -- reading page: [{"reading_page", "page", "certain"}].
---   certain = true   the note body_text_truncated, or text_budget_exceeded, which PDF extraction stored
---                    until #865 and which does not say what was lost (reading_page is null).
---   certain = false  nothing stored says whether text was cut: a unit as long as the storage limit with
---                    no note (cuts were not noted at first), or a file with no extracted units left.
+--   certain = true   the note body_text_truncated. Or, with no reading_page because the note does not say
+--                    where, text_budget_exceeded (PDF, stored until #865) or cell_cap_reached (XLSX).
+--   certain = false  what is stored does not say whether text was lost: a unit as long as the storage
+--                    limit with no note (cuts were not noted at first), a workbook the extractor stopped
+--                    reading (scan_cap_reached, sheet_cap_reached), or a file with no extracted units left.
 --
 -- A new returned column needs drop and create. Everything else is the body of 20261223180000: the
 -- checks, search_path, grants, text and paging do not change.
@@ -283,17 +284,17 @@ begin
                 and char_length(p.body_text)
                     + char_length(regexp_replace(p.body_text, '[^\U00010000-\U0010FFFF]+', '', 'g')) >= c_cut_length)
         union all
-        select null::integer, null::integer, true
+        select null::integer, null::integer,
+               bool_or(a.notes ?| array['text_budget_exceeded', 'cell_cap_reached'])
+          from public.extraction_artifacts a
          where v_source = 'artifacts'
-           and exists (
-                 select 1 from public.extraction_artifacts a
-                  where a.organisation_id = v_organisation
-                    and a.source_version_id = v_version.id
-                    and a.stage = 'extract'
-                    and a.parser_generation = v_parser
-                    and a.index_generation = v_index
-                    and a.notes @> '["text_budget_exceeded"]'::jsonb
-               )
+           and a.organisation_id = v_organisation
+           and a.source_version_id = v_version.id
+           and a.stage = 'extract'
+           and a.parser_generation = v_parser
+           and a.index_generation = v_index
+           and a.notes ?| array['text_budget_exceeded', 'cell_cap_reached', 'scan_cap_reached', 'sheet_cap_reached']
+        having count(*) > 0
         union all
         select null::integer, null::integer, false
          where v_source in ('passages', 'version_text')

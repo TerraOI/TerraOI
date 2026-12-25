@@ -1,13 +1,13 @@
 -- #876 / ADR-0022: read_knowledge_review_text_v1 says where text is missing. Slot 149.
 -- Migration: supabase/migrations/20261225000000_review_text_cuts.sql.
--- Who may read is 124's subject; 17-23 repeat its refusals on a document whose text was cut.
+-- Who may read is 124's subject; 19-25 repeat its refusals on a document whose text was cut.
 --
 -- Seed people: a1 tenant admin (knowledge.admin), in Site A. a2 contributor (knowledge.write).
 -- a3 suspended. b1 company2 admin. Every fixture row is synthetic. Version ids are 71…1490NN.
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(23);
+select plan(25);
 
 -- ---------------------------------------------------------------- helpers
 -- text_cuts as one reading page returns it, 'none' for no rows, or the SQLSTATE of a refusal.
@@ -106,7 +106,13 @@ select pg_temp.mk('09');
 select pg_temp.mk('10', 'upload', null, '51000000-0000-4000-8000-000000000002');
 select pg_temp.art('10', 0, '{"page": 1}', 'Site A page.', '["body_text_truncated"]');
 
--- A reviewer in company2, for 21.
+-- 11: a workbook with more cells than are read. 12: a workbook the extractor stopped reading.
+select pg_temp.mk('11');
+select pg_temp.art('11', 0, '{"table": "Sheet1!A1"}', 'Cell.', '["cell_cap_reached"]');
+select pg_temp.mk('12');
+select pg_temp.art('12', 0, '{"table": "Sheet1!A1"}', 'Cell.', '["scan_cap_reached"]');
+
+-- A reviewer in company2, for 23.
 insert into public.organisation_roles (id, organisation_id, key, name) values
   ('32000000-0000-4000-8000-000000000149', '22222222-2222-4222-8222-222222222222', 'reviewer_149', 'Knowledge reviewer (149)');
 insert into public.role_permissions (organisation_id, role_id, area, level) values
@@ -130,7 +136,7 @@ select is((select count(*)::int from pg_proc
               and proconfig @> array['search_path=public, pg_temp']), 1,
   '4 it still sets the tenant scope itself and pins search_path');
 
--- ---------------------------------------------------------------- 5-16 what the reviewer is told
+-- ---------------------------------------------------------------- 5-18 what the reviewer is told
 set local role authenticated;
 set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
 select is(pg_temp.cuts_of('01', 0), '[{"page": 2, "certain": true, "reading_page": 1}]',
@@ -155,26 +161,30 @@ select is(pg_temp.cuts_of('07'), '[{"page": null, "certain": false, "reading_pag
   '14 a file read from its version text is not shown as complete');
 select is(pg_temp.cuts_of('08'), '[]', '15 a submitted form is complete');
 select is(pg_temp.cuts_of('09'), '[]', '16 a document with no text has no cut to report');
+select is(pg_temp.cuts_of('11'), '[{"page": null, "certain": true, "reading_page": null}]',
+  '17 a workbook past the cell limit lost cells');
+select is(pg_temp.cuts_of('12'), '[{"page": null, "certain": false, "reading_page": null}]',
+  '18 a workbook that was not read to its end may have lost cells');
 
--- ---------------------------------------------------------------- 17-23 who may read does not change
+-- ---------------------------------------------------------------- 19-25 who may read does not change
 select is(pg_temp.cuts_of('10'), '[{"page": 1, "certain": true, "reading_page": 0}]',
-  '17 a reviewer in Site A reads its document');
+  '19 a reviewer in Site A reads its document');
 set local request.jwt.claim.sub = '';
-select is(pg_temp.cuts_of('01'), '28000', '18 a session with no user is refused');
+select is(pg_temp.cuts_of('01'), '28000', '20 a session with no user is refused');
 set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a3';
-select is(pg_temp.cuts_of('01'), '28000', '19 a suspended member is refused');
+select is(pg_temp.cuts_of('01'), '28000', '21 a suspended member is refused');
 set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a2';
-select is(pg_temp.cuts_of('01'), '42501', '20 a member without review permission is refused');
+select is(pg_temp.cuts_of('01'), '42501', '22 a member without review permission is refused');
 set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000b1';
 select is(pg_temp.cuts_of('01', 0, '22222222-2222-4222-8222-222222222222'), 'none',
-  '21 a reviewer of another tenant reads nothing of this tenant''s document');
-select is(pg_temp.cuts_of('01'), '28000', '22 and is refused in this tenant');
+  '23 a reviewer of another tenant reads nothing of this tenant''s document');
+select is(pg_temp.cuts_of('01'), '28000', '24 and is refused in this tenant');
 reset role;
 delete from public.project_memberships
  where project_id = '41000000-0000-4000-8000-000000000001' and user_id = '00000000-0000-4000-8000-0000000000a1';
 set local role authenticated;
 set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
-select is(pg_temp.cuts_of('10'), 'none', '23 a reviewer who left Site A reads nothing of its document');
+select is(pg_temp.cuts_of('10'), 'none', '25 a reviewer who left Site A reads nothing of its document');
 reset role;
 
 select * from finish();
