@@ -1,11 +1,12 @@
 -- #817 part 2 (T-312, ADR-0023): a source recorded as synthetic does not count toward pilot-entry numbers.
 -- Migration: 20261223221000_publish_gate_current_synthetic_sources.sql. Written first.
+-- 32-37: the approved-case export leaves out the same cases (#879). Migration: 20261225110000_export_skips_synthetic.sql.
 -- Fixture: a synthetic expert. Cases 1-5 name source 1 by version id, 6-10 name a SYNTH-* label only, 11-40
 -- name source 2, which stands for an ordinary company document. a2 is company1's reviewer. All text is synthetic (AGENTS.md §4.7).
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(31);
+select plan(37);
 
 create function pg_temp.gate(p_check text) returns numeric language sql as $$
   select g.actual from toi_control.expert_publish_gate_v1(
@@ -51,6 +52,47 @@ begin
   return 'ok';
 exception when others then
   return sqlstate;
+end;
+$$;
+
+-- #879: the numbers of this file's cases that a1, an evals.review admin, gets from the export.
+create function pg_temp.exported() returns text language plpgsql as $$
+declare
+  v text;
+begin
+  perform set_config('role', 'authenticated', true);
+  perform set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-0000000000a1', true);
+  perform set_config('request.jwt.claim.role', 'authenticated', true);
+  select coalesce(string_agg(split_part(x.case_key, '-', 2), ',' order by x.id), 'none') into v
+    from public.export_approved_eval_cases_v1('11111111-1111-4111-8111-111111111111') as x
+   where x.expert_key = 'pub127-expert';
+  perform set_config('role', 'none', true);
+  return v;
+end;
+$$;
+
+-- The numbers of the cases the gate counts: those whose removal from the expert lowers approved_count.
+create function pg_temp.counted() returns text language plpgsql as $$
+declare
+  v_all numeric := pg_temp.gate('approved_count');
+  v_without numeric;
+  v_case record;
+  v_out text[] := '{}';
+begin
+  for v_case in select c.id, split_part(c.case_key, '-', 2) as n
+                  from public.eval_cases c where c.expert_key = 'pub127-expert' order by c.id loop
+    begin
+      update public.eval_cases set expert_key = 'pub127-other' where id = v_case.id;
+      v_without := pg_temp.gate('approved_count');
+      raise exception 'undo' using errcode = 'T0127';
+    exception when sqlstate 'T0127' then
+      null;
+    end;
+    if v_without < v_all then
+      v_out := v_out || v_case.n;
+    end if;
+  end loop;
+  return coalesce(nullif(array_to_string(v_out, ','), ''), 'none');
 end;
 $$;
 
@@ -161,6 +203,10 @@ select '11111111-1111-4111-8111-111111111111', 'd1270000-0000-4000-8000-00000000
 
 select is(pg_temp.gate_after('select 1'), '35/5',
   '7 before any document is registered, only the 5 cases that name a SYNTH-* label are left out');
+
+select is(pg_temp.exported(),
+  (select string_agg(i::text, ',' order by i) from generate_series(1, 40) as i where i not between 6 and 10),
+  '32 the export leaves the same 5 out, and still returns cases 1-5, whose source is not marked yet');
 
 -- ---------------------------------------------------------------- 8-12 recording a source as synthetic
 select is(pg_temp.gate_after($$ select toi_control.mark_synthetic_source_v1(
@@ -301,6 +347,27 @@ select is(pg_temp.gate_after($$ update public.eval_cases
 -- ---------------------------------------------------------------- 31 the label is required
 select is(pg_temp.try_sql($$ select toi_control.register_synthetic_content_v1(repeat('1275', 16), null, 'x') $$),
   '22023', '31 synthetic content cannot be registered without its fixture label');
+
+-- ---------------------------------------------------------------- 33-37 the export follows the same rule (#879)
+select is(pg_temp.exported(), (select string_agg(i::text, ',' order by i) from generate_series(11, 40) as i),
+  '33 once their source is marked, cases 1-5 leave the export; the ordinary cases stay');
+-- 11 names a document that was never written, 12 comes from a run that cited the synthetic source, and
+-- 13 names one of its passages.
+update public.eval_cases set payload = jsonb_set(payload, '{expectedSource}', '"SYNTH-127-NEVER page:1"')
+ where expert_key = 'pub127-expert' and case_key = 'PG127-11';
+update public.eval_cases set derived_from_run_id = 'b1270000-0000-4000-8000-000000000001'
+ where expert_key = 'pub127-expert' and case_key = 'PG127-12';
+update public.eval_cases set payload = payload || '{"expectedAnswerPoints": ["81270000-0000-4000-8000-000000000001"]}'
+ where expert_key = 'pub127-expert' and case_key = 'PG127-13';
+select is(pg_temp.exported(), (select string_agg(i::text, ',' order by i) from generate_series(14, 40) as i),
+  '34 a label with no document, a run that cited a synthetic source, and a passage id each keep a case out');
+select is(pg_temp.counted(), (select string_agg(i::text, ',' order by i) from generate_series(14, 40) as i),
+  '35 the gate counts exactly the cases the export returns');
+select is((select count(*)::int from public.eval_cases where expert_key = 'pub127-expert' and status = 'approved'), 40,
+  '36 control: all 40 are still stored as approved');
+select is(pg_temp.try_as('authenticated', $$ select toi_control.eval_case_depends_on_synthetic_v1(
+    'c1270000-0000-4000-8000-000000000001') $$),
+  '42501', '37 a member still cannot ask directly whether a case depends on a synthetic source');
 
 select * from finish();
 rollback;

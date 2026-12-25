@@ -142,9 +142,9 @@ select ('e3060000-0000-4000-8000-0000000000' || v.n)::uuid, v.org::uuid, 'T091-'
        v.case_type, 'Synthetic question ' || v.n || '.', v.data_class, v.payload::jsonb, v.run::uuid,
        '00000000-0000-4000-8000-0000000000a4', 'builder-agent', '2026-12-22'
   from (values
-    -- 01 names the public version the way F34 writes it.
+    -- 01 names the public version the way F34 writes it. It is exported below, so its label is not a SYNTH-* one (#879).
     ('01', '11111111-1111-4111-8111-111111111111', 'agent_drafted', 'answerable', 'public',
-     '{"expectedSource": "SYNTH-UAV-0001 page:3 sourceVersionId:71000000-0000-4000-8000-000000000001"}', null),
+     '{"expectedSource": "DOC-UAV-0001 page:3 sourceVersionId:71000000-0000-4000-8000-000000000001"}', null),
     -- 02 names Site A in expectedSource; 03 names it only in expectedEvidence.
     ('02', '11111111-1111-4111-8111-111111111111', 'agent_drafted', 'answerable', 'client_confidential',
      '{"expectedAnswerPoints": ["Two passes."],

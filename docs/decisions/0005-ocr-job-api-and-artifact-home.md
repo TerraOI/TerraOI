@@ -409,6 +409,13 @@ see all three rather than one:
    object whose key an attacker already knows — is named in ADR-0011 Consequences as a Storage-side
    follow-up, not papered over here.
 
+## 10d. Amendment (2026-12-25): a refusal that is worth another try ([#941](https://github.com/TerraOI/TerraOI/issues/941))
+
+Owner decision. `write_chunks_v1` answers a class raise during embedding with a SQLSTATE of its own, `TR001`
+(`20261224220000_raise_releases_index.sql`). The worker releases the job with the reason `class_raised` instead of
+aborting it. The attempt stays used, so §10b's bound holds. The message is fixed text and names no record or class,
+and only the holder of a live lease can get this answer. Every other code keeps its meaning.
+
 ## 11. Alternatives considered
 
 - **Machine membership instead of worker grants** (§3): rejected in the sketch, not by ruling — it widens a leaked credential to the full `authenticated` read surface and puts a non-person in provenance columns.
