@@ -374,6 +374,13 @@ describe("the metric set is closed and named", () => {
     expect(byId("ingestion_attempt_pressure").source.query).toMatch(/job_api\.max_attempts\(\)/);
   });
 
+  it("reads only the event types the dispatcher takes, from the dispatcher's own list (#898)", () => {
+    for (const id of ["outbox_unprocessed_depth", "outbox_oldest_lag"]) {
+      expect(byId(id).source.query, id).toMatch(/event_type in job_api\.dispatched_events/);
+      expect(byId(id).sourceColumns, id).toContain("event_type");
+    }
+  });
+
   it("filters extract-stage age to in-flight statuses and uses updated_at", () => {
     for (const id of ["extract_stage_age_local_box", "extract_stage_age_cloud_worker"]) {
       const q = byId(id).source.query;
@@ -427,7 +434,7 @@ describe("metric evaluation", () => {
       tables: MAIN_TABLES,
       values: {},
       columnsByTable: {
-        "public.outbox_events": ["organisation_id", "processed_at", "created_at"],
+        "public.outbox_events": ["organisation_id", "event_type", "processed_at", "created_at"],
       },
     });
     expect(v.status).toBe("not_available");
@@ -589,7 +596,7 @@ describe("the alert vocabulary", () => {
         tables: ["public.outbox_events"],
         values: { outbox_oldest_lag: 90000 },
         columnsByTable: {
-          "public.outbox_events": ["organisation_id", "processed_at", "created_at"],
+          "public.outbox_events": ["organisation_id", "event_type", "processed_at", "created_at"],
         },
       },
       thresholds: { reminder_overdue_max_seconds: 1800 },

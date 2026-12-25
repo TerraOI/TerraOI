@@ -9,7 +9,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(60);
+select plan(63);
 
 -- ---------------------------------------------------------------- helpers
 -- Lets this suite SET ROLE to the reader (the 105 idiom). Rolled back with the file.
@@ -246,12 +246,12 @@ insert into public.embedding_indexes (organisation_id, index_key, provider_key, 
   ('a1110000-0000-4000-8000-000000000001', 'corpus', 'workers_ai', 'opsleak-model', 8, 'cosine', 2, 'building', now() - interval '5000 seconds'),
   ('a1110000-0000-4000-8000-000000000001', 'spare', 'workers_ai', 'opsleak-model', 8, 'cosine', 1, 'retired', now() - interval '9000 seconds');
 
--- The capture trigger wrote one event per version above; settle those, then add two that wait.
-update public.outbox_events set processed_at = now()
- where organisation_id in ('a1110000-0000-4000-8000-000000000001', 'b1110000-0000-4000-8000-000000000001');
+-- The capture trigger wrote one `received` event per version above. Nothing processes those, so they
+-- stay open, as in production (#898). A also has an old `published` one and two that wait for dispatch.
 insert into public.outbox_events (organisation_id, event_type, aggregate_type, aggregate_id, payload, created_at) values
-  ('a1110000-0000-4000-8000-000000000001', 'ops.synthetic', 'ingestion_job', gen_random_uuid(), '{"note": "opsleak"}', now() - interval '400 seconds'),
-  ('a1110000-0000-4000-8000-000000000001', 'ops.synthetic', 'source_version', gen_random_uuid(), '{"note": "opsleak"}', now() - interval '40 seconds');
+  ('a1110000-0000-4000-8000-000000000001', 'knowledge.ingestion_job.extract_succeeded', 'ingestion_job', gen_random_uuid(), '{"note": "opsleak"}', now() - interval '400 seconds'),
+  ('a1110000-0000-4000-8000-000000000001', 'knowledge.ingestion_job.index_succeeded', 'ingestion_job', gen_random_uuid(), '{"note": "opsleak"}', now() - interval '40 seconds'),
+  ('a1110000-0000-4000-8000-000000000001', 'knowledge.source_version.published', 'source_version', gen_random_uuid(), '{"note": "opsleak"}', now() - interval '90000 seconds');
 
 -- Runs: A has a 2 s and a 4 s answer, one still running, and a 100 s refusal ten days ago.
 insert into public.conversations (id, organisation_id, user_id, expert_key) values
@@ -396,10 +396,10 @@ select is(pg_temp.rows_of('(select organisation_id, right(collection_id::text, 2
   '02 300 2', '32 review backlog is the oldest awaiting_review version and the count, per collection');
 select is(pg_temp.rows_of('ops_metrics.outbox_unprocessed_depth', 'a') || ' / '
           || pg_temp.rows_of('ops_metrics.outbox_unprocessed_depth', 'b'),
-  'ingestion_job 1; source_version 1 / source_version 0', '33 unprocessed events are counted by aggregate type');
+  'ingestion_job 2 / (null)', '33 only events the dispatcher takes are counted: open capture and publish events are records, and a tenant with nothing else has no row');
 select is(pg_temp.rows_of('(select organisation_id, round(oldest_event_seconds) as s from ops_metrics.outbox_oldest_lag)', 'a') || ' / '
           || pg_temp.rows_of('ops_metrics.outbox_oldest_lag', 'b'),
-  '400 / -', '34 outbox lag is the oldest unprocessed event, and a drained outbox is null');
+  '400 / (null)', '34 outbox lag is the oldest event that waits for the dispatcher, not an older record');
 
 -- ---------------------------------------------------------------- 35-48 runs, budget, providers, evals, switches
 select is(pg_temp.rows_of('(select organisation_id, expert_key, round(p95_seconds::numeric, 1) as s, run_count from ops_metrics.interactive_latency_p95(interval ''1 day''))', 'a'),
@@ -520,6 +520,29 @@ select is(pg_temp.rows_of('ops_metrics.authz_anomaly_count(interval ''1 day'')',
           || pg_temp.rows_of('ops_metrics.authz_anomaly_count(interval ''1 day'')', 'b'),
   'permission_denied 1 / permission_denied 0 / permission_denied 0',
   '60 permission refusals are counted inside the window: a budget refusal is not an authorization anomaly');
+
+-- ---------------------------------------------------------------- 61-63 a drained outbox (#898)
+update public.outbox_events set processed_at = now()
+ where organisation_id = 'a1110000-0000-4000-8000-000000000001'
+   and event_type = 'knowledge.ingestion_job.extract_succeeded';
+select is(pg_temp.rows_of('ops_metrics.outbox_unprocessed_depth', 'a') || ' / '
+          || pg_temp.rows_of('(select organisation_id, round(oldest_event_seconds) as s from ops_metrics.outbox_oldest_lag)', 'a'),
+  'ingestion_job 1 / 40', '61 a processed event leaves both metrics, and the next oldest one sets the lag');
+update public.outbox_events set processed_at = now()
+ where organisation_id = 'a1110000-0000-4000-8000-000000000001'
+   and event_type = 'knowledge.ingestion_job.index_succeeded';
+select is(pg_temp.rows_of('ops_metrics.outbox_unprocessed_depth', 'a') || ' / '
+          || pg_temp.rows_of('ops_metrics.outbox_oldest_lag', 'a'),
+  'ingestion_job 0 / -', '62 a drained outbox reads a real 0 and no age, whatever records are still open');
+-- The dispatcher and the metrics read one list. An event type added to it must reach both.
+select is(
+  (select count(*)::int from unnest(array[
+     pg_get_functiondef('job_api.dispatch_outbox_v1(text, integer)'::regprocedure),
+     pg_get_viewdef('ops_metrics.outbox_unprocessed_depth'::regclass),
+     pg_get_viewdef('ops_metrics.outbox_oldest_lag'::regclass)]) as d(body)
+    where position('job_api.dispatched_events' in body) > 0
+      and position('_succeeded' in body) = 0), 3,
+  '63 the dispatcher and both metrics take the event types from job_api.dispatched_events and name none themselves');
 
 select * from finish();
 rollback;

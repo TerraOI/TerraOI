@@ -26,7 +26,7 @@ create extension if not exists pgtap with schema extensions;
 
 -- Each pgTAP file is its own `begin; … rollback;`, and `supabase test db` runs the directory in file
 -- name order (000 → 045 → 050), so this file sees the seed and every earlier file's rollback.
--- `plan(187)` equals the number of assertions this file executes: 187 numbered messages, 1..187, each
+-- `plan(188)` equals the number of assertions this file executes: 188 numbered messages, 1..188, each
 -- one top-level assertion statement. Verified mechanically against the file before pushing; #143's
 -- review was the plan-count trap, and `is(have, want)` is the argument order used here. 134-139 are
 -- the #152 byte-path policy; 140-154 are Round-1 B1–B3 / N1 on #149; 165-170 enumerate the worker
@@ -36,7 +36,7 @@ create extension if not exists pgtap with schema extensions;
 -- ACLs of objects outside any schema) and 181 #314's N4 (the exact job_api EXECUTE set); 182-183
 -- close R-2 (#299 ruling, #469: members cannot read lease_token); 184 the version side of a retarget;
 -- 185-187 the token arm of completion alone and the stage arm of retarget.
-select plan(187);
+select plan(188);
 
 -- ---------------------------------------------------------------- helpers
 create function pg_temp.syn_hash(p_seed text) returns text
@@ -1800,6 +1800,16 @@ select is(
         from public.ingestion_jobs where id = '95000000-0000-4000-8000-0000000000d3'),
   'ok/cloud_worker/leased/1/held-index-token-dddddddd',
   '187 retarget refuses the caller''s own leased job when its stage is not extract (#134)');
+
+-- #898: the dispatcher leaves the events it does not take open. The seed marked some of them processed
+-- when it loaded; a row this transaction marks carries this transaction's now().
+select is(
+  (select count(*)::text from public.outbox_events
+    where event_type not in (select d.event_type from job_api.dispatched_events d)
+      and processed_at = now()) || '/'
+  || (select (count(*) > 0)::text from public.outbox_events
+       where event_type = 'knowledge.source_version.received' and processed_at is null),
+  '0/true', '188 the dispatcher never marks an event it does not take, such as a capture record');
 
 select * from finish();
 rollback;
