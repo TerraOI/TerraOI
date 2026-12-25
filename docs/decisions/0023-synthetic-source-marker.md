@@ -1,6 +1,6 @@
 # ADR-0023 Synthetic sources are recorded in the database and left out of the publication gate
 
-Status: **accepted** by the owner ([answer on #860](https://github.com/TerraOI/TerraOI/issues/860#issuecomment-8016779031), 2026-12-23) · Date: 2026-12-23 · Deciders: the repository owner; Lane 2 (T-312)
+Status: **accepted** by the owner ([answer on #860](https://github.com/TerraOI/TerraOI/issues/860#issuecomment-8016779031), 2026-12-23) · Date: 2026-12-23, decision 8 added 2026-12-25 · Deciders: the repository owner; Lane 2 (T-312)
 Plan refs: §6.1, §14.1; F36
 Related: [#817](https://github.com/TerraOI/TerraOI/issues/817), [#674](https://github.com/TerraOI/TerraOI/issues/674), [ADR-0012](0012-control-plane-role.md), [ADR-0018](0018-eval-case-evidence-binding.md)
 
@@ -19,6 +19,7 @@ The owner ruled on #674 that approvals based on the synthetic staging documents 
 5. **The publication gate leaves out a case that depends on a synthetic source.** Dependence is any source, version or chunk id of a synthetic source in the case payload, any `SYNTH-*` label in the payload, or evidence of the run the case was derived from. A result's evidence is not dependence.
 6. **A `SYNTH-*` label counts whether or not its document is registered or exists.** This is how the eight drafts named on #860 are kept out: GPR-E012, E041, E044, E045 and E046, and UAV-E022, E041 and E045. They name documents that were never written, so there is no content to register. The rule does not depend on an operator step or on nobody approving them. A test applies it to every committed draft.
 7. **The gate also counts a case only while `eval_case_sources_current` is true.** A stale case's result is dropped.
+8. **The approved-case export leaves out the same cases** ([owner's answer on #879](https://github.com/TerraOI/TerraOI/issues/879), 2026-12-24). `export_approved_eval_cases_v1` and the gate both ask `toi_control.eval_case_depends_on_synthetic_v1`, so the two cannot drift apart. pgTAP `127` compares them case by case. Migration: `20261225110000_export_skips_synthetic.sql`.
 
 The operator registers the manifest hashes before loading synthetic documents. The load trigger then marks each such source when the document is loaded.
 
@@ -28,7 +29,9 @@ The operator registers the manifest hashes before loading synthetic documents. T
 - `SYNTH-*` is reserved for test documents. When a lead binds a draft to an approved company document, the label must be replaced in the case, or the case does not count.
 - A later version of a synthetic source is synthetic, because the source is already marked. The later version's new hash is not registered, so the same bytes in another tenant stay unmarked.
 - The marker cannot be updated or deleted. A wrong mark is corrected only by a later migration written for that case.
-- The export of approved cases is unchanged. A run that scored a synthetic case leaves that result dropped, so the run must be repeated without it.
+- A run made from the export holds no synthetic case. If a source is marked after the run, the gate drops that result and the run must be repeated.
+- A synthetic case stays approved in the database and in the review list. It only leaves the export.
+- No approved case file can match the export. Only a case bound to synthetic documents may be committed as an approved file ([case format](../contracts/eval-case-format.md), Blank 4), and `crossCheckCommittedCases` would report such a file as `no_approved_row`. No such file exists, and nothing calls that check yet.
 - No role is granted execute on the publication gate, and its two unrecorded facts stay null.
 
 ## Alternatives considered
