@@ -952,6 +952,97 @@ describe("workers/index-pull.ts — index-stage consumer (T-113)", () => {
     assertNoLeaks(events);
   });
 
+  /** #941: the production embed port over a version whose class a reviewer raises during the first embedding call. */
+  describe("a class raise during embedding", () => {
+    const INDEX: LeasedEmbeddingIndex = {
+      id: INDEX_ID,
+      indexKey: "corpus",
+      providerKey: "workers_ai",
+      model: "@cf/baai/bge-m3",
+      dimensions: 3,
+      metric: "cosine",
+      generation: 1,
+      status: "active",
+      clearedFor: ["public", "internal"],
+    };
+
+    function raisedDuringEmbedding(clearedFor: DataClass[], attempt = 1) {
+      let now = Date.parse("2026-12-25T00:00:00Z");
+      let versionClass: DataClass = "public";
+      const jobApi = new FakeIndexJobApi([queuedIndex({ dataClass: "public", attempt })]);
+      jobApi.clock = () => now;
+      const write = jobApi.writeChunks.bind(jobApi);
+      // As write_chunks_v1: chunks below the raised class are refused and the lease stays as it is.
+      jobApi.writeChunks = async (args) => {
+        if (args.chunks.every((chunk) => chunk.dataClass === versionClass)) return write(args);
+        jobApi.calls.push("writeChunks");
+        return { outcome: "class_raised" };
+      };
+      const sentAt: DataClass[] = [];
+      const events: IndexWorkerEvent[] = [];
+      const deps = createIndexWorkerDeps({
+        jobApi,
+        credential: () => WORKER_TOKEN,
+        chunker: chunkerReturning([{ ...ONE_CHUNK, dataClass: "public" }]),
+        embed: createPinnedIndexEmbed({
+          jobApi: {
+            embeddingIndexesForLease: async () => ({
+              found: true,
+              dataClass: versionClass,
+              indexes: [{ ...INDEX, clearedFor }],
+            }),
+          },
+          embedder: {
+            routeOpen: async () => true,
+            embed: async ({ chunks }) => {
+              sentAt.push(...chunks.map((chunk) => chunk.dataClass));
+              versionClass = "internal";
+              return { outcome: "embedded", vectors: new Map([[CHUNK_ID, [1, 0, 0]]]) };
+            },
+          },
+        }),
+        log: (event) => events.push(event),
+        now: () => now,
+      });
+      const passHold = () => {
+        now += HOLD_MS;
+      };
+      return { jobApi, deps, events, sentAt, passHold };
+    }
+
+    it("releases the job, and the next try indexes the document at the new class", async () => {
+      const { jobApi, deps, events, sentAt, passHold } = raisedDuringEmbedding(["public", "internal"]);
+      expect(await runIndexWorkerPull(deps)).toEqual([{ action: "released", tryNext: true }, { action: "no_work" }]);
+      expect(jobApi.jobs[0]).toMatchObject({ status: "held", attempt: 2, lastError: "class_raised" });
+      expect(jobApi.written).toEqual([]);
+      expect(events).toContainEqual({ kind: "class_raised", jobId: JOB_ID });
+
+      passHold();
+      expect(await runIndexWorkerIteration(deps)).toEqual({ action: "completed", chunkCount: 1, vectorCount: 1 });
+      expect(jobApi.written.flat().map((row) => row.dataClass)).toEqual(["internal"]);
+      expect(sentAt).toEqual(["public", "internal"]);
+      expect(jobApi.calls).not.toContain("abort");
+      assertNoLeaks(events);
+    });
+
+    it("sends nothing more and stores no vector when the new class may not be embedded", async () => {
+      const { jobApi, deps, sentAt, passHold } = raisedDuringEmbedding(["public"]);
+      await runIndexWorkerIteration(deps);
+      passHold();
+      expect(await runIndexWorkerIteration(deps)).toEqual({ action: "completed", chunkCount: 1, vectorCount: 0 });
+      expect(jobApi.writeArgs).toEqual([{ embeddingIndexId: null }]);
+      expect(jobApi.written.flat().map((row) => [row.dataClass, row.embedding])).toEqual([["internal", undefined]]);
+      expect(sentAt).toEqual(["public"]);
+    });
+
+    it("ends the job as retries_exhausted when it happens in the last allowed try", async () => {
+      const { jobApi, deps } = raisedDuringEmbedding(["public", "internal"], MAX_ATTEMPTS);
+      expect(await runIndexWorkerIteration(deps)).toEqual({ action: "failed", tryNext: true });
+      expect(jobApi.jobs[0]).toMatchObject({ status: "failed", lastError: "retries_exhausted" });
+      expect(jobApi.written).toEqual([]);
+    });
+  });
+
   it("treats already_completed as a no-op success (at-least-once)", async () => {
     const jobApi = new FakeIndexJobApi();
     const first = await runIndexWorkerIteration(
