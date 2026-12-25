@@ -271,7 +271,7 @@ begin
   end loop;
 end;
 $$;
-set local statement_timeout = '60s';
+set local statement_timeout = '30s';
 select is(pg_temp.seen_by('a2', 'chain-24'), 'all', '21 notes that cite each other are checked once each');
 set local statement_timeout = 0;
 update public.source_versions set state = 'revoked' where id = (select version_id from fx where name = 'kept');
