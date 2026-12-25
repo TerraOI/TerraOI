@@ -487,7 +487,7 @@ select is(
 -- A run closed by chat_maintenance.close_stale_chat_runs() is `unavailable` with a null answer_status.
 insert into public.agent_runs (id, organisation_id, conversation_id, requested_by, idempotency_key, expert_key,
                                status, data_class, policy_revision, started_at) values
-  ('a1110000-0000-4000-8000-000000000029', 'a1110000-0000-4000-8000-000000000001', 'a1110000-0000-4000-8000-000000000020',
+  ('a1110000-0000-4000-8000-000000000025', 'a1110000-0000-4000-8000-000000000001', 'a1110000-0000-4000-8000-000000000020',
    '00000000-0000-4000-8000-0000000000a1', 'ops-swept', 'gpr-expert', 'running', 'public', 1, now() - interval '2 hours');
 select is(chat_maintenance.close_stale_chat_runs(), 1,
   '53 the sweep closes the 2-hour-old run, so 54 reads a swept run and not a running one');
