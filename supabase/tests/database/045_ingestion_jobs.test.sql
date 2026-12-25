@@ -35,8 +35,9 @@ create extension if not exists pgtap with schema extensions;
 -- non-empty universe); 176-179 close #376's N1 (171's ACL arms read real entries), 180 its N2 (the
 -- ACLs of objects outside any schema) and 181 #314's N4 (the exact job_api EXECUTE set); 182-183
 -- close R-2 (#299 ruling, #469: members cannot read lease_token); 184 the version side of a retarget;
--- 185-187 the token arm of completion alone and the stage arm of retarget.
-select plan(188);
+-- 185-187 the token arm of completion alone and the stage arm of retarget; 189-194 the box's own five
+-- attempts after a retarget, and the repair of the jobs left without one (#675).
+select plan(194);
 
 -- ---------------------------------------------------------------- helpers
 create function pg_temp.syn_hash(p_seed text) returns text
@@ -1810,6 +1811,120 @@ select is(
   || (select (count(*) > 0)::text from public.outbox_events
        where event_type = 'knowledge.source_version.received' and processed_at is null),
   '0/true', '188 the dispatcher never marks an event it does not take, such as a capture record');
+
+-- #675: the attempt cap counts per executor, so a job handed over on its fifth cloud lease gets five box
+-- leases. Its created_at is the oldest in the queue, so each lease call below takes this job.
+insert into public.ingestion_jobs (
+  id, organisation_id, source_version_id, stage, executor, status, data_class, parser_generation,
+  index_generation, attempt, lease_fence, created_at
+) values
+  ('95000000-0000-4000-8000-0000000000e1', '11111111-1111-4111-8111-111111111111',
+   '71000000-0000-4000-8000-0000000000d1', 'extract', 'cloud_worker', 'queued', 'public', 't675e1', 1,
+   5, 4, '2000-01-01');
+create temp table t_675 on commit drop as
+  select o_job_id, o_attempt, o_lease_token, o_fence
+    from job_api.lease_parse_job_v1(pg_temp.syn_hash('cloud-c1'), 'extract', 300);
+insert into t_out
+  select 'retarget_fifth', pg_temp.try_retarget(pg_temp.syn_hash('cloud-c1'), o_job_id, o_lease_token, o_fence, 'no_text_layer')
+    from t_675;
+select is(
+  (select right(t.o_job_id::text, 2) || ':' || t.o_attempt::text || ' -> ' || j.executor || '/' || j.status || '/' || j.attempt::text
+     from t_675 t join public.ingestion_jobs j on j.id = t.o_job_id),
+  'e1:6 -> local_box/queued/1', '189 a job retargeted on its fifth cloud lease starts the box''s own count at 1');
+
+-- Lease as the box and let the lease expire, until no call returns the job. Never more than 12 calls.
+create function pg_temp.box_leases(p_job uuid) returns integer language plpgsql as $$
+declare
+  v_leases integer := 0;
+  v_got uuid;
+begin
+  for i in 1..12 loop
+    select l.o_job_id into v_got
+      from job_api.lease_parse_job_v1(pg_temp.syn_hash('box-c1'), 'extract', 300) as l;
+    exit when v_got is distinct from p_job;
+    v_leases := v_leases + 1;
+    update public.ingestion_jobs set lease_expires_at = now() - interval '1 second' where id = p_job;
+  end loop;
+  return v_leases;
+end;
+$$;
+insert into t_out values
+  ('box_leases', pg_temp.box_leases('95000000-0000-4000-8000-0000000000e1')::text);
+select is((select result from t_out where case_name = 'box_leases'), '5',
+  '190 the box can lease it, five times and no more');
+select is(
+  (select status || '/' || last_error || '/' || executor from public.ingestion_jobs
+    where id = '95000000-0000-4000-8000-0000000000e1'),
+  'failed/retries_exhausted/local_box', '191 after five expired box leases it ends failed, not queued for good');
+
+-- 192 the hand-over still locks the old cloud holder out, though the attempt count went back.
+insert into public.ingestion_jobs (
+  id, organisation_id, source_version_id, stage, executor, status, data_class, parser_generation,
+  index_generation, attempt, lease_token, lease_expires_at, lease_fence, created_at
+) values
+  ('95000000-0000-4000-8000-0000000000e2', '11111111-1111-4111-8111-111111111111',
+   '71000000-0000-4000-8000-0000000000d1', 'extract', 'cloud_worker', 'leased', 'public', 't675e2', 1,
+   6, 'fifth-cloud-token-eeeeee', now() + interval '5 minutes', 7, now());
+insert into t_out values
+  ('retarget_e2', pg_temp.try_retarget(pg_temp.syn_hash('cloud-c1'), '95000000-0000-4000-8000-0000000000e2',
+    'fifth-cloud-token-eeeeee', 7, 'no_text_layer')),
+  ('old_holder', pg_temp.try_complete(pg_temp.syn_hash('cloud-c1'), '95000000-0000-4000-8000-0000000000e2',
+    'fifth-cloud-token-eeeeee', 7, '71000000-0000-4000-8000-0000000000d1', 'extract', 1,
+    '[{"artifact_index":0,"body_text":"late cloud write"}]'::jsonb));
+select is(
+  (select result from t_out where case_name = 'old_holder') || '/'
+  || (select status || '/' || lease_fence::text || '/' || attempt::text from public.ingestion_jobs
+       where id = '95000000-0000-4000-8000-0000000000e2'),
+  '42501/queued/8/1', '192 the old cloud lease is refused after the hand-over, and the fence still went up');
+
+-- 193 the repair takes back only the jobs no box can lease: extract, local_box, queued, over the cap.
+insert into public.ingestion_jobs (
+  id, organisation_id, source_version_id, stage, executor, status, data_class, parser_generation,
+  index_generation, attempt, lease_token, lease_expires_at, lease_fence, last_error, created_at
+) values
+  ('95000000-0000-4000-8000-0000000000f1', '11111111-1111-4111-8111-111111111111',
+   '71000000-0000-4000-8000-0000000000d1', 'extract', 'local_box', 'queued', 'public', 't675f1', 1,
+   6, null, null, 7, 'no_text_layer', now()),
+  -- under the cap, so a box can still lease it
+  ('95000000-0000-4000-8000-0000000000f2', '11111111-1111-4111-8111-111111111111',
+   '71000000-0000-4000-8000-0000000000d1', 'extract', 'local_box', 'queued', 'public', 't675f2', 1,
+   5, null, null, 7, 'no_text_layer', now()),
+  -- ended for good
+  ('95000000-0000-4000-8000-0000000000f3', '11111111-1111-4111-8111-111111111111',
+   '71000000-0000-4000-8000-0000000000d1', 'extract', 'local_box', 'failed', 'public', 't675f3', 1,
+   6, null, null, 7, 'retries_exhausted', now()),
+  -- on its fifth box lease
+  ('95000000-0000-4000-8000-0000000000f4', '11111111-1111-4111-8111-111111111111',
+   '71000000-0000-4000-8000-0000000000d1', 'extract', 'local_box', 'leased', 'public', 't675f4', 1,
+   6, 'fifth-box-token-ffffffff', now() + interval '5 minutes', 7, 'no_text_layer', now()),
+  -- not the box's
+  ('95000000-0000-4000-8000-0000000000f5', '11111111-1111-4111-8111-111111111111',
+   '71000000-0000-4000-8000-0000000000d1', 'extract', 'cloud_worker', 'queued', 'public', 't675f5', 1,
+   6, null, null, 7, null, now());
+create temp table t_before on commit drop as
+  select id, to_jsonb(j) - 'updated_at' as row_before from public.ingestion_jobs j;
+create function pg_temp.repair() returns text language plpgsql as $$
+begin
+  return job_api.repair_starved_box_jobs_v1()::text;
+exception when others then
+  return sqlstate;
+end;
+$$;
+insert into t_out values ('repair', pg_temp.repair()), ('repair_again', pg_temp.repair());
+select is(
+  (select result from t_out where case_name = 'repair') || '/'
+  || (select result from t_out where case_name = 'repair_again') || ' '
+  || coalesce((select string_agg(right(j.id::text, 2) || ':' || j.status || ':' || j.attempt::text || ':'
+                                 || (to_jsonb(j) - 'updated_at' - 'attempt' = b.row_before - 'attempt')::text, ',' order by j.id)
+                 from public.ingestion_jobs j join t_before b on b.id = j.id
+                where to_jsonb(j) - 'updated_at' is distinct from b.row_before), 'none'),
+  '1/0 f1:queued:1:true', '193 the repair resets the attempt of the one stuck job, changes nothing else, and is done once');
+select is_empty(
+  $$ select r.rolname
+       from (values ('public'), ('anon'), ('authenticated'), ('service_role'), ('toi_job_api')) as r(rolname)
+      where to_regprocedure('job_api.repair_starved_box_jobs_v1()') is null
+         or has_function_privilege(r.rolname, to_regprocedure('job_api.repair_starved_box_jobs_v1()'), 'execute') $$,
+  '194 the repair exists, and no request role or worker role can run it');
 
 select * from finish();
 rollback;
