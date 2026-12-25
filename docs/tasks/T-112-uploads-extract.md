@@ -8,7 +8,7 @@ Plan refs: §7.2 steps 1–3, §9.2.1, §6.2; F09, F10, F12
   [#882](https://github.com/TerraOI/TerraOI/issues/882)): the rule is in
   [the contract](../contracts/knowledge-and-jobs.md). `registerVersion` reports the version's real state, and the second
   object that a live duplicate leaves is deleted after registration. Built in `20261225140000_dead_copy_upload.sql`.
-  **Still open:** the reviewer sees that an identical file was revoked or rejected before, and when.
+  The reviewer sees that an identical file was revoked or rejected before, and when: `20261225150000_review_earlier_copy.sql`.
 
 ## Supervisor rulings to apply (2026-12-05)
 - **Builder wire tests** ([#385 status](https://github.com/TerraOI/TerraOI/issues/385)): add `src/platform/knowledge/upload-adapters.test.ts` for `uploadDepsForRequest`, and one case in `submission-adapters.test.ts` for `submissionDepsForRequest`. Each sets a synthetic anon key, stubs `fetch`, and checks that the outgoing `apikey` equals it and appears in no other header or the body (pattern: `src/platform/chat/adapters.test.ts`).

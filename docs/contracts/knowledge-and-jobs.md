@@ -96,7 +96,8 @@ replayed or stale message cannot process another tenant's object or resurrect a 
   not-found answer. So does a file refused at upload (quarantined or failed before capture), because it
   never became a version: only the `complete` response carries that reason, so an upload page must keep
   it and must not read this 404 as "still processing".
-- A reviewer reads what waits through `list_knowledge_review_queue_v1`, and an uploader reads where they
+- A reviewer reads what waits through `list_knowledge_review_queue_v2`, which also says when an identical file
+  was rejected or revoked before, in a collection they can read (#643), and an uploader reads where they
   may upload through `list_upload_collections_v1` ([ADR-0019](../decisions/0019-document-page-reads.md)).
   Approve and publish are two calls: an approved version stays in the queue until it is published.
 - `executor: local_box` is valid **only** for `extract`: inference and OCR are separate
