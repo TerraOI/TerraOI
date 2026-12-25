@@ -9,7 +9,7 @@
 -- content_hash added to the same row, under the same lease check. v1 stays until no deployed Worker
 -- calls it. abort_reasons() keeps its eight codes (20261120217000_chunk_publish.sql) and gains
 -- content_hash_mismatch, apart from quality_failed because it may mean tampering.
--- Acceptance tests: supabase/tests/database/045_ingestion_jobs.test.sql (181, 189-193).
+-- Acceptance tests: supabase/tests/database/045_ingestion_jobs.test.sql (181, 189-194).
 
 begin;
 

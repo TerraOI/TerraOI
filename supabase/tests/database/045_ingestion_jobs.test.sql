@@ -26,7 +26,7 @@ create extension if not exists pgtap with schema extensions;
 
 -- Each pgTAP file is its own `begin; … rollback;`, and `supabase test db` runs the directory in file
 -- name order (000 → 045 → 050), so this file sees the seed and every earlier file's rollback.
--- `plan(193)` equals the number of assertions this file executes: 193 numbered messages, 1..193, each
+-- `plan(194)` equals the number of assertions this file executes: 194 numbered messages, 1..194, each
 -- one top-level assertion statement. Verified mechanically against the file before pushing; #143's
 -- review was the plan-count trap, and `is(have, want)` is the argument order used here. 134-139 are
 -- the #152 byte-path policy; 140-154 are Round-1 B1–B3 / N1 on #149; 165-170 enumerate the worker
@@ -36,7 +36,7 @@ create extension if not exists pgtap with schema extensions;
 -- ACLs of objects outside any schema) and 181 #314's N4 (the exact job_api EXECUTE set); 182-183
 -- close R-2 (#299 ruling, #469: members cannot read lease_token); 184 the version side of a retarget;
 -- 185-187 the token arm of completion alone and the stage arm of retarget.
-select plan(193);
+select plan(194);
 
 -- ---------------------------------------------------------------- helpers
 create function pg_temp.syn_hash(p_seed text) returns text
@@ -1813,7 +1813,7 @@ select is(
        where event_type = 'knowledge.source_version.received' and processed_at is null),
   '0/true', '188 the dispatcher never marks an event it does not take, such as a capture record');
 
--- 189-193 the recorded hash travels with the object key (#613), on 187's live lease.
+-- 189-194 the recorded hash travels with the object key (#613), on 187's live lease.
 create function pg_temp.ref_v2(p_credential text, p_token text, p_fence bigint) returns text
 language sql security invoker as $fn$
   select o_found || '/' || coalesce(o_object_ref, '-') || '/' || coalesce(o_content_hash, '-')
@@ -1842,6 +1842,26 @@ insert into t_out values ('v2_revoked_credential', pg_temp.ref_v2('cloud-c1', 'h
 update job_api.worker_credentials set revoked_at = null where token_hash = pg_temp.syn_hash('cloud-c1');
 select is((select string_agg(result, ' ' order by case_name) from t_out where case_name like 'v2_%'),
   'false/-/-/-/- false/-/-/-/-', '191 nor do an expired lease and a revoked credential');
+-- No job row can carry a class its executor does not clear today, so the policy refuses for one call and is
+-- then put back by the subtransaction.
+create function pg_temp.ref_v2_uncleared() returns text
+language plpgsql as $fn$
+declare v_answer text;
+begin
+  begin
+    create or replace function job_api.executor_clears_class(p_executor text, p_class text)
+    returns boolean language sql stable set search_path = job_api, public, pg_temp
+    as 'select not (p_executor = ''cloud_worker'' and p_class = ''public'')';
+    v_answer := pg_temp.ref_v2('cloud-c1', 'held-index-token-dddddddd', 1);
+    raise exception 'undo' using errcode = 'P0U13';
+  exception when sqlstate 'P0U13' then
+    return v_answer;
+  end;
+end;
+$fn$;
+select is(pg_temp.ref_v2_uncleared() || ' ' || split_part(pg_temp.ref_v2('cloud-c1', 'held-index-token-dddddddd', 1), '/', 1),
+  'false/-/-/-/- true',
+  '192 a live lease whose class the executor does not clear gets no key and no hash, and reads again once it is cleared');
 insert into t_out values
   ('abort_mismatch', pg_temp.try_abort(pg_temp.syn_hash('cloud-c1'), '95000000-0000-4000-8000-0000000000d3',
     'held-index-token-dddddddd', 1, 'content_hash_mismatch'));
@@ -1850,7 +1870,7 @@ select is(
   || (select status || '/' || last_error from public.ingestion_jobs
        where id = '95000000-0000-4000-8000-0000000000d3'),
   'ok/cancelled/content_hash_mismatch',
-  '192 a file that is not the one that was checked ends its job under a reason of its own');
+  '193 a file that is not the one that was checked ends its job under a reason of its own');
 insert into public.ingestion_jobs (
   id, organisation_id, source_version_id, stage, executor, status, data_class, parser_generation,
   index_generation, attempt, lease_token, lease_expires_at, lease_fence, created_at
@@ -1862,7 +1882,7 @@ select is(
   (select v.state from public.source_versions v where v.id = '71000000-0000-4000-8000-0000000000b2') || '/'
   || (select o_found::text || '/' || coalesce(o_content_hash, '-') from job_api.object_ref_for_lease_v2(
         pg_temp.syn_hash('cloud-c1'), '95000000-0000-4000-8000-0000000000d4', 'held-lease-token-revoked', 1)),
-  'deleting/false/-', '193 a version that is being deleted gives out neither, even under a live lease');
+  'deleting/false/-', '194 a version that is being deleted gives out neither, even under a live lease');
 
 select * from finish();
 rollback;
