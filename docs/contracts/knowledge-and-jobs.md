@@ -98,6 +98,12 @@ replayed or stale message cannot process another tenant's object or resurrect a 
 - Raising a collection's class raises its queued, leased and running jobs in the same transaction, and
   aborts none. A lease, a completion and the next stage use the higher class of the job and its version
   (#536).
+- A raise while an `index` job is being embedded does not cancel the job (#941). `write_chunks_v1` refuses
+  the chunks, whose class is now too low, with SQLSTATE `TR001` and stores nothing. The worker returns the
+  job to `queued` with `last_error = 'class_raised'`. It is held for five minutes and the attempt stays
+  used, so the job can still end as `retries_exhausted`. The next try reads the new class and embeds again
+  only if an active index is cleared for it; otherwise it writes the text without vectors. Every other
+  refusal of the chunk set still ends the job as `quality_failed`.
 - Workers hold no database credentials and no employee session; they use job-scoped server
   interfaces (§13).
 

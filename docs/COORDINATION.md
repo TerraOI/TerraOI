@@ -198,6 +198,8 @@ One file per packet under `supabase/tests/database/`. Claim a new number in the 
 | 139 | `139_note_approval_race` | T-302 ([#537](https://github.com/TerraOI/TerraOI/issues/537); two sessions at once: a note approved while its collection's class is being raised) |
 | 140 | `140_revoke_lock_order` | T-213 ([#688](https://github.com/TerraOI/TerraOI/issues/688); two sessions at once: a revoke beside a chunk write, a publish, a class raise and a dispatch) |
 | 141 | `141_same_file_race` | T-213 ([#940](https://github.com/TerraOI/TerraOI/issues/940); two sessions at once: two people upload the same file into one collection) |
+| 146 | `146_raise_releases_index` | T-213 with T-211 and T-113 ([#941](https://github.com/TerraOI/TerraOI/issues/941); a class raise during embedding sends the index job back, and the next try stores the new class) |
+| 147 | `147_raise_during_index_write` | T-213 with T-211 and T-113 ([#941](https://github.com/TerraOI/TerraOI/issues/941); two sessions at once: a chunk write that waits for a class raise) |
 
 Five pgTAP traps, the first two of which each cost [#149](https://github.com/TerraOI/TerraOI/pull/149) a full CI round, written down so they stop being tribal knowledge:
 
