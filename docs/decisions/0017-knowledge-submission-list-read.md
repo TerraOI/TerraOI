@@ -50,8 +50,9 @@ T-302b merged the RPCs that submit, review and withdraw a knowledge submission. 
    - **Where.** `source_is_readable` calls `approved_note_is_readable` for an approved note, so search, the read policies, citations, stored answers and new submissions follow it. The Storage predicate applies the same condition.
    - **Nothing is rewritten.** The note is found again when its sources are readable again, or when its collection is raised to their class.
    - **Unchanged.** A superseded source hides nothing. The author still sees their own submission. A reviewer can still revoke a hidden note.
-   - **No submission, no note.** A source marked as an approved note with no submission row behind it is hidden, because its citations cannot be checked.
-   - **Not covered:** the class of stored answers after a raise, part (b) of the ruling.
+   - **No submission, no note.** A source marked as an approved note with no submission row behind it is hidden, because its citations cannot be checked. So is a note that cites it.
+   - **Not covered:** the class of stored answers after a raise, part (b) of the ruling. An eval case that names a note checks the note itself, not the documents behind it, because part (c) of the ruling leaves `eval_case_sources_current` as it is.
+   - **Known side effects.** An identical note cannot be saved again while a hidden one holds the same text in that collection. A hidden version in `awaiting_review` leaves the review queue.
 
 ## Consequences
 

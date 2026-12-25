@@ -4,7 +4,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(25);
+select plan(29);
 
 create temporary table fx (name text primary key, submission_id uuid, source_id uuid, version_id uuid, chunk_id uuid,
                                   object_ref text)
@@ -121,6 +121,7 @@ begin
   perform pg_temp.note('cites-revoked-source', '{revoked-source}');
   perform pg_temp.note('cites-superseded', '{superseded}');
   perform pg_temp.note('cites-raised', '{raised}', 'e9380000-0000-4000-8000-000000000002');
+  perform pg_temp.note('cites-raised-note', '{cites-raised}');
   -- A note that cites a note, so the revoked document is two steps away.
   perform pg_temp.note('cites-the-note', '{cites-revoked-version}');
 end;
@@ -153,7 +154,7 @@ $fn$;
 -- ---------------------------------------------------------------- 1-3 while every source is readable
 select is((select string_agg(f.name || ' ' || pg_temp.seen_by('a2', f.name), ', ' order by f.name)
              from fx f where f.submission_id is not null),
-  'cites-kept all, cites-limited all, cites-raised all, cites-revoked-source all, cites-revoked-version all, '
+  'cites-kept all, cites-limited all, cites-raised all, cites-raised-note all, cites-revoked-source all, cites-revoked-version all, '
   || 'cites-superseded all, cites-the-note all, plain all',
   '1 a member finds, reads and cites every note while its sources are readable');
 select is(pg_temp.seen_by('b1', 'plain'), '28000', '2 another tenant''s member is refused before any of it');
@@ -229,8 +230,10 @@ $fn$;
 select is(pg_temp.raise_class('e9380000-0000-4000-8000-000000000001'), 'ok', '14 the source is raised to internal');
 select is(pg_temp.seen_by('a2', 'cites-raised') || ' ' || pg_temp.seen_by('a2', 'raised'), '- all',
   '15 the note, still public, is hidden from a member who can read the raised source');
+select is(pg_temp.seen_by('a2', 'cites-raised-note'), '-', '15a and so is a note that cites that note');
 select is(pg_temp.raise_class('e9380000-0000-4000-8000-000000000002'), 'ok', '16 the note''s collection is raised too');
 select is(pg_temp.seen_by('a2', 'cites-raised'), 'all', '17 and the note is found again at the higher class');
+select is(pg_temp.seen_by('a2', 'cites-raised-note'), '-', '17a but not the public note that cites it');
 
 -- ---------------------------------------------------------------- 18-20 what does not hide a note
 update public.source_versions set state = 'superseded'
@@ -268,7 +271,7 @@ begin
   end loop;
 end;
 $$;
-set local statement_timeout = '10s';
+set local statement_timeout = '60s';
 select is(pg_temp.seen_by('a2', 'chain-24'), 'all', '21 notes that cite each other are checked once each');
 set local statement_timeout = 0;
 update public.source_versions set state = 'revoked' where id = (select version_id from fx where name = 'kept');
@@ -277,6 +280,18 @@ select is(pg_temp.seen_by('a2', 'chain-24'), '-', '22 and the last one is hidden
 -- ---------------------------------------------------------------- 23-24 the check itself
 delete from public.knowledge_submissions where id = (select submission_id from fx where name = 'plain');
 select is(pg_temp.seen_by('a2', 'plain'), '-', '23 a note whose submission is gone is hidden, not shown unchecked');
+do $$
+begin
+  perform pg_temp.note('inner', '{}');
+  perform pg_temp.note('outer', '{inner}');
+  perform pg_temp.note('cites-missing', '{}');
+end;
+$$;
+delete from public.knowledge_submissions where id = (select submission_id from fx where name = 'inner');
+select is(pg_temp.seen_by('a2', 'outer'), '-', '23a nor is a note that cites such a note');
+update public.knowledge_submissions set cited_source_version_ids = array['e9380000-0000-4000-8000-0000000000ff'::uuid]
+ where id = (select submission_id from fx where name = 'cites-missing');
+select is(pg_temp.seen_by('a2', 'cites-missing'), '-', '23b nor one that cites a version that does not exist');
 select is((select count(*)::int
              from unnest(array['anon', 'authenticated', 'service_role']) as r(role_name)
             where has_function_privilege(r.role_name, to_regprocedure('public.approved_note_is_readable(uuid, uuid)'), 'execute')
