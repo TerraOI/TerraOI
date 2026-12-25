@@ -4,15 +4,16 @@
 --   * a dispatch and a raise at the same time never leave the next job at the old class, whichever starts
 --     first (tests 3 to 6);
 --   * the raise locks jobs before versions, as the workers do. In the other order test 7 is a deadlock;
---   * a lease call does not wait for the raise's jobs while it holds jobs of its own (tests 9 and 10).
+--   * a lease call does not wait for the raise's jobs while it holds jobs of its own (tests 9 and 10);
+--   * the raise locks its jobs in id order. In another order test 11 is a deadlock.
 --
--- dblink sessions, as 135 uses, acting as the seeded company1 admin (…a1). The links commit four synthetic
+-- dblink sessions, as 135 uses, acting as the seeded company1 admin (…a1). The links commit five synthetic
 -- collections with one document each and one worker credential, and delete them again.
 begin;
 create extension if not exists pgtap with schema extensions;
 create extension if not exists dblink with schema extensions;
 
-select plan(11);
+select plan(12);
 
 create temporary table t_obs (k text primary key, v text) on commit drop;
 
@@ -116,7 +117,7 @@ language sql as $$
   select pg_temp.link_exec('ctl', $q$
     do $d$
     declare
-      v_collections uuid[] := array(select ('a5360000-0000-4000-8000-00000000000' || n)::uuid from generate_series(1, 4) n);
+      v_collections uuid[] := array(select ('a5360000-0000-4000-8000-00000000000' || n)::uuid from generate_series(1, 5) n);
       v_versions uuid[] := array(select id from public.source_versions where collection_id = any (v_collections));
       v_jobs uuid[] := array(select id from public.ingestion_jobs where source_version_id = any (v_versions));
     begin
@@ -169,7 +170,7 @@ language sql as $$
    where source_version_id = ('d5360000-0000-4000-8000-00000000000' || p_n)::uuid
 $$;
 
--- ---------------------------------------------------------------- 1-2 two sessions, four documents
+-- ---------------------------------------------------------------- 1-2 two sessions, five documents
 insert into t_obs
   select 'open', string_agg(pg_temp.link_open(c), ' ' order by c)
     from unnest(array['ctl', 'w1']) as c;
@@ -186,6 +187,7 @@ insert into t_obs
 
 insert into t_obs select 'preclean', pg_temp.clean();
 -- Documents 1 and 2 have a finished extract job, 3 a leased index job, 4 an extract job whose lease ran out.
+-- Document 5 has two open jobs. The one with the higher id is first in every order except id order.
 insert into t_obs select 'fixtures', pg_temp.link_exec('ctl', $q$
   do $d$
   begin
@@ -195,12 +197,12 @@ insert into t_obs select 'fixtures', pg_temp.link_exec('ctl', $q$
     insert into public.knowledge_collections (id, organisation_id, key, service_key, name, data_class)
       select ('a5360000-0000-4000-8000-00000000000' || n)::uuid, '11111111-1111-4111-8111-111111111111',
              'job-class-race-' || n, 'uav-compliance', 'Job class race ' || n || ' (synthetic)', 'public'
-        from generate_series(1, 4) n;
+        from generate_series(1, 5) n;
     insert into public.knowledge_sources (id, organisation_id, collection_id, kind, external_id, owner_user_id)
       select ('c5360000-0000-4000-8000-00000000000' || n)::uuid, '11111111-1111-4111-8111-111111111111',
              ('a5360000-0000-4000-8000-00000000000' || n)::uuid, 'upload', 'job-class-race-' || n,
              '00000000-0000-4000-8000-0000000000a1'
-        from generate_series(1, 4) n;
+        from generate_series(1, 5) n;
     insert into public.source_versions (
       id, organisation_id, source_id, collection_id, version_number, uploaded_by, data_class,
       content_hash, object_ref, state, parser_generation)
@@ -208,7 +210,7 @@ insert into t_obs select 'fixtures', pg_temp.link_exec('ctl', $q$
              ('c5360000-0000-4000-8000-00000000000' || n)::uuid,
              ('a5360000-0000-4000-8000-00000000000' || n)::uuid, 1, '00000000-0000-4000-8000-0000000000a1',
              'public', repeat('536' || n, 16), 'knowledge/job-class-race/' || n || '.pdf', 'extracting', 'v1'
-        from generate_series(1, 4) n;
+        from generate_series(1, 5) n;
     insert into public.ingestion_jobs (
       id, organisation_id, source_version_id, stage, executor, status, data_class,
       parser_generation, index_generation, lease_token, lease_expires_at, lease_fence)
@@ -220,10 +222,16 @@ insert into t_obs select 'fixtures', pg_temp.link_exec('ctl', $q$
                      (3, 'index', 'leased', 'synthetic-lease', now() + interval '1 hour'),
                      (4, 'extract', 'leased', 'synthetic-lease', now() - interval '1 minute')
              ) as s(n, stage, status, token, expires_at);
+    insert into public.ingestion_jobs (
+      id, organisation_id, source_version_id, stage, executor, status, data_class,
+      parser_generation, index_generation)
+      select ('e5360000-0000-4000-8000-00000000000' || s.n)::uuid, '11111111-1111-4111-8111-111111111111',
+             'd5360000-0000-4000-8000-000000000005', s.stage, 'cloud_worker', 'queued', 'public', 'v1', 1
+        from (values (6, 'index'), (5, 'publish')) as s(n, stage);
   end
   $d$
 $q$);
-select is(pg_temp.obs('fixtures'), 'DO', '2 four documents stand ready, each in its own public collection');
+select is(pg_temp.obs('fixtures'), 'DO', '2 five documents stand ready, each in its own public collection');
 
 -- ---------------------------------------------------------------- 3-4 a dispatch during a raise
 insert into t_obs select 'd-event', pg_temp.extract_done(1);
@@ -292,11 +300,32 @@ select is(pg_temp.obs('l-raise') || ' ' || pg_temp.obs('l-during'), 'raised none
 select is(pg_temp.obs('l-commit') || ' ' || pg_temp.obs('l-after'), 'COMMIT 4 internal',
   '10 the next call reclaims that job and leases it with the raised class');
 
--- ---------------------------------------------------------------- 11 the committed rows are gone again
+-- ---------------------------------------------------------------- 11 a raise beside another lock on two of its jobs
+-- ctl locks both jobs in id order. Two sessions that lock the same jobs must agree on the order.
+insert into t_obs select 'i-reset', pg_temp.link_exec('w1', 'reset lock_timeout');
+insert into t_obs select 'i-begin', pg_temp.link_exec('ctl', 'begin');
+insert into t_obs select 'i-first', pg_temp.link_text('ctl', $q$
+  select 'locked' from public.ingestion_jobs where id = 'e5360000-0000-4000-8000-000000000005' for update
+$q$);
+insert into t_obs select 'i-send', pg_temp.link_send('w1', pg_temp.raise_sql(5));
+insert into t_obs select 'i-wait', pg_temp.wait_blocked();
+insert into t_obs select 'i-second', pg_temp.link_text('ctl', $q$
+  select 'locked' from public.ingestion_jobs where id = 'e5360000-0000-4000-8000-000000000006' for update
+$q$);
+insert into t_obs select 'i-commit', pg_temp.link_exec('ctl', 'commit');
+insert into t_obs select 'i-result', pg_temp.link_result('w1');
+
+select is(pg_temp.obs('i-first') || ' ' || pg_temp.obs('i-send') || ' ' || pg_temp.obs('i-wait') || ' '
+          || pg_temp.obs('i-second') || ' ' || pg_temp.obs('i-commit') || ' ' || pg_temp.obs('i-result') || ' '
+          || pg_temp.job_classes(5),
+  'locked sent waiting locked COMMIT raised index:queued:internal publish:queued:internal',
+  '11 a raise locks its jobs in id order, so another session that does the same causes no deadlock');
+
+-- ---------------------------------------------------------------- 12 the committed rows are gone again
 insert into t_obs select 'clean', pg_temp.clean();
 select is(pg_temp.obs('clean') || ' ' || (select count(*)::text from public.knowledge_collections
                                            where key like 'job-class-race-%'),
-  'DO 0', '11 the synthetic collections, their jobs and the worker credential are deleted again');
+  'DO 0', '12 the synthetic collections, their jobs and the worker credential are deleted again');
 
 insert into t_obs
   select 'close', string_agg(extensions.dblink_disconnect(c), ' ' order by c)
