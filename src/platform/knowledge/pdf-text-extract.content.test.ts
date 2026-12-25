@@ -1,8 +1,9 @@
+import { spawnSync } from "node:child_process";
 import v8 from "node:v8";
 import { describe, expect, it } from "vitest";
 
 import { ascii, buildSyntheticPdf, deflateZlib } from "./fixtures";
-import { DEFAULT_EXTRACTION_LIMITS, extractPdfTextLayer, isWordPiece, tidyShownText } from "./pdf-text-extract";
+import { DEFAULT_EXTRACTION_LIMITS, extractPdfTextLayer, isWordPiece, PageText } from "./pdf-text-extract";
 
 // What a hostile or merely unusual document must not do to the text a page yields: cost quadratic
 // time, lose pages or lines without a note, or put a character no PDF byte can be into a chunk body
@@ -16,6 +17,12 @@ const onePage = async (content: string, compressed = false): ReturnType<typeof e
 describe("a page's shown text is tidied in one pass", () => {
   /** The expression the extractor used before; the reference for short inputs only (it is quadratic). */
   const legacy = (text: string): string => text.replace(/[ \t]+\n/g, "\n").replace(/\n{2,}/g, "\n").trim();
+
+  const tidyShownText = (text: string): string => {
+    const page = new PageText(new Uint16Array(text.length));
+    page.push(text);
+    return page.toString();
+  };
 
   it("agrees with the previous expression on every short string over space, tab, newline and a letter", () => {
     const alphabet = [" ", "\t", "\n", "a"];
@@ -32,6 +39,19 @@ describe("a page's shown text is tidied in one pass", () => {
     // The other whitespace `trim()` strips, which a PDF string can hold as a byte.
     for (const text of ["", "\r\n a \r\n", "\u00a0a \n\u00a0", "a\f \n\f", " \n\u000b a\t\n\t", "a \r\n b", "a\n \t\n\n b \t"]) {
       expect(tidyShownText(text), JSON.stringify(text)).toBe(legacy(text));
+    }
+  });
+
+  it("measures the text it does not hold, however it is cut into runs", () => {
+    for (const text of [" ab \t\n\n \u00a0cd  ef \n ", "\u00a0\r\n a\u00a0\u00a0b \u0001\uFFFD\n\u00a0", "a \r\n\r\n b"]) {
+      const whole = legacy(text);
+      for (let cut = 0; cut <= text.length; cut += 1) {
+        const page = new PageText(new Uint16Array(3));
+        page.push(text.slice(0, cut));
+        page.push(text.slice(cut));
+        expect([page.length, page.toString()]).toEqual([whole.length, whole.slice(0, 3)]);
+        expect(page.glyphs.shown).toBe(whole.replace(/[ \t-\r]/g, "").length);
+      }
     }
   });
 
@@ -316,6 +336,67 @@ describe("one string that is the whole of a page's content is held as flat text"
     expect(result?.outcome).toBe(outcome);
     expect(growth).toBeLessThan(200 * 1024 * 1024);
   }, 30_000);
+});
+
+describe("a page's text past its limit is counted, not held (#920)", () => {
+  const RUN = Math.floor(15.9 * 1024 * 1024);
+  const FAILED = { outcome: "parse_failed", pages: [], text: "", notes: ["text_budget_exceeded"] };
+  const BLANK = { outcome: "no_text_layer", pages: [{ page: 1, text: "" }], text: "", notes: ["no_text_layer"] };
+  const fill = (unit: string): string => unit.repeat(Math.floor(RUN / unit.length));
+
+  // Extracts the PDF on stdin in a process of its own: running its heap out ends that process, not the test
+  // runner. The heap is well under a Worker's 128 MB, which must also hold the file, the inflated bytes and the Worker.
+  const CHILD = [
+    'import { readFileSync } from "node:fs";',
+    'import { registerHooks } from "node:module";',
+    'registerHooks({ resolve: (name, context, next) => next(name.startsWith("./") ? name + ".ts" : name, context) });',
+    "const { extractPdfTextLayer } = await import(process.argv[1]);",
+    "console.log(JSON.stringify(await extractPdfTextLayer(new Uint8Array(readFileSync(0)))));",
+  ].join("\n");
+  const HEAP = ["--max-old-space-size=48", "--max-semi-space-size=1"];
+  const inChild = (bytes: Uint8Array) =>
+    spawnSync(process.execPath, [...HEAP, "--input-type=module", "-e", CHILD, new URL("./pdf-text-extract.ts", import.meta.url).href], {
+      input: bytes,
+      encoding: "utf8",
+    });
+
+  it.each([
+    ["one string", `(${fill("A")}) Tj`, FAILED],
+    ["one string with a NUL after every three letters", `(${fill("AAA\\000")}) Tj`, FAILED],
+    ["a line for each character", fill("(A)' "), FAILED],
+    ["an array of one-character strings", `[${fill("(A)-300")}] TJ`, FAILED],
+    ["blank strings", fill("( ) Tj "), BLANK],
+    ["strings no operator shows", fill("(A)"), BLANK],
+  ])("%s, 15.9 MiB from a file of 33 KB at most, fits a heap of 48 MB", async (_label, content, expected) => {
+    const bytes = await buildSyntheticPdf({ pages: [{ content: `BT ${content}`, compressed: true }] });
+    expect(bytes.byteLength).toBeLessThan(33 * 1024);
+    const { status, stdout, stderr } = inChild(bytes);
+    expect(status, stderr.slice(0, 2_000)).toBe(0);
+    expect(JSON.parse(stdout)).toEqual(expected);
+  }, 60_000);
+
+  const limited = async (content: string, maxPageChars = 10): ReturnType<typeof extractPdfTextLayer> =>
+    extractPdfTextLayer(await buildSyntheticPdf({ pages: [{ content }] }), { maxPageChars });
+
+  it("glyph codes after the limit still decide: half of the page's characters routes it, one fewer fails it", async () => {
+    const page = (codes: number): string => `BT (${"A".repeat(20)}${"\\001".repeat(codes)}) Tj ET`;
+    expect(await limited(page(20))).toMatchObject({ outcome: "no_text_layer", notes: ["undecoded_glyph_codes", "no_text_layer"] });
+    expect(await limited(page(19))).toEqual(FAILED);
+  });
+
+  it.each([
+    ["blanks before a newline", "(0123456789) Tj ( \\t      \\n) Tj T* (  ) Tj", "0123456789"],
+    ["blank lines", "(\\n \\n) Tj (01234) Tj T* T* ( ) Tj T* (6789) Tj T* (\\n\\n) Tj", "01234\n6789"],
+    ["white space around the page", "(\\r\\f\\240             0123456789\\240\\240  \\r            ) Tj", "0123456789"],
+  ])("%s, not stored, do not count towards the limit", async (_label, shown, text) => {
+    expect(await limited(`BT ${shown} ET`)).toMatchObject({ outcome: "extracted", text });
+    expect(await limited(`BT ${shown} ET`, 9)).toEqual(FAILED);
+  });
+
+  it("white space inside a line counts", async () => {
+    expect(await limited("BT (0        9) Tj ET")).toMatchObject({ outcome: "extracted", text: "0        9" });
+    expect(await limited("BT (0         9) Tj ET")).toEqual(FAILED);
+  });
 });
 
 describe("a page content stream with a /Predictor routes (ISO 32000-1 §7.4.4.4)", () => {
