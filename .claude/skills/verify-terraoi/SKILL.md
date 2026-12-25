@@ -1,6 +1,6 @@
 ---
 name: verify-terraoi
-description: "Drive the real TerraOI web app in a browser and capture proof. Tenant sign-in is mapped; write a short journey for any other page a signed-out visitor can reach. Use to prove a change to src/app, src/components, sign-in, branding or host routing works, to reproduce a UI bug, or to take before/after evidence for a PR."
+description: "Drive the real TerraOI web app in a browser and capture proof: the terraoi.app site, pilot inquiry, tenant sign-in, signed-out access and the chat page. Use to prove a change to src/app, src/components, sign-in, branding or host routing works, to reproduce a UI bug, or to take before/after evidence for a PR."
 ---
 
 # Verify TerraOI
@@ -53,7 +53,8 @@ node $V run /path/to/my-change.mjs
 
 | Journey | Launch with |
 |---|---|
-| `sign-in` | the default host |
+| `sign-in`, `workspace-access`, `chat` | the default host |
+| `landing`, `pilot-inquiry` | `--host terraoi.app` |
 
 Run one journey at a time per instance: they share the record of backend calls. [features/](features/README.md) says what each feature is and what proves it. Read the feature's file before you drive it.
 
