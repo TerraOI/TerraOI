@@ -8,7 +8,7 @@ import {
   handleReviewSubmission,
   type SubmissionDeps,
 } from "./submission-handlers";
-import { SAFE_SUBMISSION_RPC_MESSAGE, type SubmissionRpcClient } from "./submission-rpc";
+import { SAFE_SUBMISSION_RPC_MESSAGE, createSubmissionRpcClient, type SubmissionRpcClient } from "./submission-rpc";
 
 const ORG = "11111111-1111-4111-8111-111111111111";
 const USER = "00000000-0000-4000-8000-0000000000a1";
@@ -192,6 +192,51 @@ describe("submission handlers", () => {
     const json = await res.json();
     expect(json.error.code).toBe("audience_refused");
     expect(json.error.message).toBe(SAFE_SUBMISSION_RPC_MESSAGE.audience_refused);
+  });
+
+  // The whole path below the route, with only PostgREST's answer scripted (#886).
+  const createAgainst = (error: Record<string, unknown>) =>
+    handleCreateSubmission(
+      request("/api/knowledge/submissions", {
+        collectionId: COLLECTION,
+        kind: "note",
+        proposedText: "Synthetic create body.",
+        contextDataClass: "public",
+        retryId: "a8860000-0000-4000-8000-000000000001",
+      }),
+      deps({
+        client: createSubmissionRpcClient({
+          postgrestBaseUrl: "https://postgrest.test",
+          publishableKey: "synthetic-publishable-key-not-a-real-key",
+          fetchImpl: async () => Response.json(error, { status: 400 }),
+        }),
+      }),
+    );
+
+  it("create answers a reused retry id with 409 retry_id_reused and no database text (#886)", async () => {
+    const res = await createAgainst({
+      code: "22023",
+      message: "this retry id was already used for a different save",
+      details: "retry_id_reused",
+      hint: "pg: secret-detail",
+    });
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({
+      error: { code: "retry_id_reused", message: SAFE_SUBMISSION_RPC_MESSAGE.retry_id_reused },
+    });
+    expect(SAFE_SUBMISSION_RPC_MESSAGE.retry_id_reused).not.toMatch(/audience|retry id|22023/i);
+  });
+
+  it("create keeps every other refusal out of retry_id_reused (#886)", async () => {
+    for (const error of [
+      { code: "22023", message: "the named run is not an answered run of this caller (FAQ-0025)", details: null },
+      { code: "23514", message: "collection does not clear the submission data class", details: null },
+      { code: "23514", message: "synthetic", details: "retry_id_reused" },
+    ]) {
+      const res = await createAgainst(error);
+      expect(res.status).toBe(409);
+      expect((await res.json()).error.code).toBe("rejected");
+    }
   });
 });
 

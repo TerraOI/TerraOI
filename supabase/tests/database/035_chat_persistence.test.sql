@@ -151,6 +151,39 @@ begin
 end;
 $fn$;
 
+-- The server's half (#628): the run audit commit the Worker makes before it stores an answer. SECURITY
+-- DEFINER, because the member a test acts as cannot make it (105).
+create function pg_temp.commit_answer(p_organisation_id uuid, p_run_id uuid, p_answer jsonb)
+returns text language plpgsql security definer set search_path = '' as $fn$
+declare
+  v_expert text;
+  v_result text;
+begin
+  select r.expert_key into v_expert from public.agent_runs r where r.id = p_run_id;
+  perform run_audit.append_attempt_v1(p_organisation_id, p_run_id, p_run_id::text || ':1:compose',
+    'local_box', 1, 'small', 'answered', 'open-weights-alpha', '7', 40, 60, 'settled', now());
+  select c.result into v_result
+    from run_audit.commit_run_v1(p_organisation_id, p_run_id, null, v_expert, array['synthetic-expert-v1'],
+      array[1], 1, p_answer ->> 'dataClass', p_answer ->> 'status', p_answer, '7', null, null, null, '{}') c;
+  return v_result;
+exception when others then
+  return 'error:' || sqlstate;
+end;
+$fn$;
+
+-- A turn as the server runs it: commit the answer, then store the same answer.
+create function pg_temp.complete_audited_run(p_organisation_id uuid, p_run_id uuid, p_answer jsonb)
+returns text language plpgsql security invoker as $fn$
+declare
+  v_commit text := pg_temp.commit_answer(p_organisation_id, p_run_id, p_answer);
+begin
+  if v_commit is distinct from 'committed' then
+    return 'error:commit ' || coalesce(v_commit, '(null)');
+  end if;
+  return pg_temp.complete_run(p_organisation_id, p_run_id, p_answer);
+end;
+$fn$;
+
 create function pg_temp.load_conversation(p_organisation_id uuid, p_conversation_id uuid)
 returns text language plpgsql security invoker as $fn$
 begin
@@ -328,10 +361,11 @@ $fn$;
 --   conversations 4a000000-…-001 a2/company1/no project · …002 a4/company1/Site A ·
 --                 4a000000-…-003 a2/company1, the withheld-citation attempt · …004 a2/company1 refused
 --   runs          4b000000-…-001 a2's answer · …002 a4's client_confidential answer ·
---                 4b000000-…-003 a2's withheld attempt · …004 a2's refused run
+--                 4b000000-…-003 a2's withheld attempt · …004 a2's refused run · …013 a2's company2 citation
 --   #679          conversation 4a000000-…-010 (a2), overlapping runs 4b000000-…-011 and …012
 --   T-203         91-97 add no row: they list the conversations above as a2, a4 and a1
-select plan(97);
+--   #628, #629    conversation 4a000000-…-020 (a2), runs 4b000000-…-021 to …026
+select plan(108);
 
 -- ================================================================ 1-8 the shape of the surface
 -- 1-4 a red run here says "the migration did not land", which is a different diagnosis from "the
@@ -437,19 +471,20 @@ select is_empty($$
   '12 every chat SECURITY DEFINER function pins search_path (000_guardrails covers it generally; '
   || 'this says which objects this migration is talking about — plan §4.3)');
 
--- 13 privileges (#60, FAQ-0010): exactly the seven scoped RPCs are reachable by `authenticated`, and
+-- 13 privileges (#60, FAQ-0010): exactly the seven scoped RPCs, and since #555 the withhold helper the
+-- messages policy evaluates (20261224020000), are reachable by `authenticated`, and
 -- `anon` reaches none of them. A guard or trigger function that appeared here would be a REST
 -- endpoint by accident — 001 rule 32 is the pair of this assertion.
 -- Why this assertion changed twice in CI, recorded so nobody rewrites it back:
 -- `pg_get_function_identity_arguments` on this Postgres prints the **parameter names**
 -- (`chat_get_run_v1(p_organisation_id uuid, p_run_id uuid)`), and `oid::regprocedure::text` prints a
 -- search-path-resident function **unqualified** with **no space after the commas**. Both are rendering
--- details of a version, not facts about a signature. So the comparison below is by identity: the seven
+-- details of a version, not facts about a signature. So the comparison below is by identity: the eight
 -- functions are named with the same regprocedure literals 001 rule 32 lists, resolved to oids, and the
 -- assertion counts matches rather than comparing printed text.
 -- `n/m` is the whole assertion: m counts every chat function authenticated can execute, n counts how
--- many of those are one of the seven named here (the same regprocedure literals 001 rule 32 lists). A
--- guard or trigger function gaining EXECUTE makes it 7/8; a lost grant makes it 6/7. Counting by oid
+-- many of those are one of the eight named here (the same regprocedure literals 001 rule 32 lists). A
+-- guard or trigger function gaining EXECUTE makes it 8/9; a lost grant makes it 7/8. Counting by oid
 -- rather than by the rendered signature text keeps it independent of how a version chooses to print
 -- argument names.
 select is(
@@ -469,6 +504,7 @@ select is(
                 'public.chat_get_run_v1(uuid, uuid)',
                 'public.chat_list_conversations_v1(uuid, integer)',
                 'public.chat_load_conversation_v1(uuid, uuid)',
+                'public.chat_run_answer_withheld(uuid)',
                 'public.chat_start_run_v1(uuid, uuid, uuid, text, text, uuid, text)'
               ]::regprocedure[]::oid[])
         and has_function_privilege('authenticated', p.oid, 'EXECUTE'))
@@ -478,9 +514,9 @@ select is(
        join pg_namespace n on n.oid = p.pronamespace
       where n.nspname = 'public' and p.proname like 'chat_%' and p.prokind = 'f'
         and has_function_privilege('anon', p.oid, 'EXECUTE')),
-  '7/7 anon:0',
-  '13 exactly the seven scoped RPCs are executable by authenticated and no guard or trigger function '
-  || 'is, and anon holds none of them. Those seven signatures are the rows added to '
+  '8/8 anon:0',
+  '13 exactly the seven scoped RPCs and the withhold helper are executable by authenticated and no guard or trigger function '
+  || 'is, and anon holds none of them. Those signatures are the rows added to '
   || '001_function_privileges.test.sql rule 32 in the same PR (#60, FAQ-0010)');
 
 -- ================================================================ the round trip: a company1 member
@@ -592,7 +628,7 @@ select is((select status || '|' || (completed_at is null)::text
 -- it. Comparing to 'accepted' makes a refusal print `error:<sqlstate>`, which is the whole diagnosis.
 select is(
   (select case when pg_temp.is_error(r) then r else 'accepted' end
-     from (select pg_temp.complete_run(
+     from (select pg_temp.complete_audited_run(
              '11111111-1111-4111-8111-111111111111', '4b000000-0000-4000-8000-000000000001',
              pg_temp.answer_json('public', pg_temp.evidence_chunk(
                '71000000-0000-4000-8000-000000000001', '81000000-0000-4000-8000-000000000001'))
@@ -601,12 +637,15 @@ select is(
   '26 complete_run accepts an answer whose cited source the caller may read (a refusal answers '
   || 'error:<sqlstate>, so a failure here names the rule that refused it)');
 
+-- As the owner: a member holds no SELECT on answer_json since 20261224020000 (#555, 129 test 2).
+reset role;
 select is((select data_class || '|' || coalesce(answer_json->>'dataClass', '(none)')
              from public.agent_runs where id = '4b000000-0000-4000-8000-000000000001'),
   'internal|internal',
   '27 the persisted run and answer_json both carry the highest class among dependencies — the '
   || 'answer declared `public`, the employee message is `internal`, so both are `internal` '
   || '(Round-1 B3 / §6.2): a caller cannot under-declare its way out of retention and clearance');
+set local role authenticated;
 
 select is((select count(*)::text || '|' || coalesce(max(data_class), '(none)') || '|' ||
                   coalesce(string_agg(distinct source_version_id::text, ','
@@ -724,7 +763,7 @@ select ok(not pg_temp.is_error(pg_temp.start_run(
 -- `have: internal|(none)`. `pg_temp.evidence_two` existed for this case and was never called.
 select is(
   (select case when pg_temp.is_error(r) then r else 'accepted' end
-     from (select pg_temp.complete_run(
+     from (select pg_temp.complete_audited_run(
              '11111111-1111-4111-8111-111111111111', '4b000000-0000-4000-8000-000000000002',
              pg_temp.answer_json('client_confidential', pg_temp.evidence_two(
                '71000000-0000-4000-8000-000000000001', '81000000-0000-4000-8000-000000000001',
@@ -785,7 +824,7 @@ select ok(not pg_temp.is_error(pg_temp.start_run(
               where conversation_id = '4a000000-0000-4000-8000-000000000003'), 'internal')),
   '45 and a run, so the next two assertions test the citation rule rather than a missing row');
 
-select is(pg_temp.complete_run(
+select is(pg_temp.complete_audited_run(
             '11111111-1111-4111-8111-111111111111', '4b000000-0000-4000-8000-000000000003',
             pg_temp.answer_json('client_confidential', pg_temp.evidence_chunk(
               '71000000-0000-4000-8000-000000000002', '81000000-0000-4000-8000-000000000004'))),
@@ -801,9 +840,15 @@ select is((select count(*)::text || '|' || coalesce(string_agg(evidence_kind, ',
   '47 nothing was written on the way out — a withheld answer leaves no dependency rows and no answer '
   || 'json, so no partly-authorized answer can be read back later (§4.3 fail closed)');
 
--- A citation of another tenant's source version answers the same way, on the still-running row.
-select is(pg_temp.complete_run(
-            '11111111-1111-4111-8111-111111111111', '4b000000-0000-4000-8000-000000000003',
+-- A citation of another tenant's source version answers the same way. It has a run of its own, because
+-- a run has one commit, and this refusal must come from the citation and not from a missing commit.
+select pg_temp.start_run(
+         '11111111-1111-4111-8111-111111111111', '4b000000-0000-4000-8000-000000000013',
+         '4a000000-0000-4000-8000-000000000003', 'idem-0013', 'uav-doc-expert',
+         (select id from public.messages
+           where conversation_id = '4a000000-0000-4000-8000-000000000003'), 'internal');
+select is(pg_temp.complete_audited_run(
+            '11111111-1111-4111-8111-111111111111', '4b000000-0000-4000-8000-000000000013',
             pg_temp.answer_json('client_confidential', pg_temp.evidence_chunk(
               '72000000-0000-4000-8000-000000000001', '82000000-0000-4000-8000-000000000001'))),
   'error:42501',
@@ -837,12 +882,14 @@ select ok(not pg_temp.is_error(pg_temp.start_run(
               where conversation_id = '4a000000-0000-4000-8000-000000000004'), 'internal')),
   '51 and its run');
 
-select ok(not pg_temp.is_error(pg_temp.complete_run(
+select ok(not pg_temp.is_error(pg_temp.complete_audited_run(
             '11111111-1111-4111-8111-111111111111', '4b000000-0000-4000-8000-000000000004',
             pg_temp.answer_json('internal', '[]'::jsonb, 'refused'))),
   '52 an answer with no claims and no evidence is accepted when it is a refusal — a `refused` row is '
   || 'not treated as an empty answer and rejected (the packet''s no_evidence path)');
 
+-- As the owner: a member holds no SELECT on answer_json since 20261224020000 (#555, 129 test 2).
+reset role;
 select is((select status || '|' || coalesce(answer_status, '(none)') || '|' || data_class || '|' ||
                   (answer_json is not null)::text || '|' ||
                   coalesce(refusal_reason, '(none)')
@@ -854,6 +901,7 @@ select is((select status || '|' || coalesce(answer_status, '(none)') || '|' || d
   '53 the refusal is stored with its answer json and keeps the class of the question it refused; the '
   || 'refusal reason is the caller''s `refused` status rather than a free-text note, and no evidence '
   || 'row was invented for an answer that cites nothing (§9.4, §8.2)');
+set local role authenticated;
 
 -- ================================================================ 54-56 the second tenant, on its own host
 -- The company2 actor for the two writes is a4, not b1, and the reason is a seeded subtlety worth
@@ -1103,16 +1151,16 @@ select is(
   || 'client_confidential quote (Round-1 B2, F24, §4.4)');
 
 -- Scope left by get_run above. Run …002 cites one still-readable `public` source and one Site A
--- `client_confidential` source; the policy must hide only the unreadable citation (count 1|public),
--- not wipe every evidence row for the run.
+-- `client_confidential` source. The whole answer is withheld (#555), so the policy hides both rows: the
+-- public quote is part of the withheld answer too.
 select is((
   select count(*)::text || '|' || coalesce(string_agg(data_class, ',' order by data_class), '')
     from public.agent_run_evidence
    where run_id = '4b000000-0000-4000-8000-000000000002'
-), '1|public',
-  '78 the agent_run_evidence policy hides the Site A citation once it is unreadable, while the '
-  || 'still-readable public dependency remains — a plain SELECT cannot leak the withheld quote '
-  || '(Round-1 B2)');
+), '0|',
+  '78 the agent_run_evidence policy hides every citation of the answer once one of them is unreadable, '
+  || 'the still-readable public one too — a plain SELECT cannot leak part of a withheld answer '
+  || '(Round-1 B2, #555)');
 
 -- ================================================================ 79 #459: a foreign id is 42501
 -- a2 holds chat.ask in company1 and opened 4a…001 there (14), so a refusal here can only come from the
@@ -1156,10 +1204,10 @@ insert into t_overlap values ('A2', pg_temp.start_run(
   '4a000000-0000-4000-8000-000000000010', 'idem-0012', 'uav-doc-expert',
   (select id from public.messages where conversation_id = '4a000000-0000-4000-8000-000000000010'
                                     and client_message_id = 'client-msg-0012'), 'internal'));
-insert into t_overlap values ('A2 completed', pg_temp.complete_run(
+insert into t_overlap values ('A2 completed', pg_temp.complete_audited_run(
   '11111111-1111-4111-8111-111111111111', '4b000000-0000-4000-8000-000000000012',
   pg_temp.answer_json('internal', '[]'::jsonb, 'refused')));
-insert into t_overlap values ('A1 completed', pg_temp.complete_run(
+insert into t_overlap values ('A1 completed', pg_temp.complete_audited_run(
   '11111111-1111-4111-8111-111111111111', '4b000000-0000-4000-8000-000000000011',
   pg_temp.answer_json('internal', '[]'::jsonb, 'refused')));
 
@@ -1241,6 +1289,13 @@ insert into public.agent_runs (id, organisation_id, conversation_id, requested_b
    '4a000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-0000000000a2', 'idem-sweep-104',
    'uav-doc-expert', 'refused', 'internal', 1, '{"summary":"Synthetic refusal."}'::jsonb, 'refused',
    now() - interval '3 hours', now() - interval '179 minutes');
+-- 89 and 90 complete runs 101 and 103 after the sweep; the server committed both answers before it.
+create temp table t_sweep_commits as
+  select right(r.run_id::text, 3) as run, pg_temp.commit_answer('11111111-1111-4111-8111-111111111111', r.run_id,
+           pg_temp.answer_json('internal', '[]'::jsonb, 'refused')) as result
+    from (values ('4b000000-0000-4000-8000-000000000101'::uuid),
+                 ('4b000000-0000-4000-8000-000000000103'::uuid)) as r(run_id);
+grant select on t_sweep_commits to authenticated;
 create temp table t_sweep_runs as
   select r.id, to_jsonb(r) as before from public.agent_runs r
    where r.id not in ('4b000000-0000-4000-8000-000000000101', '4b000000-0000-4000-8000-000000000102');
@@ -1275,8 +1330,9 @@ select pg_temp.try_clear_scope();
 
 select is(pg_temp.complete_run('11111111-1111-4111-8111-111111111111',
                                '4b000000-0000-4000-8000-000000000101',
-                               pg_temp.answer_json('internal', '[]'::jsonb, 'refused')),
-  'error:42501',
+                               pg_temp.answer_json('internal', '[]'::jsonb, 'refused'))
+          || '|' || (select result from t_sweep_commits where run = '101'),
+  'error:42501|committed',
   '89 a completion that arrives after the sweep is refused, as any second completion is');
 
 select is(
@@ -1375,6 +1431,148 @@ select pg_temp.try_clear_scope();
 select is(pg_temp.list_conversation_ids('11111111-1111-4111-8111-111111111111', 20), '(none)',
   '97 the tenant admin, who owns no conversation, gets an empty history rather than their '
   || 'colleagues'': there is no admin view in this read');
+
+-- ================================================================ 98-108 #628, #629: what may be stored
+-- 20261224100000_answer_commit_proof.sql. A member can call chat_complete_run_v1 directly, so an answer
+-- is stored only when it is the one the server committed to the run audit. a2 asks; the version
+-- 71…001 is readable to a2, so no refusal here comes from the citation check.
+reset role;
+create function pg_temp.proof_answer(p_status text default 'answered') returns jsonb
+language sql as $fn$
+  select pg_temp.answer_json('internal', pg_temp.evidence_chunk(
+    '71000000-0000-4000-8000-000000000001', '81000000-0000-4000-8000-000000000001'), p_status);
+$fn$;
+create function pg_temp.proof_other(p_kind text) returns jsonb
+language sql as $fn$
+  select case p_kind
+    when 'record' then '[{"kind":"record","toolCallId":"call-1","recordType":"form","recordId":"rec-1",
+                          "recordVersion":1,"observedAt":"2026-11-13T00:00:00Z"}]'::jsonb
+    else '[{"kind":"form_field","submissionId":"4c000000-0000-4000-8000-000000000001",
+            "fieldPath":"battery_pct","templateVersion":"v1"}]'::jsonb
+  end;
+$fn$;
+-- What a run left behind: its status, stored answer, evidence rows and assistant messages.
+create function pg_temp.proof_state(p_run_ids uuid[]) returns text
+language sql security definer set search_path = '' as $fn$
+  select string_agg(r.status || '|' || (r.answer_json is null)::text || '|'
+           || (select count(*) from public.agent_run_evidence e where e.run_id = r.id)::text || '|'
+           || (select count(*) from public.messages m where m.run_id = r.id)::text, ', ' order by r.id)
+    from public.agent_runs r where r.id = any (p_run_ids);
+$fn$;
+
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a2';
+select pg_temp.try_clear_scope();
+create temp table t_proof (step text primary key, result text);
+insert into t_proof values ('conversation', pg_temp.ensure_conversation(
+  '11111111-1111-4111-8111-111111111111', '4a000000-0000-4000-8000-000000000020', 'uav-doc-expert', null));
+insert into t_proof values ('question', pg_temp.append_message(
+  '11111111-1111-4111-8111-111111111111', '4a000000-0000-4000-8000-000000000020',
+  'client-msg-0020', 'Synthetic question.', 'internal'));
+insert into t_proof
+  select 'run ' || n, pg_temp.start_run(
+           '11111111-1111-4111-8111-111111111111', ('4b000000-0000-4000-8000-0000000000' || n)::uuid,
+           '4a000000-0000-4000-8000-000000000020', 'idem-00' || n, 'uav-doc-expert',
+           (select result::uuid from t_proof where step = 'question'), 'internal')
+    from generate_series(21, 26) as n;
+
+select is((
+  select string_agg(a.label || '=' || pg_temp.complete_run('11111111-1111-4111-8111-111111111111',
+                      '4b000000-0000-4000-8000-000000000021', a.answer), ' ' order by a.ord)
+    from (values
+      (1, 'answered', pg_temp.proof_answer()),
+      (2, 'partial', pg_temp.proof_answer('partial')),
+      (3, 'refused', pg_temp.answer_json('internal', '[]'::jsonb, 'refused')),
+      (4, 'unavailable-with-claim', pg_temp.proof_answer('unavailable'))
+    ) as a(ord, label, answer)
+), 'answered=error:42501 partial=error:42501 refused=error:42501 unavailable-with-claim=error:42501',
+  '98 a member''s direct call with no audit commit is refused, whatever the answer says (#628)');
+
+select is(pg_temp.proof_state(array['4b000000-0000-4000-8000-000000000021']::uuid[]), 'running|true|0|0',
+  '99 and nothing was written: the run is still running, with no answer, evidence or message');
+
+select is(
+  (select case when pg_temp.is_error(r) then r else 'accepted' end
+     from (select pg_temp.complete_run('11111111-1111-4111-8111-111111111111',
+                                       '4b000000-0000-4000-8000-000000000021',
+                                       pg_temp.answer_json('internal', '[]'::jsonb, 'unavailable')) as r) s),
+  'accepted',
+  '100 a claim-free unavailable answer is stored without a commit, as chat does with no audit store bound');
+
+insert into t_proof values ('commit 22', pg_temp.commit_answer(
+  '11111111-1111-4111-8111-111111111111', '4b000000-0000-4000-8000-000000000022', pg_temp.proof_answer()));
+select is((
+  select string_agg(a.label || '=' || pg_temp.complete_run('11111111-1111-4111-8111-111111111111',
+                      '4b000000-0000-4000-8000-000000000022', a.answer), ' ' order by a.ord)
+    from (values
+      (1, 'summary', jsonb_set(pg_temp.proof_answer(), '{summary}', '"Forged summary."')),
+      (2, 'quote', jsonb_set(pg_temp.proof_answer(), '{claims,0,evidence,0,quotedText}', '"Forged quote"')),
+      (3, 'claim', jsonb_set(pg_temp.proof_answer(), '{claims,0,text}', '"Forged claim."')),
+      (4, 'extra', pg_temp.proof_answer() || '{"extra":true}'::jsonb),
+      (5, 'unavailable', pg_temp.answer_json('internal', '[]'::jsonb, 'unavailable'))
+    ) as a(ord, label, answer)
+), 'summary=error:42501 quote=error:42501 claim=error:42501 extra=error:42501 unavailable=error:42501',
+  '101 after the commit, any other answer is refused: a changed summary, quote or claim, an added key, '
+  || 'and the claim-free unavailable answer that 100 stores where there is no commit (#628)');
+
+select is(pg_temp.proof_state(array['4b000000-0000-4000-8000-000000000022']::uuid[]), 'running|true|0|0',
+  '102 and none of them wrote anything');
+
+select is(
+  (select case when pg_temp.is_error(r) then r else 'accepted' end
+     from (select pg_temp.complete_run('11111111-1111-4111-8111-111111111111',
+                                       '4b000000-0000-4000-8000-000000000022',
+                                       pg_temp.proof_answer()) as r) s),
+  'accepted',
+  '103 the committed answer is accepted');
+reset role;
+select is((
+  select pg_temp.proof_state(array[r.id]) || ' ' || (r.answer_json = pg_temp.proof_answer())::text || ' '
+         || (c.answer_fingerprint = 'sha256:' || encode(sha256(convert_to(r.answer_json::text, 'UTF8')), 'hex'))::text
+    from public.agent_runs r
+    join public.run_audit_commits c on c.run_id = r.id
+   where r.id = '4b000000-0000-4000-8000-000000000022'
+), 'answered|false|1|1 true true',
+  '104 and stored as committed: the audit holds the SHA-256 of the stored answer');
+set local role authenticated;
+
+select throws_ok($$
+  select * from run_audit.commit_run_v1('11111111-1111-4111-8111-111111111111',
+    '4b000000-0000-4000-8000-000000000023', null, 'uav-doc-expert', array['synthetic-expert-v1'], array[1], 1,
+    'internal', 'unavailable', '{"status":"unavailable"}'::jsonb, null, 'provider_unavailable', null, null, '{}')
+$$, '42501', null, '105 a member cannot make the commit (#628)');
+
+select is(
+  pg_temp.complete_audited_run('11111111-1111-4111-8111-111111111111', '4b000000-0000-4000-8000-000000000023',
+    pg_temp.answer_json('internal', pg_temp.proof_other('record')))
+  || ' ' ||
+  pg_temp.complete_audited_run('11111111-1111-4111-8111-111111111111', '4b000000-0000-4000-8000-000000000024',
+    pg_temp.answer_json('internal', pg_temp.proof_other('form_field')))
+  || ' ' ||
+  pg_temp.complete_audited_run('11111111-1111-4111-8111-111111111111', '4b000000-0000-4000-8000-000000000025',
+    pg_temp.answer_json('internal', pg_temp.evidence_chunk('71000000-0000-4000-8000-000000000001',
+      '81000000-0000-4000-8000-000000000001') || pg_temp.proof_other('record') || pg_temp.proof_other('form_field'))),
+  'error:22023 error:22023 error:22023',
+  '106 a record citation, a form_field citation, and both mixed with a valid chunk citation are refused, '
+  || 'even when the server committed that answer (#629)');
+
+select is(pg_temp.proof_state(array['4b000000-0000-4000-8000-000000000023',
+            '4b000000-0000-4000-8000-000000000024', '4b000000-0000-4000-8000-000000000025']::uuid[]),
+  'running|true|0|0, running|true|0|0, running|true|0|0',
+  '107 and those runs stay running with nothing written');
+
+-- A run in flight while the migration is applied: the old Worker committed it with the old fingerprint.
+reset role;
+insert into public.run_audit_commits (organisation_id, run_id, expert_key, expert_versions, corpus_generations,
+    policy_revision_started, policy_revision_delivered, data_class, answer_status, answer_fingerprint,
+    matrix_revision, attempt_count)
+  values ('11111111-1111-4111-8111-111111111111', '4b000000-0000-4000-8000-000000000026', 'uav-doc-expert',
+          array['synthetic-expert-v1'], array[1], 1, 1, 'internal', 'answered', 'fp:10:abc', '7', 1);
+set local role authenticated;
+select is(pg_temp.complete_run('11111111-1111-4111-8111-111111111111', '4b000000-0000-4000-8000-000000000026',
+                               pg_temp.proof_answer()),
+  'error:42501',
+  '108 a commit that holds the old fingerprint proves nothing, so its answer is refused');
 
 select * from finish();
 rollback;

@@ -1,4 +1,4 @@
-// Test helper for owner-db.test.mjs: throwaway certificates and a fake Postgres server that speaks TLS.
+// Test helper for owner-db.test.mjs and .claude/skills/verify-terraoi: throwaway certificates and a fake Postgres server that speaks TLS.
 // Keys and certificates are made in memory on each run, so no key is ever in the repository. Node has no
 // call that signs a certificate, so the few DER structures an X.509 v3 certificate needs are built here.
 import { generateKeyPairSync, randomBytes, sign } from "node:crypto";
@@ -7,7 +7,10 @@ import tls from "node:tls";
 
 const der = (tag, ...parts) => {
   const body = Buffer.concat(parts);
-  const size = body.length < 128 ? Buffer.from([body.length]) : Buffer.from([0x82, body.length >> 8, body.length & 0xff]);
+  // DER wants the shortest length form. OpenSSL accepts a longer one; Chrome refuses the certificate.
+  const size = Buffer.from(
+    body.length < 0x80 ? [body.length] : body.length < 0x100 ? [0x81, body.length] : [0x82, body.length >> 8, body.length & 0xff],
+  );
   return Buffer.concat([Buffer.from([tag]), size, body]);
 };
 const seq = (...parts) => der(0x30, ...parts);

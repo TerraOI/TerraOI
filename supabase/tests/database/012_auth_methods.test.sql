@@ -78,6 +78,11 @@ create extension if not exists pgtap with schema extensions;
 
 select plan(93);
 
+-- #558: redeeming needs the invitation's one-time token (133). Every invitation this file
+-- writes carries the same one, so 20-42 and 83-93 keep testing the address, the tenant and the status.
+alter table public.tenant_invitations
+  alter column token_hash set default encode(sha256(convert_to('fixture-token', 'UTF8')), 'hex');
+
 -- ---------------------------------------------------------------- fixtures, in this transaction only
 -- `removed` is a status the merged check constraint allows and no seeded row holds, so it is created
 -- here rather than imagined by the code.
@@ -412,7 +417,7 @@ create function pg_temp.try_redeem(p_organisation_id uuid) returns text
 language plpgsql security invoker set search_path = pg_temp as $fn$
 begin
   begin
-    return public.redeem_invitation_v1(p_organisation_id);
+    return public.redeem_invitation_v1(p_organisation_id, 'fixture-token');
   exception when others then
     return sqlstate::text;
   end;
@@ -429,7 +434,7 @@ declare
   r text;
 begin
   begin
-    execute 'select public.redeem_invitation_v1($1)' into r using p_organisation_id;
+    execute 'select public.redeem_invitation_v1($1, $2)' into r using p_organisation_id, 'fixture-token'::text;
     return r;
   exception when others then
     return sqlstate::text;
@@ -1050,7 +1055,7 @@ insert into t_definition
   select d.def,
          (length(d.def) - length(replace(d.def, 'v_email := lower(btrim(v_email));', '')))
            / length('v_email := lower(btrim(v_email));')
-    from (select pg_get_functiondef('public.redeem_invitation_v1(uuid)'::regprocedure) as def) d;
+    from (select pg_get_functiondef('public.redeem_invitation_v1(uuid,text)'::regprocedure) as def) d;
 
 select is((select occurrences from t_definition), 1::int,
   '91 (teeth, fixture) redeem_invitation_v1 normalizes the verified address in exactly one line, the line removed next');

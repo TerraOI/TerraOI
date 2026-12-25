@@ -13,6 +13,7 @@ import {
   isFlateOnlyChain,
   looksLikePdf,
   MAX_CANDIDATE_CHAINS,
+  MAX_OBJECTS_SCANNED,
   readStream,
   scanObjects,
   streamDataStarts,
@@ -21,7 +22,6 @@ import {
   type LayerReader,
   type MeteredFilter,
   type PdfStreamData,
-  type StrictInflate,
   type TextLayer,
   type WorkCounter,
 } from "./pdf-format";
@@ -42,11 +42,19 @@ import {
 
 /** Plan §7.5: the pilot goal is an ordinary document up to 20 MB / 100 pages. */
 export const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
-/** Plan §7.2 step 2: a real PDF inflates; a bomb explodes. The budget is finite either way. */
+/**
+ * Plan §7.2 step 2: a real PDF inflates; a bomb explodes. The budget is finite either way. It is a total
+ * that is counted, not what is held in memory: that is `MAX_OFFICE_TEXT_BYTES` for an office file and
+ * `maxPageStreamBytes` for a PDF page stream (ADR-0026).
+ */
 export const MAX_DECOMPRESSED_BYTES = 64 * 1024 * 1024;
 /** Longest `ftyp` box read while typing a file: 252 compatible brands; real files list a handful. */
 export const MAX_FTYP_BYTES = 1024;
-/** Structural scan cap, so a pathological object count cannot pin a Worker. */
+/**
+ * Streams read in one file, compressed or not, so a pathological stream count cannot pin a Worker.
+ * Counted apart from its objects (`MAX_OBJECTS_SCANNED`, the reader's own cap): most objects of a tagged
+ * or link-heavy report hold no stream and cost next to nothing (#678).
+ */
 export const MAX_STREAMS_INSPECTED = 4096;
 
 export type UploadFailureReason =
@@ -60,12 +68,14 @@ export type UploadFailureReason =
   | "encrypted_pdf"
   | "decompression_bomb"
   /**
-   * The object scan hit its cap, so the rest of the file was never inspected. Its own code, rather
+   * The scan hit its object or stream cap, so the rest of the file was never inspected. Its own code, rather
    * than `malformed_pdf`, because an operator has to be able to tell a crafted document from a
-   * merely enormous one — and because "we checked 4,096 of them" must never be reported as "checked
+   * merely enormous one — and because "we checked 20,000 of them" must never be reported as "checked
    * all of them" (plan §7.2: a failure is visible).
    */
-  | "scan_truncated";
+  | "scan_truncated"
+  /** A Word or Excel file whose XML and relationship parts pass `MAX_OFFICE_TEXT_BYTES` (#614, ADR-0026). */
+  | "text_too_large";
 
 /**
  * What the caller does with the refusal: `quarantined` is "the bytes are hostile or unusable",
@@ -141,7 +151,7 @@ async function resolveOoxmlMediaType(
   budgetBytes: number,
 ): Promise<
   | { ok: true; mediaType: string; notes: string[] }
-  | { ok: false; reason: "bomb" | "unsupported"; notes: string[] }
+  | { ok: false; reason: UploadFailureReason; notes: string[] }
 > {
   // Every entry is inflated and metered against the budget (the bomb refusal), but only
   // [Content_Types].xml is kept: the sniff needs entry names and that one part, not the package.
@@ -149,7 +159,7 @@ async function resolveOoxmlMediaType(
   if (!unzipped.ok) {
     return {
       ok: false,
-      reason: unzipped.reason === "bomb" ? "bomb" : "unsupported",
+      reason: unzipped.reason === "bomb" ? "decompression_bomb" : "unsupported_type",
       notes: [unzipped.reason === "bomb" ? "decompression_bomb" : "malformed_zip"],
     };
   }
@@ -158,13 +168,17 @@ async function resolveOoxmlMediaType(
     notes.push("macro_package_present_as_data");
   }
   const typesXml = entryText(unzipped.entries, CONTENT_TYPES_PART) ?? "";
+  let mediaType: string;
   if (/wordprocessingml\.document\.main\+xml/i.test(typesXml) || unzipped.names.includes("word/document.xml")) {
-    return { ok: true, mediaType: DOCX_MEDIA, notes };
+    mediaType = DOCX_MEDIA;
+  } else if (/spreadsheetml\.sheet\.main\+xml/i.test(typesXml) || unzipped.names.some((name) => name.startsWith("xl/"))) {
+    mediaType = XLSX_MEDIA;
+  } else {
+    return { ok: false, reason: "unsupported_type", notes: [...notes, "zip_not_ooxml"] };
   }
-  if (/spreadsheetml\.sheet\.main\+xml/i.test(typesXml) || unzipped.names.some((name) => name.startsWith("xl/"))) {
-    return { ok: true, mediaType: XLSX_MEDIA, notes };
-  }
-  return { ok: false, reason: "unsupported", notes: [...notes, "zip_not_ooxml"] };
+  // The extractors refuse the same package by the same count (`readZipEntries`).
+  if (unzipped.textTooLarge) return { ok: false, reason: "text_too_large", notes: [...notes, "text_too_large"] };
+  return { ok: true, mediaType, notes };
 }
 
 export interface VerifyObjectInput {
@@ -262,8 +276,8 @@ type MeterRefusal = "decompression_bomb" | "scan_truncated";
  *   decoder does (`inflateLenient`).
  * - **Every strict FlateDecode start too** (`meterStrict`): zlib's inflate there decides
  *   `malformed_pdf`, as it always has, but as capture's own `inflateStrict` (zlib's semantics: its
- *   header, block and code checks, the header's window, the Adler-32, nothing after it), metered as
- *   work like any inflate; `DecompressionStream` ran outside the work cap. A reader inflates the same
+ *   header, block and code checks, the header's window, the Adler-32, nothing after it but the line
+ *   endings `FlateData` allows the reader too), metered as work like any inflate; `DecompressionStream` ran outside the work cap. A reader inflates the same
  *   bytes its own way, and on data zlib accepts the two differ only at a stored block whose header
  *   xpdf reads with a whole byte or more read ahead (after a dynamic block), one or two bytes late,
  *   which can hide another, bigger stream in its payload. `inflateStrict` says exactly where that is
@@ -280,7 +294,7 @@ type MeterRefusal = "decompression_bomb" | "scan_truncated";
  * Every inflate's output is charged, a failed one's too, and a text layer's growth over what it read
  * (ASCII85's `z`, RunLength's runs: the bytes it read were charged already, as the file or an
  * inflate's output); past the budget, `decompression_bomb`. Inflates (but a strict start's, which
- * `scanObjects` bounds) are capped at `MAX_STREAMS_INSPECTED`, tries at `MAX_CANDIDATE_CHAINS` per
+ * the stream cap bounds) are capped at `MAX_STREAMS_INSPECTED`, tries at `MAX_CANDIDATE_CHAINS` per
  * that, and work (the candidate scan, each stream dictionary's reader parse and text, bytes read,
  * what a text layer or an inflate puts out, the inflates' tables, and a weight a call) at
  * `WORK_PER_FILE_BYTE` times the file plus `WORK_PER_BUDGET_BYTE` times the budget, one counter from
@@ -338,30 +352,25 @@ class StreamMeter {
   /**
    * Meters the strict start of `stream`, whose strict chain's outermost filter is FlateDecode: zlib's
    * inflate as `inflateStrict` does it, as work, decides `malformed_pdf` and `decompression_bomb` as
-   * zlib's `inflateStream` always has (the stored bytes, then with the CR `readStream` dropped), and its
-   * output is charged; where xpdf's reading parts from it (`parts`), `inflateLenient` goes on from
-   * there in step with it, as work, and where it puts out otherwise its output is held and charged
-   * too; then every candidate chain, a FlateDecode-first one from each output.
+   * the reader's `inflateStream` does (the stored bytes and the line endings `FlateData` allows after
+   * them, in one inflate), and its output is charged; where xpdf's reading parts from it (`parts`),
+   * `inflateLenient` goes on from there in step with it, as work, and where it puts out otherwise its
+   * output is held and charged too; then every candidate chain, a FlateDecode-first one from each output.
    */
   meterStrict(stream: PdfStreamData): MeterRefusal | "malformed_pdf" | null {
     const at = stream.data.byteOffset - this.file.byteOffset;
     this.inflated.add(at);
     this.uncharged = 0;
-    const read = (data: Uint8Array): StrictInflate | null => {
-      if (this.spend(INFLATE_CALL_WORK)) return null;
-      const inflated = inflateStrict(data, Math.max(this.budget, 0), this.left());
-      if (inflated.end === "corrupt") this.uncharged += inflated.data.length;
-      return this.spend(inflated.work) || inflated.end === "work" ? null : inflated;
-    };
-    let strict = read(stream.data);
-    if (strict?.end === "corrupt" && stream.dataWithCr) strict = read(stream.dataWithCr);
-    if (!strict) return "scan_truncated";
+    if (this.spend(INFLATE_CALL_WORK)) return "scan_truncated";
+    const strict = inflateStrict(stream.flate.data, Math.max(this.budget, 0), this.left(), stream.flate);
+    if (this.spend(strict.work) || strict.end === "work") return "scan_truncated";
+    if (strict.end === "corrupt") this.uncharged = strict.data.length;
     if (strict.end !== "ok") return strict.end === "over" ? "decompression_bomb" : "malformed_pdf";
     const refused = this.charge(strict.data.length);
     if (refused) return refused;
     const flates = [strict.data];
     if (strict.parts) {
-      // Not an attempt: one per strict start at most, so `scanObjects`' cap bounds these.
+      // Not an attempt: one per strict start at most, so the stream cap bounds these.
       const resume = { ...strict.parts, pos: at + strict.parts.pos };
       if (this.spend(INFLATE_CALL_WORK)) return "scan_truncated";
       const lenient = inflateLenient(this.file, at, Math.max(this.budget, 0), this.left(), strict.data, resume);
@@ -564,8 +573,7 @@ export async function verifyCapturedObject(input: VerifyObjectInput): Promise<Ve
   if (guess.family === "zip") {
     const ooxml = await resolveOoxmlMediaType(bytes, input.limits?.maxDecompressedBytes ?? MAX_DECOMPRESSED_BYTES);
     if (!ooxml.ok) {
-      const reason: UploadFailureReason = ooxml.reason === "bomb" ? "decompression_bomb" : "unsupported_type";
-      return refusal("quarantined", reason, { sizeBytes: bytes.length, mediaType: guess.mediaType, notes: ooxml.notes });
+      return refusal("quarantined", ooxml.reason, { sizeBytes: bytes.length, mediaType: guess.mediaType, notes: ooxml.notes });
     }
     return {
       ok: true,
@@ -600,16 +608,17 @@ export async function verifyCapturedObject(input: VerifyObjectInput): Promise<Ve
   // stage cheap to bound later: everything the extractor could ever expand is already known to fit,
   // and everything it cannot expand is named in `notes`.
   //
-  // Two limits, deliberately: the byte budget bounds *decompressed volume*, this object cap bounds
-  // *parsing time* on a Worker. 64 MB spread over 100,000 tiny streams is still unbounded CPU, so
-  // scanning is capped separately — and hitting the cap is a refusal, never a partial pass.
+  // Three limits, deliberately: the byte budget bounds *decompressed volume*, the object and stream
+  // caps bound *parsing time* on a Worker. 64 MB spread over 100,000 tiny streams is still unbounded
+  // CPU, so objects and streams are capped separately — and hitting a cap is a refusal, never a
+  // partial pass.
   const quarantine = (reason: UploadFailureReason) =>
     refusal("quarantined", reason, { sizeBytes: bytes.length, mediaType: guess.mediaType, notes });
-  const scan = scanObjects(bytes, MAX_STREAMS_INSPECTED);
+  const scan = scanObjects(bytes, MAX_OBJECTS_SCANNED);
   if (scan.truncated) return quarantine("scan_truncated");
   // Where the scan took `stream` bytes for text (`(Upstream)`), objects end elsewhere than where those
   // bytes count as the keyword, which is how the strict metering reads them: that reading's objects too.
-  const strictScan = scan.keywordsRead ? scanObjects(bytes, MAX_STREAMS_INSPECTED, true) : scan;
+  const strictScan = scan.keywordsRead ? scanObjects(bytes, MAX_OBJECTS_SCANNED, true) : scan;
   if (strictScan.truncated) return quarantine("scan_truncated");
   const strictStarts = new Set(strictScan.spans.map((span) => span.bodyStart));
   const budget = input.limits?.maxDecompressedBytes ?? MAX_DECOMPRESSED_BYTES;
@@ -617,6 +626,7 @@ export async function verifyCapturedObject(input: VerifyObjectInput): Promise<Ve
   // Read before the strict metering, which tries them from its own inflates; refused after it.
   const chains = candidateChains(bytes, work);
   const meter = new StreamMeter(budget, bytes, chains ?? [], work);
+  let streams = 0;
   for (const span of scan.spans) {
     // Cut at the span, as the extractor does: readStream's `stream` and `endstream` searches stay
     // inside this object, or every stream-less object ahead of padding searched on to the end of file.
@@ -633,6 +643,8 @@ export async function verifyCapturedObject(input: VerifyObjectInput): Promise<Ve
     // not have (`strictScan`) those first bytes are only text.
     const strict = stream && span.bodyStart + stream.dict.length === first ? stream : readStream(cut, span, true, work);
     if (work.spent > work.limit) return quarantine("scan_truncated");
+    // An object with a stream to either reading counts once; its two readings are two inflates at most.
+    if ((stream || strict) && ++streams > MAX_STREAMS_INSPECTED) return quarantine("scan_truncated");
     if (strict && hasFlateOutermost(strict.strictFilters)) {
       // The first name in a `/Filter` array is the outermost filter, i.e. the one applied *first*
       // when decoding (ISO 32000-1 §7.4, Table 6). So `/FlateDecode` and `[/FlateDecode
@@ -662,12 +674,15 @@ export async function verifyCapturedObject(input: VerifyObjectInput): Promise<Ve
   if (scan.keywordsRead) {
     // A zlib stream may be the data of an object only in the strict reading: metered there too, as zlib
     // may inflate what a lenient reader does not.
+    let strictStreams = 0;
     const ends = new Map(scan.spans.map((span) => [span.bodyStart, span.bodyEnd]));
     for (const span of strictScan.spans) {
       if (ends.get(span.bodyStart) === span.bodyEnd) continue;
       const stream = readStream(bytes.subarray(0, span.bodyEnd), span, true, work);
       if (work.spent > work.limit) return quarantine("scan_truncated");
-      if (!stream || !hasFlateOutermost(stream.strictFilters)) continue;
+      if (!stream) continue;
+      if (++strictStreams > MAX_STREAMS_INSPECTED) return quarantine("scan_truncated");
+      if (!hasFlateOutermost(stream.strictFilters)) continue;
       if (meter.inflated.has(stream.data.byteOffset - bytes.byteOffset)) continue;
       const refused = meter.meterText(stream);
       if (refused) return quarantine(refused);

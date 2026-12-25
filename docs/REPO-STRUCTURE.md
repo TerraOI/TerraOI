@@ -18,7 +18,7 @@ The single description of **where things go** in TerraOI. `scripts/check-structu
 | `scripts/` | Repository policy checks and dev tooling ([scripts/README.md](../scripts/README.md)) | Shared |
 | `docs/` | Plan, coordination, tasks, decisions, status, operator runbooks under `runbooks/` ([#74](https://github.com/TerraOI/TerraOI/issues/74)), packet evidence captures under `evidence/T-NNN/`, and `BACKLOG.md`, the register of unowned or blocked work ([docs/README.md](README.md)) | Supervisor |
 | `.github/` | CI/CD workflows, CODEOWNERS, PR/issue templates, labels | Supervisor |
-| `.claude/` | Supervisor's Claude Code commands | Supervisor |
+| `.claude/` | Supervisor's Claude Code commands, and `skills/verify-terraoi/`, which any agent uses to drive the running app | Supervisor |
 | Root config | `package.json`, `pnpm-lock.yaml`, `tsconfig.json`, `eslint.config.mjs`, `vitest.config.ts`, `next.config.ts`, `open-next.config.ts`, `wrangler.jsonc`, `.nvmrc`, `.gitignore`, `.gitattributes` (LF everywhere) | Shared |
 
 Nothing else belongs at the top level. A new top-level entry needs a PR that updates this table and `scripts/structure.mjs`, reviewed by the supervisor.

@@ -3,6 +3,12 @@
 Lane: 1 · Week: 2 · Protected: no · Depends on: T-103, T-104, T-114, T-115 · Status: in progress (wyuinline, handed over from wyu610 by the owner on 2026-12-22; the [#682](https://github.com/TerraOI/TerraOI/issues/682) fix, no rating on an unsaved refusal, sent as a `withheld` event, merged as [#702](https://github.com/TerraOI/TerraOI/pull/702); [#659](https://github.com/TerraOI/TerraOI/issues/659) merged as #664 and #665; both halves of [#679](https://github.com/TerraOI/TerraOI/issues/679) merged as #742 and #722) — slice: history/resume and evidence panel; open: the expert picker, in draft as [#795](https://github.com/TerraOI/TerraOI/pull/795) with T-117 PR-8, and the citation open route, whose SQL ([#568](https://github.com/TerraOI/TerraOI/pull/568)) and server library ([#734](https://github.com/TerraOI/TerraOI/pull/734)) are merged ([#296](https://github.com/TerraOI/TerraOI/issues/296) ruled 2026-12-05)
 Plan refs: §9.1, §9.3, §4.4, §6.2, §8.2, §16 (chat and white-label rows); F17, F23, F24, F29 (picker half)
 
+## Supervisor rulings to apply (2026-12-24)
+[#681 ruling](https://github.com/TerraOI/TerraOI/issues/681#issuecomment-8039000759), screen half; the route half is in [T-104](./T-104-chat-skeleton.md).
+- **Past 2,000 characters the chat screen shows the count and turns off Ask.** It never cuts pasted text, so the box has no `maxlength`.
+- The page passes the limit to the panel, because the module that holds it is server code.
+- **Tests first:** the screen keeps the full pasted text.
+
 ## Supervisor rulings to apply (2026-12-22)
 [#679 ruling](https://github.com/TerraOI/TerraOI/issues/679#issuecomment-7965055529), reader half. These supersede anything below that disagrees. **Merged** as [#742](https://github.com/TerraOI/TerraOI/pull/742) on 2026-12-22, before [T-104](./T-104-chat-skeleton.md)'s migration ([#722](https://github.com/TerraOI/TerraOI/pull/722)) as ruled. This packet may edit `src/platform/chat/store.ts`, `transcript.ts` and their tests for it.
 - **`store.ts` accepts `userMessageId`** on the history's run object, optional and nullable.
@@ -50,7 +56,9 @@ Protocol: [docs/contracts/chat-protocol.md](../../docs/contracts/chat-protocol.m
       content; an expert outside `TenantContext.permittedServiceKeys` is never listed and a forged
       `expertKey` is refused
 - [ ] negative: a citation whose source was revoked (T-213) or whose project membership was removed
-      (T-214) is refused when opened: the answer text stays, the evidence link does not
+      (T-214) is refused when opened, and the whole answer is withheld at read time, its text included
+      ([#555 ruling](https://github.com/TerraOI/TerraOI/issues/555), 2026-12-23; for M1 this is what "marked for
+      revalidation" means)
 - [ ] negative: `searching` with `retrievalMode: lexical_only` is shown as reduced search quality and
       `tier_changed` shows chain-position wording only — no provider name or record id reaches the DOM
 - [ ] failure: a superseded version (quote and locators only), a forged evidence id, and an attachment still

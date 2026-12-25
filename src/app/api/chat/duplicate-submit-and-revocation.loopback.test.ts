@@ -101,6 +101,7 @@ vi.mock("@/platform/chat/adapters", async (importOriginal) => {
 });
 
 // ---------------------------------------------------------------- the scripted database listener
+const COLLECTION_ID = "4a030000-0000-4000-8000-000000000001";
 const USER_MESSAGE_ID = "4a010000-0000-4000-8000-000000000001";
 const ASSISTANT_MESSAGE_ID = "4a020000-0000-4000-8000-000000000001";
 const STORED_CONVERSATION = {
@@ -124,6 +125,8 @@ const db = {
   calls: [] as { rpc: string; args: Record<string, unknown>; status: number }[],
   /** Runs once the re-check read has been answered: the moment between re-check and durable write. */
   afterRecheck: null as (() => void) | null,
+  /** Runs once the started run has been read back: the last step before the search. */
+  afterRunRead: null as (() => void) | null,
 };
 
 function rpcCalls(rpc: string) {
@@ -297,6 +300,8 @@ const keptAlive: Promise<unknown>[] = [];
 /** One entry per request, in order. It settles only if that client went away early, once the body is cancelled. */
 const disconnected: Promise<void>[] = [];
 const search = searchReturning();
+/** When true, a turn uses production's own search, which dials the database listener as the caller. */
+let productionSearch = false;
 
 async function body(req: IncomingMessage): Promise<string> {
   let raw = "";
@@ -358,6 +363,7 @@ beforeAll(async () => {
       const reply = databaseReply(rpc, args);
       db.calls.push({ rpc, args, status: reply.status });
       if (rpc === "current_policy_revision_v1") db.afterRecheck?.();
+      if (rpc === CHAT_RPCS.getRun) db.afterRunRead?.();
       res.writeHead(reply.status, { "content-type": "application/json" });
       res.end(JSON.stringify(reply.body));
     });
@@ -417,15 +423,21 @@ beforeAll(async () => {
   const production = buildChatHttpDeps(env, { hostOptions: {} });
   const config = testConfiguration({ endpoints: M1_ENDPOINTS });
   const adapters = registryOf(loopbackAdapter(() => providerBase));
-  const bundle: GatewayBundle = { config, adapters, health: new CircuitBook(config.circuit), meter: meter as unknown as MeterPort, providerSwitches: allProvidersOn(), runAudit };
+  const bundle: GatewayBundle = { config, adapters, health: new CircuitBook(config.circuit), meter: meter as unknown as MeterPort, providerSwitches: allProvidersOn(), tenantPolicy: config.clearance, runAudit };
   deps = {
     ...production,
     session: buildSessionReader(env, {}, ports),
     catalogFor: () => catalogWith({ expertKey: EXPERT_KEY, serviceKey: SERVICE_KEY }),
     loadRelease: provisionalReleases().loadRelease,
     waitUntil: (task) => void keptAlive.push(task),
-    // The store and the re-check stay production's; only the search and the gateway are swapped in.
-    runDeps: (context, accessToken) => ({ ...production.runDeps(context, accessToken), search, gateway: bundle }),
+    // The store and the re-check stay production's; only the search (unless a test keeps it) and the gateway are swapped in.
+    runDeps: (context, accessToken) => {
+      const real = production.runDeps(context, accessToken);
+      // The fixture release binds no collection, and production's search dials nothing without one.
+      const bound = { search: (input: Parameters<typeof real.search.search>[0]) => real.search.search({ ...input, collectionIds: [COLLECTION_ID] }) };
+      return { ...real, search: productionSearch ? bound : search };
+    },
+    gatewayFor: async () => bundle,
   };
   const pack = [packOf(CHUNK_ONE, SOURCE_VERSION_PUBLIC, CHUNK_TEXT, "internal")];
   search.search = async (input) => {
@@ -444,6 +456,8 @@ beforeEach(() => {
   db.runs.clear();
   db.calls.length = 0;
   db.afterRecheck = null;
+  db.afterRunRead = null;
+  productionSearch = false;
   provider.calls.length = 0;
   provider.onCompose = null;
   provider.hold = null;
@@ -622,6 +636,50 @@ describe(`T-402 access removed or policy revision moved after the run starts, be
     expectWithheld(turn, "unavailable");
     expect(rpcCalls("current_policy_revision_v1").map((call) => call.status)).toEqual([200]);
     expect(rpcCalls(CHAT_RPCS.completeRun).map((call) => call.status)).toEqual([403]);
+  });
+});
+
+describe(`T-117 a member suspended between the session read and the search — ${LABEL}`, () => {
+  const SEARCH_RPCS = ["exact_lookup_v1", "search_corpus_v1"];
+  const searchCalls = () => db.calls.filter((call) => SEARCH_RPCS.includes(call.rpc));
+
+  beforeEach(() => {
+    productionSearch = true;
+  });
+
+  it("suspended once the run has started: the search is refused, no model is called, and nothing more is written", async () => {
+    db.afterRunRead = () => {
+      db.memberActive = false;
+    };
+    const turn = await submit("idem-susp-0001");
+
+    expect(turn.event).toBe("withheld");
+    expect(turn.answer).toMatchObject({ status: "unavailable", refusalKey: "unavailable", claims: [] });
+    await expect(outcomes[0]).resolves.toMatchObject({ kind: "delivered", status: "unavailable", persisted: false });
+    // The search did run as this caller, and the database refused every read of it.
+    expect(searchCalls().length).toBeGreaterThan(0);
+    expect(new Set(searchCalls().map((call) => call.status))).toEqual(new Set([403]));
+    expect(provider.calls).toHaveLength(0);
+    expect(meter.reserveCalls).toHaveLength(0);
+    // Nothing succeeded after the suspension, and the run row still holds no answer.
+    const lastRead = db.calls.findLastIndex((call) => call.rpc === CHAT_RPCS.getRun);
+    expect(db.calls.slice(lastRead + 1).filter((call) => call.status === 200)).toEqual([]);
+    expect(rpcCalls(CHAT_RPCS.completeRun)).toHaveLength(0);
+    expect([...db.runs.values()]).toEqual([{ id: turn.answer.runId, status: "running", answer: null }]);
+  });
+
+  it("suspended straight after the session read: refused before the stream opens, with nothing written or searched", async () => {
+    db.memberActive = false;
+    const response = await send("idem-susp-0002", AbortSignal.timeout(4_000));
+
+    // The database's 28000 on the first write; a suspension the session read sees is a 403 (`http.test.ts`).
+    expect(response.status).toBe(401);
+    expect(response.headers.get("content-type")).toContain("application/json");
+    expect(await response.text()).not.toContain("claims");
+    expect(db.calls.map((call) => [call.rpc, call.status])).toEqual([[CHAT_RPCS.ensureConversation, 403]]);
+    expect(db.runs.size).toBe(0);
+    expect(provider.calls).toHaveLength(0);
+    expect(meter.reserveCalls).toHaveLength(0);
   });
 });
 

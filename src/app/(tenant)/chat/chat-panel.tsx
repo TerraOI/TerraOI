@@ -1,10 +1,11 @@
 "use client";
 
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useId, useMemo, useRef, useState } from "react";
 
 import { AnswerActions } from "@/components/chat/answer-actions";
 import type { Answer } from "@/contracts/answer";
 import type { ProgressEvent } from "@/contracts/chat";
+import { formatCharacters, questionLength, questionTooLongMessage } from "@/platform/chat/question-limit";
 import { readChatStream } from "@/platform/chat/stream";
 import type { Turn } from "@/platform/chat/transcript";
 
@@ -44,6 +45,11 @@ export interface ChatPanelProps {
    * so the workspace can ask the server to render the history list again.
    */
   onAnswerDelivered?: () => void;
+  /**
+   * The longest question search accepts (#681), sent by the page because the constant's module is
+   * server code. Without it the panel applies no limit of its own and the route alone refuses.
+   */
+  maxQuestionChars?: number;
 }
 
 const PROGRESS_LABEL: Record<ProgressEvent["type"], string> = {
@@ -101,7 +107,7 @@ function newId(): string {
   return crypto.randomUUID();
 }
 
-export function ChatPanel({ experts, notice, initial, onAnswerDelivered }: ChatPanelProps) {
+export function ChatPanel({ experts, notice, initial, onAnswerDelivered, maxQuestionChars = Infinity }: ChatPanelProps) {
   const [expertKey, setExpertKey] = useState<string>(initial?.expertKey ?? experts[0]?.key ?? "");
   const [question, setQuestion] = useState("");
   const [turns, setTurns] = useState<Turn[]>(() => [...(initial?.turns ?? [])]);
@@ -114,11 +120,14 @@ export function ChatPanel({ experts, notice, initial, onAnswerDelivered }: ChatP
   // One conversation per panel: the server pins it to this tenant and this employee on insert, so a
   // reused id across tenants is refused rather than adopted.
   const conversationId = useRef<string>(initial?.conversationId ?? newId());
+  const limitId = useId();
+  const length = questionLength(question);
+  const tooLong = length > maxQuestionChars;
 
   const ask = useCallback(async () => {
     const typed = question;
     const text = typed.trim();
-    if (text.length === 0 || busy) return;
+    if (text.length === 0 || tooLong || busy) return;
     setBusy(true);
     setError(null);
     // Emptied first, so the same words for the next reply are a change and are announced again.
@@ -134,7 +143,7 @@ export function ChatPanel({ experts, notice, initial, onAnswerDelivered }: ChatP
     setQuestion("");
     // Until the stream opens the panel cannot tell whether the question was kept (the server stores
     // it before starting the run, so a later 503 may leave it saved), so every failure before that
-    // hands the employee's words back rather than making them retype up to 32,000 characters. The
+    // hands the employee's words back rather than making them retype a long question. The
     // box is disabled while busy, so nothing newer can be overwritten.
     const giveBack = () => setQuestion(typed);
 
@@ -227,9 +236,9 @@ export function ChatPanel({ experts, notice, initial, onAnswerDelivered }: ChatP
     } finally {
       setBusy(false);
     }
-  }, [busy, expertKey, initial, onAnswerDelivered, question]);
+  }, [busy, expertKey, initial, onAnswerDelivered, question, tooLong]);
 
-  const canAsk = useMemo(() => expertKey.length > 0 && question.trim().length > 0 && !busy, [busy, expertKey, question]);
+  const canAsk = useMemo(() => expertKey.length > 0 && length > 0 && !tooLong && !busy, [busy, expertKey, length, tooLong]);
 
   return (
     <section className={styles.panel} aria-label="Ask an expert">
@@ -252,22 +261,38 @@ export function ChatPanel({ experts, notice, initial, onAnswerDelivered }: ChatP
         </label>
         <label className={styles.field}>
           <span className={styles.label}>Question</span>
+          {/* No `maxLength`: the browser would cut a long paste without saying so (#681). */}
           <textarea
             value={question}
             onChange={(event) => setQuestion(event.target.value)}
             rows={3}
-            maxLength={32000}
             placeholder="Ask about the documents you have access to."
             disabled={busy}
+            aria-invalid={tooLong || undefined}
+            aria-describedby={tooLong ? `${limitId}-message ${limitId}-count` : undefined}
           />
         </label>
+        {/* The count changes with every key, so it is not in a live region. The fixed sentence in the
+            status region below is announced once, when the limit is passed. */}
+        {tooLong && (
+          <p id={`${limitId}-count`} className={styles.error}>
+            {formatCharacters(length)} of {formatCharacters(maxQuestionChars)} characters
+          </p>
+        )}
         <button type="submit" disabled={!canAsk}>
           {busy ? "Working…" : "Ask"}
         </button>
         {notice !== undefined && <p className={styles.notice}>{notice}</p>}
         {/* #659: mounted before any error. Errors are kept out of the polite announcer below, so a
             region inserted with its text could leave a failed ask unannounced. */}
-        <LiveStatus>{error !== null ? <p className={styles.error}>{error}</p> : null}</LiveStatus>
+        <LiveStatus>
+          {tooLong && (
+            <p id={`${limitId}-message`} className={styles.error}>
+              {questionTooLongMessage(maxQuestionChars)}
+            </p>
+          )}
+          {error !== null ? <p className={styles.error}>{error}</p> : null}
+        </LiveStatus>
       </form>
 
       <p className={styles.announcer} aria-live="polite" aria-atomic="true">
@@ -404,9 +429,9 @@ function answerStatusLabel(status: Answer["status"]): string {
     case "answered":
       return "Answered from your documents";
     case "partial":
-      return "Partly answered — some of it was withheld";
+      return "Partly answered: see the notes below";
     case "refused":
-      return "No answer: the documents you may read do not cover this";
+      return "No answer that could be verified";
     case "unavailable":
       return "Not available just now";
   }

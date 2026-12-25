@@ -304,6 +304,97 @@ describe("a read parses the row the database actually stores", () => {
     expect(history.value.messages[1]?.run?.corpusGenerations).toEqual([]);
   });
 
+  it("a withheld answer's history row loads with a null bodyText, and the stored summary is not kept (#555)", async () => {
+    const withheldRun = {
+      id: RUN_ID,
+      status: "answered",
+      answerStatus: "answered",
+      dataClass: "client_confidential",
+      policyRevision: 1,
+      expertVersions: ["synthetic-expert-v1"],
+      corpusGenerations: [1],
+      asOf: "2026-11-13 09:00:00+00",
+      withheld: true,
+      answer: null,
+      userMessageId: "4a010000-0000-4000-8000-000000000001",
+    };
+    const history = (assistantBody: string | null) => ({
+      conversation: {
+        id: uuid,
+        expertKey: "gpr-field-officer",
+        projectId: null,
+        status: "open",
+        createdAt: "2026-11-13 09:00:00+00",
+        lastActivityAt: "2026-11-13 09:00:01+00",
+      },
+      messages: [
+        {
+          id: "4a010000-0000-4000-8000-000000000001",
+          role: "user",
+          seq: 0,
+          bodyText: "Which grid was surveyed twice?",
+          dataClass: "internal",
+          createdAt: "2026-11-13 09:00:00+00",
+          runId: null,
+          run: null,
+        },
+        {
+          id: "4a020000-0000-4000-8000-000000000001",
+          seq: 1,
+          role: "assistant",
+          bodyText: assistantBody,
+          dataClass: "client_confidential",
+          createdAt: "2026-11-13 09:00:01+00",
+          runId: RUN_ID,
+          run: withheldRun,
+        },
+      ],
+    });
+    const { store } = storeFor([
+      { status: 200, body: JSON.stringify(history(null)) },
+      { status: 200, body: JSON.stringify(history("Synthetic withheld summary.")) },
+      {
+        status: 200,
+        body: JSON.stringify({
+          ...history(null),
+          messages: [{ ...history(null).messages[0], bodyText: null }],
+        }),
+      },
+      {
+        status: 200,
+        body: JSON.stringify({
+          ...history(null),
+          messages: [{ ...history(null).messages[1], run: { ...withheldRun, withheld: false } }],
+        }),
+      },
+    ]);
+
+    const nulled = await store.loadConversation(context, { conversationId: uuid });
+    expect(nulled.ok).toBe(true);
+    if (!nulled.ok) return;
+    expect(nulled.value.messages[0]?.bodyText).toBe("Which grid was surveyed twice?");
+    expect(nulled.value.messages[1]?.bodyText).toBeNull();
+    expect(nulled.value.messages[1]?.run?.withheld).toBe(true);
+
+    // A database that still sends the summary of a withheld answer does not get it through the store.
+    const leaked = await store.loadConversation(context, { conversationId: uuid });
+    expect(leaked.ok).toBe(true);
+    if (!leaked.ok) return;
+    expect(leaked.value.messages[1]?.bodyText).toBeNull();
+
+    // A null bodyText on the member's own question is not a withheld answer: it is malformed.
+    const question = await store.loadConversation(context, { conversationId: uuid });
+    expect(question.ok).toBe(false);
+    if (question.ok) return;
+    expect(question.kind).toBe("backend");
+
+    // So is a null bodyText on an answer that is not withheld.
+    const answer = await store.loadConversation(context, { conversationId: uuid });
+    expect(answer.ok).toBe(false);
+    if (answer.ok) return;
+    expect(answer.kind).toBe("backend");
+  });
+
   it("a completed refusal with no corpus generation reads back by run id too", async () => {
     const refused = refusedAnswer(RUN_ID, "Nothing in the documents you are allowed to read answers this.");
     const { store } = storeFor([

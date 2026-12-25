@@ -24,7 +24,8 @@ sees received / processing / needs review / ready / failed — never a claim tha
 "taught" an agent (plan §7.2).
 
 - **Capture** (F09/F10): server-issued object key, hash verified, immutable version row and the
-  outbox event committed in the same transaction.
+  outbox event committed in the same transaction. A Word or Excel file with more than 16 MiB of XML and
+  relationship parts is refused here as `text_too_large` ([ADR-0026](../decisions/0026-extraction-memory-limits.md)).
 - **Extract** (F12/F32): digital PDF text layer, DOCX, XLSX and form JSON run in the bounded
   cloud worker; scans, images and PDFs that fail the text-layer quality check go to the local-box
   pull worker. Locators (page/section/table/row) and OCR confidence are metadata, and a failed
@@ -94,6 +95,9 @@ replayed or stale message cannot process another tenant's object or resurrect a 
 - `executor: local_box` is valid **only** for `extract`: inference and OCR are separate
   processes on the box, and OCR load must not starve chat (§13).
 - `dataClass: restricted` cannot be enqueued in M1 (§12.4). Lifting that needs an ADR.
+- Raising a collection's class raises its queued, leased and running jobs in the same transaction, and
+  aborts none. A lease, a completion and the next stage use the higher class of the job and its version
+  (#536).
 - Workers hold no database credentials and no employee session; they use job-scoped server
   interfaces (§13).
 

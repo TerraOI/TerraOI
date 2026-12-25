@@ -2,7 +2,7 @@ import v8 from "node:v8";
 import { describe, expect, it } from "vitest";
 
 import { ascii, buildSyntheticPdf, deflateZlib } from "./fixtures";
-import { extractPdfTextLayer, tidyShownText } from "./pdf-text-extract";
+import { DEFAULT_EXTRACTION_LIMITS, extractPdfTextLayer, isWordPiece, tidyShownText } from "./pdf-text-extract";
 
 // What a hostile or merely unusual document must not do to the text a page yields: cost quadratic
 // time, lose pages or lines without a note, or put a character no PDF byte can be into a chunk body
@@ -309,7 +309,9 @@ describe("one string that is the whole of a page's content is held as flat text"
     const bytes = await buildSyntheticPdf({ pages: [{ content: `BT ${string} Tj ET`, compressed: true }] });
     let result: Extraction | undefined;
     const growth = await peakHeapGrowth(async () => {
-      result = await extractPdfTextLayer(bytes);
+      // Past the text budget (#865), which would fail the page after the strings this measures were read,
+      // and the page stream limit (#614), which the hex string's 16 MiB of digits pass by a few bytes.
+      result = await extractPdfTextLayer(bytes, { maxTextChars: 2 * CHARS, maxPageChars: 2 * CHARS, maxPageStreamBytes: 3 * CHARS });
     });
     expect(result?.outcome).toBe(outcome);
     expect(growth).toBeLessThan(200 * 1024 * 1024);
@@ -432,5 +434,391 @@ describe("a comment is white space in /Contents and /Kids (ISO 32000-1 §7.2.3)"
     expect(both).toMatchObject({ outcome: "extracted", notes: [] });
     expect(pageTexts(both)).toEqual(BOTH);
     expect(pageTexts(await extractPdfTextLayer(document(TREE, "null")))).toEqual(["1: ", "2: Page two."]);
+  });
+});
+
+describe("word gaps and baselines (#649)", () => {
+  const textOf = async (content: string): Promise<string | undefined> => (await onePage(content)).pages[0]?.text;
+  const at = "BT /F1 12 Tf 72 720 Td";
+
+  it.each([
+    ["a TeX word gap", "[(The)-333(flight)]TJ", "The flight"],
+    ["every gap of an array", "[(The)-333(flight)-333(configuration)]TJ", "The flight configuration"],
+    ["a positive kern", "[(Man)30(ual)]TJ", "Manual"],
+    ["a small negative kern", "[(cumen)-28(tation)]TJ", "cumentation"],
+    ["-199", "[(a)-199(b)]TJ", "ab"],
+    ["-200", "[(a)-200(b)]TJ", "a b"],
+    ["-199.9", "[(a)-199.9(b)]TJ", "ab"],
+    ["two offsets that add up to a gap", "[(a)-150 -150(b)]TJ", "a b"],
+    ["a gap after a space", "[(a )-333(b)]TJ", "a b"],
+    ["a gap before a space", "[(a)-333( b)]TJ", "a b"],
+    ["a gap around an empty string", "[(a)-333()-333(b)]TJ", "a b"],
+    ["a gap that opens the next array", "[(a)]TJ [-333(b)]TJ", "a b"],
+    ["a gap that ends an array", "[(a)-333]TJ 0 g (b) Tj", "a b"],
+    ["numbers that are not in a TJ array", "(a) Tj [-300 -300] -300 d -300 Tc (b) Tj", "ab"],
+    ["a gap in hex strings", "[<41>-250<42>]TJ", "A B"],
+    ["a gap at the start of a line", "[-333(a)]TJ", "a"],
+  ])("TJ offsets: %s", async (_label, shown, expected) => {
+    expect(await textOf(`${at} ${shown} ET`)).toBe(expected);
+  });
+
+  it.each([
+    ["words placed by Td", `${at} (Payload) Tj 50 0 Td (is) Tj 12.5 0 Td (12 kg) Tj ET`, "Payload is 12 kg"],
+    ["words placed by Tm", "BT 1 0 0 1 72 700 Tm (Payload) Tj 1 0 0 1 130 700 Tm (is) Tj 1 0 0 1 150 700 Tm (12 kg) Tj ET", "Payload is 12 kg"],
+    ["words in a text object each", "BT 1 0 0 1 72 700 Tm (Payload) Tj ET q 0 g BT 1 0 0 1 130 700 Tm (is) Tj ET Q BT 150 700 Td (12 kg) Tj ET", "Payload is 12 kg"],
+    ["a move beside a space", `${at} (Payload ) Tj 50 0 Td (is) Tj 12 0 Td ( ok) Tj ET`, "Payload is ok"],
+    ["an empty string before the word", `${at} (a) Tj 50 0 Td () Tj (b) Tj ET`, "a b"],
+    ["an image drawn between them", `${at} (a) Tj ET q 9 0 0 9 0 0 cm Q BT 90 720 Td (b) Tj ET`, "a b"],
+    ["a sheared (oblique) font", "BT 1 0 0.2 1 72 700 Tm (a) Tj 9 0 Td (b) Tj 1 0 0 1 99 700 Tm (c) Tj ET", "a b c"],
+    ["steps away and back, in decimals", `${at} (a) Tj 9 0.1 Td 9 0.2 Td 0 -0.3 Td (b) Tj ET`, "a b"],
+    ["no move at all", `${at} (Man) Tj /F2 12 Tf (ual) Tj ET`, "Manual"],
+  ])("one baseline is one line: %s", async (_label, content, expected) => {
+    expect(await textOf(content)).toBe(expected);
+  });
+
+  it.each([
+    ["Td", `${at} (a) Tj 0 -14 Td (b) Tj ET`],
+    ["TD, and T* by the leading it set", `${at} (a) Tj 0 -14 TD (b) Tj ET`],
+    ["Tm", "BT 1 0 0 1 72 700 Tm (a) Tj 1 0 0 1 72 686 Tm (b) Tj ET"],
+    ["Td under a scaled Tm", "BT 12 0 0 12 72 700 Tm (a) Tj 0 -1.2 Td (b) Tj ET"],
+    ["T* with no leading set", `${at} (a) Tj T* (b) Tj ET`],
+    ["T* with no leading set, then a move along the line", `${at} (a) Tj T* 9 0 Td (b) Tj ET`],
+    ["'", `${at} 14 TL (a) Tj (b) ' ET`],
+    ['"', `${at} 14 TL (a) Tj 0 0 (b) " ET`],
+    ["another text object", `${at} (a) Tj ET BT 72 706 Td (b) Tj ET`],
+    ["a cm between them", `${at} (a) Tj ET 1 0 0 1 0 -14 cm BT 90 720 Td (b) Tj ET`],
+    ["a Q that undoes a cm", `q 1 0 0 1 0 -14 cm ${at} (a) Tj ET Q BT 90 720 Td (b) Tj ET`],
+    ["a rotation", "BT 1 0 0 1 72 700 Tm (a) Tj 0 1 -1 0 90 700 Tm (b) Tj ET"],
+    ["a move along a rotated line", "BT 0 1 -1 0 72 700 Tm (a) Tj 9 0 Td (b) Tj ET"],
+    ["text turned upside down", "BT 1 0 0 1 72 700 Tm (a) Tj -1 0 0 -1 90 700 Tm (b) Tj ET"],
+    ["text drawn over the text before it", `${at} (a) Tj ET BT 72 720 Td (b) Tj ET`],
+    ["a Tm with an operand missing", `${at} (a) Tj 1 0 0 1 720 Tm (b) Tj ET`],
+    ["a Td whose number is no number", `${at} (a) Tj 9 --.- Td (b) Tj ET`],
+  ])("a new baseline, or one that cannot be compared, is a new line: %s", async (_label, content) => {
+    expect(await textOf(content)).toBe("a\nb");
+  });
+
+  it("follows the leading: a word placed on the baseline T* or ' moved to stays on that line", async () => {
+    expect(await textOf(`${at} 14 TL (a) Tj T* (b) Tj ET BT 90 706 Td (c) Tj ET`)).toBe("a\nb c");
+    expect(await textOf(`${at} (a) Tj 0 -14 TD (b) ' ET BT 90 692 Td (c) Tj ET`)).toBe("a\nb c");
+    expect(await textOf(`${at} 14 TL q 99 TL Q (a) Tj (b) ' ET BT 90 706 Td (c) Tj ET`)).toBe("a\nb c");
+  });
+
+  it("past the graphics states kept, what a Q restores compares with nothing, and a flood of q is read", async () => {
+    const nested = (depth: number): string => `${"q ".repeat(depth)}${at} (a) Tj ET Q BT 90 720 Td (b) Tj ET`;
+    expect(await textOf(nested(512))).toBe("a b");
+    expect(await textOf(nested(513))).toBe("a\nb");
+    const flood = await onePage(nested(4_000_000), true);
+    expect(flood).toMatchObject({ outcome: "extracted", notes: [], text: "a\nb" });
+  });
+});
+
+describe("shown bytes are decoded by the encoding the document names (#650)", () => {
+  const WIN = "/Encoding /WinAnsiEncoding";
+  const MAC = "/Encoding /MacRomanEncoding";
+  /** A page showing `shown`, its font dictionary holding `font`, with `objects` added to the file. */
+  const shownWith = (font: string, shown: string, objects = ""): Uint8Array => {
+    const content = `BT /F1 12 Tf 72 720 Td ${shown} Tj ET`;
+    return pdfOf(
+      CATALOG,
+      TREE.replace(" 4 0 R", ""),
+      pageObject(3, "5 0 R"),
+      `5 0 obj\n<< /Length ${content.length} >>\nstream\n${content}\nendstream\nendobj\n`,
+      `7 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Synthetic ${font} >>\nendobj\n`,
+      objects,
+    );
+  };
+  const textOf = async (font: string, shown: string, objects = ""): Promise<string> => {
+    const result = await extractPdfTextLayer(shownWith(font, shown, objects));
+    expect(result).toMatchObject({ outcome: "extracted", notes: [] });
+    return result.text;
+  };
+  const objectStream = async (inner: string, extra = ""): Promise<string> => {
+    const data = latin1(await deflateZlib(ascii(`81 0 ${inner}`)));
+    return `80 0 obj\n<< /Type /ObjStm /N 1 /First 5 /Length ${data.length} /Filter /FlateDecode${extra} >>\nstream\n${data}\nendstream\nendobj\n`;
+  };
+
+  it.each([
+    ["WinAnsi", WIN, "(operator\\222s)", "operator\u2019s"],
+    ["Mac Roman", MAC, "(operator\\325s)", "operator\u2019s"],
+    ["WinAnsi in a hex string", WIN, "<9361949620>", "\u201Ca\u201D\u2013"],
+    ["raw WinAnsi bytes", WIN, "(12 \x80 \xB1 5)", "12 \u20AC \u00B1 5"],
+    ["Mac Roman fi and fl as two letters", MAC, "(\\336nal \\337ight)", "final flight"],
+    ["Mac Roman bytes that are white space in Latin-1", MAC, "(\\240 note \\205)", "\u2020 note \u00D6"],
+    ["an escaped name", "/Encoding /WinAnsi#45ncoding", "(operator\\222s)", "operator\u2019s"],
+    ["a byte WinAnsi leaves undefined", WIN, "(a\\201b)", "a\uFFFDb"],
+    ["a byte Mac Roman leaves undefined", MAC, "(a\\360b)", "a\uFFFDb"],
+  ])("%s", async (_label, font, shown, expected) => {
+    expect(await textOf(font, shown)).toBe(expected);
+  });
+
+  it.each([
+    ["windows-1252", WIN, { 0x81: "\uFFFD", 0x8d: "\uFFFD", 0x8f: "\uFFFD", 0x90: "\uFFFD", 0x9d: "\uFFFD" }],
+    // PDF's Mac Roman has the currency sign where Mac OS later put the euro, and no Apple logo.
+    ["macintosh", MAC, { 0xdb: "\u00A4", 0xde: "fi", 0xdf: "fl", 0xf0: "\uFFFD" }],
+  ] as [string, string, Record<number, string>][])("every byte from 0x80 agrees with the platform's %s, but for those named here", async (label, font, own) => {
+    const bytes = Array.from({ length: 128 }, (_, i) => 0x80 + i);
+    const hex = bytes.map((byte) => `${byte.toString(16)}7C`).join("");
+    const expected = bytes.map((byte) => `${own[byte] ?? new TextDecoder(label).decode(Uint8Array.of(byte))}|`).join("");
+    // Letters around it keep the page under the glyph-code check.
+    expect(await textOf(font, `<41${hex}>`)).toBe(`A${expected}`);
+  });
+
+  it("reads the name from an object stream, as it does /Type0", async () => {
+    expect(await textOf("", "(operator\\222s)", await objectStream(`<< /Type /Font ${WIN} >>`))).toBe("operator\u2019s");
+  });
+
+  it.each([
+    ["both encodings", `${WIN} /Other ${MAC}`],
+    ["/Differences", "/Encoding << /BaseEncoding /WinAnsiEncoding /Differences [12 /fi] >>"],
+    ["/MacExpertEncoding", "/Encoding /MacExpertEncoding"],
+    ["a /Type3 font", `/Kind /Type3 ${WIN}`],
+    ["an escaped /Differences", "/Encoding << /Diff#65rences [12 /fi] >>"],
+  ])("%s routes the document, plain ASCII or not", async (_label, font) => {
+    expectRouted(await extractPdfTextLayer(shownWith(font, "(plain text)")), "undecoded_glyph_codes", "font_encoding_unsupported");
+    // The same names in an object stream, the file itself naming nothing.
+    const inside = await objectStream(`<< /Type /Font ${font} >>`);
+    expectRouted(await extractPdfTextLayer(shownWith("", "(plain text)", inside)), "undecoded_glyph_codes", "font_encoding_unsupported");
+  });
+
+  it("one encoding in the file and the other in an object stream routes", async () => {
+    const inside = await objectStream(`<< /Type /Font ${MAC} >>`);
+    expectRouted(await extractPdfTextLayer(shownWith(WIN, "(plain text)", inside)), "undecoded_glyph_codes", "font_encoding_unsupported");
+  });
+
+  it.each([
+    ["a high byte", "(operator\\222s)"],
+    ["a TeX ligature, 0x0C", "(\\014ight)"],
+    ["a TeX ligature at a carriage return, 0x0D", "(\\right)"],
+    ["DEL", "(a\\177)"],
+    ["a NUL", "(a\\000)"],
+    ["a tab", "(a\tb)"],
+  ])("with no encoding named, %s routes the document", async (_label, shown) => {
+    expectRouted(await extractPdfTextLayer(shownWith("", shown)), "undecoded_glyph_codes", "font_encoding_unverified");
+  });
+
+  it("with no encoding named, plain ASCII is extracted, whatever strings it does not show hold", async () => {
+    expect(await textOf("", "(\\222 not shown) /Span BDC ( !~) Tj T* (plain)")).toBe("!~\nplain");
+  });
+
+  it("an encoding named only in an object stream read after the pages is too late for other bytes, not for ASCII", async () => {
+    // Past its share of the budget the stream is inflated after the pages, which were read without it.
+    const late = await objectStream(`<< /Type /Font ${WIN} >>${" ".repeat(60_000)}`);
+    const small = { maxDecompressedBytes: 100_000 };
+    expect(await extractPdfTextLayer(shownWith("", "(plain)", late), small)).toMatchObject({ outcome: "extracted", text: "plain", notes: [] });
+    expectRouted(await extractPdfTextLayer(shownWith("", "(operator\\222s)", late), small), "undecoded_glyph_codes", "font_encoding_unverified");
+    const differences = await objectStream(`<< /Differences [12 /fi] >>${" ".repeat(60_000)}`);
+    expectRouted(await extractPdfTextLayer(shownWith(WIN, "(plain)", differences), small), "undecoded_glyph_codes", "font_encoding_unsupported");
+  });
+});
+
+describe("text drawn through a Form XObject routes the document (#651)", () => {
+  const DIRECT = "BT /F1 12 Tf 72 720 Td (Page text.) Tj ET";
+  const DRAWN = "q /Fm1 Do Q";
+  const FORM_TEXT = "BT /F1 9 Tf (Form text.) Tj ET";
+  const stream = (n: number, dict: string, data: string): string =>
+    `${n} 0 obj\n<< ${dict} /Length ${data.length} >>\nstream\n${data}\nendstream\nendobj\n`;
+  const form = (data: string, dict = "", n = 20): string => stream(n, `/Type /XObject /Subtype /Form /BBox [0 0 9 9]${dict}`, data);
+  /** Two pages of these contents, with `objects` after them. */
+  const twoPages = (first: string, second: string, ...objects: string[]): Uint8Array =>
+    pdfOf(CATALOG, TREE, pageObject(3, "5 0 R"), pageObject(4, "6 0 R"), stream(5, "", first), stream(6, "", second), ...objects);
+  const deflated = async (text: string): Promise<string> => latin1(await deflateZlib(ascii(text)));
+
+  it.each([
+    ["page two drawn through a form", DRAWN, form(FORM_TEXT)],
+    ["a page with direct and form text", `${DIRECT} ${DRAWN}`, form(FORM_TEXT)],
+    ["escaped names, and a dictionary past the 4,096-byte window", DRAWN, form(FORM_TEXT, ` /Pad (${"x".repeat(5_000)})`).replace("/Subtype /Form", "").replace(" /Length", " /Sub#74ype /F#6Frm /Length")],
+    ["a form that draws the one with the text", DRAWN, form("/Fm2 Do") + form(FORM_TEXT, "", 21)],
+    ["a filter this parser does not decode", DRAWN, form("no text here", " /Filter /LZWDecode")],
+    ["data that does not inflate", DRAWN, form("not zlib", " /Filter /FlateDecode")],
+    ["a /Length no endstream follows", DRAWN, form(`9 0 0 9 0 0 cm ${FORM_TEXT}`).replace(/\/Length \d+/, "/Length 9")],
+    ["an inline image that never ends", DRAWN, form("BI /W 1 /H 1 ID x")],
+    // Forms whose data cannot be found at all: they are as unreadable as one that does not inflate (#915 B1).
+    ["no /Length and no endstream", DRAWN, form(FORM_TEXT).replace(/ \/Length \d+/, "").replace("endstream\n", "")],
+    ["text holding endobj, after a stream object that has no endobj", DRAWN, stream(21, "", "0 0 9 9 re f").replace("endobj\n", "") + form("BT /F1 9 Tf (Form endobj text.) Tj ET")],
+    ["a comment before a stream keyword nothing ends", DRAWN, form(FORM_TEXT).replace(/ \/Length \d+/, "").replace(">>\nstream", ">> % data\nstream").replace("endstream\n", "")],
+    // §7.3.10: any value may be a reference, and what this one names is not looked up (#915 N1).
+    ["an indirect /Subtype", DRAWN, form(FORM_TEXT).replace("/Subtype /Form", "/Subtype 21 0 R") + "21 0 obj\n/Form\nendobj\n"],
+    ["an indirect /Subtype with an escaped key", DRAWN, form(FORM_TEXT).replace("/Subtype /Form", "/Sub#74ype 21 0 R") + "21 0 obj\n/Form\nendobj\n"],
+  ])("%s", async (_label, content, objects) => {
+    expectRouted(await extractPdfTextLayer(twoPages(DIRECT, content, objects)), "form_xobject_text");
+  });
+
+  it("a compressed form is inflated, and one with a predictor is not read", async () => {
+    const data = await deflated(FORM_TEXT);
+    expectRouted(await extractPdfTextLayer(twoPages(DIRECT, DRAWN, form(data, " /Filter /FlateDecode"))), "form_xobject_text");
+    const blank = await deflated("0 0 9 9 re f");
+    expect((await extractPdfTextLayer(twoPages(DIRECT, DRAWN, form(blank, " /Filter /FlateDecode")))).outcome).toBe("extracted");
+    const predicted = form(blank, " /Filter /FlateDecode /DecodeParms << /Predictor 12 >>");
+    expectRouted(await extractPdfTextLayer(twoPages(DIRECT, DRAWN, predicted)), "form_xobject_text");
+  });
+
+  it("a document whose every page is a form says so too", async () => {
+    expectRouted(await extractPdfTextLayer(twoPages(DRAWN, DRAWN, form(FORM_TEXT))), "form_xobject_text");
+  });
+
+  it.each([
+    ["a form without text", DRAWN, form("0 0 9 9 re f")],
+    ["a form that shows an empty string", DRAWN, form("BT () Tj ET")],
+    ["an image", "q 9 0 0 9 0 0 cm /Im1 Do Q", stream(20, "/Type /XObject /Subtype /Image /Width 1 /Height 1 /Filter /DCTDecode", "(Tj) Tj")],
+    ["a form with text no page draws anything through", DIRECT, form(FORM_TEXT)],
+    ["a Do inside a string", "BT (/Fm1 Do) Tj ET", form(FORM_TEXT)],
+    ["a superseded revision of the form", DRAWN, form(FORM_TEXT) + form("0 0 9 9 re f")],
+    ["an object that names /Form and is no stream", DRAWN, "20 0 obj\n<< /Subtype /Form >>\nendobj\n"],
+    ["an object with an indirect /Subtype that is no stream", DRAWN, "20 0 obj\n<< /Subtype 21 0 R >>\nendobj\n21 0 obj\n/Link\nendobj\n"],
+    ["a stream whose other entries are indirect", DRAWN, stream(20, "/Type /XObject /Subtype /Image /Width 21 0 R /Filter /DCTDecode", "(Tj) Tj")],
+  ])("%s stays extracted", async (_label, content, objects) => {
+    const result = await extractPdfTextLayer(twoPages(DIRECT, content, objects));
+    expect(result).toMatchObject({ outcome: "extracted", notes: [] });
+    expect(result.pages).toHaveLength(2);
+    expect(result.pages[0]?.text).toBe("Page text.");
+  });
+
+  it("forms inflate out of the budget the pages left: one that does not fit counts as text", async () => {
+    const blank = (n: number): Promise<string> => deflated(" ".repeat(60_000)).then((data) => form(data, " /Filter /FlateDecode", n));
+    const bytes = twoPages(DIRECT, DRAWN, await blank(20), await blank(21));
+    expect((await extractPdfTextLayer(bytes, { maxDecompressedBytes: 130_000 })).outcome).toBe("extracted");
+    expectRouted(await extractPdfTextLayer(bytes, { maxDecompressedBytes: 100_000 }), "form_xobject_text");
+    const page = await deflated(`${DRAWN}${" ".repeat(60_000)}`);
+    const spent = pdfOf(CATALOG, TREE, pageObject(3, "5 0 R"), pageObject(4, "6 0 R"), stream(5, "", DIRECT), stream(6, "/Filter /FlateDecode", page), await blank(20));
+    expect((await extractPdfTextLayer(spent, { maxDecompressedBytes: 130_000 })).outcome).toBe("extracted");
+    expectRouted(await extractPdfTextLayer(spent, { maxDecompressedBytes: 100_000 }), "form_xobject_text");
+  });
+
+  it("an object stream inflated after the pages takes from the same budget", async () => {
+    const inner = await deflated(`81 0 << /A 1 >>${" ".repeat(60_000)}`);
+    const late = stream(80, "/Type /ObjStm /N 1 /First 5 /Filter /FlateDecode", inner);
+    const blank = form(await deflated(" ".repeat(60_000)), " /Filter /FlateDecode");
+    expect((await extractPdfTextLayer(twoPages(DIRECT, DRAWN, late, blank), { maxDecompressedBytes: 200_000 })).outcome).toBe("extracted");
+    expectRouted(await extractPdfTextLayer(twoPages(DIRECT, DRAWN, late, blank), { maxDecompressedBytes: 100_000 }), "form_xobject_text");
+  });
+
+  it("reads at most 1,024 forms; one more counts as text", async () => {
+    const forms = (count: number): string[] => Array.from({ length: count }, (_, i) => form("0 0 9 9 re f", "", 100 + i));
+    expect((await extractPdfTextLayer(twoPages(DIRECT, DRAWN, ...forms(1_024)))).outcome).toBe("extracted");
+    expectRouted(await extractPdfTextLayer(twoPages(DIRECT, DRAWN, ...forms(1_025))), "form_xobject_text");
+  });
+});
+
+describe("a page stream over 16 MiB goes to the local box (#614, ADR-0026)", () => {
+  const LIMIT = 4_096;
+  const SHOWN = "BT /F1 12 Tf 72 720 Td (Torque limit is 12 Nm.) Tj ET";
+  const sized = (size: number): string => SHOWN.padEnd(size, " ");
+  const extract = async (sizes: readonly number[], compressed: boolean) =>
+    extractPdfTextLayer(await buildSyntheticPdf({ pages: sizes.map((size) => ({ content: sized(size), compressed })) }), { maxPageStreamBytes: LIMIT });
+
+  it("is 16 MiB, inside the 64 MiB total", () => {
+    expect(DEFAULT_EXTRACTION_LIMITS).toMatchObject({ maxPageStreamBytes: 16 * 1024 * 1024, maxDecompressedBytes: 64 * 1024 * 1024 });
+  });
+
+  it.each([
+    ["compressed", true],
+    ["uncompressed", false],
+  ])("reads a %s stream of exactly the limit and routes one byte more, with no pages", async (_label, compressed) => {
+    expect(await extract([LIMIT, LIMIT], compressed)).toMatchObject({ outcome: "extracted", pages: [{ page: 1 }, { page: 2 }] });
+    // The page before it was readable, and is not published without it.
+    expect(await extract([SHOWN.length, LIMIT + 1], compressed)).toEqual({ outcome: "no_text_layer", pages: [], text: "", notes: ["page_stream_too_large", "no_text_layer"] });
+  });
+
+  it("still fails a document whose streams together pass the total", async () => {
+    const bytes = await buildSyntheticPdf({ pages: [1, 2, 3].map(() => ({ content: sized(LIMIT), compressed: true })) });
+    expect(await extractPdfTextLayer(bytes, { maxPageStreamBytes: LIMIT, maxDecompressedBytes: 2 * LIMIT + 1 })).toMatchObject({ outcome: "parse_failed", pages: [], notes: ["decompression_budget_exceeded"] });
+  });
+});
+
+describe("a document whose words come out in pieces goes to the local box (#917)", () => {
+  /** Each text after a `cm` of its own, as a Mac's "Save as PDF" writes it: where one ends is unknown, so each is a line. */
+  const placed = (texts: readonly string[]): string =>
+    texts.map((text, i) => `q 1 0 0 1 ${72 + (i % 40) * 11} ${720 - Math.floor(i / 40) * 14} cm BT /F1 1 Tf 12 0 0 12 0 0 Tm (${text}) Tj ET Q`).join("\n");
+  const repeat = (count: number, ...texts: string[]): string[] => Array.from({ length: count }, (_, i) => texts[i % texts.length] as string);
+  const PIECES = ["Pa", "yl", "oa", "d", "ca", "p", "ac", "it", "y,"];
+  const WORDS = ["Payload", "capacity", "stays under 120 kg"];
+  const ROUTED = { outcome: "no_text_layer", pages: [], text: "", notes: ["words_in_pieces", "no_text_layer"] };
+  const expectKept = async (content: string, lines: number): Promise<void> => {
+    const result = await onePage(content);
+    expect(result).toMatchObject({ outcome: "extracted", notes: [] });
+    expect(result.text.split("\n")).toHaveLength(lines);
+  };
+
+  it("routes the whole document, with a note of its own and no pages", async () => {
+    const content = placed(repeat(200, ...PIECES));
+    expect(await extractPdfTextLayer(await buildSyntheticPdf({ pages: [{ content }, { content, compressed: true }] }))).toEqual(ROUTED);
+  });
+
+  it("routes text cut the way a Mac's files are, with longer bits, digits and full stops between the pieces", async () => {
+    // The opening of a real one, as the review of #936 gives it: 11 of these 21 lines are pieces beside a piece.
+    const line = "\\251 2 0 2 6 Apple I nc . All rig h t s r e s e r v ed.".split(" ");
+    expect(line).toHaveLength(21);
+    expect(await onePage(placed(line))).toEqual(ROUTED);
+    expect(await onePage(placed(repeat(630, ...line)))).toEqual(ROUTED);
+  });
+
+  it("two lines in five are pieces: routed; one fewer: kept", async () => {
+    expect(await onePage(placed([...repeat(40, ...PIECES), ...repeat(60, ...WORDS)]))).toEqual(ROUTED);
+    await expectKept(placed([...repeat(39, ...PIECES), ...repeat(61, ...WORDS)]), 100);
+  });
+
+  it("a piece counts only beside another: pairs do, single ones between longer lines do not", async () => {
+    expect(await onePage(placed(repeat(200, "rig", "h", "t", "All", "Apple")))).toEqual(ROUTED);
+    await expectKept(placed(repeat(200, "rig", "h", "All", "t")), 200);
+  });
+
+  it("a blank string between two pieces does not part them", async () => {
+    expect(await onePage(placed(repeat(200, "h", " ", "t", "rig", " ")))).toEqual(ROUTED);
+  });
+
+  it("counts the lines of all pages together", async () => {
+    const pages = (pieces: number) => [{ content: placed(repeat(pieces, ...PIECES)) }, { content: placed(repeat(100 - pieces, ...WORDS)) }];
+    expect(await extractPdfTextLayer(await buildSyntheticPdf({ pages: pages(40) }))).toEqual(ROUTED);
+    expect(await extractPdfTextLayer(await buildSyntheticPdf({ pages: pages(39) }))).toMatchObject({ outcome: "extracted", notes: [] });
+  });
+
+  it("20 lines are enough to judge by; 19 are not", async () => {
+    expect(await onePage(placed(repeat(20, ...PIECES)))).toEqual(ROUTED);
+    await expectKept(placed(repeat(19, ...PIECES)), 19);
+  });
+
+  it("a line of two characters is a piece; one of three is not", async () => {
+    expect(await onePage(placed(repeat(40, "ab")))).toEqual(ROUTED);
+    await expectKept(placed(repeat(40, "abc")), 40);
+  });
+
+  it("pieces at angles, whose places cannot be compared either, count too", async () => {
+    const content = repeat(40, ...PIECES).map((text, i) => `BT /F1 12 Tf 0 1 -1 0 72 ${100 + i * 9} Tm (${text}) Tj ET`).join("\n");
+    expect(await onePage(content)).toEqual(ROUTED);
+  });
+
+  it.each([
+    ["ordinary text, each word placed on its own", repeat(200, ...WORDS)],
+    ["a table of short numbers", Array.from({ length: 200 }, (_, i) => String((i * 7) % 100))],
+    ["short numbers with signs, units and short headers", [..."NESW", ...repeat(200, "-4", "12", ".5", "7%", "3m", "12", "8", "0")]],
+    ["a table where every number has a short unit beside it", repeat(200, "12", "kg")],
+    ["a table with one yes/no column", repeat(200, "Check the aircraft", "Y", "Check the rotor", "N")],
+    ["short codes that hold a digit", repeat(200, "A1", "B2", "C3")],
+    ["ticks and dashes", repeat(200, "-", "*", "x-", "--")],
+    ["a short document", ["To", "Al", "Re", "OK"]],
+  ])("keeps %s", async (_label, texts) => {
+    await expectKept(placed(texts), texts.length);
+  });
+
+  it("keeps a column of single letters whose lines are known to be lines", async () => {
+    const letters = repeat(80, ..."ABCDEFGH");
+    await expectKept(`BT /F1 12 Tf 14 TL 72 720 Td ${letters.map((letter) => `(${letter}) Tj T*`).join(" ")} ET`, 80);
+    // As Word writes it: each line placed in a graphics state of its own, under one matrix.
+    await expectKept(letters.map((letter, i) => `q BT /F1 12 Tf 1 0 0 1 72 ${2_000 - i * 14} Tm (${letter}) Tj ET Q`).join("\n"), 80);
+  });
+
+  it("a script written without spaces is never in pieces", () => {
+    // Such a document names a composite font and goes to the local box for that; this rule must not add to it.
+    expect(["\u6587", "\u6587\u5b57", "\u30ab\u30bf", "\u0e01"].map(isWordPiece)).toEqual([false, false, false, false]);
+    expect(["a", "ab", " ab ", "e,", "\u00e9"].map(isWordPiece)).toEqual([true, true, true, true, true]);
+    expect(["", " ", "abc", "1", "A1", "--"].map(isWordPiece)).toEqual([false, false, false, false, false, false]);
+  });
+
+  it("a document that routes for another reason keeps that reason", async () => {
+    const form = "BT /F1 9 Tf (Form text.) Tj ET";
+    const objects = `50 0 obj\n<< /Type /XObject /Subtype /Form /Length ${form.length} >>\nstream\n${form}\nendstream\nendobj\ntrailer`;
+    const pdf = latin1(await buildSyntheticPdf({ pages: [{ content: `${placed(repeat(200, ...PIECES))} /Fm1 Do` }] }));
+    expect((await extractPdfTextLayer(fromLatin1(pdf.replace("trailer", () => objects)))).notes).toEqual(["form_xobject_text", "no_text_layer"]);
   });
 });

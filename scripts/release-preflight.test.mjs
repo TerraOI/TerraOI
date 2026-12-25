@@ -832,7 +832,7 @@ describe("checkProviderSecrets: each expected provider secret that is missing (#
   });
 });
 
-// #624: an invitation is claimed on `auth.users.email_confirmed_at` alone, which proves who owns the
+// #624: an invitation claim trusts `auth.users.email_confirmed_at`, which proves who owns the
 // address only while the hosted project requires email confirmation. Every fetch here is a stub.
 describe("checkHostedAuth: the hosted project must not auto-confirm email (#624)", () => {
   const REF = "abcdefghijklmnopqrst";

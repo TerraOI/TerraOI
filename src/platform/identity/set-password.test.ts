@@ -3,8 +3,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ROUTED_HOST_HEADER } from "@/platform/tenancy/page-host";
 
+import { buildIdentityPorts, type FetchImpl } from "./adapters";
 import { issueCsrfToken, issueSessionCsrfToken } from "./csrf";
-import { issueSession } from "./session";
+import { issueSession, SESSION_COOKIE_BASE } from "./session";
+import { createUserSessionRevoker, type SessionSql } from "./session-db";
 import {
   buildSetPasswordView,
   handleSetPassword,
@@ -27,7 +29,6 @@ const NOW = 1_800_000_000;
 const HOST_A = "company1.terraoi.app";
 const C1 = "11111111-1111-4111-8111-111111111111";
 const OWNER1 = "00000000-0000-4000-8000-0000000000a1";
-const MEMBERSHIP = "55555555-5555-4555-8555-555555555555";
 const NEW_PASSWORD = "correct-horse-battery-staple";
 
 function fakeJwt(what: string, sub: string): string {
@@ -63,9 +64,14 @@ interface Harness {
   ports: SetPasswordPorts;
   store: SessionStore & { rows: Map<string, StoredSession> };
   updates: Array<{ accessToken: string; password: string }>;
-  updateResult: "updated" | "rejected";
+  updateResult: "updated" | "rejected" | "refused";
+  /** The save ends without an answer. */
   boom: boolean;
-  membershipStatus: "active" | "suspended" | null;
+  /** Every revocation call, and what each one answers in turn ("ran" once the list is used up). */
+  revocations: Array<{ userId: string; host: string; now: number }>;
+  revokeAnswers: Array<"ran" | "false" | "throw">;
+  /** Provider and revocation calls in the order they happened. */
+  order: string[];
   allowRequest: boolean;
   limiterKeys: Array<{ host: string; material: string }>;
   sessionCookie: string;
@@ -101,7 +107,9 @@ async function harness(overrides: Partial<Harness> = {}): Promise<Harness> {
     updates: [],
     updateResult: "updated",
     boom: false,
-    membershipStatus: "active",
+    revocations: [],
+    revokeAnswers: [],
+    order: [],
     allowRequest: true,
     limiterKeys: [],
     sessionCookie: `${issued.cookie.name}=${issued.cookie.value}`,
@@ -115,17 +123,20 @@ async function harness(overrides: Partial<Harness> = {}): Promise<Harness> {
     tokenCipher: () => cipher,
     tokenRefresher: () => ({ refresh: async () => null }),
     findHost: async (host) => (host === HOST_A ? { organisationId: C1, organisationStatus: "active" } : null),
-    findMembership: async () =>
-      state.membershipStatus === null
-        ? null
-        : {
-            membershipId: MEMBERSHIP,
-            status: state.membershipStatus,
-            roles: state.membershipStatus === "active" ? ["member"] : [],
-            permittedServiceKeys: [],
-            permittedProjectIds: [],
-          },
+    revokeUserSessions: async (input) => {
+      state.order.push("revoke");
+      state.revocations.push(input);
+      const answer = state.revokeAnswers.shift() ?? "ran";
+      if (answer === "throw") throw new Error(`session store down for ${input.userId}`);
+      if (answer === "false") return false;
+      // As `revoke_user_sessions_v1` does it: every live row of the user, the calling session included.
+      for (const [key, row] of state.store.rows) {
+        if (row.userId === input.userId && row.revokedAt === null) state.store.rows.set(key, { ...row, revokedAt: input.now });
+      }
+      return true;
+    },
     updatePassword: async (input) => {
+      state.order.push("update");
       if (state.boom) throw new Error("provider unavailable");
       state.updates.push(input);
       return state.updateResult;
@@ -143,6 +154,13 @@ async function harness(overrides: Partial<Harness> = {}): Promise<Harness> {
 const locationOf = (response: Response) => new URL(response.headers.get("location") as string);
 const outcomeOf = (response: Response) => locationOf(response).searchParams.get("outcome");
 
+/** After a saved password the browser keeps neither the session nor the grant. */
+function expectSignedOut(response: Response) {
+  const cookies = response.headers.getSetCookie();
+  expect(cookies.map((cookie) => cookie.split("=")[0])).toEqual([`__Host-${SESSION_COOKIE_BASE}`, `__Host-${SET_PASSWORD_GRANT_COOKIE_BASE}`]);
+  for (const cookie of cookies) expect(cookie).toMatch(/^[^=]+=;.*Max-Age=0/i);
+}
+
 async function post(input: {
   password?: string;
   confirm?: string;
@@ -150,6 +168,7 @@ async function post(input: {
   origin?: string | null;
   cookie?: string | null;
   now?: number;
+  scheme?: "http" | "https";
   configure?: (h: Harness) => void;
 } = {}) {
   const h = await harness();
@@ -172,7 +191,7 @@ async function post(input: {
   }
 
   const response = await handleSetPassword({
-    request: new Request(`https://${HOST_A}/auth/set-password`, {
+    request: new Request(`${input.scheme ?? "https"}://${HOST_A}/auth/set-password`, {
       method: "POST",
       headers,
       body: params.toString(),
@@ -269,10 +288,11 @@ describe("handleSetPassword (POST /auth/set-password)", () => {
     expect(h.limiterKeys).toHaveLength(0);
   });
 
-  it("updates the password through GoTrue with the session access token and sends an active member home", async () => {
+  it("updates the password through GoTrue with the session access token and sends the user to sign in again", async () => {
     const { response, h } = await post();
     expect(response.status).toBe(303);
-    expect(locationOf(response).pathname).toBe("/");
+    expect(response.headers.get("location")).toBe(`https://${HOST_A}/login`);
+    expectSignedOut(response);
     expect(h.updates).toHaveLength(1);
     expect(h.updates[0]?.password).toBe(NEW_PASSWORD);
     expect(h.updates[0]?.accessToken).toMatch(/^eyJ/);
@@ -285,38 +305,29 @@ describe("handleSetPassword (POST /auth/set-password)", () => {
     expect(wire.toLowerCase()).not.toContain(NEW_PASSWORD);
   });
 
-  it("a non-active membership lands on the no-access surface after a successful update", async () => {
-    const { response, h } = await post({ configure: (s) => { s.membershipStatus = null; } });
-    expect(outcomeOf(response)).toBe("not_a_member");
+  // #626: everyone signs in again after the save, and that sign-in reads the membership.
+  it("a non-active membership goes to login like everyone else after a successful update", async () => {
+    const findMembership = vi.fn(async () => null);
+    const { response, h } = await post({ configure: (s) => { Object.assign(s.ports, { findMembership }); } });
     expect(h.updates).toHaveLength(1);
+    expect(response.headers.get("location")).toBe(`https://${HOST_A}/login`);
+    expectSignedOut(response);
+    expect(findMembership).not.toHaveBeenCalled();
   });
 
-  it("a membership read that fails after a successful update never says the password was not set", async () => {
+  it("a membership read that would fail after a successful update never says the password was not set", async () => {
     const errors = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
-      const { response, h } = await post({
-        configure: (s) => {
-          s.ports = {
-            ...s.ports,
-            findMembership: async () => {
-              throw new Error("membership read failed");
-            },
-          };
-        },
+      const findMembership = vi.fn(async () => {
+        throw new Error("membership read failed");
       });
+      const { response, h } = await post({ configure: (s) => { Object.assign(s.ports, { findMembership }); } });
       expect(h.updates).toHaveLength(1);
-      // The password is saved: not the set-password form again, and not the workspace without a
-      // membership answer. Login says only that the service is unavailable, and its own gate reads
-      // membership before it routes anyone in.
       expect(response.status).toBe(303);
-      expect(locationOf(response).pathname).toBe("/login");
-      expect(outcomeOf(response)).toBe("unavailable");
-      // The grant has done its job, so it is cleared exactly as on the other post-update answers.
-      const cookies = response.headers.getSetCookie();
-      expect(cookies).toHaveLength(1);
-      expect(cookies[0]).toContain(SET_PASSWORD_GRANT_COOKIE_BASE);
-      expect(cookies[0]).toMatch(/Max-Age=0/i);
-      expect(errors.mock.calls).toEqual([["set-password failed", { host: HOST_A, step: "membership" }]]);
+      expect(response.headers.get("location")).toBe(`https://${HOST_A}/login`);
+      expectSignedOut(response);
+      expect(findMembership).not.toHaveBeenCalled();
+      expect(errors).not.toHaveBeenCalled();
     } finally {
       errors.mockRestore();
     }
@@ -363,13 +374,191 @@ describe("handleSetPassword (POST /auth/set-password)", () => {
     expect(withoutGrant.h.updates).toHaveLength(0);
   });
 
-  it("a provider rejection or outage stays on the set-password surface", async () => {
+  it("a provider that clearly refuses the save leaves the user on the set-password surface", async () => {
     const rejected = await post({ configure: (s) => { s.updateResult = "rejected"; } });
     expect(locationOf(rejected.response).pathname).toBe(SET_PASSWORD_PATH);
     expect(outcomeOf(rejected.response)).toBe("rejected");
 
-    const boom = await post({ configure: (s) => { s.boom = true; } });
-    expect(outcomeOf(boom.response)).toBe("unavailable");
+    const refused = await post({ configure: (s) => { s.updateResult = "refused"; } });
+    expect(locationOf(refused.response).pathname).toBe(SET_PASSWORD_PATH);
+    expect(outcomeOf(refused.response)).toBe("unavailable");
+  });
+});
+
+// #626: until the new password is saved the old one still signs in, so the revocation done when the
+// link was opened is not enough. It runs again once the password is saved, and takes this session too.
+describe("set-password revokes every session once the password is, or may be, saved (#626, #916)", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  /** The session that opened the link, plus one started with the old password before the save. */
+  async function withLaterSession() {
+    const h = await harness();
+    await issueSession({
+      userId: OWNER1,
+      host: HOST_A,
+      tokens: { accessToken: fakeJwt("later", OWNER1), refreshToken: fakeJwt("later-refresh", OWNER1), expiresAt: NOW + 3600 },
+      store: h.store,
+      cipher: createTokenCipher(CIPHER),
+      now: NOW,
+      secureTransport: true,
+    });
+    return h;
+  }
+
+  async function submit(configure: (h: Harness) => void = () => {}) {
+    const opened = await withLaterSession();
+    const { response, h } = await post({
+      cookie: `${opened.sessionCookie}; ${opened.grantCookie}`,
+      configure: (s) => {
+        s.store = opened.store;
+        configure(s);
+      },
+    });
+    const live = [...h.store.rows.values()].filter((row) => row.revokedAt === null).length;
+    expect(h.store.rows.size).toBe(2);
+    return { response, h, live };
+  }
+
+  it("a session created between opening the link and saving is revoked, and so is the one that saved", async () => {
+    const { response, h, live } = await submit();
+    expect(h.order).toEqual(["update", "revoke"]);
+    expect(h.revocations).toEqual([{ userId: OWNER1, host: HOST_A, now: NOW }]);
+    expect(live).toBe(0);
+    expect(response.headers.get("location")).toBe(`https://${HOST_A}/login`);
+    expectSignedOut(response);
+  });
+
+  it.each([
+    ["rejected", (s: Harness) => { s.updateResult = "rejected"; }],
+    ["unavailable", (s: Harness) => { s.updateResult = "refused"; }],
+  ] as const)("a password update that ends as %s revokes nothing further", async (outcome, configure) => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { response, h, live } = await submit(configure);
+    expect(h.order).toEqual(["update"]);
+    expect(live).toBe(2);
+    expect(locationOf(response).pathname).toBe(SET_PASSWORD_PATH);
+    expect(outcomeOf(response)).toBe(outcome);
+    expect(response.headers.getSetCookie()).toHaveLength(0);
+  });
+
+  it.each(["throw", "false"] as const)("a revocation that fails once (%s) is retried, and then the reset is complete", async (answer) => {
+    const { response, h, live } = await submit((s) => { s.revokeAnswers = [answer]; });
+    expect(h.order).toEqual(["update", "revoke", "revoke"]);
+    expect(live).toBe(0);
+    expect(response.headers.get("location")).toBe(`https://${HOST_A}/login`);
+    expectSignedOut(response);
+  });
+
+  it.each(["throw", "false"] as const)("a revocation that fails twice (%s) is logged and never reported as success", async (answer) => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { response, h } = await submit((s) => { s.revokeAnswers = [answer, answer]; });
+    expect(h.order).toEqual(["update", "revoke", "revoke"]);
+    expect(response.headers.get("location")).toBe(`https://${HOST_A}/login?outcome=unavailable`);
+    // Without the session cookie cleared, login would send this still-live session on to "/".
+    expectSignedOut(response);
+    // The whole line: no user id, address, token or database message.
+    expect(errors.mock.calls).toEqual([["set-password failed", { host: HOST_A, step: "session_revocation" }]]);
+  });
+
+  // #916: the password may have been saved, so this ends like a save, but never says which it was.
+  it.each([
+    ["at once", [], ["update", "revoke"]],
+    ["on the retry", ["throw"], ["update", "revoke", "revoke"]],
+  ] as const)("a save with no clear answer signs the user out everywhere (revocation runs %s)", async (_when, answers, order) => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { response, h, live } = await submit((s) => { s.boom = true; s.revokeAnswers = [...answers]; });
+    expect(h.order).toEqual(order);
+    expect(live).toBe(0);
+    expect(response.headers.get("location")).toBe(`https://${HOST_A}/login?outcome=unavailable`);
+    expectSignedOut(response);
+    expect(errors.mock.calls).toEqual([["set-password failed", { host: HOST_A, step: "updatePassword" }]]);
+  });
+
+  it("a save with no clear answer whose revocation fails twice logs both and still clears the cookies", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { response, h } = await submit((s) => { s.boom = true; s.revokeAnswers = ["throw", "false"]; });
+    expect(h.order).toEqual(["update", "revoke", "revoke"]);
+    expect(response.headers.get("location")).toBe(`https://${HOST_A}/login?outcome=unavailable`);
+    expectSignedOut(response);
+    expect(errors.mock.calls).toEqual([
+      ["set-password failed", { host: HOST_A, step: "updatePassword" }],
+      ["set-password failed", { host: HOST_A, step: "session_revocation" }],
+    ]);
+  });
+
+  // The real adapter decides which Supabase answers are clear, so these go through it.
+  const status = (code: number): FetchImpl => async () => ({ ok: code < 300, status: code, json: async () => ({}), text: async () => "{}" });
+  const fails = (error: Error): FetchImpl => async () => { throw error; };
+  const LOGIN_UNAVAILABLE = "/login?outcome=unavailable";
+  const FORM_REJECTED = `${SET_PASSWORD_PATH}?outcome=rejected`;
+  const FORM_UNAVAILABLE = `${SET_PASSWORD_PATH}?outcome=unavailable`;
+
+  it.each([
+    ["a timeout", fails(new DOMException("timed out", "TimeoutError")), LOGIN_UNAVAILABLE, 0],
+    ["a network error", fails(new TypeError("fetch failed")), LOGIN_UNAVAILABLE, 0],
+    ["a 500", status(500), LOGIN_UNAVAILABLE, 0],
+    ["a 503", status(503), LOGIN_UNAVAILABLE, 0],
+    ["a 504", status(504), LOGIN_UNAVAILABLE, 0],
+    ["a 400", status(400), FORM_REJECTED, 2],
+    ["a 422", status(422), FORM_REJECTED, 2],
+    // Not named by the ruling: as before it.
+    ["a 302", status(302), FORM_UNAVAILABLE, 2],
+    ["a 401", status(401), FORM_UNAVAILABLE, 2],
+    ["a 403", status(403), FORM_UNAVAILABLE, 2],
+    ["a 429", status(429), FORM_UNAVAILABLE, 2],
+  ] as const)("%s from Supabase goes to the right page with the right sessions left", async (_what, fetchImpl, target, liveAfter) => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { updatePassword } = buildIdentityPorts(
+      { SUPABASE_URL: "https://synthetic.supabase.co", SUPABASE_ANON_KEY: "synthetic-anon-publishable-key" },
+      { fetchImpl },
+    );
+    const { response, live } = await submit((s) => { s.ports = { ...s.ports, updatePassword }; });
+    expect(response.headers.get("location")).toBe(`https://${HOST_A}${target}`);
+    expect(live).toBe(liveAfter);
+    if (liveAfter === 0) expectSignedOut(response);
+    else expect(response.headers.getSetCookie()).toHaveLength(0);
+  });
+
+  it("revokes before it builds the cleared cookies, which throw on an http: request", async () => {
+    const h = await harness();
+    await expect(
+      post({
+        scheme: "http",
+        cookie: `${h.sessionCookie}; ${h.grantCookie}`,
+        configure: (s) => { s.store = h.store; s.ports = { ...s.ports, revokeUserSessions: async (input) => { h.revocations.push(input); return true; } }; },
+      }),
+    ).rejects.toThrow(/cookie/);
+    expect(h.revocations).toHaveLength(1);
+  });
+
+  it("without the revocation port the password is not changed, and the user can try again", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { response, h, live } = await submit((s) => { s.ports = { ...s.ports, revokeUserSessions: undefined }; });
+    expect(h.order).toEqual([]);
+    expect(live).toBe(2);
+    // Not login: it would send this live session on to "/", as if the password had changed.
+    expect(response.headers.get("location")).toBe(`https://${HOST_A}${SET_PASSWORD_PATH}?outcome=unavailable`);
+    expect(response.headers.getSetCookie()).toHaveLength(0);
+    expect(errors.mock.calls).toEqual([["set-password refused", { host: HOST_A, step: "session_revocation", reason: "unwired" }]]);
+  });
+
+  it("with the SESSION_DB-wired port, it calls revoke_user_sessions_v1 with the session's user and the routed host", async () => {
+    const sent: Array<{ text: string; values: unknown[] }> = [];
+    const sql = (async (strings: TemplateStringsArray, ...values: unknown[]) => {
+      sent.push({ text: strings.join("?"), values });
+      return [{ ran: true }];
+    }) as SessionSql;
+    sql.end = async () => undefined;
+    const { response, h } = await submit((s) => {
+      s.ports = { ...s.ports, revokeUserSessions: createUserSessionRevoker({ openSql: () => sql }) ?? undefined };
+    });
+    expect(h.updates).toHaveLength(1);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.text).toContain("toi_identity.revoke_user_sessions_v1(");
+    expect(sent[0]?.values.slice(0, 2)).toEqual([OWNER1, HOST_A]);
+    expect(response.headers.get("location")).toBe(`https://${HOST_A}/login`);
   });
 });
 
@@ -401,7 +590,7 @@ describe("set-password after the recovery grant has run out", () => {
   it("after 14 minutes the form is shown and the password is saved", async () => {
     expect((await viewAt(14, "both")).kind).toBe("form");
     const { response, h } = await post({ configure: (s) => { s.ports = at(s, 14); } });
-    expect(locationOf(response).pathname).toBe("/");
+    expect(response.headers.get("location")).toBe(`https://${HOST_A}/login`);
     expect(h.updates).toHaveLength(1);
   });
 

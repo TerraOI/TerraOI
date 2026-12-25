@@ -559,7 +559,7 @@ function isPublishableKey(key) {
 
 /**
  * Whether the hosted project confirms an email address without mailing it (#624). An invitation claim
- * trusts `auth.users.email_confirmed_at` (ADR-0003 §3c), so it is safe only while this is off.
+ * trusts `auth.users.email_confirmed_at` (ADR-0003 §3c), which proves who owns the address only while this is off.
  *
  * Supabase Auth reports it as `mailer_autoconfirm` on its public settings endpoint:
  * https://github.com/supabase/auth/blob/master/internal/api/settings.go and `/settings` in that

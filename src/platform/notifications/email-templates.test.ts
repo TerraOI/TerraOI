@@ -73,6 +73,10 @@ function withoutRoutingHost(value: string): string {
   return value.split(TENANT_HOST).join("");
 }
 
+const INVITATION_TOKEN = "invitation-token-0123456789-abcdefghijklmno";
+/** An invitation has no link without its token; the other surfaces need nothing. */
+const inputFor = (surface: EmailSurface) => (surface === "invite" ? { invitationToken: INVITATION_TOKEN } : {});
+
 const MODES: readonly BrandMode[] = ["terraoi", "powered", "customer"];
 const TABLE = MODES.flatMap((mode) => EMAIL_SURFACES.map((surface) => [mode, surface] as const));
 
@@ -90,7 +94,7 @@ describe("every mode and surface renders an email the port sends", () => {
     const email = renderEmail(
       surface,
       fields,
-      surface === "magicLink" || surface === "reset" ? { linkParams: { state: "n0nce", code: "c0de" } } : {},
+      surface === "magicLink" || surface === "reset" ? { linkParams: { state: "n0nce", code: "c0de" } } : inputFor(surface),
     );
 
     const fake = transport();
@@ -132,7 +136,7 @@ describe("every mode and surface renders an email the port sends", () => {
   });
 
   it.each(EMAIL_SURFACES)("customer mode: no provider identity in the %s subject, text or HTML", (surface) => {
-    const email = renderEmail(surface, fieldsFor("customer", surface), {});
+    const email = renderEmail(surface, fieldsFor("customer", surface), inputFor(surface));
     for (const part of [email.subject, email.text, email.html]) {
       expect(withoutRoutingHost(part), surface).not.toMatch(/terraoi/i);
     }
@@ -141,7 +145,7 @@ describe("every mode and surface renders an email the port sends", () => {
   });
 
   it("customer mode logo is on the tenant origin and carries the tenant name as alt text", () => {
-    const email = renderEmail("invite", fieldsFor("customer", "invite"), {});
+    const email = renderEmail("invite", fieldsFor("customer", "invite"), inputFor("invite"));
     expect(email.html).toContain(`src="https://${TENANT_HOST}/brand-assets/1/company1-logo.svg"`);
     expect(email.html).toContain('alt="Company1"');
   });
@@ -162,7 +166,7 @@ describe("every mode and surface renders an email the port sends", () => {
 describe("links come only from the brand origin plus a fixed path per surface", () => {
   it("the path table is fixed and every path is absolute on the origin", () => {
     expect(EMAIL_LINK_PATHS).toEqual({
-      invite: "/login",
+      invite: "/invitation",
       reset: "/auth/callback",
       magicLink: "/auth/callback",
       knowledge: "/chat",
@@ -177,6 +181,23 @@ describe("links come only from the brand origin plus a fixed path per surface", 
     const link = `https://${TENANT_HOST}/auth/callback?state=a%20b&code=x%26y%22%3Cz%3E`;
     expect(email.text).toContain(link);
     expect(email.html).toContain(`href="${link.replace(/&/g, "&amp;")}"`);
+  });
+
+  it("the invitation link carries its token after the #, where no server sees it", () => {
+    const email = renderEmail("invite", fieldsFor("customer", "invite"), inputFor("invite"));
+    const link = `https://${TENANT_HOST}/invitation#${INVITATION_TOKEN}`;
+    expect(email.text).toContain(link);
+    expect(email.html).toContain(`href="${link}"`);
+  });
+
+  it("refuses an invitation without a whole token, and a token on any other surface", () => {
+    const invite = fieldsFor("customer", "invite");
+    for (const invitationToken of [undefined, "", "short", `${INVITATION_TOKEN}&`, `${INVITATION_TOKEN.slice(1)}/`]) {
+      expect(() => renderEmail("invite", invite, { invitationToken })).toThrow(EmailTemplateError);
+    }
+    for (const surface of ["reset", "magicLink", "knowledge"] as const) {
+      expect(() => renderEmail(surface, fieldsFor("customer", surface), inputFor("invite"))).toThrow(EmailTemplateError);
+    }
   });
 
   it.each([
@@ -200,7 +221,7 @@ describe("links come only from the brand origin plus a fixed path per surface", 
       origin,
       logoUrl: null,
     };
-    expect(() => renderEmail("invite", fields, {})).toThrow(EmailTemplateError);
+    expect(() => renderEmail("invite", fields, inputFor("invite"))).toThrow(EmailTemplateError);
   });
 
   // Which tenant host is the right one is not the renderer's to know: `parseHost` classes any
@@ -212,8 +233,8 @@ describe("links come only from the brand origin plus a fixed path per surface", 
       origin: "https://company2.terraoi.app",
       logoUrl: null,
     };
-    const email = renderEmail("invite", fields, {});
-    expect(email.text).toContain("https://company2.terraoi.app/login");
+    const email = renderEmail("invite", fields, inputFor("invite"));
+    expect(email.text).toContain(`https://company2.terraoi.app/invitation#${INVITATION_TOKEN}`);
     const fake = transport();
     const result = await sendEmail(
       {
@@ -234,7 +255,7 @@ describe("links come only from the brand origin plus a fixed path per surface", 
     ["a host that only starts with the origin", `https://${TENANT_HOST}.evil.example/logo.png`],
   ])("refuses a logo on %s", (_name, logoUrl) => {
     const fields = { ...fieldsFor("customer", "invite"), logoUrl };
-    expect(() => renderEmail("invite", fields, {})).toThrow(EmailTemplateError);
+    expect(() => renderEmail("invite", fields, inputFor("invite"))).toThrow(EmailTemplateError);
   });
 
   it("escapes the logo URL, so it cannot close its attribute", () => {
@@ -242,13 +263,13 @@ describe("links come only from the brand origin plus a fixed path per surface", 
       ...fieldsFor("customer", "invite"),
       logoUrl: `https://${TENANT_HOST}/brand-assets/x" onerror="alert(1)`,
     };
-    const html = renderEmail("invite", fields, {}).html;
+    const html = renderEmail("invite", fields, inputFor("invite")).html;
     expect(html).not.toContain('" onerror="');
     expect(html).toContain("&quot; onerror=&quot;");
   });
 
   it("refuses fields built for another surface", () => {
-    expect(() => renderEmail("reset", fieldsFor("customer", "invite"), {})).toThrow(EmailTemplateError);
+    expect(() => renderEmail("reset", fieldsFor("customer", "invite"), inputFor("invite"))).toThrow(EmailTemplateError);
   });
 
   it("refuses a colour that is not a hex colour, so no style can be smuggled in", () => {
@@ -256,7 +277,7 @@ describe("links come only from the brand origin plus a fixed path per surface", 
       ...fieldsFor("customer", "invite"),
       primary: "red;background:url(https://evil.example/x)",
     };
-    expect(() => renderEmail("invite", fields, {})).toThrow(EmailTemplateError);
+    expect(() => renderEmail("invite", fields, inputFor("invite"))).toThrow(EmailTemplateError);
   });
 });
 
@@ -264,7 +285,7 @@ describe("an email is readable at phone width (#454)", () => {
   const cases = MODES.flatMap((mode) => EMAIL_SURFACES.map((surface) => ({ mode, surface })));
 
   it.each(cases)("$mode $surface: every text colour clears 4.5:1 on its background", ({ mode, surface }) => {
-    const { html } = renderEmail(surface, fieldsFor(mode, surface));
+    const { html } = renderEmail(surface, fieldsFor(mode, surface), inputFor(surface));
     const styles = [...html.matchAll(/style="([^"]*)"/g)].map((m) => m[1] as string);
     const pairs = styles.flatMap((style) => {
       const text = /(?:^|;)color:([^;]+);/.exec(style)?.[1];
@@ -278,7 +299,7 @@ describe("an email is readable at phone width (#454)", () => {
   });
 
   it.each(cases)("$mode $surface: the printed link may wrap, and the page is laid out at the device's width", ({ mode, surface }) => {
-    const { html } = renderEmail(surface, fieldsFor(mode, surface));
+    const { html } = renderEmail(surface, fieldsFor(mode, surface), inputFor(surface));
     const printed = html.split("\n").find((line) => line.includes("copy this address"));
     expect(printed).toContain("overflow-wrap:anywhere;word-break:break-word;");
     expect(html).toContain('<meta name="viewport" content="width=device-width, initial-scale=1">');
@@ -303,7 +324,7 @@ describe("tenant text is escaped in HTML, and an unresolved placeholder is refus
     for (const surface of EMAIL_SURFACES) {
       const fields = emailBrandFields(brand, surface, TENANT_HOST);
       expect(fields.fallback).toBe(false);
-      const email = renderEmail(surface, fields, {});
+      const email = renderEmail(surface, fields, inputFor(surface));
       expect(email.html).not.toContain(hostile);
       expect(email.html).not.toMatch(/<script|<img src=x|<a href="javascript/i);
       expect(email.html).toContain(
@@ -319,7 +340,7 @@ describe("tenant text is escaped in HTML, and an unresolved placeholder is refus
       ...fieldsFor("customer", "invite"),
       senderDisplayName: "<b>Company1</b>",
     };
-    const email = renderEmail("invite", fields, {});
+    const email = renderEmail("invite", fields, inputFor("invite"));
     expect(email.html).not.toContain("<b>Company1</b>");
   });
 
@@ -332,7 +353,7 @@ describe("tenant text is escaped in HTML, and an unresolved placeholder is refus
     const fields = { ...fieldsFor("customer", "invite"), [field]: value };
     let thrown: unknown;
     try {
-      renderEmail("invite", fields, {});
+      renderEmail("invite", fields, inputFor("invite"));
     } catch (error) {
       thrown = error;
     }
@@ -346,14 +367,14 @@ describe("tenant text is escaped in HTML, and an unresolved placeholder is refus
     const brand = { ...tenantBrand("customer"), displayName: "{{company}}" };
     const fields = emailBrandFields(brand, "invite", TENANT_HOST);
     expect(fields.fallback).toBe(false);
-    expect(() => renderEmail("invite", fields, {})).toThrow(EmailTemplateError);
+    expect(() => renderEmail("invite", fields, inputFor("invite"))).toThrow(EmailTemplateError);
   });
 });
 
 describe("a fallback is reported to the caller as a flag, with nothing of the tenant in it", () => {
   it.each(EMAIL_SURFACES)("an invalid brand, %s email", (surface) => {
     const fields = emailBrandFields({ ...tenantBrand("customer"), primary: "red" }, surface, TENANT_HOST);
-    const email = renderEmail(surface, fields, {});
+    const email = renderEmail(surface, fields, inputFor(surface));
     expect(email.fallback).toBe(true);
     // Nothing of the refused tenant brand rides along; only the routing host names the tenant.
     for (const part of [email.subject, email.text, email.html]) expect(withoutRoutingHost(part)).not.toMatch(/company1/i);
@@ -366,7 +387,7 @@ describe("a fallback is reported to the caller as a flag, with nothing of the te
   ])("%s falls back to an email the port still sends", async (_name, overrides) => {
     for (const surface of EMAIL_SURFACES) {
       const fields = emailBrandFields({ ...tenantBrand("customer"), ...overrides }, surface, TENANT_HOST);
-      const email = renderEmail(surface, fields, {});
+      const email = renderEmail(surface, fields, inputFor(surface));
       const fake = transport();
       const result = await sendEmail(
         { to: "member@company1.example", subject: email.subject, text: email.text, html: email.html, senderDisplayName: fields.senderDisplayName },
@@ -381,6 +402,6 @@ describe("a fallback is reported to the caller as a flag, with nothing of the te
   });
 
   it("a valid tenant brand is not a fallback", () => {
-    expect(renderEmail("invite", fieldsFor("powered", "invite"), {}).fallback).toBe(false);
+    expect(renderEmail("invite", fieldsFor("powered", "invite"), inputFor("invite")).fallback).toBe(false);
   });
 });

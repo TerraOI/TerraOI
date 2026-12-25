@@ -37,6 +37,7 @@ export type SubmissionRpcFailureKind =
   | "constraint"
   | "rejected"
   | "audience_refused"
+  | "retry_id_reused"
   | "backend_failure"
   | "not_configured";
 
@@ -59,6 +60,7 @@ export const SAFE_SUBMISSION_RPC_MESSAGE: Record<SubmissionRpcFailureKind, strin
   constraint: "That change could not be applied. The target may not exist in this workspace.",
   rejected: "The change could not be applied. It may already have been made.",
   audience_refused: "This answer cannot be saved to that audience. Choose one the cited sources allow.",
+  retry_id_reused: "This was not saved. Please submit it again as a new save.",
   backend_failure: "The service is temporarily unavailable. Please try again.",
   not_configured: "The service is temporarily unavailable. Please try again.",
 };
@@ -269,9 +271,13 @@ export function createSubmissionRpcClient(deps: SubmissionRpcDeps): SubmissionRp
         config,
       );
       if (!outcome.ok) {
-        // tenant-rpc does not surface DETAIL today, so this falls through to the existing mapping
-        // (`rejected`) until it does: never a wrong audience reason.
         if (outcome.kind === "backend_failure") {
+          // 22023 alone also means a run or a citation was refused, so the DETAIL decides (ADR-0020).
+          if (outcome.sqlstate === "22023" && outcome.detail === "retry_id_reused") {
+            return { ok: false, kind: "retry_id_reused", message: SAFE_SUBMISSION_RPC_MESSAGE.retry_id_reused };
+          }
+          // tenant-rpc does not let the audience DETAILs through today, so this falls through to the
+          // existing mapping (`rejected`) until it does: never a wrong audience reason.
           const audience = classifySubmitAudienceRefusal(outcome);
           if (audience !== undefined) return audience;
         }

@@ -8,6 +8,7 @@ import { SAFE_TENANT_RPC_MESSAGE, type FetchImpl } from "@/platform/tenancy/tena
 import {
   exportApprovedEvalCases,
   exportedCaseToEvalCaseJson,
+  exportedCasesToEvalCases,
   type ExportedEvalCase,
 } from "./export-approved-cases";
 
@@ -277,7 +278,7 @@ describe("approved_at as PostgREST sends it", () => {
   );
 });
 
-describe("exportedCaseToEvalCaseJson", () => {
+describe("exportedCaseToEvalCaseJson and exportedCasesToEvalCases", () => {
   const exported: ExportedEvalCase = {
     id: CASE_A,
     caseKey: "UAV-E001",
@@ -304,5 +305,50 @@ describe("exportedCaseToEvalCaseJson", () => {
   it("refuses origin === pilot even if a row is present (#102)", () => {
     const json = exportedCaseToEvalCaseJson({ ...exported, origin: "pilot" });
     expect(json).toBeUndefined();
+  });
+
+  const [evidence] = PAYLOAD_BODY.expectedEvidence;
+  const withEvidence = (expectedEvidence: unknown): ExportedEvalCase => ({
+    ...exported,
+    payload: { ...PAYLOAD_BODY, expectedEvidence },
+  });
+
+  it("never lets a stored quote through, and keeps the locator (ADR-0018)", () => {
+    const json = exportedCaseToEvalCaseJson(withEvidence([{ ...evidence, quotedText: "Synthetic stored quote." }]));
+    expect(JSON.stringify(json)).not.toContain("Synthetic stored quote.");
+    expect(EvalCase.parse(json).expectedEvidence).toEqual([evidence]);
+  });
+
+  it("parses what approve_eval_case_with_evidence_v1 stores", () => {
+    const row = {
+      ...withEvidence([{ ...evidence, chunkId: "81000000-0000-4000-8000-000000000001" }]),
+      payload: {
+        ...PAYLOAD_BODY,
+        dataClass: "internal",
+        projectScope: "41000000-0000-4000-8000-000000000001",
+      },
+    };
+    expect(exportedCasesToEvalCases([row]).cases).toHaveLength(1);
+  });
+
+  it("reports a row the contract refuses by key and field, without its content, and keeps the others", () => {
+    const secret = "Synthetic drafter text";
+    const result = exportedCasesToEvalCases([
+      { ...withEvidence([]), caseKey: "UAV-E002" },
+      { ...withEvidence("not a list"), caseKey: "UAV-E003" },
+      { ...withEvidence([{ ...evidence, span: { startChar: 0, endChar: 4, text: secret } }]), caseKey: "UAV-E004" },
+      { ...exported, caseKey: "UAV-E005", payload: { ...PAYLOAD_BODY, [secret]: secret } },
+      { ...exported, caseKey: "UAV-E006", origin: "pilot" },
+      exported,
+    ]);
+    expect(result.cases.map((c) => c.caseId)).toEqual(["UAV-E001"]);
+    expect(result.refused).toEqual([
+      { caseKey: "UAV-E002", expertKey: "uav-expert", fields: ["expectedEvidence"] },
+      { caseKey: "UAV-E003", expertKey: "uav-expert", fields: ["expectedEvidence"] },
+      { caseKey: "UAV-E004", expertKey: "uav-expert", fields: ["expectedEvidence"] },
+      { caseKey: "UAV-E005", expertKey: "uav-expert", fields: ["unknown field"] },
+      { caseKey: "UAV-E006", expertKey: "uav-expert", fields: ["origin"] },
+    ]);
+    expect(JSON.stringify(result.refused)).not.toContain(secret);
   });
 });

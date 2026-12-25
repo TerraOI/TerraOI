@@ -61,6 +61,20 @@ describe("createDefaultIndexChunker (T-113, F12 locators from extraction_artifac
     expect(chunks[0]?.page).toBeUndefined();
   });
 
+  it("packs a document more coarsely when it would pass the 2,000 chunks one version may hold (#534)", async () => {
+    // Two 610-character paragraphs do not fit one default chunk, so 2,100 of them are 2,100 chunks.
+    const paragraphs = Array.from({ length: 2_100 }, (_, i) => `${i} `.padEnd(610, "x"));
+    const artifacts = Array.from({ length: 21 }, (_, i) => ({
+      artifactIndex: i,
+      bodyText: paragraphs.slice(i * 100, (i + 1) * 100).join("\n\n"),
+      locator: { section: `Part ${i}` },
+    }));
+    const chunks = await createDefaultIndexChunker().chunk({ ...job, artifacts });
+    expect(chunks.length).toBeLessThanOrEqual(2_000);
+    expect(chunks.map((chunk) => chunk.text).join("\n") === paragraphs.join("\n")).toBe(true);
+    for (const chunk of chunks) expect(chunk.section).toBe(`Part ${Math.floor(Number.parseInt(chunk.text, 10) / 100)}`);
+  });
+
   it("keeps an XLSX artifact's table locator and makes up no page for it", async () => {
     const chunks = await createDefaultIndexChunker().chunk({
       ...job,
@@ -95,6 +109,15 @@ describe("createDefaultIndexChunker (T-113, F12 locators from extraction_artifac
     expect(chunks[0]).not.toHaveProperty("page");
     expect(chunks[0]).not.toHaveProperty("section");
     expect(chunks[0]).not.toHaveProperty("table");
+  });
+
+  it("marks no artifact as markdown, so a '#' line in a PDF is text and not a heading (#865 item 2)", async () => {
+    const bodyText = "Airframe summary.\n# of rotors: 4\nPayload 2 kg.";
+    const chunks = await createDefaultIndexChunker().chunk({
+      ...job,
+      artifacts: [{ artifactIndex: 0, bodyText, locator: { page: 1 } }],
+    });
+    expect(chunks.map((chunk) => [chunk.page, chunk.headings, chunk.text])).toEqual([[1, [], bodyText]]);
   });
 });
 

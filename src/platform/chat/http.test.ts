@@ -1,19 +1,27 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
+  CHUNK_ONE,
   CONVERSATION_ID,
+  RUN_ID,
   RecordingStore,
+  SOURCE_VERSION_PUBLIC,
   USER_ACCESS_TOKEN,
   catalogWith,
   contextFor,
+  packOf,
   searchReturning,
   provisionalReleases,
 } from "./chat-fixtures";
+import type { TenantContext } from "@/contracts/tenant-context";
+import type { EvidencePackEntry } from "@/platform/agents/compose";
+import { createInMemoryRunAuditStore } from "@/platform/audit/run-audit";
 import type { TenantFailureReason } from "@/platform/tenancy/resolve-tenant-context";
 import type { ChatHttpDeps, ChatSessionRead } from "./http";
 import { MAX_CHAT_BODY_BYTES, chatRequest } from "./http";
 import type { ExpertCatalog } from "./deps";
 import { STORE_MESSAGE } from "./store";
+import { MAX_QUERY_CHARS } from "@/platform/retrieval/search-corpus";
 
 /**
  * The HTTP surface (packet: "a client that posts `organisationId`, `userId`, `role` or `host` gets a
@@ -32,6 +40,10 @@ const GRANT = { expertKey: KEY, serviceKey: "uav-compliance" };
 const QUESTION = "Was grid four surveyed twice?";
 /** `ChatRequest.message.text`'s limit, written out so a change to the contract is noticed here. */
 const MAX_QUESTION_CHARS = 32_000;
+
+function asking(text: string) {
+  return body({ messages: [{ role: "user", parts: [{ type: "text", text }] }] });
+}
 
 function body(overrides: Record<string, unknown> = {}) {
   return {
@@ -85,6 +97,8 @@ interface HttpHarness {
   ) => Promise<AskResult>;
   /** How many times `session` was dialled — origin/content-type refusals must leave this at 0. */
   sessionCalls: () => number;
+  /** The context each per-request gateway was built for. */
+  gateways: TenantContext[];
   /** Whom each per-request catalog was built for. */
   catalogs: { organisationId: string; accessToken: string | null }[];
 }
@@ -94,12 +108,15 @@ function httpHarness(
     session?: () => Promise<ChatSessionRead>;
     catalog?: ExpertCatalog;
     store?: RecordingStore;
+    gatewayFor?: ChatHttpDeps["gatewayFor"];
+    packs?: EvidencePackEntry[];
   } = {},
 ): HttpHarness {
   const store = options.store ?? new RecordingStore();
   let built = 0;
   let sessions = 0;
   const catalogs: { organisationId: string; accessToken: string | null }[] = [];
+  const gateways: TenantContext[] = [];
   const sessionImpl: ChatHttpDeps["session"] =
     options.session ??
     (async () => ({ ok: true as const, context: contextFor(), accessToken: USER_ACCESS_TOKEN }));
@@ -113,12 +130,17 @@ function httpHarness(
       return options.catalog ?? catalogWith(GRANT);
     },
     loadRelease: provisionalReleases().loadRelease,
+    gatewayFor: async (context) => {
+      gateways.push(context);
+      return options.gatewayFor === undefined ? null : options.gatewayFor(context);
+    },
+    gatewayTimeoutMs: 20,
     runDeps: () => {
       built += 1;
       return {
         store,
-        search: searchReturning({ packs: [] }),
-        gateway: null,
+        search: searchReturning(options.packs === undefined ? { packs: [] } : { packs: options.packs, diagnostics: "ok" }),
+        runAudit: createInMemoryRunAuditStore(),
         // The run starts under revision 1 (`contextFor`) and nothing changes mid-run.
         recheck: async () => ({ policyRevision: 1, tenantOn: true }),
       };
@@ -129,6 +151,7 @@ function httpHarness(
     store,
     runDepsCalls: () => built,
     sessionCalls: () => sessions,
+    gateways,
     catalogs,
     ask: async (payload: unknown, init) => {
       const handled = await chatRequest(post(payload, init), deps);
@@ -222,20 +245,60 @@ describe("a posted identity is refused before anything happens", () => {
   });
 
   // The contract counts characters and the cap counts bytes, so each case fills every character the
-  // contract allows with one that costs more than a byte on the wire.
+  // contract allows with one that costs more than a byte on the wire. Search takes less than the
+  // contract does (#681), so such a question is refused for its length, never as an oversized body.
   it.each([
     ["a three-byte script", "\u6d4b", 3],
     ["characters JSON escapes to two bytes", '"', 2],
     ["characters JSON escapes to six bytes", "\u0001", 6],
-  ])("accepts the longest valid question in %s", async (_label, character, bytesEach) => {
+  ])("reads the contract's longest question in %s, and refuses it as too long for search", async (_label, character, bytesEach) => {
     const question = character.repeat(MAX_QUESTION_CHARS);
-    const payload = body({ messages: [{ role: "user", parts: [{ type: "text", text: question }] }] });
+    const payload = asking(question);
     expect(new TextEncoder().encode(JSON.stringify(payload)).length).toBeGreaterThan(MAX_QUESTION_CHARS * bytesEach);
 
     const h = httpHarness();
     const result = await h.ask(payload);
-    expect(result.status).toBe(200);
-    expect(result.runDepsCalls()).toBe(1);
+    expect(result.status).toBe(400);
+    expect(result.json.error).toBe("question_too_long");
+    expect(result.runDepsCalls()).toBe(0);
+    // The longest question search takes, in the same script, is asked.
+    const accepted = await h.ask(asking(character.repeat(MAX_QUERY_CHARS)));
+    expect(accepted.status).toBe(200);
+    expect(accepted.runDepsCalls()).toBe(1);
+  });
+
+  describe("a question longer than search accepts (#681)", () => {
+    it("asks one of exactly 2,000 characters, and stores it whole", async () => {
+      const h = httpHarness();
+      const question = "x".repeat(2000);
+      const result = await h.ask(asking(question));
+      expect(result.status).toBe(200);
+      expect(JSON.stringify(h.store.calls)).toContain(question);
+    });
+
+    it("400s one of 2,001 with the ruled message, before any session, conversation, message or run", async () => {
+      const h = httpHarness();
+      const result = await h.ask(asking("x".repeat(2001)));
+      expect(result.status).toBe(400);
+      expect(result.json).toEqual({
+        error: "question_too_long",
+        message: "Your question is too long. Shorten it to 2,000 characters or fewer.",
+      });
+      expect(h.sessionCalls()).toBe(0);
+      expect(result.runDepsCalls()).toBe(0);
+      expect(h.store.calls).toEqual([]);
+    });
+
+    it("counts as search does: the trimmed text, in UTF-16 units, over every text part", async () => {
+      const h = httpHarness();
+      expect((await h.ask(asking(` \n${"x".repeat(2000)}\n `))).status).toBe(200);
+      // An emoji is two units to search's own check, although the database counts it as one.
+      expect((await h.ask(asking("\u{1F600}".repeat(1000)))).status).toBe(200);
+      expect((await h.ask(asking("\u{1F600}".repeat(1001)))).json.error).toBe("question_too_long");
+      const halves = ["x".repeat(1000), "x".repeat(1000)].map((text) => ({ type: "text", text }));
+      // The two parts are joined with a line break, which makes 2,001.
+      expect((await h.ask(body({ messages: [{ role: "user", parts: halves }] }))).json.error).toBe("question_too_long");
+    });
   });
 
   it("413s a body one byte over the cap, and accepts one exactly at it", async () => {
@@ -321,6 +384,46 @@ describe("the per-request catalog (#297 D-2)", () => {
   it("an error that is not a catalog failure is not turned into a 503", async () => {
     const h = httpHarness({ catalog: { grants: async () => Promise.reject(new Error("synthetic bug")) } });
     await expect(h.ask(body())).rejects.toThrow("synthetic bug");
+  });
+});
+
+describe("the per-request gateway (#297 D-12)", () => {
+  const packs = [packOf(CHUNK_ONE, SOURCE_VERSION_PUBLIC, "Synthetic site note: grid four.", "internal")];
+
+  it("is built once for a turn that runs, for the session's own context", async () => {
+    const h = httpHarness();
+    expect((await h.ask(body())).status).toBe(200);
+    expect(h.gateways).toEqual([contextFor()]);
+  });
+
+  it("is never built for a suspended member, an expert that is not permitted, or a replayed run (#605)", async () => {
+    const suspended = httpHarness({ session: async () => ({ ok: false, reason: "membership_not_active" }) });
+    expect(await suspended.ask(body())).toMatchObject({ status: 403, json: { error: "membership_not_active" } });
+    const notPermitted = httpHarness({ catalog: catalogWith() });
+    expect((await notPermitted.ask(body())).status).toBe(403);
+    const store = new RecordingStore();
+    store.answers.startRun = { ok: true, value: RUN_ID };
+    const replay = httpHarness({ store });
+    expect((await replay.ask(body())).status).toBe(200);
+    expect([suspended, notPermitted, replay].map((h) => h.gateways)).toEqual([[], [], []]);
+  });
+
+  it.each<[string, NonNullable<ChatHttpDeps["gatewayFor"]>]>([
+    ["cannot be built", async () => null],
+    ["fails to build", async () => Promise.reject(new Error("sentinel-connection-detail"))],
+    ["never finishes building", () => new Promise(() => undefined)],
+  ])("one that %s gives the stored unavailable template, and nothing of the fault travels", async (_label, gatewayFor) => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const h = httpHarness({ gatewayFor, packs });
+      const result = await h.ask(body());
+      expect(result.status).toBe(200);
+      expect(result.outcome).toMatchObject({ kind: "delivered", status: "unavailable", persisted: true });
+      expect(h.store.completed).toEqual([expect.objectContaining({ status: "unavailable", claims: [] })]);
+      expect(result.text + JSON.stringify(logged.mock.calls)).not.toContain("sentinel");
+    } finally {
+      logged.mockRestore();
+    }
   });
 });
 

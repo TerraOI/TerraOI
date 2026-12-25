@@ -61,7 +61,7 @@ bounded SQL. Consequences later tables must keep:
 
 ## Lifecycle
 
-`organisations.status` moves `provisioning → active → suspended → archived/deleting`; a
+`organisations.status` (only `toi_control.activate_tenant_v1` makes the first step, [ADR-0025](../decisions/0025-tenant-activation-and-first-admin.md)) moves `provisioning → active → suspended → archived/deleting`; a
 suspended tenant produces no `TenantContext` at all (F28), so sessions, reads, model calls and
 signed-object access stop together rather than being checked surface by surface.
 

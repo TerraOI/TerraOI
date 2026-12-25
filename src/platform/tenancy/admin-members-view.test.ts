@@ -83,6 +83,7 @@ async function viewWith(
             permittedServiceKeys: [],
             permittedProjectIds: [],
           },
+    sendInvitationEmail: async () => false,
     policyRevision: async () => 1,
     adminRpc: { listInvitations } as unknown as AdminRpcClient,
   };

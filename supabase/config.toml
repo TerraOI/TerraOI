@@ -225,7 +225,7 @@ enabled = true
 # addresses. If disabled, only the new email is required to confirm.
 double_confirm_changes = true
 # If enabled, users need to confirm their email address before signing in.
-# Keep this on (#624, ADR-0003 §3c): an invitation is claimed by confirmed address alone. It sets the
+# Keep this on (#624, ADR-0003 §3c): an invitation claim trusts the confirmed address. It sets the
 # local stack only; the release preflight checks the hosted projects. Local mail arrives in Mailpit.
 enable_confirmations = true
 # If enabled, users will need to reauthenticate or have logged in recently to change their password.

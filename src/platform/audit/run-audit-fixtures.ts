@@ -1,3 +1,5 @@
+import { Answer } from "@/contracts/answer";
+
 import type { CommitRunResultInput, RunAttemptAudit } from "./run-audit";
 import type { RunAuditSql } from "./run-audit-sql";
 
@@ -7,6 +9,39 @@ export const ORG = "11111111-1111-4111-8111-111111111111";
 export const OTHER_ORG = "22222222-2222-4222-8222-222222222222";
 export const RUN = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1";
 export const CONVERSATION = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1";
+
+export const ANSWER_TEXT = "Synthetic grid four was surveyed twice.";
+export const ANSWER = Answer.parse({
+  status: "answered",
+  runId: RUN,
+  expertVersions: ["uav-expert@1"],
+  corpusGenerations: [2],
+  asOf: "2026-12-22T16:00:00.000Z",
+  summary: ANSWER_TEXT,
+  dataClass: "internal",
+  claims: [
+    {
+      id: "claim-1",
+      text: ANSWER_TEXT,
+      type: "source_fact",
+      authority: "company_procedure",
+      verificationStatus: "supported",
+      evidence: [
+        {
+          kind: "chunk",
+          sourceVersionId: "71000000-0000-4000-8000-000000000001",
+          chunkId: "81000000-0000-4000-8000-000000000001",
+          span: { startChar: 0, endChar: ANSWER_TEXT.length },
+          quotedText: ANSWER_TEXT,
+        },
+      ],
+      limitations: [],
+    },
+  ],
+  unknowns: [],
+  conflicts: [],
+  truncation: [],
+});
 
 export function attempt(overrides: Partial<RunAttemptAudit> = {}): RunAttemptAudit {
   return {
@@ -36,7 +71,7 @@ export function commitInput(overrides: Partial<CommitRunResultInput> = {}): Comm
     policyRevisionDelivered: 5,
     dataClass: "internal",
     answerStatus: "answered",
-    answerFingerprint: "sha256:synth",
+    answer: ANSWER,
     matrixRevision: "7",
     attempts: [attempt()],
     ...overrides,

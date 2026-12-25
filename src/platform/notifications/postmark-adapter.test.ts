@@ -89,6 +89,8 @@ describe("createPostmarkTransport — the documented request shape", () => {
     expect(body.TextBody).toContain(`https://${HOST}/auth/callback`);
     // §64 keeps every TerraOI message on the transactional stream.
     expect(body.MessageStream).toBe("outbound");
+    // #558: tracked links go through the provider's host, whatever the account's own setting says.
+    expect(body.TrackLinks).toBe("None");
   });
 
   it("sends ReplyTo and HtmlBody only when the message has them", async () => {

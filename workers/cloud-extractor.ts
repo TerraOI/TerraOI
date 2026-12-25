@@ -1,4 +1,5 @@
 import {
+  MAX_ARTIFACTS,
   mapDocxBlocksToArtifacts,
   mapPdfPagesToArtifacts,
   mapXlsxCellsToArtifacts,
@@ -12,7 +13,7 @@ import {
   XLSX_MEDIA,
   sniffSignature,
 } from "@/platform/knowledge/object-validator";
-import { entryText, readZipEntries } from "@/platform/knowledge/ooxml-zip";
+import { entryText, scanZipEntries } from "@/platform/knowledge/ooxml-zip";
 import { extractPdfTextLayer } from "@/platform/knowledge/pdf-text-extract";
 import { assessTextLayerQuality } from "@/platform/knowledge/text-layer-quality";
 import { extractXlsx } from "@/platform/knowledge/xlsx-extract";
@@ -48,7 +49,8 @@ function toArtifactInputs(mapped: readonly MappedArtifact[]): ArtifactInput[] {
 async function resolveZipMediaType(
   bytes: Uint8Array,
 ): Promise<{ mediaType: string; notes: string[] } | { failed: "bomb" | "unsupported"; notes: string[] }> {
-  const unzipped = await readZipEntries(bytes, MAX_DECOMPRESSED_BYTES);
+  // Only the part that names the type is kept; the extractor then reads the package itself.
+  const unzipped = await scanZipEntries(bytes, MAX_DECOMPRESSED_BYTES, (name) => name === "[Content_Types].xml");
   if (!unzipped.ok) {
     return {
       failed: unzipped.reason === "bomb" ? "bomb" : "unsupported",
@@ -56,19 +58,19 @@ async function resolveZipMediaType(
     };
   }
   const notes: string[] = [];
-  if (unzipped.entries.some((e) => /vbaProject|macros/i.test(e.name))) {
+  if (unzipped.names.some((name) => /vbaProject|macros/i.test(name))) {
     notes.push("macro_package_present_as_data");
   }
   const typesXml = entryText(unzipped.entries, "[Content_Types].xml") ?? "";
   if (
     /wordprocessingml\.document\.main\+xml/i.test(typesXml) ||
-    unzipped.entries.some((e) => e.name === "word/document.xml")
+    unzipped.names.includes("word/document.xml")
   ) {
     return { mediaType: DOCX_MEDIA, notes };
   }
   if (
     /spreadsheetml\.sheet\.main\+xml/i.test(typesXml) ||
-    unzipped.entries.some((e) => e.name.startsWith("xl/"))
+    unzipped.names.some((name) => name.startsWith("xl/"))
   ) {
     return { mediaType: XLSX_MEDIA, notes };
   }
@@ -135,6 +137,19 @@ async function extractPdf(bytes: Uint8Array): Promise<ExtractorResult> {
   return { outcome: "extracted", artifacts, notes: pdf.notes };
 }
 
+/** Notes for the other caps that leave cells or text out: work scanned, sheets, CDATA sections. */
+const XLSX_PARTIAL_NOTES = ["scan_cap_reached", "sheet_cap_reached", "cdata_cap_reached"];
+
+/**
+ * Whether a workbook must be refused because a cap left part of it out (#534). Grouping made room for
+ * workbooks the `MAX_ARTIFACTS` limit used to refuse, so above it any cap refuses. At or below it a
+ * cap other than `cell_cap_reached` stays a note on every artifact, as before.
+ */
+function isCutShort(cells: number, notes: readonly string[]): boolean {
+  if (notes.includes("cell_cap_reached")) return true;
+  return cells > MAX_ARTIFACTS && XLSX_PARTIAL_NOTES.some((note) => notes.includes(note));
+}
+
 async function extractOffice(
   bytes: Uint8Array,
   mediaType: string,
@@ -163,6 +178,7 @@ async function extractOffice(
     if (result.outcome !== "extracted" || result.cells.length === 0) {
       return unsupported(notes);
     }
+    if (isCutShort(result.cells.length, result.notes)) return unsupported(notes);
     const artifacts = toArtifactInputs(mapXlsxCellsToArtifacts(result.cells, notes));
     if (artifacts.length === 0) return unsupported(notes);
     return { outcome: "extracted", artifacts, notes };

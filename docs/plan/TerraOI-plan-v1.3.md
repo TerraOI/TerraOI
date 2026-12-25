@@ -1246,7 +1246,7 @@ The owner reviews in this repository with Claude Code using a saved review comma
 | Budget/provider | All | Full billing reconciliation UI |
 | Model chain | All (§16 v1.3 row) | none |
 | Forms/OCR | All (§16 v1.3 row) | none |
-| Operations | Provisioning, suspension, restore to an isolated environment, index rollback | Connector outage |
+| Operations | Provisioning, suspension, restore to an isolated environment | Connector outage; index rollback ([#720](https://github.com/TerraOI/TerraOI/issues/720), owner decision 2026-12-24: M1 recovers from a bad index generation by rebuilding it; T-113 builds the switch and switch-back before chat sends query vectors or any tenant gets a second generation, whichever comes first) |
 | Domain, Actions | none | DOMAIN-UAV, DOMAIN-GPR, ACTION-1 |
 
 ### 20.6 Required content of `AGENTS.md`

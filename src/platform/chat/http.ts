@@ -2,14 +2,17 @@ import { ChatRequest } from "@/contracts/chat";
 import type { TenantContext } from "@/contracts/tenant-context";
 import type { LoadExpertRelease } from "@/platform/agents/expert-release-db";
 import { readCappedBody } from "@/platform/identity/http-response";
+import { MAX_QUERY_CHARS } from "@/platform/retrieval/search-corpus";
 import { SAFE_FAILURE_MESSAGE, type TenantFailureReason } from "@/platform/tenancy/resolve-tenant-context";
 
 import type { ChatPreparation, ChatRunDeps, ChatRunOutcome } from "./run-chat";
-import { prepareChat, streamChat } from "./run-chat";
+import { prepareChat, streamChat, within } from "./run-chat";
+import { logChatRun, logChatRunFault } from "./run-log";
 import { readChatEnvelope, type EnvelopeRejection } from "./envelope";
+import { questionTooLongMessage } from "./question-limit";
 import { createFrameChannel, sseResponse } from "./stream";
 import { resolveExpertAccess, type ExpertAccess } from "./experts";
-import type { ExpertCatalog, RefusalNotice } from "./deps";
+import type { ExpertCatalog, GatewayBundle, RefusalNotice } from "./deps";
 import { ExpertCatalogUnavailable } from "./expert-catalog";
 import { STORE_MESSAGE, type StoreFailure } from "./store";
 
@@ -47,6 +50,7 @@ import { STORE_MESSAGE, type StoreFailure } from "./store";
 export const CHAT_ENVELOPE_MESSAGE: Record<EnvelopeRejection, string> = {
   invalid_envelope: "That request was not understood.",
   no_user_message: "Ask a question to get an answer.",
+  question_too_long: questionTooLongMessage(MAX_QUERY_CHARS),
   invalid_question: "That question cannot be used as sent.",
 };
 
@@ -58,6 +62,8 @@ const MAX_QUESTION_CHARS = ChatRequest.shape.message.shape.text.maxLength ?? 0;
  * question limit so every valid question fits, as `MAX_FEEDBACK_BODY_BYTES` is (PR #309 Round 1 B1):
  * at most 4 UTF-8 bytes per character, doubled as headroom for JSON escaping (a control character
  * escapes to six bytes, `\uXXXX`, which is still under 4 × 2), plus 1 KiB for the ids and keys.
+ * It stays on the contract's limit (#581), not search's lower one, so a question that is only too long
+ * is read and told so (`question_too_long`, #681) rather than refused as an oversized body.
  */
 export const MAX_CHAT_BODY_BYTES = MAX_QUESTION_CHARS * 4 * 2 + 1024;
 
@@ -69,7 +75,14 @@ export interface ChatHttpDeps {
   /** Routed host + verified session + membership, in the merged `resolveTenantContext` order. */
   session(request: Request): Promise<ChatSessionRead>;
   /** Built per verified context, so the access token in scope is the caller's and nobody else's. */
-  runDeps(context: TenantContext, accessToken: string | null): Omit<ChatRunDeps, "emit" | "grants" | "loadRelease">;
+  runDeps(context: TenantContext, accessToken: string | null): Omit<ChatRunDeps, "emit" | "grants" | "loadRelease" | "gateway">;
+  /**
+   * The gateway for this caller's run (#297 D-12), or `null` when it cannot be established, and the
+   * turn is `unavailable`. Called only for a run this request executes; nothing is kept between requests.
+   */
+  gatewayFor(context: TenantContext): Promise<GatewayBundle | null>;
+  /** How long `gatewayFor` may take; `GATEWAY_BUILD_TIMEOUT_MS` unless a test says otherwise. */
+  gatewayTimeoutMs?: number;
   /**
    * Called once per request, after `session()` (#297 D-2). Both grant reads of a turn use the one
    * catalog it returns, which reads as this caller.
@@ -83,6 +96,20 @@ export interface ChatHttpDeps {
   /** Keeps a Worker run alive after the handler returns (Cloudflare `ctx.waitUntil`). */
   waitUntil?: (task: Promise<unknown>) => void;
   maxBodyBytes?: number;
+}
+
+/** Building the gateway reads two databases. One that hangs must not hold the stream open. */
+export const GATEWAY_BUILD_TIMEOUT_MS = 5_000;
+
+/** The run's gateway. A build that fails or hangs is no gateway, never a partial or an older one. */
+async function gatewayOrNull(context: TenantContext, deps: ChatHttpDeps): Promise<GatewayBundle | null> {
+  try {
+    return await within(deps.gatewayFor(context), deps.gatewayTimeoutMs ?? GATEWAY_BUILD_TIMEOUT_MS, "gateway build timed out");
+  } catch {
+    // The error is not logged: a driver's text can carry connection detail.
+    console.error("chat gateway unavailable", { reason: "build_failed" });
+    return null;
+  }
 }
 
 /** Status by failure reason: `no_session` invites a sign-in, a tenancy refusal says 403, and an
@@ -263,20 +290,30 @@ export async function chatRequest(request: Request, deps: ChatHttpDeps): Promise
       return refused(json(403, { error: notice.key, message: notice.message }), notice.key);
     }
     const { failure } = preparation.outcome;
+    logChatRun(preparation.outcome);
     return refusedWith(json(STORE_STATUS[failure], { error: failure, message: STORE_MESSAGE[failure] }), preparation.outcome);
   }
 
   const channel = createFrameChannel();
-  const runDeps: ChatRunDeps = { ...baseDeps, emit: (frame) => channel.push(frame) };
-
-  const outcome = streamChat(input, preparation.prepared, runDeps).finally(() => {
+  const { prepared } = preparation;
+  const run = async (): Promise<ChatRunOutcome> => {
+    // A replay executes nothing (#605), so it needs no gateway.
+    const gateway = prepared.replayed ? null : await gatewayOrNull(context, deps);
+    return streamChat(input, prepared, { ...baseDeps, gateway, emit: (frame) => channel.push(frame) });
+  };
+  const outcome = run().finally(() => {
     // The channel closes whatever happened, so a fault inside the run cannot leave the employee's
     // browser waiting on a stream that will never carry an answer.
     channel.close();
   });
   // A Worker may answer the request before the run finishes; without this the run could be cut off
   // between the retrieval and the durable write, which is the worst place to be interrupted (F22).
-  deps.waitUntil?.(outcome);
+  // The run's one log record is written inside the same task, so it is not cut off either.
+  const finished = outcome.then((result) => {
+    logChatRun(result);
+    return result;
+  }, () => logChatRunFault(prepared.run));
+  deps.waitUntil?.(finished);
 
   const sse = sseResponse(channel);
   return { response: sse.response, outcome, refusedFrames: () => sse.refused.length };

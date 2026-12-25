@@ -232,7 +232,7 @@ create temp table t_versions (case_name text, source_id uuid, source_version_id 
 create temp table t_count (case_name text, n int);
 reset role;
 
-select plan(57);
+select plan(62);
 
 -- ---------------------------------------------------------------- 1-20 the shape the two rulings ask for
 select is(pg_temp.args_of('public.begin_upload_session_v1(uuid,uuid,text,text,bigint)'),
@@ -689,6 +689,50 @@ select is((select result from t_out where case_name = 'unauth_begin'), '28000',
   '57 an unauthenticated call is refused with 28000, by public.set_tenant_scope (20261105060000_tenancy_core.sql:208-210) running as the '
   || 'RPC''s own first statement: the tenant argument is real and the caller is a member, so the refusal '
   || 'can only be the missing user (#169, FAQ-0011)');
+
+-- ------------------------------------------------------------ 58-62 the reason text_too_large (#614, ADR-0026)
+-- 20261224080000_upload_reason_text_too_large.sql adds one code to the closed list, in both places it is
+-- written: the CHECK on the table and the function that records a refusal.
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+insert into t_sessions
+  select 'text_large', o_session_id, o_object_ref, o_state, o_reused
+    from public.begin_upload_session_v1('11111111-1111-4111-8111-111111111111',
+                                        '51000000-0000-4000-8000-000000000001',
+                                        't614textlarge', 'text-large.docx', null);
+insert into t_out values ('unknown_reason', pg_temp.try_outcome('11111111-1111-4111-8111-111111111111',
+  (select id from t_sessions where case_name = 'text_large'), 'quarantined', 'text_too_long'));
+insert into t_out values ('text_too_large', pg_temp.try_outcome('11111111-1111-4111-8111-111111111111',
+  (select id from t_sessions where case_name = 'text_large'), 'quarantined', 'text_too_large'));
+reset role;
+select is((select result from t_out where case_name = 'unknown_reason'), '22023',
+  '58 the list is still closed: a code that is not on it is refused by the RPC');
+select is((select result from t_out where case_name = 'text_too_large') || '/'
+       || (select state || ':' || coalesce(reason_code, '(none)') from public.knowledge_upload_sessions
+            where id = (select id from t_sessions where case_name = 'text_large')),
+  'ok/quarantined:text_too_large',
+  '59 a member''s refused upload is recorded with text_too_large, by the RPC and past the table CHECK (#614)');
+select ok(pg_temp.try_owner_sql('update public.knowledge_upload_sessions set reason_code = ''text_too_long'' '
+       || 'where id = (select id from t_sessions where case_name = ''text_large'')')
+            like '23514|%knowledge_upload_sessions_reason_code_check%',
+  '60 and the table CHECK still refuses an unknown code, even from the owner role');
+select is((select string_agg(m[1], ' ' order by m[1])
+             from pg_constraint c, regexp_matches(pg_get_constraintdef(c.oid), '''([a-z_]+)''', 'g') as m
+            where c.conrelid = 'public.knowledge_upload_sessions'::regclass
+              and c.conname = 'knowledge_upload_sessions_reason_code_check'),
+  'decompression_bomb empty_object encrypted_pdf hash_mismatch malformed_pdf object_missing scan_truncated '
+  || 'session_expired signature_mismatch size_exceeded text_too_large unsupported_type',
+  '61 the CHECK holds the eleven codes it had, and text_too_large');
+select is((select string_agg(m[1], ' ' order by m[1])
+             from regexp_matches(
+                    substring(pg_temp.prosrc_of('public.record_upload_outcome_v1(uuid,uuid,text,text)')
+                              from 'p_reason_code not in \(([^)]*)\)'),
+                    '''([a-z_]+)''', 'g') as m),
+  (select string_agg(m[1], ' ' order by m[1])
+     from pg_constraint c, regexp_matches(pg_get_constraintdef(c.oid), '''([a-z_]+)''', 'g') as m
+    where c.conrelid = 'public.knowledge_upload_sessions'::regclass
+      and c.conname = 'knowledge_upload_sessions_reason_code_check'),
+  '62 and the RPC accepts exactly the codes the CHECK does, so neither list can move alone');
 
 select * from finish();
 rollback;

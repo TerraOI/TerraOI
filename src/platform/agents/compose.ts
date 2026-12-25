@@ -22,6 +22,7 @@ import {
   type AttemptRecord,
   type GatewayDeps,
   type GatewayRunAuditMeta,
+  type GatewayUnavailableReason,
 } from "@/platform/gateway/call";
 import { selectModelRoute, type RouteDecision } from "@/platform/gateway/route";
 import {
@@ -216,6 +217,8 @@ export interface ComposeAudit {
   verifyAttempts: AttemptRecord[];
   /** A compose or verify reservation was refused by the budget ledger (#810 E2). Audit-only. */
   budgetRefused?: boolean;
+  /** Why the first compose call gave no answer, so the turn is `unavailable`. Audit-only. */
+  composeFailure?: GatewayUnavailableReason;
 }
 
 /** `Answer.summary`'s maximum length (`src/contracts/answer.ts`), in UTF-16 units as Zod counts. */
@@ -333,6 +336,9 @@ const LIMITATIONS_SENTENCE =
   "This point may have limits that are not described here.";
 const CONFLICTS_SENTENCE =
   "Sources cited in this answer may disagree with each other.";
+/** The platform's own statement, not a stand-in for model text (#923). */
+const INFERENCES_SENTENCE =
+  "Every point in this answer is an inference from the cited documents, not a direct quote.";
 
 /** One fixed sentence when the model listed anything, nothing when it did not. */
 function platformNote(listed: readonly unknown[], sentence: string): string[] {
@@ -618,6 +624,7 @@ export async function composeAnswer(
       // First pass unavailable → employee-visible unavailable. A retry that cannot compose leaves the
       // prior pass-2 refusal path (nothing survived verification) rather than renaming it.
       if (composedParsed === null) {
+        if (!composed.ok) audit.composeFailure = composed.reason;
         return {
           answer: Answer.parse({
             ...safeAnswerBase(input, dataClass),
@@ -887,7 +894,10 @@ export async function composeAnswer(
       claims,
       unknowns:
         refusal === null
-          ? platformNote(composedParsed.unknowns, UNKNOWNS_SENTENCE)
+          ? [
+              ...platformNote(composedParsed.unknowns, UNKNOWNS_SENTENCE),
+              ...(grounded ? [] : [INFERENCES_SENTENCE]),
+            ]
           : [
               "Related material was found but could not be verified into an answer.",
             ],

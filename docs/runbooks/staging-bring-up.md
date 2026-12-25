@@ -23,11 +23,11 @@ Placeholders are `<LIKE_THIS>`. Real refs, ids, passwords, keys and connection s
 | [5](#step-5-app-worker-identity-values) | App Worker identity values | 1 | Ready |
 | [6](#step-6-sign-in-rate-limiter) | Sign-in rate limiter | owner | namespace ids ([#547](https://github.com/TerraOI/TerraOI/issues/547)) |
 | [7](#step-7-pilot-inquiry-form) | Pilot inquiry form | 4 | Ready |
-| [8](#step-8-synthetic-tenants) | Synthetic tenants | 3 | Ready; activation **blocked** ([#460](https://github.com/TerraOI/TerraOI/issues/460)) |
+| [8](#step-8-synthetic-tenants) | Synthetic tenants | 3 | Ready; activation with `--activate` ([ADR-0025](../decisions/0025-tenant-activation-and-first-admin.md)) |
 | [9](#step-9-worker-credentials-and-the-storage-key) | Worker credentials and storage key | 4, 8 | Ready |
 | [10](#step-10-extraction-worker-supabase-url) | Extraction Worker Supabase URL | owner | Worker secret ([#656](https://github.com/TerraOI/TerraOI/issues/656)) |
 | [11](#step-11-microsoft-entra) | Microsoft Entra | 2 | Ready |
-| [12](#step-12-email) | Email | 1 | Ready; the app's own transport waits for code |
+| [12](#step-12-email) | Email | 1 | Ready; the app sends invitations once its three values are set |
 | [13](#step-13-local-box) | Local box | 4, 9 | Part ready |
 | [14](#step-14-claude-key) | Claude key | code | Account ready; secret name fixed, not read by a route yet |
 | [15](#step-15-github-protections) | GitHub protections | – | Ready, independent |
@@ -38,6 +38,8 @@ Placeholders are `<LIKE_THIS>`. Real refs, ids, passwords, keys and connection s
 ## Step 1: restore the Cloudflare zone
 
 **Why.** Every app deploy since 2026-12-03 fails with "Could not find zone for `terraoi.app`", so no merged app change reaches staging.
+
+**Until a deploy works, chat cannot save a "nothing found" answer on staging.** Deploys apply migrations before the Workers, and `20261224100000_answer_commit_proof.sql` stores an answer without a run-audit commit only when it is a claim-free `unavailable` ([#628](https://github.com/TerraOI/TerraOI/issues/628)). Staging has no `RUN_AUDIT_DB`, so an app Worker from before [#935](https://github.com/TerraOI/TerraOI/pull/935) has its `refused` answer rejected. The current Worker answers `unavailable` there, which is stored.
 
 **What is known** (2026-12-22, public checks). `terraoi.app` still uses Cloudflare nameservers. All three staging hosts resolve to Cloudflare and answer HTTP 523. So a zone exists somewhere and proxies those names, but no Worker route serves them. Wrangler searches for the zone **by name inside the account in `CLOUDFLARE_ACCOUNT_ID`**, using the deploy token. A zone in another account, or a token that cannot read it, gives this same error.
 
@@ -81,7 +83,7 @@ curl -sS -o /dev/null -w '%{http_code}\n' https://staging.terraoi.app/
 
    All three flows (sign-in link, password reset, Microsoft) send `https://<tenant host>/auth/callback?state=<nonce>`. [Supabase Auth](https://github.com/supabase/auth/blob/master/internal/utilities/request.go) removes only a `#fragment` before it matches, so an entry that stops at `/auth/callback` does not match. The user would then land on the Site URL with no state, and sign-in would fail. In a pattern, an unescaped `?` stands for any one character, so `\?` means a real question mark. `*` covers the nonce, which holds no `.` or `/`. **Unverified:** this comes from the source, not a live project. If the dashboard refuses the backslash, leave it out; the pattern still matches, a little more loosely.
 
-3. **Authentication → Sign In / Providers → Email:** turn **Confirm email** on, and save ([#624](https://github.com/TerraOI/TerraOI/issues/624), ADR-0003 §3c). With it off, Supabase marks an address as confirmed without mailing it, so an outsider who registers an invited person's address first receives that person's role.
+3. **Authentication → Sign In / Providers → Email:** turn **Confirm email** on, and save ([#624](https://github.com/TerraOI/TerraOI/issues/624), ADR-0003 §3c). With it off, Supabase marks an address as confirmed without mailing it, so the invitation token alone would protect that person's role from an outsider who registers the address first.
 4. Let the deploy check that setting. The command prompts for the **publishable** (anon) key from **Settings → API Keys**; never enter a secret key:
 
    ```bash
@@ -157,7 +159,7 @@ If `create role` is refused for lack of privilege, stop and record the error. Do
    | `staging-budget-db` | `budget_ledger_login` | `BUDGET_DB` | app |
    | `staging-inquiry-db` | `inquiry_writer_login` | `INQUIRY_DB` | app |
 
-2. Turn query caching off on each one. Hyperdrive caches eligible reads for 60 seconds by default. Its docs exclude queries that use `STABLE` or `VOLATILE` functions, but do not say whether that covers our own functions. A cached session read could outlive a sign-out.
+2. Turn query caching off on each one. Hyperdrive caches eligible reads for 60 seconds by default. Its docs exclude queries that use `STABLE` or `VOLATILE` functions, but do not say whether that covers our own functions. A cached session read could outlive a sign-out, and a cached switch read on `CONFIG_DB` could deliver an answer from an expert or provider that was just switched off (#811).
 
    ```bash
    pnpm exec wrangler hyperdrive list
@@ -279,14 +281,24 @@ node scripts/provision-tenant.mjs --slug company1 --host company1-staging.terrao
   --name "<SYNTHETIC_NAME>" --reason "<WHY>" --requested-by "<WHO>"
 node scripts/provision-tenant.mjs --slug company2 --host company2-staging.terraoi.app \
   --name "<SYNTHETIC_NAME>" --reason "<WHY>" --requested-by "<WHO>"
+node scripts/provision-tenant.mjs --activate --slug company1 --admin-email "<SYNTHETIC_ADMIN_1>" \
+  --reason "<WHY>" --requested-by "<WHO>"
+node scripts/provision-tenant.mjs --activate --slug company2 --admin-email "<SYNTHETIC_ADMIN_2>" \
+  --reason "<WHY>" --requested-by "<WHO>"
 unset CONTROL_PLANE_DB
 ```
 
 The string is `postgresql://control_plane_login:<PASSWORD>@<DB_HOST>:5432/postgres`. The script always verifies the server against the CA file from step 3, whatever `sslmode` the string has, and refuses to connect without that file. Rotate the password afterwards with `\password`.
 
-**Check.** Each run exits 0 and reports status `provisioning`.
+**Check.** Each provisioning run exits 0 and reports status `provisioning`. Each `--activate` run exits 0 and reports status `active`, a pending admin invitation and no members.
 
-**Blocked beyond this on [#460](https://github.com/TerraOI/TerraOI/issues/460):** nothing activates a new tenant or creates its first admin, and the app shows only the unknown-address page until then. Do not patch it with hand-written SQL.
+**The first admin.** Use a synthetic address whose inbox you can open. The script sends no email. It prints an invitation link once ([#558](https://github.com/TerraOI/TerraOI/issues/558)): do not paste it into a chat, an issue or a log. The person opens it within 7 days and signs in on that page's host, in the same browser, with exactly that address; that makes them the admin. If the link was lost, the address was wrong or the invitation expired, run `--activate` again: it prints a new link and the old one stops working. It refuses once anyone has joined the tenant.
+
+**After the first sign-in,** open the member list and check that it shows exactly the expected person, before anyone loads a document. If it does not, suspend the tenant.
+
+**Between sessions, disable the login:** as `postgres`, run `alter role control_plane_login nologin;`, and `alter role control_plane_login login;` before the next use.
+
+**To cancel an invitation,** first run `--activate` with an address you control, which revokes the earlier one, and then suspend the tenant. Suspending alone is not enough: a pending invitation can still be redeemed while the tenant is suspended.
 
 ## Step 9: worker credentials and the storage key
 
@@ -347,9 +359,11 @@ pnpm exec wrangler secret put TOI_SUPABASE_URL --config workers/wrangler.jsonc -
 
 ## Step 12: email
 
-**Ready now:** choose the sending domain, verify it with the provider, and publish SPF, DKIM and DMARC records in the `terraoi.app` zone. The merged adapter is for Postmark. Keep its server token in the password manager. **Do not set a Worker secret yet:** no code reads one. The name `POSTMARK_SERVER_TOKEN` appears only in comments.
+**Ready now:** choose the sending domain, verify it with the provider, and publish SPF, DKIM and DMARC records in the `terraoi.app` zone. The merged adapter is for Postmark. Keep its server token in the password manager. The app Worker reads three values to send invitations ([#558](https://github.com/TerraOI/TerraOI/issues/558)): the secret `POSTMARK_SERVER_TOKEN`, and `EMAIL_FROM_ADDRESS` and `EMAIL_SENDING_DOMAIN`. The address must be on that domain. Set the token with `wrangler secret put` once the domain is verified. Until all three are set, an invitation is recorded and the page says that the email was not sent.
 
-**Who sends sign-in email (owner, 2026-12-22):** for now, Supabase Auth sends the sign-in link and the password reset, through your own SMTP. The merged code already asks it to (`/auth/v1/otp`, `/auth/v1/recover`). This is an interim exception to the [#64](https://github.com/TerraOI/TerraOI/issues/64) ruling that the app sends every email.
+**Inviting fails on staging until the new app Worker is deployed.** Migration `20261224060000_invitation_token.sql` replaces `invite_member_v1` with a version that needs the token hash, and a deploy applies migrations before it deploys the Workers. That Worker deploy is blocked by the missing zone ([#396](https://github.com/TerraOI/TerraOI/issues/396), [step 1](#step-1-restore-the-cloudflare-zone)). Until it succeeds, the old Worker cannot invite a member, and no invitation can be claimed. Signing in still works for existing members.
+
+**Who sends sign-in email (owner, 2026-12-22):** for now, Supabase Auth sends the sign-in link and the password reset, through your own SMTP. The merged code already asks it to (`/auth/v1/otp`, `/auth/v1/recover`). The app itself sends only invitations. This is an interim exception to the [#64](https://github.com/TerraOI/TerraOI/issues/64) ruling that the app sends every email.
 
 **Then set up SMTP:** in Supabase, open the **Authentication** email settings, enable custom SMTP, and enter the provider's SMTP host, port and credentials and a sender address on the verified domain. Type them into the dashboard only. Without custom SMTP, Supabase's built-in sender reaches only members of the project's team, two messages an hour.
 
@@ -364,7 +378,7 @@ The box has two separate jobs (plan §13).
 - **OCR worker, outbound only.** Set `TOI_JOB_API_BASE_URL` to `https://company1-staging.terraoi.app`, `TOI_WORKER_TOKEN` to the **box** token from step 9, and `OCR_COMMAND` to the installed engine, all in the box's own secret store. See [localbox/README.md](../../localbox/README.md). Its run command needs `tsx`, which this repository does not install. Do not put Cloudflare Access in front of the staging host: the client sends no Access headers.
 - **Model server, inbound.** Create a Cloudflare Tunnel to it, and an Access application with a **service token** for staging. Record both in the password manager. The app Worker reads them as `TOI_LOCAL_BOX_BASE_URL` (the tunnel address, `https` only), `TOI_LOCAL_BOX_ACCESS_CLIENT_ID` and `TOI_LOCAL_BOX_ACCESS_CLIENT_SECRET`. No route uses them until T-117 PR-6a, so they can wait until then.
 
-**Check.** With `--once` and an empty queue, the worker prints a `no_work` line and exits 0; a missing token exits 1. A **wrong** token also looks like an empty queue, so the real proof is one leased job. For the tunnel, a request to its health path is refused without the service token.
+**Check.** With `--once` and an empty queue, the worker prints a `no_work` line and exits 0; a missing token or `OCR_COMMAND` exits 1. A **wrong** token also looks like an empty queue, so the real proof is one leased job. For the tunnel, a request to its health path is refused without the service token.
 
 **Closes** T-004 "Local box".
 
@@ -421,17 +435,20 @@ Every name that non-test code in `src/`, `workers/` and `localbox/` reads. `scri
 | `SUPABASE_ANON_KEY` | App | Secret (step 5) | Yes | [identity/adapters.ts](../../src/platform/identity/adapters.ts), [brand-source.ts](../../src/platform/branding/brand-source.ts), [chat/adapters.ts](../../src/platform/chat/adapters.ts) | As above; tenant RPCs refuse as `not_configured`. A privileged key counts as unset |
 | `IDENTITY_SESSION_KEY` | App | Secret, ≥ 32 characters | Yes | [identity/adapters.ts](../../src/platform/identity/adapters.ts) | Sign-in is `unavailable`: no CSRF token or login state can be signed |
 | `SESSION_TOKEN_KEY` | App | Secret, ≥ 32 characters | Yes | [identity/adapters.ts](../../src/platform/identity/adapters.ts) | No token cipher: the login page shows `unavailable` and no form |
-| `SESSION_TOKEN_KEY_PREVIOUS` | App | Secret, ≥ 32 characters | No, rotation only | [identity/adapters.ts](../../src/platform/identity/adapters.ts) | Normal. During a rotation, sessions sealed with the old key cannot be read |
+| `SESSION_TOKEN_KEY_PREVIOUS` | App | Secret, ≥ 32 characters | No, rotation only | [identity/adapters.ts](../../src/platform/identity/adapters.ts) | Normal. During a rotation, sessions sealed with the old key cannot be read, so keep it set for at least 8 hours ([ADR-0003 §6a](../decisions/0003-session-and-identity-carrier.md)) |
 | `SESSION_DB` | App | Hyperdrive | Yes | [identity/adapters.ts](../../src/platform/identity/adapters.ts) | No session store: nobody is signed in, and the login page shows `unavailable` |
 | `IDENTITY_RATE_LIMITER` | App | Rate limiter, declared: 5 per 60 s per email from one client IP ([#547](https://github.com/TerraOI/TerraOI/issues/547)) | Yes | [identity/adapters.ts](../../src/platform/identity/adapters.ts) | The limiter call throws and every sign-in request is `unavailable` |
 | `IDENTITY_IP_RATE_LIMITER` | App | Rate limiter, declared: 120 per 60 s per `CF-Connecting-IP`, checked first ([#547](https://github.com/TerraOI/TerraOI/issues/547)) | Yes | [identity/adapters.ts](../../src/platform/identity/adapters.ts) | The limiter call throws and every sign-in request is `unavailable` |
 | `IDENTITY_EMAIL_RATE_LIMITER` | App | Rate limiter, declared: 30 per 60 s per email across all client IPs, checked last ([#547](https://github.com/TerraOI/TerraOI/issues/547)) | Yes | [identity/adapters.ts](../../src/platform/identity/adapters.ts) | The limiter call throws and every sign-in request is `unavailable` |
 | `POSTGREST_BASE_URL` | App | Var | No, leave unset | [admin-adapters.ts](../../src/platform/tenancy/admin-adapters.ts), [forms/adapters.ts](../../src/platform/forms/adapters.ts) | Admin and forms use `SUPABASE_URL` + `/rest/v1`. When set, it receives users' access tokens |
-| `JOB_DB` | App and extraction | Hyperdrive | Yes | [job-adapters.ts](../../workers/job-adapters.ts), [mint-object-url.ts](../../workers/mint-object-url.ts), [scheduled.ts](../../workers/scheduled.ts) | App: `/api/jobs/*` answers 503. Extraction: the cron skips with `job_db_unbound`, and no object URL is minted |
+| `POSTMARK_SERVER_TOKEN` | App | Secret (step 12) | To email invitations | [invitation-email.ts](../../src/platform/tenancy/invitation-email.ts) | An invitation is recorded and the admin sees that the email was not sent |
+| `EMAIL_FROM_ADDRESS` | App | Var, **not declared**; an address on the sending domain | To email invitations | [invitation-email.ts](../../src/platform/tenancy/invitation-email.ts) | As above |
+| `EMAIL_SENDING_DOMAIN` | App | Var, **not declared**; the domain verified with the provider | To email invitations | [invitation-email.ts](../../src/platform/tenancy/invitation-email.ts) | As above |
+| `JOB_DB` | App and extraction | Hyperdrive | Yes | [job-adapters.ts](../../workers/job-adapters.ts), [mint-object-url.ts](../../workers/mint-object-url.ts), [scheduled.ts](../../workers/scheduled.ts) | App: `/api/jobs/*` answers 503. Extraction: the cron skips with `job_db_unbound`, no object URL is minted, and `/api/jobs/object-url` answers 503 |
 | `OBJECT_URL_MINT` | App | Service binding, declared | Yes | [job-adapters.ts](../../workers/job-adapters.ts) | `/api/jobs/object-url` answers 503, so the box cannot fetch a document |
 | `CONFIG_DB` | App and extraction | Hyperdrive | Extraction: for index embeddings (step 9). App: not yet, no route calls it | [gateway/bundle.ts](../../src/platform/gateway/bundle.ts) | Health observations are not stored. The provider-switch and expert-release readers, which take the same binding, refuse |
 | `BUDGET_DB` | App and extraction | Hyperdrive | Extraction: for index embeddings (step 9). App: not yet, no route calls it | [ledger-sql.ts](../../src/platform/budgets/ledger-sql.ts) | No meter: every metered model call is refused |
-| `RUN_AUDIT_DB` | App | Hyperdrive, not declared | No gateway bundle until T-117 PR-6a; chat also stores a run without a run-audit commit when no gateway is bound (#810 E3) | [production-bundle.ts](../../src/platform/gateway/production-bundle.ts), [chat/adapters.ts](../../src/platform/chat/adapters.ts) | No gateway bundle: chat answers `unavailable` (#831). With no gateway bound, the run is stored without a run-audit commit |
+| `RUN_AUDIT_DB` | App | Hyperdrive, not declared | No gateway bundle until T-117 PR-6a; chat also commits its runs here when no gateway is bound (#810 E3) | [production-bundle.ts](../../src/platform/gateway/production-bundle.ts), [chat/adapters.ts](../../src/platform/chat/adapters.ts) | No gateway bundle: chat answers `unavailable` (#831). The only answer the database stores without a run-audit commit is a claim-free `unavailable` (#628) |
 | `INQUIRY_DB` | App | Hyperdrive | For the pilot form | [site/adapters.ts](../../src/platform/site/adapters.ts) | The form answers a generic 503 |
 | `INQUIRY_RATE_LIMITER` | App | Rate limiter, declared | For the pilot form | [site/adapters.ts](../../src/platform/site/adapters.ts) | The form answers a generic 503 |
 | `INQUIRY_IP_HMAC_KEY` | App | Secret, not empty | For the pilot form | [site/adapters.ts](../../src/platform/site/adapters.ts) | The form answers a generic 503 |
@@ -450,6 +467,6 @@ Every name that non-test code in `src/`, `workers/` and `localbox/` reads. `scri
 | `TOI_DEEPSEEK_API_KEY` | App | Secret | Not yet: no route calls it until T-117 PR-6a | [production-bundle.ts](../../src/platform/gateway/production-bundle.ts) | Chat skips DeepSeek (public content only) |
 | `TOI_OPENROUTER_API_KEY` | App | Secret | Not yet: no route calls it until T-117 PR-6a | [production-bundle.ts](../../src/platform/gateway/production-bundle.ts) | Chat skips OpenRouter (public content only) |
 | `TOI_JOB_API_BASE_URL` | Box | Environment | Yes | [cli.ts](../../localbox/cli.ts), [localbox/ocr-pull.ts](../../localbox/ocr-pull.ts) | Exits 1 before any connection |
-| `OCR_COMMAND` | Box | Environment | For OCR | [box-extractor.ts](../../localbox/box-extractor.ts) | Each leased job is aborted as `unsupported_document` |
+| `OCR_COMMAND` | Box | Environment | Yes | [cli.ts](../../localbox/cli.ts), [box-extractor.ts](../../localbox/box-extractor.ts) | Exits 1 before any connection |
 
 Not in the table, on purpose: `NODE_ENV` and `TERRAOI_DEV_HOST` matter only to `next dev`; `ASSETS` and `WORKER_SELF_REFERENCE` are declared for the OpenNext adapter; `CONTROL_PLANE_DB` and `OWNER_DB_URL` are read only by owner scripts and are never bound to a Worker.
