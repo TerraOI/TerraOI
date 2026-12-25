@@ -59,7 +59,8 @@ replayed or stale message cannot process another tenant's object or resurrect a 
 - Bounded retries and the reconciler (§7.5): an expired lease is reclaimed inline by the next lease
   call for that tenant and executor; a job that has used its `max_attempts` leases moves to `failed`
   with `last_error = 'retries_exhausted'` — a state, never a deletion — and `job_api.reconciler_findings`
-  lists stuck jobs, recent failures and versions with no job row (#99).
+  lists stuck jobs, recent failures and versions with no job row (#99). The cap counts per executor: a
+  retarget sets `attempt` back to 1, so the local box gets its own five leases (#675).
 - An `index` job whose pinned embedding route is unavailable goes back to `queued` with
   `last_error = 'embedding_route_unavailable'`. It is held for five minutes through its lease pair and
   does not use up an attempt, so an outage never fails or cancels it (#552). An outage is: the provider
