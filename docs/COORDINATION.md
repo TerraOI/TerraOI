@@ -201,6 +201,7 @@ One file per packet under `supabase/tests/database/`. Claim a new number in the 
 | 142 | `142_note_reads` | T-302 ([#938](https://github.com/TerraOI/TerraOI/issues/938); an approved note is read only while its cited sources are) |
 | 144 | `144_raise_skips_revoked` | T-213 ([#943](https://github.com/TerraOI/TerraOI/issues/943); a class raise leaves revoked versions as they are and raises the rest) |
 | 145 | `145_raise_during_revoke` | T-213 ([#943](https://github.com/TerraOI/TerraOI/issues/943); two sessions at once: a class raise that waits for a revoke) |
+| 150 | `150_dead_copy_upload` | T-112 with T-211 ([#643](https://github.com/TerraOI/TerraOI/issues/643), [#882](https://github.com/TerraOI/TerraOI/issues/882); a document whose processing ended is marked failed, and a dead copy does not block a new upload) |
 
 Five pgTAP traps, the first two of which each cost [#149](https://github.com/TerraOI/TerraOI/pull/149) a full CI round, written down so they stop being tribal knowledge:
 
