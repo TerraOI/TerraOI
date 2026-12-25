@@ -74,7 +74,9 @@ function argsAreWellFormed(args: MintObjectUrlArgs): boolean {
     UUID_SHAPE.test(args.jobId) &&
     typeof args.leaseToken === "string" &&
     args.leaseToken.length > 0 &&
-    Number.isInteger(args.fence)
+    // Postgres throws on a NUL and on a fence past bigint, and the log would blame the database.
+    !args.leaseToken.includes("\u0000") &&
+    Number.isSafeInteger(args.fence)
   );
 }
 

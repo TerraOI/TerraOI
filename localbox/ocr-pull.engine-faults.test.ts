@@ -253,9 +253,11 @@ describe("localbox — three engine failures in a row stop the loop (#646)", () 
     expect(await loopOf(deps, 6)).toEqual(["aborted", "aborted", "completed", "aborted", "aborted", "completed"]);
   });
 
-  it("an engine that names its own reason to refuse a document has not failed", async () => {
-    const { deps } = boxPrinting(() => '{"ok":false,"abortReason":"unsupported_document"}');
+  // localbox/README.md tells wrapper authors to print the `quality_failed` form for a blank document.
+  it.each(["unsupported_document", "quality_failed"])("an engine that itself refuses a document as %s has not failed", async (reason) => {
+    const { deps, jobApi } = boxPrinting(() => JSON.stringify({ ok: false, abortReason: reason }));
     expect(await loopOf(deps, 4)).toEqual(["aborted", "aborted", "aborted", "aborted"]);
+    expect(jobApi.abort.mock.calls.map(([call]) => call.reason)).toEqual(Array(4).fill(reason));
   });
 
   it.each(["completed", "already_completed"] as const)("a job that ends %s resets the count", async (outcome) => {

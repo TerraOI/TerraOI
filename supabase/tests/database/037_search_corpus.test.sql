@@ -41,7 +41,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(117);
+select plan(118);
 
 -- ---------------------------------------------------------------- helpers
 create function pg_temp.syn_hash(p_seed text) returns text
@@ -1341,6 +1341,31 @@ select is((select result from t_out where case_name = 'w_ts_rank'), '138,131,132
 
 select is((select result from t_out where case_name = 'w_exact'), '137,131,132,133,134,135,136,138 137',
   '117 with the same number of words and the same ts_rank, the passage that holds the question verbatim comes first, also in the candidate cut');
+
+-- Two passages with the same fused score: 141 is first in the word search (a higher ts_rank) and second by
+-- vector, 142 the reverse. Only 142 holds the question verbatim, and every later tie-break favours 141.
+insert into public.knowledge_chunks (id, organisation_id, source_version_id, chunk_index, locator, body_text, data_class) values
+  ('81000000-0000-4000-8000-000000000141', '11111111-1111-4111-8111-111111111111', '71000000-0000-4000-8000-000000000110', 30, '{"page": 15}', 'Shroud, rotor. Shroud, rotor.', 'public'),
+  ('81000000-0000-4000-8000-000000000142', '11111111-1111-4111-8111-111111111111', '71000000-0000-4000-8000-000000000110', 31, '{"page": 15}', 'Rotor shroud.', 'public');
+insert into public.chunk_embeddings (organisation_id, index_id, chunk_id, index_generation, embedding) values
+  ('11111111-1111-4111-8111-111111111111', '91000000-0000-4000-8000-000000000001', '81000000-0000-4000-8000-000000000141', 1,
+   pg_temp.spike_vector(7)::extensions.vector operator(extensions.+) pg_temp.spike_vector(8)::extensions.vector),
+  ('11111111-1111-4111-8111-111111111111', '91000000-0000-4000-8000-000000000001', '81000000-0000-4000-8000-000000000142', 1,
+   pg_temp.spike_vector(7)::extensions.vector);
+insert into t_out values ('clear_scope_11', pg_temp.try_clear_scope());
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+insert into t_out
+  select 'w_exact_fused_' || n, (select string_agg(right(o_chunk_id::text, 3) || ':' || o_lexical_rank || '/' || o_vector_rank, ' ' order by o_rank)
+    from public.search_corpus_v1('11111111-1111-4111-8111-111111111111', array[]::text[], null, null,
+         'rotor shroud', pg_temp.spike_vector(7)::extensions.vector, '91000000-0000-4000-8000-000000000001', null, null, n)
+   where o_rank <= 2)
+    from unnest(array[10, 1]) as n;
+reset role;
+
+select is((select result from t_out where case_name = 'w_exact_fused_10') || ', ' ||
+          (select result from t_out where case_name = 'w_exact_fused_1'), '142:2/1 141:1/2, 142:2/1',
+  '118 between passages with the same fused score, the one that holds the question verbatim comes first, also in the final cut');
 
 select * from finish();
 rollback;
