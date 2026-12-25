@@ -1,6 +1,6 @@
 # Observability: what is measured, what alerts, what nobody has set yet (plan §17.1)
 
-**Status: the metric set, the alert vocabulary and the rule evaluator exist and run (Observed, below), and `20261217224000_ops_metrics.sql` plus `20261223121000_ops_metrics_run_audit.sql` hold the SQL read path** (pgTAP slot `111`; see [The SQL objects](#the-sql-objects)). No dashboard and no alert destination exists yet, and none is invented here. Nothing in this file has been configured in any provider console, because that is an `OWNER` action (§20.8).
+**Status: the metric set, the alert vocabulary and the rule evaluator exist and run (Observed, below), and `20261217224000_ops_metrics.sql`, `20261223121000_ops_metrics_run_audit.sql` and `20261224180000_dispatched_events.sql` hold the SQL read path** (pgTAP slot `111`; see [The SQL objects](#the-sql-objects)). No dashboard and no alert destination exists yet, and none is invented here. Nothing in this file has been configured in any provider console, because that is an `OWNER` action (§20.8).
 
 **The read path is server-only** (supervisor ruling S6, [#190 rulings](https://github.com/TerraOI/TerraOI/pull/190#issuecomment-6986310396)). Fleet metrics span tenants, and plan §3.2 gives a platform admin no automatic customer access, so there is no `ops.read` permission area and no grant to `anon` or `authenticated`. The views are aggregate and content-free, and the dashboard product reads them through its own NOLOGIN role (one role per server path, [#134](https://github.com/TerraOI/TerraOI/issues/134)), recorded on [T-004](../tasks/T-004-infrastructure.md) like the others. Tenant-facing spend views stay T-313's. `READ_PATH` in `scripts/ops-metrics.mjs` states the same, and its test fails if a grant or an `ops.read` area appears.
 
@@ -18,6 +18,8 @@ Schema `ops_metrics`, read only as the NOLOGIN role `toi_ops_metrics`. Each obje
 No row means the source holds nothing for that tenant. A count of `0` means it was read and none matched. A null age means nothing is waiting, or the age is unknown; it is never reported as `0`. A metric with no object here stays `not_available`.
 
 `fallback_rate` returns one row per attempt outcome recorded in the window, `answered` included, each as a share of the tenant's attempts. The fallback rate is the sum over every outcome but `answered`, so a tenant whose only row is `answered` at `1` reads a real `0`. It has no provider and no task-class column.
+
+`outbox_unprocessed_depth` and `outbox_oldest_lag` count only the event types in `job_api.dispatched_events`, the list the dispatcher itself reads. `knowledge.source_version.received` and `knowledge.source_version.published` are records: nothing processes them, so their `processed_at` stays null for good and they are in neither metric ([#898](https://github.com/TerraOI/TerraOI/issues/898)). Do not mark them processed to lower a number. When either metric keeps growing, the dispatcher is behind or stopped.
 
 ### The rule evaluator
 
@@ -42,7 +44,7 @@ Every metric declares the relation and columns it reads (`sourceColumns`), and a
 | `job_api.reconciler_findings` (T-211) | `reconciler_findings` (stuck_job, recent_failure, missing_job) |
 | `public.embedding_indexes` (T-113) | `index_generation_publish_lag`, `published_generation_pinned` |
 | `public.source_versions` (T-111, T-213) | `quarantined_sources_count`, `review_backlog_age` (state `awaiting_review`) |
-| `public.outbox_events` (T-111, T-211) | `outbox_unprocessed_depth`, `outbox_oldest_lag` |
+| `public.outbox_events` (T-111, T-211) | `outbox_unprocessed_depth`, `outbox_oldest_lag` (event types in `job_api.dispatched_events` only) |
 | `public.run_audit_attempts`, `public.run_audit_commits` (T-313 F22) | the SQL objects exist for `fallback_rate` (by `outcome`), `budget_refused_runs` (`refusal_marker = 'budget_exhausted'`) and `authz_anomaly_count` (`refusal_marker = 'permission_denied'`); none reads a value yet, see the next table |
 | `public.budget_reservations`, `public.budget_accounts` (T-313 F19) | `budget_reservation_failure` (state `ambiguous`), `cost_per_answered_question` (units, not currency), `free_allowance_burn`, `paid_tier_share`, `per_tenant_fairness` |
 | `public.provider_health` (T-116, T-314 writer) | `provider_availability`, `local_box_uptime` |
