@@ -42,7 +42,16 @@ T-302b merged the RPCs that submit, review and withdraw a knowledge submission. 
    - **One answer.** For approve and reject, an unknown id, an unreadable collection and a hidden note all give `P0002`, before the state is checked.
    - **Class of the note.** On approve, the note's class is the highest of its stored class and the classes its cited versions have now. If the collection does not clear it, the approval is refused with `23514` and the note stays open.
    - **Class of the approved version.** It takes the class of its collection, read `for share`, so an approval that meets a class raise stores the new class. `source_versions` refuses an insert below the class of the collection.
-   - **Not covered:** a source that is raised or revoked after the approval ([#938](https://github.com/TerraOI/TerraOI/issues/938)).
+   - **After the approval:** decision 8.
+
+8. **An approved note is read only while its sources are** ([ruling on #938](https://github.com/TerraOI/TerraOI/issues/938), 2026-12-25, part (a)). Built in `20261224190000_note_read_check.sql`.
+
+   - **The rule.** A reader finds, opens or cites a note only while they can read every version it cites, and while the note's class is no lower than theirs. A note that cites a note is checked through to the documents behind it.
+   - **Where.** `source_is_readable` calls `approved_note_is_readable` for an approved note, so search, the read policies, citations, stored answers and new submissions follow it. The Storage predicate applies the same condition.
+   - **Nothing is rewritten.** The note is found again when its sources are readable again, or when its collection is raised to their class.
+   - **Unchanged.** A superseded source hides nothing. The author still sees their own submission. A reviewer can still revoke a hidden note.
+   - **No submission, no note.** A source marked as an approved note with no submission row behind it is hidden, because its citations cannot be checked.
+   - **Not covered:** the class of stored answers after a raise, part (b) of the ruling.
 
 ## Consequences
 
