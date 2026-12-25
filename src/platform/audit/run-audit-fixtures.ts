@@ -88,7 +88,8 @@ function sqlError(code: string, message: string): Error {
 
 /**
  * A stand-in for `run_audit.*_v1` at the driver seam: it answers the SQL text and the bound values the
- * store sends, by the rules `20261223071000_run_audit_store.sql` states. pgTAP 096 proves the real
+ * store sends, by the rules `20261223071000_run_audit_store.sql` and
+ * `20261224160000_partial_budget_marker.sql` state. pgTAP 096 proves the real
  * functions; this proves the store maps them onto the port. `agent_runs` holds one run: RUN of ORG.
  */
 export function createFakeRunAuditDb() {
@@ -155,6 +156,12 @@ export function createFakeRunAuditDb() {
         ) {
           return [{ result: "missing_attempts", audit_id: null, committed_at: null }];
         }
+        const markerAllowed =
+          v[11] === null ||
+          v[8] === "refused" ||
+          v[8] === "unavailable" ||
+          (v[8] === "partial" && v[11] === "budget_exhausted" && ledger.length > 0);
+        if (!markerAllowed) throw sqlError("23514", "run_audit_commits_marker_fits_status");
         const audit_id = "cccccccc-cccc-4ccc-8ccc-ccccccccccc1";
         const committed_at = new Date("2026-12-22T16:00:01.000Z");
         commits.push({ organisation_id: org, run_id: run, audit_id, committed_at });

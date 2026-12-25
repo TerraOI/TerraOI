@@ -9,7 +9,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(63);
+select plan(64);
 
 -- ---------------------------------------------------------------- helpers
 -- Lets this suite SET ROLE to the reader (the 105 idiom). Rolled back with the file.
@@ -523,19 +523,42 @@ select is(pg_temp.rows_of('ops_metrics.authz_anomaly_count(interval ''1 day'')',
           || pg_temp.rows_of('ops_metrics.authz_anomaly_count(interval ''1 day'')', 'b'),
   'permission_denied 1 / permission_denied 0 / permission_denied 0',
   '60 permission refusals are counted inside the window: a budget refusal is not an authorization anomaly');
+-- A partial answer whose verifier was refused for budget, two days ago (#922).
+insert into public.agent_runs (id, organisation_id, conversation_id, requested_by, idempotency_key, expert_key,
+                               status, data_class, policy_revision, answer_json, started_at, completed_at) values
+  ('a1110000-0000-4000-8000-0000000000f9', 'a1110000-0000-4000-8000-000000000001', 'a1110000-0000-4000-8000-000000000020',
+   '00000000-0000-4000-8000-0000000000a1', 'ops-partial-budget', 'gpr-expert', 'partial', 'public', 1,
+   '{"text": "Opsleak answer text"}', now() - interval '2 days', now() - interval '2 days');
+insert into public.run_audit_commits (organisation_id, run_id, expert_key, expert_versions, corpus_generations,
+                                      policy_revision_started, policy_revision_delivered, data_class,
+                                      answer_status, answer_fingerprint, attempt_count, refusal_marker, committed_at) values
+  ('a1110000-0000-4000-8000-000000000001', 'a1110000-0000-4000-8000-0000000000f9', 'gpr-expert', array['opsleak-version'],
+   array[1], 1, 1, 'public', 'partial', 'opsleak-fingerprint-6', 1, 'budget_exhausted', now() - interval '2 days');
+select is(pg_temp.rows_of('ops_metrics.budget_refused_runs(interval ''3 days'')', 'a') || ' / '
+          || pg_temp.rows_of('ops_metrics.budget_refused_runs(interval ''1 day'')', 'a') || ' / '
+          || pg_temp.rows_of('ops_metrics.budget_refused_runs(interval ''3 days'')', 'b'),
+  '2 / 1 / 0', '61 a partial run refused budget is counted once, only for its own tenant and only inside the window');
 
--- ---------------------------------------------------------------- 61-63 a call built wrong (#636)
+-- ---------------------------------------------------------------- 62-64 a call built wrong (#636)
 select is(pg_temp.rows_of('ops_metrics.misconfigured_call_count(interval ''1 day'')', 'a') || ' / '
           || pg_temp.rows_of('ops_metrics.misconfigured_call_count(interval ''1 day'')', 'b'),
-  '0 / 0', '61 a timeout or a skipped provider is not a misconfigured call: both tenants read a real 0');
+  '0 / 0', '62 a timeout or a skipped provider is not a misconfigured call: both tenants read a real 0');
 -- Through the writer chat uses, on the run that is still open.
 select lives_ok($$
   select run_audit.append_attempt_v1('a1110000-0000-4000-8000-000000000001', 'a1110000-0000-4000-8000-000000000026',
     'opsleak-misconfigured', 'local_box', 0, 'medium', 'invalid_request', 'opsleak-model', 'opsleak-rev', 0, 0, 'released', now())
-$$, '62 the run audit records a request a provider refused as malformed under its own outcome');
+$$, '63 the run audit records a request a provider refused as malformed under its own outcome');
+-- And an older one, so that 64 fails if the window is dropped: the alert would then never clear.
+insert into public.run_audit_attempts (organisation_id, run_id, attempt_id, provider_key, chain_position,
+                                       capability_tier, outcome, model, matrix_revision, reserved_input_units,
+                                       reserved_output_units, recorded_at, created_at) values
+  ('a1110000-0000-4000-8000-000000000001', 'a1110000-0000-4000-8000-000000000024', 'opsleak-misconfigured-old',
+   'local_box', 1, 'medium', 'invalid_request', 'opsleak-model', 'opsleak-rev', 0, 0,
+   now() - interval '10 days', now() - interval '10 days');
 select is(pg_temp.rows_of('ops_metrics.misconfigured_call_count(interval ''1 day'')', 'a') || ' / '
+          || pg_temp.rows_of('ops_metrics.misconfigured_call_count(interval ''30 days'')', 'a') || ' / '
           || pg_temp.rows_of('ops_metrics.misconfigured_call_count(interval ''1 day'')', 'b'),
-  '1 / 0', '63 one such attempt is counted, for its own tenant only');
+  '1 / 2 / 0', '64 one such attempt is counted, for its own tenant only and only inside the window');
 
 select * from finish();
 rollback;

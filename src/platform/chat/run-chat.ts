@@ -251,10 +251,12 @@ async function withholdReason(
 /**
  * The marker a run that made no model call is committed with (#297 D-9). It is also given when a
  * `no_evidence` or `unavailable` run did make calls; both stores accept that, and only need it for none.
+ * A `partial` run carries one only when budget refused one of its calls (#922).
  */
 function refusalMarkerFor(answer: AnswerValue, budgetRefused: boolean): RunRefusalMarker | null {
-  if (answer.status !== "refused" && answer.status !== "unavailable") return null;
+  if (answer.status === "answered") return null;
   if (budgetRefused) return "budget_exhausted";
+  if (answer.status === "partial") return null;
   if (answer.refusalKey === "no_evidence") return "no_evidence";
   if (answer.refusalKey === "unavailable") return "provider_unavailable";
   return null;

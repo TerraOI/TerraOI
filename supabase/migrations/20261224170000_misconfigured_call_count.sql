@@ -10,7 +10,7 @@
 -- A tenant with no attempt at all has no row; one with attempts and no malformed call reads a real 0.
 --
 -- Not counted: a call the gateway refused before it asked any provider. It leaves no attempt row.
--- Acceptance tests: supabase/tests/database/111_ops_metrics.test.sql (61-63), 122 (35).
+-- Acceptance tests: supabase/tests/database/111_ops_metrics.test.sql (62-64), 122 (35).
 
 begin;
 
