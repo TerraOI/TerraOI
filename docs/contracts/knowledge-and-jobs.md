@@ -19,6 +19,13 @@ version: a scan waiting for the local box is an `extract` job `queued` for `loca
 waiting for embeddings is an `index` job returned to `queued` with its reason in `last_error`. The
 version's state alone cannot tell "not started" from "being extracted".
 
+A version is moved to `failed` with the reason `processing_failed` when its processing has ended for good
+([#643](https://github.com/TerraOI/TerraOI/issues/643), [#882](https://github.com/TerraOI/TerraOI/issues/882)): it has not
+reached review, one of its jobs is `failed` or `cancelled`, and none is `queued`, `leased` or `running`. A trigger on
+`ingestion_jobs` applies this whichever function ended the job. A collection holds one **live** copy of a file. A
+`revoked`, `deleting`, `deleted`, `failed` or `quarantined` copy is dead: uploading the file again makes a new source
+and version, and the old one does not change.
+
 The database holds the state; a job message only asks a worker to run one stage. The employee
 sees received / processing / needs review / ready / failed — never a claim that an upload
 "taught" an agent (plan §7.2).
