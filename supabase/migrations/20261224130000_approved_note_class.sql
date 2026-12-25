@@ -8,12 +8,17 @@
 --    they follow the policy and their bodies do not change. The author policy and withdraw are unchanged.
 -- 3. review_knowledge_submission_v1 (body of 20261126120000) answers P0002 for an unknown id, an unreadable
 --    collection and a hidden note, before the state. On approve it reads the collection `for share`,
---    recomputes the note's class from its cited versions, and stores the version at the collection's class.
+--    checks the cited sources again, because one can be revoked during that wait, recomputes the note's class
+--    from its cited versions, and stores the version at the collection's class.
 --
 -- Lock order on approve: the submission, then the collection, then new rows. This is the order of the captures
 -- in 20261224090000. review_reclass_v1 locks the collection, then its open jobs, then the versions
 -- (20261224120000), and never a submission. Approve locks no job and no existing version, so the two cannot
 -- wait for each other.
+--
+-- Deploy this while no ingestion runs. Creating the trigger locks the whole source_versions table until the
+-- migration commits, and the raise of the existing rows then locks open jobs. A worker locks its job first and
+-- its version second, which is the opposite order, so the two can deadlock (40P01).
 --
 -- Covered by 138_note_approval and 139_note_approval_race.
 
@@ -45,10 +50,11 @@ create trigger source_versions_class_guard
   for each row execute function public.source_versions_class_guard();
 
 -- Existing rows. An approved note has nothing derived from it yet (#535). An upload that met a raise before
--- #672 can have, so what hangs on a raised version follows it as in review_reclass_v1 (#21, #536): open jobs
--- first, which is the workers' lock order, then the version, its chunks and artifacts, and the vectors whose
--- index does not clear the new class. A revoked version is left as it is: source_versions_no_resurrection
--- refuses every update of one that does not move it to deletion, and no reader can reach it (F14).
+-- #672 can have, so what hangs on a raised version follows it as in review_reclass_v1 (#21, #536): open jobs,
+-- then the version, its chunks and artifacts, and the vectors whose index does not clear the new class. This is
+-- not the workers' lock order, because the trigger above already holds the table: see the deploy note at the
+-- top. A revoked version is left as it is: source_versions_no_resurrection refuses every update of one that does
+-- not move it to deletion, and no reader can reach it (F14).
 do $$
 declare
   v_versions uuid[];
@@ -110,11 +116,17 @@ end;
 $$;
 
 -- ---------------------------------------------------------------- 2. a note is hidden with its sources
+-- The reviewer policy runs this for every open note, and nothing limits how often a note repeats a source, so
+-- each source is checked once. `materialized` matters: with a plain subquery the planner may check before it
+-- removes the repeats.
 create function public.cited_sources_are_readable(p_source_version_ids uuid[])
 returns boolean language sql stable security invoker set search_path = public, pg_temp as $$
+  with cited as materialized (
+    select distinct u.id from unnest(p_source_version_ids) as u(id)
+  )
   select not exists (
     select 1
-      from unnest(p_source_version_ids) as cited(id)
+      from cited
      where not public.source_version_is_readable(cited.id)
   );
 $$;
@@ -244,6 +256,11 @@ begin
    where id = v_submission.collection_id
      and organisation_id = v_organisation
    for share;
+
+  -- #673: a source can be revoked while this call waits for the collection, so the check above is repeated.
+  if not public.cited_sources_are_readable(v_submission.cited_source_version_ids) then
+    raise exception 'no such submission' using errcode = 'P0002';
+  end if;
 
   -- #673: a cited source may have been raised since the submit. The stored class already covers the run.
   v_class := public.submission_data_class(v_submission.data_class, null, v_submission.cited_source_version_ids);
