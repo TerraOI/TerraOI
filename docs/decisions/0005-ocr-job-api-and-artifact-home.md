@@ -417,6 +417,10 @@ Owner decision. `write_chunks_v1` answers a class raise during embedding with a 
 aborting it. The attempt stays used, so §10b's bound holds. The message is fixed text and names no record or class,
 and only the holder of a live lease can get this answer. Every other code keeps its meaning.
 
+## 10e. Amendment (2026-12-25): a reason for a file that was swapped ([#613](https://github.com/TerraOI/TerraOI/issues/613))
+
+Owner decision (2026-12-23). `job_api.abort_reasons()` gains `content_hash_mismatch`: the bytes a worker read are not the ones that were checked at upload. It is separate from `quality_failed` because it may mean tampering, and an operator must be able to tell. The check itself is in [ADR-0011](0011-object-bytes-for-the-extraction-workers.md), amendment of the same date. `toi_job_api` may also execute `object_ref_for_lease_v2`.
+
 ## 11. Alternatives considered
 
 - **Machine membership instead of worker grants** (§3): rejected in the sketch, not by ruling — it widens a leaked credential to the full `authenticated` read surface and puts a non-person in provenance columns.

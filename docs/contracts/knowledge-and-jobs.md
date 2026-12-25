@@ -39,9 +39,11 @@ sees received / processing / needs review / ready / failed — never a claim tha
 ## Jobs carry scope, not authority
 
 `IngestionJobPayload` is `.strict()` and never contains object URLs, tokens or keys. The worker
-presents its credential **digest** on every call; `job_api.object_ref_for_lease_v1` returns the
-object **key** of the version the lease points at, under the same compare as every mutating call, and
-the short-lived URL (60 s) is minted by the extraction deployment from that key under
+presents its credential **digest** on every call; `job_api.object_ref_for_lease_v2` returns the
+object **key** and the recorded `content_hash` of the version the lease points at, under the same
+compare as every mutating call. The worker hashes the bytes it reads and aborts with
+`content_hash_mismatch` before parsing if they are not the ones that were checked (#613). The
+short-lived URL (60 s) is minted by the extraction deployment from that key under
 [ADR-0011](../decisions/0011-object-bytes-for-the-extraction-workers.md) (F32). Every worker call
 re-reads the job row and re-checks lease, tenant, executor, source version and expected stage, so a
 replayed or stale message cannot process another tenant's object or resurrect a revoked source.
