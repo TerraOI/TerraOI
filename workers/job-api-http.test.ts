@@ -15,6 +15,7 @@ import { digestWorkerCredential, lookupObjectRefByTokenHash, type JobSql } from 
 import { mintObjectUrl, SIGNED_URL_TTL_SECONDS } from "./mint-object-url";
 
 const JOB = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const CONTENT_HASH = "c".repeat(64);
 const ORG = "11111111-1111-4111-8111-111111111111";
 const VERSION = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 const TOKEN = "Qh7X3m1pL0aZ8sW2kD5vN9tY4bC6rE0uI1oP3qS7wX2";
@@ -158,7 +159,7 @@ describe("job-api-http — box-facing /api/jobs surface (T-211 PR-3a)", () => {
       return {
         mintObjectUrl: async () => {
           calls.push("mintObjectUrl");
-          return { ok: true, url: "https://storage.example.test/object/sign/x" };
+          return { ok: true, url: "https://storage.example.test/object/sign/x", contentHash: CONTENT_HASH };
         },
       };
     }
@@ -492,7 +493,7 @@ describe("job-api-http — object-url (#170)", () => {
     overrides: Partial<ObjectUrlMintBinding> = {},
   ): ObjectUrlMintBinding {
     return {
-      mintObjectUrl: async () => ({ ok: true, url: URL_ONLY }),
+      mintObjectUrl: async () => ({ ok: true, url: URL_ONLY, contentHash: CONTENT_HASH }),
       ...overrides,
     };
   }
@@ -502,7 +503,7 @@ describe("job-api-http — object-url (#170)", () => {
     const mint = mintStub({
       mintObjectUrl: async (args) => {
         seen = args;
-        return { ok: true, url: URL_ONLY };
+        return { ok: true, url: URL_ONLY, contentHash: CONTENT_HASH };
       },
     });
     await handleJobObjectUrl(
@@ -538,6 +539,7 @@ describe("job-api-http — object-url (#170)", () => {
       found: true,
       url: URL_ONLY,
       expiresInSeconds: SIGNED_URL_TTL_SECONDS,
+      contentHash: CONTENT_HASH,
     });
     // No side-channel: headers must not echo the URL (#170 test).
     for (const [, value] of response.headers) {
@@ -602,6 +604,20 @@ describe("job-api-http — object-url (#170)", () => {
     const response = await objectUrlOverSql(async () => rows);
     expect(response.status).toBe(200);
     expect(await bodyOf(response)).toEqual({ found: false });
+  });
+
+  it("a box may end a job because the file is not the one that was checked (#613)", async () => {
+    let seen: string | null = null;
+    const response = await handleJobAbort(
+      post(
+        "/api/jobs/abort",
+        { jobId: JOB, leaseToken: "lease-1", fence: 2, reason: "content_hash_mismatch" },
+        `Bearer ${TOKEN}`,
+      ),
+      fakeApi({ abort: async (args) => ((seen = args.reason), { outcome: "aborted" }) }),
+    );
+    expect(await bodyOf(response)).toEqual({ outcome: "aborted" });
+    expect(seen).toBe("content_hash_mismatch");
   });
 
   it("a binding that throws is a safe 503, not a 500 carrying the error", async () => {

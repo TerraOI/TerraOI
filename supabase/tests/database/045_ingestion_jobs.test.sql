@@ -26,7 +26,7 @@ create extension if not exists pgtap with schema extensions;
 
 -- Each pgTAP file is its own `begin; … rollback;`, and `supabase test db` runs the directory in file
 -- name order (000 → 045 → 050), so this file sees the seed and every earlier file's rollback.
--- `plan(188)` equals the number of assertions this file executes: 188 numbered messages, 1..188, each
+-- `plan(193)` equals the number of assertions this file executes: 193 numbered messages, 1..193, each
 -- one top-level assertion statement. Verified mechanically against the file before pushing; #143's
 -- review was the plan-count trap, and `is(have, want)` is the argument order used here. 134-139 are
 -- the #152 byte-path policy; 140-154 are Round-1 B1–B3 / N1 on #149; 165-170 enumerate the worker
@@ -36,7 +36,7 @@ create extension if not exists pgtap with schema extensions;
 -- ACLs of objects outside any schema) and 181 #314's N4 (the exact job_api EXECUTE set); 182-183
 -- close R-2 (#299 ruling, #469: members cannot read lease_token); 184 the version side of a retarget;
 -- 185-187 the token arm of completion alone and the stage arm of retarget.
-select plan(188);
+select plan(193);
 
 -- ---------------------------------------------------------------- helpers
 create function pg_temp.syn_hash(p_seed text) returns text
@@ -1669,7 +1669,8 @@ $workerglobal$, '180 no foreign-data wrapper, foreign server, language, database
 -- in 20261126200000_publish_stage_lease.sql), dispatch_outbox_v1 (20261126160000_outbox_dispatch.sql),
 -- artifacts_for_lease_v1 (20261126190000_index_stage_lease.sql), embedding_indexes_for_lease_v1 and
 -- release_index_job_v1
--- (20261223120000_embedding_index_for_lease.sql). The helpers max_attempts,
+-- (20261223120000_embedding_index_for_lease.sql), object_ref_for_lease_v2
+-- (20261225100000_rehash_before_extraction.sql). The helpers max_attempts,
 -- max_lease_seconds, abort_reasons, retarget_reasons and executor_clears_class are revoked from
 -- PUBLIC and granted to nobody; publish_version_core_v1 and publish_version_complete are revoked from
 -- toi_job_api by name (20261126200000_publish_stage_lease.sql). has_function_privilege counts PUBLIC,
@@ -1688,13 +1689,14 @@ $workerjobfn$, $allowjobfn$
          ('abort_parse_job_v1(text, uuid, text, bigint, text)'),
          ('retarget_extract_job_v1(text, uuid, text, bigint, text)'),
          ('object_ref_for_lease_v1(text, uuid, text, bigint)'),
+         ('object_ref_for_lease_v2(text, uuid, text, bigint)'),
          ('write_chunks_v1(text, uuid, text, bigint, uuid, integer, uuid, jsonb)'),
          ('publish_version_v1(text, uuid, text, bigint, uuid, integer)'),
          ('dispatch_outbox_v1(text, integer)'),
          ('artifacts_for_lease_v1(text, uuid, text, bigint)'),
          ('embedding_indexes_for_lease_v1(text, uuid, text, bigint)'),
          ('release_index_job_v1(text, uuid, text, bigint, text)')
-$allowjobfn$, '181 toi_job_api executes exactly the twelve job_api functions the migrations grant it by '
+$allowjobfn$, '181 toi_job_api executes exactly the thirteen job_api functions the migrations grant it by '
    || 'name, and no helper, publish_version_core_v1 or publish_version_complete (#314 N4, FAQ-0010, '
    || '#134)');
 
@@ -1810,6 +1812,57 @@ select is(
   || (select (count(*) > 0)::text from public.outbox_events
        where event_type = 'knowledge.source_version.received' and processed_at is null),
   '0/true', '188 the dispatcher never marks an event it does not take, such as a capture record');
+
+-- 189-193 the recorded hash travels with the object key (#613), on 187's live lease.
+create function pg_temp.ref_v2(p_credential text, p_token text, p_fence bigint) returns text
+language sql security invoker as $fn$
+  select o_found || '/' || coalesce(o_object_ref, '-') || '/' || coalesce(o_content_hash, '-')
+         || '/' || coalesce(o_data_class, '-') || '/' || coalesce(o_executor, '-')
+    from job_api.object_ref_for_lease_v2(pg_temp.syn_hash(p_credential),
+           '95000000-0000-4000-8000-0000000000d3', p_token, p_fence)
+$fn$;
+select is(pg_temp.ref_v2('cloud-c1', 'held-index-token-dddddddd', 1),
+  'true/knowledge/11111111-1111-4111-8111-111111111111/61000000-0000-4000-8000-000000000009/vd1.pdf/'
+  || pg_temp.syn_hash('vd1') || '/public/cloud_worker',
+  '189 a live lease gets the object key together with the hash recorded when the file was checked');
+select is(
+  concat_ws(' ', pg_temp.ref_v2('cloud-c2', 'held-index-token-dddddddd', 1),
+                 pg_temp.ref_v2('box-c1', 'held-index-token-dddddddd', 1),
+                 pg_temp.ref_v2('cloud-c1', 'held-index-token-dddddddd', 0),
+                 pg_temp.ref_v2('cloud-c1', 'some-other-token-dddddddd', 1)),
+  'false/-/-/-/- false/-/-/-/- false/-/-/-/- false/-/-/-/-',
+  '190 another tenant''s worker, the other executor, a stale fence and a wrong token get no hash and no key');
+update public.ingestion_jobs set lease_expires_at = now() - interval '1 second'
+ where id = '95000000-0000-4000-8000-0000000000d3';
+insert into t_out values ('v2_expired', pg_temp.ref_v2('cloud-c1', 'held-index-token-dddddddd', 1));
+update public.ingestion_jobs set lease_expires_at = now() + interval '5 minutes'
+ where id = '95000000-0000-4000-8000-0000000000d3';
+update job_api.worker_credentials set revoked_at = now() where token_hash = pg_temp.syn_hash('cloud-c1');
+insert into t_out values ('v2_revoked_credential', pg_temp.ref_v2('cloud-c1', 'held-index-token-dddddddd', 1));
+update job_api.worker_credentials set revoked_at = null where token_hash = pg_temp.syn_hash('cloud-c1');
+select is((select string_agg(result, ' ' order by case_name) from t_out where case_name like 'v2_%'),
+  'false/-/-/-/- false/-/-/-/-', '191 nor do an expired lease and a revoked credential');
+insert into t_out values
+  ('abort_mismatch', pg_temp.try_abort(pg_temp.syn_hash('cloud-c1'), '95000000-0000-4000-8000-0000000000d3',
+    'held-index-token-dddddddd', 1, 'content_hash_mismatch'));
+select is(
+  (select result from t_out where case_name = 'abort_mismatch') || '/'
+  || (select status || '/' || last_error from public.ingestion_jobs
+       where id = '95000000-0000-4000-8000-0000000000d3'),
+  'ok/cancelled/content_hash_mismatch',
+  '192 a file that is not the one that was checked ends its job under a reason of its own');
+insert into public.ingestion_jobs (
+  id, organisation_id, source_version_id, stage, executor, status, data_class, parser_generation,
+  index_generation, attempt, lease_token, lease_expires_at, lease_fence, created_at
+) values
+  ('95000000-0000-4000-8000-0000000000d4', '11111111-1111-4111-8111-111111111111',
+   '71000000-0000-4000-8000-0000000000b2', 'extract', 'cloud_worker', 'leased', 'public', 't211d4', 1,
+   1, 'held-lease-token-revoked', now() + interval '5 minutes', 1, now());
+select is(
+  (select v.state from public.source_versions v where v.id = '71000000-0000-4000-8000-0000000000b2') || '/'
+  || (select o_found::text || '/' || coalesce(o_content_hash, '-') from job_api.object_ref_for_lease_v2(
+        pg_temp.syn_hash('cloud-c1'), '95000000-0000-4000-8000-0000000000d4', 'held-lease-token-revoked', 1)),
+  'deleting/false/-', '193 a version that is being deleted gives out neither, even under a live lease');
 
 select * from finish();
 rollback;
