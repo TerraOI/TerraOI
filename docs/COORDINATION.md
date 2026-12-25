@@ -201,6 +201,8 @@ One file per packet under `supabase/tests/database/`. Claim a new number in the 
 | 142 | `142_note_reads` | T-302 ([#938](https://github.com/TerraOI/TerraOI/issues/938); an approved note is read only while its cited sources are) |
 | 144 | `144_raise_skips_revoked` | T-213 ([#943](https://github.com/TerraOI/TerraOI/issues/943); a class raise leaves revoked versions as they are and raises the rest) |
 | 145 | `145_raise_during_revoke` | T-213 ([#943](https://github.com/TerraOI/TerraOI/issues/943); two sessions at once: a class raise that waits for a revoke) |
+| 146 | `146_raise_releases_index` | T-213 with T-211 and T-113 ([#941](https://github.com/TerraOI/TerraOI/issues/941); a class raise during embedding sends the index job back, and the next try stores the new class) |
+| 147 | `147_raise_during_index_write` | T-213 with T-211 and T-113 ([#941](https://github.com/TerraOI/TerraOI/issues/941); two sessions at once: a chunk write that waits for a class raise) |
 | 162 | `162_joined_models` | T-114 ([#919](https://github.com/TerraOI/TerraOI/issues/919); a question about one model finds a passage that writes two models joined) |
 
 Five pgTAP traps, the first two of which each cost [#149](https://github.com/TerraOI/TerraOI/pull/149) a full CI round, written down so they stop being tribal knowledge:
