@@ -312,7 +312,7 @@ export async function chatRequest(request: Request, deps: ChatHttpDeps): Promise
   const finished = outcome.then((result) => {
     logChatRun(result);
     return result;
-  }, logChatRunFault);
+  }, () => logChatRunFault(prepared.run));
   deps.waitUntil?.(finished);
 
   const sse = sseResponse(channel);
