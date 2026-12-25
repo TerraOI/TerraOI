@@ -1485,6 +1485,9 @@ isOneToOne: false
 "approve_eval_case_with_evidence_v1":
 { Args: { "p_case_id": string,"p_evidence": Json,"p_organisation_id": string }; Returns: undefined
                            },
+"approved_note_is_readable":
+{ Args: { "p_organisation_id": string,"p_source_id": string }; Returns: boolean
+                           },
 "authorize_source_access_v1":
 { Args: { "p_organisation_id": string,"p_purpose": string,"p_source_id": string }; Returns: boolean
                            },
