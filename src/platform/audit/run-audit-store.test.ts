@@ -6,6 +6,7 @@ import {
   createInMemoryRunAuditStore,
   recordRunOutcome,
   type CommitVerifiedRunInput,
+  type RunRefusalMarker,
   type RunAuditStore,
 } from "./run-audit";
 import { attempt, commitInput, createFakeRunAuditDb, ORG, OTHER_ORG, RUN } from "./run-audit-fixtures";
@@ -142,6 +143,41 @@ describe.each(STORES)("RunAuditStore behaviour: %s", (_name, open) => {
     it.each(["answered", "partial"] as const)("never lets a refusal marker excuse an %s run", async (status) => {
       const store = make();
       expect(await commitVerifiedRun(store, verified({ answerStatus: status, refusalMarker: "no_evidence" }))).toEqual({
+        ok: false,
+        reason: "persist_failed",
+      });
+      expect(await store.isCommitted(ORG, RUN)).toBe(false);
+    });
+
+    it("commits a partial run whose verifier was refused for budget, once it has an attempt (#922)", async () => {
+      const store = make();
+      await store.appendAttempt(ORG, RUN, attempt());
+      const input = verified({ answerStatus: "partial", refusalMarker: "budget_exhausted" });
+      expect(await commitVerifiedRun(store, input)).toMatchObject({ ok: true });
+      expect(await store.isCommitted(ORG, RUN)).toBe(true);
+    });
+
+    it("refuses budget_exhausted on a partial run with no attempt (#922)", async () => {
+      const store = make();
+      const input = verified({ answerStatus: "partial", refusalMarker: "budget_exhausted" });
+      expect(await commitVerifiedRun(store, input)).toEqual({ ok: false, reason: "persist_failed" });
+      expect(await store.isCommitted(ORG, RUN)).toBe(false);
+    });
+
+    it.each<["answered" | "partial", RunRefusalMarker]>([
+      ["answered", "no_evidence"],
+      ["answered", "permission_denied"],
+      ["answered", "budget_exhausted"],
+      ["answered", "gate_dropped"],
+      ["answered", "provider_unavailable"],
+      ["partial", "no_evidence"],
+      ["partial", "permission_denied"],
+      ["partial", "gate_dropped"],
+      ["partial", "provider_unavailable"],
+    ])("refuses an %s run marked %s, attempts or not (#922)", async (answerStatus, refusalMarker) => {
+      const store = make();
+      await store.appendAttempt(ORG, RUN, attempt());
+      expect(await commitVerifiedRun(store, verified({ answerStatus, refusalMarker }))).toEqual({
         ok: false,
         reason: "persist_failed",
       });
