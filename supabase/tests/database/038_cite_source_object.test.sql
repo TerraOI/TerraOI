@@ -185,6 +185,15 @@ insert into public.source_versions (
    '00000000-0000-4000-8000-0000000000a1', 'public', repeat('38b6', 16),
    'knowledge/11111111-1111-4111-8111-111111111111/uploads/38000000-0000-4000-8000-000000000007/object',
    'quarantined', 'v1', '{"media_type": "application/pdf"}'::jsonb, null);
+-- The submission behind the note, as every approved note has one: without it the note is not readable (#938).
+insert into public.knowledge_submissions (
+  organisation_id, collection_id, author_user_id, reviewer_user_id, kind, proposed_text, data_class, state,
+  reviewed_at, source_id, source_version_id
+) values
+  ('11111111-1111-4111-8111-111111111111', '51000000-0000-4000-8000-000000000001',
+   '00000000-0000-4000-8000-0000000000a4', '00000000-0000-4000-8000-0000000000a1', 'note',
+   'Synthetic 038 submitted note.', 'public', 'approved', now(),
+   '61000000-0000-4000-8000-000000000139', '71000000-0000-4000-8000-000000000384');
 insert into public.knowledge_chunks (id, organisation_id, source_version_id, chunk_index, locator, body_text, data_class) values
   ('81000000-0000-4000-8000-000000000383', '11111111-1111-4111-8111-111111111111',
    '71000000-0000-4000-8000-000000000383', 0, '{}', 'Synthetic 038 form answer.', 'public'),
