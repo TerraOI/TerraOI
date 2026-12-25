@@ -69,6 +69,7 @@ beforeAll(async () => {
           data_class: "public",
           text_source: "artifacts",
           low_confidence_pages: [{ reading_page: 1, page: 2 }],
+          text_cuts: [],
         },
       ]),
     );

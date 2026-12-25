@@ -34,6 +34,13 @@ const ReviewTextAnswer = z.strictObject({
   lowConfidencePages: z.array(
     z.strictObject({ readingPage: z.int().min(0).nullable(), page: z.int().min(0).nullable() }),
   ),
+  textCuts: z.array(
+    z.strictObject({
+      readingPage: z.int().min(0).nullable(),
+      page: z.int().min(0).nullable(),
+      certain: z.boolean(),
+    }),
+  ),
   units: z.array(
     z.strictObject({
       unitIndex: z.int().min(0),
@@ -50,7 +57,7 @@ function labelOf(page: number | null, readingPage: number): string {
   return page === null ? `part ${readingPage + 1}` : `page ${page}`;
 }
 
-function uniqueLowNames(pages: ReviewText["lowConfidencePages"]): string[] {
+function uniqueNames(pages: ReviewText["lowConfidencePages"]): string[] {
   const seen = new Set<string>();
   const names: string[] = [];
   for (const page of pages) {
@@ -63,18 +70,41 @@ function uniqueLowNames(pages: ReviewText["lowConfidencePages"]): string[] {
   return names;
 }
 
-function lowSummary(text: ReviewText): string | null {
-  const names = uniqueLowNames(text.lowConfidencePages);
-  if (names.length === 0) return null;
-  if (names.length === 1) return `Low OCR confidence on ${names[0]}.`;
-  return `Low OCR confidence on ${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}.`;
+function joined(names: string[]): string {
+  return names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
 }
 
-type LocatedLowPage = { readingPage: number; page: number | null };
+function lowSummary(text: ReviewText): string | null {
+  const names = uniqueNames(text.lowConfidencePages);
+  return names.length === 0 ? null : `Low OCR confidence on ${joined(names)}.`;
+}
 
-function uniqueLowPages(pages: ReviewText["lowConfidencePages"]): LocatedLowPage[] {
+/** Whether, and where, text of the whole document is missing or may be (#876). */
+function cutSummary({ textCuts }: ReviewText): string | null {
+  if (textCuts.length === 0) return null;
+  const located = (certain: boolean) =>
+    joined(uniqueNames(textCuts.filter((cut) => cut.certain === certain && cut.readingPage !== null)));
+  const unlocated = (certain: boolean) => textCuts.some((cut) => cut.certain === certain && cut.readingPage === null);
+  const cut = located(true);
+  const maybe = located(false);
+  const missing = textCuts.some((c) => c.certain);
+  return [
+    missing ? "Some of this document's text is missing." : "Some of this document's text may be missing.",
+    cut === "" ? "" : `It was cut on ${cut}.`,
+    unlocated(true) ? `It is not recorded where${cut === "" ? "" : " else"} it was cut.` : "",
+    maybe === "" ? "" : `It may ${missing ? "also " : ""}have been cut on ${maybe}.`,
+    unlocated(false) ? "It is not recorded whether it was cut." : "",
+    "Ask for the original and compare before you approve.",
+  ]
+    .filter((sentence) => sentence !== "")
+    .join(" ");
+}
+
+type LocatedPage = { readingPage: number; page: number | null };
+
+function uniquePages(pages: ReviewText["lowConfidencePages"]): LocatedPage[] {
   const seen = new Set<string>();
-  const located: LocatedLowPage[] = [];
+  const located: LocatedPage[] = [];
   for (const page of pages) {
     if (page.readingPage === null) continue;
     const key = page.page === null ? `reading:${page.readingPage}` : `page:${page.page}`;
@@ -164,7 +194,12 @@ export function DocumentReviewText({ sourceVersionId, name }: { sourceVersionId:
   const summary = lowSummary(shown);
   const heading = here === undefined ? "Full text" : `Full text, ${labelOf(here.page, shown.readingPage)}`;
   const lowHere = shown.units.some((unit) => unit.lowOcrConfidence);
-  const lowPages = uniqueLowPages(shown.lowConfidencePages);
+  const cuts = cutSummary(shown);
+  const cutHere = shown.textCuts.find((cut) => cut.readingPage === shown.readingPage);
+  // Cuts first: of a page's several reading pages, its button opens the one that was cut.
+  const flaggedPages = uniquePages([...shown.textCuts, ...shown.lowConfidencePages]).sort(
+    (a, b) => a.readingPage - b.readingPage,
+  );
 
   const step = (label: string, target: number, disabled: boolean) => (
     <button
@@ -182,26 +217,40 @@ export function DocumentReviewText({ sourceVersionId, name }: { sourceVersionId:
 
   return (
     <section className={styles.reader} aria-labelledby={`${id}-heading`}>
-      <h3 ref={headingRef} id={`${id}-heading`} className={formStyles.helpText} tabIndex={-1}>
+      <h3
+        ref={headingRef}
+        id={`${id}-heading`}
+        className={formStyles.helpText}
+        tabIndex={-1}
+        aria-describedby={cuts === null ? undefined : `${id}-cuts`}
+      >
         {heading} ({shown.readingPage + 1} of {shown.readingPageCount})
       </h3>
       <LiveStatus>
         <p className={styles.visuallyHidden}>
           {heading} ({shown.readingPage + 1} of {shown.readingPageCount})
         </p>
+        {cutHere === undefined ? null : (
+          <p className={styles.warning}>
+            {cutHere.certain ? "The rest of this page is missing." : "The rest of this page may be missing."}
+          </p>
+        )}
       </LiveStatus>
+      {cuts === null ? null : (
+        <p id={`${id}-cuts`} className={styles.message}>
+          {cuts}
+        </p>
+      )}
       {summary === null ? null : <p className={styles.message}>{summary}</p>}
-      {lowPages.length > 0 ? (
+      {flaggedPages.length > 0 ? (
         <div className={formStyles.actions}>
-          {lowPages.map((p) => (
+          {flaggedPages.map((p) => (
             <button
               key={`${p.readingPage}-${p.page ?? ""}`}
               type="button"
               className={formStyles.secondaryButton}
               aria-disabled={pending}
-              onClick={() => {
-                if (p.readingPage !== null) void load(p.readingPage);
-              }}
+              onClick={() => void load(p.readingPage)}
             >
               {p.page === null ? `Part ${p.readingPage + 1}` : `Page ${p.page}`}
             </button>

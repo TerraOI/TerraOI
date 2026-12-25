@@ -22,6 +22,8 @@ ADR-0019 decision 6 shows a reviewer at most the first 4,000 characters of a wai
 
 6. **The returned text carries the highest data class** among the version and the units read.
 
+7. **The read says where text is missing** (amendment for [#876](https://github.com/TerraOI/TerraOI/issues/876), 2026-12-25, `20261225000000_review_text_cuts.sql`; proposed, waits for the supervisor). A new column `text_cuts` lists `{reading_page, page, certain}` and is the same on every reading page. It is certain for a unit noted `body_text_truncated`, and, with no page, for a PDF noted `text_budget_exceeded` (#865). It is not certain, and the page says "may be missing", when nothing stored tells: a unit as long as the storage limit with no note, or a file whose extracted units are gone. Who may read, the text and the paging do not change, and approval is not blocked.
+
 ## Consequences
 
 - A reviewer can walk the whole extracted text before deciding.

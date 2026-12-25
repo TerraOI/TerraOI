@@ -36,6 +36,7 @@ const pages: ReviewText[] = [
     dataClass: "internal",
     textSource: "artifacts",
     lowConfidencePages: [{ readingPage: 2, page: 3 }],
+    textCuts: [],
     units: [{ unitIndex: 0, page: 1, section: null, table: null, text: "Page one text.", lowOcrConfidence: false }],
   },
   {
@@ -44,6 +45,7 @@ const pages: ReviewText[] = [
     dataClass: "internal",
     textSource: "artifacts",
     lowConfidencePages: [{ readingPage: 2, page: 3 }],
+    textCuts: [],
     units: [{ unitIndex: 1, page: 2, section: null, table: null, text: "<b>Page two</b> text.", lowOcrConfidence: false }],
   },
   {
@@ -52,6 +54,7 @@ const pages: ReviewText[] = [
     dataClass: "internal",
     textSource: "artifacts",
     lowConfidencePages: [{ readingPage: 2, page: 3 }],
+    textCuts: [],
     units: [{ unitIndex: 2, page: 3, section: null, table: null, text: "Page three text.", lowOcrConfidence: true }],
   },
 ];
@@ -112,6 +115,7 @@ describe("DocumentReview full text (#848)", () => {
             { readingPage: 1, page: 2 },
             { readingPage: 2, page: 2 },
           ],
+          textCuts: [],
           units: [{ unitIndex: asked.readingPage, page: 2, section: null, table: null, text: `Part ${asked.readingPage + 1}.`, lowOcrConfidence: true }],
         });
       }
@@ -133,6 +137,70 @@ describe("DocumentReview full text (#848)", () => {
     press(/^Page 3/);
     await waitFor(() => expect(text()).toContain("Page three text."));
     expect(text()).toContain("This page had low OCR confidence.");
+  });
+
+  const withCuts = (textCuts: ReviewText["textCuts"]) =>
+    fetchMock.mockImplementation(async (_url: string, init: RequestInit) => {
+      const asked = JSON.parse(String(init.body)) as { readingPage: number };
+      return Response.json({ ...pages[asked.readingPage], textCuts });
+    });
+
+  it("says which page lost text, before the approve button, to a screen reader too (#876)", async () => {
+    withCuts([{ readingPage: 1, page: 2, certain: true }]);
+    render(<DocumentReview items={[item]} hasMore={false} />);
+    press(/^Read the full text: synthetic\.pdf/);
+    const notice = await screen.findByText(/^Some of this document's text is missing\. It was cut on page 2\./);
+    const heading = screen.getByRole("heading", { name: /Full text, page 1/ });
+    expect(heading.getAttribute("aria-describedby")).toBe(notice.id);
+    const approve = screen.getByRole("button", { name: /^Approve and publish/ });
+    expect(notice.compareDocumentPosition(approve) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(approve.getAttribute("aria-disabled")).toBe("false");
+    expect(text()).not.toContain("The rest of this page is missing.");
+    press(/^Page 2/);
+    await waitFor(() => expect(text()).toContain("<b>Page two</b> text."));
+    const announced = screen.getAllByRole("status").map((status) => status.textContent);
+    expect(announced.some((message) => message?.includes("The rest of this page is missing."))).toBe(true);
+    expect(screen.getAllByText("The rest of this page is missing.")).toHaveLength(1);
+  });
+
+  it("says nothing of missing text when none was cut (#876)", async () => {
+    render(<DocumentReview items={[item]} hasMore={false} />);
+    press(/^Read the full text: synthetic\.pdf/);
+    await waitFor(() => expect(text()).toContain("Page one text."));
+    expect(text()).not.toMatch(/missing/);
+    expect(screen.getByRole("heading", { name: /Full text, page 1/ }).hasAttribute("aria-describedby")).toBe(false);
+  });
+
+  it.each([
+    ["a cut with no recorded page", [{ readingPage: null, page: null, certain: true }], /^Some of this document's text is missing\. It is not recorded where it was cut\./],
+    ["a page that may have been cut", [{ readingPage: 0, page: 1, certain: false }], /^Some of this document's text may be missing\. It may have been cut on page 1\./],
+    ["a document with no record of cuts", [{ readingPage: null, page: null, certain: false }], /^Some of this document's text may be missing\. It is not recorded whether it was cut\./],
+  ])("does not show %s as complete (#876)", async (_name, textCuts, expected) => {
+    withCuts(textCuts);
+    render(<DocumentReview items={[item]} hasMore={false} />);
+    press(/^Read the full text: synthetic\.pdf/);
+    expect(await screen.findByText(expected)).toBeTruthy();
+  });
+
+  it("opens the part that was cut, of a page that fills several (#876)", async () => {
+    fetchMock.mockImplementation(async (_url: string, init: RequestInit) => {
+      const asked = JSON.parse(String(init.body)) as { readingPage: number };
+      return Response.json({
+        ...pages[asked.readingPage],
+        lowConfidencePages: [{ readingPage: 0, page: 2 }],
+        textCuts: [
+          { readingPage: 1, page: 2, certain: true },
+          { readingPage: 2, page: 3, certain: false },
+        ],
+      });
+    });
+    render(<DocumentReview items={[item]} hasMore={false} />);
+    press(/^Read the full text: synthetic\.pdf/);
+    expect(await screen.findByText(/It was cut on page 2\. It may also have been cut on page 3\./)).toBeTruthy();
+    press(/^Page 2/);
+    await waitFor(() => expect(text()).toContain("The rest of this page is missing."));
+    press(/^Page 3/);
+    await waitFor(() => expect(text()).toContain("The rest of this page may be missing."));
   });
 
   it("does not offer the uploaded file", async () => {
