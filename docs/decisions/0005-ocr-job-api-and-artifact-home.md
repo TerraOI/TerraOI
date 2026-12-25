@@ -413,6 +413,10 @@ see all three rather than one:
 
 Owner decision (2026-12-23). `job_api.abort_reasons()` gains `content_hash_mismatch`: the bytes a worker read are not the ones that were checked at upload. It is separate from `quality_failed` because it may mean tampering, and an operator must be able to tell. The check itself is in [ADR-0011](0011-object-bytes-for-the-extraction-workers.md), amendment of the same date. `toi_job_api` may also execute `object_ref_for_lease_v2`.
 
+## 10e. Amendment (2026-12-25): the box is told when its content is refused ([#615](https://github.com/TerraOI/TerraOI/issues/615))
+
+Owner decision (2026-12-23). `/api/jobs/complete` may also answer `{ "outcome": "rejected" }`, when the database refuses the artifact set itself. The answer has no other field and no Postgres detail. The box logs `content_rejected` and aborts the job as `quality_failed`, as the cloud worker does, instead of sending the same set until the attempt cap. A malformed request is still a 400. The two sides can be deployed in either order: an older box reads the new answer as malformed and leaves the lease to expire, as it does with today's 400.
+
 ## 11. Alternatives considered
 
 - **Machine membership instead of worker grants** (§3): rejected in the sketch, not by ruling — it widens a leaked credential to the full `authenticated` read surface and puts a non-person in provenance columns.
