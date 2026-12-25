@@ -1612,6 +1612,9 @@ isOneToOne: false
               "o_body_text": string,"o_chunk_id": string,"o_chunk_index": number,"o_collection_id": string,"o_content_hash": string,"o_data_class": string,"o_locator": Json,"o_match_kind": string,"o_organisation_id": string,"o_project_id": string,"o_published_at": string,"o_rank": number,"o_service_key": string,"o_source_id": string,"o_source_version_id": string
             }[]
                            },
+"fail_ended_versions":
+{ Args: { "p_version_ids": (string)[] }; Returns: number
+                           },
 "expert_chain_follows_order":
 { Args: { "p_chain": Json,"p_order": (string)[] }; Returns: boolean
                            },
@@ -1855,6 +1858,9 @@ isOneToOne: false
 { Args: { "p_collection_id": string }; Returns: boolean
                            },
 "user_may_access_knowledge_object":
+{ Args: { "p_object_name": string }; Returns: boolean
+                           },
+"user_may_delete_duplicate_object":
 { Args: { "p_object_name": string }; Returns: boolean
                            },
 "user_may_publish_into":
