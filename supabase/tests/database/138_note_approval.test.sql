@@ -4,7 +4,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(29);
+select plan(32);
 
 create temporary table fx (name text primary key, id uuid not null) on commit drop;
 grant select, insert on fx to authenticated;
@@ -103,6 +103,12 @@ select n.name, public.submit_employee_knowledge_v1(
     ('site-a-source', '51000000-0000-4000-8000-000000000001', array['e5370000-0000-4000-8000-000000000023'::uuid]),
     ('superseded', '51000000-0000-4000-8000-000000000001', array['e5370000-0000-4000-8000-000000000024'::uuid])
   ) as n(name, collection_id, cited);
+-- Its own class is above the class of the source it cites.
+insert into fx (name, id)
+select 'own-class-higher', public.submit_employee_knowledge_v1(
+         '11111111-1111-4111-8111-111111111111', 'e5370000-0000-4000-8000-000000000002', 'note',
+         'Synthetic 537 own-class-higher.', 'internal',
+         array['e5370000-0000-4000-8000-000000000024'::uuid], null, null);
 reset role;
 
 -- ---------------------------------------------------------------- 1-5 the class of an approved note (#537)
@@ -160,6 +166,15 @@ select is((select string_agg(concat_ws(' ', f.name, s.state, s.data_class, coale
             where f.name in ('raised-above', 'raised-within')),
   'raised-above submitted public -, raised-within approved internal internal',
   '9 the refused note stays open with no source; the approved one carries the raised class');
+
+-- The note's own class counts too, not only the classes of its sources now.
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+select is(pg_temp.review(pg_temp.fx('own-class-higher'), 'approve'), 'ok',
+  '9a an internal note that cites a public source is approved into an internal collection');
+reset role;
+select is((select s.data_class from public.knowledge_submissions s where s.id = pg_temp.fx('own-class-higher')),
+  'internal', '9b it keeps its own class, which is above the class of its source');
 
 -- ---------------------------------------------------------------- 10-19 a source revoked after the submit
 set local role authenticated;
@@ -230,6 +245,20 @@ set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a2';
 select is(pg_temp.listed('review'), 'raised-above,superseded', '28 a superseded source does not hide the note');
 select is(pg_temp.review(pg_temp.fx('superseded'), 'approve'), 'ok', '29 it does not block the approval');
 reset role;
+
+-- ---------------------------------------------------------------- 30 a repeated citation
+-- The reviewer policy runs this check on every open note, and a note may repeat one source thousands of
+-- times. The readability function is replaced by one that counts its calls, until the rollback.
+create temporary sequence readable_calls;
+create or replace function public.source_version_is_readable(p_source_version_id uuid)
+returns boolean language sql stable security definer set search_path = public, pg_temp as $$
+  select nextval('pg_temp.readable_calls') > 0
+$$;
+select is(public.cited_sources_are_readable(
+            array_fill('e5370000-0000-4000-8000-000000000023'::uuid, array[50])
+            || array_fill('e5370000-0000-4000-8000-000000000024'::uuid, array[50]))::text
+          || ' ' || (select last_value from readable_calls),
+  'true 2', '30 two sources cited fifty times each are checked once each');
 
 select * from finish();
 rollback;
