@@ -20,7 +20,6 @@ import {
   scanObjects,
   sliceLatin1,
   streamMayPredict,
-  TextRuns,
   unsupportedFilterNote,
   withoutComments,
   type CompressedObjectEntry,
@@ -448,37 +447,18 @@ const ESCAPES: Record<string, string> = {
 };
 
 /**
- * A PDF string is a byte string, so 0x00 is a legal byte in one (`\000`, `<00>`, or the raw byte),
- * but U+0000 is not legal text downstream: Postgres `text` and `jsonb` reject it, and one NUL in a
- * page failed the whole parse-job completion. It becomes U+FFFD, as `decodeXmlText` does for
- * `&#0;`. One character for one, so lengths and the text budget are unchanged.
+ * A PDF literal string `(...)`, with the spec's escape forms; nesting is counted, as the spec says. Returns
+ * the index after it. Its bytes go to `emit` in runs up to each escape, never as one text: one string may be
+ * the whole of a page's content.
  */
-function withoutNul(value: string): string {
-  if (!value.includes("\u0000")) return value;
-  // By character codes, a part at a time: `replaceAll` over 8 MB of NULs keeps a node for each.
-  const codes = new Uint16Array(Math.min(8192, value.length));
-  const parts: string[] = [];
-  for (let at = 0; at < value.length; at += codes.length) {
-    const count = Math.min(codes.length, value.length - at);
-    for (let i = 0; i < count; i += 1) codes[i] = value.charCodeAt(at + i) || 0xfffd;
-    parts.push(String.fromCharCode.apply(null, codes.subarray(0, count) as unknown as number[]));
-  }
-  return parts.join("");
-}
-
-/**
- * A PDF literal string `(...)`, with the spec's escape forms; nesting is counted, as the spec says.
- * Read in runs up to each escape (`TextRuns`): one string may be the whole of a page's content.
- */
-function readLiteral(content: string, at: number): { value: string; next: number } {
-  const out = new TextRuns();
+function readLiteral(content: string, at: number, emit?: (run: string) => void): number {
   let depth = 1;
   let i = at + 1;
   let from = i;
   while (i < content.length) {
     const ch = content.charCodeAt(i);
     if (ch === 0x5c) {
-      out.push(content.slice(from, i));
+      emit?.(content.slice(from, i));
       from = content.length; // a backslash that ends the content is dropped
       const nextCh = content[i + 1];
       if (nextCh === undefined) break;
@@ -499,25 +479,25 @@ function readLiteral(content: string, at: number): { value: string; next: number
           j += 1;
         }
         // Three digits reach 0o777; §7.3.4.2 ignores the overflow, so the value is one byte.
-        out.push(String.fromCharCode(Number.parseInt(octal, 8) & 0xff));
+        emit?.(String.fromCharCode(Number.parseInt(octal, 8) & 0xff));
         i = j;
         from = i;
         continue;
       }
-      out.push(ESCAPES[nextCh] ?? nextCh);
+      emit?.(ESCAPES[nextCh] ?? nextCh);
       i += 2;
       from = i;
       continue;
     }
     if (ch === 0x28) depth += 1;
     else if (ch === 0x29 && --depth === 0) {
-      out.push(content.slice(from, i));
-      return { value: withoutNul(out.toString()), next: i + 1 };
+      emit?.(content.slice(from, i));
+      return i + 1;
     }
     i += 1;
   }
-  out.push(content.slice(from));
-  return { value: withoutNul(out.toString()), next: content.length };
+  emit?.(content.slice(from));
+  return content.length;
 }
 
 /** A hex digit's value (§7.3.4.3), or -1. */
@@ -527,16 +507,17 @@ function hexValue(code: number): number {
   return lower >= 0x61 && lower <= 0x66 ? lower - 0x57 : -1;
 }
 
-/** A hex string `<...>`: pairs of digits, anything else in it skipped, an odd last digit padded with 0. */
-function readHex(content: string, at: number): { value: string; next: number } {
+/** A hex string `<...>`, read as `readLiteral` does: pairs of digits, any other character skipped, an odd last digit padded. */
+function readHex(content: string, at: number, emit?: (run: string) => void): number {
   const close = content.indexOf(">", at + 1);
   const end = close < 0 ? content.length : close;
-  const chunk = new Uint8Array(Math.min(8192, (end - at) >> 1));
-  const out: string[] = [];
+  const next = close < 0 ? content.length : close + 1;
+  if (!emit) return next;
+  const chunk = new Uint8Array(Math.min(SHOWN_CHUNK, (end - at) >> 1));
   let filled = 0;
   const put = (byte: number): void => {
     if (filled === chunk.length) {
-      out.push(sliceLatin1(chunk, 0, filled));
+      emit(sliceLatin1(chunk, 0, filled));
       filled = 0;
     }
     chunk[filled++] = byte;
@@ -552,8 +533,8 @@ function readHex(content: string, at: number): { value: string; next: number } {
     }
   }
   if (high >= 0) put(high * 16);
-  out.push(sliceLatin1(chunk, 0, filled));
-  return { value: withoutNul(out.join("")), next: close < 0 ? content.length : close + 1 };
+  emit(sliceLatin1(chunk, 0, filled));
+  return next;
 }
 
 const isDelimiter = (ch: string): boolean => " \t\r\n\f()<>[]{}/%".includes(ch);
@@ -572,31 +553,70 @@ function inlineImageEnd(content: string, from: number): number {
   return -1;
 }
 
+/** Shown characters decoded at once. */
+const SHOWN_CHUNK = 8192;
+
 /**
- * A page's shown text as it is stored: no space or tab before a newline, no empty line, trimmed.
- * Exactly what `.replace(/[ \t]+\n/g, "\n").replace(/\n{2,}/g, "\n").trim()` gave, in one pass: that
- * first pattern retried a run of spaces from every space of it when no newline followed, so one
- * shown string of a million spaces (a few hundred bytes deflated) cost minutes. Here each newline is
- * searched for once and the blanks before it are stepped over once.
+ * A page's shown text as it is stored: no space or tab before a newline, no empty line, trimmed. Exactly
+ * what `.replace(/[ \t]+\n/g, "\n").replace(/\n{2,}/g, "\n").trim()` gives, one character at a time.
+ *
+ * Only what fits `held` is kept: past it the page is over its limit and is only counted (a write past the
+ * end of a typed array does nothing), so a run of any length costs no memory.
  */
-export function tidyShownText(text: string): string {
-  const kept: string[] = [];
-  let from = 0;
-  for (let newline = text.indexOf("\n"); newline >= 0; newline = text.indexOf("\n", from)) {
-    let end = newline;
-    while (end > from && (text.charCodeAt(end - 1) === 0x20 || text.charCodeAt(end - 1) === 0x09)) end -= 1;
-    // A line of only blanks leaves a second newline, which collapsed into the one before it. (At
-    // the very start it was kept, and trimmed.)
-    if (end > from) kept.push(text.slice(from, end), "\n");
-    from = newline + 1;
+export class PageText {
+  /** Characters up to the last one that is not white space: the length of the text. */
+  length = 0;
+  readonly glyphs: GlyphCodeCount = { shown: 0, codes: 0 };
+  private readonly held: Uint16Array;
+  /** Where the next character goes, after white space that may yet be dropped. */
+  private at = 0;
+  /** Just after the last character that is no space or tab, and whether that one is a newline. */
+  private lineEnd = 0;
+  private atNewline = false;
+  /** No-break spaces since the last character that is not white space: glyphs, unless the trim drops them. */
+  private noBreakSpaces = 0;
+
+  constructor(held: Uint16Array) {
+    this.held = held;
   }
-  // The last line has no newline after it, so its blanks were not the pattern's: the trim takes them.
-  kept.push(text.slice(from));
-  return kept.join("").trim();
+
+  push(run: string): void {
+    for (let i = 0; i < run.length; i += 1) {
+      const code = run.charCodeAt(i);
+      const blank = code === 0x20 || code === 0x09;
+      // What `trim()` strips, of the characters a decoded byte can be.
+      const white = blank || (code >= 0x0a && code <= 0x0d) || code === 0xa0;
+      if (white && this.length === 0) continue;
+      if (code === 0x0a) {
+        this.at = this.lineEnd;
+        if (this.atNewline) continue;
+      }
+      this.held[this.at++] = code;
+      if (blank) continue;
+      this.lineEnd = this.at;
+      this.atNewline = code === 0x0a;
+      if (code === 0xa0) this.noBreakSpaces += 1;
+      if (white) continue;
+      this.length = this.at;
+      this.glyphs.shown += 1 + this.noBreakSpaces;
+      this.noBreakSpaces = 0;
+      if (code < 0x20 || code === 0xfffd) this.glyphs.codes += 1;
+    }
+  }
+
+  /** The text, or as much of it as was held. */
+  toString(): string {
+    const text = this.held.subarray(0, this.length);
+    const parts: string[] = [];
+    for (let at = 0; at < text.length; at += SHOWN_CHUNK) {
+      parts.push(String.fromCharCode.apply(null, text.subarray(at, at + SHOWN_CHUNK) as unknown as number[]));
+    }
+    return parts.join("");
+  }
 }
 
 interface ShownText {
-  text: string;
+  text: PageText;
   /** An inline image never ended, so the rest of the content after its `BI` was not read. */
   imageUnclosed: boolean;
   /** With no encoding to decode by: a shown string holds a byte outside 0x20-0x7E. */
@@ -664,15 +684,18 @@ const MAX_SAVED_STATES = 512;
  * pixel bytes: read as content, a `(` among them opened a string that took the rest of the page.
  * Its keys and values are tokenised as usual (an indexed colour space's lookup is a string) and
  * nothing among them is shown.
+ *
+ * No string, line or list of operands is held, since any of them may be as long as the content: the
+ * operands of an operator that shows text are read a second time, straight into the page's text.
  */
-function contentText(content: string, encoding: SimpleEncoding | null): ShownText {
-  const parts: string[] = [];
-  let line: string[] = [];
-  /** The strings waiting for their operator; null is a word gap between two of them. */
-  const operands: (string | null)[] = [];
+function contentText(content: string, encoding: SimpleEncoding | null, held: Uint16Array): ShownText {
+  const text = new PageText(held);
+  /** The line's first characters, white space collapsed: four tell whether it is blank or a word piece. */
+  let line = "";
+  /** The line's last character; empty when it has none. */
+  let last = "";
   /** The last six numbers outside an array: as many as any operator read here takes. */
   const numbers: number[] = [];
-  let inArray = false;
   /** The array's offsets since its last string, added up. */
   let offset = 0;
   let i = 0;
@@ -704,30 +727,31 @@ function contentText(content: string, encoding: SimpleEncoding | null): ShownTex
 
   const endLine = (assumed = false): void => {
     gap = false;
-    if (line.length === 0) return;
-    const text = line.join("");
+    if (last === "") return;
     // A blank line is dropped from the text, so it parts nothing.
-    if (text.trim().length > 0) {
+    if (line !== "") {
       lines.shown += 1;
-      run = (startAssumed || assumed) && isWordPiece(text) ? run + 1 : 0;
+      run = (startAssumed || assumed) && isWordPiece(line) ? run + 1 : 0;
       // The second in a row makes the first one count as well.
       if (run > 1) lines.pieces += run === 2 ? 2 : 1;
     }
     startAssumed = assumed;
-    parts.push(text);
-    line = [];
-    parts.push("\n");
+    text.push("\n");
+    line = "";
+    last = "";
   };
   const move = (tx: number, ty: number): void => {
     e += tx * a + ty * c;
     f += tx * b + ty * d;
     moved = true;
   };
-  const show = (): void => {
-    for (const piece of operands) {
-      if (piece === null) gap = true;
-      if (!piece) continue;
-      if (!encoding && !undecoded) undecoded = /[^\x20-\x7e]/.test(piece);
+  const show = (bytes: string): void => {
+    for (let at = 0; at < bytes.length; at += SHOWN_CHUNK) {
+      // 0x00 is a legal byte in a string (`\000`, `<00>`), but Postgres `text` and `jsonb` reject U+0000,
+      // which failed the whole parse job. It becomes U+FFFD, as `decodeXmlText` does for `&#0;`.
+      let piece = bytes.slice(at, at + SHOWN_CHUNK).replaceAll("\0", "\uFFFD");
+      if (encoding) piece = decodeShown(piece, encoding);
+      else if (!undecoded) undecoded = /[^\x20-\x7e]/.test(piece);
       if (moved || ctm !== shownCtm) {
         const baseline = a > 0 && b === 0 ? f : Number.NaN;
         const alongLine = Math.abs(baseline - shownBaseline) <= SAME_POSITION && Math.abs(e - shownStart) > SAME_POSITION;
@@ -738,105 +762,105 @@ function contentText(content: string, encoding: SimpleEncoding | null): ShownTex
         shownCtm = ctm;
         moved = false;
       }
-      if (gap && line.length > 0 && !/\s$/.test((line.at(-1) as string).slice(-1)) && !/^\s/.test(piece)) line.push(" ");
+      if (gap && /\S/.test(last) && !/^\s/.test(piece)) piece = ` ${piece}`;
       gap = false;
-      line.push(piece);
+      text.push(piece);
+      if (line.length < 4) line = (line + piece).replace(/\s+/g, " ").trimStart().slice(0, 4);
+      last = piece.at(-1) as string;
     }
   };
-  const addString = (value: string): void => {
-    if (offset <= WORD_GAP) operands.push(null);
+  /** Reads on from `from` to the next operator, or the end, and returns its index. Its strings are shown, or skipped. */
+  const readOperands = (from: number, shown?: (bytes: string) => void): number => {
+    let at = from;
+    let inArray = false;
+    numbers.length = 0;
     offset = 0;
-    operands.push(encoding ? decodeShown(value, encoding) : value);
+    while (at < content.length) {
+      const ch = content[at] as string;
+      if (isWhiteSpace(ch)) {
+        at += 1;
+      } else if (ch === "%") {
+        while (at < content.length && content[at] !== "\n" && content[at] !== "\r") at += 1;
+      } else if (ch === "(" || (ch === "<" && content[at + 1] !== "<")) {
+        if (shown && offset <= WORD_GAP) gap = true;
+        offset = 0;
+        at = (ch === "(" ? readLiteral : readHex)(content, at, shown);
+      } else if (ch === "<") {
+        at += 2;
+      } else if (ch === "[" || ch === "]" || ch === "{" || ch === "}") {
+        inArray = ch === "[";
+        at += 1;
+      } else if (ch === "/") {
+        at += 1;
+        while (at < content.length && !isDelimiter(content[at] as string)) at += 1;
+      } else if (/[-+.0-9]/.test(ch)) {
+        const start = at;
+        while (at < content.length && /[-+.0-9eE]/.test(content[at] as string)) at += 1;
+        const value = Number.parseFloat(content.slice(start, at));
+        if (inArray) offset += value || 0;
+        else if (numbers.push(value) > 6) numbers.shift();
+      } else if (/[A-Za-z'"*]/.test(ch)) {
+        return at;
+      } else {
+        at += 1;
+      }
+    }
+    return at;
   };
 
   while (i < content.length) {
-    const ch = content[i] as string;
-    if (isWhiteSpace(ch)) {
-      i += 1;
-    } else if (ch === "%") {
-      while (i < content.length && content[i] !== "\n" && content[i] !== "\r") i += 1;
-    } else if (ch === "(") {
-      const literal = readLiteral(content, i);
-      addString(literal.value);
-      i = literal.next;
-    } else if (ch === "<" && content[i + 1] !== "<") {
-      const hex = readHex(content, i);
-      addString(hex.value);
-      i = hex.next;
-    } else if (ch === "<" && content[i + 1] === "<") {
-      i += 2;
-    } else if (ch === ">" && content[i - 1] !== ">") {
-      i += 1;
-    } else if (ch === "[" || ch === "]" || ch === "{" || ch === "}") {
-      inArray = ch === "[";
-      i += 1;
-    } else if (ch === "/") {
-      i += 1;
-      while (i < content.length && !isDelimiter(content[i] as string)) i += 1;
-    } else if (/[-+.0-9]/.test(ch)) {
-      const start = i;
-      while (i < content.length && /[-+.0-9eE]/.test(content[i] as string)) i += 1;
-      const value = Number.parseFloat(content.slice(start, i));
-      if (inArray) offset += value || 0;
-      else if (numbers.push(value) > 6) numbers.shift();
-    } else if (/[A-Za-z'"*]/.test(ch)) {
-      const start = i;
-      while (i < content.length && /[A-Za-z0-9'"*]/.test(content[i] as string)) i += 1;
-      const operator = content.slice(start, i);
-      /** The operator's numbers, counted from the last; NaN when it has too few. */
-      const operand = (fromLast: number): number => numbers.at(-fromLast) ?? Number.NaN;
-      if (inImage) {
-        if (operator === "ID") {
-          const end = inlineImageEnd(content, i);
-          if (end < 0) break;
-          i = end;
-          inImage = false;
-        }
-      } else if (operator === "BI") {
-        inImage = true;
-      } else if (operator === "Tj" || operator === "TJ") {
-        show();
-        if (offset <= WORD_GAP) gap = true;
-      } else if (operator === "'" || operator === '"' || operator === "T*") {
-        endLine();
-        move(0, -leading);
-        if (operator !== "T*") show();
-      } else if (operator === "Td" || operator === "TD") {
-        if (operator === "TD") leading = -operand(1);
-        move(operand(2), operand(1));
-      } else if (operator === "Tm") {
-        [a, b, c, d, e, f] = [operand(6), operand(5), operand(4), operand(3), operand(2), operand(1)];
-        moved = true;
-      } else if (operator === "BT") {
-        [a, b, c, d, e, f] = [1, 0, 0, 1, 0, 0];
-        moved = true;
-      } else if (operator === "ET") {
-        moved = true;
-      } else if (operator === "TL") {
-        leading = operand(1);
-      } else if (operator === "cm") {
-        ctm = matrices += 1;
-      } else if (operator === "q") {
-        if (saved.length < MAX_SAVED_STATES) saved.push({ ctm, leading });
-        else unsaved += 1;
-      } else if (operator === "Q") {
-        const state = unsaved > 0 ? undefined : saved.pop();
-        if (unsaved > 0) unsaved -= 1;
-        ctm = state ? state.ctm : (matrices += 1);
-        if (state) leading = state.leading;
-      } else if (operator === "Do") {
-        drawsXObject = true;
+    const operands = i;
+    const start = readOperands(operands);
+    i = start;
+    while (i < content.length && /[A-Za-z0-9'"*]/.test(content[i] as string)) i += 1;
+    const operator = content.slice(start, i);
+    /** The operator's numbers, counted from the last; NaN when it has too few. */
+    const operand = (fromLast: number): number => numbers.at(-fromLast) ?? Number.NaN;
+    if (inImage) {
+      if (operator === "ID") {
+        const end = inlineImageEnd(content, i);
+        if (end < 0) break;
+        i = end;
+        inImage = false;
       }
-      operands.length = 0;
-      numbers.length = 0;
-      inArray = false;
-      offset = 0;
-    } else {
-      i += 1;
+    } else if (operator === "BI") {
+      inImage = true;
+    } else if (operator === "Tj" || operator === "TJ") {
+      readOperands(operands, show);
+      if (offset <= WORD_GAP) gap = true;
+    } else if (operator === "'" || operator === '"' || operator === "T*") {
+      endLine();
+      move(0, -leading);
+      if (operator !== "T*") readOperands(operands, show);
+    } else if (operator === "Td" || operator === "TD") {
+      if (operator === "TD") leading = -operand(1);
+      move(operand(2), operand(1));
+    } else if (operator === "Tm") {
+      [a, b, c, d, e, f] = [operand(6), operand(5), operand(4), operand(3), operand(2), operand(1)];
+      moved = true;
+    } else if (operator === "BT") {
+      [a, b, c, d, e, f] = [1, 0, 0, 1, 0, 0];
+      moved = true;
+    } else if (operator === "ET") {
+      moved = true;
+    } else if (operator === "TL") {
+      leading = operand(1);
+    } else if (operator === "cm") {
+      ctm = matrices += 1;
+    } else if (operator === "q") {
+      if (saved.length < MAX_SAVED_STATES) saved.push({ ctm, leading });
+      else unsaved += 1;
+    } else if (operator === "Q") {
+      const state = unsaved > 0 ? undefined : saved.pop();
+      if (unsaved > 0) unsaved -= 1;
+      ctm = state ? state.ctm : (matrices += 1);
+      if (state) leading = state.leading;
+    } else if (operator === "Do") {
+      drawsXObject = true;
     }
   }
   endLine();
-  return { text: tidyShownText(parts.join("")), imageUnclosed: inImage, undecoded, drawsXObject, lines };
+  return { text, imageUnclosed: inImage, undecoded, drawsXObject, lines };
 }
 
 /** A sample smaller than this proves nothing: `(\001)` or a LaTeX minus `(\0001)` is one glyph. */
@@ -847,18 +871,6 @@ interface GlyphCodeCount {
   shown: number;
   /** Of those, C0 controls and U+FFFD (a NUL, or a byte the document's encoding leaves undefined). */
   codes: number;
-}
-
-function countGlyphCodes(text: string): GlyphCodeCount {
-  let shown = 0;
-  let codes = 0;
-  for (let i = 0; i < text.length; i += 1) {
-    const code = text.charCodeAt(i);
-    if (code === 0x20 || (code >= 0x09 && code <= 0x0d)) continue;
-    shown += 1;
-    if (code < 0x20 || code === 0xfffd) codes += 1;
-  }
-  return { shown, codes };
 }
 
 /**
@@ -1184,8 +1196,8 @@ async function hasFormWithText(
       room.left -= inflated.data.byteLength;
       data = inflated.data;
     } else if (stream.filters.length > 0 || stream.noEndstream) return true;
-    const shown = contentText(sliceLatin1(data, 0, data.length), null);
-    if (shown.text !== "" || shown.imageUnclosed) return true;
+    const shown = contentText(sliceLatin1(data, 0, data.length), null, new Uint16Array(0));
+    if (shown.text.length > 0 || shown.imageUnclosed) return true;
   }
   return false;
 }
@@ -1426,6 +1438,8 @@ export async function extractPdfTextLayer(
   const room = { left: budget.maxDecompressedBytes - objectStreamBytes };
   let textChars = 0;
   const pages: ExtractedPage[] = [];
+  // Read into by each page in turn.
+  const held = new Uint16Array(budget.maxPageChars);
   // Short pages are too small to judge alone, so the document is also judged as a whole.
   const documentGlyphs: GlyphCodeCount = { shown: 0, codes: 0 };
   const documentLines: LineCount = { shown: 0, pieces: 0 };
@@ -1506,23 +1520,22 @@ export async function extractPdfTextLayer(
       content += `${sliceLatin1(data, 0, data.length)}\n`;
     }
 
-    const shown = contentText(content, encoding === "unsupported" ? null : encoding);
+    const shown = contentText(content, encoding === "unsupported" ? null : encoding, held);
     // The rest of the page is behind an image that never ends: content this parser cannot see, as a
     // stream it could not find is, so the document routes the same way.
     if (shown.imageUnclosed) contentMissing = true;
     if (shown.undecoded) undecoded = true;
     if (shown.drawsXObject) drawsXObject = true;
     const { text } = shown;
-    const pageGlyphs = countGlyphCodes(text);
-    if (looksLikeGlyphCodes(pageGlyphs)) return wholeDocumentToLocalBox(featureNotesList, ...routedSoFar(), "undecoded_glyph_codes");
-    documentGlyphs.shown += pageGlyphs.shown;
-    documentGlyphs.codes += pageGlyphs.codes;
+    if (looksLikeGlyphCodes(text.glyphs)) return wholeDocumentToLocalBox(featureNotesList, ...routedSoFar(), "undecoded_glyph_codes");
+    documentGlyphs.shown += text.glyphs.shown;
+    documentGlyphs.codes += text.glyphs.codes;
     documentLines.shown += shown.lines.shown;
     documentLines.pieces += shown.lines.pieces;
     textChars += text.length + (index === 0 ? 0 : 2);
     // As the page budget: a document cut short looks complete.
     if (textChars > budget.maxTextChars || text.length > budget.maxPageChars) return failed(["text_budget_exceeded", ...featureNotesList]);
-    pages.push({ page: index + 1, text });
+    pages.push({ page: index + 1, text: text.toString() });
   }
 
   if (refusedFilters.length > 0 || contentMissing || pageMissing) return wholeDocumentToLocalBox(featureNotesList, ...routedSoFar());
