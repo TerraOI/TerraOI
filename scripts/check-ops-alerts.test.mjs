@@ -60,9 +60,9 @@ describe("argument handling", () => {
 });
 
 describe("dry-run mode: every rule must be shown capable of firing", () => {
-  it("prints one line per rule and exits 0 when all eight fire", () => {
+  it("prints one line per rule and exits 0 when all nine fire", () => {
     const out = evaluateMode({ mode: "dry-run" });
-    expect(out.lines).toHaveLength(8);
+    expect(out.lines).toHaveLength(9);
     expect(out.code).toBe(0);
     for (const line of out.lines) {
       expect(line).toContain("fired");
@@ -139,7 +139,7 @@ describe("evaluate mode: real input, three different absences kept apart", () =>
         tables: ["public.outbox_events", "public.scheduled_reminders"],
         values: { outbox_oldest_lag: 90000, operational_reminder_lag: 90000 },
         columnsByTable: {
-          "public.outbox_events": ["organisation_id", "processed_at", "created_at"],
+          "public.outbox_events": ["organisation_id", "event_type", "processed_at", "created_at"],
           "public.scheduled_reminders": ["organisation_id", "reminder_type", "due_at"],
         },
       },
@@ -156,7 +156,7 @@ describe("evaluate mode: real input, three different absences kept apart", () =>
         tables: ["public.outbox_events"],
         values: { outbox_oldest_lag: 90000 },
         columnsByTable: {
-          "public.outbox_events": ["organisation_id", "processed_at", "created_at"],
+          "public.outbox_events": ["organisation_id", "event_type", "processed_at", "created_at"],
         },
       },
       thresholds: { reminder_overdue_max_seconds: 1800 },
@@ -239,7 +239,7 @@ describe("a failed evaluation does not disable the rule (T-405, failure box)", (
     const facts = {
       tables: ["public.outbox_events"],
       values: { outbox_oldest_lag: 60 },
-      columnsByTable: { "public.outbox_events": ["organisation_id", "processed_at", "created_at"] },
+      columnsByTable: { "public.outbox_events": ["organisation_id", "event_type", "processed_at", "created_at"] },
     };
     const rules = [rule];
     expect(evaluateAlerts({ rules, facts })).toEqual([{ ruleId: "throws_once", verdict: "evaluation_error", detail: "predicate exploded" }]);
@@ -248,7 +248,7 @@ describe("a failed evaluation does not disable the rule (T-405, failure box)", (
     expect(runs).toBe(2);
   });
 
-  it("evaluates all eight rules again after a run whose source could not be reached", () => {
+  it("evaluates all nine rules again after a run whose source could not be reached", () => {
     const thresholds = { box_offline_max_seconds: 7200 };
     const down = evaluateAlerts({ facts: { error: "connection timed out" }, thresholds });
     expect(down.find((v) => v.ruleId === "box_offline_too_long").verdict).toBe("not_available");
@@ -266,7 +266,7 @@ describe("the rules listing", () => {
   it("prints every rule, its class, and what the owner still has to set", () => {
     const out = evaluateMode({ mode: "rules" });
     expect(out.code).toBe(0);
-    expect(out.lines).toHaveLength(8);
+    expect(out.lines).toHaveLength(9);
     const unset = out.lines.filter((l) => l.includes("threshold to set:"));
     expect(unset).toHaveLength(7);
     expect(out.lines.join("\n")).toContain("definitional");

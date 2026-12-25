@@ -2,14 +2,14 @@
 -- Ruling S6 (2026-11-18) and the 2026-12-06 packet ruling: the dashboard product's own NOLOGIN role
 -- reads aggregate, content-free rows; anon, authenticated and service_role get 42501 on every object.
 -- Written first: red until 20261217224000_ops_metrics.sql lands. 56-60 and the three run-audit
--- functions are 20261223121000_ops_metrics_run_audit.sql.
+-- functions are 20261223121000_ops_metrics_run_audit.sql; 61-63 are 20261224170000_misconfigured_call_count.sql.
 --
 -- All fixtures are synthetic. now() is fixed for the transaction, so ages are exact. Every content
 -- field a metric could leak carries the marker `opsleak`, which tests 50 and 51 look for.
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(61);
+select plan(67);
 
 -- ---------------------------------------------------------------- helpers
 -- Lets this suite SET ROLE to the reader (the 105 idiom). Rolled back with the file.
@@ -54,7 +54,8 @@ insert into t_object values
   ('paid_tier_share', 'ops_metrics.paid_tier_share(array[''workers_ai''])'),
   ('fallback_rate', 'ops_metrics.fallback_rate(interval ''30 days'')'),
   ('budget_refused_runs', 'ops_metrics.budget_refused_runs(interval ''30 days'')'),
-  ('authz_anomaly_count', 'ops_metrics.authz_anomaly_count(interval ''30 days'')');
+  ('authz_anomaly_count', 'ops_metrics.authz_anomaly_count(interval ''30 days'')'),
+  ('misconfigured_call_count', 'ops_metrics.misconfigured_call_count(interval ''30 days'')');
 
 -- ---------------------------------------------------------------- 1-7 shape
 select has_schema('ops_metrics', '1 the ops_metrics schema exists');
@@ -68,7 +69,7 @@ select is(
   (select count(*)::int from pg_auth_members where member = 'toi_ops_metrics'::regrole), 0,
   '3 toi_ops_metrics is a member of no other role, so it inherits nothing');
 
--- The explicit column list per object. Six of the 35 metrics in scripts/ops-metrics.mjs have no
+-- The explicit column list per object. Six of the 36 metrics in scripts/ops-metrics.mjs have no
 -- table or no column on main, and per_tenant_fairness has no object yet, so none of those seven may
 -- appear here: adding one means adding its row to 4 or 5 and its fixture below.
 select set_eq($have$
@@ -112,14 +113,15 @@ $have$, $want$
          ('paid_tier_share(p_paid_provider_keys text[]): TABLE(organisation_id uuid, paid_share_ratio numeric, run_count bigint)'),
          ('fallback_rate(p_window interval): TABLE(organisation_id uuid, outcome text, outcome_ratio numeric, outcome_count bigint, attempt_count bigint)'),
          ('budget_refused_runs(p_window interval): TABLE(organisation_id uuid, refused_count bigint)'),
-         ('authz_anomaly_count(p_window interval): TABLE(organisation_id uuid, anomaly_class text, anomaly_count bigint)')
-$want$, '5 the functions in ops_metrics are exactly these 10: every owner-set value is a required argument');
+         ('authz_anomaly_count(p_window interval): TABLE(organisation_id uuid, anomaly_class text, anomaly_count bigint)'),
+         ('misconfigured_call_count(p_window interval): TABLE(organisation_id uuid, misconfigured_count bigint)')
+$want$, '5 the functions in ops_metrics are exactly these 11: every owner-set value is a required argument');
 select is(
   (select count(*)::int from pg_proc p
     where p.pronamespace = 'ops_metrics'::regnamespace
       and p.prosecdef
-      and p.proconfig = array['search_path=pg_catalog, pg_temp']), 10,
-  '6 all 10 functions are SECURITY DEFINER with a pinned search_path (000 checks only public)');
+      and p.proconfig = array['search_path=pg_catalog, pg_temp']), 11,
+  '6 all 11 functions are SECURITY DEFINER with a pinned search_path (000 checks only public)');
 select is(
   (select count(*)::int from pg_class c
     where c.relnamespace = 'ops_metrics'::regnamespace
@@ -150,15 +152,15 @@ select is_empty($$
 $$, '10 no request role can execute a function (PUBLIC''s default EXECUTE is revoked)');
 select is(
   (select count(*) filter (where pg_temp.read_as('anon', 'select count(*)::text from ' || call) = '42501')
-          || '/' || count(*) from t_object), '28/28',
+          || '/' || count(*) from t_object), '29/29',
   '11 anon gets 42501 on every view and function');
 select is(
   (select count(*) filter (where pg_temp.read_as('authenticated', 'select count(*)::text from ' || call) = '42501')
-          || '/' || count(*) from t_object), '28/28',
+          || '/' || count(*) from t_object), '29/29',
   '12 authenticated gets 42501 on every view and function');
 select is(
   (select count(*) filter (where pg_temp.read_as('service_role', 'select count(*)::text from ' || call) = '42501')
-          || '/' || count(*) from t_object), '28/28',
+          || '/' || count(*) from t_object), '29/29',
   '13 service_role gets 42501 on every view and function');
 select is(
   (select string_agg(name || '=' || got, ' ' order by name)
@@ -246,12 +248,12 @@ insert into public.embedding_indexes (organisation_id, index_key, provider_key, 
   ('a1110000-0000-4000-8000-000000000001', 'corpus', 'workers_ai', 'opsleak-model', 8, 'cosine', 2, 'building', now() - interval '5000 seconds'),
   ('a1110000-0000-4000-8000-000000000001', 'spare', 'workers_ai', 'opsleak-model', 8, 'cosine', 1, 'retired', now() - interval '9000 seconds');
 
--- The capture trigger wrote one event per version above; settle those, then add two that wait.
-update public.outbox_events set processed_at = now()
- where organisation_id in ('a1110000-0000-4000-8000-000000000001', 'b1110000-0000-4000-8000-000000000001');
+-- The capture trigger wrote one `received` event per version above. Nothing processes those, so they
+-- stay open, as in production (#898). A also has an old `published` one and two that wait for dispatch.
 insert into public.outbox_events (organisation_id, event_type, aggregate_type, aggregate_id, payload, created_at) values
-  ('a1110000-0000-4000-8000-000000000001', 'ops.synthetic', 'ingestion_job', gen_random_uuid(), '{"note": "opsleak"}', now() - interval '400 seconds'),
-  ('a1110000-0000-4000-8000-000000000001', 'ops.synthetic', 'source_version', gen_random_uuid(), '{"note": "opsleak"}', now() - interval '40 seconds');
+  ('a1110000-0000-4000-8000-000000000001', 'knowledge.ingestion_job.extract_succeeded', 'ingestion_job', gen_random_uuid(), '{"note": "opsleak"}', now() - interval '400 seconds'),
+  ('a1110000-0000-4000-8000-000000000001', 'knowledge.ingestion_job.index_succeeded', 'ingestion_job', gen_random_uuid(), '{"note": "opsleak"}', now() - interval '40 seconds'),
+  ('a1110000-0000-4000-8000-000000000001', 'knowledge.source_version.published', 'source_version', gen_random_uuid(), '{"note": "opsleak"}', now() - interval '90000 seconds');
 
 -- Runs: A has a 2 s and a 4 s answer, one still running, and a 100 s refusal ten days ago.
 insert into public.conversations (id, organisation_id, user_id, expert_key) values
@@ -396,10 +398,10 @@ select is(pg_temp.rows_of('(select organisation_id, right(collection_id::text, 2
   '02 300 2', '32 review backlog is the oldest awaiting_review version and the count, per collection');
 select is(pg_temp.rows_of('ops_metrics.outbox_unprocessed_depth', 'a') || ' / '
           || pg_temp.rows_of('ops_metrics.outbox_unprocessed_depth', 'b'),
-  'ingestion_job 1; source_version 1 / source_version 0', '33 unprocessed events are counted by aggregate type');
+  'ingestion_job 2 / (null)', '33 only events the dispatcher takes are counted: open capture and publish events are records, and a tenant with nothing else has no row');
 select is(pg_temp.rows_of('(select organisation_id, round(oldest_event_seconds) as s from ops_metrics.outbox_oldest_lag)', 'a') || ' / '
           || pg_temp.rows_of('ops_metrics.outbox_oldest_lag', 'b'),
-  '400 / -', '34 outbox lag is the oldest unprocessed event, and a drained outbox is null');
+  '400 / (null)', '34 outbox lag is the oldest event that waits for the dispatcher, not an older record');
 
 -- ---------------------------------------------------------------- 35-48 runs, budget, providers, evals, switches
 select is(pg_temp.rows_of('(select organisation_id, expert_key, round(p95_seconds::numeric, 1) as s, run_count from ops_metrics.interactive_latency_p95(interval ''1 day''))', 'a'),
@@ -450,8 +452,9 @@ select is(
        'budget_reservation_failure(null)', 'provider_availability(null)',
        'free_allowance_burn(null, 1000)', 'free_allowance_burn(''workers_ai'', null)',
        'free_allowance_burn(''workers_ai'', 0)', 'paid_tier_share(null)', 'paid_tier_share(array[null]::text[])',
-       'fallback_rate(null)', 'budget_refused_runs(interval ''0'')', 'authz_anomaly_count(null)']) as c),
-  '22023 22023 22023 22023 22023 22023 22023 22023 22023 22023 22023 22023',
+       'fallback_rate(null)', 'budget_refused_runs(interval ''0'')', 'authz_anomaly_count(null)',
+       'misconfigured_call_count(null)', 'misconfigured_call_count(interval ''0'')']) as c),
+  '22023 22023 22023 22023 22023 22023 22023 22023 22023 22023 22023 22023 22023 22023',
   '48 a missing owner-set value is refused, never read as an empty or zero answer');
 
 -- ---------------------------------------------------------------- 49-52 content
@@ -468,14 +471,14 @@ select is_empty($$
            where p.pronamespace = 'ops_metrics'::regnamespace) o
    where o.field ~* '(prompt|_text|body|question|query|url|object|hash|token|provider_(name|slug|display|label)|model|email|address|phone|user|requested_by|reason|last_error|display_name|title)'
 $$, '49 no output column has the shape of content, a credential, a person or a provider''s display name');
--- The whole output of all 28 objects, as the reader sees it.
+-- The whole output of all 29 objects, as the reader sees it.
 create temporary table t_dump on commit drop as
   select name, pg_temp.read_as('toi_ops_metrics', 'select string_agg(row_to_json(x)::text, '' '') from ' || call || ' x') as body
     from t_object;
 select is((select string_agg(name, ' ' order by name) from t_dump where body ~* 'opsleak|@'), null,
   '50 no row of any object carries the marker planted in names, text, questions, errors, reasons, tokens and audit ids');
-select is((select count(*)::int from t_dump where length(body) > 20), 28,
-  '51 all 28 objects returned rows for 50 to search, so 50 is not vacuous');
+select is((select count(*)::int from t_dump where length(body) > 20), 29,
+  '51 all 29 objects returned rows for 50 to search, so 50 is not vacuous');
 select is(
   (select string_agg(r || '=' || has_table_privilege(r, rel, 'SELECT')::text, ' ' order by rel, r)
      from unnest(array['anon', 'authenticated', 'service_role']) as r
@@ -535,6 +538,50 @@ select is(pg_temp.rows_of('ops_metrics.budget_refused_runs(interval ''3 days'')'
           || pg_temp.rows_of('ops_metrics.budget_refused_runs(interval ''1 day'')', 'a') || ' / '
           || pg_temp.rows_of('ops_metrics.budget_refused_runs(interval ''3 days'')', 'b'),
   '2 / 1 / 0', '61 a partial run refused budget is counted once, only for its own tenant and only inside the window');
+
+-- ---------------------------------------------------------------- 62-64 a call built wrong (#636)
+select is(pg_temp.rows_of('ops_metrics.misconfigured_call_count(interval ''1 day'')', 'a') || ' / '
+          || pg_temp.rows_of('ops_metrics.misconfigured_call_count(interval ''1 day'')', 'b'),
+  '0 / 0', '62 a timeout or a skipped provider is not a misconfigured call: both tenants read a real 0');
+-- Through the writer chat uses, on the run that is still open.
+select lives_ok($$
+  select run_audit.append_attempt_v1('a1110000-0000-4000-8000-000000000001', 'a1110000-0000-4000-8000-000000000026',
+    'opsleak-misconfigured', 'local_box', 0, 'medium', 'invalid_request', 'opsleak-model', 'opsleak-rev', 0, 0, 'released', now())
+$$, '63 the run audit records a request a provider refused as malformed under its own outcome');
+-- And an older one, so that 64 fails if the window is dropped: the alert would then never clear.
+insert into public.run_audit_attempts (organisation_id, run_id, attempt_id, provider_key, chain_position,
+                                       capability_tier, outcome, model, matrix_revision, reserved_input_units,
+                                       reserved_output_units, recorded_at, created_at) values
+  ('a1110000-0000-4000-8000-000000000001', 'a1110000-0000-4000-8000-000000000024', 'opsleak-misconfigured-old',
+   'local_box', 1, 'medium', 'invalid_request', 'opsleak-model', 'opsleak-rev', 0, 0,
+   now() - interval '10 days', now() - interval '10 days');
+select is(pg_temp.rows_of('ops_metrics.misconfigured_call_count(interval ''1 day'')', 'a') || ' / '
+          || pg_temp.rows_of('ops_metrics.misconfigured_call_count(interval ''30 days'')', 'a') || ' / '
+          || pg_temp.rows_of('ops_metrics.misconfigured_call_count(interval ''1 day'')', 'b'),
+  '1 / 2 / 0', '64 one such attempt is counted, for its own tenant only and only inside the window');
+
+-- ---------------------------------------------------------------- 65-67 a drained outbox (#898)
+update public.outbox_events set processed_at = now()
+ where organisation_id = 'a1110000-0000-4000-8000-000000000001'
+   and event_type = 'knowledge.ingestion_job.extract_succeeded';
+select is(pg_temp.rows_of('ops_metrics.outbox_unprocessed_depth', 'a') || ' / '
+          || pg_temp.rows_of('(select organisation_id, round(oldest_event_seconds) as s from ops_metrics.outbox_oldest_lag)', 'a'),
+  'ingestion_job 1 / 40', '65 a processed event leaves both metrics, and the next oldest one sets the lag');
+update public.outbox_events set processed_at = now()
+ where organisation_id = 'a1110000-0000-4000-8000-000000000001'
+   and event_type = 'knowledge.ingestion_job.index_succeeded';
+select is(pg_temp.rows_of('ops_metrics.outbox_unprocessed_depth', 'a') || ' / '
+          || pg_temp.rows_of('ops_metrics.outbox_oldest_lag', 'a'),
+  'ingestion_job 0 / -', '66 a drained outbox reads a real 0 and no age, whatever records are still open');
+-- The dispatcher and the metrics read one list. An event type added to it must reach both.
+select is(
+  (select count(*)::int from unnest(array[
+     pg_get_functiondef('job_api.dispatch_outbox_v1(text, integer)'::regprocedure),
+     pg_get_viewdef('ops_metrics.outbox_unprocessed_depth'::regclass),
+     pg_get_viewdef('ops_metrics.outbox_oldest_lag'::regclass)]) as d(body)
+    where position('job_api.dispatched_events' in body) > 0
+      and position('_succeeded' in body) = 0), 3,
+  '67 the dispatcher and both metrics take the event types from job_api.dispatched_events and name none themselves');
 
 select * from finish();
 rollback;

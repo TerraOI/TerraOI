@@ -71,6 +71,7 @@ const ATTEMPT_OUTCOMES = [
   "invalid_output",
   "context_overflow",
   "provider_unavailable",
+  "invalid_request",
   "skipped_quota",
   "skipped_circuit",
   "skipped_clearance",

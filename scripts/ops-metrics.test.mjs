@@ -166,6 +166,7 @@ describe("the metric set is closed and named", () => {
     "local_box_uptime",
     "provider_latency_p95",
     "fallback_rate",
+    "misconfigured_call_count",
     "verification_pass_rate",
     "eval_score_by_tier",
     "cost_per_answered_question",
@@ -265,9 +266,10 @@ describe("the metric set is closed and named", () => {
     }
   });
 
-  it("reads the durable run audit for the three metrics its columns can answer (T-313's store)", () => {
+  it("reads the durable run audit for the four metrics its columns can answer (T-313's store)", () => {
     const fromRunAudit = {
       fallback_rate: ["public.run_audit_attempts", ["organisation_id", "outcome", "created_at"], "outcome"],
+      misconfigured_call_count: ["public.run_audit_attempts", ["organisation_id", "outcome", "created_at"], "outcome"],
       budget_refused_runs: ["public.run_audit_commits", ["organisation_id", "refusal_marker", "committed_at"], "refusal_marker"],
       authz_anomaly_count: ["public.run_audit_commits", ["organisation_id", "refusal_marker", "committed_at"], "refusal_marker"],
     };
@@ -316,12 +318,12 @@ describe("the metric set is closed and named", () => {
       (mt) => mt.id !== "per_tenant_fairness" && !(mt.owedFor ?? []).some((e) => /^(table|column):/.test(e)),
     ).map((mt) => mt.id);
     expect(Object.keys(OPS_OBJECTS).sort()).toEqual([...readable].sort());
-    expect(readable).toHaveLength(28);
+    expect(readable).toHaveLength(29);
   });
 
   it("gives each ops_metrics function exactly the columns its metric declares, in order", () => {
     const functions = Object.entries(OPS_OBJECTS).filter(([, columns]) => columns !== null);
-    expect(functions).toHaveLength(10);
+    expect(functions).toHaveLength(11);
     for (const [id, columns] of functions) expect(columns, id).toEqual(byId(id).columns);
   });
 
@@ -372,6 +374,13 @@ describe("the metric set is closed and named", () => {
 
   it("bounds attempt pressure by the merged job_api.max_attempts(), not an invented ceiling", () => {
     expect(byId("ingestion_attempt_pressure").source.query).toMatch(/job_api\.max_attempts\(\)/);
+  });
+
+  it("reads only the event types the dispatcher takes, from the dispatcher's own list (#898)", () => {
+    for (const id of ["outbox_unprocessed_depth", "outbox_oldest_lag"]) {
+      expect(byId(id).source.query, id).toMatch(/event_type in job_api\.dispatched_events/);
+      expect(byId(id).sourceColumns, id).toContain("event_type");
+    }
   });
 
   it("filters extract-stage age to in-flight statuses and uses updated_at", () => {
@@ -427,7 +436,7 @@ describe("metric evaluation", () => {
       tables: MAIN_TABLES,
       values: {},
       columnsByTable: {
-        "public.outbox_events": ["organisation_id", "processed_at", "created_at"],
+        "public.outbox_events": ["organisation_id", "event_type", "processed_at", "created_at"],
       },
     });
     expect(v.status).toBe("not_available");
@@ -489,7 +498,7 @@ describe("metric evaluation", () => {
 });
 
 describe("the alert vocabulary", () => {
-  it("is exactly the five §17.1 classes plus the three model-chain alarms", () => {
+  it("is exactly the five §17.1 classes, the three model-chain alarms and the misconfigured-call alert (#636)", () => {
     expect(ALERT_RULES.map((r) => r.id)).toEqual([
       "authorization_anomalies",
       "audit_loss",
@@ -499,8 +508,26 @@ describe("the alert vocabulary", () => {
       "paid_tier_share_drift",
       "box_offline_too_long",
       "verification_pass_rate_below_baseline",
+      "misconfigured_model_call",
     ]);
-    expect(ruleIds()).toHaveLength(8);
+    expect(ruleIds()).toHaveLength(9);
+  });
+
+  it("raises misconfigured_model_call on one event, with no threshold to set (#636)", () => {
+    const evaluate = (count, writtenColumns = ["public.run_audit_attempts.outcome"]) =>
+      evaluateAlerts({
+        rules: ALERT_RULES.filter((r) => r.id === "misconfigured_model_call"),
+        facts: {
+          tables: MAIN_TABLES,
+          values: { misconfigured_call_count: count },
+          columnsByTable: SCHEMA,
+          writtenColumns,
+        },
+      })[0].verdict;
+    expect(evaluate(1)).toBe("fired");
+    expect(evaluate(0)).toBe("ok");
+    // Until the run audit is written, a 0 would only mean that nobody is counting.
+    expect(evaluate(0, [])).toBe("not_available");
   });
 
   it("references only metrics that exist", () => {
@@ -589,7 +616,7 @@ describe("the alert vocabulary", () => {
         tables: ["public.outbox_events"],
         values: { outbox_oldest_lag: 90000 },
         columnsByTable: {
-          "public.outbox_events": ["organisation_id", "processed_at", "created_at"],
+          "public.outbox_events": ["organisation_id", "event_type", "processed_at", "created_at"],
         },
       },
       thresholds: { reminder_overdue_max_seconds: 1800 },
