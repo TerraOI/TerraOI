@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import v8 from "node:v8";
 import { describe, expect, it } from "vitest";
 
-import { ascii, buildSyntheticPdf, deflateZlib } from "./fixtures";
+import { ascii, buildSyntheticPdf, deflateZlib, type PdfPageSpec } from "./fixtures";
 import { DEFAULT_EXTRACTION_LIMITS, extractPdfTextLayer, isWordPiece, PageText } from "./pdf-text-extract";
 
 // What a hostile or merely unusual document must not do to the text a page yields: cost quadratic
@@ -11,6 +11,14 @@ import { DEFAULT_EXTRACTION_LIMITS, extractPdfTextLayer, isWordPiece, PageText }
 
 const latin1 = (bytes: Uint8Array): string => Array.from(bytes, (b) => String.fromCharCode(b)).join("");
 const fromLatin1 = (text: string): Uint8Array => Uint8Array.from(text, (ch) => ch.charCodeAt(0));
+/** A PDF whose page `i` lists the streams `pages[i]` names, by their index in `streams`, in its `/Contents` array. */
+const pdfOfStreams = async (streams: PdfPageSpec[], pages: readonly (readonly number[])[]): Promise<Uint8Array> => {
+  const refs = (first: number, indexes: readonly number[]): string => indexes.map((index) => `${first + index} 0 R`).join(" ");
+  let pdf = latin1(await buildSyntheticPdf({ pages: streams })).replace(/\/Kids \[[^\]]*\]/, `/Kids [${refs(4, [...pages.keys()])}]`);
+  const first = 4 + streams.length;
+  pages.forEach((indexes, i) => (pdf = pdf.replace(`/Contents ${first + i} 0 R`, `/Contents [ ${refs(first, indexes)} ]`)));
+  return fromLatin1(pdf);
+};
 const onePage = async (content: string, compressed = false): ReturnType<typeof extractPdfTextLayer> =>
   extractPdfTextLayer(await buildSyntheticPdf({ pages: [{ content, compressed }] }));
 
@@ -373,6 +381,18 @@ describe("a page's text past its limit is counted, not held (#920)", () => {
     const { status, stdout, stderr } = inChild(bytes);
     expect(status, stderr.slice(0, 2_000)).toBe(0);
     expect(JSON.parse(stdout)).toEqual(expected);
+  }, 60_000);
+
+  it.each([
+    ["15.9 MiB each go to the local box", RUN, ["page_stream_too_large", "no_text_layer"], "no_text_layer"],
+    ["15.9 MiB together are read", RUN / 4, ["text_budget_exceeded"], "parse_failed"],
+  ])("a page of four streams, %s in a heap of 48 MB (#959)", async (_label, size, notes, outcome) => {
+    const stream = { content: `(${"A".repeat(Math.floor(size) - 5)}) Tj`, compressed: true };
+    const bytes = await pdfOfStreams([stream, stream, stream, stream], [[0, 1, 2, 3]]);
+    expect(bytes.byteLength).toBeLessThan(70 * 1024);
+    const { status, stdout, stderr } = inChild(bytes);
+    expect(status, stderr.slice(0, 2_000)).toBe(0);
+    expect(JSON.parse(stdout)).toEqual({ outcome, pages: [], text: "", notes });
   }, 60_000);
 
   const limited = async (content: string, maxPageChars = 10): ReturnType<typeof extractPdfTextLayer> =>
@@ -781,7 +801,7 @@ describe("text drawn through a Form XObject routes the document (#651)", () => {
   });
 });
 
-describe("a page stream over 16 MiB goes to the local box (#614, ADR-0026)", () => {
+describe("a page whose content streams pass 16 MiB together goes to the local box (#614, #959, ADR-0026)", () => {
   const LIMIT = 4_096;
   const SHOWN = "BT /F1 12 Tf 72 720 Td (Torque limit is 12 Nm.) Tj ET";
   const sized = (size: number): string => SHOWN.padEnd(size, " ");
@@ -804,6 +824,63 @@ describe("a page stream over 16 MiB goes to the local box (#614, ADR-0026)", () 
   it("still fails a document whose streams together pass the total", async () => {
     const bytes = await buildSyntheticPdf({ pages: [1, 2, 3].map(() => ({ content: sized(LIMIT), compressed: true })) });
     expect(await extractPdfTextLayer(bytes, { maxPageStreamBytes: LIMIT, maxDecompressedBytes: 2 * LIMIT + 1 })).toMatchObject({ outcome: "parse_failed", pages: [], notes: ["decompression_budget_exceeded"] });
+  });
+
+  const TOO_LARGE = { outcome: "no_text_layer", pages: [], text: "", notes: ["page_stream_too_large", "no_text_layer"] };
+  const stream = (size: number, compressed: boolean): PdfPageSpec => ({ content: size < SHOWN.length ? " ".repeat(size) : sized(size), compressed });
+  const HALF = LIMIT / 2;
+
+  it.each([
+    ["compressed", true, true],
+    ["uncompressed", false, false],
+    ["compressed, then uncompressed", true, false],
+    ["uncompressed, then compressed", false, true],
+  ])("reads two streams of exactly the limit together and routes one byte more: %s", async (_label, first, second) => {
+    const extractPair = async (size: number) =>
+      extractPdfTextLayer(await pdfOfStreams([stream(HALF, first), stream(size, second)], [[0, 1]]), { maxPageStreamBytes: LIMIT });
+    expect(await extractPair(HALF)).toMatchObject({ outcome: "extracted", text: "Torque limit is 12 Nm.\nTorque limit is 12 Nm.", notes: [] });
+    expect(await extractPair(HALF + 1)).toEqual(TOO_LARGE);
+  });
+
+  it.each([
+    ["compressed", true],
+    ["uncompressed", false],
+  ])("after a stream that fills the limit, reads an empty %s one and routes one of a single byte", async (_label, compressed) => {
+    const after = async (size: number) =>
+      extractPdfTextLayer(await pdfOfStreams([stream(LIMIT, true), stream(size, compressed)], [[0, 1]]), { maxPageStreamBytes: LIMIT });
+    expect(await after(0)).toMatchObject({ outcome: "extracted", notes: [] });
+    expect(await after(1)).toEqual(TOO_LARGE);
+  });
+
+  it.each([
+    ["compressed", true],
+    ["uncompressed", false],
+  ])("counts a %s stream each time the page lists it", async (_label, compressed) => {
+    const listed = async (times: number) =>
+      extractPdfTextLayer(await pdfOfStreams([stream(HALF, compressed)], [Array<number>(times).fill(0)]), { maxPageStreamBytes: LIMIT });
+    expect(await listed(2)).toMatchObject({ outcome: "extracted", notes: [] });
+    expect(await listed(3)).toEqual(TOO_LARGE);
+  });
+
+  it("does not add up the streams of different pages", async () => {
+    const streams = Array.from({ length: 40 }, (_, i) => stream(HALF, i % 4 < 2));
+    const pages = Array.from({ length: 20 }, (_, i) => [2 * i, 2 * i + 1]);
+    const result = await extractPdfTextLayer(await pdfOfStreams(streams, pages), { maxPageStreamBytes: LIMIT });
+    expect(result).toMatchObject({ outcome: "extracted", notes: [] });
+    expect(result.pages).toHaveLength(20);
+  });
+
+  it("does not count a stream the page cannot join", async () => {
+    const refused: PdfPageSpec = { content: " ".repeat(LIMIT), filters: ["LZWDecode"] };
+    const bytes = await pdfOfStreams([refused, stream(LIMIT, true)], [[0, 1]]);
+    expect(await extractPdfTextLayer(bytes, { maxPageStreamBytes: LIMIT })).toEqual({ ...TOO_LARGE, notes: ["unsupported_filter_lzwdecode", "no_text_layer"] });
+  });
+
+  it("names the limit that has less left when a stream passes both, and the total when they have the same", async () => {
+    const bytes = await pdfOfStreams([stream(HALF, true), stream(LIMIT, true)], [[0, 1]]);
+    const total = async (maxDecompressedBytes: number) => extractPdfTextLayer(bytes, { maxPageStreamBytes: LIMIT, maxDecompressedBytes });
+    expect(await total(LIMIT + 1)).toEqual(TOO_LARGE);
+    expect(await total(LIMIT)).toEqual({ outcome: "parse_failed", pages: [], text: "", notes: ["decompression_budget_exceeded"] });
   });
 });
 
