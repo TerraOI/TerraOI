@@ -409,6 +409,10 @@ see all three rather than one:
    object whose key an attacker already knows — is named in ADR-0011 Consequences as a Storage-side
    follow-up, not papered over here.
 
+## 10d. Amendment (2026-12-25): a reason for a file that was swapped ([#613](https://github.com/TerraOI/TerraOI/issues/613))
+
+Owner decision (2026-12-23). `job_api.abort_reasons()` gains `content_hash_mismatch`: the bytes a worker read are not the ones that were checked at upload. It is separate from `quality_failed` because it may mean tampering, and an operator must be able to tell. The check itself is in [ADR-0011](0011-object-bytes-for-the-extraction-workers.md), amendment of the same date. `toi_job_api` may also execute `object_ref_for_lease_v2`.
+
 ## 11. Alternatives considered
 
 - **Machine membership instead of worker grants** (§3): rejected in the sketch, not by ruling — it widens a leaked credential to the full `authenticated` read surface and puts a non-person in provenance columns.

@@ -37,6 +37,7 @@ const ABORT_REASONS: readonly AbortReason[] = [
   "operator_cancel",
   "clearance_refused",
   "embedding_route_unavailable",
+  "content_hash_mismatch",
 ];
 
 export function jobApiUnavailableResponse(): Response {
@@ -429,6 +430,7 @@ export async function handleJobObjectUrl(
         found: true,
         url: result.url,
         expiresInSeconds: SIGNED_URL_TTL_SECONDS,
+        contentHash: result.contentHash,
       });
     },
     () => ok({ found: false }),
