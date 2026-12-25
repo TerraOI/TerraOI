@@ -6,7 +6,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(23);
+select plan(24);
 
 create function pg_temp.syn_hash(p_seed text) returns text
 language sql immutable as $fn$
@@ -128,9 +128,13 @@ select is(pg_temp.ask_live_after($$
     returns boolean language sql immutable set search_path = job_api, public, pg_temp
     as 'select false' $$),
   'v1 (f,,,) v2 (f,,,,)', '14 a class the executor does not clear gives no hash');
+select is(pg_temp.ask_live_after($$
+    update public.ingestion_jobs set status = 'cancelled'
+     where id = '95000000-0000-4000-8000-000000014801' $$),
+  'v1 (f,,,) v2 (f,,,,)', '15 a job that is not running gives no hash, whatever else matches');
 
 select isnt(pg_temp.ask_live(), 'v1 (f,,,) v2 (f,,,,)',
-  '15 control: after each case is undone, the same lease reads again');
+  '16 control: after each case is undone, the same lease reads again');
 
 -- ── the abort reason ───────────────────────────────────────────────────────────────────────────
 select set_eq(
@@ -138,32 +142,32 @@ select set_eq(
   array['abandoned_by_worker', 'source_revoked', 'unsupported_document', 'object_missing',
         'quality_failed', 'operator_cancel', 'clearance_refused', 'embedding_route_unavailable',
         'content_hash_mismatch'],
-  '16 the abort reasons are the eight there were and content_hash_mismatch');
+  '17 the abort reasons are the eight there were and content_hash_mismatch');
 select is(
   (select count(*)::int from unnest(array['anon', 'authenticated', 'service_role', 'toi_job_api']) r
     where has_function_privilege(r, 'job_api.abort_reasons()', 'execute')),
-  0, '17 the list itself stays closed to every role');
+  0, '18 the list itself stays closed to every role');
 
 create function pg_temp.abort_as(p_hash text, p_fence bigint) returns text
 language sql as $fn$
   select o_outcome from job_api.abort_parse_job_v1(p_hash, '95000000-0000-4000-8000-000000014801',
     'syn-hash-lease-14801', p_fence, 'content_hash_mismatch');
 $fn$;
-select is(pg_temp.abort_as(pg_temp.syn_hash('c2'), 7), 'refused', '18 another tenant cannot abort with it');
-select is(pg_temp.abort_as(pg_temp.syn_hash('c1'), 6), 'refused', '19 nor can a stale fence');
-select is(pg_temp.abort_as(pg_temp.syn_hash('c1'), 7), 'aborted', '20 the lease holder can');
+select is(pg_temp.abort_as(pg_temp.syn_hash('c2'), 7), 'refused', '19 another tenant cannot abort with it');
+select is(pg_temp.abort_as(pg_temp.syn_hash('c1'), 6), 'refused', '20 nor can a stale fence');
+select is(pg_temp.abort_as(pg_temp.syn_hash('c1'), 7), 'aborted', '21 the lease holder can');
 select is(
   (select status || '/' || last_error || '/' || attempt from public.ingestion_jobs
     where id = '95000000-0000-4000-8000-000000014801'),
-  'cancelled/content_hash_mismatch/1', '21 the job is final, and the reason is recorded');
-select is(pg_temp.ask_live(), 'v1 (f,,,) v2 (f,,,,)', '22 the ended job gives no hash');
+  'cancelled/content_hash_mismatch/1', '22 the job is final, and the reason is recorded');
+select is(pg_temp.ask_live(), 'v1 (f,,,) v2 (f,,,,)', '23 the ended job gives no hash');
 select is(
   (select count(*)::int
      from generate_series(1, 20) n
      cross join lateral job_api.lease_parse_job_v1(
        pg_temp.syn_hash(case when n % 2 = 0 then 'c1' else 'box1' end), 'extract', 300) l
     where l.o_job_id = '95000000-0000-4000-8000-000000014801'),
-  0, '23 no later lease takes it again: a mismatch is not retried');
+  0, '24 no later lease takes it again: a mismatch is not retried');
 
 select * from finish();
 rollback;
