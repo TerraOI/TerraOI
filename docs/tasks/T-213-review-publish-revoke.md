@@ -1,6 +1,6 @@
 # T-213 Review queue, publication policy, revoke and derived-output invalidation
 
-Lane: 2 · Week: 2 · Protected: yes (`supabase/migrations/`, `src/app/api/knowledge/`) · Depends on: T-104, T-111, T-112, T-113, T-114 · Status: in progress (wyuinline, handed back from wyu610 by the owner on 2026-12-22; wyu610 held it from 2026-12-03; open: [#857](https://github.com/TerraOI/TerraOI/pull/857) (full text for reviewers, #848), [#933](https://github.com/TerraOI/TerraOI/pull/933) (a capture that meets a raise, #672), [#937](https://github.com/TerraOI/TerraOI/pull/937) (a raise covers the open jobs, #536), [#942](https://github.com/TerraOI/TerraOI/pull/942) (revoke's lock order, #688); #318, #351 (review route wiring), #352, #361, #373, #378, #400 and #839 merged; staging evidence owed (T-004 §20.8); work before the wyu610 period also by wyuinline) — **PR-1** [#267](https://github.com/TerraOI/TerraOI/pull/267) SQL + `050`; **PR-2** [#268](https://github.com/TerraOI/TerraOI/pull/268) review API; **PR-3** [#271](https://github.com/TerraOI/TerraOI/pull/271) `review_reclass_v1` (#21); **PR-4** [#280](https://github.com/TerraOI/TerraOI/pull/280) reclass HTTP + `withTenantRpc` client (no derived-output invalidation; T-104's #178 has merged); **PR-5** the [#555](https://github.com/TerraOI/TerraOI/issues/555) read-time withhold of the whole answer
+Lane: 2 · Week: 2 · Protected: yes (`supabase/migrations/`, `src/app/api/knowledge/`) · Depends on: T-104, T-111, T-112, T-113, T-114 · Status: in progress (wyuinline, handed back from wyu610 by the owner on 2026-12-22; wyu610 held it from 2026-12-03; open: [#857](https://github.com/TerraOI/TerraOI/pull/857) (full text for reviewers, #848), [#933](https://github.com/TerraOI/TerraOI/pull/933) (a capture that meets a raise, #672), [#937](https://github.com/TerraOI/TerraOI/pull/937) (a raise covers the open jobs, #536), [#942](https://github.com/TerraOI/TerraOI/pull/942) (revoke's lock order, #688), [#961](https://github.com/TerraOI/TerraOI/pull/961) (a raise skips revoked versions, #943); #318, #351 (review route wiring), #352, #361, #373, #378, #400 and #839 merged; staging evidence owed (T-004 §20.8); work before the wyu610 period also by wyuinline) — **PR-1** [#267](https://github.com/TerraOI/TerraOI/pull/267) SQL + `050`; **PR-2** [#268](https://github.com/TerraOI/TerraOI/pull/268) review API; **PR-3** [#271](https://github.com/TerraOI/TerraOI/pull/271) `review_reclass_v1` (#21); **PR-4** [#280](https://github.com/TerraOI/TerraOI/pull/280) reclass HTTP + `withTenantRpc` client (no derived-output invalidation; T-104's #178 has merged); **PR-5** the [#555](https://github.com/TerraOI/TerraOI/issues/555) read-time withhold of the whole answer
 Plan refs: §7.2 steps 7–9, §7.5 (revocation within 60 s), §6.2, §16 (tenant/source ACL row); F13, F14, F27
 
 ## Supervisor rulings to apply (2026-12-23, reads)
@@ -33,6 +33,10 @@ Plan refs: §7.2 steps 7–9, §7.5 (revocation within 60 s), §6.2, §16 (tenan
 [#688 ruling](https://github.com/TerraOI/TerraOI/issues/688) (2026-12-23): `revoke_source_v1` takes its locks in the workers' order.
 - It checks the permission and the project audience without a lock. Then it locks the open jobs in id order, the source and the versions, and checks the source's state and the audience again.
 - The request path runs a revoke once more on `40P01` only. If the retry fails too, the reviewer is told that the source was not revoked.
+
+[#943 ruling](https://github.com/TerraOI/TerraOI/issues/943) (2026-12-25): a raise leaves revoked versions as they are.
+- `review_reclass_v1` skips a revoked version and its jobs, chunks, artifacts and vectors. Every other version is raised, one in `deleting` or `deleted` included.
+- `source_versions_no_resurrection` does not change.
 
 ## Supervisor rulings to apply (2026-12-05)
 - **Low OCR confidence** ([#445 ruling](https://github.com/TerraOI/TerraOI/issues/445), [FAQ-0029](../FAQ.md)): (a) the review queue shows "low OCR confidence" on a version with any `ocr_low_confidence` artifact; (b) such a version **never auto-publishes**, whatever the collection policy: it waits for a human reviewer. (b) is one migration in the review-publish path, timestamped after every migration on `main` and in the open queue, with pgTAP: a low-confidence version is held for review, and the same version without the note still auto-publishes where policy allows (plan §17, low-confidence publication tests).
@@ -124,6 +128,9 @@ Derived-output invalidation reads the `data_class` and source-version dependency
 - [x] positive and negative: `141_same_file_race.test.sql`: when two people upload the same file at once, the second gets
       the first one's version as already uploaded, and is refused with `42501` if it may not read the collection
       ([#940](https://github.com/TerraOI/TerraOI/issues/940), [#944](https://github.com/TerraOI/TerraOI/pull/944))
+- [x] positive: `144_raise_skips_revoked.test.sql`: a collection with a revoked document is raised, and only that document
+      keeps its class; `145_raise_during_revoke.test.sql`: with two database sessions, a revoke commits while the raise
+      waits, and the raise succeeds (#943, [#961](https://github.com/TerraOI/TerraOI/pull/961))
 - [x] positive and negative: `146_raise_releases_index.test.sql` and `workers/index-pull.test.ts`: after a raise during
       embedding, the next try indexes the document at the new class, a class that may not be embedded stores no vectors,
       attempts stay limited, and other refusals keep their code; `147_raise_during_index_write.test.sql`: with two
