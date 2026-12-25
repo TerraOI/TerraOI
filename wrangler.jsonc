@@ -48,8 +48,9 @@
       "name": "terraoi-web-staging",
       "workers_dev": false,
       "preview_urls": false,
-      // #909: store the app's own log lines, not Cloudflare's line per request (address and headers).
-      "observability": { "logs": { "enabled": true, "invocation_logs": false } },
+      // #909: store the app's own log lines, not Cloudflare's line per request (address and headers),
+      // and remove query strings from any address: the sign-in callback's holds `code` and `state`.
+      "observability": { "logs": { "enabled": true, "invocation_logs": false }, "redact_query_string": true },
       "services": [
         { "binding": "WORKER_SELF_REFERENCE", "service": "terraoi-web-staging" },
         {
@@ -85,7 +86,7 @@
       "workers_dev": false,
       "preview_urls": false,
       // #909, as in staging: inheritable, but set here so production never depends on the top level.
-      "observability": { "logs": { "enabled": true, "invocation_logs": false } },
+      "observability": { "logs": { "enabled": true, "invocation_logs": false }, "redact_query_string": true },
       // The same binding names the staging block uses, and repeated here for the reason the staging
       // comment above gives: wrangler replaces arrays rather than merging them, so an inherited
       // staging value would be the bug. scripts/check-release-preflight.mjs refuses this block if it
