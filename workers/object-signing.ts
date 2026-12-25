@@ -12,7 +12,7 @@ import type { FetchImpl } from "@/platform/gateway/adapters";
  *    URL or a service-role marker, and `localbox/`, `src/app/`, `src/platform/` and `src/contracts/`
  *    may never name the key at all (#135: the box is a different executor with different clearance).
  * 2. The object key is not an input this code may invent. It is the value
- *    `job_api.object_ref_for_lease_v1` returned for the lease the caller holds, under the same
+ *    `job_api.object_ref_for_lease_v2` returned for the lease the caller holds, under the same
  *    compare as every mutating call (tenant, executor, lease token, fence, expiry, credential). The
  *    shape check below restates the merged column CHECK
  *    (`20261105070000_knowledge_core.sql:176-180`) so a value that arrived from a request, a path
@@ -46,7 +46,7 @@ const BUCKET_SHAPE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 export type StorageSignFailure =
   /** A secret or a deployment setting is absent: fail closed before the socket (AGENTS §4.6). */
   | "not_configured"
-  /** The key is not in the shape `object_ref_for_lease_v1` issues: wrong source, or a path attempt. */
+  /** The key is not in the shape `object_ref_for_lease_v2` issues: wrong source, or a path attempt. */
   | "key_not_allowed"
   /** Storage refused the key (401/403): the secret is wrong or was rotated. */
   | "denied"
@@ -77,7 +77,7 @@ export interface SignedUrlRequest {
   baseUrl: string;
   /** The private bucket, from deployment configuration (#38 decided capture; the bucket name is a deploy setting, not a secret). */
   bucket: string;
-  /** ONLY the value `job_api.object_ref_for_lease_v1` returned for the lease the caller holds. */
+  /** ONLY the value `job_api.object_ref_for_lease_v2` returned for the lease the caller holds. */
   objectRef: string;
   /** Read at call time by `createStorageUrlSigner`; this module never stores or returns it. */
   serviceRoleKey: string;

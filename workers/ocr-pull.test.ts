@@ -196,7 +196,7 @@ async function sha256Hex(value: string): Promise<string> {
 /**
  * The compare arms, kept because the behaviours the packet asks for are *properties of the compare*:
  * a stale fence matches nothing, a revoked credential matches nothing, a duplicate completion finds
- * the row already `succeeded` and writes nothing, and `object_ref_for_lease_v1` answers no row for a
+ * the row already `succeeded` and writes nothing, and `object_ref_for_lease_v2` answers no row for a
  * revoked version and for an executor the version's class does not clear. pgTAP `045` (PR-1) is the
  * authority on the SQL side; this double exists so the loop's *reaction* is testable without Docker.
  */
@@ -764,7 +764,7 @@ describe("workers/ocr-pull.ts — the cloud executor (#135, ADR-0011)", () => {
 
   it("a version that stopped being readable under a live lease yields no key, and the job is not retried in place", async () => {
     // The one content arm that survives the #152 widening, and it is executor-independent: the merged
-    // `object_ref_for_lease_v1` answers no row for a revoked / deleting / deleted parent version.
+    // `object_ref_for_lease_v2` answers no row for a revoked / deleting / deleted parent version.
     const jobApi = new FakeJobApi();
     jobApi.sourceRevoked = true;
     const outcome = await runCloudWorkerIteration(depsOf({ jobApi }));

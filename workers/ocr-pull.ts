@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import { IngestionJobPayload, type IngestionStage, type JobExecutor } from "@/contracts/ingestion-job";
 import type { DataClass } from "@/contracts/data-class";
 import { MAX_UPLOAD_BYTES } from "@/platform/knowledge/object-validator";
@@ -16,11 +18,12 @@ import {
  * executors", §13; F12, F32; T-211 PR-2).
  *
  * The loop is the client half of `job_api` (#134, #135, #146). It owns no schema decision and
- * invents no authority: it leases one `extract` job, asks `object_ref_for_lease_v1` for the object of
+ * invents no authority: it leases one `extract` job, asks `object_ref_for_lease_v2` for the object of
  * the lease it *holds*, has the extraction deployment mint the 60-second URL
  * ([ADR-0011](../docs/decisions/0011-object-bytes-for-the-extraction-workers.md)), reads the bytes
- * under a bound, hands them to an injected extractor, and then makes exactly one mutating call —
- * complete, retarget or abort — with the lease token and the fence it was issued.
+ * under a bound, checks them against the hash recorded at capture (#613), hands them to an injected
+ * extractor, and then makes exactly one mutating call — complete, retarget or abort — with the lease
+ * token and the fence it was issued.
  *
  * Four things this file does **not** do:
  *
@@ -57,7 +60,7 @@ export const OBJECT_READ_TIMEOUT_MS = 60_000;
 export const DEFAULT_MAX_JOBS_PER_INVOCATION = 4;
 
 /**
- * Mirrors `job_api.abort_reasons()` (`20261120212000_ocr_job_leases.sql:108-113`). The SQL array is
+ * Mirrors `job_api.abort_reasons()` (`20261224230000_object_hash_for_lease.sql`). The SQL array is
  * the authority — a code it does not name is a refusal — and this union is a compile-time echo so a
  * caller cannot invent a reason at a call site, not a second gate.
  */
@@ -70,7 +73,9 @@ export type AbortReason =
   | "operator_cancel"
   | "clearance_refused"
   /** T-113 / #99: pinned embedding route down; index job aborts, pointer does not move. */
-  | "embedding_route_unavailable";
+  | "embedding_route_unavailable"
+  /** #613: the object is not the file capture verified, or no hash of that file is known. */
+  | "content_hash_mismatch";
 
 /** Mirrors `job_api.retarget_reasons()` (`:120-126`), same note. T-212's routing decision names them. */
 export type RetargetReason =
@@ -119,9 +124,18 @@ export type RenewOutcome =
   | { outcome: "renewed"; expiresAt: string; fence: number }
   | { outcome: "refused" };
 
-/** `object_ref_for_lease_v1`: one closed answer, no existence signal either way (`:722-768`). */
+/**
+ * `object_ref_for_lease_v2`: one closed answer, no existence signal either way. `contentHash` is the
+ * SHA-256 recorded at capture, and null when the row did not give a usable one: such an object is not read.
+ */
 export type ObjectRefOutcome =
-  | { found: true; objectRef: string; dataClass: DataClass; executor: JobExecutor }
+  | {
+      found: true;
+      objectRef: string;
+      dataClass: DataClass;
+      executor: JobExecutor;
+      contentHash: string | null;
+    }
   | { found: false };
 
 export type CompleteOutcome =
@@ -232,6 +246,8 @@ export type WorkerEvent =
   | { kind: "bytes_unavailable"; jobId: string; reason: StorageSignFailure | "network" | "http_error" }
   | { kind: "bytes_oversize"; jobId: string; sizeBytes: number | null }
   | { kind: "bytes_missing"; jobId: string }
+  | { kind: "content_hash_missing"; jobId: string }
+  | { kind: "bytes_hash_mismatch"; jobId: string }
   | { kind: "artifact_set_rejected"; jobId: string; rule: ArtifactRejectionRule }
   | { kind: "mutation_refused"; jobId: string; call: "complete" | "abort" | "retarget" }
   | { kind: "content_rejected"; jobId: string; call: "complete" }
@@ -563,6 +579,11 @@ export async function runCloudWorkerIteration(deps: CloudWorkerDeps): Promise<It
     return abortWith("object_missing");
   }
 
+  if (ref.contentHash === null) {
+    deps.log({ kind: "content_hash_missing", jobId: holder.jobId });
+    return abortWith("content_hash_mismatch");
+  }
+
   const read = await deps.readObjectBytes(ref.objectRef, deps.maxObjectBytes);
   if (read.status === "unavailable") {
     // Transient by construction: drop the lease and let the reclaim run. Aborting here would cancel
@@ -577,6 +598,14 @@ export async function runCloudWorkerIteration(deps: CloudWorkerDeps): Promise<It
   if (read.status === "missing") {
     deps.log({ kind: "bytes_missing", jobId: holder.jobId });
     return abortWith("object_missing");
+  }
+
+  // #613: the object could be replaced between the server's hash of the upload and the registration of
+  // the version. Bytes that are not the verified ones reach no parser, and a later attempt would read
+  // the same object, so the job ends here.
+  if (createHash("sha256").update(read.bytes).digest("hex") !== ref.contentHash) {
+    deps.log({ kind: "bytes_hash_mismatch", jobId: holder.jobId });
+    return abortWith("content_hash_mismatch");
   }
 
   const extraction = await deps.extractor.extract({ payload, bytes: read.bytes });

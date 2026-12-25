@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import { IngestionJobPayload } from "@/contracts/ingestion-job";
 import type { IngestionStage, JobExecutor } from "@/contracts/ingestion-job";
 import type { DataClass } from "@/contracts/data-class";
@@ -64,7 +66,7 @@ export const OBJECT_DOWNLOAD_TIMEOUT_MS = 120_000;
 export const MAX_OBJECT_URL_SECONDS = 300;
 
 /**
- * Mirrors `job_api.abort_reasons()` (`20261120212000_ocr_job_leases.sql:108-113`). The SQL array is
+ * Mirrors `job_api.abort_reasons()` (`20261224230000_object_hash_for_lease.sql`). The SQL array is
  * the authority; this union is a compile-time echo so a call site cannot invent a reason — and the
  * box names fewer of them than exist, because it owns no other decision.
  */
@@ -75,7 +77,9 @@ export type AbortReason =
   | "object_missing"
   | "quality_failed"
   | "operator_cancel"
-  | "clearance_refused";
+  | "clearance_refused"
+  /** #613: the object is not the file capture verified, or no hash of that file is known. */
+  | "content_hash_mismatch";
 
 export interface ArtifactInput {
   artifactIndex: number;
@@ -107,9 +111,12 @@ export interface LeaseHolder {
 
 export type RenewOutcome = { outcome: "renewed"; expiresAt: string; fence: number } | { outcome: "refused" };
 
-/** What the box is handed: a URL and how long it claims to live. Never a key, never a bucket. */
+/**
+ * What the box is handed: a URL, how long it claims to live, and the SHA-256 recorded for the object at
+ * capture (null when there is none, and then the object is not read). Never a key, never a bucket.
+ */
 export type ObjectUrlOutcome =
-  | { found: true; url: string; expiresInSeconds: number | undefined }
+  | { found: true; url: string; expiresInSeconds: number | undefined; contentHash: string | null }
   | { found: false };
 
 export type CompleteOutcome =
@@ -228,6 +235,8 @@ export type BoxEvent =
   | { kind: "object_unavailable"; jobId: string; reason: "url_refused" | "network" | "http_error" }
   | { kind: "bytes_oversize"; jobId: string; sizeBytes: number | null }
   | { kind: "bytes_missing"; jobId: string }
+  | { kind: "content_hash_missing"; jobId: string }
+  | { kind: "bytes_hash_mismatch"; jobId: string }
   /** The OCR engine cannot run: the box stops, and the lease expires so the job is retried (#646). */
   | { kind: "engine_unavailable"; jobId: string }
   /** The engine failed this many times with no completed job between: the loop stops (#646). */
@@ -530,7 +539,11 @@ export function createHttpBoxJobApi(options: {
         // Refused locally, and the kind is all anyone may say about it: the detail *is* the URL.
         throw new JobApiTransportError("url_refused");
       }
-      return { found: true, url, expiresInSeconds };
+      // A platform from before #613 leaves the field out. That says nothing about this document, so it is
+      // an unusable answer and the lease expires; a platform that has no hash says null.
+      if (answer["contentHash"] === undefined) throw new JobApiTransportError("malformed");
+      const contentHash = stringOf(answer, "contentHash") ?? null;
+      return { found: true, url, expiresInSeconds, contentHash };
     },
 
     async complete({ credential, jobId, leaseToken, fence, sourceVersionId, stage, indexGeneration, artifacts, notes, confidence }) {
@@ -745,6 +758,11 @@ export async function runBoxPullIteration(deps: BoxWorkerDeps): Promise<Iteratio
       return abortWith("object_missing");
     }
 
+    if (ref.contentHash === null) {
+      deps.log({ kind: "content_hash_missing", jobId: holder.jobId });
+      return abortWith("content_hash_mismatch");
+    }
+
     const read = await deps.readObjectBytes(ref.url, deps.maxObjectBytes);
     if (read.status === "unavailable") {
       // Transient: leave the lease to expire. Cancelling here would destroy work the next poll would
@@ -759,6 +777,14 @@ export async function runBoxPullIteration(deps: BoxWorkerDeps): Promise<Iteratio
     if (read.status === "missing") {
       deps.log({ kind: "bytes_missing", jobId: holder.jobId });
       return abortWith("object_missing");
+    }
+
+    // #613: the object could be replaced between the server's hash of the upload and the registration of
+    // the version. Bytes that are not the verified ones never reach the engine, and a later attempt would
+    // read the same object, so the job ends here. The engine did not run, so this is no engine failure.
+    if (createHash("sha256").update(read.bytes).digest("hex") !== ref.contentHash) {
+      deps.log({ kind: "bytes_hash_mismatch", jobId: holder.jobId });
+      return abortWith("content_hash_mismatch");
     }
 
     const extraction = await deps.extractor.extract({ payload, url: ref.url, bytes: read.bytes });

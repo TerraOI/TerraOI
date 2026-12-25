@@ -8,7 +8,7 @@ import { describe, expect, it } from "vitest";
  * ADR-0011 containment, machine-checked: **one place mints a URL, and only the `workers/`
  * deployment ever holds the storage-capable key.**
  *
- * #146 ruled that the object key comes from SQL (`job_api.object_ref_for_lease_v1`, under the same
+ * #146 ruled that the object key comes from SQL (`job_api.object_ref_for_lease_v2`, under the same
  * lease compare as every mutating call) and that the extraction deployment signs it for 60 seconds.
  * #135 ruled that the cloud worker and the tenant box are different executors with different
  * clearance, and the box must never receive a service-role key. A rule like that survives refactors

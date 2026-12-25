@@ -37,6 +37,7 @@ const ABORT_REASONS: readonly AbortReason[] = [
   "operator_cancel",
   "clearance_refused",
   "embedding_route_unavailable",
+  "content_hash_mismatch",
 ];
 
 export function jobApiUnavailableResponse(): Response {
@@ -385,7 +386,7 @@ export async function handleJobAbort(
 
 /**
  * Box-facing object URL (#170). Hashes the Bearer token, sends only the digest + lease
- * identity over the binding, and returns `{ found, url?, expiresInSeconds? }`, or the generic 503
+ * identity over the binding, and returns `{ found, url?, expiresInSeconds?, contentHash? }`, or the generic 503
  * when the mint says its refusal may pass. The URL is
  * never logged here — the handler test asserts it appears only in the response body.
  */
@@ -429,6 +430,9 @@ export async function handleJobObjectUrl(
         found: true,
         url: result.url,
         expiresInSeconds: SIGNED_URL_TTL_SECONDS,
+        // Null when no hash is recorded. An extraction Worker from before #613 sends no field, and then
+        // the answer has none either: the box must be able to tell the two apart.
+        contentHash: result.contentHash,
       });
     },
     () => ok({ found: false }),

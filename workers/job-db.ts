@@ -193,6 +193,11 @@ function asDataClass(value: unknown): DataClass | null {
     : null;
 }
 
+/** The SHA-256 recorded at capture. Anything else is no hash, and the caller then refuses the object (#613). */
+function asContentHash(value: unknown): string | null {
+  return typeof value === "string" && /^[0-9a-f]{64}$/.test(value) ? value : null;
+}
+
 function mapLeaseRow(row: Record<string, unknown>): LeaseRow | null {
   if (row.o_found !== true) return null;
   const stage = asStage(row.o_stage);
@@ -285,8 +290,8 @@ export function createJobApi(deps: JobDbDeps): JobApiPort | null {
       const tokenHash = digestOf(credential);
       const rows = await withSql(async (sql) =>
         sql`
-          select o_found, o_object_ref, o_data_class, o_executor
-            from job_api.object_ref_for_lease_v1(
+          select o_found, o_object_ref, o_data_class, o_executor, o_content_hash
+            from job_api.object_ref_for_lease_v2(
               ${tokenHash}, ${jobId}::uuid, ${leaseToken}, ${fence}
             )
         `,
@@ -298,7 +303,13 @@ export function createJobApi(deps: JobDbDeps): JobApiPort | null {
       if (typeof row.o_object_ref !== "string" || dataClass === null || executor === null) {
         return { found: false };
       }
-      return { found: true, objectRef: row.o_object_ref, dataClass, executor };
+      return {
+        found: true,
+        objectRef: row.o_object_ref,
+        dataClass,
+        executor,
+        contentHash: asContentHash(row.o_content_hash),
+      };
     },
 
     async complete(args) {
@@ -808,8 +819,8 @@ export async function lookupObjectRefByTokenHash(
   const sql = open();
   try {
     const rows = await sql`
-      select o_found, o_object_ref, o_data_class, o_executor
-        from job_api.object_ref_for_lease_v1(
+      select o_found, o_object_ref, o_data_class, o_executor, o_content_hash
+        from job_api.object_ref_for_lease_v2(
           ${args.tokenHash}, ${args.jobId}::uuid, ${args.leaseToken}, ${args.fence}
         )
     `;
@@ -820,7 +831,13 @@ export async function lookupObjectRefByTokenHash(
     if (typeof row.o_object_ref !== "string" || dataClass === null || executor === null) {
       return { found: false };
     }
-    return { found: true, objectRef: row.o_object_ref, dataClass, executor };
+    return {
+      found: true,
+      objectRef: row.o_object_ref,
+      dataClass,
+      executor,
+      contentHash: asContentHash(row.o_content_hash),
+    };
   } finally {
     await closeQuietly(sql, "object ref lookup");
   }

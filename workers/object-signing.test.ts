@@ -187,7 +187,7 @@ describe("workers/object-signing.ts (ADR-0011 Decision 1, 3)", () => {
 
   it("takes the key only in the shape SQL issues it in, and refuses everything else", () => {
     // The CHECK that merged in 20261105070000_knowledge_core.sql:176-180, restated as a client guard:
-    // the value this function accepts is the one `object_ref_for_lease_v1` returned, and a
+    // the value this function accepts is the one `object_ref_for_lease_v2` returned, and a
     // request-derived or path-styled value fails here rather than at Storage.
     expect(objectRefIsServerIssued(SYNTHETIC_KEY_NAME)).toBe(true);
     for (const bad of [

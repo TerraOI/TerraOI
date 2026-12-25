@@ -158,7 +158,7 @@ describe("job-api-http — box-facing /api/jobs surface (T-211 PR-3a)", () => {
       return {
         mintObjectUrl: async () => {
           calls.push("mintObjectUrl");
-          return { ok: true, url: "https://storage.example.test/object/sign/x" };
+          return { ok: true, url: "https://storage.example.test/object/sign/x", contentHash: "b".repeat(64) };
         },
       };
     }

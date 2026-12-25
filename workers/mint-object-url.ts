@@ -19,7 +19,7 @@ import type { ObjectRefOutcome } from "./ocr-pull";
  * `{ tokenHash, jobId, leaseToken, fence }` over the service binding. This module
  * (and the WorkerEntrypoint that wraps it) runs on the `workers/` deployment: it
  * re-checks the lease over its own `JOB_DB`, signs through `object-signing`, and
- * returns `{ url }` or one generic refusal. The app Worker never sees `object_ref`.
+ * returns `{ url, contentHash }` or one generic refusal. The app Worker never sees `object_ref`.
  *
  * A refusal that may pass carries `temporary: true`, which the route answers with its generic 503, so
  * the box leaves the lease to expire instead of cancelling the job (#550). The cause stays here, in a
@@ -34,7 +34,10 @@ export type MintObjectUrlArgs = {
   fence: number;
 };
 
-export type MintObjectUrlResult = { ok: true; url: string } | { ok: false; temporary?: true };
+export type MintObjectUrlResult =
+  /** `contentHash`: the SHA-256 recorded at capture, which the box checks the bytes against (#613). */
+  | { ok: true; url: string; contentHash: string | null }
+  | { ok: false; temporary?: true };
 
 /** Every signing failure, and whether it may pass. A new one does not compile until it is placed. */
 const SIGN_FAILURE_MAY_PASS: Record<StorageSignFailure, boolean> = {
@@ -109,7 +112,7 @@ export async function mintObjectUrl(
     // `=== true`: a reason this table does not hold is treated as permanent.
     return SIGN_FAILURE_MAY_PASS[signed.reason] === true ? mayPass(signed.reason) : { ok: false };
   }
-  return { ok: true, url: signed.url };
+  return { ok: true, url: signed.url, contentHash: ref.contentHash };
 }
 
 export { SIGNED_URL_TTL_SECONDS };

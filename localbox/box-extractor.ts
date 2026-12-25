@@ -21,8 +21,11 @@ import {
  * never silently completed empty.
  */
 
+/** What an engine may report. Only the pull loop compares hashes, so an engine cannot claim a mismatch. */
+type EngineAbortReason = Exclude<AbortReason, "content_hash_mismatch">;
+
 export type BoxExtractOk = { ok: true; artifacts: ArtifactInput[] };
-export type BoxExtractAbort = { ok: false; abortReason: AbortReason; notes?: string[] };
+export type BoxExtractAbort = { ok: false; abortReason: EngineAbortReason; notes?: string[] };
 /** The engine itself cannot run, so the job must not be aborted (#646). */
 export type BoxExtractEngineUnavailable = { ok: false; engineUnavailable: true; abortReason?: undefined };
 export type BoxExtractResult = BoxExtractOk | BoxExtractAbort | BoxExtractEngineUnavailable;
@@ -86,7 +89,7 @@ function exitMeansEngineUnavailable(exitCode: number | null): boolean {
   return process.platform !== "win32" && (exitCode === 126 || exitCode === 127);
 }
 
-const ABORT_REASONS: readonly AbortReason[] = [
+const ABORT_REASONS: readonly EngineAbortReason[] = [
   "abandoned_by_worker",
   "source_revoked",
   "unsupported_document",
@@ -96,7 +99,7 @@ const ABORT_REASONS: readonly AbortReason[] = [
   "clearance_refused",
 ];
 
-function isAbortReason(value: unknown): value is AbortReason {
+function isAbortReason(value: unknown): value is EngineAbortReason {
   return typeof value === "string" && (ABORT_REASONS as readonly string[]).includes(value);
 }
 
