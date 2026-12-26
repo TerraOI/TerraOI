@@ -165,6 +165,7 @@
   display: inline-flex;
   align-items: center;
   min-height: 44px;
+  margin: 8px 0; /* room for the focus ring */
   border-radius: var(--radius-control);
   color: var(--slate);
   font-size: 0.875rem;
