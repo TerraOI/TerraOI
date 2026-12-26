@@ -63,7 +63,13 @@ export async function handlePilotInquiry(req: Request, deps: InquiryDeps): Promi
 
   // 2. Content type and size.
   if (!isJson(req.headers.get("content-type"))) return reply(415);
-  const bytes = await readCapped(req, MAX_BODY_BYTES);
+  let bytes: Uint8Array | null;
+  try {
+    bytes = await readCapped(req, MAX_BODY_BYTES);
+  } catch {
+    // The body broke off: a bad request, so nothing is verified, counted or stored (#996).
+    return reply(400, { error: INQUIRY_COPY.cutOff });
+  }
   if (!bytes) return reply(413);
 
   // 3. Schema. Field messages are fixed text and never echo input.

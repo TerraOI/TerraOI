@@ -12,6 +12,12 @@ const TOKEN_SHAPE = /^[A-Za-z0-9_-]{43}$/;
 /** `JOINED_PATH` in `src/platform/identity/display-name.ts`. */
 const NEXT_PATH = "/account?joined=1";
 
+/** On a 400, the server names a body that did not arrive in full. Any other 400 is about the link (#996). */
+async function bodyWasCutOff(response: Response): Promise<boolean> {
+  const answer = (await response.json().catch(() => null)) as { error?: unknown } | null;
+  return answer?.error === "body_incomplete";
+}
+
 const leaveFor = (path: string) => window.location.replace(path);
 
 /**
@@ -30,7 +36,7 @@ export function OpenInvitation({ go = leaveFor }: { go?: (path: string) => void 
       return;
     }
     setState("opening");
-    let status = 0;
+    let next: State | "opened" = "failed";
     try {
       const response = await fetch("/auth/invitation", {
         method: "POST",
@@ -39,12 +45,13 @@ export function OpenInvitation({ go = leaveFor }: { go?: (path: string) => void 
         // The server redirects only to say it is unavailable. Following that would look like success.
         redirect: "manual",
       });
-      status = response.status;
+      if (response.status === 204) next = "opened";
+      else if (response.status === 400 && !(await bodyWasCutOff(response))) next = "incomplete";
     } catch {
       // Offline or cut off: the same message as any other failure.
     }
-    if (status === 204) go(NEXT_PATH);
-    else setState(status === 400 ? "incomplete" : "failed");
+    if (next === "opened") go(NEXT_PATH);
+    else setState(next);
   }, [go]);
 
   useEffect(() => {
