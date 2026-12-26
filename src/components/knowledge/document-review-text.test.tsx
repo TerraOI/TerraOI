@@ -28,6 +28,8 @@ const item: ReviewQueueItem = {
   passageCount: 3,
   excerpt: "Start of page one.",
   earlierCopy: null,
+  textMissing: null,
+  contentMayBeMissing: false,
 };
 
 const pages: ReviewText[] = [
