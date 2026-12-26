@@ -307,7 +307,7 @@ select is_empty($$
            -- (`p_organisation_id` first). Its three helpers are granted to nobody. 092.
            ('public.approve_eval_case_with_evidence_v1(uuid, uuid, jsonb)'::regprocedure),
            -- T-312 (`20261226150000_eval_case_edit.sql`, #674): the same three calls, with the revision that the
-           -- reviewer read. Their helpers and the trigger are granted to nobody. 183.
+           -- reviewer read. Their helpers and the trigger are granted to nobody. 184.
            ('public.review_eval_case_v2(uuid, uuid, integer, text, jsonb)'::regprocedure),
            ('public.approve_eval_case_with_evidence_v2(uuid, uuid, integer, jsonb)'::regprocedure),
            ('public.get_eval_case_review_v2(uuid, uuid)'::regprocedure),

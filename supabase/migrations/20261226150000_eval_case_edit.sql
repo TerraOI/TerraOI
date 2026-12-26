@@ -17,7 +17,7 @@
 -- Not changed: the reads and the approval checks of ADR-0018, runs, results, the export and the publication gate,
 -- which all follow `status` and `approved_at`. The v1 decisions stay for the page until it sends a revision. They
 -- cannot edit.
--- pgTAP: 183_eval_case_edit.
+-- pgTAP: 184_eval_case_edit.
 
 begin;
 

@@ -17,7 +17,7 @@ begin
 end;
 $$;
 create function pg_temp.k(p_n text) returns uuid language sql as $$
-  select ('e3183000-0000-4000-8000-0000000000' || p_n)::uuid;
+  select ('e3184000-0000-4000-8000-0000000000' || p_n)::uuid;
 $$;
 create function pg_temp.ev(p_version text, p_chunk text, p_quote text) returns jsonb language sql as $$
   select jsonb_build_array(jsonb_build_object(
@@ -69,7 +69,7 @@ create function pg_temp.body(p_more jsonb default '{}') returns jsonb language s
 $$;
 insert into public.eval_cases (id, organisation_id, case_key, expert_key, origin, case_type, question,
                                data_class, payload, created_by, drafted_by, drafted_on)
-select pg_temp.k(v.n), '11111111-1111-4111-8111-111111111111', 'T183-' || v.n, 'uav-expert', v.origin, 'answerable',
+select pg_temp.k(v.n), '11111111-1111-4111-8111-111111111111', 'T184-' || v.n, 'uav-expert', v.origin, 'answerable',
        'Old question.', v.data_class, v.payload, '00000000-0000-4000-8000-0000000000a4', 'builder-agent', '2026-12-26'
   from (values
     ('01', 'agent_drafted', 'public', pg_temp.body()),
