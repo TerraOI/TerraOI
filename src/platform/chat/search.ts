@@ -53,7 +53,7 @@ export function createChatCorpusSearch(
           serviceKeys: [serviceKey],
           collectionIds,
           // No project stated means none is sent, and RLS alone decides which projects are searched.
-          // Which project a follow-up belongs to is undecided (#680) and is not chosen here.
+          // A follow-up arrives here with its conversation's stored project (#680, `prepareChat`).
           ...(projectId === null ? {} : { projectId }),
         },
         clients,

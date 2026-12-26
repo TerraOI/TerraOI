@@ -1,7 +1,3 @@
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-
 import { describe, expect, it } from "vitest";
 
 import { EvalCase } from "@/contracts/eval-case";
@@ -10,7 +6,6 @@ import {
   draftEvalCases,
   type PublishedSourceVersion,
 } from "./draft";
-import { loadApprovedEvalCases } from "./load-cases";
 import { runExpertEval } from "./run";
 import { ExpertKey } from "@/contracts/keys";
 
@@ -125,19 +120,6 @@ describe("draftEvalCases (F34)", () => {
         cases: drafts,
       }),
     ).rejects.toThrow(/not approved/);
-
-    const root = mkdtempSync(join(tmpdir(), "toi-f34-"));
-    try {
-      const expertDir = join(root, "uav-expert");
-      const draftsDir = join(expertDir, "drafts");
-      mkdirSync(draftsDir, { recursive: true });
-      for (const draft of drafts) {
-        writeFileSync(join(draftsDir, `${draft.caseId}.json`), `${JSON.stringify(draft, null, 2)}\n`);
-      }
-      expect(loadApprovedEvalCases(root, ExpertKey.parse("uav-expert"))).toEqual([]);
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
   });
 
   it("refuses a published version whose fixture id is not SYNTH-shaped (AGENTS.md §4.7)", () => {

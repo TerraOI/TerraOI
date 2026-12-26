@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { issueSessionCsrfToken } from "@/platform/identity/csrf";
+import { brokenOff } from "@/platform/identity/request-fixtures";
 import { SESSION_COOKIE_BASE, issueSession } from "@/platform/identity/session";
 import { cookieName } from "@/platform/identity/cookie";
 import {
@@ -105,20 +106,26 @@ async function harness(
     now: NOW,
     cookieHeader: cookie,
   })) as string;
-  const post = (body: unknown, headers: Record<string, string> = {}) =>
-    handleCreateProject({
-      request: new Request(`https://${HOST}/admin/projects/create`, {
-        method: "POST",
-        headers: {
-          cookie,
-          origin: `https://${HOST}`,
-          "content-type": "application/json",
-          ...headers,
-        },
-        body: typeof body === "string" ? body : JSON.stringify(body),
-      }),
+  const post = async (
+    body: unknown,
+    headers: Record<string, string> = {},
+    broken = false,
+  ) => {
+    const request = new Request(`https://${HOST}/admin/projects/create`, {
+      method: "POST",
+      headers: {
+        cookie,
+        origin: `https://${HOST}`,
+        "content-type": "application/json",
+        ...headers,
+      },
+      body: typeof body === "string" ? body : JSON.stringify(body),
+    });
+    return handleCreateProject({
+      request: broken ? await brokenOff(request) : request,
       ports,
     });
+  };
   return { post, cookie, csrfToken, createProject };
 }
 
@@ -197,6 +204,18 @@ describe("POST /admin/projects/create guards (T-202 PR-2b)", () => {
     expect((await h.post(`{"pad":"${"x".repeat(17 * 1024)}"}`)).status).toBe(
       413,
     );
+    expect(h.createProject).not.toHaveBeenCalled();
+  });
+
+  it("answers 400 invalid_request to a body that breaks off, and creates nothing (#470)", async () => {
+    const h = await harness();
+    const response = await h.post({ ...BODY, csrfToken: h.csrfToken }, {}, true);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({
+      ok: false,
+      code: "invalid_request",
+      message: "The request body did not arrive in full.",
+    });
     expect(h.createProject).not.toHaveBeenCalled();
   });
 

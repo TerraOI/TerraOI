@@ -4,7 +4,7 @@
 [#137](https://github.com/TerraOI/TerraOI/issues/137); recorded in
 [ADR-0010](../decisions/0010-eval-case-format.md). The executable schema is
 [`src/contracts/eval-case.ts`](../../src/contracts/eval-case.ts); Vitest parses every JSON file under
-`evals/<expert>/` and `evals/<expert>/drafts/`. The nightly run is on `main`
+`evals/<expert>/drafts/`, and refuses an approved case file. The nightly run is on `main`
 ([`.github/workflows/eval-nightly.yml`](../../.github/workflows/eval-nightly.yml),
 [#74](https://github.com/TerraOI/TerraOI/issues/74)), as are the `eval:ci` and `eval:nightly` scripts in
 [`package.json`](../../package.json).
@@ -23,16 +23,18 @@ draft, domain experts approve).
 | Path | Holds | Read by |
 |---|---|---|
 | `evals/<expert-key>/drafts/<case_id>.json` | F34 output: candidate cases, `agent_drafted`, undecided | The review view and nothing that scores |
-| `evals/<expert-key>/<case_id>.json` | **Approved** fixtures, one per case | F35 (`runExpertEval`) |
+| `eval_cases` in the database, not a file | **Approved** cases, one row per case | F35 (`runExpertEval`), through `export_approved_eval_cases_v1` |
 
 - One case per file. The file name stem equals `caseId`. A file whose `caseId` disagrees with its name, or
   whose `expertKey` disagrees with its folder, is invalid.
-- **F35 never reads `drafts/`.** Plan §14.1 step 3: "Only approved cases enter `evals/<expert>/` fixtures
-  (F35 ignores unapproved ones)". Placement in the tree *is* the approval state; `status` records the same
-  fact so a moved file cannot pass as approved.
-- Moving a file from `drafts/` to the expert folder is the **export** step of an approval, done by the
-  harness side (T-312 in the week-3 packet set, PR #72) after the review view records the decision. A
-  human moving a file by hand, with no recorded reviewer and time, is not an approval.
+- **No approved case is committed** (owner's ruling on [#963](https://github.com/TerraOI/TerraOI/issues/963), 2026-12-25). The approved row in the
+  database is the only copy. `evals/<expert>/cases.test.ts` fails on an approved case file. This replaces
+  the part of plan §14.1 step 3 that says approved cases enter `evals/<expert>/` fixtures.
+- **F35 never reads `drafts/`**, and ignores unapproved cases (plan §14.1 step 3).
+- **The export** is `export_approved_eval_cases_v1`, read by
+  [`export-approved-cases.ts`](../../src/platform/evals/export-approved-cases.ts). It runs as a signed-in
+  user and returns only the cases that user may read ([ADR-0016](../decisions/0016-eval-case-source-readability.md)).
+  It writes no file.
 - Other synthetic fixture folders are named by packets already on `main`:
   [`evals/retrieval/`](../tasks/T-114-search-corpus.md) (T-114, T-212, T-216) and
   [`evals/verification/`](../tasks/T-215-verifier-pass2.md) (T-215). They follow the same provenance rule
@@ -157,9 +159,8 @@ Committed case files are fixtures, and fixtures use synthetic or explicitly appr
    never becomes a fixture, and the draft file is deleted or left in `drafts/` undecided; either way it is
    never scored.
 3. **Approve.** The reviewer identity and time are recorded server-side from `TenantContext`, never from
-   the request body (AGENTS.md §4.1). A case file at `evals/<expert-key>/<case_id>.json` carries
-   `status: "approved"`, `approvedBy`, `approvedAt`, and non-empty `expectedEvidence` per §3. Only a case bound
-   to synthetic documents may be committed as one (Blank 4); nothing writes these files yet.
+   the request body (AGENTS.md §4.1). The exported case carries `status: "approved"`, `approvedBy`,
+   `approvedAt`, and the `expectedEvidence` that §3 requires. It is never committed as a file (Blank 4).
    A case that requires a citation is approved with its evidence, in one call (§3). The database refuses it
    any other way, and `eval_cases` cannot hold such a case as approved without evidence. Pilot cases are
    exempt; they are never exported. Nor is a case that depends on a synthetic source
@@ -213,12 +214,14 @@ files through `pnpm test` ([`ci.yml`](../../.github/workflows/ci.yml)). Pilot fe
 ([`20261126170000_draft_eval_case_from_feedback.sql`](../../supabase/migrations/20261126170000_draft_eval_case_from_feedback.sql),
 [`draft-from-feedback.ts`](../../src/platform/evals/draft-from-feedback.ts)). Those rows stay in the
 database: export omits `origin = 'pilot'`
-([`20261125100000_evals.sql:386`](../../supabase/migrations/20261125100000_evals.sql)), so a committed
-case file is still only `agent_drafted` or `expert_written`.
+([`20261125100000_evals.sql:386`](../../supabase/migrations/20261125100000_evals.sql)), so F35 never
+scores them.
 
-**Blank 4 — may an approved client case be committed at all.** Resolved by the owner
-[on #674](https://github.com/TerraOI/TerraOI/issues/674#issuecomment-7998560430), ruling 2 of [ADR-0018](../decisions/0018-eval-case-evidence-binding.md): no. A case bound to a real company
-document is not committed to this repository, even without a quote. It stays in the database.
+**Blank 4 — may an approved case be committed at all.** Resolved by the owner
+[on #963](https://github.com/TerraOI/TerraOI/issues/963), 2026-12-25: no. No approved case file is committed, whether its documents are real or
+synthetic. The approved set lives only in the database, and the nightly reads it through the export. This
+widens ruling 2 of [ADR-0018](../decisions/0018-eval-case-evidence-binding.md), which covered only cases
+bound to a real company document.
 
 **Blank 5 — `restricted` in a draft.** Resolved by [#137](https://github.com/TerraOI/TerraOI/issues/137):
 `UAV-E046` and `GPR-E046` are **rejected at review**, not converted. Capture refusal for `restricted` is
@@ -228,8 +231,11 @@ already proved by `isIngestibleInM1` and knowledge pgTAP; an eval case that can 
 
 The `EvalCase` schema and ADR-0010 landed in T-312's first PR. Still open for a later slice:
 
-- Whether the case file and the `eval_cases` row (plan §6.1 line 336, T-312's migration) are one record
-  with two homes; today the prose assumes the file is an export of the row, and the row is the authority.
+- **No exported case can pass `EvalCase` today.** The schema requires at least one `SYNTH-*` entry in
+  `expectedFixtures`. The export leaves out every case whose payload names a `SYNTH-*` label
+  ([ADR-0023](../decisions/0023-synthetic-source-marker.md), decisions 6 and 8). A case with the label
+  removed is exported, and then refused by the schema. This must be settled before the live nightly can
+  measure anything.
 
 ## What this file does not decide
 

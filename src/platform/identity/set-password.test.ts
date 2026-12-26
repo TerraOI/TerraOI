@@ -5,6 +5,7 @@ import { ROUTED_HOST_HEADER } from "@/platform/tenancy/page-host";
 
 import { buildIdentityPorts, type FetchImpl } from "./adapters";
 import { issueCsrfToken, issueSessionCsrfToken } from "./csrf";
+import { brokenOff } from "./request-fixtures";
 import { issueSession, SESSION_COOKIE_BASE } from "./session";
 import { createUserSessionRevoker, type SessionSql } from "./session-db";
 import {
@@ -169,6 +170,7 @@ async function post(input: {
   cookie?: string | null;
   now?: number;
   scheme?: "http" | "https";
+  broken?: boolean;
   configure?: (h: Harness) => void;
 } = {}) {
   const h = await harness();
@@ -190,14 +192,12 @@ async function post(input: {
     headers.set("cookie", cookieHeader);
   }
 
-  const response = await handleSetPassword({
-    request: new Request(`${input.scheme ?? "https"}://${HOST_A}/auth/set-password`, {
-      method: "POST",
-      headers,
-      body: params.toString(),
-    }),
-    ports: h.ports,
+  const request = new Request(`${input.scheme ?? "https"}://${HOST_A}/auth/set-password`, {
+    method: "POST",
+    headers,
+    body: params.toString(),
   });
+  const response = await handleSetPassword({ request: input.broken === true ? await brokenOff(request) : request, ports: h.ports });
   return { response, h };
 }
 
@@ -383,6 +383,17 @@ describe("handleSetPassword (POST /auth/set-password)", () => {
     expect(locationOf(refused.response).pathname).toBe(SET_PASSWORD_PATH);
     expect(outcomeOf(refused.response)).toBe("unavailable");
   });
+
+  it("a body that breaks off is a bare 400, with no session read, limit count, save or cookie change (#470)", async () => {
+    const find = vi.fn(async () => null);
+    const { response, h } = await post({ broken: true, configure: (s) => { s.store.find = find; } });
+    expect(response.status).toBe(400);
+    expect(await response.text()).toBe("");
+    expect(response.headers.getSetCookie()).toHaveLength(0);
+    expect(find).not.toHaveBeenCalled();
+    expect(h.limiterKeys).toEqual([]);
+    expect(h.order).toEqual([]);
+  });
 });
 
 // #626: until the new password is saved the old one still signs in, so the revocation done when the
@@ -521,16 +532,16 @@ describe("set-password revokes every session once the password is, or may be, sa
     else expect(response.headers.getSetCookie()).toHaveLength(0);
   });
 
-  it("revokes before it builds the cleared cookies, which throw on an http: request", async () => {
-    const h = await harness();
-    await expect(
-      post({
-        scheme: "http",
-        cookie: `${h.sessionCookie}; ${h.grantCookie}`,
-        configure: (s) => { s.store = h.store; s.ports = { ...s.ports, revokeUserSessions: async (input) => { h.revocations.push(input); return true; } }; },
-      }),
-    ).rejects.toThrow(/cookie/);
-    expect(h.revocations).toHaveLength(1);
+  // #632: a proxy that hands the Worker an `http://` URL must not leave the password change half done.
+  it("over http outside development it still saves the password, revokes, and clears the session and the grant", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { response, h } = await post({ scheme: "http" });
+    expect(h.updates.map((update) => update.password)).toEqual([NEW_PASSWORD]);
+    expect(h.order).toEqual(["update", "revoke"]);
+    expect(response.headers.get("location")).toBe(`https://${HOST_A}/login`);
+    expectSignedOut(response);
+    for (const cookie of response.headers.getSetCookie()) expect(cookie).toContain("; Secure");
+    expect(errors.mock.calls).toEqual([["request URL is not https", { host: HOST_A, step: "set-password" }]]);
   });
 
   it("without the revocation port the password is not changed, and the user can try again", async () => {

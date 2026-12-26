@@ -21,6 +21,7 @@ const row = (n: number, over: Partial<KnowledgeSubmissionItem>): KnowledgeSubmis
   authorUserId: null,
   createdAt: "2026-12-04T09:30:00+00:00",
   reviewReason: null,
+  earlierCopy: null,
   ...over,
 });
 const text = (n: number) =>

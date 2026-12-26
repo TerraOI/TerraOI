@@ -99,12 +99,18 @@ export function cookieName(base: string, secureTransport: boolean): string {
   return base;
 }
 
+/**
+ * Outside a development runtime this is always the `__Host-` name with `Secure`, whatever the URL's
+ * scheme (#632): the browser holds no other form, clearing it exposes nothing, and a sign-out that has
+ * already revoked the session must not fail here.
+ */
 export function clearedCookie(base: string, secureTransport: boolean): CookieSpec {
+  const secure = secureTransport || !isDevelopmentRuntime();
   return {
-    name: cookieName(base, secureTransport),
+    name: cookieName(base, secure),
     value: "",
     maxAge: 0,
-    secure: secureTransport,
+    secure,
     httpOnly: true,
     sameSite: "Lax",
   };

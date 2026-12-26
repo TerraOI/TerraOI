@@ -336,6 +336,7 @@ describe("localbox — a lost lease costs one job, not the box (#676)", () => {
         TOI_JOB_API_BASE_URL: "https://company1-staging.terraoi.app",
         TOI_WORKER_TOKEN: "synthetic-token",
         OCR_COMMAND: "synthetic-engine",
+        TOI_OBJECT_ORIGIN: "https://project-ref.storage.example.test",
       },
       buildDeps: () => deps,
     });
@@ -347,6 +348,7 @@ describe("localbox/cli.ts — the engine's exit codes (#646)", () => {
   const ENV = {
     TOI_JOB_API_BASE_URL: "https://company1-staging.terraoi.app",
     TOI_WORKER_TOKEN: "synthetic-token",
+    TOI_OBJECT_ORIGIN: "https://project-ref.storage.example.test",
   };
 
   it.each([undefined, "", "   "])("OCR_COMMAND %j: exit 1 and no lease", async (command) => {

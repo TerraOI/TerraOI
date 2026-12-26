@@ -131,7 +131,7 @@ const NOT_PERMITTED: Extract<ExpertAccess, { ok: false }> = {
   notice: { key: "expert_not_permitted", message: "That assistant is not available to you." },
 };
 
-const OUT_OF_SCOPE: Extract<ExpertAccess, { ok: false }> = {
+export const OUT_OF_SCOPE: Extract<ExpertAccess, { ok: false }> = {
   ok: false,
   key: "out_of_scope",
   notice: { key: "out_of_scope", message: "That question is outside what this assistant covers for you." },

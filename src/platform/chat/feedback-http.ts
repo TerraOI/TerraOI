@@ -96,7 +96,8 @@ export async function handleFeedbackPost(request: Request, deps: FeedbackHttpDep
   try {
     raw = await readCappedBody(request, MAX_FEEDBACK_BODY_BYTES);
   } catch {
-    return fail(422, "invalid", FEEDBACK_MESSAGE.invalid);
+    // The body broke off, so this is a bad request. One that arrives whole but is not valid is a 422 (#470).
+    return fail(400, "invalid", FEEDBACK_MESSAGE.invalid);
   }
   if (raw === null) return fail(413, "invalid", FEEDBACK_MESSAGE.invalid);
   let body: unknown;

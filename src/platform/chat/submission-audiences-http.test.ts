@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { brokenOff } from "@/platform/identity/request-fixtures";
 import type { FetchImpl } from "@/platform/tenancy/tenant-rpc";
 
 import { ORG_COMPANY1, RUN_ID, SOURCE_VERSION_PUBLIC, USER_ACCESS_TOKEN, contextFor } from "./chat-fixtures";
@@ -114,6 +115,15 @@ describe("POST /knowledge/submissions/audiences", () => {
       expect(sessions()).toBe(0);
       expect(calls).toHaveLength(0);
     }
+  });
+
+  it("answers 400 with its own error code to a body that breaks off, before any lookup (#470)", async () => {
+    const { deps, calls, sessions } = setup();
+    const response = await handleSubmissionAudiencesPost(await brokenOff(post({ runId: RUN_ID })), deps);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ ok: false, error: "invalid", message: "This answer cannot be saved as knowledge." });
+    expect(sessions()).toBe(0);
+    expect(calls).toHaveLength(0);
   });
 
   it("answers `refused` for lost sources (42501) and for a forged run (22023), with no detail", async () => {

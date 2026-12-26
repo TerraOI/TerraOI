@@ -2,6 +2,7 @@ import { resolveBoxExtractor } from "./box-extractor";
 import {
   DEFAULT_POLL_INTERVAL_MS,
   createBoxWorkerDeps,
+  parseObjectOrigin,
   runBoxPullIteration,
   runBoxPullLoop,
   type BoxEvent,
@@ -12,8 +13,8 @@ import {
 /**
  * CLI entry for the tenant-box OCR pull loop (T-211 PR-3g, plan §13 / F32).
  *
- * Reads `TOI_JOB_API_BASE_URL` and `TOI_WORKER_TOKEN` from the process environment, requires
- * `OCR_COMMAND` to be set, wires
+ * Reads `TOI_JOB_API_BASE_URL`, `TOI_WORKER_TOKEN` and `TOI_OBJECT_ORIGIN` from the process
+ * environment, requires `OCR_COMMAND` to be set, wires
  * `createBoxWorkerDeps` + `resolveBoxExtractor()`, and either runs one poll (`--once`) or the
  * default sleep loop. Secrets are never logged — only closed `BoxEvent` shapes reach stdout.
  *
@@ -30,9 +31,15 @@ export type CliArgs = {
 export type CliEnv = {
   TOI_JOB_API_BASE_URL: string;
   TOI_WORKER_TOKEN: string;
+  TOI_OBJECT_ORIGIN: string;
 };
 
-export type CliEnvFailure = "missing_base_url" | "missing_worker_token" | "missing_ocr_command";
+export type CliEnvFailure =
+  | "missing_base_url"
+  | "missing_worker_token"
+  | "missing_ocr_command"
+  | "missing_object_origin"
+  | "invalid_object_origin";
 
 export type CliEnvResult = { ok: true; env: CliEnv } | { ok: false; reason: CliEnvFailure };
 
@@ -41,6 +48,9 @@ export const CLI_ENV_MESSAGES: Record<CliEnvFailure, string> = {
   missing_base_url: "localbox cli: TOI_JOB_API_BASE_URL is unbound",
   missing_worker_token: "localbox cli: TOI_WORKER_TOKEN is unbound",
   missing_ocr_command: "localbox cli: OCR_COMMAND is unbound",
+  missing_object_origin: "localbox cli: TOI_OBJECT_ORIGIN is unbound",
+  invalid_object_origin:
+    "localbox cli: TOI_OBJECT_ORIGIN must be an https origin only: scheme and host in lower case, no path",
 };
 
 /** What the process prints when the run rejects. Fixed, like the messages above. */
@@ -86,6 +96,8 @@ export function parseCliArgs(argv: readonly string[]): CliArgs {
  *
  * `OCR_COMMAND` is required because a box without an engine would lease and cancel every waiting scan
  * (#646). It is only checked here: `resolveBoxExtractor()` reads it.
+ *
+ * `TOI_OBJECT_ORIGIN` is required because without it the box would fetch any address it is given (#645).
  */
 export function resolveCliEnv(
   env: NodeJS.ProcessEnv | Readonly<Record<string, string | undefined>>,
@@ -100,9 +112,13 @@ export function resolveCliEnv(
   if (typeof ocrCommandRaw !== "string" || ocrCommandRaw.trim().length === 0) {
     return { ok: false, reason: "missing_ocr_command" };
   }
+  const objectOriginRaw = (env["TOI_OBJECT_ORIGIN"] ?? "").trim();
+  if (objectOriginRaw.length === 0) return { ok: false, reason: "missing_object_origin" };
+  const objectOrigin = parseObjectOrigin(objectOriginRaw);
+  if (objectOrigin === undefined) return { ok: false, reason: "invalid_object_origin" };
   return {
     ok: true,
-    env: { TOI_JOB_API_BASE_URL: base, TOI_WORKER_TOKEN: token },
+    env: { TOI_JOB_API_BASE_URL: base, TOI_WORKER_TOKEN: token, TOI_OBJECT_ORIGIN: objectOrigin },
   };
 }
 

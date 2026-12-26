@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { issueCsrfToken, issueSessionCsrfToken } from "@/platform/identity/csrf";
+import { brokenOff } from "@/platform/identity/request-fixtures";
 import { issueSession } from "@/platform/identity/session";
 import { createTokenCipher, type SessionStore, type StoredSession } from "@/platform/identity/session-store";
 
@@ -496,6 +497,25 @@ describe("handleFormAction (POST /forms/submit)", () => {
     });
     expect(forgedOrg.status).toBe(400);
     expect(saveDraft).not.toHaveBeenCalled();
+  });
+
+  it("answers 400 invalid_request to a body that breaks off, and calls no form RPC (#470)", async () => {
+    const { ports, cookieHeader, csrfToken } = await setupFixture();
+    const request = new Request("https://company1.terraoi.app/forms/submit", {
+      method: "POST",
+      headers: { origin: "https://company1.terraoi.app", "content-type": "application/json", cookie: cookieHeader },
+      body: JSON.stringify({
+        action: "draft",
+        csrfToken,
+        templateId: UAV_TEMPLATE_ID,
+        templateVersion: "v1",
+        values: { airframe_check: "ok", battery_pct: 90, weather_notes: "clear" },
+      }),
+    });
+    const response = await handleFormAction({ request: await brokenOff(request), ports });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ ok: false, code: "invalid_request", message: "The request body did not arrive in full." });
+    for (const rpc of Object.values(ports.formsRpc)) expect(rpc).not.toHaveBeenCalled();
   });
 
   describe("the page's token (#551)", () => {

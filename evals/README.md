@@ -10,15 +10,15 @@ workflow; TOI-ADR-17 owns the principle: **build agents draft, Company1 domain e
 | Path | Contents |
 |---|---|
 | `uav-expert/drafts/`, `gpr-expert/drafts/` | F34-style candidate cases (`agent_drafted`), one JSON file per case — **56 UAV and 58 GPR** in this batch |
-| `uav-expert/`, `gpr-expert/` | approved fixtures only. Empty today: no case has been approved |
 | `uav-expert/documents/`, `gpr-expert/documents/` | invented documents the drafts cite, for staging only ([LOADING.md §3a](LOADING.md)); approvals based on them do not count toward pilot entry |
 
 A **draft** is a question with expected answer points, a synthetic source reference and an expected answer
-status, written before any lead has looked at it. **F35 ignores drafts** — the runner reads only
-`evals/<expert-key>/*.json`, never a `drafts/` folder (plan §14.1 step 3). Placement in this tree *is* the
-approval state, so a draft cannot be scored by accident.
+status, written before any lead has looked at it. **F35 ignores drafts** (plan §14.1 step 3).
 
-## How a draft becomes an approved fixture
+**No approved case is committed here** ([#963](https://github.com/TerraOI/TerraOI/issues/963)). Approved cases live only in the database, and
+`cases.test.ts` fails on an approved case file.
+
+## How a draft becomes an approved case
 
 1. A UAV or GPR lead opens the case in the tenant-side review view (the week-3 packet T-303) — a lead only
    ever sees a case whose expected source they are authorized to read. Only part of that view is on `main`:
@@ -29,10 +29,9 @@ approval state, so a draft cannot be scored by accident.
    open, so no lead can use the view yet.
 2. The lead **approves**, **edits** (returns to pending with their text; the old text is not approved) or
    **rejects** it. Reviewer identity and time are recorded server-side from `TenantContext`.
-3. The approval is exported: the case is written to `evals/<expert-key>/<case_id>.json` with
-   `"status": "approved"`, `approvedBy`, `approvedAt`, and `expectedEvidence` bound to a published
-   `sourceVersionId` + `chunkId` + character span. A hand-moved file with no recorded reviewer is not an
-   approval.
+3. The approved row stays in `eval_cases`, with its reviewer, its time, and `expectedEvidence` bound to a
+   published `sourceVersionId` + `chunkId` + character span. F35 gets it through
+   `export_approved_eval_cases_v1`.
 
 Nothing in `drafts/` here is approved, and none of it can be approved as-is: every `expected_source` names
 a `SYNTH-*` fixture that is loaded in no corpus yet. For a case to count toward pilot entry, a lead binds it

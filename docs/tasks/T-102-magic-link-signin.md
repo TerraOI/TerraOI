@@ -45,6 +45,10 @@ Plan refs: §4.2, §4.4; F02, F05 (invite part)
 - **Set-password** uses the session-bound token of #551 (on `main` already).
 - **Tests first:** on each of the four sign-in methods, `cross-site` and `same-site` are refused with a valid token and `Origin`; `same-origin` and a missing header pass; a wrong `Origin` is refused.
 
+[#470 ruling](https://github.com/TerraOI/TerraOI/issues/470) (owner decision, 2026-12-24), with [T-202](./T-202-tenant-admin.md) and [T-301](./T-301-forms-templates.md).
+- **A request body that breaks off is a 400, never a 500, and nothing after it runs.** Sign-in, sign-out and set-password answer a bare 400. Forms and admin answer `invalid_request` in their usual JSON shape.
+- **Answer feedback, submission audiences and eval review** answer 400 for this error only, with their own error codes. A body that arrives whole but is not valid is still a 422 there.
+
 ## Supervisor rulings to apply (2026-11-09)
 These supersede anything below that disagrees.
 - **Staging evidence is owed, not waived** ([#94](https://github.com/TerraOI/TerraOI/issues/94), COORDINATION.md §6a): status reads "code complete; staging evidence owed" until T-105 ([#64](https://github.com/TerraOI/TerraOI/issues/64)) and `SESSION_DB` ([#75](https://github.com/TerraOI/TerraOI/issues/75)) land and the run is recorded. Until then `unresolvedSessionStore()` answering "unavailable" is correct behaviour.
@@ -104,7 +108,7 @@ line; pgTAP runs only in CI's `database` job. Both green on main `c39211aa` ([ru
       — cookie: `complete-magic-link.test.ts:527` (`host_mismatch` on company2),
       `login-view.test.ts:263`; callback: `complete-magic-link.test.ts:223` (no exchange, no session)
 - [x] negative: a `POST` without a matching `Origin` and valid CSRF token is rejected
-      — `request-magic-link.test.ts:144` (no `Origin`), `:157` (another origin), `:178` (missing, forged,
+      — `request-magic-link.test.ts:147` (no `Origin`), `:160` (another origin), `:181` (missing, forged,
       foreign-host or expired CSRF token)
 - [x] negative: an invite bound to `user@example.test` cannot be claimed by `User@Example.test`
       bypassing normalization, and cannot be redeemed on another tenant
@@ -115,8 +119,10 @@ line; pgTAP runs only in CI's `database` job. Both green on main `c39211aa` ([ru
 - [x] failure: expired / already-used magic link → safe error, no session, no tenant data;
       rate-limited request does not leak whether the address is invited
       — `complete-magic-link.test.ts:274` (no session, no membership read), `:297` (expired, used,
-      refused and foreign links get one answer); `request-magic-link.test.ts:246` (an invited address and
-      a stranger are answered identically, rate limited or not)
+      refused and foreign links get one answer); `request-magic-link.test.ts:249` (an invited address and
+      a stranger are answered identically, rate limited or not);
+      `request-magic-link.loopback.test.ts:140`, `:155` (Supabase's own 429 gets the same answer as a 200, by the
+      owner's decision of 2026-12-25, [#991](https://github.com/TerraOI/TerraOI/issues/991))
 
 ## Done evidence
 `pnpm verify`, `pnpm db:test` (pgTAP for the membership/invite constraints), staging: sign in as

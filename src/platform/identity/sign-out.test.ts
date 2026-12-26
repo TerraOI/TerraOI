@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { handleSignOut, signOutToken } from "./sign-out";
+import { brokenOff } from "./request-fixtures";
 import { issueSession, readSession } from "./session";
 import { createTokenCipher, type SessionStore, type StoredSession } from "./session-store";
 import { issueCsrfToken, issueSessionCsrfToken } from "./csrf";
@@ -158,6 +159,24 @@ describe("handleSignOut (POST /auth/sign-out)", () => {
     expect(response.headers.getSetCookie()).toContain("__Host-toi_session=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax");
   });
 
+  // #632: a proxy that hands the Worker an `http://` URL must not leave the sign-out half done.
+  it("over http outside development it still revokes the session and clears both cookies", async () => {
+    const store = memoryStore();
+    const { cookieHeader } = await signedIn(store);
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const request = await post(HOST, { cookie: cookieHeader });
+    const response = await handleSignOut({ request: new Request(request.url.replace("https:", "http:"), request), ports: ports(store) });
+    expect(response.status).toBe(303);
+    expect(response.headers.get("location")).toBe(`https://${HOST}/login`);
+    expect(response.headers.getSetCookie()).toEqual([
+      "__Host-toi_session=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax",
+      "__Host-toi_login_state=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax",
+    ]);
+    expect([...store.rows.values()][0]?.revokedAt).toBe(NOW);
+    expect(errors.mock.calls).toEqual([["request URL is not https", { host: HOST, step: "sign-out" }]]);
+    errors.mockRestore();
+  });
+
   it("refuses a request that is not exactly same-origin", async () => {
     for (const origin of [null, "https://company2.terraoi.app", "http://company1.terraoi.app"]) {
       const store = memoryStore();
@@ -265,6 +284,16 @@ describe("handleSignOut (POST /auth/sign-out)", () => {
     expect(errors.mock.calls[0]?.[1]).toEqual({ host: HOST, step: "findHost" });
     expect(JSON.stringify(errors.mock.calls)).not.toContain("SUPABASE_URL and SUPABASE_ANON_KEY bindings are required");
     errors.mockRestore();
+  });
+
+  it("a body that breaks off is a bare 400 that revokes nothing and clears no cookie (#470)", async () => {
+    const store = memoryStore();
+    const { cookieHeader } = await signedIn(store);
+    const response = await handleSignOut({ request: await brokenOff(await post(HOST, { cookie: cookieHeader })), ports: ports(store) });
+    expect(response.status).toBe(400);
+    expect(await response.text()).toBe("");
+    expect(response.headers.getSetCookie()).toHaveLength(0);
+    expect([...store.rows.values()][0]?.revokedAt).toBeNull();
   });
 });
 

@@ -125,7 +125,7 @@ function answerFor(rpc: string, args: Row, bearer: string): Reply {
       return Array.isArray(next) ? { status: 200, body: next } : next;
     }
     case CHAT_RPCS.ensureConversation:
-      return { status: 200, body: args.p_conversation_id };
+      return { status: 200, body: { id: args.p_conversation_id, projectId: args.p_project_id } };
     case CHAT_RPCS.appendUserMessage:
       return { status: 200, body: "4a010000-0000-4000-8000-000000000001" };
     case CHAT_RPCS.startRun:

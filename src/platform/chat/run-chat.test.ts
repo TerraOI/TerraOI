@@ -11,6 +11,7 @@ import {
   CHUNK_ONE,
   CONVERSATION_ID,
   ORG_COMPANY1,
+  PROJECT_SITE_A,
   RUN_ID,
   SOURCE_VERSION_PUBLIC,
   answeredFixture,
@@ -674,6 +675,91 @@ describe("the permission check runs before anything is written", () => {
     // The composed turn reports the same stage, still without a frame.
     expect(await h.run()).toMatchObject({ kind: "store_failure", stage, failure: "refused" });
     expect(h.frames).toEqual([]);
+  });
+});
+
+/** #680: the conversation's stored project decides what a follow-up searches. */
+describe("a follow-up question in a project conversation", () => {
+  const OTHER_PROJECT = "41000000-0000-4000-8000-000000000009";
+  const OUT_OF_SCOPE = { kind: "not_permitted", key: "out_of_scope" };
+
+  /** A conversation that already exists, with `stored` as its project. */
+  function followUp(stored: string | null, options: { permitted?: string[]; grantProjects?: string[]; store?: RecordingStore } = {}) {
+    const store = options.store ?? new RecordingStore();
+    store.answers.ensureConversation = { ok: true, value: { id: CONVERSATION_ID, projectId: stored } };
+    const h = harness({ store });
+    const deps: ChatRunDeps = {
+      ...h.deps,
+      grants: async () => [
+        { expertKey: KEY, expertVersion: PROVISIONAL_VERSION, serviceKey: ServiceKey.parse("uav-compliance"), projectIds: options.grantProjects ?? [] },
+      ],
+    };
+    const context = contextFor({ permittedProjectIds: options.permitted ?? [PROJECT_SITE_A, OTHER_PROJECT] });
+    const ask = (projectId?: string) => runChat({ context, request: request(projectId === undefined ? {} : { projectId }) }, deps);
+    const searched = () => h.searches.map((input) => (input as { projectId: string | null }).projectId);
+    return { h, store, ask, searched };
+  }
+
+  function expectNothingStored({ h, searched }: ReturnType<typeof followUp>) {
+    expect(h.store.calls.filter((call) => call.name !== "ensureConversation")).toEqual([]);
+    expect(searched()).toEqual([]);
+    expect(h.frames).toEqual([]);
+  }
+
+  it.each([["no project", undefined], ["the same project", PROJECT_SITE_A]])("that names %s searches only the stored one", async (_label, named) => {
+    const turn = followUp(PROJECT_SITE_A);
+    expect(await turn.ask(named)).toMatchObject({ kind: "delivered", persisted: true });
+    expect(turn.searched()).toEqual([PROJECT_SITE_A]);
+  });
+
+  it("that names another project the person may use is refused, and nothing is stored", async () => {
+    const turn = followUp(PROJECT_SITE_A);
+    expect(await turn.ask(OTHER_PROJECT)).toEqual(OUT_OF_SCOPE);
+    expectNothingStored(turn);
+  });
+
+  it.each([["no project", undefined], ["the stored project", PROJECT_SITE_A]])(
+    "from a person removed from the project, naming %s, is refused and never searches wider",
+    async (_label, named) => {
+      const turn = followUp(PROJECT_SITE_A, { permitted: [OTHER_PROJECT] });
+      expect(await turn.ask(named)).toEqual(OUT_OF_SCOPE);
+      expectNothingStored(turn);
+    },
+  );
+
+  it("to an expert that is not allowed for the stored project is refused", async () => {
+    const turn = followUp(PROJECT_SITE_A, { grantProjects: [OTHER_PROJECT] });
+    expect(await turn.ask()).toEqual(OUT_OF_SCOPE);
+    expectNothingStored(turn);
+  });
+
+  it("in a conversation without a project works as before, and cannot add one", async () => {
+    const without = followUp(null);
+    expect(await without.ask()).toMatchObject({ kind: "delivered", persisted: true });
+    expect(without.searched()).toEqual([null]);
+
+    const adding = followUp(null);
+    expect(await adding.ask(PROJECT_SITE_A)).toEqual(OUT_OF_SCOPE);
+    expectNothingStored(adding);
+  });
+
+  it("sent again with the same key replays the stored answer", async () => {
+    const store = new RecordingStore();
+    store.answers.startRun = { ok: true, value: RUN_ID };
+    const run = await new RecordingStore().getRun(contextFor(), { runId: RUN_ID });
+    if (!run.ok) throw new Error("the fixture run should read");
+    const answer = answeredFixture(RUN_ID);
+    store.answers.getRun = { ok: true, value: { ...run.value, status: "answered", answer } };
+    const turn = followUp(PROJECT_SITE_A, { store });
+    expect(await turn.ask()).toMatchObject({ kind: "delivered", runId: RUN_ID, persisted: true });
+    expect(turn.h.frames).toEqual([{ kind: "answer", answer, persisted: true }]);
+    expect(turn.searched()).toEqual([]);
+  });
+
+  it("a first question refused for its project opens no conversation", async () => {
+    const turn = followUp(null, { permitted: [] });
+    expect(await turn.ask(PROJECT_SITE_A)).toEqual(OUT_OF_SCOPE);
+    expect(turn.store.calls).toEqual([]);
   });
 });
 
