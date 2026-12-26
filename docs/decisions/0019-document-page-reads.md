@@ -44,3 +44,12 @@ The upload and review routes exist, and no page calls them. A page cannot be bui
 ## Amendment (2026-12-25, [#643](https://github.com/TerraOI/TerraOI/issues/643)): the queue names an earlier identical file
 
 Owner decision (2026-12-23): a dead copy no longer blocks a new upload, and the reviewer sees that an identical file was revoked or rejected before, and when. `list_knowledge_review_queue_v2` returns v1's rows with `earlier_outcome`, `earlier_at` and `earlier_collection_name`. It reports the latest such file in any collection of the tenant that the reviewer can read. A copy they cannot read is not mentioned, and neither is one that only failed in processing. The reason for the rejection and the reviewer's name are not returned. v1 stays, because v2 calls it.
+
+## Amendment (2026-12-26, [#971](https://github.com/TerraOI/TerraOI/issues/971)): the queue says that text is missing
+
+Owner decision (2026-12-25): the review card says that text is missing, or may be missing, before the approve button. Approval is not blocked. `list_knowledge_review_queue_v3` returns v2's rows with two more columns:
+
+- **`text_missing`** is `certain`, `possible` or null, by the rule of the full-text read ([ADR-0022](0022-review-full-text.md) decision 8).
+- **`content_may_be_missing`** is true when the current extract carries another note that can mean content was left out. The card then shows one general line and does not name the note. The notes are `text_outside_paragraph_dropped` and `alternate_content_text_differs` (DOCX), and `cdata_cap_reached`, `unclosed_element`, `unreadable_cell_ref`, `shared_string_missing`, `formula_error_cell`, `sheet_part_refused`, `sheet_part_missing`, `chartsheet_skipped`, `dialogsheet_skipped` and `non_worksheet_sheet_skipped` (XLSX).
+
+v2 stays, because v3 calls it and the deployed page refuses a column it does not know.
