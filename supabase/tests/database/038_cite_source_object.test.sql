@@ -1,5 +1,5 @@
 -- T-214 / #296 ruling (FAQ-0031, ADR-0014): who may open a cited object.
--- Migrations: supabase/migrations/20261222151500_cite_source_object.sql, and 20261226190000_source_opens.sql,
+-- Migrations: supabase/migrations/20261222151500_cite_source_object.sql, and 20261226210000_source_opens.sql,
 -- since when the function runs with its owner's rights to write the audit record (#556, 187).
 --
 -- Two ways in, one decision: `select` on storage.objects as `authenticated` (no tenant scope, which is

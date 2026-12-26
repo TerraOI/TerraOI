@@ -1,5 +1,5 @@
 -- T-214 / #556: the audit record of opening a cited source.
--- Migration: supabase/migrations/20261226190000_source_opens.sql. Who may open a source is pinned in 038.
+-- Migration: supabase/migrations/20261226210000_source_opens.sql. Who may open a source is pinned in 038.
 --
 -- Seed users: …a1 company1, Site A member; …a2 company1, not on Site A; …a3 suspended in company1;
 -- …b1 company2. Seed chunk: 81…004 Site A note.
