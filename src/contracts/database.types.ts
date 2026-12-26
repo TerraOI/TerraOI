@@ -1770,6 +1770,9 @@ isOneToOne: false
 "member_has_evals_review":
 { Args: { "p_min_level": string,"p_organisation_id": string }; Returns: boolean
                            },
+"open_eval_expert_release_v1":
+{ Args: { "p_expert_key": string,"p_expert_version": string,"p_organisation_id": string }; Returns: string
+                           },
 "publish_knowledge_version_v1":
 { Args: { "p_organisation_id": string,"p_source_version_id": string }; Returns: string
                            },
