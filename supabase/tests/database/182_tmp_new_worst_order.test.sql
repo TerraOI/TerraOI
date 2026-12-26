@@ -1,11 +1,6 @@
 -- T-302 / #938 (a): an approved note is found, shown or cited only while the reader can read every version it
 -- cites, and while the note's class is no lower than theirs. Slot 142 (COORDINATION.md §6b).
 -- Every fixture row is synthetic.
-vacuum (analyze) public.knowledge_submissions;
-vacuum (analyze) public.source_versions;
-vacuum (analyze) public.knowledge_sources;
-vacuum (analyze) public.knowledge_chunks;
-vacuum (analyze) public.knowledge_collections;
 begin;
 create extension if not exists pgtap with schema extensions;
 
@@ -235,7 +230,30 @@ begin
   end loop;
 
   return query
-with candidates as (
+with readable_sources as materialized (
+  -- #1010: each read policy below asks for the caller's access again for every row it is given. Inside one join
+  -- that is once per pair of rows when the planner picks nested loops. `materialized` reads each table once, so
+  -- each document is asked for once, whatever the statistics are.
+  select s.id
+    from public.knowledge_sources s
+   where s.organisation_id = v_scope
+     and s.lifecycle_state = 'active'
+), readable_versions as materialized (
+  select v.id, v.source_id, v.collection_id, v.content_hash, v.published_at
+    from public.source_versions v
+   where v.organisation_id = v_scope
+     and v.state = 'published'
+     and v.published_at is not null
+), readable_collections as materialized (
+  select col.id, col.project_id, col.service_key
+    from public.knowledge_collections col
+   where col.organisation_id = v_scope
+     and (p_collection_ids is null or col.id = any (p_collection_ids))
+     and (cardinality(p_service_keys) = 0 or col.service_key = any (p_service_keys))
+     -- A selected project excludes the *other* projects' corpora and keeps the tenant-wide corpus
+     -- (§8.1 step 3: bindings plus accessible tenant-wide knowledge; never the reverse).
+     and (p_project_id is null or col.project_id is null or col.project_id = p_project_id)
+), candidates as (
   -- Everything the caller may read, published, and not revoked — before the effective-date cut. The
   -- joins are policy-bound because this function is SECURITY INVOKER: `chunk_is_readable` (RLS) already
   -- requires an active membership, this transaction's organization and the project audience, and the
@@ -257,21 +275,10 @@ with candidates as (
          -- The deterministic-lookup signal of §8.1 step 4: the question appears verbatim in this chunk.
          (strpos(lower(c.body_text), lower(p_query_text)) > 0) as exact_match
     from public.knowledge_chunks c
-    join public.source_versions v
-      on v.id = c.source_version_id and v.organisation_id = c.organisation_id
-    join public.knowledge_sources s
-      on s.id = v.source_id and s.organisation_id = v.organisation_id
-    join public.knowledge_collections col
-      on col.id = v.collection_id and col.organisation_id = v.organisation_id
+    join readable_sources s on true
+    join readable_versions v on v.id = c.source_version_id and v.source_id = s.id
+    join readable_collections col on col.id = v.collection_id
    where c.organisation_id = v_scope
-     and v.state = 'published'
-     and v.published_at is not null
-     and s.lifecycle_state = 'active'
-     and (p_collection_ids is null or col.id = any (p_collection_ids))
-     and (cardinality(p_service_keys) = 0 or col.service_key = any (p_service_keys))
-     -- A selected project excludes the *other* projects' corpora and keeps the tenant-wide corpus
-     -- (§8.1 step 3: bindings plus accessible tenant-wide knowledge; never the reverse).
-     and (p_project_id is null or col.project_id is null or col.project_id = p_project_id)
 ), visible as (
   -- #161 (D), with the supervisor's time-zone precision: `p_effective_on` names a UTC calendar day.
   -- `p_effective_on + 1` is a date; `::timestamp` makes it midnight with no zone attached; `at time
@@ -493,9 +500,13 @@ select (select code from outcome)::text,
  where not exists (select 1 from ranked_rows);
 end;
 $$;
+set local enable_hashjoin = off;
+set local enable_mergejoin = off;
+set local enable_memoize = off;
+set local enable_material = off;
 set local enable_indexscan = off;
 set local enable_bitmapscan = off;
-set local enable_material = off;
+set local join_collapse_limit = 1;
 
 create temporary table fx (name text primary key, submission_id uuid, source_id uuid, version_id uuid, chunk_id uuid,
                                   object_ref text)
@@ -751,7 +762,7 @@ select is(pg_temp.own_text('cites-the-note'), 'Synthetic kestrelnine note cites-
   '20 the author still sees their own submission of a hidden note (ADR-0017 decision 7)');
 
 
-do $say$ begin raise warning 'PROBE old_noindex tests 1-20 done at % s', round(extract(epoch from clock_timestamp() - now())::numeric, 1); end $say$;
+do $say$ begin raise warning 'PROBE new_worst_order tests 1-20 done at % s', round(extract(epoch from clock_timestamp() - now())::numeric, 1); end $say$;
 -- ---- 21-22 many notes that cite each other
 -- Each of 24 notes cites all the earlier ones. A check that walks every path visits 2^23 of them.
 do $$
@@ -765,13 +776,11 @@ begin
 end;
 $$;
 
-do $say$ begin raise warning 'PROBE old_noindex chain built at % s', round(extract(epoch from clock_timestamp() - now())::numeric, 1); end $say$;
-do $e$ declare l text; begin perform set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-0000000000a2', true); perform public.set_tenant_scope('11111111-1111-4111-8111-111111111111'); set local role authenticated;
- for l in execute $q$explain select c.id from public.knowledge_chunks c join public.source_versions v on v.id = c.source_version_id and v.organisation_id = c.organisation_id join public.knowledge_sources s on s.id = v.source_id and s.organisation_id = v.organisation_id join public.knowledge_collections col on col.id = v.collection_id and col.organisation_id = v.organisation_id where c.organisation_id = '11111111-1111-4111-8111-111111111111' and v.state = 'published' and v.published_at is not null and s.lifecycle_state = 'active' and col.service_key = any (array['uav-compliance'])$q$ loop if l ~ 'Loop|Join|Scan|Material' then raise warning 'PROBE old_noindex PLAN %', left(l, 130); end if; end loop; reset role; perform public.clear_tenant_scope(); end $e$;
+do $say$ begin raise warning 'PROBE new_worst_order chain built at % s', round(extract(epoch from clock_timestamp() - now())::numeric, 1); end $say$;
 set local statement_timeout = '30s';
 select is(pg_temp.seen_by('a2', 'chain-24'), 'all', '21 notes that cite each other are checked once each');
 set local statement_timeout = 0;
-do $say$ begin raise warning 'PROBE old_noindex test 21 done at % s', round(extract(epoch from clock_timestamp() - now())::numeric, 1); end $say$;
+do $say$ begin raise warning 'PROBE new_worst_order test 21 done at % s', round(extract(epoch from clock_timestamp() - now())::numeric, 1); end $say$;
 
 update public.source_versions set state = 'revoked' where id = (select version_id from fx where name = 'kept');
 select is(pg_temp.seen_by('a2', 'chain-24'), '-', '22 and the last one is hidden with the one document behind them');

@@ -1,11 +1,6 @@
 -- T-302 / #938 (a): an approved note is found, shown or cited only while the reader can read every version it
 -- cites, and while the note's class is no lower than theirs. Slot 142 (COORDINATION.md §6b).
 -- Every fixture row is synthetic.
-vacuum (analyze) public.knowledge_submissions;
-vacuum (analyze) public.source_versions;
-vacuum (analyze) public.knowledge_sources;
-vacuum (analyze) public.knowledge_chunks;
-vacuum (analyze) public.knowledge_collections;
 begin;
 create extension if not exists pgtap with schema extensions;
 
@@ -257,10 +252,9 @@ with candidates as (
          -- The deterministic-lookup signal of §8.1 step 4: the question appears verbatim in this chunk.
          (strpos(lower(c.body_text), lower(p_query_text)) > 0) as exact_match
     from public.knowledge_chunks c
+    join public.knowledge_sources s on s.organisation_id = c.organisation_id
     join public.source_versions v
-      on v.id = c.source_version_id and v.organisation_id = c.organisation_id
-    join public.knowledge_sources s
-      on s.id = v.source_id and s.organisation_id = v.organisation_id
+      on v.id = c.source_version_id and v.organisation_id = c.organisation_id and v.source_id = s.id
     join public.knowledge_collections col
       on col.id = v.collection_id and col.organisation_id = v.organisation_id
    where c.organisation_id = v_scope
@@ -499,6 +493,7 @@ set local enable_memoize = off;
 set local enable_material = off;
 set local enable_indexscan = off;
 set local enable_bitmapscan = off;
+set local join_collapse_limit = 1;
 
 create temporary table fx (name text primary key, submission_id uuid, source_id uuid, version_id uuid, chunk_id uuid,
                                   object_ref text)
@@ -754,7 +749,7 @@ select is(pg_temp.own_text('cites-the-note'), 'Synthetic kestrelnine note cites-
   '20 the author still sees their own submission of a hidden note (ADR-0017 decision 7)');
 
 
-do $say$ begin raise warning 'PROBE old_nested tests 1-20 done at % s', round(extract(epoch from clock_timestamp() - now())::numeric, 1); end $say$;
+do $say$ begin raise warning 'PROBE old_worst_order tests 1-20 done at % s', round(extract(epoch from clock_timestamp() - now())::numeric, 1); end $say$;
 -- ---- 21-22 many notes that cite each other
 -- Each of 24 notes cites all the earlier ones. A check that walks every path visits 2^23 of them.
 do $$
@@ -768,13 +763,11 @@ begin
 end;
 $$;
 
-do $say$ begin raise warning 'PROBE old_nested chain built at % s', round(extract(epoch from clock_timestamp() - now())::numeric, 1); end $say$;
-do $e$ declare l text; begin perform set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-0000000000a2', true); perform public.set_tenant_scope('11111111-1111-4111-8111-111111111111'); set local role authenticated;
- for l in execute $q$explain select c.id from public.knowledge_chunks c join public.source_versions v on v.id = c.source_version_id and v.organisation_id = c.organisation_id join public.knowledge_sources s on s.id = v.source_id and s.organisation_id = v.organisation_id join public.knowledge_collections col on col.id = v.collection_id and col.organisation_id = v.organisation_id where c.organisation_id = '11111111-1111-4111-8111-111111111111' and v.state = 'published' and v.published_at is not null and s.lifecycle_state = 'active' and col.service_key = any (array['uav-compliance'])$q$ loop if l ~ 'Loop|Join|Scan|Material' then raise warning 'PROBE old_nested PLAN %', left(l, 130); end if; end loop; reset role; perform public.clear_tenant_scope(); end $e$;
+do $say$ begin raise warning 'PROBE old_worst_order chain built at % s', round(extract(epoch from clock_timestamp() - now())::numeric, 1); end $say$;
 set local statement_timeout = '30s';
 select is(pg_temp.seen_by('a2', 'chain-24'), 'all', '21 notes that cite each other are checked once each');
 set local statement_timeout = 0;
-do $say$ begin raise warning 'PROBE old_nested test 21 done at % s', round(extract(epoch from clock_timestamp() - now())::numeric, 1); end $say$;
+do $say$ begin raise warning 'PROBE old_worst_order test 21 done at % s', round(extract(epoch from clock_timestamp() - now())::numeric, 1); end $say$;
 
 update public.source_versions set state = 'revoked' where id = (select version_id from fx where name = 'kept');
 select is(pg_temp.seen_by('a2', 'chain-24'), '-', '22 and the last one is hidden with the one document behind them');
