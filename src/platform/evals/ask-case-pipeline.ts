@@ -46,18 +46,20 @@ export function createEvalPipelineAsker(config: EvalPipelineAskerConfig): EvalCa
   const search = createChatCorpusSearch({ accessToken }, dataApi);
 
   return async ({ evalCase, clearance, expertVersion }) => {
-    const { expertKey } = evalCase;
     let access: ExpertAccess;
     try {
       access = await resolveExpertAccess({
         context,
-        expertKey,
+        expertKey: evalCase.expertKey,
         projectId: null,
         // Another version's answer must not be scored as this run's.
         catalog: { grants: async (ctx) => (await chatCatalog.grants(ctx)).filter((g) => g.expertVersion === expertVersion) },
         loadRelease: config.loadRelease,
       });
-      if (!access.ok) access = (await config.loadEvalRelease?.(context, accessToken, { expertKey, expertVersion })) ?? access;
+      if (!access.ok) {
+        const release = { expertKey: evalCase.expertKey, expertVersion };
+        access = (await config.loadEvalRelease?.(context, accessToken, release)) ?? access;
+      }
     } catch {
       return NOTHING_MEASURED;
     }
