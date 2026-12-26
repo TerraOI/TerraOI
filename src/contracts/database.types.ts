@@ -1771,6 +1771,9 @@ isOneToOne: false
               "body_text": string,"data_class": string,"low_confidence_pages": Json,"low_ocr_confidence": boolean,"page": number,"reading_page": number,"reading_page_count": number,"section": string,"table_ref": string,"text_source": string,"unit_index": number
             }[]
                            },
+"readable_content_version_ids":
+{ Args: Record<PropertyKey, never>; Returns: string[]
+                           },
 "record_eval_run_v1":
 { Args: { "p_organisation_id": string,"p_results": Json,"p_run": Json }; Returns: string
                            },
