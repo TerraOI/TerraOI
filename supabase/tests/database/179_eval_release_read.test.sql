@@ -63,7 +63,8 @@ $fn$;
 
 -- ---------------------------------------------------------------- fixtures (owner, rolled back)
 -- company1 runs the published 9.0.0. 9.1.0 is registered and the tenant has no row for it.
--- 9.2.0 is withdrawn. company2 is entitled to the service and has no expert.
+-- 9.2.0 is withdrawn. company1 also runs another expert of the same service, whose collections must not be
+-- used. company2 is entitled to the service and has no expert.
 insert into public.tenant_services (organisation_id, service_key, enabled)
 values ('11111111-1111-4111-8111-111111111111', 'uav-compliance', true),
        ('11111111-1111-4111-8111-111111111111', 'gpr', true),
@@ -75,18 +76,20 @@ insert into public.expert_definitions (
   tool_keys, workflow_keys, answer_schema_version, evaluation_set_version, risk_class,
   prompt_template_id, prompt_template_version, model_chains, embedding_index_key, limits,
   clarification_policy, refusal_templates, min_verifier_tier, status)
-select ed.expert_key, v.version, ed.service_key, ed.instruction_template_version, ed.retrieval_profile_version,
+select v.key, v.version, ed.service_key, ed.instruction_template_version, ed.retrieval_profile_version,
        ed.tool_keys, ed.workflow_keys, ed.answer_schema_version, ed.evaluation_set_version, ed.risk_class,
        ed.prompt_template_id, ed.prompt_template_version, ed.model_chains, ed.embedding_index_key, ed.limits,
        ed.clarification_policy, ed.refusal_templates, ed.min_verifier_tier, v.status
   from public.expert_definitions ed
- cross join (values ('9.0.0', 'published'), ('9.1.0', 'registered'), ('9.2.0', 'withdrawn')) as v(version, status)
+ cross join (values ('uav-expert', '9.0.0', 'published'), ('uav-expert', '9.1.0', 'registered'),
+                    ('uav-expert', '9.2.0', 'withdrawn'), ('uav-other', '9.0.0', 'published')) as v(key, version, status)
  where ed.expert_key = 'uav-expert' and ed.version = '1.0.0';
 
 update public.tenant_experts set enabled = false where expert_key = 'uav-expert';
 insert into public.tenant_experts (organisation_id, service_key, expert_key, expert_version, enabled, collection_bindings)
 values ('11111111-1111-4111-8111-111111111111', 'uav-compliance', 'uav-expert', '9.0.0', true,
-        array['51000000-0000-4000-8000-000000000001']::uuid[]);
+        array['51000000-0000-4000-8000-000000000001']::uuid[]),
+       ('11111111-1111-4111-8111-111111111111', 'uav-compliance', 'uav-other', '9.0.0', true, '{}');
 
 -- The suspended a3 keeps the reviewer role, so its status alone refuses it.
 insert into public.membership_roles (organisation_id, membership_id, role_id)
@@ -181,7 +184,7 @@ select is(pg_temp.eval_read(who, version, setup, null, key), '42501 not permitte
      $$update public.tenant_services set enabled = false where service_key = 'uav-compliance'$$, 'uav-expert',
      '18 so does an expert whose service the tenant does not have'),
     (9, '00000000-0000-4000-8000-0000000000a2', '9.1.0',
-     $$update public.tenant_experts set enabled = false$$, 'uav-expert',
+     $$update public.tenant_experts set enabled = false where expert_key = 'uav-expert'$$, 'uav-expert',
      '19 so does an expert the tenant has no row for: no collections were chosen for it')
   ) as t(n, who, version, setup, key, label)
  order by n;

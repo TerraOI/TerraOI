@@ -63,7 +63,7 @@ export type LoadExpertRelease = (
 
 /**
  * One row of `load_expert_release_v1`: `ExpertDefinitionRow` plus the binding and prompt columns.
- * `load_eval_expert_release_v1` (src/platform/evals/eval-release.ts) returns the same columns.
+ * The release read for eval runs (#548) returns the same columns.
  */
 const LoadedReleaseRow = z.object({
   organisation_id: z.uuid(),

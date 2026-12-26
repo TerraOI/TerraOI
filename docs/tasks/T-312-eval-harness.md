@@ -34,6 +34,7 @@ These supersede anything below that disagrees.
 [#548 ruling](https://github.com/TerraOI/TerraOI/issues/548#issuecomment-8039333787). These supersede anything below that disagrees.
 - **§14.1 scores come only from chat's own search, compose and verify code**, run as a signed-in eval user. The single-call asker stays as a model smoke test, and a smoke-test run can never pass the publication gate. The issue has the scoring rules and the tests to write first.
 - **Part 1:** the shared function is `src/platform/chat/answer-pipeline.ts`; `src/platform/evals/ask-case-pipeline.ts` asks one case through it. Nothing calls that asker yet.
+- **Part 2, a release that is not published yet** ([ruling of 2026-12-25](https://github.com/TerraOI/TerraOI/issues/548), point 1), built in `20261226100000_eval_release_read.sql`, pgTAP `179`. The eval user opens one named `registered` release with their own token, which needs `evals.review` at `write`, and gets a one-time ticket. `src/platform/evals/eval-release.ts` exchanges the ticket for the release over CONFIG_DB. The user never receives the prompt or the model chains. The run uses the collections of the tenant's row for that version, or else of the version it runs now. Chat's read is unchanged and serves published releases only.
 - **Still to build:** Recall@10 and correct-answer scoring; which asker produced a run; the gate refusing a smoke-test run; the lead's marks; a way to ask a release that is not published yet, because chat's release read serves published releases only.
 
 ## Goal

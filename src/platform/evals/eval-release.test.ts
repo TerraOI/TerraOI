@@ -3,6 +3,7 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
+import { ServiceKey } from "@/contracts/keys";
 import { EXPERT_RELEASE_READ_FAILED, EXPERT_RELEASE_ROW_MALFORMED } from "@/platform/agents/expert-release-db";
 import { contextFor, ORG_COMPANY1, ORG_COMPANY2, provisionalExpert, releaseRowFor } from "@/platform/chat/chat-fixtures";
 import type { ConfigSql } from "@/platform/gateway/health-config-db";
@@ -29,10 +30,10 @@ function row(overrides: Record<string, unknown> = {}) {
 interface Setup {
   reply?: () => Response;
   rows?: () => Record<string, unknown>[];
-  permittedServiceKeys?: string[];
+  service?: string;
 }
 
-function setup({ reply = () => Response.json(TICKET), rows = () => [row()], permittedServiceKeys }: Setup = {}) {
+function setup({ reply = () => Response.json(TICKET), rows = () => [row()], service = "uav-compliance" }: Setup = {}) {
   const requests: { url: string; authorization: string | null; body: unknown }[] = [];
   const statements: { sql: string; values: unknown[] }[] = [];
   const sql = (async (strings: TemplateStringsArray, ...values: unknown[]) => {
@@ -57,7 +58,7 @@ function setup({ reply = () => Response.json(TICKET), rows = () => [row()], perm
     { openSql: () => sql },
   );
   if (read === null) throw new Error("the reader should be bound");
-  const context = { ...contextFor(), ...(permittedServiceKeys === undefined ? {} : { permittedServiceKeys }) } as ReturnType<typeof contextFor>;
+  const context = contextFor({ permittedServiceKeys: [ServiceKey.parse(service)] });
   return { load: () => read(context, TOKEN, { expertKey: EXPERT, expertVersion: VERSION }), requests, statements };
 }
 
@@ -99,7 +100,7 @@ describe("the eval release read (#548)", () => {
   });
 
   it("is refused when the user's context does not permit the expert's service", async () => {
-    expect(await setup({ permittedServiceKeys: ["another-service"] }).load()).toBeNull();
+    expect(await setup({ service: "another-service" }).load()).toBeNull();
   });
 
   it.each<[string, Setup, string]>([
@@ -132,9 +133,8 @@ describe("chat cannot reach the eval read", () => {
   const naming = files.filter((name) => /eval_expert_release_v1|eval-release"|EvalRelease/.test(readFileSync(name, "utf8")));
 
   it("only the eval code names it", () => {
-    // `expert-release-db.ts` names the SQL function in a comment about the columns the two reads share.
-    const allowed = ["src/contracts/database.types.ts", "src/platform/agents/expert-release-db.ts"];
     expect(naming).toContain("src/platform/evals/eval-release.ts");
-    expect(naming.filter((name) => !name.startsWith("src/platform/evals/") && !allowed.includes(name))).toEqual([]);
+    const generated = "src/contracts/database.types.ts";
+    expect(naming.filter((name) => !name.startsWith("src/platform/evals/") && name !== generated)).toEqual([]);
   });
 });
