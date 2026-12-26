@@ -6,8 +6,9 @@ create extension if not exists pgtap with schema extensions;
 
 select plan(29);
 
+create extension if not exists dblink with schema extensions;
 create function pg_temp.link_open(p_conn text) returns text
-language plpgsql as $
+language plpgsql as $$
 declare
   v_tail text := format(' dbname=%s user=%s password=postgres connect_timeout=10', current_database(), current_user);
   v_port text := coalesce(inet_server_port()::text, current_setting('port'));
@@ -30,15 +31,15 @@ begin
   end loop;
   return 'no link:' || v_errors;
 end;
-$;
+$$;
 
 
 select pg_temp.link_open('stats');
 create temp table marks (at timestamptz) on commit drop;
-create function pg_temp.say(p text) returns void language plpgsql as $ begin raise warning 'PROBE e_vacuum_chain12 %', p; end $;
-create function pg_temp.phase(p text) returns void language plpgsql as $ begin
-  perform pg_temp.say('PHASE ' || p || ' ms ' || coalesce(round(extract(epoch from clock_timestamp() - (select max(at) from marks))::numeric * 1000)::text, 'start')); insert into marks values (clock_timestamp()); end $;
-create function pg_temp.vac(p text) returns void language plpgsql as $ begin
+create function pg_temp.say(p text) returns void language plpgsql as $$ begin raise warning 'PROBE e_vacuum_chain12 %', p; end $$;
+create function pg_temp.phase(p text) returns void language plpgsql as $$ begin
+  perform pg_temp.say('PHASE ' || p || ' ms ' || coalesce(round(extract(epoch from clock_timestamp() - (select max(at) from marks))::numeric * 1000)::text, 'start')); insert into marks values (clock_timestamp()); end $$;
+create function pg_temp.vac(p text) returns void language plpgsql as $$ begin
   perform extensions.dblink_exec('stats', p || ' public.knowledge_submissions');
   perform extensions.dblink_exec('stats', p || ' public.source_versions');
   perform extensions.dblink_exec('stats', p || ' public.knowledge_sources');
@@ -46,15 +47,15 @@ create function pg_temp.vac(p text) returns void language plpgsql as $ begin
   perform extensions.dblink_exec('stats', p || ' public.knowledge_collections');
   perform extensions.dblink_exec('stats', p || ' public.source_acl_bindings');
   perform extensions.dblink_exec('stats', p || ' public.organisation_memberships');
-  perform pg_temp.say('did ' || p); exception when others then perform pg_temp.say('vac failed ' || sqlerrm); end $;
-create function pg_temp.stats() returns void language plpgsql as $ begin
-  perform pg_temp.say('STATS ' || (select string_agg(relname || ' ' || relpages || '/' || reltuples || '/' || pg_relation_size(oid) / 8192, ', ' order by relname) from pg_class where relnamespace = 'public'::regnamespace and relname = any ('{knowledge_submissions,source_versions,knowledge_sources,knowledge_chunks,knowledge_collections,source_acl_bindings,organisation_memberships}'))); end $;
-create function pg_temp.path(p text, p_sql text, p_role boolean default true) returns void language plpgsql as $ declare a timestamptz := clock_timestamp(); l text; begin
+  perform pg_temp.say('did ' || p); exception when others then perform pg_temp.say('vac failed ' || sqlerrm); end $$;
+create function pg_temp.stats() returns void language plpgsql as $$ begin
+  perform pg_temp.say('STATS ' || (select string_agg(relname || ' ' || relpages || '/' || reltuples || '/' || pg_relation_size(oid) / 8192, ', ' order by relname) from pg_class where relnamespace = 'public'::regnamespace and relname = any ('{knowledge_submissions,source_versions,knowledge_sources,knowledge_chunks,knowledge_collections,source_acl_bindings,organisation_memberships}'))); end $$;
+create function pg_temp.path(p text, p_sql text, p_role boolean default true) returns void language plpgsql as $$ declare a timestamptz := clock_timestamp(); l text; begin
   perform set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-0000000000a2', true); perform public.set_tenant_scope('11111111-1111-4111-8111-111111111111');
   if p_role then set local role authenticated; end if;
   if p_sql like 'explain%' then for l in execute p_sql loop raise warning 'PROBE e_vacuum_chain12 % | %', p, left(l, 230); end loop; else execute p_sql; end if;
   reset role; perform pg_temp.say('PATH ' || p || ' ms ' || round(extract(epoch from clock_timestamp() - a)::numeric * 1000));
-exception when query_canceled then perform pg_temp.say('PATH ' || p || ' CANCELLED'); end $;
+exception when query_canceled then perform pg_temp.say('PATH ' || p || ' CANCELLED'); end $$;
 grant execute on function pg_temp.path(text, text, boolean) to authenticated;
 
 select pg_temp.stats(); select pg_temp.phase('begin');
