@@ -23,6 +23,7 @@ The SQL half (`submit_employee_knowledge_v1` / `review_knowledge_submission_v1`)
 
 - Route handlers parse with these schemas before calling the RPC client.
 - T-302 imports the same schemas for form validation.
+- The database holds a direct call to the same limit of 64 cited sources ([#953](https://github.com/TerraOI/TerraOI/issues/953), `20261225220000_citation_limit.sql`). It counts different sources and stores each one once, in the order first sent; more than 64 are refused with `22023`.
 - A later chat-run FK is additive (migration + optional contract field tightening), not a rename.
 
 ## Alternatives considered
