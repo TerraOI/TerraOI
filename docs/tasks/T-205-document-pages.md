@@ -35,6 +35,8 @@ file to the signed address it returns, `POST …/uploads/:id/complete`, `GET …
 - [x] positive: a reviewer reads all of a waiting document's extracted text, page by page, before deciding (#848)
 - [x] positive: the full-text reader names the pages that had low OCR confidence (#848)
 - [x] negative: the full-text reader does not offer the uploaded file; a refused read says so (#848)
+- [x] positive and negative: the full-text reader says that text is missing, or may be, and where; for an uncut
+      document it says nothing (#876)
 
 ## Done evidence
 Test output, and a browser check of both pages at phone and desktop width. On staging: upload one synthetic

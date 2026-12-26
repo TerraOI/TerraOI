@@ -61,6 +61,17 @@ describe("createDefaultIndexChunker (T-113, F12 locators from extraction_artifac
     expect(chunks[0]?.page).toBeUndefined();
   });
 
+  it("chunks a form's stored text, which comes with an empty locator (#535)", async () => {
+    const bodyText = "airframe_check: tether checked\nbattery_pct: 92\nweather_notes: wind 4 m/s";
+    const chunks = await createDefaultIndexChunker().chunk({
+      ...job,
+      artifacts: [{ artifactIndex: 0, bodyText, locator: {} }],
+    });
+    expect(chunks.map(({ text, page, section, table }) => ({ text, page, section, table }))).toEqual([
+      { text: bodyText, page: undefined, section: undefined, table: undefined },
+    ]);
+  });
+
   it("packs a document more coarsely when it would pass the 2,000 chunks one version may hold (#534)", async () => {
     // Two 610-character paragraphs do not fit one default chunk, so 2,100 of them are 2,100 chunks.
     const paragraphs = Array.from({ length: 2_100 }, (_, i) => `${i} `.padEnd(610, "x"));

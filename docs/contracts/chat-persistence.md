@@ -43,7 +43,9 @@ transaction, or writes nothing at all. Before it writes, it:
    a caller cannot under-declare its way out of clearance (035 27-28, 41-42);
 3. records each dependency row's own class from `source_versions`, so a later permission change can be
    traced to the exact source that caused it (what T-213/T-214 need);
-4. refuses a completed run being rewritten, and refuses a second `complete_run` for the same run;
+4. refuses a completed run being rewritten, and refuses a second `complete_run` for the same run. The one
+   later change is a class raise by `review_reclass_v1`: `data_class`, `dataClass` in the answer and the
+   class of the assistant row go up together, never down ([#938](https://github.com/TerraOI/TerraOI/issues/938); 165);
 5. refuses an answer that is not the one the server committed to the run audit (42501,
    [#628](https://github.com/TerraOI/TerraOI/issues/628); 035 98-104). `run_audit.commit_run_v1` stores
    the SHA-256 of the answer's `jsonb`, and this function computes the same digest. With no commit it

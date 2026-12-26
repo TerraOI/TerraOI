@@ -188,6 +188,9 @@ select is_empty($$
            ('public.source_version_content_is_readable(uuid)'::regprocedure),
            ('public.chunk_content_is_readable(uuid)'::regprocedure),
            ('public.source_version_status_is_readable(uuid)'::regprocedure),
+           -- T-114 / #918 (`20261225190000_passage_read_policies.sql`): the same rule as a set, which the
+           -- passage policy calls once per query. 155.
+           ('public.readable_content_version_ids()'::regprocedure),
            ('public.begin_upload_session_v1(uuid, uuid, text, text, bigint)'::regprocedure),
            ('public.register_source_version_v1(uuid, uuid, text, bigint, text)'::regprocedure),
            ('public.record_upload_outcome_v1(uuid, uuid, text, text)'::regprocedure),

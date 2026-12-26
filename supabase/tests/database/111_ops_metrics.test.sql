@@ -248,8 +248,8 @@ insert into public.embedding_indexes (organisation_id, index_key, provider_key, 
   ('a1110000-0000-4000-8000-000000000001', 'corpus', 'workers_ai', 'opsleak-model', 8, 'cosine', 2, 'building', now() - interval '5000 seconds'),
   ('a1110000-0000-4000-8000-000000000001', 'spare', 'workers_ai', 'opsleak-model', 8, 'cosine', 1, 'retired', now() - interval '9000 seconds');
 
--- The capture trigger wrote one `received` event per version above. Nothing processes those, so they
--- stay open, as in production (#898). A also has an old `published` one and two that wait for dispatch.
+-- The capture trigger wrote one `received` event per version above. They are uploads', for which
+-- nothing waits, so they are in no metric (#898). A form's is counted: 160 (#535). A also has an old `published` one and two that wait for dispatch.
 insert into public.outbox_events (organisation_id, event_type, aggregate_type, aggregate_id, payload, created_at) values
   ('a1110000-0000-4000-8000-000000000001', 'knowledge.ingestion_job.extract_succeeded', 'ingestion_job', gen_random_uuid(), '{"note": "opsleak"}', now() - interval '400 seconds'),
   ('a1110000-0000-4000-8000-000000000001', 'knowledge.ingestion_job.index_succeeded', 'ingestion_job', gen_random_uuid(), '{"note": "opsleak"}', now() - interval '40 seconds'),
@@ -398,7 +398,7 @@ select is(pg_temp.rows_of('(select organisation_id, right(collection_id::text, 2
   '02 300 2', '32 review backlog is the oldest awaiting_review version and the count, per collection');
 select is(pg_temp.rows_of('ops_metrics.outbox_unprocessed_depth', 'a') || ' / '
           || pg_temp.rows_of('ops_metrics.outbox_unprocessed_depth', 'b'),
-  'ingestion_job 2 / (null)', '33 only events the dispatcher takes are counted: open capture and publish events are records, and a tenant with nothing else has no row');
+  'ingestion_job 2 / (null)', '33 only events the dispatcher takes are counted: open upload captures and publish events ask for no job, and a tenant with nothing else has no row');
 select is(pg_temp.rows_of('(select organisation_id, round(oldest_event_seconds) as s from ops_metrics.outbox_oldest_lag)', 'a') || ' / '
           || pg_temp.rows_of('ops_metrics.outbox_oldest_lag', 'b'),
   '400 / (null)', '34 outbox lag is the oldest event that waits for the dispatcher, not an older record');

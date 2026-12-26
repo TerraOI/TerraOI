@@ -635,14 +635,14 @@ isOneToOne: false
                   ]
                 },"knowledge_reclass_audits": {
                   Row: {
-                    "artifacts_raised": number,"chunks_raised": number,"collection_id": string,"decided_at": string,"embeddings_removed": number,"id": string,"new_data_class": string,"old_data_class": string,"organisation_id": string,"reviewer_user_id": string,"versions_raised": number
+                    "answers_raised": number,"artifacts_raised": number,"chunks_raised": number,"collection_id": string,"decided_at": string,"embeddings_removed": number,"id": string,"new_data_class": string,"old_data_class": string,"organisation_id": string,"reviewer_user_id": string,"versions_raised": number
                   }
                   ComputedFields: never
                   Insert: {
-                    "artifacts_raised": number,"chunks_raised": number,"collection_id": string,"decided_at"?: string,"embeddings_removed": number,"id"?: string,"new_data_class": string,"old_data_class": string,"organisation_id": string,"reviewer_user_id": string,"versions_raised": number
+                    "answers_raised"?: number,"artifacts_raised": number,"chunks_raised": number,"collection_id": string,"decided_at"?: string,"embeddings_removed": number,"id"?: string,"new_data_class": string,"old_data_class": string,"organisation_id": string,"reviewer_user_id": string,"versions_raised": number
                   }
                   Update: {
-                    "artifacts_raised"?: number,"chunks_raised"?: number,"collection_id"?: string,"decided_at"?: string,"embeddings_removed"?: number,"id"?: string,"new_data_class"?: string,"old_data_class"?: string,"organisation_id"?: string,"reviewer_user_id"?: string,"versions_raised"?: number
+                    "answers_raised"?: number,"artifacts_raised"?: number,"chunks_raised"?: number,"collection_id"?: string,"decided_at"?: string,"embeddings_removed"?: number,"id"?: string,"new_data_class"?: string,"old_data_class"?: string,"organisation_id"?: string,"reviewer_user_id"?: string,"versions_raised"?: number
                   }
                   Relationships: [
                     {
@@ -1681,6 +1681,9 @@ isOneToOne: false
 "is_project_member":
 { Args: { "p_project_id": string }; Returns: boolean
                            },
+"knowledge_chunk_search_vector":
+{ Args: { "p_body_text": string }; Returns: unknown
+                           },
 "knowledge_submission_audiences_v1":
 { Args: { "p_agent_run_id"?: string,"p_cited_source_version_ids"?: (string)[],"p_organisation_id": string }; Returns: {
               "allowed": boolean,"collection_id": string,"collection_name": string,"project_id": string,"refused_reason": string
@@ -1765,8 +1768,11 @@ isOneToOne: false
                            },
 "read_knowledge_review_text_v1":
 { Args: { "p_organisation_id": string,"p_reading_page": number,"p_source_version_id": string }; Returns: {
-              "body_text": string,"data_class": string,"low_confidence_pages": Json,"low_ocr_confidence": boolean,"page": number,"reading_page": number,"reading_page_count": number,"section": string,"table_ref": string,"text_source": string,"unit_index": number
+              "body_text": string,"data_class": string,"low_confidence_pages": Json,"low_ocr_confidence": boolean,"page": number,"reading_page": number,"reading_page_count": number,"section": string,"table_ref": string,"text_cuts": Json,"text_source": string,"unit_index": number
             }[]
+                           },
+"readable_content_version_ids":
+{ Args: Record<PropertyKey, never>; Returns: string[]
                            },
 "record_eval_run_v1":
 { Args: { "p_organisation_id": string,"p_results": Json,"p_run": Json }; Returns: string

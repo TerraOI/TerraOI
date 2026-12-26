@@ -10,7 +10,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(41);
+select plan(42);
 
 -- ---------------------------------------------------------------- helpers
 create function pg_temp.try_scope(p_organisation_id uuid) returns text
@@ -332,13 +332,19 @@ select is((select prosecdef from pg_proc where oid = 'public.knowledge_upload_st
   '32 knowledge_upload_status_v1 still runs with the caller''s own rights');
 select is((select string_agg(tablename || '=' || case
                     when qual like '%source_version_status_is_readable%' then 'status'
+                    -- #918: once per query. A vector is readable when its passage is.
+                    when qual like '%readable_content_version_ids%' then 'versions'
+                    when tablename = 'chunk_embeddings' and qual like '%FROM knowledge_chunks%' then 'passages'
                     when qual like '%source_version_content_is_readable%' or qual like '%chunk_content_is_readable%' then 'content'
                     else 'other' end, ',' order by tablename)
              from pg_policies
             where schemaname = 'public'
               and tablename in ('source_versions', 'knowledge_chunks', 'chunk_embeddings', 'extraction_artifacts', 'ingestion_jobs')),
-  'chunk_embeddings=content,extraction_artifacts=content,ingestion_jobs=status,knowledge_chunks=content,source_versions=status',
+  'chunk_embeddings=passages,extraction_artifacts=content,ingestion_jobs=status,knowledge_chunks=versions,source_versions=status',
   '33 content tables use the content predicate, and the two status tables use the status predicate');
+select is((select prosrc like '%public.source_version_content_is_readable(v.id)%' from pg_proc
+            where oid = 'public.readable_content_version_ids()'::regprocedure), true,
+  '33b and the function behind the passage policy asks source_version_content_is_readable about each version (#918)');
 
 -- The narrower predicates already contain the audience rule. Calling it again in the policy doubled the
 -- access checks of every search. extraction_artifacts keeps both calls: 045 test 107 pins its text, and

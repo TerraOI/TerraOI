@@ -159,7 +159,7 @@ async function defaultDispatchOutbox(env: ScheduledEnv): Promise<DispatchOutboxR
 }
 
 /**
- * One cron tick: drain extract_succeeded → index and index_succeeded → publish, then
+ * One cron tick: drain extract_succeeded → index, index_succeeded → publish and form capture → index, then
  * (if wired) extract + index pulls, and always the publish pull when JOB_DB is bound.
  */
 export async function runScheduledTick(
