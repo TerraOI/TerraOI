@@ -12,7 +12,6 @@
 
 import { createRequire, registerHooks } from "node:module";
 import process from "node:process";
-import { fileURLToPath } from "node:url";
 
 /** Staging secrets the deploy workflow already gates on; eval needs the same venue. */
 export const STAGING_READY_FLAGS = [
@@ -36,7 +35,6 @@ export const LIVE_ASKER_WIRED = false;
 const INFRASTRUCTURE_FAILURES = ["provider_outage", "corpus_generation_drift"];
 
 const SRC_URL = new URL("../src/", import.meta.url).href;
-const EVALS_ROOT = fileURLToPath(new URL("../evals", import.meta.url));
 
 /**
  * Pure gate: every flag must be the string `"true"`. Anything else (unset, empty, false) is missing.
@@ -49,14 +47,20 @@ export function assessStagingGate(env) {
 }
 
 /**
- * Approved cases committed for one expert, counted by F35's own loader. Node strips the types of
- * `load-cases.ts` itself; the hook only adds what the bundlers resolve and Node does not: the `@/`
- * alias and extensionless relative imports inside `src/`.
+ * @typedef {import("../src/platform/evals/export-approved-cases").ExportApprovedEvalCasesOutcome} ExportOutcome
+ */
+
+/**
+ * Approved cases for one expert in the database export (#963: no approved case is committed). Throws
+ * when the count is not known. Node strips the types of `export-approved-cases.ts` itself; the hook
+ * only adds what the bundlers resolve and Node does not: the `@/` alias and extensionless relative
+ * imports inside `src/`.
  * @param {string} expertKey
- * @param {string} [evalsRoot]
+ * @param {ExportOutcome | { ok: false, reason: string }} exported
  * @returns {number}
  */
-export function countApprovedCases(expertKey, evalsRoot = EVALS_ROOT) {
+function countApprovedCases(expertKey, exported) {
+  if (!exported.ok) throw new Error(exported.reason);
   const hooks = registerHooks({
     resolve(specifier, context, nextResolve) {
       if (specifier.startsWith("@/")) return nextResolve(`${SRC_URL}${specifier.slice(2)}.ts`, context);
@@ -67,15 +71,26 @@ export function countApprovedCases(expertKey, evalsRoot = EVALS_ROOT) {
     },
   });
   try {
-    const { loadApprovedEvalCases } = createRequire(import.meta.url)("../src/platform/evals/load-cases.ts");
-    return loadApprovedEvalCases(evalsRoot, expertKey).length;
+    const { exportedCasesToEvalCases } = createRequire(import.meta.url)("../src/platform/evals/export-approved-cases.ts");
+    const { cases, refused } = exportedCasesToEvalCases(exported.cases.filter((row) => row.expertKey === expertKey));
+    if (refused.length > 0) {
+      const fields = [...new Set(refused.flatMap((row) => row.fields))].join(" and ");
+      throw new Error(`invalid exported cases: ${refused.length}, in ${fields}`);
+    }
+    return cases.length;
   } finally {
     hooks.deregister();
   }
 }
 
-/** The two prerequisites besides the secrets; tests inject their own. */
-const PREREQUISITES = { liveAskerWired: LIVE_ASKER_WIRED, countApproved: countApprovedCases };
+/**
+ * The two prerequisites besides the secrets; tests inject their own. The export runs as a signed-in user
+ * (ADR-0016). The nightly has none until the T-312 PR that wires the live asker, so no count is known.
+ */
+const PREREQUISITES = {
+  liveAskerWired: LIVE_ASKER_WIRED,
+  exportApproved: async () => ({ ok: false, reason: "no signed-in eval user" }),
+};
 
 /**
  * @typedef {{ label: string, required: string, actual: string, passed: boolean }} Check
@@ -86,17 +101,18 @@ const PREREQUISITES = { liveAskerWired: LIVE_ASKER_WIRED, countApproved: countAp
 /**
  * Run the live eval only when every prerequisite is met; otherwise name each missing one.
  * @param {Record<string, string | undefined>} env
- * @param {() => ExpertResult[]} [runEval]
- * @param {{ liveAskerWired: boolean, countApproved: (expertKey: string) => number }} [prerequisites]
- * @returns {{ status: "unavailable", missing: string[] } | { status: "measured", experts: ExpertResult[] } | { status: "failed", reason: string }}
+ * @param {() => ExpertResult[] | Promise<ExpertResult[]>} [runEval]
+ * @param {{ liveAskerWired: boolean, exportApproved: () => Promise<ExportOutcome | { ok: false, reason: string }> }} [prerequisites]
+ * @returns {Promise<{ status: "unavailable", missing: string[] } | { status: "measured", experts: ExpertResult[] } | { status: "failed", reason: string }>}
  */
-export function runNightlyEval(env, runEval = liveAskerNotWired, prerequisites = PREREQUISITES) {
+export async function runNightlyEval(env, runEval = liveAskerNotWired, prerequisites = PREREQUISITES) {
   const missing = [...assessStagingGate(env).missing];
   if (!prerequisites.liveAskerWired) missing.push("live asker (T-312)");
+  const exported = await prerequisites.exportApproved().catch((error) => ({ ok: false, reason: oneLine(error) }));
   for (const expertKey of EVAL_EXPERT_KEYS) {
     const item = `approved cases for ${expertKey}`;
     try {
-      if (prerequisites.countApproved(expertKey) < 1) missing.push(item);
+      if (countApprovedCases(expertKey, exported) < 1) missing.push(item);
     } catch (error) {
       missing.push(`${item} (unreadable: ${oneLine(error)})`);
     }
@@ -104,7 +120,7 @@ export function runNightlyEval(env, runEval = liveAskerNotWired, prerequisites =
   if (missing.length > 0) return { status: "unavailable", missing };
 
   try {
-    const experts = runEval();
+    const experts = await runEval();
     for (const expertKey of EVAL_EXPERT_KEYS) {
       const result = experts.find((expert) => expert.expertKey === expertKey);
       if (!result) return { status: "failed", reason: `no result for ${expertKey}` };
@@ -129,12 +145,12 @@ function oneLine(error) {
 
 /**
  * @param {Record<string, string | undefined>} [env]
- * @param {() => ExpertResult[]} [runEval]
+ * @param {Parameters<typeof runNightlyEval>[1]} [runEval]
  * @param {Parameters<typeof runNightlyEval>[2]} [prerequisites]
- * @returns {number}
+ * @returns {Promise<number>}
  */
-export function main(env = process.env, runEval = undefined, prerequisites = undefined) {
-  const outcome = runNightlyEval(env, runEval, prerequisites);
+export async function main(env = process.env, runEval = undefined, prerequisites = undefined) {
+  const outcome = await runNightlyEval(env, runEval, prerequisites);
   if (outcome.status === "unavailable") {
     console.log(`unavailable: ${outcome.missing.join(", ")}`);
     return 0;
@@ -160,5 +176,5 @@ const entry = process.argv[1] ?? "";
 const isDirectRun = entry.endsWith("eval-nightly.mjs");
 
 if (isDirectRun) {
-  process.exitCode = main();
+  process.exitCode = await main();
 }

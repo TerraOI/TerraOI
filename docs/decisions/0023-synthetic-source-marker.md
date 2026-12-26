@@ -32,6 +32,7 @@ The operator registers the manifest hashes before loading synthetic documents. T
 - A run made from the export holds no synthetic case. If a source is marked after the run, the gate drops that result and the run must be repeated.
 - A synthetic case stays approved in the database and in the review list. It only leaves the export.
 - No approved case file can match the export. Only a case bound to synthetic documents may be committed as an approved file ([case format](../contracts/eval-case-format.md), Blank 4), and `crossCheckCommittedCases` would report such a file as `no_approved_row`. No such file exists, and nothing calls that check yet.
+  - **Amended 2026-12-25** (owner's ruling on [#963](https://github.com/TerraOI/TerraOI/issues/963)). No approved case file is committed at all, and `crossCheckCommittedCases` is removed. The nightly counts approved cases from the export.
 - No role is granted execute on the publication gate, and its two unrecorded facts stay null.
 
 ## Alternatives considered

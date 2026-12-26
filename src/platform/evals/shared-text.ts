@@ -1,10 +1,10 @@
 /**
  * Does a case repeat a document's own sentence? (ADR-0018 §5)
  *
- * Approved cases may become committed files, and those hold no text copied from a document
- * (eval-case-format.md §4). Twelve words in a row is the limit, one more than FAQ-0019 lets a quotation
- * have. It is a backstop, not proof: a paraphrase passes, and so does text in a script that puts no spaces
- * between words, where a whole phrase counts as one word.
+ * An eval case holds no text copied from a document (eval-case-format.md §4). Twelve words in a row is
+ * the limit, one more than FAQ-0019 lets a quotation have. It is a backstop, not proof: a paraphrase
+ * passes, and so does text in a script that puts no spaces between words, where a whole phrase counts
+ * as one word.
  */
 export const SHARED_WORD_LIMIT = 12;
 
