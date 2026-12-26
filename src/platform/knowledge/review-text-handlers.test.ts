@@ -44,6 +44,7 @@ const page: ReviewTextOutcome = {
     dataClass: "internal",
     textSource: "artifacts",
     lowConfidencePages: [{ readingPage: 1, page: 2 }],
+    textCuts: [],
     units: [{ unitIndex: 0, page: 1, section: null, table: null, text: "Synthetic.", lowOcrConfidence: false }],
   },
 };
