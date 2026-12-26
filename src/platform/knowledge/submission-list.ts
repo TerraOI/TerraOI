@@ -14,7 +14,7 @@ import {
 } from "./submission-rpc";
 
 /**
- * Typed client for `list_knowledge_submissions_v1` (#307, ADR-0017): the reviewer queue (`review`)
+ * Typed client for `list_knowledge_submissions_v2` (#307, #683, ADR-0017): the reviewer queue (`review`)
  * and a member's own submissions (`own`). The server decides which rows; this file only checks that
  * the answer has the agreed shape. `p_organisation_id` comes only from `TenantContext`.
  */
@@ -25,7 +25,7 @@ export type SubmissionListScope = z.infer<typeof SubmissionListScope>;
 /** The SQL's row cap. More rows than this means the two sides have drifted apart. */
 const MAX_ROWS = 100;
 
-const Row = z.strictObject({
+const RowBase = z.strictObject({
   id: z.uuid(),
   collection_id: z.uuid(),
   collection_name: z.string().min(1),
@@ -40,6 +40,14 @@ const Row = z.strictObject({
   review_reason: z.string().min(1).nullable(),
   has_more: z.boolean(),
 });
+const Row = z.union([
+  RowBase.extend({ earlier_outcome: z.null(), earlier_at: z.null(), earlier_collection_name: z.null() }),
+  RowBase.extend({
+    earlier_outcome: z.enum(["rejected", "revoked"]),
+    earlier_at: z.iso.datetime({ offset: true }),
+    earlier_collection_name: z.string().min(1),
+  }),
+]);
 type Row = z.infer<typeof Row>;
 
 const Rows = z
@@ -63,6 +71,11 @@ export interface KnowledgeSubmissionItem {
   authorUserId: string | null;
   createdAt: string;
   reviewReason: string | null;
+  /**
+   * The latest note or document with the same text that was rejected or revoked, where this reviewer may
+   * read it (#683). Always `null` in the `own` scope.
+   */
+  earlierCopy: { outcome: "rejected" | "revoked"; at: string; collectionName: string } | null;
 }
 
 export type SubmissionListOutcome =
@@ -80,9 +93,9 @@ export interface ListSubmissionsInput {
   scope: SubmissionListScope;
 }
 
-/** A review row is an open proposal by someone else (#8); an own row names no author. */
+/** A review row is an open proposal by someone else (#8); an own row names no author and no earlier copy. */
 function fitsScope(row: Row, scope: SubmissionListScope, callerId: string): boolean {
-  if (scope === "own") return row.author_user_id === null;
+  if (scope === "own") return row.author_user_id === null && row.earlier_outcome === null;
   return row.state === "submitted" && row.author_user_id !== null && row.author_user_id !== callerId;
 }
 
@@ -97,7 +110,7 @@ export async function listKnowledgeSubmissions(
   }
   const outcome = await withTenantRpc(
     input.context,
-    "list_knowledge_submissions_v1",
+    "list_knowledge_submissions_v2",
     { p_scope: scope.data },
     input.accessToken,
     deps.fetchImpl === undefined
@@ -132,6 +145,10 @@ export async function listKnowledgeSubmissions(
       authorUserId: r.author_user_id,
       createdAt: r.created_at,
       reviewReason: r.review_reason,
+      earlierCopy:
+        r.earlier_outcome === null
+          ? null
+          : { outcome: r.earlier_outcome, at: r.earlier_at, collectionName: r.earlier_collection_name },
     })),
   };
 }
