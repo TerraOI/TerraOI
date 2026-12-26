@@ -32,6 +32,8 @@ const FAILURE_BY_CODE: Record<string, string> = {
   rejected: "This was not applied. The document may already have been decided, published or withdrawn.",
   constraint: "This was not applied. The document may already have been decided, published or withdrawn.",
 };
+/** #631: said alone, because this document cannot be published later either. */
+const NEWER_VERSION = "A newer version is already published.";
 const OUTAGE = "This could not be confirmed because the service is unavailable. Please try again.";
 const HANDLED = ["rejected", "constraint", "tenancy", "forbidden"];
 
@@ -163,8 +165,8 @@ function ReviewCard({
       onDone(action === "reject" ? `${name} was rejected.` : `${name} was published. Answers can use it now.`);
       return;
     }
-    const why = FAILURE_BY_CODE[code] ?? OUTAGE;
-    const message = isApproved ? `The document is approved, but it is not published yet. ${why}` : why;
+    const why = code === "newer_version" ? NEWER_VERSION : (FAILURE_BY_CODE[code] ?? OUTAGE);
+    const message = isApproved && code !== "newer_version" ? `The document is approved, but it is not published yet. ${why}` : why;
     if (HANDLED.includes(code)) {
       // The refresh may take this card away, so the reason goes where the page keeps it (#842 N1).
       onStale(`${name}: ${message}`);
