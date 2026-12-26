@@ -345,10 +345,6 @@ export async function handleJobComplete(
         notes,
         confidence,
       });
-      // The database refused the artifact set itself. The box's wire vocabulary is completed /
-      // already_completed / refused, and `refused` would make it abort with `source_revoked`, a
-      // false reason; this is an argument the RPC refused, which is the existing 400 (as 22023).
-      if (outcome.outcome === "rejected") return badRequest();
       return ok(outcome);
     },
     () => ok({ outcome: "refused" }),

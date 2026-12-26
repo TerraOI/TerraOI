@@ -15,11 +15,12 @@ import {
   createFixedBoxExtractor,
   createUnavailableBoxExtractor,
   DEFAULT_OCR_COMMAND_MAX_OUTPUT_BYTES,
+  DEFAULT_OCR_COMMAND_TIMEOUT_MS,
   resolveBoxExtractor,
   type BoxExtractorPort,
   type CommandRunner,
 } from "./box-extractor";
-import type { ArtifactInput } from "./ocr-pull";
+import { DEFAULT_LEASE_SECONDS, OBJECT_DOWNLOAD_TIMEOUT_MS, type ArtifactInput } from "./ocr-pull";
 
 class FakeChild extends EventEmitter {
   readonly stdout = Object.assign(new EventEmitter(), { destroy: vi.fn() });
@@ -158,6 +159,36 @@ describe("localbox/box-extractor.ts — BoxExtractorPort (T-211 PR-3f)", () => {
     expect(call.timeoutMs).toBe(5_000);
     // Runner request is command/stdin/timeout only — never a credential env bag.
     expect(Object.keys(call).sort()).toEqual(["command", "stdin", "timeoutMs"]);
+  });
+
+  it("gives the engine 600 s, and at least 120 s of the lease are left after the slowest download and OCR (#763)", async () => {
+    const run = vi.fn<CommandRunner>(async () => ({
+      exitCode: 0,
+      stdout: JSON.stringify(ONE_ARTIFACT),
+      stderr: "",
+    }));
+    const port = resolveBoxExtractor({ commandFromEnv: () => "ocr-engine --json", run });
+    await port.extract({
+      payload: {
+        jobId: "33333333-3333-4333-8333-333333333333",
+        organisationId: "11111111-1111-4111-8111-111111111111",
+        sourceVersionId: VERSION_ID,
+        stage: "extract",
+        executor: "local_box",
+        dataClass: "internal",
+        parserGeneration: "v1",
+        indexGeneration: 1,
+        attempt: 1,
+        leaseToken: "synthetic-lease-token-01",
+        issuedAt: "2026-12-25T00:00:00.000Z",
+      },
+      url: "https://storage.example.test/signed",
+      bytes: new Uint8Array([1]),
+    });
+    expect(run.mock.calls[0]![0].timeoutMs).toBe(600_000);
+    // The box does not renew its lease while it downloads or while the engine runs.
+    const left = DEFAULT_LEASE_SECONDS * 1000 - OBJECT_DOWNLOAD_TIMEOUT_MS - DEFAULT_OCR_COMMAND_TIMEOUT_MS;
+    expect(left).toBeGreaterThanOrEqual(120_000);
   });
 
   it("createCommandBoxExtractor aborts quality_failed when the command exits non-zero", async () => {
