@@ -11,6 +11,11 @@
 // script never runs wrangler itself. The report never changes the exit code: a missing provider secret
 // is allowed, and that provider is then not used.
 //
+// `--hosted-auth` asks the hosted Supabase project whether it confirms email addresses without mailing
+// them (#624) and refuses if it does. It reads SUPABASE_URL and SUPABASE_ANON_KEY (the publishable key)
+// from the environment, never from the command line, and prints neither. The staging deploy and the
+// production release pass it. Without it nothing is sent, and the output says the setting was not checked.
+//
 // Each run checks one Worker, the one the config names (printed in the result): a release of both
 // Workers needs both runs.
 //
@@ -20,11 +25,11 @@
 // negative acceptance test expects it to stop the job.
 //
 // Exit codes: 0 passed · 1 the gate refused (a real finding) · 2 the check itself could not be run
-// (missing argument, unreadable or unparseable config). Distinguishing 1 from 2 matters: "the check
+// (missing argument, unreadable or unparseable config, or an unreadable hosted setting). Distinguishing 1 from 2 matters: "the check
 // refused this deploy" and "the check never ran" are different facts for whoever reads the log.
 import { readFileSync } from "node:fs";
 import {
-  checkProviderSecrets, checkReleaseConfig, parseJsonc, providerSecrets, withoutProviderSecret, workerOf,
+  checkHostedAuth, checkProviderSecrets, checkReleaseConfig, parseJsonc, providerSecrets, withoutProviderSecret, workerOf,
 } from "./release-preflight.mjs";
 
 const argv = process.argv.slice(2);
@@ -37,7 +42,7 @@ const flag = (name) => {
 
 const env = flag("env") ?? process.env.DEPLOY_ENV;
 if (!env) {
-  console.error('usage: node scripts/check-release-preflight.mjs --env <environment> [--config wrangler.jsonc] [--secrets <file>|-]');
+  console.error('usage: node scripts/check-release-preflight.mjs --env <environment> [--config wrangler.jsonc] [--secrets <file>|-] [--hosted-auth]');
   process.exit(2);
 }
 
@@ -78,9 +83,41 @@ function reportProviderSecrets() {
     );
   }
 }
-if (!result.findings.some((f) => f.rule === "unknown-environment")) reportProviderSecrets();
 
-if (result.ok) {
+/** Adds a finding when the project auto-confirms. Returns why the setting could not be read, if it could not. */
+async function readHostedAuth() {
+  const label = `Hosted email confirmation for "${env}"`;
+  // A prefix match, so `--hosted-auth=true` cannot be mistaken for not asking.
+  if (!argv.some((arg) => arg.startsWith("--hosted-auth"))) {
+    console.log(`${label}: NOT checked, no --hosted-auth given.`);
+    return undefined;
+  }
+  const auth = await checkHostedAuth({ url: process.env.SUPABASE_URL, key: process.env.SUPABASE_ANON_KEY, fetchImpl: fetch });
+  if (!auth.checked) return auth.reason;
+  if (auth.autoConfirms) {
+    result.ok = false;
+    result.findings.push({
+      rule: "hosted-auth-autoconfirm",
+      env,
+      detail: 'the Supabase project confirms email addresses without mailing them; turn on "Confirm email" (#624)',
+    });
+  } else {
+    console.log(`${label}: required.`);
+  }
+  return undefined;
+}
+
+let unread;
+if (!result.findings.some((f) => f.rule === "unknown-environment")) {
+  reportProviderSecrets();
+  unread = await readHostedAuth();
+}
+if (unread) console.error(`Release preflight could not run: hosted email confirmation cannot be read: ${unread}.`);
+
+// `process.exitCode`, not `process.exit()`: exiting while a fetch socket closes can crash Node on Windows.
+if (result.ok && unread) {
+  process.exitCode = 2;
+} else if (result.ok) {
   console.log(`Release preflight passed for "${env}" (${worker}).`);
 } else if (result.findings.every((f) => f.rule === "unknown-environment")) {
   // Nothing in the config matches the requested environment: that is a mis-set job, not a leak, and the
@@ -89,11 +126,11 @@ if (result.ok) {
     `Release preflight could not run: ${result.findings[0].detail}. ` +
       "Pass --env with one of the environments the config declares.",
   );
-  process.exit(2);
+  process.exitCode = 2;
 } else {
   console.error(
     `Release preflight refused "${env}" (${worker}, ${result.findings.length} finding(s)); no deploy step runs:\n` +
       result.findings.map((f) => `- ${f.rule}: ${f.detail}`).join("\n"),
   );
-  process.exit(1);
+  process.exitCode = 1;
 }

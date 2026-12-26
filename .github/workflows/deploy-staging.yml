@@ -146,9 +146,14 @@ jobs:
       # T-404 / #467: the §17.2 step-2 release preflight is the gate, so it runs before the schema
       # push and both deploys. Exit 1 is a finding, exit 2 means the check could not run; either stops
       # the job here, before staging changes.
+      # --hosted-auth (#624): the job also stops if the staging project confirms email addresses without
+      # mailing them, or if that cannot be read, which includes a missing SUPABASE_STAGING_ANON_KEY (T-004).
       - name: Release preflight (staging env)
         if: steps.gate.outputs.ready == 'true'
-        run: node scripts/check-release-preflight.mjs --env staging
+        env:
+          SUPABASE_URL: https://${{ secrets.SUPABASE_STAGING_PROJECT_REF }}.supabase.co
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_STAGING_ANON_KEY }}
+        run: node scripts/check-release-preflight.mjs --env staging --hosted-auth
       # Each run checks one Worker, so the extraction Worker, which holds the storage service-role
       # key, gets its own run before anything changes.
       - name: Release preflight (extraction Worker, staging env)

@@ -77,6 +77,8 @@ pnpm exec wrangler secret list --config workers/wrangler.jsonc --env production 
 
 The list holds names, never values. A missing provider secret is allowed and does not change the exit code: that provider is not used. Read the line, and stop if a provider this release needs is on it. `could not check` means the list was absent or unreadable, not that nothing is missing. Use the same Worker and environment on both sides of the pipe, because the list does not say which Worker it came from. The report covers provider secrets only, not the other secrets in step 4 or the plain vars `TOI_LOCAL_BOX_BASE_URL` and `TOI_WORKERS_AI_ACCOUNT_ID`.
 
+**Email confirmation in the hosted project** ([#624](https://github.com/TerraOI/TerraOI/issues/624), [ADR-0003](../decisions/0003-session-and-identity-carrier.md) §3c) · `OWNER`. In the production Supabase project, **Authentication → Sign In / Providers → Email → Confirm email** must be on: an invitation claim trusts the confirmed address, and the invitation token does not replace that. `--hosted-auth` makes the preflight read that setting from the project's public `/auth/v1/settings`. It takes `SUPABASE_URL` and `SUPABASE_ANON_KEY` (the publishable key only) from the environment and prints neither; step 5 has the commands. If the project auto-confirms, the run exits 1. If the setting cannot be read, it exits 2. Both stop the release. A run without the flag says `NOT checked`. The preflight cannot tell which project the URL names, so take both values from the **production** project.
+
 ## Step 3 — rehearse before releasing · `AGENT` on staging, `OWNER` for production
 
 Run [restore-rehearsal.md](restore-rehearsal.md) and [rollback.md](rollback.md). Both are blocked today: the staging web Worker cannot be deployed, because the account and token `deploy-staging.yml` uses cannot see the `terraoi.app` zone ([#396](https://github.com/TerraOI/TerraOI/issues/396), an owner step on T-004), so the rehearsals are **owed, not waived** ([COORDINATION §6a](../COORDINATION.md)).
@@ -125,8 +127,13 @@ cd <RELEASE_DIR>
 git rev-parse HEAD
 git rev-parse "v<SEMVER>^{commit}"
 pnpm install --frozen-lockfile
-# 2. the gate, before the build and any deploy step: both must pass
-node scripts/check-release-preflight.mjs --env production
+# 2. the gate, before the build and any deploy step: both must pass. --hosted-auth also asks the
+#    production Supabase project whether it requires email confirmation (step 2, #624).
+printf 'Production project URL: ' >&2; IFS= read -r SUPABASE_URL
+printf 'Production publishable (anon) key: ' >&2; IFS= read -rs SUPABASE_ANON_KEY; echo
+export SUPABASE_URL SUPABASE_ANON_KEY
+node scripts/check-release-preflight.mjs --env production --hosted-auth
+unset SUPABASE_URL SUPABASE_ANON_KEY
 node scripts/check-release-preflight.mjs --env production --config workers/wrangler.jsonc
 # 3. the web bundle. It writes .open-next/; stop here if it fails, nothing has been deployed yet
 pnpm cf:build
@@ -164,7 +171,7 @@ The register row for a release carries: the tag, the version id, the migration f
 
 - The checkout is not the target commit, or `pnpm install` or `pnpm cf:build` fails → **stop**. Nothing has been deployed and the schema has not changed. Never deploy a `.open-next/` built from another commit.
 - The extraction Worker deploy fails → **stop**; the web Worker is not deployed, because its `OBJECT_URL_MINT` binding would point at a Worker that is missing or one version behind.
-- Either preflight run reports a finding → **stop**, no deploy step runs (they run before the build and every deploy command of step 5 for that reason). That is the rule, not advice (`scripts/check-release-preflight.mjs` exits 1; a mis-typed environment name exits 2, which is a different fact and should be read as one).
+- Either preflight run reports a finding → **stop**, no deploy step runs (they run before the build and every deploy command of step 5 for that reason). That is the rule, not advice (`scripts/check-release-preflight.mjs` exits 1; a mis-typed environment name, or a hosted email setting that cannot be read, exits 2, which is a different fact and should be read as one; it stops the release too).
 - A migration in the sequence fails → the environment stays on the previous compatible version and the sequence is recorded in the register, per §17.2.
 - `pg_prove` is not green after the schema deploy → stop; the app deploy does not proceed. pgTAP runs only in CI's `database` job here (FAQ-0009: no Docker on a builder machine).
 - Nobody can name the previous artifact pair in one line → stop and write it down first.

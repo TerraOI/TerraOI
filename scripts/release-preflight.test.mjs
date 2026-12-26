@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import ts from "typescript";
 import {
-  checkProviderSecrets, checkReleaseConfig, parseJsonc, providerSecrets, requiredBindings, requiredVars, stagingHyperdrive,
+  checkHostedAuth, checkProviderSecrets, checkReleaseConfig, parseJsonc, providerSecrets, requiredBindings, requiredVars, stagingHyperdrive,
 } from "./release-preflight.mjs";
 
 /**
@@ -829,5 +829,104 @@ describe("checkProviderSecrets: each expected provider secret that is missing (#
     const secrets = names.filter((n) => !plain.includes(n));
     for (const name of secrets) expect(kindOf(name), name).toMatch(/^Secret\b/);
     expect(providerSecrets(worker).toSorted()).toEqual(secrets.sort());
+  });
+});
+
+// #624: an invitation claim trusts `auth.users.email_confirmed_at`, which proves who owns the
+// address only while the hosted project requires email confirmation. Every fetch here is a stub.
+describe("checkHostedAuth: the hosted project must not auto-confirm email (#624)", () => {
+  const REF = "abcdefghijklmnopqrst";
+  const url = `https://${REF}.supabase.co`;
+  const key = "synthetic-publishable-key";
+  const reply = (body, status = 200) => async () => new Response(typeof body === "string" ? body : JSON.stringify(body), { status });
+  const check = (fetchImpl, over = {}) => checkHostedAuth({ url, key, fetchImpl, ...over });
+  const jwt = (role) => ["x", Buffer.from(JSON.stringify({ role })).toString("base64url"), "x"].join(".");
+
+  it("passes only when the project says it does not auto-confirm", async () => {
+    expect(await check(reply({ mailer_autoconfirm: false, phone_autoconfirm: true }))).toEqual({ checked: true, autoConfirms: false });
+  });
+
+  it("reports a project that auto-confirms email", async () => {
+    expect(await check(reply({ mailer_autoconfirm: true }))).toEqual({ checked: true, autoConfirms: true });
+  });
+
+  it.each([
+    ["no such field", { phone_autoconfirm: false }],
+    ["the text false", { mailer_autoconfirm: "false" }],
+    ["a null field", { mailer_autoconfirm: null }],
+    ["a null body", null],
+    ["HTML", "<html>SENTINEL</html>"],
+    ["an empty body", ""],
+  ])("cannot be read: %s", async (_what, body) => {
+    const r = await check(reply(body));
+    expect(r.checked).toBe(false);
+    expect(r.reason).not.toContain("SENTINEL");
+  });
+
+  it.each([401, 404, 500, 206])("cannot be read: HTTP %i, even with a good body", async (status) => {
+    const r = await check(reply({ mailer_autoconfirm: false }, status));
+    expect(r).toEqual({ checked: false, reason: `the Auth settings endpoint answered HTTP ${status}` });
+  });
+
+  it("cannot be read: a network error, whose text is not repeated", async () => {
+    const r = await check(async () => {
+      throw new Error(`getaddrinfo ${REF} ${key}`);
+    });
+    expect(r).toEqual({ checked: false, reason: "the Auth settings endpoint did not answer" });
+  });
+
+  it("cannot be read: an endpoint that hangs is given up on", async () => {
+    const hang = (_url, { signal }) => new Promise((_resolve, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
+    expect((await check(hang, { timeoutMs: 20 })).checked).toBe(false);
+  });
+
+  it("sends the key in the apikey header, never in the URL, and follows no redirect", async () => {
+    const calls = [];
+    await check(async (...args) => {
+      calls.push(args);
+      return new Response(JSON.stringify({ mailer_autoconfirm: false }));
+    });
+    expect(calls).toHaveLength(1);
+    expect(calls[0][0]).toBe(`${url}/auth/v1/settings`);
+    expect(calls[0][1]).toMatchObject({ headers: { apikey: key }, redirect: "error" });
+  });
+
+  it.each([
+    ["no URL", { url: undefined }],
+    ["no key", { key: undefined }],
+    ["a blank key", { key: "  " }],
+    ["plain http", { url: `http://${REF}.supabase.co` }],
+    ["the local stack", { url: "http://127.0.0.1:54321" }],
+    ["a lookalike host", { url: `https://${REF}.supabase.co.example.test` }],
+    ["an unset ref", { url: "https://.supabase.co" }],
+    ["a URL with a path", { url: `https://${REF}.supabase.co/rest` }],
+    ["a secret key", { key: "sb_secret_synthetic" }],
+    ["a service-role JWT", { key: jwt("service_role") }],
+    ["a dotted key that is no JWT", { key: "a.b.c" }],
+    ["a key with a line break inside", { key: "aaa\nbbb" }],
+  ])("sends nothing with %s", async (_what, over) => {
+    let sent = 0;
+    const r = await check(async () => {
+      sent += 1;
+      return new Response(JSON.stringify({ mailer_autoconfirm: false }));
+    }, over);
+    expect(sent).toBe(0);
+    expect(r.checked).toBe(false);
+    expect(r.reason).toContain("url" in over ? "SUPABASE_URL" : "SUPABASE_ANON_KEY");
+    const value = Object.values(over)[0]?.trim();
+    if (value) expect(r.reason).not.toContain(value);
+  });
+
+  it("accepts a legacy anon JWT, a trailing slash and surrounding whitespace", async () => {
+    const r = await check(reply({ mailer_autoconfirm: false }), { url: ` ${url}/\n`, key: `${jwt("anon")}\n` });
+    expect(r).toEqual({ checked: true, autoConfirms: false });
+  });
+});
+
+describe("supabase/config.toml", () => {
+  it("requires email confirmation locally, as the hosted projects must (#624)", () => {
+    const toml = readFileSync(fileURLToPath(new URL("../supabase/config.toml", import.meta.url)), "utf8").replaceAll("\r\n", "\n");
+    const section = toml.split(/^(?=\[)/m).find((part) => part.startsWith("[auth.email]"));
+    expect(section).toMatch(/^enable_confirmations = true$/m);
   });
 });
