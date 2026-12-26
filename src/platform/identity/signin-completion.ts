@@ -3,6 +3,7 @@ import { z } from "zod";
 import type { MembershipRecord } from "@/platform/tenancy/resolve-tenant-context";
 
 import { canonicalEmail } from "./email";
+import { JOINED_PATH } from "./display-name";
 import { loginRedirect, redirectSameHost } from "./http-response";
 import type { CookieSpec } from "./cookie";
 import { clearInvitationCookie, readInvitationToken } from "./invitation-token";
@@ -177,6 +178,7 @@ export async function completeSignIn(input: {
   }
 
   const spentInvitation: CookieSpec[] = [];
+  let joined = false;
   try {
     let membership = await ports.findMembership(input.organisationId, identity.accessToken);
     if (membership === null || membership.status === "invited") {
@@ -188,6 +190,7 @@ export async function completeSignIn(input: {
       });
       // "redeemed" is not taken on trust: access follows the row as it is now.
       if (claim === "redeemed") {
+        joined = true;
         if (invitationToken !== null) spentInvitation.push(clearInvitationCookie(input.secureTransport));
         membership = await ports.findMembership(input.organisationId, identity.accessToken);
       }
@@ -241,7 +244,8 @@ export async function completeSignIn(input: {
     }
 
     if (membership !== null && membership.status === "active") {
-      return redirectSameHost(host, "/", cookies);
+      // Someone who has just joined is asked for their display name once, and can skip it (#878).
+      return redirectSameHost(host, joined ? JOINED_PATH : "/", cookies);
     }
     return loginRedirect(host, "not_a_member", cookies);
   } catch {
