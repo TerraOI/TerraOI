@@ -140,6 +140,24 @@ describe("DocumentReview", () => {
     expect(calls()[2]).toEqual(["/api/knowledge/review/publish", { sourceVersionId: A }]);
   });
 
+  it("says that a newer version is published, and still lets the reviewer reject the document (#631)", async () => {
+    fetchMock.mockResolvedValueOnce(refused(409, "newer_version")).mockResolvedValueOnce(ok());
+    show(item());
+    press(/^Approve/);
+    expect((await screen.findByRole("alert")).textContent).toBe("A newer version is already published.");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    fireEvent.change(screen.getByLabelText(/Reason/), { target: { value: "Out of date." } });
+    press(/^Reject/);
+    await screen.findByText("synthetic.pdf was rejected.");
+  });
+
+  it("does not call a document unpublished for now when a newer version is published (#631)", async () => {
+    fetchMock.mockResolvedValueOnce(refused(409, "newer_version"));
+    show(item({ approved: true }));
+    press(/^Publish/);
+    expect((await screen.findByRole("alert")).textContent).toBe("A newer version is already published.");
+  });
+
   it("offers only Publish for one that was approved earlier, even to its uploader", () => {
     show(item({ approved: true, mayDecide: false }));
     expect(screen.getAllByRole("button").map((b) => b.textContent)).toEqual(["Read the full text", "Publish"]);
