@@ -118,7 +118,13 @@ export async function readGuardedFormRequest(input: {
 
   const contentType = (input.request.headers.get("content-type") ?? "").split(";")[0]?.trim().toLowerCase();
   if (contentType !== "application/x-www-form-urlencoded") return { ok: false, response: statusOnly(415) };
-  const body = await readCappedBody(input.request, MAX_BODY_BYTES);
+  let body: string | null;
+  try {
+    body = await readCappedBody(input.request, MAX_BODY_BYTES);
+  } catch {
+    // The body broke off: a bad request, so no limit is counted and no provider is called (#470).
+    return { ok: false, response: statusOnly(400) };
+  }
   if (body === null) return { ok: false, response: statusOnly(413) };
 
   const secret = ports.signingSecret();

@@ -370,7 +370,12 @@ async function guardAdminPost<T extends { csrfToken: string }>(
     return refuse(503, { ok: false, code: "unavailable", message: SAFE_FAILURE_MESSAGE.backend_failure });
   }
 
-  const rawBody = await readCappedBody(request, MAX_ADMIN_BODY_BYTES);
+  let rawBody: string | null;
+  try {
+    rawBody = await readCappedBody(request, MAX_ADMIN_BODY_BYTES);
+  } catch {
+    return refuse(400, { ok: false, code: "invalid_request", message: "The request body did not arrive in full." });
+  }
   if (rawBody === null) {
     return refuse(413, { ok: false, code: "payload_too_large", message: "The request is too large." });
   }

@@ -12,6 +12,7 @@ import { handleMagicLinkRequest, type MagicLinkRequestPorts } from "./request-ma
 import { buildSetPasswordView, handleSetPassword, SET_PASSWORD_PATH, type SetPasswordPorts } from "./set-password";
 import { handleSignOut, type SignOutPorts } from "./sign-out";
 import { createTokenCipher } from "./session-store";
+import { brokenOff } from "./request-fixtures";
 import { limitMaterial } from "./signin-request";
 
 /**
@@ -643,4 +644,16 @@ describe("sign-in posts from another site are refused on every sign-in method (#
       expect(calls).toContain(reaches);
     },
   );
+
+  // #470: `calls` holds the limiters and the provider, so an empty list means that nothing ran.
+  it.each(methods)("$method: a body that breaks off is a bare 400 and nothing after it runs", async ({ method, handle }) => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const response = await handle({ request: await brokenOff(await post(method, { origin: `https://${HOST}` })), ports });
+    expect(response.status).toBe(400);
+    expect(await response.text()).toBe("");
+    expect(response.headers.getSetCookie()).toHaveLength(0);
+    expect(calls).toEqual([]);
+    expect(errors).not.toHaveBeenCalled();
+    errors.mockRestore();
+  });
 });

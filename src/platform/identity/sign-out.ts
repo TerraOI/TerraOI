@@ -78,7 +78,13 @@ export async function handleSignOut(input: {
     return redirectSameHost(host, `${LOGIN_PATH}?outcome=unavailable`, []);
   }
 
-  const body = await readCappedBody(input.request, MAX_BODY_BYTES);
+  let body: string | null;
+  try {
+    body = await readCappedBody(input.request, MAX_BODY_BYTES);
+  } catch {
+    // The body broke off: a bad request that revokes nothing and clears no cookie (#470).
+    return statusOnly(400);
+  }
   if (body === null) return statusOnly(413);
   const csrf = await verifySessionCsrfToken({
     token: new URLSearchParams(body).get("csrf_token"),

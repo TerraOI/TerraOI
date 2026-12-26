@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { handleSignOut, signOutToken } from "./sign-out";
+import { brokenOff } from "./request-fixtures";
 import { issueSession, readSession } from "./session";
 import { createTokenCipher, type SessionStore, type StoredSession } from "./session-store";
 import { issueCsrfToken, issueSessionCsrfToken } from "./csrf";
@@ -265,6 +266,16 @@ describe("handleSignOut (POST /auth/sign-out)", () => {
     expect(errors.mock.calls[0]?.[1]).toEqual({ host: HOST, step: "findHost" });
     expect(JSON.stringify(errors.mock.calls)).not.toContain("SUPABASE_URL and SUPABASE_ANON_KEY bindings are required");
     errors.mockRestore();
+  });
+
+  it("a body that breaks off is a bare 400 that revokes nothing and clears no cookie (#470)", async () => {
+    const store = memoryStore();
+    const { cookieHeader } = await signedIn(store);
+    const response = await handleSignOut({ request: await brokenOff(await post(HOST, { cookie: cookieHeader })), ports: ports(store) });
+    expect(response.status).toBe(400);
+    expect(await response.text()).toBe("");
+    expect(response.headers.getSetCookie()).toHaveLength(0);
+    expect([...store.rows.values()][0]?.revokedAt).toBeNull();
   });
 });
 

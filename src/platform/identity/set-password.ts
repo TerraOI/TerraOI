@@ -162,7 +162,13 @@ export async function handleSetPassword(input: {
   const secret = ports.signingSecret();
   if (!hasUsableSecret(secret)) return loginRedirect(host, "unavailable", []);
 
-  const body = await readCappedBody(input.request, MAX_BODY_BYTES);
+  let body: string | null;
+  try {
+    body = await readCappedBody(input.request, MAX_BODY_BYTES);
+  } catch {
+    // The body broke off: a bad request, and the password is not changed (#470).
+    return statusOnly(400);
+  }
   if (body === null) return statusOnly(413);
   const form = new URLSearchParams(body);
 
