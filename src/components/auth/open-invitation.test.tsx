@@ -32,9 +32,9 @@ function openLink(hash: string) {
 }
 
 describe("OpenInvitation (#558)", () => {
-  it("takes the token out of the address bar before it does anything else, then goes to sign-in", async () => {
+  it("takes the token out of the address bar before it does anything else, then goes to the name step", async () => {
     const go = openLink(`#${TOKEN}`);
-    await waitFor(() => expect(go).toHaveBeenCalledWith("/login"));
+    await waitFor(() => expect(go).toHaveBeenCalledWith("/account?joined=1"));
     expect(calls).toHaveLength(1);
     expect(calls[0]?.addressAtCall).not.toContain(TOKEN);
     expect(window.location.pathname + window.location.hash).toBe("/invitation");
@@ -67,7 +67,7 @@ describe("OpenInvitation (#558)", () => {
       expect(go).not.toHaveBeenCalled();
       status = 204;
       fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-      await waitFor(() => expect(go).toHaveBeenCalledWith("/login"));
+      await waitFor(() => expect(go).toHaveBeenCalledWith("/account?joined=1"));
       expect(String(calls[1]?.init?.body)).toBe(`token=${TOKEN}`);
       cleanup();
     }

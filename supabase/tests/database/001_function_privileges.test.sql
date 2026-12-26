@@ -256,6 +256,10 @@ select is_empty($$
            -- `auth.uid()` and the caller's verified `auth.users` email; does not scope, because the
            -- caller is not yet a member (the WHERE on the locked invitation binds the tenant).
            ('public.redeem_invitation_v1(uuid, text)'::regprocedure),
+           -- T-201 / #878 (`20261226030000_own_display_name.sql`): a member's own display name. Both scope
+           -- first and take no user id. The write is SECURITY DEFINER: profiles has no update grant. 172.
+           ('public.own_display_name_v1(uuid)'::regprocedure),
+           ('public.set_own_display_name_v1(uuid, text)'::regprocedure),
            -- T-201 (`20261217223000_entra_issuers.sql`, #185, ADR-0003 §3b): the allowed Entra issuers,
            -- keyed on the routed host. Runs before a membership exists, so it does not scope; it takes
            -- no organisation id and resolves the host inside. 012 tests 58-72.
@@ -274,6 +278,9 @@ select is_empty($$
            ('public.list_knowledge_review_queue_v1(uuid)'::regprocedure),
            -- #643 (`20261225210000_review_earlier_copy.sql`): v1 plus the earlier identical file. 151.
            ('public.list_knowledge_review_queue_v2(uuid)'::regprocedure),
+           -- #971 (`20261226040000_review_missing_text.sql`): v2 plus whether text or content is missing. Its two
+           -- helpers are granted to nobody. 173.
+           ('public.list_knowledge_review_queue_v3(uuid)'::regprocedure),
            -- #848 (`20261223180000_knowledge_review_text.sql`, ADR-0022): the full extracted text of a waiting
            -- version for its reviewer. SECURITY DEFINER, `p_organisation_id` first; 124.
            ('public.read_knowledge_review_text_v1(uuid, uuid, integer)'::regprocedure),

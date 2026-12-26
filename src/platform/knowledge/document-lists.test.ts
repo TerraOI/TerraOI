@@ -61,6 +61,8 @@ const waiting = {
   earlier_outcome: null,
   earlier_at: null,
   earlier_collection_name: null,
+  text_missing: null,
+  content_may_be_missing: false,
 };
 
 describe("listUploadCollections", () => {
@@ -109,11 +111,13 @@ describe("listReviewQueue", () => {
           passageCount: 3,
           excerpt: "Synthetic text.",
           earlierCopy: null,
+          textMissing: null,
+          contentMayBeMissing: false,
         },
       ],
     });
     expect(calls[0]).toMatchObject({
-      url: "https://postgrest.test/rpc/list_knowledge_review_queue_v2",
+      url: "https://postgrest.test/rpc/list_knowledge_review_queue_v3",
       body: { p_organisation_id: ORG },
     });
   });
@@ -131,6 +135,28 @@ describe("listReviewQueue", () => {
     ["an unknown outcome", { earlier_outcome: "failed", earlier_at: "2026-12-01T10:00:00+00:00", earlier_collection_name: "GPR reference" }],
     ["no answer about earlier copies", { earlier_outcome: undefined }],
   ])("fails closed on %s rather than show the file as new (#643)", async (_what, over) => {
+    expect(await listReviewQueue(caller, backend(200, [{ ...waiting, ...over }]).deps)).toEqual({ ok: false, reason: "unavailable" });
+  });
+
+  it("says that text is missing, or that other content may be (#971)", async () => {
+    const rows = [
+      { ...waiting, text_missing: "certain" },
+      { ...waiting, text_missing: "possible", content_may_be_missing: true },
+    ];
+    expect(await listReviewQueue(caller, backend(200, rows).deps)).toMatchObject({
+      ok: true,
+      items: [
+        { textMissing: "certain", contentMayBeMissing: false },
+        { textMissing: "possible", contentMayBeMissing: true },
+      ],
+    });
+  });
+
+  it.each([
+    ["no answer on whether text is missing", { text_missing: undefined }],
+    ["an unknown answer", { text_missing: "maybe" }],
+    ["no answer on other content", { content_may_be_missing: undefined }],
+  ])("fails closed on %s rather than show the document as complete (#971)", async (_what, over) => {
     expect(await listReviewQueue(caller, backend(200, [{ ...waiting, ...over }]).deps)).toEqual({ ok: false, reason: "unavailable" });
   });
 

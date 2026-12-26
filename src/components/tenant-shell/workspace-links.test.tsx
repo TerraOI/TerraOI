@@ -32,7 +32,8 @@ describe("WorkspaceLinks", () => {
       "/knowledge/upload",
       "/knowledge/review",
       "/admin",
+      "/account",
     ]);
-    expect(linkProps.map((props) => props.prefetch)).toEqual([false, false, false, false, false]);
+    expect(linkProps.map((props) => props.prefetch)).toEqual([false, false, false, false, false, false]);
   });
 });

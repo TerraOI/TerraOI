@@ -11,6 +11,7 @@ const LINKS = [
   { href: "/knowledge/upload", label: "Add a document" },
   { href: "/knowledge/review", label: "Review documents" },
   { href: "/admin", label: "Admin" },
+  { href: "/account", label: "Your account" },
 ] as const;
 
 function currentValue(pathname: string | null, href: string): "page" | "true" | undefined {
