@@ -1,5 +1,5 @@
 -- #876 / ADR-0022: read_knowledge_review_text_v1 says where text is missing. Slot 149.
--- Migration: supabase/migrations/20261225143000_review_text_cuts.sql.
+-- Migration: supabase/migrations/20261225200000_review_text_cuts.sql.
 -- Who may read is 124's subject; 19-25 repeat its refusals on a document whose text was cut.
 --
 -- Seed people: a1 tenant admin (knowledge.admin), in Site A. a2 contributor (knowledge.write).
@@ -53,14 +53,15 @@ end;
 $fn$;
 
 create function pg_temp.art(
-  p_n text, p_index integer, p_locator jsonb, p_body text, p_notes jsonb default '[]', p_generation text default 'v1'
+  p_n text, p_index integer, p_locator jsonb, p_body text, p_notes jsonb default '[]', p_generation text default 'v1',
+  p_index_generation integer default 1
 ) returns void
 language sql as $fn$
   insert into public.extraction_artifacts (
     organisation_id, source_version_id, stage, parser_generation, index_generation, artifact_index,
     locator, body_text, notes, producer, data_class, fence
   )
-  select v.organisation_id, v.id, 'extract', p_generation, 1, p_index, p_locator, p_body, p_notes,
+  select v.organisation_id, v.id, 'extract', p_generation, p_index_generation, p_index, p_locator, p_body, p_notes,
          'cloud_worker', v.data_class, 1
     from public.source_versions v where v.id = ('71000000-0000-4000-8000-0000001490' || p_n)::uuid;
 $fn$;
@@ -72,11 +73,13 @@ select pg_temp.art('01', 0, '{"page": 1}', 'Page 1.');
 select pg_temp.art('01', 1, '{"page": 2}', repeat('x', 100000), '["doc_note", "body_text_truncated"]');
 select pg_temp.art('01', 2, '{"page": 3}', 'Page 3.');
 
--- 02: nothing was cut. An older extract set was, and is not what is read.
+-- 02: nothing was cut. Two older extract sets were, one of an older parser and one of an older index
+-- generation, and neither is what is read.
 select pg_temp.mk('02');
-select pg_temp.art('02', 0, '{"page": 1}', 'Page 1.', '["ocr_low_confidence"]');
-select pg_temp.art('02', 1, '{"page": 2}', repeat('x', 99998));
-select pg_temp.art('02', 0, '{"page": 1}', 'Older page.', '["body_text_truncated"]', 'v0');
+select pg_temp.art('02', 0, '{"page": 1}', 'Page 1.', '["ocr_low_confidence"]', 'v1', 2);
+select pg_temp.art('02', 1, '{"page": 2}', repeat('x', 99998), '[]', 'v1', 2);
+select pg_temp.art('02', 0, '{"page": 1}', 'Older page.', '["body_text_truncated", "text_budget_exceeded"]', 'v0', 2);
+select pg_temp.art('02', 0, '{"page": 1}', 'Older index page.', '["text_budget_exceeded"]');
 
 -- 03: stored at the limit with no note, in ASCII and with one character of two UTF-16 units.
 select pg_temp.mk('03');
@@ -148,7 +151,7 @@ select is((select concat_ws('|', r.reading_page_count, char_length(r.body_text),
                   '71000000-0000-4000-8000-000000149001', 1) r), '3|100000|f',
   '8 the stored text and its paging do not change');
 select is(pg_temp.cuts_of('02'), '[]',
-  '9 an uncut document has no cuts: not from another note, a long page or an older extract set');
+  '9 an uncut document has no cuts: not from another note, a long page or either older extract set');
 select is(pg_temp.cuts_of('03'),
   '[{"page": null, "certain": false, "reading_page": 0}, {"page": null, "certain": false, "reading_page": 2}]',
   '10 text stored at the limit with no note may have been cut');
