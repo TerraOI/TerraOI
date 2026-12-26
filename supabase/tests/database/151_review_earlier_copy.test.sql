@@ -1,5 +1,5 @@
 -- T-205 with T-213 / #643: the review queue says that an identical file was revoked or rejected before, and when.
--- Migration: supabase/migrations/20261225150000_review_earlier_copy.sql. What the queue itself lists: 053.
+-- Migration: supabase/migrations/20261225210000_review_earlier_copy.sql. What the queue itself lists: 053.
 --
 -- …a1 is company1's admin and in Site A; …a2 gets a review role and is not in Site A. Collections: 51…01
 -- tenant-wide, 51…02 Site A, 52…01 company2. Versions 71…1510NN, all synthetic; h is the shared content.

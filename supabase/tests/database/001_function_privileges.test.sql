@@ -266,7 +266,7 @@ select is_empty($$
            -- queue. SECURITY DEFINER, `p_organisation_id` first, scope and permission checked inside; 053.
            ('public.list_upload_collections_v1(uuid)'::regprocedure),
            ('public.list_knowledge_review_queue_v1(uuid)'::regprocedure),
-           -- #643 (`20261225150000_review_earlier_copy.sql`): v1 plus the earlier identical file. 151.
+           -- #643 (`20261225210000_review_earlier_copy.sql`): v1 plus the earlier identical file. 151.
            ('public.list_knowledge_review_queue_v2(uuid)'::regprocedure),
            -- #848 (`20261223180000_knowledge_review_text.sql`, ADR-0022): the full extracted text of a waiting
            -- version for its reviewer. SECURITY DEFINER, `p_organisation_id` first; 124.
