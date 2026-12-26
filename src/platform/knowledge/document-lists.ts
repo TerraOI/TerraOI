@@ -21,7 +21,7 @@ const CollectionRow = z.strictObject({
   project_name: z.string().min(1).nullable(),
 });
 
-const QueueRow = z.strictObject({
+const QueueRowBase = z.strictObject({
   source_version_id: z.uuid(),
   collection_name: z.string().min(1),
   project_name: z.string().min(1).nullable(),
@@ -36,6 +36,15 @@ const QueueRow = z.strictObject({
   excerpt: z.string().nullable(),
   has_more: z.boolean(),
 });
+
+const QueueRow = z.union([
+  QueueRowBase.extend({ earlier_outcome: z.null(), earlier_at: z.null(), earlier_collection_name: z.null() }),
+  QueueRowBase.extend({
+    earlier_outcome: z.enum(["rejected", "revoked"]),
+    earlier_at: z.iso.datetime({ offset: true }),
+    earlier_collection_name: z.string().min(1),
+  }),
+]);
 
 export interface UploadCollection {
   id: string;
@@ -63,6 +72,8 @@ export interface ReviewQueueItem {
   passageCount: number;
   /** The start of the extracted text, or `null` when there is none. */
   excerpt: string | null;
+  /** The latest identical file that was rejected or revoked, where this reviewer may read it (#643). */
+  earlierCopy: { outcome: "rejected" | "revoked"; at: string; collectionName: string } | null;
 }
 
 export type ListFailure = { ok: false; reason: "not_permitted" | "unavailable" };
@@ -104,7 +115,7 @@ export async function listUploadCollections(
 }
 
 export async function listReviewQueue(caller: ListCaller, config: TenantRpcConfig): Promise<ReviewQueueOutcome> {
-  const read = await readRows("list_knowledge_review_queue_v1", QueueRow, caller, config);
+  const read = await readRows("list_knowledge_review_queue_v2", QueueRow, caller, config);
   if (!read.ok) return read;
   return {
     ok: true,
@@ -122,6 +133,10 @@ export async function listReviewQueue(caller: ListCaller, config: TenantRpcConfi
       mayDecide: r.may_decide,
       passageCount: r.passage_count,
       excerpt: r.excerpt,
+      earlierCopy:
+        r.earlier_outcome === null
+          ? null
+          : { outcome: r.earlier_outcome, at: r.earlier_at, collectionName: r.earlier_collection_name },
     })),
   };
 }

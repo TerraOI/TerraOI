@@ -40,3 +40,7 @@ The upload and review routes exist, and no page calls them. A page cannot be bui
 - **`SECURITY INVOKER` with a read grant on `extraction_artifacts`.** Rejected: it opens every page of extracted text, and OCR scores, to every member who can read the document, to deliver one flag.
 - **Reuse `knowledge_submission_audiences_v1` for the upload list.** Rejected: it returns collections the caller can read, so the page would offer destinations that the upload then refuses.
 - **Return an empty queue to a member who may not review,** as ADR-0017 does. Rejected here: the page could not tell "nothing waiting" from "not allowed".
+
+## Amendment (2026-12-25, [#643](https://github.com/TerraOI/TerraOI/issues/643)): the queue names an earlier identical file
+
+Owner decision (2026-12-23): a dead copy no longer blocks a new upload, and the reviewer sees that an identical file was revoked or rejected before, and when. `list_knowledge_review_queue_v2` returns v1's rows with `earlier_outcome`, `earlier_at` and `earlier_collection_name`. It reports the latest such file in any collection of the tenant that the reviewer can read. A copy they cannot read is not mentioned, and neither is one that only failed in processing. The reason for the rejection and the reviewer's name are not returned. v1 stays, because v2 calls it.

@@ -27,6 +27,7 @@ const item = (over: Partial<ReviewQueueItem> = {}): ReviewQueueItem => ({
   mayDecide: true,
   passageCount: 3,
   excerpt: "Synthetic text.",
+  earlierCopy: null,
   ...over,
 });
 const show = (...items: ReviewQueueItem[]) => render(<DocumentReview items={items} hasMore={false} />);
@@ -59,6 +60,22 @@ describe("DocumentReview", () => {
     expect(text()).toContain("Low OCR confidence");
     expect(text()).toContain("Part of this document is a scan that was hard to read.");
     expect(text()).toContain("compare the text before you approve it");
+  });
+
+  it("says that the same file was rejected or revoked before, when, and where (#643)", () => {
+    const at = "2026-12-01T23:30:00+00:00";
+    show(
+      item({ earlierCopy: { outcome: "rejected", at, collectionName: "<b>GPR</b> reference" } }),
+      item({ sourceVersionId: B, filename: "other.pdf", earlierCopy: { outcome: "revoked", at, collectionName: "UAV reference" } }),
+    );
+    expect(text()).toContain("An identical file was rejected on 1 Dec 2026 in <b>GPR</b> reference.");
+    expect(text()).toContain("An identical file was revoked on 1 Dec 2026 in UAV reference.");
+    expect(document.querySelector("b")).toBeNull();
+  });
+
+  it("says nothing about earlier files when there is none (#643)", () => {
+    show(item());
+    expect(text()).not.toContain("identical file");
   });
 
   it("renders a file name and extracted text as text", () => {

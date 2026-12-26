@@ -58,6 +58,9 @@ const waiting = {
   passage_count: 3,
   excerpt: "Synthetic text.",
   has_more: false,
+  earlier_outcome: null,
+  earlier_at: null,
+  earlier_collection_name: null,
 };
 
 describe("listUploadCollections", () => {
@@ -105,13 +108,30 @@ describe("listReviewQueue", () => {
           mayDecide: true,
           passageCount: 3,
           excerpt: "Synthetic text.",
+          earlierCopy: null,
         },
       ],
     });
     expect(calls[0]).toMatchObject({
-      url: "https://postgrest.test/rpc/list_knowledge_review_queue_v1",
+      url: "https://postgrest.test/rpc/list_knowledge_review_queue_v2",
       body: { p_organisation_id: ORG },
     });
+  });
+
+  it("says that an identical file was rejected or revoked before (#643)", async () => {
+    const earlier = { earlier_outcome: "rejected", earlier_at: "2026-12-01T10:00:00+00:00", earlier_collection_name: "GPR reference" };
+    expect(await listReviewQueue(caller, backend(200, [{ ...waiting, ...earlier }]).deps)).toMatchObject({
+      ok: true,
+      items: [{ earlierCopy: { outcome: "rejected", at: "2026-12-01T10:00:00+00:00", collectionName: "GPR reference" } }],
+    });
+  });
+
+  it.each([
+    ["an outcome without its date", { earlier_outcome: "revoked", earlier_at: null, earlier_collection_name: "GPR reference" }],
+    ["an unknown outcome", { earlier_outcome: "failed", earlier_at: "2026-12-01T10:00:00+00:00", earlier_collection_name: "GPR reference" }],
+    ["no answer about earlier copies", { earlier_outcome: undefined }],
+  ])("fails closed on %s rather than show the file as new (#643)", async (_what, over) => {
+    expect(await listReviewQueue(caller, backend(200, [{ ...waiting, ...over }]).deps)).toEqual({ ok: false, reason: "unavailable" });
   });
 
   it("reads an empty queue as empty", async () => {

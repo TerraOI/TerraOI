@@ -61,6 +61,9 @@ const row = {
   passage_count: 1,
   excerpt: "Synthetic text.",
   has_more: false,
+  earlier_outcome: null,
+  earlier_at: null,
+  earlier_collection_name: null,
 };
 
 describe("document review page", () => {
@@ -68,7 +71,7 @@ describe("document review page", () => {
     fetchMock.mockResolvedValue(Response.json([row]));
     render(await DocumentReviewPage());
     const [url, init] = fetchMock.mock.calls[0]!;
-    expect(url).toBe("https://ref.example.test/rest/v1/rpc/list_knowledge_review_queue_v1");
+    expect(url).toBe("https://ref.example.test/rest/v1/rpc/list_knowledge_review_queue_v2");
     expect(init.headers.authorization).toBe("Bearer user-token");
     expect(JSON.parse(init.body)).toEqual({ p_organisation_id: ORG });
     expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Review documents");
@@ -92,6 +95,7 @@ describe("document review page", () => {
             mayDecide: true,
             passageCount: 1,
             excerpt: "Synthetic text.",
+            earlierCopy: null,
           },
         ],
         hasMore: false,
