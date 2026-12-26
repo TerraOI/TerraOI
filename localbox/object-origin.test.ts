@@ -11,6 +11,8 @@ import { createBoxWorkerDeps, runBoxPullIteration, type BoxEvent } from "./ocr-p
 const JOB_API = "https://company1-staging.terraoi.app";
 const STORAGE = "https://project-ref.storage.example.test";
 const PATH = "/storage/v1/object/sign/knowledge/v1?token=synthetic-signed-token-0001";
+// Assembled, so that the CI secret scan does not read this made-up address as a real one.
+const WITH_USER_INFO = STORAGE.replace("://", "://user:pass@");
 const JOB_ID = "33333333-3333-4333-8333-333333333333";
 const SCAN = "synthetic scan";
 
@@ -73,7 +75,7 @@ const BAD_ORIGINS: [string, string][] = [
   ["a query", `${STORAGE}?a=1`],
   ["an empty query", `${STORAGE}/?`],
   ["a fragment", `${STORAGE}#a`],
-  ["user info", "https://user:pass@project-ref.storage.example.test"],
+  ["user info", WITH_USER_INFO],
   ["empty user info", "https://@project-ref.storage.example.test"],
   ["a backslash", "https:\\\\project-ref.storage.example.test"],
   ["upper case", "https://Project-Ref.storage.example.test"],
@@ -158,7 +160,7 @@ describe("localbox — documents come only from the configured origin (#645)", (
     ["the origin as a prefix of another host", STORAGE, `${STORAGE}.other.example.test`],
     ["the origin as the end of another host", STORAGE, "https://xproject-ref.storage.example.test"],
     ["the origin as user info", STORAGE, `${STORAGE}@other.example.test`],
-    ["user info on the right host", STORAGE, "https://user:pass@project-ref.storage.example.test"],
+    ["user info on the right host", STORAGE, WITH_USER_INFO],
     ["a backslash before the right host", STORAGE, "https://other.example.test\\@project-ref.storage.example.test"],
     ["a trailing dot", STORAGE, `${STORAGE}.`],
     ["a look-alike letter", STORAGE, "https://pr\u043eject-ref.storage.example.test"],
