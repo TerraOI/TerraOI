@@ -329,7 +329,7 @@ select is_empty($$
            -- T-302 / #673 (`20261224130000_approved_note_class.sql`): whether the caller can read every
            -- cited version. SECURITY INVOKER; the reviewer policy on knowledge_submissions calls it. 138.
            ('public.cited_sources_are_readable(uuid[])'::regprocedure),
-           -- T-302b / #983 (`20261226050000_review_queue_reads.sql`): the open notes the caller may review, which
+           -- T-302b / #983 (`20261226065000_review_queue_reads.sql`): the open notes the caller may review, which
            -- the reviewer policy calls once per query, and their authors' display names. 174.
            ('public.reviewable_submission_ids()'::regprocedure),
            ('public.submission_author_names()'::regprocedure),
