@@ -619,9 +619,11 @@ describe(`T-402 cross-tenant bait at the chat boundary — ${LABEL}`, () => {
     expect(turn.answer.refusalKey).toBe("unavailable");
     expect(searchCalls().slice(0, 2).map((call) => call.status)).toEqual([503, 503]);
     expectNothingOfCompany1(turn);
-    expect(turn.raw.replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, "")).not.toMatch(
-      /503|28000|42501|synthetic/i,
-    );
+    // Ids and times are left out: a time such as 03:18:39.503Z holds "503" by chance.
+    const withoutIdsAndTimes = turn.raw
+      .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, "")
+      .replace(/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z/g, "");
+    expect(withoutIdsAndTimes).not.toMatch(/503|28000|42501|synthetic/i);
     expect(provider.calls).toHaveLength(0);
     expect(meter.reserveCalls).toHaveLength(0);
     // And it does not read as the empty answer.
