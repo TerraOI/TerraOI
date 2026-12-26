@@ -214,6 +214,7 @@ One file per packet under `supabase/tests/database/`. Claim a new number in the 
 | 167 | `167_citation_limit` | T-302b with T-213 ([#953](https://github.com/TerraOI/TerraOI/issues/953); a submission stores each cited source once and cites at most 64 different ones) |
 | 169 | `169_duplicate_note` | T-302 ([#683](https://github.com/TerraOI/TerraOI/issues/683); approving a note that is already in the collection gives its own reason, and a dead copy does not block it; two approvals at once) |
 | 170 | `170_template_guard` | T-301 ([#686](https://github.com/TerraOI/TerraOI/issues/686); the database refuses every form template that the app refuses, from one shared list) |
+| 178 | `178_eval_scoring` | T-312 ([#548](https://github.com/TerraOI/TerraOI/issues/548) part 2; which asker produced a run, the ranks of the expected passages, and the gate on both) |
 
 Five pgTAP traps, the first two of which each cost [#149](https://github.com/TerraOI/TerraOI/pull/149) a full CI round, written down so they stop being tribal knowledge:
 

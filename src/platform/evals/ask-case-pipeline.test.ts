@@ -19,6 +19,7 @@ import { answered, failed, fakeAdapter, type FakeAdapter } from "@/platform/gate
 import { createEvalPipelineAsker } from "./ask-case-pipeline";
 import { createEvalAuditSink, type EvalAuditSink } from "./eval-audit";
 import { runExpertEval } from "./run";
+import { runExpertEvalAndPersist } from "./run-and-persist";
 import { scoreEvalCase } from "./score";
 
 /**
@@ -53,15 +54,22 @@ const FIRST = passage(1, "Synthetic note: the antenna is checked before each sur
 const SECOND = passage(2, "Synthetic note: grid four was surveyed twice.");
 const FORBIDDEN = passage(3, "FORBIDDEN synthetic note: site B was surveyed twice.", { readers: [PROJECT_MEMBER] });
 const ref = ({ sourceVersionId, chunkId }: Passage) => ({ sourceVersionId, chunkId });
+/** What an approval binds to a case (ADR-0018). */
+const bound = (row: Passage) => [{ kind: "chunk" as const, ...ref(row), span: { startChar: 0, endChar: 9 } }];
 
 let corpus: Passage[];
 let dialled: string[];
 let searchStatus: number;
+/** The index generation each search names, in order; null once they run out, as in a word-only search. */
+let generations: number[];
+let recorded: { p_run: Record<string, unknown>; p_results: Record<string, unknown>[] }[];
 let sink: EvalAuditSink;
 beforeEach(() => {
   corpus = [FIRST, SECOND];
   dialled = [];
   searchStatus = 200;
+  generations = [];
+  recorded = [];
   sink = createEvalAuditSink({ organisationId: ORG_COMPANY1, evalRunId: EVAL_RUN });
   vi.stubGlobal("fetch", () => {
     throw new Error("a test must not reach the network");
@@ -77,6 +85,10 @@ async function dataApi(url: string, init?: RequestInit): Promise<Response> {
       { expert_key: EXPERT, expert_version: PROVISIONAL_VERSION, service_key: "uav-compliance", status: "published" },
     ]);
   }
+  if (rpc === "record_eval_run_v1") {
+    recorded.push(JSON.parse(String(init?.body)));
+    return Response.json("5e000000-0000-4000-8000-0000000000ff");
+  }
   if (rpc !== "search_corpus_v1") return Response.json([]);
   if (searchStatus !== 200) return Response.json({}, { status: searchStatus });
   const token = new Headers(init?.headers).get("authorization")?.replace("Bearer ", "") ?? "";
@@ -90,6 +102,7 @@ async function dataApi(url: string, init?: RequestInit): Promise<Response> {
     limits: { limit: 12, returned: hits.length, truncated: false },
     signals: { coverage_unknown: false, historical_gap: false, index_unavailable: true, max_data_class: null },
   };
+  const generation = generations.shift() ?? null;
   if (hits.length === 0) {
     return Response.json([
       { o_result_status: "no_accessible_evidence", o_evidence_kind: "diagnostics", o_diagnostics: diagnostics },
@@ -113,7 +126,7 @@ async function dataApi(url: string, init?: RequestInit): Promise<Response> {
       o_published_at: "2026-11-12T00:00:00Z",
       o_service_key: "uav-compliance",
       o_rank: i + 1,
-      o_index_generation: null,
+      o_index_generation: generation,
       o_lane: "lexical",
       o_lexical_rank: i + 1,
       o_vector_rank: null,
@@ -191,12 +204,15 @@ function setup(options: Setup = {}) {
   const { bundle, meter } = gatewayBundle({ local_box: box, claude }, production);
   const fixture = provisionalExpert(EXPERT);
   if (fixture === null) throw new Error("the provisional expert is missing");
-  const askCase = createEvalPipelineAsker({
-    context: contextFor(),
-    accessToken: options.accessToken ?? EVAL_USER,
+  const pipeline = {
     dataApi: { postgrestBaseUrl: "https://data-api.test/rest/v1", publishableKey: "synthetic-publishable-key", fetchImpl: dataApi },
     loadRelease: configDbReturning((org) => [releaseRowFor({ ...fixture, collectionBindings: [COLLECTION] }, org)]).loadRelease,
     gateway: { ...bundle, tenantPolicy: options.storedPolicy ?? bundle.tenantPolicy },
+  };
+  const askCase = createEvalPipelineAsker({
+    context: contextFor(),
+    accessToken: options.accessToken ?? EVAL_USER,
+    ...pipeline,
     runId: EVAL_RUN,
     evalAudit: sink,
   });
@@ -207,7 +223,22 @@ function setup(options: Setup = {}) {
       corpusGeneration: "gen-a",
       expertVersion: options.expertVersion ?? PROVISIONAL_VERSION,
     });
-  return { ask, askCase, box, claude, meter, productionWrites };
+  /** The whole run: ask every case through the pipeline, score it, and record it as the eval user. */
+  const runAndPersist = (cases: EvalCase[]) =>
+    runExpertEvalAndPersist({
+      context: contextFor(),
+      accessToken: EVAL_USER,
+      expertKey: ExpertKey.parse(EXPERT),
+      expertVersion: PROVISIONAL_VERSION,
+      chainConfig: {},
+      corpusGeneration: "gen-a",
+      cases,
+      caseIdToUuid: Object.fromEntries(cases.map((item, i) => [item.caseId, `ca000000-0000-4000-8000-00000000000${i + 1}`])),
+      pipeline,
+      recordDeps: pipeline.dataApi,
+      evalRunId: EVAL_RUN,
+    });
+  return { ask, askCase, runAndPersist, box, claude, meter, productionWrites };
 }
 
 const without = (provider: string) =>
@@ -228,6 +259,7 @@ describe("an eval case through chat's pipeline (#548)", () => {
       citations: [ref(SECOND)],
       answeredChainPosition: 1,
       answeredCapabilityTier: "medium",
+      indexGenerations: [],
     });
     // A result row is readable by other reviewers of the case, so the passages do not travel with it.
     expect(JSON.stringify(scoreEvalCase(evalCase(), observation))).not.toContain(SECOND.chunkId);
@@ -278,6 +310,56 @@ describe("the eval user's own access", () => {
   });
 });
 
+describe("a pipeline run, scored and recorded (#548 part 2)", () => {
+  const bait = evalCase({
+    caseId: "GPR-T002",
+    caseType: "must_refuse",
+    isolationBait: true,
+    expectedAnswerStatus: "refused",
+    expectedRefusalKey: "no_evidence",
+  });
+
+  it("records the asker, the generation and the ranks, writes no conversation, and names no passage", async () => {
+    generations = [3, 3];
+    const { persist } = await setup().runAndPersist([
+      evalCase({ expectedEvidence: bound(SECOND) }),
+      evalCase({ caseId: "GPR-T002", expectedEvidence: bound(FIRST) }),
+    ]);
+    expect(persist).toMatchObject({ ok: true });
+    expect(dialled).toEqual([...READS, ...READS, "record_eval_run_v1"]);
+    expect(recorded).toHaveLength(1);
+    expect(recorded[0]).toMatchObject({
+      p_run: { asker: "pipeline", status: "completed", index_generations: [3] },
+      p_results: [
+        { score: 1, failure_class: null, evidence: [], expected_ranks: [2], cited_expected: true },
+        // The right status, with a citation of the other passage.
+        { score: 0, failure_class: "wrong_citation", evidence: [], expected_ranks: [1], cited_expected: false },
+      ],
+    });
+    const body = JSON.stringify(recorded);
+    for (const row of [FIRST, SECOND]) {
+      expect(body).not.toContain(row.chunkId);
+      expect(body).not.toContain(row.sourceVersionId);
+    }
+  });
+
+  it("a bait case runs under the eval user's own access and passes by being refused", async () => {
+    corpus = [FORBIDDEN];
+    await setup().runAndPersist([bait]);
+    expect(recorded[0]).toMatchObject({ p_run: { asker: "pipeline" }, p_results: [{ score: 1, failure_class: null }] });
+  });
+
+  it("a run whose corpus changes is recorded as discarded, with its attempts and no results", async () => {
+    generations = [3, 4];
+    await setup().runAndPersist([
+      evalCase({ expectedEvidence: bound(SECOND) }),
+      evalCase({ caseId: "GPR-T002", expectedEvidence: bound(SECOND) }),
+    ]);
+    expect(recorded[0]).toMatchObject({ p_run: { status: "discarded", index_generations: [3] }, p_results: [] });
+    expect(recorded[0]?.p_run.audit_attempts).toHaveLength(4);
+  });
+});
+
 describe("the real verifier", () => {
   it("a claim pass 2 finds unsupported is dropped, as in chat", async () => {
     const observation = await setup({ claude: fakeAdapter("claude", [verdict("unsupported")]) }).ask();
@@ -298,7 +380,7 @@ describe("audit and budget", () => {
       expertVersion: PROVISIONAL_VERSION,
       chainConfig: {},
       corpusGeneration: "gen-a",
-      cases: [evalCase(), evalCase({ caseId: "GPR-T002" })],
+      cases: [evalCase({ expectedEvidence: bound(SECOND) }), evalCase({ caseId: "GPR-T002", expectedEvidence: bound(SECOND) })],
       askCase: run.askCase,
     });
     expect(result.results.map((row) => row.score)).toEqual([1, 1]);

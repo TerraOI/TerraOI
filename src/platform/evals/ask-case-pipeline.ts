@@ -42,7 +42,7 @@ export function createEvalPipelineAsker(config: EvalPipelineAskerConfig): EvalCa
   const catalog = createChatExpertCatalog({ accessToken }, dataApi);
   const search = createChatCorpusSearch({ accessToken }, dataApi);
 
-  return async ({ evalCase, clearance, expertVersion }) => {
+  const ask: EvalCaseAsker = async ({ evalCase, clearance, expertVersion }) => {
     let access: ExpertAccess;
     try {
       access = await resolveExpertAccess({
@@ -63,7 +63,7 @@ export function createEvalPipelineAsker(config: EvalPipelineAskerConfig): EvalCa
     openCase([]);
 
     let retrieved: EvalPassage[] = [];
-    const { answer, audit, ledgerFault } = await runAnswerPipeline(
+    const { answer, audit, ledgerFault, corpusGenerations } = await runAnswerPipeline(
       {
         context,
         // Attempt ids start with this id. One per ask keeps two cases of a run apart.
@@ -116,11 +116,13 @@ export function createEvalPipelineAsker(config: EvalPipelineAskerConfig): EvalCa
       providerKeysUsed,
       retrieved,
       citations: citationsOf(answer),
+      indexGenerations: corpusGenerations,
       ...(composedBy === undefined
         ? {}
         : { answeredChainPosition: composedBy.chainPosition, answeredCapabilityTier: composedBy.capabilityTier }),
     };
   };
+  return Object.assign(ask, { kind: "pipeline" as const });
 }
 
 const NOTHING_MEASURED: EvalCaseObservation = { kind: "infrastructure_failure", providerKeysUsed: [] };

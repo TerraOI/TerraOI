@@ -240,6 +240,40 @@ describe("runExpertEval scoring (F35 per-case results)", () => {
     expect(run.results).toEqual([]);
   });
 
+  /** Three cases, asked in this order; each names the index generations its search returned. */
+  const runNaming = (...generations: number[][]) => {
+    const asked = [...generations];
+    return runExpertEval({
+      expertKey: ExpertKey.parse("uav-expert"),
+      expertVersion: "1.0.0-test",
+      chainConfig: {},
+      corpusGeneration: "gen-a",
+      cases: generations.map((_, i) => approvedCase({ caseId: `UAV-E00${i + 1}` })),
+      askCase: () => ({
+        kind: "answer",
+        status: "answered",
+        providerKeysUsed: ["local_box"],
+        indexGenerations: asked.shift() ?? [],
+      }),
+    });
+  };
+
+  it("stores the index generations of the first case and discards the run when a later case has others (#548)", async () => {
+    expect(await runNaming([4, 3], [3, 4], [3, 4])).toMatchObject({ status: "completed", indexGenerations: [3, 4] });
+    expect(await runNaming([3], [3], [4])).toMatchObject({ status: "discarded", results: [], indexGenerations: [3] });
+    expect(await runNaming([3], [3, 4], [3])).toMatchObject({ status: "discarded", results: [], indexGenerations: [3] });
+  });
+
+  it("takes a search that named no generation as saying nothing about the corpus (#548)", async () => {
+    expect(await runNaming([], [3], [])).toMatchObject({ status: "completed", indexGenerations: [3] });
+    expect(await runNaming([], [3], [4])).toMatchObject({ status: "discarded", indexGenerations: [3] });
+    expect(await runNaming([], [], [])).toMatchObject({ status: "completed", indexGenerations: [] });
+  });
+
+  it("is a smoke test unless its asker says it is the real pipeline (#548)", async () => {
+    expect((await runNaming([])).asker).toBe("smoke_test");
+  });
+
   it("a client_confidential case produces zero DeepSeek/OpenRouter calls in the mock", async () => {
     const used: string[] = [];
     const confidential = approvedCase({
