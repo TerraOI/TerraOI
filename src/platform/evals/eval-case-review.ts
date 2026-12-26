@@ -33,7 +33,7 @@ export interface EvalCaseReviewDeps {
   fetchImpl?: FetchImpl;
 }
 
-/** A stored entry may carry the quote (eval-case-format.md §3); committed files leave it out. */
+/** A stored entry may carry the quote (eval-case-format.md §3); an `EvalCase` may not. */
 const StoredEvidence = EvalChunkEvidence.extend({ quotedText: ChunkEvidence.shape.quotedText.optional() });
 
 /**
