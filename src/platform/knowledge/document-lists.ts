@@ -35,6 +35,8 @@ const QueueRowBase = z.strictObject({
   passage_count: z.int().min(0),
   excerpt: z.string().nullable(),
   has_more: z.boolean(),
+  text_missing: z.enum(["certain", "possible"]).nullable(),
+  content_may_be_missing: z.boolean(),
 });
 
 const QueueRow = z.union([
@@ -74,6 +76,10 @@ export interface ReviewQueueItem {
   excerpt: string | null;
   /** The latest identical file that was rejected or revoked, where this reviewer may read it (#643). */
   earlierCopy: { outcome: "rejected" | "revoked"; at: string; collectionName: string } | null;
+  /** Text the extractor cut (`certain`) or may have cut, by the full-text reader's rule (#971). */
+  textMissing: "certain" | "possible" | null;
+  /** The extractor noted something else that can mean content was left out (#971). */
+  contentMayBeMissing: boolean;
 }
 
 export type ListFailure = { ok: false; reason: "not_permitted" | "unavailable" };
@@ -115,7 +121,7 @@ export async function listUploadCollections(
 }
 
 export async function listReviewQueue(caller: ListCaller, config: TenantRpcConfig): Promise<ReviewQueueOutcome> {
-  const read = await readRows("list_knowledge_review_queue_v2", QueueRow, caller, config);
+  const read = await readRows("list_knowledge_review_queue_v3", QueueRow, caller, config);
   if (!read.ok) return read;
   return {
     ok: true,
@@ -137,6 +143,8 @@ export async function listReviewQueue(caller: ListCaller, config: TenantRpcConfi
         r.earlier_outcome === null
           ? null
           : { outcome: r.earlier_outcome, at: r.earlier_at, collectionName: r.earlier_collection_name },
+      textMissing: r.text_missing,
+      contentMayBeMissing: r.content_may_be_missing,
     })),
   };
 }

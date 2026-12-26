@@ -148,6 +148,9 @@ Derived-output invalidation reads the `data_class` and source-version dependency
       uploaded file is not opened ([#848](https://github.com/TerraOI/TerraOI/issues/848), [#857](https://github.com/TerraOI/TerraOI/pull/857), slot `124`)
 - [x] positive and negative: `149_review_text_cuts.test.sql`: the full-text read names where text was cut or may have
       been, names nothing for an uncut document, and is refused to the same people as before ([#876](https://github.com/TerraOI/TerraOI/issues/876))
+- [x] positive and negative: `173_review_missing_text.test.sql`: the review queue says that text or other content is or may
+      be missing, agrees with the full-text read on every document, says nothing for a complete one, and is refused to
+      the same people as before ([#971](https://github.com/TerraOI/TerraOI/issues/971))
 
 ## Done evidence
 `pnpm db:test` (CI `database` job where the machine has no Docker), `pnpm verify`; staging: publish one
