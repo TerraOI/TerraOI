@@ -99,7 +99,8 @@ export type RegisterResult =
       status: "ok";
       sourceId: string;
       sourceVersionId: string;
-      state: "received";
+      /** What the database says: a duplicate is reported in the state its version is in (#643). */
+      state: RegisteredVersionState;
       /** True only when the pre-existing copy is readable by this uploader (#13(2)). */
       alreadyUploaded: boolean;
     }
@@ -117,6 +118,10 @@ export const UPLOAD_VERSION_STATES = [
   "quarantined",
   "failed",
 ] as const;
+
+/** Every state a registered version can be in, the withdrawn ones included. */
+export const REGISTERED_VERSION_STATES = [...UPLOAD_VERSION_STATES, "revoked", "deleting", "deleted"] as const;
+export type RegisteredVersionState = (typeof REGISTERED_VERSION_STATES)[number];
 
 export interface UploadStatus {
   versionState: (typeof UPLOAD_VERSION_STATES)[number];
@@ -579,6 +584,16 @@ export async function handleCompleteUpload(request: Request, deps: UploadDeps): 
   }
 
   if (registered.status === "refused") return registerRefusal(registered.reason);
+  if (registered.alreadyUploaded) {
+    // #643: the version uses its own object, so this second copy is not kept. The Storage policy admits
+    // only an object that no version names. A failed delete changes nothing in the answer.
+    try {
+      const removed = await deps.objects.remove(session.objectRef);
+      if (removed.status !== "removed") logFailure("removeSecondCopy", null);
+    } catch (error) {
+      logFailure("removeSecondCopy", error);
+    }
+  }
   return reply(200, "received", {
     sourceId: registered.sourceId,
     sourceVersionId: registered.sourceVersionId,

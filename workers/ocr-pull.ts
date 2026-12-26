@@ -1,6 +1,6 @@
 import { IngestionJobPayload, type IngestionStage, type JobExecutor } from "@/contracts/ingestion-job";
 import type { DataClass } from "@/contracts/data-class";
-import { MAX_UPLOAD_BYTES } from "@/platform/knowledge/object-validator";
+import { MAX_UPLOAD_BYTES, sha256Hex } from "@/platform/knowledge/object-validator";
 import type { ObjectReadResult } from "@/platform/knowledge/object-store";
 import type { FetchImpl } from "@/platform/gateway/adapters";
 
@@ -16,7 +16,7 @@ import {
  * executors", §13; F12, F32; T-211 PR-2).
  *
  * The loop is the client half of `job_api` (#134, #135, #146). It owns no schema decision and
- * invents no authority: it leases one `extract` job, asks `object_ref_for_lease_v1` for the object of
+ * invents no authority: it leases one `extract` job, asks `object_ref_for_lease_v2` for the object of
  * the lease it *holds*, has the extraction deployment mint the 60-second URL
  * ([ADR-0011](../docs/decisions/0011-object-bytes-for-the-extraction-workers.md)), reads the bytes
  * under a bound, hands them to an injected extractor, and then makes exactly one mutating call —
@@ -69,6 +69,8 @@ export type AbortReason =
   | "quality_failed"
   | "operator_cancel"
   | "clearance_refused"
+  /** The bytes are not the ones that were checked at upload (#613). */
+  | "content_hash_mismatch"
   /** T-113 / #99: pinned embedding route down; index job aborts, pointer does not move. */
   | "embedding_route_unavailable";
 
@@ -119,9 +121,9 @@ export type RenewOutcome =
   | { outcome: "renewed"; expiresAt: string; fence: number }
   | { outcome: "refused" };
 
-/** `object_ref_for_lease_v1`: one closed answer, no existence signal either way (`:722-768`). */
+/** `object_ref_for_lease_v2`: one closed answer, no existence signal either way. */
 export type ObjectRefOutcome =
-  | { found: true; objectRef: string; dataClass: DataClass; executor: JobExecutor }
+  | { found: true; objectRef: string; contentHash: string; dataClass: DataClass; executor: JobExecutor }
   | { found: false };
 
 export type CompleteOutcome =
@@ -232,6 +234,7 @@ export type WorkerEvent =
   | { kind: "bytes_unavailable"; jobId: string; reason: StorageSignFailure | "network" | "http_error" }
   | { kind: "bytes_oversize"; jobId: string; sizeBytes: number | null }
   | { kind: "bytes_missing"; jobId: string }
+  | { kind: "bytes_hash_mismatch"; jobId: string }
   | { kind: "artifact_set_rejected"; jobId: string; rule: ArtifactRejectionRule }
   | { kind: "mutation_refused"; jobId: string; call: "complete" | "abort" | "retarget" }
   | { kind: "content_rejected"; jobId: string; call: "complete" }
@@ -577,6 +580,12 @@ export async function runCloudWorkerIteration(deps: CloudWorkerDeps): Promise<It
   if (read.status === "missing") {
     deps.log({ kind: "bytes_missing", jobId: holder.jobId });
     return abortWith("object_missing");
+  }
+
+  // #613: the uploader could replace the object between the upload checks and the registration.
+  if ((await sha256Hex(read.bytes)) !== ref.contentHash) {
+    deps.log({ kind: "bytes_hash_mismatch", jobId: holder.jobId });
+    return abortWith("content_hash_mismatch");
   }
 
   const extraction = await deps.extractor.extract({ payload, bytes: read.bytes });

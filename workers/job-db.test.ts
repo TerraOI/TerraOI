@@ -14,6 +14,7 @@ import {
 const TOKEN = "Qh7X3m1pL0aZ8sW2kD5vN9tY4bC6rE0uI1oP3qS7wX2";
 const DIGEST = createHash("sha256").update(TOKEN, "utf8").digest("hex");
 const JOB = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const CONTENT_HASH = "c".repeat(64);
 const ORG = "11111111-1111-4111-8111-111111111111";
 const VERSION = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 const EVENT = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
@@ -296,17 +297,32 @@ describe("createJobApi — JOB_DB Hyperdrive adapter (T-211 PR-3a)", () => {
 
   it("objectRefForLease maps found/false rows", async () => {
     const found = recordingSql(async () => [
-      { o_found: true, o_object_ref: "org/key.pdf", o_data_class: "internal", o_executor: "local_box" },
+      { o_found: true, o_object_ref: "org/key.pdf", o_content_hash: CONTENT_HASH, o_data_class: "internal", o_executor: "local_box" },
     ]);
     const miss = recordingSql(async () => [{ o_found: false }]);
     const apiFound = createJobApi({ openSql: () => found.sql })!;
     const apiMiss = createJobApi({ openSql: () => miss.sql })!;
     await expect(
       apiFound.objectRefForLease({ credential: TOKEN, jobId: JOB, leaseToken: "t", fence: 1 }),
-    ).resolves.toEqual({ found: true, objectRef: "org/key.pdf", dataClass: "internal", executor: "local_box" });
+    ).resolves.toEqual({ found: true, objectRef: "org/key.pdf", contentHash: CONTENT_HASH, dataClass: "internal", executor: "local_box" });
     await expect(
       apiMiss.objectRefForLease({ credential: TOKEN, jobId: JOB, leaseToken: "t", fence: 1 }),
     ).resolves.toEqual({ found: false });
+  });
+
+  it("a row without the recorded hash is refused by both lookups, never handed on unchecked (#613)", async () => {
+    const lease = { jobId: JOB, leaseToken: "t", fence: 1 };
+    for (const o_content_hash of [undefined, null, ""]) {
+      const { sql } = recordingSql(async () => [
+        { o_found: true, o_object_ref: "org/key.pdf", o_content_hash, o_data_class: "internal", o_executor: "local_box" },
+      ]);
+      await expect(
+        createJobApi({ openSql: () => sql })!.objectRefForLease({ credential: TOKEN, ...lease }),
+      ).resolves.toEqual({ found: false });
+      await expect(
+        lookupObjectRefByTokenHash({ openSql: () => sql }, { tokenHash: DIGEST, ...lease }),
+      ).resolves.toEqual({ found: false });
+    }
   });
 
   it("dispatchOutboxEvents hashes the credential and maps counts (#99)", async () => {
@@ -397,6 +413,17 @@ describe("createJobApi — JOB_DB Hyperdrive adapter (T-211 PR-3a)", () => {
       });
       const api = createIndexJobApi({ openSql: () => sql })!;
       await expect(api.writeChunks(writeArgs)).resolves.toEqual({ outcome: "refused" });
+    });
+
+    it("maps TR001, and no message text, to class_raised (#941)", async () => {
+      const raise = async (code: string) => {
+        const { sql } = recordingSql(async () => {
+          throw Object.assign(new Error("the data class was raised while the job was running"), { code });
+        });
+        return createIndexJobApi({ openSql: () => sql })!.writeChunks(writeArgs);
+      };
+      await expect(raise("TR001")).resolves.toEqual({ outcome: "class_raised" });
+      await expect(raise("23514")).resolves.toEqual({ outcome: "rejected" });
     });
 
     it.each(["40001", "40P01", "57014", "08006", "53300", "55000", "XX000"])(
@@ -761,13 +788,13 @@ describe("job-db — a failure to close the client", () => {
 
   it("lookupObjectRefByTokenHash still returns found: true", async () => {
     const { sql } = recordingSql(async () => [
-      { o_found: true, o_object_ref: "org/key.pdf", o_data_class: "internal", o_executor: "local_box" },
+      { o_found: true, o_object_ref: "org/key.pdf", o_content_hash: CONTENT_HASH, o_data_class: "internal", o_executor: "local_box" },
     ]);
     closeFails(sql);
     const errors = spyErrors();
     await expect(
       lookupObjectRefByTokenHash({ openSql: () => sql }, { tokenHash: DIGEST, jobId: JOB, leaseToken: "t", fence: 1 }),
-    ).resolves.toEqual({ found: true, objectRef: "org/key.pdf", dataClass: "internal", executor: "local_box" });
+    ).resolves.toEqual({ found: true, objectRef: "org/key.pdf", contentHash: CONTENT_HASH, dataClass: "internal", executor: "local_box" });
     expectQuietClose(errors, "object ref lookup client close failed");
   });
 
