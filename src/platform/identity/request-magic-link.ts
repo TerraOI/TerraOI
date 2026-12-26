@@ -14,11 +14,13 @@ import type { HostAdapterOptions } from "@/platform/tenancy/host";
  *
  * The response is the same for every address: invited, unknown, malformed or rate-limited. A sign-in
  * form that answers differently per address is an account-discovery oracle, and the packet's acceptance
- * item says so explicitly.
+ * item says so explicitly. The provider's own 429 is hidden for the same reason (#991): after a password
+ * reset request it refuses the magic link only when the address has an account.
  */
 
 export interface MagicLinkRequestPorts extends SignInRequestPorts {
-  sendMagicLink(input: { email: string; redirectTo: string; codeVerifier: string }): Promise<void>;
+  /** `throttled` is the provider's 429. Every other refusal or fault throws. */
+  sendMagicLink(input: { email: string; redirectTo: string; codeVerifier: string }): Promise<"accepted" | "throttled">;
 }
 
 // Re-exported from their new home so the existing import paths (`sign-out.ts` reads the size cap here)
@@ -49,7 +51,11 @@ export async function handleMagicLinkRequest(input: MagicLinkRequestInput): Prom
   try {
     // The verifier goes to the provider as an S256 challenge, so the code it later hands back can
     // only be exchanged by a server holding this browser's cookie.
-    await ports.sendMagicLink({ email: guarded.email, redirectTo: callbackUrl, codeVerifier: loginState.codeVerifier });
+    const answer = await ports.sendMagicLink({ email: guarded.email, redirectTo: callbackUrl, codeVerifier: loginState.codeVerifier });
+    // Logged only. A different answer here would say that the address has an account (#991).
+    if (answer === "throttled") {
+      console.error("magic-link request refused", { host, step: "sendMagicLink", reason: "provider_rate_limited" });
+    }
   } catch {
     // The provider's failure detail never travels to the browser: it can name an account, a rate
     // limit or a configuration problem the caller has no business seeing.
