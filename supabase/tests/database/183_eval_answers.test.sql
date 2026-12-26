@@ -5,7 +5,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(41);
+select plan(42);
 
 -- ---------------------------------------------------------------- helpers
 create function pg_temp.as_user(p_sub text) returns void language plpgsql as $$
@@ -275,6 +275,11 @@ select is(array[pg_temp.left_to_mark('a4'), pg_temp.left_to_mark('a3'), pg_temp.
 select is(array[pg_temp.value_after($$ update public.eval_runs set asker = 'smoke_test' where id = pg_temp.run() $$, $$ pg_temp.left_to_mark('a1') $$),
                 pg_temp.value_after($$ update public.eval_runs set status = 'failed' where id = pg_temp.run() $$, $$ pg_temp.left_to_mark('a1') $$)],
   array['no run', 'no run'], '33 a smoke-test run and one that did not complete are not listed');
+
+select is(pg_temp.value_after($$ update public.eval_cases set approved_at = now() + interval '1 second' where id = pg_temp.k(1);
+    update public.eval_cases set status = 'drafted', approved_by = null, approved_at = null where id = pg_temp.k(2) $$,
+    $$ pg_temp.left_to_mark('a1') $$), '5/5 3:- 4:- 5:- 6:- 7:-',
+  '33a nor is a case that was edited or approved again after the run: the gate no longer counts its result (#674)');
 
 -- ---------------------------------------------------------------- 34-38 how long
 select is(pg_temp.reads_after($$ update public.eval_answers set created_at = now() - interval '90 days' $$, 'a1', pg_temp.run()),

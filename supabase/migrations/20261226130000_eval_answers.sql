@@ -581,7 +581,8 @@ grant execute on function public.record_eval_mark_v1(uuid, uuid, uuid, boolean, 
 -- ---------------------------------------------------------------- what there is to mark
 /**
  * The cases of one completed pipeline run that the caller may read (the rule eval_results has), each with its
- * current mark: the one the gate uses. A pilot case is not counted by the gate, so it is left out. Whether the
+ * current mark: the one the gate uses. A pilot case, and one that was edited or approved again after the run, is
+ * not counted by the gate, so it is left out. Whether the
  * answer can be read is not said here.
  */
 create function public.eval_marking_cases(p_run_id uuid)
@@ -617,6 +618,10 @@ language sql stable security definer set search_path = public, pg_temp as $$
      and public.is_active_member(r.organisation_id)
      and public.member_has_evals_review(r.organisation_id, 'write')
      and c.origin <> 'pilot'
+     -- The gate's condition: after an edit and a new approval (#674) the question is no longer the one that was
+     -- answered, and no mark on this result can count.
+     and c.status = 'approved'
+     and c.approved_at <= r.finished_at
      and public.eval_case_source_state(c.id) in ('none', 'current')
 $$;
 comment on function public.eval_marking_cases(uuid) is
