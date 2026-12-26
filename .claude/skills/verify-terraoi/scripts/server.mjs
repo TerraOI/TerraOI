@@ -58,6 +58,7 @@ export async function serve({ host, brand }) {
       "/rest/v1/rpc/load_public_brand_asset": () => [200, [{ content_type: "image/svg+xml", content_base64: Buffer.from(LOGO).toString("base64"), byte_size: Buffer.byteLength(LOGO) }]],
       "/rest/v1/rpc/entra_sign_in_available_v1": () => [200, false],
       "/auth/v1/otp": () => [200, {}],
+      "/auth/v1/recover": () => [200, {}],
       "/auth/v1/token": () => [400, { error_code: "invalid_credentials" }],
     };
     const answer = answers[pathname]?.();
