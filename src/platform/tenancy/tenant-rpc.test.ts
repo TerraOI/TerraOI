@@ -353,7 +353,7 @@ describe("failures: tenancy is a refusal, everything else is backend_failure, an
 
   // An RPC that raises one SQLSTATE for several refusals names this one in DETAIL (#886, ADR-0020).
   it("a listed refusal token travels as the detail of a backend_failure, and only the token does", async () => {
-    for (const detail of ["retry_id_reused", "identical_note"]) {
+    for (const detail of ["retry_id_reused", "identical_note", "stale_draft"]) {
       const t = transport(() => jsonResponse(400, { code: "22023", message: DB_MESSAGE, details: detail, hint: DB_MESSAGE }));
       const outcome = await withTenantRpc(CTX_A, "submit_something_v1", {}, TOKEN_1, configFor(t.fetchImpl));
       expect(outcome).toEqual({ ok: false, kind: "backend_failure", reason: "rejected", sqlstate: "22023", detail });

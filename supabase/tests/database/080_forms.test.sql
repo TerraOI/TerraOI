@@ -20,7 +20,7 @@
 
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(186);
+select plan(206);
 
 -- ---------------------------------------------------------------- probes: SQLSTATE or a value
 create function pg_temp.try_draft(
@@ -1382,6 +1382,163 @@ select is((select string_agg(right(b.template_id::text, 1), ',' order by b.templ
                            where s.template_id = b.template_id
                              and v.collection_id = b.collection_id)), '1,2,3',
   '180 and a submission on each seeded template was captured into the collection it names');
+
+-- ================================================================ #677: a draft is updated in place
+-- `20261226140000_form_draft_update.sql`. The blocks above retired the seeded versions, so these are copies of
+-- templates ...001 and ...002. ...a1 may publish into the first one's collection; ...a4 may not.
+insert into public.form_templates (id, organisation_id, scope, service_key, name, description, version, json_schema,
+                                   ui_hints, default_collection_id, project_id, data_class, status)
+select case t.id when '80000000-0000-4000-8000-000000000001' then '80000000-0000-4000-8000-000000000677'::uuid
+                 else '80000000-0000-4000-8000-000000000678'::uuid end,
+       t.organisation_id, t.scope, t.service_key, t.name, t.description, 'v677', t.json_schema,
+       t.ui_hints, t.default_collection_id, t.project_id, t.data_class, 'published'
+  from public.form_templates t
+ where t.id in ('80000000-0000-4000-8000-000000000001', '80000000-0000-4000-8000-000000000002');
+create function pg_temp.try_update(p_organisation_id uuid, p_tag text, p_revision integer, p_values jsonb)
+returns text language plpgsql security invoker as $fn$
+declare v_detail text;
+begin
+  return public.update_form_draft_v1(p_organisation_id,
+    (select result::uuid from pg_temp.drafts where tag = p_tag), p_revision, p_values)::text;
+exception when others then
+  get stacked diagnostics v_detail = pg_exception_detail;
+  return sqlstate || coalesce(':' || nullif(v_detail, ''), '');
+end;
+$fn$;
+create function pg_temp.try_submit_v2(p_organisation_id uuid, p_tag text, p_revision integer)
+returns text language plpgsql security invoker as $fn$
+declare v_detail text;
+begin
+  return public.submit_form_v2(p_organisation_id,
+    (select result::uuid from pg_temp.drafts where tag = p_tag), p_revision)::text;
+exception when others then
+  get stacked diagnostics v_detail = pg_exception_detail;
+  return sqlstate || coalesce(':' || nullif(v_detail, ''), '');
+end;
+$fn$;
+-- What is stored, read as the owner of the table so that RLS cannot hide a change.
+create function pg_temp.stored(p_tag text) returns text
+language sql security definer as $fn$
+  select s.state || '|' || s.revision || '|' || (s.values_json ->> 'airframe_check')
+    from public.form_submissions s
+   where s.id = (select result::uuid from pg_temp.drafts where tag = p_tag);
+$fn$;
+create function pg_temp.edit_values(p_check text) returns jsonb language sql as $fn$
+  select jsonb_build_object('airframe_check', p_check, 'battery_pct', 80, 'weather_notes', 'calm');
+$fn$;
+
+select is((select string_agg(p.proname || ':' || has_function_privilege('authenticated', p.oid, 'execute')
+                             || ':' || has_function_privilege('anon', p.oid, 'execute'), ',' order by p.proname)
+             from pg_proc p
+            where p.pronamespace = 'public'::regnamespace
+              and p.proname in ('update_form_draft_v1', 'submit_form_v2', 'list_form_drafts_v2')),
+          'list_form_drafts_v2:true:false,submit_form_v2:true:false,update_form_draft_v1:true:false',
+  '181 a signed-in member may call the three functions of #677, and anon none (FAQ-0010)');
+
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+insert into pg_temp.drafts (tag, result) values
+  ('edit', pg_temp.try_draft('11111111-1111-4111-8111-111111111111'::uuid,
+                             '80000000-0000-4000-8000-000000000677'::uuid, 'v677', pg_temp.edit_values('first')));
+create temp table drafts_before as
+  select count(*) as n from public.list_form_drafts_v2('11111111-1111-4111-8111-111111111111', null);
+select is(pg_temp.stored('edit'), 'draft|1|first', '182 a new draft has revision 1');
+select is(pg_temp.try_update('11111111-1111-4111-8111-111111111111', 'edit', 1, pg_temp.edit_values('second'))
+          || pg_temp.try_update('11111111-1111-4111-8111-111111111111', 'edit', 2, pg_temp.edit_values('third')),
+          '23', '183 each save returns the next revision');
+select is((select count(*) - (select n from drafts_before) || '|'
+                  || max(d.revision || '|' || (d.values_json ->> 'airframe_check'))
+                       filter (where d.id = (select result::uuid from pg_temp.drafts where tag = 'edit'))
+             from public.list_form_drafts_v2('11111111-1111-4111-8111-111111111111', null) as d),
+          '0|3|third', '184 saving a draft again leaves one draft, with the latest values and their revision');
+select is((select string_agg(d.id::text, ',' order by d.id)
+             from public.list_form_drafts_v2('11111111-1111-4111-8111-111111111111', null) as d),
+          pg_temp.try_list_drafts('11111111-1111-4111-8111-111111111111', null),
+  '185 the list with revisions holds the same drafts as list_form_drafts_v1');
+
+select is(pg_temp.try_update('11111111-1111-4111-8111-111111111111', 'edit', 2, pg_temp.edit_values('stale'))
+          || '|' || pg_temp.try_update('11111111-1111-4111-8111-111111111111', 'edit', null, pg_temp.edit_values('stale')),
+          '22023:stale_draft|22023:stale_draft', '186 a save that names an old revision, or none, is refused');
+select is(pg_temp.try_submit_v2('11111111-1111-4111-8111-111111111111', 'edit', 2)
+          || '|' || pg_temp.try_submit_v2('11111111-1111-4111-8111-111111111111', 'edit', null),
+          '22023:stale_draft|22023:stale_draft', '187 so is a submit');
+select is(pg_temp.try_update('11111111-1111-4111-8111-111111111111', 'edit', 3, '{"airframe_check": 5}'::jsonb),
+          '22023', '188 values that fail the template are refused');
+
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a4';
+select is(pg_temp.try_update('11111111-1111-4111-8111-111111111111', 'edit', 3, pg_temp.edit_values('colleague'))
+          || '|' || pg_temp.try_submit_v2('11111111-1111-4111-8111-111111111111', 'edit', 3)
+          || '|' || pg_temp.try_update('22222222-2222-4222-8222-222222222222', 'edit', 3, pg_temp.edit_values('foreign')),
+          '42501|42501|42501', '189 another member cannot save or submit it, nor name it from another organisation');
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000b1';
+select is(pg_temp.try_update('11111111-1111-4111-8111-111111111111', 'edit', 3, pg_temp.edit_values('outsider')),
+          '28000', '190 a member of another organisation cannot take this one''s scope');
+select is(pg_temp.stored('edit'), 'draft|3|third', '191 none of 186 to 190 changed the draft');
+
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a4';
+insert into pg_temp.drafts (tag, result) values
+  ('edit_reader', pg_temp.try_draft('11111111-1111-4111-8111-111111111111'::uuid,
+                                    '80000000-0000-4000-8000-000000000677'::uuid, 'v677', pg_temp.edit_values('before')));
+select is(pg_temp.try_update('11111111-1111-4111-8111-111111111111', 'edit_reader', 1, pg_temp.edit_values('after'))
+          || '|' || pg_temp.try_submit_v2('11111111-1111-4111-8111-111111111111', 'edit_reader', 2)
+          || '|' || pg_temp.stored('edit_reader'),
+          '2|42501|draft|2|after', '192 when the submit is refused, the draft keeps the new edits');
+
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
+select is(pg_temp.try_submit_v2('11111111-1111-4111-8111-111111111111', 'edit', 3),
+          (select result from pg_temp.drafts where tag = 'edit'), '193 the author submits the revision they had open');
+select is((select count(*)::int from public.list_form_drafts_v2('11111111-1111-4111-8111-111111111111', null) as d
+            where d.id = (select result::uuid from pg_temp.drafts where tag = 'edit')), 0,
+          '194 and no draft is left behind');
+select is(pg_temp.try_update('11111111-1111-4111-8111-111111111111', 'edit', 3, pg_temp.edit_values('late'))
+          || '|' || pg_temp.try_submit_v2('11111111-1111-4111-8111-111111111111', 'edit', 3)
+          || '|' || pg_temp.stored('edit'),
+          '22023|22023|submitted|3|third', '195 a submitted row can be neither saved nor submitted again');
+reset role;
+select is((select count(*) || '|' || max(v.payload -> 'values' ->> 'airframe_check')
+             from public.source_versions v
+            where v.payload ->> 'submission_id' = (select result from pg_temp.drafts where tag = 'edit')),
+          '1|third', '196 one record was captured, with the latest values');
+
+-- The guard, under the table owner: no RPC reaches these.
+create function pg_temp.try_raw_edit(p_tag text, p_set text) returns text language plpgsql as $fn$
+begin
+  execute format('update public.form_submissions set %s where id = %L', p_set,
+                 (select result from pg_temp.drafts where tag = p_tag));
+  return 'changed';
+exception when others then
+  return sqlstate;
+end;
+$fn$;
+select is(pg_temp.try_raw_edit('edit_reader', 'values_json = ''{}''')
+          || '|' || pg_temp.try_raw_edit('edit_reader', 'values_json = ''{}'', revision = revision + 2')
+          || '|' || pg_temp.try_raw_edit('edit_reader', 'revision = revision - 1'),
+          '23514|23514|23514', '197 the values of a draft change only with its next revision');
+select is(pg_temp.try_raw_edit('edit_reader', 'created_by = ''00000000-0000-4000-8000-0000000000a1''')
+          || '|' || pg_temp.try_raw_edit('edit_reader', format('supersedes_submission_id = %L',
+                      (select result from pg_temp.drafts where tag = 'edit'))),
+          '23514|23514', '198 its author and its correction link do not change');
+
+-- A project that the author has left, then a version that has closed.
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a4';
+insert into pg_temp.drafts (tag, result) values
+  ('edit_site_a', pg_temp.try_draft('11111111-1111-4111-8111-111111111111'::uuid,
+                                    '80000000-0000-4000-8000-000000000678'::uuid, 'v677',
+                                    '{"location": "grid", "observation": "note"}'::jsonb));
+reset role;
+delete from public.project_memberships where user_id = '00000000-0000-4000-8000-0000000000a4';
+set local role authenticated;
+select is(pg_temp.try_update('11111111-1111-4111-8111-111111111111', 'edit_site_a', 1,
+                             '{"location": "grid", "observation": "changed"}'::jsonb),
+          '42501', '199 a draft of a project that the author has left cannot be saved');
+reset role;
+update public.form_templates set status = 'retired' where id = '80000000-0000-4000-8000-000000000677';
+set local role authenticated;
+select is(pg_temp.try_update('11111111-1111-4111-8111-111111111111', 'edit_reader', 2, pg_temp.edit_values('closed'))
+          || '|' || pg_temp.stored('edit_reader'),
+          '22023|draft|2|after', '200 a draft on a closed template version is refused');
+reset role;
 
 select * from finish();
 rollback;
