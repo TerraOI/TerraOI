@@ -211,7 +211,10 @@ describe("unbound bindings fail closed on every guarded sign-in endpoint (T-102,
         const base = guardPorts(broken, dialed);
         const ports: MagicLinkRequestPorts = {
           ...base,
-          sendMagicLink: async () => base.dial("sendMagicLink"),
+          sendMagicLink: async () => {
+            base.dial("sendMagicLink");
+            return "accepted";
+          },
         };
         return handleMagicLinkRequest({ request, ports });
       },
@@ -410,6 +413,7 @@ describe("a registered host whose organisation is not active gets a bare 404 (T-
           ...notActivePorts(status, calls),
           sendMagicLink: async () => {
             calls.dialed.push("sendMagicLink");
+            return "accepted";
           },
         };
         return handleMagicLinkRequest({ request: await formPost("/auth/magic-link", { email: "owner1@company1.test" }), ports });
@@ -572,7 +576,10 @@ describe("sign-in posts from another site are refused on every sign-in method (#
     findMembership: async () => null,
     redeemInvitation: async () => "not_found",
     revokeUserSessions: async () => true,
-    sendMagicLink: async () => void (await record("sendMagicLink")),
+    sendMagicLink: async () => {
+      await record("sendMagicLink");
+      return "accepted";
+    },
     sendPasswordRecovery: async () => {
       await record("sendPasswordRecovery");
       return "accepted";

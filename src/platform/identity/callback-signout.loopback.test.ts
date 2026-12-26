@@ -82,6 +82,7 @@ const ports: MagicLinkRequestPorts & MagicLinkCallbackPorts & LoginViewPorts = {
     const code = `synthetic-code-${mailbox.length + 1}`;
     codes.set(code, { email, codeVerifier });
     mailbox.push({ to: email, link: `${redirectTo}&code=${code}` });
+    return "accepted";
   },
   exchangeLoginCode: async ({ code, codeVerifier }) => {
     const issued = codes.get(code);

@@ -104,7 +104,7 @@ line; pgTAP runs only in CI's `database` job. Both green on main `c39211aa` ([ru
       — cookie: `complete-magic-link.test.ts:527` (`host_mismatch` on company2),
       `login-view.test.ts:263`; callback: `complete-magic-link.test.ts:223` (no exchange, no session)
 - [x] negative: a `POST` without a matching `Origin` and valid CSRF token is rejected
-      — `request-magic-link.test.ts:144` (no `Origin`), `:157` (another origin), `:178` (missing, forged,
+      — `request-magic-link.test.ts:147` (no `Origin`), `:160` (another origin), `:181` (missing, forged,
       foreign-host or expired CSRF token)
 - [x] negative: an invite bound to `user@example.test` cannot be claimed by `User@Example.test`
       bypassing normalization, and cannot be redeemed on another tenant
@@ -115,8 +115,10 @@ line; pgTAP runs only in CI's `database` job. Both green on main `c39211aa` ([ru
 - [x] failure: expired / already-used magic link → safe error, no session, no tenant data;
       rate-limited request does not leak whether the address is invited
       — `complete-magic-link.test.ts:274` (no session, no membership read), `:297` (expired, used,
-      refused and foreign links get one answer); `request-magic-link.test.ts:246` (an invited address and
-      a stranger are answered identically, rate limited or not)
+      refused and foreign links get one answer); `request-magic-link.test.ts:249` (an invited address and
+      a stranger are answered identically, rate limited or not);
+      `request-magic-link.loopback.test.ts:140`, `:155` (Supabase's own 429 gets the same answer as a 200, by the
+      owner's decision of 2026-12-25, [#991](https://github.com/TerraOI/TerraOI/issues/991))
 
 ## Done evidence
 `pnpm verify`, `pnpm db:test` (pgTAP for the membership/invite constraints), staging: sign in as

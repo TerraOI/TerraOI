@@ -45,6 +45,7 @@ function harness(): Harness {
     sendMagicLink: async (call) => {
       if (state.sendFails) throw new Error("provider unavailable");
       state.sent.push(call);
+      return "accepted";
     },
   };
   return state;
