@@ -30,6 +30,10 @@ Plan refs: §7.2 steps 7–9, §7.5 (revocation within 60 s), §6.2, §16 (tenan
 - `write_chunks_v1` refuses this one case with `TR001`. Every other refusal of the chunks still ends as `quality_failed`.
 - The worker releases the job as `class_raised`, which uses up the attempt. The next try reads the new class.
 
+[#631 ruling](https://github.com/TerraOI/TerraOI/issues/631) (2026-12-23): a reviewer cannot approve or publish a version that is not newer than the current one.
+- The reviewer sees "A newer version is already published." and can still reject it. The older version is not marked `superseded`.
+- A reviewer publish writes `knowledge.source_version.published` with `policy: "reviewer_publish"`. Publishing the current version again writes none.
+
 [#688 ruling](https://github.com/TerraOI/TerraOI/issues/688) (2026-12-23): `revoke_source_v1` takes its locks in the workers' order.
 - It checks the permission and the project audience without a lock. Then it locks the open jobs in id order, the source and the versions, and checks the source's state and the audience again.
 - The request path runs a revoke once more on `40P01` only. If the retry fails too, the reviewer is told that the source was not revoked.
