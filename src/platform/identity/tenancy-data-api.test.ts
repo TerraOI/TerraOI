@@ -228,6 +228,31 @@ describe("the invite claim is redeem_invitation_v1 as the signed-in user", () =>
   });
 });
 
+describe("a member's own display name (#878)", () => {
+  it("reads and saves as the signed-in user, and names nobody", async () => {
+    const read = harness(json(true, 200, "null"));
+    await expect(read.api.ownDisplayName(ORG, TOKEN)).resolves.toBeNull();
+    const save = harness(json(true, 200, JSON.stringify("saved")));
+    await expect(save.api.saveOwnDisplayName(ORG, TOKEN, "Ana Synthetic")).resolves.toBe("saved");
+    const [readCall, saveCall] = [read.calls[0], save.calls[0]];
+    expect(readCall?.url).toBe(`${BASE}/rest/v1/rpc/own_display_name_v1`);
+    expect(saveCall?.url).toBe(`${BASE}/rest/v1/rpc/set_own_display_name_v1`);
+    expect([readCall?.headers.authorization, saveCall?.headers.authorization]).toEqual([`Bearer ${TOKEN}`, `Bearer ${TOKEN}`]);
+    expect(JSON.parse(String(readCall?.body))).toEqual({ p_organisation_id: ORG });
+    expect(JSON.parse(String(saveCall?.body))).toEqual({ p_organisation_id: ORG, p_display_name: "Ana Synthetic" });
+  });
+
+  it("an answer it cannot read is backend_failure, never \"no name\" or \"saved\"", async () => {
+    for (const body of ["", "[]", '""', "{}", "<html>gateway</html>"]) {
+      const { api } = harness(json(true, 200, body));
+      await expect(api.ownDisplayName(ORG, TOKEN)).rejects.toMatchObject({ kind: "backend_failure" });
+      await expect(api.saveOwnDisplayName(ORG, TOKEN, "Ana")).rejects.toMatchObject({ kind: "backend_failure" });
+    }
+    const denied = harness(json(false, 403, JSON.stringify({ code: "28000" })));
+    await expect(denied.api.saveOwnDisplayName(ORG, TOKEN, "Ana")).rejects.toMatchObject({ kind: "tenancy" });
+  });
+});
+
 describe("the Entra issuer read is keyed on the routed host (#185, ADR-0003 §3b)", () => {
   const HOST = "company1.terraoi.app";
   const ISSUER = "6f1e0000-0000-4000-8000-0000000000aa";

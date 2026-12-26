@@ -226,6 +226,7 @@ describe("TenantShell workspace links (#658, plan §9.1)", () => {
     ["Add a document", "/knowledge/upload"],
     ["Review documents", "/knowledge/review"],
     ["Admin", "/admin"],
+    ["Your account", "/account"],
   ];
   const shell = () => (
     <TenantShell brand={company1Customer}>

@@ -6,6 +6,7 @@ import type { AccessRecord, TenancyStore } from "@/platform/tenancy/resolve-tena
 import type { MagicLinkCallbackPorts } from "./complete-magic-link";
 import type { EntraStartPorts } from "./entra-linking";
 import type { LoginViewPorts } from "./login-view";
+import type { DisplayNamePorts } from "./display-name";
 import type { PasswordResetPorts } from "./password-reset";
 import type { PasswordSignInPorts } from "./password-signin";
 import type { MagicLinkRequestPorts } from "./request-magic-link";
@@ -64,6 +65,7 @@ export interface IdentityPorts
   extends MagicLinkRequestPorts,
     MagicLinkCallbackPorts,
     PasswordSignInPorts,
+    DisplayNamePorts,
     PasswordResetPorts,
     SetPasswordPorts,
     EntraStartPorts,
@@ -336,6 +338,14 @@ export function buildIdentityPorts(
     redeemInvitation: async ({ organisationId, accessToken, invitationToken }) => {
       if (tenancy === null) throw new Error("SUPABASE_URL and SUPABASE_ANON_KEY bindings are required");
       return tenancy.redeemInvitation(organisationId, accessToken, invitationToken);
+    },
+    ownDisplayName: async ({ organisationId, accessToken }) => {
+      if (tenancy === null) throw new Error("SUPABASE_URL and SUPABASE_ANON_KEY bindings are required");
+      return tenancy.ownDisplayName(organisationId, accessToken);
+    },
+    saveOwnDisplayName: async ({ organisationId, accessToken, displayName }) => {
+      if (tenancy === null) throw new Error("SUPABASE_URL and SUPABASE_ANON_KEY bindings are required");
+      return tenancy.saveOwnDisplayName(organisationId, accessToken, displayName);
     },
     sessionStore: () => sessionStore,
     ...(revokeUserSessions === null ? {} : { revokeUserSessions }),

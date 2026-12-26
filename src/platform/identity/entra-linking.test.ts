@@ -291,7 +291,7 @@ describe("the Entra leg of GET /auth/callback", () => {
   it("links an Entra sign-in to the invited row: one identity, one membership, one session", async () => {
     const { response, h } = await callback();
     expect(response.status).toBe(303);
-    expect(locationOf(response).pathname).toBe("/");
+    expect(locationOf(response).href).toBe(`https://${HOST_A}/account?joined=1`);
     expect(locationOf(response).host).toBe(HOST_A);
 
     // The claim names the host's organization and carries the identity's own token: the database reads
@@ -583,7 +583,7 @@ describe("handleEntraSignInRequest (POST /auth/entra)", () => {
     });
     expect(h.exchanges).toHaveLength(1);
     expect(h.policyReads).toHaveLength(1);
-    expect(locationOf(response).pathname).toBe("/");
+    expect(locationOf(response).href).toBe(`https://${HOST_A}/account?joined=1`);
     expect(sessionCookieOf(response)).not.toBe("");
   });
 
