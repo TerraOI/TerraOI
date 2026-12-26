@@ -211,6 +211,7 @@ One file per packet under `supabase/tests/database/`. Claim a new number in the 
 | 162 | `162_joined_models` | T-114 ([#919](https://github.com/TerraOI/TerraOI/issues/919); a question about one model finds a passage that writes two models joined) |
 | 165 | `165_raise_stored_answers` | T-213 ([#938](https://github.com/TerraOI/TerraOI/issues/938); a class raise also raises the stored answers that cite the raised documents) |
 | 166 | `166_raise_during_answer` | T-213 ([#938](https://github.com/TerraOI/TerraOI/issues/938); two sessions at once: an answer completed beside a class raise) |
+| 170 | `170_template_guard` | T-301 ([#686](https://github.com/TerraOI/TerraOI/issues/686); the database refuses every form template that the app refuses, from one shared list) |
 
 Five pgTAP traps, the first two of which each cost [#149](https://github.com/TerraOI/TerraOI/pull/149) a full CI round, written down so they stop being tribal knowledge:
 
