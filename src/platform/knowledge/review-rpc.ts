@@ -42,6 +42,7 @@ export type ReviewRpcFailureKind =
   | "tenancy"
   | "constraint"
   | "rejected"
+  | "newer_version"
   | "backend_failure"
   | "not_configured";
 
@@ -62,6 +63,7 @@ export const SAFE_REVIEW_RPC_MESSAGE: Record<ReviewRpcFailureKind, string> = {
   constraint:
     "That change could not be applied. The target may not exist in this workspace.",
   rejected: "The change could not be applied. It may already have been made.",
+  newer_version: "A newer version is already published.",
   backend_failure: "The service is temporarily unavailable. Please try again.",
   not_configured: "The service is temporarily unavailable. Please try again.",
 };
@@ -120,6 +122,14 @@ function mapTenantRpcFailure(failure: TenantRpcFailure): ReviewRpcFailure {
           ok: false,
           kind: "constraint",
           message: SAFE_REVIEW_RPC_MESSAGE.constraint,
+        };
+      }
+      // Approve and publish raise 22023 for several refusals and name this one in DETAIL (#631).
+      if (failure.sqlstate === "22023" && failure.detail === "newer_version") {
+        return {
+          ok: false,
+          kind: "newer_version",
+          message: SAFE_REVIEW_RPC_MESSAGE.newer_version,
         };
       }
       return mapBackendFailure(failure.reason);
