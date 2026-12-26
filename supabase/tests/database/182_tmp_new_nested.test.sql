@@ -1,11 +1,21 @@
 -- T-302 / #938 (a): an approved note is found, shown or cited only while the reader can read every version it
 -- cites, and while the note's class is no lower than theirs. Slot 142 (COORDINATION.md §6b).
 -- Every fixture row is synthetic.
+vacuum (analyze) public.knowledge_submissions;
+vacuum (analyze) public.source_versions;
+vacuum (analyze) public.knowledge_sources;
+vacuum (analyze) public.knowledge_chunks;
+vacuum (analyze) public.knowledge_collections;
 begin;
 create extension if not exists pgtap with schema extensions;
 
 select plan(29);
-
+set local enable_hashjoin = off;
+set local enable_mergejoin = off;
+set local enable_memoize = off;
+set local enable_material = off;
+set local enable_indexscan = off;
+set local enable_bitmapscan = off;
 
 create temporary table fx (name text primary key, submission_id uuid, source_id uuid, version_id uuid, chunk_id uuid,
                                   object_ref text)
@@ -261,7 +271,7 @@ select is(pg_temp.own_text('cites-the-note'), 'Synthetic kestrelnine note cites-
   '20 the author still sees their own submission of a hidden note (ADR-0017 decision 7)');
 
 
-do $say$ begin raise warning 'PROBE a_new_natural tests 1-20 done at % s', round(extract(epoch from clock_timestamp() - now())::numeric, 1); end $say$;
+do $say$ begin raise warning 'PROBE new_nested tests 1-20 done at % s', round(extract(epoch from clock_timestamp() - now())::numeric, 1); end $say$;
 -- ---- 21-22 many notes that cite each other
 -- Each of 24 notes cites all the earlier ones. A check that walks every path visits 2^23 of them.
 do $$
@@ -275,11 +285,11 @@ begin
 end;
 $$;
 
-do $say$ begin raise warning 'PROBE a_new_natural chain built at % s', round(extract(epoch from clock_timestamp() - now())::numeric, 1); end $say$;
+do $say$ begin raise warning 'PROBE new_nested chain built at % s', round(extract(epoch from clock_timestamp() - now())::numeric, 1); end $say$;
 set local statement_timeout = '30s';
 select is(pg_temp.seen_by('a2', 'chain-24'), 'all', '21 notes that cite each other are checked once each');
 set local statement_timeout = 0;
-do $say$ begin raise warning 'PROBE a_new_natural test 21 done at % s', round(extract(epoch from clock_timestamp() - now())::numeric, 1); end $say$;
+do $say$ begin raise warning 'PROBE new_nested test 21 done at % s', round(extract(epoch from clock_timestamp() - now())::numeric, 1); end $say$;
 
 update public.source_versions set state = 'revoked' where id = (select version_id from fx where name = 'kept');
 select is(pg_temp.seen_by('a2', 'chain-24'), '-', '22 and the last one is hidden with the one document behind them');
