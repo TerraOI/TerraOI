@@ -45,6 +45,16 @@ describe("parseTenantBrand: the positive path", () => {
   });
 });
 
+describe("parseTenantBrand: a support link at the length limit (#685, pgTAP 026 57-58)", () => {
+  const atLimit = `https://company1.example/${"a".repeat(375)}`;
+
+  it("loads one of 400 characters, and one of 401 costs the tenant its whole brand", () => {
+    expect(atLimit).toHaveLength(400);
+    expect(parseTenantBrand("company1.terraoi.app", source({ supportUrl: atLimit })).ok).toBe(true);
+    expect(parseTenantBrand("company1.terraoi.app", source({ supportUrl: `${atLimit}a` })).ok).toBe(false);
+  });
+});
+
 describe("parseTenantBrand: what it refuses", () => {
   it("refuses a tenant choosing terraoi mode (plan §5.1: terraoi is for platform-owned surfaces)", () => {
     const parsed = parseTenantBrand("company1.terraoi.app", source({ mode: "terraoi" }));
