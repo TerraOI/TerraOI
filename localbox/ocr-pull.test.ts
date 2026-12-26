@@ -185,6 +185,7 @@ function depsOf(options: {
     env: {
       TOI_JOB_API_BASE_URL: options.baseUrl ?? jobApiOrigin,
       TOI_WORKER_TOKEN: WORKER_TOKEN,
+      TOI_OBJECT_ORIGIN: objectOrigin,
     },
     extractor: options.extractor ?? {
       async extract() {
@@ -458,6 +459,7 @@ describe("localbox/ocr-pull.ts — the tenant box (plan §13, F32, ADR-0011)", (
       env: {
         TOI_JOB_API_BASE_URL: jobApiOrigin,
         TOI_WORKER_TOKEN: WORKER_TOKEN,
+        TOI_OBJECT_ORIGIN: objectOrigin,
       },
       extractor: resolveBoxExtractor({ commandFromEnv: () => undefined }),
     });
@@ -474,6 +476,7 @@ describe("localbox/ocr-pull.ts — the tenant box (plan §13, F32, ADR-0011)", (
       env: {
         TOI_JOB_API_BASE_URL: jobApiOrigin,
         TOI_WORKER_TOKEN: WORKER_TOKEN,
+        TOI_OBJECT_ORIGIN: objectOrigin,
       },
       extractor: asPullLoopExtractor(createFixedBoxExtractor({ ok: true, artifacts: ONE_ARTIFACT })),
     });
@@ -524,7 +527,7 @@ describe("localbox/ocr-pull.ts — the tenant box (plan §13, F32, ADR-0011)", (
     // plan §13 says the tunnel URL is installed per box). So an unconfigured worker refuses to start.
     const events: BoxEvent[] = [];
     const deps = createBoxWorkerDeps({
-      env: { TOI_WORKER_TOKEN: WORKER_TOKEN },
+      env: { TOI_WORKER_TOKEN: WORKER_TOKEN, TOI_OBJECT_ORIGIN: objectOrigin },
       extractor: { async extract() { return { outcome: "extracted", artifacts: ONE_ARTIFACT }; } },
       log: (event) => events.push(event),
     });

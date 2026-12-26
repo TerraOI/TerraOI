@@ -200,10 +200,11 @@ export type BoxObjectBytes =
 
 export type BoxByteReader = (url: string, maxBytes: number) => Promise<BoxObjectBytes>;
 
-/** The box's own configuration: a base URL and a credential. No key for storage, and no database. */
+/** The box's own configuration: a base URL, a credential and the origin documents come from. No key for storage, and no database. */
 export interface BoxWorkerEnv {
   TOI_JOB_API_BASE_URL?: string | undefined;
   TOI_WORKER_TOKEN?: string | undefined;
+  TOI_OBJECT_ORIGIN?: string | undefined;
 }
 
 export interface BoxWorkerDeps {
@@ -220,7 +221,7 @@ export interface BoxWorkerDeps {
 /** Closed, structured events. No URL, no credential, no object path, no document words. */
 export type BoxEvent =
   | { kind: "credential_unavailable" }
-  /** This box has no tunnel base or no credential: an install problem, not a queue condition. */
+  /** This box has no tunnel base, no credential or no valid object origin: an install problem, not a queue condition. */
   | { kind: "configuration_missing" }
   | { kind: "no_work" }
   | { kind: "leased"; jobId: string; attempt: number; dataClass: DataClass }
@@ -246,7 +247,7 @@ export type BoxEvent =
 
 export type IterationOutcome =
   | { action: "credential_missing" }
-  /** No base URL installed, or no credential: a human must fix the box, not the queue. */
+  /** No base URL, credential or valid object origin installed: a human must fix the box, not the queue. */
   | { action: "configuration_missing" }
   | { action: "no_work" }
   | { action: "lease_row_rejected" }
@@ -293,14 +294,40 @@ function isUuid(value: string | undefined): value is string {
   return typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
 }
 
+/** `https`, or `http` on this machine: the only addresses a document may come from. */
+function isHttpsOrLoopback(url: URL): boolean {
+  return url.protocol === "https:" || (url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname));
+}
+
+/**
+ * `TOI_OBJECT_ORIGIN` as an origin, or undefined when it is not exactly one (#645). It must already be
+ * written the way the URL parser writes an origin; one trailing slash is allowed. That refuses a path,
+ * query, fragment, user info, upper case and a default port without a rule for each.
+ */
+export function parseObjectOrigin(raw: string): string | undefined {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return undefined;
+  }
+  if (!isHttpsOrLoopback(url)) return undefined;
+  return raw === url.origin || raw === `${url.origin}/` ? url.origin : undefined;
+}
+
 /**
  * The URL hand-off, checked on the receiving side. ADR-0011 put the mint on the extraction
  * deployment; the box cannot audit that deployment's secret, but it can refuse a hand-off that does
  * not look like one: a URL that is not a plain GET target, one that carries credentials of its own,
  * one that claims a lifetime longer than the lease that produced it, or one that points back at the
- * job API — the byte-proxying shape ADR-0011 explicitly rejected.
+ * job API — the byte-proxying shape ADR-0011 explicitly rejected. It must also be on the one origin this
+ * box is set to, so a wrong answer cannot send the box to another host or into the customer's network (#645).
  */
-export function objectUrlIsUsable(raw: string, jobApiOrigin: string, expiresInSeconds: number | undefined): boolean {
+export function objectUrlIsUsable(
+  raw: string,
+  origins: { jobApi: string; object: string | undefined },
+  expiresInSeconds: number | undefined,
+): boolean {
   if (typeof raw !== "string" || raw.length === 0) return false;
   if (expiresInSeconds !== undefined && !(expiresInSeconds > 0 && expiresInSeconds <= MAX_OBJECT_URL_SECONDS)) return false;
   let url: URL;
@@ -311,10 +338,10 @@ export function objectUrlIsUsable(raw: string, jobApiOrigin: string, expiresInSe
   }
   if (url.username.length > 0 || url.password.length > 0) return false;
   if (url.hash.length > 0) return false;
-  const loopback = url.protocol === "http:" && (url.hostname === "127.0.0.1" || url.hostname === "localhost" || url.hostname === "[::1]");
-  if (url.protocol !== "https:" && !loopback) return false;
-  if (url.origin === jobApiOrigin) return false;
-  return true;
+  // Not redundant: a `blob:` address reports the origin of the address inside it.
+  if (!isHttpsOrLoopback(url)) return false;
+  if (url.origin === origins.jobApi) return false;
+  return url.origin === origins.object;
 }
 
 /**
@@ -391,6 +418,8 @@ export function createBoxByteReader(options: { fetchImpl?: FetchImpl; timeoutMs?
  */
 export function createHttpBoxJobApi(options: {
   baseUrl: string;
+  /** From `parseObjectOrigin`. Undefined means not configured, and then nothing is sent at all. */
+  objectOrigin: string | undefined;
   fetchImpl?: FetchImpl;
   timeoutMs?: number;
 }): BoxJobApiPort {
@@ -405,7 +434,7 @@ export function createHttpBoxJobApi(options: {
   }
 
   async function post(path: string, credential: string, payload: Record<string, unknown>): Promise<Record<string, unknown>> {
-    if (base.length === 0 || credential.length === 0) {
+    if (base.length === 0 || credential.length === 0 || options.objectOrigin === undefined) {
       // **No default host, on purpose.** The tunnel base is a per-install setting (plan §13), and no
       // merged decision owns a platform API hostname: the host resolver classifies *every* other name
       // under the platform domain as a tenant (`src/platform/tenancy/host.ts:51-55`), so an
@@ -529,7 +558,7 @@ export function createHttpBoxJobApi(options: {
       const url = stringOf(answer, "url");
       if (url === undefined) throw new JobApiTransportError("malformed");
       const expiresInSeconds = numberOf(answer, "expiresInSeconds");
-      if (!objectUrlIsUsable(url, jobApiOrigin, expiresInSeconds)) {
+      if (!objectUrlIsUsable(url, { jobApi: jobApiOrigin, object: options.objectOrigin }, expiresInSeconds)) {
         // Refused locally, and the kind is all anyone may say about it: the detail *is* the URL.
         throw new JobApiTransportError("url_refused");
       }
@@ -654,6 +683,7 @@ export function createBoxWorkerDeps(options: {
     // from a response. An empty base makes every call fail as `network` before any credential moves.
     jobApi: createHttpBoxJobApi({
       baseUrl,
+      objectOrigin: parseObjectOrigin(env.TOI_OBJECT_ORIGIN ?? ""),
       ...(options.fetchImpl === undefined ? {} : { fetchImpl: options.fetchImpl }),
     }),
     credential: options.credential ?? (() => env.TOI_WORKER_TOKEN),
@@ -829,8 +859,8 @@ export async function runBoxPullIteration(deps: BoxWorkerDeps): Promise<Iteratio
   } catch (cause) {
     if (cause instanceof JobApiTransportError) {
       if (cause.kind === "not_configured") {
-        // A box with no tunnel base or no credential does not poll: it stops and says which. This is
-        // the fail-closed answer to an uninstalled worker — no default host is reachable from here.
+        // A box with a missing or invalid setting does not poll: it stops. This is the fail-closed
+        // answer to an uninstalled worker — no default host is reachable from here.
         deps.log({ kind: "configuration_missing" });
         return { action: "configuration_missing" };
       }
