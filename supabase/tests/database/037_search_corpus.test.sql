@@ -1306,8 +1306,8 @@ reset role;
 select is((select result from t_out where case_name = 'w_budget'), '114/6',
   '110 the candidate budget still caps the text lane, and it keeps the passages with the most question words');
 
-select is((select result from t_out where case_name = 'w_slash'), '117,129 119 129',
-  '111 identifiers joined by a slash are found where the passage writes them joined, and each part is still found alone; IP55/IP68 does not find IP55/IP67');
+select is((select result from t_out where case_name = 'w_slash'), '117,129 119 117,129',
+  '111 identifiers joined by a slash are found where the passage writes them joined, and each part alone too (#919): IP55/IP68 names IP55, so it finds both passages that hold it');
 
 select is((select result from t_out where case_name = 'w_dot'), '118 no_accessible_evidence',
   '112 an identifier joined by a dot is found, and DJI.P2 does not find DJI.P1');
