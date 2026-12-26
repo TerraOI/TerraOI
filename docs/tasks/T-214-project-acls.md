@@ -15,10 +15,11 @@ These supersede anything below that disagrees.
   active project's members, whatever its bindings. On a tenant-wide collection, bindings restrict the
   audience to the bound projects. `authorize_source_access_v1` and `search_corpus_v1` therefore always
   agree (F08: one decision). A true union would need `knowledge_collections_scoped_read` widened as well.
-- **Collection metadata after archive:** `knowledge_collections_scoped_read` keeps its own inline
-  predicate with no archived check. A member can still list an archived project's collection *row*
-  (name, key, data class), but `collection_is_readable`, `source_is_readable` and retrieval all
-  refuse its content (060 tests 13, 14, 31, 32). Hiding the row too belongs with the archive UI in T-202 PR-2.
+- **An archived project is invisible and closed** ([#630](https://github.com/TerraOI/TerraOI/issues/630), owner,
+  2026-12-24; replaces the earlier note that its collection rows stay listed). `is_project_member` is true only for
+  an active project, and every place that accepts a project open to the whole organization asks for an active one
+  itself. Nothing is deleted, and restoring gives the access back. pgTAP `183`. Whoever adds archiving also
+  builds the tenant admin's list of archived projects: `projects_scoped_read` hides them from everyone.
 - **Binding writes:** no write path exists in PR-1 (insert, update and delete are revoked, and there is no RPC).
   `bind_source_to_project_v1` lands in T-214 PR-2 with the admin UI. Until then, 060's owner-side
   inserts are the only writers.

@@ -1778,6 +1778,9 @@ isOneToOne: false
 "own_display_name_v1":
 { Args: { "p_organisation_id": string }; Returns: string
                            },
+"project_is_active":
+{ Args: { "p_project_id": string }; Returns: boolean
+                           },
 "publish_knowledge_version_v1":
 { Args: { "p_organisation_id": string,"p_source_version_id": string }; Returns: string
                            },
