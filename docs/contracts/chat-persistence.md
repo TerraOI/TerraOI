@@ -16,7 +16,7 @@ transport (Round-1 D1) is T-104b, which the owner postponed until after M1
 ## The four tables and who writes them
 
 `conversations`, `messages`, `agent_runs`, `agent_run_evidence`. Every write goes through one of the
-seven `chat_*_v1` RPCs this migration creates; `authenticated` holds **no** INSERT/UPDATE/DELETE on any
+seven `chat_*` RPCs that `store.ts` names; `authenticated` holds **no** INSERT/UPDATE/DELETE on any
 of the four, so there is no path that skips the checks (FAQ-0004). Each RPC takes
 `p_organisation_id` as its first argument and opens with
 `perform public.set_tenant_scope(p_organisation_id);` (FAQ-0011, #163): one PostgREST request is one

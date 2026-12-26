@@ -448,6 +448,19 @@ describe("an expert the employee may not use", () => {
     expect(result.runDepsCalls()).toBe(0);
   });
 
+  it("a follow-up without a project is out of scope when the stored one is no longer permitted (#680)", async () => {
+    const store = new RecordingStore();
+    store.answers.ensureConversation = { ok: true, value: { id: CONVERSATION_ID, projectId: "41000000-0000-4000-8000-000000000001" } };
+    const h = httpHarness({
+      store,
+      session: async () => ({ ok: true as const, context: contextFor({ permittedProjectIds: [] }), accessToken: USER_ACCESS_TOKEN }),
+    });
+    const result = await h.ask(body());
+    expect(result.status).toBe(403);
+    expect(result.json).toEqual({ error: "out_of_scope", message: "That question is outside what this assistant covers for you." });
+    expect(store.calls.map((call) => call.name)).toEqual(["ensureConversation"]);
+  });
+
   it("a member with no permitted services cannot ask at all (fail closed, #175)", async () => {
     const h = httpHarness({
       session: async () => ({ ok: true as const, context: contextFor({ permittedServiceKeys: [] }), accessToken: USER_ACCESS_TOKEN }),

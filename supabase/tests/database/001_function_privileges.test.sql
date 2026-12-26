@@ -239,6 +239,9 @@ select is_empty($$
            ('public.add_project_member_v1(uuid, uuid, uuid)'::regprocedure),
            ('public.remove_project_member_v1(uuid, uuid, uuid)'::regprocedure),
            ('public.chat_ensure_conversation_v1(uuid, uuid, text, uuid)'::regprocedure),
+           -- #680 (`20261226010000_conversation_stored_project.sql`): v1 plus the stored project. SECURITY
+           -- INVOKER, `p_organisation_id` first. 035.
+           ('public.chat_ensure_conversation_v2(uuid, uuid, text, uuid)'::regprocedure),
            ('public.chat_append_user_message_v1(uuid, uuid, text, text, text)'::regprocedure),
            ('public.chat_start_run_v1(uuid, uuid, uuid, text, text, uuid, text)'::regprocedure),
            ('public.chat_complete_run_v1(uuid, uuid, jsonb)'::regprocedure),

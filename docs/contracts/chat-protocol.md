@@ -28,6 +28,22 @@ generic no-access response, never by disclosing that the project exists (§8.2).
 from the same context; the client never sends a list. Checking it is not optional: the retrieval
 lane trusts the context, not the request.
 
+**A conversation keeps the project it started with, or none** ([#680](https://github.com/TerraOI/TerraOI/issues/680),
+owner decision 2026-12-23). The first question fixes it, and the server reads it back from the database on
+every question:
+
+- a follow-up that sends no `projectId` searches only the stored project;
+- a follow-up that names a different project is refused. That includes any project named in a conversation
+  that has none: start a new conversation instead;
+- on every question the person must still be able to see the stored project, and the chosen expert must be
+  allowed for it. The search never becomes wider;
+- a conversation without a project searches every project the employee may see, as a missing `projectId`
+  does above.
+
+Each refusal is 403 `out_of_scope` with the same sentence, before the question is stored, so it does not
+say whether a project exists. The expert belongs to the question, not to the conversation: it may change
+between questions, and each run records its own.
+
 Client-forged assistant/system/tool turns are rejected because `message` is a strict single-user
 object; history is reloaded from authorized server state (F17), never from the transcript.
 
