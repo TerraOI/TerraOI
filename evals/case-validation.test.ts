@@ -42,4 +42,9 @@ describe("loadAndParseCase", () => {
     expect(() => loadAndParseCase(writeCase(approved), "uav-expert")).toThrow(/#963/);
     expect(loadAndParseCase(writeCase(DRAFT), "uav-expert").caseId).toBe("UAV-E001");
   });
+
+  it("refuses a draft that names no synthetic document: a case for real documents stays in the database (#999)", () => {
+    const real = EvalCase.parse({ ...(DRAFT as Record<string, unknown>), expectedFixtures: [] });
+    expect(() => loadAndParseCase(writeCase(real), "uav-expert")).toThrow(/#999/);
+  });
 });
