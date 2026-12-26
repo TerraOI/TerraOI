@@ -5,7 +5,7 @@ import { LOGIN_PATH, loginRedirect, readCappedBody, redirectSameHost, statusOnly
 import { readLiveSessionTokens, tenantFailureForTokenRejection, type TokenRefreshProvider } from "./session";
 import type { SessionStore, TokenCipher } from "./session-store";
 import { hasUsableSecret } from "./signed-token";
-import { MAX_BODY_BYTES, resolveActiveTenantHost, type HostLookupPorts } from "./signin-request";
+import { MAX_BODY_BYTES, reportMisroutedHttp, resolveActiveTenantHost, type HostLookupPorts } from "./signin-request";
 import { isTenancyReadError } from "./tenancy-data-api";
 
 /**
@@ -113,10 +113,18 @@ export async function handleSaveDisplayName(input: DisplayNameInput): Promise<Re
   const tenant = await resolveActiveTenantHost({ request, hostOptions: input.hostOptions, ports });
   if (!tenant.ok) return tenant.response;
   if (request.headers.get("origin") !== `https://${tenant.host}`) return statusOnly(403);
+  // Logged only: a name is saved over http too (#632).
+  reportMisroutedHttp({ request, host: tenant.host, step: "display-name" });
   const contentType = (request.headers.get("content-type") ?? "").split(";")[0]?.trim().toLowerCase();
   if (contentType !== "application/x-www-form-urlencoded") return statusOnly(415);
 
-  const body = await readCappedBody(request, MAX_BODY_BYTES);
+  let body: string | null;
+  try {
+    body = await readCappedBody(request, MAX_BODY_BYTES);
+  } catch {
+    // The body broke off: a bad request that saves nothing (#470).
+    return statusOnly(400);
+  }
   if (body === null) return statusOnly(413);
   const form = new URLSearchParams(body);
 

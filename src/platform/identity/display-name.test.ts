@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { issueCsrfToken, issueSessionCsrfToken } from "./csrf";
 import { buildDisplayNameView, handleSaveDisplayName, type DisplayNamePorts } from "./display-name";
+import { brokenOff } from "./request-fixtures";
 import { issueSession } from "./session";
 import { createTokenCipher, type SessionStore, type StoredSession } from "./session-store";
 import { TenancyReadError } from "./tenancy-data-api";
@@ -90,7 +91,7 @@ async function csrfFor(h: Harness) {
   return (await issueSessionCsrfToken({ host: HOST, secret: SECRET, now: NOW, cookieHeader: h.cookie })) as string;
 }
 
-async function save(
+async function saveRequest(
   h: Harness,
   fields: Record<string, string>,
   options: { origin?: string | null; cookie?: string | null; contentType?: string; method?: string; csrf?: string } = {},
@@ -100,11 +101,11 @@ async function save(
   if (options.cookie !== null) headers.set("cookie", options.cookie ?? h.cookie);
   const method = options.method ?? "POST";
   const body = new URLSearchParams({ csrf_token: options.csrf ?? (await csrfFor(h)), ...fields }).toString();
-  return handleSaveDisplayName({
-    request: new Request(`https://${HOST}/auth/display-name`, { method, headers, ...(method === "GET" ? {} : { body }) }),
-    ports: h.ports,
-  });
+  return new Request(`https://${HOST}/auth/display-name`, { method, headers, ...(method === "GET" ? {} : { body }) });
 }
+
+const save = async (...input: Parameters<typeof saveRequest>) =>
+  handleSaveDisplayName({ request: await saveRequest(...input), ports: input[0].ports });
 
 const to = (path: string) => `https://${HOST}${path}`;
 const locationOf = (result: Awaited<ReturnType<typeof view>>) =>
@@ -207,6 +208,24 @@ describe("handleSaveDisplayName (POST /auth/display-name)", () => {
     expect((await save(h, fields, { contentType: "application/json" })).status).toBe(415);
     expect((await save(h, { display_name: "n".repeat(20_000) })).status).toBe(413);
     expect(h.saves).toEqual([]);
+  });
+
+  it("a body that breaks off is a bare 400 that saves nothing (#470)", async () => {
+    const h = await harness();
+    const response = await handleSaveDisplayName({ request: await brokenOff(await saveRequest(h, { display_name: NAME })), ports: h.ports });
+    expect(response.status).toBe(400);
+    expect(await response.text()).toBe("");
+    expect(h.saves).toEqual([]);
+  });
+
+  // #632: the browser is on https, so only the proxy setting is wrong.
+  it("over http outside development it still saves, and logs the wrong setting", async () => {
+    const h = await harness();
+    const request = await saveRequest(h, { display_name: NAME });
+    const response = await handleSaveDisplayName({ request: new Request(request.url.replace("https:", "http:"), request), ports: h.ports });
+    expect(response.headers.get("location")).toBe(to("/account?outcome=saved"));
+    expect(h.saves).toHaveLength(1);
+    expect(errors.mock.calls).toEqual([["request URL is not https", { host: HOST, step: "display-name" }]]);
   });
 
   it("a signed-out post goes to sign-in and saves nothing", async () => {
