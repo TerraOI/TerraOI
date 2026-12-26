@@ -227,6 +227,48 @@ describe("submission handlers", () => {
     expect(SAFE_SUBMISSION_RPC_MESSAGE.retry_id_reused).not.toMatch(/audience|retry id|22023/i);
   });
 
+  const reviewAgainst = (error: Record<string, unknown>) =>
+    handleReviewSubmission(
+      request(`/api/knowledge/submissions/${SUBMISSION}/review`, { decision: "approve" }),
+      deps({
+        client: createSubmissionRpcClient({
+          postgrestBaseUrl: "https://postgrest.test",
+          publishableKey: "synthetic-publishable-key-not-a-real-key",
+          fetchImpl: async () => Response.json(error, { status: 400 }),
+        }),
+      }),
+      SUBMISSION,
+    );
+
+  it("review answers a live duplicate with 409 identical_note and the fixed text (#683)", async () => {
+    const res = await reviewAgainst({
+      code: "22023",
+      message: "pg: secret-detail",
+      details: "identical_note",
+      hint: null,
+    });
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({
+      error: { code: "identical_note", message: "An identical note is already in this collection." },
+    });
+  });
+
+  it("review keeps every other refusal out of identical_note, whatever its message says (#683)", async () => {
+    for (const error of [
+      { code: "22023", message: "the submission could not be approved", details: null },
+      { code: "22023", message: "an identical note is already in this collection", details: null },
+      { code: "22023", message: "synthetic", details: "retry_id_reused" },
+      { code: "23505", message: "duplicate key value violates unique constraint", details: "Key (x)=(y) already exists." },
+      { code: "23514", message: "synthetic", details: "identical_note" },
+    ]) {
+      const res = await reviewAgainst(error);
+      expect(res.status).toBe(409);
+      expect(await res.json()).toEqual({
+        error: { code: "rejected", message: SAFE_SUBMISSION_RPC_MESSAGE.rejected },
+      });
+    }
+  });
+
   it("create keeps every other refusal out of retry_id_reused (#886)", async () => {
     for (const error of [
       { code: "22023", message: "the named run is not an answered run of this caller (FAQ-0025)", details: null },

@@ -42,6 +42,7 @@ T-302b merged the RPCs that submit, review and withdraw a knowledge submission. 
    - **One answer.** For approve and reject, an unknown id, an unreadable collection and a hidden note all give `P0002`, before the state is checked.
    - **Class of the note.** On approve, the note's class is the highest of its stored class and the classes its cited versions have now. If the collection does not clear it, the approval is refused with `23514` and the note stays open.
    - **Class of the approved version.** It takes the class of its collection, read `for share`, so an approval that meets a class raise stores the new class. `source_versions` refuses an insert below the class of the collection.
+   - **A duplicate** ([ruling on #683](https://github.com/TerraOI/TerraOI/issues/683), 2026-12-23, built in `20261225230000_duplicate_note.sql`). If a live copy of the same text is in the collection, the approval is refused with `22023` and the DETAIL `identical_note`, and the note stays open. The reviewer sees "An identical note is already in this collection." A dead copy (revoked, being deleted, deleted, failed or quarantined) does not block. If the reviewer cannot read the live copy, they get the general error, which does not mention it.
    - **After the approval:** decision 8.
 
 8. **An approved note is read only while its sources are** ([ruling on #938](https://github.com/TerraOI/TerraOI/issues/938), 2026-12-25, part (a)). Built in `20261224190000_note_read_check.sql`.
@@ -53,7 +54,7 @@ T-302b merged the RPCs that submit, review and withdraw a knowledge submission. 
    - **No submission, no note.** A source marked as an approved note with no submission row behind it is hidden, because its citations cannot be checked. So is a note that cites it.
    - **Stored answers:** a raise also raises the class of the answers that cite the raised versions, part (b) of the ruling (`20261225180000_raise_stored_answers.sql`).
    - **Not covered:** an eval case that names a note checks the note itself, not the documents behind it, because part (c) of the ruling leaves `eval_case_sources_current` as it is.
-   - **Known side effects.** An identical note cannot be saved again while a hidden one holds the same text in that collection. A hidden version in `awaiting_review` leaves the review queue.
+   - **Known side effects.** An identical note cannot be approved while a hidden one holds the same text in that collection, and a reviewer who cannot read the hidden one is not told why (decision 7). A hidden version in `awaiting_review` leaves the review queue.
 
 ## Consequences
 
@@ -63,7 +64,7 @@ T-302b merged the RPCs that submit, review and withdraw a knowledge submission. 
 - `src/contracts/database.types.ts` needs regenerating from CI (FAQ-0009). `src/contracts/` changes in no other way.
 - The list makes these visible to reviewers. #673 and #537 are ruled (decision 7); the list does not settle the others:
   - [#673](https://github.com/TerraOI/TerraOI/issues/673): `data_class` is the class stored at submit, until the note is approved. If a cited source was raised since, the list still shows the old class, and approve works out the new one (decision 7).
-  - [#683](https://github.com/TerraOI/TerraOI/issues/683): a duplicate note cannot be approved, so it stays in the queue until someone rejects or withdraws it.
+  - [#683](https://github.com/TerraOI/TerraOI/issues/683): a note whose text is already live in the collection cannot be approved, so it stays in the queue until someone rejects or withdraws it. The reviewer is told so (decision 7). A notice in this queue about an earlier rejected or revoked copy is not built yet.
   - [#535](https://github.com/TerraOI/TerraOI/issues/535): `approved` in the own list does not mean the note is searchable yet.
   - [#537](https://github.com/TerraOI/TerraOI/issues/537): the class shown is the submission's own, which may be lower than its collection's. The approved version takes the collection's class (decision 7).
 

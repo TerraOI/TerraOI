@@ -22,7 +22,7 @@ export type QueueLoad =
   | { ok: false; message: string };
 
 type Decision = "approve" | "reject";
-type Failure = "reason_missing" | "reason_too_long" | "signed_out" | "invalid" | "unverified" | "outage" | "no_access" | "not_found" | "refused";
+type Failure = "reason_missing" | "reason_too_long" | "signed_out" | "invalid" | "unverified" | "outage" | "no_access" | "not_found" | "duplicate" | "refused";
 
 /** After these the queue on screen may be out of date, so it is read again. */
 const STALE: readonly Failure[] = ["no_access", "not_found", "refused"];
@@ -39,6 +39,7 @@ const FAILURE_BY_CODE: Record<string, Failure> = {
   tenancy: "no_access",
   forbidden: "no_access",
   constraint: "not_found",
+  identical_note: "duplicate",
   rejected: "refused",
 };
 
@@ -51,17 +52,18 @@ const FAILURE_MESSAGE: Record<Failure, string> = {
   outage: "The decision could not be confirmed because the service is unavailable. Please try again.",
   no_access: "This decision was not applied. You do not have permission to decide this submission.",
   not_found: "This decision was not applied. The submission could not be found.",
+  duplicate: "An identical note is already in this collection.",
   refused: "This submission could not be rejected. It may already have been decided or withdrawn.",
 };
 
 /**
- * The route gives one code for "already decided", "an identical note exists" (#683) and "the collection
- * does not clear the class", so the message names all three rather than guess.
+ * The route gives one code for "already decided", "the collection does not clear the class" and any other
+ * refusal, so the message names the likely ones rather than guess. A duplicate has its own code (#683).
  */
 const APPROVE_REFUSED =
   "This submission could not be approved. It may already have been decided or withdrawn. If it stays in " +
-  "this list, an identical note may already be in the collection, or the collection may not accept its " +
-  "data class. You can then reject it.";
+  "this list, it cannot be added as it is: for example, the collection may not accept its data class. " +
+  "You can then reject it.";
 
 const GONE =
   "This submission is no longer in your review queue. It may have been decided (by someone else, or by " +

@@ -97,7 +97,7 @@ export type TenancySqlState = (typeof TENANCY_SQLSTATES)[number];
  * The DETAIL tokens let through, for an RPC that raises one SQLSTATE for several refusals. A closed
  * list compared whole: any other DETAIL is database text and is dropped.
  */
-const REFUSAL_DETAILS = ["retry_id_reused"] as const;
+const REFUSAL_DETAILS = ["retry_id_reused", "identical_note"] as const;
 export type RefusalDetail = (typeof REFUSAL_DETAILS)[number];
 
 export type BackendFailureReason = "transport" | "timeout" | "server_error" | "rejected" | "invalid_response";
