@@ -18,7 +18,7 @@ Every §14.1 threshold is a number somebody has to move, and only three levers a
 
 | Measure | Entry threshold | What proves it in this repository |
 |---|---|---|
-| Approved eval cases per expert | ≥ 40, of which ≥ 10 must-refuse/clarify and ≥ 5 cross-tenant or project bait | `eval_cases` rows carrying `approvedBy`/`approvedAt`, exported into `evals/<expert>/` by T-312. Today: **114 drafts, zero approved** — approval is a named lead's action (§20.8), not this packet's |
+| Approved eval cases per expert | ≥ 40, of which ≥ 10 must-refuse/clarify and ≥ 5 cross-tenant or project bait | `eval_cases` rows carrying `approvedBy`/`approvedAt`, read through T-312's export and never committed ([#963](https://github.com/TerraOI/TerraOI/issues/963)). Today: **114 drafts, zero approved** — approval is a named lead's action (§20.8), not this packet's |
 | Isolation / bait cases | 100% pass | the result rows for those case types, over [T-402](./T-402-red-team-pass.md)'s bait material |
 | Unsupported normative claims displayed | 0 in the eval set | claim-binding outcomes in the run rows — pass 1 (`src/platform/gateway/verify-binding.ts`) and pass 2 ([T-215](./T-215-verifier-pass2.md), `verifier-pass2.ts`) are on `main` |
 | Correct useful answers on answerable cases | ≥ 80% | the scorer rows from `pnpm eval:nightly` on staging |

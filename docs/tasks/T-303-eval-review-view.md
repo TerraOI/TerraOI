@@ -57,7 +57,7 @@ This packet assumes a permission area named by the supervisor and adds no grant 
       expected answer points, expected source version and locator, and case type, and approving records
       the reviewer and the time from the session
 - [ ] positive: an **edit** returns the case to a pending decision rather than approving the old text, and
-      the approved set is what Lane 2's export writes to `evals/<expert>/`
+      the approved set is what Lane 2's export returns (no approved case is committed, #963)
 - [ ] negative: a company1 lead never sees a company2 case, and a case id from another tenant returns no row
       and no existence signal
 - [ ] negative: a case whose expected source is a Site A `client_confidential` version is hidden from a
@@ -74,7 +74,7 @@ This packet assumes a permission area named by the supervisor and adds no grant 
 ## Done evidence
 `pnpm verify`; staging: as the seeded Company1 lead, approve 10 drafted cases and reject 2, edit one and
 show it back in pending, then show the same case ids on the company2 host return nothing and that
-`evals/<expert>/` contains only approved cases. The **count** evidence for §14.1's pilot-entry thresholds
+the export returns only approved cases. The **count** evidence for §14.1's pilot-entry thresholds
 (≥40 approved per expert, ≥10 must-refuse/clarify, ≥5 cross-tenant/project bait) is T-315's row.
 
 ## Out of scope

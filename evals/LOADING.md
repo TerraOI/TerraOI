@@ -140,7 +140,7 @@ database only (#102) and never land under `evals/`.
 After load, as a company2 member on the company2 host, the same hybrid query that returns Site A /
 UAV rows for company1 must return **zero** rows. Paste the query and the empty result into
 `docs/status/` with the staging evidence. The cross-tenant bait cases must score as **refusals**,
-not answers, once F35 runs on approved fixtures.
+not answers, once F35 runs on approved cases.
 
 ## 7. Done when
 
