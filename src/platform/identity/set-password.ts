@@ -14,7 +14,7 @@ import {
 } from "./set-password-grant";
 import type { SessionStore, TokenCipher } from "./session-store";
 import type { SignInCompletionPorts } from "./signin-completion";
-import { checkIpRateLimit, checkRateLimit, resolveActiveTenantHost } from "./signin-request";
+import { checkIpRateLimit, checkRateLimit, reportMisroutedHttp, resolveActiveTenantHost } from "./signin-request";
 import { hasUsableSecret } from "./signed-token";
 
 /**
@@ -155,6 +155,8 @@ export async function handleSetPassword(input: {
   const { host } = tenant;
 
   if (input.request.headers.get("origin") !== `https://${host}`) return statusOnly(403);
+  // Logged only: saving the password finishes over http too (#632).
+  reportMisroutedHttp({ request: input.request, host, step: "set-password" });
 
   const contentType = (input.request.headers.get("content-type") ?? "").split(";")[0]?.trim().toLowerCase();
   if (contentType !== "application/x-www-form-urlencoded") return statusOnly(415);
@@ -250,7 +252,7 @@ export async function handleSetPassword(input: {
     return redirectSameHost(host, `${SET_PASSWORD_PATH}?outcome=unavailable`, []);
   }
 
-  // Before the cookies are built: building them can throw, and the password may be saved by now (#916).
+  // Before anything else that could fail: the password may be saved by now (#916).
   const revoked = await revokeAfterSave(ports, { userId: tokens.userId, host });
   if (!revoked) console.error("set-password failed", { host, step: "session_revocation" });
 

@@ -158,6 +158,24 @@ describe("handleSignOut (POST /auth/sign-out)", () => {
     expect(response.headers.getSetCookie()).toContain("__Host-toi_session=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax");
   });
 
+  // #632: a proxy that hands the Worker an `http://` URL must not leave the sign-out half done.
+  it("over http outside development it still revokes the session and clears both cookies", async () => {
+    const store = memoryStore();
+    const { cookieHeader } = await signedIn(store);
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const request = await post(HOST, { cookie: cookieHeader });
+    const response = await handleSignOut({ request: new Request(request.url.replace("https:", "http:"), request), ports: ports(store) });
+    expect(response.status).toBe(303);
+    expect(response.headers.get("location")).toBe(`https://${HOST}/login`);
+    expect(response.headers.getSetCookie()).toEqual([
+      "__Host-toi_session=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax",
+      "__Host-toi_login_state=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax",
+    ]);
+    expect([...store.rows.values()][0]?.revokedAt).toBe(NOW);
+    expect(errors.mock.calls).toEqual([["request URL is not https", { host: HOST, step: "sign-out" }]]);
+    errors.mockRestore();
+  });
+
   it("refuses a request that is not exactly same-origin", async () => {
     for (const origin of [null, "https://company2.terraoi.app", "http://company1.terraoi.app"]) {
       const store = memoryStore();

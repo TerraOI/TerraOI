@@ -274,6 +274,5 @@ describe("createLoginState / verifyLoginState", () => {
     await expect(
       createLoginState({ host: HOST_A, secret: SECRET, now: NOW, secureTransport: false }),
     ).rejects.toThrow(/development|secure/i);
-    expect(() => clearedCookie(LOGIN_STATE_COOKIE_BASE, false)).toThrow(/development/i);
   });
 });
