@@ -137,7 +137,7 @@ export function sniffSignature(bytes: Uint8Array): SignatureGuess {
   return { mediaType: null, family: "unknown" };
 }
 
-async function defaultSha256(bytes: Uint8Array): Promise<string> {
+export async function sha256Hex(bytes: Uint8Array): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", bytes as Uint8Array<ArrayBuffer>);
   let out = "";
   for (const byte of new Uint8Array(digest)) out += byte.toString(16).padStart(2, "0");
@@ -548,7 +548,7 @@ export async function verifyCapturedObject(input: VerifyObjectInput): Promise<Ve
   }
 
   // The digest is computed over exactly the bytes that were read, and the stored value is this one.
-  const sha256 = input.hash ?? defaultSha256;
+  const sha256 = input.hash ?? sha256Hex;
   const contentSha256 = await sha256(bytes);
   if (contentSha256 !== input.expectedSha256.toLowerCase()) {
     return refusal("failed", "hash_mismatch", {

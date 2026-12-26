@@ -42,6 +42,15 @@ Index jobs (T-113) tell two cases apart ([knowledge-and-jobs.md](../contracts/kn
 4. `OWNER`: when the provider works again, make the call in step 2 with `'on'`, or put the secret back. Waiting jobs continue by themselves.
 5. `OWNER` runs, `AGENT` records: list the documents that failed for good from `job_api.reconciler_findings`, where `stage = 'index'` and `last_error = 'retries_exhausted'`. It goes back seven days, and no request role may read it. **Nothing on `main` can put a failed job back in the queue**; replay is T-405's and deferred ([#99](https://github.com/TerraOI/TerraOI/issues/99)). Record them in the register as owed. Do not edit `ingestion_jobs` by hand.
 
+## An extract job ended as `content_hash_mismatch`
+
+The stored file is not the file that was checked at upload, so it was not parsed ([ADR-0011](../decisions/0011-object-bytes-for-the-extraction-workers.md), [#613](https://github.com/TerraOI/TerraOI/issues/613)). `content_hash_mismatch` is the job's `last_error`. `bytes_hash_mismatch` is the log event of the same moment, with the job id only. **It may be tampering, so do not treat it as a bad document.**
+
+1. `OWNER`, first: leave the stored object as it is. It is the evidence, so do not delete, replace or open it.
+2. `OWNER` runs, `AGENT` records: list the affected jobs from `job_api.reconciler_findings`, where `finding = 'recent_failure'` and `detail ->> 'last_error' = 'content_hash_mismatch'`. It goes back seven days, and no request role may read it.
+3. `OWNER`: compare when the stored object last changed with when its version was created, and find out who or what could write to it. More than one job, or a write nobody can explain, goes to Escalation below.
+4. Nothing retries the job. The person who added the document has to add the genuine file again. Until [#643](https://github.com/TerraOI/TerraOI/issues/643) is on `main`, the same file lands on the same dead version.
+
 ## What to record, in one table in the week's register
 
 | Field | Why |

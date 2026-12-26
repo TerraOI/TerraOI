@@ -3,6 +3,13 @@
 Lane: 2 · Week: 1 · Protected: yes (`src/app/api/knowledge/`, and any migration here) · Depends on: T-111 · Status: in progress (wyuinline) — **code complete; staging evidence owed** (COORDINATION §6a; [#396](https://github.com/TerraOI/TerraOI/issues/396)). On `main`: T-112 a/b/c; U-1 wiring [#223](https://github.com/TerraOI/TerraOI/pull/223); [#40](https://github.com/TerraOI/TerraOI/issues/40) item 5 (delete the stored object on quarantine or failure) [#504](https://github.com/TerraOI/TerraOI/pull/504) and the [#385](https://github.com/TerraOI/TerraOI/issues/385) apikey wire tests [#502](https://github.com/TerraOI/TerraOI/pull/502), both merged 2026-12-16; signed upload path against real Storage [#513](https://github.com/TerraOI/TerraOI/pull/513), merged 2026-12-17; timeouts and size-bounded reads on every Storage call [#580](https://github.com/TerraOI/TerraOI/pull/580), merged 2026-12-20; streamed upload body caps in [#599](https://github.com/TerraOI/TerraOI/pull/599), merged 2026-12-21; reading a zero-byte object [#621](https://github.com/TerraOI/TerraOI/pull/621), merged 2026-12-22. No open PR. Owed: the hosted Storage `apikey` recheck when `object-store-supabase.ts` first runs against a hosted project (2026-12-05 ruling, [#366](https://github.com/TerraOI/TerraOI/issues/366)), and the staging Done evidence (company1 → `indexing`, refused on company2).
 Plan refs: §7.2 steps 1–3, §9.2.1, §6.2; F09, F10, F12
 
+## Supervisor rulings to apply (2026-12-23)
+- **A dead copy does not block a new upload** ([#643](https://github.com/TerraOI/TerraOI/issues/643), with
+  [#882](https://github.com/TerraOI/TerraOI/issues/882)): the rule is in
+  [the contract](../contracts/knowledge-and-jobs.md). `registerVersion` reports the version's real state, and the second
+  object that a live duplicate leaves is deleted after registration. Built in `20261225140000_dead_copy_upload.sql`.
+  **Still open:** the reviewer sees that an identical file was revoked or rejected before, and when.
+
 ## Supervisor rulings to apply (2026-12-05)
 - **Builder wire tests** ([#385 status](https://github.com/TerraOI/TerraOI/issues/385)): add `src/platform/knowledge/upload-adapters.test.ts` for `uploadDepsForRequest`, and one case in `submission-adapters.test.ts` for `submissionDepsForRequest`. Each sets a synthetic anon key, stubs `fetch`, and checks that the outgoing `apikey` equals it and appears in no other header or the body (pattern: `src/platform/chat/adapters.test.ts`).
 - **Storage `apikey`** ([#366 status](https://github.com/TerraOI/TerraOI/issues/366)): `object-store-supabase.ts` sends only the Bearer. When it first runs against a hosted project, check whether the hosted Storage gateway also needs `apikey`, and fix it in the same PR if so.

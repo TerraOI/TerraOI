@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -59,7 +60,9 @@ const seenJobApiCalls: SeenRequest[] = [];
 const seenObjectCalls: SeenRequest[] = [];
 let stubs: Record<string, Stub> = {};
 let objectStatus = 200;
-let objectBody = "synthetic scanned page bytes";
+/** The file the upload checks saw, so the one whose hash the job API hands over. */
+const CHECKED_BODY = "synthetic scanned page bytes";
+let objectBody = CHECKED_BODY;
 
 // The box's lease row carries `client_confidential` on purpose: under the byte-path policy the
 // supervisor ruled on #152, the box clears every class M1 ingests, so a confidential scan is normal
@@ -85,8 +88,17 @@ function leaseStub(overrides: Record<string, unknown> = {}): Stub {
   };
 }
 
-function urlStub(): Stub {
-  return { status: 200, body: { found: true, url: `${objectOrigin}/bytes/${OBJECT_REF}?token=${URL_TOKEN}`, expiresInSeconds: 60 } };
+function urlStub(overrides: Record<string, unknown> = {}): Stub {
+  return {
+    status: 200,
+    body: {
+      found: true,
+      url: `${objectOrigin}/bytes/${OBJECT_REF}?token=${URL_TOKEN}`,
+      expiresInSeconds: 60,
+      contentHash: createHash("sha256").update(CHECKED_BODY, "utf8").digest("hex"),
+      ...overrides,
+    },
+  };
 }
 
 function resetStubs(): void {
@@ -100,7 +112,7 @@ function resetStubs(): void {
   seenJobApiCalls.length = 0;
   seenObjectCalls.length = 0;
   objectStatus = 200;
-  objectBody = "synthetic scanned page bytes";
+  objectBody = CHECKED_BODY;
 }
 
 beforeAll(async () => {
@@ -360,6 +372,37 @@ describe("localbox/ocr-pull.ts — the tenant box (plan §13, F32, ADR-0011)", (
     expect(outcome).toEqual({ action: "aborted", reason: "unsupported_document" });
     expect(seenJobApiCalls.some((call) => call.path === "/api/jobs/complete")).toBe(false);
     expect(MAX_OBJECT_BYTES).toBe(MAX_UPLOAD_BYTES);
+  });
+
+  it.each([
+    ["other content", "bytes nobody checked"],
+    ["an empty object", ""],
+  ])("a file swapped after it was checked is never read by the engine: %s (#613)", async (_what, swapped) => {
+    objectBody = swapped;
+    const extract = vi.fn<BoxExtractorPort["extract"]>();
+    const events: BoxEvent[] = [];
+    const outcome = await runBoxPullIteration(depsOf({ extractor: { extract }, log: (event) => events.push(event) }));
+    expect(outcome).toEqual({ action: "aborted", reason: "content_hash_mismatch" });
+    expect(extract).not.toHaveBeenCalled();
+    expect(seenJobApiCalls.find((call) => call.path === "/api/jobs/abort")!.body["reason"]).toBe("content_hash_mismatch");
+    expect(seenJobApiCalls.some((call) => call.path === "/api/jobs/complete")).toBe(false);
+    expect(events).toContainEqual({ kind: "bytes_hash_mismatch", jobId: JOB_ID });
+  });
+
+  // An older platform sends no hash. The box must not parse the file, and must not cancel a good
+  // document either: the lease expires and the job is retried once the platform is up to date.
+  it.each([
+    ["no hash", undefined],
+    ["an empty hash", ""],
+    ["a hash of another shape", "ABC123"],
+  ])("%s in the answer: nothing is downloaded or parsed, and the job is not cancelled (#613)", async (_what, contentHash) => {
+    stubs["/api/jobs/object-url"] = urlStub({ contentHash });
+    const extract = vi.fn<BoxExtractorPort["extract"]>();
+    const outcome = await runBoxPullIteration(depsOf({ extractor: { extract } }));
+    expect(outcome).toEqual({ action: "job_api_malformed" });
+    expect(extract).not.toHaveBeenCalled();
+    expect(seenObjectCalls).toHaveLength(0);
+    expect(seenJobApiCalls.some((call) => call.path === "/api/jobs/abort")).toBe(false);
   });
 
   it("a Storage outage waits for the next poll instead of cancelling the job", async () => {

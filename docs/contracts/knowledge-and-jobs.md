@@ -19,6 +19,13 @@ version: a scan waiting for the local box is an `extract` job `queued` for `loca
 waiting for embeddings is an `index` job returned to `queued` with its reason in `last_error`. The
 version's state alone cannot tell "not started" from "being extracted".
 
+A version is moved to `failed` with the reason `processing_failed` when its processing has ended for good
+([#643](https://github.com/TerraOI/TerraOI/issues/643), [#882](https://github.com/TerraOI/TerraOI/issues/882)): it has not
+reached review, one of its jobs is `failed` or `cancelled`, and none is `queued`, `leased` or `running`. A trigger on
+`ingestion_jobs` applies this whichever function ended the job. A collection holds one **live** copy of a file. A
+`revoked`, `deleting`, `deleted`, `failed` or `quarantined` copy is dead: uploading the file again makes a new source
+and version, and the old one does not change.
+
 The database holds the state; a job message only asks a worker to run one stage. The employee
 sees received / processing / needs review / ready / failed — never a claim that an upload
 "taught" an agent (plan §7.2).
@@ -43,9 +50,11 @@ sees received / processing / needs review / ready / failed — never a claim tha
 ## Jobs carry scope, not authority
 
 `IngestionJobPayload` is `.strict()` and never contains object URLs, tokens or keys. The worker
-presents its credential **digest** on every call; `job_api.object_ref_for_lease_v1` returns the
-object **key** of the version the lease points at, under the same compare as every mutating call, and
-the short-lived URL (60 s) is minted by the extraction deployment from that key under
+presents its credential **digest** on every call; `job_api.object_ref_for_lease_v2` returns the
+object **key** and the recorded `content_hash` of the version the lease points at, under the same
+compare as every mutating call. The worker hashes the bytes it reads and aborts with
+`content_hash_mismatch` before parsing if they are not the ones that were checked (#613). The
+short-lived URL (60 s) is minted by the extraction deployment from that key under
 [ADR-0011](../decisions/0011-object-bytes-for-the-extraction-workers.md) (F32). Every worker call
 re-reads the job row and re-checks lease, tenant, executor, source version and expected stage, so a
 replayed or stale message cannot process another tenant's object or resurrect a revoked source.
@@ -63,7 +72,8 @@ replayed or stale message cannot process another tenant's object or resurrect a 
 - Bounded retries and the reconciler (§7.5): an expired lease is reclaimed inline by the next lease
   call for that tenant and executor; a job that has used its `max_attempts` leases moves to `failed`
   with `last_error = 'retries_exhausted'` — a state, never a deletion — and `job_api.reconciler_findings`
-  lists stuck jobs, recent failures and versions with no job row (#99).
+  lists stuck jobs, recent failures and versions with no job row (#99). The cap counts per executor: a
+  retarget sets `attempt` back to 1, so the local box gets its own five leases (#675).
 - An `index` job whose pinned embedding route is unavailable goes back to `queued` with
   `last_error = 'embedding_route_unavailable'`. It is held for five minutes through its lease pair and
   does not use up an attempt, so an outage never fails or cancels it (#552). An outage is: the provider
