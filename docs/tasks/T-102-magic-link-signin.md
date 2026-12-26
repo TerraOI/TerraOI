@@ -45,6 +45,10 @@ Plan refs: §4.2, §4.4; F02, F05 (invite part)
 - **Set-password** uses the session-bound token of #551 (on `main` already).
 - **Tests first:** on each of the four sign-in methods, `cross-site` and `same-site` are refused with a valid token and `Origin`; `same-origin` and a missing header pass; a wrong `Origin` is refused.
 
+[#470 ruling](https://github.com/TerraOI/TerraOI/issues/470) (owner decision, 2026-12-24), with [T-202](./T-202-tenant-admin.md) and [T-301](./T-301-forms-templates.md).
+- **A request body that breaks off is a 400, never a 500, and nothing after it runs.** Sign-in, sign-out and set-password answer a bare 400. Forms and admin answer `invalid_request` in their usual JSON shape.
+- **Answer feedback, submission audiences and eval review** answer 400 for this error only, with their own error codes. A body that arrives whole but is not valid is still a 422 there.
+
 ## Supervisor rulings to apply (2026-11-09)
 These supersede anything below that disagrees.
 - **Staging evidence is owed, not waived** ([#94](https://github.com/TerraOI/TerraOI/issues/94), COORDINATION.md §6a): status reads "code complete; staging evidence owed" until T-105 ([#64](https://github.com/TerraOI/TerraOI/issues/64)) and `SESSION_DB` ([#75](https://github.com/TerraOI/TerraOI/issues/75)) land and the run is recorded. Until then `unresolvedSessionStore()` answering "unavailable" is correct behaviour.

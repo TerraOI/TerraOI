@@ -225,11 +225,12 @@ describe("POST /chat/feedback body cap while streaming (#373 N1)", () => {
     expect(body.cancelled()).toBe(false);
   });
 
-  it("a body stream that fails mid-read is 422, with no lookup", async () => {
+  it("a body stream that fails mid-read is 400 with the feedback error code, and no lookup (#470)", async () => {
     const { deps, rpcCalls, sessionCalls } = setup();
     const body = streamed(useful + " ".repeat(4 * CHUNK), {}, { failAfter: 2 * CHUNK });
     const response = await handleFeedbackPost(body.request, deps);
-    expect(response.status).toBe(422);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ ok: false, error: "invalid", message: "Check the feedback and try again." });
     expect(sessionCalls()).toBe(0);
     expect(rpcCalls).toHaveLength(0);
   });
