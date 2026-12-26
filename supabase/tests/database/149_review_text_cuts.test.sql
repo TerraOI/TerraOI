@@ -1,5 +1,5 @@
 -- #876 / ADR-0022: read_knowledge_review_text_v1 says where text is missing. Slot 149.
--- Migration: supabase/migrations/20261225125000_review_text_cuts.sql.
+-- Migration: supabase/migrations/20261225143000_review_text_cuts.sql.
 -- Who may read is 124's subject; 19-25 repeat its refusals on a document whose text was cut.
 --
 -- Seed people: a1 tenant admin (knowledge.admin), in Site A. a2 contributor (knowledge.write).

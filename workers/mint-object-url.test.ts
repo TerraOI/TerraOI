@@ -4,6 +4,7 @@ import { mintObjectUrl, SIGNED_URL_TTL_SECONDS, type MintObjectUrlEvent } from "
 import type { StorageSignFailure } from "./object-signing";
 
 const JOB = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const CONTENT_HASH = "c".repeat(64);
 const HASH = "a".repeat(64);
 const OBJECT_REF = "knowledge/11111111-1111-4111-8111-111111111111/src/v1.pdf";
 const SIGNED = "https://proj.supabase.co/storage/v1/object/sign/knowledge/x?token=t";
@@ -48,6 +49,7 @@ describe("mintObjectUrl (#170)", () => {
         lookup: async () => ({
           found: true,
           objectRef: OBJECT_REF,
+          contentHash: CONTENT_HASH,
           dataClass: "internal",
           executor: "local_box",
         }),
@@ -57,7 +59,7 @@ describe("mintObjectUrl (#170)", () => {
         },
       },
     );
-    expect(result).toEqual({ ok: true, url: SIGNED });
+    expect(result).toEqual({ ok: true, url: SIGNED, contentHash: CONTENT_HASH });
     expect(SIGNED_URL_TTL_SECONDS).toBe(60);
   });
 
@@ -82,6 +84,7 @@ describe("mintObjectUrl (#170)", () => {
         lookup: async () => ({
           found: true,
           objectRef: OBJECT_REF,
+          contentHash: CONTENT_HASH,
           dataClass: "internal",
           executor: "local_box",
         }),

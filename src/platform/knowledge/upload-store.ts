@@ -4,6 +4,7 @@ import type { TenantContext } from "@/contracts/tenant-context";
 import { withTenantRpc, type TenantRpcConfig } from "@/platform/tenancy/tenant-rpc";
 
 import {
+  REGISTERED_VERSION_STATES,
   UPLOAD_VERSION_STATES,
   type BeginSessionResult,
   type RegisterResult,
@@ -48,7 +49,7 @@ const SessionRow = z.strictObject({
 const RegisterRow = z.strictObject({
   o_source_id: z.uuid(),
   o_source_version_id: z.uuid(),
-  o_state: z.string().min(1),
+  o_state: z.enum(REGISTERED_VERSION_STATES),
   o_already_uploaded: z.boolean(),
 });
 
@@ -236,7 +237,7 @@ export function createPostgresUploadStore(deps: PostgresUploadStoreDeps): Upload
         status: "ok",
         sourceId: parsed.data.o_source_id,
         sourceVersionId: parsed.data.o_source_version_id,
-        state: "received",
+        state: parsed.data.o_state,
         alreadyUploaded: parsed.data.o_already_uploaded,
       };
     },

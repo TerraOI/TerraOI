@@ -22,7 +22,7 @@ ADR-0019 decision 6 shows a reviewer at most the first 4,000 characters of a wai
 
 6. **The returned text carries the highest data class** among the version and the units read.
 
-7. **The read says where text is missing** (amendment for [#876](https://github.com/TerraOI/TerraOI/issues/876), 2026-12-25, `20261225125000_review_text_cuts.sql`; proposed, waits for the supervisor). A new column `text_cuts` lists `{reading_page, page, certain}` and is the same on every reading page. It is certain for a unit noted `body_text_truncated`, and, with no page, for a file noted `text_budget_exceeded` (PDF, until #865) or `cell_cap_reached` (XLSX). It is not certain, and the page says "may be missing", when nothing stored tells: a unit as long as the storage limit with no note, a workbook noted `scan_cap_reached` or `sheet_cap_reached`, or a file whose extracted units are gone. Who may read, the text and the paging do not change, and approval is not blocked.
+7. **The read says where text is missing** (amendment for [#876](https://github.com/TerraOI/TerraOI/issues/876), 2026-12-25, `20261225143000_review_text_cuts.sql`; proposed, waits for the supervisor). A new column `text_cuts` lists `{reading_page, page, certain}` and is the same on every reading page. It is certain for a unit noted `body_text_truncated`, and, with no page, for a file noted `text_budget_exceeded` (PDF, until #865) or `cell_cap_reached` (XLSX). It is not certain, and the page says "may be missing", when nothing stored tells: a unit as long as the storage limit with no note, a workbook noted `scan_cap_reached` or `sheet_cap_reached`, or a file whose extracted units are gone. Who may read, the text and the paging do not change, and approval is not blocked.
 
 ## Consequences
 
