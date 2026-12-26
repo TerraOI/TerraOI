@@ -12,8 +12,8 @@ import { withTenantRpc, type TenantRpcConfig } from "@/platform/tenancy/tenant-r
  *
  * `open_eval_expert_release_v1` runs with the eval user's own token. The database checks that the user is
  * an active member who may record eval runs, and returns a one-time ticket. CONFIG_DB then exchanges the
- * ticket for the release. The user never receives the prompt or the model chains, and CONFIG_DB, which
- * cannot tell who the user is, is never told.
+ * ticket for the release. The user never receives the prompt or the model chains. CONFIG_DB cannot tell who
+ * the user is, so it takes only the ticket.
  *
  * `null` means refused, with no reason given. A failed or malformed read throws a fixed message. The prompt,
  * the chains and the ticket never reach a log or an error (FAQ-0021). Chat must not use this module.
