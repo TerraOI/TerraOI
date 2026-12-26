@@ -39,11 +39,14 @@ const row = (scope: string, over: Record<string, unknown> = {}) => ({
   created_at: "2026-12-04T09:30:00+00:00",
   review_reason: null,
   has_more: false,
+  earlier_outcome: null,
+  earlier_at: null,
+  earlier_collection_name: null,
   ...over,
 });
 
 const fetchMock = vi.fn();
-const LIST_URL = "https://ref.example.test/rest/v1/rpc/list_knowledge_submissions_v1";
+const LIST_URL = "https://ref.example.test/rest/v1/rpc/list_knowledge_submissions_v2";
 const NAMES_URL = "https://ref.example.test/rest/v1/rpc/knowledge_submission_names_v1";
 /** Answers each scope's list read with what the test gives it, and the names read with `names`. */
 function answer(

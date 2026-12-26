@@ -165,7 +165,7 @@ Three (`UAV-E013`, `UAV-E022`, `GPR-E012`) must be restated or rejected (ADR-001
 
 **One gap is open, tracked in [#817](https://github.com/TerraOI/TerraOI/issues/817).** #709 merged on 2026-12-22 without it. From the moment a case's source is revoked or superseded, or its evidence no longer holds, until someone approves or rejects the case, the row is still `approved`. The gate (`toi_control.expert_publish_gate_v1`) keeps counting it, with its old result. Example: 40 cases pass, then the source behind 5 of them is revoked. The gate still counts 40, when 35 hold.
 
-- **Today** nothing can be published on such a count: the gate refuses every release until two missing facts are recorded. The gap must be closed before that changes.
+- **Today** nothing can be published on such a count: the gate refuses every release until the lead's count of unsupported claims is recorded. The gap must be closed before that changes.
 - **Proposed fix, not built:** a new migration that re-creates the gate and counts a case only while `eval_case_sources_current` is true for it. A stale case's result then counts as dropped, and the run must be repeated, as for a case that is no longer approved. The gate runs without a signed-in user, so it cannot use `eval_case_source_state`.
 
 **Recall@10.** Bound evidence can supply the expected half: the chunk ids a correct answer to that case needs, which is what `recall.ts` takes as `expectedChunkIds`. Since [#548](https://github.com/TerraOI/TerraOI/issues/548), a run stores the rank of each bound chunk, and the gate averages those. Limits:
@@ -174,7 +174,7 @@ Three (`UAV-E013`, `UAV-E022`, `GPR-E012`) must be restated or rejected (ADR-001
 - Two answerable drafts require no citation, so they may have no expected chunk. Such a case leaves the whole run's recall unproven.
 - A reviewer binds a passage that is enough, not every passage that would do. Recall measured this way can read low.
 
-Nothing here builds it, and the gate should keep refusing until a run records what it retrieved.
+The gate refuses a run that does not record a rank for every bound chunk.
 
 ## Consequences
 
@@ -198,6 +198,8 @@ Ruled 2026-12-22 and confirmed [on #674](https://github.com/TerraOI/TerraOI/issu
 | 6 | A company-wide source limited to certain projects | Counts as belonging to those projects, for the one-project rule and for the stored `projectScope` |
 | 7 | Pilot drafts | Exempt from the evidence rule ([#756](https://github.com/TerraOI/TerraOI/pull/756)) |
 | 8 | `GPR-E051` | The edit in [#775](https://github.com/TerraOI/TerraOI/pull/775) is approved |
+
+**Amended 2026-12-25** (owner's ruling on [#963](https://github.com/TerraOI/TerraOI/issues/963)). Ruling 2 now covers every approved case, those bound to synthetic documents included. No approved case file is committed.
 
 **Still open on #674:** which fields a reviewer may edit, and what a second, conflicting decision does. The strict behaviour here is a stopgap until that is ruled.
 

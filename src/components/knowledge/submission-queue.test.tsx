@@ -36,6 +36,7 @@ function item(over: Partial<KnowledgeSubmissionItem> = {}): KnowledgeSubmissionI
     authorUserId: AUTHOR,
     createdAt: "2026-12-04T09:30:00.123456+00:00",
     reviewReason: null,
+    earlierCopy: null,
     ...over,
   };
 }
@@ -63,6 +64,27 @@ afterEach(() => {
 });
 
 describe("SubmissionQueue: what a reviewer sees", () => {
+  it("says that an identical note or document was rejected or revoked before, when, and where (#683)", () => {
+    const at = "2026-12-01T23:30:00+00:00";
+    render(
+      <SubmissionQueue
+        owner="member-a"
+        load={ready(
+          item({ earlierCopy: { outcome: "rejected", at, collectionName: "<b>GPR</b> reference" } }),
+          { ...second, earlierCopy: { outcome: "revoked", at, collectionName: "UAV reference" } },
+        )}
+      />,
+    );
+    expect(body()).toContain("An identical note or document was rejected on 1 Dec 2026 in <b>GPR</b> reference.");
+    expect(body()).toContain("An identical note or document was revoked on 1 Dec 2026 in UAV reference.");
+    expect(document.querySelector("b")).toBeNull();
+  });
+
+  it("says nothing about earlier copies when there is none (#683)", () => {
+    render(<SubmissionQueue owner="member-a" load={ready(item())} />);
+    expect(body()).not.toContain("identical");
+  });
+
   it("shows the text, kind, collection, project, class, cited version ids, author and date", () => {
     render(<SubmissionQueue owner="member-a" load={ready(item(), second)} />);
     const text = screen.getByRole("heading", { level: 3, name: /Site A notes/ }).closest("li")!.textContent;

@@ -38,6 +38,18 @@ These supersede anything below that disagrees.
 - **Corpus changes:** a run is discarded when a later case names other index generations. Chat searches by words only (T-117 D-10), and such a search names none, so today this notices nothing.
 - **Still to build:** the lead's marks; a way to ask a release that is not published yet, because chat's release read serves published releases only.
 
+## Supervisor rulings to apply (2026-12-25)
+[#963 ruling](https://github.com/TerraOI/TerraOI/issues/963). These supersede anything above or below that disagrees.
+- **No approved case file is committed.** The approved set lives only in the database. The committed-file
+  cross-check (#82) and the approved-file loader are removed.
+- **The nightly counts approved cases from the export** (`export_approved_eval_cases_v1`). It has no
+  signed-in user yet, so it reports the count as `unreadable`, never as zero or as met.
+- **The PR that wires the live asker** replaces `exportApproved` in `scripts/eval-nightly.mjs` with a real
+  export. Its account must belong to every project that the cases cite, because the export leaves out,
+  without a warning, the cases that the account may not read (ADR-0016).
+- **Open:** no exported case can pass the `EvalCase` schema today. See "Needs a contract" in the
+  [case format](../contracts/eval-case-format.md#needs-a-contract).
+
 ## Goal
 An expert version is only as good as its approved case set. This packet lands the harness: F34 drafts
 candidate cases from published collection versions (marked `agent_drafted`, and never drafted from a

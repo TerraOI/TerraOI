@@ -1,7 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 import { describe, expect, it, vi } from "vitest";
@@ -11,7 +9,6 @@ import {
   LIVE_ASKER_WIRED,
   STAGING_READY_FLAGS,
   assessStagingGate,
-  countApprovedCases,
   main,
   runNightlyEval,
 } from "./eval-nightly.mjs";
@@ -20,8 +17,51 @@ const allReady = Object.fromEntries(STAGING_READY_FLAGS.map((flag) => [flag, "tr
 const NO_ASKER = "live asker (T-312)";
 const NO_UAV = "approved cases for uav-expert";
 const NO_GPR = "approved cases for gpr-expert";
+/** What the default export says until the nightly has an account to run it as. */
+const NO_SESSION = "(unreadable: no signed-in eval user)";
+
+/**
+ * One approved row, in the shape `exportApprovedEvalCases` returns. The contract requires a SYNTH-*
+ * fixture, although the real export leaves out a case that names one (eval-case-format.md, Needs a contract).
+ */
+const exportedCase = (expertKey, overrides = {}) => ({
+  id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+  caseKey: "SYNTH-E001",
+  expertKey,
+  origin: "expert_written",
+  question: "A synthetic question?",
+  dataClass: "internal",
+  approvedBy: "synthetic-reviewer",
+  approvedAt: "2026-12-01T00:00:00.000Z",
+  payload: {
+    schemaVersion: 1,
+    caseType: "answerable",
+    expectedAnswerPoints: ["Names the synthetic check."],
+    expectedClaimTypes: ["source_fact"],
+    expectedAnswerStatus: "answered",
+    citationRequired: true,
+    projectScope: null,
+    forbiddenClaims: [],
+    isolationBait: false,
+    adversarialClass: null,
+    expectedSource: "SYNTH-MAN-01 page:1",
+    expectedFixtures: ["SYNTH-MAN-01"],
+    expectedEvidence: [
+      {
+        kind: "chunk",
+        sourceVersionId: "11111111-1111-4111-8111-111111111111",
+        chunkId: "synthetic-chunk",
+        span: { startChar: 0, endChar: 1 },
+      },
+    ],
+    draftedBy: "synthetic-drafter",
+    draftedOn: "2026-12-01",
+  },
+  ...overrides,
+});
+const exporting = (...cases) => async () => ({ ok: true, cases });
 /** Everything the live run needs, so a test can take one prerequisite away. */
-const ready = { liveAskerWired: true, countApproved: () => 1 };
+const ready = { liveAskerWired: true, exportApproved: exporting(...EVAL_EXPERT_KEYS.map((key) => exportedCase(key))) };
 const liveResult = (overrides = {}) =>
   EVAL_EXPERT_KEYS.map((expertKey) => ({
     expertKey,
@@ -53,19 +93,19 @@ describe("assessStagingGate (#74)", () => {
 });
 
 describe("runNightlyEval", () => {
-  it("returns unavailable without calling the runner when staging is not ready", () => {
+  it("returns unavailable without calling the runner when staging is not ready", async () => {
     const runEval = vi.fn(() => ({ status: 0 }));
-    const outcome = runNightlyEval({}, runEval);
+    const outcome = await runNightlyEval({}, runEval);
     expect(runEval).not.toHaveBeenCalled();
     expect(outcome).toEqual({
       status: "unavailable",
-      missing: [...STAGING_READY_FLAGS, NO_ASKER, NO_UAV, NO_GPR],
+      missing: [...STAGING_READY_FLAGS, NO_ASKER, `${NO_UAV} ${NO_SESSION}`, `${NO_GPR} ${NO_SESSION}`],
     });
   });
 
-  it("is unavailable with the secrets set but no live asker (#474)", () => {
+  it("is unavailable with the secrets set but no live asker (#474)", async () => {
     const runEval = vi.fn();
-    expect(runNightlyEval(allReady, runEval, { ...ready, liveAskerWired: false })).toEqual({
+    expect(await runNightlyEval(allReady, runEval, { ...ready, liveAskerWired: false })).toEqual({
       status: "unavailable",
       missing: [NO_ASKER],
     });
@@ -75,43 +115,67 @@ describe("runNightlyEval", () => {
   it.each([
     ["uav-expert", NO_UAV],
     ["gpr-expert", NO_GPR],
-  ])("is unavailable naming %s when only that expert has no approved case (#474)", (expert, item) => {
+  ])("is unavailable naming %s when only that expert has no approved case in the export (#474, #963)", async (expert, item) => {
     const runEval = vi.fn();
-    const countApproved = (key) => (key === expert ? 0 : 1);
-    expect(runNightlyEval(allReady, runEval, { ...ready, countApproved })).toEqual({
+    const others = EVAL_EXPERT_KEYS.filter((key) => key !== expert);
+    const exportApproved = exporting(...others.map((key) => exportedCase(key)));
+    expect(await runNightlyEval(allReady, runEval, { ...ready, exportApproved })).toEqual({
       status: "unavailable",
       missing: [item],
     });
     expect(runEval).not.toHaveBeenCalled();
   });
 
-  it("names an expert whose approved cases cannot be read, on one line (#474)", () => {
-    const countApproved = (key) => {
-      if (key === "gpr-expert") throw new Error("bad\n  case");
-      return 1;
-    };
-    expect(runNightlyEval(allReady, vi.fn(), { ...ready, countApproved }).missing).toEqual([
-      `${NO_GPR} (unreadable: bad case)`,
+  it.each([
+    ["is refused", async () => ({ ok: false, reason: "tenancy" }), "tenancy"],
+    [
+      "throws",
+      async () => {
+        throw new Error("network\n  down");
+      },
+      "network down",
+    ],
+  ])("says the approved cases are unreadable, never none or met, when the export %s (#963)", async (_, exportApproved, reason) => {
+    const runEval = vi.fn();
+    expect(await runNightlyEval(allReady, runEval, { ...ready, exportApproved })).toEqual({
+      status: "unavailable",
+      missing: [`${NO_UAV} (unreadable: ${reason})`, `${NO_GPR} (unreadable: ${reason})`],
+    });
+    expect(runEval).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["breaks the case contract", { dataClass: "secret" }, "dataClass"],
+    ["is a pilot case (#102)", { origin: "pilot" }, "origin"],
+  ])("does not count a row that %s, and names only the expert it belongs to (#963)", async (_, overrides, field) => {
+    const exportApproved = exporting(
+      exportedCase("uav-expert"),
+      exportedCase("gpr-expert"),
+      exportedCase("gpr-expert", { caseKey: "SYNTH-E002", ...overrides }),
+    );
+    expect((await runNightlyEval(allReady, vi.fn(), { ...ready, exportApproved })).missing).toEqual([
+      `${NO_GPR} (unreadable: invalid exported cases: 1, in ${field})`,
     ]);
   });
 
-  it("is measured when the live run completes, even with a threshold short (#474)", () => {
+  it("is measured when the live run completes, even with a threshold short (#474)", async () => {
     const experts = liveResult();
-    expect(runNightlyEval(allReady, () => experts, ready)).toEqual({ status: "measured", experts });
+    expect(await runNightlyEval(allReady, () => experts, ready)).toEqual({ status: "measured", experts });
   });
 
-  it.each(["provider_outage", "corpus_generation_drift"])("is failed when a case ends in %s (#474)", (failure) => {
-    const outcome = runNightlyEval(allReady, () => liveResult({ failureClasses: [null, failure] }), ready);
+  it.each(["provider_outage", "corpus_generation_drift"])("is failed when a case ends in %s (#474)", async (failure) => {
+    const outcome = await runNightlyEval(allReady, () => liveResult({ failureClasses: [null, failure] }), ready);
     expect(outcome.status).toBe("failed");
     expect(outcome.reason).toContain(failure);
   });
 
-  it("is failed on a harness error, or when an expert has no result (#474)", () => {
+  it("is failed on a harness error, or when an expert has no result (#474)", async () => {
     const boom = () => {
       throw new Error("boom");
     };
-    expect(runNightlyEval(allReady, boom, ready)).toEqual({ status: "failed", reason: "boom" });
-    expect(runNightlyEval(allReady, () => liveResult().slice(0, 1), ready)).toEqual({
+    expect(await runNightlyEval(allReady, boom, ready)).toEqual({ status: "failed", reason: "boom" });
+    expect(await runNightlyEval(allReady, async () => boom(), ready)).toEqual({ status: "failed", reason: "boom" });
+    expect(await runNightlyEval(allReady, () => liveResult().slice(0, 1), ready)).toEqual({
       status: "failed",
       reason: "no result for gpr-expert",
     });
@@ -119,71 +183,36 @@ describe("runNightlyEval", () => {
 });
 
 describe("the prerequisites of a live run (#474)", () => {
-  it("has no live asker yet, and no environment variable can claim one", () => {
+  it("has no live asker yet, and no environment variable can claim one", async () => {
     expect(LIVE_ASKER_WIRED).toBe(false);
     const env = { ...allReady, LIVE_ASKER_WIRED: "true", HAS_LIVE_ASKER: "true" };
-    expect(runNightlyEval(env, vi.fn()).missing).toContain(NO_ASKER);
+    expect((await runNightlyEval(env, vi.fn())).missing).toContain(NO_ASKER);
   });
 
   it("asks for approved cases for every expert folder under evals/", () => {
     const folders = readdirSync(new URL("../evals", import.meta.url)).filter((name) => name.endsWith("-expert"));
     expect([...EVAL_EXPERT_KEYS].sort()).toEqual(folders.sort());
   });
-
-  it("counts with loadApprovedEvalCases: approved files only, never drafts, and an invalid file throws", () => {
-    const root = mkdtempSync(join(tmpdir(), "eval-nightly-"));
-    try {
-      const draft = JSON.parse(
-        readFileSync(new URL("../evals/uav-expert/drafts/UAV-E001.json", import.meta.url), "utf8"),
-      );
-      mkdirSync(join(root, "uav-expert", "drafts"), { recursive: true });
-      writeFileSync(join(root, "uav-expert", "drafts", "UAV-E001.json"), JSON.stringify(draft));
-      expect(countApprovedCases("uav-expert", root)).toBe(0);
-
-      const approved = {
-        ...draft,
-        status: "approved",
-        approvedBy: "synthetic-reviewer",
-        approvedAt: "2026-12-01T00:00:00Z",
-        expectedEvidence: [
-          {
-            kind: "chunk",
-            sourceVersionId: "11111111-1111-4111-8111-111111111111",
-            chunkId: "synthetic-chunk",
-            span: { startChar: 0, endChar: 1 },
-          },
-        ],
-      };
-      writeFileSync(join(root, "uav-expert", "UAV-E001.json"), JSON.stringify(approved));
-      expect(countApprovedCases("uav-expert", root)).toBe(1);
-
-      // A drafted file in the approved folder is refused by the loader, not counted.
-      writeFileSync(join(root, "uav-expert", "UAV-E001.json"), JSON.stringify(draft));
-      expect(() => countApprovedCases("uav-expert", root)).toThrow(/status=approved/);
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
 });
 
 describe("main CLI exit codes", () => {
-  it("exits 0 with unavailable when keys are missing (schedule stays green)", () => {
+  it("exits 0 with unavailable when keys are missing (schedule stays green)", async () => {
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
-    expect(main({})).toBe(0);
+    expect(await main({})).toBe(0);
     expect(log.mock.calls[0]?.[0]).toMatch(/^unavailable:/);
     log.mockRestore();
   });
 
-  it("prints the §14.1 table and exits 0 when measured, short thresholds included (#474)", () => {
-    const { code, out } = runMain(() => liveResult());
+  it("prints the §14.1 table and exits 0 when measured, short thresholds included (#474)", async () => {
+    const { code, out } = await runMain(() => liveResult());
     expect(code).toBe(0);
     expect(out).toMatch(/^measured: uav-expert, gpr-expert\n\n\| Expert \|/);
     expect(out).toContain("| gpr-expert | Approved eval cases | >= 40 | 1 | short |");
     expect(out).not.toMatch(/passed/i);
   });
 
-  it("exits 1 with one `failed:` line when the harness breaks (#474)", () => {
-    const { code, out } = runMain(() => {
+  it("exits 1 with one `failed:` line when the harness breaks (#474)", async () => {
+    const { code, out } = await runMain(() => {
       throw new Error("boom\nsecond line");
     });
     expect(code).toBe(1);
@@ -196,11 +225,10 @@ describe("main CLI exit codes", () => {
       encoding: "utf8",
       env: { ...process.env, ...allReady },
     });
-    // The whole output: the approved cases were counted by the TypeScript loader (an import failure
-    // would read `unreadable`), and no test runner printed anything.
-    expect(child.stdout.trim().split(", ")[0]).toBe(`unavailable: ${NO_ASKER}`);
-    expect(child.stdout).not.toMatch(/unreadable|Test Files/);
-    expect(child.stdout.trim().split("\n")).toHaveLength(1);
+    // The whole output, so no test runner printed anything either.
+    expect(child.stdout.trim()).toBe(
+      `unavailable: ${NO_ASKER}, ${NO_UAV} ${NO_SESSION}, ${NO_GPR} ${NO_SESSION}`,
+    );
     expect(child.status).toBe(0);
     const source = readFileSync(script, "utf8");
     expect(source).not.toMatch(/vitest|child_process/i);
@@ -208,10 +236,10 @@ describe("main CLI exit codes", () => {
 });
 
 /** `main` with every prerequisite met and an injected live run; returns its exit code and output. */
-function runMain(runEval) {
+async function runMain(runEval) {
   const log = vi.spyOn(console, "log").mockImplementation(() => {});
   try {
-    const code = main(allReady, runEval, ready);
+    const code = await main(allReady, runEval, ready);
     return { code, out: log.mock.calls.map(([line]) => line).join("\n") };
   } finally {
     log.mockRestore();
