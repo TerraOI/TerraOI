@@ -239,6 +239,8 @@ declare
       %L, 'c1800000-0000-4000-8000-0000000000f1', null, 0)::text $q$, 'd1800000-0000-4000-8000-0000000000' || p_run);
   v text;
 begin
+  -- A refused mark leaves the end of its result on the link, and it must be read before the next query.
+  perform pg_temp.link_result('w1');
   v := pg_temp.link_text('w1', v_mark) || ' ' || pg_temp.link_exec('ctl', 'begin') || ' '
     || pg_temp.link_exec('ctl', format($q$ update public.expert_definitions set status = %L
          where expert_key = 'race180-expert' and version = %L $q$, p_status, p_version));
