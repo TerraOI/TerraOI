@@ -11,6 +11,12 @@ export interface EvalAnsweredTier {
   answeredCapabilityTier?: CapabilityTier;
 }
 
+/** A passage by locator only. Its text stays in the corpus (ADR-0010). */
+export interface EvalPassage {
+  sourceVersionId: string;
+  chunkId: string;
+}
+
 /** What the case asker observed — not a full `Answer` row (scoring keys only). */
 export type EvalCaseObservation =
   | ({
@@ -20,6 +26,13 @@ export type EvalCaseObservation =
       /** Providers the gateway (or mock) actually invoked for this case. */
       providerKeysUsed: readonly ProviderKey[];
       evidence?: unknown[];
+      /**
+       * Everything the search returned, best first, before the expert's evidence limit (#548). Not
+       * copied to the score, which other reviewers of the case can read.
+       */
+      retrieved?: readonly EvalPassage[];
+      /** The passages the verified answer cites. Not copied to the score either. */
+      citations?: readonly EvalPassage[];
     } & EvalAnsweredTier)
   | {
       kind: "infrastructure_failure";

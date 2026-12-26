@@ -30,6 +30,12 @@ These supersede anything below that disagrees.
   - Each trial is recorded in `docs/status/` with the expert, version, date and reason.
   - It is not evidence for F36 or M1-PILOT.
 
+## Supervisor rulings to apply (2026-12-24)
+[#548 ruling](https://github.com/TerraOI/TerraOI/issues/548#issuecomment-8039333787). These supersede anything below that disagrees.
+- **§14.1 scores come only from chat's own search, compose and verify code**, run as a signed-in eval user. The single-call asker stays as a model smoke test, and a smoke-test run can never pass the publication gate. The issue has the scoring rules and the tests to write first.
+- **Part 1:** the shared function is `src/platform/chat/answer-pipeline.ts`; `src/platform/evals/ask-case-pipeline.ts` asks one case through it. Nothing calls that asker yet.
+- **Still to build:** Recall@10 and correct-answer scoring; which asker produced a run; the gate refusing a smoke-test run; the lead's marks; a way to ask a release that is not published yet, because chat's release read serves published releases only.
+
 ## Goal
 An expert version is only as good as its approved case set. This packet lands the harness: F34 drafts
 candidate cases from published collection versions (marked `agent_drafted`, and never drafted from a
@@ -109,6 +115,10 @@ A box left open is not yet proven in full.
 - [ ] failure (#875): when a provider outside the case's clearance was used, the run is recorded as `failed` with its
       attempts and no results, and the clearance error still reaches the caller, even if recording the audit
       fails too — `E/run-and-persist-clearance.test.ts`
+- [x] positive and negative (#548 part 1): one case through chat's pipeline returns the ranked passages and the
+      citations of the verified answer; it writes no conversation, message or chat run; a source the eval user
+      cannot read is never retrieved or cited; attempts go to the eval sink only, and each is reserved —
+      `E/ask-case-pipeline.test.ts`
 - [ ] positive (#474): once the live asker is wired, the nightly calls `runExpertEvalAndPersist` for each expert
       and its summary reports `measured` with the §14.1 table, or `failed` on a harness or infrastructure error
 
