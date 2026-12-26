@@ -65,11 +65,11 @@ This folder does **not** ship an OCR binary and does not add an npm OCR engine d
 
 The default runner (`createDefaultCommandRunner` in `box-extractor.ts`) bounds every `OCR_COMMAND` run:
 
-- **Timeout:** 120 s per document (`DEFAULT_OCR_COMMAND_TIMEOUT_MS`).
+- **Timeout:** 600 s per document (`DEFAULT_OCR_COMMAND_TIMEOUT_MS`). The box does not renew its 900 s lease during OCR, so this limit must leave at least 120 s of it after a slow download.
 - **Output cap:** 64 MiB of stdout and stderr combined (`DEFAULT_OCR_COMMAND_MAX_OUTPUT_BYTES`).
 - Hitting either limit kills the run and aborts the job `quality_failed` (note `ocr_command_unavailable`). The engine's output is dropped, never logged.
 - **Off Windows:** the shell is spawned detached, so it leads its own process group, and the whole group gets SIGKILL. A piped or compound `OCR_COMMAND` (`a | b`, `a & b`) cannot leave a grandchild running.
-- **The trade-off:** because the group is detached, Ctrl-C in the box's terminal, or a SIGHUP when that terminal closes, reaches the box but not an OCR run in progress. The box installs no signal handler, so it exits at once, its 120 s timer goes with it, and the OCR group keeps running until it ends on its own. To stop such a run, kill the group yourself: `kill -KILL -<pgid>` (the shell's pid; `ps -o pid,pgid,command` shows it).
+- **The trade-off:** because the group is detached, Ctrl-C in the box's terminal, or a SIGHUP when that terminal closes, reaches the box but not an OCR run in progress. The box installs no signal handler, so it exits at once, its 600 s timer goes with it, and the OCR group keeps running until it ends on its own. To stop such a run, kill the group yourself: `kill -KILL -<pgid>` (the shell's pid; `ps -o pid,pgid,command` shows it).
 - **On Windows:** there are no process groups, so only the shell is killed. A grandchild the shell started can outlive it. This is a known limit; there is no tree kill.
 
 ## Run (once the token and host are in the local environment)
