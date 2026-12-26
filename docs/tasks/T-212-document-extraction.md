@@ -29,6 +29,10 @@ Plan refs: §7.1 (M1 file types), §7.2 steps 2–3 and "extraction executors", 
   document and 100,000 a page. Past either, `parse_failed` with `text_budget_exceeded` and no pages, so the
   cloud extractor sends it to the local box. Owed by an operator: list the documents already published with
   `text_budget_exceeded`, which are incomplete, and parse them again.
+- **Long PDFs** ([#763](https://github.com/TerraOI/TerraOI/issues/763), owner decision): a PDF over 200 pages goes to
+  the local box as `over_page_count`, and one over the text budget as `parse_failed`. If the box cannot read it, the
+  job ends with a named reason. It is never published in part. The box has no page limit of its own; its OCR time
+  limit is 600 seconds, which leaves at least 120 seconds of the 900-second lease.
 - **Extraction memory** ([#614](https://github.com/TerraOI/TerraOI/issues/614), 2026-12-24,
   [ADR-0026](../decisions/0026-extraction-memory-limits.md)): 64 MiB stays the total that decides a decompression
   bomb. Word and Excel extraction holds only the XML and relationship parts, at most 16 MiB; capture refuses
@@ -108,13 +112,14 @@ still unproven.
       does not clear (plan §12.4) — composite FK 045: 96 (`:774`), 020: 59 (`:656`); clearance 045:
       113-115 (`:879`-`:890`), 134-135 (`:1066`, `:1072`, no unnamed executor clears anything). Under
       #152 our own cloud worker is cleared for `client_confidential`
-- [ ] failure: a corrupt DOCX (bad zip), an encrypted PDF, an XLSX with formula errors or no cells, a
-      decompression bomb and an over-page-count file each end in `quarantined`/`failed` with a safe
-      reason code and visible parse warnings — not ticked: an over-page PDF goes to the local box, not
-      to `failed` (`workers/cloud-extractor.test.ts:249`), which is for the supervisor to rule on
-      ([#763](https://github.com/TerraOI/TerraOI/issues/763)).
-      Proven: corrupt DOCX `docx-extract.test.ts:210`, bomb `:229`, encrypted PDF
-      `object-validator.test.ts:256`, XLSX errors and no cells `xlsx-extract.test.ts:109`, `:302`
+- [x] failure: a corrupt DOCX (bad zip), an encrypted PDF, an XLSX with formula errors or no cells and a
+      decompression bomb each end in `quarantined`/`failed` with a safe reason code and visible parse
+      warnings; an over-page PDF goes to the local box as `over_page_count`, and if the box cannot read it
+      the job ends with a named reason, never published in part
+      ([#763](https://github.com/TerraOI/TerraOI/issues/763)) — over-page
+      `workers/cloud-extractor.test.ts:267`, box failures `localbox/ocr-pull.engine-faults.test.ts:198`,
+      time limit `localbox/box-extractor.test.ts:164`; corrupt DOCX `docx-extract.test.ts:210`, bomb `:229`,
+      encrypted PDF `object-validator.test.ts:256`, XLSX errors and no cells `xlsx-extract.test.ts:109`, `:302`
 - [x] duplicate and out-of-order stage events for the same
       `(org, source, version, stage, parserGeneration)` produce exactly one artifact set — 045:
       duplicate 66-68 (`:600`-`:607`), unique artifact key 100 (`:789`), late completion after a newer

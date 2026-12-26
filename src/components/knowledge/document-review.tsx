@@ -202,6 +202,11 @@ function ReviewCard({
         <dt>Added</dt>
         <dd>{DATE.format(new Date(item.createdAt))}</dd>
       </dl>
+      {item.earlierCopy === null ? null : (
+        <p className={styles.message}>
+          {`An identical file was ${item.earlierCopy.outcome} on ${DATE.format(new Date(item.earlierCopy.at))} in ${item.earlierCopy.collectionName}.`}
+        </p>
+      )}
       {item.lowOcrConfidence ? (
         <p className={styles.message}>
           Part of this document is a scan that was hard to read. Ask for the original and compare the text before you

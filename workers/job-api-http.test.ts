@@ -11,7 +11,7 @@ import {
   MAX_BODY_BYTES,
   type ObjectUrlMintBinding,
 } from "./job-api-http";
-import { digestWorkerCredential, lookupObjectRefByTokenHash, type JobSql } from "./job-db";
+import { createJobApi, digestWorkerCredential, lookupObjectRefByTokenHash, type JobSql } from "./job-db";
 import { mintObjectUrl, SIGNED_URL_TTL_SECONDS } from "./mint-object-url";
 
 const JOB = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -282,11 +282,8 @@ describe("job-api-http — box-facing /api/jobs surface (T-211 PR-3a)", () => {
     expect(await bodyOf(abort)).toEqual({ outcome: "refused" });
   });
 
-  it("a completion the database rejected as content is the 400 the box already knows, never a new wire outcome (audit 2026-12-21)", async () => {
-    // The box's client accepts only completed / already_completed / refused. `refused` would make it
-    // abort with source_revoked (a false reason), and a 503 reads as an outage; 400 is the existing
-    // answer for an argument the RPC refused (22023), which is what this is.
-    const response = await handleJobComplete(
+  describe("a completion whose content the database refuses (#615, ADR-0005 §10f)", () => {
+    const completion = (overrides: Record<string, unknown> = {}) =>
       post(
         "/api/jobs/complete",
         {
@@ -299,15 +296,32 @@ describe("job-api-http — box-facing /api/jobs surface (T-211 PR-3a)", () => {
           artifacts: [{ artifactIndex: 0, bodyText: "hi" }],
           notes: [],
           confidence: null,
+          ...overrides,
         },
         `Bearer ${TOKEN}`,
-      ),
-      fakeApi({ complete: async () => ({ outcome: "rejected" }) }),
-    );
-    expect(response.status).toBe(400);
-    const text = await response.text();
-    expect(JSON.parse(text)).toEqual({ error: { code: "malformed" } });
-    expect(text).not.toContain("rejected");
+      );
+    const databaseFailing = (code: string) => {
+      const query = async () => {
+        throw Object.assign(new Error("bad row postgres://inner-host:5432/prod DETAIL: body_text"), { code });
+      };
+      return createJobApi({ openSql: () => Object.assign(query, { end: async () => undefined }) as unknown as JobSql })!;
+    };
+
+    it.each(["22P05", "22P02", "22003", "22023", "23514"])("%s is answered as rejected, with nothing else in the body", async (code) => {
+      const response = await handleJobComplete(completion(), databaseFailing(code));
+      expect(response.status).toBe(200);
+      expect(await response.text()).toBe('{"outcome":"rejected"}');
+    });
+
+    it("a fault that may pass is still the generic 503", async () => {
+      expect((await handleJobComplete(completion(), databaseFailing("40001"))).status).toBe(503);
+    });
+
+    it("a malformed request is still a 400 and never reaches the database", async () => {
+      const response = await handleJobComplete(completion({ artifacts: "not a list" }), databaseFailing("23514"));
+      expect(response.status).toBe(400);
+      expect(await bodyOf(response)).toEqual({ error: { code: "malformed" } });
+    });
   });
 
   it("malformed JSON body is 400 without echoing upstream detail", async () => {
