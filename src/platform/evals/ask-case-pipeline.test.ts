@@ -360,6 +360,13 @@ describe("a pipeline run, scored and recorded (#548 part 2)", () => {
   });
 });
 
+it("an outage after the search still says which generations were searched (#548)", async () => {
+  generations = [3];
+  const outage = () => fakeAdapter("local_box", [failed("server_error")]);
+  const observation = await setup({ box: outage(), claude: fakeAdapter("claude", [failed("server_error")]) }).ask();
+  expect(observation).toMatchObject({ kind: "infrastructure_failure", indexGenerations: [3] });
+});
+
 describe("the real verifier", () => {
   it("a claim pass 2 finds unsupported is dropped, as in chat", async () => {
     const observation = await setup({ claude: fakeAdapter("claude", [verdict("unsupported")]) }).ask();
