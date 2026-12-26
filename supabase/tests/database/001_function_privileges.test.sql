@@ -268,6 +268,11 @@ select is_empty($$
            -- pending invitations for the admin page. SECURITY INVOKER under tenant_invitations_admin_read,
            -- `p_organisation_id` first, scope set inside; 013 tests 201-220.
            ('public.list_invitations_v1(uuid)'::regprocedure),
+           -- T-202 (`20261226190000_project_member_reads.sql`, #559): what the project members page reads. SECURITY
+           -- DEFINER behind require_projects_admin, which is granted to nobody. 186.
+           ('public.list_admin_projects_v1(uuid)'::regprocedure),
+           ('public.list_project_members_v1(uuid, uuid)'::regprocedure),
+           ('public.list_active_members_v1(uuid)'::regprocedure),
            -- T-213 PR-1 (`20261124130000_review_publish.sql`): review / publish / revoke.
            ('public.review_decision_v1(uuid, uuid, text, text)'::regprocedure),
            ('public.publish_knowledge_version_v1(uuid, uuid)'::regprocedure),

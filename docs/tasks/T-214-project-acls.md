@@ -20,8 +20,9 @@ These supersede anything below that disagrees.
   (name, key, data class), but `collection_is_readable`, `source_is_readable` and retrieval all
   refuse its content (060 tests 13, 14, 31, 32). Hiding the row too belongs with the archive UI in T-202 PR-2.
 - **Binding writes:** no write path exists in PR-1 (insert, update and delete are revoked, and there is no RPC).
-  `bind_source_to_project_v1` lands in T-214 PR-2 with the admin UI. Until then, 060's owner-side
-  inserts are the only writers.
+  `bind_source_to_project_v1` is not in M1 ([#559](https://github.com/TerraOI/TerraOI/issues/559), owner decision
+  2026-12-24). Until it exists, a document for one project goes in that project's collection, and 060's
+  owner-side inserts are the only writers.
 - **`permittedProjectIds` parity, D-4** ([#297 ruling](https://github.com/TerraOI/TerraOI/issues/297#issuecomment-7384587735), 2026-12-03; FAQ-0022): in M1, `TenantContext.permittedProjectIds` means the caller's memberships in **active** projects, not every organisation-visible project. That matches `collection_is_readable` and `source_audience_allows`, so the context filter and retrieval give one answer (F08). Widening it later needs parity in this packet's SQL first. A `projects.status` or `projects.visibility` change bumps `policy_revision` since `20261203217000_projects_policy_revision.sql` (#339, owner ruling on #98).
 
 ## Goal

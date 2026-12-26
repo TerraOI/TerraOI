@@ -1707,6 +1707,16 @@ isOneToOne: false
               "o_version_state": string,"o_waiting_for_box": boolean
             }[]
                            },
+"list_active_members_v1":
+{ Args: { "p_organisation_id": string }; Returns: {
+              "display_name": string,"email": string,"user_id": string
+            }[]
+                           },
+"list_admin_projects_v1":
+{ Args: { "p_organisation_id": string }; Returns: {
+              "id": string,"key": string,"name": string,"visibility": string
+            }[]
+                           },
 "list_authorized_experts_v1":
 { Args: { "p_organisation_id": string }; Returns: {
               "expert_key": string,"expert_version": string,"service_key": string,"status": string
@@ -1755,6 +1765,11 @@ isOneToOne: false
 "list_knowledge_submissions_v2":
 { Args: { "p_organisation_id": string,"p_scope": string }; Returns: {
               "author_user_id": string,"cited_source_version_ids": (string)[],"collection_id": string,"collection_name": string,"created_at": string,"data_class": string,"earlier_at": string,"earlier_collection_name": string,"earlier_outcome": string,"has_more": boolean,"id": string,"kind": string,"project_id": string,"proposed_text": string,"review_reason": string,"state": string
+            }[]
+                           },
+"list_project_members_v1":
+{ Args: { "p_organisation_id": string,"p_project_id": string }; Returns: {
+              "added_at": string,"display_name": string,"email": string,"membership_status": string,"user_id": string
             }[]
                            },
 "list_upload_collections_v1":
@@ -1816,6 +1831,9 @@ isOneToOne: false
                            },
 "remove_project_member_v1":
 { Args: { "p_organisation_id": string,"p_project_id": string,"p_user_id": string }; Returns: undefined
+                           },
+"require_projects_admin":
+{ Args: { "p_organisation_id": string }; Returns: string
                            },
 "resolve_tenant_host":
 { Args: { "p_host": string }; Returns: {
