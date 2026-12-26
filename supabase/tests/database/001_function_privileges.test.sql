@@ -173,8 +173,8 @@ select is_empty($$
            ('public.clear_tenant_scope()'::regprocedure),
            ('public.is_active_member(uuid)'::regprocedure),
            ('public.is_project_member(uuid)'::regprocedure),
-           -- T-214 / #630 (`20261226150000_archived_projects.sql`): asked by the policies that show a person
-           -- their own form and membership rows. 183.
+           -- T-214 / #630 (`20261226160000_archived_projects.sql`): asked by the policies that show a person
+           -- their own form and membership rows. 185.
            ('public.project_is_active(uuid)'::regprocedure),
            ('public.resolve_tenant_host(text)'::regprocedure),
            ('public.current_membership_v1(uuid)'::regprocedure),

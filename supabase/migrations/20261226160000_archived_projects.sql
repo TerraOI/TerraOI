@@ -17,7 +17,7 @@
 --
 -- The four functions are the bodies of 20261120216000, 20261225220000, 20261223132000 and 20261217221000 with
 -- only that condition added. Signatures, privileges and refusal codes are unchanged.
--- Acceptance tests: supabase/tests/database/183_archived_projects.test.sql.
+-- Acceptance tests: supabase/tests/database/185_archived_projects.test.sql.
 
 begin;
 

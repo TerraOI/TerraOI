@@ -1,4 +1,4 @@
--- T-214, #630: an archived project is invisible and closed. Slot 183 (COORDINATION.md §6b).
+-- T-214, #630: an archived project is invisible and closed. Slot 185 (COORDINATION.md §6b).
 --
 -- Every action below runs in a block that undoes itself, so the same probe is taken while the projects are
 -- active, while they are archived and after they are restored. Synthetic fixtures only. …a1 is the tenant admin
@@ -23,7 +23,7 @@ insert into public.membership_roles (organisation_id, membership_id, role_id)
 select organisation_id, id, '31000000-0000-4000-8000-000000000001' from public.organisation_memberships
  where organisation_id = '11111111-1111-4111-8111-111111111111' and user_id = '00000000-0000-4000-8000-0000000000a1';
 
--- One collection per project: …18301 site-a, …18302 open-b, …18303 ctrl-c. Every other id ends in the same digit.
+-- One collection per project: …18501 site-a, …18502 open-b, …18503 ctrl-c. Every other id ends in the same digit.
 create temp table t_case (n int primary key, name text, project_id uuid);
 insert into t_case values
   (1, 'site-a', '41000000-0000-4000-8000-000000000001'),
@@ -31,11 +31,11 @@ insert into t_case values
   (3, 'ctrl-c', '43000000-0000-4000-8000-000000000003');
 grant select on t_case to authenticated;
 create function pg_temp.id(p_prefix text, p_block int, p_n int) returns uuid language sql immutable as $fn$
-  select (p_prefix || '000000-0000-4000-8000-0000000183' || p_block || p_n)::uuid;
+  select (p_prefix || '000000-0000-4000-8000-0000000185' || p_block || p_n)::uuid;
 $fn$;
 
 insert into public.knowledge_collections (id, organisation_id, key, service_key, project_id, name, data_class, review_independent)
-select pg_temp.id('51', 0, n), '11111111-1111-4111-8111-111111111111', 'c183-' || n, 'uav-compliance', project_id,
+select pg_temp.id('51', 0, n), '11111111-1111-4111-8111-111111111111', 'c185-' || n, 'uav-compliance', project_id,
        'Collection ' || n || ' (synthetic)', 'internal', false from t_case;
 insert into public.form_templates (id, organisation_id, scope, service_key, name, description, version, json_schema,
                                    ui_hints, default_collection_id, project_id, data_class, status, published_at)
@@ -51,15 +51,15 @@ select pg_temp.id('82', 0, n), '11111111-1111-4111-8111-111111111111', pg_temp.i
 -- 4 approved and still in the worker's hands.
 insert into public.knowledge_sources (id, organisation_id, collection_id, kind, external_id, owner_user_id)
 select pg_temp.id('61', b, n), '11111111-1111-4111-8111-111111111111', pg_temp.id('51', 0, n), 'upload',
-       'syn-183-' || b || n, '00000000-0000-4000-8000-0000000000a4' from t_case, generate_series(1, 4) b;
+       'syn-185-' || b || n, '00000000-0000-4000-8000-0000000000a4' from t_case, generate_series(1, 4) b;
 insert into public.source_versions (id, organisation_id, source_id, collection_id, version_number, uploaded_by, data_class,
                                     content_hash, object_ref, state, parser_generation, published_at)
 select pg_temp.id('71', b, n), '11111111-1111-4111-8111-111111111111', pg_temp.id('61', b, n), pg_temp.id('51', 0, n), 1,
-       '00000000-0000-4000-8000-0000000000a4', 'internal', md5('183-' || b || n) || md5('183t-' || b || n),
+       '00000000-0000-4000-8000-0000000000a4', 'internal', md5('185-' || b || n) || md5('185t-' || b || n),
        'knowledge/11111111-1111-4111-8111-111111111111/' || pg_temp.id('61', b, n) || '/v1.pdf',
        (array['published', 'awaiting_review', 'awaiting_review', 'indexing'])[b], 'v1', case b when 1 then now() end
   from t_case, generate_series(1, 4) b;
-update public.knowledge_sources set current_version_id = ('71' || substr(id::text, 3))::uuid where external_id like 'syn-183-1%';
+update public.knowledge_sources set current_version_id = ('71' || substr(id::text, 3))::uuid where external_id like 'syn-185-1%';
 insert into public.knowledge_chunks (id, organisation_id, source_version_id, chunk_index, locator, body_text, data_class, token_count)
 select pg_temp.id('81', b, n), '11111111-1111-4111-8111-111111111111', pg_temp.id('71', b, n), 0, '{"page":1}',
        'Synthetic archived passage.', 'internal', 3 from t_case, generate_series(1, 4) b;
@@ -71,14 +71,14 @@ insert into public.knowledge_submissions (id, organisation_id, collection_id, pr
                                           data_class, cited_source_version_ids, state)
 select pg_temp.id('d3', b, n), '11111111-1111-4111-8111-111111111111', pg_temp.id('51', 0, n), project_id,
        ('00000000-0000-4000-8000-0000000000a' || case b when 1 then 1 else 4 end)::uuid, 'note',
-       'Synthetic 183 note ' || b || n, 'internal', '{}', 'submitted' from t_case, generate_series(1, 2) b;
+       'Synthetic 185 note ' || b || n, 'internal', '{}', 'submitted' from t_case, generate_series(1, 2) b;
 
 -- An upload that was begun before the archive.
 set local role authenticated;
 set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a1';
 create temp table t_session as
   select n, (select o_session_id from public.begin_upload_session_v1('11111111-1111-4111-8111-111111111111',
-           pg_temp.id('51', 0, n), 'open-183-' || n, 'open.pdf', 10)) as id from t_case;
+           pg_temp.id('51', 0, n), 'open-185-' || n, 'open.pdf', 10)) as id from t_case;
 reset role;
 select is((select count(id)::int from t_session), 3, '1 fixtures: an upload is open in each project');
 grant select on t_session to authenticated;
@@ -119,7 +119,7 @@ declare
 begin
   begin
     case p_action
-      when 'begin' then perform public.begin_upload_session_v1(c_org, v_col, 'new-183-' || p_n, 'new.pdf', 10);
+      when 'begin' then perform public.begin_upload_session_v1(c_org, v_col, 'new-185-' || p_n, 'new.pdf', 10);
       when 'register' then perform public.register_source_version_v1(c_org, (select id from t_session where n = p_n), repeat('ab', 32), 10, 'application/pdf');
       when 'review' then perform public.review_decision_v1(c_org, pg_temp.id('71', 2, p_n), 'approve', null);
       when 'publish' then perform public.publish_knowledge_version_v1(c_org, pg_temp.id('71', 3, p_n));
@@ -129,9 +129,9 @@ begin
       when 'review_note' then perform public.review_knowledge_submission_v1(c_org, pg_temp.id('d3', 2, p_n), 'approve');
       when 'chat' then perform public.chat_ensure_conversation_v2(c_org, gen_random_uuid(), 'uav-expert', v_project);
     end case;
-    raise exception 'undo' using errcode = 'ZZ183';
+    raise exception 'undo' using errcode = 'ZZ185';
   exception
-    when sqlstate 'ZZ183' then return 'ok';
+    when sqlstate 'ZZ185' then return 'ok';
     when others then return sqlstate;
   end;
 end;
@@ -187,14 +187,14 @@ insert into public.project_memberships (organisation_id, project_id, user_id) va
   ('11111111-1111-4111-8111-111111111111', '43000000-0000-4000-8000-000000000004', '00000000-0000-4000-8000-0000000000a1');
 insert into public.knowledge_sources (id, organisation_id, collection_id, kind, external_id, owner_user_id)
 select pg_temp.id('61', 5, n), '11111111-1111-4111-8111-111111111111', '51000000-0000-4000-8000-000000000001', 'upload',
-       'syn-183-5' || n, '00000000-0000-4000-8000-0000000000a4' from generate_series(1, 2) n;
+       'syn-185-5' || n, '00000000-0000-4000-8000-0000000000a4' from generate_series(1, 2) n;
 insert into public.source_versions (id, organisation_id, source_id, collection_id, version_number, uploaded_by, data_class,
                                     content_hash, object_ref, state, parser_generation, published_at)
 select pg_temp.id('71', 5, n), '11111111-1111-4111-8111-111111111111', pg_temp.id('61', 5, n), '51000000-0000-4000-8000-000000000001', 1,
-       '00000000-0000-4000-8000-0000000000a4', 'public', md5('183-5' || n) || md5('183t-5' || n),
+       '00000000-0000-4000-8000-0000000000a4', 'public', md5('185-5' || n) || md5('185t-5' || n),
        'knowledge/11111111-1111-4111-8111-111111111111/' || pg_temp.id('61', 5, n) || '/v1.pdf', 'published', 'v1', now()
   from generate_series(1, 2) n;
-update public.knowledge_sources set current_version_id = ('71' || substr(id::text, 3))::uuid where external_id like 'syn-183-5%';
+update public.knowledge_sources set current_version_id = ('71' || substr(id::text, 3))::uuid where external_id like 'syn-185-5%';
 insert into public.source_acl_bindings (organisation_id, source_id, project_id) values
   ('11111111-1111-4111-8111-111111111111', pg_temp.id('61', 5, 1), '43000000-0000-4000-8000-000000000002'),
   ('11111111-1111-4111-8111-111111111111', pg_temp.id('61', 5, 1), '43000000-0000-4000-8000-000000000003'),
@@ -228,7 +228,7 @@ reset role;
 
 -- ---------------------------------------------------------------- the worker: processing finishes, nothing is published
 insert into job_api.worker_credentials (label, token_hash, executor, organisations) values
-  ('syn-183', md5('183w') || md5('183w2'), 'cloud_worker', array['11111111-1111-4111-8111-111111111111']::uuid[]);
+  ('syn-185', md5('185w') || md5('185w2'), 'cloud_worker', array['11111111-1111-4111-8111-111111111111']::uuid[]);
 insert into public.ingestion_jobs (id, organisation_id, source_version_id, stage, executor, status, data_class, parser_generation,
                                    index_generation, attempt, lease_token, lease_expires_at, lease_fence)
 select pg_temp.id(case s when 'index' then '95' else '96' end, b, n), '11111111-1111-4111-8111-111111111111', pg_temp.id('71', b, n), s,
@@ -237,7 +237,7 @@ select pg_temp.id(case s when 'index' then '95' else '96' end, b, n), '11111111-
   from t_case, unnest(array['index', 'publish']) s, unnest(array[1, 4]) b;
 create function pg_temp.worker(p_b int, p_n int) returns text language plpgsql as $fn$
 begin
-  return (select o_outcome from job_api.publish_version_v1(md5('183w') || md5('183w2'), pg_temp.id('96', p_b, p_n),
+  return (select o_outcome from job_api.publish_version_v1(md5('185w') || md5('185w2'), pg_temp.id('96', p_b, p_n),
             'syn-lease', 1, pg_temp.id('71', p_b, p_n), 1));
 exception when others then return sqlstate;
 end;

@@ -18,7 +18,7 @@ These supersede anything below that disagrees.
 - **An archived project is invisible and closed** ([#630](https://github.com/TerraOI/TerraOI/issues/630), owner,
   2026-12-24; replaces the earlier note that its collection rows stay listed). `is_project_member` is true only for
   an active project, and every place that accepts a project open to the whole organization asks for an active one
-  itself. Nothing is deleted, and restoring gives the access back. pgTAP `183`. Whoever adds archiving also
+  itself. Nothing is deleted, and restoring gives the access back. pgTAP `185`. Whoever adds archiving also
   builds the tenant admin's list of archived projects: `projects_scoped_read` hides them from everyone.
 - **Binding writes:** no write path exists in PR-1 (insert, update and delete are revoked, and there is no RPC).
   `bind_source_to_project_v1` lands in T-214 PR-2 with the admin UI. Until then, 060's owner-side
