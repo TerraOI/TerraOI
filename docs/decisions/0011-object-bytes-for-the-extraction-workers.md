@@ -98,3 +98,14 @@ Owner decision (2026-12-23). An uploader can delete and re-insert an object afte
 - **A missing hash is refused.** The lookups treat a row without one as `{ found: false }`; the column is `not null`, so this should not happen. The box treats an answer without one as malformed. It downloads nothing and sends no abort, so the lease expires: the cause is an older platform, not the document.
 - **Deploy order:** migration, extraction Worker, app Worker, box. An older box ignores the new field and works as before, without the check. A newer box against an older platform processes nothing, and each try uses one attempt, so update the box last.
 - After a mismatch, uploading the genuine file again still lands on the cancelled version. That is [#643](https://github.com/TerraOI/TerraOI/issues/643).
+
+## Amendment (2026-12-25, [#645](https://github.com/TerraOI/TerraOI/issues/645)): the box downloads from one configured origin
+
+Owner decision (2026-12-24). Until now the box accepted any `https` address, and any loopback `http` address, that the job API gave it. A wrong or altered answer could send it to another host, or to a service on the machine itself.
+
+- The box has a required setting, `TOI_OBJECT_ORIGIN`: the Supabase project's address, for example `https://<project-ref>.supabase.co`. Without a valid value it stops before it opens any connection, as it does for its other settings.
+- A document address must have exactly that scheme, host and port. The parsed origins are compared, never the text. The earlier checks stay: no user info, no fragment, no address on the job API, a lifetime of at most 300 seconds, and no redirects.
+- The origin must be `https`. Loopback `http` is accepted only when the configured origin is that same loopback address, so the tests need no special switch.
+- The setting must be an origin and nothing more, written as a URL parser writes it. One trailing slash is allowed, because addresses are often copied with one.
+- A refused address downloads nothing and sends no abort, so the lease expires. The `object_url_refused` event holds the job id only.
+- The value must match the origin of `TOI_SUPABASE_URL` on the extraction Worker, which makes the addresses. If the project moves to another address, change both.
