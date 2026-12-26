@@ -12,7 +12,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(21);
+select plan(23);
 
 create temporary table fx (name text primary key, id uuid not null) on commit drop;
 create temporary table got (phase text, side text, person text, scope text, kind text, id uuid, value text) on commit drop;
@@ -390,6 +390,32 @@ select is((select many::text from calls where read_name like '%names%'), (select
   '20 and so does the names read');
 select is((select few::text from calls where read_name like 'list%'), '2',
   '21 the list checks each different source of the open notes once');
+
+-- The collections of other tenants must be left out before the access rule is asked, not after (the finding on #918).
+-- The wrapper counts only those. The whole table is read, so the result does not hang on the plan Postgres picks.
+create sequence public.foreign_calls_983;
+grant usage on sequence public.foreign_calls_983 to authenticated;
+alter function public.collection_is_readable(uuid) rename to collection_is_readable_983;
+create function public.collection_is_readable(p_collection_id uuid) returns boolean
+language plpgsql stable security definer set search_path = public, pg_temp as $fn$
+begin
+  if exists (select 1 from public.knowledge_collections c
+              where c.id = p_collection_id and c.organisation_id <> '22222222-2222-4222-8222-222222222222') then
+    perform nextval('public.foreign_calls_983');
+  end if;
+  return public.collection_is_readable_983(p_collection_id);
+end;
+$fn$;
+analyze public.knowledge_collections;
+analyze public.knowledge_submissions;
+set local enable_indexscan = off;
+set local enable_bitmapscan = off;
+set local enable_indexonlyscan = off;
+select cmp_ok((select count(*) from public.knowledge_collections where organisation_id <> '22222222-2222-4222-8222-222222222222'),
+  '>', 0::bigint, '22 there are collections of other tenants');
+select pg_temp.rule_calls('list_knowledge_submissions_v1');
+select ok((select not is_called from public.foreign_calls_983),
+  '23 the list never asks the access rule about a collection of another tenant');
 
 select * from finish();
 rollback;

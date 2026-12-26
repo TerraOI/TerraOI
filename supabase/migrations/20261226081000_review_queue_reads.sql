@@ -8,6 +8,9 @@
 -- user_may_review_knowledge still decide. All are STABLE, so within one query the answer for a source is the same
 -- however often it is asked.
 --
+-- `(select ...)` around the organisation works it out once. Without it the comparison costs a call for each row, and
+-- Postgres may ask collection_is_readable first, for the collections of every tenant (the finding on #918).
+--
 -- reviewable_submission_ids returns the notes, not the unreadable sources: a member could call it directly, and
 -- a list of sources they cannot read would tell them that these exist and that a hidden note cites them.
 --
@@ -23,13 +26,13 @@ returns setof uuid language sql stable security definer set search_path = public
   with open_notes as materialized (
     select s.id, s.cited_source_version_ids as cited_ids
       from public.knowledge_submissions s
-     where s.organisation_id = public.current_organisation_id()
+     where s.organisation_id = (select public.current_organisation_id())
        and s.state = 'submitted'
        and (select public.user_may_review_knowledge(public.current_organisation_id()))
        and s.collection_id in (
          select c.id
            from public.knowledge_collections c
-          where c.organisation_id = public.current_organisation_id()
+          where c.organisation_id = (select public.current_organisation_id())
             and public.collection_is_readable(c.id)
        )
   ), cited as materialized (
