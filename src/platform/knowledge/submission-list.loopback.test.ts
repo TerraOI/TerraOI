@@ -80,6 +80,9 @@ beforeAll(async () => {
             created_at: "2026-12-22T08:30:00+00:00",
             review_reason: null,
             has_more: false,
+            earlier_outcome: null,
+            earlier_at: null,
+            earlier_collection_name: null,
           },
         ]),
       );
@@ -105,7 +108,7 @@ describe("submission-list loopback (COORDINATION §6a)", () => {
     expect(b).toMatchObject({ ok: true, submissions: [{ collectionName: `Library of ${ORG_B}`, authorUserId: null }] });
 
     expect(captured).toHaveLength(2);
-    const common = { method: "POST", url: "/rpc/list_knowledge_submissions_v1", apikey: PUBLISHABLE_KEY };
+    const common = { method: "POST", url: "/rpc/list_knowledge_submissions_v2", apikey: PUBLISHABLE_KEY };
     expect(captured.find((c) => c.authorization === `Bearer ${TOKEN_A}`)).toEqual({
       ...common,
       authorization: `Bearer ${TOKEN_A}`,
