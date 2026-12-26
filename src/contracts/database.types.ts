@@ -557,14 +557,14 @@ isOneToOne: false
                   ]
                 },"ingestion_jobs": {
                   Row: {
-                    "attempt": number,"completed_at": string | null,"created_at": string,"data_class": string,"executor": string,"id": string,"index_generation": number,"last_error": string | null,"lease_expires_at": string | null,"lease_fence": number,"lease_token": string | null,"organisation_id": string,"parser_generation": string,"source_version_id": string,"stage": string,"status": string,"updated_at": string
+                    "attempt": number,"budget_refused_since": string | null,"completed_at": string | null,"created_at": string,"data_class": string,"executor": string,"id": string,"index_generation": number,"last_error": string | null,"lease_expires_at": string | null,"lease_fence": number,"lease_token": string | null,"organisation_id": string,"parser_generation": string,"source_version_id": string,"stage": string,"status": string,"updated_at": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "attempt"?: number,"completed_at"?: string | null,"created_at"?: string,"data_class": string,"executor": string,"id"?: string,"index_generation": number,"last_error"?: string | null,"lease_expires_at"?: string | null,"lease_fence"?: number,"lease_token"?: string | null,"organisation_id": string,"parser_generation"?: string,"source_version_id": string,"stage": string,"status"?: string,"updated_at"?: string
+                    "attempt"?: number,"budget_refused_since"?: string | null,"completed_at"?: string | null,"created_at"?: string,"data_class": string,"executor": string,"id"?: string,"index_generation": number,"last_error"?: string | null,"lease_expires_at"?: string | null,"lease_fence"?: number,"lease_token"?: string | null,"organisation_id": string,"parser_generation"?: string,"source_version_id": string,"stage": string,"status"?: string,"updated_at"?: string
                   }
                   Update: {
-                    "attempt"?: number,"completed_at"?: string | null,"created_at"?: string,"data_class"?: string,"executor"?: string,"id"?: string,"index_generation"?: number,"last_error"?: string | null,"lease_expires_at"?: string | null,"lease_fence"?: number,"lease_token"?: string | null,"organisation_id"?: string,"parser_generation"?: string,"source_version_id"?: string,"stage"?: string,"status"?: string,"updated_at"?: string
+                    "attempt"?: number,"budget_refused_since"?: string | null,"completed_at"?: string | null,"created_at"?: string,"data_class"?: string,"executor"?: string,"id"?: string,"index_generation"?: number,"last_error"?: string | null,"lease_expires_at"?: string | null,"lease_fence"?: number,"lease_token"?: string | null,"organisation_id"?: string,"parser_generation"?: string,"source_version_id"?: string,"stage"?: string,"status"?: string,"updated_at"?: string
                   }
                   Relationships: [
                     {

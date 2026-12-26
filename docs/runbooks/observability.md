@@ -1,6 +1,6 @@
 # Observability: what is measured, what alerts, what nobody has set yet (plan §17.1)
 
-**Status: the metric set, the alert vocabulary and the rule evaluator exist and run (Observed, below), and `20261217224000_ops_metrics.sql`, `20261223121000_ops_metrics_run_audit.sql`, `20261224170000_misconfigured_call_count.sql`, `20261224180000_dispatched_events.sql` and `20261225160000_form_ingestion.sql` hold the SQL read path** (pgTAP slot `111`; see [The SQL objects](#the-sql-objects)). No dashboard and no alert destination exists yet, and none is invented here. Nothing in this file has been configured in any provider console, because that is an `OWNER` action (§20.8).
+**Status: the metric set, the alert vocabulary and the rule evaluator exist and run (Observed, below), and `20261217224000_ops_metrics.sql`, `20261223121000_ops_metrics_run_audit.sql`, `20261224170000_misconfigured_call_count.sql`, `20261224180000_dispatched_events.sql`, `20261225160000_form_ingestion.sql` and `20261226160000_budget_refused_jobs.sql` hold the SQL read path** (pgTAP slot `111`; see [The SQL objects](#the-sql-objects)). No dashboard and no alert destination exists yet, and none is invented here. Nothing in this file has been configured in any provider console, because that is an `OWNER` action (§20.8).
 
 **The read path is server-only** (supervisor ruling S6, [#190 rulings](https://github.com/TerraOI/TerraOI/pull/190#issuecomment-6986310396)). Fleet metrics span tenants, and plan §3.2 gives a platform admin no automatic customer access, so there is no `ops.read` permission area and no grant to `anon` or `authenticated`. The views are aggregate and content-free, and the dashboard product reads them through its own NOLOGIN role (one role per server path, [#134](https://github.com/TerraOI/TerraOI/issues/134)), recorded on [T-004](../tasks/T-004-infrastructure.md) like the others. Tenant-facing spend views stay T-313's. `READ_PATH` in `scripts/ops-metrics.mjs` states the same, and its test fails if a grant or an `ops.read` area appears.
 
@@ -10,7 +10,7 @@ Schema `ops_metrics`, read only as the NOLOGIN role `toi_ops_metrics`. Each obje
 
 | Kind | Objects |
 |---|---|
-| Views | `ingestion_queue_depth`, `ingestion_queue_oldest_age`, `ingestion_lease_expired_count`, `ingestion_failed_not_replayed`, `ingestion_failed_other`, `extract_stage_age_local_box`, `extract_stage_age_cloud_worker`, `index_generation_publish_lag`, `published_generation_pinned`, `quarantined_sources_count`, `review_backlog_age`, `outbox_unprocessed_depth`, `outbox_oldest_lag`, `cost_per_answered_question`, `local_box_uptime`, `switch_state_age`, `eval_score_by_tier`, `expert_usefulness` |
+| Views | `ingestion_queue_depth`, `ingestion_queue_oldest_age`, `ingestion_lease_expired_count`, `ingestion_failed_not_replayed`, `ingestion_failed_other`, `extract_stage_age_local_box`, `extract_stage_age_cloud_worker`, `index_generation_publish_lag`, `published_generation_pinned`, `quarantined_sources_count`, `review_backlog_age`, `outbox_unprocessed_depth`, `outbox_oldest_lag`, `cost_per_answered_question`, `local_box_uptime`, `switch_state_age`, `eval_score_by_tier`, `expert_usefulness`, `embedding_budget_wait` |
 | Functions, no argument | `ingestion_attempt_pressure()`, `reconciler_findings()` |
 | Functions, owner-set window | `interactive_latency_p95(interval)`, `budget_reservation_failure(interval)`, `provider_availability(interval)`, and over the run audit `fallback_rate(interval)`, `budget_refused_runs(interval)`, `authz_anomaly_count(interval)`, `misconfigured_call_count(interval)` |
 | Functions, other owner-set value | `free_allowance_burn(provider_key, allowance_units)`, `paid_tier_share(paid_provider_keys)` |
@@ -20,6 +20,8 @@ No row means the source holds nothing for that tenant. A count of `0` means it w
 `fallback_rate` returns one row per attempt outcome recorded in the window, `answered` included, each as a share of the tenant's attempts. The fallback rate is the sum over every outcome but `answered`, so a tenant whose only row is `answered` at `1` reads a real `0`. It has no provider and no task-class column.
 
 `misconfigured_call_count` counts the attempts a provider refused as malformed (outcome `invalid_request`). The gateway stops the chain there, so nobody was served. When it is above 0, find the runs in `run_audit_attempts` and compare the provider's documented account errors with the adapter: a changed message for a spend limit also ends here ([#636](https://github.com/TerraOI/TerraOI/issues/636)). It does not count a call the gateway refused before it asked a provider, because that leaves no attempt. For an answer, the `chat run` line then says `misconfigured_call` with no provider attempts.
+
+`embedding_budget_wait` counts the documents that wait to be indexed because the budget refuses them, with the seconds since the oldest was first refused ([#819](https://github.com/TerraOI/TerraOI/issues/819)). What to do is in [incident-notes.md](incident-notes.md#a-document-waits-because-of-the-budget).
 
 `outbox_unprocessed_depth` and `outbox_oldest_lag` count only the event types in `job_api.dispatched_events`, the list the dispatcher itself reads. What happens to the other events ([#898](https://github.com/TerraOI/TerraOI/issues/898), [#535](https://github.com/TerraOI/TerraOI/issues/535)):
 
@@ -38,7 +40,7 @@ Observed on the evaluator's branch (`t-405-ops-metrics-takeover`, after merging 
 
 ```
 $ node scripts/check-ops-alerts.mjs --dry-run      → exit 0, 9 lines, each rule fired on its synthetic condition
-$ node scripts/check-ops-alerts.mjs --rules        → exit 0, the nine rules with the threshold key each still needs
+$ node scripts/check-ops-alerts.mjs --rules        → exit 0, the ten rules with the threshold key each still needs
 $ node scripts/check-ops-alerts.mjs                → exit 2 (usage), nothing evaluated
 ```
 
@@ -84,13 +86,13 @@ A multi-metric rule with any missing input is `not_available` listing those inpu
 | Class | Metric (`scripts/ops-metrics.mjs`) | The one query |
 |---|---|---|
 | interactive | `interactive_latency_p95`; `provider_latency_p95` (owed: no call duration on an attempt) | p95 of `completed_at - started_at` over finished runs, per expert, leaving out runs closed by the stale-run sweep (`unavailable` with a null `answer_status`); p95 of provider call duration |
-| ingestion queue | `ingestion_queue_depth`, `ingestion_queue_oldest_age`, `ingestion_lease_expired_count`, `ingestion_failed_not_replayed`, `ingestion_failed_other`, `ingestion_attempt_pressure`, `reconciler_findings` | over `public.ingestion_jobs` by `stage` and `executor`; dead letter = `status='failed' AND last_error='retries_exhausted'` ([#99](https://github.com/TerraOI/TerraOI/issues/99) / ADR-0005 §10b); the reconciler's three findings from T-211's view |
+| ingestion queue | `ingestion_queue_depth`, `ingestion_queue_oldest_age`, `ingestion_lease_expired_count`, `ingestion_failed_not_replayed`, `ingestion_failed_other`, `ingestion_attempt_pressure`, `reconciler_findings`, `embedding_budget_wait` | over `public.ingestion_jobs` by `stage` and `executor`; dead letter = `status='failed' AND last_error='retries_exhausted'` ([#99](https://github.com/TerraOI/TerraOI/issues/99) / ADR-0005 §10b); the reconciler's three findings from T-211's view |
 | extraction / index | `extract_stage_age_local_box`, `extract_stage_age_cloud_worker`, `index_generation_publish_lag`, `published_generation_pinned` | oldest **in-flight** `extract` (`status in ('queued','leased','running')`, wait on `updated_at`); building→active lag; `status='active'` pin |
 | manual review | `review_backlog_age` | oldest `source_versions` row in `awaiting_review`, per collection |
 
-## The nine rules
+## The ten rules
 
-Five §17.1 classes, the three named model-chain alarms, and `misconfigured_model_call`, which the owner ruled on [#636](https://github.com/TerraOI/TerraOI/issues/636). `thresholdKind: definitional` means §17.1 itself sets the number ("any audit write failure"); `owner_set` means nobody may fill it in from a builder's side (§18.3):
+Five §17.1 classes, the three named model-chain alarms, and two that the owner ruled: `misconfigured_model_call` ([#636](https://github.com/TerraOI/TerraOI/issues/636)) and `document_waiting_for_budget` ([#819](https://github.com/TerraOI/TerraOI/issues/819)). `thresholdKind: definitional` means §17.1 itself sets the number ("any audit write failure"); `owner_set` means nobody may fill it in from a builder's side (§18.3):
 
 | Rule | Class | Threshold | Proof it can fire (the dry run) | Live on `main` today |
 |---|---|---|---|---|
@@ -103,6 +105,7 @@ Five §17.1 classes, the three named model-chain alarms, and `misconfigured_mode
 | `box_offline_too_long` | model chain | `box_offline_max_seconds` ⟨owner-set⟩ | box offline and extract queue both over the window (ADR-0005: one stuck job blocks that box) | measurable |
 | `verification_pass_rate_below_baseline` | model chain | `verification_pass_floor` ⟨owner-set⟩ | pass rate and eval baseline both present | `not_available` (the run audit has no verifier outcome; the eval baseline is measurable) |
 | `misconfigured_model_call` | model chain | definitional: any such call | one attempt recorded as `invalid_request` | `not_available` until the run audit has a writer |
+| `document_waiting_for_budget` | budget | `ruled`: `embedding_budget_wait_max_seconds` is 86,400 (24 hours). The owner can pass another value | one document refused for 25 hours | measurable |
 
 A rule with no threshold reports `threshold_unset` and **stays enabled for the next run**; it does not count as passing. A rule whose evaluation throws reports `evaluation_error`, the other rules are still evaluated, and the CLI exits 1 so nobody reads it as a clean run. `--thresholds` is refused with `--dry-run` or `--rules` (it would be ignored) and when given twice.
 

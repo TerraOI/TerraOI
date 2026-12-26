@@ -9,7 +9,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(67);
+select plan(71);
 
 -- ---------------------------------------------------------------- helpers
 -- Lets this suite SET ROLE to the reader (the 105 idiom). Rolled back with the file.
@@ -43,7 +43,7 @@ insert into t_object
       'extract_stage_age_cloud_worker', 'index_generation_publish_lag', 'published_generation_pinned',
       'quarantined_sources_count', 'review_backlog_age', 'outbox_unprocessed_depth',
       'outbox_oldest_lag', 'local_box_uptime', 'eval_score_by_tier', 'cost_per_answered_question',
-      'expert_usefulness', 'switch_state_age']) as v;
+      'expert_usefulness', 'switch_state_age', 'embedding_budget_wait']) as v;
 insert into t_object values
   ('ingestion_attempt_pressure', 'ops_metrics.ingestion_attempt_pressure()'),
   ('reconciler_findings', 'ops_metrics.reconciler_findings()'),
@@ -69,7 +69,7 @@ select is(
   (select count(*)::int from pg_auth_members where member = 'toi_ops_metrics'::regrole), 0,
   '3 toi_ops_metrics is a member of no other role, so it inherits nothing');
 
--- The explicit column list per object. Six of the 36 metrics in scripts/ops-metrics.mjs have no
+-- The explicit column list per object. Six of the 37 metrics in scripts/ops-metrics.mjs have no
 -- table or no column on main, and per_tenant_fairness has no object yet, so none of those seven may
 -- appear here: adding one means adding its row to 4 or 5 and its fixture below.
 select set_eq($have$
@@ -96,8 +96,9 @@ $have$, $want$
          ('eval_score_by_tier: organisation_id, compose_chain, eval_run_id, mean_score, case_count'),
          ('cost_per_answered_question: organisation_id, units_per_answer, answered_count'),
          ('expert_usefulness: organisation_id, expert_key, mean_score, failed_case_count, case_count'),
-         ('switch_state_age: scope_kind, scope_key, state, state_age_seconds')
-$want$, '4 the relations in ops_metrics are exactly these 18 views, with exactly these columns');
+         ('switch_state_age: scope_kind, scope_key, state, state_age_seconds'),
+         ('embedding_budget_wait: organisation_id, waiting_count, oldest_wait_seconds')
+$want$, '4 the relations in ops_metrics are exactly these 19 views, with exactly these columns');
 select set_eq($have$
   select p.proname::text || '(' || pg_get_function_identity_arguments(p.oid) || '): '
          || pg_get_function_result(p.oid)
@@ -126,7 +127,7 @@ select is(
   (select count(*)::int from pg_class c
     where c.relnamespace = 'ops_metrics'::regnamespace
       and pg_get_userbyid(c.relowner) = 'postgres'
-      and coalesce(c.reloptions::text, '') not like '%security_invoker%'), 18,
+      and coalesce(c.reloptions::text, '') not like '%security_invoker%'), 19,
   '7 every view reads as its owner, so the reader role needs no grant on a base table');
 
 -- ---------------------------------------------------------------- 8-17 who can reach it
@@ -152,15 +153,15 @@ select is_empty($$
 $$, '10 no request role can execute a function (PUBLIC''s default EXECUTE is revoked)');
 select is(
   (select count(*) filter (where pg_temp.read_as('anon', 'select count(*)::text from ' || call) = '42501')
-          || '/' || count(*) from t_object), '29/29',
+          || '/' || count(*) from t_object), '30/30',
   '11 anon gets 42501 on every view and function');
 select is(
   (select count(*) filter (where pg_temp.read_as('authenticated', 'select count(*)::text from ' || call) = '42501')
-          || '/' || count(*) from t_object), '29/29',
+          || '/' || count(*) from t_object), '30/30',
   '12 authenticated gets 42501 on every view and function');
 select is(
   (select count(*) filter (where pg_temp.read_as('service_role', 'select count(*)::text from ' || call) = '42501')
-          || '/' || count(*) from t_object), '29/29',
+          || '/' || count(*) from t_object), '30/30',
   '13 service_role gets 42501 on every view and function');
 select is(
   (select string_agg(name || '=' || got, ' ' order by name)
@@ -179,7 +180,7 @@ select set_eq($have$
      and has_table_privilege('toi_ops_metrics', c.oid, pr)
 $have$, $want$
   select 'ops_metrics.' || name || ' SELECT' from t_object where call not like '%(%'
-$want$, '15 the reader role''s whole relation surface is SELECT on the 18 views: no base table, no write');
+$want$, '15 the reader role''s whole relation surface is SELECT on the 19 views: no base table, no write');
 select is_empty($$
   select n.nspname || '.' || p.proname
     from pg_proc p
@@ -471,14 +472,14 @@ select is_empty($$
            where p.pronamespace = 'ops_metrics'::regnamespace) o
    where o.field ~* '(prompt|_text|body|question|query|url|object|hash|token|provider_(name|slug|display|label)|model|email|address|phone|user|requested_by|reason|last_error|display_name|title)'
 $$, '49 no output column has the shape of content, a credential, a person or a provider''s display name');
--- The whole output of all 29 objects, as the reader sees it.
+-- The whole output of all 30 objects, as the reader sees it.
 create temporary table t_dump on commit drop as
   select name, pg_temp.read_as('toi_ops_metrics', 'select string_agg(row_to_json(x)::text, '' '') from ' || call || ' x') as body
     from t_object;
 select is((select string_agg(name, ' ' order by name) from t_dump where body ~* 'opsleak|@'), null,
   '50 no row of any object carries the marker planted in names, text, questions, errors, reasons, tokens and audit ids');
-select is((select count(*)::int from t_dump where length(body) > 20), 29,
-  '51 all 29 objects returned rows for 50 to search, so 50 is not vacuous');
+select is((select count(*)::int from t_dump where length(body) > 20), 30,
+  '51 all 30 objects returned rows for 50 to search, so 50 is not vacuous');
 select is(
   (select string_agg(r || '=' || has_table_privilege(r, rel, 'SELECT')::text, ' ' order by rel, r)
      from unnest(array['anon', 'authenticated', 'service_role']) as r
@@ -582,6 +583,31 @@ select is(
     where position('job_api.dispatched_events' in body) > 0
       and position('_succeeded' in body) = 0), 3,
   '67 the dispatcher and both metrics take the event types from job_api.dispatched_events and name none themselves');
+
+-- ---------------------------------------------------------------- 68-71 documents the budget refuses (#819)
+select is(pg_temp.rows_of('ops_metrics.embedding_budget_wait', 'a'), '0 -',
+  '68 with no refusal the count is a real 0 and there is no age');
+insert into public.ingestion_jobs (organisation_id, source_version_id, stage, executor, status, data_class,
+                                   parser_generation, index_generation, attempt, lease_token, lease_expires_at,
+                                   last_error, budget_refused_since, updated_at)
+select (j.t || '1110000-0000-4000-8000-000000000001')::uuid, j.v::uuid, 'index', 'cloud_worker', j.status, 'public',
+       j.gen, 1, 1, 'opsleak-lease-token', now() + interval '1 hour', j.err, now() - make_interval(secs => j.since), now()
+  from (values
+    ('a', 'a1110000-0000-4000-8000-000000000014', 'queued', 'w1', 'embedding_budget_refused', 90000),
+    ('a', 'a1110000-0000-4000-8000-000000000014', 'leased', 'w2', 'embedding_budget_refused', 700),
+    ('a', 'a1110000-0000-4000-8000-000000000014', 'queued', 'w3', 'embedding_route_unavailable', 200000),
+    ('a', 'a1110000-0000-4000-8000-000000000014', 'succeeded', 'w4', 'embedding_budget_refused', 300000),
+    ('b', 'b1110000-0000-4000-8000-000000000011', 'queued', 'w1', 'embedding_budget_refused', 60)
+  ) as j(t, v, status, gen, err, since);
+create function pg_temp.budget_wait(p_tenant text) returns text language sql as $fn$
+  select pg_temp.rows_of('(select organisation_id, waiting_count, round(oldest_wait_seconds) as s from ops_metrics.embedding_budget_wait)', p_tenant);
+$fn$;
+select is(pg_temp.budget_wait('a'), '2 90000',
+  '69 only waiting jobs with the budget reason count, and the age is from the first refusal, not the last try');
+select is(pg_temp.budget_wait('b'), '1 60', '70 the other tenant has its own row');
+update public.ingestion_jobs set status = 'succeeded', lease_token = null, lease_expires_at = null
+ where organisation_id = 'a1110000-0000-4000-8000-000000000001' and last_error = 'embedding_budget_refused';
+select is(pg_temp.budget_wait('a'), '0 -', '71 once they are indexed the wait is gone');
 
 select * from finish();
 rollback;
