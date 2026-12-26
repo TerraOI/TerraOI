@@ -5,7 +5,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(32);
+select plan(41);
 
 -- ---------------------------------------------------------------- helpers
 create function pg_temp.as_user(p_sub text) returns void language plpgsql as $$
@@ -218,38 +218,97 @@ select is(pg_temp.reads('a1', (select id::uuid from t_smoke)) || pg_temp.reads('
 select is(pg_temp.reads_after($$ update public.eval_answers set input_version_ids = array[gen_random_uuid()] $$, 'a1', pg_temp.run()),
   '', '24 an answer composed from a version that does not exist is withheld');
 
--- ---------------------------------------------------------------- 25-29 how long
+-- ---------------------------------------------------------------- 25-33 who marks one, and what is left to mark
+create function pg_temp.mark(p_sub text, p_case integer, p_claims integer default 0) returns text language plpgsql as $$
+declare
+  v text := 'marked';
+begin
+  perform pg_temp.as_user(p_sub);
+  begin
+    perform public.record_eval_mark_v1('11111111-1111-4111-8111-111111111111', pg_temp.run(), pg_temp.k(p_case), true, p_claims);
+  exception when others then v := sqlstate || ' ' || sqlerrm;
+  end;
+  perform set_config('role', 'postgres', true);
+  return v;
+end;
+$$;
+-- 'cases of the run/how many have no mark', then each case with its mark as this user sees it.
+create function pg_temp.left_to_mark(p_sub text, p_org uuid default '11111111-1111-4111-8111-111111111111') returns text language plpgsql as $$
+declare
+  v text;
+begin
+  perform pg_temp.as_user(p_sub);
+  begin
+    select coalesce((select l.case_count || '/' || l.unmarked_count from public.list_eval_marking_runs_v1(p_org) l
+                      where l.run_id = pg_temp.run()), 'no run')
+           || coalesce(' ' || string_agg(right(c.case_key, 1) || ':' || coalesce(
+                c.marked_correct::text || ',' || c.unsupported_claims || ',' || c.marked_by_caller::text, '-'), ' ' order by c.case_key), '')
+      into v from public.list_eval_marking_cases_v1(p_org, pg_temp.run()) c;
+  exception when others then v := sqlstate;
+  end;
+  perform set_config('role', 'postgres', true);
+  return v;
+end;
+$$;
+select is(pg_temp.mark('a2', 1) || ' ' || pg_temp.mark('a1', 2, 3), 'marked marked', '25 a lead marks an answer they can read');
+select is(array[pg_temp.mark('a2', 2), pg_temp.mark('a2', 3), pg_temp.mark('a2', 5), pg_temp.mark('a2', 6), pg_temp.mark('a2', 7), pg_temp.mark('a2', 9)],
+  array_fill('42501 not permitted to record eval marks'::text, array[6]),
+  '26 an answer they cannot read, one that was never stored, a withheld case and an unknown one are refused alike');
+select is(array[
+    pg_temp.value_after($$ select public.revoke_source_v1('11111111-1111-4111-8111-111111111111',
+      '61830000-0000-4000-8000-000000000001', 'Synthetic revoke.') $$, $$ pg_temp.mark('a1', 1) $$),
+    pg_temp.value_after($$ select public.review_reclass_v1('11111111-1111-4111-8111-111111111111',
+      '51000000-0000-4000-8000-000000000001', 'internal') $$, $$ pg_temp.mark('a1', 1) $$)],
+  array_fill('42501 not permitted to record eval marks'::text, array[2]), '27 a source revoked or raised after the run ends the marking too');
+select is(pg_temp.value_after($$ update public.eval_answers set created_at = now() - interval '90 days' $$, $$ pg_temp.mark('a1', 1) $$),
+  '42501 not permitted to record eval marks', '28 so does the end of the answer''s time');
+select is((select count(*)::int from public.eval_marks where run_id = pg_temp.run()), 2, '29 and no refusal left a mark');
+select is(pg_temp.left_to_mark('a1'), '7/5 1:true,0,false 2:true,3,true 3:- 4:- 5:- 6:- 7:-',
+  '30 the lists show the cases of a run, the current marks, whose they are, and how many are missing');
+select is(pg_temp.left_to_mark('a2'), '6/4 1:true,0,true 2:true,3,false 3:- 4:- 5:- 6:-',
+  '31 a case withheld from the lead is neither listed nor counted (ADR-0016)');
+select is(array[pg_temp.left_to_mark('a4'), pg_temp.left_to_mark('a3'), pg_temp.left_to_mark('b1'),
+                pg_temp.left_to_mark('b1', '22222222-2222-4222-8222-222222222222'),
+                pg_temp.value_after($$ update public.role_permissions set level = 'read' where area = 'evals.review' $$, $$ pg_temp.left_to_mark('a1') $$)],
+  array['no run', '28000', '28000', 'no run', 'no run'],
+  '32 no permission, a suspended member, another tenant and evals.review at read get no list');
+select is(array[pg_temp.value_after($$ update public.eval_runs set asker = 'smoke_test' where id = pg_temp.run() $$, $$ pg_temp.left_to_mark('a1') $$),
+                pg_temp.value_after($$ update public.eval_runs set status = 'failed' where id = pg_temp.run() $$, $$ pg_temp.left_to_mark('a1') $$)],
+  array['no run', 'no run'], '33 a smoke-test run and one that did not complete are not listed');
+
+-- ---------------------------------------------------------------- 34-38 how long
 select is(pg_temp.reads_after($$ update public.eval_answers set created_at = now() - interval '90 days' $$, 'a1', pg_temp.run()),
-  '', '25 an answer 90 days old is not returned, before any clean-up');
+  '', '34 an answer 90 days old is not returned, before any clean-up');
 select is(pg_temp.reads_after($$ update public.eval_answers set created_at = now() - interval '89 days' $$, 'a1', pg_temp.run()),
-  '123457', '26 one a day younger is');
+  '123457', '35 one a day younger is');
 select is(
   pg_temp.reads_after($$ update public.expert_definitions set status = 'published' where expert_key = 'pub183-expert' $$, 'a1', pg_temp.run())
   || pg_temp.reads_after($$ update public.expert_definitions set status = 'withdrawn' where expert_key = 'pub183-expert' $$, 'a1', pg_temp.run()),
-  '', '27 nor is one whose release was published or withdrawn');
+  '', '36 nor is one whose release was published or withdrawn');
 update public.eval_answers set created_at = now() - interval '91 days'
  where result_id in (select id from public.eval_results where case_id in (pg_temp.k(1), pg_temp.k(2)) and run_id = pg_temp.run());
 select is(eval_maintenance.prune_eval_answers() || ':' || pg_temp.reads('a1', pg_temp.run()), '2:3457',
-  '28 the clean-up deletes the answers past their time and leaves the others');
+  '37 the clean-up deletes the answers past their time and leaves the others');
 update public.expert_definitions set status = 'withdrawn' where expert_key = 'pub183-expert';
 create temporary table t_pruned on commit drop as select eval_maintenance.prune_eval_answers() as n;
 select is((select n from t_pruned) || ':' || (select count(*) from public.eval_answers) || ':'
-          || (select count(*) from public.eval_results where run_id = pg_temp.run()), '5:0:7',
-  '29 a withdrawn release loses its answers and keeps its results');
+          || (select count(*) from public.eval_results where run_id = pg_temp.run()) || ':'
+          || (select count(*) from public.eval_marks where run_id = pg_temp.run()), '5:0:7:2',
+  '38 a withdrawn release loses its answers and keeps its results and marks');
 
--- ---------------------------------------------------------------- 30-32 privileges
+-- ---------------------------------------------------------------- 39-41 privileges
 select is_empty($$ select r || ':' || p from unnest(array['anon', 'authenticated', 'service_role']) r,
     unnest(array['select', 'insert', 'update', 'delete']) p
     where has_table_privilege(r, 'public.eval_answers', p) or has_any_column_privilege(r, 'public.eval_answers', 'select') $$,
-  '30 no request role reads or writes the table');
+  '39 no request role reads or writes the table');
 select ok((select relrowsecurity from pg_class where oid = 'public.eval_answers'::regclass)
           and not exists (select 1 from pg_policies where tablename = 'eval_answers'),
-  '31 and row level security is on with no policy, so a later grant alone would show no row');
+  '40 and row level security is on with no policy, so a later grant alone would show no row');
 select is((select string_agg(jobname || '|' || schedule || '|' || command, ',') from cron.job where command like '%prune_eval_answers%')
           || '|' || (select bool_or(has_function_privilege(r, 'eval_maintenance.prune_eval_answers()', 'execute'))::text
                        from unnest(array['anon', 'authenticated', 'service_role']) r),
   'prune-eval-answers|29 3 * * *|select eval_maintenance.prune_eval_answers()|false',
-  '32 pg_cron runs the clean-up daily, and no request role can');
+  '41 pg_cron runs the clean-up daily, and no request role can');
 
 select * from finish();
 rollback;

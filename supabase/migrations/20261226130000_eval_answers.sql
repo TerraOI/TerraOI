@@ -5,6 +5,9 @@
 --   * eval_answers: one row for each result whose answer was observed. No request role can read the table.
 --   * record_eval_run_v1 writes the rows with the run. Its body is the one in eval_scoring plus one block.
 --   * get_eval_answer_v1 returns one answer to a lead who may read the case and every source behind the answer.
+--   * record_eval_mark_v1 refuses a mark from someone who cannot read the answer. Its body is the one in
+--     eval_marks plus one condition.
+--   * list_eval_marking_runs_v1 and list_eval_marking_cases_v1 show what there is to mark. They return no answer.
 --   * pg_cron deletes answers past their time. The read already refuses them before that.
 --
 -- WHICH SOURCES COUNT. The model wrote the claims and the summary after reading every passage the search
@@ -490,6 +493,189 @@ $$;
 comment on function public.get_eval_answer_v1(uuid, uuid, uuid) is
   'The stored answer of one case in one pipeline eval run, for the lead who marks it (#1009, ADR-0027). No row, and no reason, for an answer that is withheld, past its time or was never stored.';
 
+-- ---------------------------------------------------------------- the mark
+create or replace function public.record_eval_mark_v1(
+  p_organisation_id uuid,
+  p_run_id uuid,
+  p_case_id uuid,
+  p_correct boolean,
+  p_unsupported_claims integer
+) returns void
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  v_org uuid;
+  v_actor uuid;
+  v_run public.eval_runs%rowtype;
+  v_case_type text;
+begin
+  perform public.set_tenant_scope(p_organisation_id);
+  v_org := public.current_organisation_id();
+  v_actor := auth.uid();
+  if v_actor is null or v_org is null or not public.is_active_member(v_org) then
+    raise exception 'not an active member of this organization' using errcode = '28000';
+  end if;
+  if not public.member_has_evals_review(v_org, 'write') then
+    raise exception 'not permitted to record eval marks' using errcode = '42501';
+  end if;
+
+  -- An unknown run or case, another tenant's, and a case withheld from the caller (ADR-0016) get one answer.
+  select c.case_type into v_case_type
+    from public.eval_results res
+    join public.eval_cases c
+      on c.id = res.case_id
+     and c.organisation_id = res.organisation_id
+   where res.organisation_id = v_org
+     and res.run_id = p_run_id
+     and res.case_id = p_case_id
+     and public.eval_case_source_state(c.id) is not null;
+  if not found then
+    raise exception 'not permitted to record eval marks' using errcode = '42501';
+  end if;
+
+  if p_unsupported_claims is null or p_unsupported_claims < 0 then
+    raise exception 'the number of unsupported claims must be 0 or more' using errcode = '22023';
+  end if;
+  if (p_correct is not null) <> (v_case_type = 'answerable') then
+    raise exception 'an answerable case is marked correct or not, and no other case is' using errcode = '22023';
+  end if;
+
+  select * into v_run from public.eval_runs r where r.id = p_run_id and r.organisation_id = v_org;
+  if v_run.status <> 'completed' or v_run.asker <> 'pipeline' then
+    raise exception 'only a completed run of the real pipeline can be marked' using errcode = '23514';
+  end if;
+
+  -- publish_expert_release_v1 locks this row `for update` before it reads the marks, and keeps it until it
+  -- commits. So a mark is either stored before the gate reads, or waits here and then sees the publication.
+  perform 1
+     from public.expert_definitions ed
+    where ed.expert_key = v_run.expert_key
+      and ed.version = v_run.expert_version
+      for share;
+  if not found then
+    -- The caller of record_eval_run_v1 names the version, so a text of its own here would tell which versions exist.
+    raise exception 'not permitted to record eval marks' using errcode = '42501';
+  end if;
+  if exists (
+    select 1 from toi_control.expert_publications p
+     where p.evidence_organisation_id = v_org and p.eval_run_id = p_run_id
+  ) then
+    raise exception 'a release was published with this eval run' using errcode = '23514';
+  end if;
+
+  -- #1009: only someone who can read the answer now may mark it. After the lock, so a release that was published
+  -- or withdrawn while this waited is seen. An answer the caller may not read is refused as an unknown one is.
+  if public.readable_eval_answer(p_run_id, p_case_id) is null then
+    raise exception 'not permitted to record eval marks' using errcode = '42501';
+  end if;
+
+  insert into public.eval_marks (organisation_id, run_id, case_id, correct, unsupported_claims, marked_by)
+  values (v_org, p_run_id, p_case_id, p_correct, p_unsupported_claims, v_actor);
+end;
+$$;
+comment on function public.record_eval_mark_v1(uuid, uuid, uuid, boolean, integer) is
+  'Scoped, append-only: an evals.review write holder marks one answer of a completed pipeline run whose stored answer they can read at that moment (#548, #1009). Correct or not for an answerable case only, and a claim count for every case. A case withheld from the caller (ADR-0016) is refused exactly as an unknown id is. Refused with 23514 once a release was published with the run.';
+revoke all on function public.record_eval_mark_v1(uuid, uuid, uuid, boolean, integer)
+  from public, anon, authenticated, service_role;
+grant execute on function public.record_eval_mark_v1(uuid, uuid, uuid, boolean, integer) to authenticated;
+
+-- ---------------------------------------------------------------- what there is to mark
+/**
+ * The cases of one completed pipeline run that the caller may read (the rule eval_results has), each with its
+ * current mark: the one the gate uses. A pilot case is not counted by the gate, so it is left out. Whether the
+ * answer can be read is not said here.
+ */
+create function public.eval_marking_cases(p_run_id uuid)
+returns table (
+  case_id uuid,
+  case_key text,
+  case_type text,
+  question text,
+  marked_correct boolean,
+  unsupported_claims integer,
+  marked_at timestamptz,
+  marked_by_caller boolean
+)
+language sql stable security definer set search_path = public, pg_temp as $$
+  select c.id, c.case_key, c.case_type, c.question, mark.correct, mark.unsupported_claims,
+         case when mark.unsupported_claims is not null then newest.marked_at end,
+         case when mark.unsupported_claims is not null then newest.marked_by = auth.uid() end
+    from public.eval_runs r
+    join public.eval_results res on res.run_id = r.id and res.organisation_id = r.organisation_id
+    join public.eval_cases c on c.id = res.case_id and c.organisation_id = res.organisation_id
+    left join lateral toi_control.eval_current_mark_v1(res.organisation_id, res.run_id, res.case_id) as mark on true
+    left join lateral (
+      select m.marked_at, m.marked_by
+        from public.eval_marks m
+       where m.run_id = res.run_id and m.case_id = res.case_id
+       order by m.id desc
+       limit 1
+    ) as newest on true
+   where r.id = p_run_id
+     and r.organisation_id = public.current_organisation_id()
+     and r.status = 'completed'
+     and r.asker = 'pipeline'
+     and public.is_active_member(r.organisation_id)
+     and public.member_has_evals_review(r.organisation_id, 'write')
+     and c.origin <> 'pilot'
+     and public.eval_case_source_state(c.id) in ('none', 'current')
+$$;
+comment on function public.eval_marking_cases(uuid) is
+  'The cases of one completed pipeline eval run that the caller may mark, with their current marks (#548). Granted to nobody.';
+
+create function public.list_eval_marking_cases_v1(p_organisation_id uuid, p_run_id uuid)
+returns table (
+  case_id uuid,
+  case_key text,
+  case_type text,
+  question text,
+  marked_correct boolean,
+  unsupported_claims integer,
+  marked_at timestamptz,
+  marked_by_caller boolean
+)
+language plpgsql volatile security definer set search_path = public, pg_temp as $$
+begin
+  perform public.set_tenant_scope(p_organisation_id);
+  return query select l.* from public.eval_marking_cases(p_run_id) as l order by l.case_key, l.case_id;
+end;
+$$;
+comment on function public.list_eval_marking_cases_v1(uuid, uuid) is
+  'The cases of one completed pipeline eval run for the lead who marks it: question, type and current mark (#548, T-303). No answer, and no row for a run or a case that is withheld or unknown.';
+
+create function public.list_eval_marking_runs_v1(p_organisation_id uuid)
+returns table (
+  run_id uuid,
+  expert_key text,
+  expert_version text,
+  finished_at timestamptz,
+  case_count integer,
+  unmarked_count integer
+)
+language plpgsql volatile security definer set search_path = public, pg_temp as $$
+begin
+  perform public.set_tenant_scope(p_organisation_id);
+  return query
+    select r.id, r.expert_key, r.expert_version, r.finished_at, n.cases, n.unmarked
+      from (select er.*
+              from public.eval_runs er
+             where er.organisation_id = public.current_organisation_id()
+               and er.status = 'completed'
+               and er.asker = 'pipeline'
+               and er.finished_at is not null
+             order by er.finished_at desc, er.id
+             limit 20) as r
+     cross join lateral (
+       select count(*)::integer as cases,
+              (count(*) filter (where l.unsupported_claims is null))::integer as unmarked
+         from public.eval_marking_cases(r.id) as l
+     ) as n
+     where n.cases > 0
+     order by r.finished_at desc, r.id;
+end;
+$$;
+comment on function public.list_eval_marking_runs_v1(uuid) is
+  'The 20 newest completed pipeline eval runs, with how many of the cases the caller may read still have no current mark (#548, T-303). A run with no such case is left out.';
+
 -- ---------------------------------------------------------------- the clean-up
 create schema if not exists eval_maintenance;
 revoke all on schema eval_maintenance from public, anon, authenticated, service_role;
@@ -520,8 +706,15 @@ revoke all on function
   public.store_eval_answer(uuid, jsonb, jsonb),
   public.readable_eval_answer(uuid, uuid),
   public.get_eval_answer_v1(uuid, uuid, uuid),
+  public.eval_marking_cases(uuid),
+  public.list_eval_marking_cases_v1(uuid, uuid),
+  public.list_eval_marking_runs_v1(uuid),
   eval_maintenance.prune_eval_answers()
   from public, anon, authenticated, service_role;
-grant execute on function public.get_eval_answer_v1(uuid, uuid, uuid) to authenticated;
+grant execute on function
+  public.get_eval_answer_v1(uuid, uuid, uuid),
+  public.list_eval_marking_cases_v1(uuid, uuid),
+  public.list_eval_marking_runs_v1(uuid)
+  to authenticated;
 
 commit;
