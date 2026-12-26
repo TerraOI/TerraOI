@@ -50,6 +50,9 @@ export function loadAndParseCase(path: string, expectedExpertKey: string): EvalC
   if (parsed.expertKey !== expectedExpertKey) {
     throw new Error(`${path}: expertKey '${parsed.expertKey}' does not match folder '${expectedExpertKey}'`);
   }
+  if (parsed.status !== "drafted") {
+    throw new Error(`${path}: an approved case is never committed; it stays in the database (#963)`);
+  }
   return parsed;
 }
 

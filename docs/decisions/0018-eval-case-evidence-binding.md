@@ -199,6 +199,8 @@ Ruled 2026-12-22 and confirmed [on #674](https://github.com/TerraOI/TerraOI/issu
 | 7 | Pilot drafts | Exempt from the evidence rule ([#756](https://github.com/TerraOI/TerraOI/pull/756)) |
 | 8 | `GPR-E051` | The edit in [#775](https://github.com/TerraOI/TerraOI/pull/775) is approved |
 
+**Amended 2026-12-25** (owner's ruling on [#963](https://github.com/TerraOI/TerraOI/issues/963)). Ruling 2 now covers every approved case, those bound to synthetic documents included. No approved case file is committed.
+
 **Still open on #674:** which fields a reviewer may edit, and what a second, conflicting decision does. The strict behaviour here is a stopgap until that is ruled.
 
 Rulings 1 to 3 answer these questions, kept as they were asked:

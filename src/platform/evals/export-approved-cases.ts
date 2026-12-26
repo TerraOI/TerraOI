@@ -126,8 +126,8 @@ export interface RefusedExport {
 }
 
 /**
- * Every exported row as the case file it would be, or the reason it is not one. A row the contract refuses
- * is reported, never written and never dropped silently (ADR-0018 §5).
+ * Every exported row as the `EvalCase` it is, or the reason it is not one. A row the contract refuses is
+ * reported, never dropped silently (ADR-0018 §5).
  */
 export function exportedCasesToEvalCases(rows: ReadonlyArray<ExportedEvalCase>): {
   cases: EvalCase[];
@@ -169,8 +169,8 @@ function parseExportedCases(data: unknown): ExportedEvalCase[] | undefined {
 const PostgrestTimestamp = z.iso.datetime({ offset: true });
 
 /**
- * The same instant in the `Z` form `EvalCase.approvedAt` requires, or undefined when it is no valid
- * date. Microseconds are cut to milliseconds, the precision the committed-case cross-check compares at.
+ * The same instant in the `Z` form `EvalCase.approvedAt` requires, cut to milliseconds, or undefined
+ * when it is no valid date.
  */
 function toUtcIso(value: unknown): string | undefined {
   const parsed = PostgrestTimestamp.safeParse(value);
