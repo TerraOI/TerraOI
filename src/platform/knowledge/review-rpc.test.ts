@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { createTenantContext, type TenantContext } from "@/contracts/tenant-context";
 import type { FetchImpl } from "@/platform/tenancy/tenant-rpc";
 
-import { handleReclassCollection, handleRevokeSource } from "./review-handlers";
+import { handlePublishKnowledgeVersion, handleReclassCollection, handleRevokeSource } from "./review-handlers";
 import {
   createReviewRpcClient,
   RESTRICTED_RECLASS_MESSAGE,
@@ -276,6 +276,48 @@ describe("a target that is not in this workspace", () => {
 });
 
 // #688: a revoke that Postgres rolled back to end a deadlock is run once more, and only that failure.
+describe("a version that is not newer than the current one (#631)", () => {
+  const answer = (details: string | null) =>
+    createReviewRpcClient({
+      postgrestBaseUrl: "https://postgrest.test",
+      publishableKey: PUBLISHABLE_KEY,
+      fetchImpl: recordingFetch(400, { code: "22023", message: "synthetic database text", details }).fetchImpl,
+    });
+  const target = { context: context(ORG_A), accessToken: TOKEN, sourceVersionId: VERSION };
+
+  it("approve and publish say that a newer version is published", async () => {
+    const expected = { ok: false, kind: "newer_version", message: "A newer version is already published." };
+    expect(await answer("newer_version").reviewDecision({ ...target, decision: "approve" })).toEqual(expected);
+    expect(await answer("newer_version").publishKnowledgeVersion(target)).toEqual(expected);
+  });
+
+  it("any other refusal with the same code keeps the general message", async () => {
+    for (const details of [null, "identical_note"]) {
+      const outcome = await answer(details).publishKnowledgeVersion(target);
+      expect(outcome).toEqual({ ok: false, kind: "rejected", message: SAFE_REVIEW_RPC_MESSAGE.rejected });
+    }
+  });
+
+  it("the route answers 409 with the same code and sentence", async () => {
+    const response = await handlePublishKnowledgeVersion(
+      new Request("https://company1.terraoi.test/api/knowledge/review/publish", {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: "https://company1.terraoi.test" },
+        body: JSON.stringify({ sourceVersionId: VERSION }),
+      }),
+      {
+        resolveContext: async () => ({ ok: true, context: context(ORG_A) }),
+        accessToken: async () => TOKEN,
+        client: answer("newer_version"),
+      },
+    );
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({
+      error: { code: "newer_version", message: "A newer version is already published." },
+    });
+  });
+});
+
 describe("a revoke that meets a deadlock", () => {
   type Answer = { status: number; body: unknown } | "no answer";
   const DEADLOCK: Answer = { status: 500, body: { code: "40P01", message: "deadlock detected" } };
