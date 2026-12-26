@@ -532,16 +532,16 @@ describe("set-password revokes every session once the password is, or may be, sa
     else expect(response.headers.getSetCookie()).toHaveLength(0);
   });
 
-  it("revokes before it builds the cleared cookies, which throw on an http: request", async () => {
-    const h = await harness();
-    await expect(
-      post({
-        scheme: "http",
-        cookie: `${h.sessionCookie}; ${h.grantCookie}`,
-        configure: (s) => { s.store = h.store; s.ports = { ...s.ports, revokeUserSessions: async (input) => { h.revocations.push(input); return true; } }; },
-      }),
-    ).rejects.toThrow(/cookie/);
-    expect(h.revocations).toHaveLength(1);
+  // #632: a proxy that hands the Worker an `http://` URL must not leave the password change half done.
+  it("over http outside development it still saves the password, revokes, and clears the session and the grant", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { response, h } = await post({ scheme: "http" });
+    expect(h.updates.map((update) => update.password)).toEqual([NEW_PASSWORD]);
+    expect(h.order).toEqual(["update", "revoke"]);
+    expect(response.headers.get("location")).toBe(`https://${HOST_A}/login`);
+    expectSignedOut(response);
+    for (const cookie of response.headers.getSetCookie()) expect(cookie).toContain("; Secure");
+    expect(errors.mock.calls).toEqual([["request URL is not https", { host: HOST_A, step: "set-password" }]]);
   });
 
   it("without the revocation port the password is not changed, and the user can try again", async () => {

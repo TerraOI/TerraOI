@@ -615,6 +615,47 @@ describe("sign-in posts from another site are refused on every sign-in method (#
     calls.length = 0;
   });
 
+  /** #632: the browser is on https, but a proxy handed the Worker an `http://` URL. */
+  async function overHttp(method: string): Promise<Request> {
+    const request = await post(method, { origin: `https://${HOST}` });
+    return new Request(request.url.replace("https:", "http:"), request);
+  }
+
+  it.each(methods)("$method: an http URL outside development is unavailable, before the body is read (#632)", async ({ method, handle }) => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const request = await overHttp(method);
+    const response = await handle({ request, ports });
+    expect(response.status).toBe(303);
+    expect(response.headers.get("location")).toBe(`https://${HOST}/login?outcome=unavailable`);
+    expect(response.headers.getSetCookie()).toHaveLength(0);
+    expect(request.bodyUsed).toBe(false);
+    // The limiters and the provider all record here.
+    expect(calls).toEqual([]);
+    // The whole line: no address, token or cookie value.
+    expect(errors.mock.calls).toEqual([["request URL is not https", { host: HOST, step: method === "entra" ? "entra-start" : method }]]);
+    errors.mockRestore();
+  });
+
+  it.each(methods)("$method: another site's post over http is still a 403 (#632)", async ({ method, handle }) => {
+    const request = await overHttp(method);
+    request.headers.set("origin", "https://company2.terraoi.app");
+    expect((await handle({ request, ports })).status).toBe(403);
+    expect(calls).toEqual([]);
+  });
+
+  it.each(methods)("$method: development over http still works (#632)", async ({ method, handle, reaches }) => {
+    vi.stubEnv("NODE_ENV", "development");
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const response = await handle({ request: await overHttp(method), ports });
+    vi.unstubAllEnvs();
+    expect(calls).toContain(reaches);
+    // A refused password sets no login state; the other three set the development form of it.
+    const cookies = response.headers.getSetCookie().map((cookie) => cookie.split("=")[0]);
+    expect(cookies).toEqual(method === "password" ? [] : ["toi_login_state"]);
+    expect(errors).not.toHaveBeenCalled();
+    errors.mockRestore();
+  });
+
   const refused = [
     { why: "cross-site", headers: { origin: `https://${HOST}`, "sec-fetch-site": "cross-site" } },
     { why: "same-site", headers: { origin: `https://${HOST}`, "sec-fetch-site": "same-site" } },

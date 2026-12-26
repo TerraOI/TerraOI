@@ -1,7 +1,7 @@
 import { parseHost, requestHost, type HostAdapterOptions } from "@/platform/tenancy/host";
 import type { HostRecord } from "@/platform/tenancy/resolve-tenant-context";
 
-import { isHttpsUrl } from "./cookie";
+import { isDevelopmentRuntime, isHttpsUrl } from "./cookie";
 import { canonicalEmail } from "./email";
 import { verifyCsrfToken } from "./csrf";
 import { loginRedirect, readCappedBody, statusOnly } from "./http-response";
@@ -13,8 +13,9 @@ import { hasUsableSecret } from "./signed-token";
  * T-201 adds three more of these endpoints — password, Entra start, password recovery — and a guard
  * that has to be remembered three times is a guard that gets forgotten once. The order is the design:
  * method → host (registry first, so an unregistered address gets nothing at all, per the T-101 rule) →
- * exact `Origin` and `Sec-Fetch-Site` → content type and size → CSRF → rate limits → only then the
- * credential. A request that fails any of the first six never reaches the provider or the database.
+ * exact `Origin` and `Sec-Fetch-Site` → an https URL (#632) → content type and size → CSRF → rate limits →
+ * only then the credential. A request that fails any of the first seven never reaches the provider or the
+ * database.
  *
  * The organization is decided at step 2, from the routed URL. Nothing downstream can be handed a
  * tenant: the returned `organisation` is the only one the caller sees, and every scoped read that
@@ -115,6 +116,10 @@ export async function readGuardedFormRequest(input: {
   // #627: a browser that does not send this header is still held to the exact Origin above.
   const fetchSite = input.request.headers.get("sec-fetch-site");
   if (fetchSite !== null && fetchSite !== "same-origin") return { ok: false, response: statusOnly(403) };
+  // #632: no cookie can be issued on this request, so nothing is read, counted or sent to a provider.
+  if (reportMisroutedHttp({ request: input.request, host, step: input.limitMethod })) {
+    return { ok: false, response: loginRedirect(host, "unavailable", []) };
+  }
 
   const contentType = (input.request.headers.get("content-type") ?? "").split(";")[0]?.trim().toLowerCase();
   if (contentType !== "application/x-www-form-urlencoded") return { ok: false, response: statusOnly(415) };
@@ -170,6 +175,17 @@ export async function readGuardedFormRequest(input: {
  */
 export function logIdentityBackendFault(host: string, step: string): void {
   console.error("identity backend unavailable", { host, step });
+}
+
+/**
+ * Logs, and answers true, when the edge handed this Worker an `http://` URL outside development (#632).
+ * The caller has already required an https `Origin`, so the browser is on https and a proxy setting is
+ * wrong. On true, signing in answers "unavailable"; sign-out and set-password finish as usual.
+ */
+export function reportMisroutedHttp(input: { request: Request; host: string; step: string }): boolean {
+  if (isHttpsUrl(input.request.url) || isDevelopmentRuntime()) return false;
+  console.error("request URL is not https", { host: input.host, step: input.step });
+  return true;
 }
 
 export type ActiveTenantHost = { ok: true; host: string; organisation: HostRecord } | { ok: false; response: Response };
