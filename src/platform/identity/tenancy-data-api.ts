@@ -80,6 +80,10 @@ export type TenancyDataApi = {
     accessToken: string,
     invitationToken: string | null,
   ): Promise<RedeemInvitationAnswer>;
+  /** #878: the caller's own display name, or null. */
+  ownDisplayName(organisationId: string, accessToken: string): Promise<string | null>;
+  /** #878: saves it. The database takes the person from `auth.uid()` and decides what a name may be. */
+  saveOwnDisplayName(organisationId: string, accessToken: string, displayName: string): Promise<SaveDisplayNameAnswer>;
   /**
    * T-201 (#185): the Entra tenant ids permitted for the tenant behind the routed `host`. `[]` means
    * none; anything that is not a list of strings is a backend failure, never "none".
@@ -94,6 +98,9 @@ export type TenancyDataApi = {
 
 const RedeemInvitationAnswer = z.enum(["redeemed", "not_found", "email_mismatch"]);
 export type RedeemInvitationAnswer = z.infer<typeof RedeemInvitationAnswer>;
+
+const SaveDisplayNameAnswer = z.enum(["saved", "invalid"]);
+export type SaveDisplayNameAnswer = z.infer<typeof SaveDisplayNameAnswer>;
 
 export type TenancyReadFailureKind = "tenancy" | "backend_failure" | "not_configured";
 
@@ -290,6 +297,29 @@ export function createTenancyDataApi(options: TenancyDataApiOptions): TenancyDat
       // A scalar `text` RPC answers with the bare JSON string. An empty body, a list or an unknown word
       // is not "not_found": guessing would turn an outage into a refusal, or worse.
       const parsed = RedeemInvitationAnswer.safeParse(parseJson(text.trim().length === 0 ? "null" : text));
+      if (!parsed.success) throw new TenancyReadError("backend_failure");
+      return parsed.data;
+    },
+
+    async ownDisplayName(organisationId: string, accessToken: string): Promise<string | null> {
+      const text = await dialRpc("own_display_name_v1", { [TENANT_ARGUMENT]: organisationId }, accessToken);
+      // "No name" is a JSON null. An empty body is not an answer.
+      const parsed = z.string().min(1).nullable().safeParse(parseJson(text));
+      if (!parsed.success) throw new TenancyReadError("backend_failure");
+      return parsed.data;
+    },
+
+    async saveOwnDisplayName(
+      organisationId: string,
+      accessToken: string,
+      displayName: string,
+    ): Promise<SaveDisplayNameAnswer> {
+      const text = await dialRpc(
+        "set_own_display_name_v1",
+        { [TENANT_ARGUMENT]: organisationId, p_display_name: displayName },
+        accessToken,
+      );
+      const parsed = SaveDisplayNameAnswer.safeParse(parseJson(text));
       if (!parsed.success) throw new TenancyReadError("backend_failure");
       return parsed.data;
     },

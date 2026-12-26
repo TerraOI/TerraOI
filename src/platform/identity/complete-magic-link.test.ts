@@ -371,13 +371,13 @@ describe("completeMagicLink (GET /auth/callback)", () => {
     expect(h.redeemed).toEqual([{ organisationId: C1, accessToken: ACCESS_TOKEN, invitationToken: null }]);
     // The handler does not take "redeemed" on trust: it re-reads current membership state.
     expect(h.memberships.length).toBeGreaterThanOrEqual(2);
-    expect(locationOf(response).pathname).toBe("/");
+    expect(locationOf(response).href).toBe(`https://${HOST_A}/account?joined=1`);
     expect(sessionCookie(response)).toContain("__Host-toi_session=");
   });
 
   // The #179 model: an invitee holds a `tenant_invitations` row and **no** membership row, so a claim
   // gated on an `invited` row would never run. No row is what the claim is for.
-  it("with no membership row, a redeemed claim is re-read and an active row lands on the workspace", async () => {
+  it("with no membership row, a redeemed claim is re-read and an active row lands on the name step (#878)", async () => {
     const { response, h } = await callback({
       configure: (state) => {
         state.identity = identityOf(INVITED, "user@example.test", true);
@@ -389,8 +389,7 @@ describe("completeMagicLink (GET /auth/callback)", () => {
     });
     expect(h.redeemed).toEqual([{ organisationId: C1, accessToken: ACCESS_TOKEN, invitationToken: null }]);
     expect(h.memberships).toEqual([`${C1}:${INVITED}`, `${C1}:${INVITED}`]);
-    expect(locationOf(response).host).toBe(HOST_A);
-    expect(locationOf(response).pathname).toBe("/");
+    expect(locationOf(response).href).toBe(`https://${HOST_A}/account?joined=1`);
     expect(sessionCookie(response)).toContain("__Host-toi_session=");
   });
 
