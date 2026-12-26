@@ -19,15 +19,19 @@ import type { HostAdapterOptions } from "@/platform/tenancy/host";
  * No-address-probing is the same rule as the sign-in form: invited, unknown and malformed addresses get
  * byte-identical answers, so the endpoint is not an account oracle (T-131). Unlike the magic-link form,
  * the state cookie is issued even for an unusable address, because a Set-Cookie that appears for one
- * address and not another is itself a distinguishable answer.
+ * address and not another is itself a distinguishable answer. The provider's own 429 is hidden for the
+ * same reason (#764): it refuses a repeat reset email only when the address has an account.
  *
  * The reset **email** is T-204's; the copy shown here is the existing `link_sent` value, which already
  * reads "if this address can sign in, we've sent a link".
  */
 
 export interface PasswordResetPorts extends SignInRequestPorts, Pick<SignInCompletionPorts, "revokeUserSessions"> {
-  /** The provider half: a recovery email carrying this host's callback and this attempt's PKCE verifier. */
-  sendPasswordRecovery(input: { email: string; redirectTo: string; codeVerifier: string }): Promise<void>;
+  /**
+   * The provider half: a recovery email carrying this host's callback and this attempt's PKCE verifier.
+   * `throttled` is the provider's 429. Every other refusal or fault throws.
+   */
+  sendPasswordRecovery(input: { email: string; redirectTo: string; codeVerifier: string }): Promise<"accepted" | "throttled">;
 }
 
 export interface PasswordResetInput {
@@ -64,7 +68,11 @@ export async function handlePasswordResetRequest(input: PasswordResetInput): Pro
   }
 
   try {
-    await ports.sendPasswordRecovery({ email: guarded.email, redirectTo: callbackUrl, codeVerifier: loginState.codeVerifier });
+    const answer = await ports.sendPasswordRecovery({ email: guarded.email, redirectTo: callbackUrl, codeVerifier: loginState.codeVerifier });
+    // Logged only. A different answer here would say that the address has an account (#764).
+    if (answer === "throttled") {
+      console.error("password reset request refused", { host, step: "sendPasswordRecovery", reason: "provider_rate_limited" });
+    }
   } catch {
     // The provider's failure detail never travels: it can name an account, a rate limit or a
     // configuration problem the caller has no business seeing.

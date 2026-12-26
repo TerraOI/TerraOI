@@ -476,7 +476,9 @@ export function buildIdentityPorts(
         }),
         signal: bounded(),
       });
+      if (response.status === 429) return "throttled";
       if (!response.ok) throw new Error(`auth recover refused with status ${response.status}`);
+      return "accepted";
     },
 
     async updatePassword({ accessToken, password }) {
