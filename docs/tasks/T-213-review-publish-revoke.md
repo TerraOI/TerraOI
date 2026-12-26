@@ -38,6 +38,12 @@ Plan refs: §7.2 steps 7–9, §7.5 (revocation within 60 s), §6.2, §16 (tenan
 - `review_reclass_v1` skips a revoked version and its jobs, chunks, artifacts and vectors. Every other version is raised, one in `deleting` or `deleted` included.
 - `source_versions_no_resurrection` does not change.
 
+[#938 ruling](https://github.com/TerraOI/TerraOI/issues/938) (2026-12-25), part (b): a raise also raises the stored answers that cite a raised version.
+- `review_reclass_v1` raises the run, `dataClass` in its answer and its row in `messages`, in the same transaction. It never lowers one. `answers_raised` in the audit row counts them.
+- A revoked version raises no answer. An answer that cites one stays withheld (#555).
+- `chat_complete_run_v1` reads the cited collections `for share`, so an answer that meets a raise is stored with the new class.
+- Not changed: the class on `agent_run_evidence` and in the run audit, which record the delivery, and answers from raises made before `20261225180000`.
+
 ## Supervisor rulings to apply (2026-12-05)
 - **Low OCR confidence** ([#445 ruling](https://github.com/TerraOI/TerraOI/issues/445), [FAQ-0029](../FAQ.md)): (a) the review queue shows "low OCR confidence" on a version with any `ocr_low_confidence` artifact; (b) such a version **never auto-publishes**, whatever the collection policy: it waits for a human reviewer. (b) is one migration in the review-publish path, timestamped after every migration on `main` and in the open queue, with pgTAP: a low-confidence version is held for review, and the same version without the note still auto-publishes where policy allows (plan §17, low-confidence publication tests).
 
@@ -125,6 +131,9 @@ Derived-output invalidation reads the `data_class` and source-version dependency
 - [x] positive: `140_revoke_lock_order.test.sql`: with two database sessions, a revoke beside a chunk write, a publish and
       a raise causes no deadlock and the source ends revoked; a reviewer outside the project waits for no lock (#688,
       [#942](https://github.com/TerraOI/TerraOI/pull/942))
+- [x] positive and negative: `165_raise_stored_answers.test.sql`: a raise lifts the answers that cite a raised document and no others,
+      never lowers one, and changes nothing else in them; `166_raise_during_answer.test.sql`: with two database
+      sessions, an answer that meets a raise is stored with the raised class ([#938](https://github.com/TerraOI/TerraOI/issues/938))
 - [x] positive and negative: `141_same_file_race.test.sql`: when two people upload the same file at once, the second gets
       the first one's version as already uploaded, and is refused with `42501` if it may not read the collection
       ([#940](https://github.com/TerraOI/TerraOI/issues/940), [#944](https://github.com/TerraOI/TerraOI/pull/944))
