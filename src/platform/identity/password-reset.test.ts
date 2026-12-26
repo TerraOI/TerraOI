@@ -107,6 +107,7 @@ function requestHarness(overrides: Partial<RequestHarness> = {}): RequestHarness
     sendPasswordRecovery: async (input) => {
       if (state.boom) throw new Error("provider unavailable");
       state.recoveries.push(input);
+      return "accepted";
     },
     get revokeUserSessions() {
       return state.revokeUserSessions;
