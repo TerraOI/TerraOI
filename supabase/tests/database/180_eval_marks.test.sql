@@ -485,8 +485,11 @@ select is(pg_temp.gate_after($$ select pg_temp.store(1, 40, true, 0);
     select pg_temp.store(9, 9, true, 0, '00000000-0000-4000-8000-0000000000a4') $$), 'null|unsupported_normative_claims',
   '40 a mark by someone who does not hold evals.review now does not count, and the older mark does not come back');
 select is(pg_temp.gate_after($$ select pg_temp.store(1, 40, true, 0);
-    select pg_temp.store(9, 9, true, 0, '00000000-0000-4000-8000-0000000000a3') $$), 'null|unsupported_normative_claims',
-  '41 nor does one by a suspended member');
+    select pg_temp.store(9, 9, true, 0, '00000000-0000-4000-8000-0000000000a3');
+    insert into public.membership_roles (organisation_id, membership_id, role_id)
+    select m.organisation_id, m.id, '31000000-0000-4000-8000-000000000005' from public.organisation_memberships m
+     where m.organisation_id = '11111111-1111-4111-8111-111111111111' and m.user_id = '00000000-0000-4000-8000-0000000000a3' $$),
+  'null|unsupported_normative_claims', '41 nor does one by a suspended member, who still has the role');
 select is(pg_temp.gate_after('select pg_temp.store(1, 40, true, 0); select pg_temp.add_case(''expert_written'')'),
   'null|unsupported_normative_claims,evidence_complete',
   '42 a counted case that the run did not ask has no mark, so the count is empty');
