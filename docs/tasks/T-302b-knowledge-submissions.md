@@ -7,6 +7,7 @@ Plan refs: §6.1 (line 329), §6.2, §7.4, §9 route table, §11 F15; FAQ-0005; 
 Built together in `20261224130000_approved_note_class.sql` ([ADR-0017](../decisions/0017-knowledge-submission-list-read.md) decision 7), pgTAP `138` and `139`.
 - **Class of an approved note** ([#537](https://github.com/TerraOI/TerraOI/issues/537)): the new version takes its collection's class, read `for share`. `source_versions` refuses an insert below the class of the collection.
 - **Cited sources at review time** ([#673](https://github.com/TerraOI/TerraOI/issues/673)): approve works out the note's class again from its cited versions. A note is hidden from a reviewer who cannot read every version it cites. An unknown id, an unreadable collection and a hidden note all give `P0002`.
+- **Duplicate note** ([#683](https://github.com/TerraOI/TerraOI/issues/683)): approving a note whose text is already live in the collection gives its own reason, and a dead copy does not block it. Built in `20261225230000_duplicate_note.sql`, pgTAP `169`. Still to build: the reviewer's notice about an earlier rejected or revoked copy, in the submission queue.
 - **Not in this change:** what happens when a source is raised or revoked after the approval ([#938](https://github.com/TerraOI/TerraOI/issues/938)).
 
 ## Supervisor rulings to apply (2026-12-05)

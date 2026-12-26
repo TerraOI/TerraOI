@@ -315,7 +315,8 @@ describe("SubmissionQueue: refusals and failures keep the typed reason", () => {
     ["validation", 400, () => review(rpc("validation")), /not accepted/, 0],
     ["tenancy", 403, () => review(rpc("tenancy")), /permission/, 1],
     ["constraint", 409, () => review(rpc("constraint")), /could not be found/, 1],
-    ["rejected", 409, () => review(rpc("rejected")), /identical note.*You can then reject it\.$/, 1],
+    ["rejected", 409, () => review(rpc("rejected")), /could not be approved.*You can then reject it\.$/, 1],
+    ["identical_note", 409, () => review(rpc("identical_note")), /^An identical note is already in this collection\.$/, 0],
     ["backend_failure", 503, () => review(rpc("backend_failure")), /could not be confirmed/, 0],
     ["not_configured", 503, () => review(rpc("not_configured")), /could not be confirmed/, 0],
     ["submissions_unavailable", 503, async () => submissionUnavailableResponse(), /could not be confirmed/, 0],
@@ -395,11 +396,11 @@ describe("SubmissionQueue: refusals and failures keep the typed reason", () => {
     expect(body()).not.toContain("secret-detail");
   });
 
-  it("does not blame a duplicate when a reject is refused", async () => {
+  it.each(["Approve", "Reject"])("does not blame a duplicate for another refusal of %s (#683)", async (button) => {
     failWith(409, "rejected");
     render(<SubmissionQueue owner="member-a" load={ready(item())} />);
     type("No");
-    press("Reject");
+    press(button);
     expect((await screen.findByRole("alert")).textContent).toMatch(/already have been decided/);
     expect(body()).not.toMatch(/identical note/);
   });
