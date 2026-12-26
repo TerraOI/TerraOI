@@ -772,6 +772,21 @@ describe("extractXlsx: XML text decoding and rich-text runs (T-212)", () => {
     });
   });
 
+  it('decodes _xHHHH_ escapes in a t="str" formula result, and leaves them in other cell types', async () => {
+    const strings = ["Line1_x000D_\nLine2", "_x005F_x000D_", "a_x0000_b", "_xD83D_x", "R&amp;D_x0009_&lt;5"];
+    const cells = strings.map((text, i) => `<c r="${String.fromCharCode(65 + i)}2" t="str"><f>X1</f><v>${text}</v></c>`);
+    const result = await extractXlsx(sharedSheetZip("", `<row r="2">${cells.join("")}<c r="F2" t="d"><v>_x0041_</v></c></row>`));
+    expect(result.cells.map((c) => c.value)).toEqual([
+      "Line1\nLine2",
+      "_x000D_",
+      // Postgres refuses NUL and a lone surrogate, so neither may come back out.
+      "a\uFFFDb",
+      "\uFFFDx",
+      "R&D\t<5",
+      "_x0041_",
+    ]);
+  });
+
   it("leaves a note when a CDATA section never ends", async () => {
     const result = await extractXlsx(
       sharedSheetZip(
@@ -856,6 +871,20 @@ describe("extractXlsx: number formats from xl/styles.xml (T-212)", () => {
       ["B", "1"],
       ["C", "2023-12-31"],
     ]);
+  });
+
+  it("cites a stored binary fraction as the number Excel holds, and a serial number unchanged", async () => {
+    const numbers = worksheetXml(
+      `<row r="1"><c r="A1"><v>4.3499999999999996</v></c><c r="B1" s="4" t="n"><f>A1</f><v>5.0000000000000003E-2</v></c><c r="C1"><v>1234567890123456</v></c><c r="D1" s="9"><v>4.3499999999999996</v></c></row>`,
+    );
+    const result = await extractXlsx(
+      workbookZip([{ name: "Numbers", target: "worksheets/sheet1.xml" }], {
+        "xl/worksheets/sheet1.xml": numbers,
+        "xl/styles.xml": styles,
+      }),
+    );
+    expect(result.cells.map((c) => c.value)).toEqual(["4.35", "0.05", "1234567890123456", "4.3499999999999996"]);
+    expect(result.notes).toContain("number_format_unresolved");
   });
 
   it("uses the 1904 date system from workbook.xml", async () => {

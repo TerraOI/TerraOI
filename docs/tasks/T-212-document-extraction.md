@@ -11,6 +11,10 @@ Plan refs: §7.1 (M1 file types), §7.2 steps 2–3 and "extraction executors", 
   text, with a range locator such as `Sheet2!A7:J7`, or a few consecutive rows if there are still too many. DOCX
   paragraphs are grouped within one section, never across two. A grouped artifact carries a note. Both
   2,000-row SQL limits stay.
+- **Spreadsheet numbers** ([#863](https://github.com/TerraOI/TerraOI/issues/863)): a number that is not a date,
+  time or percent is rounded to the 15 significant digits Excel holds, so `4.3499999999999996` is `4.35`. Never
+  changed: a whole number, any number with more than 15 digits before the decimal point, a result that would
+  need an exponent, and a cell whose style is unresolved. `_xHHHH_` is decoded in formula text results too.
 - **PDF word gaps and lines** ([#649](https://github.com/TerraOI/TerraOI/issues/649)): in a `TJ` array an offset
   of -200 or lower is a space. Text on a new baseline starts a line; text moved along the same baseline gets
   one space. Positions that cannot be compared (after `cm`, or rotated) end the line.
