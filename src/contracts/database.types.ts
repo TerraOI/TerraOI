@@ -1844,6 +1844,9 @@ isOneToOne: false
               "index_generation": number,"parser_generation": string,"text_source": string
             }[]
                            },
+"reviewable_submission_ids":
+{ Args: Record<PropertyKey, never>; Returns: string[]
+                           },
 "revoke_membership_role_v1":
 { Args: { "p_organisation_id": string,"p_role_id": string,"p_user_id": string }; Returns: undefined
                            },
@@ -1883,6 +1886,11 @@ isOneToOne: false
                            },
 "submission_author_name":
 { Args: { "p_submission_id": string }; Returns: string
+                           },
+"submission_author_names":
+{ Args: Record<PropertyKey, never>; Returns: {
+              "author_name": string,"submission_id": string
+            }[]
                            },
 "submission_data_class":
 { Args: { "p_agent_run_id": string,"p_cited_source_version_ids": (string)[],"p_context_data_class": string }; Returns: string
