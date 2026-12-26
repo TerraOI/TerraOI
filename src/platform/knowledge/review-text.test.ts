@@ -53,6 +53,7 @@ const unit = {
   data_class: "internal",
   text_source: "artifacts",
   low_confidence_pages: [{ reading_page: 1, page: 2 }],
+  text_cuts: [{ reading_page: 2, page: 3, certain: true }, { reading_page: null, page: null, certain: false }],
 };
 
 describe("readReviewText", () => {
@@ -66,6 +67,7 @@ describe("readReviewText", () => {
         dataClass: "internal",
         textSource: "artifacts",
         lowConfidencePages: [{ readingPage: 1, page: 2 }],
+        textCuts: [{ readingPage: 2, page: 3, certain: true }, { readingPage: null, page: null, certain: false }],
         units: [{ unitIndex: 1, page: 2, section: null, table: null, text: "Synthetic page 2.", lowOcrConfidence: true }],
       },
     });
@@ -79,10 +81,10 @@ describe("readReviewText", () => {
   });
 
   it("reads a document with no extracted text as empty", async () => {
-    const empty = { ...unit, reading_page: 0, reading_page_count: 1, unit_index: null, page: null, body_text: null, low_ocr_confidence: false, text_source: "none", low_confidence_pages: [] };
+    const empty = { ...unit, reading_page: 0, reading_page_count: 1, unit_index: null, page: null, body_text: null, low_ocr_confidence: false, text_source: "none", low_confidence_pages: [], text_cuts: [] };
     expect(await readReviewText(caller, { sourceVersionId: VERSION, readingPage: 0 }, backend(200, [empty]).deps)).toEqual({
       ok: true,
-      text: { readingPage: 0, readingPageCount: 1, dataClass: "internal", textSource: "none", lowConfidencePages: [], units: [] },
+      text: { readingPage: 0, readingPageCount: 1, dataClass: "internal", textSource: "none", lowConfidencePages: [], textCuts: [], units: [] },
     });
   });
 
@@ -115,6 +117,7 @@ describe("readReviewText", () => {
   it.each([
     ["an extra column", [{ ...unit, organisation_id: ORG }]],
     ["a missing low-confidence flag", [{ ...unit, low_ocr_confidence: undefined }]],
+    ["no answer on whether text was cut (#876)", [{ ...unit, text_cuts: undefined }]],
     ["a class M1 does not ingest", [{ ...unit, data_class: "restricted" }]],
     ["another reading page", [{ ...unit, reading_page: 2 }]],
     ["something that is not a list", { ...unit }],

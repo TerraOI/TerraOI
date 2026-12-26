@@ -19,6 +19,13 @@ const LowPage = z.strictObject({
   page: z.int().min(0).nullable(),
 });
 
+/** Where text was cut, or, when not `certain`, may have been (#876). */
+const TextCut = z.strictObject({
+  reading_page: z.int().min(0).nullable(),
+  page: z.int().min(0).nullable(),
+  certain: z.boolean(),
+});
+
 const Row = z.strictObject({
   reading_page: z.int().min(0),
   reading_page_count: z.int().min(1),
@@ -31,6 +38,7 @@ const Row = z.strictObject({
   data_class: IngestibleClass,
   text_source: z.enum(["artifacts", "passages", "version_text", "none"]),
   low_confidence_pages: z.array(LowPage),
+  text_cuts: z.array(TextCut),
 });
 
 export const ReviewTextRequest = z.strictObject({
@@ -56,6 +64,11 @@ export interface ReviewText {
   textSource: z.infer<typeof Row>["text_source"];
   /** Reading pages that had low OCR confidence. `readingPage: null` = a flagged unit that names no page. */
   lowConfidencePages: { readingPage: number | null; page: number | null }[];
+  /**
+   * Where text of the document is missing (#876), the same on every reading page. `certain: false` = nothing
+   * stored says whether it was cut. `readingPage: null` = where is not recorded.
+   */
+  textCuts: { readingPage: number | null; page: number | null; certain: boolean }[];
   units: ReviewTextUnit[];
 }
 
@@ -117,6 +130,7 @@ export async function readReviewText(
       dataClass: first.data_class,
       textSource: first.text_source,
       lowConfidencePages: first.low_confidence_pages.map((p) => ({ readingPage: p.reading_page, page: p.page })),
+      textCuts: first.text_cuts.map((c) => ({ readingPage: c.reading_page, page: c.page, certain: c.certain })),
       units,
     },
   };
