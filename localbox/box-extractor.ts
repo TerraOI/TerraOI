@@ -55,8 +55,11 @@ export type CommandRunResult = {
 
 export type CommandRunner = (request: CommandRunRequest) => Promise<CommandRunResult>;
 
-/** Default ceiling for an OWNER-installed OCR binary; long enough for multi-page scans. */
-export const DEFAULT_OCR_COMMAND_TIMEOUT_MS = 120_000;
+/**
+ * Default ceiling for an OWNER-installed OCR binary; long enough for a long manual (#763). The box does not
+ * renew its lease while the engine runs, so this must stay well below `DEFAULT_LEASE_SECONDS`.
+ */
+export const DEFAULT_OCR_COMMAND_TIMEOUT_MS = 600_000;
 
 /** Reserved for a site's wrapper script to say "the engine is unavailable" on any system (EX_UNAVAILABLE). */
 export const OCR_ENGINE_UNAVAILABLE_EXIT_CODE = 69;
