@@ -1227,6 +1227,26 @@ isOneToOne: false
       referencedColumns: ["id","organisation_id"]
     }
                   ]
+                },"source_opens": {
+                  Row: {
+                    "chunk_id": string,"id": number,"kind": string,"opened_at": string,"organisation_id": string,"reader_user_id": string,"source_version_id": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "chunk_id": string,"id"?: never,"kind": string,"opened_at"?: string,"organisation_id": string,"reader_user_id": string,"source_version_id": string
+                  }
+                  Update: {
+                    "chunk_id"?: string,"id"?: never,"kind"?: string,"opened_at"?: string,"organisation_id"?: string,"reader_user_id"?: string,"source_version_id"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "source_opens_version_fk"
+      columns: ["source_version_id","organisation_id"]
+isOneToOne: false
+      referencedRelation: "source_versions"
+      referencedColumns: ["id","organisation_id"]
+    }
+                  ]
                 },"source_versions": {
                   Row: {
                     "body_text": string | null,"collection_id": string,"content_hash": string,"created_at": string,"data_class": string,"failure_note": string | null,"id": string,"object_ref": string,"organisation_id": string,"parser_generation": string,"payload": Json | null,"published_at": string | null,"revoked_at": string | null,"source_id": string,"state": string,"updated_at": string,"uploaded_by": string,"version_number": number

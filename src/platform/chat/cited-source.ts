@@ -9,8 +9,8 @@ import { chatPostgrestBase } from "./postgrest-base";
 
 /**
  * F24 citation open, server half (T-203; #296 ruling, FAQ-0031, ADR-0014). The later
- * `GET /api/evidence/[id]` calls this on every click. There is no route here and no audit record:
- * where that record lives is open in #556.
+ * `GET /api/evidence/[id]` calls this on every click. The RPC records each granted open in
+ * `source_opens` before it returns the key, so a failed record is a failed open (#556).
  *
  * - Both requests carry the reader's own access token. The RPC decides; Storage applies the same rule
  *   again. No URL is created and no privileged key is used.
