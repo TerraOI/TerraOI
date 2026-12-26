@@ -203,8 +203,14 @@ One file per packet under `supabase/tests/database/`. Claim a new number in the 
 | 145 | `145_raise_during_revoke` | T-213 ([#943](https://github.com/TerraOI/TerraOI/issues/943); two sessions at once: a class raise that waits for a revoke) |
 | 146 | `146_raise_releases_index` | T-213 with T-211 and T-113 ([#941](https://github.com/TerraOI/TerraOI/issues/941); a class raise during embedding sends the index job back, and the next try stores the new class) |
 | 147 | `147_raise_during_index_write` | T-213 with T-211 and T-113 ([#941](https://github.com/TerraOI/TerraOI/issues/941); two sessions at once: a chunk write that waits for a class raise) |
+| 149 | `149_review_text_cuts` | T-213 ([#876](https://github.com/TerraOI/TerraOI/issues/876); the full-text read says where text was cut, ADR-0022) |
 | 150 | `150_dead_copy_upload` | T-112 with T-211 ([#643](https://github.com/TerraOI/TerraOI/issues/643), [#882](https://github.com/TerraOI/TerraOI/issues/882); a document whose processing ended is marked failed, and a dead copy does not block a new upload) |
+| 151 | `151_review_earlier_copy` | T-205 with T-213 ([#643](https://github.com/TerraOI/TerraOI/issues/643); the review queue names an identical file that was rejected or revoked before) |
+| 155 | `155_passage_read_policies` | T-114 ([#918](https://github.com/TerraOI/TerraOI/issues/918); the read policies on passages and vectors work out the readable versions once per query, and give the same rows as before) |
+| 160 | `160_form_ingestion` | T-113 with T-301 ([#535](https://github.com/TerraOI/TerraOI/issues/535); a submitted form gets one index job and reaches review; notes wait) |
 | 162 | `162_joined_models` | T-114 ([#919](https://github.com/TerraOI/TerraOI/issues/919); a question about one model finds a passage that writes two models joined) |
+| 165 | `165_raise_stored_answers` | T-213 ([#938](https://github.com/TerraOI/TerraOI/issues/938); a class raise also raises the stored answers that cite the raised documents) |
+| 166 | `166_raise_during_answer` | T-213 ([#938](https://github.com/TerraOI/TerraOI/issues/938); two sessions at once: an answer completed beside a class raise) |
 
 Five pgTAP traps, the first two of which each cost [#149](https://github.com/TerraOI/TerraOI/pull/149) a full CI round, written down so they stop being tribal knowledge:
 
