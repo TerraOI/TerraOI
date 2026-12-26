@@ -12,6 +12,7 @@ import { handleMagicLinkRequest, type MagicLinkRequestPorts } from "./request-ma
 import { buildSetPasswordView, handleSetPassword, SET_PASSWORD_PATH, type SetPasswordPorts } from "./set-password";
 import { handleSignOut, type SignOutPorts } from "./sign-out";
 import { createTokenCipher } from "./session-store";
+import { brokenOff } from "./request-fixtures";
 import { limitMaterial } from "./signin-request";
 
 /**
@@ -211,7 +212,10 @@ describe("unbound bindings fail closed on every guarded sign-in endpoint (T-102,
         const base = guardPorts(broken, dialed);
         const ports: MagicLinkRequestPorts = {
           ...base,
-          sendMagicLink: async () => base.dial("sendMagicLink"),
+          sendMagicLink: async () => {
+            base.dial("sendMagicLink");
+            return "accepted";
+          },
         };
         return handleMagicLinkRequest({ request, ports });
       },
@@ -410,6 +414,7 @@ describe("a registered host whose organisation is not active gets a bare 404 (T-
           ...notActivePorts(status, calls),
           sendMagicLink: async () => {
             calls.dialed.push("sendMagicLink");
+            return "accepted";
           },
         };
         return handleMagicLinkRequest({ request: await formPost("/auth/magic-link", { email: "owner1@company1.test" }), ports });
@@ -572,7 +577,10 @@ describe("sign-in posts from another site are refused on every sign-in method (#
     findMembership: async () => null,
     redeemInvitation: async () => "not_found",
     revokeUserSessions: async () => true,
-    sendMagicLink: async () => void (await record("sendMagicLink")),
+    sendMagicLink: async () => {
+      await record("sendMagicLink");
+      return "accepted";
+    },
     sendPasswordRecovery: async () => {
       await record("sendPasswordRecovery");
       return "accepted";
@@ -614,6 +622,47 @@ describe("sign-in posts from another site are refused on every sign-in method (#
     calls.length = 0;
   });
 
+  /** #632: the browser is on https, but a proxy handed the Worker an `http://` URL. */
+  async function overHttp(method: string): Promise<Request> {
+    const request = await post(method, { origin: `https://${HOST}` });
+    return new Request(request.url.replace("https:", "http:"), request);
+  }
+
+  it.each(methods)("$method: an http URL outside development is unavailable, before the body is read (#632)", async ({ method, handle }) => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const request = await overHttp(method);
+    const response = await handle({ request, ports });
+    expect(response.status).toBe(303);
+    expect(response.headers.get("location")).toBe(`https://${HOST}/login?outcome=unavailable`);
+    expect(response.headers.getSetCookie()).toHaveLength(0);
+    expect(request.bodyUsed).toBe(false);
+    // The limiters and the provider all record here.
+    expect(calls).toEqual([]);
+    // The whole line: no address, token or cookie value.
+    expect(errors.mock.calls).toEqual([["request URL is not https", { host: HOST, step: method === "entra" ? "entra-start" : method }]]);
+    errors.mockRestore();
+  });
+
+  it.each(methods)("$method: another site's post over http is still a 403 (#632)", async ({ method, handle }) => {
+    const request = await overHttp(method);
+    request.headers.set("origin", "https://company2.terraoi.app");
+    expect((await handle({ request, ports })).status).toBe(403);
+    expect(calls).toEqual([]);
+  });
+
+  it.each(methods)("$method: development over http still works (#632)", async ({ method, handle, reaches }) => {
+    vi.stubEnv("NODE_ENV", "development");
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const response = await handle({ request: await overHttp(method), ports });
+    vi.unstubAllEnvs();
+    expect(calls).toContain(reaches);
+    // A refused password sets no login state; the other three set the development form of it.
+    const cookies = response.headers.getSetCookie().map((cookie) => cookie.split("=")[0]);
+    expect(cookies).toEqual(method === "password" ? [] : ["toi_login_state"]);
+    expect(errors).not.toHaveBeenCalled();
+    errors.mockRestore();
+  });
+
   const refused = [
     { why: "cross-site", headers: { origin: `https://${HOST}`, "sec-fetch-site": "cross-site" } },
     { why: "same-site", headers: { origin: `https://${HOST}`, "sec-fetch-site": "same-site" } },
@@ -643,4 +692,16 @@ describe("sign-in posts from another site are refused on every sign-in method (#
       expect(calls).toContain(reaches);
     },
   );
+
+  // #470: `calls` holds the limiters and the provider, so an empty list means that nothing ran.
+  it.each(methods)("$method: a body that breaks off is a bare 400 and nothing after it runs", async ({ method, handle }) => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const response = await handle({ request: await brokenOff(await post(method, { origin: `https://${HOST}` })), ports });
+    expect(response.status).toBe(400);
+    expect(await response.text()).toBe("");
+    expect(response.headers.getSetCookie()).toHaveLength(0);
+    expect(calls).toEqual([]);
+    expect(errors).not.toHaveBeenCalled();
+    errors.mockRestore();
+  });
 });

@@ -90,7 +90,7 @@ describe("one call, one RPC, one tenant argument", () => {
 
   it("names no user parameter on any call: the actor comes from the bearer, not from a field", async () => {
     const { store, transport } = storeFor([
-      { status: 200, body: JSON.stringify("4a000000-0000-4000-8000-000000000001") },
+      { status: 200, body: JSON.stringify({ id: "4a000000-0000-4000-8000-000000000001", projectId: null }) },
       { status: 200, body: JSON.stringify("4a010000-0000-4000-8000-000000000001") },
     ]);
     await store.ensureConversation(context, {
@@ -111,10 +111,23 @@ describe("one call, one RPC, one tenant argument", () => {
     }
   });
 
-  it("the seven methods dial the seven RPCs this migration creates, and no other name", async () => {
+  it("ensureConversation gives the stored project, and an answer that does not state one is a failure (#680)", async () => {
+    const id = "4a000000-0000-4000-8000-000000000001";
+    const projectId = "41000000-0000-4000-8000-000000000001";
+    // The last two are what an older database would say: a bare id, and a row with no project field.
+    const { store } = storeFor([{ id, projectId }, { id, projectId: null }, id, { id }].map((body) => ({ status: 200, body: JSON.stringify(body) })));
+    const ensure = () => store.ensureConversation(context, { conversationId: id, expertKey: "gpr-field-officer", projectId: null });
+    expect(await ensure()).toEqual({ ok: true, value: { id, projectId } });
+    expect(await ensure()).toEqual({ ok: true, value: { id, projectId: null } });
+    const unknown = { ok: false, kind: "backend", detail: "chat_ensure_conversation_v2:unparsable" };
+    expect(await ensure()).toEqual(unknown);
+    expect(await ensure()).toEqual(unknown);
+  });
+
+  it("the seven methods dial the seven chat RPCs, and no other name", async () => {
     const uuid = "4a000000-0000-4000-8000-000000000001";
     const { store, transport } = storeFor([
-      { status: 200, body: JSON.stringify(uuid) },
+      { status: 200, body: JSON.stringify({ id: uuid, projectId: null }) },
       { status: 200, body: JSON.stringify(uuid) },
       { status: 200, body: JSON.stringify(uuid) },
       {

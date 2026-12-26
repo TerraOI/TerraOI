@@ -8,7 +8,7 @@ import { LOGIN_STATE_COOKIE_BASE } from "./login-state";
 import { MAX_BODY_BYTES } from "./request-magic-link";
 import { SESSION_COOKIE_BASE, revokeSession } from "./session";
 import type { SessionStore } from "./session-store";
-import { resolveActiveTenantHost } from "./signin-request";
+import { reportMisroutedHttp, resolveActiveTenantHost } from "./signin-request";
 import { hasUsableSecret } from "./signed-token";
 
 /**
@@ -72,13 +72,21 @@ export async function handleSignOut(input: {
   const { host } = tenant;
 
   if (input.request.headers.get("origin") !== `https://${host}`) return statusOnly(403);
+  // Logged only: signing out finishes over http too (#632).
+  reportMisroutedHttp({ request: input.request, host, step: "sign-out" });
 
   const secret = ports.signingSecret();
   if (!hasUsableSecret(secret)) {
     return redirectSameHost(host, `${LOGIN_PATH}?outcome=unavailable`, []);
   }
 
-  const body = await readCappedBody(input.request, MAX_BODY_BYTES);
+  let body: string | null;
+  try {
+    body = await readCappedBody(input.request, MAX_BODY_BYTES);
+  } catch {
+    // The body broke off: a bad request that revokes nothing and clears no cookie (#470).
+    return statusOnly(400);
+  }
   if (body === null) return statusOnly(413);
   const csrf = await verifySessionCsrfToken({
     token: new URLSearchParams(body).get("csrf_token"),

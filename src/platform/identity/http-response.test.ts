@@ -192,6 +192,16 @@ describe("readCappedBody — the shared request-body cap", () => {
     expect(probe.cancelled).toBe(false);
   });
 
+  it("accepts a declared content-length equal to the limit", async () => {
+    const { request } = chunkedRequest([bytes("abcdefgh")], { "content-length": "8" });
+    expect(await readCappedBody(request, 8)).toBe("abcdefgh");
+  });
+
+  it("decodes a character cut off at the end of the body to U+FFFD instead of dropping it", async () => {
+    const { request } = chunkedRequest([[0x61, 0xe2]]);
+    expect(await readCappedBody(request, 64)).toBe("a\ufffd");
+  });
+
   it("refuses limit + 1 bytes and cancels the rest of the stream", async () => {
     const { request, probe } = chunkedRequest([bytes("abcd"), bytes("efghi"), bytes("never-read")]);
     expect(await readCappedBody(request, 8)).toBeNull();

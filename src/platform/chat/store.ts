@@ -14,8 +14,8 @@ import {
  * The chat persistence port, and its PostgREST implementation over `withTenantRpc` — the one
  * sanctioned way to call a tenant-scoped RPC (T-101c, FAQ-0011, #163).
  *
- * Every method here maps one-to-one onto an RPC that `20261120216000_chat_persistence.sql` creates,
- * and that migration's suite is `035_chat_persistence.test.sql`. The pairing is the design: the SQL
+ * Every method here maps one-to-one onto an RPC that `20261120216000_chat_persistence.sql` creates
+ * (`ensureConversation`: `20261226010000_conversation_stored_project.sql`), and their suite is `035_chat_persistence.test.sql`. The pairing is the design: the SQL
  * owns every authorization decision (tenant scope, active membership, the `chat.ask` permission area,
  * conversation ownership, project audience, source readability, data class), and this module is a
  * transport that cannot change any of them. It sends no `p_organisation_id` of its own —
@@ -125,6 +125,10 @@ const ConversationShape = z.strictObject({
 });
 export type StoredConversation = z.infer<typeof ConversationShape>;
 
+/** The conversation as it is stored. Its project is the one it started with, not the one just sent (#680). */
+const EnsuredConversationShape = ConversationShape.pick({ id: true, projectId: true });
+export type EnsuredConversation = z.infer<typeof EnsuredConversationShape>;
+
 const messageFields = {
   id: z.uuid(),
   seq: z.number().int().nonnegative(),
@@ -163,9 +167,9 @@ const CompletedShape = z.strictObject({
 });
 export type CompletedRun = z.infer<typeof CompletedShape>;
 
-/** What one run may ask of the database: the seven RPCs this migration creates, and no other. */
+/** What one run may ask of the database: these seven RPCs, and no other. */
 export const CHAT_RPCS = {
-  ensureConversation: "chat_ensure_conversation_v1",
+  ensureConversation: "chat_ensure_conversation_v2",
   appendUserMessage: "chat_append_user_message_v1",
   startRun: "chat_start_run_v1",
   completeRun: "chat_complete_run_v1",
@@ -178,7 +182,7 @@ export interface ChatStore {
   ensureConversation(
     context: TenantContext,
     input: { conversationId: string; expertKey: string; projectId: string | null },
-  ): Promise<StoreResult<string>>;
+  ): Promise<StoreResult<EnsuredConversation>>;
   appendUserMessage(
     context: TenantContext,
     input: { conversationId: string; clientMessageId: string; bodyText: string; dataClass: DataClass },
@@ -272,11 +276,14 @@ export function createChatStore(
 
   return {
     async ensureConversation(context, input) {
-      return oneUuid(CHAT_RPCS.ensureConversation, context, {
+      const rpc = CHAT_RPCS.ensureConversation;
+      const outcome = await call(rpc, context, {
         p_conversation_id: input.conversationId,
         p_expert_key: input.expertKey,
         p_project_id: input.projectId,
       });
+      if (!outcome.ok) return refused(outcome, rpc);
+      return parseWith(EnsuredConversationShape, outcome.data, rpc);
     },
 
     async appendUserMessage(context, input) {

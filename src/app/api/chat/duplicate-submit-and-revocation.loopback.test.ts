@@ -140,7 +140,7 @@ function databaseReply(rpc: string, args: Record<string, unknown>): { status: nu
   const run = [...db.runs.values()].find((row) => row.id === args.p_run_id);
   switch (rpc) {
     case CHAT_RPCS.ensureConversation:
-      return { status: 200, body: args.p_conversation_id };
+      return { status: 200, body: { id: args.p_conversation_id, projectId: args.p_project_id } };
     case CHAT_RPCS.appendUserMessage:
       return { status: 200, body: USER_MESSAGE_ID };
     case CHAT_RPCS.startRun: {

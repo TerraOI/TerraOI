@@ -60,10 +60,16 @@ export async function handleSubmissionAudiencesPost(request: Request, deps: Feed
   const media = request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
   if (media !== "application/json") return fail(415, "unsupported_media_type", "Send a JSON body.");
 
+  let raw: string | null;
+  try {
+    raw = await readCappedBody(request, MAX_BODY_BYTES);
+  } catch {
+    // The body broke off, so this is a bad request. One that arrives whole but is not valid is a 422 (#470).
+    return fail(400, "invalid", REFUSED_MESSAGE);
+  }
+  if (raw === null) return fail(413, "invalid", REFUSED_MESSAGE);
   let body: unknown;
   try {
-    const raw = await readCappedBody(request, MAX_BODY_BYTES);
-    if (raw === null) return fail(413, "invalid", REFUSED_MESSAGE);
     body = JSON.parse(raw) as unknown;
   } catch {
     return fail(422, "invalid", REFUSED_MESSAGE);

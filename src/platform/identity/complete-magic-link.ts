@@ -81,9 +81,8 @@ export async function completeMagicLink(input: MagicLinkCallbackInput): Promise<
   const { host, organisation } = tenant;
 
   const secureTransport = isHttpsUrl(input.request.url);
-  // Clearing the state cookie follows the same environment rule as issuing it (PR #18 N1): outside
-  // `next dev` an insecure cookie form does not exist, and an `http://` request URL never reaches a
-  // Worker anyway — the 404/redirect paths above already handle a host that cannot be honored.
+  // Outside `next dev`, a callback on an `http://` request URL leaves the state cookie alone. No session
+  // can be issued there either (`cookieName`), so it ends at "unavailable".
   const consumedState: CookieSpec[] = secureTransport || isDevelopmentRuntime() ? [consumeLoginState(secureTransport)] : [];
   const secret = ports.signingSecret();
   const url = new URL(input.request.url);

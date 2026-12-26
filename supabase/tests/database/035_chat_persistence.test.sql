@@ -365,7 +365,8 @@ $fn$;
 --   #679          conversation 4a000000-…-010 (a2), overlapping runs 4b000000-…-011 and …012
 --   T-203         91-97 add no row: they list the conversations above as a2, a4 and a1
 --   #628, #629    conversation 4a000000-…-020 (a2), runs 4b000000-…-021 to …026
-select plan(108);
+--   #680          conversations 4a000000-…-030 (a4, Site A), …031 (a4, no project), …032 (a2, refused)
+select plan(116);
 
 -- ================================================================ 1-8 the shape of the surface
 -- 1-4 a red run here says "the migration did not land", which is a different diagnosis from "the
@@ -483,8 +484,8 @@ select is_empty($$
 -- functions are named with the same regprocedure literals 001 rule 32 lists, resolved to oids, and the
 -- assertion counts matches rather than comparing printed text.
 -- `n/m` is the whole assertion: m counts every chat function authenticated can execute, n counts how
--- many of those are one of the eight named here (the same regprocedure literals 001 rule 32 lists). A
--- guard or trigger function gaining EXECUTE makes it 8/9; a lost grant makes it 7/8. Counting by oid
+-- many of those are one of the nine named here (the same regprocedure literals 001 rule 32 lists). A
+-- guard or trigger function gaining EXECUTE makes it 9/10; a lost grant makes it 8/9. Counting by oid
 -- rather than by the rendered signature text keeps it independent of how a version chooses to print
 -- argument names.
 select is(
@@ -501,6 +502,7 @@ select is(
                 'public.chat_append_user_message_v1(uuid, uuid, text, text, text)',
                 'public.chat_complete_run_v1(uuid, uuid, jsonb)',
                 'public.chat_ensure_conversation_v1(uuid, uuid, text, uuid)',
+                'public.chat_ensure_conversation_v2(uuid, uuid, text, uuid)',
                 'public.chat_get_run_v1(uuid, uuid)',
                 'public.chat_list_conversations_v1(uuid, integer)',
                 'public.chat_load_conversation_v1(uuid, uuid)',
@@ -514,8 +516,8 @@ select is(
        join pg_namespace n on n.oid = p.pronamespace
       where n.nspname = 'public' and p.proname like 'chat_%' and p.prokind = 'f'
         and has_function_privilege('anon', p.oid, 'EXECUTE')),
-  '8/8 anon:0',
-  '13 exactly the seven scoped RPCs and the withhold helper are executable by authenticated and no guard or trigger function '
+  '9/9 anon:0',
+  '13 exactly the eight scoped RPCs and the withhold helper are executable by authenticated and no guard or trigger function '
   || 'is, and anon holds none of them. Those signatures are the rows added to '
   || '001_function_privileges.test.sql rule 32 in the same PR (#60, FAQ-0010)');
 
@@ -1573,6 +1575,78 @@ select is(pg_temp.complete_run('11111111-1111-4111-8111-111111111111', '4b000000
                                pg_temp.proof_answer()),
   'error:42501',
   '108 a commit that holds the old fingerprint proves nothing, so its answer is refused');
+
+-- ================================================================ 109-116 #680: the stored project
+-- chat_ensure_conversation_v2 is what the server reads a follow-up's project from. a4 is in Site A
+-- (41…001) and may see the tenant-wide field notes (41…002); a2 is not in Site A. The helper gives the
+-- stored project, '(none)' for a conversation without one, or 'error:<sqlstate>'.
+reset role;
+create function pg_temp.stored_project(p_conversation_id uuid, p_project_id uuid) returns text
+language plpgsql security invoker as $fn$
+declare
+  v_row jsonb;
+begin
+  v_row := public.chat_ensure_conversation_v2('11111111-1111-4111-8111-111111111111', p_conversation_id,
+                                              'uav-doc-expert', p_project_id);
+  if v_row ->> 'id' is distinct from p_conversation_id::text or not v_row ? 'projectId' then
+    return 'unexpected ' || coalesce(v_row::text, '(null)');
+  end if;
+  return coalesce(v_row ->> 'projectId', '(none)');
+exception when others then
+  return 'error:' || sqlstate;
+end;
+$fn$;
+
+-- An earlier section took a4 out of Site A.
+insert into public.project_memberships (organisation_id, project_id, user_id)
+  values ('11111111-1111-4111-8111-111111111111', '41000000-0000-4000-8000-000000000001',
+          '00000000-0000-4000-8000-0000000000a4');
+set local role authenticated;
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a4';
+select pg_temp.try_clear_scope();
+
+select is(pg_temp.stored_project('4a000000-0000-4000-8000-000000000030', '41000000-0000-4000-8000-000000000001'),
+  '41000000-0000-4000-8000-000000000001',
+  '109 a new conversation is stored with the project it was started in, and v2 returns it');
+select is(pg_temp.stored_project('4a000000-0000-4000-8000-000000000030', null),
+  '41000000-0000-4000-8000-000000000001',
+  '110 a follow-up that names no project gets the stored one');
+select is(pg_temp.stored_project('4a000000-0000-4000-8000-000000000030', '41000000-0000-4000-8000-000000000002'),
+  '41000000-0000-4000-8000-000000000001',
+  '111 so does one that names another project the caller may see: the conversation is not moved');
+select is(
+  pg_temp.stored_project('4a000000-0000-4000-8000-000000000031', null) || ' then '
+  || pg_temp.stored_project('4a000000-0000-4000-8000-000000000031', '41000000-0000-4000-8000-000000000001'),
+  '(none) then (none)',
+  '112 a conversation started without a project says so, and a later question cannot give it one');
+
+-- a4 leaves Site A. The stored project is still named, and the list the server checks it against
+-- (current_access_v1) no longer has it, so the server refuses the question as out_of_scope.
+reset role;
+delete from public.project_memberships
+ where project_id = '41000000-0000-4000-8000-000000000001' and user_id = '00000000-0000-4000-8000-0000000000a4';
+set local role authenticated;
+select is(
+  pg_temp.stored_project('4a000000-0000-4000-8000-000000000030', null)
+  || ' permitted=' || (select ('41000000-0000-4000-8000-000000000001'::uuid = any (project_ids))::text
+                         from public.current_access_v1('11111111-1111-4111-8111-111111111111')),
+  '41000000-0000-4000-8000-000000000001 permitted=false',
+  '113 after the caller leaves the project, the stored project is unchanged and never becomes none');
+select is(pg_temp.stored_project('4a000000-0000-4000-8000-000000000030', '41000000-0000-4000-8000-000000000001'),
+  'error:42501', '114 and naming that project is refused by v1''s own check');
+
+set local request.jwt.claim.sub = '00000000-0000-4000-8000-0000000000a2';
+select pg_temp.try_clear_scope();
+select is(
+  pg_temp.stored_project('4a000000-0000-4000-8000-000000000030', null) || ' '
+  || pg_temp.stored_project('4a000000-0000-4000-8000-000000000005', null) || ' '
+  || pg_temp.stored_project('4a000000-0000-4000-8000-000000000032', '41000000-0000-4000-8000-000000000001'),
+  'error:42501 error:42501 error:42501',
+  '115 a co-worker''s conversation, another tenant''s, and a new one in a project the caller cannot see are '
+  || 'the same refusal, which names no project');
+reset role;
+select is((select count(*)::int from public.conversations where id = '4a000000-0000-4000-8000-000000000032'), 0,
+  '116 and the refused new conversation was not created');
 
 select * from finish();
 rollback;

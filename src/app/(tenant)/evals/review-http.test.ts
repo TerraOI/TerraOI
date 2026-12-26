@@ -4,6 +4,7 @@ import { MAX_REASON_CHARS } from "@/components/evals/decision-limits";
 import { buildSessionReader, type ChatSessionPorts } from "@/platform/chat/adapters";
 import { cookieName } from "@/platform/identity/cookie";
 import { issueCsrfToken, issueSessionCsrfToken } from "@/platform/identity/csrf";
+import { brokenOff } from "@/platform/identity/request-fixtures";
 import { SESSION_COOKIE_BASE, issueSession } from "@/platform/identity/session";
 import { createTokenCipher, type SessionStore, type StoredSession } from "@/platform/identity/session-store";
 import type { FetchImpl } from "@/platform/tenancy/tenant-rpc";
@@ -87,18 +88,19 @@ async function setup(options: { read?: Reply; decide?: Reply; membership?: "acti
   };
   const cookie = `${cookieName(SESSION_COOKIE_BASE, true)}=${issued.sessionId}`;
   const csrfToken = await issueSessionCsrfToken({ host: HOST, secret: SECRET, now: NOW, cookieHeader: cookie });
-  const post = async (body: Record<string, unknown> | string, headers: Record<string, string> = {}, now = NOW) => {
+  const post = async (body: Record<string, unknown> | string, headers: Record<string, string> = {}, now = NOW, broken = false) => {
+    const request = new Request(`https://${HOST}/evals/decide`, {
+      method: "POST",
+      headers: {
+        cookie,
+        origin: `https://${HOST}`,
+        "content-type": "application/json",
+        ...headers,
+      },
+      body: typeof body === "string" ? body : JSON.stringify({ csrfToken, ...body }),
+    });
     const response = await handleDecisionPost(
-      new Request(`https://${HOST}/evals/decide`, {
-        method: "POST",
-        headers: {
-          cookie,
-          origin: `https://${HOST}`,
-          "content-type": "application/json",
-          ...headers,
-        },
-        body: typeof body === "string" ? body : JSON.stringify({ csrfToken, ...body }),
-      }),
+      broken ? await brokenOff(request) : request,
       {
         session: buildSessionReader({}, {}, ports),
         signingSecret: SECRET,
@@ -162,6 +164,13 @@ describe("POST /evals/decide", () => {
     expect((await h.post(APPROVE, { "content-type": "text/plain" })).status).toBe(415);
     expect((await h.post(`{"pad":"${"x".repeat(64 * 1024)}"}`)).status).toBe(413);
     expect((await h.post("{not json")).status).toBe(422);
+    expect(h.calls).toHaveLength(0);
+  });
+
+  it("answers 400 with its own error code to a body that breaks off, before any case is read (#470)", async () => {
+    const h = await setup();
+    const refused = await h.post(APPROVE, {}, NOW, true);
+    expect(refused).toEqual({ status: 400, body: { ok: false, error: "invalid", message: "The decision is not valid. Nothing was saved." } });
     expect(h.calls).toHaveLength(0);
   });
 

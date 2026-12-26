@@ -180,7 +180,7 @@ export class RecordingStore implements ChatStore {
   }
 
   async ensureConversation(_ctx: TenantContext, input: { conversationId: string; expertKey: string; projectId: string | null }) {
-    return this.respond("ensureConversation", input, input.conversationId);
+    return this.respond("ensureConversation", input, { id: input.conversationId, projectId: input.projectId });
   }
 
   async appendUserMessage(_ctx: TenantContext, input: { conversationId: string; clientMessageId: string }) {

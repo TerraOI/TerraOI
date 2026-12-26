@@ -154,8 +154,12 @@ describe("the non-__Host- form is bound to a development runtime", () => {
     expect(() => serializeSetCookie({ ...BASE, secure: false })).toThrow(/secure/i);
   });
 
-  it("a cleared cookie follows the same rule", () => {
-    expect(() => clearedCookie("toi_session", false)).toThrow(/development/i);
+  // #632: clearing exposes nothing, and the browser only holds the `__Host-` cookie, so sign-out can finish.
+  it("a cleared cookie outside development is always the Secure __Host- one", () => {
+    const cleared = "__Host-toi_session=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax";
+    expect(serializeSetCookie(clearedCookie("toi_session", false))).toBe(cleared);
+    vi.stubEnv("NODE_ENV", "production");
+    expect(serializeSetCookie(clearedCookie("toi_session", false))).toBe(cleared);
     vi.stubEnv("NODE_ENV", "development");
     expect(serializeSetCookie(clearedCookie("toi_session", false))).toBe("toi_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax");
   });

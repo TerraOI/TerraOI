@@ -386,7 +386,9 @@ export function buildIdentityPorts(
         }),
         signal: bounded(),
       });
+      if (response.status === 429) return "throttled";
       if (!response.ok) throw new Error(`auth otp refused with status ${response.status}`);
+      return "accepted";
     },
 
     // #529: the refresh grant behind `readLiveSessionTokens`. Missing or privileged bindings throw

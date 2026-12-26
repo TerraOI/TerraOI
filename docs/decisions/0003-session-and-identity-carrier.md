@@ -48,6 +48,18 @@ which is 43 characters and a valid RFC 7636 verifier. `IDENTITY_SESSION_KEY` has
 replacing it fails the sign-ins in progress at the signature check. They are started again, within the state's
 10-minute lifetime. The deploy that made this change has the same one-time effect.
 
+**When the routed URL is not https ([#632](https://github.com/TerraOI/TerraOI/issues/632), owner decision,
+2026-12-24).** These handlers require an https `Origin`, so outside development an `http://` request URL
+means that a proxy setting is wrong, not that the browser is on http.
+
+- **Issuing a cookie is still refused.** `cookieName` throws rather than drop the prefix.
+- **Signing in answers `unavailable`** (magic link, password, password reset, Microsoft). The check runs
+  straight after the `Origin` check, before the body is read, a limit is counted or a provider is called.
+- **Sign-out and set-password finish.** Outside development `clearedCookie` always uses the `__Host-` name
+  with `Secure`. Clearing a cookie exposes nothing, and stopping here would leave a session revoked or a
+  password changed behind an error.
+- **Each case writes one fixed log line**, `request URL is not https`, with the host and the step only.
+
 ### 2. The row
 
 `toi_identity.sessions` (`supabase/migrations/20261107024000_session_store.sql`), keyed by
