@@ -214,6 +214,7 @@ One file per packet under `supabase/tests/database/`. Claim a new number in the 
 | 167 | `167_citation_limit` | T-302b with T-213 ([#953](https://github.com/TerraOI/TerraOI/issues/953); a submission stores each cited source once and cites at most 64 different ones) |
 | 169 | `169_duplicate_note` | T-302 ([#683](https://github.com/TerraOI/TerraOI/issues/683); approving a note that is already in the collection gives its own reason, and a dead copy does not block it; two approvals at once) |
 | 170 | `170_template_guard` | T-301 ([#686](https://github.com/TerraOI/TerraOI/issues/686); the database refuses every form template that the app refuses, from one shared list) |
+| 173 | `173_review_missing_text` | T-205 with T-213 ([#971](https://github.com/TerraOI/TerraOI/issues/971); the review queue says that text or other content of a document is or may be missing, by the full-text read's rule) |
 
 Five pgTAP traps, the first two of which each cost [#149](https://github.com/TerraOI/TerraOI/pull/149) a full CI round, written down so they stop being tribal knowledge:
 

@@ -1734,6 +1734,11 @@ isOneToOne: false
               "approved": boolean,"collection_name": string,"created_at": string,"data_class": string,"earlier_at": string,"earlier_collection_name": string,"earlier_outcome": string,"excerpt": string,"filename": string,"has_more": boolean,"kind": string,"low_ocr_confidence": boolean,"may_decide": boolean,"passage_count": number,"project_name": string,"source_version_id": string
             }[]
                            },
+"list_knowledge_review_queue_v3":
+{ Args: { "p_organisation_id": string }; Returns: {
+              "approved": boolean,"collection_name": string,"content_may_be_missing": boolean,"created_at": string,"data_class": string,"earlier_at": string,"earlier_collection_name": string,"earlier_outcome": string,"excerpt": string,"filename": string,"has_more": boolean,"kind": string,"low_ocr_confidence": boolean,"may_decide": boolean,"passage_count": number,"project_name": string,"source_version_id": string,"text_missing": string
+            }[]
+                           },
 "list_knowledge_submissions_v1":
 { Args: { "p_organisation_id": string,"p_scope": string }; Returns: {
               "author_user_id": string,"cited_source_version_ids": (string)[],"collection_id": string,"collection_name": string,"created_at": string,"data_class": string,"has_more": boolean,"id": string,"kind": string,"project_id": string,"proposed_text": string,"review_reason": string,"state": string
@@ -1812,6 +1817,16 @@ isOneToOne: false
                            },
 "review_reclass_v1":
 { Args: { "p_collection_id": string,"p_new_data_class": string,"p_organisation_id": string }; Returns: string
+                           },
+"review_text_cuts":
+{ Args: { "p_organisation_id": string,"p_source_version_id": string }; Returns: {
+              "artifact_index": number,"certain": boolean
+            }[]
+                           },
+"review_text_source":
+{ Args: { "p_organisation_id": string,"p_source_version_id": string }; Returns: {
+              "index_generation": number,"parser_generation": string,"text_source": string
+            }[]
                            },
 "revoke_membership_role_v1":
 { Args: { "p_organisation_id": string,"p_role_id": string,"p_user_id": string }; Returns: undefined

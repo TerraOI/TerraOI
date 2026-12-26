@@ -28,6 +28,8 @@ const item = (over: Partial<ReviewQueueItem> = {}): ReviewQueueItem => ({
   passageCount: 3,
   excerpt: "Synthetic text.",
   earlierCopy: null,
+  textMissing: null,
+  contentMayBeMissing: false,
   ...over,
 });
 const show = (...items: ReviewQueueItem[]) => render(<DocumentReview items={items} hasMore={false} />);
@@ -76,6 +78,28 @@ describe("DocumentReview", () => {
   it("says nothing about earlier files when there is none (#643)", () => {
     show(item());
     expect(text()).not.toContain("identical file");
+  });
+
+  it.each([
+    ["text is missing", { textMissing: "certain" }, "Some of this document's text is missing."],
+    ["text may be missing", { textMissing: "possible" }, "Some of this document's text may be missing."],
+    ["other content may be missing", { contentMayBeMissing: true }, "Some content of this file may be missing."],
+  ] as const)("says before the approve button that %s, and still lets the reviewer approve (#971)", (_what, over, line) => {
+    show(item(over));
+    const approve = screen.getByRole("button", { name: /Approve and publish/ });
+    const said = screen.getByText((words) => words.startsWith(line));
+    expect(said.compareDocumentPosition(approve) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(approve.getAttribute("aria-disabled")).toBe("false");
+  });
+
+  it("says it before the publish button of an approved document too (#971)", () => {
+    show(item({ approved: true, textMissing: "certain" }));
+    expect(text()).toContain("Some of this document's text is missing.");
+  });
+
+  it("says nothing about missing content when none is reported (#971)", () => {
+    show(item());
+    expect(text()).not.toContain("missing");
   });
 
   it("renders a file name and extracted text as text", () => {

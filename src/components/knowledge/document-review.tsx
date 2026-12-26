@@ -213,6 +213,15 @@ function ReviewCard({
           approve it: the file cannot be opened here.
         </p>
       ) : null}
+      {item.textMissing === null ? null : (
+        <p className={styles.message}>
+          {item.textMissing === "certain"
+            ? "Some of this document's text is missing."
+            : "Some of this document's text may be missing."}{" "}
+          The full text says where, if that is known. Ask for the original and compare before you approve.
+        </p>
+      )}
+      {item.contentMayBeMissing ? <p className={styles.message}>Some content of this file may be missing.</p> : null}
       {hasText && item.excerpt !== null ? (
         <>
           <p id={`${id}-text`} className={formStyles.helpText}>
