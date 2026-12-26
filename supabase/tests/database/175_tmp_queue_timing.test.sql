@@ -39,31 +39,30 @@ begin
   raise warning 'BENCH % | rows % | ms%', p_label, v_rows, v_out;
 end;
 $fn$;
+create function public.bench_titles(p_ids uuid[]) returns table (id uuid, kind text, version_number int) language sql stable security definer set search_path = public, pg_temp as $$
+  select v.id, s.kind, v.version_number from (select distinct u.id from unnest(p_ids) as u(id)) d
+    join public.source_versions v on v.id = d.id and v.organisation_id = public.current_organisation_id() and public.source_version_status_is_readable(v.id)
+    join public.knowledge_sources s on s.id = v.source_id $$;
+grant execute on function public.bench_titles(uuid[]) to authenticated;
 analyze public.knowledge_sources; analyze public.source_versions; analyze public.knowledge_collections;
 do $$ begin perform pg_temp.fill(75, 64, 2000); end $$;
 analyze public.knowledge_submissions;
 do $$ begin perform pg_temp.timed('AFTER list 75 notes, 2000 documents', $q$select count(*) from public.list_knowledge_submissions_v1('11111111-1111-4111-8111-111111111111', 'review')$q$, 3); end $$;
 do $$ begin perform pg_temp.timed('AFTER names 75 notes, 2000 documents', $q$select count(*) from public.knowledge_submission_names_v1('11111111-1111-4111-8111-111111111111', 'review')$q$, 3); end $$;
-do $$ begin perform pg_temp.fill(150, 64, 2000); end $$;
-analyze public.knowledge_submissions;
-do $$ begin perform pg_temp.timed('AFTER list 150 notes, 2000 documents', $q$select count(*) from public.list_knowledge_submissions_v1('11111111-1111-4111-8111-111111111111', 'review')$q$, 3); end $$;
-do $$ begin perform pg_temp.timed('AFTER names 150 notes, 2000 documents', $q$select count(*) from public.knowledge_submission_names_v1('11111111-1111-4111-8111-111111111111', 'review')$q$, 3); end $$;
-do $$ begin perform pg_temp.fill(300, 64, 2000); end $$;
-analyze public.knowledge_submissions;
-do $$ begin perform pg_temp.timed('AFTER list 300 notes, 2000 documents', $q$select count(*) from public.list_knowledge_submissions_v1('11111111-1111-4111-8111-111111111111', 'review')$q$, 3); end $$;
-do $$ begin perform pg_temp.timed('AFTER names 300 notes, 2000 documents', $q$select count(*) from public.knowledge_submission_names_v1('11111111-1111-4111-8111-111111111111', 'review')$q$, 3); end $$;
 do $$ begin perform pg_temp.fill(600, 64, 2000); end $$;
 analyze public.knowledge_submissions;
 do $$ begin perform pg_temp.timed('AFTER list 600 notes, 2000 documents', $q$select count(*) from public.list_knowledge_submissions_v1('11111111-1111-4111-8111-111111111111', 'review')$q$, 3); end $$;
 do $$ begin perform pg_temp.timed('AFTER names 600 notes, 2000 documents', $q$select count(*) from public.knowledge_submission_names_v1('11111111-1111-4111-8111-111111111111', 'review')$q$, 3); end $$;
 do $$ begin perform pg_temp.timed('AFTER   reviewable ids alone 600/2000', $q$select count(*) from public.reviewable_submission_ids()$q$, 2); end $$;
 do $$ begin perform pg_temp.timed('AFTER   authors alone 600/2000', $q$select count(*) from public.submission_author_names()$q$, 2); end $$;
+do $$ begin perform pg_temp.timed('AFTER   titles alone, one check each 600/2000', $q$select count(*) from public.bench_titles(array(select ('98310000-0000-4000-8000-' || lpad(x::text, 12, '0'))::uuid from generate_series(1, 2000) x))$q$, 2); end $$;
 do $$ begin perform pg_temp.fill(100, 64, 6400); end $$;
 analyze public.knowledge_submissions;
 do $$ begin perform pg_temp.timed('AFTER list 100 notes, 6400 documents', $q$select count(*) from public.list_knowledge_submissions_v1('11111111-1111-4111-8111-111111111111', 'review')$q$, 3); end $$;
 do $$ begin perform pg_temp.timed('AFTER names 100 notes, 6400 documents', $q$select count(*) from public.knowledge_submission_names_v1('11111111-1111-4111-8111-111111111111', 'review')$q$, 3); end $$;
 do $$ begin perform pg_temp.timed('AFTER   reviewable ids alone 100/6400', $q$select count(*) from public.reviewable_submission_ids()$q$, 2); end $$;
 do $$ begin perform pg_temp.timed('AFTER   authors alone 100/6400', $q$select count(*) from public.submission_author_names()$q$, 2); end $$;
+do $$ begin perform pg_temp.timed('AFTER   titles alone, one check each 100/6400', $q$select count(*) from public.bench_titles(array(select ('98310000-0000-4000-8000-' || lpad(x::text, 12, '0'))::uuid from generate_series(1, 6400) x))$q$, 2); end $$;
 alter policy knowledge_submissions_reviewer_read on public.knowledge_submissions
   using (organisation_id = public.current_organisation_id() and public.is_active_member(organisation_id)
     and state = 'submitted' and public.collection_is_readable(collection_id)
@@ -152,8 +151,6 @@ $$;
 
 do $$ begin perform pg_temp.fill(75, 64, 2000); end $$;
 analyze public.knowledge_submissions;
-do $$ begin perform pg_temp.timed('BEFORE list 75 notes, 2000 documents', $q$select count(*) from public.list_knowledge_submissions_v1('11111111-1111-4111-8111-111111111111', 'review')$q$, 2); end $$;
-do $$ begin perform pg_temp.timed('BEFORE names 75 notes, 2000 documents', $q$select count(*) from public.knowledge_submission_names_v1('11111111-1111-4111-8111-111111111111', 'review')$q$, 1); end $$;
 do $$ begin perform pg_temp.fill(300, 64, 2000); end $$;
 analyze public.knowledge_submissions;
 do $$ begin perform pg_temp.timed('BEFORE list 300 notes, 2000 documents', $q$select count(*) from public.list_knowledge_submissions_v1('11111111-1111-4111-8111-111111111111', 'review')$q$, 1); end $$;

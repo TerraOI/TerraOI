@@ -136,7 +136,8 @@ begin
         join public.source_versions v
           on v.id = w.version_id
          and v.organisation_id = v_organisation
-         and public.source_version_is_readable(v.id)
+         -- A note is on the review list only when all its sources are readable, so they are not asked again.
+         and (p_scope = 'review' or public.source_version_is_readable(v.id))
         left join public.knowledge_sources s
           on s.id = v.source_id
          and s.organisation_id = v.organisation_id
