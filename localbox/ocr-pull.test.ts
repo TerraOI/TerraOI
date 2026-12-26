@@ -425,6 +425,20 @@ describe("localbox/ocr-pull.ts — the tenant box (plan §13, F32, ADR-0011)", (
     expect(complete.body["leaseToken"]).toBe("synthetic-lease-token-01");
   });
 
+  it("content the database refused ends as quality_failed after one attempt (#615)", async () => {
+    const events: BoxEvent[] = [];
+    stubs["/api/jobs/complete"] = { status: 200, body: { outcome: "rejected" } };
+    const outcome = await runBoxPullIteration(depsOf({ log: (event) => events.push(event) }));
+    expect(outcome).toEqual({ action: "aborted", reason: "quality_failed" });
+    expect(seenJobApiCalls.filter((call) => call.path === "/api/jobs/complete")).toHaveLength(1);
+    const aborts = seenJobApiCalls.filter((call) => call.path === "/api/jobs/abort");
+    expect(aborts.map((call) => call.body["reason"])).toEqual(["quality_failed"]);
+    expect(events.slice(1)).toEqual([
+      { kind: "content_rejected", jobId: JOB_ID, call: "complete" },
+      { kind: "aborted", jobId: JOB_ID, reason: "quality_failed" },
+    ]);
+  });
+
   it("the same completion delivered twice is a no-op", async () => {
     stubs["/api/jobs/complete"] = { status: 200, body: { outcome: "already_completed", artifactCount: 1 } };
     expect(await runBoxPullIteration(depsOf())).toEqual({ action: "already_completed", artifactCount: 1 });
