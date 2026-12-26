@@ -1,10 +1,9 @@
-import { Answer, type Answer as AnswerValue, type RefusalKey } from "@/contracts/answer";
+import type { Answer as AnswerValue } from "@/contracts/answer";
 import type { DataClass } from "@/contracts/data-class";
 import type { ProviderKey } from "@/contracts/keys";
 import type { ChatRequest, ProgressEvent } from "@/contracts/chat";
 import type { TenantContext } from "@/contracts/tenant-context";
-import { composeAnswer, type ComposeAudit, type EvidencePackEntry } from "@/platform/agents/compose";
-import { withDefaultSemanticVerifier } from "@/platform/agents/compose-deps";
+import type { ComposeAudit } from "@/platform/agents/compose";
 import {
   commitVerifiedRun,
   recordRunOutcome,
@@ -13,8 +12,8 @@ import {
   type RunDeliveryOutcome,
   type RunRefusalMarker,
 } from "@/platform/audit/run-audit";
-import { toRunAttemptAudits, type GatewayRunAuditMeta } from "@/platform/gateway/call";
 
+import { runAnswerPipeline, templateAnswer, type NotComposedReason } from "./answer-pipeline";
 import type { ChatFrame } from "./envelope";
 import type {
   ChatRefusalKey,
@@ -23,8 +22,6 @@ import type {
   RefusalNotice,
   GatewayBundle,
   PreDeliveryRecheck,
-  RetrievalDiagnostics,
-  RetrievalOutcome,
 } from "./deps";
 import { QUESTION_DATA_CLASS } from "./deps";
 import type { LoadExpertRelease } from "@/platform/agents/expert-release-db";
@@ -114,51 +111,10 @@ export type ChatRunOutcome =
   /** The employee may not use this expert, or narrowed to a project they may not use. */
   | { kind: "not_permitted"; key: Extract<ChatRefusalKey, "expert_not_permitted" | "out_of_scope"> };
 
-/** Why a run stopped before any model call. A search that failed is named first: it alone stops the run. */
-export type NotComposedReason = "search_failed" | "gateway_unavailable";
-
 export type ChatStoreStage = "conversation" | "question" | "run" | "resume" | "complete";
 
 function iso(now: () => Date): string {
   return now().toISOString();
-}
-
-/**
- * An answer frame whose text is one of the expert's own templates. It carries no claims, so it says
- * nothing factual about the corpus, which is what makes it deliverable even on the paths where the
- * durable write failed (`stream.ts`'s gate).
- */
-function templateAnswer(
-  expertKey: string,
-  expertVersion: string,
-  runId: string,
-  status: "refused" | "unavailable",
-  refusalKey: RefusalKey,
-  summary: string,
-  dataClass: DataClass,
-  corpusGenerations: number[],
-  asOf: string,
-): AnswerValue {
-  return Answer.parse({
-    status,
-    // ADR-0009 / #151: persisted with the answer row via completeRun's answer_json (Round-3 B8).
-    refusalKey,
-    runId,
-    expertVersions: [`${expertKey}@${expertVersion}`],
-    corpusGenerations,
-    asOf,
-    summary,
-    dataClass,
-    claims: [],
-    // An empty list would mean "we checked and there is nothing unknown" (contracts/answer.ts:130),
-    // which is a claim about coverage this path cannot make.
-    unknowns:
-      status === "refused"
-        ? ["Nothing in the corpus this caller may read answers this question."]
-        : ["The assistant could not produce an answer for this question right now."],
-    conflicts: [],
-    truncation: [],
-  });
 }
 
 function progress(
@@ -277,9 +233,6 @@ function boundedAudit(store: RunAuditStore, timeoutMs: number): RunAuditStore {
     recordOutcome: (...args) => bounded(store.recordOutcome(...args)),
   };
 }
-
-/** The search did not run to an end, so it says nothing about the corpus (ADR-0009 rule 2). */
-const SEARCH_FAILED: readonly RetrievalDiagnostics[] = ["backend_failure", "index_unavailable", "not_wired"];
 
 export type ChatInput = { context: TenantContext; request: ChatRequest };
 
@@ -413,7 +366,6 @@ export async function runChat(input: ChatInput, deps: ChatRunDeps): Promise<Chat
 export async function streamChat(input: ChatInput, prepared: PreparedChat, deps: ChatRunDeps): Promise<ChatRunOutcome> {
   const { context, request } = input;
   const now = deps.now ?? (() => new Date());
-  const questionDataClass: DataClass = QUESTION_DATA_CLASS;
   const { expert, policy, instruction, serviceKey, projectId, conversationId, run, existing, replayed } = prepared;
 
   if (existing.withheld) {
@@ -466,166 +418,43 @@ export async function streamChat(input: ChatInput, prepared: PreparedChat, deps:
   deps.emit(progress("routing", context, run, conversationId, iso(now), { expertKey: expert.key, confidence: 1 }));
   deps.emit(progress("searching", context, run, conversationId, iso(now)));
 
-  // 6. Retrieval through T-114's seam, narrowed to the expert's service and collections (D-13). A
-  //    search that did not run ends `unavailable`, never as a corpus that cannot answer (ADR-0009).
-  let retrieval: RetrievalOutcome | null;
-  try {
-    retrieval = await deps.search.search({
-      context,
-      question: request.message.text,
-      serviceKey,
-      projectId,
-      collectionIds: expert.collectionBindings,
-    });
-  } catch {
-    // A search that failed says nothing about the corpus, so it must not end as `no_evidence` (#605).
-    // The error is not logged or emitted.
-    retrieval = null;
-  }
-  const searchFailed = retrieval === null || SEARCH_FAILED.includes(retrieval.diagnostics);
-  const packs: readonly EvidencePackEntry[] = retrieval?.packs ?? [];
-  const corpusGenerations = retrieval?.corpusGenerations ?? [];
-  // The lexical-only lane is labelled whether or not it found evidence: an answer composed from it
-  // is of reduced search quality, and the protocol states that rather than hiding it.
-  if (retrieval !== null && (retrieval.mode === "lexical_only" || (packs.length === 0 && retrieval.diagnostics !== "ok"))) {
-    deps.emit(progress("searching", context, run, conversationId, iso(now), { retrievalMode: "lexical_only" }));
-  }
-
-  let answer: AnswerValue;
-  let audit: ComposeAudit | null = null;
-  let notComposed: NotComposedReason | undefined;
+  // 6. Retrieve, compose, verify and record the attempts: the code an eval run shares (`answer-pipeline.ts`, #548).
   // #297 D-9: the run audit lives on the gateway bundle. With no bundle, the independent store still
   // commits the run (#810 E3). With neither, only a claim-free `unavailable` can be stored (#628).
   const auditStore = deps.gateway === null ? (deps.runAudit ?? null) : deps.gateway.runAudit;
   const runAudit: RunAuditStore | null =
     auditStore === null ? null : boundedAudit(auditStore, deps.auditTimeoutMs ?? AUDIT_CALL_TIMEOUT_MS);
-  // Set when the ledger may lack a row for this run: then nothing may be committed or stored (7b).
-  let ledgerFault: "compose_failed" | "persist_failed" | null = null;
   const expertVersions = [`${expert.key}@${expert.version}`];
-  const runAuditMeta: GatewayRunAuditMeta = {
-    expertKey: expert.key,
-    expertVersions,
-    corpusGenerations,
-    policyRevision: context.policyRevision,
-    policyRevisionDelivered: context.policyRevision,
-  };
-
-  if (!searchFailed && packs.length === 0 && runAudit !== null) {
-    // No evidence: no model is dialled at all. `composeAnswer` makes exactly this choice
-    // (compose.ts:247-258) and uses the expert's own `no_evidence` template; the text is therefore
-    // the expert's in both cases, and this branch exists so an unwired gateway is never needed to
-    // say "nothing here answers this".
-    answer = templateAnswer(
-      expert.key,
-      expert.version,
-      run,
-      "refused",
-      "no_evidence",
-      policy.refusalTemplates.no_evidence,
-      questionDataClass,
-      corpusGenerations,
-      iso(now),
-    );
-  } else if (searchFailed || deps.gateway === null) {
-    // The search failed, or no gateway is bound: evidence exists, or no audit store is bound either and
-    // the database would refuse a `refused` answer with no commit (#628). Calling a provider from here is
-    // forbidden outright (AGENTS.md §4.3), so the honest answer is that the assistant is unavailable
-    // — with whatever retrieval facts there are kept in the run row.
-    notComposed = searchFailed ? "search_failed" : "gateway_unavailable";
-    answer = templateAnswer(
-      expert.key,
-      expert.version,
-      run,
-      "unavailable",
-      "unavailable",
-      policy.refusalTemplates.unavailable,
-      questionDataClass,
-      corpusGenerations,
-      iso(now),
-    );
-  } else {
-    try {
-      const { stageDeadlineMs, maxOutputTokens } = policy.limits;
-      const composed = await composeAnswer(
-        {
-          context,
-          runId: run,
-          conversationId,
-          question: request.message.text,
-          questionDataClass,
-          evidence: packs,
-          expert: policy,
-          corpusGenerations,
-          instruction,
-          tenantPolicy: deps.gateway.tenantPolicy,
-          asOf: iso(now),
-          runAuditMeta,
-        },
-        // A bound gateway always comes with pass 2 (#458 ruling): without it, an answer that obeys an
-        // instruction planted in a document could be delivered.
-        withDefaultSemanticVerifier(
-          {
-            config: deps.gateway.config,
-            adapters: deps.gateway.adapters,
-            health: deps.gateway.health,
-            meter: deps.gateway.meter,
-            providerSwitches: deps.gateway.providerSwitches,
-            // Every call of the run appends its attempts here; the one commit is made below.
-            runAudit: runAudit ?? undefined,
-            // The gateway's chain events become the employee's `tier_changed` frames; the gateway
-            // already excludes provider and model identity from them (contracts/chat.ts:59-78).
-            onProgress: (event: ProgressEvent) => deps.emit({ kind: "progress", event }),
-          },
-          {
-            context,
-            runId: run,
-            conversationId,
-            verifyChain: policy.modelChains.verify,
-            minVerifierTier: policy.minVerifierTier,
-            maxOutputUnits: maxOutputTokens,
-            callTimeoutMs: stageDeadlineMs,
-            // Half the stage while another verifier can still be tried, as compose does (#635).
-            failoverTimeoutMs: Math.max(1, Math.floor(stageDeadlineMs / 2)),
-            stageDeadlineMs,
-            runAuditMeta,
-          },
-        ),
-      );
-      answer = composed.answer;
-      audit = composed.audit;
-    } catch {
-      // A throw out of the pipeline is a fault in our own code or in the meter, never a licence to
-      // deliver whatever was in flight: the composed candidate stays undelivered (F22). Its attempts
-      // are lost with it, and one may have spent a reservation, so the run ends as a failed audit (7b)
-      // rather than being committed over a ledger that may lack a row (#810 B2).
-      ledgerFault = "compose_failed";
-      answer = templateAnswer(
-        expert.key,
-        expert.version,
-        run,
-        "unavailable",
-        "unavailable",
-        policy.refusalTemplates.unavailable,
-        questionDataClass,
-        corpusGenerations,
-        iso(now),
-      );
-    }
-  }
-
-  // 6a. Failed and ambiguous attempts go in the ledger too, so every spent reservation has a row
-  //     (#297 D-9). The gateway appends only for a call that answered; the store is idempotent on
-  //     `attemptId`, so the rows it already wrote are not written twice.
-  if (runAudit !== null && audit !== null && audit.matrixRevision !== null) {
-    try {
-      const attempts = [...audit.composeAttempts, ...audit.verifyAttempts];
-      for (const row of toRunAttemptAudits(attempts, audit.matrixRevision, iso(now))) {
-        await runAudit.appendAttempt(context.organisationId, run, row);
-      }
-    } catch {
-      ledgerFault = "persist_failed";
-    }
-  }
+  const { answer, audit, notComposed, ledgerFault, corpusGenerations } = await runAnswerPipeline(
+    {
+      context,
+      runId: run,
+      conversationId,
+      question: request.message.text,
+      questionDataClass: QUESTION_DATA_CLASS,
+      expert,
+      policy,
+      instruction,
+      serviceKey,
+      projectId,
+    },
+    {
+      search: deps.search,
+      gateway: deps.gateway,
+      runAudit,
+      now,
+      onRetrieved: (retrieval) => {
+        // The lexical-only lane is labelled whether or not it found evidence: an answer composed from it
+        // is of reduced search quality, and the protocol states that rather than hiding it.
+        if (retrieval !== null && (retrieval.mode === "lexical_only" || (retrieval.packs.length === 0 && retrieval.diagnostics !== "ok"))) {
+          deps.emit(progress("searching", context, run, conversationId, iso(now), { retrievalMode: "lexical_only" }));
+        }
+      },
+      // The gateway's chain events become the employee's `tier_changed` frames; the gateway
+      // already excludes provider and model identity from them (contracts/chat.ts:59-78).
+      onProgress: (event) => deps.emit({ kind: "progress", event }),
+    },
+  );
 
   // 7a. Re-check before delivery (plan §9.4, T-214 / T-304). The run was authorized under
   //     `context.policyRevision`; a bump (membership or project access removed mid-run) or a tenant
