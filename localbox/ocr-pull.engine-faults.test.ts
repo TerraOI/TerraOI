@@ -268,6 +268,12 @@ describe("localbox — three engine failures in a row stop the loop (#646)", () 
     expect(await box.run()).toEqual(["aborted", "aborted", outcome, "aborted", "aborted", outcome]);
   });
 
+  it("content the database refused neither counts nor resets, because the engine ran (#615)", async () => {
+    const box = boxScripted(ENGINE_FAILED, EXTRACTED, ENGINE_FAILED, EXTRACTED, EXTRACTED, ENGINE_FAILED, EXTRACTED);
+    box.jobApi.complete.mockResolvedValue({ outcome: "rejected" });
+    expect(await box.run()).toEqual([...Array(6).fill("aborted"), "engine_failing"]);
+  });
+
   it("an empty queue or another kind of abort neither counts nor resets", async () => {
     const box = boxScripted(ENGINE_FAILED, UNSUPPORTED, ENGINE_FAILED, UNSUPPORTED, ENGINE_FAILED, EXTRACTED);
     box.jobApi.lease.mockResolvedValueOnce(null);
@@ -277,6 +283,16 @@ describe("localbox — three engine failures in a row stop the loop (#646)", () 
 
 describe("localbox — a lost lease costs one job, not the box (#676)", () => {
   const LOST = { outcome: "refused" } as const;
+
+  it("a lease lost before the abort of refused content ends as lease_lost (#615)", async () => {
+    const { deps, jobApi, events } = boxWith({ extract: async () => EXTRACTED });
+    jobApi.complete.mockResolvedValue({ outcome: "rejected" });
+    jobApi.abort.mockResolvedValue(LOST);
+    jobApi.renew.mockResolvedValueOnce({ outcome: "renewed", expiresAt: "2026-12-24T00:15:00.000Z", fence: 1 });
+    jobApi.renew.mockResolvedValue(LOST);
+    expect(await runBoxPullIteration(deps)).toEqual({ action: "lease_lost" });
+    expect(events.at(-1)).toEqual({ kind: "lease_lost", jobId: JOB_ID });
+  });
 
   it("a job revoked during OCR sends no completion, and the next job runs after one poll interval", async () => {
     const { deps, jobApi } = boxScripted(EXTRACTED, EXTRACTED);

@@ -117,7 +117,9 @@ export type ObjectUrlOutcome =
 export type CompleteOutcome =
   | { outcome: "completed"; artifactCount: number }
   | { outcome: "already_completed"; artifactCount: number }
-  | { outcome: "refused" };
+  | { outcome: "refused" }
+  /** The database refused the artifact set itself: the same set would fail on every attempt (#615). */
+  | { outcome: "rejected" };
 
 export type AbortOutcome = { outcome: "aborted" } | { outcome: "refused" };
 
@@ -237,6 +239,7 @@ export type BoxEvent =
   /** The engine failed this many times with no completed job between: the loop stops (#646). */
   | { kind: "engine_failing"; failures: number }
   | { kind: "artifact_set_rejected"; jobId: string; rule: ArtifactRejectionRule }
+  | { kind: "content_rejected"; jobId: string; call: "complete" }
   | { kind: "mutation_refused"; jobId: string; call: "complete" | "abort" }
   | { kind: "job_api_unavailable" }
   | { kind: "job_api_malformed" }
@@ -271,7 +274,7 @@ const STAGES: readonly IngestionStage[] = ["validate", "extract", "index", "publ
 const EXECUTORS: readonly JobExecutor[] = ["cloud_worker", "local_box"];
 const DATA_CLASSES: readonly DataClass[] = ["public", "internal", "client_confidential", "restricted"];
 const RENEW_OUTCOMES = ["renewed", "refused"];
-const COMPLETE_OUTCOMES = ["completed", "already_completed", "refused"];
+const COMPLETE_OUTCOMES = ["completed", "already_completed", "refused", "rejected"];
 const ABORT_OUTCOMES = ["aborted", "refused"];
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
@@ -583,7 +586,7 @@ export function createHttpBoxJobApi(options: {
       });
       const outcome = stringOf(answer, "outcome");
       if (outcome === undefined || !COMPLETE_OUTCOMES.includes(outcome)) throw new JobApiTransportError("malformed");
-      if (outcome === "refused") return { outcome: "refused" };
+      if (outcome === "refused" || outcome === "rejected") return { outcome };
       const artifactCount = numberOf(answer, "artifactCount");
       if (artifactCount === undefined) throw new JobApiTransportError("malformed");
       if (outcome === "completed") return { outcome: "completed", artifactCount };
@@ -847,6 +850,12 @@ export async function runBoxPullIteration(deps: BoxWorkerDeps): Promise<Iteratio
     if (completed.outcome === "already_completed") {
       deps.log({ kind: "already_completed", jobId: holder.jobId, artifacts: completed.artifactCount });
       return { action: "already_completed", artifactCount: completed.artifactCount };
+    }
+
+    if (completed.outcome === "rejected") {
+      // As in the cloud worker. The engine did run, so this is not an engine failure (#646).
+      deps.log({ kind: "content_rejected", jobId: holder.jobId, call: "complete" });
+      return abortWith("quality_failed");
     }
 
     deps.log({ kind: "mutation_refused", jobId: holder.jobId, call: "complete" });
