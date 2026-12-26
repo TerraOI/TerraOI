@@ -1,5 +1,5 @@
 -- T-103 (#560): the owner sets a tenant's brand with toi_control.set_tenant_brand_v1. pgTAP slot 188.
--- Migration: supabase/migrations/20261226200000_owner_tenant_brand.sql. Written first.
+-- Migration: supabase/migrations/20261226220000_owner_tenant_brand.sql. Written first.
 --
 -- The $brand$, $assets$, $row$ and $file$ literals below are also read by
 -- scripts/set-tenant-brand.test.mjs. It checks that the script sends exactly this brand and these assets,
