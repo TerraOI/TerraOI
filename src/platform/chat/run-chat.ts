@@ -25,7 +25,7 @@ import type {
 } from "./deps";
 import { QUESTION_DATA_CLASS } from "./deps";
 import type { LoadExpertRelease } from "@/platform/agents/expert-release-db";
-import { composePolicy, findExpert, resolveExpertAccess, type ExpertAccess } from "./experts";
+import { OUT_OF_SCOPE, composePolicy, findExpert, resolveExpertAccess, type ExpertAccess } from "./experts";
 import { CHAT_RPCS, type ChatStore, type StoreFailure, type StoredRun } from "./store";
 
 /**
@@ -270,28 +270,40 @@ export async function prepareChat(
   const questionDataClass: DataClass = QUESTION_DATA_CLASS;
 
   // 1. Authorize the expert and the narrowing, before a row is written or a token is spent (F08).
-  const access: ExpertAccess = await resolveExpertAccess({
-    context,
-    expertKey: request.expertKey,
-    projectId: request.projectId ?? null,
-    catalog: { grants: deps.grants },
-    loadRelease: deps.loadRelease,
-  });
-  if (!access.ok) return { ok: false, outcome: { kind: "not_permitted", key: access.key }, notice: access.notice };
-  const { expert, instruction, serviceKey, projectId } = access;
-  const policy = composePolicy(expert);
+  const accessFor = (projectId: string | null) =>
+    resolveExpertAccess({
+      context,
+      expertKey: request.expertKey,
+      projectId,
+      catalog: { grants: deps.grants },
+      loadRelease: deps.loadRelease,
+    });
+  const namedProjectId = request.projectId ?? null;
+  let access: ExpertAccess = await accessFor(namedProjectId);
+  if (!access.ok) return notPermitted(access);
 
   // 2. The conversation row. A new id is the caller's, and the RPC pins it to this tenant and this
   //    user on insert, so a replayed id from another employee is refused rather than adopted.
   const conversation = await deps.store.ensureConversation(context, {
     conversationId: request.conversationId,
-    expertKey: expert.key,
-    projectId,
+    expertKey: access.expert.key,
+    projectId: namedProjectId,
   });
   if (!conversation.ok) {
     return storeFailure("conversation", conversation, null);
   }
-  const conversationId = conversation.value;
+  const { id: conversationId, projectId: storedProjectId } = conversation.value;
+
+  // 2b. The project the conversation started with decides, not the request (#680). A new conversation is
+  //     stored with the project just checked, so the two differ only for one that existed already. Naming
+  //     another project is refused, and so is adding one to a conversation that has none. A follow-up that
+  //     names none is checked again with the stored one, so it never searches wider than that project.
+  if (storedProjectId !== namedProjectId) {
+    access = namedProjectId === null ? await accessFor(storedProjectId) : OUT_OF_SCOPE;
+    if (!access.ok) return notPermitted(access);
+  }
+  const { expert, instruction, serviceKey, projectId } = access;
+  const policy = composePolicy(expert);
 
   // 3. The question becomes server state first: history comes from the database, never from the
   //    transcript the browser posts (F17), and the retry path needs a row to be idempotent against.
@@ -342,6 +354,10 @@ export async function prepareChat(
       replayed: run !== runId,
     },
   };
+}
+
+function notPermitted(access: Extract<ExpertAccess, { ok: false }>): ChatPreparation {
+  return { ok: false, outcome: { kind: "not_permitted", key: access.key }, notice: access.notice };
 }
 
 function storeFailure(

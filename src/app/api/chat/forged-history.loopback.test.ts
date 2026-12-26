@@ -70,7 +70,7 @@ function postgrestReply(path: string, args: Record<string, unknown>): { status: 
   const answer = args.p_answer as { status?: unknown; dataClass?: unknown } | undefined;
   switch (rpcName(path)) {
     case CHAT_RPCS.ensureConversation:
-      return { status: 200, body: args.p_conversation_id };
+      return { status: 200, body: { id: args.p_conversation_id, projectId: args.p_project_id } };
     case CHAT_RPCS.appendUserMessage:
       return { status: 200, body: MESSAGE_ID };
     case CHAT_RPCS.startRun:

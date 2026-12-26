@@ -41,6 +41,10 @@ These supersede anything below that disagrees. From the T-402 finding [#459](htt
 - **This departs from the plan,** which lists `useChat` under T-104.
 - **The SDK-envelope box moved to T-104b** (below). The forged-key refusals already on `main` stay required here.
 
+[#680 ruling](https://github.com/TerraOI/TerraOI/issues/680), option 1 for the project, decided by the owner. The rules are in [chat-protocol.md](../contracts/chat-protocol.md).
+- **A conversation keeps the project it started with, or none,** and every follow-up searches only that. Naming another project, or losing access to the stored one, is `out_of_scope` before the question is stored. The expert stays the one chosen for each question.
+- **`chat_ensure_conversation_v2` returns the stored project.** The ruling names v1, whose return type cannot change without breaking the deployed Worker, so v2 reads through v1 and v1 stays until no deployed Worker calls it (`20261226010000_conversation_stored_project.sql`, pgTAP `035` 109-116).
+
 [#628](https://github.com/TerraOI/TerraOI/issues/628) and [#629](https://github.com/TerraOI/TerraOI/issues/629) rulings, decided by the owner, built together in `20261224100000_answer_commit_proof.sql`.
 - **A stored answer must match the run audit.** `run_audit.commit_run_v1` takes the final answer and stores its SHA-256; `chat_complete_run_v1` refuses any other answer with `42501`. With no commit it accepts only a claim-free `unavailable` answer. See [FAQ-0035](../FAQ.md).
 - **Only `chunk` citations are accepted.** `record` and `form_field` are `22023` until the packet that first emits one defines its rule.
