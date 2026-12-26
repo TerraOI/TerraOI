@@ -11,6 +11,7 @@ The tenant box runs **no inbound listener** (plan §13, F32). It polls the platf
 | `ocr-pull.ts` | Outbound HTTP client for `/api/jobs/{lease,renew,object-url,complete,abort}` |
 | `ocr-pull.test.ts` | Contract tests against the JSON shapes the app Worker returns |
 | `ocr-pull.engine-faults.test.ts` | What an unavailable or crashing engine (#646) or a lost lease (#676) does to the job and the loop, in a real shell |
+| `object-origin.test.ts` | The configured Storage origin (#645): no start without it, and no download from any other address |
 | `box-extractor.ts` | `BoxExtractorPort` — OCR engine seam (unavailable / command / test double) |
 | `box-extractor.test.ts` | Engine-port unit tests (no real OCR binary; `node:child_process` is mocked) |
 | `box-extractor.realshell.test.ts` | Process-group kill against a real `sh` and its grandchild (skipped on Windows) |
@@ -22,7 +23,12 @@ No secrets, connection strings, or service-role keys belong in this folder (AGEN
 1. Issue a `local_box` worker credential with `scripts/worker-credential.mjs`; store only the hash in `job_api.worker_credentials`.
 2. Put the raw token in the box's password manager / env — never in this repo.
 3. Point the client at the tenant staging host (e.g. `https://company1-staging.terraoi.app`) over the staging tunnel.
-4. Confirm `/api/jobs/lease` answers `found: false` when the queue is empty (401 without a Bearer; 503 when `JOB_DB` is unbound).
+4. Set `TOI_OBJECT_ORIGIN` to the Supabase project's address, for example `https://<project-ref>.supabase.co`. The box downloads documents from this origin only.
+   - It must be the origin of the extraction Worker's `TOI_SUPABASE_URL`, because that Worker makes the download addresses.
+   - Give the scheme and host only, in lower case, with a port only if it is not the default one. One trailing slash is allowed. A path, query, fragment or user name stops the box at start.
+   - It must be `https`. `http` is accepted only for `localhost`, `127.0.0.1` or `[::1]`, for a Supabase that runs on the box itself. Those three are different origins: use the one the download addresses use.
+   - A well-formed but wrong address is not noticed at start. Every job then logs `object_url_refused` and uses one attempt, so stop the box and correct the setting.
+5. Confirm `/api/jobs/lease` answers `found: false` when the queue is empty (401 without a Bearer; 503 when `JOB_DB` is unbound).
 
 ## OWNER OCR engine install (T-211 PR-3f)
 
@@ -73,18 +79,19 @@ The default runner (`createDefaultCommandRunner` in `box-extractor.ts`) bounds e
 # OCR_COMMAND="my-ocr --json" \
 # TOI_JOB_API_BASE_URL="https://company1-staging.terraoi.app" \
 # TOI_WORKER_TOKEN="<raw worker credential>" \
+# TOI_OBJECT_ORIGIN="https://<project-ref>.supabase.co" \
 pnpm exec tsx localbox/cli.ts            # poll loop (DEFAULT_POLL_INTERVAL_MS)
 pnpm exec tsx localbox/cli.ts --once     # one lease attempt, then exit
 # optional: --poll-interval-ms 15000
 ```
 
-Unbound `TOI_JOB_API_BASE_URL`, `TOI_WORKER_TOKEN` or `OCR_COMMAND` fails closed before any socket opens (exit 1).
+Unbound `TOI_JOB_API_BASE_URL`, `TOI_WORKER_TOKEN`, `OCR_COMMAND` or `TOI_OBJECT_ORIGIN`, or a badly formed `TOI_OBJECT_ORIGIN`, fails closed before any socket opens (exit 1).
 Stdout is JSON lines of closed `BoxEvent` shapes only — never the token, never a URL, never document words.
 
 | Box exit code | Meaning |
 |---|---|
 | `0` | `--once` finished, including when its job was aborted |
-| `1` | a missing setting, a bad argument, or an unexpected failure |
+| `1` | a missing or badly formed setting, a bad argument, or an unexpected failure |
 | `2` | a person must act: the credential was refused, the configuration is missing, the OCR engine is unavailable, or it failed three times in a row. `--once` also exits 2 on a lost lease |
 
 **Do not restart the box automatically after exit `2`.** The three-failure count starts again at zero with each start, so a service manager that restarts the box costs three more jobs each time. Fix the cause first, then start it by hand.

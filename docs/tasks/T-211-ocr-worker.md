@@ -4,6 +4,9 @@ Lane: 2 · Week: 2 · Protected: yes (`workers/`, `localbox/`, `supabase/migrati
 Plan refs: §7.2 (extraction executors), §13 (local box in the topology), §7.5, §16 (Forms/OCR row); F12, F32
 
 ## Supervisor rulings to apply (2026-12-24)
+- **The box downloads from one origin only** ([#645](https://github.com/TerraOI/TerraOI/issues/645), ADR-0011 amendment
+  of 2026-12-25): `TOI_OBJECT_ORIGIN` is required, and the box exits 1 before any request without a valid one. Any
+  other address is refused as `object_url_refused`. Merge before the first real box is installed.
 - **Two more faults that must not cancel good documents** ([#550](https://github.com/TerraOI/TerraOI/issues/550), second
   answer; ADR-0011 amendment of 2026-12-24). A lease check that throws is temporary: the same generic 503, one closed
   reason in the extraction Worker's log. An engine that exits 0 with empty or unreadable output counts towards #646's

@@ -88,12 +88,14 @@ describe("localbox/cli.ts — arg parsing and fail-closed env (T-211 PR-3g)", ()
       TOI_JOB_API_BASE_URL: "  https://company1-staging.terraoi.app/  ",
       TOI_WORKER_TOKEN: `  ${secret}  `,
       OCR_COMMAND: "synthetic-engine",
+      TOI_OBJECT_ORIGIN: "https://project-ref.storage.example.test",
     });
     expect(ok).toEqual({
       ok: true,
       env: {
         TOI_JOB_API_BASE_URL: "https://company1-staging.terraoi.app/",
         TOI_WORKER_TOKEN: secret,
+        TOI_OBJECT_ORIGIN: "https://project-ref.storage.example.test",
       },
     });
 
@@ -177,6 +179,7 @@ describe("localbox/cli.ts — arg parsing and fail-closed env (T-211 PR-3g)", ()
         TOI_JOB_API_BASE_URL: "https://company1-staging.terraoi.app",
         TOI_WORKER_TOKEN: "synthetic-token",
         OCR_COMMAND: "synthetic-engine",
+        TOI_OBJECT_ORIGIN: "https://project-ref.storage.example.test",
       },
       buildDeps,
       runOnce,
@@ -203,6 +206,7 @@ describe("localbox/cli.ts — arg parsing and fail-closed env (T-211 PR-3g)", ()
         TOI_JOB_API_BASE_URL: "https://company1-staging.terraoi.app",
         TOI_WORKER_TOKEN: "synthetic-token",
         OCR_COMMAND: "synthetic-engine",
+        TOI_OBJECT_ORIGIN: "https://project-ref.storage.example.test",
       },
       buildDeps,
       runLoop,
