@@ -217,6 +217,7 @@ One file per packet under `supabase/tests/database/`. Claim a new number in the 
 | 171 | `171_note_earlier_copy` | T-302 ([#683](https://github.com/TerraOI/TerraOI/issues/683); the submission queue names an identical note or document that was rejected or revoked before) |
 | 172 | `172_own_display_name` | T-201 ([#878](https://github.com/TerraOI/TerraOI/issues/878); a member reads and saves their own display name, and nobody else's) |
 | 173 | `173_review_missing_text` | T-205 with T-213 ([#971](https://github.com/TerraOI/TerraOI/issues/971); the review queue says that text or other content of a document is or may be missing, by the full-text read's rule) |
+| 188 | `188_owner_tenant_brand` | T-103 ([#560](https://github.com/TerraOI/TerraOI/issues/560); the owner sets a tenant's brand, with the same checks and writer as the member's function, ADR-0012) |
 
 Five pgTAP traps, the first two of which each cost [#149](https://github.com/TerraOI/TerraOI/pull/149) a full CI round, written down so they stop being tribal knowledge:
 
