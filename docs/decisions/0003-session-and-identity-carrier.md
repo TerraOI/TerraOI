@@ -175,6 +175,8 @@ decided on [#558](https://github.com/TerraOI/TerraOI/issues/558) that an invitat
   24 hours. It is not signed, because the database decides whether it is right. A completed claim clears
   it. Someone already signed in without a membership is claimed when they open the link.
 - **The answer to the page is always the same 204**, so opening a link does not show whether it is valid.
+  The page then goes to `/account?joined=1` ([#878](https://github.com/TerraOI/TerraOI/issues/878)). That page asks
+  a member who has no display name for one, and sends everyone else on to the workspace or to sign-in.
 - **Never logged.** Log lines carry the host and a step name only.
 
 Limits. The sign-in must finish in the browser that opened the invitation link; otherwise the person opens

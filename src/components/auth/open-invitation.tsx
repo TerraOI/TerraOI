@@ -9,12 +9,16 @@ type State = "opening" | "incomplete" | "failed";
 /** The shape `newInvitationToken` writes (`src/platform/identity/invitation-token.ts`). */
 const TOKEN_SHAPE = /^[A-Za-z0-9_-]{43}$/;
 
+/** `JOINED_PATH` in `src/platform/identity/display-name.ts`. */
+const NEXT_PATH = "/account?joined=1";
+
 const leaveFor = (path: string) => window.location.replace(path);
 
 /**
  * Opens an invitation link (#558). The token arrives after the `#`. It leaves the address bar and the
  * history entry before anything is sent, goes to the server in a request body, and is never rendered.
- * The login page that follows shows the sign-in form, or the workspace for someone who now has access.
+ * The account page that follows asks someone who now has access for their name (#878). It sends everyone
+ * else to the login page, which shows the sign-in form or the no-access page.
  */
 export function OpenInvitation({ go = leaveFor }: { go?: (path: string) => void }) {
   const token = useRef("");
@@ -39,7 +43,7 @@ export function OpenInvitation({ go = leaveFor }: { go?: (path: string) => void 
     } catch {
       // Offline or cut off: the same message as any other failure.
     }
-    if (status === 204) go("/login");
+    if (status === 204) go(NEXT_PATH);
     else setState(status === 400 ? "incomplete" : "failed");
   }, [go]);
 

@@ -20,7 +20,7 @@ There is no `GET /api/evidence/[id]` route. Where the audit record for opening a
 
    This is a new disclosure of a co-worker's display name. #824 asks the review queue to show the author's name. The helper is limited to authors of submissions the caller may already review. The owner confirmed it in [#855](https://github.com/TerraOI/TerraOI/issues/855). When there is no name to show, the page keeps the user id.
 
-   No code records a member's display name today. Invited members get a profile with id and email only (`20261209210000_identity_methods.sql`), so their name is null until that is built ([#878](https://github.com/TerraOI/TerraOI/issues/878)).
+   People type their own display name, and it is optional ([#878](https://github.com/TerraOI/TerraOI/issues/878), owner decisions of 2026-12-24 and 2026-12-25). Someone who joins by invitation is asked for it once and can skip it. A member can add or correct it at `/account`. `set_own_display_name_v1` (`20261226030000_own_display_name.sql`) takes no user id, so nobody can write another person's name. Until a member saves a name, theirs is null and the page shows the user id. A person has one profile, so a member of two tenants shows the same name in both.
 
 3. **Project name.** The project's `name`, read under `projects_scoped_read`. A project the caller may not read returns null.
 

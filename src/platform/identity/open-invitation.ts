@@ -15,7 +15,7 @@ import { MAX_BODY_BYTES, resolveActiveTenantHost, type HostLookupPorts } from ".
  * Signed out, the token is kept in a cookie for the sign-in that follows (`signin-completion.ts` spends
  * it). Someone already signed in without a membership would never reach a sign-in, so it is redeemed
  * here instead. The answer is the same 204 whether the token was right, wrong or not tried yet: only the
- * login page that follows shows whether the person has access.
+ * page that follows shows whether the person has access.
  *
  * No CSRF token: the exact Origin is required, and the most a forged request could do is leave a cookie
  * that the database will refuse.

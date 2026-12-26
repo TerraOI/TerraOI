@@ -253,6 +253,10 @@ select is_empty($$
            -- `auth.uid()` and the caller's verified `auth.users` email; does not scope, because the
            -- caller is not yet a member (the WHERE on the locked invitation binds the tenant).
            ('public.redeem_invitation_v1(uuid, text)'::regprocedure),
+           -- T-201 / #878 (`20261226030000_own_display_name.sql`): a member's own display name. Both scope
+           -- first and take no user id. The write is SECURITY DEFINER: profiles has no update grant. 172.
+           ('public.own_display_name_v1(uuid)'::regprocedure),
+           ('public.set_own_display_name_v1(uuid, text)'::regprocedure),
            -- T-201 (`20261217223000_entra_issuers.sql`, #185, ADR-0003 §3b): the allowed Entra issuers,
            -- keyed on the routed host. Runs before a membership exists, so it does not scope; it takes
            -- no organisation id and resolves the host inside. 012 tests 58-72.
