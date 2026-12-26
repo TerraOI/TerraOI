@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { createTenantContext, type TenantContext } from "@/contracts/tenant-context";
 import type { TenantResolution } from "@/platform/tenancy/resolve-tenant-context";
@@ -12,6 +12,7 @@ import {
   handleUploadStatus,
   MAX_REQUEST_BODY_BYTES,
   type BeginSessionResult,
+  type RegisteredVersionState,
   type RegisterResult,
   type UploadDeps,
   type UploadSession,
@@ -198,7 +199,7 @@ function makeFakeStore(options: FakeOptions = {}) {
         session.state = "completed";
         session.sourceId = duplicate.sourceId;
         session.sourceVersionId = duplicate.id;
-        return { status: "ok", sourceId: duplicate.sourceId, sourceVersionId: duplicate.id, state: "received", alreadyUploaded: true };
+        return { status: "ok", sourceId: duplicate.sourceId, sourceVersionId: duplicate.id, state: duplicate.state as RegisteredVersionState, alreadyUploaded: true };
       }
       const version: FakeVersion = {
         id: crypto.randomUUID(),
@@ -240,7 +241,7 @@ function makeFakeStore(options: FakeOptions = {}) {
 
 function makeObjects(
   objects: Map<string, Uint8Array>,
-  fake: { reads: string[]; removes: string[]; sessions: Map<string, UploadSession> },
+  fake: { reads: string[]; removes: string[]; sessions: Map<string, UploadSession>; versions: FakeVersion[] },
 ): ObjectStore & { objects: Map<string, Uint8Array> } {
   return {
     objects,
@@ -255,9 +256,12 @@ function makeObjects(
       fake.removes.push(ref);
       // Mirrors the Storage RLS predicate `user_may_access_knowledge_object` (#40 item 5): only an
       // open (`awaiting_upload`, unexpired) session admits the delete, so a remove issued after the
-      // refusal was recorded deletes nothing, exactly as the bucket would.
+      // refusal was recorded deletes nothing, exactly as the bucket would. A completed session admits it
+      // only for an object that no version names (#643).
       const session = [...fake.sessions.values()].find((s) => s.objectRef === ref);
-      if (!session || session.state !== "awaiting_upload" || Date.parse(session.expiresAt) <= Date.now()) {
+      const open = session?.state === "awaiting_upload" && Date.parse(session.expiresAt) > Date.now();
+      const secondCopy = session?.state === "completed" && !fake.versions.some((v) => v.objectRef === ref);
+      if (!open && !secondCopy) {
         return { status: "missing" };
       }
       return objects.delete(ref) ? { status: "removed" } : { status: "missing" };
@@ -792,6 +796,54 @@ describe("POST /api/knowledge/uploads/:id/complete", () => {
     expect(body["alreadyUploaded"]).toBe(true);
     expect(body["sourceVersionId"]).toBe(fake.versions[0]?.id);
     expect(fake.versions).toHaveLength(1);
+    // #643: the second copy goes, the one the version uses stays.
+    expect(fake.removes).toEqual([second.objectRef]);
+    expect([...objects.keys()]).toEqual([first.objectRef]);
+  });
+
+  it.each([
+    ["throws", async (): Promise<never> => { throw new Error("storage_delete_failed"); }],
+    ["deletes nothing", async () => ({ status: "missing" as const })],
+  ])("a clean-up of the second copy that %s is logged, and the answer stays the same (#643)", async (_what, remove) => {
+    const bytes = await buildSyntheticPdf({ pages: [{ lines: ["Synthetic duplicate."] }] });
+    const fake = makeFakeStore();
+    const objects = new Map<string, Uint8Array>();
+    const deps = makeDeps({ fake, objects }) as UploadDeps;
+    const first = await begin(deps);
+    objects.set(first.objectRef, bytes);
+    await finish(deps, first.uploadId, bytes);
+    (fake.versions[0] as FakeVersion).state = "awaiting_review";
+    const second = await begin(deps, { idempotencyKey: crypto.randomUUID() });
+    objects.set(second.objectRef, bytes);
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const response = await finish({ ...deps, objects: { ...(deps.objects as ObjectStore), remove } }, second.uploadId, bytes);
+      expect(response.status).toBe(200);
+      expect(await bodyOf(response)).toEqual({
+        sourceId: fake.versions[0]?.sourceId,
+        sourceVersionId: fake.versions[0]?.id,
+        state: "awaiting_review",
+        alreadyUploaded: true,
+      });
+      expect(logged).toHaveBeenCalledTimes(1);
+      expect(JSON.stringify(logged.mock.calls)).toContain("removeSecondCopy");
+      expect(JSON.stringify(logged.mock.calls)).not.toContain(second.objectRef);
+    } finally {
+      logged.mockRestore();
+    }
+  });
+
+  it("a first upload and a replay delete nothing (#643)", async () => {
+    const bytes = await buildSyntheticPdf({ pages: [{ lines: ["Synthetic single copy."] }] });
+    const fake = makeFakeStore();
+    const objects = new Map<string, Uint8Array>();
+    const deps = makeDeps({ fake, objects }) as UploadDeps;
+    const { uploadId, objectRef } = await begin(deps);
+    objects.set(objectRef, bytes);
+    expect((await finish(deps, uploadId, bytes)).status).toBe(200);
+    expect((await finish(deps, uploadId, bytes)).status).toBe(200);
+    expect(fake.removes).toEqual([]);
+    expect(objects.has(objectRef)).toBe(true);
   });
 
   it("the same bytes in another tenant's collection create their own version with no existence signal", async () => {

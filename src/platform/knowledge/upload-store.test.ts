@@ -218,6 +218,15 @@ describe("createPostgresUploadStore.registerVersion — SQLSTATE refusals", () =
     expect(sent).toEqual([`${BASE}/rpc/register_source_version_v1`]);
   });
 
+  it.each(["awaiting_review", "published", "revoked"])("reports the state the database answers: %s (#643)", async (state) => {
+    const { store } = storeAnswering(() =>
+      jsonResponse(200, [
+        { o_source_id: SOURCE, o_source_version_id: VERSION, o_state: state, o_already_uploaded: true },
+      ]),
+    );
+    await expect(store.registerVersion(REGISTER)).resolves.toMatchObject({ status: "ok", state, alreadyUploaded: true });
+  });
+
   it("maps 55000 (no active embedding index) to index_generation_missing", async () => {
     const { store } = storeAnswering(() => raised(400, "55000"));
     await expect(store.registerVersion(REGISTER)).resolves.toEqual({

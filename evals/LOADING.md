@@ -43,7 +43,7 @@ drafts bindable on staging, plus `SYNTH-UAV-NOTE-2026-0007-SYNTH`, which clarifi
 **Approvals based on them do not count toward the pilot-entry numbers** (plan §14.1). They test the
 platform. The pilot-entry numbers need cases bound to approved company documents (§3b). The publication
 gate enforces this ([ADR-0023](../docs/decisions/0023-synthetic-source-marker.md)): it leaves out a case that
-names any `SYNTH-*` label or a source marked synthetic.
+names any `SYNTH-*` label or a source marked synthetic. The approved-case export leaves out the same cases.
 
 **Mark them before they can count.** An unregistered synthetic document counts as a real source, silently.
 After migration `20261223221000` is applied:

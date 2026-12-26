@@ -244,8 +244,8 @@ function ReviewCard({
               onChange={(event) => setReason(event.target.value)}
             />
             <p id={`${id}-hint`} className={formStyles.helpText}>
-              Needed only to reject. A decision cannot be changed, and a rejected file cannot be added to this
-              collection again.
+              Needed only to reject. A decision cannot be changed. A rejected file can be added again, as a new
+              document that needs its own review.
             </p>
           </div>
           <div className={formStyles.actions}>

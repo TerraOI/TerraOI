@@ -183,7 +183,7 @@ One file per packet under `supabase/tests/database/`. Claim a new number in the 
 | 124 | `124_knowledge_review_text` | T-213 ([#848](https://github.com/TerraOI/TerraOI/issues/848); the full extracted text of a waiting document, ADR-0022) |
 | 125 | `125_submission_names` | T-302b ([#824](https://github.com/TerraOI/TerraOI/issues/824); names for the submission list, ADR-0021) |
 | 126 | `126_publish_gate_current_sources` | T-312 ([#817](https://github.com/TerraOI/TerraOI/issues/817)) |
-| 127 | `127_publish_gate_synthetic_sources` | T-312 ([#817](https://github.com/TerraOI/TerraOI/issues/817); ADR-0023) |
+| 127 | `127_publish_gate_synthetic_sources` | T-312 ([#817](https://github.com/TerraOI/TerraOI/issues/817), [#879](https://github.com/TerraOI/TerraOI/issues/879); ADR-0023) |
 | 128 | `128_submission_retry` | T-302b ([#835](https://github.com/TerraOI/TerraOI/issues/835): a retried knowledge submission returns the stored submission, ADR-0020) |
 | 129 | `129_withhold_revoked_answer` | T-213 ([#555](https://github.com/TerraOI/TerraOI/issues/555); an answer is withheld whole once a cited source is unreadable) |
 | 130 | `130_published_knowledge_reads` | T-213 ([#601](https://github.com/TerraOI/TerraOI/issues/601); members read published knowledge only) |
@@ -203,6 +203,7 @@ One file per packet under `supabase/tests/database/`. Claim a new number in the 
 | 145 | `145_raise_during_revoke` | T-213 ([#943](https://github.com/TerraOI/TerraOI/issues/943); two sessions at once: a class raise that waits for a revoke) |
 | 146 | `146_raise_releases_index` | T-213 with T-211 and T-113 ([#941](https://github.com/TerraOI/TerraOI/issues/941); a class raise during embedding sends the index job back, and the next try stores the new class) |
 | 147 | `147_raise_during_index_write` | T-213 with T-211 and T-113 ([#941](https://github.com/TerraOI/TerraOI/issues/941); two sessions at once: a chunk write that waits for a class raise) |
+| 150 | `150_dead_copy_upload` | T-112 with T-211 ([#643](https://github.com/TerraOI/TerraOI/issues/643), [#882](https://github.com/TerraOI/TerraOI/issues/882); a document whose processing ended is marked failed, and a dead copy does not block a new upload) |
 | 162 | `162_joined_models` | T-114 ([#919](https://github.com/TerraOI/TerraOI/issues/919); a question about one model finds a passage that writes two models joined) |
 
 Five pgTAP traps, the first two of which each cost [#149](https://github.com/TerraOI/TerraOI/pull/149) a full CI round, written down so they stop being tribal knowledge:
