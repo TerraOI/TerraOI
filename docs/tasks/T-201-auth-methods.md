@@ -62,14 +62,17 @@ still unproven.
       company2 11-15 (`:271`-`:298`), 35-36 (`:543`, `:550`); `entra-linking.test.ts:469`
 - [x] negative: an invite bound to `field2@company1.test` cannot be claimed by another address, and a
       reset link opened on the wrong host yields no session — 012: 28-29 (`:497`, `:500`);
-      `password-reset.test.ts:398` (wrong host)
-- [ ] failure: `src/platform/identity/password-reset.test.ts` — reset revokes other sessions; an
-      expired, already-used or rate-limited request returns one indistinguishable safe error (no
-      address enumeration); an Entra outage gives a generic failure and no partial session — not ticked:
-      a rate-limited request answers `rate_limited`, not the same error as an expired or used link
-      ([#764](https://github.com/TerraOI/TerraOI/issues/764))
-      (`password-reset.test.ts:184`, `:424`). Proven: other sessions revoked `:329`, no address
-      enumeration `:168`, Entra outage `entra-linking.test.ts:402`
+      `password-reset.test.ts:419` (wrong host)
+- [x] failure: `src/platform/identity/password-reset.test.ts` — reset revokes other sessions; an
+      expired and an already-used link share one safe answer, `link_invalid`; a rate-limited request
+      answers `rate_limited`, which says nothing about the address, because our limiter runs before the
+      provider is called and counts every address alike; Supabase's own 429 on a reset request gets the
+      same answer as a 200; an Entra outage gives a generic failure and no partial session. Reworded
+      by the owner's decision of 2026-12-24 ([#764](https://github.com/TerraOI/TerraOI/issues/764)) —
+      sessions revoked `password-reset.test.ts:350`, `:372` and 012: 43-57 (from `:658`); links `:445`,
+      `complete-magic-link.test.ts:214`, `:297`; no address enumeration `password-reset.test.ts:171`,
+      our limit `password-reset.loopback.test.ts:163`, Supabase's 429 `:150`, its log line `:195`, other
+      Supabase faults `:186`; Entra outage `entra-linking.test.ts:402`
 
 ## Done evidence
 `pnpm verify`; `pnpm db:test` when the migration lands; staging: sign in as the seeded owner by

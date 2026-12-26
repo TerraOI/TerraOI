@@ -7,7 +7,8 @@ import { displayNumber, readNumberFormats, type XlsxNumberFormats } from "./xlsx
  * Bounded XLSX extraction with sheet/row/column + header context (T-212). Formulas are never
  * evaluated: only the cached `<v>` value is read. Macros and external links are notes, not code.
  * Every worksheet is read in workbook order under its real name (`xl/workbook.xml` + its rels).
- * A numeric cell's value is what Excel shows for its style (`xlsx-number-format.ts`).
+ * A numeric cell's value is what Excel shows for its style, at Excel's 15-digit precision rather than the
+ * shorter text a narrow column shows (`xlsx-number-format.ts`).
  */
 
 export interface XlsxExtractionLimits {
@@ -394,7 +395,8 @@ function readSheetCells(
           // A number's evidence text is what Excel shows: a date, time or percent, not the raw serial.
           value = displayNumber(decodeXmlText(raw), Number(attr(startTag, "s") ?? "0"), formats, notes);
         } else {
-          value = decodeXmlText(raw);
+          // A formula's text result is escaped like any other string.
+          value = t === "str" ? decodeXString(decodeXmlText(raw)) : decodeXmlText(raw);
         }
       } else {
         const isXml = elements(cXml, "is", onUnclosed).next().value;

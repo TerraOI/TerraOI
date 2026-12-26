@@ -254,7 +254,10 @@ describe("unbound bindings fail closed on every guarded sign-in endpoint (T-102,
             base.dial("revokeUserSessions");
             return true;
           },
-          sendPasswordRecovery: async () => base.dial("sendPasswordRecovery"),
+          sendPasswordRecovery: async () => {
+            base.dial("sendPasswordRecovery");
+            return "accepted";
+          },
         };
         return handlePasswordResetRequest({ request, ports });
       },
@@ -437,6 +440,7 @@ describe("a registered host whose organisation is not active gets a bare 404 (T-
           },
           sendPasswordRecovery: async () => {
             calls.dialed.push("sendPasswordRecovery");
+            return "accepted";
           },
         };
         return handlePasswordResetRequest({ request: await formPost("/auth/password-reset", { email: "owner1@company1.test" }), ports });
@@ -569,7 +573,10 @@ describe("sign-in posts from another site are refused on every sign-in method (#
     redeemInvitation: async () => "not_found",
     revokeUserSessions: async () => true,
     sendMagicLink: async () => void (await record("sendMagicLink")),
-    sendPasswordRecovery: async () => void (await record("sendPasswordRecovery")),
+    sendPasswordRecovery: async () => {
+      await record("sendPasswordRecovery");
+      return "accepted";
+    },
     exchangePasswordCredentials: async () => {
       await record("exchangePasswordCredentials");
       return { ok: false, reason: "invalid_or_expired" };
