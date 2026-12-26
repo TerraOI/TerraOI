@@ -2,7 +2,7 @@ import { IngestionJobPayload } from "@/contracts/ingestion-job";
 import type { IngestionStage, JobExecutor } from "@/contracts/ingestion-job";
 import type { DataClass } from "@/contracts/data-class";
 import type { FetchImpl } from "@/platform/gateway/adapters";
-import { MAX_UPLOAD_BYTES } from "@/platform/knowledge/object-validator";
+import { MAX_UPLOAD_BYTES, sha256Hex } from "@/platform/knowledge/object-validator";
 
 /**
  * The tenant box's OCR worker (plan §13 "OCR/parsing worker", F32; #134, #135, ADR-0011 Decision 5).
@@ -75,7 +75,9 @@ export type AbortReason =
   | "object_missing"
   | "quality_failed"
   | "operator_cancel"
-  | "clearance_refused";
+  | "clearance_refused"
+  /** The bytes are not the ones that were checked at upload (#613). */
+  | "content_hash_mismatch";
 
 export interface ArtifactInput {
   artifactIndex: number;
@@ -107,9 +109,9 @@ export interface LeaseHolder {
 
 export type RenewOutcome = { outcome: "renewed"; expiresAt: string; fence: number } | { outcome: "refused" };
 
-/** What the box is handed: a URL and how long it claims to live. Never a key, never a bucket. */
+/** What the box is handed: a URL, how long it claims to live, and the checked file's hash. Never a key or a bucket. */
 export type ObjectUrlOutcome =
-  | { found: true; url: string; expiresInSeconds: number | undefined }
+  | { found: true; url: string; expiresInSeconds: number | undefined; contentHash: string }
   | { found: false };
 
 export type CompleteOutcome =
@@ -228,6 +230,7 @@ export type BoxEvent =
   | { kind: "object_unavailable"; jobId: string; reason: "url_refused" | "network" | "http_error" }
   | { kind: "bytes_oversize"; jobId: string; sizeBytes: number | null }
   | { kind: "bytes_missing"; jobId: string }
+  | { kind: "bytes_hash_mismatch"; jobId: string }
   /** The OCR engine cannot run: the box stops, and the lease expires so the job is retried (#646). */
   | { kind: "engine_unavailable"; jobId: string }
   /** The engine failed this many times with no completed job between: the loop stops (#646). */
@@ -530,7 +533,11 @@ export function createHttpBoxJobApi(options: {
         // Refused locally, and the kind is all anyone may say about it: the detail *is* the URL.
         throw new JobApiTransportError("url_refused");
       }
-      return { found: true, url, expiresInSeconds };
+      // A platform older than #613 sends no hash. Unchecked bytes are never parsed, and the document is
+      // not at fault, so this is a malformed answer: the lease expires and nothing is aborted.
+      const contentHash = stringOf(answer, "contentHash");
+      if (contentHash === undefined || !/^[0-9a-f]{64}$/.test(contentHash)) throw new JobApiTransportError("malformed");
+      return { found: true, url, expiresInSeconds, contentHash };
     },
 
     async complete({ credential, jobId, leaseToken, fence, sourceVersionId, stage, indexGeneration, artifacts, notes, confidence }) {
@@ -759,6 +766,12 @@ export async function runBoxPullIteration(deps: BoxWorkerDeps): Promise<Iteratio
     if (read.status === "missing") {
       deps.log({ kind: "bytes_missing", jobId: holder.jobId });
       return abortWith("object_missing");
+    }
+
+    // #613: the uploader could replace the object between the upload checks and the registration.
+    if ((await sha256Hex(read.bytes)) !== ref.contentHash) {
+      deps.log({ kind: "bytes_hash_mismatch", jobId: holder.jobId });
+      return abortWith("content_hash_mismatch");
     }
 
     const extraction = await deps.extractor.extract({ payload, url: ref.url, bytes: read.bytes });

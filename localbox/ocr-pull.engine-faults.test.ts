@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -48,6 +49,7 @@ function fakeJobApi() {
       found: true,
       url: "https://storage.example.test/signed",
       expiresInSeconds: 60,
+      contentHash: createHash("sha256").update("synthetic scan").digest("hex"),
     })),
     complete: vi.fn<BoxJobApiPort["complete"]>(async () => ({ outcome: "completed", artifactCount: 1 })),
     abort: vi.fn<BoxJobApiPort["abort"]>(async () => ({ outcome: "aborted" })),

@@ -183,6 +183,11 @@ function asStage(value: unknown): IngestionStage | null {
     : null;
 }
 
+/** The recorded hash the worker compares against (#613). Without one the object is not handed over. */
+function isContentHash(value: unknown): value is string {
+  return typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
+}
+
 function asExecutor(value: unknown): JobExecutor | null {
   return value === "cloud_worker" || value === "local_box" ? value : null;
 }
@@ -285,8 +290,8 @@ export function createJobApi(deps: JobDbDeps): JobApiPort | null {
       const tokenHash = digestOf(credential);
       const rows = await withSql(async (sql) =>
         sql`
-          select o_found, o_object_ref, o_data_class, o_executor
-            from job_api.object_ref_for_lease_v1(
+          select o_found, o_object_ref, o_content_hash, o_data_class, o_executor
+            from job_api.object_ref_for_lease_v2(
               ${tokenHash}, ${jobId}::uuid, ${leaseToken}, ${fence}
             )
         `,
@@ -295,10 +300,10 @@ export function createJobApi(deps: JobDbDeps): JobApiPort | null {
       if (!row || row.o_found !== true) return { found: false } satisfies ObjectRefOutcome;
       const dataClass = asDataClass(row.o_data_class);
       const executor = asExecutor(row.o_executor);
-      if (typeof row.o_object_ref !== "string" || dataClass === null || executor === null) {
+      if (typeof row.o_object_ref !== "string" || !isContentHash(row.o_content_hash) || dataClass === null || executor === null) {
         return { found: false };
       }
-      return { found: true, objectRef: row.o_object_ref, dataClass, executor };
+      return { found: true, objectRef: row.o_object_ref, contentHash: row.o_content_hash, dataClass, executor };
     },
 
     async complete(args) {
@@ -810,8 +815,8 @@ export async function lookupObjectRefByTokenHash(
   const sql = open();
   try {
     const rows = await sql`
-      select o_found, o_object_ref, o_data_class, o_executor
-        from job_api.object_ref_for_lease_v1(
+      select o_found, o_object_ref, o_content_hash, o_data_class, o_executor
+        from job_api.object_ref_for_lease_v2(
           ${args.tokenHash}, ${args.jobId}::uuid, ${args.leaseToken}, ${args.fence}
         )
     `;
@@ -819,10 +824,10 @@ export async function lookupObjectRefByTokenHash(
     if (!row || row.o_found !== true) return { found: false };
     const dataClass = asDataClass(row.o_data_class);
     const executor = asExecutor(row.o_executor);
-    if (typeof row.o_object_ref !== "string" || dataClass === null || executor === null) {
+    if (typeof row.o_object_ref !== "string" || !isContentHash(row.o_content_hash) || dataClass === null || executor === null) {
       return { found: false };
     }
-    return { found: true, objectRef: row.o_object_ref, dataClass, executor };
+    return { found: true, objectRef: row.o_object_ref, contentHash: row.o_content_hash, dataClass, executor };
   } finally {
     await closeQuietly(sql, "object ref lookup");
   }
