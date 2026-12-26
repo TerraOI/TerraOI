@@ -128,13 +128,13 @@ export function ProjectMembers({ csrfToken, project, members, candidates, userId
       )}
 
       {state.kind === "error" ? (
-        <p className={`${styles.status} ${styles.statusError}`} role="alert">
+        <p className={`${styles.message} ${styles.statusError}`} role="alert">
           {state.message}
         </p>
       ) : null}
       <LiveStatus>
         {state.kind === "success" ? (
-          <p className={`${styles.status} ${styles.statusOk}`}>{state.message}</p>
+          <p className={`${styles.message} ${styles.statusOk}`}>{state.message}</p>
         ) : null}
       </LiveStatus>
 
