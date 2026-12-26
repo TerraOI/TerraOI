@@ -188,7 +188,7 @@ select is_empty($$
            ('public.source_version_content_is_readable(uuid)'::regprocedure),
            ('public.chunk_content_is_readable(uuid)'::regprocedure),
            ('public.source_version_status_is_readable(uuid)'::regprocedure),
-           -- T-114 / #918 (`20261225130000_passage_read_policies.sql`): the same rule as a set, which the
+           -- T-114 / #918 (`20261225144500_passage_read_policies.sql`): the same rule as a set, which the
            -- passage policy calls once per query. 155.
            ('public.readable_content_version_ids()'::regprocedure),
            ('public.begin_upload_session_v1(uuid, uuid, text, text, bigint)'::regprocedure),
@@ -199,6 +199,9 @@ select is_empty($$
            -- querying role (it answers only about the caller's own open session).
            ('public.find_upload_session_v1(uuid, uuid)'::regprocedure),
            ('public.user_may_access_knowledge_object(text)'::regprocedure),
+           -- #643 (`20261225140000_dead_copy_upload.sql`): the second Storage predicate, for the object a live
+           -- duplicate leaves behind. 150.
+           ('public.user_may_delete_duplicate_object(text)'::regprocedure),
            -- T-211 (`20261223110000_upload_status_read.sql`): the uploader's own status read (SECURITY
            -- INVOKER, `p_organisation_id` first). 043.
            ('public.knowledge_upload_status_v1(uuid, uuid)'::regprocedure),

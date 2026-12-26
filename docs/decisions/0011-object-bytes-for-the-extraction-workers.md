@@ -87,3 +87,14 @@ Owner decision. It changes one thing in Decision 1 of 2026-11-20: the bound call
 Owner decision. It adds one cause to the second row of the table above: when the lease check on the `workers/` Worker **throws**, for example because the database cannot be reached, `/api/jobs/object-url` answers the same generic 503. A check that answers "no row" keeps `{ found: false }`.
 
 The extraction Worker logs the one closed reason `job_db_lookup_failed` for every such error, never the database's message.
+
+## Amendment (2026-12-25, [#613](https://github.com/TerraOI/TerraOI/issues/613)): the bytes are checked again before extraction
+
+Owner decision (2026-12-23). An uploader can delete and re-insert an object after the server has checked it and before the version is registered. The version then records the hash of a file that extraction never reads.
+
+- `job_api.object_ref_for_lease_v2` returns the version's `content_hash` with the object key, under the lease check of Decision 2. It replaces v1 in the code. v1 stays until no deployed Worker calls it.
+- The bound call returns `{ url, contentHash }`, and `/api/jobs/object-url` passes both to the box. The box still never sees the key.
+- The cloud worker and the box each hash the bytes they read, before any parsing or OCR. If the hash differs, they log `bytes_hash_mismatch` with the job id only and abort with `content_hash_mismatch` ([ADR-0005](0005-ocr-job-api-and-artifact-home.md)).
+- **A missing hash is refused.** The lookups treat a row without one as `{ found: false }`; the column is `not null`, so this should not happen. The box treats an answer without one as malformed. It downloads nothing and sends no abort, so the lease expires: the cause is an older platform, not the document.
+- **Deploy order:** migration, extraction Worker, app Worker, box. An older box ignores the new field and works as before, without the check. A newer box against an older platform processes nothing, and each try uses one attempt, so update the box last.
+- After a mismatch, uploading the genuine file again still lands on the cancelled version. That is [#643](https://github.com/TerraOI/TerraOI/issues/643).

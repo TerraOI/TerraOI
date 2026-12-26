@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -66,7 +67,9 @@ const signCalls: SeenRequest[] = [];
 const objectCalls: SeenRequest[] = [];
 let signStatus = 200;
 let objectStatus = 200;
-let objectBody = "%PDF-1.4 synthetic scanned page stream";
+/** The file the upload checks saw, so the one whose hash is on the version. */
+const CHECKED_BODY = "%PDF-1.4 synthetic scanned page stream";
+let objectBody = CHECKED_BODY;
 let declaredLength: number | undefined;
 let chunked = false;
 
@@ -140,7 +143,7 @@ beforeEach(() => {
   objectCalls.length = 0;
   signStatus = 200;
   objectStatus = 200;
-  objectBody = "%PDF-1.4 synthetic scanned page stream";
+  objectBody = CHECKED_BODY;
   declaredLength = undefined;
   chunked = false;
 });
@@ -163,6 +166,7 @@ type FakeJob = {
   expiresAt: number;
   lastError: string | null;
   objectRef: string;
+  contentHash: string;
 };
 
 function queuedJob(overrides: Partial<FakeJob> = {}): FakeJob {
@@ -182,8 +186,13 @@ function queuedJob(overrides: Partial<FakeJob> = {}): FakeJob {
     expiresAt: 0,
     lastError: null,
     objectRef: OBJECT_REF,
+    contentHash: sha256Of(CHECKED_BODY),
     ...overrides,
   };
+}
+
+function sha256Of(value: string): string {
+  return createHash("sha256").update(value, "utf8").digest("hex");
 }
 
 async function sha256Hex(value: string): Promise<string> {
@@ -260,7 +269,7 @@ class FakeJobApi implements JobApiPort {
     // (revoked / deleting / deleted), which is executor-independent. pgTAP `045` 113-114 and 134-139 are
     // the authority on that function; the double keeps that state arm (`sourceRevoked`) so the loop's
     // reaction to it stays testable.
-    return { found: true as const, objectRef: row.objectRef, dataClass: row.dataClass, executor: row.executor };
+    return { found: true as const, objectRef: row.objectRef, contentHash: row.contentHash, dataClass: row.dataClass, executor: row.executor };
   }
 
   async complete(args: {
@@ -539,6 +548,29 @@ describe("workers/ocr-pull.ts — the cloud executor (#135, ADR-0011)", () => {
     expect(jobApi.calls).not.toContain("complete");
     expect(jobApi.jobs[0]!.status).toBe("leased");
     expect(jobApi.artifactRows).toHaveLength(0);
+  });
+
+  it.each([
+    ["other content", "%PDF-1.4 a file nobody checked"],
+    ["an empty object", ""],
+  ])("a file swapped after it was checked is never parsed: %s (#613)", async (_what, swapped) => {
+    const jobApi = new FakeJobApi();
+    const seen: object[] = [];
+    const events: WorkerEvent[] = [];
+    objectBody = swapped;
+    const outcome = await runCloudWorkerIteration(
+      depsOf({
+        jobApi,
+        extractor: extractorReturning({ outcome: "extracted", artifacts: ONE_ARTIFACT }, seen),
+        log: (event) => events.push(event),
+      }),
+    );
+    expect(outcome).toEqual({ action: "aborted", reason: "content_hash_mismatch" });
+    expect(seen).toHaveLength(0);
+    expect(jobApi.artifactRows).toHaveLength(0);
+    expect(jobApi.jobs[0]!.lastError).toBe("content_hash_mismatch");
+    // Neither hash is in the event: both identify the file's content.
+    expect(events).toContainEqual({ kind: "bytes_hash_mismatch", jobId: JOB_ID });
   });
 
   it("a scan with no usable text layer retargets to the box, one way, with the fence bumped", async () => {
