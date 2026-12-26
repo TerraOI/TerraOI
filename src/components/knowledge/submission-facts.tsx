@@ -21,6 +21,9 @@ function utcLabel(iso: string): string {
   return `${utc.slice(0, 10)} ${utc.slice(11, 16)} UTC`;
 }
 
+/** The day as the document queue writes it. */
+const DATE = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+
 const SOURCE_KIND_LABEL: Record<CitedSourceKind, string> = {
   upload: "Uploaded source",
   note: "Note",
@@ -103,6 +106,11 @@ export function SubmissionFacts({
           )}
         </dd>
       </dl>
+      {item.earlierCopy === null ? null : (
+        <p className={styles.message}>
+          {`An identical note or document was ${item.earlierCopy.outcome} on ${DATE.format(new Date(item.earlierCopy.at))} in ${item.earlierCopy.collectionName}.`}
+        </p>
+      )}
       {/* `dir="auto"` isolates right-to-left text; `tabIndex` lets a keyboard scroll a long proposal. */}
       <div className={styles.text} dir="auto" role="group" aria-label="Proposed text" tabIndex={0}>
         {item.proposedText}

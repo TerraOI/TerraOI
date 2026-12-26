@@ -1589,6 +1589,11 @@ isOneToOne: false
 "draft_eval_case_from_feedback_v1":
 { Args: { "p_body": Json,"p_organisation_id": string }; Returns: string
                            },
+"earlier_decided_copies":
+{ Args: { "p_content_hashes": (string)[] }; Returns: {
+              "collection_name": string,"content_hash": string,"decided_at": string,"outcome": string
+            }[]
+                           },
 "entra_allowed_issuers_v1":
 { Args: { "p_host": string }; Returns: (string)[]
                            },
@@ -1737,6 +1742,11 @@ isOneToOne: false
 "list_knowledge_submissions_v1":
 { Args: { "p_organisation_id": string,"p_scope": string }; Returns: {
               "author_user_id": string,"cited_source_version_ids": (string)[],"collection_id": string,"collection_name": string,"created_at": string,"data_class": string,"has_more": boolean,"id": string,"kind": string,"project_id": string,"proposed_text": string,"review_reason": string,"state": string
+            }[]
+                           },
+"list_knowledge_submissions_v2":
+{ Args: { "p_organisation_id": string,"p_scope": string }; Returns: {
+              "author_user_id": string,"cited_source_version_ids": (string)[],"collection_id": string,"collection_name": string,"created_at": string,"data_class": string,"earlier_at": string,"earlier_collection_name": string,"earlier_outcome": string,"has_more": boolean,"id": string,"kind": string,"project_id": string,"proposed_text": string,"review_reason": string,"state": string
             }[]
                            },
 "list_upload_collections_v1":

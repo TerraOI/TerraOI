@@ -6,7 +6,7 @@ import type { FetchImpl } from "@/platform/tenancy/tenant-rpc";
 import { listKnowledgeSubmissions, type SubmissionListScope } from "./submission-list";
 import { SAFE_SUBMISSION_RPC_MESSAGE } from "./submission-rpc";
 
-/** #307 / ADR-0017: the client for `list_knowledge_submissions_v1`. */
+/** #307 / ADR-0017: the client for `list_knowledge_submissions_v2`. */
 
 // Synthetic publishable key (#366 ruling, FAQ-0027): not a real key and not JWT-shaped.
 const PUBLISHABLE_KEY = "synthetic-publishable-key-not-a-real-key";
@@ -53,9 +53,18 @@ function reviewRow(overrides: Record<string, unknown> = {}): Record<string, unkn
     created_at: "2026-12-22T08:30:00.123456+00:00",
     review_reason: null,
     has_more: false,
+    earlier_outcome: null,
+    earlier_at: null,
+    earlier_collection_name: null,
     ...overrides,
   };
 }
+
+const EARLIER = {
+  earlier_outcome: "rejected",
+  earlier_at: "2026-12-01T10:00:00+00:00",
+  earlier_collection_name: "Library (synthetic)",
+};
 
 function ownRow(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return reviewRow({ author_user_id: null, state: "rejected", review_reason: "Out of date.", ...overrides });
@@ -79,7 +88,7 @@ describe("listKnowledgeSubmissions", () => {
     for (const [scope, org] of [["own", ORG_A], ["review", ORG_B]] as const) {
       const { calls } = await list(scope, 200, [], org);
       expect(calls).toHaveLength(1);
-      expect(calls[0]?.url).toBe(`${BASE}/rpc/list_knowledge_submissions_v1`);
+      expect(calls[0]?.url).toBe(`${BASE}/rpc/list_knowledge_submissions_v2`);
       expect(JSON.parse(String(calls[0]?.init?.body))).toEqual({ p_scope: scope, p_organisation_id: org });
     }
   });
@@ -103,8 +112,16 @@ describe("listKnowledgeSubmissions", () => {
           authorUserId: AUTHOR,
           createdAt: "2026-12-22T08:30:00.123456+00:00",
           reviewReason: null,
+          earlierCopy: null,
         },
       ],
+    });
+  });
+
+  it.each(["rejected", "revoked"])("maps an earlier identical copy that was %s (#683)", async (outcome) => {
+    const { outcome: read } = await list("review", 200, [reviewRow({ ...EARLIER, earlier_outcome: outcome })]);
+    expect(read).toMatchObject({
+      submissions: [{ earlierCopy: { outcome, at: EARLIER.earlier_at, collectionName: "Library (synthetic)" } }],
     });
   });
 
@@ -144,12 +161,18 @@ describe("listKnowledgeSubmissions", () => {
     ["the caller's own row in review", [reviewRow({ author_user_id: CALLER })]],
     ["a review row without its author", [reviewRow({ author_user_id: null })]],
     ["a decided row in review", [reviewRow({ state: "approved" })]],
+    ["an earlier copy without its date", [reviewRow({ ...EARLIER, earlier_at: null })]],
+    ["an earlier copy with an unknown outcome", [reviewRow({ ...EARLIER, earlier_outcome: "withdrawn" })]],
   ])("review fails closed on %s", async (_name, body) => {
     expect((await list("review", 200, body)).outcome).toEqual(BACKEND);
   });
 
   it("own fails closed on a row that names an author", async () => {
     expect((await list("own", 200, [ownRow({ author_user_id: AUTHOR })])).outcome).toEqual(BACKEND);
+  });
+
+  it("own fails closed on a row with an earlier copy (#683)", async () => {
+    expect((await list("own", 200, [ownRow(EARLIER)])).outcome).toEqual(BACKEND);
   });
 
   it("maps refusals to safe text, never to an empty list", async () => {
