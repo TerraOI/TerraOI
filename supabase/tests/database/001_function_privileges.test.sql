@@ -306,6 +306,11 @@ select is_empty($$
            -- T-312 (`20261223220000_eval_evidence_binding.sql`, #674, ADR-0018): approve a case with evidence
            -- (`p_organisation_id` first). Its three helpers are granted to nobody. 092.
            ('public.approve_eval_case_with_evidence_v1(uuid, uuid, jsonb)'::regprocedure),
+           -- T-312 (`20261226150000_eval_case_edit.sql`, #674): the same three calls, with the revision that the
+           -- reviewer read. Their helpers and the trigger are granted to nobody. 183.
+           ('public.review_eval_case_v2(uuid, uuid, integer, text, jsonb)'::regprocedure),
+           ('public.approve_eval_case_with_evidence_v2(uuid, uuid, integer, jsonb)'::regprocedure),
+           ('public.get_eval_case_review_v2(uuid, uuid)'::regprocedure),
            -- `20261223230000_eval_evidence_reads.sql`: a published document's chunks, for picking a quote. 093.
            ('public.read_eval_source_chunks_v1(uuid, uuid, integer, integer, uuid, integer)'::regprocedure),
            -- T-302b PR-1 (`20261126120000_knowledge_submissions.sql`): F15 submit / review / withdraw.
