@@ -1,0 +1,527 @@
+-- T-312 (#548 part 2): the answers of a pipeline run are kept, so that the UAV or GPR lead can mark them.
+-- The user chose option 1 of https://github.com/TerraOI/TerraOI/issues/1009. The ruling is not recorded there
+-- yet, so this is provisional. ADR-0027 has the decision and its reasons.
+--
+--   * eval_answers: one row for each result whose answer was observed. No request role can read the table.
+--   * record_eval_run_v1 writes the rows with the run. Its body is the one in eval_scoring plus one block.
+--   * get_eval_answer_v1 returns one answer to a lead who may read the case and every source behind the answer.
+--   * pg_cron deletes answers past their time. The read already refuses them before that.
+--
+-- WHICH SOURCES COUNT. The model wrote the claims and the summary after reading every passage the search
+-- returned. The verifier accepts a claim or a summary that is only partly supported, so text from a passage
+-- that nothing cites can survive in them. A refusal, and a note such as "used 8 of 12 retrieved chunks", also
+-- says something about passages that nothing cites. So the check covers every source version the answer was
+-- composed from, not only the cited ones. Their ids are kept for that check and are never returned.
+--
+-- NO ANSWER TEXT IN ERRORS. A constraint violation puts the whole row in the error's DETAIL, which reaches the
+-- caller and the database log. store_eval_answer turns each one into a fixed message.
+-- pgTAP: 183_eval_answers.
+
+begin;
+
+-- ---------------------------------------------------------------- the table
+create table public.eval_answers (
+  result_id uuid primary key,
+  organisation_id uuid not null,
+  answer jsonb not null check (jsonb_typeof(answer) = 'object' and octet_length(answer::text) <= 262144),
+  data_class text not null check (public.data_class_is_valid(data_class)),
+  input_version_ids uuid[] not null check (cardinality(input_version_ids) <= 256),
+  created_at timestamptz not null default now(),
+  constraint eval_answers_result_fk
+    foreign key (result_id, organisation_id)
+    references public.eval_results (id, organisation_id) on delete cascade
+);
+comment on table public.eval_answers is
+  'The verified answer of one pipeline eval result, for the lead who marks it (#1009, ADR-0027). Read only through get_eval_answer_v1. Deleted when the release is published or withdrawn, or after 90 days.';
+comment on column public.eval_answers.input_version_ids is
+  'Every source version the answer was composed from, cited or not. For the read check only, never returned.';
+comment on column public.eval_answers.data_class is
+  'The highest class among the question, the case and the inputs when the run was recorded (§6.2). A source raised above it later hides the answer.';
+alter table public.eval_answers enable row level security;
+revoke all on table public.eval_answers from public, anon, authenticated, service_role;
+
+-- ---------------------------------------------------------------- how long an answer is kept
+create function public.eval_answer_is_kept(p_created_at timestamptz, p_expert_key text, p_expert_version text)
+returns boolean language sql stable security definer set search_path = pg_catalog, pg_temp as $$
+  select p_created_at > now() - interval '90 days'
+     and not exists (
+       select 1
+         from public.expert_definitions ed
+        where ed.expert_key = p_expert_key
+          and ed.version = p_expert_version
+          and ed.status in ('published', 'withdrawn')
+     )
+$$;
+comment on function public.eval_answer_is_kept(timestamptz, text, text) is
+  'The one rule for how long an eval answer lives (#1009): until its release is published or withdrawn, or 90 days. The write, the read and the clean-up all ask it. Granted to nobody.';
+
+-- ---------------------------------------------------------------- the write
+/**
+ * Stores the answer of one new result, called by record_eval_run_v1 in its transaction. The class is the
+ * highest of what the answer declares, its case, and what its sources have now. A cited version is always
+ * counted among the inputs. An answer that would already be past its time is not stored.
+ */
+create function public.store_eval_answer(p_result_id uuid, p_answer jsonb, p_input_version_ids jsonb)
+returns void language plpgsql volatile security definer set search_path = public, pg_temp as $$
+declare
+  c_uuid constant text := '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$';
+  v_evidence jsonb;
+  v_inputs uuid[];
+  v_class text;
+begin
+  if jsonb_typeof(p_answer) is distinct from 'object'
+     or coalesce(p_answer ->> 'status', '') not in ('answered', 'partial', 'refused', 'unavailable')
+     or not coalesce(public.data_class_is_valid(p_answer ->> 'dataClass'), false)
+     or jsonb_typeof(p_answer -> 'claims') is distinct from 'array'
+     or jsonb_typeof(p_input_version_ids) is distinct from 'array' then
+    raise exception 'eval result answer is malformed' using errcode = '22023';
+  end if;
+  if exists (select 1 from jsonb_array_elements(p_answer -> 'claims') as c(claim)
+              where jsonb_typeof(c.claim -> 'evidence') is distinct from 'array') then
+    raise exception 'eval result answer is malformed' using errcode = '22023';
+  end if;
+
+  -- #629: only a chunk citation has a rule for who may read it.
+  v_evidence := jsonb_path_query_array(p_answer, 'strict $.claims[*].evidence[*]');
+  if exists (select 1 from jsonb_array_elements(v_evidence) as e(ref)
+              where e.ref ->> 'kind' is distinct from 'chunk' or coalesce(e.ref ->> 'sourceVersionId', '') !~* c_uuid)
+     or exists (select 1 from jsonb_array_elements(p_input_version_ids) as i(ref)
+                 where coalesce(i.ref #>> '{}', '') !~* c_uuid) then
+    raise exception 'eval result answer is malformed' using errcode = '22023';
+  end if;
+  v_inputs := array(select (e.ref ->> 'sourceVersionId')::uuid from jsonb_array_elements(v_evidence) as e(ref)
+                    union
+                    select (i.ref #>> '{}')::uuid from jsonb_array_elements(p_input_version_ids) as i(ref));
+
+  select k.class into v_class
+    from (select p_answer ->> 'dataClass' as class
+          union all
+          select c.data_class
+            from public.eval_results res
+            join public.eval_cases c on c.id = res.case_id and c.organisation_id = res.organisation_id
+           where res.id = p_result_id
+          union all
+          select v.data_class
+            from public.eval_results res
+            join public.source_versions v on v.organisation_id = res.organisation_id
+           where res.id = p_result_id and v.id = any (v_inputs)) as k
+   order by public.data_class_rank(k.class) desc
+   limit 1;
+
+  begin
+    insert into public.eval_answers (result_id, organisation_id, answer, data_class, input_version_ids)
+    select res.id, res.organisation_id, jsonb_set(p_answer, '{dataClass}', to_jsonb(v_class)), v_class, v_inputs
+      from public.eval_results res
+      join public.eval_runs r on r.id = res.run_id and r.organisation_id = res.organisation_id
+     where res.id = p_result_id
+       and public.eval_answer_is_kept(now(), r.expert_key, r.expert_version);
+  exception when check_violation then
+    raise exception 'eval result answer is malformed' using errcode = '22023';
+  end;
+end;
+$$;
+comment on function public.store_eval_answer(uuid, jsonb, jsonb) is
+  'Stores the answer of one pipeline eval result for record_eval_run_v1 (#1009). Every refusal is one fixed message that repeats nothing of the answer. Granted to nobody.';
+
+create or replace function public.record_eval_run_v1(
+  p_organisation_id uuid,
+  p_run jsonb,
+  p_results jsonb
+) returns uuid
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  v_org uuid;
+  v_actor uuid;
+  v_run_id uuid;
+  v_expert text;
+  v_version text;
+  v_chain jsonb;
+  v_corpus text;
+  v_status text;
+  v_item jsonb;
+  v_case_id uuid;
+  v_score numeric;
+  v_failure text;
+  v_evidence jsonb;
+  v_case_org uuid;
+  v_position integer;
+  v_tier text;
+  v_audit jsonb;
+  v_attempt jsonb;
+  v_case_class text;
+  v_stated_class text;
+  v_data_class text;
+  v_asker text;
+  v_generations jsonb;
+  v_ranks integer[];
+  v_cited boolean;
+  v_result_id uuid;
+begin
+  perform public.set_tenant_scope(p_organisation_id);
+  v_org := public.current_organisation_id();
+  v_actor := auth.uid();
+  if v_actor is null or v_org is null or not public.is_active_member(v_org) then
+    raise exception 'not an active member of this organization' using errcode = '28000';
+  end if;
+  if not public.member_has_evals_review(v_org, 'write') then
+    raise exception 'not permitted to record eval runs' using errcode = '42501';
+  end if;
+  if p_run is null or jsonb_typeof(p_run) <> 'object' then
+    raise exception 'eval run body is required' using errcode = '22023';
+  end if;
+  if p_results is null or jsonb_typeof(p_results) <> 'array' then
+    raise exception 'eval results must be a json array' using errcode = '22023';
+  end if;
+
+  v_expert := nullif(btrim(p_run ->> 'expert_key'), '');
+  v_version := nullif(btrim(p_run ->> 'expert_version'), '');
+  v_corpus := nullif(btrim(p_run ->> 'corpus_generation'), '');
+  v_status := nullif(btrim(p_run ->> 'status'), '');
+  v_chain := coalesce(p_run -> 'chain_config', '{}'::jsonb);
+  v_audit := coalesce(p_run -> 'audit_attempts', '[]'::jsonb);
+
+  if v_expert is null or v_version is null or v_corpus is null or v_status is null then
+    raise exception 'eval run fields are incomplete' using errcode = '22023';
+  end if;
+  if v_status not in ('completed', 'discarded', 'failed') then
+    raise exception 'eval run status must be completed, discarded or failed' using errcode = '22023';
+  end if;
+  if jsonb_typeof(v_chain) <> 'object' then
+    raise exception 'chain_config must be a json object' using errcode = '22023';
+  end if;
+  if v_status = 'discarded' and jsonb_array_length(p_results) <> 0 then
+    raise exception 'discarded eval runs carry no results' using errcode = '22023';
+  end if;
+  if jsonb_typeof(v_audit) <> 'array' then
+    raise exception 'eval audit attempts must be a json array' using errcode = '22023';
+  end if;
+  if jsonb_array_length(v_audit) > 4096 then
+    raise exception 'eval audit attempts are too many' using errcode = '22023';
+  end if;
+
+  -- #548: which asker produced the run. A caller that does not say is recorded as the smoke test.
+  v_asker := coalesce(p_run ->> 'asker', 'smoke_test');
+  if v_asker not in ('pipeline', 'smoke_test') then
+    raise exception 'eval run asker must be pipeline or smoke_test' using errcode = '22023';
+  end if;
+  v_generations := coalesce(nullif(p_run -> 'index_generations', 'null'::jsonb), '[]'::jsonb);
+  if jsonb_typeof(v_generations) <> 'array' then
+    raise exception 'eval run index_generations must be a json array' using errcode = '22023';
+  end if;
+  if jsonb_array_length(v_generations) > 32 or exists (
+    select 1 from jsonb_array_elements(v_generations) as g(entry)
+     where jsonb_typeof(g.entry) <> 'number' or (g.entry #>> '{}') !~ '^[1-9][0-9]{0,8}$'
+  ) then
+    raise exception 'eval run index_generations must be positive whole numbers' using errcode = '22023';
+  end if;
+
+  insert into public.eval_runs (
+    organisation_id, expert_key, expert_version, chain_config, corpus_generation,
+    status, started_at, finished_at, asker, index_generations
+  ) values (
+    v_org, v_expert, v_version, v_chain, v_corpus,
+    v_status, now(), now(), v_asker,
+    array(select distinct (g.entry #>> '{}')::integer from jsonb_array_elements(v_generations) as g(entry) order by 1)
+  ) returning id into v_run_id;
+
+  for v_item in select value from jsonb_array_elements(p_results)
+  loop
+    if jsonb_typeof(v_item) <> 'object' then
+      raise exception 'each eval result must be a json object' using errcode = '22023';
+    end if;
+    begin
+      v_case_id := (v_item ->> 'case_id')::uuid;
+    exception when others then
+      raise exception 'eval result case_id is required' using errcode = '22023';
+    end;
+    if v_case_id is null then
+      raise exception 'eval result case_id is required' using errcode = '22023';
+    end if;
+
+    select c.organisation_id into v_case_org
+      from public.eval_cases c
+     where c.id = v_case_id
+       and c.organisation_id = v_org
+       and c.status = 'approved'
+       and c.approved_by is not null
+       -- #834: null is a case ADR-0016 withholds from this caller, which gets the unknown-id answer below.
+       -- A superseded or revoked source has a state, so one changing during a run does not lose the run.
+       and public.eval_case_source_state(c.id) is not null
+       -- #243 N1 / T-312 acceptance: the same rule export_approved_eval_cases_v1 applies. An
+       -- approval is valid only while its approver is still an active member who still holds
+       -- evals.review at write or above; otherwise the case is not part of the scored set.
+       and exists (
+         select 1
+           from public.organisation_memberships m
+           join public.membership_roles mr
+             on mr.membership_id = m.id
+            and mr.organisation_id = m.organisation_id
+           join public.role_permissions rp
+             on rp.role_id = mr.role_id
+            and rp.organisation_id = m.organisation_id
+            and rp.area = 'evals.review'
+            and rp.level in ('write', 'admin')
+          where m.organisation_id = c.organisation_id
+            and m.user_id = c.approved_by
+            and m.status = 'active'
+       );
+    if not found then
+      raise exception 'not permitted to record eval runs' using errcode = '42501';
+    end if;
+    if not exists (
+      select 1 from public.eval_cases c where c.id = v_case_id and c.expert_key = v_expert
+    ) then
+      raise exception 'eval result case belongs to another expert' using errcode = '22023';
+    end if;
+
+    if v_item ? 'score' and v_item ->> 'score' is not null and v_item ->> 'score' <> 'null' then
+      begin
+        v_score := (v_item ->> 'score')::numeric;
+      exception when others then
+        raise exception 'eval result score must be a number' using errcode = '22023';
+      end;
+      if v_score < 0 or v_score > 1 then
+        raise exception 'eval result score must be between 0 and 1' using errcode = '22023';
+      end if;
+    else
+      v_score := null;
+    end if;
+    v_failure := nullif(btrim(v_item ->> 'failure_class'), '');
+    v_evidence := coalesce(v_item -> 'evidence', '[]'::jsonb);
+    if jsonb_typeof(v_evidence) <> 'array' then
+      raise exception 'eval result evidence must be a json array' using errcode = '22023';
+    end if;
+
+    -- #475: the tier that answered, as a chain position and a tier label, together or not at all.
+    v_position := null;
+    v_tier := null;
+    if (v_item ? 'answered_chain_position' and jsonb_typeof(v_item -> 'answered_chain_position') <> 'null')
+       or (v_item ? 'answered_capability_tier' and jsonb_typeof(v_item -> 'answered_capability_tier') <> 'null') then
+      if jsonb_typeof(v_item -> 'answered_chain_position') is distinct from 'number'
+         or (v_item ->> 'answered_chain_position') !~ '^[0-9]{1,9}$' then
+        raise exception 'eval result answered_chain_position must be a chain position' using errcode = '22023';
+      end if;
+      v_position := (v_item ->> 'answered_chain_position')::integer;
+      v_tier := v_item ->> 'answered_capability_tier';
+      if v_tier is null or v_tier not in ('small', 'medium', 'large') then
+        raise exception 'eval result answered_capability_tier must be a tier label' using errcode = '22023';
+      end if;
+    end if;
+
+    -- #548: a pipeline result says where the expected passages were, and names no passage at all.
+    if v_asker = 'pipeline' and v_evidence <> '[]'::jsonb then
+      raise exception 'a pipeline eval result names no passages' using errcode = '22023';
+    end if;
+    v_ranks := null;
+    v_cited := null;
+    if coalesce(jsonb_typeof(v_item -> 'expected_ranks'), 'null') <> 'null'
+       or coalesce(jsonb_typeof(v_item -> 'cited_expected'), 'null') <> 'null' then
+      if jsonb_typeof(v_item -> 'expected_ranks') is distinct from 'array'
+         or jsonb_typeof(v_item -> 'cited_expected') is distinct from 'boolean' then
+        raise exception 'eval result expected_ranks and cited_expected go together' using errcode = '22023';
+      end if;
+      if jsonb_array_length(v_item -> 'expected_ranks') not between 1 and 10 or exists (
+        select 1 from jsonb_array_elements(v_item -> 'expected_ranks') as r(entry)
+         where jsonb_typeof(r.entry) <> 'null'
+           and (jsonb_typeof(r.entry) <> 'number' or (r.entry #>> '{}') !~ '^[1-9][0-9]{0,3}$')
+      ) then
+        raise exception 'eval result expected_ranks must be 1 to 10 ranks or nulls' using errcode = '22023';
+      end if;
+      v_ranks := array(select (r.entry #>> '{}')::integer
+                         from jsonb_array_elements(v_item -> 'expected_ranks') with ordinality as r(entry, n)
+                        order by r.n);
+      v_cited := (v_item ->> 'cited_expected')::boolean;
+    end if;
+
+    insert into public.eval_results (
+      organisation_id, run_id, case_id, score, failure_class, evidence,
+      answered_chain_position, answered_capability_tier, expected_ranks, cited_expected
+    ) values (
+      v_org, v_run_id, v_case_id, v_score, v_failure, v_evidence,
+      v_position, v_tier, v_ranks, v_cited
+    ) returning id into v_result_id;
+
+    -- #1009: the answer, for the lead who marks this run. A smoke test has none to store.
+    if coalesce(jsonb_typeof(v_item -> 'answer'), 'null') <> 'null' then
+      if v_asker <> 'pipeline' then
+        raise exception 'a smoke-test eval result carries no answer' using errcode = '22023';
+      end if;
+      perform public.store_eval_answer(v_result_id, v_item -> 'answer', v_item -> 'answer_input_version_ids');
+    end if;
+  end loop;
+
+  -- #832: the eval run's own audit, written in the same transaction as the run.
+  for v_attempt in select value from jsonb_array_elements(v_audit)
+  loop
+    if jsonb_typeof(v_attempt) <> 'object' then
+      raise exception 'each eval audit attempt must be a json object' using errcode = '22023';
+    end if;
+    if (v_attempt - array['case_id', 'attempt_id', 'chain_position', 'capability_tier', 'outcome',
+                          'data_class', 'matrix_revision', 'reserved_input_units',
+                          'reserved_output_units', 'reconciled', 'recorded_at']) <> '{}'::jsonb then
+      raise exception 'eval audit attempt carries an unknown field' using errcode = '22023';
+    end if;
+    begin
+      v_case_id := (v_attempt ->> 'case_id')::uuid;
+    exception when others then
+      raise exception 'eval audit attempt case_id is required' using errcode = '22023';
+    end;
+    if v_case_id is null then
+      raise exception 'eval audit attempt case_id is required' using errcode = '22023';
+    end if;
+
+    select c.data_class into v_case_class
+      from public.eval_cases c
+     where c.id = v_case_id
+       and c.organisation_id = v_org
+       and c.expert_key = v_expert
+       and public.eval_case_source_state(c.id) is not null;
+    if not found then
+      raise exception 'not permitted to record eval runs' using errcode = '42501';
+    end if;
+
+    v_stated_class := v_attempt ->> 'data_class';
+    if v_stated_class is not null and not public.data_class_is_valid(v_stated_class) then
+      raise exception 'eval audit attempt data_class is not a data class' using errcode = '22023';
+    end if;
+    -- Never below the case's own class (§6.2).
+    v_data_class := case
+      when v_stated_class is not null
+       and public.data_class_rank(v_stated_class) > public.data_class_rank(v_case_class)
+      then v_stated_class
+      else v_case_class
+    end;
+
+    if jsonb_typeof(v_attempt -> 'chain_position') is distinct from 'number'
+       or (v_attempt ->> 'chain_position') !~ '^[0-9]{1,9}$'
+       or jsonb_typeof(v_attempt -> 'reserved_input_units') is distinct from 'number'
+       or (v_attempt ->> 'reserved_input_units') !~ '^[0-9]{1,18}$'
+       or jsonb_typeof(v_attempt -> 'reserved_output_units') is distinct from 'number'
+       or (v_attempt ->> 'reserved_output_units') !~ '^[0-9]{1,18}$' then
+      raise exception 'eval audit attempt position and units must be whole numbers' using errcode = '22023';
+    end if;
+
+    begin
+      insert into public.eval_audit_attempts (
+        organisation_id, run_id, case_id, attempt_id, chain_position, capability_tier, outcome,
+        data_class, matrix_revision, reserved_input_units, reserved_output_units, reconciled, recorded_at
+      ) values (
+        v_org,
+        v_run_id,
+        v_case_id,
+        v_attempt ->> 'attempt_id',
+        (v_attempt ->> 'chain_position')::integer,
+        v_attempt ->> 'capability_tier',
+        v_attempt ->> 'outcome',
+        v_data_class,
+        v_attempt ->> 'matrix_revision',
+        (v_attempt ->> 'reserved_input_units')::bigint,
+        (v_attempt ->> 'reserved_output_units')::bigint,
+        v_attempt ->> 'reconciled',
+        (v_attempt ->> 'recorded_at')::timestamptz
+      );
+    exception
+      when not_null_violation or check_violation or invalid_datetime_format or datetime_field_overflow
+        or invalid_text_representation or numeric_value_out_of_range then
+        raise exception 'eval audit attempt is malformed' using errcode = '22023';
+      when unique_violation then
+        raise exception 'eval audit attempt is already recorded' using errcode = '23505';
+    end;
+  end loop;
+
+  return v_run_id;
+end;
+$$;
+comment on function public.record_eval_run_v1(uuid, jsonb, jsonb) is
+  'Append-only F35 run writer: one new eval_runs row plus per-case eval_results and the run''s own eval audit '
+  '(#832). Each result may name the chain position and tier label that answered (#475). Reruns never update prior rows. '
+  'Each case must be approved by someone who is still an active evals.review write/admin holder (same rule as export). '
+  'A case withheld from the caller (ADR-0016) is refused exactly as an unknown id is (#834). '
+  'A run that names no asker is recorded as a smoke test, which the publication gate refuses (#548). '
+  'A pipeline result may carry its answer, which store_eval_answer keeps for the lead who marks it (ADR-0027).';
+revoke all on function public.record_eval_run_v1(uuid, jsonb, jsonb)
+  from public, anon, authenticated, service_role;
+grant execute on function public.record_eval_run_v1(uuid, jsonb, jsonb) to authenticated;
+
+-- ---------------------------------------------------------------- the read
+/**
+ * The result whose answer the caller may read now, or null. Everything that shows or marks an answer asks
+ * this. Null has one meaning for the caller, whatever the reason: no such answer.
+ */
+create function public.readable_eval_answer(p_run_id uuid, p_case_id uuid)
+returns uuid language sql stable security definer set search_path = public, pg_temp as $$
+  select a.result_id
+    from public.eval_answers a
+    join public.eval_results res on res.id = a.result_id and res.organisation_id = a.organisation_id
+    join public.eval_runs r on r.id = res.run_id and r.organisation_id = res.organisation_id
+   where res.run_id = p_run_id
+     and res.case_id = p_case_id
+     and res.organisation_id = public.current_organisation_id()
+     and public.is_active_member(res.organisation_id)
+     and public.member_has_evals_review(res.organisation_id, 'write')
+     -- The rule eval_results has: the case is readable (ADR-0016) and its sources are current.
+     and public.eval_case_source_state(res.case_id) in ('none', 'current')
+     and public.eval_answer_is_kept(a.created_at, r.expert_key, r.expert_version)
+     -- Chat's rule for a stored answer (#555): one source the reader may not open withholds it whole.
+     -- A source raised above the stored class hides it too, as it does an approved note (#938).
+     and not exists (
+       select 1
+         from unnest(a.input_version_ids) as i(version_id)
+         left join public.source_versions v on v.id = i.version_id and v.organisation_id = a.organisation_id
+        where not public.source_version_is_readable(i.version_id)
+           or public.data_class_rank(v.data_class) > public.data_class_rank(a.data_class)
+     )
+$$;
+comment on function public.readable_eval_answer(uuid, uuid) is
+  'The eval result whose stored answer the caller may read now: an active member with evals.review at write, who may read the case and every source the answer was composed from (#1009, ADR-0027). Null for anything else. Granted to nobody.';
+
+create function public.get_eval_answer_v1(p_organisation_id uuid, p_run_id uuid, p_case_id uuid)
+returns table (answer jsonb, data_class text)
+-- volatile, not stable: it sets the tenant scope (FAQ-0011).
+language plpgsql volatile security definer set search_path = public, pg_temp as $$
+begin
+  perform public.set_tenant_scope(p_organisation_id);
+  return query
+    select a.answer, a.data_class
+      from public.eval_answers a
+     where a.result_id = public.readable_eval_answer(p_run_id, p_case_id);
+end;
+$$;
+comment on function public.get_eval_answer_v1(uuid, uuid, uuid) is
+  'The stored answer of one case in one pipeline eval run, for the lead who marks it (#1009, ADR-0027). No row, and no reason, for an answer that is withheld, past its time or was never stored.';
+
+-- ---------------------------------------------------------------- the clean-up
+create schema if not exists eval_maintenance;
+revoke all on schema eval_maintenance from public, anon, authenticated, service_role;
+comment on schema eval_maintenance is
+  'Owner-only eval upkeep run by pg_cron (T-312, #1009). Not exposed through the Data API; no request role holds any privilege here.';
+
+create function eval_maintenance.prune_eval_answers() returns integer
+language sql volatile security definer set search_path = pg_catalog, pg_temp as $$
+  with gone as (
+    delete from public.eval_answers a
+     using public.eval_results res, public.eval_runs r
+     where res.id = a.result_id
+       and r.id = res.run_id
+       and not public.eval_answer_is_kept(a.created_at, r.expert_key, r.expert_version)
+    returning 1
+  )
+  select count(*)::integer from gone;
+$$;
+comment on function eval_maintenance.prune_eval_answers() is
+  'Deletes eval answers whose release was published or withdrawn, or that are 90 days old, across tenants; returns how many. The results and the marks stay. Owner only; pg_cron runs it daily (#1009).';
+
+create extension if not exists pg_cron;
+select cron.schedule('prune-eval-answers', '29 3 * * *', 'select eval_maintenance.prune_eval_answers()');
+
+-- ---------------------------------------------------------------- privileges (FAQ-0010)
+revoke all on function
+  public.eval_answer_is_kept(timestamptz, text, text),
+  public.store_eval_answer(uuid, jsonb, jsonb),
+  public.readable_eval_answer(uuid, uuid),
+  public.get_eval_answer_v1(uuid, uuid, uuid),
+  eval_maintenance.prune_eval_answers()
+  from public, anon, authenticated, service_role;
+grant execute on function public.get_eval_answer_v1(uuid, uuid, uuid) to authenticated;
+
+commit;
