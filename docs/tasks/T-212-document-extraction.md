@@ -11,6 +11,11 @@ Plan refs: §7.1 (M1 file types), §7.2 steps 2–3 and "extraction executors", 
   text, with a range locator such as `Sheet2!A7:J7`, or a few consecutive rows if there are still too many. DOCX
   paragraphs are grouped within one section, never across two. A grouped artifact carries a note. Both
   2,000-row SQL limits stay.
+- **Word's automatic numbers** ([#762](https://github.com/TerraOI/TerraOI/issues/762), 2026-12-24): an automatic
+  number is read like a typed one. It stands in front of the paragraph's text as Word shows it (`3.2 Compass check`),
+  so a heading's section path carries it. A numbered clause that is not a heading keeps the path of the heading
+  above it, or none. Bullets add nothing. A number that cannot be resolved is left out, with the note
+  `numbering_unresolved`, and is never guessed.
 - **PDF word gaps and lines** ([#649](https://github.com/TerraOI/TerraOI/issues/649)): in a `TJ` array an offset
   of -200 or lower is a space. Text on a new baseline starts a line; text moved along the same baseline gets
   one space. Positions that cannot be compared (after `cm`, or rotated) end the line.
@@ -92,12 +97,14 @@ still unproven.
       locators plus header context, so "Sheet2!B7 under header *Payload capacity*" is citable —
       `xlsx-extract.test.ts:379` (this exact case, through the artifact locator), `:30`, `:411` (no
       header carried across sheets)
-- [ ] positive: `src/platform/knowledge/docx-extract.test.ts` — headings and numbered clauses keep their
-      section path, and units survive as text instead of being retyped by a model — not ticked:
-      `docx-extract.ts` does not read `w:numPr`, Word's automatic numbering, so an automatically numbered
-      heading loses its number and an automatically numbered clause with no heading style has no section
-      path ([#762](https://github.com/TerraOI/TerraOI/issues/762)). Proven for numbers typed as text: `docx-extract.test.ts:43` (numbered heading, "2 m" kept),
-      `:610` (body text under its clause), `:624`, `:629`, `:642` (clause styles by outline level)
+- [x] positive: `src/platform/knowledge/docx-extract.test.ts` — headings keep their section path with their
+      number, typed or automatic; a numbered clause that is not a heading keeps its number in its text, under the
+      section path of the heading above it, or none; an automatic number that cannot be resolved is left out with
+      the note `numbering_unresolved`; and units survive as text instead of being retyped by a model
+      ([#762](https://github.com/TerraOI/TerraOI/issues/762)) — typed: `docx-extract.test.ts:43` (numbered heading,
+      "2 m" kept), `:610` (body text under its clause), `:624`, `:629`, `:642` (clause styles by outline level);
+      automatic: `docx-numbering.test.ts:61` (heading and clause), `:79` (over 2,000 clauses), `:97`
+      (style, `numId` 0), `:133` (restarts, overrides), `:243` (not resolved), `:284` (hostile part)
 - [x] negative: formulas are read as cached values and never evaluated; macros, external links, remote
       references and instruction text inside a file are stored as data, never executed or obeyed
       (AGENTS.md §4.8) — XLSX macro `xlsx-extract.test.ts:82`, cached values

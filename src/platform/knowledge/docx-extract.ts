@@ -1,3 +1,4 @@
+import { isInMergedCell, paragraphNumbers, type NumberingParts } from "./docx-numbering";
 import { MAX_DECOMPRESSED_BYTES } from "./object-validator";
 import { entryText, isOfficeTextPart, readZipEntries } from "./ooxml-zip";
 import { decodeXmlText } from "./xml-text";
@@ -5,8 +6,9 @@ import { decodeXmlText } from "./xml-text";
 /**
  * Bounded DOCX text extraction with section-path locators (T-212). Macros, remote references and
  * instruction text inside the package are never executed — only `word/document.xml` text runs are
- * read (AGENTS.md §4.8). Field instructions (`w:instrText`, `w:fldSimple/@w:instr`) are not text
- * runs, so a HYPERLINK or INCLUDETEXT instruction never reaches a block; its cached result does.
+ * read (AGENTS.md §4.8), each paragraph after the automatic number Word shows for it (#762). Field
+ * instructions (`w:instrText`, `w:fldSimple/@w:instr`) are not text runs, so a HYPERLINK or
+ * INCLUDETEXT instruction never reaches a block; its cached result does.
  */
 
 const RELS_PART = /(?:^|\/)_rels\/[^/]+\.rels$/i;
@@ -382,7 +384,10 @@ interface Section {
 }
 
 /** The blocks of `word/document.xml`. Synchronous, so a test can run it under a time limit. */
-export function documentBlocks(documentXml: string): DocumentBlocks {
+export function documentBlocks(
+  documentXml: string,
+  parts: NumberingParts = { numbering: null, styles: null },
+): DocumentBlocks {
   const blocks: DocxBlock[] = [];
   const notes = new Set<string>();
   const lifted = liftTextBoxes(documentXml);
@@ -390,17 +395,29 @@ export function documentBlocks(documentXml: string): DocumentBlocks {
   if (lifted?.differs === true) notes.add("alternate_content_text_differs");
 
   const body: Section = { open: [], path: "" };
+  const numberOf = paragraphNumbers(parts);
+  let bodyInMergedCell = false;
   let pathChars = 0;
   for (const { xml, textBox } of lifted?.segments ?? [{ xml: documentXml, textBox: false }]) {
     // A box sits in its host's section, but a heading inside it must not relabel the text after it.
     const section: Section = textBox ? { open: [...body.open], path: body.path } : body;
     let from = 0;
     for (const [start, end] of paragraphSpans(xml)) {
-      if (hasText(xml.slice(from, start))) notes.add("text_outside_paragraph_dropped");
+      const gap = xml.slice(from, start);
+      if (hasText(gap)) notes.add("text_outside_paragraph_dropped");
+      if (!textBox) bodyInMergedCell = isInMergedCell(gap, bodyInMergedCell);
       from = end;
       const p = xml.slice(start, end);
-      const text = paragraphText(p);
-      if (text.length === 0) continue;
+      const typed = paragraphText(p);
+      // Asked for an empty paragraph too: Word counts it. Boxes that were not lifted out can be anywhere.
+      const number = numberOf(p, {
+        empty: typed.length === 0,
+        textBox: textBox || lifted === null,
+        mergedCell: bodyInMergedCell,
+      });
+      if (typed.length === 0) continue;
+      if (number === null) notes.add("numbering_unresolved");
+      const text = (number ?? "") + typed;
       const level = headingLevel(p);
       if (level !== null) {
         // By level, not by depth: after a skipped level (1, 3, 3) the second 3 replaces the first.
@@ -452,7 +469,10 @@ export async function extractDocx(bytes: Uint8Array): Promise<DocxExtractResult>
     return { outcome: "parse_failed", blocks: [], notes: [...notes, "missing_document_xml"] };
   }
 
-  const read = documentBlocks(documentXml);
+  const read = documentBlocks(documentXml, {
+    numbering: entryText(unzipped.entries, "word/numbering.xml"),
+    styles: entryText(unzipped.entries, "word/styles.xml"),
+  });
   if (!read.ok) return { outcome: "parse_failed", blocks: [], notes: [...notes, read.note] };
   const { blocks } = read;
   notes.push(...read.notes);
