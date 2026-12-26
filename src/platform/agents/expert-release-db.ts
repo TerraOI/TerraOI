@@ -61,7 +61,10 @@ export type LoadExpertRelease = (
   grant: ListedAuthorizedExpert,
 ) => Promise<LoadExpertReleaseOutcome>;
 
-/** One row of `load_expert_release_v1`: `ExpertDefinitionRow` plus the binding and prompt columns. */
+/**
+ * One row of `load_expert_release_v1`: `ExpertDefinitionRow` plus the binding and prompt columns.
+ * `load_eval_expert_release_v1` (src/platform/evals/eval-release.ts) returns the same columns.
+ */
 const LoadedReleaseRow = z.object({
   organisation_id: z.uuid(),
   service_key: z.string(),
@@ -139,31 +142,40 @@ function refuseGrant(
   }
 }
 
-async function toOutcome(
-  context: TenantContext,
-  grant: ListedAuthorizedExpert,
+/** The one release row, checked against what was asked for, or `null` for zero rows. */
+export async function checkReleaseRow(
+  asked: { organisationId: string; expertKey: string; expertVersion: string },
   rows: readonly Record<string, unknown>[],
-): Promise<LoadExpertReleaseOutcome> {
-  if (rows.length === 0) {
-    return { ok: false, reason: "not_authorized", expertKey: grant.expertKey };
-  }
+): Promise<z.infer<typeof LoadedReleaseRow> | null> {
+  if (rows.length === 0) return null;
   if (rows.length !== 1) malformed();
 
   const parsed = LoadedReleaseRow.safeParse(rows[0]);
   if (!parsed.success) malformed();
   const row = parsed.data;
   // The function returns the STORED organisation; it must be the caller's, and the release must be
-  // exactly the granted one. Anything else is a broken invariant, not a refusal.
+  // exactly the one asked for. Anything else is a broken invariant, not a refusal.
   if (
-    row.organisation_id !== context.organisationId ||
-    row.expert_key !== grant.expertKey ||
-    row.version !== grant.expertVersion ||
-    row.service_key !== grant.serviceKey
+    row.organisation_id !== asked.organisationId ||
+    row.expert_key !== asked.expertKey ||
+    row.version !== asked.expertVersion
   ) {
     malformed();
   }
   // Integrity: the hash must identify exactly this body before either is handed on.
   if ((await sha256Hex(row.prompt_body)) !== row.prompt_body_hash) malformed();
+  return row;
+}
+
+async function toOutcome(
+  context: TenantContext,
+  grant: ListedAuthorizedExpert,
+  rows: readonly Record<string, unknown>[],
+): Promise<LoadExpertReleaseOutcome> {
+  const { expertKey, expertVersion } = grant;
+  const row = await checkReleaseRow({ organisationId: context.organisationId, expertKey, expertVersion }, rows);
+  if (row === null) return { ok: false, reason: "not_authorized", expertKey };
+  if (row.service_key !== grant.serviceKey) malformed();
 
   const definition: ExpertDefinitionRow = {
     expert_key: row.expert_key,
@@ -217,11 +229,13 @@ async function toOutcome(
   });
 }
 
+type Rows = Record<string, unknown>[];
+
 /**
- * Builds the CONFIG_DB release reader. Returns `null` when unbound — callers refuse the turn
- * (FAQ-0021), never substitute in-code definitions.
+ * Runs one function call as `toi_gateway_config` in a short transaction on its own client, and
+ * replaces any failure with `EXPERT_RELEASE_READ_FAILED`. `null` when CONFIG_DB is unbound.
  */
-export function createExpertReleaseReaderFromSql(deps: ConfigDbDeps): LoadExpertRelease | null {
+export function createReleaseCall(deps: ConfigDbDeps): ((call: (sql: ConfigSql) => Promise<Rows>) => Promise<Rows>) | null {
   const connectionString = deps.binding?.connectionString;
   const open: (() => ConfigSql) | null =
     deps.openSql ?? (connectionString ? () => openFromBinding(connectionString) : null);
@@ -244,23 +258,13 @@ export function createExpertReleaseReaderFromSql(deps: ConfigDbDeps): LoadExpert
     }
   }
 
-  return async (context, grant) => {
-    const refused = refuseGrant(context, grant);
-    if (refused !== null) return refused;
-
-    let rows: Record<string, unknown>[];
+  return async (call) => {
     try {
-      rows = await withSql(async (sql) => {
+      return await withSql(async (sql) => {
         await sql`begin`;
         try {
           await sql`set local role toi_gateway_config`;
-          const result = await sql`
-            select * from gateway_config.load_expert_release_v1(
-              ${context.organisationId}::uuid,
-              ${grant.expertKey},
-              ${grant.expertVersion}
-            )
-          `;
+          const result = await call(sql);
           await sql`commit`;
           return result;
         } catch (inner) {
@@ -275,7 +279,30 @@ export function createExpertReleaseReaderFromSql(deps: ConfigDbDeps): LoadExpert
     } catch (error) {
       throw scrubbed(EXPERT_RELEASE_READ_FAILED, error);
     }
+  };
+}
 
+/**
+ * Builds the CONFIG_DB release reader. Returns `null` when unbound — callers refuse the turn
+ * (FAQ-0021), never substitute in-code definitions.
+ */
+export function createExpertReleaseReaderFromSql(deps: ConfigDbDeps): LoadExpertRelease | null {
+  const callFunction = createReleaseCall(deps);
+  if (callFunction === null) return null;
+
+  return async (context, grant) => {
+    const refused = refuseGrant(context, grant);
+    if (refused !== null) return refused;
+
+    const rows = await callFunction(
+      (sql) => sql`
+        select * from gateway_config.load_expert_release_v1(
+          ${context.organisationId}::uuid,
+          ${grant.expertKey},
+          ${grant.expertVersion}
+        )
+      `,
+    );
     try {
       return await toOutcome(context, grant, rows);
     } catch (error) {

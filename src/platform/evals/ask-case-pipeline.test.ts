@@ -15,9 +15,11 @@ import {
   releaseRowFor,
 } from "@/platform/chat/chat-fixtures";
 import { answered, failed, fakeAdapter, type FakeAdapter } from "@/platform/gateway/gateway-fixtures";
+import type { ConfigSql } from "@/platform/gateway/health-config-db";
 
 import { createEvalPipelineAsker } from "./ask-case-pipeline";
 import { createEvalAuditSink, type EvalAuditSink } from "./eval-audit";
+import { createEvalReleaseReader } from "./eval-release";
 import { runExpertEval } from "./run";
 import { scoreEvalCase } from "./score";
 
@@ -32,6 +34,7 @@ const COLLECTION = "2c000000-0000-4000-8000-000000000001";
 const EVAL_RUN = "5e000000-0000-4000-8000-000000000001";
 const EVAL_USER = "synthetic-eval-user-token-shape-only";
 const PROJECT_MEMBER = "synthetic-project-member-token-shape-only";
+const TICKET = "7c000000-0000-4000-8000-000000000001";
 const READS = ["list_authorized_experts_v1", "exact_lookup_v1", "search_corpus_v1"];
 
 interface Passage {
@@ -57,11 +60,14 @@ const ref = ({ sourceVersionId, chunkId }: Passage) => ({ sourceVersionId, chunk
 let corpus: Passage[];
 let dialled: string[];
 let searchStatus: number;
+/** The unpublished version the database lets this user open. */
+let unpublished: string | null;
 let sink: EvalAuditSink;
 beforeEach(() => {
   corpus = [FIRST, SECOND];
   dialled = [];
   searchStatus = 200;
+  unpublished = null;
   sink = createEvalAuditSink({ organisationId: ORG_COMPANY1, evalRunId: EVAL_RUN });
   vi.stubGlobal("fetch", () => {
     throw new Error("a test must not reach the network");
@@ -76,6 +82,10 @@ async function dataApi(url: string, init?: RequestInit): Promise<Response> {
     return Response.json([
       { expert_key: EXPERT, expert_version: PROVISIONAL_VERSION, service_key: "uav-compliance", status: "published" },
     ]);
+  }
+  if (rpc === "open_eval_expert_release_v1") {
+    const { p_expert_version: version } = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    return version === unpublished ? Response.json(TICKET) : Response.json({ code: "42501" }, { status: 403 });
   }
   if (rpc !== "search_corpus_v1") return Response.json([]);
   if (searchStatus !== 200) return Response.json({}, { status: searchStatus });
@@ -191,11 +201,22 @@ function setup(options: Setup = {}) {
   const { bundle, meter } = gatewayBundle({ local_box: box, claude }, production);
   const fixture = provisionalExpert(EXPERT);
   if (fixture === null) throw new Error("the provisional expert is missing");
+  const release = { ...fixture, collectionBindings: [COLLECTION] };
+  const chatDb = configDbReturning((org) => [releaseRowFor(release, org)]);
+  const evalSql = Object.assign(
+    async (strings: TemplateStringsArray) =>
+      strings.join("").includes("load_eval_expert_release_v1")
+        ? [releaseRowFor({ ...release, version: unpublished ?? "" }, ORG_COMPANY1, { status: "registered", prompt_body: "UNPUBLISHED synthetic prompt." })]
+        : [],
+    { end: async () => {} },
+  ) as ConfigSql;
+  const api = { postgrestBaseUrl: "https://data-api.test/rest/v1", publishableKey: "synthetic-publishable-key", fetchImpl: dataApi };
   const askCase = createEvalPipelineAsker({
     context: contextFor(),
     accessToken: options.accessToken ?? EVAL_USER,
-    dataApi: { postgrestBaseUrl: "https://data-api.test/rest/v1", publishableKey: "synthetic-publishable-key", fetchImpl: dataApi },
-    loadRelease: configDbReturning((org) => [releaseRowFor({ ...fixture, collectionBindings: [COLLECTION] }, org)]).loadRelease,
+    dataApi: api,
+    loadRelease: chatDb.loadRelease,
+    loadEvalRelease: createEvalReleaseReader(api, { openSql: () => evalSql }),
     gateway: { ...bundle, tenantPolicy: options.storedPolicy ?? bundle.tenantPolicy },
     runId: EVAL_RUN,
     evalAudit: sink,
@@ -207,7 +228,7 @@ function setup(options: Setup = {}) {
       corpusGeneration: "gen-a",
       expertVersion: options.expertVersion ?? PROVISIONAL_VERSION,
     });
-  return { ask, askCase, box, claude, meter, productionWrites };
+  return { ask, askCase, chatDb, box, claude, meter, productionWrites };
 }
 
 const without = (provider: string) =>
@@ -270,11 +291,33 @@ describe("the eval user's own access", () => {
   it.each([
     ["the user has no grant for the expert", {}, evalCase({ expertKey: ExpertKey.parse("another-expert") })],
     ["the granted release is another version", { expertVersion: "2.0.0" }, evalCase()],
-  ])("measures nothing when %s", async (_label, options, item) => {
+  ])("measures nothing when %s and the eval read refuses it", async (_label, options, item) => {
     const run = setup(options);
     expect(await run.ask(item)).toEqual({ kind: "infrastructure_failure", providerKeysUsed: [] });
-    expect(dialled).toEqual(["list_authorized_experts_v1"]);
+    expect(dialled).toEqual(["list_authorized_experts_v1", "open_eval_expert_release_v1"]);
     expect(run.box.calls).toEqual([]);
+  });
+});
+
+describe("a release that is not published yet", () => {
+  it("is asked with its own prompt, while the tenant still runs the published version", async () => {
+    unpublished = "2.0.0";
+    corpus = [FORBIDDEN, SECOND];
+    const run = setup({ expertVersion: "2.0.0" });
+    // The eval user's own access still decides what the case may see.
+    expect(await run.ask()).toMatchObject({ kind: "answer", status: "answered", retrieved: [ref(SECOND)], citations: [ref(SECOND)] });
+    expect(prompts(run.box)).toContain("UNPUBLISHED synthetic prompt.");
+    expect(dialled).toEqual(["list_authorized_experts_v1", "open_eval_expert_release_v1", ...READS.slice(1)]);
+    // The published version is not read, so it cannot be measured by mistake.
+    expect(run.chatDb.loads).toEqual([]);
+  });
+
+  it("is not opened for a version that chat already serves", async () => {
+    unpublished = "2.0.0";
+    const run = setup();
+    expect(await run.ask()).toMatchObject({ status: "answered" });
+    expect(dialled).toEqual(READS);
+    expect(prompts(run.box)).not.toContain("UNPUBLISHED");
   });
 });
 

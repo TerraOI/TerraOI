@@ -12,6 +12,7 @@ import { createChatCorpusSearch } from "@/platform/chat/search";
 
 import { providerKeysFromAttempts } from "./ask-case-gateway";
 import type { EvalAuditSink } from "./eval-audit";
+import type { LoadEvalRelease } from "./eval-release";
 import type { EvalCaseAsker } from "./run";
 import type { EvalCaseObservation, EvalPassage } from "./score";
 
@@ -23,6 +24,8 @@ export interface EvalPipelineAskerConfig {
   dataApi: ChatExpertCatalogConfig;
   /** The CONFIG_DB release reader chat uses. It serves published releases only. */
   loadRelease: LoadExpertRelease | null;
+  /** Reads the run's release when chat does not serve that version to this user yet (#548). */
+  loadEvalRelease: LoadEvalRelease | null;
   /** A bundle's own `runAudit` is never read: attempts go to `evalAudit` (#832). */
   gateway: NonNullable<AnswerPipelineDeps["gateway"]>;
   /** The eval run's id (a UUID): reservations and audit attempts are recorded under it. */
@@ -39,24 +42,26 @@ export interface EvalPipelineAskerConfig {
  */
 export function createEvalPipelineAsker(config: EvalPipelineAskerConfig): EvalCaseAsker {
   const { context, accessToken, dataApi, gateway, runId, evalAudit } = config;
-  const catalog = createChatExpertCatalog({ accessToken }, dataApi);
+  const chatCatalog = createChatExpertCatalog({ accessToken }, dataApi);
   const search = createChatCorpusSearch({ accessToken }, dataApi);
 
   return async ({ evalCase, clearance, expertVersion }) => {
+    const { expertKey } = evalCase;
     let access: ExpertAccess;
     try {
       access = await resolveExpertAccess({
         context,
-        expertKey: evalCase.expertKey,
+        expertKey,
         projectId: null,
-        catalog,
+        // Another version's answer must not be scored as this run's.
+        catalog: { grants: async (ctx) => (await chatCatalog.grants(ctx)).filter((g) => g.expertVersion === expertVersion) },
         loadRelease: config.loadRelease,
       });
+      if (!access.ok) access = (await config.loadEvalRelease?.(context, accessToken, { expertKey, expertVersion })) ?? access;
     } catch {
       return NOTHING_MEASURED;
     }
-    // Another version's answer must not be scored as this run's.
-    if (!access.ok || access.expert.version !== expertVersion) return NOTHING_MEASURED;
+    if (!access.ok) return NOTHING_MEASURED;
 
     const openCase = (classes: readonly DataClass[]) =>
       evalAudit.beginCase(evalCase.caseId, maxDataClass([evalCase.dataClass, QUESTION_DATA_CLASS, ...classes]));
