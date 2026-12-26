@@ -155,10 +155,103 @@ describe("displayNumber: percent and general (T-212)", () => {
     expect(show("0.333333333333333", 9).value).toBe("33.3333333333333%");
   });
 
-  it("keeps a general or plain number format raw, with no note", () => {
+  it("keeps a general or plain number of up to 15 digits as stored, with no note", () => {
     expect(show("45291", 0)).toEqual({ value: "45291", notes: [] });
     expect(show("120.5", 4)).toEqual({ value: "120.5", notes: [] });
     expect(show("120.5", 167, { 167: '0.0 "kg"' })).toEqual({ value: "120.5", notes: [] });
+    // Zeros that only place the decimal point, or follow the last digit, are not significant.
+    for (const stored of ["1.23456789012345", "0.000123456789012345", "1.23456789012345E-3", "4.3500000000000000", "5E-2", "0"]) {
+      expect(show(stored, 0)).toEqual({ value: stored, notes: [] });
+    }
+  });
+});
+
+// #863. Except where a test says otherwise, the expected text is what Excel 16.0 shows in the formula bar.
+describe("displayNumber: a general number at Excel's 15 digits (T-212)", () => {
+  it.each([
+    ["4.3499999999999996", "4.35"],
+    ["-4.3499999999999996", "-4.35"],
+    ["5.0000000000000003E-2", "0.05"],
+    ["-5.0000000000000003e-2", "-0.05"],
+    ["1.2345678901234567E+3", "1234.56789012346"],
+    ["12345678901234.567", "12345678901234.6"],
+    ["+4.3499999999999996", "4.35"],
+    [".34999999999999998", "0.35"],
+    ["0.12345678901234567", "0.123456789012346"],
+  ])("shows %s as %s", (stored, shown) => {
+    expect(show(stored, 0)).toEqual({ value: shown, notes: [] });
+  });
+
+  it("covers every format that is not a date, time or percent, and a workbook with no styles", () => {
+    expect(show("4.3499999999999996", 2).value).toBe("4.35");
+    expect(show("4.3499999999999996", 49).value).toBe("4.35");
+    expect(show("4.3499999999999996", 167, { 167: '0.0 "kg"' }).value).toBe("4.35");
+    expect(displayNumber("4.3499999999999996", 0, readNumberFormats(null, null, []), [])).toBe("4.35");
+  });
+
+  it("never changes a whole number, which may be a serial number", () => {
+    // The double nearest to 9007199254740993 is 9007199254740992; the last four are whole in value.
+    for (const stored of [
+      "1234567890123456",
+      "-1234567890123456",
+      "9007199254740993",
+      "12345678901234567890",
+      "0012345678901234567",
+      "1.2345678901234567E+20",
+      "1.2345678901234567E16",
+      "1234567890123456.0",
+      "12345678901234567000E-3",
+    ]) {
+      expect(show(stored, 0)).toEqual({ value: stored, notes: [] });
+    }
+  });
+
+  it("carries, so a value that is not whole can be shown as a whole number", () => {
+    expect(show("9.9999999999999995", 0).value).toBe("10");
+    expect(show("0.99999999999999989", 0).value).toBe("1");
+    expect(show("-99.999999999999986", 0).value).toBe("-100");
+    expect(show("123456789012345.67", 0).value).toBe("123456789012346");
+    expect(show("999999999999999.88", 0).value).toBe("1000000000000000");
+  });
+
+  it("rounds the number Excel holds, not the text, and an exact half towards zero", () => {
+    // The double nearest to this text is just under the half.
+    expect(show("1.234567890123455", 0).value).toBe("1.23456789012345");
+    expect(show("883366444340582.5", 0).value).toBe("883366444340582");
+    expect(show("883366444340582.62", 0).value).toBe("883366444340583");
+  });
+
+  it("keeps the stored text when the result would need an exponent", () => {
+    // Excel writes up to 21 characters without an exponent.
+    expect(show("1.2345678901234567E-5", 0).value).toBe("0.0000123456789012346");
+    expect(show("-1.2345678901234567E-5", 0).value).toBe("-0.0000123456789012346");
+    expect(show("1.2000000000000001E-7", 0).value).toBe("0.00000012");
+    for (const stored of ["1.2345678901234567E-6", "0.0000012345678901234567", "1.2345678901234567E-300", "1.2345678901234567E-400"]) {
+      expect(show(stored, 0)).toEqual({ value: stored, notes: [] });
+    }
+  });
+
+  it("keeps a number with more than 15 digits before the point: rounding would change its whole part", () => {
+    // Excel's formula bar shows 1234567890123460.
+    expect(show("1234567890123456.7", 0)).toEqual({ value: "1234567890123456.7", notes: [] });
+  });
+
+  it("keeps the stored value and its note when the style is unresolved", () => {
+    expect(show("4.3499999999999996", 200)).toEqual({ value: "4.3499999999999996", notes: ["number_format_unresolved"] });
+    const notes: string[] = [];
+    expect(displayNumber("4.3499999999999996", 5, formats([0]), notes)).toBe("4.3499999999999996");
+    expect(notes).toEqual(["number_format_unresolved"]);
+  });
+
+  it("keeps text that is not a decimal number, however long", () => {
+    for (const stored of ["", " ", "TBD", "1.2345678901234567.8", "0x1234567890ABCDEF1", "Infinity", "."]) {
+      expect(show(stored, 0)).toEqual({ value: stored, notes: [] });
+    }
+    const started = performance.now();
+    for (const stored of [`${"1".repeat(1_000_000)}x`, `0.${"10".repeat(500_000)}x`, `1${"0".repeat(1_000_000)}1`]) {
+      expect(show(stored, 0).value === stored).toBe(true);
+    }
+    expect(performance.now() - started).toBeLessThan(2_000);
   });
 });
 

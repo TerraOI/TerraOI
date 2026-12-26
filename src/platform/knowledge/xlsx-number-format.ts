@@ -3,8 +3,10 @@ import { attr, decodeXmlText, NAME_END, PREFIX } from "./xml-text";
 /**
  * XLSX number formats (T-212): a numeric cell's evidence text is what Excel shows, not the stored
  * number. Dates and times become ISO-8601 (1900 or 1904 date system), percents become `12.5%` at full
- * precision. Every other format keeps the raw value. A style that cannot be resolved keeps the raw
- * value with a visible note. Only `xl/styles.xml` `numFmts`/`cellXfs` and `workbookPr` are read.
+ * precision. Every other format shows the number at Excel's own precision of 15 significant digits
+ * (#863), not the shorter text a narrow column or `0.00` shows; a whole number is never changed, because
+ * it may be a serial number. A style that cannot be resolved keeps the raw value with a visible note.
+ * Only `xl/styles.xml` `numFmts`/`cellXfs` and `workbookPr` are read.
  */
 
 export type NumberFormatKind = "general" | "date" | "datetime" | "time" | "elapsed" | "percent";
@@ -15,7 +17,7 @@ export interface XlsxNumberFormats {
   xfKinds: readonly (NumberFormatKind | null)[] | null;
 }
 
-/** A styles part is metadata; past this many characters it is not parsed and values stay raw. */
+/** A styles part is metadata; past this many characters it is not parsed and styled values stay raw. */
 export const MAX_STYLES_CHARS = 4 * 1024 * 1024;
 
 /**
@@ -139,29 +141,64 @@ function renderSerial(serial: number, kind: NumberFormatKind, date1904: boolean,
   return kind === "datetime" ? `${date}T${clock}` : date;
 }
 
-/** `n` as a percentage at 15 significant digits, in plain digits: `String` writes `1e+21` and `1e-7`. */
+/** `digits` with the decimal point after the first `whole` of them: `String` writes `1e+21` and `1e-7`. */
+function plainNumber(digits: string, whole: number): string {
+  const significant = digits.replace(/0+$/, "");
+  if (whole <= 0) return `0.${"0".repeat(-whole)}${significant}`;
+  if (whole >= significant.length) return significant.padEnd(whole, "0");
+  return `${significant.slice(0, whole)}.${significant.slice(whole)}`;
+}
+
+/** `n` as a percentage at 15 significant digits, in plain digits. */
 function renderPercent(n: number): string {
+  if (n === 0) return "0%";
   const [mantissa = "", exponent = "0"] = Math.abs(n).toExponential(14).split("e");
-  const digits = mantissa.replace(".", "").replace(/0+$/, "");
-  if (digits === "") return "0%";
-  // Digits left of the decimal point once multiplied by 100; moving the point cannot overflow.
-  const whole = Number(exponent) + 3;
-  const sign = n < 0 ? "-" : "";
-  if (whole <= 0) return `${sign}0.${"0".repeat(-whole)}${digits}%`;
-  if (whole >= digits.length) return `${sign}${digits.padEnd(whole, "0")}%`;
-  return `${sign}${digits.slice(0, whole)}.${digits.slice(whole)}%`;
+  // Three digits more left of the decimal point: one before it, and two once multiplied by 100.
+  return `${n < 0 ? "-" : ""}${plainNumber(mantissa.replace(".", ""), Number(exponent) + 3)}%`;
+}
+
+const EXCEL_DIGITS = 15;
+/** The longest number, without its sign, that Excel's formula bar shows without an exponent. */
+const MAX_PLAIN_CHARS = 21;
+const DECIMAL = /^[+-]?(\d*)(?:\.(\d*))?(?:[Ee]([+-]?\d+))?$/;
+/** Of the 61 digits `toExponential(60)` writes, those past Excel's 15 when they are exactly a half. */
+const HALF = "5".padEnd(61 - EXCEL_DIGITS, "0");
+
+/**
+ * The number stored as `raw` (`n` as a double) as Excel holds it. The text decides whether there is
+ * anything to round, because a double cannot tell some 16-digit whole numbers apart. The rounding is
+ * Excel's: from the double's exact value, with an exact half going towards zero.
+ */
+function renderGeneral(raw: string, n: number): string {
+  const [, whole = "", fraction = "", exponent = "0"] = DECIMAL.exec(raw.trim()) ?? [];
+  const digits = (whole + fraction).replace(/^0+/, "");
+  const significant = digits.search(/[1-9]0*$/) + 1;
+  const beforePoint = digits.length - fraction.length + Number(exponent);
+  if (significant <= EXCEL_DIGITS) return raw;
+  // Every whole number that reaches this line has more than 15 digits before the point. Rounding would
+  // write zeros over the last of them, so any number that long is kept. `n` is 0 when a double cannot hold it.
+  if (beforePoint > EXCEL_DIGITS || n === 0) return raw;
+
+  const [mantissa = "", power = "0"] = Math.abs(n).toExponential(60).split("e");
+  const exact = mantissa.replace(".", "");
+  const rounded = String(Number(exact.slice(0, EXCEL_DIGITS)) + (exact.slice(EXCEL_DIGITS) > HALF ? 1 : 0));
+  // Rounding up can add a digit: 9.99... becomes 10.
+  const shown = plainNumber(rounded, Number(power) + 1 + rounded.length - EXCEL_DIGITS);
+  return shown.length > MAX_PLAIN_CHARS ? raw : `${n < 0 ? "-" : ""}${shown}`;
 }
 
 /** The evidence text for a numeric cell's raw `<v>` under the cell's `s` style index. */
 export function displayNumber(raw: string, styleIndex: number, formats: XlsxNumberFormats, notes: string[]): string {
-  const kind = formats.xfKinds?.[styleIndex];
+  const found = formats.xfKinds?.[styleIndex];
+  // Style 0 is the default: with no styles part or no `cellXfs` it is General.
+  const kind = found === undefined && styleIndex === 0 ? "general" : found;
   if (kind === undefined || kind === null) {
-    // Style 0 is the default: with no styles part or no `cellXfs` it is General.
-    if (styleIndex !== 0 || kind === null) notes.push("number_format_unresolved");
+    notes.push("number_format_unresolved");
     return raw;
   }
   const n = Number(raw);
-  if (kind === "general" || raw.trim() === "" || !Number.isFinite(n)) return raw;
+  if (raw.trim() === "" || !Number.isFinite(n)) return raw;
+  if (kind === "general") return renderGeneral(raw, n);
   if (kind === "percent") return renderPercent(n);
   const rendered = renderSerial(n, kind, formats.date1904, notes);
   if (rendered === null) notes.push("date_serial_out_of_range");

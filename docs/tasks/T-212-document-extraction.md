@@ -25,6 +25,10 @@ Plan refs: §7.1 (M1 file types), §7.2 steps 2–3 and "extraction executors", 
   lines or more goes to the local box (`words_in_pieces`, no pages) when at least two lines in five are a piece
   of a word: one or two characters, a Latin letter and no digit, beside a line break the extractor had to assume,
   and next to another such line.
+- **Spreadsheet numbers** ([#863](https://github.com/TerraOI/TerraOI/issues/863)): a number that is not a date,
+  time or percent is rounded to the 15 significant digits Excel holds, so `4.3499999999999996` is `4.35`. Never
+  changed: a whole number, any number with more than 15 digits before the decimal point, a result that would
+  need an exponent, and a cell whose style is unresolved. `_xHHHH_` is decoded in formula text results too.
 - **PDF text budget** ([#865](https://github.com/TerraOI/TerraOI/issues/865) item 3): 1,000,000 characters a
   document and 100,000 a page. Past either, `parse_failed` with `text_budget_exceeded` and no pages, so the
   cloud extractor sends it to the local box. Owed by an operator: list the documents already published with
