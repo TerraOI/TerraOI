@@ -344,6 +344,8 @@ select is_empty($$
            -- T-312 (`20261226130000_eval_answers.sql`, #1009, ADR-0027): the stored answer of one eval result,
            -- for the lead who marks it. `p_organisation_id` first. Its helpers are granted to nobody. 183.
            ('public.get_eval_answer_v1(uuid, uuid, uuid)'::regprocedure),
+           -- T-312 (`20261226110000_eval_marks.sql`, #548): the lead marks one answer of a run. 180.
+           ('public.record_eval_mark_v1(uuid, uuid, uuid, boolean, integer)'::regprocedure),
            -- T-312 PR-9 (`20261126170000_draft_eval_case_from_feedback.sql`): #102 pilot loop.
            ('public.draft_eval_case_from_feedback_v1(uuid, jsonb)'::regprocedure),
            -- T-302 PR-1 (`20261203224000_chat_feedback.sql`): rate one's own delivered answer.

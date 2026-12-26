@@ -218,6 +218,7 @@ One file per packet under `supabase/tests/database/`. Claim a new number in the 
 | 172 | `172_own_display_name` | T-201 ([#878](https://github.com/TerraOI/TerraOI/issues/878); a member reads and saves their own display name, and nobody else's) |
 | 173 | `173_review_missing_text` | T-205 with T-213 ([#971](https://github.com/TerraOI/TerraOI/issues/971); the review queue says that text or other content of a document is or may be missing, by the full-text read's rule) |
 | 178 | `178_eval_scoring` | T-312 ([#548](https://github.com/TerraOI/TerraOI/issues/548) part 2; which asker produced a run, the ranks of the expected passages, and the gate on both) |
+| 180 | `180_eval_marks` | T-312 ([#548](https://github.com/TerraOI/TerraOI/issues/548) part 2, provisional on [#1009](https://github.com/TerraOI/TerraOI/issues/1009); the lead's marks and the gate that reads them; two sessions at once: a mark beside a publication) |
 
 Five pgTAP traps, the first two of which each cost [#149](https://github.com/TerraOI/TerraOI/pull/149) a full CI round, written down so they stop being tribal knowledge:
 
