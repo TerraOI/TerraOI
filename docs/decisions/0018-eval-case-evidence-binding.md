@@ -14,7 +14,7 @@ Already ruled by the owner on 2026-12-22:
 - Pilot feedback drafts are exempt from the evidence rule. They are never exported.
 - A case whose source was revoked or superseded returns for review. Only people with access to that source's project see it. It cannot be approved or exported as it stands. Built on [#732](https://github.com/TerraOI/TerraOI/pull/732): `eval_case_source_state` answers `none`, `current`, `superseded` or `revoked`, or null when the case is withheld (ADR-0016).
 
-Not ruled, and not decided here: which fields a reviewer may edit, and what a conflicting second decision does. See [Where this touches #674](#where-this-touches-674).
+Not decided here: which fields a reviewer may edit, and what a conflicting second decision does. Both were ruled on 2026-12-24. See [Where this touches #674](#where-this-touches-674).
 
 What the code does today:
 
@@ -149,8 +149,8 @@ Three (`UAV-E013`, `UAV-E022`, `GPR-E012`) must be restated or rejected (ADR-001
 
 ## Where this touches #674
 
-- **Edits.** The function changes no text a reviewer wrote or read: not the question, answer points, claim types or case type. What it writes is derived from the sources. When an edit ruling lands, an edit must clear the approval and the evidence with it, and approval should then name the revision the reviewer read.
-- **A second decision.** The function refuses a case that already has any decision, as the T-303 handler does now. The one exception is an approved case whose approval no longer counts: its sources are not current, or its approver may no longer review, which the export already treats as needing a new approval. An edit or reject made after that approval closes it again. So a rejected stale case cannot be bound; it is drafted again under a new key. A draft with no decision whose source was superseded is open, and is bound to the current version. This sits in one small helper, `eval_case_open_for_evidence`, so the ruling can replace it alone. The case lock means two approvals sent together cannot both succeed here. It does not fix the old path.
+- **Edits.** The function changes no text a reviewer wrote or read: not the question, answer points, claim types or case type. What it writes is derived from the sources. The edit of #674 clears the approval and the evidence, and an approval names the revision the reviewer read.
+- **A second decision** (as built here; the ruling of 2026-12-24 replaced it, see the end of this ADR). The function refuses a case that already has any decision, as the T-303 handler does now. The one exception is an approved case whose approval no longer counts: its sources are not current, or its approver may no longer review, which the export already treats as needing a new approval. An edit or reject made after that approval closes it again. So a rejected stale case cannot be bound; it is drafted again under a new key. A draft with no decision whose source was superseded is open, and is bound to the current version. This sits in one small helper, `eval_case_open_for_evidence`, so the ruling can replace it alone. The case lock means two approvals sent together cannot both succeed here. It does not fix the old path.
 
 ## Effect on the publication gate ([#709](https://github.com/TerraOI/TerraOI/pull/709))
 
@@ -161,7 +161,7 @@ Three (`UAV-E013`, `UAV-E022`, `GPR-E012`) must be restated or rejected (ADR-001
 | `approved_by`, `approved_at` | Same meaning. Both move forward when a stale case is approved again |
 | `eval_results.score`, `failure_class` | Never written. Since [#548](https://github.com/TerraOI/TerraOI/issues/548), an answerable case scores 1 only when the answer also cites a passage bound here |
 
-**A case can change after approval in one way only:** a new approval of a case whose approval no longer counts, because its sources are not current or its approver may no longer review. Its evidence, class, scope, approver and time then change together. The gate already ignores a result older than `approved_at`, so earlier runs stop proving that case and a new run is needed. That is the right outcome.
+**A case can change after approval in two ways.** Since #674 an edit returns it to `drafted`, so it leaves the count until someone approves it. The other is a new approval of a case whose approval no longer counts, because its sources are not current or its approver may no longer review. Its evidence, class, scope, approver and time then change together. The gate already ignores a result older than `approved_at`, so earlier runs stop proving that case and a new run is needed. That is the right outcome.
 
 **One gap is open, tracked in [#817](https://github.com/TerraOI/TerraOI/issues/817).** #709 merged on 2026-12-22 without it. From the moment a case's source is revoked or superseded, or its evidence no longer holds, until someone approves or rejects the case, the row is still `approved`. The gate (`toi_control.expert_publish_gate_v1`) keeps counting it, with its old result. Example: 40 cases pass, then the source behind 5 of them is revoked. The gate still counts 40, when 35 hold.
 
@@ -201,7 +201,7 @@ Ruled 2026-12-22 and confirmed [on #674](https://github.com/TerraOI/TerraOI/issu
 
 **Amended 2026-12-25** (owner's ruling on [#963](https://github.com/TerraOI/TerraOI/issues/963)). Ruling 2 now covers every approved case, those bound to synthetic documents included. No approved case file is committed.
 
-**Still open on #674:** which fields a reviewer may edit, and what a second, conflicting decision does. The strict behaviour here is a stopgap until that is ruled.
+**Ruled later, on 2026-12-24 ([#674](https://github.com/TerraOI/TerraOI/issues/674)):** which fields a reviewer may edit, and what a second, conflicting decision does. `20261226150000_eval_case_edit.sql` applies it and replaces the strict stopgap described here: see [the case format, section 5](../contracts/eval-case-format.md#what-a-reviewer-may-edit).
 
 Rulings 1 to 3 answer these questions, kept as they were asked:
 
