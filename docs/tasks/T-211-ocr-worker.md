@@ -4,6 +4,9 @@ Lane: 2 · Week: 2 · Protected: yes (`workers/`, `localbox/`, `supabase/migrati
 Plan refs: §7.2 (extraction executors), §13 (local box in the topology), §7.5, §16 (Forms/OCR row); F12, F32
 
 ## Supervisor rulings to apply (2026-12-24)
+- **The extraction Worker's log lines are stored** ([#648](https://github.com/TerraOI/TerraOI/issues/648)): all of them, on
+  staging and production. Every cron line names its `stage`, and an idle tick writes none. See
+  [observability.md](../runbooks/observability.md). Left for the owner: one check on staging.
 - **The box downloads from one origin only** ([#645](https://github.com/TerraOI/TerraOI/issues/645), ADR-0011 amendment
   of 2026-12-25): `TOI_OBJECT_ORIGIN` is required, and the box exits 1 before any request without a valid one. Any
   other address is refused as `object_url_refused`. Merge before the first real box is installed.
