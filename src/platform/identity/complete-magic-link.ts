@@ -5,7 +5,7 @@ import { checkEntraIdentity, isEntraIdentity, type EntraPolicyPorts } from "./en
 import { loginRedirect } from "./http-response";
 import { consumeLoginState, LOGIN_STATE_COOKIE_BASE, verifyLoginState } from "./login-state";
 import { completeSignIn, type IdentityExchange, type SignInCompletionPorts } from "./signin-completion";
-import { resolveActiveTenantHost, type HostLookupPorts } from "./signin-request";
+import { reportMisroutedHttp, resolveActiveTenantHost, type HostLookupPorts } from "./signin-request";
 import { hasUsableSecret, verifyToken } from "./signed-token";
 
 /**
@@ -79,11 +79,11 @@ export async function completeMagicLink(input: MagicLinkCallbackInput): Promise<
   const tenant = await resolveActiveTenantHost({ request: input.request, hostOptions: input.hostOptions, ports });
   if (!tenant.ok) return tenant.response;
   const { host, organisation } = tenant;
+  // No session cookie can be issued on this request, so the code and the login state stay unspent (#996).
+  if (reportMisroutedHttp({ request: input.request, host, step: "callback" })) return loginRedirect(host, "unavailable", []);
 
   const secureTransport = isHttpsUrl(input.request.url);
-  // Outside `next dev`, a callback on an `http://` request URL leaves the state cookie alone. No session
-  // can be issued there either (`cookieName`), so it ends at "unavailable".
-  const consumedState: CookieSpec[] = secureTransport || isDevelopmentRuntime() ? [consumeLoginState(secureTransport)] : [];
+  const consumedState: CookieSpec[] = [consumeLoginState(secureTransport)];
   const secret = ports.signingSecret();
   const url = new URL(input.request.url);
   const code = url.searchParams.get("code");

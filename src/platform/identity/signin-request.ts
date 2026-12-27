@@ -179,8 +179,9 @@ export function logIdentityBackendFault(host: string, step: string): void {
 
 /**
  * Logs, and answers true, when the edge handed this Worker an `http://` URL outside development (#632).
- * The caller has already required an https `Origin`, so the browser is on https and a proxy setting is
- * wrong. On true, signing in answers "unavailable"; sign-out and set-password finish as usual.
+ * A form post has already shown an https `Origin`, so the browser is on https and a proxy setting is
+ * wrong. On true, signing in, its callback and the invitation link answer "unavailable" (#996); sign-out
+ * and set-password finish as usual.
  */
 export function reportMisroutedHttp(input: { request: Request; host: string; step: string }): boolean {
   if (isHttpsUrl(input.request.url) || isDevelopmentRuntime()) return false;
