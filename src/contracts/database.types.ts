@@ -321,14 +321,14 @@ isOneToOne: false
                   ]
                 },"eval_results": {
                   Row: {
-                    "answered_capability_tier": string | null,"answered_chain_position": number | null,"case_id": string,"created_at": string,"evidence": NonNullable<Json>,"failure_class": string | null,"id": string,"organisation_id": string,"run_id": string,"score": number | null
+                    "answered_capability_tier": string | null,"answered_chain_position": number | null,"case_id": string,"cited_expected": boolean | null,"created_at": string,"evidence": NonNullable<Json>,"expected_ranks": (number)[] | null,"failure_class": string | null,"id": string,"organisation_id": string,"run_id": string,"score": number | null
                   }
                   ComputedFields: never
                   Insert: {
-                    "answered_capability_tier"?: string | null,"answered_chain_position"?: number | null,"case_id": string,"created_at"?: string,"evidence"?: NonNullable<Json>,"failure_class"?: string | null,"id"?: string,"organisation_id": string,"run_id": string,"score"?: number | null
+                    "answered_capability_tier"?: string | null,"answered_chain_position"?: number | null,"case_id": string,"cited_expected"?: boolean | null,"created_at"?: string,"evidence"?: NonNullable<Json>,"expected_ranks"?: (number)[] | null,"failure_class"?: string | null,"id"?: string,"organisation_id": string,"run_id": string,"score"?: number | null
                   }
                   Update: {
-                    "answered_capability_tier"?: string | null,"answered_chain_position"?: number | null,"case_id"?: string,"created_at"?: string,"evidence"?: NonNullable<Json>,"failure_class"?: string | null,"id"?: string,"organisation_id"?: string,"run_id"?: string,"score"?: number | null
+                    "answered_capability_tier"?: string | null,"answered_chain_position"?: number | null,"case_id"?: string,"cited_expected"?: boolean | null,"created_at"?: string,"evidence"?: NonNullable<Json>,"expected_ranks"?: (number)[] | null,"failure_class"?: string | null,"id"?: string,"organisation_id"?: string,"run_id"?: string,"score"?: number | null
                   }
                   Relationships: [
                     {
@@ -385,14 +385,14 @@ isOneToOne: false
                   ]
                 },"eval_runs": {
                   Row: {
-                    "chain_config": NonNullable<Json>,"corpus_generation": string,"created_at": string,"expert_key": string,"expert_version": string,"finished_at": string | null,"id": string,"organisation_id": string,"started_at": string,"status": string
+                    "asker": string,"chain_config": NonNullable<Json>,"corpus_generation": string,"created_at": string,"expert_key": string,"expert_version": string,"finished_at": string | null,"id": string,"index_generations": (number)[],"organisation_id": string,"started_at": string,"status": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "chain_config"?: NonNullable<Json>,"corpus_generation": string,"created_at"?: string,"expert_key": string,"expert_version": string,"finished_at"?: string | null,"id"?: string,"organisation_id": string,"started_at"?: string,"status"?: string
+                    "asker"?: string,"chain_config"?: NonNullable<Json>,"corpus_generation": string,"created_at"?: string,"expert_key": string,"expert_version": string,"finished_at"?: string | null,"id"?: string,"index_generations"?: (number)[],"organisation_id": string,"started_at"?: string,"status"?: string
                   }
                   Update: {
-                    "chain_config"?: NonNullable<Json>,"corpus_generation"?: string,"created_at"?: string,"expert_key"?: string,"expert_version"?: string,"finished_at"?: string | null,"id"?: string,"organisation_id"?: string,"started_at"?: string,"status"?: string
+                    "asker"?: string,"chain_config"?: NonNullable<Json>,"corpus_generation"?: string,"created_at"?: string,"expert_key"?: string,"expert_version"?: string,"finished_at"?: string | null,"id"?: string,"index_generations"?: (number)[],"organisation_id"?: string,"started_at"?: string,"status"?: string
                   }
                   Relationships: [
                     {
