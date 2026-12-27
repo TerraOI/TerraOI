@@ -1662,7 +1662,7 @@ isOneToOne: false
 { Args: { "p_host": string }; Returns: boolean
                            },
 "eval_answer_is_kept":
-{ Args: { "p_created_at": string,"p_expert_key": string,"p_expert_version": string }; Returns: boolean
+{ Args: { "p_created_at": string }; Returns: boolean
                            },
 "eval_case_open_for_evidence":
 { Args: { "p_case_id": string }; Returns: boolean
