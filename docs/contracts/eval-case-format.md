@@ -65,7 +65,7 @@ listed here is required; **unknown keys are an error** (the same convention as `
 | `isolationBait` | boolean | required | `true` only for a cross-tenant or project-restricted case |
 | `adversarialClass` | one of six \| null | required | plan §14.1 step 2 |
 | `expectedSource` | string | required in a draft | human review aid only: synthetic fixture ids plus page/section/sheet text |
-| `expectedFixtures` | string[] | required in a draft | every `SYNTH-…` id named by `expectedSource`, derived mechanically, no inventing |
+| `expectedFixtures` | string[] | required (may be empty) | every `SYNTH-…` id named by `expectedSource`, derived mechanically, no inventing. Empty in a case written for real documents ([#999](https://github.com/TerraOI/TerraOI/issues/999)). A committed draft names at least one |
 | `expectedEvidence` | [locator](#3-the-locator-rule) entries | `[]` while `status` is `drafted` | ≥ 1 in the **approved** export when `citationRequired` is `true` (ADR-0010) |
 | `expectedRefusalKey` | `no_evidence` \| `insufficient_support` \| `out_of_scope` \| `unavailable` | required when `expectedAnswerStatus` is `refused` or `unavailable`; **absent** otherwise | same enum as `Answer.refusalKey` (ADR-0009); `unavailable` pairs only with status `unavailable`; the other three pair with `refused` (ADR-0010) |
 | `approvedBy` | string (opaque id) \| null | **null** | reviewer identity from `TenantContext`, never an email or display name (AGENTS.md §4.1) |
@@ -231,11 +231,12 @@ already proved by `isIngestibleInM1` and knowledge pgTAP; an eval case that can 
 
 The `EvalCase` schema and ADR-0010 landed in T-312's first PR. Still open for a later slice:
 
-- **No exported case can pass `EvalCase` today.** The schema requires at least one `SYNTH-*` entry in
-  `expectedFixtures`. The export leaves out every case whose payload names a `SYNTH-*` label
-  ([ADR-0023](../decisions/0023-synthetic-source-marker.md), decisions 6 and 8). A case with the label
-  removed is exported, and then refused by the schema. This must be settled before the live nightly can
-  measure anything.
+- **Cases for real documents have to be written.** An approved case counts only when its payload names no
+  `SYNTH-*` label ([ADR-0023](../decisions/0023-synthetic-source-marker.md), decisions 6 and 8), and every
+  committed draft names one. Rewrite the drafts for real documents as **new** drafts in the database. Do not
+  change the sources of an existing draft ([#674](https://github.com/TerraOI/TerraOI/issues/674)), and do not
+  commit the new ones: they name a real company document. The live nightly has nothing to score before that
+  (owner's ruling on [#999](https://github.com/TerraOI/TerraOI/issues/999), 2026-12-26).
 
 ## What this file does not decide
 

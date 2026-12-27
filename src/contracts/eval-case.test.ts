@@ -101,6 +101,20 @@ describe("EvalCase enums (ADR-0010 / #84)", () => {
   });
 });
 
+describe("EvalCase expectedFixtures (#999)", () => {
+  it("accepts a case for real documents, which names no synthetic one", () => {
+    const real = { expectedSource: "Field manual rev 4, page 12", expectedFixtures: [] };
+    expect(EvalCase.parse(draftedFixture(real)).expectedFixtures).toEqual([]);
+    expect(EvalCase.parse(approvedFixture(real)).expectedFixtures).toEqual([]);
+  });
+
+  it("still refuses an entry that is not a synthetic label, and a case without the list", () => {
+    for (const expectedFixtures of [["Field manual"], ["SYNTH-MAN-01", "synth-man-02"], [""], undefined]) {
+      expect(EvalCase.safeParse(approvedFixture({ expectedFixtures })).success).toBe(false);
+    }
+  });
+});
+
 describe("EvalCase expectedEvidence by status (ADR-0010 §1)", () => {
   it("accepts drafted with empty expectedEvidence even when citationRequired", () => {
     expect(EvalCase.parse(draftedFixture({ citationRequired: true, expectedEvidence: [] })).expectedEvidence).toEqual(

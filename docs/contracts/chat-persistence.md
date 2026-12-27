@@ -99,7 +99,8 @@ questions can finish out of turn
 ([`20261223070000_chat_history_question_id.sql`](../../supabase/migrations/20261223070000_chat_history_question_id.sql),
 [#679](https://github.com/TerraOI/TerraOI/issues/679); 035 80-81). Reading one's own history is not
 gated on the `chat.ask` permission area — withdrawing the right to ask must not hide what was already
-answered. There is no admin view of other employees' conversations: plan §13.1 is its own packet.
+answered. `conversations_owner_activity_idx` keeps the list's cost to the caller's own rows
+([#689](https://github.com/TerraOI/TerraOI/issues/689); 035 117-118). There is no admin view of other employees' conversations: plan §13.1 is its own packet.
 
 ## Deliberately absent in T-104
 

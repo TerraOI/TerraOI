@@ -25,6 +25,8 @@ T-315 committed 114 drafted cases under `evals/*/drafts/` against a proposed pro
 
 **5. Contract enums land here.** `CaseType` and `AdversarialClass` move from plan prose into `src/contracts/eval-case.ts`. Mechanical draft fixes authorized by #137 (site labels → `SYNTH-SITE-*`, `UAV-E013` fixture list, unresolved-project data class) ship in the same PR.
 
+**6. `expectedFixtures` may be empty** (added 2026-12-26, owner's ruling on [#999](https://github.com/TerraOI/TerraOI/issues/999)). A case written for real documents names no synthetic one. An entry that is present still matches `SYNTH-*`. The first schema asked for at least one entry, and the export leaves out every case that names one ([ADR-0023](0023-synthetic-source-marker.md)), so no case could pass both. A committed draft still names at least one, because a case that names a real company document is never committed.
+
 ## Consequences
 
 - `docs/contracts/eval-case-format.md` becomes **accepted**; a Vitest suite parses every JSON under `evals/<expert>/` and `evals/<expert>/drafts/`.
